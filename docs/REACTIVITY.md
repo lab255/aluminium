@@ -1,0 +1,449 @@
+# Reactivity
+
+Aluminium's core is a fine-grained reactive runtime in the SolidJS family:
+**signals** hold state, **memos** derive values, **effects** run side effects,
+and dependency tracking is automatic — reading a signal inside a reactive
+closure subscribes that closure. The widget layer is built on exactly these
+primitives: every dynamic label, enabled-state, and `Dyn` subtree is an effect
+under the hood.
+
+The one distinction to internalize early: a signal read inside a **dynamic
+prop closure** patches a single native widget in place, while a read inside a
+**`Dyn` builder** tears down and rebuilds a whole subtree. Where you read
+decides which happens. This doc covers the primitives first, then that
+distinction, then the rules that keep updates loop-free.
+
+TypeScript apps use the same runtime through the `aluminium` module (typed by
+`packages/aluminium-ts/index.d.ts`); spelling differences are noted inline.
+See [TYPESCRIPT.md](TYPESCRIPT.md) for the TS runtime itself.
+
+## Signals
+
+`signal(value)` creates a reactive cell owned by the current scope and returns
+a handle:
+
+```rust
+let count = signal(0);
+
+count.get();                 // read; subscribes the current reactive closure
+count.set(5);                // replace the value and notify subscribers
+count.update(|c| *c += 1);   // mutate in place and notify
+```
+
+```ts
+const count = signal(0);
+
+count.get();                 // read; subscribes the current reactive closure
+count.set(5);                // replace and notify
+count.update(c => c + 1);    // TS update's closure returns the new value
+```
+
+Rust handles are `Copy` — no clone-dance before every `move` closure. (Their
+`PartialEq` compares handle identity, not the stored values.)
+
+The Rust `Signal<T>` has a few more tools:
+
+```rust
+count.with(|c| *c * 2);      // read by reference (subscribes) — for big values
+count.get_untracked();       // read WITHOUT subscribing
+count.with_untracked(|c| c.len());
+count.try_get();             // Option<T>: None if the owning scope is gone
+count.set_untracked(v);      // write without notifying anyone (rare)
+```
+
+TypeScript signals expose only `get` / `set` / `update`, and their values must
+be JSON-serializable (plain objects, arrays, strings, numbers, booleans) —
+they cross the JS ↔ native boundary as JSON.
+
+Note that `set` and `update` always notify, even when the new value equals the
+old one. Signals have no equality cutoff — that job belongs to memos.
+
+## Memos
+
+A memo is a derived value with an **equality cutoff**: it recomputes when its
+inputs change, but notifies its own dependents only when the result actually
+differs from the previous one.
+
+```rust
+let remaining = memo(move || todos.with(|t| t.iter().filter(|t| !t.done).count()));
+// remaining.get() inside an effect subscribes to the *result*
+```
+
+```ts
+const remaining = computed(() => todos.get().filter(t => !t.done).length);
+```
+
+In Rust it's `memo(f) -> Memo<T>` and requires `T: PartialEq`; in TypeScript
+it's `computed(f) => ReadonlySignal<T>`. Both compute immediately at creation
+and are read-only — there is no `set`.
+
+The cutoff is what makes memos the right tool in front of anything expensive.
+`use_breakpoint()` is the canonical case: it's a memo over the window width,
+so a `Dyn` that switches layouts on it rebuilds only when the size *class*
+changes, never per resize pixel. The same trick applies to your own state —
+see "Keeping rebuilds small" below.
+
+## Effects
+
+`effect(f)` runs `f` once immediately, tracking every signal it reads, and
+re-runs it whenever one of them changes:
+
+```rust
+effect(move || {
+    println!("count is now {}", count.get());
+});
+```
+
+```ts
+effect(() => {
+  console.log(`count is now ${count.get()}`);
+});
+```
+
+`effect` returns nothing — there is no dispose handle. An effect belongs to
+the scope that was current when it was created and dies only when that scope
+is disposed (see "Scopes and ownership"). In TypeScript, exceptions thrown by
+an effect are printed to stderr and do not stop the app.
+
+You will write far fewer bare effects than in most reactive frameworks: the
+widget builders (`Text::dynamic`, `.enabled(...)`, `.bind(...)`, `Dyn`) create
+the effects for you. Reach for `effect` directly for things outside the view
+tree — logging, persistence, driving non-UI state.
+
+## What subscribes, and what doesn't
+
+Reads track only while a reactive closure is running:
+
+| Context                                                | Reads subscribe? |
+|--------------------------------------------------------|------------------|
+| `effect` / `memo` (`computed`) closure                 | yes              |
+| Dynamic prop closure (`Text::dynamic`, `.enabled`, …)  | yes              |
+| `Dyn` builder body (incl. `show` / `list`)             | yes              |
+| Event handler (`on_click`, `on_input`, …)              | no               |
+| `untrack(...)` (Rust only)                             | no               |
+| The window content builder                             | no — runs once   |
+
+Two of those rows carry most of the mental model:
+
+* **Event handlers never subscribe.** Reading a signal in `on_click` just
+  reads it; the handler runs when the user acts, not when data changes. This
+  is a feature — it's what makes the temperature converter below loop-free.
+* **The window content builder is not reactive.** The closure you pass to
+  `Window::new(title, content)` (or the root of `run(...)` in TS) executes
+  once at startup. Reading a signal there does nothing reactive; top-level
+  structural reactivity always goes through `Dyn` / `show` / `list`.
+
+Dependency tracking is *dynamic*: each run of a closure re-collects its
+dependencies from scratch. A branch not taken this run unsubscribes its
+signals:
+
+```rust
+effect(move || {
+    if detailed.get() {
+        println!("{}", long_report.get());  // tracked only while detailed
+    } else {
+        println!("{}", summary.get());      // tracked only while summarized
+    }
+});
+```
+
+Rust code can opt out of tracking mid-closure with `untrack`:
+
+```rust
+effect(move || {
+    let c = count.get();                     // tracked
+    let label = untrack(|| prefix.get());    // read, but not a dependency
+    println!("{label}{c}");
+});
+```
+
+## Batching
+
+Writes flush synchronously: when the outermost write completes, every
+subscribed effect runs once, in creation order. `batch` groups several writes
+into one flush, so subscribers see a single consistent update instead of one
+per write:
+
+```rust
+batch(|| {
+    celsius.set(format_temp(c));
+    fahrenheit.set(format_temp(c_to_f(c)));
+    invalid.set(None);
+});
+```
+
+```ts
+batch(() => {
+  celsius.set(formatTemp(c));
+  fahrenheit.set(formatTemp(cToF(c)));
+  invalid.set(null);
+});
+```
+
+An effect that depends on all three signals runs once, after the closure
+returns — not three times. Batches nest; the flush happens when the outermost
+one exits.
+
+Event handlers are batched automatically: everything a `on_click` /
+`on_input` / `on_toggle` handler writes flushes as one unit when the handler
+returns. Explicit `batch` is for handlers that call helper functions doing
+multiple writes (like the preset buttons above), or for effects writing
+several signals.
+
+## Scopes and ownership
+
+Every signal and effect is owned by the **scope** that was current when it was
+created. Disposing a scope runs its `on_cleanup` callbacks (children first,
+while the subtree's signals are still readable), then removes its effects and
+signals recursively.
+
+You rarely manage scopes yourself — the widget runtime does. Each window's
+content builds inside a scope; each `Dyn` builds its subtree inside a child
+scope and disposes it on every rebuild. That is why `Dyn` rebuilds are
+leak-free: signals and effects created inside the builder die with the old
+subtree, automatically.
+
+```rust
+Dyn::new(move || {
+    let draft = signal(String::new());          // owned by this Dyn's scope
+    on_cleanup(move || {
+        println!("subtree going away; draft was {:?}", draft.get());
+    });
+    // ... build the view ...
+})
+```
+
+`on_cleanup` runs untracked, and after the subtree's effects are already dead
+— so cleanup-time reads and writes are safe and cannot re-trigger anything
+that's being torn down.
+
+Consequences of disposal, in Rust:
+
+* `get` / `with` / `set` / `update` on a signal whose scope was disposed
+  **panic** ("signal read/written after its scope was disposed"). This bites
+  when you stash a handle created *inside* a `Dyn` builder somewhere
+  long-lived and the `Dyn` rebuilds. Keep long-lived state *outside* the
+  builder.
+* `try_get()` is the safe read — it returns `None` instead of panicking.
+* `set_untracked` on a disposed signal is a silent no-op.
+
+For advanced embedding, Rust exposes the scope machinery directly — `Scope`,
+`create_scope`, `run_in_scope`, `dispose_scope`, `is_quiescent` — under the
+`aluminium::reactive` module path (not the prelude). App code should not need
+it. TypeScript has no scope or cleanup API; the same ownership rules apply
+under the hood, so the "keep long-lived state outside `Dyn`" advice is
+identical.
+
+## Patch vs rebuild: the two granularities
+
+Everything dynamic in a view is one of two things.
+
+**1. Dynamic props — patch in place.** `Text::dynamic`, `Button::dynamic`,
+and the closure props `.enabled(...)`, `.checked(...)`, `.value(...)`,
+`.text(...)`, plus `.bind(...)`: each becomes one effect that patches one
+prop of one native widget (a `SetProp` mutation over
+[the backend contract](BACKEND_CONTRACT.md)). No teardown, widget identity
+preserved, focus and caret intact.
+
+```rust
+Text::dynamic(move || format!("Count: {}", count.get()))
+Button::new("Reset")
+    .on_click(move || count.set(0))
+    .enabled(move || count.get() != 0)
+```
+
+```ts
+Text(() => `Count: ${count.get()}`)
+Button('Reset')
+  .onClick(() => count.set(0))
+  .enabled(() => count.get() !== 0)
+```
+
+Note that these props take **closures, never plain values** — `.enabled(true)`
+does not compile in Rust. Static text goes in the constructor
+(`Text::new("…")`, `Button::new("…")`).
+
+**2. `Dyn` views — tear down and rebuild.** The builder re-runs when a signal
+read *in its body* changes; the previous subtree — native widgets, effects,
+signals created inside it — is disposed via its scope and built anew.
+
+Which of the two fires is decided purely by **where the read happens**:
+
+```rust
+let count = signal(0);
+
+// Patches: the read is inside Text::dynamic's closure. One label updates.
+Dyn::new(move || {
+    Text::dynamic(move || format!("{}", count.get())).into()
+})
+
+// Rebuilds: the read is in the Dyn builder's own body. The whole subtree
+// (here, one Text widget) is destroyed and recreated on every change.
+Dyn::new(move || {
+    Text::new(format!("{}", count.get())).into()
+})
+```
+
+While the builder runs, it is the tracking observer, so its body's reads
+subscribe the rebuild effect. When a nested `Text::dynamic` closure runs, the
+observer switches to that prop's effect, so its reads subscribe only the
+patch. Same signal, different subscriber, different blast radius.
+
+Use `Dyn` for *structural* change — different widgets, different counts of
+widgets — and dynamic props for everything else.
+
+### Keeping rebuilds small
+
+A `Dyn` re-runs whenever any signal it read changes, even if the resulting
+structure would be identical. Hoist a memo above it so it only sees the value
+that actually decides the structure:
+
+```rust
+let parity = memo(move || count.get() % 2 == 0);
+Dyn::new(move || {
+    if parity.get() {
+        even_view()
+    } else {
+        odd_view()
+    }
+})
+```
+
+```ts
+const parity = computed(() => count.get() % 2 === 0);
+Dyn(() => (parity.get() ? evenView() : oddView()));
+```
+
+Now the subtree rebuilds when parity flips, not on every increment. This is
+exactly how `use_breakpoint()` avoids per-pixel rebuilds on resize.
+
+## Conditionals and collections: `show` and `list`
+
+Both are sugar over `Dyn`, with the same rebuild semantics.
+
+```rust
+show(move || invalid.get().is_some(), move || error_banner())
+
+list(
+    move || todos.get(),
+    |i, todo| todo_row(i, todo),   // render(index, &item)
+)
+```
+
+```ts
+Show(() => invalid.get() !== null, () => errorBanner())
+
+List(
+  () => todos.get(),
+  (todo, i) => todoRow(i, todo),   // TS render(item, index) — item first
+)
+```
+
+* `show(cond, then)`: when `cond()` is false it renders an empty (virtual)
+  `Column` placeholder. The subtree is **destroyed, not hidden** — signals
+  created inside it are disposed on hide and recreated fresh on re-show. If
+  you need state to survive, own it outside the `show`.
+* `list(items, render)`: one view per item, stacked in a `Column`. It is
+  **not keyed**: any change to `items()` rebuilds the entire list. That's
+  fine at the scale of native form UIs; for a large list, wrap it in a
+  `Scroll` and keep per-row work cheap. Note the argument-order difference:
+  Rust `render` is `(usize, &T)`, TypeScript is `(item, index)`.
+
+`Dyn` itself takes no style methods except `container_style(Style)` and
+`grow()` (which sets both `flex_grow = 1.0` and `align_self: Stretch` on the
+hosting container).
+
+## Avoiding update loops
+
+Two facts combine into the loop rules:
+
+1. `set` always notifies — signals have no equality cutoff.
+2. The flush keeps running effects until nothing is pending. An effect that
+   keeps writing a signal it depends on never settles; after 100,000 effect
+   runs in one flush the runtime panics with *"reactive flush exceeded 100000
+   effect runs — an effect is writing to a signal it depends on"*.
+
+The **temperature converter** (7GUIs, `examples/temperature-rs` and
+`examples/temperature.ts`) is the canonical case. The tempting design is two
+effects that mirror each other:
+
+```rust
+// DON'T. Each write notifies the other effect unconditionally (no equality
+// cutoff), so they ping-pong forever — even after the values stabilize.
+effect(move || fahrenheit.set(c_to_f(celsius.get())));
+effect(move || celsius.set(f_to_c(fahrenheit.get())));
+```
+
+The fix is to move the conversion out of effects and into **event handlers**,
+which never subscribe:
+
+```rust
+TextInput::new()
+    .bind(celsius)
+    .on_input(move |text| {
+        if let Some(v) = parse_temp(&text) {
+            fahrenheit.set(format_temp(c_to_f(v)));   // write the OTHER field
+        }
+    })
+```
+
+```ts
+TextInput()
+  .bind(celsius)
+  .onInput(text => {
+    const v = parseTemp(text);
+    if (v !== null) fahrenheit.set(formatTemp(cToF(v)));
+  })
+```
+
+`on_input` fires only for user edits — a programmatic `set` on the bound
+signal updates the input but never re-fires its handler. So editing Celsius
+converts once, writes Fahrenheit, and stops. No update loop *by construction*,
+not by a cutoff heuristic. (With `bind` plus a handler, the write-back to the
+bound signal always runs first, then your handler, in one batch — in either
+call order.)
+
+A self-write that **converges** is legal — the effect re-runs once via the
+queue and settles:
+
+```rust
+// Fine: after the clamp, the re-run reads 100.0, writes nothing, and stops.
+effect(move || {
+    if value.get() > 100.0 {
+        value.set(100.0);
+    }
+});
+```
+
+Rules of thumb:
+
+* Derive, don't mirror: if B is a function of A, make B a `memo`, not a
+  second signal kept in sync by an effect.
+* When two pieces of state genuinely edit each other (bidirectional forms),
+  do the writing in event handlers, not effects.
+* If an effect must write something it reads, make sure a re-run with the new
+  value writes nothing (the clamp shape), or read it with `get_untracked`.
+
+## Threading
+
+The entire reactive graph is **thread-local**: signals, memos, effects, and
+scopes live on the thread that created them — in an app, the main thread,
+where every platform's UI toolkit lives anyway. All your closures (event
+handlers, effects, `Dyn` builders, dynamic props) are invoked by the runtime
+on the main thread, so there is never a lock to take or a race to fear.
+
+The flip side: handles are `Copy`/`'static` for closure ergonomics, **not**
+for crossing threads. A `Signal` used from another thread finds that thread's
+own (empty) runtime and panics. Do not move handles into spawned threads;
+keep all signal reads and writes on the main thread.
+
+## Where to next
+
+* [WIDGETS.md](WIDGETS.md) — the full reference for `bind`, closure props,
+  and per-widget handlers.
+* [LAYOUT_AND_STYLE.md](LAYOUT_AND_STYLE.md) — `use_breakpoint()` /
+  `use_window_size()` and responsive `Dyn` patterns.
+* [EXAMPLES.md](EXAMPLES.md) — `temperature`, `colors` (presets via `batch`),
+  and `todo` (memos over a list) exercise everything above.
+* [ARCHITECTURE.md](ARCHITECTURE.md) — how effects become `SetProp` mutations
+  over the protocol.

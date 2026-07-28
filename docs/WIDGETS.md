@@ -1,0 +1,411 @@
+# Widget reference
+
+Every widget Aluminium can put on screen, with its constructor, chainable
+props, events, and what it becomes on each platform. For signals and dynamic
+views see [REACTIVITY.md](REACTIVITY.md); for the layout system and style
+methods see [LAYOUT_AND_STYLE.md](LAYOUT_AND_STYLE.md); for the protocol a
+backend implements see [the backend contract](BACKEND_CONTRACT.md).
+
+Views are cheap descriptions, not live widgets. A builder becomes a `View`
+via `.into()`, or implicitly when passed to `.child(...)`. Plain strings
+convert too: `From<&str>` and `From<String>` turn a string into a `Text`
+(in TypeScript, bare strings anywhere a child is expected become `Text`).
+
+Only six widget kinds exist natively: **Label, Button, TextInput, Checkbox,
+Slider, Scroll**. Everything else — `Column`, `Row`, `Spacer`, and the
+container hosting a `Dyn` subtree — is *virtual*: it participates in layout
+but creates no native widget on any platform. Native trees stay flat.
+
+The headless backend supports every widget and prop; it is what
+`ALUMINIUM_HEADLESS=1` and `alu run --headless` use, and what the test
+driver `HeadlessUi` operates on.
+
+## Kind → native control
+
+| Kind | AppKit (macOS) | GTK 4 (Linux) | Win32 (Windows) | UIKit (iOS) |
+|---|---|---|---|---|
+| Label | `NSTextField` (label config) | `GtkLabel` | `STATIC` | `UILabel` |
+| Button | `NSButton` (momentary push) | `GtkButton` + child `GtkLabel` | `BUTTON` (`BS_PUSHBUTTON`) | `UIButton` (System) |
+| TextInput | `NSTextField` (editable) | `GtkEntry` | `EDIT` (`ES_AUTOHSCROLL`, `WS_BORDER`) | `UITextField` (RoundedRect) |
+| Checkbox | `NSButton` (checkbox style) | `GtkCheckButton` | `BUTTON` (`BS_AUTOCHECKBOX`) | composed `UIControl` + `UISwitch` + `UILabel` |
+| Slider | `NSSlider` (horizontal) | `GtkScale` (horizontal) | `msctls_trackbar32` (`TBS_HORZ`) | `UISlider` |
+| Scroll | `NSScrollView` | `GtkScrolledWindow` | custom class `"AluminiumScroll"` (`WS_VSCROLL`) | `UIScrollView` |
+| Column / Row / Spacer / Dyn host | — | — | — | — |
+
+The last row is the point: virtual containers exist nowhere natively. The
+headless backend supports all six kinds.
+
+## Static vs reactive props
+
+Reactivity is per-method, not per-widget:
+
+* **Reactive (closure-taking):** `Text::dynamic`, `Button::dynamic`,
+  `.enabled(...)`, `.text(...)`, `.checked(...)`, `.value(...)`, and every
+  `.bind(...)`. The closure re-runs when signals it reads change, and the
+  one native widget is patched in place — no rebuild.
+* **Static (applied once at creation):** `font_size`, `bold`, `color`,
+  `wrap`, `align_text`, `placeholder`, and all layout/style methods.
+
+`enabled` has no static-bool form on any widget — a constant needs a
+closure: `.enabled(|| false)` (TS: `.enabled(() => false)`).
+
+`bind(signal)` is two-way: the widget shows the signal's value and user
+edits write back. It composes with the matching `on_input`/`on_toggle`/
+`on_change` handler in either call order — the signal write-back always
+runs first, then your handler, in one batch.
+
+For structural change (adding/removing widgets), use `Dyn`/`show`/`list`
+— see below and [REACTIVITY.md](REACTIVITY.md).
+
+## Shared chainable methods
+
+All widgets except `Spacer` and `Dyn` have the style methods (`width`,
+`height`, `width_percent`, `min_width`/`min_height`/`max_width`/
+`max_height`, `grow`, `flex_grow`, `flex_shrink`, `padding`, `margin`,
+`align_self`, `style`). All are static. There is no `height_percent`
+method; percent heights need a full `Style` via `.style(...)`. Details in
+[LAYOUT_AND_STYLE.md](LAYOUT_AND_STYLE.md).
+
+`Column` and `Row` additionally have the container methods: `child`,
+`children`, `gap`, `align` (cross-axis), `justify` (main-axis). `Scroll`
+does **not** — it takes exactly one content view in its constructor.
+
+## Virtual containers
+
+### Column
+
+`Column::new()` — a vertical stack. Style + container methods; no props,
+no events, no native widget.
+
+```rust
+Column::new()
+    .padding(16.0)
+    .gap(8.0)
+    .child(Text::new("Settings").bold())
+    .child(Checkbox::new("Dark mode").bind(dark))
+```
+
+TypeScript uses variadic factories instead of `.child(...)`:
+
+```ts
+Column(
+  Text('Settings').bold(),
+  Checkbox('Dark mode').bind(dark),
+).padding(16).gap(8)
+```
+
+### Row
+
+`Row::new()` — a horizontal stack. Same API as `Column`.
+
+```rust
+Row::new().gap(8.0)
+    .child(Button::new("Cancel"))
+    .child(Button::new("OK"))
+```
+
+### Spacer
+
+`Spacer::new()` — flexible empty space (`flex_grow = 1.0`), pushing
+siblings apart along the parent's main axis. `Spacer::fixed(size)` — fixed
+gap; sets both width and height to `size` with `flex_shrink = 0.0` (only
+the main axis matters inside a stack).
+
+`Spacer` has **no chainable methods at all** — no style methods, no props,
+no events.
+
+```rust
+Row::new()
+    .child(Text::new("Title"))
+    .child(Spacer::new())            // pushes the button to the far edge
+    .child(Button::new("Edit"))
+```
+
+```ts
+Row(Text('Title'), Spacer(), Button('Edit'))
+// fixed variant: FixedSpacer(8), not Spacer.fixed(8)
+```
+
+### Dyn
+
+`Dyn::new(builder)` — a reactive subtree. The builder re-runs when signals
+it reads change; the previous subtree (native widgets, effects, nested
+signals) is torn down via its scope and rebuilt. Hosted in a virtual
+container: no native widget of its own.
+
+Methods: `container_style(style)` styles the hosting container;
+`grow()` sets `flex_grow = 1.0` **and** `align_self = Align::Stretch`
+(unlike the shared `grow()` on other builders, which sets only
+`flex_grow`). No other style or container methods.
+
+```rust
+Dyn::new(move || match use_breakpoint().get() {
+    Breakpoint::Compact => phone_layout(),
+    _ => desktop_layout(),
+})
+```
+
+Two free functions are sugar over `Dyn`:
+
+* `show(cond, then)` — builds the subtree when `cond()` is true; renders an
+  empty `Column` placeholder when false (the subtree is destroyed, not
+  hidden). TS: `Show(cond, view)`.
+* `list(items, render)` — one view per item inside a `Column`; `render`
+  receives `(index, &item)`. The whole list rebuilds whenever `items()`
+  changes — there is no keyed diffing. TS: `List(items, render)`, with the
+  arguments to `render` flipped: `(item, index)`.
+
+```rust
+list(move || todos.get(), |i, todo: &Todo| {
+    Text::new(format!("{}. {}", i + 1, todo.title)).into()
+})
+```
+
+```ts
+List(() => todos.get(), (todo, i) => Text(`${i + 1}. ${todo.title}`))
+```
+
+The rebuild-vs-patch rule: signals read in the `Dyn` builder body trigger a
+full rebuild; signals read only inside nested dynamic-prop closures (like
+`Text::dynamic`) patch that one prop in place. See
+[REACTIVITY.md](REACTIVITY.md).
+
+## Text — native Label
+
+```rust
+Text::new(text: impl Into<String>)             // static
+Text::dynamic(f: impl Fn() -> String + 'static) // reactive, patches in place
+```
+
+TS: one overloaded factory — `Text('static')` or `Text(() => dynamic)`.
+
+| Prop | Reactive? | Notes |
+|---|---|---|
+| `font_size(f32)` | no | default 13.0 on every platform |
+| `bold()` | no | no argument |
+| `color(Rgba)` | no | TS `color('#rrggbb')` — 6-digit hex only, no alpha |
+| `wrap()` | no | allow multi-line word wrap |
+| `align_text(TextAlign)` | no | `Start`/`Center`/`End`; TS `textAlign('start' \| 'center' \| 'end')` |
+
+Events: none.
+
+```rust
+Text::dynamic(move || format!("Count: {}", count.get()))
+    .font_size(24.0)
+    .bold()
+    .color(Rgba::rgb(200, 60, 60))
+```
+
+Backends: AppKit `NSTextField` via `labelWithString:`; GTK `GtkLabel` with
+font/bold/color applied as Pango attributes so theme defaults survive;
+Win32 `STATIC` (`SS_NOPREFIX`, text color painted in `WM_CTLCOLORSTATIC`);
+iOS `UILabel`.
+
+Quirks:
+
+* Non-wrapping overflow differs: AppKit clips, iOS truncates with an
+  ellipsis.
+* Win32 has no no-wrap style for center/right alignment
+  (`SS_LEFTNOWORDWRAP` exists only for left) — center- or right-aligned
+  labels always word-wrap on Windows.
+* Unset text color adapts to the platform theme (AppKit/iOS `labelColor`,
+  GTK theme default) — set `color(...)` only when you mean it, or dark
+  mode suffers.
+
+## Button
+
+```rust
+Button::new(label: impl Into<String>)
+Button::dynamic(f: impl Fn() -> String + 'static)  // reactive label
+```
+
+TS: `Button('label')` or `Button(() => label)`.
+
+| Prop | Reactive? | Notes |
+|---|---|---|
+| `on_click(f)` | — | handler, `Fn()` |
+| `enabled(f)` | yes | closure returning `bool`; no static form |
+| `font_size(f32)` | no | |
+
+Events: `Clicked` → `on_click`.
+
+```rust
+Button::new("Reset")
+    .on_click(move || count.set(0))
+    .enabled(move || count.get() != 0)
+```
+
+Backends: AppKit `NSButton` (momentary push); GTK `GtkButton` holding an
+explicit `GtkLabel` child so font props apply; Win32 `BUTTON`
+(`BS_PUSHBUTTON`); iOS `UIButton` (System type, `TouchUpInside`).
+
+Quirk: on Win32 the BUTTON class treats `&` as a mnemonic prefix, so the
+backend doubles it (`&` → `&&`) — labels with ampersands render correctly
+everywhere.
+
+## TextInput
+
+```rust
+TextInput::new()   // no arguments; single-line
+```
+
+| Prop | Reactive? | Notes |
+|---|---|---|
+| `bind(Signal<String>)` | yes | two-way |
+| `text(f)` | yes | one-way `Fn() -> String`; pair with `on_input`. TS: `value(() => string)` |
+| `placeholder(str)` | no | |
+| `on_input(f)` | — | `Fn(String)`, full new value after every edit. TS: `onInput` |
+| `on_submit(f)` | — | Enter pressed. TS: `onSubmit` |
+| `enabled(f)` | yes | |
+| `font_size(f32)` | no | |
+
+Events: `TextChanged { text }` → `on_input`; `Submitted` → `on_submit`.
+
+```rust
+let name = signal(String::new());
+TextInput::new()
+    .placeholder("Your name")
+    .bind(name)
+    .on_submit(move || save(name.get()))
+```
+
+Controlled-input rule (all backends): a programmatic text update equal to
+the widget's current native value is a no-op, so the caret and selection
+are never disturbed while you type into a bound input.
+
+Backends: AppKit editable `NSTextField` — action fires on Enter only
+(`setSendsActionOnEndEditing(false)`); GTK `GtkEntry`; Win32 `EDIT` with a
+comctl32 subclass catching `VK_RETURN` for Enter-submit (if subclassing
+fails, Enter-submit is silently unavailable but the control still works);
+iOS `UITextField` (`EditingDidEndOnExit` → submit).
+
+## Checkbox
+
+```rust
+Checkbox::new(label: impl Into<String>)   // built-in label; no dynamic variant
+```
+
+| Prop | Reactive? | Notes |
+|---|---|---|
+| `bind(Signal<bool>)` | yes | two-way |
+| `checked(f)` | yes | `Fn() -> bool` |
+| `on_toggle(f)` | — | `Fn(bool)`, new state. TS: `onToggle` |
+| `enabled(f)` | yes | |
+| `font_size(f32)` | no | |
+
+Events: `Toggled { value }` → `on_toggle`. Programmatic check state never
+echoes an event.
+
+```rust
+let dark = signal(false);
+Checkbox::new("Dark mode").bind(dark)
+```
+
+Backends: AppKit `NSButton` (checkbox style); GTK `GtkCheckButton`; Win32
+`BUTTON` (`BS_AUTOCHECKBOX`, `&` doubled as with Button); iOS has no
+native checkbox, so it is composed: a `UIControl` container holding a
+`UISwitch` (scaled to fit a 24-pt leading column) plus a `UILabel`. The
+whole frame is tappable, and the label text is mirrored into the switch's
+`accessibilityLabel` for VoiceOver.
+
+Quirk: GTK 4 exposes no accessor for a check button's internal label, so
+the backend finds it by walking children to apply font props; a checkbox
+with an empty label silently skips font styling on GTK.
+
+## Slider
+
+```rust
+Slider::new(min: f64, max: f64)   // horizontal, continuous; note f64
+```
+
+| Prop | Reactive? | Notes |
+|---|---|---|
+| `bind(Signal<f64>)` | yes | two-way |
+| `value(f)` | yes | `Fn() -> f64`. TS: `value(() => number)` |
+| `on_change(f)` | — | `Fn(f64)`, fires continuously during drag. TS: `onChange` |
+| `enabled(f)` | yes | |
+
+No `font_size` — a slider renders no text. Values are `f64`, unlike the
+`f32` used for all layout lengths.
+
+Events: `ValueChanged { value }` → `on_change`, continuous on every
+platform.
+
+```rust
+let volume = signal(0.5);
+Slider::new(0.0, 1.0).bind(volume)
+```
+
+```ts
+const volume = signal(0.5);
+Slider(0, 1).bind(volume)
+```
+
+Backends: AppKit `NSSlider` (continuous); GTK `GtkScale` with the value
+readout hidden and keyboard increments scaled to the range (arrows =
+span/100, Page = span/10); Win32 `msctls_trackbar32`; iOS `UISlider`.
+
+Quirks: Win32 maps values onto a fixed 0..=1000 tick range, quantizing to
+1000 steps; iOS values round-trip through `c_float`, so f32 precision.
+
+## Scroll
+
+```rust
+Scroll::new(content: impl Into<View>)   // exactly one content view
+```
+
+Vertical scrolling only. Wrap multiple children in a `Column` first.
+Defaults to `flex_grow = 1.0` and `align_self = Align::Stretch`, so it
+fills available space out of the box. Style methods only — no
+`child`/`children`/`gap`/`align`/`justify`, no props, no events.
+
+```rust
+Scroll::new(
+    Column::new().gap(4.0).padding(8.0)
+        .children(items.iter().map(row_view)),
+)
+```
+
+```ts
+Scroll(Column(...items.map(rowView)).gap(4).padding(8))
+```
+
+Backends: AppKit `NSScrollView` (borderless, auto-hiding vertical
+scroller, flipped document view); GTK `GtkScrolledWindow` (horizontal
+policy `Never`); Win32 a custom `"AluminiumScroll"` window class with
+`WS_VSCROLL`, wheel events routed by cursor hit-testing (innermost scroll
+wins); iOS `UIScrollView`.
+
+Quirk: classic Win32 scrollbars consume client width; the core pre-reserves
+that inset during layout, so content width is consistent with the
+overlay-scroller platforms (which reserve zero).
+
+## Prop applicability
+
+The protocol's source of truth for which props each kind accepts; backends
+ignore anything else:
+
+| Kind | Props |
+|---|---|
+| Label | `Text`, `FontSize`, `Bold`, `TextColor`, `Align`, `Wrap` |
+| Button | `Text`, `FontSize`, `Enabled` |
+| TextInput | `Text`, `Placeholder`, `FontSize`, `Enabled` |
+| Checkbox | `Text`, `Checked`, `FontSize`, `Enabled` |
+| Slider | `Value`, `Range`, `Enabled` |
+| Scroll | none |
+
+`Bold`/`TextColor`/`Wrap`/`Align` are Label-only, matching the builder API
+(`Text` is the only builder exposing them).
+
+## iOS-specific notes
+
+The UIKit backend is a code-complete scaffold (compile-checked, never run
+on a device). Beyond the per-widget notes above:
+
+* Requested window size and min-size are ignored — windows are full-screen
+  with safe-area-pinned content; the real size arrives via resize events.
+* Setting a window title only sets the `UIViewController` title; closing a
+  window hides it; app quit is a deliberate no-op (iOS apps must not
+  self-terminate).
+* The default 13-pt font is applied explicitly (overriding UIKit's 17-pt
+  label default) so rendering matches the core's text measurement.

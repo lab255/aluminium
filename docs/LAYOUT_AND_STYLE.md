@@ -1,0 +1,398 @@
+# Layout & Style
+
+Aluminium computes all layout in the core with one flexbox engine
+([taffy](https://github.com/DioxusLabs/taffy)), then tells each backend
+exactly where every native widget goes. Backends hold **no layout logic**:
+the same tree produces the same geometry on macOS, Linux, Windows, and the
+headless test backend. Styling follows the same philosophy — layout is
+styled richly, text modestly, and everything else stays native.
+
+All lengths are **logical points** (`f32`). Computed frames are rounded to
+whole points before they reach a backend.
+
+## The flexbox model
+
+Every view node is a flexbox item. `Column` lays children out top-to-bottom
+(main axis vertical), `Row` left-to-right (main axis horizontal). The usual
+flexbox vocabulary applies, with Aluminium's spellings:
+
+| Flexbox concept   | Aluminium |
+|-------------------|-----------|
+| `flex-direction`  | `Column` vs `Row` |
+| `align-items`     | `.align(Align)` on the container |
+| `justify-content` | `.justify(Justify)` on the container |
+| `align-self`      | `.align_self(Align)` on the child |
+| `flex-grow`       | `.grow()` / `.flex_grow(f32)` |
+| `flex-shrink`     | `.flex_shrink(f32)` (default `1.0`) |
+| `gap`             | `.gap(f32)` on the container |
+
+Defaults: `flex_grow` is `0.0`, `flex_shrink` is `1.0`, and when a container
+sets no `.align(...)` its children default to cross-axis **`Stretch`** — a
+`Column` stretches children to its full width unless told otherwise.
+
+Leaf widgets get intrinsic sizes from platform text measurement plus
+per-kind chrome insets, so a `Button::new("OK")` is exactly as big as the
+native button needs to be. Unconstrained `TextInput` defaults to 180×28 and
+`Slider` to 180×24.
+
+## Virtual containers
+
+`Column`, `Row`, and `Spacer` produce **no native widget on any platform**.
+They exist only in the core's layout tree; native widget trees stay flat —
+every real control is a direct child of the window (or of a `Scroll`
+viewport). Nesting containers deeply costs nothing at the native layer.
+
+```rust
+Column::new()
+    .padding(16.0)
+    .gap(12.0)
+    .align(Align::Center)
+    .justify(Justify::Center)
+    .child(Text::new("Hello"))
+    .child(Row::new().gap(8.0)
+        .child(Button::new("A").on_click(|| {}))
+        .child(Spacer::new())            // pushes B to the right edge
+        .child(Button::new("B").on_click(|| {})))
+    .into()
+```
+
+```ts
+Column(
+  Text('Hello'),
+  Row(
+    Button('A').onClick(() => {}),
+    Spacer(),                            // pushes B to the right edge
+    Button('B').onClick(() => {}),
+  ).gap(8),
+)
+  .padding(16)
+  .gap(12)
+  .align('center')
+  .justify('center')
+```
+
+Container methods (on `Column` and `Row` only):
+
+```rust
+pub fn child(self, child: impl Into<View>) -> Self
+pub fn children(self, children: impl IntoIterator<Item = View>) -> Self
+pub fn gap(self, gap: f32) -> Self          // between children
+pub fn align(self, a: Align) -> Self        // cross axis (align-items)
+pub fn justify(self, j: Justify) -> Self    // main axis (justify-content)
+```
+
+`child(...)` takes anything `Into<View>` — including plain `&str`/`String`,
+which become `Text`. In TypeScript, children are the container function's
+arguments (`Column(a, b, c)`), and bare strings become `Text` too.
+
+### Spacer
+
+`Spacer` is flexible empty space. It has exactly two constructors and **no
+chainable methods**:
+
+```rust
+Spacer::new()          // expands: flex_grow = 1.0
+Spacer::fixed(8.0)     // fixed 8×8 pt, flex_shrink = 0.0 (won't collapse)
+```
+
+```ts
+Spacer()               // expands
+FixedSpacer(8)         // fixed size
+```
+
+Inside a stack only the main-axis dimension of `Spacer::fixed` matters; use
+it for exact gaps between specific children where `.gap()` (which is
+uniform) doesn't fit.
+
+## Sizing
+
+Style methods are available on `Column`, `Row`, `Scroll`, `Text`, `Button`,
+`TextInput`, `Checkbox`, and `Slider` (not `Spacer` or `Dyn`). All take
+logical points and are static — set once at build time:
+
+```rust
+pub fn width(self, w: f32) -> Self
+pub fn height(self, h: f32) -> Self
+pub fn width_percent(self, p: f32) -> Self   // 0–100 of the parent
+pub fn min_width(self, w: f32) -> Self
+pub fn min_height(self, h: f32) -> Self
+pub fn max_width(self, w: f32) -> Self
+pub fn max_height(self, h: f32) -> Self
+pub fn grow(self) -> Self                    // flex_grow = 1.0
+pub fn flex_grow(self, g: f32) -> Self
+pub fn flex_shrink(self, s: f32) -> Self
+```
+
+TypeScript spellings: `width`, `height`, `minWidth`, `minHeight`,
+`maxWidth`, `maxHeight`, `grow`. (`width_percent`, `flex_grow`, and
+`flex_shrink` are Rust-only today.)
+
+Notes:
+
+* There is **no `height_percent`** builder method. A percent height needs a
+  full `Style` with `height: Dim::Percent(p)` — see below.
+* Unset dimensions are `Dim::Auto`: content-sized, then grown/shrunk by
+  flex. `.grow()` on one child of a `Row` gives it all leftover width; two
+  growing children split it.
+* `flex_shrink` defaults to `1.0`, so content can compress below its
+  intrinsic size when space is tight; `.flex_shrink(0.0)` forbids that.
+
+## Padding, margin, and Edges
+
+```rust
+pub fn padding(self, e: impl Into<Edges>) -> Self
+pub fn margin(self, e: impl Into<Edges>) -> Self
+```
+
+`Edges` converts from:
+
+* `f32` — all four edges: `.padding(16.0)`
+* `(f32, f32)` — **(horizontal, vertical)**: `.padding((24.0, 12.0))` is
+  24 left/right, 12 top/bottom. Note the order — horizontal first, unlike
+  CSS's vertical-first shorthand.
+* An explicit `Edges { left, top, right, bottom }`, or the constructors
+  `Edges::all(v)` and `Edges::symmetric(horizontal, vertical)`.
+
+TypeScript uses a number or a two-element array with the same order:
+`.padding(16)` or `.padding([24, 12])`.
+
+## Alignment enums
+
+```rust
+pub enum Align   { Start, Center, End, Stretch }                     // cross axis
+pub enum Justify { Start, Center, End, SpaceBetween, SpaceAround,
+                   SpaceEvenly }                                     // main axis
+```
+
+TypeScript uses string literals: `'start' | 'center' | 'end' | 'stretch'`
+for alignment and `'start' | 'center' | 'end' | 'space-between' |
+'space-around' | 'space-evenly'` for justification.
+
+`.align_self(Align)` (TS `.alignSelf(...)`) on any styled view overrides
+its parent's `.align(...)` for that child alone.
+
+Don't confuse `Align` with text alignment: `.align(Align)` positions
+children in a container, `.align_text(TextAlign)` aligns the characters
+inside a `Text` label's frame (see below).
+
+## The Style struct
+
+Every style method writes one field of a `Style`. You can also build one
+directly — the only way to reach fields without a builder method, such as
+percent heights or `flex_basis`:
+
+```rust
+use aluminium::style::{Dim, Style};
+
+Column::new().style(Style {
+    height: Dim::Percent(50.0),
+    ..Style::default()
+})
+```
+
+`Dim` is `Auto` (default), `Px(f32)`, or `Percent(f32)` (0–100).
+
+**`.style(...)` replaces the entire style**, discarding any earlier chained
+style calls on that builder — put it first, or set everything through it.
+(Rust only; the TS API has no `style` method.)
+
+## Text styling
+
+Styling stays deliberately modest — native controls don't restyle
+arbitrarily. `Text` is the fully styleable widget:
+
+```rust
+Text::new("Warning")
+    .font_size(15.0)
+    .bold()                       // no argument; sets the flag
+    .color(Rgba::rgb(200, 60, 40))
+    .wrap()                       // allow multi-line word wrap
+    .align_text(TextAlign::Center)
+```
+
+```ts
+Text('Warning')
+  .fontSize(15)
+  .bold()
+  .color('#c83c28')              // TS colors are '#rrggbb' hex strings
+  .wrap()
+  .textAlign('center')
+```
+
+* `font_size(f32)` also exists on `Button`, `TextInput`, and `Checkbox` —
+  but **not** on `Slider` (it renders no text). The default font size is
+  `13.0` (`aluminium::style::DEFAULT_FONT_SIZE`) on every platform, so text
+  measures and lays out identically everywhere.
+* `bold()`, `color(Rgba)`, `wrap()`, and `align_text(TextAlign)` are
+  `Text`-only. `Rgba` components are `u8`; `Rgba::rgb(r, g, b)` is opaque,
+  `Rgba::new(r, g, b, a)` adds alpha. Skip `.color(...)` to keep the
+  platform's adaptive label color (dark mode just works).
+* Without `.wrap()`, text stays on one line and overflow is clipped or
+  truncated per platform. `TextAlign` is `Start`/`Center`/`End` only.
+* All text styling is static. For text whose *content* changes, use
+  `Text::dynamic(move || ...)` — see [REACTIVITY.md](REACTIVITY.md).
+
+Platform-specific rendering quirks (e.g. Win32 label alignment) live in
+[WIDGETS.md](WIDGETS.md).
+
+## Scroll
+
+`Scroll::new(content)` wraps exactly **one** content view in a vertically
+scrolling native viewport (`NSScrollView` / `GtkScrolledWindow` / a Win32
+scroll host / `UIScrollView`). To scroll several children, wrap them in a
+`Column` first:
+
+```rust
+Scroll::new(
+    Column::new()
+        .padding(12.0)
+        .gap(8.0)
+        .children((0..100).map(|i| Text::new(format!("Row {i}")).into())),
+)
+```
+
+```ts
+Scroll(Column(...rows).padding(12).gap(8))
+```
+
+`Scroll` defaults to `flex_grow = 1.0` and `align_self: Stretch`, so it
+fills whatever space its parent has left over — the common case needs no
+extra styling. It has the shared style methods but no `child`/`gap`/
+`align`/`justify`, and scrolling is vertical only. Children inside a scroll
+are positioned in the scroll content's own coordinate space; the core also
+tells the backend the total content size so the native scrollbar is right.
+
+## Responsive layout
+
+`aluminium-core/src/responsive.rs` exposes two hooks:
+
+```rust
+pub fn use_window_size() -> Signal<Size>       // reactive content size
+pub fn use_breakpoint() -> Memo<Breakpoint>    // reactive size class
+
+pub enum Breakpoint { Compact, Medium, Expanded }
+impl Breakpoint { pub fn from_width(width: f32) -> Self }
+```
+
+```ts
+useWindowSize(): ReadonlySignal<{ width: number; height: number }>
+useBreakpoint(): ReadonlySignal<'compact' | 'medium' | 'expanded'>
+```
+
+Thresholds (width only): `Compact` < 600 pt, `Medium` 600–999 pt,
+`Expanded` ≥ 1000 pt. `Compact` doubles as the phone size class on mobile.
+
+Both must be called **while building UI** — inside a window's content
+builder or a `Dyn` builder. Calling `use_window_size()` from an event
+handler panics; call it during building, keep the handle (it's `Copy`), and
+read it wherever you like. In Rust, `Size` is `aluminium::Size` (crate
+root, not in the prelude).
+
+`use_breakpoint()` is a **memo** with an equality cutoff: a `Dyn` that
+reads it rebuilds only when the size class actually changes, never on
+individual resize pixels. That makes this the idiomatic responsive pattern:
+
+```rust
+Dyn::new(|| match use_breakpoint().get() {
+    Breakpoint::Compact => phone_layout(),
+    _ => desktop_layout(),
+})
+```
+
+### Worked example
+
+Condensed from `examples/crud-rs`: a master–detail UI that stacks
+vertically on narrow windows and goes side-by-side on wide ones. State
+lives *outside* the `Dyn`, so a breakpoint flip rebuilds widgets without
+losing data.
+
+```rust
+use aluminium::prelude::*;
+
+fn ui() -> View {
+    let bp = use_breakpoint();          // grab the handle while building
+
+    // State outside the Dyn survives responsive rebuilds.
+    let name = signal(String::new());
+
+    Column::new()
+        .padding(16.0)
+        .gap(12.0)
+        .child(
+            Dyn::new(move || {
+                if bp.get() == Breakpoint::Compact {
+                    // Narrow: list stacked above the form.
+                    Column::new()
+                        .gap(12.0)
+                        .child(list_pane())
+                        .child(form_pane(name))
+                        .into()
+                } else {
+                    // Wide: side by side; the list takes leftover width.
+                    Row::new()
+                        .gap(16.0)
+                        .child(list_pane().grow())
+                        .child(form_pane(name).width(220.0))
+                        .into()
+                }
+            })
+            .grow(),
+        )
+        .into()
+}
+```
+
+```ts
+import { signal, useBreakpoint, run, Column, Row, Dyn } from 'aluminium';
+
+run({ title: 'Contacts', width: 560, height: 420 }, () => {
+  const bp = useBreakpoint();       // grab the handle while building
+  const name = signal('');
+
+  return Column(
+    Dyn(() =>
+      bp.get() === 'compact'
+        ? Column(listPane(), formPane(name)).gap(12)
+        : Row(listPane().grow(), formPane(name).width(220)).gap(16),
+    ).grow(),
+  ).padding(16).gap(12);
+});
+```
+
+Note `Dyn::new(...).grow()`: on `Dyn` this sets both `flex_grow = 1.0`
+*and* `align_self: Stretch`, so the responsive region fills its parent.
+For continuous adaptation (not class-based), read `use_window_size()`
+instead — but expect a rebuild on every resize tick if you read it in a
+`Dyn` builder; prefer the breakpoint memo, or hoist your own `memo` over
+the size, for structural switches.
+
+`examples/gallery-rs` (Rust-only) and `examples/crud-rs` (with its
+TypeScript twin `crud.ts`) both use this pattern — run them and resize the
+window.
+
+## How frames reach backends
+
+The full pipeline lives in [ARCHITECTURE.md](ARCHITECTURE.md); the short
+version:
+
+1. The core mirrors the view tree into a taffy tree. Virtual containers
+   become plain flexbox nodes; leaf widgets become measured leaves (the
+   backend supplies a `TextMeasurer` over the platform's text APIs).
+2. After any event whose handlers changed something layout-affecting
+   (text, font, structure, a window resize), the core recomputes flexbox
+   layout for the whole window.
+3. It walks the tree, converts each real widget's layout to an absolute
+   `Rect` — logical points, y-down, relative to the window's content area
+   (or to the scroll content for children of a `Scroll`) — rounds it to
+   whole points, and emits a `SetFrame { id, frame }` mutation **only if
+   that widget's frame actually changed**. Scroll viewports additionally
+   get `SetScrollContentSize` when their content grows or shrinks.
+4. The backend applies the batch by moving native widgets to their new
+   frames. It never measures, never re-flows, never guesses.
+
+Because a widget's frame is a pure function of the view tree and the
+window size, a small change produces `SetFrame`s only for the widgets that
+actually moved — and identical trees produce identical geometry on every
+platform. The normative details
+(coordinate spaces, batch ordering, invariants) are in
+[the backend contract](BACKEND_CONTRACT.md).

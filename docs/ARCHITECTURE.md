@@ -86,7 +86,7 @@ Flexbox via taffy, computed in the core:
 
 TypeScript is a first-tier app language, not a binding afterthought:
 
-* `alu run app.ts` type-strips with oxc (line numbers preserved), runs on
+* `alu run app.ts` type-strips with oxc, runs on
   QuickJS (`rquickjs`), and drives the same core as Rust apps.
 * The `aluminium` TS module (embedded in the binary, typed by
   `packages/aluminium-ts/index.d.ts`) mirrors the Rust builder API:

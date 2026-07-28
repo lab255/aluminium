@@ -97,7 +97,8 @@ cargo run -p colors-rs       # RGB sliders, derived hex, presets via batch()
 cargo run -p tictactoe-rs    # game state in one signal, dynamic button props
 cargo run -p crud-rs         # 7GUIs CRUD: filter, selection, responsive body
 
-# TypeScript examples, same runtime — every Rust example above has a TS twin
+# TypeScript examples, same runtime — every Rust example above except the
+# gallery has a TS twin
 cargo run -p alu -- run examples/counter.ts
 cargo run -p alu -- run examples/todo.ts
 cargo run -p alu -- run examples/calc.ts        # …temperature/colors/tictactoe/crud.ts too
@@ -134,6 +135,17 @@ trees stay flat and cheap. The whole UI is testable without a display: the
 headless backend applies the same protocol to an in-memory tree and validates
 the contract's invariants on every batch.
 
+* [docs/GETTING_STARTED.md](docs/GETTING_STARTED.md) — install, build, first
+  app in Rust and TypeScript.
+* [docs/REACTIVITY.md](docs/REACTIVITY.md) — signals, memos, effects, batch,
+  `Dyn`/`show`/`list`.
+* [docs/LAYOUT_AND_STYLE.md](docs/LAYOUT_AND_STYLE.md) — flexbox layout, text
+  styling, responsive breakpoints.
+* [docs/WIDGETS.md](docs/WIDGETS.md) — the widget reference, with per-platform
+  mappings.
+* [docs/TYPESCRIPT.md](docs/TYPESCRIPT.md) — the TS runtime, `alu` CLI, and
+  editor setup.
+* [docs/EXAMPLES.md](docs/EXAMPLES.md) — a guided tour of the examples.
 * [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) — the full tour.
 * [docs/BACKEND_CONTRACT.md](docs/BACKEND_CONTRACT.md) — the normative spec a
   backend implements (a new platform is ~6 widget kinds and an event loop).
@@ -169,7 +181,7 @@ examples/
   tictactoe-rs/ crud-rs/
   counter.ts todo.ts calc.ts temperature.ts  TypeScript twins (run with `alu`)
   colors.ts tictactoe.ts crud.ts
-docs/                 architecture & backend contract
+docs/                 guides · architecture · backend contract
 ```
 
 ## Status & roadmap
