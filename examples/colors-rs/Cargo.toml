@@ -1,0 +1,15 @@
+[package]
+name = "colors-rs"
+description = "Aluminium example: an RGB color mixer on sliders"
+publish = false
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+
+[[bin]]
+name = "colors-rs"
+path = "src/main.rs"
+
+[dependencies]
+aluminium = { workspace = true }

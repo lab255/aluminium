@@ -1,0 +1,15 @@
+[package]
+name = "todo-rs"
+description = "Aluminium example: a todo list exercising the full widget API"
+publish = false
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+
+[[bin]]
+name = "todo-rs"
+path = "src/main.rs"
+
+[dependencies]
+aluminium = { workspace = true }

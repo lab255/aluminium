@@ -1,0 +1,15 @@
+[package]
+name = "tictactoe-rs"
+description = "Aluminium example: two-player tic-tac-toe with a running score"
+publish = false
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+
+[[bin]]
+name = "tictactoe-rs"
+path = "src/main.rs"
+
+[dependencies]
+aluminium = { workspace = true }

@@ -1,0 +1,15 @@
+[package]
+name = "gallery-rs"
+description = "Aluminium example: every widget kind plus a responsive-layout demo"
+publish = false
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+
+[[bin]]
+name = "gallery-rs"
+path = "src/main.rs"
+
+[dependencies]
+aluminium = { workspace = true }

@@ -1,0 +1,15 @@
+[package]
+name = "counter-rs"
+description = "Aluminium example: a reactive counter on native widgets"
+publish = false
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+
+[[bin]]
+name = "counter-rs"
+path = "src/main.rs"
+
+[dependencies]
+aluminium = { workspace = true }

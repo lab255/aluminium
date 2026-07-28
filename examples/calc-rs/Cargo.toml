@@ -1,0 +1,15 @@
+[package]
+name = "calc-rs"
+description = "Aluminium example: a four-function calculator"
+publish = false
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+
+[[bin]]
+name = "calc-rs"
+path = "src/main.rs"
+
+[dependencies]
+aluminium = { workspace = true }

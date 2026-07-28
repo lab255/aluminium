@@ -1,0 +1,15 @@
+[package]
+name = "crud-rs"
+description = "Aluminium example: the 7GUIs CRUD — a filterable, responsive contact list"
+publish = false
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+
+[[bin]]
+name = "crud-rs"
+path = "src/main.rs"
+
+[dependencies]
+aluminium = { workspace = true }
