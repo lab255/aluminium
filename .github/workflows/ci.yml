@@ -1,0 +1,105 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+env:
+  CARGO_TERM_COLOR: always
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  test:
+    name: build & test (${{ matrix.os }})
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-latest, ubuntu-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install GTK 4 (Linux)
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y build-essential pkg-config libgtk-4-dev
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
+
+      - uses: Swatinem/rust-cache@v2
+
+      - name: Build
+        run: cargo build --workspace
+
+      - name: Test
+        run: cargo test --workspace
+
+      # Build every example against the headless backend: full app startup —
+      # window, widget tree, first layout — with the protocol contract
+      # validated on every mutation batch, no display needed.
+      - name: Headless smoke — Rust examples
+        shell: bash
+        env:
+          ALUMINIUM_HEADLESS: "1"
+        run: |
+          cargo run -p counter-rs
+          cargo run -p todo-rs
+          cargo run -p gallery-rs
+          cargo run -p calc-rs
+          cargo run -p temperature-rs
+          cargo run -p colors-rs
+          cargo run -p tictactoe-rs
+          cargo run -p crud-rs
+
+      - name: Headless smoke — TypeScript examples
+        shell: bash
+        run: |
+          cargo run -p alu -- run examples/counter.ts --headless
+          cargo run -p alu -- run examples/todo.ts --headless
+          cargo run -p alu -- run examples/calc.ts --headless
+          cargo run -p alu -- run examples/temperature.ts --headless
+          cargo run -p alu -- run examples/colors.ts --headless
+          cargo run -p alu -- run examples/tictactoe.ts --headless
+          cargo run -p alu -- run examples/crud.ts --headless
+
+      # The iOS backend is cfg-gated to target_os = "ios", so host builds
+      # compile an empty crate; it must be checked against the real target.
+      # check/clippy do not link — no iOS SDK signing setup is required.
+      - name: iOS backend — check & clippy (aarch64-apple-ios)
+        if: runner.os == 'macOS'
+        run: |
+          rustup target add aarch64-apple-ios
+          cargo check --target aarch64-apple-ios -p aluminium-mobile
+          cargo clippy --target aarch64-apple-ios -p aluminium-mobile -- -D warnings
+
+  lint:
+    name: fmt & clippy
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install GTK 4 (Linux)
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y build-essential pkg-config libgtk-4-dev
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+
+      - uses: Swatinem/rust-cache@v2
+
+      - name: rustfmt
+        run: cargo fmt --all --check
+
+      - name: clippy
+        run: cargo clippy --workspace --all-targets -- -D warnings
