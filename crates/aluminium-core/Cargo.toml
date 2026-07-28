@@ -1,0 +1,13 @@
+[package]
+name = "aluminium-core"
+description = "Platform-agnostic reactive UI core: signals, widget tree, layout, and the native-backend protocol"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+taffy = { workspace = true }
+slotmap = { workspace = true }
+thiserror = { workspace = true }

@@ -1,0 +1,52 @@
+[workspace]
+resolver = "2"
+members = ["crates/*", "examples/*-rs"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2021"
+license = "MIT"
+repository = "https://github.com/eliotlim/aluminium"
+# Effective MSRV floor set by oxc 0.142 (aluminium-js / alu).
+rust-version = "1.95"
+
+[workspace.dependencies]
+# Internal crates
+aluminium-core = { path = "crates/aluminium-core", version = "0.1.0" }
+aluminium-macos = { path = "crates/aluminium-macos", version = "0.1.0" }
+aluminium-gtk = { path = "crates/aluminium-gtk", version = "0.1.0" }
+aluminium-windows = { path = "crates/aluminium-windows", version = "0.1.0" }
+aluminium-mobile = { path = "crates/aluminium-mobile", version = "0.1.0" }
+aluminium-js = { path = "crates/aluminium-js", version = "0.1.0" }
+aluminium = { path = "crates/aluminium", version = "0.1.0" }
+
+# Shared
+taffy = "0.12"
+slotmap = "1.1"
+thiserror = "2.0"
+anyhow = "1.0"
+clap = { version = "4.6", features = ["derive"] }
+
+# macOS / iOS
+objc2 = "0.6"
+objc2-foundation = "0.3"
+objc2-app-kit = "0.3"
+objc2-ui-kit = "0.3"
+objc2-core-foundation = "0.3"
+block2 = "0.6"
+
+# Linux — gtk4 0.11 pins the gtk-rs-core 0.22 stack; use its `gtk4::glib` /
+# `gtk4::pango` re-exports rather than adding direct glib/pango deps (two
+# incompatible glib stacks would otherwise end up in the build).
+gtk4 = "0.11"
+
+# Windows
+windows = "0.62"
+
+# JS / TS runtime
+rquickjs = { version = "0.12", features = ["loader", "either", "classes", "properties"] }
+oxc = { version = "0.142", features = ["transformer", "codegen", "semantic"] }
+
+[profile.release]
+lto = "thin"
+strip = true

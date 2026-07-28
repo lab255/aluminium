@@ -1,0 +1,821 @@
+//! Fine-grained reactivity: signals, memos, effects, and ownership scopes.
+//!
+//! The runtime is thread-local and single-threaded by design — UI toolkits on
+//! every platform we target require main-thread access, so the reactive graph
+//! lives on the main thread too. Handles ([`Signal`], [`Memo`]) are `Copy`,
+//! which keeps closures ergonomic: no clone-dance before every `move`.
+//!
+//! Dependency tracking is automatic: reading a signal inside an [`effect`] (or
+//! [`memo`]) subscribes that effect to the signal. Writing a signal schedules
+//! its subscribers; the queue is flushed synchronously once the outermost
+//! write (or [`batch`]) completes.
+//!
+//! Ownership: every signal and effect is owned by the [`Scope`] that was
+//! current when it was created. Disposing a scope disposes everything created
+//! within it, recursively. The widget runtime uses this to tear down reactive
+//! state when a `Dyn` view rebuilds.
+
+use slotmap::{new_key_type, SlotMap};
+use std::any::Any;
+use std::cell::RefCell;
+use std::collections::VecDeque;
+use std::fmt;
+use std::marker::PhantomData;
+use std::rc::Rc;
+
+new_key_type! {
+    pub(crate) struct SignalKey;
+    pub(crate) struct EffectKey;
+    pub(crate) struct ScopeKey;
+}
+
+/// An opaque handle to a reactive ownership scope. See [`create_scope`].
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub struct Scope(pub(crate) ScopeKey);
+
+struct SignalState {
+    value: Rc<RefCell<dyn Any>>,
+    /// Effects that read this signal during their last run.
+    subscribers: Vec<EffectKey>,
+}
+
+struct EffectState {
+    f: Rc<RefCell<dyn FnMut()>>,
+    /// Signals read during the last run (for unsubscribe-before-rerun).
+    deps: Vec<SignalKey>,
+    alive: bool,
+    /// Monotonic creation index; the flush queue runs in this order so that
+    /// parents (created earlier) run before children they may destroy.
+    order: u64,
+}
+
+#[derive(Default)]
+struct ScopeState {
+    parent: Option<ScopeKey>,
+    children: Vec<ScopeKey>,
+    signals: Vec<SignalKey>,
+    effects: Vec<EffectKey>,
+    cleanups: Vec<Box<dyn FnOnce()>>,
+    /// An in-flight [`dispose_scope`] call owns this scope: its cleanups are
+    /// taken and its state will be removed when that call reaches phase 3.
+    /// A re-entrant dispose (a cleanup disposing an ancestor or itself) must
+    /// skip flagged scopes entirely, or it would destroy signals the outer
+    /// call's remaining cleanups still need.
+    disposing: bool,
+}
+
+#[derive(Default)]
+struct Runtime {
+    signals: SlotMap<SignalKey, SignalState>,
+    effects: SlotMap<EffectKey, EffectState>,
+    scopes: SlotMap<ScopeKey, ScopeState>,
+    /// Innermost currently-running effect (dependency collection target).
+    observer: Option<EffectKey>,
+    /// Scope that newly created signals/effects are owned by.
+    current_scope: Option<ScopeKey>,
+    /// Effects scheduled to re-run.
+    pending: VecDeque<EffectKey>,
+    /// Depth of nested writes/batches; flush happens when it returns to zero.
+    batch_depth: u32,
+    flushing: bool,
+    next_order: u64,
+}
+
+thread_local! {
+    static RT: RefCell<Runtime> = RefCell::new(Runtime::default());
+}
+
+fn with_rt<R>(f: impl FnOnce(&mut Runtime) -> R) -> R {
+    RT.with(|rt| f(&mut rt.borrow_mut()))
+}
+
+/// A reactive value. `Copy` handle; the value lives in the thread-local
+/// runtime and is dropped when the owning scope is disposed.
+pub struct Signal<T> {
+    key: SignalKey,
+    _marker: PhantomData<fn() -> T>,
+}
+
+impl<T> Clone for Signal<T> {
+    fn clone(&self) -> Self {
+        *self
+    }
+}
+impl<T> Copy for Signal<T> {}
+
+impl<T> fmt::Debug for Signal<T> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "Signal({:?})", self.key)
+    }
+}
+
+impl<T> PartialEq for Signal<T> {
+    fn eq(&self, other: &Self) -> bool {
+        self.key == other.key
+    }
+}
+impl<T> Eq for Signal<T> {}
+
+/// Create a new signal owned by the current scope.
+pub fn signal<T: 'static>(value: T) -> Signal<T> {
+    let key = with_rt(|rt| {
+        let key = rt.signals.insert(SignalState {
+            value: Rc::new(RefCell::new(value)),
+            subscribers: Vec::new(),
+        });
+        if let Some(scope) = rt.current_scope {
+            if let Some(state) = rt.scopes.get_mut(scope) {
+                state.signals.push(key);
+            }
+        }
+        key
+    });
+    Signal {
+        key,
+        _marker: PhantomData,
+    }
+}
+
+impl<T: 'static> Signal<T> {
+    /// Read the value, subscribing the current effect (if any).
+    pub fn get(&self) -> T
+    where
+        T: Clone,
+    {
+        self.with(T::clone)
+    }
+
+    /// Read without subscribing.
+    pub fn get_untracked(&self) -> T
+    where
+        T: Clone,
+    {
+        self.with_untracked(T::clone)
+    }
+
+    /// Read by reference, subscribing the current effect (if any).
+    pub fn with<R>(&self, f: impl FnOnce(&T) -> R) -> R {
+        track(self.key);
+        self.with_untracked(f)
+    }
+
+    /// Read by reference without subscribing.
+    pub fn with_untracked<R>(&self, f: impl FnOnce(&T) -> R) -> R {
+        let value = with_rt(|rt| {
+            let state = rt
+                .signals
+                .get(self.key)
+                .unwrap_or_else(|| panic!("signal read after its scope was disposed"));
+            state.value.clone()
+        });
+        let borrowed = value.borrow();
+        f(borrowed
+            .downcast_ref::<T>()
+            .expect("signal type mismatch (internal error)"))
+    }
+
+    /// Read the value if the signal is still alive (its scope not disposed).
+    pub fn try_get(&self) -> Option<T>
+    where
+        T: Clone,
+    {
+        let value = with_rt(|rt| rt.signals.get(self.key).map(|s| s.value.clone()))?;
+        let borrowed = value.borrow();
+        Some(borrowed.downcast_ref::<T>()?.clone())
+    }
+
+    /// Replace the value and notify subscribers.
+    pub fn set(&self, value: T) {
+        self.update(|v| *v = value);
+    }
+
+    /// Mutate the value in place and notify subscribers.
+    pub fn update(&self, f: impl FnOnce(&mut T)) {
+        let value = with_rt(|rt| {
+            let state = rt
+                .signals
+                .get(self.key)
+                .unwrap_or_else(|| panic!("signal written after its scope was disposed"));
+            state.value.clone()
+        });
+        {
+            let mut borrowed = value.borrow_mut();
+            f(borrowed
+                .downcast_mut::<T>()
+                .expect("signal type mismatch (internal error)"));
+        }
+        notify(self.key);
+    }
+
+    /// Write without notifying subscribers. Rarely what you want; used by the
+    /// widget runtime to reconcile echoed native-input state.
+    pub fn set_untracked(&self, value: T) {
+        let holder = with_rt(|rt| rt.signals.get(self.key).map(|s| s.value.clone()));
+        if let Some(holder) = holder {
+            *holder
+                .borrow_mut()
+                .downcast_mut::<T>()
+                .expect("signal type mismatch (internal error)") = value;
+        }
+    }
+}
+
+/// A derived reactive value with equality cutoff: dependents re-run only when
+/// the computed value actually changes.
+pub struct Memo<T> {
+    /// Backing storage; `None` only before the first computation, which
+    /// completes inside [`memo`] before the handle is returned.
+    inner: Signal<Option<T>>,
+}
+
+impl<T> Clone for Memo<T> {
+    fn clone(&self) -> Self {
+        *self
+    }
+}
+impl<T> Copy for Memo<T> {}
+
+impl<T: 'static> Memo<T> {
+    pub fn get(&self) -> T
+    where
+        T: Clone,
+    {
+        self.with(T::clone)
+    }
+
+    pub fn get_untracked(&self) -> T
+    where
+        T: Clone,
+    {
+        self.inner
+            .with_untracked(|opt| opt.clone().expect("memo read before first computation"))
+    }
+
+    pub fn with<R>(&self, f: impl FnOnce(&T) -> R) -> R {
+        self.inner
+            .with(|opt| f(opt.as_ref().expect("memo read before first computation")))
+    }
+}
+
+/// Create a memo: `f` runs immediately and re-runs when its dependencies
+/// change; reads of the memo subscribe to the *result*, and are only notified
+/// when the result is `!=` the previous one.
+pub fn memo<T: PartialEq + 'static>(mut f: impl FnMut() -> T + 'static) -> Memo<T> {
+    let out = signal(None::<T>);
+    effect(move || {
+        let next = f();
+        let changed = out.with_untracked(|cur| cur.as_ref() != Some(&next));
+        if changed {
+            out.set(Some(next));
+        }
+    });
+    Memo { inner: out }
+}
+
+/// Register a side effect. `f` runs once immediately, tracking its reactive
+/// reads; it re-runs whenever a dependency changes. Owned by the current
+/// scope.
+pub fn effect(f: impl FnMut() + 'static) {
+    let key = with_rt(|rt| {
+        let order = rt.next_order;
+        rt.next_order += 1;
+        let key = rt.effects.insert(EffectState {
+            f: Rc::new(RefCell::new(f)),
+            deps: Vec::new(),
+            alive: true,
+            order,
+        });
+        if let Some(scope) = rt.current_scope {
+            if let Some(state) = rt.scopes.get_mut(scope) {
+                state.effects.push(key);
+            }
+        }
+        key
+    });
+    // The first run executes inside an implicit batch so that a write to a
+    // signal the effect itself just read schedules a clean re-run afterward
+    // (the same semantics such a write has during a flush) instead of
+    // attempting a re-entrant run.
+    batch(|| run_effect(key));
+}
+
+/// Run `f` without dependency tracking (reads inside don't subscribe).
+pub fn untrack<R>(f: impl FnOnce() -> R) -> R {
+    let prev = with_rt(|rt| rt.observer.take());
+    let out = f();
+    with_rt(|rt| rt.observer = prev);
+    out
+}
+
+/// Group multiple writes: subscribers run once, after `f` returns.
+pub fn batch<R>(f: impl FnOnce() -> R) -> R {
+    with_rt(|rt| rt.batch_depth += 1);
+    let out = f();
+    let should_flush = with_rt(|rt| {
+        rt.batch_depth -= 1;
+        rt.batch_depth == 0 && !rt.flushing
+    });
+    if should_flush {
+        flush();
+    }
+    out
+}
+
+/// Register a cleanup on the current scope, run when the scope is disposed.
+pub fn on_cleanup(f: impl FnOnce() + 'static) {
+    with_rt(|rt| {
+        if let Some(scope) = rt.current_scope {
+            if let Some(state) = rt.scopes.get_mut(scope) {
+                state.cleanups.push(Box::new(f));
+            }
+        }
+        // With no scope (top level), the cleanup can never run; drop it.
+    });
+}
+
+/// Create a child scope of the current scope and run `f` inside it.
+/// Returns the scope handle for later disposal alongside `f`'s result.
+pub fn create_scope<R>(f: impl FnOnce() -> R) -> (Scope, R) {
+    let key = with_rt(|rt| {
+        // A dead current scope (disposed while a survivor still references
+        // it) degrades to "no parent" rather than corrupting the tree.
+        let parent = rt.current_scope.filter(|p| rt.scopes.contains_key(*p));
+        let key = rt.scopes.insert(ScopeState {
+            parent,
+            ..Default::default()
+        });
+        if let Some(parent) = parent {
+            rt.scopes[parent].children.push(key);
+        }
+        rt.current_scope = Some(key);
+        key
+    });
+    let out = f();
+    with_rt(|rt| {
+        rt.current_scope = rt.scopes.get(key).and_then(|s| s.parent);
+    });
+    (Scope(key), out)
+}
+
+/// Run `f` with `scope` as the current scope (without creating a new one).
+pub fn run_in_scope<R>(scope: Scope, f: impl FnOnce() -> R) -> R {
+    let prev = with_rt(|rt| rt.current_scope.replace(scope.0));
+    let out = f();
+    with_rt(|rt| rt.current_scope = prev);
+    out
+}
+
+/// Dispose a scope: run cleanups, kill and unsubscribe its effects, drop its
+/// signals, and recurse into child scopes.
+///
+/// Order matters: cleanups run *while the subtree's signals still exist* (so
+/// `on_cleanup(move || draft.get())` works), but *after* the subtree's
+/// effects are marked dead (so a cleanup-time write cannot re-trigger a
+/// dying effect). Only then is the subtree's state actually removed.
+pub fn dispose_scope(scope: Scope) {
+    // Phase 1: collect the subtree deepest-first, take cleanups, and kill
+    // the effects — all under one short borrow. Scopes already owned by an
+    // outer in-flight dispose are skipped (not collected, not descended
+    // into): that call has their cleanups and will remove their state.
+    let (order, cleanups) = with_rt(|rt| {
+        let mut stack = vec![scope.0];
+        let mut all = Vec::new();
+        while let Some(key) = stack.pop() {
+            if let Some(state) = rt.scopes.get(key) {
+                if state.disposing {
+                    continue;
+                }
+                stack.extend(state.children.iter().copied());
+                all.push(key);
+            }
+        }
+        all.reverse(); // deepest-first: child cleanups run before parents'
+        let mut cleanups: Vec<Box<dyn FnOnce()>> = Vec::new();
+        for key in &all {
+            let Some(state) = rt.scopes.get_mut(*key) else {
+                continue;
+            };
+            state.disposing = true;
+            cleanups.append(&mut state.cleanups);
+            let effects = state.effects.clone();
+            for ekey in effects {
+                if let Some(eff) = rt.effects.get_mut(ekey) {
+                    eff.alive = false;
+                }
+            }
+        }
+        (all, cleanups)
+    });
+
+    // Phase 2: run cleanups outside the runtime borrow — signals are still
+    // alive, so reads and writes inside cleanups work. Untracked: disposal
+    // often happens inside a running effect (a `Dyn` rebuild), and a
+    // cleanup's reads must not subscribe that effect to dying signals.
+    untrack(|| {
+        for cleanup in cleanups {
+            cleanup();
+        }
+    });
+
+    // Phase 3: remove the subtree's state. Tolerates entries a re-entrant
+    // cleanup may already have disposed.
+    with_rt(|rt| {
+        for key in order {
+            let Some(state) = rt.scopes.remove(key) else {
+                continue;
+            };
+            for ekey in state.effects {
+                remove_effect_subscriptions(rt, ekey);
+                rt.effects.remove(ekey);
+            }
+            for skey in state.signals {
+                rt.signals.remove(skey);
+            }
+            if let Some(parent) = state.parent {
+                if let Some(pstate) = rt.scopes.get_mut(parent) {
+                    pstate.children.retain(|c| *c != key);
+                }
+            }
+        }
+        if rt.current_scope == Some(scope.0) {
+            rt.current_scope = None;
+        }
+    });
+}
+
+fn track(key: SignalKey) {
+    with_rt(|rt| {
+        if let Some(observer) = rt.observer {
+            let Some(sig) = rt.signals.get_mut(key) else {
+                return;
+            };
+            if !sig.subscribers.contains(&observer) {
+                sig.subscribers.push(observer);
+            }
+            if let Some(eff) = rt.effects.get_mut(observer) {
+                if !eff.deps.contains(&key) {
+                    eff.deps.push(key);
+                }
+            }
+        }
+    });
+}
+
+fn notify(key: SignalKey) {
+    let should_flush = with_rt(|rt| {
+        let Some(sig) = rt.signals.get(key) else {
+            return false;
+        };
+        let subs: Vec<EffectKey> = sig.subscribers.clone();
+        for ekey in subs {
+            if rt.effects.get(ekey).is_some_and(|e| e.alive) && !rt.pending.contains(&ekey) {
+                rt.pending.push_back(ekey);
+            }
+        }
+        rt.batch_depth == 0 && !rt.flushing && !rt.pending.is_empty()
+    });
+    if should_flush {
+        flush();
+    }
+}
+
+fn remove_effect_subscriptions(rt: &mut Runtime, ekey: EffectKey) {
+    let deps = match rt.effects.get_mut(ekey) {
+        Some(eff) => std::mem::take(&mut eff.deps),
+        None => return,
+    };
+    for dep in deps {
+        if let Some(sig) = rt.signals.get_mut(dep) {
+            sig.subscribers.retain(|s| *s != ekey);
+        }
+    }
+}
+
+fn run_effect(key: EffectKey) {
+    let f = with_rt(|rt| {
+        if !rt.effects.get(key).is_some_and(|e| e.alive) {
+            return None;
+        }
+        Some(rt.effects[key].f.clone())
+    });
+    let Some(f) = f else { return };
+    // Re-entrancy guard: if this effect is already running (its closure is
+    // borrowed), skip — and crucially, skip BEFORE clearing its
+    // subscriptions, or a re-entrant call would permanently unsubscribe the
+    // outer run's dependencies.
+    let Ok(mut guard) = f.try_borrow_mut() else {
+        return;
+    };
+    with_rt(|rt| remove_effect_subscriptions(rt, key));
+    let prev = with_rt(|rt| rt.observer.replace(key));
+    guard();
+    drop(guard);
+    with_rt(|rt| rt.observer = prev);
+}
+
+const FLUSH_LIMIT: usize = 100_000;
+
+fn flush() {
+    let already = with_rt(|rt| std::mem::replace(&mut rt.flushing, true));
+    if already {
+        return;
+    }
+    let mut iterations = 0usize;
+    loop {
+        // Run the earliest-created pending effect first: parent Dyn views are
+        // created before their children, and a parent rebuild disposes the
+        // children — running parents first avoids wasted or stale child runs.
+        let next = with_rt(|rt| {
+            let mut best: Option<(usize, u64)> = None;
+            for (i, ekey) in rt.pending.iter().enumerate() {
+                if let Some(eff) = rt.effects.get(*ekey) {
+                    if eff.alive && best.is_none_or(|(_, o)| eff.order < o) {
+                        best = Some((i, eff.order));
+                    }
+                }
+            }
+            match best {
+                Some((i, _)) => rt.pending.remove(i),
+                None => {
+                    rt.pending.clear();
+                    None
+                }
+            }
+        });
+        let Some(key) = next else { break };
+        run_effect(key);
+        iterations += 1;
+        if iterations > FLUSH_LIMIT {
+            with_rt(|rt| {
+                rt.pending.clear();
+                rt.flushing = false;
+            });
+            panic!(
+                "reactive flush exceeded {FLUSH_LIMIT} effect runs — \
+                 an effect is writing to a signal it depends on"
+            );
+        }
+    }
+    with_rt(|rt| rt.flushing = false);
+}
+
+/// Test/embedding hook: true when nothing is scheduled.
+pub fn is_quiescent() -> bool {
+    with_rt(|rt| rt.pending.is_empty() && !rt.flushing)
+}
+
+/// The scope new signals/effects would currently be owned by.
+pub(crate) fn current_scope() -> Option<Scope> {
+    with_rt(|rt| rt.current_scope.map(Scope))
+}
+
+/// Whether `scope` has not been disposed.
+pub(crate) fn scope_is_alive(scope: Scope) -> bool {
+    with_rt(|rt| rt.scopes.contains_key(scope.0))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::cell::Cell;
+
+    #[test]
+    fn signal_get_set() {
+        let s = signal(1);
+        assert_eq!(s.get(), 1);
+        s.set(2);
+        assert_eq!(s.get(), 2);
+        s.update(|v| *v += 40);
+        assert_eq!(s.get(), 42);
+    }
+
+    #[test]
+    fn effect_tracks_and_reruns() {
+        let s = signal(0);
+        let runs = Rc::new(Cell::new(0));
+        let seen = Rc::new(Cell::new(-1));
+        {
+            let runs = runs.clone();
+            let seen = seen.clone();
+            effect(move || {
+                runs.set(runs.get() + 1);
+                seen.set(s.get());
+            });
+        }
+        assert_eq!(runs.get(), 1);
+        assert_eq!(seen.get(), 0);
+        s.set(7);
+        assert_eq!(runs.get(), 2);
+        assert_eq!(seen.get(), 7);
+        // Unrelated signal writes don't re-run.
+        let other = signal(0);
+        other.set(1);
+        assert_eq!(runs.get(), 2);
+    }
+
+    #[test]
+    fn dynamic_dependencies() {
+        let cond = signal(true);
+        let a = signal(0);
+        let b = signal(0);
+        let runs = Rc::new(Cell::new(0));
+        {
+            let runs = runs.clone();
+            effect(move || {
+                runs.set(runs.get() + 1);
+                if cond.get() {
+                    a.get();
+                } else {
+                    b.get();
+                }
+            });
+        }
+        assert_eq!(runs.get(), 1);
+        b.set(1); // not a dep yet
+        assert_eq!(runs.get(), 1);
+        cond.set(false); // now depends on b
+        assert_eq!(runs.get(), 2);
+        a.set(1); // no longer a dep
+        assert_eq!(runs.get(), 2);
+        b.set(2);
+        assert_eq!(runs.get(), 3);
+    }
+
+    #[test]
+    fn memo_cutoff() {
+        let s = signal(1);
+        let even = memo(move || s.get() % 2 == 0);
+        let runs = Rc::new(Cell::new(0));
+        {
+            let runs = runs.clone();
+            effect(move || {
+                even.get();
+                runs.set(runs.get() + 1);
+            });
+        }
+        assert_eq!(runs.get(), 1);
+        assert!(!even.get());
+        s.set(3); // still odd → no notify
+        assert_eq!(runs.get(), 1);
+        s.set(4); // now even → notify
+        assert_eq!(runs.get(), 2);
+        assert!(even.get());
+    }
+
+    #[test]
+    fn batch_coalesces() {
+        let a = signal(0);
+        let b = signal(0);
+        let runs = Rc::new(Cell::new(0));
+        {
+            let runs = runs.clone();
+            effect(move || {
+                a.get();
+                b.get();
+                runs.set(runs.get() + 1);
+            });
+        }
+        assert_eq!(runs.get(), 1);
+        batch(|| {
+            a.set(1);
+            b.set(1);
+        });
+        assert_eq!(runs.get(), 2);
+    }
+
+    #[test]
+    fn untrack_does_not_subscribe() {
+        let s = signal(0);
+        let runs = Rc::new(Cell::new(0));
+        {
+            let runs = runs.clone();
+            effect(move || {
+                untrack(|| s.get());
+                runs.set(runs.get() + 1);
+            });
+        }
+        s.set(1);
+        assert_eq!(runs.get(), 1);
+    }
+
+    #[test]
+    fn scope_disposal_stops_effects() {
+        let s = signal(0);
+        let runs = Rc::new(Cell::new(0));
+        let (scope, _) = create_scope(|| {
+            let runs = runs.clone();
+            effect(move || {
+                s.get();
+                runs.set(runs.get() + 1);
+            });
+        });
+        assert_eq!(runs.get(), 1);
+        s.set(1);
+        assert_eq!(runs.get(), 2);
+        dispose_scope(scope);
+        s.set(2);
+        assert_eq!(runs.get(), 2);
+    }
+
+    #[test]
+    fn scope_disposal_drops_signals_and_runs_cleanups() {
+        let cleaned = Rc::new(Cell::new(false));
+        let (scope, inner) = create_scope(|| {
+            let cleaned = cleaned.clone();
+            on_cleanup(move || cleaned.set(true));
+            signal(123)
+        });
+        assert_eq!(inner.try_get(), Some(123));
+        dispose_scope(scope);
+        assert!(cleaned.get());
+        assert_eq!(inner.try_get(), None);
+    }
+
+    #[test]
+    fn nested_scope_disposal() {
+        let s = signal(0);
+        let inner_runs = Rc::new(Cell::new(0));
+        let (outer, _) = create_scope(|| {
+            let inner_runs = inner_runs.clone();
+            let (_inner, _) = create_scope(move || {
+                effect(move || {
+                    s.get();
+                    inner_runs.set(inner_runs.get() + 1);
+                });
+            });
+        });
+        s.set(1);
+        assert_eq!(inner_runs.get(), 2);
+        dispose_scope(outer); // disposes inner transitively
+        s.set(2);
+        assert_eq!(inner_runs.get(), 2);
+    }
+
+    #[test]
+    fn write_during_flush_settles() {
+        let a = signal(0);
+        let b = signal(0);
+        {
+            effect(move || {
+                let v = a.get();
+                if b.get_untracked() != v {
+                    b.set(v);
+                }
+            });
+        }
+        let seen = Rc::new(Cell::new(0));
+        {
+            let seen = seen.clone();
+            effect(move || seen.set(b.get()));
+        }
+        a.set(5);
+        assert_eq!(seen.get(), 5);
+    }
+
+    #[test]
+    fn cleanup_disposing_ancestor_keeps_later_cleanups_safe() {
+        // B's first cleanup disposes ancestor A; B's second cleanup must
+        // still be able to read B-owned state (re-entrant dispose skips
+        // scopes the outer call already owns).
+        let seen = Rc::new(Cell::new(0));
+        let (a, (b, sig)) = create_scope(|| create_scope(|| signal(7)));
+        let seen2 = seen.clone();
+        run_in_scope(b, || {
+            on_cleanup(move || dispose_scope(a));
+            on_cleanup(move || seen2.set(sig.get_untracked()));
+        });
+        dispose_scope(b);
+        assert_eq!(seen.get(), 7, "second cleanup lost its signal");
+        assert_eq!(sig.try_get(), None, "signal must be gone afterwards");
+    }
+
+    #[test]
+    fn cleanup_disposing_own_scope_is_a_no_op() {
+        let seen = Rc::new(Cell::new(0));
+        let (b, sig) = create_scope(|| signal(9));
+        let seen2 = seen.clone();
+        run_in_scope(b, || {
+            on_cleanup(move || dispose_scope(b));
+            on_cleanup(move || seen2.set(sig.get_untracked()));
+        });
+        dispose_scope(b);
+        assert_eq!(seen.get(), 9);
+        assert_eq!(sig.try_get(), None);
+    }
+
+    #[test]
+    fn set_untracked_does_not_notify() {
+        let s = signal(0);
+        let runs = Rc::new(Cell::new(0));
+        {
+            let runs = runs.clone();
+            effect(move || {
+                s.get();
+                runs.set(runs.get() + 1);
+            });
+        }
+        s.set_untracked(9);
+        assert_eq!(runs.get(), 1);
+        assert_eq!(s.get_untracked(), 9);
+    }
+}

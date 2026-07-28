@@ -1,0 +1,380 @@
+//! Headless backend: applies the mutation protocol to an in-memory widget
+//! tree. Two uses:
+//!
+//! * [`HeadlessUi`] — a test driver. Build an [`App`], simulate clicks,
+//!   typing, toggles, and resizes, and assert on the resulting widgets.
+//!   It also *validates the protocol contract* (frames after creates,
+//!   leaf-first destroys, no unknown ids), so core bugs fail loudly in
+//!   tests before they ever reach a native backend.
+//! * [`HeadlessBackend`] — a [`Backend`] impl that initializes the UI and
+//!   exits. Used by `alu run --headless` as a cross-platform smoke test.
+
+use crate::app::App;
+use crate::backend::Backend;
+use crate::error::AluError;
+use crate::protocol::{
+    Event, HeuristicMeasurer, Mutation, NativeParent, Prop, Rect, TextAlign, WidgetId, WidgetKind,
+    WindowId,
+};
+use crate::runtime::UiCore;
+use std::collections::HashMap;
+
+/// In-memory stand-in for a native widget.
+#[derive(Debug)]
+pub struct FakeWidget {
+    pub kind: WidgetKind,
+    pub parent: NativeParent,
+    pub frame: Rect,
+    pub has_frame: bool,
+    pub text: String,
+    pub placeholder: String,
+    pub checked: bool,
+    pub value: f64,
+    pub min: f64,
+    pub max: f64,
+    pub enabled: bool,
+    pub font_size: Option<f32>,
+    pub bold: bool,
+    pub wrap: bool,
+    pub align: TextAlign,
+    pub scroll_content: Option<(f32, f32)>,
+    /// Creation order, for stable iteration in assertions.
+    pub order: u64,
+}
+
+#[derive(Debug)]
+pub struct FakeWindow {
+    pub title: String,
+    pub width: f32,
+    pub height: f32,
+    pub open: bool,
+}
+
+/// Test driver: owns a [`UiCore`] plus the fake native tree.
+pub struct HeadlessUi {
+    core: UiCore,
+    pub widgets: HashMap<WidgetId, FakeWidget>,
+    pub windows: HashMap<WindowId, FakeWindow>,
+    order: u64,
+    quit: bool,
+}
+
+impl HeadlessUi {
+    pub fn new(app: App) -> Self {
+        let core = UiCore::new(app);
+        core.set_measurer(HeuristicMeasurer);
+        let mut ui = HeadlessUi {
+            core,
+            widgets: HashMap::new(),
+            windows: HashMap::new(),
+            order: 0,
+            quit: false,
+        };
+        let batch = ui.core.init();
+        ui.apply(batch);
+        ui
+    }
+
+    /// Apply a mutation batch, validating protocol invariants.
+    fn apply(&mut self, batch: Vec<Mutation>) {
+        let mut created: Vec<WidgetId> = Vec::new();
+        for m in batch {
+            match m {
+                Mutation::CreateWindow {
+                    window,
+                    title,
+                    width,
+                    height,
+                    ..
+                } => {
+                    assert!(
+                        !self.windows.contains_key(&window),
+                        "window {window:?} created twice"
+                    );
+                    self.windows.insert(
+                        window,
+                        FakeWindow {
+                            title,
+                            width,
+                            height,
+                            open: true,
+                        },
+                    );
+                }
+                Mutation::SetWindowTitle { window, title } => {
+                    self.windows
+                        .get_mut(&window)
+                        .unwrap_or_else(|| panic!("SetWindowTitle for unknown {window:?}"))
+                        .title = title;
+                }
+                Mutation::Create {
+                    id,
+                    kind,
+                    parent,
+                    props,
+                } => {
+                    assert!(!self.widgets.contains_key(&id), "widget {id} created twice");
+                    match parent {
+                        NativeParent::Window(w) => {
+                            assert!(
+                                self.windows.contains_key(&w),
+                                "widget {id} created in unknown window {w:?}"
+                            );
+                        }
+                        NativeParent::ScrollContent(s) => {
+                            let sw = self.widgets.get(&s).unwrap_or_else(|| {
+                                panic!("widget {id} created in unknown scroll {s}")
+                            });
+                            assert_eq!(sw.kind, WidgetKind::Scroll, "parent of {id} not a Scroll");
+                        }
+                    }
+                    self.order += 1;
+                    let mut w = FakeWidget {
+                        kind,
+                        parent,
+                        frame: Rect::default(),
+                        has_frame: false,
+                        text: String::new(),
+                        placeholder: String::new(),
+                        checked: false,
+                        value: 0.0,
+                        min: 0.0,
+                        max: 1.0,
+                        enabled: true,
+                        font_size: None,
+                        bold: false,
+                        wrap: false,
+                        align: TextAlign::Start,
+                        scroll_content: None,
+                        order: self.order,
+                    };
+                    for p in props {
+                        apply_prop(&mut w, p);
+                    }
+                    self.widgets.insert(id, w);
+                    created.push(id);
+                }
+                Mutation::SetProp { id, prop } => {
+                    let w = self
+                        .widgets
+                        .get_mut(&id)
+                        .unwrap_or_else(|| panic!("SetProp for unknown widget {id}"));
+                    apply_prop(w, prop);
+                }
+                Mutation::SetFrame { id, frame } => {
+                    let w = self
+                        .widgets
+                        .get_mut(&id)
+                        .unwrap_or_else(|| panic!("SetFrame for unknown widget {id}"));
+                    w.frame = frame;
+                    w.has_frame = true;
+                }
+                Mutation::SetScrollContentSize { id, width, height } => {
+                    let w = self
+                        .widgets
+                        .get_mut(&id)
+                        .unwrap_or_else(|| panic!("SetScrollContentSize for unknown widget {id}"));
+                    assert_eq!(w.kind, WidgetKind::Scroll);
+                    w.scroll_content = Some((width, height));
+                }
+                Mutation::Destroy { id } => {
+                    // Leaf-first contract: nothing may still live inside it.
+                    let inside: Vec<WidgetId> = self
+                        .widgets
+                        .iter()
+                        .filter(|(_, w)| w.parent == NativeParent::ScrollContent(id))
+                        .map(|(id, _)| *id)
+                        .collect();
+                    assert!(
+                        inside.is_empty(),
+                        "Destroy {id} while children {inside:?} still exist"
+                    );
+                    assert!(
+                        self.widgets.remove(&id).is_some(),
+                        "Destroy for unknown widget {id}"
+                    );
+                }
+                Mutation::CloseWindow { window } => {
+                    self.windows
+                        .get_mut(&window)
+                        .unwrap_or_else(|| panic!("CloseWindow for unknown {window:?}"))
+                        .open = false;
+                }
+                Mutation::Quit => {
+                    self.quit = true;
+                }
+            }
+        }
+        // Contract: every Create is followed by a SetFrame in the same batch.
+        for id in created {
+            if let Some(w) = self.widgets.get(&id) {
+                assert!(
+                    w.has_frame,
+                    "widget {id} created without a SetFrame in the same batch"
+                );
+            }
+        }
+    }
+
+    fn event(&mut self, event: Event) {
+        let batch = self.core.handle_event(event);
+        self.apply(batch);
+    }
+
+    // ---- queries -------------------------------------------------------
+
+    /// Find a widget by its visible text (labels, buttons, checkboxes).
+    pub fn find_by_text(&self, text: &str) -> Option<WidgetId> {
+        let mut hits: Vec<(&WidgetId, &FakeWidget)> = self
+            .widgets
+            .iter()
+            .filter(|(_, w)| w.text == text)
+            .collect();
+        hits.sort_by_key(|(_, w)| w.order);
+        hits.first().map(|(id, _)| **id)
+    }
+
+    pub fn has_text(&self, text: &str) -> bool {
+        self.find_by_text(text).is_some()
+    }
+
+    /// All widget texts, in creation order. Handy for list assertions.
+    pub fn texts(&self) -> Vec<String> {
+        let mut all: Vec<&FakeWidget> = self.widgets.values().collect();
+        all.sort_by_key(|w| w.order);
+        all.iter()
+            .filter(|w| !w.text.is_empty())
+            .map(|w| w.text.clone())
+            .collect()
+    }
+
+    pub fn widget(&self, id: WidgetId) -> &FakeWidget {
+        &self.widgets[&id]
+    }
+
+    /// The single widget of `kind`; panics if zero or several exist.
+    pub fn only(&self, kind: WidgetKind) -> WidgetId {
+        let mut hits: Vec<WidgetId> = self
+            .widgets
+            .iter()
+            .filter(|(_, w)| w.kind == kind)
+            .map(|(id, _)| *id)
+            .collect();
+        assert_eq!(hits.len(), 1, "expected exactly one {kind:?}");
+        hits.pop().unwrap()
+    }
+
+    pub fn is_quit(&self) -> bool {
+        self.quit
+    }
+
+    // ---- interactions --------------------------------------------------
+
+    /// Click the button with the given label.
+    pub fn click(&mut self, label: &str) {
+        let id = self
+            .find_by_text(label)
+            .unwrap_or_else(|| panic!("no widget with text {label:?}"));
+        assert_eq!(self.widgets[&id].kind, WidgetKind::Button);
+        self.event(Event::Clicked { id });
+    }
+
+    pub fn click_id(&mut self, id: WidgetId) {
+        self.event(Event::Clicked { id });
+    }
+
+    /// Simulate the user replacing a text input's contents.
+    pub fn type_text(&mut self, id: WidgetId, text: &str) {
+        let w = self.widgets.get_mut(&id).expect("unknown input");
+        assert_eq!(w.kind, WidgetKind::TextInput);
+        w.text = text.to_string();
+        self.event(Event::TextChanged {
+            id,
+            text: text.to_string(),
+        });
+    }
+
+    pub fn submit(&mut self, id: WidgetId) {
+        self.event(Event::Submitted { id });
+    }
+
+    /// Toggle the checkbox with the given label.
+    pub fn toggle(&mut self, label: &str) {
+        let id = self
+            .find_by_text(label)
+            .unwrap_or_else(|| panic!("no widget with text {label:?}"));
+        let w = self.widgets.get_mut(&id).expect("unknown checkbox");
+        assert_eq!(w.kind, WidgetKind::Checkbox);
+        w.checked = !w.checked;
+        let value = w.checked;
+        self.event(Event::Toggled { id, value });
+    }
+
+    pub fn set_slider(&mut self, id: WidgetId, value: f64) {
+        let w = self.widgets.get_mut(&id).expect("unknown slider");
+        assert_eq!(w.kind, WidgetKind::Slider);
+        w.value = value;
+        self.event(Event::ValueChanged { id, value });
+    }
+
+    pub fn resize(&mut self, window: WindowId, width: f32, height: f32) {
+        if let Some(w) = self.windows.get_mut(&window) {
+            w.width = width;
+            w.height = height;
+        }
+        self.event(Event::WindowResized {
+            window,
+            width,
+            height,
+        });
+    }
+
+    pub fn request_close(&mut self, window: WindowId) {
+        self.event(Event::WindowCloseRequested { window });
+    }
+}
+
+fn apply_prop(w: &mut FakeWidget, prop: Prop) {
+    match prop {
+        Prop::Text(t) => {
+            // Controlled-input contract: equal text must not disturb state.
+            // The fake tracks it plainly; native backends guard the caret.
+            w.text = t;
+        }
+        Prop::Placeholder(p) => w.placeholder = p,
+        Prop::Checked(c) => w.checked = c,
+        Prop::Value(v) => w.value = v,
+        Prop::Range { min, max } => {
+            w.min = min;
+            w.max = max;
+        }
+        Prop::Enabled(e) => w.enabled = e,
+        Prop::FontSize(s) => w.font_size = Some(s),
+        Prop::Bold(b) => w.bold = b,
+        Prop::TextColor(_) => {}
+        Prop::Wrap(wr) => w.wrap = wr,
+        Prop::Align(a) => w.align = a,
+    }
+}
+
+/// Backend that builds the UI and immediately quits. For smoke-testing app
+/// startup (including TypeScript apps) on any platform, CI included.
+pub struct HeadlessBackend;
+
+impl Backend for HeadlessBackend {
+    fn run(self, core: UiCore) -> Result<(), AluError> {
+        core.set_measurer(HeuristicMeasurer);
+        let batch = core.init();
+        // Reuse the validating applier so contract violations fail even in
+        // smoke mode.
+        let mut ui = HeadlessUi {
+            core,
+            widgets: HashMap::new(),
+            windows: HashMap::new(),
+            order: 0,
+            quit: false,
+        };
+        ui.apply(batch);
+        Ok(())
+    }
+}
