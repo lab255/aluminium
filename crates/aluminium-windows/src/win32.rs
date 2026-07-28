@@ -1,0 +1,1905 @@
+//! The real Win32 implementation. Windows-only (`windows` crate is
+//! target-gated in Cargo.toml).
+//!
+//! Structure:
+//!
+//! * [`run`] — entry point: DPI awareness, common controls, window classes,
+//!   text measurer, initial batch, show, message loop.
+//! * `Shared` — the controller state. One `Rc<Shared>` is owned by `run`;
+//!   every top-level window and every `Scroll` container holds another
+//!   strong reference in its `GWLP_USERDATA` (stashed during `WM_NCCREATE`
+//!   from `CREATESTRUCTW.lpCreateParams`, released in `WM_NCDESTROY`), and
+//!   every `EDIT` subclass holds one in its `dwRefData`.
+//! * Batch application (`apply_batch` and friends) — translates
+//!   [`Mutation`]s to Win32 calls.
+//! * Event dispatch (`dispatch_event`/`pump`) — serializes
+//!   [`UiCore::handle_event`] calls: events raised re-entrantly while a
+//!   batch is being applied are queued and delivered afterwards, so the
+//!   core is never re-entered.
+//!
+//! All protocol geometry is logical points; conversion to pixels happens
+//! here, at the owning top-level window's current DPI (`dpi / 96`).
+
+use std::cell::{Cell, RefCell};
+use std::collections::{HashMap, VecDeque};
+use std::ffi::c_void;
+use std::rc::Rc;
+
+use aluminium_core::protocol::{
+    Event, Mutation, NativeParent, Prop, Rect, Rgba, Size, TextAlign, TextMeasurer, TextStyle,
+    WidgetId, WidgetKind, WindowId,
+};
+use aluminium_core::style::DEFAULT_FONT_SIZE;
+use aluminium_core::{AluError, UiCore};
+
+use windows::core::{w, PCWSTR};
+use windows::Win32::Foundation::{
+    GetLastError, COLORREF, ERROR_CLASS_ALREADY_EXISTS, HINSTANCE, HWND, LPARAM, LRESULT, POINT,
+    RECT, WPARAM,
+};
+use windows::Win32::Graphics::Gdi::{
+    CreateCompatibleDC, CreateFontW, DeleteDC, DeleteObject, DrawTextW, GetSysColorBrush,
+    GetTextMetricsW, InvalidateRect, SelectObject, SetBkMode, SetTextColor, UpdateWindow,
+    CLEARTYPE_QUALITY, CLIP_DEFAULT_PRECIS, COLOR_BTNFACE, DEFAULT_CHARSET, DEFAULT_PITCH,
+    DT_CALCRECT, DT_NOPREFIX, DT_WORDBREAK, FF_DONTCARE, FW_BOLD, FW_NORMAL, HBRUSH, HDC, HFONT,
+    OUT_DEFAULT_PRECIS, TEXTMETRICW, TRANSPARENT,
+};
+use windows::Win32::System::LibraryLoader::GetModuleHandleW;
+use windows::Win32::System::SystemServices::{
+    SS_CENTER, SS_LEFT, SS_LEFTNOWORDWRAP, SS_NOPREFIX, SS_RIGHT,
+};
+use windows::Win32::UI::Controls::{
+    InitCommonControlsEx, SetScrollInfo, BST_CHECKED, BST_UNCHECKED, EM_SETCUEBANNER,
+    ICC_BAR_CLASSES, ICC_STANDARD_CLASSES, INITCOMMONCONTROLSEX, TBM_SETPOS, TBM_SETRANGEMAX,
+    TBM_SETRANGEMIN, TBS_HORZ, TRACKBAR_CLASSW, WC_BUTTON, WC_EDIT, WC_STATIC,
+};
+use windows::Win32::UI::HiDpi::{
+    AdjustWindowRectExForDpi, GetDpiForSystem, GetDpiForWindow, GetSystemMetricsForDpi,
+    SetProcessDpiAwarenessContext, DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2,
+};
+use windows::Win32::UI::Input::KeyboardAndMouse::{EnableWindow, VK_RETURN};
+use windows::Win32::UI::Shell::{DefSubclassProc, RemoveWindowSubclass, SetWindowSubclass};
+use windows::Win32::UI::WindowsAndMessaging::{
+    CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, GetAncestor, GetClientRect,
+    GetMessageW, GetScrollInfo, GetWindowLongPtrW, GetWindowRect, GetWindowTextLengthW,
+    GetWindowTextW, LoadCursorW, MoveWindow, PostQuitMessage, RegisterClassW, ScrollWindowEx,
+    SendMessageW, SetWindowLongPtrW, SetWindowPos, SetWindowTextW, ShowWindow,
+    SystemParametersInfoW, TranslateMessage, WindowFromPoint, BM_GETCHECK, BM_SETCHECK, BN_CLICKED,
+    BS_AUTOCHECKBOX, BS_PUSHBUTTON, CREATESTRUCTW, CS_HREDRAW, CS_VREDRAW, CW_USEDEFAULT,
+    EN_CHANGE, ES_AUTOHSCROLL, GA_ROOT, GWLP_USERDATA, GWL_STYLE, IDC_ARROW, MINMAXINFO, MSG,
+    NONCLIENTMETRICSW, SB_BOTTOM, SB_LINEDOWN, SB_LINEUP, SB_PAGEDOWN, SB_PAGEUP, SB_THUMBPOSITION,
+    SB_THUMBTRACK, SB_TOP, SB_VERT, SCROLLBAR_COMMAND, SCROLLINFO, SIF_PAGE, SIF_POS, SIF_RANGE,
+    SIF_TRACKPOS, SIZE_MINIMIZED, SM_CXVSCROLL, SPI_GETNONCLIENTMETRICS, SWP_NOACTIVATE,
+    SWP_NOMOVE, SWP_NOZORDER, SW_ERASE, SW_INVALIDATE, SW_SCROLLCHILDREN, SW_SHOW,
+    SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS, WHEEL_DELTA, WINDOW_EX_STYLE, WINDOW_STYLE, WM_CHAR,
+    WM_CLOSE, WM_COMMAND, WM_CTLCOLORSTATIC, WM_DPICHANGED, WM_GETMINMAXINFO, WM_HSCROLL,
+    WM_KEYDOWN, WM_MOUSEWHEEL, WM_NCCREATE, WM_NCDESTROY, WM_SETFONT, WM_SIZE, WM_USER, WM_VSCROLL,
+    WNDCLASSW, WS_BORDER, WS_CHILD, WS_CLIPCHILDREN, WS_OVERLAPPEDWINDOW, WS_TABSTOP, WS_VISIBLE,
+    WS_VSCROLL,
+};
+
+/// Class name for top-level Aluminium windows.
+const ALU_WINDOW_CLASS: PCWSTR = w!("AluminiumWindow");
+/// Class name for `Scroll` container child windows.
+const ALU_SCROLL_CLASS: PCWSTR = w!("AluminiumScroll");
+
+/// `TBM_GETPOS` is absent from the Win32 metadata (its value collides with
+/// `WM_USER`); per CommCtrl.h it is `WM_USER + 0`.
+const TBM_GETPOS: u32 = WM_USER;
+
+/// Slider `f64` values are mapped linearly onto this many trackbar ticks.
+const SLIDER_TICKS: f64 = 1000.0;
+
+/// One "line" of arrow/wheel scrolling, in logical points.
+const SCROLL_LINE_PT: f32 = 20.0;
+
+/// Wheel notches scroll this many lines.
+const WHEEL_LINES: i32 = 3;
+
+// ---------------------------------------------------------------------------
+// Small helpers
+// ---------------------------------------------------------------------------
+
+/// UTF-16 encode with a NUL terminator.
+fn wide(s: &str) -> Vec<u16> {
+    s.encode_utf16().chain(std::iter::once(0)).collect()
+}
+
+/// Map key for an HWND.
+fn key(hwnd: HWND) -> isize {
+    hwnd.0 as isize
+}
+
+fn loword_w(w: WPARAM) -> u32 {
+    (w.0 & 0xFFFF) as u32
+}
+
+fn hiword_w(w: WPARAM) -> u32 {
+    ((w.0 >> 16) & 0xFFFF) as u32
+}
+
+/// Unsigned low/high words of an LPARAM (client sizes).
+fn loword_l(l: LPARAM) -> i32 {
+    (l.0 & 0xFFFF) as u16 as i32
+}
+
+fn hiword_l(l: LPARAM) -> i32 {
+    ((l.0 >> 16) & 0xFFFF) as u16 as i32
+}
+
+/// Signed low/high words of an LPARAM (screen coordinates).
+fn signed_x(l: LPARAM) -> i32 {
+    (l.0 & 0xFFFF) as u16 as i16 as i32
+}
+
+fn signed_y(l: LPARAM) -> i32 {
+    ((l.0 >> 16) & 0xFFFF) as u16 as i16 as i32
+}
+
+/// Signed wheel delta from a `WM_MOUSEWHEEL` WPARAM.
+fn wheel_delta(w: WPARAM) -> i32 {
+    ((w.0 >> 16) & 0xFFFF) as u16 as i16 as i32
+}
+
+/// Logical points -> device pixels at `dpi`.
+fn to_px(v: f32, dpi: u32) -> i32 {
+    (v * dpi as f32 / 96.0).round() as i32
+}
+
+/// Device pixels at `dpi` -> logical points.
+fn to_pt(px: i32, dpi: u32) -> f32 {
+    px as f32 * 96.0 / dpi.max(1) as f32
+}
+
+fn colorref(c: Rgba) -> COLORREF {
+    COLORREF(c.r as u32 | (c.g as u32) << 8 | (c.b as u32) << 16)
+}
+
+/// `STATIC` style bits for a label's alignment/wrap combination. `SS_LEFT`
+/// wraps by default; only left-aligned text has a no-wrap variant.
+fn static_style_bits(align: TextAlign, wrap: bool) -> u32 {
+    let align_bits = match align {
+        TextAlign::Start => {
+            if wrap {
+                SS_LEFT.0
+            } else {
+                SS_LEFTNOWORDWRAP.0
+            }
+        }
+        TextAlign::Center => SS_CENTER.0,
+        TextAlign::End => SS_RIGHT.0,
+    };
+    align_bits | SS_NOPREFIX.0
+}
+
+// ---------------------------------------------------------------------------
+// Controller state
+// ---------------------------------------------------------------------------
+
+/// Per-window bookkeeping.
+struct WindowData {
+    hwnd: HWND,
+    /// Minimum content size, logical points (enforced in WM_GETMINMAXINFO).
+    min_width: f32,
+    min_height: f32,
+    /// The window's current DPI (updated on WM_DPICHANGED).
+    dpi: u32,
+}
+
+/// Extra bookkeeping for `Scroll` widgets.
+struct ScrollData {
+    /// Current vertical scroll offset in device pixels.
+    offset_px: i32,
+    /// Scrollable content extent, logical points.
+    content: Size,
+}
+
+/// Per-widget bookkeeping. Frames are kept in logical points so they can be
+/// re-converted when the DPI changes.
+struct WidgetData {
+    hwnd: HWND,
+    kind: WidgetKind,
+    parent: NativeParent,
+    /// Owning top-level window (DPI source), even for scroll children.
+    window: WindowId,
+    frame: Rect,
+    font_size: f32,
+    bold: bool,
+    color: Option<Rgba>,
+    align: TextAlign,
+    wrap: bool,
+    /// Slider range/value (protocol units).
+    min: f64,
+    max: f64,
+    value: f64,
+    scroll: Option<ScrollData>,
+}
+
+/// Mutable maps behind the shared controller.
+struct State {
+    windows: HashMap<u32, WindowData>,
+    /// HWND -> WindowId reverse lookup.
+    window_ids: HashMap<isize, WindowId>,
+    widgets: HashMap<u64, WidgetData>,
+    /// HWND -> WidgetId reverse lookup.
+    widget_ids: HashMap<isize, WidgetId>,
+    /// Control fonts cached by (size bits, bold, dpi).
+    fonts: HashMap<(u32, bool, u32), HFONT>,
+    /// UI font face name (NUL-terminated, from NONCLIENTMETRICSW).
+    face: [u16; 32],
+}
+
+impl Drop for State {
+    fn drop(&mut self) {
+        for font in self.fonts.values() {
+            if !font.0.is_null() {
+                // SAFETY: cache-owned fonts; any control that used them is
+                // already destroyed by the time the state drops.
+                unsafe {
+                    let _ = DeleteObject((*font).into());
+                }
+            }
+        }
+    }
+}
+
+/// State shared between `run` and the window procedures.
+///
+/// `run` owns one strong `Rc`; each top-level window and `Scroll` container
+/// stashes another in `GWLP_USERDATA`, and each `EDIT` subclass holds one in
+/// its `dwRefData`. Everything runs on the one UI thread.
+struct Shared {
+    core: UiCore,
+    hinstance: HINSTANCE,
+    state: RefCell<State>,
+    /// Non-zero while a programmatic `SetWindowTextW` is in flight, so the
+    /// synchronous `EN_CHANGE` echo is not reported back to the core.
+    suppress: Cell<u32>,
+    /// True while an event is being handled / a batch applied; events raised
+    /// re-entrantly during that time are queued in `pending`.
+    dispatching: Cell<bool>,
+    pending: RefCell<VecDeque<Event>>,
+    /// Windows created by the batch currently being applied. They are
+    /// created hidden and shown only after the whole batch (including their
+    /// first layout) has been applied — for every batch, not just `init`.
+    pending_show: RefCell<Vec<WindowId>>,
+    quit: Cell<bool>,
+    /// First fatal error hit inside the message loop; returned by `run`.
+    error: RefCell<Option<AluError>>,
+}
+
+// ---------------------------------------------------------------------------
+// Entry point
+// ---------------------------------------------------------------------------
+
+/// Drive `core` with the Win32 event loop until the core sends `Quit`.
+pub fn run(core: UiCore) -> Result<(), AluError> {
+    // Per-monitor DPI awareness must be set before any window is created.
+    // It fails when awareness was already set (e.g. via manifest) — fine.
+    // SAFETY: process-level flag, no pointers involved.
+    unsafe {
+        let _ = SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
+    }
+
+    let icc = INITCOMMONCONTROLSEX {
+        dwSize: std::mem::size_of::<INITCOMMONCONTROLSEX>() as u32,
+        dwICC: ICC_BAR_CLASSES | ICC_STANDARD_CLASSES,
+    };
+    // SAFETY: icc is fully initialized and outlives the call. On failure the
+    // classic control classes remain; any real problem surfaces at control
+    // creation, which is checked.
+    unsafe {
+        let _ = InitCommonControlsEx(&icc);
+    }
+
+    // SAFETY: NULL module name = handle of the current executable.
+    let module = unsafe { GetModuleHandleW(None) }
+        .map_err(|e| AluError::Backend(format!("GetModuleHandleW failed: {e}")))?;
+    let hinstance = HINSTANCE::from(module);
+    register_classes(hinstance)?;
+
+    let face = message_font_face();
+    core.set_measurer(Win32Measurer::new(face)?);
+
+    let shared = Rc::new(Shared {
+        core: core.clone(),
+        hinstance,
+        state: RefCell::new(State {
+            windows: HashMap::new(),
+            window_ids: HashMap::new(),
+            widgets: HashMap::new(),
+            widget_ids: HashMap::new(),
+            fonts: HashMap::new(),
+            face,
+        }),
+        suppress: Cell::new(0),
+        dispatching: Cell::new(false),
+        pending: RefCell::new(VecDeque::new()),
+        pending_show: RefCell::new(Vec::new()),
+        quit: Cell::new(false),
+        error: RefCell::new(None),
+    });
+
+    // Initial batch; `show_created_windows` reveals the windows only after
+    // the whole batch (including the first layout) has been applied.
+    shared.dispatching.set(true);
+    let init_result = apply_batch(&shared, shared.core.init());
+    shared.dispatching.set(false);
+    init_result?;
+    show_created_windows(&shared);
+
+    let mut msg = MSG::default();
+    while !shared.quit.get() {
+        if let Some(err) = shared.error.borrow_mut().take() {
+            return Err(err);
+        }
+        // SAFETY: msg is valid for writes; None = messages for any window on
+        // this thread.
+        let got = unsafe { GetMessageW(&mut msg, None, 0, 0) };
+        match got.0 {
+            0 => break, // WM_QUIT
+            -1 => {
+                return Err(AluError::Backend(format!(
+                    "GetMessageW failed: {}",
+                    windows::core::Error::from_thread()
+                )))
+            }
+            _ => {
+                // SAFETY: msg was filled in by GetMessageW.
+                unsafe {
+                    let _ = TranslateMessage(&msg);
+                    DispatchMessageW(&msg);
+                }
+            }
+        }
+    }
+    if let Some(err) = shared.error.borrow_mut().take() {
+        return Err(err);
+    }
+    Ok(())
+}
+
+/// Register the top-level and scroll-container window classes. Idempotent
+/// within a process.
+fn register_classes(hinstance: HINSTANCE) -> Result<(), AluError> {
+    // SAFETY: IDC_ARROW is a stock cursor resource id.
+    let cursor = unsafe { LoadCursorW(None, IDC_ARROW) }
+        .map_err(|e| AluError::Backend(format!("LoadCursorW failed: {e}")))?;
+    // The `COLOR_* + 1` convention selects a system-color class background.
+    let background = HBRUSH((COLOR_BTNFACE.0 + 1) as isize as *mut c_void);
+    let register = |name: PCWSTR,
+                    wndproc: unsafe extern "system" fn(HWND, u32, WPARAM, LPARAM) -> LRESULT|
+     -> Result<(), AluError> {
+        let wc = WNDCLASSW {
+            style: CS_HREDRAW | CS_VREDRAW,
+            lpfnWndProc: Some(wndproc),
+            hInstance: hinstance,
+            hCursor: cursor,
+            hbrBackground: background,
+            lpszClassName: name,
+            ..Default::default()
+        };
+        // SAFETY: wc is fully initialized and outlives the call.
+        if unsafe { RegisterClassW(&wc) } == 0 {
+            // SAFETY: reads the calling thread's last-error slot.
+            if unsafe { GetLastError() } != ERROR_CLASS_ALREADY_EXISTS {
+                return Err(AluError::Backend(format!(
+                    "RegisterClassW failed: {}",
+                    windows::core::Error::from_thread()
+                )));
+            }
+        }
+        Ok(())
+    };
+    register(ALU_WINDOW_CLASS, window_proc)?;
+    register(ALU_SCROLL_CLASS, scroll_proc)?;
+    Ok(())
+}
+
+/// The face name of the system message font (`lfMessageFont`), used for all
+/// controls and for text measurement.
+fn message_font_face() -> [u16; 32] {
+    let mut ncm = NONCLIENTMETRICSW {
+        cbSize: std::mem::size_of::<NONCLIENTMETRICSW>() as u32,
+        ..Default::default()
+    };
+    // SAFETY: ncm.cbSize is set and ncm is valid for writes of its own size.
+    let ok = unsafe {
+        SystemParametersInfoW(
+            SPI_GETNONCLIENTMETRICS,
+            ncm.cbSize,
+            Some(&mut ncm as *mut NONCLIENTMETRICSW as *mut c_void),
+            SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS(0),
+        )
+    };
+    match ok {
+        Ok(()) => ncm.lfMessageFont.lfFaceName,
+        Err(_) => {
+            // Extremely unlikely; fall back to the stock Windows UI font.
+            let mut face = [0u16; 32];
+            for (slot, unit) in face.iter_mut().zip("Segoe UI".encode_utf16()) {
+                *slot = unit;
+            }
+            face
+        }
+    }
+}
+
+/// Create a GDI font of the UI face at `size_pt` points for `dpi`.
+fn create_font(face: &[u16; 32], size_pt: f32, bold: bool, dpi: u32) -> HFONT {
+    // Negative lfHeight selects by character (em) height: -pt * dpi / 72.
+    let height = -((size_pt * dpi as f32 / 72.0).round() as i32);
+    let weight = if bold {
+        FW_BOLD.0 as i32
+    } else {
+        FW_NORMAL.0 as i32
+    };
+    // SAFETY: face is a NUL-terminated buffer that outlives the call.
+    unsafe {
+        CreateFontW(
+            height,
+            0,
+            0,
+            0,
+            weight,
+            0,
+            0,
+            0,
+            DEFAULT_CHARSET,
+            OUT_DEFAULT_PRECIS,
+            CLIP_DEFAULT_PRECIS,
+            CLEARTYPE_QUALITY,
+            (DEFAULT_PITCH.0 | FF_DONTCARE.0) as u32,
+            PCWSTR(face.as_ptr()),
+        )
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Text measurement
+// ---------------------------------------------------------------------------
+
+/// Measures text with `DrawTextW(DT_CALCRECT)` against a memory DC. Fonts
+/// are created at 96 dpi, so measured pixels are logical points directly.
+struct Win32Measurer {
+    hdc: HDC,
+    face: [u16; 32],
+    /// (size bits, bold) -> (font, line height in points).
+    fonts: RefCell<HashMap<(u32, bool), (HFONT, f32)>>,
+}
+
+impl Win32Measurer {
+    fn new(face: [u16; 32]) -> Result<Self, AluError> {
+        // SAFETY: None = a memory DC compatible with the screen.
+        let hdc = unsafe { CreateCompatibleDC(None) };
+        if hdc.0.is_null() {
+            return Err(AluError::Backend("CreateCompatibleDC failed".into()));
+        }
+        Ok(Self {
+            hdc,
+            face,
+            fonts: RefCell::new(HashMap::new()),
+        })
+    }
+
+    /// Cached (font, line height) for a text style, at the 96-dpi reference.
+    fn font(&self, style: &TextStyle) -> (HFONT, f32) {
+        let cache_key = (style.size.to_bits(), style.bold);
+        if let Some(entry) = self.fonts.borrow().get(&cache_key) {
+            return *entry;
+        }
+        let font = create_font(&self.face, style.size, style.bold, 96);
+        let mut tm = TEXTMETRICW::default();
+        // SAFETY: hdc is a live memory DC; the previous font is restored so
+        // the cached font is never left selected (it must stay deletable).
+        let line_h = unsafe {
+            let prev = if font.0.is_null() {
+                None
+            } else {
+                Some(SelectObject(self.hdc, font.into()))
+            };
+            let ok = GetTextMetricsW(self.hdc, &mut tm);
+            if let Some(prev) = prev {
+                SelectObject(self.hdc, prev);
+            }
+            if ok.as_bool() {
+                tm.tmHeight as f32
+            } else {
+                (style.size * 1.4).ceil()
+            }
+        };
+        self.fonts.borrow_mut().insert(cache_key, (font, line_h));
+        (font, line_h)
+    }
+}
+
+impl TextMeasurer for Win32Measurer {
+    fn measure(&self, text: &str, style: &TextStyle, max_width: Option<f32>) -> Size {
+        let (font, line_h) = self.font(style);
+        if text.is_empty() {
+            return Size::new(0.0, line_h);
+        }
+        let mut buf: Vec<u16> = text.encode_utf16().collect();
+        let mut rect = RECT {
+            left: 0,
+            top: 0,
+            right: max_width.map_or(0, |w| w.ceil() as i32),
+            bottom: 0,
+        };
+        let format = if max_width.is_some() {
+            DT_CALCRECT | DT_NOPREFIX | DT_WORDBREAK
+        } else {
+            DT_CALCRECT | DT_NOPREFIX
+        };
+        // SAFETY: hdc is a live memory DC; buf and rect outlive the call;
+        // the previous font is restored after measuring.
+        let ok = unsafe {
+            let prev = if font.0.is_null() {
+                None
+            } else {
+                Some(SelectObject(self.hdc, font.into()))
+            };
+            let res = DrawTextW(self.hdc, &mut buf, &mut rect, format);
+            if let Some(prev) = prev {
+                SelectObject(self.hdc, prev);
+            }
+            res != 0
+        };
+        if !ok {
+            return Size::new(0.0, line_h);
+        }
+        Size::new(
+            (rect.right - rect.left) as f32,
+            ((rect.bottom - rect.top) as f32).max(line_h),
+        )
+    }
+
+    fn scrollbar_inset(&self) -> f32 {
+        // Classic Win32 scrollbars live in the scroll window's non-client
+        // area and steal client width. The core reserves this gutter during
+        // layout (taffy `scrollbar_width`), so frames arrive pre-shrunk and
+        // the backend must not compensate again. 96-dpi metrics are logical
+        // points directly, matching the measurer's 96-dpi reference.
+        // SAFETY: plain metric query, no pointers involved.
+        unsafe { GetSystemMetricsForDpi(SM_CXVSCROLL, 96) as f32 }
+    }
+}
+
+impl Drop for Win32Measurer {
+    fn drop(&mut self) {
+        for (font, _) in self.fonts.borrow().values() {
+            if !font.0.is_null() {
+                // SAFETY: cache-owned fonts, never left selected in hdc.
+                unsafe {
+                    let _ = DeleteObject((*font).into());
+                }
+            }
+        }
+        // SAFETY: hdc was created by CreateCompatibleDC and is unused now.
+        unsafe {
+            let _ = DeleteDC(self.hdc);
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Event dispatch
+// ---------------------------------------------------------------------------
+
+/// Queue `event` and deliver it (plus anything else queued) unless a
+/// dispatch is already in progress, in which case the outer `pump` loop
+/// picks it up. This keeps `UiCore::handle_event` non-reentrant even when
+/// applying a batch raises synchronous window messages.
+fn dispatch_event(shared: &Rc<Shared>, event: Event) {
+    if shared.quit.get() {
+        return;
+    }
+    shared.pending.borrow_mut().push_back(event);
+    pump(shared);
+}
+
+/// Drain the pending event queue, one `handle_event` + batch at a time.
+fn pump(shared: &Rc<Shared>) {
+    if shared.dispatching.get() {
+        return;
+    }
+    shared.dispatching.set(true);
+    while !shared.quit.get() {
+        let next = shared.pending.borrow_mut().pop_front();
+        let Some(event) = next else { break };
+        let batch = shared.core.handle_event(event);
+        match apply_batch(shared, batch) {
+            Ok(()) => show_created_windows(shared),
+            Err(err) => {
+                *shared.error.borrow_mut() = Some(err);
+                shared.quit.set(true);
+                // SAFETY: posts WM_QUIT to this thread's message queue.
+                unsafe { PostQuitMessage(0) };
+            }
+        }
+    }
+    if shared.quit.get() {
+        shared.pending.borrow_mut().clear();
+    }
+    shared.dispatching.set(false);
+}
+
+// ---------------------------------------------------------------------------
+// Batch application
+// ---------------------------------------------------------------------------
+
+fn apply_batch(shared: &Rc<Shared>, batch: Vec<Mutation>) -> Result<(), AluError> {
+    for mutation in batch {
+        match mutation {
+            Mutation::CreateWindow {
+                window,
+                title,
+                width,
+                height,
+                min_width,
+                min_height,
+            } => create_window(shared, window, &title, width, height, min_width, min_height)?,
+            Mutation::SetWindowTitle { window, title } => {
+                let hwnd = shared.state.borrow().windows.get(&window.0).map(|w| w.hwnd);
+                match hwnd {
+                    Some(hwnd) => set_text(shared, hwnd, &title),
+                    None => debug_assert!(false, "SetWindowTitle for unknown {window:?}"),
+                }
+            }
+            Mutation::Create {
+                id,
+                kind,
+                parent,
+                props,
+            } => create_widget(shared, id, kind, parent, props)?,
+            Mutation::SetProp { id, prop } => apply_prop(shared, id, prop),
+            Mutation::SetFrame { id, frame } => apply_frame(shared, id, frame),
+            Mutation::SetScrollContentSize { id, width, height } => {
+                apply_scroll_content(shared, id, width, height)
+            }
+            Mutation::Destroy { id } => destroy_widget(shared, id),
+            Mutation::CloseWindow { window } => close_window(shared, window),
+            Mutation::Quit => {
+                shared.quit.set(true);
+                // SAFETY: posts WM_QUIT to this thread's message queue.
+                unsafe { PostQuitMessage(0) };
+            }
+        }
+    }
+    Ok(())
+}
+
+fn create_window(
+    shared: &Rc<Shared>,
+    id: WindowId,
+    title: &str,
+    width: f32,
+    height: f32,
+    min_width: f32,
+    min_height: f32,
+) -> Result<(), AluError> {
+    let title_w = wide(title);
+    // SAFETY: plain query.
+    let sys_dpi = unsafe { GetDpiForSystem() }.max(1);
+    // `width`/`height` are the desired *content* size; grow to the outer
+    // window size for the WS_OVERLAPPEDWINDOW frame.
+    let mut rect = RECT {
+        left: 0,
+        top: 0,
+        right: to_px(width, sys_dpi),
+        bottom: to_px(height, sys_dpi),
+    };
+    // SAFETY: rect is valid for reads/writes.
+    unsafe {
+        let _ = AdjustWindowRectExForDpi(
+            &mut rect,
+            WS_OVERLAPPEDWINDOW,
+            false,
+            WINDOW_EX_STYLE(0),
+            sys_dpi,
+        );
+    }
+    let raw = Rc::into_raw(shared.clone()) as *const c_void;
+    // SAFETY: the class is registered; title_w outlives the call; `raw` is
+    // stashed in GWLP_USERDATA during WM_NCCREATE and released in
+    // WM_NCDESTROY. If creation fails before WM_NCCREATE the Rc leaks, but
+    // we abort the run right after, so nothing dangles.
+    let created = unsafe {
+        CreateWindowExW(
+            WINDOW_EX_STYLE(0),
+            ALU_WINDOW_CLASS,
+            PCWSTR(title_w.as_ptr()),
+            WS_OVERLAPPEDWINDOW,
+            CW_USEDEFAULT,
+            CW_USEDEFAULT,
+            rect.right - rect.left,
+            rect.bottom - rect.top,
+            None,
+            None,
+            Some(shared.hinstance),
+            Some(raw),
+        )
+    };
+    let hwnd =
+        created.map_err(|e| AluError::Backend(format!("CreateWindowExW(window) failed: {e}")))?;
+
+    // The window may have landed on a monitor whose DPI differs from the
+    // system DPI; re-derive the outer size so the content area is exact.
+    // SAFETY: hwnd is live.
+    let dpi = match unsafe { GetDpiForWindow(hwnd) } {
+        0 => sys_dpi,
+        d => d,
+    };
+    if dpi != sys_dpi {
+        let mut r = RECT {
+            left: 0,
+            top: 0,
+            right: to_px(width, dpi),
+            bottom: to_px(height, dpi),
+        };
+        // SAFETY: r is valid; hwnd is live.
+        unsafe {
+            let _ = AdjustWindowRectExForDpi(
+                &mut r,
+                WS_OVERLAPPEDWINDOW,
+                false,
+                WINDOW_EX_STYLE(0),
+                dpi,
+            );
+            let _ = SetWindowPos(
+                hwnd,
+                None,
+                0,
+                0,
+                r.right - r.left,
+                r.bottom - r.top,
+                SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE,
+            );
+        }
+    }
+
+    {
+        let mut st = shared.state.borrow_mut();
+        st.windows.insert(
+            id.0,
+            WindowData {
+                hwnd,
+                min_width,
+                min_height,
+                dpi,
+            },
+        );
+        st.window_ids.insert(key(hwnd), id);
+    }
+    shared.pending_show.borrow_mut().push(id);
+    Ok(())
+}
+
+/// Show every window created by the batch that just finished applying, then
+/// report the content size the OS actually granted (contract: send
+/// WindowResized after showing; the core diffs, so an equal size is a
+/// no-op). Windows are created hidden so the first layout is already in
+/// place when they appear.
+fn show_created_windows(shared: &Rc<Shared>) {
+    if shared.quit.get() {
+        return;
+    }
+    let created: Vec<WindowId> = shared.pending_show.borrow_mut().drain(..).collect();
+    for id in created {
+        let hwnd = {
+            let st = shared.state.borrow();
+            match st.windows.get(&id.0) {
+                Some(w) => w.hwnd,
+                None => continue, // closed within its creating batch
+            }
+        };
+        // SAFETY: hwnd is a live window created by the batch.
+        unsafe {
+            let _ = ShowWindow(hwnd, SW_SHOW);
+            let _ = UpdateWindow(hwnd);
+        }
+        let mut rect = RECT::default();
+        // SAFETY: rect is valid for writes.
+        if unsafe { GetClientRect(hwnd, &mut rect) }.is_ok() {
+            let dpi = shared
+                .state
+                .borrow()
+                .windows
+                .get(&id.0)
+                .map(|w| w.dpi)
+                .unwrap_or(96);
+            dispatch_event(
+                shared,
+                Event::WindowResized {
+                    window: id,
+                    width: to_pt(rect.right - rect.left, dpi),
+                    height: to_pt(rect.bottom - rect.top, dpi),
+                },
+            );
+        }
+    }
+}
+
+fn create_widget(
+    shared: &Rc<Shared>,
+    id: WidgetId,
+    kind: WidgetKind,
+    parent: NativeParent,
+    props: Vec<Prop>,
+) -> Result<(), AluError> {
+    let resolved = {
+        let st = shared.state.borrow();
+        match parent {
+            NativeParent::Window(w) => st.windows.get(&w.0).map(|d| (d.hwnd, w)),
+            NativeParent::ScrollContent(s) => st.widgets.get(&s.0).map(|d| (d.hwnd, d.window)),
+        }
+    };
+    let Some((parent_hwnd, window)) = resolved else {
+        debug_assert!(false, "Create {id} under unknown parent {parent:?}");
+        return Ok(());
+    };
+
+    let (class, style) = match kind {
+        WidgetKind::Label => (
+            WC_STATIC,
+            WS_CHILD | WS_VISIBLE | WINDOW_STYLE(static_style_bits(TextAlign::Start, false)),
+        ),
+        WidgetKind::Button => (
+            WC_BUTTON,
+            WS_CHILD | WS_VISIBLE | WS_TABSTOP | WINDOW_STYLE(BS_PUSHBUTTON as u32),
+        ),
+        WidgetKind::TextInput => (
+            WC_EDIT,
+            WS_CHILD | WS_VISIBLE | WS_TABSTOP | WS_BORDER | WINDOW_STYLE(ES_AUTOHSCROLL as u32),
+        ),
+        WidgetKind::Checkbox => (
+            WC_BUTTON,
+            WS_CHILD | WS_VISIBLE | WS_TABSTOP | WINDOW_STYLE(BS_AUTOCHECKBOX as u32),
+        ),
+        WidgetKind::Slider => (
+            TRACKBAR_CLASSW,
+            WS_CHILD | WS_VISIBLE | WS_TABSTOP | WINDOW_STYLE(TBS_HORZ),
+        ),
+        WidgetKind::Scroll => (
+            ALU_SCROLL_CLASS,
+            WS_CHILD | WS_VISIBLE | WS_VSCROLL | WS_CLIPCHILDREN,
+        ),
+    };
+
+    // Scroll containers use our own class and need the shared state pointer
+    // (same WM_NCCREATE/WM_NCDESTROY protocol as top-level windows).
+    let create_params = if kind == WidgetKind::Scroll {
+        Some(Rc::into_raw(shared.clone()) as *const c_void)
+    } else {
+        None
+    };
+    // SAFETY: class names are registered or stock control classes;
+    // parent_hwnd is live. The frame arrives via SetFrame in the same batch,
+    // so the control starts at 0,0 with zero size.
+    let created = unsafe {
+        CreateWindowExW(
+            WINDOW_EX_STYLE(0),
+            class,
+            PCWSTR::null(),
+            style,
+            0,
+            0,
+            0,
+            0,
+            Some(parent_hwnd),
+            None,
+            Some(shared.hinstance),
+            create_params,
+        )
+    };
+    let hwnd = match created {
+        Ok(hwnd) => hwnd,
+        Err(e) => {
+            // A scroll's create-params Rc leaks if WM_NCCREATE never ran; we
+            // are about to abort the run, so nothing will dereference it.
+            return Err(AluError::Backend(format!(
+                "CreateWindowExW({kind:?}) failed: {e}"
+            )));
+        }
+    };
+
+    {
+        let mut st = shared.state.borrow_mut();
+        st.widgets.insert(
+            id.0,
+            WidgetData {
+                hwnd,
+                kind,
+                parent,
+                window,
+                frame: Rect::default(),
+                font_size: DEFAULT_FONT_SIZE,
+                bold: false,
+                color: None,
+                align: TextAlign::Start,
+                wrap: false,
+                min: 0.0,
+                max: 1.0,
+                value: 0.0,
+                scroll: (kind == WidgetKind::Scroll).then(|| ScrollData {
+                    offset_px: 0,
+                    content: Size::default(),
+                }),
+            },
+        );
+        st.widget_ids.insert(key(hwnd), id);
+    }
+
+    match kind {
+        WidgetKind::Slider => {
+            // Fixed 0..=SLIDER_TICKS tick range; f64 values map onto it.
+            // SAFETY: hwnd is a live trackbar; these messages do not raise
+            // WM_HSCROLL notifications.
+            unsafe {
+                SendMessageW(hwnd, TBM_SETRANGEMIN, Some(WPARAM(0)), Some(LPARAM(0)));
+                SendMessageW(
+                    hwnd,
+                    TBM_SETRANGEMAX,
+                    Some(WPARAM(1)),
+                    Some(LPARAM(SLIDER_TICKS as isize)),
+                );
+            }
+        }
+        WidgetKind::TextInput => {
+            // Subclass to catch Enter (VK_RETURN -> Event::Submitted).
+            let raw = Rc::into_raw(shared.clone());
+            // SAFETY: edit_proc is 'static; `raw` stays valid until the
+            // subclass releases it in WM_NCDESTROY.
+            let installed =
+                unsafe { SetWindowSubclass(hwnd, Some(edit_proc), id.0 as usize, raw as usize) };
+            if !installed.as_bool() {
+                // Subclass not installed: Enter-submit is unavailable but the
+                // control still works. Reclaim the reference.
+                // SAFETY: `raw` came from Rc::into_raw above and was not
+                // handed to the subclass.
+                unsafe { drop(Rc::from_raw(raw)) };
+            }
+        }
+        _ => {}
+    }
+
+    for prop in props {
+        apply_prop(shared, id, prop);
+    }
+    apply_font(shared, id);
+    Ok(())
+}
+
+fn apply_prop(shared: &Rc<Shared>, id: WidgetId, prop: Prop) {
+    let (hwnd, kind) = {
+        let st = shared.state.borrow();
+        match st.widgets.get(&id.0) {
+            Some(w) => (w.hwnd, w.kind),
+            None => {
+                debug_assert!(false, "SetProp for unknown widget {id}");
+                return;
+            }
+        }
+    };
+    use WidgetKind as K;
+    match prop {
+        Prop::Text(text) => match kind {
+            K::Label => set_text(shared, hwnd, &text),
+            // BUTTON-class controls always treat '&' as a mnemonic prefix
+            // (there is no SS_NOPREFIX equivalent), so double it to render
+            // literally; the measurer uses DT_NOPREFIX on the unescaped
+            // text, which matches what the control then draws.
+            K::Button | K::Checkbox => set_text(shared, hwnd, &text.replace('&', "&&")),
+            K::TextInput => {
+                // Controlled-input rule: writing a value the control already
+                // holds must not move the caret — skip entirely.
+                if get_window_text(hwnd) != text {
+                    set_text(shared, hwnd, &text);
+                }
+            }
+            _ => {}
+        },
+        Prop::Placeholder(text) => {
+            if kind == K::TextInput {
+                let placeholder = wide(&text);
+                // SAFETY: the edit copies the string during the call;
+                // wParam 1 keeps the cue banner visible while focused.
+                unsafe {
+                    SendMessageW(
+                        hwnd,
+                        EM_SETCUEBANNER,
+                        Some(WPARAM(1)),
+                        Some(LPARAM(placeholder.as_ptr() as isize)),
+                    );
+                }
+            }
+        }
+        Prop::Checked(checked) => {
+            if kind == K::Checkbox {
+                let value = if checked { BST_CHECKED } else { BST_UNCHECKED };
+                // SAFETY: BM_SETCHECK does not raise BN_CLICKED (no echo).
+                unsafe {
+                    SendMessageW(hwnd, BM_SETCHECK, Some(WPARAM(value.0 as usize)), None);
+                }
+            }
+        }
+        Prop::Value(value) => {
+            if kind == K::Slider {
+                if let Some(w) = shared.state.borrow_mut().widgets.get_mut(&id.0) {
+                    w.value = value;
+                }
+                update_trackbar_pos(shared, id);
+            }
+        }
+        Prop::Range { min, max } => {
+            if kind == K::Slider {
+                if let Some(w) = shared.state.borrow_mut().widgets.get_mut(&id.0) {
+                    w.min = min;
+                    w.max = max;
+                }
+                update_trackbar_pos(shared, id);
+            }
+        }
+        Prop::Enabled(enabled) => {
+            if matches!(kind, K::Button | K::TextInput | K::Checkbox | K::Slider) {
+                // SAFETY: hwnd is live; raises no core-visible events.
+                unsafe {
+                    let _ = EnableWindow(hwnd, enabled);
+                }
+            }
+        }
+        Prop::FontSize(size) => {
+            if matches!(kind, K::Label | K::Button | K::Checkbox | K::TextInput) {
+                if let Some(w) = shared.state.borrow_mut().widgets.get_mut(&id.0) {
+                    w.font_size = size;
+                }
+                apply_font(shared, id);
+            }
+        }
+        Prop::Bold(bold) => {
+            if matches!(kind, K::Label | K::Button) {
+                if let Some(w) = shared.state.borrow_mut().widgets.get_mut(&id.0) {
+                    w.bold = bold;
+                }
+                apply_font(shared, id);
+            }
+        }
+        Prop::TextColor(color) => {
+            if kind == K::Label {
+                if let Some(w) = shared.state.borrow_mut().widgets.get_mut(&id.0) {
+                    w.color = color;
+                }
+                // The color takes effect in WM_CTLCOLORSTATIC; repaint now.
+                // SAFETY: hwnd is live.
+                unsafe {
+                    let _ = InvalidateRect(Some(hwnd), None, true);
+                }
+            }
+        }
+        Prop::Wrap(wrap) => {
+            if kind == K::Label {
+                if let Some(w) = shared.state.borrow_mut().widgets.get_mut(&id.0) {
+                    w.wrap = wrap;
+                }
+                update_label_style(shared, id);
+            }
+        }
+        Prop::Align(align) => {
+            if kind == K::Label {
+                if let Some(w) = shared.state.borrow_mut().widgets.get_mut(&id.0) {
+                    w.align = align;
+                }
+                update_label_style(shared, id);
+            }
+        }
+    }
+}
+
+/// Programmatic text set with the EN_CHANGE echo suppressed.
+fn set_text(shared: &Shared, hwnd: HWND, text: &str) {
+    let text_w = wide(text);
+    // EDIT controls send EN_CHANGE synchronously from inside SetWindowTextW;
+    // the suppress counter keeps that echo away from the core.
+    shared.suppress.set(shared.suppress.get() + 1);
+    // SAFETY: text_w is NUL-terminated and outlives the call.
+    unsafe {
+        let _ = SetWindowTextW(hwnd, PCWSTR(text_w.as_ptr()));
+    }
+    shared.suppress.set(shared.suppress.get() - 1);
+}
+
+/// Read a control's current text.
+fn get_window_text(hwnd: HWND) -> String {
+    // SAFETY: hwnd is a live control owned by this backend.
+    let len = unsafe { GetWindowTextLengthW(hwnd) };
+    if len <= 0 {
+        return String::new();
+    }
+    let mut buf = vec![0u16; len as usize + 1];
+    // SAFETY: the wrapper passes the slice length (which includes the NUL
+    // slot) as the buffer capacity.
+    let copied = unsafe { GetWindowTextW(hwnd, &mut buf) };
+    let copied = copied.clamp(0, len) as usize;
+    String::from_utf16_lossy(&buf[..copied])
+}
+
+/// (Re-)send WM_SETFONT with the widget's effective font at its window DPI.
+fn apply_font(shared: &Rc<Shared>, id: WidgetId) {
+    let (hwnd, size, bold, dpi) = {
+        let st = shared.state.borrow();
+        let Some(w) = st.widgets.get(&id.0) else {
+            return;
+        };
+        let dpi = st.windows.get(&w.window.0).map(|d| d.dpi).unwrap_or(96);
+        (w.hwnd, w.font_size, w.bold, dpi)
+    };
+    let Some(font) = get_font(shared, size, bold, dpi) else {
+        return; // font creation failed; the control keeps the system font
+    };
+    // SAFETY: hwnd and font are live; lParam 1 = redraw.
+    unsafe {
+        SendMessageW(
+            hwnd,
+            WM_SETFONT,
+            Some(WPARAM(font.0 as usize)),
+            Some(LPARAM(1)),
+        );
+    }
+}
+
+/// Cached control font for (size, bold) at `dpi`.
+fn get_font(shared: &Rc<Shared>, size: f32, bold: bool, dpi: u32) -> Option<HFONT> {
+    let mut st = shared.state.borrow_mut();
+    let cache_key = (size.to_bits(), bold, dpi);
+    if let Some(font) = st.fonts.get(&cache_key) {
+        return Some(*font);
+    }
+    let font = create_font(&st.face, size, bold, dpi);
+    if font.0.is_null() {
+        return None;
+    }
+    st.fonts.insert(cache_key, font);
+    Some(font)
+}
+
+/// Re-derive a label's STATIC style bits after Wrap/Align changes.
+fn update_label_style(shared: &Rc<Shared>, id: WidgetId) {
+    let (hwnd, align, wrap) = {
+        let st = shared.state.borrow();
+        let Some(w) = st.widgets.get(&id.0) else {
+            return;
+        };
+        (w.hwnd, w.align, w.wrap)
+    };
+    let style = WS_CHILD | WS_VISIBLE | WINDOW_STYLE(static_style_bits(align, wrap));
+    // SAFETY: hwnd is a live STATIC control; SS_* bits may be swapped after
+    // creation, followed by a repaint.
+    unsafe {
+        SetWindowLongPtrW(hwnd, GWL_STYLE, style.0 as isize);
+        let _ = InvalidateRect(Some(hwnd), None, true);
+    }
+}
+
+/// Push the stored slider value to the trackbar as a tick position.
+fn update_trackbar_pos(shared: &Rc<Shared>, id: WidgetId) {
+    let (hwnd, tick) = {
+        let st = shared.state.borrow();
+        let Some(w) = st.widgets.get(&id.0) else {
+            return;
+        };
+        let tick = if w.max > w.min {
+            (((w.value - w.min) / (w.max - w.min)) * SLIDER_TICKS)
+                .round()
+                .clamp(0.0, SLIDER_TICKS)
+        } else {
+            0.0
+        };
+        (w.hwnd, tick as isize)
+    };
+    // SAFETY: TBM_SETPOS does not raise WM_HSCROLL (no echo).
+    unsafe {
+        SendMessageW(hwnd, TBM_SETPOS, Some(WPARAM(1)), Some(LPARAM(tick)));
+    }
+}
+
+/// Position + size a widget (logical points -> pixels at its window's DPI).
+fn apply_frame(shared: &Rc<Shared>, id: WidgetId, frame: Rect) {
+    let (hwnd, kind, dpi, scroll_offset_px) = {
+        let mut st = shared.state.borrow_mut();
+        let Some(w) = st.widgets.get_mut(&id.0) else {
+            debug_assert!(false, "SetFrame for unknown widget {id}");
+            return;
+        };
+        w.frame = frame;
+        let (hwnd, kind, window, parent) = (w.hwnd, w.kind, w.window, w.parent);
+        let dpi = st.windows.get(&window.0).map(|d| d.dpi).unwrap_or(96);
+        // Frames inside a scroll are relative to the (unscrolled) content
+        // origin; subtract the parent's current scroll offset.
+        let scroll_offset_px = match parent {
+            NativeParent::Window(_) => 0,
+            NativeParent::ScrollContent(s) => st
+                .widgets
+                .get(&s.0)
+                .and_then(|p| p.scroll.as_ref())
+                .map(|sc| sc.offset_px)
+                .unwrap_or(0),
+        };
+        (hwnd, kind, dpi, scroll_offset_px)
+    };
+    // SAFETY: hwnd is live; repaint for crisp live-resize updates.
+    unsafe {
+        let _ = MoveWindow(
+            hwnd,
+            to_px(frame.x, dpi),
+            to_px(frame.y, dpi) - scroll_offset_px,
+            to_px(frame.width, dpi),
+            to_px(frame.height, dpi),
+            true,
+        );
+    }
+    if kind == WidgetKind::Scroll {
+        update_scroll_metrics(shared, id);
+    }
+}
+
+fn apply_scroll_content(shared: &Rc<Shared>, id: WidgetId, width: f32, height: f32) {
+    {
+        let mut st = shared.state.borrow_mut();
+        let Some(sc) = st.widgets.get_mut(&id.0).and_then(|w| w.scroll.as_mut()) else {
+            debug_assert!(false, "SetScrollContentSize for non-scroll widget {id}");
+            return;
+        };
+        sc.content = Size::new(width, height);
+    }
+    update_scroll_metrics(shared, id);
+}
+
+fn destroy_widget(shared: &Rc<Shared>, id: WidgetId) {
+    let hwnd = {
+        let mut st = shared.state.borrow_mut();
+        match st.widgets.remove(&id.0) {
+            Some(w) => {
+                st.widget_ids.remove(&key(w.hwnd));
+                w.hwnd
+            }
+            None => {
+                debug_assert!(false, "Destroy for unknown widget {id}");
+                return;
+            }
+        }
+    };
+    // SAFETY: hwnd is a child window owned by this backend. WM_NCDESTROY
+    // releases any Rc the window holds (scroll class / edit subclass).
+    unsafe {
+        let _ = DestroyWindow(hwnd);
+    }
+}
+
+fn close_window(shared: &Rc<Shared>, id: WindowId) {
+    let hwnd = {
+        let mut st = shared.state.borrow_mut();
+        match st.windows.remove(&id.0) {
+            Some(w) => {
+                st.window_ids.remove(&key(w.hwnd));
+                w.hwnd
+            }
+            None => {
+                debug_assert!(false, "CloseWindow for unknown {id:?}");
+                return;
+            }
+        }
+    };
+    // SAFETY: hwnd is a live top-level window; the core has already
+    // destroyed all widgets parented to it (leaf-first contract).
+    unsafe {
+        let _ = DestroyWindow(hwnd);
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Scrolling
+// ---------------------------------------------------------------------------
+
+/// (offset px, line px, viewport px, max offset px) for a scroll widget.
+fn snapshot_scroll(shared: &Rc<Shared>, id: WidgetId) -> Option<(i32, i32, i32, i32)> {
+    let st = shared.state.borrow();
+    let w = st.widgets.get(&id.0)?;
+    let sc = w.scroll.as_ref()?;
+    let dpi = st.windows.get(&w.window.0).map(|d| d.dpi).unwrap_or(96);
+    let viewport = to_px(w.frame.height, dpi);
+    let content = to_px(sc.content.height, dpi);
+    Some((
+        sc.offset_px,
+        to_px(SCROLL_LINE_PT, dpi),
+        viewport,
+        (content - viewport).max(0),
+    ))
+}
+
+/// Publish a scroll widget's range/page/pos to its scroll bar and re-clamp
+/// the offset when the content or viewport shrank.
+fn update_scroll_metrics(shared: &Rc<Shared>, id: WidgetId) {
+    let Some((offset, _line, viewport, max_off)) = snapshot_scroll(shared, id) else {
+        return;
+    };
+    let hwnd = {
+        let st = shared.state.borrow();
+        match st.widgets.get(&id.0) {
+            Some(w) => w.hwnd,
+            None => return,
+        }
+    };
+    let content = viewport + max_off; // == content_px when it overflows
+    let si = SCROLLINFO {
+        cbSize: std::mem::size_of::<SCROLLINFO>() as u32,
+        fMask: SIF_RANGE | SIF_PAGE | SIF_POS,
+        nMin: 0,
+        nMax: content.max(1) - 1,
+        nPage: viewport.max(0) as u32,
+        nPos: offset,
+        nTrackPos: 0,
+    };
+    // SAFETY: si is valid; the bar hides itself when the page covers the
+    // range. Raises no core-visible events.
+    unsafe {
+        SetScrollInfo(hwnd, SB_VERT, &si, true);
+    }
+    if offset > max_off {
+        scroll_to(shared, id, max_off);
+    }
+}
+
+/// Scroll a `Scroll` widget to `target_px` (clamped), moving its children
+/// with `ScrollWindowEx` and updating the scroll bar position.
+fn scroll_to(shared: &Rc<Shared>, id: WidgetId, target_px: i32) {
+    let Some((old, _line, _viewport, max_off)) = snapshot_scroll(shared, id) else {
+        return;
+    };
+    let hwnd = {
+        let st = shared.state.borrow();
+        match st.widgets.get(&id.0) {
+            Some(w) => w.hwnd,
+            None => return,
+        }
+    };
+    let new = target_px.clamp(0, max_off);
+    if new == old {
+        return;
+    }
+    // SAFETY: hwnd is live; SW_SCROLLCHILDREN moves the child controls
+    // (all children of a scroll container belong to its content).
+    unsafe {
+        ScrollWindowEx(
+            hwnd,
+            0,
+            old - new,
+            None,
+            None,
+            None,
+            None,
+            SW_SCROLLCHILDREN | SW_INVALIDATE | SW_ERASE,
+        );
+    }
+    {
+        let mut st = shared.state.borrow_mut();
+        if let Some(sc) = st.widgets.get_mut(&id.0).and_then(|w| w.scroll.as_mut()) {
+            sc.offset_px = new;
+        }
+    }
+    let si = SCROLLINFO {
+        cbSize: std::mem::size_of::<SCROLLINFO>() as u32,
+        fMask: SIF_POS,
+        nPos: new,
+        ..Default::default()
+    };
+    // SAFETY: si is valid.
+    unsafe {
+        SetScrollInfo(hwnd, SB_VERT, &si, true);
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Window procedures
+// ---------------------------------------------------------------------------
+
+/// Recover the shared state stashed in a window's GWLP_USERDATA as an owned
+/// `Rc` (strong count bumped), so it stays valid even if handling this very
+/// message destroys the window.
+unsafe fn shared_from(hwnd: HWND) -> Option<Rc<Shared>> {
+    // SAFETY: caller guarantees hwnd belongs to one of our classes; the slot
+    // holds either null or a live `Rc<Shared>` raw pointer.
+    let ptr = unsafe { GetWindowLongPtrW(hwnd, GWLP_USERDATA) } as *const Shared;
+    if ptr.is_null() {
+        return None;
+    }
+    // SAFETY: ptr came from Rc::into_raw and its strong count is > 0 (the
+    // window itself holds one reference until WM_NCDESTROY).
+    unsafe {
+        Rc::increment_strong_count(ptr);
+        Some(Rc::from_raw(ptr))
+    }
+}
+
+/// Stash/release the `Rc<Shared>` carried in `CREATESTRUCTW.lpCreateParams`
+/// on WM_NCCREATE / WM_NCDESTROY. Shared by both registered classes; the
+/// caller forwards the message to `DefWindowProcW` afterwards either way.
+unsafe fn handle_lifecycle(hwnd: HWND, msg: u32, lparam: LPARAM) {
+    if msg == WM_NCCREATE {
+        let cs = lparam.0 as *const CREATESTRUCTW;
+        if !cs.is_null() {
+            // SAFETY: for WM_NCCREATE, lparam points at this window's
+            // CREATESTRUCTW; lpCreateParams is the raw Rc<Shared> that
+            // create_window/create_widget passed to CreateWindowExW.
+            unsafe {
+                SetWindowLongPtrW(hwnd, GWLP_USERDATA, (*cs).lpCreateParams as isize);
+            }
+        }
+    } else if msg == WM_NCDESTROY {
+        // SAFETY: take back the pointer stored at WM_NCCREATE (if any).
+        let ptr = unsafe { SetWindowLongPtrW(hwnd, GWLP_USERDATA, 0) } as *const Shared;
+        if !ptr.is_null() {
+            // SAFETY: ptr came from Rc::into_raw; this releases the
+            // window's strong reference.
+            unsafe { drop(Rc::from_raw(ptr)) };
+        }
+    }
+}
+
+/// Window procedure for top-level Aluminium windows.
+unsafe extern "system" fn window_proc(
+    hwnd: HWND,
+    msg: u32,
+    wparam: WPARAM,
+    lparam: LPARAM,
+) -> LRESULT {
+    if msg == WM_NCCREATE || msg == WM_NCDESTROY {
+        // SAFETY: hwnd belongs to our class (this proc is only registered
+        // for it).
+        unsafe { handle_lifecycle(hwnd, msg, lparam) };
+        // SAFETY: standard forwarding.
+        return unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) };
+    }
+    // SAFETY: hwnd belongs to our class.
+    let Some(shared) = (unsafe { shared_from(hwnd) }) else {
+        // SAFETY: standard forwarding.
+        return unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) };
+    };
+    match handle_top_level(&shared, hwnd, msg, wparam, lparam) {
+        Some(result) => result,
+        // SAFETY: standard forwarding.
+        None => unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) },
+    }
+}
+
+/// Window procedure for `Scroll` container windows.
+unsafe extern "system" fn scroll_proc(
+    hwnd: HWND,
+    msg: u32,
+    wparam: WPARAM,
+    lparam: LPARAM,
+) -> LRESULT {
+    if msg == WM_NCCREATE || msg == WM_NCDESTROY {
+        // SAFETY: hwnd belongs to our class.
+        unsafe { handle_lifecycle(hwnd, msg, lparam) };
+        // SAFETY: standard forwarding.
+        return unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) };
+    }
+    // SAFETY: hwnd belongs to our class.
+    let Some(shared) = (unsafe { shared_from(hwnd) }) else {
+        // SAFETY: standard forwarding.
+        return unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) };
+    };
+    match handle_scroll_message(&shared, hwnd, msg, wparam, lparam) {
+        Some(result) => result,
+        // SAFETY: standard forwarding.
+        None => unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) },
+    }
+}
+
+/// Top-level window messages. `None` falls through to `DefWindowProcW`.
+fn handle_top_level(
+    shared: &Rc<Shared>,
+    hwnd: HWND,
+    msg: u32,
+    wparam: WPARAM,
+    lparam: LPARAM,
+) -> Option<LRESULT> {
+    match msg {
+        WM_CLOSE => {
+            let id = shared.state.borrow().window_ids.get(&key(hwnd)).copied()?;
+            // The core decides whether the window actually closes; do NOT
+            // let DefWindowProcW destroy it.
+            dispatch_event(shared, Event::WindowCloseRequested { window: id });
+            Some(LRESULT(0))
+        }
+        WM_SIZE => {
+            if wparam.0 as u32 == SIZE_MINIMIZED {
+                return Some(LRESULT(0));
+            }
+            let (id, dpi) = {
+                let st = shared.state.borrow();
+                let id = st.window_ids.get(&key(hwnd)).copied()?;
+                (id, st.windows.get(&id.0).map(|w| w.dpi).unwrap_or(96))
+            };
+            dispatch_event(
+                shared,
+                Event::WindowResized {
+                    window: id,
+                    width: to_pt(loword_l(lparam), dpi),
+                    height: to_pt(hiword_l(lparam), dpi),
+                },
+            );
+            Some(LRESULT(0))
+        }
+        WM_GETMINMAXINFO => on_minmax(shared, hwnd, lparam),
+        WM_DPICHANGED => on_dpi_changed(shared, hwnd, wparam, lparam),
+        WM_MOUSEWHEEL => on_top_level_wheel(shared, wparam, lparam),
+        _ => control_message(shared, msg, wparam, lparam),
+    }
+}
+
+/// Scroll-container messages. `None` falls through to `DefWindowProcW`
+/// (which also bubbles unhandled WM_MOUSEWHEEL up the parent chain).
+fn handle_scroll_message(
+    shared: &Rc<Shared>,
+    hwnd: HWND,
+    msg: u32,
+    wparam: WPARAM,
+    lparam: LPARAM,
+) -> Option<LRESULT> {
+    match msg {
+        // lParam == 0 means "from this window's own scroll bar" (a scroll
+        // control would pass its HWND).
+        WM_VSCROLL if lparam.0 == 0 => {
+            let id = shared.state.borrow().widget_ids.get(&key(hwnd)).copied()?;
+            let (offset, line, viewport, max_off) = snapshot_scroll(shared, id)?;
+            let code = SCROLLBAR_COMMAND(loword_w(wparam) as i32);
+            let target = if code == SB_LINEUP {
+                offset - line
+            } else if code == SB_LINEDOWN {
+                offset + line
+            } else if code == SB_PAGEUP {
+                offset - viewport
+            } else if code == SB_PAGEDOWN {
+                offset + viewport
+            } else if code == SB_TOP {
+                0
+            } else if code == SB_BOTTOM {
+                max_off
+            } else if code == SB_THUMBTRACK || code == SB_THUMBPOSITION {
+                let mut si = SCROLLINFO {
+                    cbSize: std::mem::size_of::<SCROLLINFO>() as u32,
+                    fMask: SIF_TRACKPOS,
+                    ..Default::default()
+                };
+                // SAFETY: si is valid; hwnd is live. SIF_TRACKPOS gives the
+                // full 32-bit drag position (the wParam word is 16-bit).
+                if unsafe { GetScrollInfo(hwnd, SB_VERT, &mut si) }.is_err() {
+                    return Some(LRESULT(0));
+                }
+                si.nTrackPos
+            } else {
+                return Some(LRESULT(0)); // SB_ENDSCROLL etc.
+            };
+            scroll_to(shared, id, target);
+            Some(LRESULT(0))
+        }
+        // WM_MOUSEWHEEL deliberately falls through: focus-routed wheel
+        // messages must bubble to the top-level window, where
+        // `on_top_level_wheel` does the full under-cursor, innermost-first
+        // routing. Handling it here would scroll a container the cursor is
+        // not over.
+        _ => control_message(shared, msg, wparam, lparam),
+    }
+}
+
+/// Notifications from child controls; shared by the top-level and scroll
+/// procs since controls notify their *immediate* parent.
+fn control_message(
+    shared: &Rc<Shared>,
+    msg: u32,
+    wparam: WPARAM,
+    lparam: LPARAM,
+) -> Option<LRESULT> {
+    match msg {
+        WM_COMMAND => {
+            if lparam.0 == 0 {
+                return None; // menu/accelerator; we install neither
+            }
+            let control = HWND(lparam.0 as *mut c_void);
+            let (id, kind) = {
+                let st = shared.state.borrow();
+                let id = st.widget_ids.get(&key(control)).copied()?;
+                (id, st.widgets.get(&id.0)?.kind)
+            };
+            let code = hiword_w(wparam);
+            match kind {
+                WidgetKind::Button if code == BN_CLICKED => {
+                    dispatch_event(shared, Event::Clicked { id });
+                }
+                WidgetKind::Checkbox if code == BN_CLICKED => {
+                    // BS_AUTOCHECKBOX already flipped the state; report it.
+                    // SAFETY: control is live.
+                    let checked = unsafe { SendMessageW(control, BM_GETCHECK, None, None) }.0
+                        == BST_CHECKED.0 as isize;
+                    dispatch_event(shared, Event::Toggled { id, value: checked });
+                }
+                WidgetKind::TextInput if code == EN_CHANGE => {
+                    // Skip programmatic echoes (SetWindowTextW during batch
+                    // application fires EN_CHANGE synchronously).
+                    if shared.suppress.get() == 0 {
+                        let text = get_window_text(control);
+                        dispatch_event(shared, Event::TextChanged { id, text });
+                    }
+                }
+                _ => {}
+            }
+            Some(LRESULT(0))
+        }
+        WM_HSCROLL => {
+            if lparam.0 == 0 {
+                return None; // not from a control
+            }
+            let control = HWND(lparam.0 as *mut c_void);
+            let (id, min, max) = {
+                let st = shared.state.borrow();
+                let id = st.widget_ids.get(&key(control)).copied()?;
+                let w = st.widgets.get(&id.0)?;
+                if w.kind != WidgetKind::Slider {
+                    return None;
+                }
+                (id, w.min, w.max)
+            };
+            // SAFETY: control is a live trackbar.
+            let tick = unsafe { SendMessageW(control, TBM_GETPOS, None, None) }.0 as f64;
+            let value = if max > min {
+                min + (tick / SLIDER_TICKS) * (max - min)
+            } else {
+                min
+            };
+            // The stored value must track the drag: a later Range re-send
+            // recomputes the tick from it, and the SetProp(Value) echo only
+            // arrives when the app binds the value signal back.
+            if let Some(w) = shared.state.borrow_mut().widgets.get_mut(&id.0) {
+                w.value = value;
+            }
+            dispatch_event(shared, Event::ValueChanged { id, value });
+            Some(LRESULT(0))
+        }
+        WM_CTLCOLORSTATIC => {
+            let hdc = HDC(wparam.0 as *mut c_void);
+            let control = HWND(lparam.0 as *mut c_void);
+            let color = {
+                let st = shared.state.borrow();
+                let id = st.widget_ids.get(&key(control)).copied()?;
+                st.widgets.get(&id.0)?.color
+            };
+            // SAFETY: hdc is the control's paint DC for this message; the
+            // returned system brush is owned by the OS (never deleted).
+            unsafe {
+                SetBkMode(hdc, TRANSPARENT);
+                if let Some(c) = color {
+                    SetTextColor(hdc, colorref(c));
+                }
+                Some(LRESULT(GetSysColorBrush(COLOR_BTNFACE).0 as isize))
+            }
+        }
+        _ => None,
+    }
+}
+
+/// Enforce the window's minimum *content* size (plus frame) during resize.
+fn on_minmax(shared: &Rc<Shared>, hwnd: HWND, lparam: LPARAM) -> Option<LRESULT> {
+    if lparam.0 == 0 {
+        return None;
+    }
+    let (min_w, min_h, dpi) = {
+        let st = shared.state.borrow();
+        let id = st.window_ids.get(&key(hwnd)).copied()?;
+        let w = st.windows.get(&id.0)?;
+        (w.min_width, w.min_height, w.dpi)
+    };
+    let mut rect = RECT {
+        left: 0,
+        top: 0,
+        right: to_px(min_w, dpi),
+        bottom: to_px(min_h, dpi),
+    };
+    // SAFETY: rect is valid.
+    unsafe {
+        let _ = AdjustWindowRectExForDpi(
+            &mut rect,
+            WS_OVERLAPPEDWINDOW,
+            false,
+            WINDOW_EX_STYLE(0),
+            dpi,
+        );
+    }
+    // SAFETY: for WM_GETMINMAXINFO, lparam points at a mutable MINMAXINFO.
+    unsafe {
+        let mmi = lparam.0 as *mut MINMAXINFO;
+        (*mmi).ptMinTrackSize = POINT {
+            x: rect.right - rect.left,
+            y: rect.bottom - rect.top,
+        };
+    }
+    Some(LRESULT(0))
+}
+
+/// The window moved to a monitor with a different DPI: adopt the suggested
+/// rect, then re-convert every widget frame and font from logical points.
+fn on_dpi_changed(
+    shared: &Rc<Shared>,
+    hwnd: HWND,
+    wparam: WPARAM,
+    lparam: LPARAM,
+) -> Option<LRESULT> {
+    let id = shared.state.borrow().window_ids.get(&key(hwnd)).copied()?;
+    let new_dpi = loword_w(wparam).max(1);
+    {
+        let mut st = shared.state.borrow_mut();
+        let old_dpi = st.windows.get(&id.0).map(|w| w.dpi).unwrap_or(96).max(1);
+        if let Some(w) = st.windows.get_mut(&id.0) {
+            w.dpi = new_dpi;
+        }
+        // Keep scroll positions stable across the DPI switch.
+        for w in st.widgets.values_mut().filter(|w| w.window == id) {
+            if let Some(sc) = w.scroll.as_mut() {
+                sc.offset_px = (sc.offset_px as i64 * new_dpi as i64 / old_dpi as i64) as i32;
+            }
+        }
+    }
+    if lparam.0 != 0 {
+        // SAFETY: for WM_DPICHANGED, lparam points at the suggested new
+        // window rectangle.
+        let rect = unsafe { *(lparam.0 as *const RECT) };
+        // SAFETY: hwnd is live. The nested WM_SIZE dispatches WindowResized
+        // at the new DPI (state already updated above).
+        unsafe {
+            let _ = SetWindowPos(
+                hwnd,
+                None,
+                rect.left,
+                rect.top,
+                rect.right - rect.left,
+                rect.bottom - rect.top,
+                SWP_NOZORDER | SWP_NOACTIVATE,
+            );
+        }
+    }
+    refresh_window_widgets(shared, id);
+    Some(LRESULT(0))
+}
+
+/// Re-apply every widget frame + font of `window` at its current DPI.
+fn refresh_window_widgets(shared: &Rc<Shared>, window: WindowId) {
+    let ids: Vec<u64> = {
+        let st = shared.state.borrow();
+        st.widgets
+            .iter()
+            .filter(|(_, w)| w.window == window)
+            .map(|(id, _)| *id)
+            .collect()
+    };
+    for raw_id in ids {
+        let id = WidgetId(raw_id);
+        let frame = {
+            let st = shared.state.borrow();
+            match st.widgets.get(&raw_id) {
+                Some(w) => w.frame,
+                None => continue,
+            }
+        };
+        apply_frame(shared, id, frame); // also refreshes scroll metrics
+        apply_font(shared, id);
+    }
+}
+
+/// Wheel messages reach the focused window; when the cursor is over a scroll
+/// container that doesn't have focus, route the scroll to it by hit-testing.
+/// Only scrolls of the top-level window actually under the cursor are
+/// candidates (an occluded window must not scroll invisibly), tried
+/// innermost-first so a pinned inner scroll defers to its enclosing one.
+fn on_top_level_wheel(shared: &Rc<Shared>, wparam: WPARAM, lparam: LPARAM) -> Option<LRESULT> {
+    // Cursor position in screen coordinates.
+    let (px, py) = (signed_x(lparam), signed_y(lparam));
+    // SAFETY: plain window-manager queries, no messages sent. WindowFromPoint
+    // respects z-order (and skips hidden windows), so the resolved root is
+    // the visible top-level window at the cursor; a null/foreign result
+    // simply fails the id lookup below.
+    let root = unsafe { GetAncestor(WindowFromPoint(POINT { x: px, y: py }), GA_ROOT) };
+    let window = shared.state.borrow().window_ids.get(&key(root)).copied()?;
+    let scrolls: Vec<(u64, HWND)> = {
+        let st = shared.state.borrow();
+        st.widgets
+            .iter()
+            .filter(|(_, w)| w.kind == WidgetKind::Scroll && w.window == window)
+            .map(|(id, w)| (*id, w.hwnd))
+            .collect()
+    };
+    let mut hits: Vec<(u64, i64)> = Vec::new();
+    for (raw_id, hwnd) in scrolls {
+        let mut rect = RECT::default();
+        // SAFETY: rect is valid; GetWindowRect only reads window-manager
+        // state (no messages are sent).
+        if unsafe { GetWindowRect(hwnd, &mut rect) }.is_err() {
+            continue;
+        }
+        if px >= rect.left && px < rect.right && py >= rect.top && py < rect.bottom {
+            let area = (rect.right - rect.left) as i64 * (rect.bottom - rect.top) as i64;
+            hits.push((raw_id, area));
+        }
+    }
+    // Innermost (smallest) first; nested scroll frames strictly contain each
+    // other, so area orders them by depth.
+    hits.sort_by_key(|&(_, area)| area);
+    let delta = wheel_delta(wparam);
+    for (raw_id, _) in hits {
+        let id = WidgetId(raw_id);
+        let Some((offset, line, _viewport, max_off)) = snapshot_scroll(shared, id) else {
+            continue;
+        };
+        if max_off <= 0 {
+            continue; // nothing to scroll here; try the enclosing scroll
+        }
+        scroll_to(
+            shared,
+            id,
+            offset - delta * WHEEL_LINES * line / WHEEL_DELTA as i32,
+        );
+        return Some(LRESULT(0));
+    }
+    None
+}
+
+// ---------------------------------------------------------------------------
+// EDIT subclass (Enter -> Submitted)
+// ---------------------------------------------------------------------------
+
+/// comctl32 subclass procedure installed on every `EDIT`. `uidsubclass` is
+/// the widget id; `dwrefdata` is a raw `Rc<Shared>` released on WM_NCDESTROY.
+unsafe extern "system" fn edit_proc(
+    hwnd: HWND,
+    msg: u32,
+    wparam: WPARAM,
+    lparam: LPARAM,
+    uidsubclass: usize,
+    dwrefdata: usize,
+) -> LRESULT {
+    match msg {
+        WM_KEYDOWN if wparam.0 as u16 == VK_RETURN.0 => {
+            if dwrefdata != 0 {
+                let ptr = dwrefdata as *const Shared;
+                // SAFETY: dwrefdata came from Rc::into_raw at subclass
+                // install time and is released only in WM_NCDESTROY below;
+                // bump the count so the Rc survives anything dispatch does.
+                let shared = unsafe {
+                    Rc::increment_strong_count(ptr);
+                    Rc::from_raw(ptr)
+                };
+                dispatch_event(
+                    &shared,
+                    Event::Submitted {
+                        id: WidgetId(uidsubclass as u64),
+                    },
+                );
+            }
+            LRESULT(0)
+        }
+        // Swallow the matching WM_CHAR so the edit doesn't beep on Enter.
+        WM_CHAR if wparam.0 == '\r' as usize => LRESULT(0),
+        WM_NCDESTROY => {
+            // SAFETY: uninstall ourselves and release the Rc taken at
+            // install time, then let the chain see WM_NCDESTROY.
+            unsafe {
+                let _ = RemoveWindowSubclass(hwnd, Some(edit_proc), uidsubclass);
+                if dwrefdata != 0 {
+                    drop(Rc::from_raw(dwrefdata as *const Shared));
+                }
+                DefSubclassProc(hwnd, msg, wparam, lparam)
+            }
+        }
+        // SAFETY: standard forwarding along the subclass chain.
+        _ => unsafe { DefSubclassProc(hwnd, msg, wparam, lparam) },
+    }
+}

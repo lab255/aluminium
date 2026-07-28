@@ -1,0 +1,194 @@
+# aluminium-mobile
+
+Mobile backends for Aluminium: a **code-complete UIKit (iOS) backend** and a
+concrete design for an Android backend.
+
+## Status — honest version
+
+| Piece | State |
+|-------|-------|
+| iOS backend (`IosBackend`, `launch`) | **Code-complete, not yet verified on a device or simulator.** Written against `objc2-ui-kit` 0.3 with every API call checked against the crate source. The full module type-checks with zero warnings for the real target — `cargo check --target aarch64-apple-ios -p aluminium-mobile` and the matching clippy run are enforced in CI on the macOS runner (check/clippy do not link, so no signing setup is needed). It has never rendered a frame on iOS. Expect integration bugs, not design bugs. |
+| Text measurement | Implemented (`NSString` `boundingRectWithSize:…` + `UIFont systemFontOfSize:`, cached fonts). |
+| Rotation / iPad split-view | Implemented: `viewDidLayoutSubviews` → `Event::WindowResized` with the safe-area size. |
+| Safe areas | Implemented: widgets live in a content view inset from the notch / home indicator. |
+| Android backend | **Design only** (below). No code. |
+
+Platform-behavior notes (all documented in `src/ios.rs`):
+
+* `Mutation::Quit` is a **no-op** — iOS apps must not self-terminate (no
+  supported exit API; App Review rejects `exit()`); the OS owns process
+  lifetime. `CloseWindow` hides the `UIWindow`.
+* `CreateWindow` sizes are ignored; iOS dictates geometry. The core receives
+  the real size via `WindowResized` on the first layout pass.
+* `WidgetKind::Checkbox` is composed (UIKit has no checkbox): a container
+  `UIControl` + `UISwitch` scaled into the 24 pt chrome column the shared
+  layout allocates + an adjacent `UILabel`. Tapping anywhere in the control
+  toggles it; the text doubles as the switch's `accessibilityLabel`.
+* Classic app-delegate lifecycle: the app's `Info.plist` must **not** declare
+  a `UIApplicationSceneManifest`.
+
+## Building for iOS
+
+Prerequisites: macOS with Xcode (device builds need a signing identity), and
+the iOS Rust target:
+
+```sh
+rustup target add aarch64-apple-ios        # device
+rustup target add aarch64-apple-ios-sim    # Apple Silicon simulator
+```
+
+### 1. Sanity check the crate compiles for iOS
+
+```sh
+cargo check --target aarch64-apple-ios -p aluminium-mobile
+```
+
+### 2. Write the app crate
+
+```toml
+# Cargo.toml
+[package]
+name = "my-app"
+
+[lib]
+crate-type = ["staticlib"]   # for the Xcode route; cargo-mobile2 sets this up itself
+
+[dependencies]
+aluminium-core = { path = "../aluminium/crates/aluminium-core" }
+aluminium-mobile = { path = "../aluminium/crates/aluminium-mobile" }
+```
+
+```rust
+use aluminium_core::prelude::*;
+
+fn build_app() -> App {
+    App::new().window(Window::new("Hello", || {
+        Column::new().child(Text::new("Hello from Aluminium on iOS")).into()
+    }))
+}
+
+#[no_mangle]
+pub extern "C" fn aluminium_main() {
+    aluminium_mobile::launch(build_app()); // never returns
+}
+```
+
+### 3a. Package with cargo-mobile2
+
+```sh
+cargo install cargo-mobile2
+cargo mobile init          # generates the Xcode project around your crate
+cargo apple open           # open in Xcode; run on simulator/device from there
+```
+
+Use your Rust `main`/entry point as the template dictates (recent templates
+call straight into Rust; `launch` works from either a `fn main()` or the
+exported `extern "C"` symbol — see the `launch` rustdoc for both patterns).
+
+### 3b. Or a hand-rolled Xcode project (xcodegen)
+
+1. `cargo build --target aarch64-apple-ios-sim --release` → produces
+   `target/aarch64-apple-ios-sim/release/libmy_app.a`.
+2. Create a minimal `main.m`:
+
+   ```objc
+   extern void aluminium_main(void);
+   int main(int argc, char *argv[]) { aluminium_main(); }
+   ```
+
+3. `project.yml` (xcodegen): an `application` target with `main.m` as the
+   only source; link `libmy_app.a` plus `UIKit.framework`; add a plain
+   `Info.plist` **without** `UIApplicationSceneManifest`.
+4. `xcodegen && open MyApp.xcodeproj`, then build & run.
+
+### What to verify first on a simulator
+
+1. Launch → window appears, background follows light/dark mode.
+2. Rotate → layout reflows (a `Dyn` over `use_breakpoint()` restructures).
+3. Type in a `TextInput` → caret survives reactive echoes (controlled-input
+   rule).
+4. A long `Column` inside `Scroll` scrolls with correct content size.
+
+## Android design (one page, actionable)
+
+Goal: the same thin-backend shape — a flat `WidgetId → android.view.View`
+map, no layout logic — implemented in Rust via the `jni` crate against
+`android.widget`. Rust runs on the Android **UI thread**; there is no
+`UiCore` off-thread access, same as every other backend.
+
+### Process shape and event loop
+
+* Ship as a `cdylib` loaded by a tiny Kotlin/Java `Activity`
+  (`System.loadLibrary`), or via `cargo-mobile2`'s android template
+  (`android-activity` crate not required — we don't need a native window,
+  we need the JVM widget toolkit).
+* `Activity.onCreate` calls `native void aluminiumInit(Activity)`. That JNI
+  entry stores a `JavaVM` + global ref to the activity, calls
+  `core.set_measurer(...)`, `core.init()`, and applies the batch. All later
+  calls arrive on the UI thread via listener callbacks, mirroring
+  `UIApplicationMain` never returning: Rust never owns the loop, Android
+  does.
+* `Mutation::Quit` maps to `Activity.finish()` (unlike iOS, Android has a
+  sanctioned way to close an activity).
+
+### Widget mapping table
+
+| Protocol | android.widget | Notes |
+|----------|----------------|-------|
+| Window / content area | `Activity` + one `FrameLayout` content view | `setContentView`; frames via `FrameLayout.LayoutParams(width, height)` + `leftMargin`/`topMargin` — y-down top-left origin matches the protocol. |
+| `Label` | `TextView` | `setText`, `setTextSize(TypedValue.COMPLEX_UNIT_DIP, pt)`, `setTypeface(BOLD)`, `setTextColor`, `setGravity` for `Align`, `setMaxLines(1)`/unbounded for `Wrap`. |
+| `Button` | `Button` | `setOnClickListener` → `Clicked`. |
+| `TextInput` | `EditText` | `addTextChangedListener` → `TextChanged`; `setOnEditorActionListener` (IME_ACTION_DONE) → `Submitted`; controlled-input rule: compare `getText()` before `setText`, and guard the watcher with a `suppress` flag — **Android fires watchers on programmatic sets**, unlike UIKit. |
+| `Checkbox` | `CheckBox` | Real checkbox with built-in label — simpler than iOS. `setOnCheckedChangeListener` → `Toggled`; guard programmatic `setChecked`. |
+| `Slider` | `SeekBar` | Integer-valued: scale `Range{min,max}` onto 0..=10_000 ticks and map back in `onProgressChanged` (`fromUser == true` only) → `ValueChanged`. |
+| `Scroll` | `ScrollView` + inner `FrameLayout` | Content size = inner layout's `LayoutParams` from `SetScrollContentSize`. |
+
+Logical points ↔ pixels: multiply by `displayMetrics.density` when setting
+pixel-based `LayoutParams`; text APIs take DIP directly. This is the Win32
+`dpi/96` rule with a different constant source.
+
+### Event bridging (JNI callback class)
+
+One Java class, `AluminiumBridge`, is the single listener for everything
+(the Android analogue of iOS's `AluminiumEventProxy`):
+
+* Implements `View.OnClickListener`, `TextWatcher`,
+  `OnCheckedChangeListener`, `OnSeekBarChangeListener`,
+  `OnEditorActionListener`, and a layout listener
+  (`View.addOnLayoutChangeListener` on the content view → `WindowResized`;
+  configuration changes/rotation arrive here).
+* Each callback calls **one** native method:
+  `native void emit(long widgetId, int eventKind, String text, double value)`
+  — flat args, no JNI object marshalling on the hot path.
+* The Rust side of `emit` looks up the id, builds the `Event`, calls
+  `core.handle_event`, and applies the batch by calling back *into* Java
+  through cached `jmethodID`s (cache every method id at init; JNI lookups
+  are the slow part).
+* View↔id: store the widget id directly on the view with `View.setTag`
+  (or key the bridge's listener registration per-view so `emit` gets the id
+  from the registration closure) — no reverse pointer map needed.
+
+### Text measurement
+
+`android.text.StaticLayout` (wrapping) / `Paint.measureText` +
+`Paint.FontMetrics` (single line) with `Typeface.DEFAULT`/`DEFAULT_BOLD` at
+the DIP-scaled size, returning DIPs. One cached `TextPaint` per (size, bold),
+mirroring the iOS font cache. Called synchronously during layout via JNI —
+measured to be fine at UI scale, but batchable later (measure requests could
+be arrays) if profiling demands.
+
+### What the protocol needs (gaps found by this design)
+
+Nothing blocking: all ten mutations and seven events map. Two friction
+points worth noting for core evolution:
+
+1. **Slider granularity** — `SeekBar` is integer-based; the 10k-tick
+   scaling is invisible at UI scale but a `Prop::Step` would let all
+   backends express discrete sliders honestly.
+2. **IME insets** — on-screen keyboards shrink the usable area. Reporting
+   the keyboard-adjusted viewport as `WindowResized` (Android:
+   `WindowInsetsCompat.Type.ime()`; iOS: `keyboardWillChangeFrame`) is the
+   right protocol-preserving move; no new message needed, but backends must
+   agree on the convention.
+
+Estimated size: comparable to `ios.rs` (~800 lines Rust + ~150 lines Java).

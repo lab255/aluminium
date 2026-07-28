@@ -1,0 +1,20 @@
+[package]
+name = "aluminium"
+description = "Cross-platform native-widget UI: reactive Rust core, TypeScript-first API, AppKit/GTK/Win32 backends"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+aluminium-core = { workspace = true }
+
+[target.'cfg(target_os = "macos")'.dependencies]
+aluminium-macos = { workspace = true }
+
+[target.'cfg(target_os = "linux")'.dependencies]
+aluminium-gtk = { workspace = true }
+
+[target.'cfg(target_os = "windows")'.dependencies]
+aluminium-windows = { workspace = true }

@@ -1,0 +1,66 @@
+//! # aluminium-mobile
+//!
+//! Mobile backends for [Aluminium](https://github.com/eliotlim/aluminium):
+//! a **code-complete UIKit (iOS) backend** plus a concrete Android design
+//! (see this crate's `README.md`).
+//!
+//! ## The same core, on a phone
+//!
+//! Aluminium backends are thin by design: the core owns the widget tree,
+//! reactivity, and layout, and talks to the platform through the small
+//! [`Mutation`](aluminium_core::Mutation)/[`Event`](aluminium_core::Event)
+//! protocol (`docs/BACKEND_CONTRACT.md`). Nothing in that protocol is
+//! desktop-specific, so the mobile story is *the same application code*:
+//!
+//! * **Reactivity and views** — signals, memos, `Dyn` rebuilds, and the
+//!   view builders (`Column`, `Text`, `Button`, …) run unchanged; they never
+//!   touch platform APIs.
+//! * **Layout** — the core computes every frame with the same flexbox engine
+//!   and hands the backend final rectangles. UIKit is natively y-down with a
+//!   top-left origin and logical points, so the backend applies frames
+//!   verbatim — no flipping, no DPI math.
+//! * **Responsive breakpoints** — `use_breakpoint()` maps window width to
+//!   `Compact` / `Medium` / `Expanded`. A phone *is* the `Compact`
+//!   breakpoint (portrait iPhones are < 600 pt wide), an iPad is `Medium`
+//!   or `Expanded` depending on orientation and split-view. An app whose
+//!   desktop window narrows to a phone-ish layout at `Compact` is already a
+//!   mobile app; rotation and iPad split-view arrive as ordinary
+//!   `WindowResized` events.
+//! * **Controls** — the six protocol widget kinds map to first-class UIKit
+//!   controls: `UILabel`, `UIButton`, `UITextField`, `UISwitch` (+ adjacent
+//!   `UILabel`, composed as a checkbox), `UISlider`, `UIScrollView`.
+//!
+//! What *does* differ is process shape, and it is contained entirely inside
+//! this crate: iOS owns window geometry (`CreateWindow` sizes are ignored;
+//! real sizes arrive via `WindowResized`), the app never exits
+//! (`Mutation::Quit` is a no-op), and startup runs through
+//! `UIApplicationMain` rather than a `main` loop the backend writes itself.
+//!
+//! ## What is implemented vs. scaffold
+//!
+//! | Piece | Status |
+//! |-------|--------|
+//! | iOS backend ([`IosBackend`], [`launch`]) | Code-complete against `objc2-ui-kit` 0.3; type-checked, **not yet run on a device/simulator** |
+//! | Text measurement (`NSString` bounding rects, system font) | Implemented |
+//! | Rotation / split-view resizes → `WindowResized` | Implemented (`viewDidLayoutSubviews`) |
+//! | Safe-area handling (content view inset from notch/home indicator) | Implemented |
+//! | Android backend | **Design only** — JNI → `android.widget` mapping in `README.md`, no code |
+//!
+//! On non-iOS targets this crate compiles to documentation only; the
+//! [`IosBackend`] type and [`launch`] entry point exist when
+//! `target_os = "ios"`.
+//!
+//! ## Building for iOS
+//!
+//! Requires the `aarch64-apple-ios` toolchain (`rustup target add
+//! aarch64-apple-ios`) and an app shell (cargo-mobile2 or an Xcode project
+//! linking a Rust static library). `README.md` has step-by-step
+//! instructions; [`launch`] documents the entry-point patterns.
+
+#![warn(missing_docs)]
+
+#[cfg(target_os = "ios")]
+mod ios;
+
+#[cfg(target_os = "ios")]
+pub use ios::{launch, IosBackend};

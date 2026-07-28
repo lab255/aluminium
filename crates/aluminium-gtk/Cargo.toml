@@ -1,0 +1,18 @@
+[package]
+name = "aluminium-gtk"
+description = "GTK 4 backend for Aluminium: native GTK widgets"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+aluminium-core = { workspace = true }
+
+# NOTE: `glib` and `pango` are used via the `gtk4::glib` / `gtk4::pango`
+# re-exports rather than as direct dependencies: gtk4 0.11 pins gtk-rs-core
+# 0.22, while the workspace's direct `glib` dependency is 0.21 — depending on
+# both would pull two incompatible copies of the glib stack into the build.
+[target.'cfg(target_os = "linux")'.dependencies]
+gtk4 = { workspace = true }
