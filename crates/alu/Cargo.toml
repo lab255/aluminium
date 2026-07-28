@@ -1,0 +1,17 @@
+[package]
+name = "alu"
+description = "Aluminium CLI: run TypeScript UI apps on native widgets"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+
+[[bin]]
+name = "alu"
+path = "src/main.rs"
+
+[dependencies]
+aluminium = { workspace = true }
+aluminium-js = { workspace = true }
+clap = { workspace = true }

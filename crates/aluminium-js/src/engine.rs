@@ -1,0 +1,622 @@
+//! The QuickJS host: engine lifecycle, the module loader, and the host
+//! functions that bind the JavaScript `aluminium` module to real
+//! aluminium-core signals and effects.
+//!
+//! # Threading and re-entrancy
+//!
+//! Everything runs on the main thread. rquickjs's synchronous [`Context`]
+//! guards the runtime with a `RefCell`, so [`Context::with`] must never be
+//! entered while another `with` is active on the same thread. All JS entry
+//! points therefore go through [`Engine::with_js`], which keeps a
+//! thread-local stack of the currently active raw context: nested entries
+//! (e.g. a core effect created *while* JS is executing, whose first run must
+//! call back into JS) reuse the active context instead of re-locking.
+//!
+//! # Lifetimes
+//!
+//! JS closures (dynamic props, handlers, `Dyn` builders) are stored as
+//! [`Persistent`] function handles inside `'static` Rust closures owned by
+//! the core for the app's whole life. Each such closure also owns an
+//! `Rc<Engine>`, so the QuickJS runtime outlives the UI. In addition every
+//! engine is intentionally leaked (one per [`build_app`](crate::build_app)
+//! call): a `Persistent` must never outlive its runtime, and closures owned
+//! by thread-local reactive state can be dropped during thread teardown in
+//! an unspecified order — a leaked runtime makes those drops always safe.
+
+use crate::descriptor;
+use crate::transpile::{is_typescript, transpile_source};
+use aluminium_core::reactive::{self, Signal};
+use aluminium_core::{AluError, App, Size, Window};
+use rquickjs::loader::{ImportAttributes, Loader, Resolver};
+use rquickjs::module::Declared;
+use rquickjs::prelude::Func;
+use rquickjs::{
+    Context, Ctx, Error as JsError, Exception, Function, Module, Object, Persistent, Runtime, Value,
+};
+use std::cell::{Cell, RefCell};
+use std::collections::HashMap;
+use std::path::{Path, PathBuf};
+use std::ptr::NonNull;
+use std::rc::{Rc, Weak};
+
+/// The JavaScript source of the built-in `aluminium` module.
+const ALUMINIUM_JS: &str = include_str!("../../../packages/aluminium-ts/index.js");
+
+/// Default window geometry, mirroring [`Window::new`].
+const DEFAULT_WIDTH: f32 = 480.0;
+const DEFAULT_HEIGHT: f32 = 360.0;
+const DEFAULT_MIN_WIDTH: f32 = 200.0;
+const DEFAULT_MIN_HEIGHT: f32 = 150.0;
+
+thread_local! {
+    /// Stack of contexts currently entered via [`Engine::with_js`]. Non-empty
+    /// exactly while JavaScript is executing on this thread.
+    static ACTIVE_CTX: RefCell<Vec<NonNull<rquickjs::qjs::JSContext>>> =
+        const { RefCell::new(Vec::new()) };
+}
+
+/// Pops the active-context stack even on unwind.
+struct CtxStackGuard;
+
+impl Drop for CtxStackGuard {
+    fn drop(&mut self) {
+        ACTIVE_CTX.with(|stack| {
+            stack.borrow_mut().pop();
+        });
+    }
+}
+
+/// One `run(options, root)` call recorded from JavaScript.
+pub(crate) struct RunCall {
+    title: String,
+    width: Option<f32>,
+    height: Option<f32>,
+    min_width: Option<f32>,
+    min_height: Option<f32>,
+    root: Persistent<Function<'static>>,
+}
+
+/// A live QuickJS runtime bound to the aluminium-core reactive system.
+pub(crate) struct Engine {
+    /// Kept for ownership; the context holds its own reference too.
+    _runtime: Runtime,
+    context: Context,
+    /// This engine's context pointer, for [`ACTIVE_CTX`] ownership checks:
+    /// the stack is shared by every engine on the thread, so a frame may
+    /// only be reused when it is this engine's own.
+    raw_ctx: NonNull<rquickjs::qjs::JSContext>,
+    /// JSON-valued signals handed out to JavaScript, by handle.
+    signals: RefCell<HashMap<u32, Signal<String>>>,
+    next_handle: Cell<u32>,
+    /// `run(...)` calls recorded during module evaluation.
+    runs: RefCell<Vec<RunCall>>,
+    /// True once [`build_app`] has collected the startup `run(...)` calls;
+    /// later calls must fail loudly instead of leaking into `runs`.
+    started: Cell<bool>,
+    /// Unhandled promise rejections recorded by the host tracker, keyed by
+    /// promise identity. Entries are removed when a rejection is handled
+    /// (the tracker fires unhandled-then-handled for e.g.
+    /// `Promise.reject(e).catch(f)`), so survivors are only reported after
+    /// a microtask drain leaves the job queue empty.
+    rejections: Rc<RefCell<Vec<(usize, String)>>>,
+}
+
+impl Engine {
+    /// Create a runtime + context with the module loader and the `__alu_*`
+    /// host functions installed.
+    pub(crate) fn new() -> Result<Rc<Engine>, AluError> {
+        let runtime = Runtime::new()
+            .map_err(|e| AluError::Script(format!("failed to create the JS runtime: {e}")))?;
+        let context = Context::full(&runtime)
+            .map_err(|e| AluError::Script(format!("failed to create the JS context: {e}")))?;
+        runtime.set_loader(AluResolver, AluLoader);
+
+        // Errors thrown inside `.then` callbacks and async function bodies
+        // never fail the job itself — the engine catches them and rejects
+        // the derived promise — so the only way to see them is the host
+        // rejection tracker. Record them here; `with_js` reports whatever
+        // survives each microtask drain.
+        let rejections: Rc<RefCell<Vec<(usize, String)>>> = Rc::new(RefCell::new(Vec::new()));
+        let tracked = rejections.clone();
+        runtime.set_host_promise_rejection_tracker(Some(Box::new(
+            move |_ctx: Ctx<'_>, promise: Value<'_>, reason: Value<'_>, is_handled: bool| {
+                let key = value_identity(&promise);
+                let mut pending = tracked.borrow_mut();
+                if is_handled {
+                    pending.retain(|(k, _)| *k != key);
+                } else {
+                    pending.push((key, thrown_text(&reason)));
+                }
+            },
+        )));
+
+        let raw_ctx = context.with(|ctx| ctx.as_raw());
+        let engine = Rc::new(Engine {
+            _runtime: runtime,
+            context,
+            raw_ctx,
+            signals: RefCell::new(HashMap::new()),
+            next_handle: Cell::new(1),
+            runs: RefCell::new(Vec::new()),
+            started: Cell::new(false),
+            rejections,
+        });
+
+        // Pin the runtime for the life of the thread/process: `Persistent`
+        // handles must never outlive it (see the module docs).
+        std::mem::forget(engine.clone());
+
+        let weak = Rc::downgrade(&engine);
+        engine
+            .context
+            .with(|ctx| install_host_functions(&ctx, weak))
+            .map_err(|e| AluError::Script(format!("failed to install host functions: {e}")))?;
+        Ok(engine)
+    }
+
+    /// Enter JavaScript. Re-entrant: when called while JS is already active
+    /// on this thread (a host function calling back into JS), the active
+    /// context is reused instead of re-locking the runtime.
+    pub(crate) fn with_js<R>(&self, f: impl for<'js> FnOnce(&Ctx<'js>) -> R) -> R {
+        let reused = ACTIVE_CTX.with(|stack| stack.borrow().last().copied());
+        // Only reuse the active context when it is this engine's own — the
+        // stack is shared by every engine on the thread, and running on a
+        // foreign context would evaluate modules and restore `Persistent`
+        // handles on the wrong runtime. A foreign top-of-stack falls
+        // through to a fresh entry: locking this engine's context is safe
+        // because it is a different runtime's lock.
+        if reused == Some(self.raw_ctx) {
+            // SAFETY: `raw_ctx` was pushed by an enclosing `with_js` frame
+            // on this same thread and stays valid for that frame's whole
+            // dynamic extent, which contains this call. The runtime is
+            // single-threaded, so no other lock holder can exist.
+            let ctx = unsafe { Ctx::from_raw(self.raw_ctx) };
+            f(&ctx)
+        } else {
+            self.context.with(|ctx| {
+                ACTIVE_CTX.with(|stack| stack.borrow_mut().push(ctx.as_raw()));
+                let _guard = CtxStackGuard;
+                let out = f(&ctx);
+                // Drain microtasks (promise jobs) queued by this JS entry.
+                // `execute_pending_job` also returns true for a job that
+                // failed at the engine level (a throwing thenable), leaving
+                // its exception pending on the context — surface it instead
+                // of letting it poison a later call.
+                while ctx.execute_pending_job() {
+                    // SAFETY: the context is valid for this `with` scope.
+                    if unsafe { rquickjs::qjs::JS_HasException(ctx.as_raw().as_ptr()) } {
+                        eprintln!(
+                            "aluminium: uncaught error in promise job: {}",
+                            exception_text(&ctx)
+                        );
+                    }
+                }
+                self.report_unhandled_rejections();
+                out
+            })
+        }
+    }
+
+    /// Call a persisted JS function, converting the result and formatting
+    /// any thrown exception into a readable message.
+    pub(crate) fn call_js<A, R>(
+        &self,
+        f: &Persistent<Function<'static>>,
+        args: A,
+    ) -> Result<R, String>
+    where
+        A: for<'js> rquickjs::function::IntoArgs<'js>,
+        R: for<'js> rquickjs::FromJs<'js>,
+    {
+        self.with_js(|ctx| {
+            let func = f.clone().restore(ctx).map_err(|e| e.to_string())?;
+            func.call::<A, R>(args)
+                .map_err(|e| js_error_message(ctx, e))
+        })
+    }
+
+    /// Evaluate the entry module (transpiling TypeScript first) and drive
+    /// its top-level execution to completion.
+    pub(crate) fn eval_entry(&self, path: &Path) -> Result<(), AluError> {
+        let canonical = path
+            .canonicalize()
+            .map_err(|e| AluError::Script(format!("cannot open {}: {e}", path.display())))?;
+        let source = std::fs::read_to_string(&canonical)
+            .map_err(|e| AluError::Script(format!("cannot read {}: {e}", canonical.display())))?;
+        let code = if is_typescript(&canonical) {
+            transpile_source(&source, &canonical)?
+        } else {
+            source
+        };
+        let name = canonical.to_string_lossy().into_owned();
+        self.with_js(|ctx| -> Result<(), AluError> {
+            let promise = Module::evaluate(ctx.clone(), name.as_str(), code)
+                .map_err(|e| AluError::Script(js_error_message(ctx, e)))?;
+            // Rejection reporting happens in `with_js` AFTER its microtask
+            // drain — reporting here would flag rejections that a queued
+            // microtask handles a moment later. (`finish` executes no jobs
+            // once the module promise has settled.)
+            promise
+                .finish::<()>()
+                .map_err(|e| AluError::Script(js_error_message(ctx, e)))
+        })
+    }
+
+    /// Print promise rejections that survived a microtask drain. Deferred
+    /// until the job queue is empty because a rejection may be handled by
+    /// a later job (or synchronously: the tracker fires unhandled-then-
+    /// handled for `Promise.reject(e).catch(f)`).
+    fn report_unhandled_rejections(&self) {
+        let survived: Vec<(usize, String)> = self.rejections.borrow_mut().drain(..).collect();
+        for (_, message) in survived {
+            eprintln!("aluminium: uncaught error in promise (async handler?): {message}");
+        }
+    }
+
+    /// Register a JSON-valued signal and return its JS-side handle. The
+    /// registry entry is removed when the creating reactive scope is
+    /// disposed (e.g. a `Dyn` rebuild), so stale JS handles fail cleanly.
+    pub(crate) fn register_signal(self: &Rc<Self>, sig: Signal<String>) -> u32 {
+        let id = self.next_handle.get();
+        self.next_handle.set(id + 1);
+        self.signals.borrow_mut().insert(id, sig);
+        let weak = Rc::downgrade(self);
+        reactive::on_cleanup(move || {
+            if let Some(engine) = weak.upgrade() {
+                engine.signals.borrow_mut().remove(&id);
+            }
+        });
+        id
+    }
+
+    /// Look up a live signal handle or throw a descriptive JS exception.
+    fn live_signal(&self, ctx: &Ctx<'_>, id: u32) -> rquickjs::Result<Signal<String>> {
+        let sig = self.signals.borrow().get(&id).copied();
+        match sig {
+            Some(sig) if sig.try_get().is_some() => Ok(sig),
+            _ => Err(Exception::throw_message(
+                ctx,
+                &format!(
+                    "aluminium signal #{id} is no longer alive — it was created inside a \
+                     Dyn/Show/List subtree that has since been rebuilt; create app state \
+                     outside the builder instead"
+                ),
+            )),
+        }
+    }
+}
+
+/// Build an [`App`] from a TypeScript or JavaScript entry file.
+///
+/// The script is executed on QuickJS; its `run(options, root)` calls (via
+/// the built-in `aluminium` module) become windows of the returned app. The
+/// caller picks the backend: `app.run_with(HeadlessBackend)` for CI, or the
+/// platform backend via the umbrella crate's `AppExt::run`.
+///
+/// The JS engine stays alive for the life of the returned app — view
+/// closures call back into JavaScript whenever the UI updates.
+pub fn build_app(path: &Path) -> Result<App, AluError> {
+    let engine = Engine::new()?;
+    engine.eval_entry(path)?;
+    let runs: Vec<RunCall> = engine.runs.borrow_mut().drain(..).collect();
+    // Startup is over: `__alu_run` rejects later calls with a JS exception
+    // (which the handler/effect error paths print) instead of accepting a
+    // window that would never open.
+    engine.started.set(true);
+    if runs.is_empty() {
+        return Err(AluError::Script(format!(
+            "{}: the script never called run(...) from the 'aluminium' module",
+            path.display()
+        )));
+    }
+    let mut app = App::new();
+    for call in runs {
+        let eng = engine.clone();
+        let root = call.root;
+        let window = Window::new(call.title, move || descriptor::build_root(&eng, &root))
+            .size(
+                call.width.unwrap_or(DEFAULT_WIDTH),
+                call.height.unwrap_or(DEFAULT_HEIGHT),
+            )
+            .min_size(
+                call.min_width.unwrap_or(DEFAULT_MIN_WIDTH),
+                call.min_height.unwrap_or(DEFAULT_MIN_HEIGHT),
+            );
+        app = app.window(window);
+    }
+    Ok(app)
+}
+
+/// Format a call failure: pending-exception details when there are any,
+/// otherwise the rquickjs error itself.
+pub(crate) fn js_error_message(ctx: &Ctx<'_>, err: JsError) -> String {
+    if err.is_exception() {
+        exception_text(ctx)
+    } else {
+        err.to_string()
+    }
+}
+
+/// Render the pending exception (message plus JS stack when available).
+fn exception_text(ctx: &Ctx<'_>) -> String {
+    thrown_text(&ctx.catch())
+}
+
+/// Render a thrown value — an exception or a promise rejection reason — as
+/// its message plus the JS stack when available.
+fn thrown_text(value: &Value<'_>) -> String {
+    if let Some(exception) = value.as_object().cloned().and_then(Exception::from_object) {
+        let message = exception
+            .message()
+            .unwrap_or_else(|| "unknown error".to_string());
+        match exception.stack() {
+            Some(stack) if !stack.trim().is_empty() => format!("{message}\n{stack}"),
+            _ => message,
+        }
+    } else if let Ok(text) = value.get::<rquickjs::Coerced<String>>() {
+        format!("exception: {}", text.0)
+    } else {
+        "unknown JavaScript exception".to_string()
+    }
+}
+
+/// Identity of a JS heap value, for keying tracker entries by promise.
+fn value_identity(value: &Value<'_>) -> usize {
+    // SAFETY: reading the pointer half of the tagged union is always
+    // defined; promises are heap objects, so this is their address.
+    unsafe { value.as_raw().u.ptr as usize }
+}
+
+/// Upgrade the engine reference inside a host function, or throw.
+fn engine_of(weak: &Weak<Engine>, ctx: &Ctx<'_>) -> rquickjs::Result<Rc<Engine>> {
+    weak.upgrade()
+        .ok_or_else(|| Exception::throw_message(ctx, "the aluminium engine has shut down"))
+}
+
+/// Install the `__alu_*` host functions on `globalThis`.
+///
+/// Every closure names the registration lifetime `'js` explicitly so its
+/// `Ctx`/`Function` parameters unify (rquickjs requires a single `'js`).
+fn install_host_functions<'js>(ctx: &Ctx<'js>, weak: Weak<Engine>) -> rquickjs::Result<()> {
+    let globals = ctx.globals();
+
+    let w = weak.clone();
+    globals.set(
+        "__alu_signal_new",
+        Func::from(
+            move |ctx: Ctx<'js>, json: String| -> rquickjs::Result<u32> {
+                let engine = engine_of(&w, &ctx)?;
+                Ok(engine.register_signal(reactive::signal(json)))
+            },
+        ),
+    )?;
+
+    let w = weak.clone();
+    globals.set(
+        "__alu_signal_get",
+        Func::from(move |ctx: Ctx<'js>, id: u32| -> rquickjs::Result<String> {
+            let engine = engine_of(&w, &ctx)?;
+            // `.get()` subscribes the currently-running effect (a core prop
+            // effect, a Dyn rebuild, or a JS effect) — this is the bridge's
+            // whole dependency-tracking story.
+            Ok(engine.live_signal(&ctx, id)?.get())
+        }),
+    )?;
+
+    let w = weak.clone();
+    globals.set(
+        "__alu_signal_set",
+        Func::from(
+            move |ctx: Ctx<'js>, id: u32, json: String| -> rquickjs::Result<()> {
+                let engine = engine_of(&w, &ctx)?;
+                engine.live_signal(&ctx, id)?.set(json);
+                Ok(())
+            },
+        ),
+    )?;
+
+    let w = weak.clone();
+    globals.set(
+        "__alu_effect",
+        Func::from(
+            move |ctx: Ctx<'js>, f: Function<'js>| -> rquickjs::Result<()> {
+                engine_of(&w, &ctx)?; // fail fast if the engine is gone
+                let persistent = Persistent::save(&ctx, f);
+                let weak = w.clone();
+                reactive::effect(move || {
+                    let Some(engine) = weak.upgrade() else { return };
+                    if let Err(message) = engine.call_js::<(), ()>(&persistent, ()) {
+                        eprintln!("aluminium: uncaught error in effect: {message}");
+                    }
+                });
+                Ok(())
+            },
+        ),
+    )?;
+
+    globals.set(
+        "__alu_batch",
+        Func::from(move |f: Function<'js>| -> rquickjs::Result<()> {
+            reactive::batch(|| f.call::<_, ()>(()))
+        }),
+    )?;
+
+    let w = weak.clone();
+    globals.set(
+        "__alu_use_window_size",
+        Func::from(move |ctx: Ctx<'js>| -> rquickjs::Result<u32> {
+            let engine = engine_of(&w, &ctx)?;
+            // Panics with a clear message when called outside UI building,
+            // matching the Rust API's contract.
+            let size = aluminium_core::use_window_size();
+            let mirror = reactive::signal(size_json(size.get_untracked()));
+            reactive::effect(move || {
+                // Both signals live in the current build scope, so they are
+                // disposed together; the tracked read keeps this in sync.
+                mirror.set(size_json(size.get()));
+            });
+            Ok(engine.register_signal(mirror))
+        }),
+    )?;
+
+    let w = weak.clone();
+    globals.set(
+        "__alu_use_breakpoint",
+        Func::from(move |ctx: Ctx<'js>| -> rquickjs::Result<u32> {
+            let engine = engine_of(&w, &ctx)?;
+            let breakpoint = aluminium_core::use_breakpoint();
+            let mirror = reactive::signal(breakpoint_json(breakpoint.get_untracked()));
+            reactive::effect(move || {
+                // The memo has an equality cutoff, so this effect (and any
+                // JS subscriber) runs only when the breakpoint changes.
+                mirror.set(breakpoint_json(breakpoint.get()));
+            });
+            Ok(engine.register_signal(mirror))
+        }),
+    )?;
+
+    let w = weak.clone();
+    globals.set(
+        "__alu_run",
+        Func::from(
+            move |ctx: Ctx<'js>,
+                  options: Object<'js>,
+                  root: Function<'js>|
+                  -> rquickjs::Result<()> {
+                let engine = engine_of(&w, &ctx)?;
+                if engine.started.get() {
+                    return Err(Exception::throw_message(
+                        &ctx,
+                        "run() must be called during module evaluation; windows cannot be \
+                         opened after startup",
+                    ));
+                }
+                let title = match options.get::<_, Option<String>>("title")? {
+                    Some(title) => title,
+                    None => {
+                        return Err(Exception::throw_type(
+                            &ctx,
+                            "run(): options.title is required and must be a string",
+                        ))
+                    }
+                };
+                let dim = |key: &str| -> rquickjs::Result<Option<f32>> {
+                    Ok(options.get::<_, Option<f64>>(key)?.map(|v| v as f32))
+                };
+                engine.runs.borrow_mut().push(RunCall {
+                    title,
+                    width: dim("width")?,
+                    height: dim("height")?,
+                    min_width: dim("minWidth")?,
+                    min_height: dim("minHeight")?,
+                    root: Persistent::save(&ctx, root),
+                });
+                Ok(())
+            },
+        ),
+    )?;
+
+    Ok(())
+}
+
+fn size_json(size: Size) -> String {
+    format!("{{\"width\":{},\"height\":{}}}", size.width, size.height)
+}
+
+fn breakpoint_json(bp: aluminium_core::Breakpoint) -> String {
+    match bp {
+        aluminium_core::Breakpoint::Compact => "\"compact\"".to_string(),
+        aluminium_core::Breakpoint::Medium => "\"medium\"".to_string(),
+        aluminium_core::Breakpoint::Expanded => "\"expanded\"".to_string(),
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Module loading
+
+/// Resolves `"aluminium"` (built-in) plus relative and absolute file
+/// imports. Relative specifiers resolve against the importing module's
+/// directory, trying the name as written, then with `.ts`, then `.js`.
+struct AluResolver;
+
+impl Resolver for AluResolver {
+    fn resolve<'js>(
+        &mut self,
+        _ctx: &Ctx<'js>,
+        base: &str,
+        name: &str,
+        _attributes: Option<ImportAttributes<'js>>,
+    ) -> rquickjs::Result<String> {
+        if name == "aluminium" {
+            return Ok(name.to_string());
+        }
+        let candidate = if name.starts_with("./") || name.starts_with("../") {
+            let base_dir = Path::new(base).parent().unwrap_or_else(|| Path::new(""));
+            base_dir.join(name)
+        } else if Path::new(name).is_absolute() {
+            PathBuf::from(name)
+        } else {
+            return Err(JsError::new_resolving_message(
+                base,
+                name,
+                "only 'aluminium' and relative './…' or '../…' imports are supported",
+            ));
+        };
+        resolve_with_extensions(&candidate).ok_or_else(|| {
+            JsError::new_resolving_message(
+                base,
+                name,
+                "file not found (tried the path as written, then with .ts and .js)",
+            )
+        })
+    }
+}
+
+/// Try `path`, `path.ts`, `path.js`; return the canonical path of the first
+/// existing regular file.
+fn resolve_with_extensions(path: &Path) -> Option<String> {
+    let mut candidates = vec![path.to_path_buf()];
+    if path.extension().is_none() {
+        let mut ts = path.as_os_str().to_owned();
+        ts.push(".ts");
+        candidates.push(PathBuf::from(ts));
+        let mut js = path.as_os_str().to_owned();
+        js.push(".js");
+        candidates.push(PathBuf::from(js));
+    }
+    for candidate in candidates {
+        if candidate.is_file() {
+            if let Ok(canonical) = candidate.canonicalize() {
+                return Some(canonical.to_string_lossy().into_owned());
+            }
+        }
+    }
+    None
+}
+
+/// Loads the built-in `aluminium` module from the embedded source and file
+/// modules from disk, transpiling TypeScript on the way in.
+struct AluLoader;
+
+impl Loader for AluLoader {
+    fn load<'js>(
+        &mut self,
+        ctx: &Ctx<'js>,
+        name: &str,
+        _attributes: Option<ImportAttributes<'js>>,
+    ) -> rquickjs::Result<Module<'js, Declared>> {
+        if name == "aluminium" {
+            return Module::declare(ctx.clone(), "aluminium", ALUMINIUM_JS);
+        }
+        let path = Path::new(name);
+        let source = std::fs::read_to_string(path)
+            .map_err(|e| JsError::new_loading_message(name, e.to_string()))?;
+        let code = if is_typescript(path) {
+            transpile_source(&source, path)
+                .map_err(|e| JsError::new_loading_message(name, e.to_string()))?
+        } else {
+            source
+        };
+        Module::declare(ctx.clone(), name, code)
+    }
+}

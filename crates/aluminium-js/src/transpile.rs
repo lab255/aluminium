@@ -1,0 +1,127 @@
+//! TypeScript type-stripping via oxc: parse, run the TypeScript transform,
+//! and print plain JavaScript.
+//!
+//! The output is what QuickJS executes. oxc's code generator re-prints the
+//! AST, so generated line numbers track the source closely (statements stay
+//! in order) but are not guaranteed identical; *transpile-time* errors are
+//! always reported against the original source with exact `file:line:col`.
+
+use aluminium_core::AluError;
+use oxc::allocator::Allocator;
+use oxc::codegen::Codegen;
+use oxc::diagnostics::OxcDiagnostic;
+use oxc::parser::Parser;
+use oxc::semantic::SemanticBuilder;
+use oxc::span::SourceType;
+use oxc::transformer::{TransformOptions, Transformer};
+use std::path::Path;
+
+/// Read `path` and transpile it to plain JavaScript. `.ts` sources are
+/// type-stripped; already-plain JavaScript passes through the same pipeline
+/// (parse + print), which validates it.
+pub fn transpile_path(path: &Path) -> Result<String, AluError> {
+    let source = std::fs::read_to_string(path)
+        .map_err(|e| AluError::Script(format!("cannot read {}: {e}", path.display())))?;
+    transpile_source(&source, path)
+}
+
+/// Transpile TypeScript (or JavaScript) source text to plain JavaScript.
+///
+/// `file` names the source in error messages and selects the dialect by
+/// extension (unknown extensions are treated as TypeScript modules). Errors
+/// are reported as [`AluError::Script`] with `file:line:col` locations.
+pub fn transpile_source(source: &str, file: &Path) -> Result<String, AluError> {
+    let source_type = SourceType::from_path(file).unwrap_or_else(|_| SourceType::ts());
+    let allocator = Allocator::default();
+
+    let parsed = Parser::new(&allocator, source, source_type).parse();
+    if parsed.panicked || parsed.diagnostics.has_errors() {
+        return Err(AluError::Script(render_diagnostics(
+            file,
+            source,
+            parsed.diagnostics.errors(),
+        )));
+    }
+    let mut program = parsed.program;
+
+    let semantic_ret = SemanticBuilder::new()
+        .with_check_syntax_error(true)
+        // Required by the TypeScript transform to lower `enum` correctly.
+        .with_enum_eval(true)
+        .build(&program);
+    if semantic_ret.diagnostics.has_errors() {
+        return Err(AluError::Script(render_diagnostics(
+            file,
+            source,
+            semantic_ret.diagnostics.errors(),
+        )));
+    }
+    let scoping = semantic_ret.semantic.into_scoping();
+
+    // Default options run only the TypeScript transform (plus decorators if
+    // present); no ES down-leveling — QuickJS handles modern JS natively.
+    let options = TransformOptions::default();
+    let transformed =
+        Transformer::new(&allocator, file, &options).build_with_scoping(scoping, &mut program);
+    if transformed.diagnostics.has_errors() {
+        return Err(AluError::Script(render_diagnostics(
+            file,
+            source,
+            transformed.diagnostics.errors(),
+        )));
+    }
+
+    Ok(Codegen::new().build(&program).code)
+}
+
+/// Is this an extension the loader should transpile before executing?
+pub(crate) fn is_typescript(path: &Path) -> bool {
+    matches!(
+        path.extension().and_then(|e| e.to_str()),
+        Some("ts" | "mts" | "cts" | "tsx")
+    )
+}
+
+/// Format diagnostics as `file:line:col: message`, one per line.
+fn render_diagnostics<'d>(
+    file: &Path,
+    source: &str,
+    errors: impl Iterator<Item = &'d OxcDiagnostic>,
+) -> String {
+    let mut lines = Vec::new();
+    for diagnostic in errors {
+        let location = diagnostic
+            .labels
+            .as_slice()
+            .first()
+            .map(|label| line_col(source, label.offset() as usize));
+        let head = match location {
+            Some((line, col)) => format!("{}:{line}:{col}", file.display()),
+            None => file.display().to_string(),
+        };
+        let mut msg = format!("{head}: {}", diagnostic.message);
+        if let Some(help) = &diagnostic.help {
+            msg.push_str(&format!(" (help: {help})"));
+        }
+        lines.push(msg);
+    }
+    if lines.is_empty() {
+        lines.push(format!("{}: failed to parse", file.display()));
+    }
+    lines.join("\n")
+}
+
+/// 1-based (line, column) of a byte offset in `source`. Columns count
+/// characters, not bytes — editors jump to character columns, so multibyte
+/// text earlier on the line must not shift the reported location.
+fn line_col(source: &str, offset: usize) -> (usize, usize) {
+    let mut clamped = offset.min(source.len());
+    while !source.is_char_boundary(clamped) {
+        clamped -= 1;
+    }
+    let prefix = &source[..clamped];
+    let line = prefix.matches('\n').count() + 1;
+    let line_start = prefix.rfind('\n').map_or(0, |newline| newline + 1);
+    let col = source[line_start..clamped].chars().count() + 1;
+    (line, col)
+}

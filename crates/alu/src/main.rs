@@ -1,0 +1,89 @@
+//! `alu` — run and build Aluminium TypeScript/JavaScript apps.
+//!
+//! * `alu run app.ts` — type-strip, execute on QuickJS, and drive the
+//!   platform's native widgets. `--headless` builds and validates the UI
+//!   against the in-memory backend instead (CI smoke tests).
+//! * `alu build app.ts` — just transpile to JavaScript (debugging aid).
+//!
+//! Exit codes: 0 success, 1 script error (details on stderr), 2 usage.
+
+use aluminium::AppExt;
+use clap::{Parser, Subcommand};
+use std::path::PathBuf;
+use std::process::ExitCode;
+
+#[derive(Parser)]
+#[command(
+    name = "alu",
+    version,
+    about = "Aluminium CLI: run TypeScript/JavaScript UI apps on real native widgets",
+    long_about = "Aluminium CLI. TypeScript apps import the built-in 'aluminium' module \
+                  (types in packages/aluminium-ts/index.d.ts) and call run(...); `alu run` \
+                  type-strips them with oxc, executes them on QuickJS, and maps the UI onto \
+                  the platform's native widgets."
+)]
+struct Cli {
+    #[command(subcommand)]
+    command: Command,
+}
+
+#[derive(Subcommand)]
+enum Command {
+    /// Run an Aluminium app written in TypeScript or JavaScript.
+    Run {
+        /// The app's entry file (.ts or .js). Relative imports ('./x.ts')
+        /// resolve from the entry file's directory.
+        file: PathBuf,
+        /// Build the UI against the in-memory headless backend and exit
+        /// without showing a window. Validates the full backend protocol —
+        /// useful as a CI smoke test on any platform.
+        #[arg(long)]
+        headless: bool,
+    },
+    /// Type-strip a TypeScript file to plain JavaScript (debugging aid).
+    Build {
+        /// The .ts file to transpile.
+        file: PathBuf,
+        /// Where to write the generated JavaScript; stdout when omitted.
+        #[arg(short, long, value_name = "OUT_JS")]
+        output: Option<PathBuf>,
+    },
+}
+
+fn main() -> ExitCode {
+    // clap exits with status 2 (and prints usage) on argument errors.
+    let cli = Cli::parse();
+    match execute(cli) {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(error) => {
+            eprintln!("alu: {error}");
+            ExitCode::from(1)
+        }
+    }
+}
+
+fn execute(cli: Cli) -> Result<(), aluminium::AluError> {
+    match cli.command {
+        Command::Run { file, headless } => {
+            let app = aluminium_js::build_app(&file)?;
+            if headless {
+                app.run_with(aluminium::headless::HeadlessBackend)
+            } else {
+                app.run()
+            }
+        }
+        Command::Build { file, output } => {
+            let js = aluminium_js::transpile_path(&file)?;
+            match output {
+                Some(path) => std::fs::write(&path, js)?,
+                None => {
+                    print!("{js}");
+                    if !js.ends_with('\n') {
+                        println!();
+                    }
+                }
+            }
+            Ok(())
+        }
+    }
+}

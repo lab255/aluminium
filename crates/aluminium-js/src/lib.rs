@@ -1,0 +1,27 @@
+//! # aluminium-js
+//!
+//! TypeScript/JavaScript app runtime for
+//! [Aluminium](https://github.com/eliotlim/aluminium): oxc-based TypeScript
+//! type-stripping plus a QuickJS host that bridges JavaScript apps onto the
+//! aluminium-core reactive runtime.
+//!
+//! * [`transpile_source`] / [`transpile_path`] — strip TS types to plain
+//!   JavaScript, reporting errors with `file:line:col`.
+//! * [`build_app`] — execute an entry script (its `run(...)` calls, made
+//!   through the built-in `aluminium` module, declare windows) and return an
+//!   [`aluminium_core::App`] ready to run on any backend. The `alu` CLI
+//!   pairs this with the platform backend, or the headless backend for CI.
+//!
+//! The bridge keeps signals on the Rust side: the JS `signal()` wraps a real
+//! `aluminium_core` signal holding a JSON-encoded value, so reads inside
+//! effects, dynamic props, and `Dyn` builders participate in core
+//! dependency tracking with no extra wiring. JS closures are held as
+//! persistent QuickJS references and invoked from core effects and event
+//! handlers, entirely on the main thread.
+
+mod descriptor;
+mod engine;
+mod transpile;
+
+pub use engine::build_app;
+pub use transpile::{transpile_path, transpile_source};
