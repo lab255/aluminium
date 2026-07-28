@@ -1,1 +1,194 @@
-# aluminium
+# Aluminium
+
+**Real native widgets, one reactive core.** Aluminium is a cross-platform UI
+library: a Rust runtime hosts your app and drives whatever native toolkit the
+OS provides — AppKit on macOS, GTK 4 on Linux, Win32 common controls on
+Windows. No web view, no custom renderer, no pixel-painted lookalikes: your
+buttons are the platform's buttons.
+
+Think of it as **a JVM for UIs**. The runtime owns reactivity (SolidJS-style
+signals), the view tree, and layout (one flexbox engine, identical geometry on
+every platform); each platform backend is a thin translation layer — a flat
+`WidgetId → native handle` map plus an event loop. Apps are written in **Rust**
+or **TypeScript**, both first-class: `alu run app.ts` type-strips your file,
+runs it on an embedded QuickJS, and drives the exact same core.
+
+## A counter, twice
+
+<table>
+<tr>
+<th>Rust — <code>cargo run -p counter-rs</code></th>
+<th>TypeScript — <code>alu run examples/counter.ts</code></th>
+</tr>
+<tr>
+<td valign="top">
+
+```rust
+use aluminium::prelude::*;
+
+fn main() -> Result<(), aluminium::AluError> {
+    App::new()
+        .window(Window::new("Counter", ui).size(320.0, 220.0))
+        .run()
+}
+
+fn ui() -> View {
+    let count = signal(0i64);
+    Column::new()
+        .padding(20.0).gap(12.0)
+        .align(Align::Center).justify(Justify::Center)
+        .child(Text::dynamic(move || format!("Count: {}", count.get()))
+            .font_size(28.0).bold())
+        .child(Row::new().gap(8.0)
+            .child(Button::new("−1").on_click(move || count.update(|c| *c -= 1)))
+            .child(Button::new("+1").on_click(move || count.update(|c| *c += 1))))
+        .child(Button::new("Reset")
+            .on_click(move || count.set(0))
+            .enabled(move || count.get() != 0))
+        .into()
+}
+```
+
+</td>
+<td valign="top">
+
+```ts
+import { signal, Column, Row, Text, Button, run } from 'aluminium';
+
+run({ title: 'Counter', width: 320, height: 220 }, () => {
+  const count = signal(0);
+
+  return Column(
+    Text(() => `Count: ${count.get()}`).fontSize(28).bold(),
+    Row(
+      Button('−1').onClick(() => count.set(count.get() - 1)),
+      Button('+1').onClick(() => count.set(count.get() + 1)),
+    ).gap(8),
+    Button('Reset')
+      .onClick(() => count.set(0))
+      .enabled(() => count.get() !== 0),
+  )
+    .padding(20)
+    .gap(12)
+    .align('center')
+    .justify('center');
+});
+```
+
+</td>
+</tr>
+</table>
+
+Reading a signal inside a closure subscribes it; writes patch the one native
+widget that depends on them. Structural changes (lists, conditionals,
+responsive layout switches) go through `Dyn`/`show`/`list`, which rebuild
+exactly the affected subtree.
+
+## Quick start
+
+```sh
+# Rust examples, on native widgets
+cargo run -p counter-rs      # the classic
+cargo run -p todo-rs         # inputs, lists, memos, empty states
+cargo run -p gallery-rs      # every widget + responsive demo (resize it!)
+cargo run -p calc-rs         # calculator: a state machine behind a button grid
+cargo run -p temperature-rs  # 7GUIs bidirectional converter, no update loops
+cargo run -p colors-rs       # RGB sliders, derived hex, presets via batch()
+cargo run -p tictactoe-rs    # game state in one signal, dynamic button props
+cargo run -p crud-rs         # 7GUIs CRUD: filter, selection, responsive body
+
+# TypeScript examples, same runtime — every Rust example above has a TS twin
+cargo run -p alu -- run examples/counter.ts
+cargo run -p alu -- run examples/todo.ts
+cargo run -p alu -- run examples/calc.ts        # …temperature/colors/tictactoe/crud.ts too
+
+# No display? (CI, containers) — build & validate the UI headlessly
+ALUMINIUM_HEADLESS=1 cargo run -p counter-rs
+cargo run -p alu -- run examples/counter.ts --headless
+
+# Tests
+cargo test --workspace
+```
+
+On Linux you need GTK 4 development headers: `sudo apt-get install
+libgtk-4-dev` (or your distro's equivalent).
+
+## Architecture
+
+```
+┌────────────────────────────────────────────────────────────┐
+│  Your app        Rust (aluminium)  ·  TypeScript (alu run) │
+├────────────────────────────────────────────────────────────┤
+│  aluminium-core     signals · views · flexbox layout       │
+└──────────────────────────────┬─────────────────────────────┘
+                               │  Mutation / Event protocol
+        ┌──────────────┬───────┴──────┬──────────────┐
+     AppKit          GTK 4          Win32         headless
+    (macOS)         (Linux)       (Windows)      (tests/CI)
+```
+
+The core owns everything platform-agnostic; backends speak a small protocol
+(~10 mutations, ~7 events) and hold no layout logic at all. Containers are
+virtual — only leaf controls and scroll viewports exist natively — so native
+trees stay flat and cheap. The whole UI is testable without a display: the
+headless backend applies the same protocol to an in-memory tree and validates
+the contract's invariants on every batch.
+
+* [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) — the full tour.
+* [docs/BACKEND_CONTRACT.md](docs/BACKEND_CONTRACT.md) — the normative spec a
+  backend implements (a new platform is ~6 widget kinds and an event loop).
+
+## Platform support
+
+| Platform | Backend                    | Status |
+|----------|----------------------------|--------|
+| macOS    | AppKit (`aluminium-macos`) | Native widgets |
+| Linux    | GTK 4 (`aluminium-gtk`)    | Native widgets — compile-checked in CI (not yet executed); manual QA pending |
+| Windows  | Win32 (`aluminium-windows`)| Native widgets — compile-checked in CI (not yet executed); manual QA pending |
+| iOS      | UIKit (`aluminium-mobile`) | Code-complete scaffold — compile-checked in CI for `aarch64-apple-ios`; never run on a device |
+| Android  | `android.widget` via JNI   | Design stage |
+| Any      | Headless (in core)         | Tests and CI smoke runs |
+
+## Project layout
+
+```
+crates/
+  aluminium-core/     reactivity · views · layout · protocol · headless backend
+  aluminium/          umbrella crate: re-exports core, picks the platform backend
+  aluminium-macos/    AppKit backend
+  aluminium-gtk/      GTK 4 backend
+  aluminium-windows/  Win32 backend
+  aluminium-mobile/   UIKit scaffold (iOS) · Android design
+  aluminium-js/       QuickJS host · oxc TS stripping · JS↔core bridge
+  alu/                CLI: alu run app.ts [--headless]
+packages/
+  aluminium-ts/       TypeScript type definitions for the `aluminium` module
+examples/
+  counter-rs/ todo-rs/ gallery-rs/           Rust examples (workspace members)
+  calc-rs/ temperature-rs/ colors-rs/
+  tictactoe-rs/ crud-rs/
+  counter.ts todo.ts calc.ts temperature.ts  TypeScript twins (run with `alu`)
+  colors.ts tictactoe.ts crud.ts
+docs/                 architecture & backend contract
+```
+
+## Status & roadmap
+
+Aluminium is **v0.1** — young, honest about it, and moving:
+
+* The reactive core, layout engine, protocol, and headless backend are done
+  and tested.
+* macOS (AppKit) is the most exercised native backend.
+* The Windows and GTK backends are compile-checked in CI but not yet executed
+  there — CI's runtime suite exercises the headless backend only. Treat them
+  as beta until they've had real manual QA (that's what `gallery-rs` is for).
+* iOS is a code-complete scaffold, compile-checked in CI for
+  `aarch64-apple-ios`; it has never run on a device or simulator. Android
+  exists as a design.
+* Roadmap: more widgets (menus, images, multi-line text), keyboard focus
+  control, accessibility passthrough, packaged app bundles, published crates
+  and an npm package for the TS types.
+
+## License
+
+MIT.

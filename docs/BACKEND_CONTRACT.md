@@ -1,0 +1,187 @@
+# The Backend Contract
+
+This document is the **normative specification** for Aluminium platform
+backends (`aluminium-macos`, `aluminium-gtk`, `aluminium-windows`,
+`aluminium-mobile`). The Rust types it refers to live in
+`aluminium-core/src/protocol.rs`. The headless backend
+(`aluminium-core/src/headless.rs`) enforces the testable parts of this
+contract and is the reference implementation of batch application.
+
+A backend is deliberately dumb: it owns native resources and the platform
+event loop, and holds **no layout logic and no widget hierarchy** beyond a
+flat `WidgetId → native handle` map. The core computes every frame.
+
+## Control flow
+
+```
+fn run(self, core: UiCore) -> Result<(), AluError>
+```
+
+1. Call `core.set_measurer(...)` with a platform text measurer (see
+   [Text measurement](#text-measurement)).
+2. Call `core.init()` and apply the returned mutation batch in order.
+3. Show the window(s) created by the batch.
+4. Run the native event loop. For each user interaction, translate it to an
+   `Event`, call `core.handle_event(event)`, and apply the returned batch —
+   all on the main thread, one event at a time. Never call `handle_event`
+   reentrantly (e.g. from inside applying a batch).
+5. When a batch contains `Mutation::Quit` (always last in its batch), exit
+   the event loop and return `Ok(())`.
+
+`UiCore` is `!Send`; everything happens on the main thread.
+
+## Coordinates and units
+
+* All geometry is in **logical points**, y-down, origin at the top-left.
+* The backend handles DPI/scale-factor conversion (AppKit and GTK do this
+  natively; Win32 backends must be per-monitor DPI aware and multiply by
+  `dpi / 96`).
+* `Rect`s in `SetFrame` are relative to the widget's `NativeParent`:
+  * `NativeParent::Window(id)` — relative to the window's **content area**
+    top-left corner.
+  * `NativeParent::ScrollContent(id)` — relative to the scrollable content's
+    top-left corner, unaffected by the current scroll position.
+* Frames are pre-rounded to whole points by the core.
+* `CreateWindow.width/height` is the desired **content-area** size (excluding
+  title bar / frame). If the OS grants a different size, send
+  `Event::WindowResized` with the actual content size after showing.
+
+## Widget kinds → native controls
+
+| Kind        | AppKit                       | GTK 4                         | Win32                          |
+|-------------|------------------------------|-------------------------------|--------------------------------|
+| `Label`     | `NSTextField` (label style)  | `GtkLabel`                    | `STATIC` (`SS_LEFT`…)          |
+| `Button`    | `NSButton` (momentary push)  | `GtkButton`                   | `BUTTON` (`BS_PUSHBUTTON`)     |
+| `TextInput` | `NSTextField` (editable)     | `GtkEntry`                    | `EDIT` (`ES_AUTOHSCROLL`)      |
+| `Checkbox`  | `NSButton` (checkbox style)  | `GtkCheckButton`              | `BUTTON` (`BS_AUTOCHECKBOX`)   |
+| `Slider`    | `NSSlider` (horizontal)      | `GtkScale` (horizontal)       | `msctls_trackbar32`            |
+| `Scroll`    | `NSScrollView` + content view| `GtkScrolledWindow`+`GtkFixed`| child window with `WS_VSCROLL` |
+
+Positioning model per platform:
+
+* **AppKit** — one flipped (`isFlipped = true`) plain `NSView` as the window
+  `contentView`; widgets are subviews positioned with `setFrame:`. Autolayout
+  stays off (`translatesAutoresizingMaskIntoConstraints` default is fine
+  for frame-based layout; do not add constraints).
+* **GTK 4** — a `GtkFixed` as the window child; widgets positioned with
+  `fixed.put/move` and sized with `set_size_request`.
+* **Win32** — widgets are child HWNDs of the top-level window, positioned
+  with `MoveWindow`/`SetWindowPos`.
+
+Z-order/overlap between siblings is unspecified; the core's layouts don't
+overlap widgets.
+
+## Mutations
+
+Apply strictly in batch order. Unknown ids are a contract violation (panic in
+debug; ignore in release).
+
+* `CreateWindow` — create the window (initially hidden), honoring `title`,
+  content size, and min content size. Show it only after the whole initial
+  batch is applied (so the first paint is fully laid out).
+* `SetWindowTitle`.
+* `Create { id, kind, parent, props }` — create the native control, attach to
+  the given parent, apply all props. The same batch always contains a
+  `SetFrame` for `id` afterward. Siblings arrive in document order.
+* `SetProp { id, prop }` — apply one property. Ignore props that don't apply
+  to the widget's kind. See [Props](#props).
+* `SetFrame { id, frame }` — position + size the widget.
+* `SetScrollContentSize { id, width, height }` — set the scrollable extent
+  of a `Scroll` widget. Content larger than the viewport scrolls (vertical
+  scroll bar); the horizontal extent never exceeds the viewport width in
+  practice.
+* `Destroy { id }` — remove and free the native widget. The core emits
+  destroys leaf-first: by the time a `Scroll` is destroyed, everything
+  parented to its content area is already gone.
+* `CloseWindow` — close/hide the window. Do **not** exit the loop.
+* `Quit` — exit the loop after this batch.
+
+## Props
+
+| Prop            | Applies to                          | Notes |
+|-----------------|-------------------------------------|-------|
+| `Text`          | Label, Button, Checkbox, TextInput  | For `TextInput` see the controlled-input rule below. |
+| `Placeholder`   | TextInput                           | |
+| `Checked`       | Checkbox                            | Must not fire `Toggled`. |
+| `Value`         | Slider                              | Must not fire `ValueChanged`. |
+| `Range`         | Slider                              | Sent at create; may be re-sent. |
+| `Enabled`       | Button, TextInput, Checkbox, Slider | |
+| `FontSize`      | Label, Button, Checkbox, TextInput  | Logical points. Use the platform's default UI font at that size. |
+| `Bold`          | Label                               | |
+| `TextColor`     | Label                               | `None` restores the platform default (important for dark mode). |
+| `Wrap`          | Label                               | Multi-line word wrap within the frame. |
+| `Align`         | Label                               | Horizontal alignment within the frame. |
+
+**Controlled-input rule (TextInput.Text):** programmatic `SetProp(Text)`
+must not move the caret or clear the selection when the new value **equals**
+the widget's current native text — in that case do nothing. (The core already
+suppresses most echoes; this is defense in depth.) When the value genuinely
+differs (e.g. the app clears the field), replace the text; caret-to-end is
+acceptable.
+
+**Props that must not echo events:** applying `Checked`, `Value`, or `Text`
+programmatically must never emit `Toggled`/`ValueChanged`/`TextChanged` back
+to the core. If the platform fires its change notification on programmatic
+sets (GTK does, Win32 EN_CHANGE does), the backend must guard against it
+(e.g. a `suppress_events` flag during batch application).
+
+## Events
+
+* `Clicked` — button activated (mouse or keyboard).
+* `TextChanged { text }` — after every user edit, with the full new value.
+* `Submitted` — Enter pressed in a text input (in addition to any
+  `TextChanged`).
+* `Toggled { value }` — user toggled a checkbox; `value` is the new state.
+* `ValueChanged { value }` — user moved a slider (send continuously during
+  drag).
+* `WindowResized { width, height }` — content-area size changed, logical
+  points. Send on every live-resize tick; the core diffs and relayouts.
+* `WindowCloseRequested` — the user clicked close. Do **not** close the
+  window yourself; the core responds with `CloseWindow` (and `Quit` when it
+  was the last window).
+
+Every event → `handle_event` → apply returned batch, synchronously, on the
+main thread.
+
+## Text measurement
+
+Implement `TextMeasurer` with the platform's text APIs so layout matches
+rendering:
+
+* **AppKit** — `NSString.sizeWithAttributes:` /
+  `boundingRectWithSize:options:attributes:` with
+  `NSFont.systemFontOfSize:weight:`.
+* **GTK** — a Pango layout with the default font description at the given
+  size; set `width` for wrapping measurement.
+* **Win32** — `DrawTextW` with `DT_CALCRECT` (and `DT_WORDBREAK` when
+  `max_width` is given) using the message-box/system UI font at the scaled
+  size.
+
+Contract:
+
+* Sizes are returned in logical points.
+* `max_width: Some(w)` means "wrap to fit `w`"; the result height grows.
+* Empty text returns `(0, line_height)`.
+* Measure **text only** — the core adds per-kind chrome insets itself
+  (`layout::chrome_insets`). Do not add control padding.
+
+The measurer is called synchronously during layout; keep it allocation-light
+(cache fonts).
+
+`TextMeasurer::scrollbar_inset` (default `0.0`) reports the width a
+permanent vertical scrollbar steals from a `Scroll` widget's content area.
+Overlay-scroller platforms (macOS, GTK, iOS) keep the default; Win32 returns
+`SM_CXVSCROLL` converted to logical points. The core reserves that gutter
+during layout, so backends must NOT shrink content frames themselves.
+
+## Threading
+
+Everything — `init`, `handle_event`, mutation application, measurement — on
+the main thread. Backends must not touch `UiCore` from other threads.
+
+## Testing backends
+
+`cargo test -p aluminium-core` exercises the protocol against the headless
+backend; read `headless.rs` to see batch application done canonically. A
+native backend can be smoke-tested by running any example with a timeout and
+checking it draws and exits cleanly on `Quit`.
