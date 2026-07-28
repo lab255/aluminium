@@ -13,8 +13,8 @@ use crate::app::App;
 use crate::backend::Backend;
 use crate::error::AluError;
 use crate::protocol::{
-    Event, HeuristicMeasurer, Mutation, NativeParent, Prop, Rect, TextAlign, WidgetId, WidgetKind,
-    WindowId,
+    Event, HeuristicMeasurer, ImageFit, Mutation, NativeParent, Prop, Rect, TextAlign, WidgetId,
+    WidgetKind, WindowId,
 };
 use crate::runtime::UiCore;
 use std::collections::HashMap;
@@ -38,6 +38,11 @@ pub struct FakeWidget {
     pub wrap: bool,
     pub align: TextAlign,
     pub scroll_content: Option<(f32, f32)>,
+    pub source: String,
+    pub fit: ImageFit,
+    pub indeterminate: bool,
+    pub items: Vec<String>,
+    pub selected: usize,
     /// Creation order, for stable iteration in assertions.
     pub order: u64,
 }
@@ -146,6 +151,11 @@ impl HeadlessUi {
                         wrap: false,
                         align: TextAlign::Start,
                         scroll_content: None,
+                        source: String::new(),
+                        fit: ImageFit::Contain,
+                        indeterminate: false,
+                        items: Vec::new(),
+                        selected: 0,
                         order: self.order,
                     };
                     for p in props {
@@ -283,10 +293,14 @@ impl HeadlessUi {
         self.event(Event::Clicked { id });
     }
 
-    /// Simulate the user replacing a text input's contents.
+    /// Simulate the user replacing a text input's or text area's contents.
     pub fn type_text(&mut self, id: WidgetId, text: &str) {
         let w = self.widgets.get_mut(&id).expect("unknown input");
-        assert_eq!(w.kind, WidgetKind::TextInput);
+        assert!(
+            matches!(w.kind, WidgetKind::TextInput | WidgetKind::TextArea),
+            "type_text on a {:?}",
+            w.kind
+        );
         w.text = text.to_string();
         self.event(Event::TextChanged {
             id,
@@ -315,6 +329,19 @@ impl HeadlessUi {
         assert_eq!(w.kind, WidgetKind::Slider);
         w.value = value;
         self.event(Event::ValueChanged { id, value });
+    }
+
+    /// Simulate the user picking an option in a select.
+    pub fn select(&mut self, id: WidgetId, index: usize) {
+        let w = self.widgets.get_mut(&id).expect("unknown select");
+        assert_eq!(w.kind, WidgetKind::Select);
+        assert!(
+            index < w.items.len(),
+            "select index {index} out of range ({} items)",
+            w.items.len()
+        );
+        w.selected = index;
+        self.event(Event::SelectionChanged { id, index });
     }
 
     pub fn resize(&mut self, window: WindowId, width: f32, height: f32) {
@@ -354,6 +381,18 @@ fn apply_prop(w: &mut FakeWidget, prop: Prop) {
         Prop::TextColor(_) => {}
         Prop::Wrap(wr) => w.wrap = wr,
         Prop::Align(a) => w.align = a,
+        Prop::Source(s) => w.source = s,
+        Prop::Fit(f) => w.fit = f,
+        Prop::Indeterminate(i) => w.indeterminate = i,
+        // Reference implementation of the Select clamping contract: keep the
+        // selection when still in range, clamp otherwise, emit nothing.
+        Prop::Items(items) => {
+            w.items = items;
+            w.selected = w.selected.min(w.items.len().saturating_sub(1));
+        }
+        Prop::Selected(i) => {
+            w.selected = i.min(w.items.len().saturating_sub(1));
+        }
     }
 }
 

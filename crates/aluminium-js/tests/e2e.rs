@@ -4,7 +4,7 @@
 //! protocol and JS closures update real widgets.
 
 use aluminium_core::headless::HeadlessUi;
-use aluminium_core::{WidgetKind, WindowId};
+use aluminium_core::{ImageFit, WidgetKind, WindowId};
 use aluminium_js::build_app;
 use std::fs;
 use std::path::PathBuf;
@@ -297,6 +297,145 @@ run({ title: 'Async', width: 300, height: 200 }, () => {
         stderr.contains("run() must be called during module evaluation"),
         "late run() warning missing from stderr: {stderr}"
     );
+}
+
+#[test]
+fn textarea_two_way_binds_and_composes() {
+    let dir = scratch("textarea");
+    fs::write(
+        dir.join("area.ts"),
+        r#"
+import { signal, Column, Text, TextArea, run } from 'aluminium';
+
+run({ title: 'Area', width: 400, height: 300 }, () => {
+  const body = signal('draft');
+  const edits = signal(0);
+  return Column(
+    // The handler is set AFTER bind(): both must run, writeback first.
+    TextArea().bind(body).onInput(() => edits.update((n: number) => n + 1)),
+    Text(() => `len:${body.get().length} edits:${edits.get()}`),
+  ).gap(8);
+});
+"#,
+    )
+    .expect("write area.ts");
+
+    let app = build_app(&dir.join("area.ts")).expect("build_app");
+    let mut ui = HeadlessUi::new(app);
+
+    let area = ui.only(WidgetKind::TextArea);
+    assert_eq!(ui.widget(area).text, "draft", "bound initial value");
+    assert!(ui.has_text("len:5 edits:0"), "texts: {:?}", ui.texts());
+
+    // A multi-line edit updates the signal and the label; the echo back
+    // into the area is suppressed by the controlled-input rule, so the
+    // native value is exactly what the user typed.
+    ui.type_text(area, "line one\nline two");
+    assert_eq!(ui.widget(area).text, "line one\nline two");
+    assert!(ui.has_text("len:17 edits:1"), "texts: {:?}", ui.texts());
+}
+
+#[test]
+fn image_and_progress_bar_track_reactive_props() {
+    let dir = scratch("media");
+    fs::write(
+        dir.join("media.ts"),
+        r#"
+import { signal, Column, Button, Image, ProgressBar, Select, run } from 'aluminium';
+
+run({ title: 'Media', width: 400, height: 400 }, () => {
+  const icon = signal('a.png');
+  const done = signal(0.25);
+  const busy = signal(false);
+  return Column(
+    Image(() => icon.get()).fit('cover'),
+    ProgressBar().range(0, 100).value(() => done.get() * 100)
+      .indeterminate(() => busy.get()),
+    Select(['x', 'y']).selected(() => 1).enabled(() => busy.get()),
+    Button('more').onClick(() => done.update((d: number) => d + 0.25)),
+    Button('busy').onClick(() => busy.set(true)),
+    Button('swap').onClick(() => icon.set('b.png')),
+  ).align('start').gap(8);
+});
+"#,
+    )
+    .expect("write media.ts");
+
+    let app = build_app(&dir.join("media.ts")).expect("build_app");
+    let mut ui = HeadlessUi::new(app);
+
+    let image = ui.only(WidgetKind::Image);
+    assert_eq!(ui.widget(image).source, "a.png");
+    assert_eq!(ui.widget(image).fit, ImageFit::Cover);
+    // The core's default frame flows through the bridge unchanged.
+    assert_eq!(
+        (ui.widget(image).frame.width, ui.widget(image).frame.height),
+        (100.0, 100.0)
+    );
+
+    let bar = ui.only(WidgetKind::ProgressBar);
+    assert_eq!(ui.widget(bar).value, 25.0);
+    assert_eq!((ui.widget(bar).min, ui.widget(bar).max), (0.0, 100.0));
+    assert!(!ui.widget(bar).indeterminate);
+
+    let select = ui.only(WidgetKind::Select);
+    assert_eq!(ui.widget(select).items, vec!["x", "y"]);
+    assert_eq!(ui.widget(select).selected, 1);
+    assert!(!ui.widget(select).enabled);
+
+    ui.click("more");
+    assert_eq!(ui.widget(bar).value, 50.0);
+    ui.click("busy");
+    assert!(ui.widget(bar).indeterminate);
+    assert!(ui.widget(select).enabled);
+    ui.click("swap");
+    assert_eq!(ui.widget(image).source, "b.png");
+}
+
+#[test]
+fn select_binds_composes_and_clamps_silently() {
+    let dir = scratch("select");
+    fs::write(
+        dir.join("select.ts"),
+        r#"
+import { signal, Column, Text, Button, Select, run } from 'aluminium';
+
+run({ title: 'Select', width: 400, height: 300 }, () => {
+  const options = signal(['small', 'medium', 'large']);
+  const choice = signal(1);
+  const picks = signal(0);
+  return Column(
+    // The handler is set AFTER bind(): both must run, writeback first.
+    Select(() => options.get()).bind(choice)
+      .onSelect(() => picks.update((n: number) => n + 1)),
+    Button('shrink').onClick(() => options.set(['only'])),
+    Text(() => `choice:${choice.get()} picks:${picks.get()}`),
+  ).gap(8);
+});
+"#,
+    )
+    .expect("write select.ts");
+
+    let app = build_app(&dir.join("select.ts")).expect("build_app");
+    let mut ui = HeadlessUi::new(app);
+
+    let select = ui.only(WidgetKind::Select);
+    assert_eq!(ui.widget(select).items, vec!["small", "medium", "large"]);
+    assert_eq!(ui.widget(select).selected, 1, "bound initial selection");
+    assert!(ui.has_text("choice:1 picks:0"), "texts: {:?}", ui.texts());
+
+    // A user pick runs the writeback and then the handler.
+    ui.select(select, 2);
+    assert_eq!(ui.widget(select).selected, 2);
+    assert!(ui.has_text("choice:2 picks:1"), "texts: {:?}", ui.texts());
+
+    // Items shrink under the selection: the backend clamps silently, so no
+    // SelectionChanged reaches the JS side — the signal keeps its value and
+    // the pick count stays put.
+    ui.click("shrink");
+    assert_eq!(ui.widget(select).items, vec!["only"]);
+    assert_eq!(ui.widget(select).selected, 0);
+    assert!(ui.has_text("choice:2 picks:1"), "texts: {:?}", ui.texts());
 }
 
 #[test]

@@ -13,21 +13,25 @@ use std::fmt;
 use std::rc::{Rc, Weak};
 
 use aluminium_core::protocol::{
-    Event, Mutation, NativeParent, Prop, Rect, Rgba, TextAlign, WidgetId, WidgetKind, WindowId,
+    Event, ImageFit, Mutation, NativeParent, Prop, Rect, Rgba, TextAlign, WidgetId, WidgetKind,
+    WindowId,
 };
 use aluminium_core::style::DEFAULT_FONT_SIZE;
 use aluminium_core::{AluError, Backend, UiCore};
 
 use objc2::rc::Retained;
 use objc2::runtime::{AnyObject, ProtocolObject};
-use objc2::{define_class, msg_send, sel, DefinedClass, MainThreadMarker, MainThreadOnly, Message};
+use objc2::{
+    define_class, msg_send, sel, AnyThread, DefinedClass, MainThreadMarker, MainThreadOnly, Message,
+};
 use objc2_app_kit::{
     NSApplication, NSApplicationActivationPolicy, NSApplicationDelegate,
-    NSApplicationTerminateReply, NSBackingStoreType, NSButton, NSColor, NSControl,
-    NSControlStateValueOff, NSControlStateValueOn, NSControlTextEditingDelegate, NSEvent,
-    NSEventModifierFlags, NSEventType, NSLineBreakMode, NSMenu, NSMenuItem, NSScrollView, NSSlider,
-    NSTextAlignment, NSTextField, NSTextFieldDelegate, NSView, NSWindow, NSWindowDelegate,
-    NSWindowStyleMask,
+    NSApplicationTerminateReply, NSAutoresizingMaskOptions, NSBackingStoreType, NSButton, NSColor,
+    NSControl, NSControlStateValueOff, NSControlStateValueOn, NSControlTextEditingDelegate,
+    NSEvent, NSEventModifierFlags, NSEventType, NSImage, NSLineBreakMode, NSMenu, NSMenuItem,
+    NSPopUpButton, NSProgressIndicator, NSProgressIndicatorStyle, NSScrollView, NSSlider,
+    NSTextAlignment, NSTextDelegate, NSTextField, NSTextFieldDelegate, NSTextView,
+    NSTextViewDelegate, NSView, NSWindow, NSWindowDelegate, NSWindowStyleMask,
 };
 use objc2_foundation::{
     ns_string, NSNotification, NSObject, NSObjectProtocol, NSPoint, NSProcessInfo, NSRect, NSSize,
@@ -130,6 +134,17 @@ enum NativeWidget {
         /// Flipped document view that scroll children are parented into.
         content: Retained<FlippedView>,
     },
+    TextArea {
+        /// The enclosing scroll view; this is the frame target.
+        scroll: Retained<NSScrollView>,
+        /// The editable document view; this is the event source.
+        text: Retained<NSTextView>,
+    },
+    /// Plain layer-backed view; the backing layer's `contentsGravity`
+    /// implements all three [`ImageFit`] modes (see [`backing_layer`]).
+    Image(Retained<NSView>),
+    ProgressBar(Retained<NSProgressIndicator>),
+    Select(Retained<NSPopUpButton>),
 }
 
 struct WidgetEntry {
@@ -491,6 +506,87 @@ impl Shared {
                 scroll.setDocumentView(Some(&content));
                 NativeWidget::Scroll { scroll, content }
             }
+            WidgetKind::TextArea => {
+                let scroll = NSScrollView::new(mtm);
+                // Bezel to match `NSTextField`, so both text widgets read as
+                // editable fields.
+                scroll.setBorderType(objc2_app_kit::NSBorderType::BezelBorder);
+                scroll.setHasVerticalScroller(true);
+                scroll.setHasHorizontalScroller(false);
+                scroll.setAutohidesScrollers(true);
+                let text = NSTextView::initWithFrame(
+                    NSTextView::alloc(mtm),
+                    NSRect::new(NSPoint::new(0.0, 0.0), NSSize::new(0.0, 0.0)),
+                );
+                // The standard document-view recipe: the text view tracks
+                // the scroll view's width and grows vertically with its
+                // content, which the scroll view then scrolls.
+                text.setVerticallyResizable(true);
+                text.setHorizontallyResizable(false);
+                text.setAutoresizingMask(NSAutoresizingMaskOptions::ViewWidthSizable);
+                text.setMinSize(NSSize::new(0.0, 0.0));
+                text.setMaxSize(NSSize::new(UNBOUNDED, UNBOUNDED));
+                // SAFETY: the container is owned by the text view's text
+                // system, which the view keeps alive; it is used only within
+                // this scope.
+                if let Some(container) = unsafe { text.textContainer() } {
+                    container.setWidthTracksTextView(true);
+                    container.setContainerSize(NSSize::new(0.0, UNBOUNDED));
+                }
+                // Plain text only; `Prop::Text` round-trips verbatim.
+                text.setRichText(false);
+                text.setAllowsUndo(true);
+                // `Enabled(false)` clears editability but the text must stay
+                // selectable/copyable, so selectability is fixed here.
+                text.setSelectable(true);
+                text.setEditable(true);
+                // The delegate's `textDidChange:` maps to `TextChanged`.
+                text.setDelegate(Some(ProtocolObject::from_ref(&*delegate)));
+                scroll.setDocumentView(Some(&text));
+                NativeWidget::TextArea { scroll, text }
+            }
+            WidgetKind::Image => {
+                // A plain layer-backed view: `contentsGravity` covers all
+                // three fit modes, whereas `NSImageView` has no aspect-fill
+                // scaling.
+                let view = NSView::new(mtm);
+                view.setWantsLayer(true);
+                if let Some(layer) = backing_layer(&view) {
+                    // Cover must crop to the frame; Contain and Stretch
+                    // never overflow, so clipping unconditionally is safe.
+                    // SAFETY: `masksToBounds` is a BOOL property.
+                    let _: () = unsafe { msg_send![&*layer, setMasksToBounds: true] };
+                    // The layer default is `resize` (stretch); the contract
+                    // default is Contain, applied here in case no `Fit`
+                    // prop ever arrives.
+                    let gravity = gravity_for(ImageFit::Contain);
+                    // SAFETY: `contentsGravity` is a copied NSString property.
+                    let _: () = unsafe { msg_send![&*layer, setContentsGravity: gravity] };
+                }
+                NativeWidget::Image(view)
+            }
+            WidgetKind::ProgressBar => {
+                let bar = NSProgressIndicator::new(mtm);
+                bar.setStyle(NSProgressIndicatorStyle::Bar);
+                bar.setIndeterminate(false);
+                // A determinate bar (and an indeterminate one that is not
+                // yet animating) must still be drawn.
+                bar.setDisplayedWhenStopped(true);
+                NativeWidget::ProgressBar(bar)
+            }
+            WidgetKind::Select => {
+                let popup = NSPopUpButton::initWithFrame_pullsDown(
+                    NSPopUpButton::alloc(mtm),
+                    NSRect::new(NSPoint::new(0.0, 0.0), NSSize::new(0.0, 0.0)),
+                    false,
+                );
+                // SAFETY: same selector contract as for buttons.
+                unsafe {
+                    popup.setTarget(Some(target));
+                    popup.setAction(action);
+                }
+                NativeWidget::Select(popup)
+            }
         };
 
         let mut entry = WidgetEntry {
@@ -551,10 +647,10 @@ impl Shared {
         }
 
         let mut st = self.state.borrow_mut();
-        // Register controls that emit events for pointer-based dispatch.
-        if let Some(control) = entry.control() {
+        // Register widgets that emit events for pointer-based dispatch.
+        if let Some(source) = entry.event_source() {
             st.widget_by_ptr
-                .insert(control as *const NSControl as *const () as usize, id);
+                .insert(source as *const NSView as *const () as usize, id);
         }
         st.widgets.insert(id, entry);
     }
@@ -571,16 +667,18 @@ impl Shared {
                 violation(format_args!("Destroy for unknown widget {id}"));
                 return;
             };
-            if let Some(control) = entry.control() {
+            if let Some(source) = entry.event_source() {
                 st.widget_by_ptr
-                    .remove(&(control as *const NSControl as *const () as usize));
+                    .remove(&(source as *const NSView as *const () as usize));
             }
             entry
         };
-        if let NativeWidget::TextInput(field) = &entry.widget {
+        match &entry.widget {
             // Detach the delegate so no callbacks arrive for a dead id.
             // SAFETY: clearing the delegate is always valid.
-            unsafe { field.setDelegate(None) };
+            NativeWidget::TextInput(field) => unsafe { field.setDelegate(None) },
+            NativeWidget::TextArea { text, .. } => text.setDelegate(None),
+            _ => {}
         }
         entry.view().removeFromSuperview();
     }
@@ -639,6 +737,30 @@ impl Shared {
 // Widget helpers
 // ---------------------------------------------------------------------------
 
+/// Stand-in for an unbounded text-area extent. Large enough for any real
+/// document, small enough to stay numerically safe as a `CGFloat`.
+const UNBOUNDED: f64 = 1.0e6;
+
+/// The Core Animation layer backing an `Image` view, as an opaque object.
+/// The typed `CALayer` API sits behind an `objc2-quartz-core` dependency
+/// this crate doesn't take; the image widget needs only three layer
+/// properties, so they go through `msg_send!` instead.
+fn backing_layer(view: &NSView) -> Option<Retained<AnyObject>> {
+    // SAFETY: `-[NSView layer]` takes no arguments and returns `CALayer *`
+    // or nil.
+    unsafe { msg_send![view, layer] }
+}
+
+/// The `kCAGravity*` constant for a fit mode, spelled by its documented
+/// string value so no QuartzCore linkage is needed.
+fn gravity_for(fit: ImageFit) -> &'static NSString {
+    match fit {
+        ImageFit::Contain => ns_string!("resizeAspect"),
+        ImageFit::Cover => ns_string!("resizeAspectFill"),
+        ImageFit::Stretch => ns_string!("resize"),
+    }
+}
+
 impl WidgetEntry {
     /// The outermost view for this widget (frame target, superview child).
     fn view(&self) -> &NSView {
@@ -646,7 +768,10 @@ impl WidgetEntry {
             NativeWidget::Label(field) | NativeWidget::TextInput(field) => field,
             NativeWidget::Button(button) | NativeWidget::Checkbox(button) => button,
             NativeWidget::Slider(slider) => slider,
-            NativeWidget::Scroll { scroll, .. } => scroll,
+            NativeWidget::Scroll { scroll, .. } | NativeWidget::TextArea { scroll, .. } => scroll,
+            NativeWidget::Image(view) => view,
+            NativeWidget::ProgressBar(bar) => bar,
+            NativeWidget::Select(popup) => popup,
         }
     }
 
@@ -656,7 +781,26 @@ impl WidgetEntry {
             NativeWidget::Label(field) | NativeWidget::TextInput(field) => Some(field),
             NativeWidget::Button(button) | NativeWidget::Checkbox(button) => Some(button),
             NativeWidget::Slider(slider) => Some(slider),
-            NativeWidget::Scroll { .. } => None,
+            NativeWidget::Select(popup) => Some(popup),
+            NativeWidget::Scroll { .. }
+            | NativeWidget::TextArea { .. }
+            | NativeWidget::Image(_)
+            | NativeWidget::ProgressBar(_) => None,
+        }
+    }
+
+    /// The view whose pointer identifies this widget in callbacks: the
+    /// control itself for target/action senders and text-field
+    /// notifications, or the text area's inner text view for
+    /// `textDidChange:` (the notification object is the document view, not
+    /// the enclosing scroll view). `None` for widgets that emit no events.
+    fn event_source(&self) -> Option<&NSView> {
+        match &self.widget {
+            NativeWidget::TextArea { text, .. } => Some(text),
+            NativeWidget::Scroll { .. }
+            | NativeWidget::Image(_)
+            | NativeWidget::ProgressBar(_) => None,
+            _ => self.control().map(|control| control.as_ref()),
         }
     }
 }
@@ -674,6 +818,10 @@ fn apply_prop(entry: &mut WidgetEntry, prop: Prop) {
             // would reset the caret/selection, so only unequal text lands.
             NativeWidget::TextInput(field) if field.stringValue().to_string() != text => {
                 field.setStringValue(&NSString::from_str(&text));
+            }
+            // Same rule for the text area.
+            NativeWidget::TextArea { text: view, .. } if view.string().to_string() != text => {
+                view.setString(&NSString::from_str(&text));
             }
             _ => {}
         },
@@ -693,23 +841,40 @@ fn apply_prop(entry: &mut WidgetEntry, prop: Prop) {
                 });
             }
         }
-        Prop::Value(value) => {
-            if let NativeWidget::Slider(slider) = &entry.widget {
+        Prop::Value(value) => match &entry.widget {
+            NativeWidget::Slider(slider) => {
                 // Programmatic setDoubleValue does not fire the action.
                 slider.setDoubleValue(value);
             }
-        }
-        Prop::Range { min, max } => {
-            if let NativeWidget::Slider(slider) = &entry.widget {
+            NativeWidget::ProgressBar(bar) => {
+                // The indicator retains `doubleValue` while indeterminate
+                // and shows it again when `Indeterminate(false)` lands, so
+                // no shadow copy of the latest value is needed.
+                bar.setDoubleValue(value);
+            }
+            _ => {}
+        },
+        Prop::Range { min, max } => match &entry.widget {
+            NativeWidget::Slider(slider) => {
                 slider.setMinValue(min);
                 slider.setMaxValue(max);
             }
-        }
-        Prop::Enabled(enabled) => {
-            if let Some(control) = entry.control() {
-                control.setEnabled(enabled);
+            NativeWidget::ProgressBar(bar) => {
+                bar.setMinValue(min);
+                bar.setMaxValue(max);
             }
-        }
+            _ => {}
+        },
+        Prop::Enabled(enabled) => match &entry.widget {
+            // A text view is not a control: enabling maps to editability,
+            // and the text stays selectable/copyable either way.
+            NativeWidget::TextArea { text, .. } => text.setEditable(enabled),
+            _ => {
+                if let Some(control) = entry.control() {
+                    control.setEnabled(enabled);
+                }
+            }
+        },
         Prop::FontSize(size) => {
             entry.font_size = size;
             update_font(entry);
@@ -754,13 +919,112 @@ fn apply_prop(entry: &mut WidgetEntry, prop: Prop) {
                 });
             }
         }
+        Prop::Source(path) => {
+            if let NativeWidget::Image(view) = &entry.widget {
+                let image =
+                    NSImage::initWithContentsOfFile(NSImage::alloc(), &NSString::from_str(&path));
+                if image.is_none() {
+                    // Contract: a path that fails to load renders empty;
+                    // log and move on, never panic.
+                    eprintln!("aluminium-macos: could not load image {path:?}");
+                }
+                if let Some(layer) = backing_layer(view) {
+                    // SAFETY: `contents` accepts an `NSImage *` (or nil) on
+                    // macOS; AppKit picks the best representation for the
+                    // backing store's scale.
+                    let _: () = unsafe { msg_send![&*layer, setContents: image.as_deref()] };
+                }
+            }
+        }
+        Prop::Fit(fit) => {
+            if let NativeWidget::Image(view) = &entry.widget {
+                if let Some(layer) = backing_layer(view) {
+                    let gravity = gravity_for(fit);
+                    // SAFETY: `contentsGravity` is a copied NSString property.
+                    let _: () = unsafe { msg_send![&*layer, setContentsGravity: gravity] };
+                }
+            }
+        }
+        Prop::Indeterminate(on) => {
+            if let NativeWidget::ProgressBar(bar) = &entry.widget {
+                bar.setIndeterminate(on);
+                // The marquee animation does not run by itself; drive it in
+                // lockstep with the flag. Redundant start/stop calls are
+                // no-ops in AppKit.
+                // SAFETY: both take a nullable sender.
+                unsafe {
+                    if on {
+                        bar.startAnimation(None);
+                    } else {
+                        bar.stopAnimation(None);
+                    }
+                }
+            }
+        }
+        Prop::Items(items) => {
+            if let NativeWidget::Select(popup) = &entry.widget {
+                // Keep the selection when its index survives the new list,
+                // else clamp to the last item (none while the list is
+                // empty) — silently: neither the menu edits nor
+                // `selectItemAtIndex:` fire the popup's action.
+                let previous = popup.indexOfSelectedItem();
+                popup.removeAllItems();
+                if let Some(menu) = popup.menu() {
+                    for title in &items {
+                        // Appended as plain menu items rather than via
+                        // `addItemWithTitle:`, which silently removes an
+                        // existing item with an equal title and would
+                        // corrupt the indices of duplicate entries.
+                        // SAFETY: a nil action is valid; picks are reported
+                        // through the control's target/action instead.
+                        let item = unsafe {
+                            NSMenuItem::initWithTitle_action_keyEquivalent(
+                                NSMenuItem::alloc(popup.mtm()),
+                                &NSString::from_str(title),
+                                None,
+                                ns_string!(""),
+                            )
+                        };
+                        menu.addItem(&item);
+                    }
+                }
+                let count = popup.numberOfItems();
+                // `selectItemAtIndex:` treats -1 as "no selection".
+                let index = if count == 0 {
+                    -1
+                } else {
+                    previous.clamp(0, count - 1)
+                };
+                popup.selectItemAtIndex(index);
+            }
+        }
+        Prop::Selected(index) => {
+            if let NativeWidget::Select(popup) = &entry.widget {
+                let count = popup.numberOfItems();
+                if count > 0 {
+                    // Clamped silently, per the contract; the core orders
+                    // `Items` before `Selected` within a `Create`. Clamp in
+                    // usize space: an `index` above `isize::MAX` would wrap
+                    // negative under a plain cast and deselect instead.
+                    popup.selectItemAtIndex(index.min((count - 1) as usize) as isize);
+                }
+            }
+        }
     }
 }
 
 /// Push the entry's current font parameters to the native control. Kept in
 /// lockstep with [`MacTextMeasurer`] via [`system_font`].
 fn update_font(entry: &WidgetEntry) {
-    if matches!(entry.kind, WidgetKind::Slider | WidgetKind::Scroll) {
+    if matches!(
+        entry.kind,
+        WidgetKind::Slider | WidgetKind::Scroll | WidgetKind::Image | WidgetKind::ProgressBar
+    ) {
+        return;
+    }
+    // The text view is not a control (and defaults to a non-system font).
+    if let NativeWidget::TextArea { text, .. } = &entry.widget {
+        text.setFont(Some(&system_font(entry.font_size, entry.bold)));
         return;
     }
     if let Some(control) = entry.control() {
@@ -898,6 +1162,16 @@ define_class!(
                     },
                     // A text field's action fires on Enter.
                     NativeWidget::TextInput(_) => Event::Submitted { id },
+                    NativeWidget::Select(popup) => {
+                        let index = popup.indexOfSelectedItem();
+                        if index < 0 {
+                            return; // empty popup; nothing was picked
+                        }
+                        Event::SelectionChanged {
+                            id,
+                            index: index as usize,
+                        }
+                    }
                     _ => return,
                 }
             };
@@ -959,6 +1233,49 @@ define_class!(
 
     // SAFETY: `NSTextFieldDelegate` has no safety requirements.
     unsafe impl NSTextFieldDelegate for AluDelegate {}
+
+    // SAFETY: `NSTextDelegate` has no safety requirements.
+    unsafe impl NSTextDelegate for AluDelegate {
+        // The text-area counterpart of `controlTextDidChange:` — a text
+        // view is not a control, so edits arrive through the plain text
+        // delegate instead. The notification object is the inner
+        // `NSTextView`, which is what `widget_by_ptr` registers.
+        // SAFETY: the signature matches the protocol method.
+        #[unsafe(method(textDidChange:))]
+        fn text_did_change(&self, notification: &NSNotification) {
+            let Some(shared) = self.ivars().shared.upgrade() else {
+                return;
+            };
+            let Some(object) = notification.object() else {
+                return;
+            };
+            let event = {
+                let st = shared.state.borrow();
+                if st.applying {
+                    return;
+                }
+                let ptr = Retained::as_ptr(&object) as usize;
+                let Some(&id) = st.widget_by_ptr.get(&ptr) else {
+                    return;
+                };
+                let Some(WidgetEntry {
+                    widget: NativeWidget::TextArea { text, .. },
+                    ..
+                }) = st.widgets.get(&id)
+                else {
+                    return;
+                };
+                Event::TextChanged {
+                    id,
+                    text: text.string().to_string(),
+                }
+            };
+            shared.dispatch(event);
+        }
+    }
+
+    // SAFETY: `NSTextViewDelegate` has no safety requirements.
+    unsafe impl NSTextViewDelegate for AluDelegate {}
 
     // SAFETY: `NSWindowDelegate` has no safety requirements.
     unsafe impl NSWindowDelegate for AluDelegate {

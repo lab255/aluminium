@@ -11,10 +11,11 @@ via `.into()`, or implicitly when passed to `.child(...)`. Plain strings
 convert too: `From<&str>` and `From<String>` turn a string into a `Text`
 (in TypeScript, bare strings anywhere a child is expected become `Text`).
 
-Only six widget kinds exist natively: **Label, Button, TextInput, Checkbox,
-Slider, Scroll**. Everything else — `Column`, `Row`, `Spacer`, and the
-container hosting a `Dyn` subtree — is *virtual*: it participates in layout
-but creates no native widget on any platform. Native trees stay flat.
+Only ten widget kinds exist natively: **Label, Button, TextInput, TextArea,
+Checkbox, Slider, ProgressBar, Select, Image, Scroll**. Everything else —
+`Column`, `Row`, `Spacer`, and the container hosting a `Dyn` subtree — is
+*virtual*: it participates in layout but creates no native widget on any
+platform. Native trees stay flat.
 
 The headless backend supports every widget and prop; it is what
 `ALUMINIUM_HEADLESS=1` and `alu run --headless` use, and what the test
@@ -27,32 +28,38 @@ driver `HeadlessUi` operates on.
 | Label | `NSTextField` (label config) | `GtkLabel` | `STATIC` | `UILabel` |
 | Button | `NSButton` (momentary push) | `GtkButton` + child `GtkLabel` | `BUTTON` (`BS_PUSHBUTTON`) | `UIButton` (System) |
 | TextInput | `NSTextField` (editable) | `GtkEntry` | `EDIT` (`ES_AUTOHSCROLL`, `WS_BORDER`) | `UITextField` (RoundedRect) |
+| TextArea | `NSTextView` in `NSScrollView` | `GtkTextView` in `GtkScrolledWindow` | `EDIT` (`ES_MULTILINE`, `WS_VSCROLL`) | `UITextView` |
 | Checkbox | `NSButton` (checkbox style) | `GtkCheckButton` | `BUTTON` (`BS_AUTOCHECKBOX`) | composed `UIControl` + `UISwitch` + `UILabel` |
 | Slider | `NSSlider` (horizontal) | `GtkScale` (horizontal) | `msctls_trackbar32` (`TBS_HORZ`) | `UISlider` |
+| ProgressBar | `NSProgressIndicator` (bar style) | `GtkProgressBar` | `msctls_progress32` | composed `UIProgressView` + `UIActivityIndicatorView` |
+| Select | `NSPopUpButton` | `GtkDropDown` + `GtkStringList` | `COMBOBOX` (`CBS_DROPDOWNLIST`) | pop-up `UIButton` + `UIMenu` |
+| Image | layer-backed `NSView` (`contentsGravity`) | `GtkPicture` | `STATIC` (`SS_BITMAP`, WIC-rendered) | `UIImageView` |
 | Scroll | `NSScrollView` | `GtkScrolledWindow` | custom class `"AluminiumScroll"` (`WS_VSCROLL`) | `UIScrollView` |
 | Column / Row / Spacer / Dyn host | — | — | — | — |
 
 The last row is the point: virtual containers exist nowhere natively. The
-headless backend supports all six kinds.
+headless backend supports all ten kinds.
 
 ## Static vs reactive props
 
 Reactivity is per-method, not per-widget:
 
 * **Reactive (closure-taking):** `Text::dynamic`, `Button::dynamic`,
-  `.enabled(...)`, `.text(...)`, `.checked(...)`, `.value(...)`, and every
-  `.bind(...)`. The closure re-runs when signals it reads change, and the
-  one native widget is patched in place — no rebuild.
+  `Image::dynamic`, `Select::dynamic`, `.enabled(...)`, `.text(...)`,
+  `.checked(...)`, `.value(...)`, `.selected(...)`, `.indeterminate(...)`,
+  and every `.bind(...)`. The closure re-runs when signals it reads change,
+  and the one native widget is patched in place — no rebuild.
 * **Static (applied once at creation):** `font_size`, `bold`, `color`,
-  `wrap`, `align_text`, `placeholder`, and all layout/style methods.
+  `wrap`, `align_text`, `placeholder`, `fit`, `range`, and all layout/style
+  methods.
 
 `enabled` has no static-bool form on any widget — a constant needs a
 closure: `.enabled(|| false)` (TS: `.enabled(() => false)`).
 
 `bind(signal)` is two-way: the widget shows the signal's value and user
 edits write back. It composes with the matching `on_input`/`on_toggle`/
-`on_change` handler in either call order — the signal write-back always
-runs first, then your handler, in one batch.
+`on_change`/`on_select` handler in either call order — the signal
+write-back always runs first, then your handler, in one batch.
 
 For structural change (adding/removing widgets), use `Dyn`/`show`/`list`
 — see below and [REACTIVITY.md](REACTIVITY.md).
@@ -279,6 +286,56 @@ comctl32 subclass catching `VK_RETURN` for Enter-submit (if subclassing
 fails, Enter-submit is silently unavailable but the control still works);
 iOS `UITextField` (`EditingDidEndOnExit` → submit).
 
+## TextArea
+
+```rust
+TextArea::new()   // no arguments; multi-line
+```
+
+| Prop | Reactive? | Notes |
+|---|---|---|
+| `bind(Signal<String>)` | yes | two-way |
+| `text(f)` | yes | one-way `Fn() -> String`; pair with `on_input`. TS: `text(() => string)` — not `value` as on TextInput |
+| `on_input(f)` | — | `Fn(String)`, full new value after every edit. TS: `onInput` |
+| `enabled(f)` | yes | disables editing only — see quirks |
+| `font_size(f32)` | no | |
+
+Events: `TextChanged { text }` → `on_input`. There is **no `Submitted`
+event and no `on_submit`** — Enter inserts a newline. No `placeholder`
+either; that is TextInput-only.
+
+```rust
+let notes = signal(String::new());
+TextArea::new().bind(notes)
+```
+
+Unconstrained, a text area is 240×96. Lines word-wrap to the frame width,
+and content scrolls vertically once it outgrows the height — there is
+never a horizontal scrollbar.
+
+The controlled-input rule applies exactly as for `TextInput`: a
+programmatic text update equal to the widget's current native value is a
+no-op, so the caret and selection survive typing into a bound area.
+
+Backends: AppKit `NSTextView` as the document view of a bezel-bordered
+`NSScrollView` (plain text, undo enabled); GTK `GtkTextView` in a framed
+`GtkScrolledWindow`; Win32 `EDIT` with `ES_MULTILINE`, `ES_AUTOVSCROLL`,
+`ES_WANTRETURN`, and a vertical scrollbar; iOS `UITextView`.
+
+Quirks:
+
+* Line breaks are always `\n` in the API. Win32 multi-line `EDIT`s store
+  CRLF internally; the backend converts in both directions (including in
+  the controlled-input equality guard), so `bind`/`on_input` never see a
+  `\r`.
+* `enabled(|| false)` disables *editing*, not the widget: on AppKit the
+  text stays selectable and copyable, on GTK it stays scrollable — the
+  backends deliberately avoid the platform's fully-insensitive state so
+  long content remains readable.
+* GTK: `GtkTextView` has no Pango attribute API, so `font_size` is applied
+  through a per-widget CSS provider (CSS `pt` and Pango points are the
+  same unit, so text measurement still agrees).
+
 ## Checkbox
 
 ```rust
@@ -348,6 +405,170 @@ span/100, Page = span/10); Win32 `msctls_trackbar32`; iOS `UISlider`.
 Quirks: Win32 maps values onto a fixed 0..=1000 tick range, quantizing to
 1000 steps; iOS values round-trip through `c_float`, so f32 precision.
 
+## ProgressBar
+
+```rust
+ProgressBar::new()   // determinate; range 0..=1
+```
+
+TS: `ProgressBar()`.
+
+| Prop | Reactive? | Notes |
+|---|---|---|
+| `range(min, max)` | no | static `f64` pair; the default is `0..=1` |
+| `value(f)` | yes | `Fn() -> f64`, in the bar's range. TS: `value(() => number)` |
+| `indeterminate(f)` | yes | `Fn() -> bool`; while true, the platform's marquee/pulse animation shows and the value is ignored |
+
+Events: none. No `bind`, no `enabled`, no `font_size` — a progress bar is
+output only. Unconstrained, it is 180×12.
+
+When `indeterminate` flips back to `false`, the most recent `value`
+reappears on every platform — no need to re-set it.
+
+```rust
+let progress = signal(0.4);
+let busy = signal(false);
+ProgressBar::new()
+    .value(move || progress.get())
+    .indeterminate(move || busy.get())
+```
+
+Backends: AppKit `NSProgressIndicator` (bar style); GTK `GtkProgressBar`;
+Win32 `msctls_progress32`; iOS `UIProgressView` composed with a centered
+`UIActivityIndicatorView` overlay.
+
+Quirks:
+
+* GTK has no self-running marquee: the backend pulses the bar from a
+  100 ms timer while indeterminate, then restores the last determinate
+  fraction on the way out (GTK forgets it while pulsing).
+* Win32 maps the `f64` range onto a fixed 0..=10 000 integer tick range,
+  and indeterminate toggles the `PBS_MARQUEE` style plus `PBM_SETMARQUEE`.
+* iOS `UIProgressView` has no indeterminate mode at all, so indeterminate
+  is a spinner: the track empties and a `UIActivityIndicatorView` centered
+  on the bar animates until the value comes back.
+* A degenerate range (`max <= min`) shows an empty bar rather than
+  dividing by zero.
+
+## Select
+
+```rust
+Select::new(items: impl IntoIterator<Item = impl Into<String>>)
+Select::dynamic(f: impl Fn() -> Vec<String> + 'static)   // reactive list
+```
+
+TS: one overloaded factory — `Select(['A', 'B'])` or `Select(() => items)`.
+
+| Prop | Reactive? | Notes |
+|---|---|---|
+| `bind(Signal<usize>)` | yes | two-way selected index |
+| `selected(f)` | yes | one-way `Fn() -> usize`; pair with `on_select`. TS: `selected(() => number)` |
+| `on_select(f)` | — | `Fn(usize)`, the picked index. TS: `onSelect` |
+| `enabled(f)` | yes | |
+
+No `font_size` — the drop-down renders in the platform theme font.
+Unconstrained, a select is 180×28 (the same default as `TextInput`).
+
+Events: `SelectionChanged { index }` → `on_select`, emitted **only for
+real user picks**. Programmatic changes — `selected` closures re-running,
+`bind` echoes, and every clamp below — never emit it.
+
+A select always has a selection: index 0 unless `selected`/`bind` says
+otherwise. Two silent clamping rules keep it valid:
+
+* Applying a new item list keeps the current selection while its index is
+  still in range, otherwise clamps to the last item (the first, if the
+  new list is empty).
+* Applying an out-of-range selected index clamps to the item count.
+
+```rust
+let fruit = signal(0usize);
+Select::new(["Apple", "Banana", "Cherry"]).bind(fruit)
+```
+
+```ts
+const fruit = signal(0);
+Select(['Apple', 'Banana', 'Cherry']).bind(fruit)
+```
+
+Backends: AppKit `NSPopUpButton`; GTK `GtkDropDown` over a `GtkStringList`
+spliced in place; Win32 `COMBOBOX` (`CBS_DROPDOWNLIST` — list picks only,
+no free text); iOS a pop-up `UIButton` (`showsMenuAsPrimaryAction` +
+`changesSelectionAsPrimaryAction`) whose `UIMenu` of `UIAction`s is
+rebuilt on every `Items`/`Selected` application.
+
+Quirks:
+
+* Duplicate option titles work everywhere: the AppKit backend appends
+  plain `NSMenuItem`s instead of using `addItemWithTitle:`, which
+  silently removes an existing item with an equal title and would corrupt
+  the indices.
+* Win32 sizes the combobox window 200 pt taller than its layout frame —
+  the surplus is where the drop-down list opens; the closed control keeps
+  its own font-derived height.
+* An empty item list shows no selection (AppKit `-1`, GTK
+  `INVALID_LIST_POSITION`); the first item is selected as soon as items
+  arrive.
+
+## Image
+
+```rust
+Image::new(source: impl Into<String>)              // static path
+Image::dynamic(f: impl Fn() -> String + 'static)   // reactive path
+```
+
+TS: one overloaded factory — `Image('logo.png')` or `Image(() => path)`.
+
+| Prop | Reactive? | Notes |
+|---|---|---|
+| `fit(ImageFit)` | no | `Contain` (default) / `Cover` / `Stretch`; TS `fit('contain' \| 'cover' \| 'stretch')` |
+
+Events: none. No `enabled`, no `font_size`.
+
+The source is a file path — absolute, or relative to the process working
+directory. A path that fails to load renders as **empty** (a line on
+stderr at most, never a panic), so a missing asset cannot take the app
+down.
+
+Fit modes: `Contain` scales aspect-preserving so the whole image fits
+(letterboxed); `Cover` scales aspect-preserving so the frame is covered,
+with the overshoot **clipped to the frame** on every platform; `Stretch`
+fills both axes independently (distorts).
+
+Images have **no intrinsic size** — nothing measures them — so an
+unstyled `Image` is exactly the 100×100 default. Give it an explicit
+`width`/`height`:
+
+```rust
+Image::new("assets/photo.png")
+    .fit(ImageFit::Cover)
+    .width(120.0)
+    .height(80.0)
+```
+
+```ts
+Image('assets/photo.png').fit('cover').width(120).height(80)
+```
+
+Backends: AppKit a plain layer-backed `NSView` — the backing layer's
+`contentsGravity` implements all three fits (`NSImageView` has no
+aspect-fill), with `masksToBounds` always on; GTK `GtkPicture` with the
+content-fit API (the reason the crate requires GTK ≥ 4.8) and
+`Overflow::Hidden`; Win32 `STATIC` (`SS_BITMAP`) showing a WIC-decoded
+bitmap; iOS `UIImageView` (`ScaleAspectFit`/`ScaleAspectFill`/
+`ScaleToFill`, `clipsToBounds`).
+
+Quirks:
+
+* Win32 pre-renders the image on the CPU at the frame's size in device
+  pixels and re-renders when that pixel size changes (resize, DPI
+  change). Because `SS_BITMAP` blits without alpha blending, letterbox
+  bars and source transparency are pre-composited over the standard
+  button-face background color.
+* On macOS the layer holds the `NSImage` itself and AppKit picks the best
+  representation for the backing store's scale — Retina assets stay sharp
+  without any code.
+
 ## Scroll
 
 ```rust
@@ -390,8 +611,12 @@ ignore anything else:
 | Label | `Text`, `FontSize`, `Bold`, `TextColor`, `Align`, `Wrap` |
 | Button | `Text`, `FontSize`, `Enabled` |
 | TextInput | `Text`, `Placeholder`, `FontSize`, `Enabled` |
+| TextArea | `Text`, `FontSize`, `Enabled` |
 | Checkbox | `Text`, `Checked`, `FontSize`, `Enabled` |
 | Slider | `Value`, `Range`, `Enabled` |
+| ProgressBar | `Value`, `Range`, `Indeterminate` |
+| Select | `Items`, `Selected`, `Enabled` |
+| Image | `Source`, `Fit` |
 | Scroll | none |
 
 `Bold`/`TextColor`/`Wrap`/`Align` are Label-only, matching the builder API

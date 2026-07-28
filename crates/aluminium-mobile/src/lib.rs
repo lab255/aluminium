@@ -26,9 +26,12 @@
 //!   desktop window narrows to a phone-ish layout at `Compact` is already a
 //!   mobile app; rotation and iPad split-view arrive as ordinary
 //!   `WindowResized` events.
-//! * **Controls** — the six protocol widget kinds map to first-class UIKit
+//! * **Controls** — the ten protocol widget kinds map to first-class UIKit
 //!   controls: `UILabel`, `UIButton`, `UITextField`, `UISwitch` (+ adjacent
-//!   `UILabel`, composed as a checkbox), `UISlider`, `UIScrollView`.
+//!   `UILabel`, composed as a checkbox), `UISlider`, `UIScrollView`,
+//!   `UITextView`, `UIImageView`, `UIProgressView` (+ overlaid
+//!   `UIActivityIndicatorView` for `Indeterminate`), and a pop-up `UIButton`
+//!   (`UIMenu` of `UIAction`s) for `Select`.
 //!
 //! What *does* differ is process shape, and it is contained entirely inside
 //! this crate: iOS owns window geometry (`CreateWindow` sizes are ignored;

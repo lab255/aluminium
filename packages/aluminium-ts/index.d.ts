@@ -69,6 +69,13 @@ export type Justification =
 /** Horizontal text alignment within a label's frame. */
 export type TextAlignment = 'start' | 'center' | 'end';
 
+/**
+ * How an `Image` scales into its frame: `contain` letterboxes (aspect
+ * preserved, whole image visible), `cover` crops (aspect preserved, frame
+ * filled), `stretch` fills both axes independently.
+ */
+export type ImageFit = 'contain' | 'cover' | 'stretch';
+
 /** A view child: a view builder, or a bare string (becomes `Text`). */
 export type Child = V | string;
 
@@ -107,8 +114,8 @@ export interface V {
 
   // ---- text -----------------------------------------------------------
   /**
-   * Font size in logical points (Text, Button, TextInput, Checkbox; sizes
-   * layout elsewhere).
+   * Font size in logical points (Text, Button, TextInput, TextArea,
+   * Checkbox; sizes layout elsewhere).
    */
   fontSize(n: number): this;
   /** Bold text (Text). */
@@ -125,26 +132,47 @@ export interface V {
   placeholder(s: string): this;
   /** Reactive checked state (Checkbox). */
   checked(f: () => boolean): this;
-  /** Reactive value: `() => string` for TextInput, `() => number` for Slider. */
+  /**
+   * Reactive value: `() => string` for TextInput, `() => number` for
+   * Slider and ProgressBar.
+   */
   value(f: () => string | number): this;
-  /** Reactively enable/disable (Button, TextInput, Checkbox, Slider). */
+  /** Reactively enable/disable (Button, TextInput, TextArea, Checkbox, Slider, Select). */
   enabled(f: () => boolean): this;
+  /** Reactive text content (TextArea; one-way — pair with `onInput`). */
+  text(f: () => string): this;
+  /** How the image scales into its frame (Image; default `'contain'`). */
+  fit(mode: ImageFit): this;
+  /** Change the value range (ProgressBar; the default is `[0, 1]`). */
+  range(min: number, max: number): this;
+  /**
+   * Reactively switch the platform's indeterminate animation on or off
+   * (ProgressBar). While indeterminate, the value is ignored.
+   */
+  indeterminate(f: () => boolean): this;
+  /**
+   * Reactive selected index (Select; one-way — pair with `onSelect`).
+   * Out-of-range indices clamp to the item count.
+   */
+  selected(f: () => number): this;
 
   /**
    * Two-way binding: the widget shows the signal's value and user edits
    * write back to it. `TextInput.bind(Signal<string>)`,
-   * `Checkbox.bind(Signal<boolean>)`, `Slider.bind(Signal<number>)`.
+   * `TextArea.bind(Signal<string>)`, `Checkbox.bind(Signal<boolean>)`,
+   * `Slider.bind(Signal<number>)`, `Select.bind(Signal<number>)` (the
+   * selected index).
    *
-   * Composes with `onInput`/`onToggle`/`onChange` in either call order:
-   * the signal is updated first, then the handler runs (so reading the
-   * bound signal inside the handler sees the new value).
+   * Composes with `onInput`/`onToggle`/`onChange`/`onSelect` in either
+   * call order: the signal is updated first, then the handler runs (so
+   * reading the bound signal inside the handler sees the new value).
    */
   bind(sig: Signal<string> | Signal<boolean> | Signal<number>): this;
 
   // ---- handlers -------------------------------------------------------
   /** Button activated (mouse or keyboard). */
   onClick(f: () => void): this;
-  /** After every user edit, with the full new text (TextInput). */
+  /** After every user edit, with the full new text (TextInput, TextArea). */
   onInput(f: (text: string) => void): this;
   /** Enter pressed in a TextInput. */
   onSubmit(f: () => void): this;
@@ -152,6 +180,11 @@ export interface V {
   onToggle(f: (v: boolean) => void): this;
   /** User moved a Slider (fires continuously during drag). */
   onChange(f: (v: number) => void): this;
+  /**
+   * User picked an option in a Select, with its index. Programmatic
+   * changes (including selection clamps) never fire this.
+   */
+  onSelect(f: (index: number) => void): this;
 }
 
 /** Vertical stack. Bare strings become `Text`. */
@@ -168,6 +201,23 @@ export function TextInput(): V;
 export function Checkbox(label: string): V;
 /** Horizontal slider over `[min, max]`. */
 export function Slider(min: number, max: number): V;
+/** Multi-line text entry. Pair with `.bind(signal)` or `.onInput(f)`. */
+export function TextArea(): V;
+/**
+ * Image loaded from a file path (absolute, or relative to the process
+ * working directory), static or reactive. A path that fails to load
+ * renders as empty. Images have no intrinsic layout size — give them an
+ * explicit `width()`/`height()` (the default is 100×100).
+ */
+export function Image(src: string | (() => string)): V;
+/** Horizontal progress bar, determinate over `[0, 1]` by default. */
+export function ProgressBar(): V;
+/**
+ * Drop-down of exclusive options, from a static string array or a reactive
+ * `() => string[]`. When the list shrinks under the current selection, the
+ * selection clamps to the last item without firing `onSelect`.
+ */
+export function Select(items: string[] | (() => string[])): V;
 /** Vertical scrolling viewport around one content view. */
 export function Scroll(content: Child): V;
 /** Flexible empty space that expands along the parent's main axis. */

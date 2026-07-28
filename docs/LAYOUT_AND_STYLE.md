@@ -32,8 +32,12 @@ sets no `.align(...)` its children default to cross-axis **`Stretch`** — a
 
 Leaf widgets get intrinsic sizes from platform text measurement plus
 per-kind chrome insets, so a `Button::new("OK")` is exactly as big as the
-native button needs to be. Unconstrained `TextInput` defaults to 180×28 and
-`Slider` to 180×24.
+native button needs to be. Widgets that no text measurement can size get
+fixed defaults when the style leaves their size auto: `TextInput` 180×28,
+`Slider` 180×24, `TextArea` 240×96, `ProgressBar` 180×12, `Select` 180×28,
+and `Image` 100×100. Images have no intrinsic size at all — the source
+file's dimensions never influence layout — so give an `Image` an explicit
+`width`/`height` unless the 100×100 default is what you want.
 
 ## Virtual containers
 
@@ -107,8 +111,9 @@ uniform) doesn't fit.
 ## Sizing
 
 Style methods are available on `Column`, `Row`, `Scroll`, `Text`, `Button`,
-`TextInput`, `Checkbox`, and `Slider` (not `Spacer` or `Dyn`). All take
-logical points and are static — set once at build time:
+`TextInput`, `TextArea`, `Checkbox`, `Slider`, `ProgressBar`, `Select`, and
+`Image` (not `Spacer` or `Dyn`). All take logical points and are static —
+set once at build time:
 
 ```rust
 pub fn width(self, w: f32) -> Self
@@ -219,9 +224,11 @@ Text('Warning')
   .textAlign('center')
 ```
 
-* `font_size(f32)` also exists on `Button`, `TextInput`, and `Checkbox` —
-  but **not** on `Slider` (it renders no text). The default font size is
-  `13.0` (`aluminium::style::DEFAULT_FONT_SIZE`) on every platform, so text
+* `font_size(f32)` also exists on `Button`, `TextInput`, `TextArea`, and
+  `Checkbox` — but **not** on `Slider`, `ProgressBar`, or `Image` (they
+  render no text) nor on `Select` (the drop-down keeps the platform theme
+  font). The default font size is `13.0`
+  (`aluminium::style::DEFAULT_FONT_SIZE`) on every platform, so text
   measures and lays out identically everywhere.
 * `bold()`, `color(Rgba)`, `wrap()`, and `align_text(TextAlign)` are
   `Text`-only. `Rgba` components are `u8`; `Rgba::rgb(r, g, b)` is opaque,

@@ -274,6 +274,24 @@ impl UiCore {
                     }
                 });
             }
+            Event::SelectionChanged { id, index } => {
+                let (writeback, handler) = {
+                    let inner = self.inner.borrow();
+                    let h = inner.handlers.get(&id);
+                    (
+                        h.and_then(|h| h.select_writeback.clone()),
+                        h.and_then(|h| h.on_select.clone()),
+                    )
+                };
+                batch(|| {
+                    if let Some(w) = writeback {
+                        w(index);
+                    }
+                    if let Some(h) = handler {
+                        h(index);
+                    }
+                });
+            }
             Event::WindowResized {
                 window,
                 width,
@@ -347,6 +365,10 @@ fn native_kind(kind: ElementKind) -> Option<WidgetKind> {
         ElementKind::Checkbox => Some(WidgetKind::Checkbox),
         ElementKind::Slider => Some(WidgetKind::Slider),
         ElementKind::Scroll => Some(WidgetKind::Scroll),
+        ElementKind::TextArea => Some(WidgetKind::TextArea),
+        ElementKind::Image => Some(WidgetKind::Image),
+        ElementKind::ProgressBar => Some(WidgetKind::ProgressBar),
+        ElementKind::Select => Some(WidgetKind::Select),
         ElementKind::Column | ElementKind::Row | ElementKind::Spacer => None,
     }
 }
@@ -454,7 +476,7 @@ fn mount_element(rc: &Rc<RefCell<CoreInner>>, el: Element, parent: LKey) {
             inner.nodes[key].widget = Some(id);
             inner.widget_lookup.insert(id, key);
             if let Some(Prop::Text(t)) = props.iter().find(|p| matches!(p, Prop::Text(_))) {
-                if wkind == WidgetKind::TextInput {
+                if matches!(wkind, WidgetKind::TextInput | WidgetKind::TextArea) {
                     inner.native_text.insert(id, t.clone());
                 }
             }
@@ -563,7 +585,7 @@ fn set_prop(rc: &Rc<RefCell<CoreInner>>, id: WidgetId, prop: Prop) {
 
     // Controlled-input echo suppression: don't push a text value the native
     // widget already has (it would reset the caret).
-    if kind == ElementKind::TextInput {
+    if matches!(kind, ElementKind::TextInput | ElementKind::TextArea) {
         if let Prop::Text(t) = &prop {
             if inner.native_text.get(&id) == Some(t) {
                 return;

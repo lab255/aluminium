@@ -10,7 +10,7 @@
 //!   subtree is torn down and rebuilt. Use for structural changes (lists,
 //!   conditionals).
 
-use crate::protocol::{Prop, Rgba, TextAlign};
+use crate::protocol::{ImageFit, Prop, Rgba, TextAlign};
 use crate::reactive::Signal;
 use crate::style::{Align, Dim, Edges, Justify, Style};
 use std::rc::Rc;
@@ -26,8 +26,8 @@ pub(crate) enum ViewNode {
     Dyn(DynView),
 }
 
-/// Layout-only or native element kinds. `Group` and `Spacer` are *virtual*:
-/// they participate in layout but create no native widget.
+/// Layout-only or native element kinds. `Column`, `Row`, and `Spacer` are
+/// *virtual*: they participate in layout but create no native widget.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub(crate) enum ElementKind {
     Column,
@@ -39,6 +39,10 @@ pub(crate) enum ElementKind {
     Checkbox,
     Slider,
     Scroll,
+    TextArea,
+    Image,
+    ProgressBar,
+    Select,
 }
 
 type PropFn = Box<dyn Fn() -> Prop>;
@@ -50,6 +54,7 @@ pub(crate) struct Handlers {
     pub on_submit: Option<Rc<dyn Fn()>>,
     pub on_toggle: Option<Rc<dyn Fn(bool)>>,
     pub on_change: Option<Rc<dyn Fn(f64)>>,
+    pub on_select: Option<Rc<dyn Fn(usize)>>,
     // Two-way `bind()` write-backs live in their own slots so that a user
     // handler installed in EITHER order relative to bind() never replaces
     // the binding. The runtime invokes the write-back first, then the user
@@ -57,6 +62,7 @@ pub(crate) struct Handlers {
     pub input_writeback: Option<Rc<dyn Fn(String)>>,
     pub toggle_writeback: Option<Rc<dyn Fn(bool)>>,
     pub change_writeback: Option<Rc<dyn Fn(f64)>>,
+    pub select_writeback: Option<Rc<dyn Fn(usize)>>,
 }
 
 pub(crate) struct Element {
@@ -549,6 +555,189 @@ impl Slider {
 }
 style_methods!(Slider);
 into_view!(Slider);
+
+/// Multi-line editable text.
+pub struct TextArea {
+    el: Element,
+}
+
+impl TextArea {
+    #[allow(clippy::new_without_default)]
+    pub fn new() -> Self {
+        Self {
+            el: Element::new(ElementKind::TextArea),
+        }
+    }
+
+    /// Two-way bind to a string signal: the area shows the signal's value
+    /// and edits write back to it. Composes with `on_input` in either call
+    /// order — the write-back runs first, then the user handler.
+    pub fn bind(mut self, s: Signal<String>) -> Self {
+        self.el
+            .dyn_props
+            .push(Box::new(move || Prop::Text(s.get())));
+        // The echo back into this widget is suppressed by the core's
+        // controlled-input rule, so the caret is safe.
+        self.el.handlers.input_writeback = Some(Rc::new(move |text: String| s.set(text)));
+        self
+    }
+
+    /// Reactive value (one-way; pair with `on_input` for custom handling).
+    pub fn text(mut self, f: impl Fn() -> String + 'static) -> Self {
+        self.el.dyn_props.push(Box::new(move || Prop::Text(f())));
+        self
+    }
+    /// Called after every user edit with the full new value.
+    pub fn on_input(mut self, f: impl Fn(String) + 'static) -> Self {
+        self.el.handlers.on_input = Some(Rc::new(f));
+        self
+    }
+    pub fn enabled(mut self, f: impl Fn() -> bool + 'static) -> Self {
+        self.el.dyn_props.push(Box::new(move || Prop::Enabled(f())));
+        self
+    }
+    pub fn font_size(mut self, size: f32) -> Self {
+        self.el.style.font_size = Some(size);
+        self.el.props.push(Prop::FontSize(size));
+        self
+    }
+    fn el_mut(&mut self) -> &mut Element {
+        &mut self.el
+    }
+}
+style_methods!(TextArea);
+into_view!(TextArea);
+
+/// Image loaded from a file path. Images have no intrinsic size in layout —
+/// give them an explicit `width`/`height` (the default is 100×100).
+pub struct Image {
+    el: Element,
+}
+
+impl Image {
+    pub fn new(source: impl Into<String>) -> Self {
+        let mut el = Element::new(ElementKind::Image);
+        el.props.push(Prop::Source(source.into()));
+        Self { el }
+    }
+
+    /// An image whose source path re-renders reactively.
+    pub fn dynamic(f: impl Fn() -> String + 'static) -> Self {
+        let mut el = Element::new(ElementKind::Image);
+        el.dyn_props.push(Box::new(move || Prop::Source(f())));
+        Self { el }
+    }
+
+    /// How the image scales into its frame (default: `Contain`).
+    pub fn fit(mut self, fit: ImageFit) -> Self {
+        self.el.props.push(Prop::Fit(fit));
+        self
+    }
+    fn el_mut(&mut self) -> &mut Element {
+        &mut self.el
+    }
+}
+style_methods!(Image);
+into_view!(Image);
+
+/// Horizontal progress bar. Determinate by default over the range 0..=1.
+pub struct ProgressBar {
+    el: Element,
+}
+
+impl ProgressBar {
+    #[allow(clippy::new_without_default)]
+    pub fn new() -> Self {
+        let mut el = Element::new(ElementKind::ProgressBar);
+        el.props.push(Prop::Range { min: 0.0, max: 1.0 });
+        Self { el }
+    }
+
+    /// Change the value range (static; the default is 0..=1).
+    pub fn range(mut self, min: f64, max: f64) -> Self {
+        self.el
+            .props
+            .retain(|p| !matches!(p, Prop::Range { .. }));
+        self.el.props.push(Prop::Range { min, max });
+        self
+    }
+    /// Reactive progress value, in the bar's range.
+    pub fn value(mut self, f: impl Fn() -> f64 + 'static) -> Self {
+        self.el.dyn_props.push(Box::new(move || Prop::Value(f())));
+        self
+    }
+    /// Reactively switch the platform's indeterminate animation on or off.
+    /// While indeterminate, the value is ignored.
+    pub fn indeterminate(mut self, f: impl Fn() -> bool + 'static) -> Self {
+        self.el
+            .dyn_props
+            .push(Box::new(move || Prop::Indeterminate(f())));
+        self
+    }
+    fn el_mut(&mut self) -> &mut Element {
+        &mut self.el
+    }
+}
+style_methods!(ProgressBar);
+into_view!(ProgressBar);
+
+/// Drop-down list of exclusive options. Always has a selection; the initial
+/// one is index 0 unless `selected`/`bind` says otherwise.
+pub struct Select {
+    el: Element,
+}
+
+impl Select {
+    pub fn new(items: impl IntoIterator<Item = impl Into<String>>) -> Self {
+        let mut el = Element::new(ElementKind::Select);
+        el.props
+            .push(Prop::Items(items.into_iter().map(Into::into).collect()));
+        Self { el }
+    }
+
+    /// A select whose option list re-renders reactively. The backend keeps
+    /// the current selection when its index is still in range, otherwise
+    /// clamps.
+    pub fn dynamic(f: impl Fn() -> Vec<String> + 'static) -> Self {
+        let mut el = Element::new(ElementKind::Select);
+        el.dyn_props.push(Box::new(move || Prop::Items(f())));
+        Self { el }
+    }
+
+    /// Two-way bind the selected index to a signal. Composes with
+    /// `on_select` in either call order — the write-back runs first, then
+    /// the user handler.
+    pub fn bind(mut self, s: Signal<usize>) -> Self {
+        self.el
+            .dyn_props
+            .push(Box::new(move || Prop::Selected(s.get())));
+        self.el.handlers.select_writeback = Some(Rc::new(move |i: usize| s.set(i)));
+        self
+    }
+
+    /// Reactive selected index (one-way; pair with `on_select`).
+    pub fn selected(mut self, f: impl Fn() -> usize + 'static) -> Self {
+        self.el
+            .dyn_props
+            .push(Box::new(move || Prop::Selected(f())));
+        self
+    }
+    /// Called when the user picks an option, with its index.
+    pub fn on_select(mut self, f: impl Fn(usize) + 'static) -> Self {
+        self.el.handlers.on_select = Some(Rc::new(f));
+        self
+    }
+    /// Reactively enable/disable.
+    pub fn enabled(mut self, f: impl Fn() -> bool + 'static) -> Self {
+        self.el.dyn_props.push(Box::new(move || Prop::Enabled(f())));
+        self
+    }
+    fn el_mut(&mut self) -> &mut Element {
+        &mut self.el
+    }
+}
+style_methods!(Select);
+into_view!(Select);
 
 // ---------------------------------------------------------------------------
 // Dynamic structure

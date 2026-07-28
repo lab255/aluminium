@@ -34,7 +34,7 @@ pub use app::{App, Window};
 pub use backend::Backend;
 pub use error::AluError;
 pub use protocol::{
-    Event, HeuristicMeasurer, Mutation, NativeParent, Prop, Rect, Rgba, Size, TextAlign,
+    Event, HeuristicMeasurer, ImageFit, Mutation, NativeParent, Prop, Rect, Rgba, Size, TextAlign,
     TextMeasurer, TextStyle, WidgetId, WidgetKind, WindowId,
 };
 pub use reactive::{batch, effect, memo, on_cleanup, signal, untrack, Memo, Signal};
@@ -42,18 +42,19 @@ pub use responsive::{use_breakpoint, use_window_size, Breakpoint};
 pub use runtime::UiCore;
 pub use style::{Align, Dim, Edges, Justify, Style};
 pub use view::{
-    list, show, Button, Checkbox, Column, Dyn, Row, Scroll, Slider, Spacer, Text, TextInput, View,
+    list, show, Button, Checkbox, Column, Dyn, Image, ProgressBar, Row, Scroll, Select, Slider,
+    Spacer, Text, TextArea, TextInput, View,
 };
 
 /// Everything an app typically needs.
 pub mod prelude {
     pub use crate::app::{App, Window};
-    pub use crate::protocol::{Rgba, TextAlign};
+    pub use crate::protocol::{ImageFit, Rgba, TextAlign};
     pub use crate::reactive::{batch, effect, memo, on_cleanup, signal, untrack, Memo, Signal};
     pub use crate::responsive::{use_breakpoint, use_window_size, Breakpoint};
     pub use crate::style::{Align, Dim, Edges, Justify, Style};
     pub use crate::view::{
-        list, show, Button, Checkbox, Column, Dyn, Row, Scroll, Slider, Spacer, Text, TextInput,
-        View,
+        list, show, Button, Checkbox, Column, Dyn, Image, ProgressBar, Row, Scroll, Select,
+        Slider, Spacer, Text, TextArea, TextInput, View,
     };
 }

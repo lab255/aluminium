@@ -21,22 +21,26 @@
 //!   requirement.
 //!
 //! * **Event echo suppression** — GTK emits `changed`/`toggled`/
-//!   `value-changed` for *programmatic* state changes too, which the contract
-//!   forbids forwarding. A `suppress` flag is set for the whole duration of
-//!   mutation-batch application and every signal handler bails out first
-//!   thing while it is set. This also guarantees `UiCore::handle_event` is
-//!   never re-entered from inside batch application.
+//!   `value-changed`/`notify::selected` for *programmatic* state changes
+//!   too, which the contract forbids forwarding. A `suppress` flag is set
+//!   for the whole duration of mutation-batch application and every signal
+//!   handler bails out first thing while it is set. This also guarantees
+//!   `UiCore::handle_event` is never re-entered from inside batch
+//!   application.
 //!
 //! * **Fonts** — `FontSize`/`Bold`/`TextColor` are applied as Pango
 //!   attributes (`AttrSize`/`AttrInt` weight/`AttrColor`) so the platform's
 //!   default font family and theme colors stay in charge otherwise. Sizes
 //!   are interpreted as Pango points; the text measurer uses the same
 //!   interpretation, so layout and rendering always agree (which is the only
-//!   thing the contract actually requires of the units).
+//!   thing the contract actually requires of the units). The one exception
+//!   is `TextArea`: `GtkTextView` has no attribute API, so its `FontSize`
+//!   is a CSS rule (`pt`, the same unit) in a display-wide provider scoped
+//!   to the one widget by a unique class.
 
 use aluminium_core::protocol::{
-    Event, Mutation, NativeParent, Prop, Rgba, Size, TextAlign, TextMeasurer, TextStyle, WidgetId,
-    WidgetKind, WindowId,
+    Event, ImageFit, Mutation, NativeParent, Prop, Rgba, Size, TextAlign, TextMeasurer, TextStyle,
+    WidgetId, WidgetKind, WindowId,
 };
 use aluminium_core::{AluError, UiCore};
 use gtk4::gio;
@@ -46,6 +50,7 @@ use gtk4::prelude::*;
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use std::rc::Rc;
+use std::time::Duration;
 
 /// Everything the signal handlers need, shared behind one `Rc`. Handlers
 /// hold `Weak` references so widgets never keep the state alive on their own.
@@ -110,6 +115,38 @@ enum Native {
         /// The scrollable content container children are `put()` into.
         content: gtk4::Fixed,
     },
+    TextArea {
+        /// The frame-mapped root; the text view scrolls inside it.
+        scrolled: gtk4::ScrolledWindow,
+        view: gtk4::TextView,
+        /// Carries the `FontSize` rule (`GtkTextView` has no Pango
+        /// attribute API). Registered display-wide — gtk4 0.11 dropped the
+        /// per-widget `StyleContext::add_provider` — so it is scoped by
+        /// `class` and unregistered again on `Destroy`.
+        css: gtk4::CssProvider,
+        /// The unique CSS class the font rule is scoped by.
+        class: String,
+    },
+    Picture(gtk4::Picture),
+    Progress {
+        bar: gtk4::ProgressBar,
+        /// Last-applied determinate state, kept because GTK forgets the
+        /// fraction while pulsing: it is restored when `Indeterminate`
+        /// flips back off.
+        value: f64,
+        min: f64,
+        max: f64,
+        /// The pulse timer while indeterminate. Must be removed explicitly
+        /// (also on `Destroy`) — dropping a `SourceId` does not stop its
+        /// source.
+        pulse: Option<glib::SourceId>,
+    },
+    Select {
+        drop_down: gtk4::DropDown,
+        /// The string model backing the drop-down; spliced in place when
+        /// `Items` changes.
+        model: gtk4::StringList,
+    },
 }
 
 impl Native {
@@ -122,6 +159,10 @@ impl Native {
             Native::Check(w) => w.clone().upcast(),
             Native::Scale(w) => w.clone().upcast(),
             Native::Scroll { scrolled, .. } => scrolled.clone().upcast(),
+            Native::TextArea { scrolled, .. } => scrolled.clone().upcast(),
+            Native::Picture(w) => w.clone().upcast(),
+            Native::Progress { bar, .. } => bar.clone().upcast(),
+            Native::Select { drop_down, .. } => drop_down.clone().upcast(),
         }
     }
 }
@@ -273,7 +314,27 @@ fn apply(shared: &Rc<Shared>, batch: Vec<Mutation>) {
                 let removed = shared.state.borrow_mut().widgets.remove(&id);
                 match removed {
                     // Dropping the entry afterwards releases the GTK refs.
-                    Some(entry) => entry.container.remove(&entry.native.root()),
+                    Some(mut entry) => {
+                        match &mut entry.native {
+                            // A live pulse timer holds the bar and would
+                            // keep ticking forever; stop it first.
+                            Native::Progress { pulse, .. } => {
+                                if let Some(source) = pulse.take() {
+                                    source.remove();
+                                }
+                            }
+                            // The font provider was registered display-wide
+                            // (see `Native::TextArea`); take it back out.
+                            Native::TextArea { view, css, .. } => {
+                                gtk4::style_context_remove_provider_for_display(
+                                    &view.display(),
+                                    css,
+                                );
+                            }
+                            _ => {}
+                        }
+                        entry.container.remove(&entry.native.root());
+                    }
                     None => debug_assert!(false, "Destroy for unknown widget {id}"),
                 }
             }
@@ -503,6 +564,91 @@ fn create_widget(
             scrolled.set_child(Some(&content));
             Native::Scroll { scrolled, content }
         }
+        WidgetKind::TextArea => {
+            let view = gtk4::TextView::new();
+            // Word-with-char-fallback wrapping, so lines never overflow the
+            // frame horizontally and only the vertical bar can appear.
+            view.set_wrap_mode(gtk4::WrapMode::WordChar);
+            let scrolled = gtk4::ScrolledWindow::new();
+            scrolled.set_policy(gtk4::PolicyType::Never, gtk4::PolicyType::Automatic);
+            // Text areas are input fields; the frame makes them read as one.
+            scrolled.set_has_frame(true);
+            scrolled.set_child(Some(&view));
+            // The `FontSize` provider, empty until the prop arrives (see
+            // `Native::TextArea` for why it is display-wide + class-scoped).
+            let class = format!("aluminium-textarea-{}", id.0);
+            view.add_css_class(&class);
+            let css = gtk4::CssProvider::new();
+            gtk4::style_context_add_provider_for_display(
+                &view.display(),
+                &css,
+                gtk4::STYLE_PROVIDER_PRIORITY_APPLICATION,
+            );
+            let weak = Rc::downgrade(shared);
+            view.buffer().connect_changed(move |buffer| {
+                if let Some(shared) = weak.upgrade() {
+                    let (start, end) = buffer.bounds();
+                    dispatch(
+                        &shared,
+                        Event::TextChanged {
+                            id,
+                            text: buffer.text(&start, &end, true).to_string(),
+                        },
+                    );
+                }
+            });
+            Native::TextArea {
+                scrolled,
+                view,
+                css,
+                class,
+            }
+        }
+        WidgetKind::Image => {
+            let picture = gtk4::Picture::new();
+            // GtkPicture's default content-fit is already `Contain`, the
+            // protocol default. `Overflow::Hidden` is what keeps `Cover`'s
+            // aspect-preserving overshoot clipped to the frame.
+            picture.set_overflow(gtk4::Overflow::Hidden);
+            Native::Picture(picture)
+        }
+        WidgetKind::ProgressBar => {
+            // Placeholder range; the contract sends `Range` at create time.
+            Native::Progress {
+                bar: gtk4::ProgressBar::new(),
+                value: 0.0,
+                min: 0.0,
+                max: 1.0,
+                pulse: None,
+            }
+        }
+        WidgetKind::Select => {
+            let model = gtk4::StringList::new(&[]);
+            // No expression: `GtkDropDown` renders `GtkStringList` items
+            // directly.
+            let drop_down = gtk4::DropDown::new(Some(model.clone()), gtk4::Expression::NONE);
+            let weak = Rc::downgrade(shared);
+            // `notify::selected` also fires for programmatic `set_selected`
+            // and model splices, but those all happen under `suppress`, so
+            // only real user picks make it past `dispatch`.
+            drop_down.connect_selected_notify(move |drop_down| {
+                if let Some(shared) = weak.upgrade() {
+                    let index = drop_down.selected();
+                    // An empty drop-down has no selection to report.
+                    if index == gtk4::INVALID_LIST_POSITION {
+                        return;
+                    }
+                    dispatch(
+                        &shared,
+                        Event::SelectionChanged {
+                            id,
+                            index: index as usize,
+                        },
+                    );
+                }
+            });
+            Native::Select { drop_down, model }
+        }
     };
 
     container.put(&native.root(), 0.0, 0.0);
@@ -544,6 +690,16 @@ fn apply_prop(entry: &mut WidgetEntry, prop: Prop) {
                     // any font attributes must be re-applied to it.
                     refresh = true;
                 }
+                Native::TextArea { view, .. } => {
+                    let buffer = view.buffer();
+                    let (start, end) = buffer.bounds();
+                    // Controlled-input rule, exactly as for `Entry`: writing
+                    // the value the buffer already holds would reset caret
+                    // and selection — do nothing.
+                    if buffer.text(&start, &end, true).as_str() != text {
+                        buffer.set_text(&text);
+                    }
+                }
                 _ => {}
             }
             if refresh {
@@ -560,13 +716,26 @@ fn apply_prop(entry: &mut WidgetEntry, prop: Prop) {
                 check.set_active(checked);
             }
         }
-        Prop::Value(value) => {
-            if let Native::Scale(scale) = &entry.native {
-                scale.set_value(value);
+        Prop::Value(value) => match &mut entry.native {
+            Native::Scale(scale) => scale.set_value(value),
+            Native::Progress {
+                bar,
+                value: last,
+                min,
+                max,
+                pulse,
+            } => {
+                *last = value;
+                // While indeterminate the value is only remembered, for the
+                // flip back to determinate.
+                if pulse.is_none() {
+                    bar.set_fraction(fraction(*min, *max, value));
+                }
             }
-        }
-        Prop::Range { min, max } => {
-            if let Native::Scale(scale) = &entry.native {
+            _ => {}
+        },
+        Prop::Range { min, max } => match &mut entry.native {
+            Native::Scale(scale) => {
                 scale.set_range(min, max);
                 // `set_range` leaves the adjustment's increments at the
                 // creation-time placeholder (0.01/0.1, right only for
@@ -577,10 +746,37 @@ fn apply_prop(entry: &mut WidgetEntry, prop: Prop) {
                     scale.set_increments(span / 100.0, span / 10.0);
                 }
             }
-        }
+            Native::Progress {
+                bar,
+                value,
+                min: lo,
+                max: hi,
+                pulse,
+            } => {
+                *lo = min;
+                *hi = max;
+                if pulse.is_none() {
+                    bar.set_fraction(fraction(min, max, *value));
+                }
+            }
+            _ => {}
+        },
         Prop::Enabled(enabled) => match &entry.native {
-            Native::Button { .. } | Native::Entry(_) | Native::Check(_) | Native::Scale(_) => {
+            Native::Button { .. }
+            | Native::Entry(_)
+            | Native::Check(_)
+            | Native::Scale(_)
+            | Native::Select { .. } => {
                 entry.native.root().set_sensitive(enabled);
+            }
+            Native::TextArea { view, .. } => {
+                // Not `set_sensitive` on the scrolled window — that would
+                // freeze scrolling too. A disabled area is read-only and
+                // skipped by focus traversal; its content stays visible
+                // and scrollable.
+                view.set_editable(enabled);
+                view.set_can_focus(enabled);
+                view.set_cursor_visible(enabled);
             }
             _ => {}
         },
@@ -622,7 +818,104 @@ fn apply_prop(entry: &mut WidgetEntry, prop: Prop) {
                 label.set_justify(justify);
             }
         }
+        Prop::Source(source) => {
+            if let Native::Picture(picture) = &entry.native {
+                // Contract: a source that fails to load renders empty and
+                // never panics. The existence check catches the common case
+                // with a clear message; a file that exists but fails to
+                // decode gets the same result from GTK itself (empty
+                // picture plus a warning log).
+                if std::path::Path::new(&source).exists() {
+                    picture.set_filename(Some(&source));
+                } else {
+                    eprintln!("aluminium-gtk: image source not found: {source}");
+                    picture.set_filename(None::<&std::path::Path>);
+                }
+            }
+        }
+        Prop::Fit(fit) => {
+            if let Native::Picture(picture) = &entry.native {
+                // `Cover` overshoots the frame by design; the
+                // `Overflow::Hidden` set at creation clips it.
+                picture.set_content_fit(match fit {
+                    ImageFit::Contain => gtk4::ContentFit::Contain,
+                    ImageFit::Cover => gtk4::ContentFit::Cover,
+                    ImageFit::Stretch => gtk4::ContentFit::Fill,
+                });
+            }
+        }
+        Prop::Indeterminate(on) => {
+            if let Native::Progress {
+                bar,
+                value,
+                min,
+                max,
+                pulse,
+            } = &mut entry.native
+            {
+                if on {
+                    if pulse.is_none() {
+                        // Pulse once so the marquee shows this frame, then
+                        // keep it moving from a timer.
+                        bar.pulse();
+                        let bar = bar.clone();
+                        *pulse = Some(glib::timeout_add_local(
+                            Duration::from_millis(100),
+                            move || {
+                                bar.pulse();
+                                glib::ControlFlow::Continue
+                            },
+                        ));
+                    }
+                } else if let Some(source) = pulse.take() {
+                    source.remove();
+                    // Pulsing made GTK forget the fraction; restore the
+                    // most recent determinate state.
+                    bar.set_fraction(fraction(*min, *max, *value));
+                }
+            }
+        }
+        Prop::Items(items) => {
+            if let Native::Select { drop_down, model } = &entry.native {
+                // Applied under `suppress`, so neither the splice's model
+                // notifications nor the `set_selected` below reach the
+                // core — the clamping is silent, per contract.
+                let previous = match drop_down.selected() {
+                    // Previously empty: fall back to the first item, like
+                    // the headless reference implementation.
+                    gtk4::INVALID_LIST_POSITION => 0,
+                    position => position,
+                };
+                let strings: Vec<&str> = items.iter().map(String::as_str).collect();
+                model.splice(0, model.n_items(), &strings);
+                match strings.len() as u32 {
+                    0 => drop_down.set_selected(gtk4::INVALID_LIST_POSITION),
+                    // Keep the selection while in range, clamp otherwise.
+                    count => drop_down.set_selected(previous.min(count - 1)),
+                }
+            }
+        }
+        Prop::Selected(index) => {
+            if let Native::Select { drop_down, model } = &entry.native {
+                // Clamped silently (still under `suppress`); an empty list
+                // has nothing to select.
+                let count = model.n_items();
+                if count > 0 {
+                    drop_down.set_selected(index.min(count as usize - 1) as u32);
+                }
+            }
+        }
     }
+}
+
+/// Normalized, clamped progress fraction. An empty or inverted range has no
+/// meaningful position; show an empty bar rather than divide by zero.
+fn fraction(min: f64, max: f64, value: f64) -> f64 {
+    let span = max - min;
+    if span <= 0.0 {
+        return 0.0;
+    }
+    ((value - min) / span).clamp(0.0, 1.0)
 }
 
 /// Rebuild and install the Pango attribute list for a widget's current
@@ -638,6 +931,18 @@ fn refresh_font(entry: &WidgetEntry) {
         Native::Check(check) => {
             if let Some(label) = check_button_label(check) {
                 label.set_attributes(attrs.as_ref());
+            }
+        }
+        Native::TextArea { css, class, .. } => {
+            // No attribute API on text views — the size rides the widget's
+            // CSS provider instead. Only `FontSize` applies to text areas,
+            // so bold/color are never mapped here; CSS `pt` and Pango
+            // points are the same unit, so measurement still agrees.
+            match entry.font.size {
+                Some(size) => {
+                    css.load_from_data(&format!("textview.{class} {{ font-size: {size}pt; }}"));
+                }
+                None => css.load_from_data(""),
             }
         }
         _ => {}
@@ -676,10 +981,11 @@ fn font_attrs(font: &FontState) -> Option<pango::AttrList> {
     Some(list)
 }
 
-/// Find a `GtkCheckButton`'s internal label child (GTK 4.0 has no public
-/// accessor for it; `CheckButton::set_child` needs the v4_8 API we don't
-/// require). Returns `None` when the check button has no text label — then
-/// font props are simply skipped.
+/// Find a `GtkCheckButton`'s internal label child (GTK has no public
+/// accessor for it, and the v4_8 `CheckButton::set_child` would *replace*
+/// the label `set_label` manages rather than expose it). Returns `None`
+/// when the check button has no text label — then font props are simply
+/// skipped.
 fn check_button_label(check: &gtk4::CheckButton) -> Option<gtk4::Label> {
     let mut child = check.first_child();
     while let Some(widget) = child {

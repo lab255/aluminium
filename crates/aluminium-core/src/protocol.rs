@@ -54,6 +54,32 @@ pub enum WidgetKind {
     /// placed into. AppKit: `NSScrollView`. GTK: `GtkScrolledWindow` +
     /// `GtkFixed`. Win32: custom child window with scroll bars.
     Scroll,
+    /// Multi-line editable text. AppKit: `NSTextView` in an `NSScrollView`.
+    /// GTK: `GtkTextView` in a `GtkScrolledWindow`. Win32: `EDIT` with
+    /// `ES_MULTILINE`.
+    TextArea,
+    /// Image loaded from a file path. AppKit: layer-backed `NSView`. GTK:
+    /// `GtkPicture`. Win32: `STATIC` with a WIC-decoded, pre-scaled bitmap.
+    Image,
+    /// Horizontal progress bar, determinate or indeterminate. AppKit:
+    /// `NSProgressIndicator` (bar style). GTK: `GtkProgressBar`. Win32:
+    /// `msctls_progress32`.
+    ProgressBar,
+    /// Drop-down list of exclusive options. AppKit: `NSPopUpButton`. GTK:
+    /// `GtkDropDown`. Win32: `COMBOBOX` with `CBS_DROPDOWNLIST`.
+    Select,
+}
+
+/// How an [`WidgetKind::Image`] scales into its frame.
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
+pub enum ImageFit {
+    /// Scale preserving aspect ratio so the whole image fits (letterboxed).
+    #[default]
+    Contain,
+    /// Scale preserving aspect ratio so the frame is covered (cropped).
+    Cover,
+    /// Scale each axis independently to fill the frame exactly.
+    Stretch,
 }
 
 /// Horizontal text alignment within a label's frame.
@@ -93,14 +119,18 @@ impl Rgba {
 /// * `Checkbox`: `Text`, `Checked`, `FontSize`, `Enabled`
 /// * `Slider`: `Value`, `Range`, `Enabled`
 /// * `Scroll`: none
+/// * `TextArea`: `Text`, `FontSize`, `Enabled`
+/// * `Image`: `Source`, `Fit`
+/// * `ProgressBar`: `Value`, `Range`, `Indeterminate`
+/// * `Select`: `Items`, `Selected`, `Enabled`
 ///
 /// Backends must ignore props that don't apply to a widget's kind.
 #[derive(Clone, PartialEq, Debug)]
 pub enum Prop {
-    /// Label/button/checkbox text, or the text input's current value.
-    /// For `TextInput`, backends MUST NOT reset caret/selection when the new
-    /// value equals the widget's current native value (see the contract's
-    /// controlled-input rule).
+    /// Label/button/checkbox text, or the text input/area's current value.
+    /// For `TextInput` and `TextArea`, backends MUST NOT reset
+    /// caret/selection when the new value equals the widget's current native
+    /// value (see the contract's controlled-input rule).
     Text(String),
     Placeholder(String),
     Checked(bool),
@@ -117,6 +147,21 @@ pub enum Prop {
     TextColor(Option<Rgba>),
     Wrap(bool),
     Align(TextAlign),
+    /// Image file path (absolute, or relative to the process working
+    /// directory). A path that fails to load must render as empty — log at
+    /// most, never panic.
+    Source(String),
+    Fit(ImageFit),
+    /// Show the platform's indeterminate/marquee animation. While `true`,
+    /// `Value` is ignored.
+    Indeterminate(bool),
+    /// Replace a `Select`'s option list. The backend must keep the current
+    /// selection when its index is still in range, otherwise clamp to the
+    /// last item (first if empty) — without emitting `SelectionChanged`.
+    Items(Vec<String>),
+    /// Select the option at this index, clamped by the backend to the
+    /// current item count. No `SelectionChanged` is emitted for it.
+    Selected(usize),
 }
 
 /// Where a native widget is attached and what its frames are relative to.
@@ -257,6 +302,12 @@ pub enum Event {
     ValueChanged {
         id: WidgetId,
         value: f64,
+    },
+    /// The user picked an option in a `Select`. Only user interactions emit
+    /// this — never `Items`/`Selected` prop applications or clamping.
+    SelectionChanged {
+        id: WidgetId,
+        index: usize,
     },
 }
 

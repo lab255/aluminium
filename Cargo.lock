@@ -75,6 +75,7 @@ name = "aluminium-mobile"
 version = "0.1.0"
 dependencies = [
  "aluminium-core",
+ "block2",
  "objc2",
  "objc2-core-foundation",
  "objc2-foundation",

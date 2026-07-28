@@ -11,9 +11,10 @@
 use crate::engine::{js_error_message, Engine};
 use aluminium_core::style::{Align, Dim, Edges, Justify, Style};
 use aluminium_core::view::{
-    Button, Checkbox, Column, Dyn, Row, Scroll, Slider, Spacer, Text, TextInput, View,
+    Button, Checkbox, Column, Dyn, Image, ProgressBar, Row, Scroll, Select, Slider, Spacer, Text,
+    TextArea, TextInput, View,
 };
-use aluminium_core::{Rgba, TextAlign};
+use aluminium_core::{ImageFit, Rgba, TextAlign};
 use rquickjs::{Array, Coerced, Ctx, Function, Object, Persistent, Value};
 use std::rc::Rc;
 
@@ -79,7 +80,7 @@ fn to_view<'js>(engine: &Rc<Engine>, ctx: &Ctx<'js>, value: Value<'js>) -> Resul
             })
         }
         "text" => {
-            let mut text = match text_source(engine, ctx, &obj, "Text")? {
+            let mut text = match text_source(engine, ctx, &obj, "text", "Text")? {
                 TextSource::Static(s) => Text::new(s),
                 TextSource::Dynamic(f) => Text::dynamic(f),
             };
@@ -104,7 +105,7 @@ fn to_view<'js>(engine: &Rc<Engine>, ctx: &Ctx<'js>, value: Value<'js>) -> Resul
             Ok(text.into())
         }
         "button" => {
-            let mut button = match text_source(engine, ctx, &obj, "Button")? {
+            let mut button = match text_source(engine, ctx, &obj, "text", "Button")? {
                 TextSource::Static(s) => Button::new(s),
                 TextSource::Dynamic(f) => Button::dynamic(f),
             };
@@ -180,17 +181,7 @@ fn to_view<'js>(engine: &Rc<Engine>, ctx: &Ctx<'js>, value: Value<'js>) -> Resul
             let max: f64 = get_opt(&obj, "max")?.unwrap_or(1.0);
             let mut slider = Slider::new(min, max).style(style);
             if let Some(f) = prop_fn(&obj, "value")? {
-                let engine = engine.clone();
-                let pers = Persistent::save(ctx, f);
-                slider = slider.value(move || {
-                    engine
-                        .call_js::<(), Coerced<f64>>(&pers, ())
-                        .map(|v| v.0)
-                        .unwrap_or_else(|message| {
-                            eprintln!("aluminium: error in value() closure: {message}");
-                            0.0
-                        })
-                });
+                slider = slider.value(js_f64_getter(engine, ctx, f, "value"));
             }
             if let Some(f) = handler(&obj, "change")? {
                 let engine = engine.clone();
@@ -205,6 +196,111 @@ fn to_view<'js>(engine: &Rc<Engine>, ctx: &Ctx<'js>, value: Value<'js>) -> Resul
                 slider = slider.enabled(js_bool_getter(engine, ctx, f, "enabled", true));
             }
             Ok(slider.into())
+        }
+        "textArea" => {
+            let font_size = style.font_size;
+            let mut area = TextArea::new().style(style);
+            if let Some(f) = prop_fn(&obj, "text")? {
+                area = area.text(js_string_getter(engine, ctx, f, "text"));
+            }
+            if let Some(f) = handler(&obj, "input")? {
+                let engine = engine.clone();
+                let pers = Persistent::save(ctx, f);
+                area = area.on_input(move |text: String| {
+                    if let Err(message) = engine.call_js::<(String,), ()>(&pers, (text,)) {
+                        eprintln!("aluminium: error in onInput handler: {message}");
+                    }
+                });
+            }
+            if let Some(f) = prop_fn(&obj, "enabled")? {
+                area = area.enabled(js_bool_getter(engine, ctx, f, "enabled", true));
+            }
+            if let Some(size) = font_size {
+                area = area.font_size(size);
+            }
+            Ok(area.into())
+        }
+        "image" => {
+            let mut image = match text_source(engine, ctx, &obj, "src", "Image")? {
+                TextSource::Static(s) => Image::new(s),
+                TextSource::Dynamic(f) => Image::dynamic(f),
+            };
+            image = image.style(style);
+            if let Some(fit) = prop_opt::<String>(&obj, "fit")? {
+                image = image.fit(parse_fit(&fit)?);
+            }
+            Ok(image.into())
+        }
+        "progressBar" => {
+            let mut bar = ProgressBar::new().style(style);
+            // `range(min, max)` records both endpoints, so one implies both.
+            if let Some(min) = get_opt::<f64>(&obj, "min")? {
+                let max: f64 = get_opt(&obj, "max")?.unwrap_or(1.0);
+                bar = bar.range(min, max);
+            }
+            if let Some(f) = prop_fn(&obj, "value")? {
+                bar = bar.value(js_f64_getter(engine, ctx, f, "value"));
+            }
+            if let Some(f) = prop_fn(&obj, "indeterminate")? {
+                bar = bar.indeterminate(js_bool_getter(engine, ctx, f, "indeterminate", false));
+            }
+            Ok(bar.into())
+        }
+        "select" => {
+            let items: Value = obj
+                .get::<_, Option<Value>>("items")
+                .map_err(|e| e.to_string())?
+                .ok_or_else(|| select_items_error())?;
+            let mut select = if let Some(f) = items.as_function() {
+                let engine = engine.clone();
+                let pers = Persistent::save(ctx, f.clone());
+                Select::dynamic(move || {
+                    engine
+                        .call_js::<(), Vec<Coerced<String>>>(&pers, ())
+                        .map(|items| items.into_iter().map(|s| s.0).collect())
+                        .unwrap_or_else(|message| {
+                            eprintln!("aluminium: error in items() closure: {message}");
+                            Vec::new()
+                        })
+                })
+            } else if let Some(array) = items.as_array() {
+                let mut out = Vec::with_capacity(array.len());
+                for item in array.iter::<Coerced<String>>() {
+                    out.push(item.map_err(|e| e.to_string())?.0);
+                }
+                Select::new(out)
+            } else {
+                return Err(select_items_error());
+            };
+            select = select.style(style);
+            if let Some(f) = prop_fn(&obj, "selected")? {
+                let engine = engine.clone();
+                let pers = Persistent::save(ctx, f);
+                // Out-of-range indices are the backend's problem (it clamps
+                // silently); only negatives need flooring here.
+                select = select.selected(move || {
+                    engine
+                        .call_js::<(), Coerced<f64>>(&pers, ())
+                        .map(|v| v.0.max(0.0) as usize)
+                        .unwrap_or_else(|message| {
+                            eprintln!("aluminium: error in selected() closure: {message}");
+                            0
+                        })
+                });
+            }
+            if let Some(f) = handler(&obj, "select")? {
+                let engine = engine.clone();
+                let pers = Persistent::save(ctx, f);
+                select = select.on_select(move |index: usize| {
+                    if let Err(message) = engine.call_js::<(f64,), ()>(&pers, (index as f64,)) {
+                        eprintln!("aluminium: error in onSelect handler: {message}");
+                    }
+                });
+            }
+            if let Some(f) = prop_fn(&obj, "enabled")? {
+                select = select.enabled(js_bool_getter(engine, ctx, f, "enabled", true));
+            }
+            Ok(select.into())
         }
         "scroll" => {
             let content: Value = obj
@@ -236,7 +332,7 @@ fn to_view<'js>(engine: &Rc<Engine>, ctx: &Ctx<'js>, value: Value<'js>) -> Resul
     }
 }
 
-/// The `text` payload of Text/Button: a static string or a JS closure.
+/// A string payload of Text/Button/Image: a static string or a JS closure.
 enum TextSource {
     Static(String),
     Dynamic(Box<dyn Fn() -> String>),
@@ -246,14 +342,15 @@ fn text_source<'js>(
     engine: &Rc<Engine>,
     ctx: &Ctx<'js>,
     obj: &Object<'js>,
+    key: &'static str,
     what: &str,
 ) -> Result<TextSource, String> {
     let value: Value = obj
-        .get::<_, Option<Value>>("text")
+        .get::<_, Option<Value>>(key)
         .map_err(|e| e.to_string())?
         .ok_or_else(|| format!("{what}(...) expects a string or a () => string closure"))?;
     if let Some(f) = value.as_function() {
-        let getter = js_string_getter(engine, ctx, f.clone(), "text");
+        let getter = js_string_getter(engine, ctx, f.clone(), key);
         Ok(TextSource::Dynamic(Box::new(getter)))
     } else if let Some(s) = value.as_string() {
         Ok(TextSource::Static(
@@ -282,6 +379,26 @@ fn js_string_getter<'js>(
             .unwrap_or_else(|message| {
                 eprintln!("aluminium: error in {what}() closure: {message}");
                 String::new()
+            })
+    }
+}
+
+/// A reactive `() -> f64` reading a JS closure (coercing the result).
+fn js_f64_getter<'js>(
+    engine: &Rc<Engine>,
+    ctx: &Ctx<'js>,
+    f: Function<'js>,
+    what: &'static str,
+) -> impl Fn() -> f64 + 'static {
+    let engine = engine.clone();
+    let pers = Persistent::save(ctx, f);
+    move || {
+        engine
+            .call_js::<(), Coerced<f64>>(&pers, ())
+            .map(|v| v.0)
+            .unwrap_or_else(|message| {
+                eprintln!("aluminium: error in {what}() closure: {message}");
+                0.0
             })
     }
 }
@@ -505,6 +622,21 @@ fn parse_justify(s: &str) -> Result<Justify, String> {
              'space-between' | 'space-around' | 'space-evenly')"
         )),
     }
+}
+
+fn parse_fit(s: &str) -> Result<ImageFit, String> {
+    match s {
+        "contain" => Ok(ImageFit::Contain),
+        "cover" => Ok(ImageFit::Cover),
+        "stretch" => Ok(ImageFit::Stretch),
+        other => Err(format!(
+            "invalid fit '{other}' (expected 'contain' | 'cover' | 'stretch')"
+        )),
+    }
+}
+
+fn select_items_error() -> String {
+    "Select(items) expects a string array or a () => string[] closure".to_string()
 }
 
 fn parse_text_align(s: &str) -> Result<TextAlign, String> {

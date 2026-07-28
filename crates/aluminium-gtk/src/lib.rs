@@ -3,14 +3,18 @@
 //! Maps the Aluminium backend protocol (see `docs/BACKEND_CONTRACT.md`) onto
 //! real GTK 4 widgets:
 //!
-//! | Protocol kind | GTK widget                       |
-//! |---------------|----------------------------------|
-//! | `Label`       | `GtkLabel`                       |
-//! | `Button`      | `GtkButton`                      |
-//! | `TextInput`   | `GtkEntry`                       |
-//! | `Checkbox`    | `GtkCheckButton`                 |
-//! | `Slider`      | `GtkScale` (horizontal)          |
-//! | `Scroll`      | `GtkScrolledWindow` + `GtkFixed` |
+//! | Protocol kind | GTK widget                             |
+//! |---------------|----------------------------------------|
+//! | `Label`       | `GtkLabel`                             |
+//! | `Button`      | `GtkButton`                            |
+//! | `TextInput`   | `GtkEntry`                             |
+//! | `Checkbox`    | `GtkCheckButton`                       |
+//! | `Slider`      | `GtkScale` (horizontal)                |
+//! | `Scroll`      | `GtkScrolledWindow` + `GtkFixed`       |
+//! | `TextArea`    | `GtkTextView` in a `GtkScrolledWindow` |
+//! | `Image`       | `GtkPicture`                           |
+//! | `ProgressBar` | `GtkProgressBar`                       |
+//! | `Select`      | `GtkDropDown` + `GtkStringList`        |
 //!
 //! Each window hosts a `GtkFixed` as its coordinate container; the core
 //! computes every frame and the backend just `put`s/`move`s widgets. Text is

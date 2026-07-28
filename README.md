@@ -90,7 +90,8 @@ exactly the affected subtree.
 # Rust examples, on native widgets
 cargo run -p counter-rs      # the classic
 cargo run -p todo-rs         # inputs, lists, memos, empty states
-cargo run -p gallery-rs      # every widget + responsive demo (resize it!)
+cargo run -p gallery-rs      # all ten widget kinds — text, inputs, progress,
+                             # drop-down, image fits — + responsive demo (resize it!)
 cargo run -p calc-rs         # calculator: a state machine behind a button grid
 cargo run -p temperature-rs  # 7GUIs bidirectional converter, no update loops
 cargo run -p colors-rs       # RGB sliders, derived hex, presets via batch()
@@ -129,7 +130,7 @@ libgtk-4-dev` (or your distro's equivalent).
 ```
 
 The core owns everything platform-agnostic; backends speak a small protocol
-(~10 mutations, ~7 events) and hold no layout logic at all. Containers are
+(~10 mutations, ~8 events) and hold no layout logic at all. Containers are
 virtual — only leaf controls and scroll viewports exist natively — so native
 trees stay flat and cheap. The whole UI is testable without a display: the
 headless backend applies the same protocol to an in-memory tree and validates
@@ -148,7 +149,7 @@ the contract's invariants on every batch.
 * [docs/EXAMPLES.md](docs/EXAMPLES.md) — a guided tour of the examples.
 * [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) — the full tour.
 * [docs/BACKEND_CONTRACT.md](docs/BACKEND_CONTRACT.md) — the normative spec a
-  backend implements (a new platform is ~6 widget kinds and an event loop).
+  backend implements (a new platform is ~10 widget kinds and an event loop).
 
 ## Platform support
 
@@ -197,9 +198,11 @@ Aluminium is **v0.1** — young, honest about it, and moving:
 * iOS is a code-complete scaffold, compile-checked in CI for
   `aarch64-apple-ios`; it has never run on a device or simulator. Android
   exists as a design.
-* Roadmap: more widgets (menus, images, multi-line text), keyboard focus
-  control, accessibility passthrough, packaged app bundles, published crates
-  and an npm package for the TS types.
+* Recently landed: images, multi-line text areas, progress bars, and
+  drop-down selects — on every backend.
+* Roadmap: more widgets (menus), keyboard focus control, accessibility
+  passthrough, packaged app bundles, published crates and an npm package
+  for the TS types.
 
 ## License
 

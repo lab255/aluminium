@@ -4,7 +4,7 @@
 //!
 //! What to try:
 //!
-//! * **Resize the window.** Below 600 pt wide the three sections stack in a
+//! * **Resize the window.** Below 600 pt wide the sections stack in a
 //!   `Column`; wider, they sit side by side in a `Row`. The switch is a
 //!   [`Dyn`] over [`use_breakpoint`], so it happens exactly at the
 //!   breakpoint — not on every resize pixel — and all control state
@@ -12,6 +12,12 @@
 //! * Drag the slider and watch the label track it live.
 //! * Toggle the checkbox to enable the "Continue" button.
 //! * Type in the input; press Enter to bump the submit counter.
+//! * Type in the text area; the character/line count tracks every edit
+//!   (Enter inserts a newline here — no submit).
+//! * Drag the progress slider; the bar mirrors it. Check "Indeterminate"
+//!   for the platform's marquee animation, un-check to snap back.
+//! * Pick a fruit in the drop-down and watch the label follow.
+//! * Compare the three image fits: letterboxed, cropped, stretched.
 //!
 //! Run natively:            cargo run -p gallery-rs
 //! Validate without a GUI:  ALUMINIUM_HEADLESS=1 cargo run -p gallery-rs
@@ -23,6 +29,15 @@ const LONG_TEXT: &str = "Labels can opt into word wrap with .wrap(): this \
 paragraph re-flows to fit whatever width the layout gives it, and the row \
 of sections below reflows around it. Native text, native wrapping — the \
 core only computes the frame.";
+
+/// The options shown by the Select demo. The picked-item label indexes into
+/// the same list, so the two can never disagree.
+const FRUITS: &[&str] = &["Apple", "Banana", "Cherry", "Dragonfruit", "Elderberry"];
+
+/// Committed test image, relative to the workspace root the example is run
+/// from. If it is missing the image renders empty (never a panic), so
+/// headless runs stay safe.
+const GRADIENT: &str = "examples/gallery-rs/assets/gradient.png";
 
 fn main() -> Result<(), aluminium::AluError> {
     App::new()
@@ -48,6 +63,10 @@ fn ui() -> View {
     let agreed = signal(false);
     let name = signal(String::new());
     let submits = signal(0u32);
+    let notes = signal(String::new());
+    let progress = signal(0.4f64);
+    let busy = signal(false);
+    let fruit = signal(0usize);
 
     Column::new()
         .padding(16.0)
@@ -85,15 +104,34 @@ fn ui() -> View {
                     .child(text_section())
                     .child(controls_section(clicks, level, agreed))
                     .child(input_section(name, submits))
+                    .child(textarea_section(notes))
+                    .child(progress_section(progress, busy))
+                    .child(select_section(fruit))
+                    .child(image_section())
                     .into()
             } else {
-                Row::new()
+                // Two rows of three sections, with the image strip across
+                // the bottom — it wants the full width for its three fits.
+                Column::new()
                     .gap(20.0)
                     .padding((0.0, 8.0))
-                    .align(Align::Start)
-                    .child(text_section().grow())
-                    .child(controls_section(clicks, level, agreed).grow())
-                    .child(input_section(name, submits).grow())
+                    .child(
+                        Row::new()
+                            .gap(20.0)
+                            .align(Align::Start)
+                            .child(text_section().grow())
+                            .child(controls_section(clicks, level, agreed).grow())
+                            .child(input_section(name, submits).grow()),
+                    )
+                    .child(
+                        Row::new()
+                            .gap(20.0)
+                            .align(Align::Start)
+                            .child(textarea_section(notes).grow())
+                            .child(progress_section(progress, busy).grow())
+                            .child(select_section(fruit).grow()),
+                    )
+                    .child(image_section())
                     .into()
             }
         })))
@@ -165,7 +203,76 @@ fn input_section(name: Signal<String>, submits: Signal<u32>) -> Column {
         )
 }
 
-/// A titled section column, shared by the three sections above.
+/// Multi-line text area with a live character/line count reading the same
+/// signal. Enter inserts a newline — there is no submit event to demo.
+fn textarea_section(notes: Signal<String>) -> Column {
+    section("Text area")
+        .child(TextArea::new().bind(notes).height(96.0))
+        .child(
+            Text::dynamic(move || {
+                notes.with(|t| {
+                    // `lines()` yields nothing for "", but an empty area
+                    // still shows one (empty) line.
+                    let lines = t.lines().count().max(1);
+                    format!("{} chars · {} line(s)", t.chars().count(), lines)
+                })
+            })
+            .color(Rgba::rgb(130, 130, 130)),
+        )
+}
+
+/// A slider and a progress bar sharing one signal, so dragging the slider
+/// fills the bar, plus a checkbox flipping the bar to indeterminate.
+fn progress_section(progress: Signal<f64>, busy: Signal<bool>) -> Column {
+    section("Progress")
+        .child(Text::dynamic(move || {
+            format!("Progress: {:.0} %", progress.get() * 100.0)
+        }))
+        .child(Slider::new(0.0, 1.0).bind(progress))
+        .child(
+            ProgressBar::new()
+                .value(move || progress.get())
+                .indeterminate(move || busy.get()),
+        )
+        // While checked the bar shows the platform's marquee animation and
+        // ignores the value; un-checking snaps back to the slider position.
+        .child(Checkbox::new("Indeterminate").bind(busy))
+}
+
+/// Drop-down bound to an index signal, with a label naming the picked item.
+fn select_section(fruit: Signal<usize>) -> Column {
+    section("Select")
+        .child(Select::new(FRUITS.iter().copied()).bind(fruit))
+        .child(Text::dynamic(move || {
+            format!(
+                "Picked: {}",
+                FRUITS.get(fruit.get()).copied().unwrap_or("?")
+            )
+        }))
+}
+
+/// The same image three times, once per fit. The frame is deliberately
+/// non-square so the three behaviors are visibly different: Contain
+/// letterboxes, Cover crops (clipped to the frame), Stretch distorts.
+fn image_section() -> Column {
+    section("Image").child(
+        Row::new()
+            .gap(16.0)
+            .child(fitted_image("Contain", ImageFit::Contain))
+            .child(fitted_image("Cover", ImageFit::Cover))
+            .child(fitted_image("Stretch", ImageFit::Stretch)),
+    )
+}
+
+/// One labeled image at a fixed 120×80 frame.
+fn fitted_image(label: &str, fit: ImageFit) -> Column {
+    Column::new()
+        .gap(4.0)
+        .child(Image::new(GRADIENT).fit(fit).width(120.0).height(80.0))
+        .child(Text::new(label).color(Rgba::rgb(130, 130, 130)))
+}
+
+/// A titled section column, shared by the sections above.
 fn section(title: &str) -> Column {
     Column::new()
         .gap(10.0)

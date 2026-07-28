@@ -825,3 +825,135 @@ fn dyn_swapping_scroll_away_restores_min_content_layout() {
         }
     }
 }
+
+// ---------------------------------------------------------------------------
+// New widget kinds: TextArea, Image, ProgressBar, Select
+
+#[test]
+fn textarea_binds_and_suppresses_echo() {
+    let mut ui = app(|| {
+        let body = signal(String::from("draft"));
+        Column::new()
+            .child(TextArea::new().bind(body))
+            .child(Text::dynamic(move || format!("len {}", body.get().len())))
+            .into()
+    });
+    let area = ui.only(WidgetKind::TextArea);
+    assert_eq!(ui.widget(area).text, "draft");
+    assert!(ui.has_text("len 5"));
+    // A user edit updates the signal (and the label), but the echo back into
+    // the area is suppressed — no SetProp with equal text (the fake applier
+    // records text plainly, so equality here means the edit stuck).
+    ui.type_text(area, "line one\nline two");
+    assert_eq!(ui.widget(area).text, "line one\nline two");
+    assert!(ui.has_text("len 17"), "texts: {:?}", ui.texts());
+}
+
+#[test]
+fn progress_bar_tracks_value_and_indeterminate() {
+    let mut ui = app(|| {
+        let done = signal(0.25_f64);
+        let busy = signal(false);
+        Column::new()
+            .child(
+                ProgressBar::new()
+                    .value(move || done.get())
+                    .indeterminate(move || busy.get()),
+            )
+            .child(Button::new("more").on_click(move || done.update(|d| *d += 0.25)))
+            .child(Button::new("busy").on_click(move || busy.set(true)))
+            .into()
+    });
+    let bar = ui.only(WidgetKind::ProgressBar);
+    assert_eq!(ui.widget(bar).value, 0.25);
+    assert_eq!((ui.widget(bar).min, ui.widget(bar).max), (0.0, 1.0));
+    assert!(!ui.widget(bar).indeterminate);
+    ui.click("more");
+    assert_eq!(ui.widget(bar).value, 0.5);
+    ui.click("busy");
+    assert!(ui.widget(bar).indeterminate);
+}
+
+#[test]
+fn select_binds_selection_both_ways() {
+    let mut ui = app(|| {
+        let choice = signal(1_usize);
+        Column::new()
+            .child(Select::new(["small", "medium", "large"]).bind(choice))
+            .child(Text::dynamic(move || format!("choice {}", choice.get())))
+            .into()
+    });
+    let select = ui.only(WidgetKind::Select);
+    assert_eq!(
+        ui.widget(select).items,
+        vec!["small", "medium", "large"],
+    );
+    assert_eq!(ui.widget(select).selected, 1);
+    assert!(ui.has_text("choice 1"));
+    // User picks an option → signal updates → label updates.
+    ui.select(select, 2);
+    assert_eq!(ui.widget(select).selected, 2);
+    assert!(ui.has_text("choice 2"), "texts: {:?}", ui.texts());
+}
+
+#[test]
+fn select_dynamic_items_clamp_selection() {
+    let mut ui = app(|| {
+        let items = signal(vec![
+            "a".to_string(),
+            "b".to_string(),
+            "c".to_string(),
+        ]);
+        let shrink = move || items.set(vec!["only".to_string()]);
+        Column::new()
+            .child(Select::dynamic(move || items.get()).selected(|| 2))
+            .child(Button::new("shrink").on_click(shrink))
+            .into()
+    });
+    let select = ui.only(WidgetKind::Select);
+    assert_eq!(ui.widget(select).selected, 2);
+    // Items shrink under the selection: the reference applier clamps without
+    // emitting SelectionChanged (a SelectionChanged here would re-enter the
+    // core; nothing observes one).
+    ui.click("shrink");
+    assert_eq!(ui.widget(select).items, vec!["only"]);
+    assert_eq!(ui.widget(select).selected, 0);
+}
+
+#[test]
+fn image_and_new_widgets_get_default_frames() {
+    let ui = app(|| {
+        Column::new()
+            .align(Align::Start)
+            .child(Image::new("logo.png").fit(ImageFit::Cover))
+            .child(TextArea::new())
+            .child(ProgressBar::new())
+            .child(Select::new(["x"]))
+            .into()
+    });
+    let image = ui.only(WidgetKind::Image);
+    assert_eq!(ui.widget(image).source, "logo.png");
+    assert_eq!(ui.widget(image).fit, ImageFit::Cover);
+    assert_eq!(
+        (ui.widget(image).frame.width, ui.widget(image).frame.height),
+        (100.0, 100.0)
+    );
+    let area = ui.only(WidgetKind::TextArea);
+    assert_eq!(
+        (ui.widget(area).frame.width, ui.widget(area).frame.height),
+        (240.0, 96.0)
+    );
+    let bar = ui.only(WidgetKind::ProgressBar);
+    assert_eq!(
+        (ui.widget(bar).frame.width, ui.widget(bar).frame.height),
+        (180.0, 12.0)
+    );
+    let select = ui.only(WidgetKind::Select);
+    assert_eq!(
+        (
+            ui.widget(select).frame.width,
+            ui.widget(select).frame.height
+        ),
+        (180.0, 28.0)
+    );
+}

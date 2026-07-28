@@ -148,17 +148,27 @@ class V {
   checked(f) { this.props.checked = f; return this; }
   value(f) { this.props.value = f; return this; }
   enabled(f) { this.props.enabled = f; return this; }
+  text(f) { this.props.text = f; return this; }
+  fit(mode) { this.props.fit = mode; return this; }
+  range(min, max) { this.min = min; this.max = max; return this; }
+  indeterminate(f) { this.props.indeterminate = f; return this; }
+  selected(f) { this.props.selected = f; return this; }
 
   /**
-   * Two-way binding. TextInput ↔ Signal<string>, Checkbox ↔ Signal<boolean>,
-   * Slider ↔ Signal<number>. The widget shows the signal's value and user
+   * Two-way binding. TextInput/TextArea ↔ Signal<string>, Checkbox ↔
+   * Signal<boolean>, Slider ↔ Signal<number>, Select ↔ Signal<number>
+   * (the selected index). The widget shows the signal's value and user
    * edits write back to it. The writeback composes with onInput/onToggle/
-   * onChange in either call order: the signal is updated first, then the
-   * handler runs, so the handler sees the new value.
+   * onChange/onSelect in either call order: the signal is updated first,
+   * then the handler runs, so the handler sees the new value.
    */
   bind(sig) {
     if (this.kind === 'textInput') {
       this.props.value = () => sig.get();
+      this._writeback.input = (t) => sig.set(t);
+      this._compose('input');
+    } else if (this.kind === 'textArea') {
+      this.props.text = () => sig.get();
       this._writeback.input = (t) => sig.set(t);
       this._compose('input');
     } else if (this.kind === 'checkbox') {
@@ -169,6 +179,10 @@ class V {
       this.props.value = () => sig.get();
       this._writeback.change = (v) => sig.set(v);
       this._compose('change');
+    } else if (this.kind === 'select') {
+      this.props.selected = () => sig.get();
+      this._writeback.select = (i) => sig.set(i);
+      this._compose('select');
     } else {
       throw new TypeError(`bind() is not supported on ${this.kind}`);
     }
@@ -181,6 +195,7 @@ class V {
   onSubmit(f) { this.on.submit = f; return this; }
   onToggle(f) { this._user.toggle = f; this._compose('toggle'); return this; }
   onChange(f) { this._user.change = f; this._compose('change'); return this; }
+  onSelect(f) { this._user.select = f; this._compose('select'); return this; }
 }
 
 /** Vertical stack. Children may be views or bare strings (become Text). */
@@ -228,6 +243,39 @@ export function Slider(min, max) {
   const v = new V('slider');
   v.min = min;
   v.max = max;
+  return v;
+}
+
+/** Multi-line text entry. Pair with `.bind(signal)` or `.onInput(f)`. */
+export function TextArea() {
+  return new V('textArea');
+}
+
+/**
+ * Image loaded from a file path (absolute, or relative to the process
+ * working directory). The path may be a string or a reactive
+ * `() => string`. A path that fails to load renders as empty.
+ */
+export function Image(src) {
+  const v = new V('image');
+  v.src = src;
+  return v;
+}
+
+/** Horizontal progress bar, determinate over `[0, 1]` by default. */
+export function ProgressBar() {
+  return new V('progressBar');
+}
+
+/**
+ * Drop-down of exclusive options. `items` may be a string array or a
+ * reactive `() => string[]`; when the list shrinks under the current
+ * selection, the selection clamps to the last item without firing
+ * `onSelect`.
+ */
+export function Select(items) {
+  const v = new V('select');
+  v.items = items;
   return v;
 }
 

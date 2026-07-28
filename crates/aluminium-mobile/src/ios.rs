@@ -1,5 +1,6 @@
 //! The UIKit backend: real `UILabel`/`UIButton`/`UITextField`/`UISwitch`/
-//! `UISlider`/`UIScrollView` controls driven by the Aluminium protocol.
+//! `UISlider`/`UIScrollView`/`UITextView`/`UIImageView`/`UIProgressView`/
+//! pop-up-`UIButton` controls driven by the Aluminium protocol.
 //!
 //! # Structure
 //!
@@ -49,33 +50,52 @@
 //!   `TouchUpInside`), which keeps the effective hit target at the full
 //!   control frame despite the small switch. The label text is mirrored into
 //!   the switch's `accessibilityLabel` for VoiceOver.
+//! * **ProgressBar indeterminate** — `UIProgressView` has no
+//!   indeterminate/marquee mode. The bar carries a centered
+//!   `UIActivityIndicatorView` subview: `Indeterminate(true)` empties the
+//!   track and starts the spinner, `false` stops it and restores the most
+//!   recent `Value` (mirrored protocol state lives next to the views, since
+//!   `UIProgressView` only stores a normalized 0..=1 fraction).
+//! * **Select** — the modern pop-up button: a `UIButton` with
+//!   `showsMenuAsPrimaryAction` + `changesSelectionAsPrimaryAction` showing
+//!   a `UIMenu` of `UIAction`s, the checked one providing the button title.
+//!   `Items`/`Selected` changes rebuild the menu (the documented way to
+//!   mutate a button menu programmatically); only a user pick runs an
+//!   action's handler block, so programmatic changes and clamps never emit
+//!   `SelectionChanged`.
 //! * **Programmatic prop sets never echo events**: UIKit does not fire
 //!   `UIControlEvents` for programmatic `setText:`/`setOn:animated:`/
-//!   `setValue:`, so no suppression flag is needed for props. A re-entrancy
-//!   guard still protects `handle_event` against a hypothetical synchronous
-//!   layout pass occurring while a batch is being applied.
+//!   `setValue:`, so no suppression flag is needed for props. The same holds
+//!   for `UITextView`'s delegate — `textViewDidChange:` is only sent for
+//!   user-initiated edits, not programmatic `setText:`. A re-entrancy guard
+//!   still protects `handle_event` against a hypothetical synchronous layout
+//!   pass occurring while a batch is being applied.
 
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
+use std::ptr::NonNull;
 use std::rc::{Rc, Weak};
 
 use aluminium_core::{
-    AluError, App, Backend, Event, Mutation, NativeParent, Prop, Rect, Size, TextAlign,
+    AluError, App, Backend, Event, ImageFit, Mutation, NativeParent, Prop, Rect, Size, TextAlign,
     TextMeasurer, TextStyle, UiCore, WidgetId, WidgetKind, WindowId,
 };
+use block2::RcBlock;
 use objc2::rc::{Allocated, Retained};
-use objc2::runtime::AnyObject;
+use objc2::runtime::{AnyObject, ProtocolObject};
 use objc2::{
     define_class, msg_send, sel, ClassType, DefinedClass, MainThreadMarker, MainThreadOnly,
 };
 use objc2_core_foundation::{CGAffineTransform, CGFloat, CGPoint, CGRect, CGSize};
-use objc2_foundation::{NSDictionary, NSObject, NSObjectProtocol, NSString};
+use objc2_foundation::{NSArray, NSDictionary, NSObject, NSObjectProtocol, NSString};
 use objc2_ui_kit::{
     NSFontAttributeName, NSLineBreakMode, NSObjectUIAccessibility, NSStringDrawingOptions,
-    NSStringNSExtendedStringDrawing, NSTextAlignment, UIApplication, UIApplicationDelegate,
-    UIApplicationLaunchOptionsKey, UIButton, UIButtonType, UIColor, UIControl, UIControlEvents,
-    UIControlState, UIFont, UILabel, UIScreen, UIScrollView, UISlider, UISwitch, UITextBorderStyle,
-    UITextField, UIView, UIViewController, UIWindow,
+    NSStringNSExtendedStringDrawing, NSTextAlignment, UIAction, UIActivityIndicatorView,
+    UIApplication, UIApplicationDelegate, UIApplicationLaunchOptionsKey, UIButton, UIButtonType,
+    UIColor, UIControl, UIControlEvents, UIControlState, UIFont, UIImage, UIImageView, UILabel,
+    UIMenu, UIMenuElement, UIMenuElementState, UIProgressView, UIScreen, UIScrollView,
+    UIScrollViewDelegate, UISlider, UISwitch, UITextBorderStyle, UITextField, UITextView,
+    UITextViewDelegate, UIView, UIViewContentMode, UIViewController, UIWindow,
 };
 
 /// Width of the leading "checkbox chrome" column, mirroring the core's
@@ -184,6 +204,34 @@ enum NativeWidget {
     },
     Slider(Retained<UISlider>),
     Scroll(Retained<UIScrollView>),
+    TextArea(Retained<UITextView>),
+    Image(Retained<UIImageView>),
+    /// Composed progress bar: the `bar` track shows determinate progress;
+    /// the overlaid `spinner` supplies the indeterminate animation
+    /// `UIProgressView` itself lacks (it has no marquee mode).
+    ProgressBar {
+        bar: Retained<UIProgressView>,
+        spinner: Retained<UIActivityIndicatorView>,
+        /// Mirrored protocol state: `UIProgressView` only stores a
+        /// normalized 0..=1 fraction, so `Range`/`Value`/`Indeterminate`
+        /// are kept here to re-normalize on range changes and to restore
+        /// the most recent value when `Indeterminate` flips back off.
+        min: Cell<f64>,
+        max: Cell<f64>,
+        value: Cell<f64>,
+        indeterminate: Cell<bool>,
+    },
+    /// Pop-up button: the menu's checked `UIAction` is the selection and
+    /// provides the button title (`changesSelectionAsPrimaryAction`).
+    Select {
+        button: Retained<UIButton>,
+        /// Mirror of the option list; menu contents/selection can only be
+        /// changed programmatically by rebuilding the `UIMenu`, which needs
+        /// the full list on every `Items`/`Selected` application.
+        items: RefCell<Vec<String>>,
+        /// Current selection index (0 for an empty list).
+        selected: Cell<usize>,
+    },
 }
 
 impl NativeWidget {
@@ -196,6 +244,10 @@ impl NativeWidget {
             NativeWidget::Checkbox { container, .. } => container,
             NativeWidget::Slider(v) => v,
             NativeWidget::Scroll(v) => v,
+            NativeWidget::TextArea(v) => v,
+            NativeWidget::Image(v) => v,
+            NativeWidget::ProgressBar { bar, .. } => bar,
+            NativeWidget::Select { button, .. } => button,
         }
     }
 }
@@ -245,6 +297,16 @@ fn cg_rect(r: Rect) -> CGRect {
         CGPoint::new(r.x as CGFloat, r.y as CGFloat),
         CGSize::new(r.width as CGFloat, r.height as CGFloat),
     )
+}
+
+/// Normalize a `ProgressBar` value into `UIProgressView`'s 0..=1 fraction,
+/// clamped. A degenerate range (`max <= min`) maps to 0.
+fn progress_fraction(min: f64, max: f64, value: f64) -> std::os::raw::c_float {
+    if max > min {
+        ((value - min) / (max - min)).clamp(0.0, 1.0) as std::os::raw::c_float
+    } else {
+        0.0
+    }
 }
 
 impl Shared {
@@ -490,6 +552,62 @@ impl Shared {
                 let scroll = UIScrollView::initWithFrame(UIScrollView::alloc(mtm), CGRect::ZERO);
                 NativeWidget::Scroll(scroll)
             }
+            WidgetKind::TextArea => {
+                let view = UITextView::new(mtm);
+                // Edits arrive through the delegate rather than
+                // target-action: UITextView is not a UIControl. The proxy
+                // conforms to UITextViewDelegate; textViewDidChange: →
+                // TextChanged (user edits only — programmatic setText: does
+                // not call the delegate).
+                // SAFETY: the delegate is stored as a weak reference; the
+                // proxy is retained by `Shared` for the app's lifetime.
+                unsafe { view.setDelegate(Some(ProtocolObject::from_ref(&*proxy))) };
+                self.by_ptr.borrow_mut().insert(ptr_key(&view), id);
+                NativeWidget::TextArea(view)
+            }
+            WidgetKind::Image => {
+                let image_view = UIImageView::new(mtm);
+                // Contain is the protocol's default fit.
+                image_view.setContentMode(UIViewContentMode::ScaleAspectFit);
+                // Cover must crop to the frame; clipping is harmless for the
+                // other fits (Contain letterboxes inside the frame, Stretch
+                // fills it exactly), so it is simply always on.
+                image_view.setClipsToBounds(true);
+                NativeWidget::Image(image_view)
+            }
+            WidgetKind::ProgressBar => {
+                let bar = UIProgressView::new(mtm);
+                let spinner = UIActivityIndicatorView::new(mtm);
+                // hidesWhenStopped defaults to true: the spinner is
+                // invisible until Indeterminate(true) starts it. It lives on
+                // the (unclipped) bar so one view owns the widget frame;
+                // set_frame keeps it centered on the track.
+                bar.addSubview(&spinner);
+                NativeWidget::ProgressBar {
+                    bar,
+                    spinner,
+                    // The protocol default range; a Create always carries an
+                    // explicit Range prop, this is just a safe fallback.
+                    min: Cell::new(0.0),
+                    max: Cell::new(1.0),
+                    value: Cell::new(0.0),
+                    indeterminate: Cell::new(false),
+                }
+            }
+            WidgetKind::Select => {
+                let button = UIButton::buttonWithType(UIButtonType::System, mtm);
+                // The modern pop-up-button idiom: tapping the button opens
+                // its menu, and the checked action's title is displayed as
+                // the button title. Events come from the UIAction handler
+                // blocks installed by rebuild_select_menu, not target-action.
+                button.setShowsMenuAsPrimaryAction(true);
+                button.setChangesSelectionAsPrimaryAction(true);
+                NativeWidget::Select {
+                    button,
+                    items: RefCell::new(Vec::new()),
+                    selected: Cell::new(0),
+                }
+            }
         };
 
         // Attach to the native parent. Subviews of a UIScrollView live in
@@ -572,11 +690,20 @@ impl Shared {
                 ),
             ));
         }
+        if let NativeWidget::ProgressBar { spinner, .. } = &entry.native {
+            // Keep the indeterminate spinner centered on the track. The
+            // spinner keeps its intrinsic size (~20 pt) and may extend past
+            // the bar's thin frame — the bar does not clip subviews.
+            spinner.setCenter(CGPoint::new(
+                frame.width as CGFloat / 2.0,
+                frame.height as CGFloat / 2.0,
+            ));
+        }
     }
 
     /// Apply one prop to one widget, ignoring props that don't apply to the
     /// widget's kind (per the backend contract).
-    fn apply_prop(&self, id: WidgetId, prop: Prop) {
+    fn apply_prop(self: &Rc<Self>, id: WidgetId, prop: Prop) {
         let mut widgets = self.widgets.borrow_mut();
         let Some(entry) = widgets.get_mut(&id.0) else {
             debug_assert!(false, "SetProp for unknown widget {id}");
@@ -690,6 +817,174 @@ impl Shared {
                 _ => {}
             },
             NativeWidget::Scroll(_) => {}
+            NativeWidget::TextArea(view) => match prop {
+                Prop::Text(text) => {
+                    // Controlled-input rule: don't touch the view (and its
+                    // caret/selection) when the value is already current.
+                    let current = view.text().to_string();
+                    if current != text {
+                        view.setText(Some(&NSString::from_str(&text)));
+                    }
+                }
+                Prop::Enabled(enabled) => view.setEditable(enabled),
+                _ => {}
+            },
+            NativeWidget::Image(image_view) => match prop {
+                Prop::Source(path) => {
+                    // Absolute, or relative to the process cwd — Foundation
+                    // resolves partial paths against the current directory.
+                    match UIImage::imageWithContentsOfFile(&NSString::from_str(&path)) {
+                        Some(image) => image_view.setImage(Some(&image)),
+                        None => {
+                            // Contract: a failed load renders empty, never
+                            // panics.
+                            eprintln!("aluminium-mobile: failed to load image {path:?}");
+                            image_view.setImage(None);
+                        }
+                    }
+                }
+                Prop::Fit(fit) => image_view.setContentMode(match fit {
+                    ImageFit::Contain => UIViewContentMode::ScaleAspectFit,
+                    ImageFit::Cover => UIViewContentMode::ScaleAspectFill,
+                    ImageFit::Stretch => UIViewContentMode::ScaleToFill,
+                }),
+                _ => {}
+            },
+            NativeWidget::ProgressBar {
+                bar,
+                spinner,
+                min,
+                max,
+                value,
+                indeterminate,
+            } => match prop {
+                Prop::Value(v) => {
+                    value.set(v);
+                    // Ignored (not rendered) while indeterminate; the most
+                    // recent value is restored when Indeterminate ends.
+                    if !indeterminate.get() {
+                        bar.setProgress(progress_fraction(min.get(), max.get(), v));
+                    }
+                }
+                Prop::Range { min: lo, max: hi } => {
+                    min.set(lo);
+                    max.set(hi);
+                    if !indeterminate.get() {
+                        bar.setProgress(progress_fraction(lo, hi, value.get()));
+                    }
+                }
+                Prop::Indeterminate(on) => {
+                    indeterminate.set(on);
+                    if on {
+                        // UIProgressView has no marquee mode; empty the
+                        // track and let the overlaid spinner carry the
+                        // animation (see the module notes).
+                        bar.setProgress(0.0);
+                        spinner.startAnimating();
+                    } else {
+                        spinner.stopAnimating();
+                        bar.setProgress(progress_fraction(min.get(), max.get(), value.get()));
+                    }
+                }
+                _ => {}
+            },
+            NativeWidget::Select {
+                button,
+                items,
+                selected,
+            } => match prop {
+                Prop::Items(new_items) => {
+                    // Keep the selection when its index survives the new
+                    // list, otherwise clamp to the last item (first if
+                    // empty) — silently: rebuilding the menu never emits
+                    // SelectionChanged.
+                    let sel = selected.get().min(new_items.len().saturating_sub(1));
+                    selected.set(sel);
+                    *items.borrow_mut() = new_items;
+                    self.rebuild_select_menu(id, button, &items.borrow(), sel);
+                }
+                Prop::Selected(index) => {
+                    // Clamped to the item count — silently, like Items.
+                    let sel = index.min(items.borrow().len().saturating_sub(1));
+                    // Skipping the no-op rebuild also keeps the menu stable
+                    // when the core echoes a user pick straight back.
+                    if sel != selected.get() {
+                        selected.set(sel);
+                        self.rebuild_select_menu(id, button, &items.borrow(), sel);
+                    }
+                }
+                Prop::Enabled(enabled) => button.setEnabled(enabled),
+                _ => {}
+            },
+        }
+    }
+
+    /// (Re)build a `Select`'s pop-up menu from its mirrored items, checking
+    /// the action at `selected` (which `changesSelectionAsPrimaryAction`
+    /// shows as the button title). Rebuilding is the documented way to
+    /// change a `UIButton` menu's contents or selection programmatically,
+    /// and it never emits `SelectionChanged`: the only emitting path is a
+    /// user pick running an action's handler block.
+    fn rebuild_select_menu(
+        self: &Rc<Self>,
+        id: WidgetId,
+        button: &UIButton,
+        items: &[String],
+        selected: usize,
+    ) {
+        let mtm = self.mtm;
+        let mut actions: Vec<Retained<UIMenuElement>> = Vec::with_capacity(items.len());
+        for (index, item) in items.iter().enumerate() {
+            let state = Rc::downgrade(self);
+            // Runs only when the user picks this option in the menu.
+            let handler = RcBlock::new(move |_action: NonNull<UIAction>| {
+                let Some(state) = state.upgrade() else {
+                    return;
+                };
+                // Mirror the pick before reporting it, so a Selected echo
+                // from the core compares equal and skips a menu rebuild.
+                let known = {
+                    let widgets = state.widgets.borrow();
+                    match widgets.get(&id.0).map(|e| &e.native) {
+                        Some(NativeWidget::Select { selected, .. }) => {
+                            selected.set(index);
+                            true
+                        }
+                        // A stale action outliving its widget (menus are
+                        // torn down with the button, so this should not
+                        // happen): swallow rather than report a dead id.
+                        _ => false,
+                    }
+                };
+                if known {
+                    state.dispatch(Event::SelectionChanged { id, index });
+                }
+            });
+            // SAFETY: RcBlock::as_ptr yields a valid block pointer, and
+            // UIKit copies the block on the way in, so it outlives this
+            // stack frame.
+            let action = unsafe {
+                UIAction::actionWithTitle_image_identifier_handler(
+                    &NSString::from_str(item),
+                    None,
+                    None,
+                    RcBlock::as_ptr(&handler),
+                    mtm,
+                )
+            };
+            if index == selected {
+                action.setState(UIMenuElementState::On);
+            }
+            actions.push(Retained::into_super(action));
+        }
+        button.setMenu(Some(&UIMenu::menuWithChildren(
+            &NSArray::from_retained_slice(&actions),
+            mtm,
+        )));
+        if items.is_empty() {
+            // An empty Select renders as an empty button; clear any stale
+            // title left over from a previous non-empty list.
+            button.setTitle_forState(Some(&NSString::from_str("")), UIControlState::Normal);
         }
     }
 
@@ -716,7 +1011,15 @@ impl Shared {
             }
             NativeWidget::TextInput(field) => field.setFont(Some(&font)),
             NativeWidget::Checkbox { label, .. } => unsafe { label.setFont(Some(&font)) },
-            NativeWidget::Slider(_) | NativeWidget::Scroll(_) => {}
+            NativeWidget::TextArea(view) => view.setFont(Some(&font)),
+            // No text (or, for Select, none the core measures — its frame is
+            // a fixed default size and the pop-up title uses the system
+            // font), so nothing to keep in sync with the measurer.
+            NativeWidget::Slider(_)
+            | NativeWidget::Scroll(_)
+            | NativeWidget::Image(_)
+            | NativeWidget::ProgressBar { .. }
+            | NativeWidget::Select { .. } => {}
         }
     }
 
@@ -833,6 +1136,28 @@ define_class!(
                 if let Some(id) = state.widget_for(sender) {
                     let value = sender.value() as f64;
                     state.dispatch(Event::ValueChanged { id, value });
+                }
+            }
+        }
+    }
+
+    unsafe impl NSObjectProtocol for EventProxy {}
+
+    // UITextViewDelegate's supertrait; every method is optional and none are
+    // needed — conformance alone lets the proxy be a text view's delegate.
+    unsafe impl UIScrollViewDelegate for EventProxy {}
+
+    // TextArea edits arrive here rather than via target-action (UITextView
+    // is not a UIControl). UIKit only sends textViewDidChange: for
+    // user-initiated edits, never for programmatic setText:, so this needs
+    // no suppression flag either.
+    unsafe impl UITextViewDelegate for EventProxy {
+        #[unsafe(method(textViewDidChange:))]
+        fn text_view_did_change(&self, sender: &UITextView) {
+            if let Some(state) = self.ivars().state.upgrade() {
+                if let Some(id) = state.widget_for(sender) {
+                    let text = sender.text().to_string();
+                    state.dispatch(Event::TextChanged { id, text });
                 }
             }
         }

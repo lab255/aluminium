@@ -15,4 +15,6 @@ aluminium-core = { workspace = true }
 # 0.22, while the workspace's direct `glib` dependency is 0.21 — depending on
 # both would pull two incompatible copies of the glib stack into the build.
 [target.'cfg(target_os = "linux")'.dependencies]
-gtk4 = { workspace = true }
+# `v4_8` (GTK >= 4.8, released 2022) is required for `GtkPicture`'s
+# content-fit API — the only way to express `ImageFit::Cover`.
+gtk4 = { workspace = true, features = ["v4_8"] }

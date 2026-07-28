@@ -40,8 +40,8 @@ loop. Communication is a small serializable-in-spirit protocol:
 Consequences:
 
 * Every platform lays out identically (same flexbox engine, same rounding).
-* A new backend is a weekend project, not a re-architecture: ~6 widget kinds,
-  ~10 mutations, ~7 events (see `docs/BACKEND_CONTRACT.md`).
+* A new backend is a weekend project, not a re-architecture: ~10 widget
+  kinds, ~10 mutations, ~8 events (see `docs/BACKEND_CONTRACT.md`).
 * The whole UI logic is testable without a display — the headless backend
   applies the same protocol to an in-memory tree and validates contract
   invariants on every batch.
@@ -99,8 +99,9 @@ TypeScript is a first-tier app language, not a binding afterthought:
 ## Mobile (aluminium-mobile)
 
 The same protocol targets UIKit: `UILabel`/`UIButton`/`UITextField`/
-`UISwitch`/`UISlider`/`UIScrollView` under a `UIViewController` whose view is
-the frame container. Reactive compute, responsive breakpoints, and the
+`UISwitch`/`UISlider`/`UIScrollView`/`UITextView`/`UIImageView`/
+`UIProgressView`/pop-up-`UIButton` controls under a `UIViewController` whose
+view is the frame container. Reactive compute, responsive breakpoints, and the
 touch-friendly control set carry over unchanged; `Breakpoint::Compact` is the
 phone size class. Building requires an iOS toolchain (`aarch64-apple-ios`);
 Android (JNI → `android.widget`) is scaffolded as a design doc. See

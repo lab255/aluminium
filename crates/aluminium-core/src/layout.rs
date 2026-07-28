@@ -27,7 +27,12 @@ pub(crate) fn chrome_insets(kind: WidgetKind) -> Size {
         WidgetKind::Button => Size::new(28.0, 10.0),
         WidgetKind::Checkbox => Size::new(24.0, 6.0),
         WidgetKind::TextInput => Size::new(12.0, 10.0),
-        WidgetKind::Slider | WidgetKind::Scroll => Size::new(0.0, 0.0),
+        WidgetKind::Slider
+        | WidgetKind::Scroll
+        | WidgetKind::TextArea
+        | WidgetKind::Image
+        | WidgetKind::ProgressBar
+        | WidgetKind::Select => Size::new(0.0, 0.0),
     }
 }
 
@@ -37,6 +42,10 @@ fn default_size(kind: ElementKind) -> (Dimension, Dimension) {
     match kind {
         ElementKind::TextInput => (length(180.0), length(28.0)),
         ElementKind::Slider => (length(180.0), length(24.0)),
+        ElementKind::TextArea => (length(240.0), length(96.0)),
+        ElementKind::Image => (length(100.0), length(100.0)),
+        ElementKind::ProgressBar => (length(180.0), length(12.0)),
+        ElementKind::Select => (length(180.0), length(28.0)),
         _ => (auto(), auto()),
     }
 }

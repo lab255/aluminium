@@ -48,14 +48,18 @@ fn run(self, core: UiCore) -> Result<(), AluError>
 
 ## Widget kinds → native controls
 
-| Kind        | AppKit                       | GTK 4                         | Win32                          |
-|-------------|------------------------------|-------------------------------|--------------------------------|
-| `Label`     | `NSTextField` (label style)  | `GtkLabel`                    | `STATIC` (`SS_LEFT`…)          |
-| `Button`    | `NSButton` (momentary push)  | `GtkButton`                   | `BUTTON` (`BS_PUSHBUTTON`)     |
-| `TextInput` | `NSTextField` (editable)     | `GtkEntry`                    | `EDIT` (`ES_AUTOHSCROLL`)      |
-| `Checkbox`  | `NSButton` (checkbox style)  | `GtkCheckButton`              | `BUTTON` (`BS_AUTOCHECKBOX`)   |
-| `Slider`    | `NSSlider` (horizontal)      | `GtkScale` (horizontal)       | `msctls_trackbar32`            |
-| `Scroll`    | `NSScrollView` + content view| `GtkScrolledWindow`+`GtkFixed`| child window with `WS_VSCROLL` |
+| Kind          | AppKit                       | GTK 4                          | Win32                          |
+|---------------|------------------------------|--------------------------------|--------------------------------|
+| `Label`       | `NSTextField` (label style)  | `GtkLabel`                     | `STATIC` (`SS_LEFT`…)          |
+| `Button`      | `NSButton` (momentary push)  | `GtkButton`                    | `BUTTON` (`BS_PUSHBUTTON`)     |
+| `TextInput`   | `NSTextField` (editable)     | `GtkEntry`                     | `EDIT` (`ES_AUTOHSCROLL`)      |
+| `Checkbox`    | `NSButton` (checkbox style)  | `GtkCheckButton`               | `BUTTON` (`BS_AUTOCHECKBOX`)   |
+| `Slider`      | `NSSlider` (horizontal)      | `GtkScale` (horizontal)        | `msctls_trackbar32`            |
+| `Scroll`      | `NSScrollView` + content view| `GtkScrolledWindow`+`GtkFixed` | child window with `WS_VSCROLL` |
+| `TextArea`    | `NSTextView` in `NSScrollView`| `GtkTextView` in `GtkScrolledWindow` | `EDIT` (`ES_MULTILINE`…) |
+| `Image`       | layer-backed `NSView`        | `GtkPicture`                   | `STATIC` (`SS_BITMAP`)         |
+| `ProgressBar` | `NSProgressIndicator` (bar)  | `GtkProgressBar`               | `msctls_progress32`            |
+| `Select`      | `NSPopUpButton`              | `GtkDropDown`+`GtkStringList`  | `COMBOBOX` (`CBS_DROPDOWNLIST`)|
 
 Positioning model per platform:
 
@@ -100,40 +104,74 @@ debug; ignore in release).
 
 | Prop            | Applies to                          | Notes |
 |-----------------|-------------------------------------|-------|
-| `Text`          | Label, Button, Checkbox, TextInput  | For `TextInput` see the controlled-input rule below. |
+| `Text`          | Label, Button, Checkbox, TextInput, TextArea | For `TextInput`/`TextArea` see the controlled-input rule below. |
 | `Placeholder`   | TextInput                           | |
 | `Checked`       | Checkbox                            | Must not fire `Toggled`. |
-| `Value`         | Slider                              | Must not fire `ValueChanged`. |
-| `Range`         | Slider                              | Sent at create; may be re-sent. |
-| `Enabled`       | Button, TextInput, Checkbox, Slider | |
-| `FontSize`      | Label, Button, Checkbox, TextInput  | Logical points. Use the platform's default UI font at that size. |
+| `Value`         | Slider, ProgressBar                 | Must not fire `ValueChanged`. ProgressBar: see the indeterminate rule below. |
+| `Range`         | Slider, ProgressBar                 | Sent at create; may be re-sent. |
+| `Enabled`       | Button, TextInput, Checkbox, Slider, TextArea, Select | |
+| `FontSize`      | Label, Button, Checkbox, TextInput, TextArea | Logical points. Use the platform's default UI font at that size. |
 | `Bold`          | Label                               | |
 | `TextColor`     | Label                               | `None` restores the platform default (important for dark mode). |
 | `Wrap`          | Label                               | Multi-line word wrap within the frame. |
 | `Align`         | Label                               | Horizontal alignment within the frame. |
+| `Source`        | Image                               | File path; see the image rule below. |
+| `Fit`           | Image                               | See the image rule below. |
+| `Indeterminate` | ProgressBar                         | See the indeterminate rule below. |
+| `Items`         | Select                              | Must not fire `SelectionChanged`; see the select rules below. |
+| `Selected`      | Select                              | Must not fire `SelectionChanged`; see the select rules below. |
 
-**Controlled-input rule (TextInput.Text):** programmatic `SetProp(Text)`
-must not move the caret or clear the selection when the new value **equals**
-the widget's current native text — in that case do nothing. (The core already
-suppresses most echoes; this is defense in depth.) When the value genuinely
-differs (e.g. the app clears the field), replace the text; caret-to-end is
-acceptable.
+**Controlled-input rule (TextInput.Text, TextArea.Text):** programmatic
+`SetProp(Text)` must not move the caret or clear the selection when the new
+value **equals** the widget's current native text — in that case do nothing.
+(The core already suppresses most echoes; this is defense in depth.) When
+the value genuinely differs (e.g. the app clears the field), replace the
+text; caret-to-end is acceptable.
 
-**Props that must not echo events:** applying `Checked`, `Value`, or `Text`
-programmatically must never emit `Toggled`/`ValueChanged`/`TextChanged` back
-to the core. If the platform fires its change notification on programmatic
-sets (GTK does, Win32 EN_CHANGE does), the backend must guard against it
-(e.g. a `suppress_events` flag during batch application).
+**Select rules:** applying `Items` replaces the option list and **keeps the
+current selection** when its index is still in range, otherwise clamps it to
+the last item (the first if the list is empty) — silently. Applying
+`Selected` clamps the index to the current item count — silently. Neither
+prop, nor the clamping it causes, ever emits `SelectionChanged`; only a real
+user pick does. The core guarantees that `Items` precedes `Selected` within
+a single `Create`'s props, so the initial selection is applied against the
+initial list. The headless applier (`headless.rs`) is the reference
+implementation of the clamping.
+
+**Image rule:** `Source` is a file path, absolute or relative to the process
+working directory. A source that fails to load (missing file, undecodable
+data) renders as an **empty** widget — logging (e.g. `eprintln!`) is fine,
+panicking is not. `Fit` selects how the image scales into its frame:
+`Contain` (default) preserves aspect ratio and letterboxes; `Cover`
+preserves aspect ratio and crops — the backend **must clip** the overflow to
+the frame; `Stretch` fills both axes independently.
+
+**ProgressBar indeterminate rule:** while `Indeterminate(true)` is applied,
+show the platform's indeterminate/marquee/pulse animation and **ignore**
+`Value` (still record it). When it flips back to `false`, show the most
+recently applied `Value` again.
+
+**Props that must not echo events:** applying `Checked`, `Value`, `Text`,
+`Items`, or `Selected` programmatically must never emit
+`Toggled`/`ValueChanged`/`TextChanged`/`SelectionChanged` back to the core.
+If the platform fires its change notification on programmatic sets (GTK
+does, Win32 EN_CHANGE does), the backend must guard against it (e.g. a
+`suppress_events` flag during batch application).
 
 ## Events
 
 * `Clicked` — button activated (mouse or keyboard).
-* `TextChanged { text }` — after every user edit, with the full new value.
+* `TextChanged { text }` — after every user edit of a text input or text
+  area, with the full new value.
 * `Submitted` — Enter pressed in a text input (in addition to any
-  `TextChanged`).
+  `TextChanged`). Text inputs only: in a text area Enter inserts a newline
+  and emits no `Submitted`.
 * `Toggled { value }` — user toggled a checkbox; `value` is the new state.
 * `ValueChanged { value }` — user moved a slider (send continuously during
   drag).
+* `SelectionChanged { index }` — the **user** picked an option in a select.
+  Never emitted for `Items`/`Selected` prop applications or the clamping
+  they cause.
 * `WindowResized { width, height }` — content-area size changed, logical
   points. Send on every live-resize tick; the core diffs and relayouts.
 * `WindowCloseRequested` — the user clicked close. Do **not** close the

@@ -24,6 +24,15 @@ Platform-behavior notes (all documented in `src/ios.rs`):
   `UIControl` + `UISwitch` scaled into the 24 pt chrome column the shared
   layout allocates + an adjacent `UILabel`. Tapping anywhere in the control
   toggles it; the text doubles as the switch's `accessibilityLabel`.
+* `WidgetKind::ProgressBar` is composed too: `UIProgressView` has no
+  indeterminate/marquee mode, so the bar carries a centered
+  `UIActivityIndicatorView` — `Indeterminate(true)` empties the track and
+  spins it, `false` restores the most recent `Value`.
+* `WidgetKind::Select` is the modern pop-up button: a `UIButton` with
+  `showsMenuAsPrimaryAction` + `changesSelectionAsPrimaryAction` and a
+  `UIMenu` of `UIAction`s. `Items`/`Selected` changes rebuild the menu with
+  the selection preserved/clamped silently; only a user pick runs an action
+  handler, so programmatic changes never emit `SelectionChanged`.
 * Classic app-delegate lifecycle: the app's `Info.plist` must **not** declare
   a `UIApplicationSceneManifest`.
 
@@ -108,6 +117,13 @@ exported `extern "C"` symbol — see the `launch` rustdoc for both patterns).
 3. Type in a `TextInput` → caret survives reactive echoes (controlled-input
    rule).
 4. A long `Column` inside `Scroll` scrolls with correct content size.
+5. Type in a `TextArea` → Enter inserts a newline (no `Submitted`), caret
+   survives echoes.
+6. Pick from a `Select` → the pop-up menu opens, the button title tracks the
+   pick, and rebuilding `Items` reactively keeps/clamps the selection
+   without firing the app's `on_select`.
+7. Flip a `ProgressBar` to `Indeterminate` and back → spinner runs, then the
+   last value reappears.
 
 ## Android design (one page, actionable)
 
@@ -142,6 +158,10 @@ map, no layout logic — implemented in Rust via the `jni` crate against
 | `Checkbox` | `CheckBox` | Real checkbox with built-in label — simpler than iOS. `setOnCheckedChangeListener` → `Toggled`; guard programmatic `setChecked`. |
 | `Slider` | `SeekBar` | Integer-valued: scale `Range{min,max}` onto 0..=10_000 ticks and map back in `onProgressChanged` (`fromUser == true` only) → `ValueChanged`. |
 | `Scroll` | `ScrollView` + inner `FrameLayout` | Content size = inner layout's `LayoutParams` from `SetScrollContentSize`. |
+| `TextArea` | `EditText` | `setSingleLine(false)` + `setGravity(TOP\|START)`; same `TextWatcher` + suppress-flag rule as `TextInput`. No editor action listener — Enter inserts a newline, there is no `Submitted`. |
+| `Image` | `ImageView` | `BitmapFactory.decodeFile` (null on failure → clear the drawable, log, never throw); `setScaleType`: `FIT_CENTER` / `CENTER_CROP` / `FIT_XY` for `Contain` / `Cover` / `Stretch`. |
+| `ProgressBar` | `ProgressBar` (`progressBarStyleHorizontal`) | Indeterminate is native here (`setIndeterminate`), unlike iOS; determinate values scale onto `setMax(10_000)`/`setProgress` like the slider. |
+| `Select` | `Spinner` + `ArrayAdapter<String>` | `onItemSelectedListener` → `SelectionChanged`; keep/clamp selection on adapter swaps and guard programmatic `setSelection` with a suppress flag — **Android fires the listener on programmatic selection**, unlike UIKit's menu rebuild. |
 
 Logical points ↔ pixels: multiply by `displayMetrics.density` when setting
 pixel-based `LayoutParams`; text APIs take DIP directly. This is the Win32
@@ -179,7 +199,7 @@ be arrays) if profiling demands.
 
 ### What the protocol needs (gaps found by this design)
 
-Nothing blocking: all ten mutations and seven events map. Two friction
+Nothing blocking: all ten mutations and eight events map. Two friction
 points worth noting for core evolution:
 
 1. **Slider granularity** — `SeekBar` is integer-based; the 10k-tick
@@ -191,4 +211,5 @@ points worth noting for core evolution:
    right protocol-preserving move; no new message needed, but backends must
    agree on the convention.
 
-Estimated size: comparable to `ios.rs` (~800 lines Rust + ~150 lines Java).
+Estimated size: comparable to `ios.rs` (~1,400 lines Rust + ~150 lines
+Java).

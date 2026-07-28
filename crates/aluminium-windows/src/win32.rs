@@ -9,7 +9,7 @@
 //!   every top-level window and every `Scroll` container holds another
 //!   strong reference in its `GWLP_USERDATA` (stashed during `WM_NCCREATE`
 //!   from `CREATESTRUCTW.lpCreateParams`, released in `WM_NCDESTROY`), and
-//!   every `EDIT` subclass holds one in its `dwRefData`.
+//!   every single-line `EDIT` subclass holds one in its `dwRefData`.
 //! * Batch application (`apply_batch` and friends) — translates
 //!   [`Mutation`]s to Win32 calls.
 //! * Event dispatch (`dispatch_event`/`pump`) — serializes
@@ -26,32 +26,43 @@ use std::ffi::c_void;
 use std::rc::Rc;
 
 use aluminium_core::protocol::{
-    Event, Mutation, NativeParent, Prop, Rect, Rgba, Size, TextAlign, TextMeasurer, TextStyle,
-    WidgetId, WidgetKind, WindowId,
+    Event, ImageFit, Mutation, NativeParent, Prop, Rect, Rgba, Size, TextAlign, TextMeasurer,
+    TextStyle, WidgetId, WidgetKind, WindowId,
 };
 use aluminium_core::style::DEFAULT_FONT_SIZE;
 use aluminium_core::{AluError, UiCore};
 
 use windows::core::{w, PCWSTR};
 use windows::Win32::Foundation::{
-    GetLastError, COLORREF, ERROR_CLASS_ALREADY_EXISTS, HINSTANCE, HWND, LPARAM, LRESULT, POINT,
-    RECT, WPARAM,
+    GetLastError, COLORREF, ERROR_CLASS_ALREADY_EXISTS, GENERIC_READ, HINSTANCE, HWND, LPARAM,
+    LRESULT, POINT, RECT, WPARAM,
 };
 use windows::Win32::Graphics::Gdi::{
-    CreateCompatibleDC, CreateFontW, DeleteDC, DeleteObject, DrawTextW, GetSysColorBrush,
-    GetTextMetricsW, InvalidateRect, SelectObject, SetBkMode, SetTextColor, UpdateWindow,
-    CLEARTYPE_QUALITY, CLIP_DEFAULT_PRECIS, COLOR_BTNFACE, DEFAULT_CHARSET, DEFAULT_PITCH,
-    DT_CALCRECT, DT_NOPREFIX, DT_WORDBREAK, FF_DONTCARE, FW_BOLD, FW_NORMAL, HBRUSH, HDC, HFONT,
-    OUT_DEFAULT_PRECIS, TEXTMETRICW, TRANSPARENT,
+    CreateCompatibleDC, CreateDIBSection, CreateFontW, DeleteDC, DeleteObject, DrawTextW,
+    GetSysColor, GetSysColorBrush, GetTextMetricsW, InvalidateRect, SelectObject, SetBkMode,
+    SetTextColor, UpdateWindow, BITMAPINFO, BITMAPINFOHEADER, BI_RGB, CLEARTYPE_QUALITY,
+    CLIP_DEFAULT_PRECIS, COLOR_BTNFACE, DEFAULT_CHARSET, DEFAULT_PITCH, DIB_RGB_COLORS,
+    DT_CALCRECT, DT_NOPREFIX, DT_WORDBREAK, FF_DONTCARE, FW_BOLD, FW_NORMAL, HBITMAP, HBRUSH, HDC,
+    HFONT, OUT_DEFAULT_PRECIS, TEXTMETRICW, TRANSPARENT,
+};
+use windows::Win32::Graphics::Imaging::{
+    CLSID_WICImagingFactory, GUID_WICPixelFormat32bppPBGRA, IWICImagingFactory,
+    WICBitmapDitherTypeNone, WICBitmapInterpolationModeFant, WICBitmapPaletteTypeCustom,
+    WICDecodeMetadataCacheOnDemand, WICRect,
+};
+use windows::Win32::System::Com::{
+    CoCreateInstance, CoInitializeEx, CLSCTX_INPROC_SERVER, COINIT_APARTMENTTHREADED,
 };
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::System::SystemServices::{
-    SS_CENTER, SS_LEFT, SS_LEFTNOWORDWRAP, SS_NOPREFIX, SS_RIGHT,
+    SS_BITMAP, SS_CENTER, SS_LEFT, SS_LEFTNOWORDWRAP, SS_NOPREFIX, SS_RIGHT,
 };
 use windows::Win32::UI::Controls::{
     InitCommonControlsEx, SetScrollInfo, BST_CHECKED, BST_UNCHECKED, EM_SETCUEBANNER,
-    ICC_BAR_CLASSES, ICC_STANDARD_CLASSES, INITCOMMONCONTROLSEX, TBM_SETPOS, TBM_SETRANGEMAX,
-    TBM_SETRANGEMIN, TBS_HORZ, TRACKBAR_CLASSW, WC_BUTTON, WC_EDIT, WC_STATIC,
+    ICC_BAR_CLASSES, ICC_PROGRESS_CLASS, ICC_STANDARD_CLASSES, INITCOMMONCONTROLSEX,
+    PBM_SETMARQUEE, PBM_SETPOS, PBM_SETRANGE32, PBS_MARQUEE, PROGRESS_CLASSW, TBM_SETPOS,
+    TBM_SETRANGEMAX, TBM_SETRANGEMIN, TBS_HORZ, TRACKBAR_CLASSW, WC_BUTTON, WC_COMBOBOX, WC_EDIT,
+    WC_STATIC,
 };
 use windows::Win32::UI::HiDpi::{
     AdjustWindowRectExForDpi, GetDpiForSystem, GetDpiForWindow, GetSystemMetricsForDpi,
@@ -65,11 +76,13 @@ use windows::Win32::UI::WindowsAndMessaging::{
     GetWindowTextW, LoadCursorW, MoveWindow, PostQuitMessage, RegisterClassW, ScrollWindowEx,
     SendMessageW, SetWindowLongPtrW, SetWindowPos, SetWindowTextW, ShowWindow,
     SystemParametersInfoW, TranslateMessage, WindowFromPoint, BM_GETCHECK, BM_SETCHECK, BN_CLICKED,
-    BS_AUTOCHECKBOX, BS_PUSHBUTTON, CREATESTRUCTW, CS_HREDRAW, CS_VREDRAW, CW_USEDEFAULT,
-    EN_CHANGE, ES_AUTOHSCROLL, GA_ROOT, GWLP_USERDATA, GWL_STYLE, IDC_ARROW, MINMAXINFO, MSG,
-    NONCLIENTMETRICSW, SB_BOTTOM, SB_LINEDOWN, SB_LINEUP, SB_PAGEDOWN, SB_PAGEUP, SB_THUMBPOSITION,
-    SB_THUMBTRACK, SB_TOP, SB_VERT, SCROLLBAR_COMMAND, SCROLLINFO, SIF_PAGE, SIF_POS, SIF_RANGE,
-    SIF_TRACKPOS, SIZE_MINIMIZED, SM_CXVSCROLL, SPI_GETNONCLIENTMETRICS, SWP_NOACTIVATE,
+    BS_AUTOCHECKBOX, BS_PUSHBUTTON, CBN_SELCHANGE, CBS_DROPDOWNLIST, CB_ADDSTRING, CB_GETCOUNT,
+    CB_GETCURSEL, CB_RESETCONTENT, CB_SETCURSEL, CREATESTRUCTW, CS_HREDRAW, CS_VREDRAW,
+    CW_USEDEFAULT, EN_CHANGE, ES_AUTOHSCROLL, ES_AUTOVSCROLL, ES_MULTILINE, ES_WANTRETURN, GA_ROOT,
+    GWLP_USERDATA, GWL_STYLE, IDC_ARROW, IMAGE_BITMAP, MINMAXINFO, MSG, NONCLIENTMETRICSW,
+    SB_BOTTOM, SB_LINEDOWN, SB_LINEUP, SB_PAGEDOWN, SB_PAGEUP, SB_THUMBPOSITION, SB_THUMBTRACK,
+    SB_TOP, SB_VERT, SCROLLBAR_COMMAND, SCROLLINFO, SIF_PAGE, SIF_POS, SIF_RANGE, SIF_TRACKPOS,
+    SIZE_MINIMIZED, SM_CXVSCROLL, SPI_GETNONCLIENTMETRICS, STM_SETIMAGE, SWP_NOACTIVATE,
     SWP_NOMOVE, SWP_NOZORDER, SW_ERASE, SW_INVALIDATE, SW_SCROLLCHILDREN, SW_SHOW,
     SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS, WHEEL_DELTA, WINDOW_EX_STYLE, WINDOW_STYLE, WM_CHAR,
     WM_CLOSE, WM_COMMAND, WM_CTLCOLORSTATIC, WM_DPICHANGED, WM_GETMINMAXINFO, WM_HSCROLL,
@@ -89,6 +102,14 @@ const TBM_GETPOS: u32 = WM_USER;
 
 /// Slider `f64` values are mapped linearly onto this many trackbar ticks.
 const SLIDER_TICKS: f64 = 1000.0;
+
+/// ProgressBar `f64` values are mapped linearly onto this integer range.
+const PROGRESS_TICKS: f64 = 10_000.0;
+
+/// Extra height (logical points) added to a combobox's window for its
+/// dropped-down list. The closed control keeps its own font-derived height,
+/// so the surplus only reserves room for the list to open into.
+const COMBO_LIST_PT: f32 = 200.0;
 
 /// One "line" of arrow/wheel scrolling, in logical points.
 const SCROLL_LINE_PT: f32 = 20.0;
@@ -194,6 +215,18 @@ struct ScrollData {
     content: Size,
 }
 
+/// Extra bookkeeping for `Image` widgets.
+struct ImageData {
+    /// Image file path (empty until the `Source` prop arrives).
+    source: String,
+    fit: ImageFit,
+    /// The DIB currently set on the STATIC (owned by us), null when empty.
+    hbitmap: HBITMAP,
+    /// Pixel size `hbitmap` was rendered at; a SetFrame that changes it
+    /// (including via a DPI switch) triggers a re-render.
+    size_px: (i32, i32),
+}
+
 /// Per-widget bookkeeping. Frames are kept in logical points so they can be
 /// re-converted when the DPI changes.
 struct WidgetData {
@@ -208,11 +241,14 @@ struct WidgetData {
     color: Option<Rgba>,
     align: TextAlign,
     wrap: bool,
-    /// Slider range/value (protocol units).
+    /// Slider/progress range/value (protocol units).
     min: f64,
     max: f64,
     value: f64,
+    /// ProgressBar marquee mode (`Value` is parked while it is on).
+    indeterminate: bool,
     scroll: Option<ScrollData>,
+    image: Option<ImageData>,
 }
 
 /// Mutable maps behind the shared controller.
@@ -246,8 +282,8 @@ impl Drop for State {
 /// State shared between `run` and the window procedures.
 ///
 /// `run` owns one strong `Rc`; each top-level window and `Scroll` container
-/// stashes another in `GWLP_USERDATA`, and each `EDIT` subclass holds one in
-/// its `dwRefData`. Everything runs on the one UI thread.
+/// stashes another in `GWLP_USERDATA`, and each single-line `EDIT` subclass
+/// holds one in its `dwRefData`. Everything runs on the one UI thread.
 struct Shared {
     core: UiCore,
     hinstance: HINSTANCE,
@@ -266,6 +302,9 @@ struct Shared {
     quit: Cell<bool>,
     /// First fatal error hit inside the message loop; returned by `run`.
     error: RefCell<Option<AluError>>,
+    /// WIC factory for `Image` decoding, created on first use (COM is
+    /// initialized then too — nothing else here needs it).
+    wic: RefCell<Option<IWICImagingFactory>>,
 }
 
 // ---------------------------------------------------------------------------
@@ -283,7 +322,7 @@ pub fn run(core: UiCore) -> Result<(), AluError> {
 
     let icc = INITCOMMONCONTROLSEX {
         dwSize: std::mem::size_of::<INITCOMMONCONTROLSEX>() as u32,
-        dwICC: ICC_BAR_CLASSES | ICC_STANDARD_CLASSES,
+        dwICC: ICC_BAR_CLASSES | ICC_PROGRESS_CLASS | ICC_STANDARD_CLASSES,
     };
     // SAFETY: icc is fully initialized and outlives the call. On failure the
     // classic control classes remain; any real problem surfaces at control
@@ -318,6 +357,7 @@ pub fn run(core: UiCore) -> Result<(), AluError> {
         pending_show: RefCell::new(Vec::new()),
         quit: Cell::new(false),
         error: RefCell::new(None),
+        wic: RefCell::new(None),
     });
 
     // Initial batch; `show_created_windows` reveals the windows only after
@@ -864,6 +904,21 @@ fn create_widget(
             ALU_SCROLL_CLASS,
             WS_CHILD | WS_VISIBLE | WS_VSCROLL | WS_CLIPCHILDREN,
         ),
+        WidgetKind::TextArea => (
+            WC_EDIT,
+            WS_CHILD
+                | WS_VISIBLE
+                | WS_TABSTOP
+                | WS_BORDER
+                | WS_VSCROLL
+                | WINDOW_STYLE((ES_MULTILINE | ES_AUTOVSCROLL | ES_WANTRETURN) as u32),
+        ),
+        WidgetKind::Image => (WC_STATIC, WS_CHILD | WS_VISIBLE | WINDOW_STYLE(SS_BITMAP.0)),
+        WidgetKind::ProgressBar => (PROGRESS_CLASSW, WS_CHILD | WS_VISIBLE),
+        WidgetKind::Select => (
+            WC_COMBOBOX,
+            WS_CHILD | WS_VISIBLE | WS_TABSTOP | WS_VSCROLL | WINDOW_STYLE(CBS_DROPDOWNLIST as u32),
+        ),
     };
 
     // Scroll containers use our own class and need the shared state pointer
@@ -921,9 +976,16 @@ fn create_widget(
                 min: 0.0,
                 max: 1.0,
                 value: 0.0,
+                indeterminate: false,
                 scroll: (kind == WidgetKind::Scroll).then(|| ScrollData {
                     offset_px: 0,
                     content: Size::default(),
+                }),
+                image: (kind == WidgetKind::Image).then(|| ImageData {
+                    source: String::new(),
+                    fit: ImageFit::default(),
+                    hbitmap: HBITMAP::default(),
+                    size_px: (0, 0),
                 }),
             },
         );
@@ -945,8 +1007,24 @@ fn create_widget(
                 );
             }
         }
+        WidgetKind::ProgressBar => {
+            // Fixed 0..=PROGRESS_TICKS integer range; f64 values map onto
+            // it. SAFETY: hwnd is a live progress bar; these messages raise
+            // no notifications.
+            unsafe {
+                SendMessageW(
+                    hwnd,
+                    PBM_SETRANGE32,
+                    Some(WPARAM(0)),
+                    Some(LPARAM(PROGRESS_TICKS as isize)),
+                );
+            }
+        }
         WidgetKind::TextInput => {
             // Subclass to catch Enter (VK_RETURN -> Event::Submitted).
+            // TextArea deliberately keeps the stock proc: it has no
+            // Submitted event, and Enter must insert a newline instead
+            // (ES_WANTRETURN).
             let raw = Rc::into_raw(shared.clone());
             // SAFETY: edit_proc is 'static; `raw` stays valid until the
             // subclass releases it in WM_NCDESTROY.
@@ -990,12 +1068,18 @@ fn apply_prop(shared: &Rc<Shared>, id: WidgetId, prop: Prop) {
             // literally; the measurer uses DT_NOPREFIX on the unescaped
             // text, which matches what the control then draws.
             K::Button | K::Checkbox => set_text(shared, hwnd, &text.replace('&', "&&")),
-            K::TextInput => {
-                // Controlled-input rule: writing a value the control already
-                // holds must not move the caret — skip entirely.
-                if get_window_text(hwnd) != text {
-                    set_text(shared, hwnd, &text);
-                }
+            // Controlled-input rule: writing a value the control already
+            // holds must not move the caret — skip entirely (guard).
+            K::TextInput if get_window_text(hwnd) != text => set_text(shared, hwnd, &text),
+            // Same controlled-input rule; multi-line EDITs store CRLF line
+            // breaks while the protocol carries LF, so compare and write in
+            // the control's own convention.
+            K::TextArea if get_window_text(hwnd).replace("\r\n", "\n") != text => {
+                set_text(
+                    shared,
+                    hwnd,
+                    &text.replace("\r\n", "\n").replace('\n', "\r\n"),
+                );
             }
             _ => {}
         },
@@ -1024,24 +1108,35 @@ fn apply_prop(shared: &Rc<Shared>, id: WidgetId, prop: Prop) {
             }
         }
         Prop::Value(value) => {
-            if kind == K::Slider {
+            if matches!(kind, K::Slider | K::ProgressBar) {
                 if let Some(w) = shared.state.borrow_mut().widgets.get_mut(&id.0) {
                     w.value = value;
                 }
-                update_trackbar_pos(shared, id);
+                if kind == K::Slider {
+                    update_trackbar_pos(shared, id);
+                } else {
+                    update_progress_pos(shared, id);
+                }
             }
         }
         Prop::Range { min, max } => {
-            if kind == K::Slider {
+            if matches!(kind, K::Slider | K::ProgressBar) {
                 if let Some(w) = shared.state.borrow_mut().widgets.get_mut(&id.0) {
                     w.min = min;
                     w.max = max;
                 }
-                update_trackbar_pos(shared, id);
+                if kind == K::Slider {
+                    update_trackbar_pos(shared, id);
+                } else {
+                    update_progress_pos(shared, id);
+                }
             }
         }
         Prop::Enabled(enabled) => {
-            if matches!(kind, K::Button | K::TextInput | K::Checkbox | K::Slider) {
+            if matches!(
+                kind,
+                K::Button | K::TextInput | K::Checkbox | K::Slider | K::TextArea | K::Select
+            ) {
                 // SAFETY: hwnd is live; raises no core-visible events.
                 unsafe {
                     let _ = EnableWindow(hwnd, enabled);
@@ -1049,7 +1144,10 @@ fn apply_prop(shared: &Rc<Shared>, id: WidgetId, prop: Prop) {
             }
         }
         Prop::FontSize(size) => {
-            if matches!(kind, K::Label | K::Button | K::Checkbox | K::TextInput) {
+            if matches!(
+                kind,
+                K::Label | K::Button | K::Checkbox | K::TextInput | K::TextArea
+            ) {
                 if let Some(w) = shared.state.borrow_mut().widgets.get_mut(&id.0) {
                     w.font_size = size;
                 }
@@ -1090,6 +1188,73 @@ fn apply_prop(shared: &Rc<Shared>, id: WidgetId, prop: Prop) {
                     w.align = align;
                 }
                 update_label_style(shared, id);
+            }
+        }
+        Prop::Source(source) => {
+            if kind == K::Image {
+                let changed = match shared
+                    .state
+                    .borrow_mut()
+                    .widgets
+                    .get_mut(&id.0)
+                    .and_then(|w| w.image.as_mut())
+                {
+                    Some(img) if img.source != source => {
+                        img.source = source;
+                        true
+                    }
+                    _ => false,
+                };
+                if changed {
+                    refresh_image(shared, id, true);
+                }
+            }
+        }
+        Prop::Fit(fit) => {
+            if kind == K::Image {
+                let changed = match shared
+                    .state
+                    .borrow_mut()
+                    .widgets
+                    .get_mut(&id.0)
+                    .and_then(|w| w.image.as_mut())
+                {
+                    Some(img) if img.fit != fit => {
+                        img.fit = fit;
+                        true
+                    }
+                    _ => false,
+                };
+                if changed {
+                    refresh_image(shared, id, true);
+                }
+            }
+        }
+        Prop::Indeterminate(on) => {
+            if kind == K::ProgressBar {
+                if let Some(w) = shared.state.borrow_mut().widgets.get_mut(&id.0) {
+                    w.indeterminate = on;
+                }
+                set_progress_marquee(shared, id, on);
+            }
+        }
+        Prop::Items(items) => {
+            if kind == K::Select {
+                apply_select_items(hwnd, &items);
+            }
+        }
+        Prop::Selected(index) => {
+            if kind == K::Select {
+                // Clamp to the current item count — silently (contract);
+                // CB_SETCURSEL raises no CBN_SELCHANGE, so no echo either.
+                // SAFETY: hwnd is a live combobox.
+                unsafe {
+                    let count = SendMessageW(hwnd, CB_GETCOUNT, None, None).0;
+                    if count > 0 {
+                        let sel = index.min(count as usize - 1);
+                        SendMessageW(hwnd, CB_SETCURSEL, Some(WPARAM(sel)), None);
+                    }
+                }
             }
         }
     }
@@ -1202,6 +1367,97 @@ fn update_trackbar_pos(shared: &Rc<Shared>, id: WidgetId) {
     }
 }
 
+/// Push the stored progress value to the bar as a tick position. A no-op in
+/// marquee mode; `set_progress_marquee` re-sends the value on the way out.
+fn update_progress_pos(shared: &Rc<Shared>, id: WidgetId) {
+    let (hwnd, tick) = {
+        let st = shared.state.borrow();
+        let Some(w) = st.widgets.get(&id.0) else {
+            return;
+        };
+        if w.indeterminate {
+            return;
+        }
+        let tick = if w.max > w.min {
+            (((w.value - w.min) / (w.max - w.min)) * PROGRESS_TICKS)
+                .round()
+                .clamp(0.0, PROGRESS_TICKS)
+        } else {
+            0.0
+        };
+        (w.hwnd, tick as usize)
+    };
+    // SAFETY: hwnd is a live progress bar; raises no notifications.
+    unsafe {
+        SendMessageW(hwnd, PBM_SETPOS, Some(WPARAM(tick)), None);
+    }
+}
+
+/// Switch a progress bar in or out of marquee mode. The PBS_MARQUEE style
+/// bit must be present before PBM_SETMARQUEE starts the animation; leaving
+/// marquee restores the most recent determinate value.
+fn set_progress_marquee(shared: &Rc<Shared>, id: WidgetId, on: bool) {
+    let hwnd = {
+        let st = shared.state.borrow();
+        match st.widgets.get(&id.0) {
+            Some(w) => w.hwnd,
+            None => return,
+        }
+    };
+    // SAFETY: hwnd is a live progress bar; PBS_* bits may be swapped after
+    // creation. Raises no core-visible events.
+    unsafe {
+        let style = GetWindowLongPtrW(hwnd, GWL_STYLE);
+        let with_marquee = if on {
+            style | PBS_MARQUEE as isize
+        } else {
+            style & !(PBS_MARQUEE as isize)
+        };
+        if with_marquee != style {
+            SetWindowLongPtrW(hwnd, GWL_STYLE, with_marquee);
+        }
+        SendMessageW(
+            hwnd,
+            PBM_SETMARQUEE,
+            Some(WPARAM(on as usize)),
+            Some(LPARAM(0)),
+        );
+    }
+    if !on {
+        update_progress_pos(shared, id);
+    }
+}
+
+/// Replace a combobox's option list. The current selection is kept when its
+/// index is still in range, clamped to the last item otherwise, and falls
+/// back to the first item when there was no selection — all silently:
+/// CB_SETCURSEL raises no CBN_SELCHANGE, so the core never sees an echo.
+fn apply_select_items(hwnd: HWND, items: &[String]) {
+    // SAFETY: hwnd is a live combobox; the added strings are copied by the
+    // control during CB_ADDSTRING.
+    unsafe {
+        let old = SendMessageW(hwnd, CB_GETCURSEL, None, None).0;
+        SendMessageW(hwnd, CB_RESETCONTENT, None, None);
+        for item in items {
+            let item_w = wide(item);
+            SendMessageW(
+                hwnd,
+                CB_ADDSTRING,
+                None,
+                Some(LPARAM(item_w.as_ptr() as isize)),
+            );
+        }
+        if !items.is_empty() {
+            let sel = if old < 0 {
+                0
+            } else {
+                (old as usize).min(items.len() - 1)
+            };
+            SendMessageW(hwnd, CB_SETCURSEL, Some(WPARAM(sel)), None);
+        }
+    }
+}
+
 /// Position + size a widget (logical points -> pixels at its window's DPI).
 fn apply_frame(shared: &Rc<Shared>, id: WidgetId, frame: Rect) {
     let (hwnd, kind, dpi, scroll_offset_px) = {
@@ -1226,6 +1482,14 @@ fn apply_frame(shared: &Rc<Shared>, id: WidgetId, frame: Rect) {
         };
         (hwnd, kind, dpi, scroll_offset_px)
     };
+    // A combobox's window height must include room for the dropped-down
+    // list; the closed control keeps its own font-derived height regardless
+    // of what MoveWindow asks for.
+    let height = if kind == WidgetKind::Select {
+        frame.height + COMBO_LIST_PT
+    } else {
+        frame.height
+    };
     // SAFETY: hwnd is live; repaint for crisp live-resize updates.
     unsafe {
         let _ = MoveWindow(
@@ -1233,12 +1497,17 @@ fn apply_frame(shared: &Rc<Shared>, id: WidgetId, frame: Rect) {
             to_px(frame.x, dpi),
             to_px(frame.y, dpi) - scroll_offset_px,
             to_px(frame.width, dpi),
-            to_px(frame.height, dpi),
+            to_px(height, dpi),
             true,
         );
     }
     if kind == WidgetKind::Scroll {
         update_scroll_metrics(shared, id);
+    }
+    if kind == WidgetKind::Image {
+        // Re-render only when the frame's pixel size actually changed (a
+        // pure move keeps the bitmap).
+        refresh_image(shared, id, false);
     }
 }
 
@@ -1255,12 +1524,12 @@ fn apply_scroll_content(shared: &Rc<Shared>, id: WidgetId, width: f32, height: f
 }
 
 fn destroy_widget(shared: &Rc<Shared>, id: WidgetId) {
-    let hwnd = {
+    let (hwnd, image_bitmap) = {
         let mut st = shared.state.borrow_mut();
         match st.widgets.remove(&id.0) {
             Some(w) => {
                 st.widget_ids.remove(&key(w.hwnd));
-                w.hwnd
+                (w.hwnd, w.image.map(|img| img.hbitmap))
             }
             None => {
                 debug_assert!(false, "Destroy for unknown widget {id}");
@@ -1269,9 +1538,16 @@ fn destroy_widget(shared: &Rc<Shared>, id: WidgetId) {
         }
     };
     // SAFETY: hwnd is a child window owned by this backend. WM_NCDESTROY
-    // releases any Rc the window holds (scroll class / edit subclass).
+    // releases any Rc the window holds (scroll class / edit subclass). The
+    // image DIB stays ours (the STATIC only ever owns its own alpha copy),
+    // so it is deleted once the control no longer references it.
     unsafe {
         let _ = DestroyWindow(hwnd);
+        if let Some(hbitmap) = image_bitmap {
+            if !hbitmap.0.is_null() {
+                let _ = DeleteObject(hbitmap.into());
+            }
+        }
     }
 }
 
@@ -1294,6 +1570,242 @@ fn close_window(shared: &Rc<Shared>, id: WindowId) {
     unsafe {
         let _ = DestroyWindow(hwnd);
     }
+}
+
+// ---------------------------------------------------------------------------
+// Images
+// ---------------------------------------------------------------------------
+
+/// The shared WIC factory, created on first use. COM is initialized here
+/// too; S_FALSE / RPC_E_CHANGED_MODE both leave it usable, and any real
+/// problem surfaces at CoCreateInstance.
+fn wic_factory(shared: &Rc<Shared>) -> Option<IWICImagingFactory> {
+    if let Some(factory) = shared.wic.borrow().as_ref() {
+        return Some(factory.clone());
+    }
+    // SAFETY: first use, on the one UI thread.
+    unsafe {
+        let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
+    }
+    // SAFETY: standard in-process WIC factory activation.
+    let created: windows::core::Result<IWICImagingFactory> =
+        unsafe { CoCreateInstance(&CLSID_WICImagingFactory, None, CLSCTX_INPROC_SERVER) };
+    match created {
+        Ok(factory) => {
+            *shared.wic.borrow_mut() = Some(factory.clone());
+            Some(factory)
+        }
+        Err(e) => {
+            eprintln!("aluminium: creating the WIC factory failed: {e}");
+            None
+        }
+    }
+}
+
+/// (Re-)decode an `Image` widget's source into a DIB matching its frame in
+/// device pixels and hand it to the STATIC. `force` re-renders even at an
+/// unchanged pixel size (Source/Fit changes); SetFrame passes `false` so
+/// pure moves keep the bitmap. A source that fails to load renders empty.
+fn refresh_image(shared: &Rc<Shared>, id: WidgetId, force: bool) {
+    let (hwnd, source, fit, w_px, h_px) = {
+        let st = shared.state.borrow();
+        let Some(w) = st.widgets.get(&id.0) else {
+            return;
+        };
+        let Some(img) = w.image.as_ref() else {
+            return;
+        };
+        let dpi = st.windows.get(&w.window.0).map(|d| d.dpi).unwrap_or(96);
+        let (w_px, h_px) = (to_px(w.frame.width, dpi), to_px(w.frame.height, dpi));
+        if !force && (w_px, h_px) == img.size_px {
+            return;
+        }
+        (w.hwnd, img.source.clone(), img.fit, w_px, h_px)
+    };
+    let hbitmap = if !source.is_empty() && w_px > 0 && h_px > 0 {
+        wic_factory(shared)
+            .and_then(|factory| render_image_pixels(&factory, &source, fit, w_px, h_px))
+            .and_then(|pixels| create_frame_dib(w_px, h_px, &pixels))
+            .unwrap_or_default()
+    } else {
+        HBITMAP::default()
+    };
+    let old = {
+        let mut st = shared.state.borrow_mut();
+        let Some(img) = st.widgets.get_mut(&id.0).and_then(|w| w.image.as_mut()) else {
+            return;
+        };
+        img.size_px = (w_px, h_px);
+        std::mem::replace(&mut img.hbitmap, hbitmap)
+    };
+    // SAFETY: STM_SETIMAGE swaps the displayed bitmap and raises no
+    // core-visible events. The handle it returns is either our previous DIB
+    // or — when comctl32 v6 pre-multiplied its own copy of an alpha bitmap —
+    // that control-owned copy; each distinct handle is deleted exactly once,
+    // and the control auto-destroys any copy it made itself.
+    unsafe {
+        let prev = SendMessageW(
+            hwnd,
+            STM_SETIMAGE,
+            Some(WPARAM(IMAGE_BITMAP.0 as usize)),
+            Some(LPARAM(hbitmap.0 as isize)),
+        );
+        let prev = HBITMAP(prev.0 as *mut c_void);
+        if !prev.0.is_null() && prev != hbitmap {
+            let _ = DeleteObject(prev.into());
+        }
+        if !old.0.is_null() && old != prev && old != hbitmap {
+            let _ = DeleteObject(old.into());
+        }
+    }
+}
+
+/// Decode `source` and produce a top-down 32bpp PBGRA buffer of exactly
+/// `w_px` x `h_px`: scaled per `fit` (Cover is clipped to the frame) and
+/// composed over the button-face window background, which fills both the
+/// Contain letterbox bars and any source alpha.
+fn render_image_pixels(
+    factory: &IWICImagingFactory,
+    source: &str,
+    fit: ImageFit,
+    w_px: i32,
+    h_px: i32,
+) -> Option<Vec<u8>> {
+    let attempt = || -> windows::core::Result<Vec<u8>> {
+        let path_w = wide(source);
+        // SAFETY: path_w is NUL-terminated and outlives the call; all WIC
+        // objects are reference-counted COM pointers used on this thread.
+        unsafe {
+            let decoder = factory.CreateDecoderFromFilename(
+                PCWSTR(path_w.as_ptr()),
+                None,
+                GENERIC_READ,
+                WICDecodeMetadataCacheOnDemand,
+            )?;
+            let frame = decoder.GetFrame(0)?;
+            let (mut iw, mut ih) = (0u32, 0u32);
+            frame.GetSize(&mut iw, &mut ih)?;
+            let (iw, ih) = (iw.max(1) as f64, ih.max(1) as f64);
+
+            // Scaled size, clip rect (Cover), and destination offset
+            // (Contain), all in device pixels.
+            let (sw, sh, clip, ox, oy) = match fit {
+                ImageFit::Stretch => (w_px, h_px, None, 0, 0),
+                ImageFit::Contain => {
+                    let scale = (w_px as f64 / iw).min(h_px as f64 / ih);
+                    let sw = ((iw * scale).round() as i32).clamp(1, w_px);
+                    let sh = ((ih * scale).round() as i32).clamp(1, h_px);
+                    (sw, sh, None, (w_px - sw) / 2, (h_px - sh) / 2)
+                }
+                ImageFit::Cover => {
+                    let scale = (w_px as f64 / iw).max(h_px as f64 / ih);
+                    let sw = ((iw * scale).round() as i32).max(w_px);
+                    let sh = ((ih * scale).round() as i32).max(h_px);
+                    let clip = WICRect {
+                        X: (sw - w_px) / 2,
+                        Y: (sh - h_px) / 2,
+                        Width: w_px,
+                        Height: h_px,
+                    };
+                    (sw, sh, Some(clip), 0, 0)
+                }
+            };
+            let scaler = factory.CreateBitmapScaler()?;
+            scaler.Initialize(&frame, sw as u32, sh as u32, WICBitmapInterpolationModeFant)?;
+            let converter = factory.CreateFormatConverter()?;
+            match &clip {
+                Some(rect) => {
+                    let clipper = factory.CreateBitmapClipper()?;
+                    clipper.Initialize(&scaler, rect)?;
+                    converter.Initialize(
+                        &clipper,
+                        &GUID_WICPixelFormat32bppPBGRA,
+                        WICBitmapDitherTypeNone,
+                        None,
+                        0.0,
+                        WICBitmapPaletteTypeCustom,
+                    )?;
+                }
+                None => converter.Initialize(
+                    &scaler,
+                    &GUID_WICPixelFormat32bppPBGRA,
+                    WICBitmapDitherTypeNone,
+                    None,
+                    0.0,
+                    WICBitmapPaletteTypeCustom,
+                )?,
+            }
+            let (cw, ch) = match clip {
+                Some(_) => (w_px, h_px), // already clipped to the frame
+                None => (sw, sh),
+            };
+            let stride = cw as usize * 4;
+            let mut pixels = vec![0u8; stride * ch as usize];
+            converter.CopyPixels(std::ptr::null(), stride as u32, &mut pixels)?;
+
+            // Compose over the window background (DIB byte order B,G,R,A;
+            // COLORREF is 0x00bbggrr with red in the low byte).
+            let bg = GetSysColor(COLOR_BTNFACE);
+            let bg_b = (bg >> 16) & 0xFF;
+            let bg_g = (bg >> 8) & 0xFF;
+            let bg_r = bg & 0xFF;
+            let mut out =
+                [bg_b as u8, bg_g as u8, bg_r as u8, 255].repeat(w_px as usize * h_px as usize);
+            for row in 0..ch as usize {
+                for col in 0..cw as usize {
+                    let s = (row * cw as usize + col) * 4;
+                    let d = ((row + oy as usize) * w_px as usize + col + ox as usize) * 4;
+                    let alpha = pixels[s + 3] as u32;
+                    if alpha == 0 {
+                        continue;
+                    }
+                    // PBGRA is premultiplied: out = src + bg * (1 - alpha).
+                    let inv = 255 - alpha;
+                    out[d] = (pixels[s] as u32 + bg_b * inv / 255).min(255) as u8;
+                    out[d + 1] = (pixels[s + 1] as u32 + bg_g * inv / 255).min(255) as u8;
+                    out[d + 2] = (pixels[s + 2] as u32 + bg_r * inv / 255).min(255) as u8;
+                    out[d + 3] = 255;
+                }
+            }
+            Ok(out)
+        }
+    };
+    match attempt() {
+        Ok(pixels) => Some(pixels),
+        Err(e) => {
+            eprintln!("aluminium: loading image {source:?} failed: {e}");
+            None
+        }
+    }
+}
+
+/// Wrap a pixel buffer from `render_image_pixels` in a DIB section.
+fn create_frame_dib(w_px: i32, h_px: i32, pixels: &[u8]) -> Option<HBITMAP> {
+    let bmi = BITMAPINFO {
+        bmiHeader: BITMAPINFOHEADER {
+            biSize: std::mem::size_of::<BITMAPINFOHEADER>() as u32,
+            biWidth: w_px,
+            biHeight: -h_px, // negative = top-down, matching the buffer
+            biPlanes: 1,
+            biBitCount: 32,
+            biCompression: BI_RGB.0,
+            ..Default::default()
+        },
+        ..Default::default()
+    };
+    let mut bits: *mut c_void = std::ptr::null_mut();
+    // SAFETY: bmi and bits are valid; the DIB owns its pixel memory.
+    let hbitmap = unsafe { CreateDIBSection(None, &bmi, DIB_RGB_COLORS, &mut bits, None, 0) };
+    let hbitmap = match hbitmap {
+        Ok(h) if !bits.is_null() => h,
+        _ => return None,
+    };
+    debug_assert_eq!(pixels.len(), w_px as usize * h_px as usize * 4);
+    // SAFETY: the section is exactly w_px * h_px * 4 bytes, as is `pixels`.
+    unsafe {
+        std::ptr::copy_nonoverlapping(pixels.as_ptr(), bits as *mut u8, pixels.len());
+    }
+    Some(hbitmap)
 }
 
 // ---------------------------------------------------------------------------
@@ -1624,12 +2136,28 @@ fn control_message(
                         == BST_CHECKED.0 as isize;
                     dispatch_event(shared, Event::Toggled { id, value: checked });
                 }
-                WidgetKind::TextInput if code == EN_CHANGE => {
-                    // Skip programmatic echoes (SetWindowTextW during batch
-                    // application fires EN_CHANGE synchronously).
-                    if shared.suppress.get() == 0 {
-                        let text = get_window_text(control);
-                        dispatch_event(shared, Event::TextChanged { id, text });
+                // The suppress guard skips programmatic echoes
+                // (SetWindowTextW during batch application fires EN_CHANGE
+                // synchronously).
+                WidgetKind::TextInput | WidgetKind::TextArea
+                    if code == EN_CHANGE && shared.suppress.get() == 0 =>
+                {
+                    let mut text = get_window_text(control);
+                    if kind == WidgetKind::TextArea {
+                        // Multi-line EDITs store CRLF; the protocol
+                        // carries LF.
+                        text = text.replace("\r\n", "\n");
+                    }
+                    dispatch_event(shared, Event::TextChanged { id, text });
+                }
+                WidgetKind::Select if code == CBN_SELCHANGE => {
+                    // Only real user picks land here: CB_SETCURSEL (all
+                    // programmatic selection paths) raises no CBN_SELCHANGE.
+                    // SAFETY: control is a live combobox.
+                    let index = unsafe { SendMessageW(control, CB_GETCURSEL, None, None) }.0;
+                    if index >= 0 {
+                        let index = index as usize;
+                        dispatch_event(shared, Event::SelectionChanged { id, index });
                     }
                 }
                 _ => {}
@@ -1856,8 +2384,10 @@ fn on_top_level_wheel(shared: &Rc<Shared>, wparam: WPARAM, lparam: LPARAM) -> Op
 // EDIT subclass (Enter -> Submitted)
 // ---------------------------------------------------------------------------
 
-/// comctl32 subclass procedure installed on every `EDIT`. `uidsubclass` is
-/// the widget id; `dwrefdata` is a raw `Rc<Shared>` released on WM_NCDESTROY.
+/// comctl32 subclass procedure installed on every single-line `EDIT`
+/// (multi-line `TextArea`s keep the stock proc so Enter inserts a newline).
+/// `uidsubclass` is the widget id; `dwrefdata` is a raw `Rc<Shared>`
+/// released on WM_NCDESTROY.
 unsafe extern "system" fn edit_proc(
     hwnd: HWND,
     msg: u32,
