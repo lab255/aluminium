@@ -68,6 +68,25 @@ pub enum WidgetKind {
     /// Drop-down list of exclusive options. AppKit: `NSPopUpButton`. GTK:
     /// `GtkDropDown`. Win32: `COMBOBOX` with `CBS_DROPDOWNLIST`.
     Select,
+    /// Bare on/off toggle with no built-in label. AppKit: `NSSwitch`. GTK:
+    /// `GtkSwitch`. Win32: `BUTTON` with `BS_AUTOCHECKBOX` and empty text
+    /// (documented fallback — Win32 has no native switch control).
+    Switch,
+    /// Vertical stack of mutually exclusive radio buttons — ONE logical
+    /// widget with one id. Selection follows the same clamping rules as
+    /// `Select`. AppKit: radio-style `NSButton`s in a dedicated container
+    /// view. GTK: grouped `GtkCheckButton`s in a `GtkFixed`. Win32:
+    /// owner-managed `BS_RADIOBUTTON` children.
+    RadioGroup,
+    /// Editable numeric field with increment/decrement arrows (a spin box).
+    /// AppKit: `NSTextField` + `NSStepper` composite. GTK: `GtkSpinButton`.
+    /// Win32: `EDIT` + `msctls_updown32` buddy.
+    NumberInput,
+    /// Thin separator line. Orientation is inferred from the frame at
+    /// `SetFrame` time: width >= height is horizontal, else vertical.
+    /// AppKit: `NSBox` (separator). GTK: `GtkSeparator`. Win32: `STATIC`
+    /// with `SS_ETCHEDHORZ`/`SS_ETCHEDVERT`.
+    Divider,
 }
 
 /// How an [`WidgetKind::Image`] scales into its frame.
@@ -123,6 +142,10 @@ impl Rgba {
 /// * `Image`: `Source`, `Fit`
 /// * `ProgressBar`: `Value`, `Range`, `Indeterminate`
 /// * `Select`: `Items`, `Selected`, `Enabled`
+/// * `Switch`: `Checked`, `Enabled`
+/// * `RadioGroup`: `Items`, `Selected`, `Enabled`, `FontSize`
+/// * `NumberInput`: `Value`, `Range`, `Step`, `Enabled`, `FontSize`
+/// * `Divider`: none
 ///
 /// Backends must ignore props that don't apply to a widget's kind.
 #[derive(Clone, PartialEq, Debug)]
@@ -155,13 +178,17 @@ pub enum Prop {
     /// Show the platform's indeterminate/marquee animation. While `true`,
     /// `Value` is ignored.
     Indeterminate(bool),
-    /// Replace a `Select`'s option list. The backend must keep the current
-    /// selection when its index is still in range, otherwise clamp to the
-    /// last item (first if empty) — without emitting `SelectionChanged`.
+    /// Replace a `Select`'s or `RadioGroup`'s option list. The backend must
+    /// keep the current selection when its index is still in range,
+    /// otherwise clamp to the last item (first if empty) — without emitting
+    /// `SelectionChanged`.
     Items(Vec<String>),
     /// Select the option at this index, clamped by the backend to the
     /// current item count. No `SelectionChanged` is emitted for it.
     Selected(usize),
+    /// A `NumberInput`'s arrow-click increment (default 1.0 when never
+    /// applied). Applying it never emits `ValueChanged`.
+    Step(f64),
 }
 
 /// Where a native widget is attached and what its frames are relative to.
@@ -303,8 +330,9 @@ pub enum Event {
         id: WidgetId,
         value: f64,
     },
-    /// The user picked an option in a `Select`. Only user interactions emit
-    /// this — never `Items`/`Selected` prop applications or clamping.
+    /// The user picked an option in a `Select` or `RadioGroup`. Only user
+    /// interactions emit this — never `Items`/`Selected` prop applications
+    /// or clamping.
     SelectionChanged {
         id: WidgetId,
         index: usize,

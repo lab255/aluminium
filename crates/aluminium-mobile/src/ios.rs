@@ -1,6 +1,6 @@
 //! The UIKit backend: real `UILabel`/`UIButton`/`UITextField`/`UISwitch`/
 //! `UISlider`/`UIScrollView`/`UITextView`/`UIImageView`/`UIProgressView`/
-//! pop-up-`UIButton` controls driven by the Aluminium protocol.
+//! pop-up-`UIButton`/`UIStepper` controls driven by the Aluminium protocol.
 //!
 //! # Structure
 //!
@@ -63,9 +63,33 @@
 //!   mutate a button menu programmatically); only a user pick runs an
 //!   action's handler block, so programmatic changes and clamps never emit
 //!   `SelectionChanged`.
+//! * **Switch** — a bare `UISwitch`. Its native 51×31 pt footprint cannot be
+//!   resized, so a plain container view owns the protocol frame (40×22 by
+//!   default) and the switch is scaled (affine transform) and centered
+//!   inside it — the same trick as the composed checkbox's mini-switch,
+//!   with the scale derived from the frame instead of fixed.
+//! * **RadioGroup** — one logical widget with one id: a container `UIView`
+//!   holding one system `UIButton` per item, with SF Symbol `circle` /
+//!   `inset.filled.circle` images as the radio glyphs. UIKit has no radio
+//!   grouping, so selection is fully managed here: `Items`/`Selected`
+//!   rebuild/update the rows silently (keep/clamp the selection per the
+//!   select rules) and only a user tap on a row emits `SelectionChanged`.
+//!   Row placement is mechanical per the contract: pitch = frame height /
+//!   item count, each row a full-width button with left-aligned content.
+//! * **NumberInput** — a `UITextField` + `UIStepper` composite in a
+//!   container view; the stepper owns the min/max/step/value state (it
+//!   clamps on every set, and dims its arrows at the bounds so no event
+//!   fires for a no-op step). Arrow taps mirror the stepped value into the
+//!   field and emit `ValueChanged`; typed edits commit on Return or focus
+//!   loss — parseable input is clamped and emitted, unparseable input
+//!   reverts the display to the last committed value and emits nothing.
+//! * **Divider** — a plain `UIView` filled with the platform separator
+//!   color. The 1 pt frame the core sends *is* the line, so both
+//!   orientations render identically and a frame flip needs no restyle.
 //! * **Programmatic prop sets never echo events**: UIKit does not fire
 //!   `UIControlEvents` for programmatic `setText:`/`setOn:animated:`/
-//!   `setValue:`, so no suppression flag is needed for props. The same holds
+//!   `setValue:` — `UIStepper` included, for its value, range, and step
+//!   setters — so no suppression flag is needed for props. The same holds
 //!   for `UITextView`'s delegate — `textViewDidChange:` is only sent for
 //!   user-initiated edits, not programmatic `setText:`. A re-entrancy guard
 //!   still protects `handle_event` against a hypothetical synchronous layout
@@ -92,9 +116,10 @@ use objc2_ui_kit::{
     NSFontAttributeName, NSLineBreakMode, NSObjectUIAccessibility, NSStringDrawingOptions,
     NSStringNSExtendedStringDrawing, NSTextAlignment, UIAction, UIActivityIndicatorView,
     UIApplication, UIApplicationDelegate, UIApplicationLaunchOptionsKey, UIButton, UIButtonType,
-    UIColor, UIControl, UIControlEvents, UIControlState, UIFont, UIImage, UIImageView, UILabel,
-    UIMenu, UIMenuElement, UIMenuElementState, UIProgressView, UIScreen, UIScrollView,
-    UIScrollViewDelegate, UISlider, UISwitch, UITextBorderStyle, UITextField, UITextView,
+    UIColor, UIControl, UIControlContentHorizontalAlignment, UIControlEvents, UIControlState,
+    UIEdgeInsets, UIFont, UIImage, UIImageView, UIKeyboardType, UILabel, UIMenu, UIMenuElement,
+    UIMenuElementState, UIProgressView, UIScreen, UIScrollView, UIScrollViewDelegate, UISlider,
+    UIStepper, UISwitch, UITextBorderStyle, UITextField, UITextInputTraits, UITextView,
     UITextViewDelegate, UIView, UIViewContentMode, UIViewController, UIWindow,
 };
 
@@ -108,6 +133,19 @@ const CHECKBOX_CHROME_W: CGFloat = 24.0;
 /// Scale applied to the composed checkbox's `UISwitch` so its native 51×31 pt
 /// footprint fits the 24-pt chrome column (51 × 0.392 ≈ 20 pt wide).
 const CHECKBOX_SWITCH_SCALE: CGFloat = 20.0 / 51.0;
+
+/// `UISwitch`'s fixed native footprint (UIKit ignores frame sizes for it).
+/// A standalone `Switch` is scaled by `frame / native` (capped at 1×) and
+/// centered in its protocol frame, which defaults to 40×22 logical points.
+const SWITCH_NATIVE_W: CGFloat = 51.0;
+const SWITCH_NATIVE_H: CGFloat = 31.0;
+
+/// Gap between a `NumberInput`'s text field and its trailing `UIStepper`.
+const NUMBER_STEPPER_GAP: CGFloat = 8.0;
+
+/// Leading inset shifting a radio row's title clear of its glyph image
+/// (UIButton renders image and title with no spacing by default).
+const RADIO_TITLE_GAP: CGFloat = 4.0;
 
 thread_local! {
     /// Hands the [`UiCore`] from [`Backend::run`] to the application
@@ -232,6 +270,36 @@ enum NativeWidget {
         /// Current selection index (0 for an empty list).
         selected: Cell<usize>,
     },
+    /// Bare toggle: `container` owns the protocol frame, the fixed-size
+    /// native switch is scaled/centered inside it (see the module notes).
+    Switch {
+        container: Retained<UIView>,
+        switch_: Retained<UISwitch>,
+    },
+    /// One logical widget: a container with one system `UIButton` per item
+    /// (SF Symbol radio glyphs) and backend-managed exclusive selection.
+    RadioGroup {
+        container: Retained<UIView>,
+        /// One button per item, in item order; rebuilt on `Items`.
+        rows: RefCell<Vec<Retained<UIButton>>>,
+        /// Mirror of the option list, for clamping `Selected` applications.
+        items: RefCell<Vec<String>>,
+        /// Current selection index (0 for an empty list).
+        selected: Cell<usize>,
+        /// Mirrored so rebuilt rows inherit the current enabled state.
+        enabled: Cell<bool>,
+    },
+    /// Spin box: text field + trailing stepper. The stepper owns the
+    /// protocol's `Value`/`Range`/`Step` state — it clamps on every set —
+    /// and the field displays the committed value.
+    NumberInput {
+        container: Retained<UIView>,
+        field: Retained<UITextField>,
+        stepper: Retained<UIStepper>,
+    },
+    /// Separator-colored hairline; the 1 pt frame is the line itself, in
+    /// either orientation.
+    Divider(Retained<UIView>),
 }
 
 impl NativeWidget {
@@ -248,6 +316,10 @@ impl NativeWidget {
             NativeWidget::Image(v) => v,
             NativeWidget::ProgressBar { bar, .. } => bar,
             NativeWidget::Select { button, .. } => button,
+            NativeWidget::Switch { container, .. } => container,
+            NativeWidget::RadioGroup { container, .. } => container,
+            NativeWidget::NumberInput { container, .. } => container,
+            NativeWidget::Divider(v) => v,
         }
     }
 }
@@ -306,6 +378,74 @@ fn progress_fraction(min: f64, max: f64, value: f64) -> std::os::raw::c_float {
         ((value - min) / (max - min)).clamp(0.0, 1.0) as std::os::raw::c_float
     } else {
         0.0
+    }
+}
+
+/// The system font for a stored (size, bold) widget font state.
+fn ui_font(size: f32, bold: bool) -> Retained<UIFont> {
+    if bold {
+        UIFont::boldSystemFontOfSize(size as CGFloat)
+    } else {
+        UIFont::systemFontOfSize(size as CGFloat)
+    }
+}
+
+/// Format a `NumberInput` value per the contract: a plain decimal without
+/// trailing zeros (`5`, `2.5`). Rust's shortest-roundtrip `f64` `Display`
+/// does exactly that and never uses scientific notation.
+fn format_number(value: f64) -> String {
+    value.to_string()
+}
+
+/// Show `value` in a `NumberInput`'s field. Programmatic `setText:` fires no
+/// control events, so this never echoes.
+fn set_number_text(field: &UITextField, value: f64) {
+    field.setText(Some(&NSString::from_str(&format_number(value))));
+}
+
+/// Parse a typed `NumberInput` commit. A lone comma is accepted as the
+/// decimal separator (several international keyboards have no period key);
+/// non-finite results (`inf`, `nan`) are rejected like any other
+/// unparseable input.
+fn parse_number(text: &str) -> Option<f64> {
+    let text = text.trim();
+    let dotted;
+    let text = if !text.contains('.') && text.matches(',').count() == 1 {
+        dotted = text.replace(',', ".");
+        &dotted
+    } else {
+        text
+    };
+    match text.parse::<f64>() {
+        Ok(v) if v.is_finite() => Some(v),
+        _ => None,
+    }
+}
+
+/// The SF Symbol for a radio row's glyph. The selected glyph's name has
+/// varied across SF Symbols releases, so fall back through the aliases; a
+/// completely unknown name renders as a glyph-less row rather than failing.
+fn radio_glyph(on: bool) -> Option<Retained<UIImage>> {
+    if !on {
+        return UIImage::systemImageNamed(&NSString::from_str("circle"));
+    }
+    [
+        "inset.filled.circle",
+        "circle.inset.filled",
+        "largecircle.fill.circle",
+    ]
+    .iter()
+    .find_map(|name| UIImage::systemImageNamed(&NSString::from_str(name)))
+}
+
+/// Point every row's image at its current on/off glyph. Purely visual —
+/// never emits anything.
+fn update_radio_glyphs(rows: &[Retained<UIButton>], selected: usize) {
+    for (index, row) in rows.iter().enumerate() {
+        row.setImage_forState(
+            radio_glyph(index == selected).as_deref(),
+            UIControlState::Normal,
+        );
     }
 }
 
@@ -608,6 +748,98 @@ impl Shared {
                     selected: Cell::new(0),
                 }
             }
+            WidgetKind::Switch => {
+                // UIKit pins UISwitch to 51×31 pt regardless of frame, so a
+                // plain container owns the protocol frame and set_frame
+                // scales/centers the switch inside it.
+                let container = UIView::new(mtm);
+                let switch_ = UISwitch::initWithFrame(UISwitch::alloc(mtm), CGRect::ZERO);
+                container.addSubview(&switch_);
+                // SAFETY: as above; the proxy implements the selector (the
+                // same handler serves the composed checkbox's switch — both
+                // resolve the sender through by_ptr and emit Toggled).
+                unsafe {
+                    switch_.addTarget_action_forControlEvents(
+                        Some(target),
+                        sel!(switchToggled:),
+                        UIControlEvents::ValueChanged,
+                    );
+                }
+                self.by_ptr.borrow_mut().insert(ptr_key(&switch_), id);
+                NativeWidget::Switch { container, switch_ }
+            }
+            WidgetKind::RadioGroup => {
+                // The rows are built when the Items prop arrives (the core
+                // guarantees Items precedes Selected within Create props).
+                let container = UIView::new(mtm);
+                NativeWidget::RadioGroup {
+                    container,
+                    rows: RefCell::new(Vec::new()),
+                    items: RefCell::new(Vec::new()),
+                    selected: Cell::new(0),
+                    enabled: Cell::new(true),
+                }
+            }
+            WidgetKind::NumberInput => {
+                let container = UIView::new(mtm);
+                let field = UITextField::new(mtm);
+                field.setBorderStyle(UITextBorderStyle::RoundedRect);
+                // NumbersAndPunctuation rather than DecimalPad: the decimal
+                // pad has no minus key, which would make negative ranges
+                // untypeable.
+                field.setKeyboardType(UIKeyboardType::NumbersAndPunctuation);
+                let stepper = UIStepper::initWithFrame(UIStepper::alloc(mtm), CGRect::ZERO);
+                // Adopt the native footprint (~94×32 pt); set_frame reads
+                // these bounds back to scale/center the stepper.
+                stepper.sizeToFit();
+                container.addSubview(&field);
+                container.addSubview(&stepper);
+                // SAFETY: as above; the proxy implements all three
+                // selectors.
+                unsafe {
+                    stepper.addTarget_action_forControlEvents(
+                        Some(target),
+                        sel!(stepperChanged:),
+                        UIControlEvents::ValueChanged,
+                    );
+                    // Typed edits commit when editing ends (focus loss).
+                    field.addTarget_action_forControlEvents(
+                        Some(target),
+                        sel!(numberCommitted:),
+                        UIControlEvents::EditingDidEnd,
+                    );
+                    // Registering for EditingDidEndOnExit is what makes the
+                    // Return key dismiss the keyboard; that ends editing and
+                    // lands in numberCommitted: above, so the action body
+                    // itself is empty.
+                    field.addTarget_action_forControlEvents(
+                        Some(target),
+                        sel!(numberReturnPressed:),
+                        UIControlEvents::EditingDidEndOnExit,
+                    );
+                }
+                // Show the stepper's default (0) until the Create props'
+                // Range/Value applications refresh it.
+                set_number_text(&field, stepper.value());
+                let mut by_ptr = self.by_ptr.borrow_mut();
+                by_ptr.insert(ptr_key(&field), id);
+                by_ptr.insert(ptr_key(&stepper), id);
+                NativeWidget::NumberInput {
+                    container,
+                    field,
+                    stepper,
+                }
+            }
+            WidgetKind::Divider => {
+                // The frame the core sends is already the 1 pt line (thick
+                // along the parent stack's axis, stretched across it), so a
+                // separator-colored fill renders both orientations and a
+                // SetFrame that flips the axis needs no restyling.
+                let view = UIView::new(mtm);
+                view.setBackgroundColor(Some(&UIColor::separatorColor()));
+                view.setUserInteractionEnabled(false);
+                NativeWidget::Divider(view)
+            }
         };
 
         // Attach to the native parent. Subviews of a UIScrollView live in
@@ -659,11 +891,30 @@ impl Shared {
             debug_assert!(false, "Destroy for unknown widget {id}");
             return;
         };
-        let mut by_ptr = self.by_ptr.borrow_mut();
-        by_ptr.remove(&ptr_key(entry.native.view()));
-        if let NativeWidget::Checkbox { switch_, .. } = &entry.native {
-            by_ptr.remove(&ptr_key(switch_));
+        {
+            let mut by_ptr = self.by_ptr.borrow_mut();
+            by_ptr.remove(&ptr_key(entry.native.view()));
+            match &entry.native {
+                NativeWidget::Checkbox { switch_, .. } | NativeWidget::Switch { switch_, .. } => {
+                    by_ptr.remove(&ptr_key(switch_));
+                }
+                NativeWidget::RadioGroup { rows, .. } => {
+                    for row in rows.borrow().iter() {
+                        by_ptr.remove(&ptr_key(row));
+                    }
+                }
+                NativeWidget::NumberInput { field, stepper, .. } => {
+                    by_ptr.remove(&ptr_key(field));
+                    by_ptr.remove(&ptr_key(stepper));
+                }
+                _ => {}
+            }
         }
+        // The by_ptr borrow is dropped before detaching: removing a
+        // first-responder text field can synchronously end editing, and the
+        // commit handler must be able to borrow by_ptr (it then finds the id
+        // already deregistered and bails out).
+        //
         // The core destroys leaf-first, so a Scroll's children are already
         // gone; removing the view drops any remaining native subviews.
         entry.native.view().removeFromSuperview();
@@ -697,6 +948,79 @@ impl Shared {
             spinner.setCenter(CGPoint::new(
                 frame.width as CGFloat / 2.0,
                 frame.height as CGFloat / 2.0,
+            ));
+        }
+        if let NativeWidget::Switch { switch_, .. } = &entry.native {
+            // Scale the fixed-size native switch to fit the frame (40×22 by
+            // default) and center it; the cap at 1× means a larger frame
+            // just centers the control, per the contract. `center` is in the
+            // container's coordinates and is transform-safe.
+            let width = frame.width as CGFloat;
+            let height = frame.height as CGFloat;
+            let scale = (height / SWITCH_NATIVE_H)
+                .min(width / SWITCH_NATIVE_W)
+                .min(1.0);
+            switch_.setTransform(CGAffineTransform {
+                a: scale,
+                b: 0.0,
+                c: 0.0,
+                d: scale,
+                tx: 0.0,
+                ty: 0.0,
+            });
+            switch_.setCenter(CGPoint::new(width / 2.0, height / 2.0));
+        }
+        if let NativeWidget::RadioGroup { rows, .. } = &entry.native {
+            Self::layout_radio_rows(
+                &rows.borrow(),
+                frame.width as CGFloat,
+                frame.height as CGFloat,
+            );
+        }
+        if let NativeWidget::NumberInput { field, stepper, .. } = &entry.native {
+            // Internal composite layout: the stepper keeps its native
+            // bounds (sizeToFit at create), scaled down to the frame height
+            // and trailing-edge aligned; the field takes the remaining
+            // width.
+            let width = frame.width as CGFloat;
+            let height = frame.height as CGFloat;
+            let native = stepper.bounds().size;
+            let scale = if native.height > 0.0 {
+                (height / native.height).min(1.0)
+            } else {
+                1.0
+            };
+            stepper.setTransform(CGAffineTransform {
+                a: scale,
+                b: 0.0,
+                c: 0.0,
+                d: scale,
+                tx: 0.0,
+                ty: 0.0,
+            });
+            let stepper_w = native.width * scale;
+            stepper.setCenter(CGPoint::new(width - stepper_w / 2.0, height / 2.0));
+            field.setFrame(CGRect::new(
+                CGPoint::new(0.0, 0.0),
+                CGSize::new((width - stepper_w - NUMBER_STEPPER_GAP).max(0.0), height),
+            ));
+        }
+    }
+
+    /// Place a `RadioGroup`'s row buttons inside its container. Mechanical
+    /// per the contract: pitch = height / item count, each row a full-width
+    /// button occupying its whole slot (UIButton centers its content
+    /// vertically; content is left-aligned at creation).
+    fn layout_radio_rows(rows: &[Retained<UIButton>], width: CGFloat, height: CGFloat) {
+        let count = rows.len();
+        if count == 0 {
+            return;
+        }
+        let pitch = height / count as CGFloat;
+        for (index, row) in rows.iter().enumerate() {
+            row.setFrame(CGRect::new(
+                CGPoint::new(0.0, index as CGFloat * pitch),
+                CGSize::new(width, pitch),
             ));
         }
     }
@@ -916,7 +1240,171 @@ impl Shared {
                 Prop::Enabled(enabled) => button.setEnabled(enabled),
                 _ => {}
             },
+            NativeWidget::Switch { switch_, .. } => match prop {
+                // Programmatic setOn does not fire ValueChanged, so no
+                // Toggled echo (contract requirement).
+                Prop::Checked(checked) => switch_.setOn_animated(checked, false),
+                Prop::Enabled(enabled) => switch_.setEnabled(enabled),
+                _ => {}
+            },
+            NativeWidget::RadioGroup {
+                container,
+                rows,
+                items,
+                selected,
+                enabled,
+            } => match prop {
+                Prop::Items(new_items) => {
+                    // Keep the selection when its index survives the new
+                    // list, otherwise clamp to the last item (first if
+                    // empty) — silently: rebuilding the rows never emits
+                    // SelectionChanged (only a user tap does).
+                    let sel = selected.get().min(new_items.len().saturating_sub(1));
+                    selected.set(sel);
+                    *items.borrow_mut() = new_items;
+                    self.rebuild_radio_rows(
+                        id,
+                        container,
+                        rows,
+                        &items.borrow(),
+                        sel,
+                        enabled.get(),
+                        entry.font_size,
+                        entry.bold,
+                    );
+                }
+                Prop::Selected(index) => {
+                    // Clamped to the item count — silently, like Items.
+                    // Skipping the no-op glyph pass also keeps things quiet
+                    // when the core echoes a user pick straight back.
+                    let sel = index.min(items.borrow().len().saturating_sub(1));
+                    if sel != selected.get() {
+                        selected.set(sel);
+                        update_radio_glyphs(&rows.borrow(), sel);
+                    }
+                }
+                Prop::Enabled(on) => {
+                    enabled.set(on);
+                    for row in rows.borrow().iter() {
+                        row.setEnabled(on);
+                    }
+                }
+                _ => {}
+            },
+            NativeWidget::NumberInput { field, stepper, .. } => match prop {
+                // None of the stepper's setters fire a control event, so no
+                // programmatic application echoes ValueChanged (contract
+                // requirement).
+                Prop::Value(value) => {
+                    // The stepper clamps setValue to its range; mirror the
+                    // clamped result into the field.
+                    stepper.setValue(value);
+                    set_number_text(field, stepper.value());
+                }
+                Prop::Range { min, max } => {
+                    // UIStepper raises NSInvalidArgumentException whenever
+                    // min > max, so normalize a degenerate range and order
+                    // the two setters so the pair never crosses in between.
+                    // The stepper re-clamps its own value to the new range.
+                    let (lo, hi) = if max >= min { (min, max) } else { (min, min) };
+                    if hi >= stepper.minimumValue() {
+                        stepper.setMaximumValue(hi);
+                        stepper.setMinimumValue(lo);
+                    } else {
+                        stepper.setMinimumValue(lo);
+                        stepper.setMaximumValue(hi);
+                    }
+                    set_number_text(field, stepper.value());
+                }
+                Prop::Step(step) => {
+                    // UIStepper requires a strictly positive step.
+                    if step > 0.0 {
+                        stepper.setStepValue(step);
+                    } else {
+                        debug_assert!(false, "NumberInput step must be positive, got {step}");
+                    }
+                }
+                Prop::Enabled(enabled) => {
+                    field.setEnabled(enabled);
+                    stepper.setEnabled(enabled);
+                }
+                _ => {}
+            },
+            NativeWidget::Divider(_) => {}
         }
+    }
+
+    /// (Re)build a `RadioGroup`'s row buttons from its mirrored items,
+    /// showing the selected glyph at `selected`. Rebuilding never emits
+    /// `SelectionChanged`: the only emitting path is a user tap running the
+    /// radioTapped: action.
+    #[allow(clippy::too_many_arguments)] // internal plumbing of one widget's state
+    fn rebuild_radio_rows(
+        self: &Rc<Self>,
+        id: WidgetId,
+        container: &UIView,
+        rows: &RefCell<Vec<Retained<UIButton>>>,
+        items: &[String],
+        selected: usize,
+        enabled: bool,
+        font_size: f32,
+        bold: bool,
+    ) {
+        let mtm = self.mtm;
+        let proxy = self.proxy();
+        let target: &AnyObject = &proxy;
+        let mut rows = rows.borrow_mut();
+        {
+            let mut by_ptr = self.by_ptr.borrow_mut();
+            for row in rows.drain(..) {
+                by_ptr.remove(&ptr_key(&row));
+                row.removeFromSuperview();
+            }
+        }
+        let font = ui_font(font_size, bold);
+        for (index, item) in items.iter().enumerate() {
+            let button = UIButton::buttonWithType(UIButtonType::System, mtm);
+            button.setTitle_forState(Some(&NSString::from_str(item)), UIControlState::Normal);
+            if let Some(title_label) = button.titleLabel() {
+                // SAFETY: passing Some(valid UIFont), never nil.
+                unsafe { title_label.setFont(Some(&font)) };
+            }
+            button.setContentHorizontalAlignment(UIControlContentHorizontalAlignment::Left);
+            // Shift the title off the glyph without shrinking it (the
+            // matching negative right inset keeps the title's width). The
+            // edge-inset properties are deprecated in favor of
+            // UIButtonConfiguration but remain fully functional for plain
+            // system buttons, which these are — no configuration is set.
+            #[allow(deprecated)]
+            button.setTitleEdgeInsets(UIEdgeInsets {
+                top: 0.0,
+                left: RADIO_TITLE_GAP,
+                bottom: 0.0,
+                right: -RADIO_TITLE_GAP,
+            });
+            button.setImage_forState(
+                radio_glyph(index == selected).as_deref(),
+                UIControlState::Normal,
+            );
+            button.setEnabled(enabled);
+            // SAFETY: the proxy implements radioTapped: and is retained by
+            // `Shared` for the app's lifetime; UIControl targets are
+            // unretained.
+            unsafe {
+                button.addTarget_action_forControlEvents(
+                    Some(target),
+                    sel!(radioTapped:),
+                    UIControlEvents::TouchUpInside,
+                );
+            }
+            self.by_ptr.borrow_mut().insert(ptr_key(&button), id);
+            container.addSubview(&button);
+            rows.push(button);
+        }
+        // Re-place the rows in the current frame: Items can arrive without
+        // a following SetFrame when the measured size did not change.
+        let bounds = container.bounds();
+        Self::layout_radio_rows(&rows, bounds.size.width, bounds.size.height);
     }
 
     /// (Re)build a `Select`'s pop-up menu from its mirrored items, checking
@@ -991,15 +1479,7 @@ impl Shared {
     /// Push the stored (size, bold) font state to whichever subview renders
     /// text for this widget.
     fn update_font(entry: &WidgetEntry) {
-        let style = TextStyle {
-            size: entry.font_size,
-            bold: entry.bold,
-        };
-        let font = if style.bold {
-            UIFont::boldSystemFontOfSize(style.size as CGFloat)
-        } else {
-            UIFont::systemFontOfSize(style.size as CGFloat)
-        };
+        let font = ui_font(entry.font_size, entry.bold);
         match &entry.native {
             // SAFETY (all arms): passing Some(valid UIFont); nil is never
             // passed, which is the only documented hazard for setFont.
@@ -1012,6 +1492,16 @@ impl Shared {
             NativeWidget::TextInput(field) => field.setFont(Some(&font)),
             NativeWidget::Checkbox { label, .. } => unsafe { label.setFont(Some(&font)) },
             NativeWidget::TextArea(view) => view.setFont(Some(&font)),
+            NativeWidget::RadioGroup { rows, .. } => {
+                // The measurer sizes the rows at this font; rows rebuilt
+                // later inherit it via rebuild_radio_rows.
+                for row in rows.borrow().iter() {
+                    if let Some(title_label) = row.titleLabel() {
+                        unsafe { title_label.setFont(Some(&font)) };
+                    }
+                }
+            }
+            NativeWidget::NumberInput { field, .. } => field.setFont(Some(&font)),
             // No text (or, for Select, none the core measures — its frame is
             // a fixed default size and the pop-up title uses the system
             // font), so nothing to keep in sync with the measurer.
@@ -1019,7 +1509,9 @@ impl Shared {
             | NativeWidget::Scroll(_)
             | NativeWidget::Image(_)
             | NativeWidget::ProgressBar { .. }
-            | NativeWidget::Select { .. } => {}
+            | NativeWidget::Select { .. }
+            | NativeWidget::Switch { .. }
+            | NativeWidget::Divider(_) => {}
         }
     }
 
@@ -1139,6 +1631,111 @@ define_class!(
                 }
             }
         }
+
+        // A user tap on a RadioGroup row: move the managed selection to the
+        // row, repaint the glyphs, then report the pick.
+        #[unsafe(method(radioTapped:))]
+        fn radio_tapped(&self, sender: &UIButton) {
+            let Some(state) = self.ivars().state.upgrade() else {
+                return;
+            };
+            let Some(id) = state.widget_for(sender) else {
+                return;
+            };
+            let index = {
+                let widgets = state.widgets.borrow();
+                match widgets.get(&id.0).map(|e| &e.native) {
+                    Some(NativeWidget::RadioGroup { rows, selected, .. }) => {
+                        let rows = rows.borrow();
+                        let index = rows.iter().position(|row| ptr_key(row) == ptr_key(sender));
+                        if let Some(index) = index {
+                            // Mirror before reporting, so a Selected echo
+                            // from the core compares equal and no-ops.
+                            selected.set(index);
+                            update_radio_glyphs(&rows, index);
+                        }
+                        index
+                    }
+                    _ => None,
+                }
+            };
+            if let Some(index) = index {
+                state.dispatch(Event::SelectionChanged { id, index });
+            }
+        }
+
+        // An arrow tap on a NumberInput's stepper. The stepper has already
+        // stepped and clamped its value (and it dims the arrow at a bound,
+        // so a no-op step never fires); mirror the value into the field and
+        // report it.
+        #[unsafe(method(stepperChanged:))]
+        fn stepper_changed(&self, sender: &UIStepper) {
+            let Some(state) = self.ivars().state.upgrade() else {
+                return;
+            };
+            let Some(id) = state.widget_for(sender) else {
+                return;
+            };
+            let value = {
+                let widgets = state.widgets.borrow();
+                match widgets.get(&id.0).map(|e| &e.native) {
+                    Some(NativeWidget::NumberInput { field, stepper, .. }) => {
+                        let value = stepper.value();
+                        set_number_text(field, value);
+                        Some(value)
+                    }
+                    _ => None,
+                }
+            };
+            if let Some(value) = value {
+                state.dispatch(Event::ValueChanged { id, value });
+            }
+        }
+
+        // Editing ended in a NumberInput's field (focus loss, including via
+        // Return): commit the typed text — parse, clamp, emit; or revert
+        // the display to the last committed value and emit nothing.
+        #[unsafe(method(numberCommitted:))]
+        fn number_committed(&self, sender: &UITextField) {
+            let Some(state) = self.ivars().state.upgrade() else {
+                return;
+            };
+            let Some(id) = state.widget_for(sender) else {
+                return;
+            };
+            let committed = {
+                let widgets = state.widgets.borrow();
+                match widgets.get(&id.0).map(|e| &e.native) {
+                    Some(NativeWidget::NumberInput { field, stepper, .. }) => {
+                        let text = field.text().map(|s| s.to_string()).unwrap_or_default();
+                        match parse_number(&text) {
+                            Some(typed) => {
+                                // setValue clamps to the range; display the
+                                // clamped result.
+                                stepper.setValue(typed);
+                                let value = stepper.value();
+                                set_number_text(field, value);
+                                Some(value)
+                            }
+                            None => {
+                                set_number_text(field, stepper.value());
+                                None
+                            }
+                        }
+                    }
+                    _ => None,
+                }
+            };
+            if let Some(value) = committed {
+                state.dispatch(Event::ValueChanged { id, value });
+            }
+        }
+
+        // Return key in a NumberInput's field. The registration alone is
+        // the point: hooking EditingDidEndOnExit makes UIKit dismiss the
+        // keyboard, which ends editing and commits via numberCommitted:.
+        #[unsafe(method(numberReturnPressed:))]
+        fn number_return_pressed(&self, _sender: &UITextField) {}
     }
 
     unsafe impl NSObjectProtocol for EventProxy {}

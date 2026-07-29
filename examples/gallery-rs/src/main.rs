@@ -17,6 +17,10 @@
 //! * Drag the progress slider; the bar mirrors it. Check "Indeterminate"
 //!   for the platform's marquee animation, un-check to snap back.
 //! * Pick a fruit in the drop-down and watch the label follow.
+//! * Flip the "Advanced options" switch to mount a hint, pick a size in
+//!   the radio group, and step the quantity by 0.5 with the number
+//!   input's arrows (or type a value and press Enter — out-of-range
+//!   commits clamp, garbage reverts). Dividers separate the three demos.
 //! * Compare the three image fits: letterboxed, cropped, stretched.
 //!
 //! Run natively:            cargo run -p gallery-rs
@@ -33,6 +37,9 @@ core only computes the frame.";
 /// The options shown by the Select demo. The picked-item label indexes into
 /// the same list, so the two can never disagree.
 const FRUITS: &[&str] = &["Apple", "Banana", "Cherry", "Dragonfruit", "Elderberry"];
+
+/// The options shown by the RadioGroup demo, same trick as `FRUITS`.
+const SIZES: &[&str] = &["Small", "Medium", "Large"];
 
 /// Committed test image, relative to the workspace root the example is run
 /// from. If it is missing the image renders empty (never a panic), so
@@ -67,6 +74,9 @@ fn ui() -> View {
     let progress = signal(0.4f64);
     let busy = signal(false);
     let fruit = signal(0usize);
+    let advanced = signal(false);
+    let shirt = signal(0usize);
+    let qty = signal(1.0f64);
 
     Column::new()
         .padding(16.0)
@@ -107,11 +117,13 @@ fn ui() -> View {
                     .child(textarea_section(notes))
                     .child(progress_section(progress, busy))
                     .child(select_section(fruit))
+                    .child(form_section(advanced, shirt, qty))
                     .child(image_section())
                     .into()
             } else {
-                // Two rows of three sections, with the image strip across
-                // the bottom — it wants the full width for its three fits.
+                // Two rows of three sections, then the form controls next
+                // to the image strip — the strip keeps its intrinsic width
+                // for the three fits and the form takes the leftover.
                 Column::new()
                     .gap(20.0)
                     .padding((0.0, 8.0))
@@ -131,7 +143,13 @@ fn ui() -> View {
                             .child(progress_section(progress, busy).grow())
                             .child(select_section(fruit).grow()),
                     )
-                    .child(image_section())
+                    .child(
+                        Row::new()
+                            .gap(20.0)
+                            .align(Align::Start)
+                            .child(form_section(advanced, shirt, qty).grow())
+                            .child(image_section()),
+                    )
                     .into()
             }
         })))
@@ -249,6 +267,47 @@ fn select_section(fruit: Signal<usize>) -> Column {
                 FRUITS.get(fruit.get()).copied().unwrap_or("?")
             )
         }))
+}
+
+/// The form-control batch: a Switch gating a hint, a RadioGroup driving a
+/// label, and a fractional-step NumberInput, with a 1-pt Divider between
+/// each demo (full width here, because the parent is a Column).
+fn form_section(advanced: Signal<bool>, shirt: Signal<usize>, qty: Signal<f64>) -> Column {
+    section("Form controls")
+        // A Switch is a bare toggle with no built-in label, so the
+        // settings-row idiom pairs it with a Text pushed apart by a Spacer.
+        .child(
+            Row::new()
+                .gap(8.0)
+                .align(Align::Center)
+                .child(Text::new("Advanced options"))
+                .child(Spacer::new())
+                .child(Switch::new().bind(advanced)),
+        )
+        // The switch gates this hint through show(): flipping it on mounts
+        // the label, flipping it off destroys the subtree (not just hides).
+        .child(show(
+            move || advanced.get(),
+            || {
+                Text::new("Advanced mode is on.")
+                    .color(Rgba::rgb(0, 122, 255))
+                    .into()
+            },
+        ))
+        .child(Divider::new())
+        // One logical widget: the whole group is a single id with a single
+        // bound index — a Select with every option visible. The label
+        // indexes the same SIZES array, so they can never disagree.
+        .child(RadioGroup::new(SIZES.iter().copied()).bind(shirt))
+        .child(Text::dynamic(move || {
+            format!("Size: {}", SIZES.get(shirt.get()).copied().unwrap_or("?"))
+        }))
+        .child(Divider::new())
+        // Fractional step: the arrows move in halves, clamped to 0..=10.
+        // Typing works too — commits on Enter or focus loss, garbage
+        // reverts.
+        .child(Text::dynamic(move || format!("Quantity: {}", qty.get())))
+        .child(NumberInput::new(0.0, 10.0).step(0.5).bind(qty))
 }
 
 /// The same image three times, once per fit. The frame is deliberately

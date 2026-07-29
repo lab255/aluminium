@@ -33,10 +33,11 @@
 //!   default font family and theme colors stay in charge otherwise. Sizes
 //!   are interpreted as Pango points; the text measurer uses the same
 //!   interpretation, so layout and rendering always agree (which is the only
-//!   thing the contract actually requires of the units). The one exception
-//!   is `TextArea`: `GtkTextView` has no attribute API, so its `FontSize`
-//!   is a CSS rule (`pt`, the same unit) in a display-wide provider scoped
-//!   to the one widget by a unique class.
+//!   thing the contract actually requires of the units). The exceptions
+//!   are `TextArea` and `NumberInput`: `GtkTextView` and `GtkSpinButton`
+//!   have no attribute API, so their `FontSize` is a CSS rule (`pt`, the
+//!   same unit) in a display-wide provider scoped to the one widget by a
+//!   unique class.
 
 use aluminium_core::protocol::{
     Event, ImageFit, Mutation, NativeParent, Prop, Rgba, Size, TextAlign, TextMeasurer, TextStyle,
@@ -147,6 +148,30 @@ enum Native {
         /// `Items` changes.
         model: gtk4::StringList,
     },
+    Switch(gtk4::Switch),
+    Radio {
+        /// The frame-sized plain container the rows are `put()` into.
+        fixed: gtk4::Fixed,
+        /// Hidden group anchor: never shown, never active. Every row joins
+        /// its group, which is what keeps GTK's radio-style rendering and
+        /// exclusivity intact across `Items` rebuilds (and for single-row
+        /// groups, which sibling-to-sibling links could not cover).
+        anchor: gtk4::CheckButton,
+        /// One grouped check button per item, top to bottom.
+        rows: Vec<gtk4::CheckButton>,
+        /// Last applied frame height; row placement is re-derived from it
+        /// when `Items` changes the row count.
+        height: f64,
+    },
+    Spin {
+        spin: gtk4::SpinButton,
+        /// Carries the `FontSize` rule, exactly like `TextArea`'s provider
+        /// (`GtkSpinButton` has no Pango attribute API either).
+        css: gtk4::CssProvider,
+        /// The unique CSS class the font rule is scoped by.
+        class: String,
+    },
+    Separator(gtk4::Separator),
 }
 
 impl Native {
@@ -163,6 +188,10 @@ impl Native {
             Native::Picture(w) => w.clone().upcast(),
             Native::Progress { bar, .. } => bar.clone().upcast(),
             Native::Select { drop_down, .. } => drop_down.clone().upcast(),
+            Native::Switch(w) => w.clone().upcast(),
+            Native::Radio { fixed, .. } => fixed.clone().upcast(),
+            Native::Spin { spin, .. } => spin.clone().upcast(),
+            Native::Separator(w) => w.clone().upcast(),
         }
     }
 }
@@ -274,13 +303,13 @@ fn apply(shared: &Rc<Shared>, batch: Vec<Mutation>) {
             Mutation::SetProp { id, prop } => {
                 let mut state = shared.state.borrow_mut();
                 match state.widgets.get_mut(&id) {
-                    Some(entry) => apply_prop(entry, prop),
+                    Some(entry) => apply_prop(shared, id, entry, prop),
                     None => debug_assert!(false, "SetProp for unknown widget {id}"),
                 }
             }
             Mutation::SetFrame { id, frame } => {
-                let state = shared.state.borrow();
-                match state.widgets.get(&id) {
+                let mut state = shared.state.borrow_mut();
+                match state.widgets.get_mut(&id) {
                     Some(entry) => {
                         let widget = entry.native.root();
                         entry
@@ -291,6 +320,30 @@ fn apply(shared: &Rc<Shared>, batch: Vec<Mutation>) {
                             frame.width.round() as i32,
                             frame.height.round() as i32,
                         );
+                        match &mut entry.native {
+                            // Row placement is derived from the frame
+                            // height; re-place on every frame change.
+                            Native::Radio {
+                                fixed,
+                                rows,
+                                height,
+                                ..
+                            } => {
+                                *height = f64::from(frame.height);
+                                place_radio_rows(fixed, rows, *height);
+                            }
+                            // Contract: a divider's orientation is inferred
+                            // from its frame — width >= height means
+                            // horizontal, else vertical.
+                            Native::Separator(separator) => {
+                                separator.set_orientation(if frame.width >= frame.height {
+                                    gtk4::Orientation::Horizontal
+                                } else {
+                                    gtk4::Orientation::Vertical
+                                });
+                            }
+                            _ => {}
+                        }
                     }
                     None => debug_assert!(false, "SetFrame for unknown widget {id}"),
                 }
@@ -328,6 +381,13 @@ fn apply(shared: &Rc<Shared>, batch: Vec<Mutation>) {
                             Native::TextArea { view, css, .. } => {
                                 gtk4::style_context_remove_provider_for_display(
                                     &view.display(),
+                                    css,
+                                );
+                            }
+                            // Same display-wide font provider as `TextArea`.
+                            Native::Spin { spin, css, .. } => {
+                                gtk4::style_context_remove_provider_for_display(
+                                    &spin.display(),
                                     css,
                                 );
                             }
@@ -649,6 +709,76 @@ fn create_widget(
             });
             Native::Select { drop_down, model }
         }
+        WidgetKind::Switch => {
+            let switch = gtk4::Switch::new();
+            let weak = Rc::downgrade(shared);
+            // `notify::active` also fires for programmatic `set_active`
+            // (the `Checked` prop), but that only ever happens under
+            // `suppress`, so only real user flips make it past `dispatch`.
+            switch.connect_active_notify(move |switch| {
+                if let Some(shared) = weak.upgrade() {
+                    dispatch(
+                        &shared,
+                        Event::Toggled {
+                            id,
+                            value: switch.is_active(),
+                        },
+                    );
+                }
+            });
+            Native::Switch(switch)
+        }
+        WidgetKind::RadioGroup => {
+            // The rows themselves are (re)built by `Items`, which the
+            // contract guarantees among the create props (before
+            // `Selected`); see `rebuild_radio_rows`.
+            Native::Radio {
+                fixed: gtk4::Fixed::new(),
+                anchor: gtk4::CheckButton::new(),
+                rows: Vec::new(),
+                height: 0.0,
+            }
+        }
+        WidgetKind::NumberInput => {
+            // Placeholder range/step; the contract sends `Range` (and the
+            // builder always sends `Step`) at create time. GTK implements
+            // the editing contract natively: arrow clicks and arrow keys
+            // step-and-clamp with a `value-changed` per change, and typed
+            // edits commit on Enter or focus loss — unparseable text is
+            // reverted to the last committed value without emitting
+            // (`numeric` additionally filters non-numeric input as typed).
+            let spin = gtk4::SpinButton::with_range(0.0, 1.0, 1.0);
+            spin.set_numeric(true);
+            // The `FontSize` provider, empty until the prop arrives — the
+            // same display-wide + class-scoped route as `TextArea`
+            // (`GtkSpinButton` has no Pango attribute API either).
+            let class = format!("aluminium-numberinput-{}", id.0);
+            spin.add_css_class(&class);
+            let css = gtk4::CssProvider::new();
+            gtk4::style_context_add_provider_for_display(
+                &spin.display(),
+                &css,
+                gtk4::STYLE_PROVIDER_PRIORITY_APPLICATION,
+            );
+            let weak = Rc::downgrade(shared);
+            spin.connect_value_changed(move |spin| {
+                if let Some(shared) = weak.upgrade() {
+                    dispatch(
+                        &shared,
+                        Event::ValueChanged {
+                            id,
+                            value: spin.value(),
+                        },
+                    );
+                }
+            });
+            Native::Spin { spin, css, class }
+        }
+        WidgetKind::Divider => {
+            // The orientation is provisional: every `SetFrame` re-infers
+            // the real one from the frame's aspect, per contract.
+            Native::Separator(gtk4::Separator::new(gtk4::Orientation::Horizontal))
+        }
     };
 
     container.put(&native.root(), 0.0, 0.0);
@@ -662,7 +792,7 @@ fn create_widget(
     let (values, others): (Vec<Prop>, Vec<Prop>) =
         props.into_iter().partition(|p| matches!(p, Prop::Value(_)));
     for prop in others.into_iter().chain(values) {
-        apply_prop(&mut entry, prop);
+        apply_prop(shared, id, &mut entry, prop);
     }
     shared.state.borrow_mut().widgets.insert(id, entry);
 }
@@ -670,7 +800,9 @@ fn create_widget(
 /// Apply one prop to one widget. Props that don't apply to the widget's kind
 /// are ignored, as the contract requires. Called only while `suppress` is
 /// set, so GTK's programmatic-change signals never reach the core.
-fn apply_prop(entry: &mut WidgetEntry, prop: Prop) {
+/// (`shared`/`id` exist solely so a radio group's `Items` rebuild can wire
+/// signal handlers on the fresh rows; nothing here borrows `shared.state`.)
+fn apply_prop(shared: &Rc<Shared>, id: WidgetId, entry: &mut WidgetEntry, prop: Prop) {
     match prop {
         Prop::Text(text) => {
             let mut refresh = false;
@@ -711,13 +843,17 @@ fn apply_prop(entry: &mut WidgetEntry, prop: Prop) {
                 input.set_placeholder_text(Some(&placeholder));
             }
         }
-        Prop::Checked(checked) => {
-            if let Native::Check(check) = &entry.native {
-                check.set_active(checked);
-            }
-        }
+        Prop::Checked(checked) => match &entry.native {
+            Native::Check(check) => check.set_active(checked),
+            // `set_active` keeps the underlying `state` in sync by default.
+            Native::Switch(switch) => switch.set_active(checked),
+            _ => {}
+        },
         Prop::Value(value) => match &mut entry.native {
             Native::Scale(scale) => scale.set_value(value),
+            // GTK clamps to the adjustment's range, matching the headless
+            // reference (and, like every programmatic set, silently).
+            Native::Spin { spin, .. } => spin.set_value(value),
             Native::Progress {
                 bar,
                 value: last,
@@ -759,14 +895,22 @@ fn apply_prop(entry: &mut WidgetEntry, prop: Prop) {
                     bar.set_fraction(fraction(min, max, *value));
                 }
             }
+            // Re-clamps the current value into the new range, matching the
+            // headless reference — silently, as we are under `suppress`.
+            Native::Spin { spin, .. } => spin.set_range(min, max),
             _ => {}
         },
         Prop::Enabled(enabled) => match &entry.native {
+            // For `Radio`, the container's insensitivity propagates to
+            // every row — including rows rebuilt by a later `Items`.
             Native::Button { .. }
             | Native::Entry(_)
             | Native::Check(_)
             | Native::Scale(_)
-            | Native::Select { .. } => {
+            | Native::Select { .. }
+            | Native::Switch(_)
+            | Native::Radio { .. }
+            | Native::Spin { .. } => {
                 entry.native.root().set_sensitive(enabled);
             }
             Native::TextArea { view, .. } => {
@@ -876,7 +1020,9 @@ fn apply_prop(entry: &mut WidgetEntry, prop: Prop) {
             }
         }
         Prop::Items(items) => {
-            if let Native::Select { drop_down, model } = &entry.native {
+            if matches!(entry.native, Native::Radio { .. }) {
+                rebuild_radio_rows(shared, id, entry, &items);
+            } else if let Native::Select { drop_down, model } = &entry.native {
                 // Applied under `suppress`, so neither the splice's model
                 // notifications nor the `set_selected` below reach the
                 // core — the clamping is silent, per contract.
@@ -895,8 +1041,8 @@ fn apply_prop(entry: &mut WidgetEntry, prop: Prop) {
                 }
             }
         }
-        Prop::Selected(index) => {
-            if let Native::Select { drop_down, model } = &entry.native {
+        Prop::Selected(index) => match &entry.native {
+            Native::Select { drop_down, model } => {
                 // Clamped silently (still under `suppress`); an empty list
                 // has nothing to select.
                 let count = model.n_items();
@@ -904,7 +1050,98 @@ fn apply_prop(entry: &mut WidgetEntry, prop: Prop) {
                     drop_down.set_selected(index.min(count as usize - 1) as u32);
                 }
             }
+            Native::Radio { rows, .. } => {
+                // Same silent clamping; the group turns the previously
+                // active row off by itself.
+                if let Some(row) = rows.get(index.min(rows.len().saturating_sub(1))) {
+                    row.set_active(true);
+                }
+            }
+            _ => {}
+        },
+        Prop::Step(step) => {
+            if let Native::Spin { spin, .. } = &entry.native {
+                // Arrow clicks and arrow keys move one step; Page keys ten.
+                spin.set_increments(step, step * 10.0);
+                // Contract mapping for GTK: climb rate = step, digits 0 for
+                // an integral step and 2 otherwise (the fixed two-decimal
+                // display is the documented GTK approximation of "plain
+                // decimals without trailing zeros").
+                spin.set_climb_rate(step);
+                spin.set_digits(if step.fract() == 0.0 { 0 } else { 2 });
+            }
         }
+    }
+}
+
+/// (Re)build a radio group's rows for a new item list. Runs only under
+/// `suppress`, so the grouping side effects and the clamped re-selection
+/// stay silent — the contract's `Items` rules: keep the current selection
+/// while its index is still in range, otherwise clamp to the last item
+/// (first when the group was empty), and never emit `SelectionChanged`.
+fn rebuild_radio_rows(
+    shared: &Rc<Shared>,
+    id: WidgetId,
+    entry: &mut WidgetEntry,
+    items: &[String],
+) {
+    let Native::Radio {
+        fixed,
+        anchor,
+        rows,
+        height,
+    } = &mut entry.native
+    else {
+        return;
+    };
+    let previous = rows.iter().position(|row| row.is_active()).unwrap_or(0);
+    for row in rows.drain(..) {
+        fixed.remove(&row);
+    }
+    for (index, item) in items.iter().enumerate() {
+        let row = gtk4::CheckButton::with_label(item);
+        // Membership in the hidden anchor's group is what renders (and
+        // toggles) the row radio-style; see `Native::Radio`.
+        row.set_group(Some(anchor));
+        let weak = Rc::downgrade(shared);
+        row.connect_toggled(move |row| {
+            // The row being turned *off* emits `toggled` too; only the
+            // newly active one reports the user's pick.
+            if !row.is_active() {
+                return;
+            }
+            if let Some(shared) = weak.upgrade() {
+                dispatch(&shared, Event::SelectionChanged { id, index });
+            }
+        });
+        fixed.put(&row, 0.0, 0.0);
+        rows.push(row);
+    }
+    if let Some(row) = rows.get(previous.min(items.len().saturating_sub(1))) {
+        row.set_active(true);
+    }
+    place_radio_rows(fixed, rows, *height);
+    // The fresh rows' labels need the current font attributes re-applied.
+    refresh_font(entry);
+}
+
+/// Mechanically place a radio group's rows inside its frame, per contract:
+/// the row pitch is `height / row_count`, each row is vertically centered
+/// in its slice and left-aligned. This is not layout — the core never sees
+/// the rows; it sized the frame for exactly this many of them.
+fn place_radio_rows(fixed: &gtk4::Fixed, rows: &[gtk4::CheckButton], height: f64) {
+    if rows.is_empty() {
+        return;
+    }
+    let pitch = height / rows.len() as f64;
+    for (index, row) in rows.iter().enumerate() {
+        // Rounding at the slice boundaries keeps the total drift-free.
+        let top = (index as f64 * pitch).round();
+        let bottom = ((index + 1) as f64 * pitch).round();
+        // Natural width (rows are left-aligned in the frame) and the full
+        // slice as height: the check button centers its content in it.
+        row.set_size_request(-1, (bottom - top) as i32);
+        fixed.move_(row, 0.0, top);
     }
 }
 
@@ -933,6 +1170,15 @@ fn refresh_font(entry: &WidgetEntry) {
                 label.set_attributes(attrs.as_ref());
             }
         }
+        Native::Radio { rows, .. } => {
+            // Each row's label takes the attributes exactly like a lone
+            // check button's would.
+            for row in rows {
+                if let Some(label) = check_button_label(row) {
+                    label.set_attributes(attrs.as_ref());
+                }
+            }
+        }
         Native::TextArea { css, class, .. } => {
             // No attribute API on text views — the size rides the widget's
             // CSS provider instead. Only `FontSize` applies to text areas,
@@ -941,6 +1187,17 @@ fn refresh_font(entry: &WidgetEntry) {
             match entry.font.size {
                 Some(size) => {
                     css.load_from_data(&format!("textview.{class} {{ font-size: {size}pt; }}"));
+                }
+                None => css.load_from_data(""),
+            }
+        }
+        Native::Spin { css, class, .. } => {
+            // Same CSS route as `TextArea`: no attribute API on spin
+            // buttons, and only `FontSize` applies to number inputs. The
+            // rule inherits from the `spinbutton` node to its inner text.
+            match entry.font.size {
+                Some(size) => {
+                    css.load_from_data(&format!("spinbutton.{class} {{ font-size: {size}pt; }}"));
                 }
                 None => css.load_from_data(""),
             }

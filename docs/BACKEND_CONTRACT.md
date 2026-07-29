@@ -60,6 +60,15 @@ fn run(self, core: UiCore) -> Result<(), AluError>
 | `Image`       | layer-backed `NSView`        | `GtkPicture`                   | `STATIC` (`SS_BITMAP`)         |
 | `ProgressBar` | `NSProgressIndicator` (bar)  | `GtkProgressBar`               | `msctls_progress32`            |
 | `Select`      | `NSPopUpButton`              | `GtkDropDown`+`GtkStringList`  | `COMBOBOX` (`CBS_DROPDOWNLIST`)|
+| `Switch`      | `NSSwitch`                   | `GtkSwitch`                    | `BUTTON` (`BS_AUTOCHECKBOX`, empty text) |
+| `RadioGroup`  | radio `NSButton`s in a container `NSView` | grouped `GtkCheckButton`s in a `GtkFixed` | owner-managed `BUTTON` (`BS_RADIOBUTTON`) children |
+| `NumberInput` | `NSTextField` + `NSStepper`  | `GtkSpinButton`                | `EDIT` + `msctls_updown32` buddy |
+| `Divider`     | `NSBox` (separator type)     | `GtkSeparator`                 | `STATIC` (`SS_ETCHEDHORZ`/`SS_ETCHEDVERT`) |
+
+The Win32 `Switch` mapping is a **documented fallback**: Win32 has no
+native switch control, so it renders as an unlabeled checkbox. A `Switch`
+frame is a fixed 40×22 logical points; when the native control's own size
+differs, the backend may center it within the frame.
 
 Positioning model per platform:
 
@@ -106,11 +115,11 @@ debug; ignore in release).
 |-----------------|-------------------------------------|-------|
 | `Text`          | Label, Button, Checkbox, TextInput, TextArea | For `TextInput`/`TextArea` see the controlled-input rule below. |
 | `Placeholder`   | TextInput                           | |
-| `Checked`       | Checkbox                            | Must not fire `Toggled`. |
-| `Value`         | Slider, ProgressBar                 | Must not fire `ValueChanged`. ProgressBar: see the indeterminate rule below. |
-| `Range`         | Slider, ProgressBar                 | Sent at create; may be re-sent. |
-| `Enabled`       | Button, TextInput, Checkbox, Slider, TextArea, Select | |
-| `FontSize`      | Label, Button, Checkbox, TextInput, TextArea | Logical points. Use the platform's default UI font at that size. |
+| `Checked`       | Checkbox, Switch                    | Must not fire `Toggled`. |
+| `Value`         | Slider, ProgressBar, NumberInput    | Must not fire `ValueChanged`. ProgressBar: see the indeterminate rule below. NumberInput: see the number-input rules below. |
+| `Range`         | Slider, ProgressBar, NumberInput    | Sent at create; may be re-sent. NumberInput: see the number-input rules below. |
+| `Enabled`       | Button, TextInput, Checkbox, Slider, TextArea, Select, Switch, RadioGroup, NumberInput | |
+| `FontSize`      | Label, Button, Checkbox, TextInput, TextArea, RadioGroup, NumberInput | Logical points. Use the platform's default UI font at that size. |
 | `Bold`          | Label                               | |
 | `TextColor`     | Label                               | `None` restores the platform default (important for dark mode). |
 | `Wrap`          | Label                               | Multi-line word wrap within the frame. |
@@ -118,8 +127,9 @@ debug; ignore in release).
 | `Source`        | Image                               | File path; see the image rule below. |
 | `Fit`           | Image                               | See the image rule below. |
 | `Indeterminate` | ProgressBar                         | See the indeterminate rule below. |
-| `Items`         | Select                              | Must not fire `SelectionChanged`; see the select rules below. |
-| `Selected`      | Select                              | Must not fire `SelectionChanged`; see the select rules below. |
+| `Items`         | Select, RadioGroup                  | Must not fire `SelectionChanged`; see the select rules below. |
+| `Selected`      | Select, RadioGroup                  | Must not fire `SelectionChanged`; see the select rules below. |
+| `Step`          | NumberInput                         | Arrow-click increment; `1.0` when never applied. Must not fire `ValueChanged`. |
 
 **Controlled-input rule (TextInput.Text, TextArea.Text):** programmatic
 `SetProp(Text)` must not move the caret or clear the selection when the new
@@ -128,15 +138,40 @@ value **equals** the widget's current native text — in that case do nothing.
 the value genuinely differs (e.g. the app clears the field), replace the
 text; caret-to-end is acceptable.
 
-**Select rules:** applying `Items` replaces the option list and **keeps the
-current selection** when its index is still in range, otherwise clamps it to
-the last item (the first if the list is empty) — silently. Applying
-`Selected` clamps the index to the current item count — silently. Neither
-prop, nor the clamping it causes, ever emits `SelectionChanged`; only a real
-user pick does. The core guarantees that `Items` precedes `Selected` within
-a single `Create`'s props, so the initial selection is applied against the
-initial list. The headless applier (`headless.rs`) is the reference
-implementation of the clamping.
+**Select rules (Select and RadioGroup):** applying `Items` replaces the
+option list and **keeps the current selection** when its index is still in
+range, otherwise clamps it to the last item (the first if the list is
+empty) — silently. Applying `Selected` clamps the index to the current item
+count — silently. Neither prop, nor the clamping it causes, ever emits
+`SelectionChanged`; only a real user pick does. The core guarantees that
+`Items` precedes `Selected` within a single `Create`'s props, so the
+initial selection is applied against the initial list. The headless applier
+(`headless.rs`) is the reference implementation of the clamping. A
+`RadioGroup` inherits these rules **verbatim** — it is one logical widget
+with one `WidgetId`, however many native controls the backend composes it
+from.
+
+**RadioGroup row placement:** laying out the rows inside the frame is
+mechanical, not layout: with `n` items, the row pitch is
+`frame.height / n`; each native control is vertically centered in its row
+and left-aligned. The core's measured height already accounts for the rows
+and inter-row gaps, so the pitch works out to one control per row.
+
+**NumberInput rules:** an arrow click (up/down) changes the value by `Step`,
+clamps it to the range, and emits `ValueChanged`. Typed edits commit on
+**Enter or focus loss**: parse the text; if it parses, clamp to the range
+and emit `ValueChanged`; if it does not parse, revert the display to the
+last committed value and emit **nothing**. Programmatic `Value`/`Range`/
+`Step` application never emits: an applied `Value` is clamped to the range,
+and a newly applied `Range` re-clamps the current value — both silently
+(`headless.rs` is the reference). Display values as plain decimals without
+trailing zeros (`5`, `2.5`).
+
+**Divider rule:** a divider has no props and emits no events. Its
+orientation is inferred from the frame at `SetFrame` time:
+`width >= height` means **horizontal**, else vertical. A later `SetFrame`
+that flips the comparison must update the native orientation (restyling or
+recreating the control is fine).
 
 **Image rule:** `Source` is a file path, absolute or relative to the process
 working directory. A source that fails to load (missing file, undecodable
@@ -152,8 +187,10 @@ show the platform's indeterminate/marquee/pulse animation and **ignore**
 recently applied `Value` again.
 
 **Props that must not echo events:** applying `Checked`, `Value`, `Text`,
-`Items`, or `Selected` programmatically must never emit
+`Items`, `Selected`, `Range`, or `Step` programmatically must never emit
 `Toggled`/`ValueChanged`/`TextChanged`/`SelectionChanged` back to the core.
+This covers every widget the prop applies to — a `Switch`'s `Checked` and a
+`NumberInput`'s `Value` are as silent as a `Checkbox`'s and a `Slider`'s.
 If the platform fires its change notification on programmatic sets (GTK
 does, Win32 EN_CHANGE does), the backend must guard against it (e.g. a
 `suppress_events` flag during batch application).
@@ -166,12 +203,14 @@ does, Win32 EN_CHANGE does), the backend must guard against it (e.g. a
 * `Submitted` — Enter pressed in a text input (in addition to any
   `TextChanged`). Text inputs only: in a text area Enter inserts a newline
   and emits no `Submitted`.
-* `Toggled { value }` — user toggled a checkbox; `value` is the new state.
+* `Toggled { value }` — user toggled a checkbox or flipped a switch;
+  `value` is the new state.
 * `ValueChanged { value }` — user moved a slider (send continuously during
-  drag).
-* `SelectionChanged { index }` — the **user** picked an option in a select.
-  Never emitted for `Items`/`Selected` prop applications or the clamping
-  they cause.
+  drag), or committed a number-input change (arrow click, or a typed edit
+  committed by Enter/focus loss — see the number-input rules).
+* `SelectionChanged { index }` — the **user** picked an option in a select
+  or radio group. Never emitted for `Items`/`Selected` prop applications or
+  the clamping they cause.
 * `WindowResized { width, height }` — content-area size changed, logical
   points. Send on every live-resize tick; the core diffs and relayouts.
 * `WindowCloseRequested` — the user clicked close. Do **not** close the

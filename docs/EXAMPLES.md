@@ -264,13 +264,15 @@ a text input with placeholder, submit counter, and clear button, a text
 area with a live character/line count (Enter inserts a newline — no
 submit), a progress bar mirroring a slider with an "Indeterminate"
 checkbox for the platform's marquee animation, a drop-down with a
-"Picked: …" label, and the same image three times at a non-square frame —
-Contain letterboxed, Cover cropped, Stretch distorted. Resize it — below
-600 pt all seven sections stack; wider, they sit in two rows of three with
-the image strip across the bottom — and note that every control keeps its
-value across the switch. This is also the manual QA app: if a backend
-renders the gallery correctly and every control responds, the backend
-works.
+"Picked: …" label, a form-controls section — a labeled switch that
+`show`-mounts a hint, a radio group driving a size label, and a
+half-step number input, with 1-pt dividers between the three — and the
+same image three times at a non-square frame — Contain letterboxed, Cover
+cropped, Stretch distorted. Resize it — below 600 pt all eight sections
+stack; wider, two rows of three with the form controls beside the image
+strip along the bottom — and note that every control keeps its value
+across the switch. This is also the manual QA app: if a backend renders
+the gallery correctly and every control responds, the backend works.
 
 Worth stealing:
 
@@ -281,9 +283,13 @@ Worth stealing:
   builder, not a `View`, so callers keep chaining `.child(...)` — a cheap
   way to share structure without a component abstraction.
 * **One signal, several widgets**: the progress section's `Slider` and
-  `ProgressBar` share a signal, and the select section's picked-item label
-  indexes the same `FRUITS` array the `Select` was built from — the widgets
-  can never disagree.
+  `ProgressBar` share a signal, and the select and radio sections' labels
+  index the same `FRUITS`/`SIZES` arrays their widgets were built from —
+  the widgets can never disagree.
+* **The settings-row idiom**: `Switch` has no built-in label, so the form
+  section pairs it with a `Text` and a `Spacer` in a `Row` — and gates a
+  hint with `show(...)`, mounting and destroying the subtree rather than
+  hiding it.
 
 ```rust
 Text::dynamic(move || {

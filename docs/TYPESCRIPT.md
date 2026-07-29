@@ -95,19 +95,20 @@ values. Consequences worth knowing:
 Column(...children)   Row(...children)      Scroll(content)
 Text(s | () => s)     Button(s | () => s)
 TextInput()           TextArea()            Checkbox(label)
-Slider(min, max)      ProgressBar()         Select(items | () => items)
-Image(src | () => src)
-Spacer()              FixedSpacer(size)
+Switch()              Slider(min, max)      NumberInput(min, max)
+ProgressBar()         Select(items | () => items)
+RadioGroup(items | () => items)             Image(src | () => src)
+Divider()             Spacer()              FixedSpacer(size)
 Dyn(builder)          Show(cond, view)      List(items, render)
 ```
 
 Every factory returns a chainable builder `V` — layout (`padding`, `gap`,
 `grow`, `align`, …), text styling (`fontSize`, `bold`, `color`, `wrap`,
 `textAlign`), widget props (`placeholder`, `checked`, `value`, `text`,
-`fit`, `range`, `indeterminate`, `selected`, `enabled`, …), and handlers
-(`onClick`, `onInput`, `onSubmit`, `onToggle`, `onChange`, `onSelect`) all
-chain and return `this`. Bare strings anywhere a child is expected become
-`Text`.
+`fit`, `range`, `step`, `indeterminate`, `selected`, `enabled`, …), and
+handlers (`onClick`, `onInput`, `onSubmit`, `onToggle`, `onChange`,
+`onSelect`) all chain and return `this`. Bare strings anywhere a child is
+expected become `Text`.
 
 Two rules that trip up newcomers:
 
@@ -118,10 +119,12 @@ Two rules that trip up newcomers:
   is expected is a type error in TS and breaks view building at runtime.
 * **Two-way binding** is `.bind(sig)` — `TextInput.bind(Signal<string>)`,
   `TextArea.bind(Signal<string>)`, `Checkbox.bind(Signal<boolean>)`,
-  `Slider.bind(Signal<number>)`, `Select.bind(Signal<number>)` (the
-  selected index); any other widget throws a `TypeError`. It composes with
-  `onInput`/`onToggle`/`onChange`/`onSelect` in either call order: the
-  signal is written first, then your handler runs and sees the new value.
+  `Switch.bind(Signal<boolean>)`, `Slider.bind(Signal<number>)`,
+  `NumberInput.bind(Signal<number>)`, `Select.bind(Signal<number>)` and
+  `RadioGroup.bind(Signal<number>)` (the selected index); any other widget
+  throws a `TypeError`. It composes with `onInput`/`onToggle`/`onChange`/
+  `onSelect` in either call order: the signal is written first, then your
+  handler runs and sees the new value.
 
 **Window hooks** — call while building UI (inside the `run` root or a `Dyn`
 builder), keep the handle, and `get()` inside any reactive closure:
@@ -258,7 +261,7 @@ JSON boundary. Rust first:
 | Builders | `Column::new().child(a).child(b)` | `Column(a, b)` — variadic; bare strings become `Text` |
 | Naming | `font_size`, `on_click`, `align_text` | `fontSize`, `onClick`, `textAlign` |
 | Enums | `Align::Center`, `Justify::SpaceBetween`, `Rgba` | `'center'`, `'space-between'`, `'#rrggbb'` |
-| Dynamic content | `Text::new(s)` vs `Text::dynamic(f)` (same for `Button`, `Image`, `Select`) | one overloaded factory: `Text(string \| () => string)`, `Image(string \| () => string)`, `Select(string[] \| () => string[])` |
+| Dynamic content | `Text::new(s)` vs `Text::dynamic(f)` (same for `Button`, `Image`, `Select`, `RadioGroup`) | one overloaded factory: `Text(string \| () => string)`, `Image(string \| () => string)`, `Select(string[] \| () => string[])`, `RadioGroup(string[] \| () => string[])` |
 | Fixed spacer | `Spacer::fixed(8.0)` | `FixedSpacer(8)` |
 | `update` | `count.update(\|c\| *c += 1)` mutates in place | `count.update(c => c + 1)` returns the new value |
 | Signal values | any Rust type, statically typed | JSON-serializable only; round-trip through JSON |

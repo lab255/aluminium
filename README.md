@@ -90,8 +90,9 @@ exactly the affected subtree.
 # Rust examples, on native widgets
 cargo run -p counter-rs      # the classic
 cargo run -p todo-rs         # inputs, lists, memos, empty states
-cargo run -p gallery-rs      # all ten widget kinds — text, inputs, progress,
-                             # drop-down, image fits — + responsive demo (resize it!)
+cargo run -p gallery-rs      # all fourteen widget kinds — text, inputs, toggles,
+                             # progress, pickers, image fits — + responsive demo
+                             # (resize it!)
 cargo run -p calc-rs         # calculator: a state machine behind a button grid
 cargo run -p temperature-rs  # 7GUIs bidirectional converter, no update loops
 cargo run -p colors-rs       # RGB sliders, derived hex, presets via batch()
@@ -149,7 +150,7 @@ the contract's invariants on every batch.
 * [docs/EXAMPLES.md](docs/EXAMPLES.md) — a guided tour of the examples.
 * [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) — the full tour.
 * [docs/BACKEND_CONTRACT.md](docs/BACKEND_CONTRACT.md) — the normative spec a
-  backend implements (a new platform is ~10 widget kinds and an event loop).
+  backend implements (a new platform is ~14 widget kinds and an event loop).
 
 ## Platform support
 
@@ -198,8 +199,9 @@ Aluminium is **v0.1** — young, honest about it, and moving:
 * iOS is a code-complete scaffold, compile-checked in CI for
   `aarch64-apple-ios`; it has never run on a device or simulator. Android
   exists as a design.
-* Recently landed: images, multi-line text areas, progress bars, and
-  drop-down selects — on every backend.
+* Recently landed: images, text areas, progress bars, and selects, then
+  switches, radio groups, spin-box number inputs, and dividers — a
+  fourteen-kind catalog, on every backend.
 * Roadmap: more widgets (menus), keyboard focus control, accessibility
   passthrough, packaged app bundles, published crates and an npm package
   for the TS types.

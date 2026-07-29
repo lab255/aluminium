@@ -11,11 +11,12 @@ via `.into()`, or implicitly when passed to `.child(...)`. Plain strings
 convert too: `From<&str>` and `From<String>` turn a string into a `Text`
 (in TypeScript, bare strings anywhere a child is expected become `Text`).
 
-Only ten widget kinds exist natively: **Label, Button, TextInput, TextArea,
-Checkbox, Slider, ProgressBar, Select, Image, Scroll**. Everything else —
-`Column`, `Row`, `Spacer`, and the container hosting a `Dyn` subtree — is
-*virtual*: it participates in layout but creates no native widget on any
-platform. Native trees stay flat.
+Only fourteen widget kinds exist natively: **Label, Button, TextInput,
+TextArea, Checkbox, Switch, RadioGroup, Slider, NumberInput, ProgressBar,
+Select, Image, Divider, Scroll**. Everything else — `Column`, `Row`,
+`Spacer`, and the container hosting a `Dyn` subtree — is *virtual*: it
+participates in layout but creates no native widget on any platform.
+Native trees stay flat.
 
 The headless backend supports every widget and prop; it is what
 `ALUMINIUM_HEADLESS=1` and `alu run --headless` use, and what the test
@@ -30,28 +31,33 @@ driver `HeadlessUi` operates on.
 | TextInput | `NSTextField` (editable) | `GtkEntry` | `EDIT` (`ES_AUTOHSCROLL`, `WS_BORDER`) | `UITextField` (RoundedRect) |
 | TextArea | `NSTextView` in `NSScrollView` | `GtkTextView` in `GtkScrolledWindow` | `EDIT` (`ES_MULTILINE`, `WS_VSCROLL`) | `UITextView` |
 | Checkbox | `NSButton` (checkbox style) | `GtkCheckButton` | `BUTTON` (`BS_AUTOCHECKBOX`) | composed `UIControl` + `UISwitch` + `UILabel` |
+| Switch | `NSSwitch` | `GtkSwitch` | `BUTTON` (`BS_AUTOCHECKBOX`, empty text) | `UISwitch` |
+| RadioGroup | radio `NSButton`s in a container `NSView` | grouped `GtkCheckButton`s in a `GtkFixed` | owner-managed `BUTTON` (`BS_RADIOBUTTON`) children | vertical `UIButton`s with SF Symbol glyphs |
 | Slider | `NSSlider` (horizontal) | `GtkScale` (horizontal) | `msctls_trackbar32` (`TBS_HORZ`) | `UISlider` |
+| NumberInput | `NSTextField` + `NSStepper` composite | `GtkSpinButton` | `EDIT` + `msctls_updown32` buddy | composed `UITextField` + `UIStepper` |
 | ProgressBar | `NSProgressIndicator` (bar style) | `GtkProgressBar` | `msctls_progress32` | composed `UIProgressView` + `UIActivityIndicatorView` |
 | Select | `NSPopUpButton` | `GtkDropDown` + `GtkStringList` | `COMBOBOX` (`CBS_DROPDOWNLIST`) | pop-up `UIButton` + `UIMenu` |
 | Image | layer-backed `NSView` (`contentsGravity`) | `GtkPicture` | `STATIC` (`SS_BITMAP`, WIC-rendered) | `UIImageView` |
+| Divider | `NSBox` (separator type) | `GtkSeparator` | `STATIC` (`SS_ETCHEDHORZ`/`SS_ETCHEDVERT`) | hairline `UIView` (separator color) |
 | Scroll | `NSScrollView` | `GtkScrolledWindow` | custom class `"AluminiumScroll"` (`WS_VSCROLL`) | `UIScrollView` |
 | Column / Row / Spacer / Dyn host | — | — | — | — |
 
 The last row is the point: virtual containers exist nowhere natively. The
-headless backend supports all ten kinds.
+headless backend supports all fourteen kinds.
 
 ## Static vs reactive props
 
 Reactivity is per-method, not per-widget:
 
 * **Reactive (closure-taking):** `Text::dynamic`, `Button::dynamic`,
-  `Image::dynamic`, `Select::dynamic`, `.enabled(...)`, `.text(...)`,
-  `.checked(...)`, `.value(...)`, `.selected(...)`, `.indeterminate(...)`,
-  and every `.bind(...)`. The closure re-runs when signals it reads change,
-  and the one native widget is patched in place — no rebuild.
+  `Image::dynamic`, `Select::dynamic`, `RadioGroup::dynamic`,
+  `.enabled(...)`, `.text(...)`, `.checked(...)`, `.value(...)`,
+  `.selected(...)`, `.indeterminate(...)`, and every `.bind(...)`. The
+  closure re-runs when signals it reads change, and the one native widget
+  is patched in place — no rebuild.
 * **Static (applied once at creation):** `font_size`, `bold`, `color`,
-  `wrap`, `align_text`, `placeholder`, `fit`, `range`, and all layout/style
-  methods.
+  `wrap`, `align_text`, `placeholder`, `fit`, `range`, `step`, and all
+  layout/style methods.
 
 `enabled` has no static-bool form on any widget — a constant needs a
 closure: `.enabled(|| false)` (TS: `.enabled(() => false)`).
@@ -369,6 +375,53 @@ Quirk: GTK 4 exposes no accessor for a check button's internal label, so
 the backend finds it by walking children to apply font props; a checkbox
 with an empty label silently skips font styling on GTK.
 
+## Switch
+
+```rust
+Switch::new()   // no arguments — and no built-in label
+```
+
+TS: `Switch()`.
+
+| Prop | Reactive? | Notes |
+|---|---|---|
+| `bind(Signal<bool>)` | yes | two-way |
+| `checked(f)` | yes | `Fn() -> bool` |
+| `on_toggle(f)` | — | `Fn(bool)`, new state. TS: `onToggle` |
+| `enabled(f)` | yes | |
+
+Events: `Toggled { value }` → `on_toggle`. As with `Checkbox`,
+programmatic check state never echoes an event.
+
+A switch is a **bare** toggle: no label, no `font_size`, no text at all.
+Where a `Checkbox` carries its own caption, a `Switch` gets one from a
+sibling `Text` — the settings-row idiom:
+
+```rust
+let advanced = signal(false);
+Row::new()
+    .gap(8.0)
+    .align(Align::Center)
+    .child(Text::new("Advanced options"))
+    .child(Spacer::new())
+    .child(Switch::new().bind(advanced))
+```
+
+```ts
+const advanced = signal(false);
+Row(Text('Advanced options'), Spacer(), Switch().bind(advanced))
+  .gap(8).align('center')
+```
+
+Nothing measures a switch; its intrinsic size is a fixed 40×22 on every
+platform. When the native control's own size differs, the backend may
+center it within that frame.
+
+Backends: AppKit `NSSwitch`; GTK `GtkSwitch`; Win32 `BUTTON`
+(`BS_AUTOCHECKBOX` with empty text) — a documented fallback, since Win32
+has no native switch control, so on Windows a switch renders as an
+unlabeled checkbox; iOS `UISwitch`.
+
 ## Slider
 
 ```rust
@@ -404,6 +457,64 @@ span/100, Page = span/10); Win32 `msctls_trackbar32`; iOS `UISlider`.
 
 Quirks: Win32 maps values onto a fixed 0..=1000 tick range, quantizing to
 1000 steps; iOS values round-trip through `c_float`, so f32 precision.
+
+## NumberInput
+
+```rust
+NumberInput::new(min: f64, max: f64)   // a spin box; arrows step by 1.0
+```
+
+TS: `NumberInput(min, max)`.
+
+| Prop | Reactive? | Notes |
+|---|---|---|
+| `step(f64)` | no | arrow-click increment; the default is `1.0`. Fractional steps work everywhere |
+| `bind(Signal<f64>)` | yes | two-way |
+| `value(f)` | yes | `Fn() -> f64`. TS: `value(() => number)` |
+| `on_change(f)` | — | `Fn(f64)`, the committed value, already clamped. TS: `onChange` |
+| `enabled(f)` | yes | |
+| `font_size(f32)` | no | |
+
+Events: `ValueChanged { value }` → `on_change`, for **committed** changes
+only:
+
+* An arrow click steps the value by `step`, clamped to the range, and
+  emits.
+* A typed edit commits on **Enter or focus loss**: text that parses is
+  clamped to the range and emitted; text that doesn't parse reverts the
+  display to the last committed value and emits nothing.
+
+Programmatic changes never emit — an applied value is silently clamped to
+the range, and narrowing the range silently re-clamps the current value.
+The display always shows plain decimals without trailing zeros (`5`,
+`2.5`).
+
+```rust
+let qty = signal(1.0f64);
+NumberInput::new(0.0, 10.0).step(0.5).bind(qty)
+```
+
+```ts
+const qty = signal(1);
+NumberInput(0, 10).step(0.5).bind(qty)
+```
+
+Unconstrained, a number input is 200×28 — `TextInput`'s 180 plus 20 for
+the arrow controls.
+
+Backends: AppKit an `NSTextField` + `NSStepper` composite in a container
+view, kept in sync both ways; GTK `GtkSpinButton`; Win32 `EDIT` with an
+`msctls_updown32` buddy (`UDS_ALIGNRIGHT`, `UDS_ARROWKEYS`); iOS a
+`UITextField` + `UIStepper` composite.
+
+Quirks:
+
+* GTK shows 0 decimal digits when the step is integral and 2 otherwise
+  (`GtkSpinButton` needs a fixed digit count); the other platforms format
+  minimally per the display rule above.
+* Win32 deliberately avoids `UDS_SETBUDDYINT` (integer-only) — the backend
+  handles `UDN_DELTAPOS` and formats the EDIT text itself, so fractional
+  steps work.
 
 ## ProgressBar
 
@@ -510,6 +621,61 @@ Quirks:
   `INVALID_LIST_POSITION`); the first item is selected as soon as items
   arrive.
 
+## RadioGroup
+
+```rust
+RadioGroup::new(items: impl IntoIterator<Item = impl Into<String>>)
+RadioGroup::dynamic(f: impl Fn() -> Vec<String> + 'static)   // reactive list
+```
+
+TS: one overloaded factory — `RadioGroup(['A', 'B'])` or
+`RadioGroup(() => items)`.
+
+| Prop | Reactive? | Notes |
+|---|---|---|
+| `bind(Signal<usize>)` | yes | two-way selected index |
+| `selected(f)` | yes | one-way `Fn() -> usize`; pair with `on_select`. TS: `selected(() => number)` |
+| `on_select(f)` | — | `Fn(usize)`, the picked index. TS: `onSelect` |
+| `enabled(f)` | yes | enables/disables the whole group |
+| `font_size(f32)` | no | |
+
+A vertical stack of mutually exclusive radio buttons that is **one logical
+widget** — one id, one prop set, one event stream — however many native
+controls a backend composes it from. It is a `Select` with every option
+visible: the semantics are identical, including the events and both silent
+clamping rules (see [Select](#select)) — `SelectionChanged { index }` →
+`on_select` fires only for real user picks, a group always has a selection
+(index 0 initially), a new item list keeps an in-range selection and clamps
+an out-of-range one, and an out-of-range selected index clamps to the item
+count.
+
+```rust
+let size = signal(0usize);
+RadioGroup::new(["Small", "Medium", "Large"]).bind(size)
+```
+
+```ts
+const size = signal(0);
+RadioGroup(['Small', 'Medium', 'Large']).bind(size)
+```
+
+Unlike `Select`, a radio group is text-measured: its intrinsic width is
+the widest item plus a 24-pt glyph inset, and its height stacks one row
+per item (item line height plus per-row chrome, rows 8 pt apart). Items
+never wrap. `font_size` works, since the group renders its own item labels
+(another difference from `Select`).
+
+Backends: AppKit radio-style `NSButton`s inside a dedicated plain
+container `NSView` sized to the frame — the backend manages the exclusive
+selection explicitly rather than relying on AppKit's same-superview
+auto-grouping (the shared content view hosts unrelated widgets); GTK
+`GtkCheckButton` rows joined with `set_group` (which is what makes them
+radios in GTK 4) inside a `GtkFixed`; Win32 owner-managed `BS_RADIOBUTTON`
+child HWNDs — not `BS_AUTORADIOBUTTON`, whose `WS_GROUP` tab-order
+grouping is unreliable with interleaved siblings — with the backend
+setting `BM_SETCHECK` states itself; iOS vertical `UIButton`s with SF
+Symbol `circle` / `inset.filled.circle` glyphs and managed selection.
+
 ## Image
 
 ```rust
@@ -569,6 +735,41 @@ Quirks:
   representation for the backing store's scale — Retina assets stay sharp
   without any code.
 
+## Divider
+
+```rust
+Divider::new()   // a thin separator line
+```
+
+TS: `Divider()`.
+
+No props, no events, no arguments — just the shared style methods
+(`margin` is the useful one).
+
+Layout special-cases a divider on its parent stack's axis: 1 pt thick
+along the parent's main axis and stretched across the cross axis. In a
+`Column` it is full-width and 1 pt tall; in a `Row`, 1 pt wide and
+full-height. An explicit `width`/`height`/`align_self` overrides the
+special case.
+
+```rust
+Column::new()
+    .gap(10.0)
+    .child(general_section())
+    .child(Divider::new())
+    .child(advanced_section())
+```
+
+```ts
+Column(generalSection(), Divider(), advancedSection()).gap(10)
+```
+
+Backends infer orientation from the frame (width ≥ height is horizontal)
+and update it if a resize flips the comparison: AppKit `NSBox` with the
+separator box type; GTK `GtkSeparator` (`set_orientation`); Win32 `STATIC`
+with `SS_ETCHEDHORZ`/`SS_ETCHEDVERT`; iOS a hairline `UIView` in the
+platform separator color.
+
 ## Scroll
 
 ```rust
@@ -613,10 +814,14 @@ ignore anything else:
 | TextInput | `Text`, `Placeholder`, `FontSize`, `Enabled` |
 | TextArea | `Text`, `FontSize`, `Enabled` |
 | Checkbox | `Text`, `Checked`, `FontSize`, `Enabled` |
+| Switch | `Checked`, `Enabled` |
+| RadioGroup | `Items`, `Selected`, `Enabled`, `FontSize` |
 | Slider | `Value`, `Range`, `Enabled` |
+| NumberInput | `Value`, `Range`, `Step`, `Enabled`, `FontSize` |
 | ProgressBar | `Value`, `Range`, `Indeterminate` |
 | Select | `Items`, `Selected`, `Enabled` |
 | Image | `Source`, `Fit` |
+| Divider | none |
 | Scroll | none |
 
 `Bold`/`TextColor`/`Wrap`/`Align` are Label-only, matching the builder API

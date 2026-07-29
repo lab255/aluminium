@@ -42,8 +42,8 @@ pub use responsive::{use_breakpoint, use_window_size, Breakpoint};
 pub use runtime::UiCore;
 pub use style::{Align, Dim, Edges, Justify, Style};
 pub use view::{
-    list, show, Button, Checkbox, Column, Dyn, Image, ProgressBar, Row, Scroll, Select, Slider,
-    Spacer, Text, TextArea, TextInput, View,
+    list, show, Button, Checkbox, Column, Divider, Dyn, Image, NumberInput, ProgressBar,
+    RadioGroup, Row, Scroll, Select, Slider, Spacer, Switch, Text, TextArea, TextInput, View,
 };
 
 /// Everything an app typically needs.
@@ -54,7 +54,7 @@ pub mod prelude {
     pub use crate::responsive::{use_breakpoint, use_window_size, Breakpoint};
     pub use crate::style::{Align, Dim, Edges, Justify, Style};
     pub use crate::view::{
-        list, show, Button, Checkbox, Column, Dyn, Image, ProgressBar, Row, Scroll, Select,
-        Slider, Spacer, Text, TextArea, TextInput, View,
+        list, show, Button, Checkbox, Column, Divider, Dyn, Image, NumberInput, ProgressBar,
+        RadioGroup, Row, Scroll, Select, Slider, Spacer, Switch, Text, TextArea, TextInput, View,
     };
 }

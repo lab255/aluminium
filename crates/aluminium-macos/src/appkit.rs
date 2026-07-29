@@ -26,12 +26,13 @@ use objc2::{
 };
 use objc2_app_kit::{
     NSApplication, NSApplicationActivationPolicy, NSApplicationDelegate,
-    NSApplicationTerminateReply, NSAutoresizingMaskOptions, NSBackingStoreType, NSButton, NSColor,
-    NSControl, NSControlStateValueOff, NSControlStateValueOn, NSControlTextEditingDelegate,
-    NSEvent, NSEventModifierFlags, NSEventType, NSImage, NSLineBreakMode, NSMenu, NSMenuItem,
-    NSPopUpButton, NSProgressIndicator, NSProgressIndicatorStyle, NSScrollView, NSSlider,
-    NSTextAlignment, NSTextDelegate, NSTextField, NSTextFieldDelegate, NSTextView,
-    NSTextViewDelegate, NSView, NSWindow, NSWindowDelegate, NSWindowStyleMask,
+    NSApplicationTerminateReply, NSAutoresizingMaskOptions, NSBackingStoreType, NSBox, NSBoxType,
+    NSButton, NSColor, NSControl, NSControlStateValueOff, NSControlStateValueOn,
+    NSControlTextEditingDelegate, NSEvent, NSEventModifierFlags, NSEventType, NSImage,
+    NSLineBreakMode, NSMenu, NSMenuItem, NSPopUpButton, NSProgressIndicator,
+    NSProgressIndicatorStyle, NSScrollView, NSSlider, NSStepper, NSSwitch, NSTextAlignment,
+    NSTextDelegate, NSTextField, NSTextFieldDelegate, NSTextView, NSTextViewDelegate,
+    NSTitlePosition, NSView, NSWindow, NSWindowDelegate, NSWindowStyleMask,
 };
 use objc2_foundation::{
     ns_string, NSNotification, NSObject, NSObjectProtocol, NSPoint, NSProcessInfo, NSRect, NSSize,
@@ -145,6 +146,35 @@ enum NativeWidget {
     Image(Retained<NSView>),
     ProgressBar(Retained<NSProgressIndicator>),
     Select(Retained<NSPopUpButton>),
+    Switch(Retained<NSSwitch>),
+    RadioGroup {
+        /// Dedicated per-group container sized to the frame; the rows are
+        /// placed inside it mechanically (see [`layout_radio_rows`]).
+        container: Retained<FlippedView>,
+        /// One radio-style `NSButton` per item, rebuilt by `Prop::Items`.
+        buttons: Vec<Retained<NSButton>>,
+        /// Owner-managed selection: the group always has one, per the
+        /// contract, and AppKit's same-superview auto-grouping is not
+        /// relied on.
+        selected: usize,
+        /// Carries `Prop::Enabled` onto rows a later `Items` creates.
+        enabled: bool,
+        /// Target for the rows' `aluRadio:` action; rows are created at
+        /// `Items` time, long after `create_widget`'s delegate borrow ends.
+        target: Retained<AluDelegate>,
+    },
+    NumberInput {
+        /// Frame target holding the field + stepper composite.
+        container: Retained<FlippedView>,
+        /// The editable half; commits arrive via `controlTextDidEndEditing:`.
+        field: Retained<NSTextField>,
+        /// The arrow half; steps and clamps natively, sends `aluStep:`.
+        stepper: Retained<NSStepper>,
+        /// Last committed value: the revert target for unparsable edits and
+        /// the dedupe reference for no-op commits.
+        value: f64,
+    },
+    Divider(Retained<NSBox>),
 }
 
 struct WidgetEntry {
@@ -315,7 +345,12 @@ impl Shared {
                     .get(&id)
                     .map(|entry| entry.view().retain());
                 match view {
-                    Some(view) => view.setFrame(ns_rect(frame)),
+                    Some(view) => {
+                        view.setFrame(ns_rect(frame));
+                        // Composite widgets place their internal children
+                        // per frame (mechanical placement, not layout).
+                        self.place_children(id);
+                    }
                     None => violation(format_args!("SetFrame for unknown widget {id}")),
                 }
             }
@@ -587,6 +622,73 @@ impl Shared {
                 }
                 NativeWidget::Select(popup)
             }
+            WidgetKind::Switch => {
+                let switch = NSSwitch::new(mtm);
+                // SAFETY: same selector contract as for buttons.
+                unsafe {
+                    switch.setTarget(Some(target));
+                    switch.setAction(action);
+                }
+                NativeWidget::Switch(switch)
+            }
+            WidgetKind::RadioGroup => {
+                // A dedicated per-group container: the window's shared
+                // content view hosts unrelated widgets, so AppKit's
+                // same-superview + same-action auto-grouping cannot be
+                // relied on there. The rows live in their own plain view
+                // and selection is managed explicitly (see `aluRadio:`).
+                // Rows themselves are created when `Prop::Items` lands.
+                NativeWidget::RadioGroup {
+                    container: FlippedView::new(mtm),
+                    buttons: Vec::new(),
+                    selected: 0,
+                    enabled: true,
+                    target: delegate.clone(),
+                }
+            }
+            WidgetKind::NumberInput => {
+                // The canonical AppKit pairing: an editable text field plus
+                // an `NSStepper`, kept in sync through the committed value.
+                let container = FlippedView::new(mtm);
+                let field = NSTextField::textFieldWithString(ns_string!("0"), mtm);
+                // Commits arrive through `controlTextDidEndEditing:` (Enter
+                // and focus loss both end editing), so the field needs the
+                // delegate but no target/action of its own.
+                // SAFETY: `AluDelegate` conforms to `NSTextFieldDelegate`.
+                unsafe { field.setDelegate(Some(ProtocolObject::from_ref(&*delegate))) };
+                // As for `TextInput`: end-of-editing must not fire an action.
+                if let Some(cell) = field.cell() {
+                    cell.setSendsActionOnEndEditing(false);
+                }
+                let stepper = NSStepper::new(mtm);
+                // A spin box saturates at the range bounds; it never wraps.
+                stepper.setValueWraps(false);
+                stepper.setAutorepeat(true);
+                stepper.setIncrement(1.0);
+                // SAFETY: `aluStep:` is defined on `AluDelegate` (the
+                // target), taking a single object argument.
+                unsafe {
+                    stepper.setTarget(Some(target));
+                    stepper.setAction(Some(sel!(aluStep:)));
+                }
+                container.addSubview(&field);
+                container.addSubview(&stepper);
+                NativeWidget::NumberInput {
+                    container,
+                    field,
+                    stepper,
+                    value: 0.0,
+                }
+            }
+            WidgetKind::Divider => {
+                // A separator-type `NSBox` draws itself horizontal or
+                // vertical from its own frame aspect, so `SetFrame` alone
+                // handles orientation — including a later flip.
+                let separator = NSBox::new(mtm);
+                separator.setBoxType(NSBoxType::Separator);
+                separator.setTitlePosition(NSTitlePosition::NoTitle);
+                NativeWidget::Divider(separator)
+            }
         };
 
         let mut entry = WidgetEntry {
@@ -648,7 +750,7 @@ impl Shared {
 
         let mut st = self.state.borrow_mut();
         // Register widgets that emit events for pointer-based dispatch.
-        if let Some(source) = entry.event_source() {
+        for source in entry.event_sources() {
             st.widget_by_ptr
                 .insert(source as *const NSView as *const () as usize, id);
         }
@@ -667,7 +769,7 @@ impl Shared {
                 violation(format_args!("Destroy for unknown widget {id}"));
                 return;
             };
-            if let Some(source) = entry.event_source() {
+            for source in entry.event_sources() {
                 st.widget_by_ptr
                     .remove(&(source as *const NSView as *const () as usize));
             }
@@ -677,6 +779,7 @@ impl Shared {
             // Detach the delegate so no callbacks arrive for a dead id.
             // SAFETY: clearing the delegate is always valid.
             NativeWidget::TextInput(field) => unsafe { field.setDelegate(None) },
+            NativeWidget::NumberInput { field, .. } => unsafe { field.setDelegate(None) },
             NativeWidget::TextArea { text, .. } => text.setDelegate(None),
             _ => {}
         }
@@ -703,6 +806,76 @@ impl Shared {
         entry.window.setDelegate(None);
         entry.window.orderOut(None);
         entry.window.close();
+    }
+
+    /// Re-place the internal children of a composite widget after its frame
+    /// changes. Placement is mechanical per the contract, not layout: a
+    /// radio group splits its frame into equal-pitch rows; a number input
+    /// puts the stepper at the trailing edge and gives the field the rest.
+    /// No-op for every other widget.
+    fn place_children(self: &Rc<Self>, id: WidgetId) {
+        enum Composite {
+            Radio(Retained<FlippedView>, Vec<Retained<NSButton>>),
+            Number(
+                Retained<FlippedView>,
+                Retained<NSTextField>,
+                Retained<NSStepper>,
+            ),
+        }
+        // Handles are cloned out under a short borrow; the AppKit frame
+        // work happens after it is released (see `apply_mutation`).
+        let composite = {
+            let st = self.state.borrow();
+            match st.widgets.get(&id).map(|entry| &entry.widget) {
+                Some(NativeWidget::RadioGroup {
+                    container, buttons, ..
+                }) => Some(Composite::Radio(container.clone(), buttons.clone())),
+                Some(NativeWidget::NumberInput {
+                    container,
+                    field,
+                    stepper,
+                    ..
+                }) => Some(Composite::Number(
+                    container.clone(),
+                    field.clone(),
+                    stepper.clone(),
+                )),
+                _ => None,
+            }
+        };
+        match composite {
+            Some(Composite::Radio(container, buttons)) => layout_radio_rows(&container, &buttons),
+            Some(Composite::Number(container, field, stepper)) => {
+                layout_number_halves(&container, &field, &stepper);
+            }
+            None => {}
+        }
+    }
+
+    /// Record a committed `NumberInput` value and reflect it natively: the
+    /// stepper tracks it (so the next arrow click steps from it) and the
+    /// field displays its canonical form. Emits nothing itself — callers
+    /// decide whether the commit warrants a `ValueChanged`.
+    fn set_committed_number(self: &Rc<Self>, id: WidgetId, value: f64) {
+        let halves = {
+            let mut st = self.state.borrow_mut();
+            match st.widgets.get_mut(&id).map(|entry| &mut entry.widget) {
+                Some(NativeWidget::NumberInput {
+                    field,
+                    stepper,
+                    value: stored,
+                    ..
+                }) => {
+                    *stored = value;
+                    Some((field.clone(), stepper.clone()))
+                }
+                _ => None,
+            }
+        };
+        if let Some((field, stepper)) = halves {
+            stepper.setDoubleValue(value);
+            field.setStringValue(&NSString::from_str(&number_text(value)));
+        }
     }
 
     /// Exit `NSApplication::run` cleanly: `stop:` takes effect only after an
@@ -761,6 +934,54 @@ fn gravity_for(fit: ImageFit) -> &'static NSString {
     }
 }
 
+/// Gap between a number input's field and its stepper, in points.
+const NUMBER_STEPPER_GAP: f64 = 4.0;
+
+/// A committed number as the field displays it: plain decimal without
+/// trailing zeros (`5`, `2.5`), per the contract. Rust's `f64` `Display` is
+/// shortest-round-trip and never uses exponent notation, which is exactly
+/// that format.
+fn number_text(value: f64) -> String {
+    format!("{value}")
+}
+
+/// Place a radio group's rows: pitch = frame height / row count, each
+/// button at its natural size, vertically centered in its row and
+/// left-aligned. The core's measured height accounts for the rows and
+/// gaps, so the pitch works out to one control per row.
+fn layout_radio_rows(container: &NSView, buttons: &[Retained<NSButton>]) {
+    if buttons.is_empty() {
+        return;
+    }
+    let pitch = container.bounds().size.height / buttons.len() as f64;
+    for (i, button) in buttons.iter().enumerate() {
+        button.sizeToFit();
+        let height = button.frame().size.height;
+        // The container is flipped, so row `i` spans y = i * pitch down.
+        button.setFrameOrigin(NSPoint::new(0.0, pitch * i as f64 + (pitch - height) / 2.0));
+    }
+}
+
+/// Place a number input's halves: the stepper at its natural size on the
+/// trailing edge, vertically centered; the field fills the remainder.
+fn layout_number_halves(container: &NSView, field: &NSTextField, stepper: &NSStepper) {
+    let bounds = container.bounds().size;
+    stepper.sizeToFit();
+    let stepper_size = stepper.frame().size;
+    let field_width = (bounds.width - stepper_size.width - NUMBER_STEPPER_GAP).max(0.0);
+    field.setFrame(NSRect::new(
+        NSPoint::new(0.0, 0.0),
+        NSSize::new(field_width, bounds.height),
+    ));
+    stepper.setFrame(NSRect::new(
+        NSPoint::new(
+            field_width + NUMBER_STEPPER_GAP,
+            (bounds.height - stepper_size.height) / 2.0,
+        ),
+        stepper_size,
+    ));
+}
+
 impl WidgetEntry {
     /// The outermost view for this widget (frame target, superview child).
     fn view(&self) -> &NSView {
@@ -772,35 +993,61 @@ impl WidgetEntry {
             NativeWidget::Image(view) => view,
             NativeWidget::ProgressBar(bar) => bar,
             NativeWidget::Select(popup) => popup,
+            NativeWidget::Switch(switch) => switch,
+            NativeWidget::RadioGroup { container, .. }
+            | NativeWidget::NumberInput { container, .. } => container,
+            NativeWidget::Divider(separator) => separator,
         }
     }
 
-    /// The widget as an `NSControl`, when it is one.
+    /// The widget as an `NSControl`, when it is one. Composites return
+    /// `None` — their `Enabled` and font handling address each half
+    /// explicitly.
     fn control(&self) -> Option<&NSControl> {
         match &self.widget {
             NativeWidget::Label(field) | NativeWidget::TextInput(field) => Some(field),
             NativeWidget::Button(button) | NativeWidget::Checkbox(button) => Some(button),
             NativeWidget::Slider(slider) => Some(slider),
             NativeWidget::Select(popup) => Some(popup),
+            NativeWidget::Switch(switch) => Some(switch),
             NativeWidget::Scroll { .. }
             | NativeWidget::TextArea { .. }
             | NativeWidget::Image(_)
-            | NativeWidget::ProgressBar(_) => None,
+            | NativeWidget::ProgressBar(_)
+            | NativeWidget::RadioGroup { .. }
+            | NativeWidget::NumberInput { .. }
+            | NativeWidget::Divider(_) => None,
         }
     }
 
-    /// The view whose pointer identifies this widget in callbacks: the
+    /// The views whose pointers identify this widget in callbacks: the
     /// control itself for target/action senders and text-field
-    /// notifications, or the text area's inner text view for
-    /// `textDidChange:` (the notification object is the document view, not
-    /// the enclosing scroll view). `None` for widgets that emit no events.
-    fn event_source(&self) -> Option<&NSView> {
+    /// notifications, the text area's inner text view for `textDidChange:`
+    /// (the notification object is the document view, not the enclosing
+    /// scroll view), the radio group's container (row buttons come and go
+    /// with `Items`, so `aluRadio:` resolves the sender through its
+    /// superview instead), and both halves of the number composite (the
+    /// stepper sends `aluStep:`; the field posts end-editing
+    /// notifications). Empty for widgets that emit no events.
+    fn event_sources(&self) -> Vec<&NSView> {
         match &self.widget {
-            NativeWidget::TextArea { text, .. } => Some(text),
+            NativeWidget::TextArea { text, .. } => vec![text.as_ref()],
+            NativeWidget::RadioGroup { container, .. } => {
+                let container: &NSView = container;
+                vec![container]
+            }
+            NativeWidget::NumberInput { field, stepper, .. } => {
+                vec![field.as_ref(), stepper.as_ref()]
+            }
             NativeWidget::Scroll { .. }
             | NativeWidget::Image(_)
-            | NativeWidget::ProgressBar(_) => None,
-            _ => self.control().map(|control| control.as_ref()),
+            | NativeWidget::ProgressBar(_)
+            | NativeWidget::Divider(_) => Vec::new(),
+            _ => self
+                .control()
+                .map(|control| control.as_ref())
+                .into_iter()
+                .collect(),
         }
     }
 }
@@ -831,17 +1078,20 @@ fn apply_prop(entry: &mut WidgetEntry, prop: Prop) {
             }
         }
         Prop::Checked(checked) => {
-            if let NativeWidget::Checkbox(button) = &entry.widget {
+            let state = if checked {
+                NSControlStateValueOn
+            } else {
+                NSControlStateValueOff
+            };
+            match &entry.widget {
                 // AppKit does not fire the action for programmatic setState,
-                // so this cannot echo a `Toggled` event.
-                button.setState(if checked {
-                    NSControlStateValueOn
-                } else {
-                    NSControlStateValueOff
-                });
+                // so neither of these can echo a `Toggled` event.
+                NativeWidget::Checkbox(button) => button.setState(state),
+                NativeWidget::Switch(switch) => switch.setState(state),
+                _ => {}
             }
         }
-        Prop::Value(value) => match &entry.widget {
+        Prop::Value(value) => match &mut entry.widget {
             NativeWidget::Slider(slider) => {
                 // Programmatic setDoubleValue does not fire the action.
                 slider.setDoubleValue(value);
@@ -852,9 +1102,27 @@ fn apply_prop(entry: &mut WidgetEntry, prop: Prop) {
                 // no shadow copy of the latest value is needed.
                 bar.setDoubleValue(value);
             }
+            NativeWidget::NumberInput {
+                field,
+                stepper,
+                value: stored,
+                ..
+            } => {
+                // Clamped to the range on application, silently, per the
+                // contract (`headless.rs` is the reference).
+                let clamped = value.clamp(stepper.minValue(), stepper.maxValue());
+                *stored = clamped;
+                stepper.setDoubleValue(clamped);
+                let text = number_text(clamped);
+                // Controlled-input rule, as for `TextInput`: rewriting an
+                // equal value would reset the caret mid-edit.
+                if field.stringValue().to_string() != text {
+                    field.setStringValue(&NSString::from_str(&text));
+                }
+            }
             _ => {}
         },
-        Prop::Range { min, max } => match &entry.widget {
+        Prop::Range { min, max } => match &mut entry.widget {
             NativeWidget::Slider(slider) => {
                 slider.setMinValue(min);
                 slider.setMaxValue(max);
@@ -863,12 +1131,46 @@ fn apply_prop(entry: &mut WidgetEntry, prop: Prop) {
                 bar.setMinValue(min);
                 bar.setMaxValue(max);
             }
+            NativeWidget::NumberInput {
+                field,
+                stepper,
+                value: stored,
+                ..
+            } => {
+                stepper.setMinValue(min);
+                stepper.setMaxValue(max);
+                // A newly applied range re-clamps the committed value —
+                // silently, per the contract.
+                let clamped = stored.clamp(min, max);
+                *stored = clamped;
+                stepper.setDoubleValue(clamped);
+                let text = number_text(clamped);
+                if field.stringValue().to_string() != text {
+                    field.setStringValue(&NSString::from_str(&text));
+                }
+            }
             _ => {}
         },
-        Prop::Enabled(enabled) => match &entry.widget {
+        Prop::Enabled(enabled) => match &mut entry.widget {
             // A text view is not a control: enabling maps to editability,
             // and the text stays selectable/copyable either way.
             NativeWidget::TextArea { text, .. } => text.setEditable(enabled),
+            // Composites forward to every interactive half; the stored
+            // flag carries the state onto rows a later `Items` creates.
+            NativeWidget::RadioGroup {
+                buttons,
+                enabled: stored,
+                ..
+            } => {
+                *stored = enabled;
+                for button in buttons.iter() {
+                    button.setEnabled(enabled);
+                }
+            }
+            NativeWidget::NumberInput { field, stepper, .. } => {
+                field.setEnabled(enabled);
+                stepper.setEnabled(enabled);
+            }
             _ => {
                 if let Some(control) = entry.control() {
                     control.setEnabled(enabled);
@@ -962,44 +1264,92 @@ fn apply_prop(entry: &mut WidgetEntry, prop: Prop) {
             }
         }
         Prop::Items(items) => {
-            if let NativeWidget::Select(popup) = &entry.widget {
-                // Keep the selection when its index survives the new list,
-                // else clamp to the last item (none while the list is
-                // empty) — silently: neither the menu edits nor
-                // `selectItemAtIndex:` fire the popup's action.
-                let previous = popup.indexOfSelectedItem();
-                popup.removeAllItems();
-                if let Some(menu) = popup.menu() {
+            let (font_size, bold) = (entry.font_size, entry.bold);
+            match &mut entry.widget {
+                NativeWidget::Select(popup) => {
+                    // Keep the selection when its index survives the new
+                    // list, else clamp to the last item (none while the
+                    // list is empty) — silently: neither the menu edits nor
+                    // `selectItemAtIndex:` fire the popup's action.
+                    let previous = popup.indexOfSelectedItem();
+                    popup.removeAllItems();
+                    if let Some(menu) = popup.menu() {
+                        for title in &items {
+                            // Appended as plain menu items rather than via
+                            // `addItemWithTitle:`, which silently removes an
+                            // existing item with an equal title and would
+                            // corrupt the indices of duplicate entries.
+                            // SAFETY: a nil action is valid; picks are
+                            // reported through the control's target/action
+                            // instead.
+                            let item = unsafe {
+                                NSMenuItem::initWithTitle_action_keyEquivalent(
+                                    NSMenuItem::alloc(popup.mtm()),
+                                    &NSString::from_str(title),
+                                    None,
+                                    ns_string!(""),
+                                )
+                            };
+                            menu.addItem(&item);
+                        }
+                    }
+                    let count = popup.numberOfItems();
+                    // `selectItemAtIndex:` treats -1 as "no selection".
+                    let index = if count == 0 {
+                        -1
+                    } else {
+                        previous.clamp(0, count - 1)
+                    };
+                    popup.selectItemAtIndex(index);
+                }
+                NativeWidget::RadioGroup {
+                    container,
+                    buttons,
+                    selected,
+                    enabled,
+                    target,
+                } => {
+                    // Rebuild the rows under the same keep-or-clamp rule as
+                    // `Select`, applied to the owner-managed selection. The
+                    // whole rebuild is silent: programmatic `setState` never
+                    // fires an action.
+                    for button in buttons.drain(..) {
+                        button.removeFromSuperview();
+                    }
+                    let mtm = container.mtm();
+                    let target: &AnyObject = target;
+                    let font = system_font(font_size, bold);
                     for title in &items {
-                        // Appended as plain menu items rather than via
-                        // `addItemWithTitle:`, which silently removes an
-                        // existing item with an equal title and would
-                        // corrupt the indices of duplicate entries.
-                        // SAFETY: a nil action is valid; picks are reported
-                        // through the control's target/action instead.
-                        let item = unsafe {
-                            NSMenuItem::initWithTitle_action_keyEquivalent(
-                                NSMenuItem::alloc(popup.mtm()),
+                        // SAFETY: `aluRadio:` is defined on `AluDelegate`
+                        // (the target), taking a single object argument.
+                        let button = unsafe {
+                            NSButton::radioButtonWithTitle_target_action(
                                 &NSString::from_str(title),
-                                None,
-                                ns_string!(""),
+                                Some(target),
+                                Some(sel!(aluRadio:)),
+                                mtm,
                             )
                         };
-                        menu.addItem(&item);
+                        button.setFont(Some(&font));
+                        button.setEnabled(*enabled);
+                        container.addSubview(&button);
+                        buttons.push(button);
                     }
+                    *selected = (*selected).min(items.len().saturating_sub(1));
+                    for (i, button) in buttons.iter().enumerate() {
+                        button.setState(if i == *selected {
+                            NSControlStateValueOn
+                        } else {
+                            NSControlStateValueOff
+                        });
+                    }
+                    layout_radio_rows(container, buttons);
                 }
-                let count = popup.numberOfItems();
-                // `selectItemAtIndex:` treats -1 as "no selection".
-                let index = if count == 0 {
-                    -1
-                } else {
-                    previous.clamp(0, count - 1)
-                };
-                popup.selectItemAtIndex(index);
+                _ => {}
             }
         }
-        Prop::Selected(index) => {
-            if let NativeWidget::Select(popup) = &entry.widget {
+        Prop::Selected(index) => match &mut entry.widget {
+            NativeWidget::Select(popup) => {
                 let count = popup.numberOfItems();
                 if count > 0 {
                     // Clamped silently, per the contract; the core orders
@@ -1008,6 +1358,27 @@ fn apply_prop(entry: &mut WidgetEntry, prop: Prop) {
                     // negative under a plain cast and deselect instead.
                     popup.selectItemAtIndex(index.min((count - 1) as usize) as isize);
                 }
+            }
+            NativeWidget::RadioGroup {
+                buttons, selected, ..
+            } => {
+                // Same silent clamp against the owner-managed selection;
+                // an empty group records index 0, as the reference does.
+                *selected = index.min(buttons.len().saturating_sub(1));
+                for (i, button) in buttons.iter().enumerate() {
+                    button.setState(if i == *selected {
+                        NSControlStateValueOn
+                    } else {
+                        NSControlStateValueOff
+                    });
+                }
+            }
+            _ => {}
+        },
+        Prop::Step(step) => {
+            if let NativeWidget::NumberInput { stepper, .. } = &entry.widget {
+                // The stepper owns the increment; changing it never emits.
+                stepper.setIncrement(step);
             }
         }
     }
@@ -1018,7 +1389,12 @@ fn apply_prop(entry: &mut WidgetEntry, prop: Prop) {
 fn update_font(entry: &WidgetEntry) {
     if matches!(
         entry.kind,
-        WidgetKind::Slider | WidgetKind::Scroll | WidgetKind::Image | WidgetKind::ProgressBar
+        WidgetKind::Slider
+            | WidgetKind::Scroll
+            | WidgetKind::Image
+            | WidgetKind::ProgressBar
+            | WidgetKind::Switch
+            | WidgetKind::Divider
     ) {
         return;
     }
@@ -1026,6 +1402,25 @@ fn update_font(entry: &WidgetEntry) {
     if let NativeWidget::TextArea { text, .. } = &entry.widget {
         text.setFont(Some(&system_font(entry.font_size, entry.bold)));
         return;
+    }
+    // Composites push the font to their text-bearing halves; a radio
+    // group's rows change size with it, so they are re-placed too.
+    match &entry.widget {
+        NativeWidget::RadioGroup {
+            container, buttons, ..
+        } => {
+            let font = system_font(entry.font_size, entry.bold);
+            for button in buttons {
+                button.setFont(Some(&font));
+            }
+            layout_radio_rows(container, buttons);
+            return;
+        }
+        NativeWidget::NumberInput { field, .. } => {
+            field.setFont(Some(&system_font(entry.font_size, entry.bold)));
+            return;
+        }
+        _ => {}
     }
     if let Some(control) = entry.control() {
         control.setFont(Some(&system_font(entry.font_size, entry.bold)));
@@ -1156,6 +1551,10 @@ define_class!(
                         id,
                         value: button.state() == NSControlStateValueOn,
                     },
+                    NativeWidget::Switch(switch) => Event::Toggled {
+                        id,
+                        value: switch.state() == NSControlStateValueOn,
+                    },
                     NativeWidget::Slider(slider) => Event::ValueChanged {
                         id,
                         value: slider.doubleValue(),
@@ -1176,6 +1575,108 @@ define_class!(
                 }
             };
             shared.dispatch(event);
+        }
+
+        // A row click in a radio group. Row buttons come and go with
+        // `Items`, so they are never in `widget_by_ptr`; the sender is
+        // resolved through its superview — the group's dedicated
+        // container, which is registered.
+        // SAFETY: signature matches a standard `-(void)action:(id)sender`.
+        #[unsafe(method(aluRadio:))]
+        fn alu_radio(&self, sender: &AnyObject) {
+            let Some(shared) = self.ivars().shared.upgrade() else {
+                return;
+            };
+            // SAFETY: every `aluRadio:` sender is a radio `NSButton`, hence
+            // an `NSView`; `superview` returns `NSView *` or nil.
+            let superview: Option<Retained<NSView>> = unsafe { msg_send![sender, superview] };
+            let Some(superview) = superview else {
+                return;
+            };
+            let picked = {
+                let st = shared.state.borrow();
+                if st.applying {
+                    return;
+                }
+                let ptr = Retained::as_ptr(&superview) as usize;
+                let Some(&id) = st.widget_by_ptr.get(&ptr) else {
+                    return;
+                };
+                let Some(WidgetEntry {
+                    widget: NativeWidget::RadioGroup { buttons, .. },
+                    ..
+                }) = st.widgets.get(&id)
+                else {
+                    return;
+                };
+                let sender_ptr = sender as *const AnyObject as usize;
+                let Some(index) = buttons
+                    .iter()
+                    .position(|button| Retained::as_ptr(button) as usize == sender_ptr)
+                else {
+                    return;
+                };
+                (id, index, buttons.clone())
+            };
+            let (id, index, buttons) = picked;
+            // Owner-managed selection: record and reflect the pick
+            // explicitly rather than relying on AppKit's same-superview
+            // auto-grouping. Programmatic `setState` fires no actions.
+            {
+                let mut st = shared.state.borrow_mut();
+                if let Some(WidgetEntry {
+                    widget: NativeWidget::RadioGroup { selected, .. },
+                    ..
+                }) = st.widgets.get_mut(&id)
+                {
+                    *selected = index;
+                }
+            }
+            for (i, button) in buttons.iter().enumerate() {
+                button.setState(if i == index {
+                    NSControlStateValueOn
+                } else {
+                    NSControlStateValueOff
+                });
+            }
+            shared.dispatch(Event::SelectionChanged { id, index });
+        }
+
+        // An arrow click on a number input's stepper. AppKit has already
+        // stepped `doubleValue` by the increment and clamped it to the
+        // range; commit and emit it — unless the value was already at the
+        // bound, in which case nothing changed and nothing is emitted.
+        // SAFETY: signature matches a standard `-(void)action:(id)sender`.
+        #[unsafe(method(aluStep:))]
+        fn alu_step(&self, sender: &AnyObject) {
+            let Some(shared) = self.ivars().shared.upgrade() else {
+                return;
+            };
+            let stepped = {
+                let st = shared.state.borrow();
+                if st.applying {
+                    return;
+                }
+                let ptr = sender as *const AnyObject as usize;
+                let Some(&id) = st.widget_by_ptr.get(&ptr) else {
+                    return;
+                };
+                let Some(WidgetEntry {
+                    widget: NativeWidget::NumberInput { stepper, value, .. },
+                    ..
+                }) = st.widgets.get(&id)
+                else {
+                    return;
+                };
+                let new = stepper.doubleValue();
+                if new == *value {
+                    return;
+                }
+                (id, new)
+            };
+            let (id, value) = stepped;
+            shared.set_committed_number(id, value);
+            shared.dispatch(Event::ValueChanged { id, value });
         }
 
         // Quit menu item: ask the core to close every window; it responds
@@ -1228,6 +1729,63 @@ define_class!(
                 }
             };
             shared.dispatch(event);
+        }
+
+        // A number input's typed-edit commit: Enter and focus loss both
+        // end the field's editing session and land here. Parseable text is
+        // clamped to the range and emitted; unparsable text reverts the
+        // display to the last committed value and emits nothing. A commit
+        // that lands on the current value (out-of-range typing clamping
+        // back to it, or a blur with no real edit) only normalizes the
+        // display — an unchanged value is not a change. `TextInput` fields
+        // also end editing through here; they fall through the widget
+        // match, keeping `Submitted` (their action) the only Enter signal.
+        // SAFETY: the signature matches the protocol method.
+        #[unsafe(method(controlTextDidEndEditing:))]
+        fn control_text_did_end_editing(&self, notification: &NSNotification) {
+            let Some(shared) = self.ivars().shared.upgrade() else {
+                return;
+            };
+            let Some(object) = notification.object() else {
+                return;
+            };
+            let committed = {
+                let st = shared.state.borrow();
+                if st.applying {
+                    return;
+                }
+                let ptr = Retained::as_ptr(&object) as usize;
+                let Some(&id) = st.widget_by_ptr.get(&ptr) else {
+                    return;
+                };
+                let Some(WidgetEntry {
+                    widget:
+                        NativeWidget::NumberInput {
+                            field,
+                            stepper,
+                            value,
+                            ..
+                        },
+                    ..
+                }) = st.widgets.get(&id)
+                else {
+                    return;
+                };
+                match field.stringValue().to_string().trim().parse::<f64>() {
+                    // Finite only: "inf" and "NaN" parse as `f64` but are
+                    // not numbers a spin box can hold.
+                    Ok(typed) if typed.is_finite() => {
+                        let new = typed.clamp(stepper.minValue(), stepper.maxValue());
+                        (id, new, new != *value)
+                    }
+                    _ => (id, *value, false), // revert, silently
+                }
+            };
+            let (id, value, emit) = committed;
+            shared.set_committed_number(id, value);
+            if emit {
+                shared.dispatch(Event::ValueChanged { id, value });
+            }
         }
     }
 

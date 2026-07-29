@@ -33,6 +33,19 @@ Platform-behavior notes (all documented in `src/ios.rs`):
   `UIMenu` of `UIAction`s. `Items`/`Selected` changes rebuild the menu with
   the selection preserved/clamped silently; only a user pick runs an action
   handler, so programmatic changes never emit `SelectionChanged`.
+* `WidgetKind::Switch` is a bare `UISwitch` scaled (UIKit pins it to
+  51×31 pt) and centered in the protocol frame via a container view.
+* `WidgetKind::RadioGroup` is composed (UIKit has no radio control): one
+  container view holding a system `UIButton` per item with SF Symbol
+  `circle` / `inset.filled.circle` glyphs. Selection is backend-managed;
+  `Items`/`Selected` keep/clamp it silently, only a user tap emits
+  `SelectionChanged`.
+* `WidgetKind::NumberInput` is composed too: `UITextField` + trailing
+  `UIStepper` (which owns the min/max/step state and clamps every set).
+  Arrow taps emit `ValueChanged`; typed edits commit on Return or focus
+  loss — unparseable input reverts the display and emits nothing.
+* `WidgetKind::Divider` is a `UIView` filled with the platform separator
+  color; the 1 pt frame is the line, so orientation flips need no restyle.
 * Classic app-delegate lifecycle: the app's `Info.plist` must **not** declare
   a `UIApplicationSceneManifest`.
 
@@ -124,6 +137,11 @@ exported `extern "C"` symbol — see the `launch` rustdoc for both patterns).
    without firing the app's `on_select`.
 7. Flip a `ProgressBar` to `Indeterminate` and back → spinner runs, then the
    last value reappears.
+8. Tap `RadioGroup` rows → the filled glyph follows the tap, and a reactive
+   `Items` swap keeps/clamps the selection without firing `on_select`.
+9. In a `NumberInput`, tap the stepper arrows (value clamps at the range
+   ends) and type a value + Return → parseable input commits clamped,
+   garbage reverts to the last value without firing `on_change`.
 
 ## Android design (one page, actionable)
 
@@ -162,6 +180,10 @@ map, no layout logic — implemented in Rust via the `jni` crate against
 | `Image` | `ImageView` | `BitmapFactory.decodeFile` (null on failure → clear the drawable, log, never throw); `setScaleType`: `FIT_CENTER` / `CENTER_CROP` / `FIT_XY` for `Contain` / `Cover` / `Stretch`. |
 | `ProgressBar` | `ProgressBar` (`progressBarStyleHorizontal`) | Indeterminate is native here (`setIndeterminate`), unlike iOS; determinate values scale onto `setMax(10_000)`/`setProgress` like the slider. |
 | `Select` | `Spinner` + `ArrayAdapter<String>` | `onItemSelectedListener` → `SelectionChanged`; keep/clamp selection on adapter swaps and guard programmatic `setSelection` with a suppress flag — **Android fires the listener on programmatic selection**, unlike UIKit's menu rebuild. |
+| `Switch` | `SwitchCompat` / `Switch` | Native switch (no composition needed); `setOnCheckedChangeListener` → `Toggled`, guard programmatic `setChecked`. |
+| `RadioGroup` | `RadioGroup` + `RadioButton` children | Android's grouping container maps 1:1 to the one-logical-widget rule; `setOnCheckedChangeListener` → `SelectionChanged`, guard programmatic `check()` and adapter-style item swaps (keep/clamp silently). |
+| `NumberInput` | `EditText` (`inputType=numberDecimal\|numberSigned`) + two small `Button`s (or `NumberPicker`) | No stock spin box outside pickers; arrows step-and-clamp → `ValueChanged`, commit typed text on IME done / focus loss, revert on parse failure. |
+| `Divider` | `View` with `?android:attr/listDivider` background | The 1 px-scaled frame is the line; orientation falls out of the frame. |
 
 Logical points ↔ pixels: multiply by `displayMetrics.density` when setting
 pixel-based `LayoutParams`; text APIs take DIP directly. This is the Win32
@@ -203,8 +225,9 @@ Nothing blocking: all ten mutations and eight events map. Two friction
 points worth noting for core evolution:
 
 1. **Slider granularity** — `SeekBar` is integer-based; the 10k-tick
-   scaling is invisible at UI scale but a `Prop::Step` would let all
-   backends express discrete sliders honestly.
+   scaling is invisible at UI scale. `Prop::Step` now exists for
+   `NumberInput`; extending it to `Slider` would let all backends express
+   discrete sliders honestly.
 2. **IME insets** — on-screen keyboards shrink the usable area. Reporting
    the keyboard-adjusted viewport as `WindowResized` (Android:
    `WindowInsetsCompat.Type.ime()`; iOS: `keyboardWillChangeFrame`) is the

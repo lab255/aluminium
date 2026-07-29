@@ -11,8 +11,8 @@
 use crate::engine::{js_error_message, Engine};
 use aluminium_core::style::{Align, Dim, Edges, Justify, Style};
 use aluminium_core::view::{
-    Button, Checkbox, Column, Dyn, Image, ProgressBar, Row, Scroll, Select, Slider, Spacer, Text,
-    TextArea, TextInput, View,
+    Button, Checkbox, Column, Divider, Dyn, Image, NumberInput, ProgressBar, RadioGroup, Row,
+    Scroll, Select, Slider, Spacer, Switch, Text, TextArea, TextInput, View,
 };
 use aluminium_core::{ImageFit, Rgba, TextAlign};
 use rquickjs::{Array, Coerced, Ctx, Function, Object, Persistent, Value};
@@ -247,30 +247,9 @@ fn to_view<'js>(engine: &Rc<Engine>, ctx: &Ctx<'js>, value: Value<'js>) -> Resul
             Ok(bar.into())
         }
         "select" => {
-            let items: Value = obj
-                .get::<_, Option<Value>>("items")
-                .map_err(|e| e.to_string())?
-                .ok_or_else(|| select_items_error())?;
-            let mut select = if let Some(f) = items.as_function() {
-                let engine = engine.clone();
-                let pers = Persistent::save(ctx, f.clone());
-                Select::dynamic(move || {
-                    engine
-                        .call_js::<(), Vec<Coerced<String>>>(&pers, ())
-                        .map(|items| items.into_iter().map(|s| s.0).collect())
-                        .unwrap_or_else(|message| {
-                            eprintln!("aluminium: error in items() closure: {message}");
-                            Vec::new()
-                        })
-                })
-            } else if let Some(array) = items.as_array() {
-                let mut out = Vec::with_capacity(array.len());
-                for item in array.iter::<Coerced<String>>() {
-                    out.push(item.map_err(|e| e.to_string())?.0);
-                }
-                Select::new(out)
-            } else {
-                return Err(select_items_error());
+            let mut select = match items_source(engine, ctx, &obj, "Select")? {
+                ItemsSource::Static(items) => Select::new(items),
+                ItemsSource::Dynamic(f) => Select::dynamic(f),
             };
             select = select.style(style);
             if let Some(f) = prop_fn(&obj, "selected")? {
@@ -302,6 +281,93 @@ fn to_view<'js>(engine: &Rc<Engine>, ctx: &Ctx<'js>, value: Value<'js>) -> Resul
             }
             Ok(select.into())
         }
+        "switch" => {
+            let mut switch = Switch::new().style(style);
+            if let Some(f) = prop_fn(&obj, "checked")? {
+                switch = switch.checked(js_bool_getter(engine, ctx, f, "checked", false));
+            }
+            if let Some(f) = handler(&obj, "toggle")? {
+                let engine = engine.clone();
+                let pers = Persistent::save(ctx, f);
+                switch = switch.on_toggle(move |v: bool| {
+                    if let Err(message) = engine.call_js::<(bool,), ()>(&pers, (v,)) {
+                        eprintln!("aluminium: error in onToggle handler: {message}");
+                    }
+                });
+            }
+            if let Some(f) = prop_fn(&obj, "enabled")? {
+                switch = switch.enabled(js_bool_getter(engine, ctx, f, "enabled", true));
+            }
+            Ok(switch.into())
+        }
+        "radioGroup" => {
+            let font_size = style.font_size;
+            let mut group = match items_source(engine, ctx, &obj, "RadioGroup")? {
+                ItemsSource::Static(items) => RadioGroup::new(items),
+                ItemsSource::Dynamic(f) => RadioGroup::dynamic(f),
+            };
+            group = group.style(style);
+            if let Some(f) = prop_fn(&obj, "selected")? {
+                let engine = engine.clone();
+                let pers = Persistent::save(ctx, f);
+                // Out-of-range indices are the backend's problem (it clamps
+                // silently); only negatives need flooring here.
+                group = group.selected(move || {
+                    engine
+                        .call_js::<(), Coerced<f64>>(&pers, ())
+                        .map(|v| v.0.max(0.0) as usize)
+                        .unwrap_or_else(|message| {
+                            eprintln!("aluminium: error in selected() closure: {message}");
+                            0
+                        })
+                });
+            }
+            if let Some(f) = handler(&obj, "select")? {
+                let engine = engine.clone();
+                let pers = Persistent::save(ctx, f);
+                group = group.on_select(move |index: usize| {
+                    if let Err(message) = engine.call_js::<(f64,), ()>(&pers, (index as f64,)) {
+                        eprintln!("aluminium: error in onSelect handler: {message}");
+                    }
+                });
+            }
+            if let Some(f) = prop_fn(&obj, "enabled")? {
+                group = group.enabled(js_bool_getter(engine, ctx, f, "enabled", true));
+            }
+            if let Some(size) = font_size {
+                group = group.font_size(size);
+            }
+            Ok(group.into())
+        }
+        "numberInput" => {
+            let min: f64 = get_opt(&obj, "min")?.unwrap_or(0.0);
+            let max: f64 = get_opt(&obj, "max")?.unwrap_or(1.0);
+            let font_size = style.font_size;
+            let mut input = NumberInput::new(min, max).style(style);
+            if let Some(step) = prop_opt::<f64>(&obj, "step")? {
+                input = input.step(step);
+            }
+            if let Some(f) = prop_fn(&obj, "value")? {
+                input = input.value(js_f64_getter(engine, ctx, f, "value"));
+            }
+            if let Some(f) = handler(&obj, "change")? {
+                let engine = engine.clone();
+                let pers = Persistent::save(ctx, f);
+                input = input.on_change(move |v: f64| {
+                    if let Err(message) = engine.call_js::<(f64,), ()>(&pers, (v,)) {
+                        eprintln!("aluminium: error in onChange handler: {message}");
+                    }
+                });
+            }
+            if let Some(f) = prop_fn(&obj, "enabled")? {
+                input = input.enabled(js_bool_getter(engine, ctx, f, "enabled", true));
+            }
+            if let Some(size) = font_size {
+                input = input.font_size(size);
+            }
+            Ok(input.into())
+        }
+        "divider" => Ok(Divider::new().style(style).into()),
         "scroll" => {
             let content: Value = obj
                 .get::<_, Option<Value>>("content")
@@ -360,6 +426,47 @@ fn text_source<'js>(
         Err(format!(
             "{what}(...) expects a string or a () => string closure"
         ))
+    }
+}
+
+/// The `items` payload of Select/RadioGroup: a static string array or a JS
+/// closure returning one.
+enum ItemsSource {
+    Static(Vec<String>),
+    Dynamic(Box<dyn Fn() -> Vec<String>>),
+}
+
+fn items_source<'js>(
+    engine: &Rc<Engine>,
+    ctx: &Ctx<'js>,
+    obj: &Object<'js>,
+    what: &str,
+) -> Result<ItemsSource, String> {
+    let bad = || format!("{what}(items) expects a string array or a () => string[] closure");
+    let value: Value = obj
+        .get::<_, Option<Value>>("items")
+        .map_err(|e| e.to_string())?
+        .ok_or_else(bad)?;
+    if let Some(f) = value.as_function() {
+        let engine = engine.clone();
+        let pers = Persistent::save(ctx, f.clone());
+        Ok(ItemsSource::Dynamic(Box::new(move || {
+            engine
+                .call_js::<(), Vec<Coerced<String>>>(&pers, ())
+                .map(|items| items.into_iter().map(|s| s.0).collect())
+                .unwrap_or_else(|message| {
+                    eprintln!("aluminium: error in items() closure: {message}");
+                    Vec::new()
+                })
+        })))
+    } else if let Some(array) = value.as_array() {
+        let mut out = Vec::with_capacity(array.len());
+        for item in array.iter::<Coerced<String>>() {
+            out.push(item.map_err(|e| e.to_string())?.0);
+        }
+        Ok(ItemsSource::Static(out))
+    } else {
+        Err(bad())
     }
 }
 
@@ -633,10 +740,6 @@ fn parse_fit(s: &str) -> Result<ImageFit, String> {
             "invalid fit '{other}' (expected 'contain' | 'cover' | 'stretch')"
         )),
     }
-}
-
-fn select_items_error() -> String {
-    "Select(items) expects a string array or a () => string[] closure".to_string()
 }
 
 fn parse_text_align(s: &str) -> Result<TextAlign, String> {

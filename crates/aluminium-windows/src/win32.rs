@@ -6,10 +6,11 @@
 //! * [`run`] — entry point: DPI awareness, common controls, window classes,
 //!   text measurer, initial batch, show, message loop.
 //! * `Shared` — the controller state. One `Rc<Shared>` is owned by `run`;
-//!   every top-level window and every `Scroll` container holds another
-//!   strong reference in its `GWLP_USERDATA` (stashed during `WM_NCCREATE`
-//!   from `CREATESTRUCTW.lpCreateParams`, released in `WM_NCDESTROY`), and
-//!   every single-line `EDIT` subclass holds one in its `dwRefData`.
+//!   every top-level window and every `Scroll` or `RadioGroup` container
+//!   holds another strong reference in its `GWLP_USERDATA` (stashed during
+//!   `WM_NCCREATE` from `CREATESTRUCTW.lpCreateParams`, released in
+//!   `WM_NCDESTROY`), and every single-line `EDIT` subclass holds one in
+//!   its `dwRefData`.
 //! * Batch application (`apply_batch` and friends) — translates
 //!   [`Mutation`]s to Win32 calls.
 //! * Event dispatch (`dispatch_event`/`pump`) — serializes
@@ -55,14 +56,16 @@ use windows::Win32::System::Com::{
 };
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::System::SystemServices::{
-    SS_BITMAP, SS_CENTER, SS_LEFT, SS_LEFTNOWORDWRAP, SS_NOPREFIX, SS_RIGHT,
+    SS_BITMAP, SS_CENTER, SS_ETCHEDHORZ, SS_ETCHEDVERT, SS_LEFT, SS_LEFTNOWORDWRAP, SS_NOPREFIX,
+    SS_RIGHT, SS_TYPEMASK,
 };
 use windows::Win32::UI::Controls::{
-    InitCommonControlsEx, SetScrollInfo, BST_CHECKED, BST_UNCHECKED, EM_SETCUEBANNER,
-    ICC_BAR_CLASSES, ICC_PROGRESS_CLASS, ICC_STANDARD_CLASSES, INITCOMMONCONTROLSEX,
-    PBM_SETMARQUEE, PBM_SETPOS, PBM_SETRANGE32, PBS_MARQUEE, PROGRESS_CLASSW, TBM_SETPOS,
-    TBM_SETRANGEMAX, TBM_SETRANGEMIN, TBS_HORZ, TRACKBAR_CLASSW, WC_BUTTON, WC_COMBOBOX, WC_EDIT,
-    WC_STATIC,
+    InitCommonControlsEx, SetScrollInfo, BST_CHECKED, BST_UNCHECKED, EM_GETMODIFY, EM_SETCUEBANNER,
+    EM_SETMODIFY, ICC_BAR_CLASSES, ICC_PROGRESS_CLASS, ICC_STANDARD_CLASSES, ICC_UPDOWN_CLASS,
+    INITCOMMONCONTROLSEX, NMHDR, NMUPDOWN, PBM_SETMARQUEE, PBM_SETPOS, PBM_SETRANGE32, PBS_MARQUEE,
+    PROGRESS_CLASSW, TBM_SETPOS, TBM_SETRANGEMAX, TBM_SETRANGEMIN, TBS_HORZ, TRACKBAR_CLASSW,
+    UDM_SETBUDDY, UDM_SETPOS32, UDM_SETRANGE32, UDN_DELTAPOS, UDS_ALIGNRIGHT, UDS_ARROWKEYS,
+    UPDOWN_CLASSW, WC_BUTTON, WC_COMBOBOX, WC_EDIT, WC_STATIC,
 };
 use windows::Win32::UI::HiDpi::{
     AdjustWindowRectExForDpi, GetDpiForSystem, GetDpiForWindow, GetSystemMetricsForDpi,
@@ -76,25 +79,27 @@ use windows::Win32::UI::WindowsAndMessaging::{
     GetWindowTextW, LoadCursorW, MoveWindow, PostQuitMessage, RegisterClassW, ScrollWindowEx,
     SendMessageW, SetWindowLongPtrW, SetWindowPos, SetWindowTextW, ShowWindow,
     SystemParametersInfoW, TranslateMessage, WindowFromPoint, BM_GETCHECK, BM_SETCHECK, BN_CLICKED,
-    BS_AUTOCHECKBOX, BS_PUSHBUTTON, CBN_SELCHANGE, CBS_DROPDOWNLIST, CB_ADDSTRING, CB_GETCOUNT,
-    CB_GETCURSEL, CB_RESETCONTENT, CB_SETCURSEL, CREATESTRUCTW, CS_HREDRAW, CS_VREDRAW,
-    CW_USEDEFAULT, EN_CHANGE, ES_AUTOHSCROLL, ES_AUTOVSCROLL, ES_MULTILINE, ES_WANTRETURN, GA_ROOT,
-    GWLP_USERDATA, GWL_STYLE, IDC_ARROW, IMAGE_BITMAP, MINMAXINFO, MSG, NONCLIENTMETRICSW,
-    SB_BOTTOM, SB_LINEDOWN, SB_LINEUP, SB_PAGEDOWN, SB_PAGEUP, SB_THUMBPOSITION, SB_THUMBTRACK,
-    SB_TOP, SB_VERT, SCROLLBAR_COMMAND, SCROLLINFO, SIF_PAGE, SIF_POS, SIF_RANGE, SIF_TRACKPOS,
-    SIZE_MINIMIZED, SM_CXVSCROLL, SPI_GETNONCLIENTMETRICS, STM_SETIMAGE, SWP_NOACTIVATE,
-    SWP_NOMOVE, SWP_NOZORDER, SW_ERASE, SW_INVALIDATE, SW_SCROLLCHILDREN, SW_SHOW,
-    SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS, WHEEL_DELTA, WINDOW_EX_STYLE, WINDOW_STYLE, WM_CHAR,
-    WM_CLOSE, WM_COMMAND, WM_CTLCOLORSTATIC, WM_DPICHANGED, WM_GETMINMAXINFO, WM_HSCROLL,
-    WM_KEYDOWN, WM_MOUSEWHEEL, WM_NCCREATE, WM_NCDESTROY, WM_SETFONT, WM_SIZE, WM_USER, WM_VSCROLL,
-    WNDCLASSW, WS_BORDER, WS_CHILD, WS_CLIPCHILDREN, WS_OVERLAPPEDWINDOW, WS_TABSTOP, WS_VISIBLE,
-    WS_VSCROLL,
+    BS_AUTOCHECKBOX, BS_PUSHBUTTON, BS_RADIOBUTTON, CBN_SELCHANGE, CBS_DROPDOWNLIST, CB_ADDSTRING,
+    CB_GETCOUNT, CB_GETCURSEL, CB_RESETCONTENT, CB_SETCURSEL, CREATESTRUCTW, CS_HREDRAW,
+    CS_VREDRAW, CW_USEDEFAULT, EN_CHANGE, EN_KILLFOCUS, ES_AUTOHSCROLL, ES_AUTOVSCROLL,
+    ES_MULTILINE, ES_WANTRETURN, GA_ROOT, GWLP_USERDATA, GWL_STYLE, IDC_ARROW, IMAGE_BITMAP,
+    MINMAXINFO, MSG, NONCLIENTMETRICSW, SB_BOTTOM, SB_LINEDOWN, SB_LINEUP, SB_PAGEDOWN, SB_PAGEUP,
+    SB_THUMBPOSITION, SB_THUMBTRACK, SB_TOP, SB_VERT, SCROLLBAR_COMMAND, SCROLLINFO, SIF_PAGE,
+    SIF_POS, SIF_RANGE, SIF_TRACKPOS, SIZE_MINIMIZED, SM_CXVSCROLL, SPI_GETNONCLIENTMETRICS,
+    STM_SETIMAGE, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOZORDER, SW_ERASE, SW_INVALIDATE,
+    SW_SCROLLCHILDREN, SW_SHOW, SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS, WHEEL_DELTA, WINDOW_EX_STYLE,
+    WINDOW_STYLE, WM_CHAR, WM_CLOSE, WM_COMMAND, WM_CTLCOLORSTATIC, WM_DPICHANGED,
+    WM_GETMINMAXINFO, WM_HSCROLL, WM_KEYDOWN, WM_MOUSEWHEEL, WM_NCCREATE, WM_NCDESTROY, WM_NOTIFY,
+    WM_SETFONT, WM_SIZE, WM_USER, WM_VSCROLL, WNDCLASSW, WS_BORDER, WS_CHILD, WS_CLIPCHILDREN,
+    WS_OVERLAPPEDWINDOW, WS_TABSTOP, WS_VISIBLE, WS_VSCROLL,
 };
 
 /// Class name for top-level Aluminium windows.
 const ALU_WINDOW_CLASS: PCWSTR = w!("AluminiumWindow");
 /// Class name for `Scroll` container child windows.
 const ALU_SCROLL_CLASS: PCWSTR = w!("AluminiumScroll");
+/// Class name for `RadioGroup` container child windows.
+const ALU_GROUP_CLASS: PCWSTR = w!("AluminiumGroup");
 
 /// `TBM_GETPOS` is absent from the Win32 metadata (its value collides with
 /// `WM_USER`); per CommCtrl.h it is `WM_USER + 0`.
@@ -110,6 +115,13 @@ const PROGRESS_TICKS: f64 = 10_000.0;
 /// dropped-down list. The closed control keeps its own font-derived height,
 /// so the surplus only reserves room for the list to open into.
 const COMBO_LIST_PT: f32 = 200.0;
+
+/// A NumberInput up-down's internal 32-bit position range. The position is
+/// parked mid-range and never moves (UDN_DELTAPOS is vetoed — the value
+/// lives in `WidgetData.value`); the explicitly ascending range only fixes
+/// the arrow orientation (up = positive `iDelta`, never the control's
+/// inverted 100..0 default).
+const UPDOWN_RANGE: isize = 1000;
 
 /// One "line" of arrow/wheel scrolling, in logical points.
 const SCROLL_LINE_PT: f32 = 20.0;
@@ -227,6 +239,29 @@ struct ImageData {
     size_px: (i32, i32),
 }
 
+/// Extra bookkeeping for `RadioGroup` widgets.
+struct RadioData {
+    items: Vec<String>,
+    /// Current selection; always kept in range by the contract's silent
+    /// clamping (0 while the group has no items yet).
+    selected: usize,
+    /// Mirrors the last `Enabled` prop so rows rebuilt by an `Items`
+    /// application start in the right state.
+    enabled: bool,
+    /// One owner-managed `BS_RADIOBUTTON` child per item, in item order,
+    /// inside the group container (`WidgetData.hwnd`).
+    buttons: Vec<HWND>,
+}
+
+/// Extra bookkeeping for `NumberInput` widgets.
+struct NumberData {
+    /// The `msctls_updown32` aligned into the EDIT's (`WidgetData.hwnd`)
+    /// right edge.
+    updown: HWND,
+    /// Arrow-click increment (protocol default 1.0).
+    step: f64,
+}
+
 /// Per-widget bookkeeping. Frames are kept in logical points so they can be
 /// re-converted when the DPI changes.
 struct WidgetData {
@@ -249,6 +284,8 @@ struct WidgetData {
     indeterminate: bool,
     scroll: Option<ScrollData>,
     image: Option<ImageData>,
+    radio: Option<RadioData>,
+    number: Option<NumberData>,
 }
 
 /// Mutable maps behind the shared controller.
@@ -281,9 +318,10 @@ impl Drop for State {
 
 /// State shared between `run` and the window procedures.
 ///
-/// `run` owns one strong `Rc`; each top-level window and `Scroll` container
-/// stashes another in `GWLP_USERDATA`, and each single-line `EDIT` subclass
-/// holds one in its `dwRefData`. Everything runs on the one UI thread.
+/// `run` owns one strong `Rc`; each top-level window and `Scroll` or
+/// `RadioGroup` container stashes another in `GWLP_USERDATA`, and each
+/// single-line `EDIT` subclass holds one in its `dwRefData`. Everything
+/// runs on the one UI thread.
 struct Shared {
     core: UiCore,
     hinstance: HINSTANCE,
@@ -322,7 +360,7 @@ pub fn run(core: UiCore) -> Result<(), AluError> {
 
     let icc = INITCOMMONCONTROLSEX {
         dwSize: std::mem::size_of::<INITCOMMONCONTROLSEX>() as u32,
-        dwICC: ICC_BAR_CLASSES | ICC_PROGRESS_CLASS | ICC_STANDARD_CLASSES,
+        dwICC: ICC_BAR_CLASSES | ICC_PROGRESS_CLASS | ICC_STANDARD_CLASSES | ICC_UPDOWN_CLASS,
     };
     // SAFETY: icc is fully initialized and outlives the call. On failure the
     // classic control classes remain; any real problem surfaces at control
@@ -399,8 +437,8 @@ pub fn run(core: UiCore) -> Result<(), AluError> {
     Ok(())
 }
 
-/// Register the top-level and scroll-container window classes. Idempotent
-/// within a process.
+/// Register the top-level, scroll-container, and radio-group-container
+/// window classes. Idempotent within a process.
 fn register_classes(hinstance: HINSTANCE) -> Result<(), AluError> {
     // SAFETY: IDC_ARROW is a stock cursor resource id.
     let cursor = unsafe { LoadCursorW(None, IDC_ARROW) }
@@ -433,6 +471,7 @@ fn register_classes(hinstance: HINSTANCE) -> Result<(), AluError> {
     };
     register(ALU_WINDOW_CLASS, window_proc)?;
     register(ALU_SCROLL_CLASS, scroll_proc)?;
+    register(ALU_GROUP_CLASS, group_proc)?;
     Ok(())
 }
 
@@ -919,11 +958,31 @@ fn create_widget(
             WC_COMBOBOX,
             WS_CHILD | WS_VISIBLE | WS_TABSTOP | WS_VSCROLL | WINDOW_STYLE(CBS_DROPDOWNLIST as u32),
         ),
+        // Documented fallback: Win32 has no native switch control, so a
+        // bare auto-checkbox with no text stands in.
+        WidgetKind::Switch => (
+            WC_BUTTON,
+            WS_CHILD | WS_VISIBLE | WS_TABSTOP | WINDOW_STYLE(BS_AUTOCHECKBOX as u32),
+        ),
+        // A dedicated container for the owner-managed BS_RADIOBUTTON rows
+        // (created by `apply_radio_items` when the Items prop arrives).
+        WidgetKind::RadioGroup => (ALU_GROUP_CLASS, WS_CHILD | WS_VISIBLE | WS_CLIPCHILDREN),
+        WidgetKind::NumberInput => (
+            WC_EDIT,
+            WS_CHILD | WS_VISIBLE | WS_TABSTOP | WS_BORDER | WINDOW_STYLE(ES_AUTOHSCROLL as u32),
+        ),
+        // The etched type bit is re-derived from the frame's orientation at
+        // every SetFrame (`update_divider_style`).
+        WidgetKind::Divider => (
+            WC_STATIC,
+            WS_CHILD | WS_VISIBLE | WINDOW_STYLE(SS_ETCHEDHORZ.0),
+        ),
     };
 
-    // Scroll containers use our own class and need the shared state pointer
-    // (same WM_NCCREATE/WM_NCDESTROY protocol as top-level windows).
-    let create_params = if kind == WidgetKind::Scroll {
+    // Scroll and radio-group containers use our own classes and need the
+    // shared state pointer (same WM_NCCREATE/WM_NCDESTROY protocol as
+    // top-level windows).
+    let create_params = if matches!(kind, WidgetKind::Scroll | WidgetKind::RadioGroup) {
         Some(Rc::into_raw(shared.clone()) as *const c_void)
     } else {
         None
@@ -987,6 +1046,16 @@ fn create_widget(
                     hbitmap: HBITMAP::default(),
                     size_px: (0, 0),
                 }),
+                radio: (kind == WidgetKind::RadioGroup).then(|| RadioData {
+                    items: Vec::new(),
+                    selected: 0,
+                    enabled: true,
+                    buttons: Vec::new(),
+                }),
+                number: (kind == WidgetKind::NumberInput).then(|| NumberData {
+                    updown: HWND::default(), // created just below
+                    step: 1.0,
+                }),
             },
         );
         st.widget_ids.insert(key(hwnd), id);
@@ -1038,11 +1107,81 @@ fn create_widget(
                 unsafe { drop(Rc::from_raw(raw)) };
             }
         }
+        WidgetKind::NumberInput => {
+            // The spin half: an up-down aligned into the EDIT's right edge.
+            // Deliberately NOT UDS_SETBUDDYINT (integer-only): the value
+            // lives in `WidgetData.value`, and UDN_DELTAPOS applies
+            // fractional steps to it, rewriting the text itself.
+            // SAFETY: stock comctl32 class; parent_hwnd is live.
+            let created = unsafe {
+                CreateWindowExW(
+                    WINDOW_EX_STYLE(0),
+                    UPDOWN_CLASSW,
+                    PCWSTR::null(),
+                    WS_CHILD | WS_VISIBLE | WINDOW_STYLE(UDS_ALIGNRIGHT | UDS_ARROWKEYS),
+                    0,
+                    0,
+                    0,
+                    0,
+                    Some(parent_hwnd),
+                    None,
+                    Some(shared.hinstance),
+                    None,
+                )
+            };
+            let updown = match created {
+                Ok(updown) => updown,
+                Err(e) => {
+                    return Err(AluError::Backend(format!(
+                        "CreateWindowExW(msctls_updown32) failed: {e}"
+                    )))
+                }
+            };
+            {
+                let mut st = shared.state.borrow_mut();
+                if let Some(n) = st.widgets.get_mut(&id.0).and_then(|w| w.number.as_mut()) {
+                    n.updown = updown;
+                }
+                st.widget_ids.insert(key(updown), id);
+            }
+            // Park the control's own position mid-range (see UPDOWN_RANGE).
+            // SAFETY: updown is live; these messages raise no notifications.
+            unsafe {
+                SendMessageW(
+                    updown,
+                    UDM_SETRANGE32,
+                    Some(WPARAM(0)),
+                    Some(LPARAM(UPDOWN_RANGE)),
+                );
+                SendMessageW(updown, UDM_SETPOS32, None, Some(LPARAM(UPDOWN_RANGE / 2)));
+                SendMessageW(updown, UDM_SETBUDDY, Some(WPARAM(hwnd.0 as usize)), None);
+            }
+            // Enter commits the typed value (focus loss commits via the
+            // EN_KILLFOCUS notification; same subclass protocol as
+            // TextInput's edit_proc).
+            let raw = Rc::into_raw(shared.clone());
+            // SAFETY: number_edit_proc is 'static; `raw` stays valid until
+            // the subclass releases it in WM_NCDESTROY.
+            let installed = unsafe {
+                SetWindowSubclass(hwnd, Some(number_edit_proc), id.0 as usize, raw as usize)
+            };
+            if !installed.as_bool() {
+                // Enter-commit unavailable; focus-loss commits still work.
+                // SAFETY: `raw` came from Rc::into_raw above and was not
+                // handed to the subclass.
+                unsafe { drop(Rc::from_raw(raw)) };
+            }
+        }
         _ => {}
     }
 
     for prop in props {
         apply_prop(shared, id, prop);
+    }
+    if kind == WidgetKind::NumberInput {
+        // Whatever Value/Range did (or did not) arrive, the EDIT starts
+        // out showing the committed value.
+        update_number_display(shared, id);
     }
     apply_font(shared, id);
     Ok(())
@@ -1099,7 +1238,7 @@ fn apply_prop(shared: &Rc<Shared>, id: WidgetId, prop: Prop) {
             }
         }
         Prop::Checked(checked) => {
-            if kind == K::Checkbox {
+            if matches!(kind, K::Checkbox | K::Switch) {
                 let value = if checked { BST_CHECKED } else { BST_UNCHECKED };
                 // SAFETY: BM_SETCHECK does not raise BN_CLICKED (no echo).
                 unsafe {
@@ -1117,6 +1256,14 @@ fn apply_prop(shared: &Rc<Shared>, id: WidgetId, prop: Prop) {
                 } else {
                     update_progress_pos(shared, id);
                 }
+            } else if kind == K::NumberInput {
+                // Clamped to the range on application (reference behavior);
+                // the display write is EN_CHANGE-suppressed, so nothing
+                // echoes.
+                if let Some(w) = shared.state.borrow_mut().widgets.get_mut(&id.0) {
+                    w.value = clamp_range(value, w.min, w.max);
+                }
+                update_number_display(shared, id);
             }
         }
         Prop::Range { min, max } => {
@@ -1130,23 +1277,68 @@ fn apply_prop(shared: &Rc<Shared>, id: WidgetId, prop: Prop) {
                 } else {
                     update_progress_pos(shared, id);
                 }
+            } else if kind == K::NumberInput {
+                // A narrowed range re-clamps the current value — silently.
+                if let Some(w) = shared.state.borrow_mut().widgets.get_mut(&id.0) {
+                    w.min = min;
+                    w.max = max;
+                    w.value = clamp_range(w.value, min, max);
+                }
+                update_number_display(shared, id);
             }
         }
         Prop::Enabled(enabled) => {
             if matches!(
                 kind,
-                K::Button | K::TextInput | K::Checkbox | K::Slider | K::TextArea | K::Select
+                K::Button
+                    | K::TextInput
+                    | K::Checkbox
+                    | K::Slider
+                    | K::TextArea
+                    | K::Select
+                    | K::Switch
+                    | K::RadioGroup
+                    | K::NumberInput
             ) {
-                // SAFETY: hwnd is live; raises no core-visible events.
+                // Composites also toggle their satellite HWNDs: the radio
+                // rows must gray out (a disabled container alone blocks
+                // input but doesn't repaint them) and the up-down must stop
+                // spinning.
+                let satellites = {
+                    let mut st = shared.state.borrow_mut();
+                    match st.widgets.get_mut(&id.0) {
+                        Some(w) => {
+                            if let Some(r) = w.radio.as_mut() {
+                                r.enabled = enabled;
+                                r.buttons.clone()
+                            } else if let Some(n) = w.number.as_ref() {
+                                vec![n.updown]
+                            } else {
+                                Vec::new()
+                            }
+                        }
+                        None => Vec::new(),
+                    }
+                };
+                // SAFETY: all HWNDs are live; raises no core-visible events.
                 unsafe {
                     let _ = EnableWindow(hwnd, enabled);
+                    for satellite in satellites {
+                        let _ = EnableWindow(satellite, enabled);
+                    }
                 }
             }
         }
         Prop::FontSize(size) => {
             if matches!(
                 kind,
-                K::Label | K::Button | K::Checkbox | K::TextInput | K::TextArea
+                K::Label
+                    | K::Button
+                    | K::Checkbox
+                    | K::TextInput
+                    | K::TextArea
+                    | K::RadioGroup
+                    | K::NumberInput
             ) {
                 if let Some(w) = shared.state.borrow_mut().widgets.get_mut(&id.0) {
                     w.font_size = size;
@@ -1238,13 +1430,13 @@ fn apply_prop(shared: &Rc<Shared>, id: WidgetId, prop: Prop) {
                 set_progress_marquee(shared, id, on);
             }
         }
-        Prop::Items(items) => {
-            if kind == K::Select {
-                apply_select_items(hwnd, &items);
-            }
-        }
-        Prop::Selected(index) => {
-            if kind == K::Select {
+        Prop::Items(items) => match kind {
+            K::Select => apply_select_items(hwnd, &items),
+            K::RadioGroup => apply_radio_items(shared, id, items),
+            _ => {}
+        },
+        Prop::Selected(index) => match kind {
+            K::Select => {
                 // Clamp to the current item count — silently (contract);
                 // CB_SETCURSEL raises no CBN_SELCHANGE, so no echo either.
                 // SAFETY: hwnd is a live combobox.
@@ -1254,6 +1446,48 @@ fn apply_prop(shared: &Rc<Shared>, id: WidgetId, prop: Prop) {
                         let sel = index.min(count as usize - 1);
                         SendMessageW(hwnd, CB_SETCURSEL, Some(WPARAM(sel)), None);
                     }
+                }
+            }
+            K::RadioGroup => {
+                let picked = {
+                    let mut st = shared.state.borrow_mut();
+                    let Some(r) = st.widgets.get_mut(&id.0).and_then(|w| w.radio.as_mut()) else {
+                        return;
+                    };
+                    // Clamp to the current item count — silently (contract).
+                    let sel = if r.items.is_empty() {
+                        0
+                    } else {
+                        index.min(r.items.len() - 1)
+                    };
+                    r.selected = sel;
+                    (sel, r.buttons.clone())
+                };
+                // SAFETY: rows are live; BM_SETCHECK raises no BN_CLICKED,
+                // so the core never sees an echo.
+                unsafe {
+                    for (i, button) in picked.1.iter().enumerate() {
+                        let check = if i == picked.0 {
+                            BST_CHECKED
+                        } else {
+                            BST_UNCHECKED
+                        };
+                        SendMessageW(*button, BM_SETCHECK, Some(WPARAM(check.0 as usize)), None);
+                    }
+                }
+            }
+            _ => {}
+        },
+        Prop::Step(step) => {
+            if kind == K::NumberInput {
+                if let Some(n) = shared
+                    .state
+                    .borrow_mut()
+                    .widgets
+                    .get_mut(&id.0)
+                    .and_then(|w| w.number.as_mut())
+                {
+                    n.step = step;
                 }
             }
         }
@@ -1289,26 +1523,33 @@ fn get_window_text(hwnd: HWND) -> String {
 }
 
 /// (Re-)send WM_SETFONT with the widget's effective font at its window DPI.
+/// A radio group's rows render the text, so they receive the font too.
 fn apply_font(shared: &Rc<Shared>, id: WidgetId) {
-    let (hwnd, size, bold, dpi) = {
+    let (targets, size, bold, dpi) = {
         let st = shared.state.borrow();
         let Some(w) = st.widgets.get(&id.0) else {
             return;
         };
         let dpi = st.windows.get(&w.window.0).map(|d| d.dpi).unwrap_or(96);
-        (w.hwnd, w.font_size, w.bold, dpi)
+        let mut targets = vec![w.hwnd];
+        if let Some(r) = w.radio.as_ref() {
+            targets.extend(r.buttons.iter().copied());
+        }
+        (targets, w.font_size, w.bold, dpi)
     };
     let Some(font) = get_font(shared, size, bold, dpi) else {
         return; // font creation failed; the control keeps the system font
     };
-    // SAFETY: hwnd and font are live; lParam 1 = redraw.
-    unsafe {
-        SendMessageW(
-            hwnd,
-            WM_SETFONT,
-            Some(WPARAM(font.0 as usize)),
-            Some(LPARAM(1)),
-        );
+    for hwnd in targets {
+        // SAFETY: hwnd and font are live; lParam 1 = redraw.
+        unsafe {
+            SendMessageW(
+                hwnd,
+                WM_SETFONT,
+                Some(WPARAM(font.0 as usize)),
+                Some(LPARAM(1)),
+            );
+        }
     }
 }
 
@@ -1458,6 +1699,250 @@ fn apply_select_items(hwnd: HWND, items: &[String]) {
     }
 }
 
+/// Rebuild a radio group's owner-managed rows for a new item list. The
+/// current selection is kept when its index is still in range, clamped to
+/// the last item otherwise (the first when the list empties) — silently:
+/// BM_SETCHECK raises no BN_CLICKED, so the core never sees an echo.
+fn apply_radio_items(shared: &Rc<Shared>, id: WidgetId, items: Vec<String>) {
+    let (group_hwnd, old_buttons, selected, enabled) = {
+        let mut st = shared.state.borrow_mut();
+        let Some(w) = st.widgets.get_mut(&id.0) else {
+            return;
+        };
+        let group_hwnd = w.hwnd;
+        let Some(r) = w.radio.as_mut() else {
+            return;
+        };
+        let selected = if items.is_empty() {
+            0
+        } else {
+            r.selected.min(items.len() - 1)
+        };
+        r.selected = selected;
+        r.items = items.clone();
+        (
+            group_hwnd,
+            std::mem::take(&mut r.buttons),
+            selected,
+            r.enabled,
+        )
+    };
+    // SAFETY: old rows are live children of the group container.
+    unsafe {
+        for button in old_buttons {
+            let _ = DestroyWindow(button);
+        }
+    }
+    let mut buttons = Vec::with_capacity(items.len());
+    for (i, item) in items.iter().enumerate() {
+        // Same '&' mnemonic escaping as Button/Checkbox text.
+        let text_w = wide(&item.replace('&', "&&"));
+        // Owner-managed BS_RADIOBUTTON (not AUTO): WS_GROUP tab-order
+        // grouping is unreliable with interleaved siblings, so `group_proc`
+        // sets the check states itself. SAFETY: stock BUTTON class;
+        // group_hwnd is live; text_w outlives the call.
+        let created = unsafe {
+            CreateWindowExW(
+                WINDOW_EX_STYLE(0),
+                WC_BUTTON,
+                PCWSTR(text_w.as_ptr()),
+                WS_CHILD | WS_VISIBLE | WS_TABSTOP | WINDOW_STYLE(BS_RADIOBUTTON as u32),
+                0,
+                0,
+                0,
+                0,
+                Some(group_hwnd),
+                None,
+                Some(shared.hinstance),
+                None,
+            )
+        };
+        let Ok(button) = created else {
+            continue; // a missing row degrades the group but breaks nothing
+        };
+        let check = if i == selected {
+            BST_CHECKED
+        } else {
+            BST_UNCHECKED
+        };
+        // SAFETY: button is live; BM_SETCHECK/EnableWindow raise no
+        // core-visible events.
+        unsafe {
+            SendMessageW(button, BM_SETCHECK, Some(WPARAM(check.0 as usize)), None);
+            let _ = EnableWindow(button, enabled);
+        }
+        buttons.push(button);
+    }
+    if let Some(r) = shared
+        .state
+        .borrow_mut()
+        .widgets
+        .get_mut(&id.0)
+        .and_then(|w| w.radio.as_mut())
+    {
+        r.buttons = buttons;
+    }
+    layout_radio_rows(shared, id);
+    apply_font(shared, id);
+}
+
+/// Position a radio group's rows inside its frame: pitch = height / n with
+/// the remainder spread by integer division (mechanical, per the contract —
+/// the backend holds no layout logic). Row coordinates are relative to the
+/// group container, so scroll offsets never apply.
+fn layout_radio_rows(shared: &Rc<Shared>, id: WidgetId) {
+    let (buttons, frame, dpi) = {
+        let st = shared.state.borrow();
+        let Some(w) = st.widgets.get(&id.0) else {
+            return;
+        };
+        let Some(r) = w.radio.as_ref() else {
+            return;
+        };
+        let dpi = st.windows.get(&w.window.0).map(|d| d.dpi).unwrap_or(96);
+        (r.buttons.clone(), w.frame, dpi)
+    };
+    let n = buttons.len() as i32;
+    if n == 0 {
+        return;
+    }
+    let width = to_px(frame.width, dpi);
+    let height = to_px(frame.height, dpi);
+    for (i, button) in buttons.iter().enumerate() {
+        let i = i as i32;
+        let y0 = height * i / n;
+        let y1 = height * (i + 1) / n;
+        // SAFETY: button is a live child of the group container.
+        unsafe {
+            let _ = MoveWindow(*button, 0, y0, width, y1 - y0, true);
+        }
+    }
+}
+
+/// Re-derive a divider's etched type bit from its frame's orientation:
+/// width >= height is a horizontal rule, otherwise vertical (contract).
+fn update_divider_style(shared: &Rc<Shared>, id: WidgetId) {
+    let (hwnd, horizontal) = {
+        let st = shared.state.borrow();
+        let Some(w) = st.widgets.get(&id.0) else {
+            return;
+        };
+        (w.hwnd, w.frame.width >= w.frame.height)
+    };
+    let bits = if horizontal {
+        SS_ETCHEDHORZ
+    } else {
+        SS_ETCHEDVERT
+    };
+    // SAFETY: hwnd is a live STATIC; the SS_TYPE bits may be swapped after
+    // creation, followed by a repaint.
+    unsafe {
+        let style = GetWindowLongPtrW(hwnd, GWL_STYLE);
+        let with_type = (style & !(SS_TYPEMASK.0 as isize)) | bits.0 as isize;
+        if with_type != style {
+            SetWindowLongPtrW(hwnd, GWL_STYLE, with_type);
+            let _ = InvalidateRect(Some(hwnd), None, true);
+        }
+    }
+}
+
+/// Clamp to an inclusive range, tolerating a degenerate `max <= min` (the
+/// min wins, mirroring the trackbar's `max > min` guards).
+fn clamp_range(value: f64, min: f64, max: f64) -> f64 {
+    if max > min {
+        value.max(min).min(max)
+    } else {
+        min
+    }
+}
+
+/// Push a NumberInput's committed value into its EDIT. The write is
+/// EN_CHANGE-suppressed and skipped when the text already matches (caret
+/// safety, same guard as the controlled-input rule). Rust's `f64` Display
+/// is shortest-round-trip, so the text stays trailing-zero-free.
+fn update_number_display(shared: &Rc<Shared>, id: WidgetId) {
+    let (hwnd, value) = {
+        let st = shared.state.borrow();
+        match st.widgets.get(&id.0) {
+            Some(w) => (w.hwnd, w.value),
+            None => return,
+        }
+    };
+    let text = format!("{value}");
+    if get_window_text(hwnd) != text {
+        set_text(shared, hwnd, &text);
+    }
+}
+
+/// Commit a NumberInput's typed text (Enter or focus loss): parseable input
+/// is clamped to the range, stored, redisplayed, and emitted; unparsable
+/// input reverts the display to the last committed value with no event.
+/// The EDIT's modify flag gates the whole thing, so focus churn without an
+/// actual edit stays silent (programmatic rewrites clear the flag — a
+/// WM_SETTEXT resets it).
+fn commit_number_edit(shared: &Rc<Shared>, id: WidgetId) {
+    let hwnd = {
+        let st = shared.state.borrow();
+        match st.widgets.get(&id.0) {
+            Some(w) if w.kind == WidgetKind::NumberInput => w.hwnd,
+            _ => return,
+        }
+    };
+    // SAFETY: hwnd is a live EDIT; these messages raise no notifications.
+    let modified = unsafe { SendMessageW(hwnd, EM_GETMODIFY, None, None) }.0 != 0;
+    if !modified {
+        return;
+    }
+    // SAFETY: as above.
+    unsafe {
+        SendMessageW(hwnd, EM_SETMODIFY, Some(WPARAM(0)), None);
+    }
+    match get_window_text(hwnd).trim().parse::<f64>() {
+        Ok(value) if value.is_finite() => {
+            let value = {
+                let mut st = shared.state.borrow_mut();
+                let Some(w) = st.widgets.get_mut(&id.0) else {
+                    return;
+                };
+                w.value = clamp_range(value, w.min, w.max);
+                w.value
+            };
+            update_number_display(shared, id);
+            dispatch_event(shared, Event::ValueChanged { id, value });
+        }
+        _ => update_number_display(shared, id), // revert, no event
+    }
+}
+
+/// Apply an up-down arrow click: absorb any uncommitted typed text first
+/// (so the arrows step what the user sees), then step the committed value
+/// by `delta * step`, clamped to the range. A click that lands where the
+/// value already is (at a bound) emits nothing, matching the reference
+/// backend's `spin`.
+fn spin_number(shared: &Rc<Shared>, id: WidgetId, delta: i32) {
+    commit_number_edit(shared, id);
+    let stepped = {
+        let mut st = shared.state.borrow_mut();
+        let Some(w) = st.widgets.get_mut(&id.0) else {
+            return;
+        };
+        let Some(n) = w.number.as_ref() else {
+            return;
+        };
+        let value = clamp_range(w.value + f64::from(delta) * n.step, w.min, w.max);
+        if value == w.value {
+            None
+        } else {
+            w.value = value;
+            Some(value)
+        }
+    };
+    if let Some(value) = stepped {
+        update_number_display(shared, id);
+        dispatch_event(shared, Event::ValueChanged { id, value });
+    }
+}
+
 /// Position + size a widget (logical points -> pixels at its window's DPI).
 fn apply_frame(shared: &Rc<Shared>, id: WidgetId, frame: Rect) {
     let (hwnd, kind, dpi, scroll_offset_px) = {
@@ -1509,6 +1994,29 @@ fn apply_frame(shared: &Rc<Shared>, id: WidgetId, frame: Rect) {
         // pure move keeps the bitmap).
         refresh_image(shared, id, false);
     }
+    if kind == WidgetKind::RadioGroup {
+        layout_radio_rows(shared, id);
+    }
+    if kind == WidgetKind::Divider {
+        update_divider_style(shared, id);
+    }
+    if kind == WidgetKind::NumberInput {
+        // Re-attach the buddy: UDM_SETBUDDY re-tiles the up-down into the
+        // (just moved) EDIT's right edge; a plain MoveWindow of the EDIT
+        // leaves the up-down behind.
+        let updown = shared
+            .state
+            .borrow()
+            .widgets
+            .get(&id.0)
+            .and_then(|w| w.number.as_ref().map(|n| n.updown));
+        if let Some(updown) = updown {
+            // SAFETY: both HWNDs are live; raises no notifications.
+            unsafe {
+                SendMessageW(updown, UDM_SETBUDDY, Some(WPARAM(hwnd.0 as usize)), None);
+            }
+        }
+    }
 }
 
 fn apply_scroll_content(shared: &Rc<Shared>, id: WidgetId, width: f32, height: f32) {
@@ -1524,12 +2032,16 @@ fn apply_scroll_content(shared: &Rc<Shared>, id: WidgetId, width: f32, height: f
 }
 
 fn destroy_widget(shared: &Rc<Shared>, id: WidgetId) {
-    let (hwnd, image_bitmap) = {
+    let (hwnd, image_bitmap, updown) = {
         let mut st = shared.state.borrow_mut();
         match st.widgets.remove(&id.0) {
             Some(w) => {
                 st.widget_ids.remove(&key(w.hwnd));
-                (w.hwnd, w.image.map(|img| img.hbitmap))
+                let updown = w.number.as_ref().map(|n| n.updown);
+                if let Some(u) = updown {
+                    st.widget_ids.remove(&key(u));
+                }
+                (w.hwnd, w.image.map(|img| img.hbitmap), updown)
             }
             None => {
                 debug_assert!(false, "Destroy for unknown widget {id}");
@@ -1538,10 +2050,16 @@ fn destroy_widget(shared: &Rc<Shared>, id: WidgetId) {
         }
     };
     // SAFETY: hwnd is a child window owned by this backend. WM_NCDESTROY
-    // releases any Rc the window holds (scroll class / edit subclass). The
-    // image DIB stays ours (the STATIC only ever owns its own alpha copy),
-    // so it is deleted once the control no longer references it.
+    // releases any Rc the window holds (scroll/group class / edit subclass).
+    // Radio rows are children of the group container and die with it; a
+    // NumberInput's up-down is a *sibling* of the EDIT and must go
+    // explicitly. The image DIB stays ours (the STATIC only ever owns its
+    // own alpha copy), so it is deleted once the control no longer
+    // references it.
     unsafe {
+        if let Some(updown) = updown {
+            let _ = DestroyWindow(updown);
+        }
         let _ = DestroyWindow(hwnd);
         if let Some(hbitmap) = image_bitmap {
             if !hbitmap.0.is_null() {
@@ -2008,6 +2526,86 @@ unsafe extern "system" fn scroll_proc(
     }
 }
 
+/// Window procedure for `RadioGroup` container windows.
+unsafe extern "system" fn group_proc(
+    hwnd: HWND,
+    msg: u32,
+    wparam: WPARAM,
+    lparam: LPARAM,
+) -> LRESULT {
+    if msg == WM_NCCREATE || msg == WM_NCDESTROY {
+        // SAFETY: hwnd belongs to our class.
+        unsafe { handle_lifecycle(hwnd, msg, lparam) };
+        // SAFETY: standard forwarding.
+        return unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) };
+    }
+    // SAFETY: hwnd belongs to our class.
+    let Some(shared) = (unsafe { shared_from(hwnd) }) else {
+        // SAFETY: standard forwarding.
+        return unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) };
+    };
+    match handle_group_message(&shared, hwnd, msg, wparam, lparam) {
+        Some(result) => result,
+        // SAFETY: standard forwarding.
+        None => unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) },
+    }
+}
+
+/// Radio-group container messages: row clicks and row text colors. Rows are
+/// internal to the group (never in `widget_ids`), so nothing here goes
+/// through `control_message`.
+fn handle_group_message(
+    shared: &Rc<Shared>,
+    hwnd: HWND,
+    msg: u32,
+    wparam: WPARAM,
+    lparam: LPARAM,
+) -> Option<LRESULT> {
+    match msg {
+        WM_COMMAND => {
+            if lparam.0 == 0 || hiword_w(wparam) != BN_CLICKED {
+                return Some(LRESULT(0));
+            }
+            let control = HWND(lparam.0 as *mut c_void);
+            let (id, index, buttons) = {
+                let mut st = shared.state.borrow_mut();
+                let id = st.widget_ids.get(&key(hwnd)).copied()?;
+                let r = st.widgets.get_mut(&id.0)?.radio.as_mut()?;
+                let index = r.buttons.iter().position(|b| *b == control)?;
+                r.selected = index;
+                (id, index, r.buttons.clone())
+            };
+            // Owner-managed selection: reflect the pick explicitly, then
+            // report it. BM_SETCHECK raises no BN_CLICKED, so no echo.
+            // SAFETY: rows are live.
+            unsafe {
+                for (i, button) in buttons.iter().enumerate() {
+                    let check = if i == index {
+                        BST_CHECKED
+                    } else {
+                        BST_UNCHECKED
+                    };
+                    SendMessageW(*button, BM_SETCHECK, Some(WPARAM(check.0 as usize)), None);
+                }
+            }
+            dispatch_event(shared, Event::SelectionChanged { id, index });
+            Some(LRESULT(0))
+        }
+        WM_CTLCOLORSTATIC => {
+            // Radio rows draw their label over the container's button-face
+            // background.
+            let hdc = HDC(wparam.0 as *mut c_void);
+            // SAFETY: hdc is the row's paint DC for this message; the
+            // returned system brush is owned by the OS (never deleted).
+            unsafe {
+                SetBkMode(hdc, TRANSPARENT);
+                Some(LRESULT(GetSysColorBrush(COLOR_BTNFACE).0 as isize))
+            }
+        }
+        _ => None,
+    }
+}
+
 /// Top-level window messages. `None` falls through to `DefWindowProcW`.
 fn handle_top_level(
     shared: &Rc<Shared>,
@@ -2129,12 +2727,18 @@ fn control_message(
                 WidgetKind::Button if code == BN_CLICKED => {
                     dispatch_event(shared, Event::Clicked { id });
                 }
-                WidgetKind::Checkbox if code == BN_CLICKED => {
+                WidgetKind::Checkbox | WidgetKind::Switch if code == BN_CLICKED => {
                     // BS_AUTOCHECKBOX already flipped the state; report it.
+                    // (A Switch is the same control minus the label.)
                     // SAFETY: control is live.
                     let checked = unsafe { SendMessageW(control, BM_GETCHECK, None, None) }.0
                         == BST_CHECKED.0 as isize;
                     dispatch_event(shared, Event::Toggled { id, value: checked });
+                }
+                WidgetKind::NumberInput if code == EN_KILLFOCUS => {
+                    // Focus loss commits the typed value (Enter commits via
+                    // the `number_edit_proc` subclass).
+                    commit_number_edit(shared, id);
                 }
                 // The suppress guard skips programmatic echoes
                 // (SetWindowTextW during batch application fires EN_CHANGE
@@ -2163,6 +2767,33 @@ fn control_message(
                 _ => {}
             }
             Some(LRESULT(0))
+        }
+        WM_NOTIFY => {
+            let hdr = lparam.0 as *const NMHDR;
+            if hdr.is_null() {
+                return None;
+            }
+            // SAFETY: for WM_NOTIFY, lparam points at a live NMHDR for the
+            // duration of the message.
+            let (from, code) = unsafe { ((*hdr).hwndFrom, (*hdr).code) };
+            if code != UDN_DELTAPOS {
+                return None;
+            }
+            let id = {
+                let st = shared.state.borrow();
+                let id = st.widget_ids.get(&key(from)).copied()?;
+                match st.widgets.get(&id.0) {
+                    Some(w) if w.kind == WidgetKind::NumberInput => id,
+                    _ => return None,
+                }
+            };
+            // SAFETY: the code was checked above, so this NMHDR heads an
+            // NMUPDOWN.
+            let delta = unsafe { (*(lparam.0 as *const NMUPDOWN)).iDelta };
+            spin_number(shared, id, delta);
+            // Nonzero vetoes the position change: the control's parked
+            // position never moves — the value lives in `WidgetData.value`.
+            Some(LRESULT(1))
         }
         WM_HSCROLL => {
             if lparam.0 == 0 {
@@ -2423,6 +3054,51 @@ unsafe extern "system" fn edit_proc(
             // install time, then let the chain see WM_NCDESTROY.
             unsafe {
                 let _ = RemoveWindowSubclass(hwnd, Some(edit_proc), uidsubclass);
+                if dwrefdata != 0 {
+                    drop(Rc::from_raw(dwrefdata as *const Shared));
+                }
+                DefSubclassProc(hwnd, msg, wparam, lparam)
+            }
+        }
+        // SAFETY: standard forwarding along the subclass chain.
+        _ => unsafe { DefSubclassProc(hwnd, msg, wparam, lparam) },
+    }
+}
+
+/// comctl32 subclass on a NumberInput's EDIT half: Enter commits the typed
+/// value (focus loss commits via EN_KILLFOCUS in `control_message`).
+/// `uidsubclass` is the widget id; `dwrefdata` is a raw `Rc<Shared>`
+/// released on WM_NCDESTROY.
+unsafe extern "system" fn number_edit_proc(
+    hwnd: HWND,
+    msg: u32,
+    wparam: WPARAM,
+    lparam: LPARAM,
+    uidsubclass: usize,
+    dwrefdata: usize,
+) -> LRESULT {
+    match msg {
+        WM_KEYDOWN if wparam.0 as u16 == VK_RETURN.0 => {
+            if dwrefdata != 0 {
+                let ptr = dwrefdata as *const Shared;
+                // SAFETY: dwrefdata came from Rc::into_raw at subclass
+                // install time and is released only in WM_NCDESTROY below;
+                // bump the count so the Rc survives anything commit does.
+                let shared = unsafe {
+                    Rc::increment_strong_count(ptr);
+                    Rc::from_raw(ptr)
+                };
+                commit_number_edit(&shared, WidgetId(uidsubclass as u64));
+            }
+            LRESULT(0)
+        }
+        // Swallow the matching WM_CHAR so the edit doesn't beep on Enter.
+        WM_CHAR if wparam.0 == '\r' as usize => LRESULT(0),
+        WM_NCDESTROY => {
+            // SAFETY: uninstall ourselves and release the Rc taken at
+            // install time, then let the chain see WM_NCDESTROY.
+            unsafe {
+                let _ = RemoveWindowSubclass(hwnd, Some(number_edit_proc), uidsubclass);
                 if dwrefdata != 0 {
                     drop(Rc::from_raw(dwrefdata as *const Shared));
                 }

@@ -115,7 +115,7 @@ export interface V {
   // ---- text -----------------------------------------------------------
   /**
    * Font size in logical points (Text, Button, TextInput, TextArea,
-   * Checkbox; sizes layout elsewhere).
+   * Checkbox, RadioGroup, NumberInput; sizes layout elsewhere).
    */
   fontSize(n: number): this;
   /** Bold text (Text). */
@@ -130,14 +130,17 @@ export interface V {
   // ---- widget props ---------------------------------------------------
   /** Placeholder text (TextInput). */
   placeholder(s: string): this;
-  /** Reactive checked state (Checkbox). */
+  /** Reactive checked state (Checkbox, Switch). */
   checked(f: () => boolean): this;
   /**
    * Reactive value: `() => string` for TextInput, `() => number` for
-   * Slider and ProgressBar.
+   * Slider, ProgressBar, and NumberInput.
    */
   value(f: () => string | number): this;
-  /** Reactively enable/disable (Button, TextInput, TextArea, Checkbox, Slider, Select). */
+  /**
+   * Reactively enable/disable (Button, TextInput, TextArea, Checkbox,
+   * Slider, Select, Switch, RadioGroup, NumberInput).
+   */
   enabled(f: () => boolean): this;
   /** Reactive text content (TextArea; one-way — pair with `onInput`). */
   text(f: () => string): this;
@@ -151,17 +154,20 @@ export interface V {
    */
   indeterminate(f: () => boolean): this;
   /**
-   * Reactive selected index (Select; one-way — pair with `onSelect`).
-   * Out-of-range indices clamp to the item count.
+   * Reactive selected index (Select, RadioGroup; one-way — pair with
+   * `onSelect`). Out-of-range indices clamp to the item count.
    */
   selected(f: () => number): this;
+  /** Arrow-click increment (NumberInput; the default is 1). */
+  step(n: number): this;
 
   /**
    * Two-way binding: the widget shows the signal's value and user edits
    * write back to it. `TextInput.bind(Signal<string>)`,
    * `TextArea.bind(Signal<string>)`, `Checkbox.bind(Signal<boolean>)`,
-   * `Slider.bind(Signal<number>)`, `Select.bind(Signal<number>)` (the
-   * selected index).
+   * `Switch.bind(Signal<boolean>)`, `Slider.bind(Signal<number>)`,
+   * `NumberInput.bind(Signal<number>)`, `Select.bind(Signal<number>)` and
+   * `RadioGroup.bind(Signal<number>)` (the selected index).
    *
    * Composes with `onInput`/`onToggle`/`onChange`/`onSelect` in either
    * call order: the signal is updated first, then the handler runs (so
@@ -176,13 +182,17 @@ export interface V {
   onInput(f: (text: string) => void): this;
   /** Enter pressed in a TextInput. */
   onSubmit(f: () => void): this;
-  /** User toggled a Checkbox; `v` is the new state. */
+  /** User toggled a Checkbox or flipped a Switch; `v` is the new state. */
   onToggle(f: (v: boolean) => void): this;
-  /** User moved a Slider (fires continuously during drag). */
+  /**
+   * User moved a Slider (fires continuously during drag) or committed a
+   * NumberInput value (arrow click, or a typed edit committed by
+   * Enter/focus loss, already clamped to the range).
+   */
   onChange(f: (v: number) => void): this;
   /**
-   * User picked an option in a Select, with its index. Programmatic
-   * changes (including selection clamps) never fire this.
+   * User picked an option in a Select or RadioGroup, with its index.
+   * Programmatic changes (including selection clamps) never fire this.
    */
   onSelect(f: (index: number) => void): this;
 }
@@ -218,6 +228,28 @@ export function ProgressBar(): V;
  * selection clamps to the last item without firing `onSelect`.
  */
 export function Select(items: string[] | (() => string[])): V;
+/** Bare on/off toggle switch, with no built-in label. */
+export function Switch(): V;
+/**
+ * Vertical stack of mutually exclusive radio buttons — one logical widget,
+ * from a static string array or a reactive `() => string[]`. When the list
+ * shrinks under the current selection, the selection clamps to the last
+ * item without firing `onSelect`.
+ */
+export function RadioGroup(items: string[] | (() => string[])): V;
+/**
+ * Editable numeric field with increment/decrement arrows (a spin box) over
+ * `[min, max]`. Arrow clicks step the value by `step()` (default 1); typed
+ * edits commit on Enter or focus loss (unparseable input reverts
+ * silently). Committed values are clamped to the range.
+ */
+export function NumberInput(min: number, max: number): V;
+/**
+ * Thin separator line: 1pt thick along the parent stack's main axis and
+ * stretched across the cross axis (full width in a `Column`, full height
+ * in a `Row`).
+ */
+export function Divider(): V;
 /** Vertical scrolling viewport around one content view. */
 export function Scroll(content: Child): V;
 /** Flexible empty space that expands along the parent's main axis. */

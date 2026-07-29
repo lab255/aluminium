@@ -884,10 +884,7 @@ fn select_binds_selection_both_ways() {
             .into()
     });
     let select = ui.only(WidgetKind::Select);
-    assert_eq!(
-        ui.widget(select).items,
-        vec!["small", "medium", "large"],
-    );
+    assert_eq!(ui.widget(select).items, vec!["small", "medium", "large"],);
     assert_eq!(ui.widget(select).selected, 1);
     assert!(ui.has_text("choice 1"));
     // User picks an option → signal updates → label updates.
@@ -899,11 +896,7 @@ fn select_binds_selection_both_ways() {
 #[test]
 fn select_dynamic_items_clamp_selection() {
     let mut ui = app(|| {
-        let items = signal(vec![
-            "a".to_string(),
-            "b".to_string(),
-            "c".to_string(),
-        ]);
+        let items = signal(vec!["a".to_string(), "b".to_string(), "c".to_string()]);
         let shrink = move || items.set(vec!["only".to_string()]);
         Column::new()
             .child(Select::dynamic(move || items.get()).selected(|| 2))
@@ -955,5 +948,234 @@ fn image_and_new_widgets_get_default_frames() {
             ui.widget(select).frame.height
         ),
         (180.0, 28.0)
+    );
+}
+
+// ---------------------------------------------------------------------------
+// New widget kinds: Switch, RadioGroup, NumberInput, Divider
+
+#[test]
+fn switch_binds_toggle_both_ways() {
+    let mut ui = app(|| {
+        let on = signal(false);
+        Column::new()
+            .child(Switch::new().bind(on))
+            .child(Text::dynamic(move || format!("on {}", on.get())))
+            .child(Button::new("set").on_click(move || on.set(true)))
+            .into()
+    });
+    let sw = ui.only(WidgetKind::Switch);
+    assert!(!ui.widget(sw).checked);
+    assert!(ui.has_text("on false"));
+    // User flips → signal updates → label updates.
+    ui.flip(sw);
+    assert!(ui.widget(sw).checked);
+    assert!(ui.has_text("on true"), "texts: {:?}", ui.texts());
+    ui.flip(sw);
+    assert!(!ui.widget(sw).checked);
+    // Programmatic set reaches the widget (the reference applier records
+    // the prop without emitting any Toggled).
+    ui.click("set");
+    assert!(ui.widget(sw).checked);
+    assert!(ui.has_text("on true"));
+}
+
+#[test]
+fn switch_programmatic_check_never_echoes() {
+    let mut ui = app(|| {
+        let on = signal(false);
+        let toggles = signal(0);
+        Column::new()
+            .child(
+                Switch::new()
+                    .bind(on)
+                    .on_toggle(move |_| toggles.update(|t| *t += 1)),
+            )
+            .child(Text::dynamic(move || format!("toggles {}", toggles.get())))
+            .child(Button::new("on").on_click(move || on.set(true)))
+            .into()
+    });
+    let sw = ui.only(WidgetKind::Switch);
+    ui.click("on");
+    assert!(ui.widget(sw).checked);
+    assert!(
+        ui.has_text("toggles 0"),
+        "programmatic Checked must not fire on_toggle; texts: {:?}",
+        ui.texts()
+    );
+    // A real user flip runs the write-back first, then the handler.
+    ui.flip(sw);
+    assert!(ui.has_text("toggles 1"), "texts: {:?}", ui.texts());
+}
+
+#[test]
+fn radio_group_binds_selection_both_ways() {
+    let mut ui = app(|| {
+        let pick = signal(0_usize);
+        Column::new()
+            .child(RadioGroup::new(["red", "green", "blue"]).bind(pick))
+            .child(Text::dynamic(move || format!("pick {}", pick.get())))
+            .into()
+    });
+    let group = ui.only(WidgetKind::RadioGroup);
+    assert_eq!(ui.widget(group).items, vec!["red", "green", "blue"]);
+    assert_eq!(ui.widget(group).selected, 0);
+    // User picks a radio button → signal updates → label updates.
+    ui.select(group, 2);
+    assert_eq!(ui.widget(group).selected, 2);
+    assert!(ui.has_text("pick 2"), "texts: {:?}", ui.texts());
+}
+
+#[test]
+fn radio_group_dynamic_items_clamp_selection() {
+    let mut ui = app(|| {
+        let items = signal(vec!["a".to_string(), "b".to_string(), "c".to_string()]);
+        let shrink = move || items.set(vec!["only".to_string()]);
+        Column::new()
+            .child(RadioGroup::dynamic(move || items.get()).selected(|| 2))
+            .child(Button::new("shrink").on_click(shrink))
+            .into()
+    });
+    let group = ui.only(WidgetKind::RadioGroup);
+    assert_eq!(ui.widget(group).selected, 2);
+    // Items shrink under the selection: the reference applier clamps without
+    // emitting SelectionChanged — exactly the Select contract.
+    ui.click("shrink");
+    assert_eq!(ui.widget(group).items, vec!["only"]);
+    assert_eq!(ui.widget(group).selected, 0);
+}
+
+#[test]
+fn radio_group_measures_one_row_per_item() {
+    let ui = app(|| {
+        Column::new()
+            .align(Align::Start)
+            .child(RadioGroup::new(["a", "bb", "ccc"]))
+            .into()
+    });
+    let group = ui.only(WidgetKind::RadioGroup);
+    let f = ui.widget(group).frame;
+    // Heuristic measurer at the 13pt default font: 19pt line height. Each
+    // row adds the 6pt checkbox-style chrome, rows are separated by the 8pt
+    // row gap, and the width is the widest item (3 chars → 23pt) plus the
+    // 24pt glyph inset: 3*(19+6) + 2*8 = 91 tall, 23+24 = 47 wide.
+    assert_eq!((f.width, f.height), (47.0, 91.0));
+}
+
+#[test]
+fn number_input_spins_and_clamps_to_range() {
+    let mut ui = app(|| {
+        let n = signal(9.5_f64);
+        Column::new()
+            .child(NumberInput::new(0.0, 10.0).step(0.5).bind(n))
+            .child(Text::dynamic(move || format!("n {}", n.get())))
+            .into()
+    });
+    let input = ui.only(WidgetKind::NumberInput);
+    assert_eq!((ui.widget(input).min, ui.widget(input).max), (0.0, 10.0));
+    assert_eq!(ui.widget(input).step, 0.5);
+    assert_eq!(ui.widget(input).value, 9.5);
+    ui.spin(input, true);
+    assert_eq!(ui.widget(input).value, 10.0);
+    assert!(ui.has_text("n 10"), "texts: {:?}", ui.texts());
+    // At the top of the range an up-arrow changes nothing and emits nothing.
+    ui.spin(input, true);
+    assert_eq!(ui.widget(input).value, 10.0);
+    ui.spin(input, false);
+    assert_eq!(ui.widget(input).value, 9.5);
+    assert!(ui.has_text("n 9.5"), "texts: {:?}", ui.texts());
+}
+
+#[test]
+fn number_input_commit_clamps_and_programmatic_never_echoes() {
+    let mut ui = app(|| {
+        let n = signal(5.0_f64);
+        let changes = signal(0);
+        Column::new()
+            .child(
+                NumberInput::new(0.0, 10.0)
+                    .bind(n)
+                    .on_change(move |_| changes.update(|c| *c += 1)),
+            )
+            .child(Text::dynamic(move || {
+                format!("n {} changes {}", n.get(), changes.get())
+            }))
+            .child(Button::new("set").on_click(move || n.set(2.5)))
+            .child(Button::new("big").on_click(move || n.set(50.0)))
+            .into()
+    });
+    let input = ui.only(WidgetKind::NumberInput);
+    // A typed commit beyond the range is clamped before it is emitted.
+    ui.commit_number(input, 99.0);
+    assert_eq!(ui.widget(input).value, 10.0);
+    assert!(ui.has_text("n 10 changes 1"), "texts: {:?}", ui.texts());
+    // Programmatic Value application updates the widget without emitting.
+    ui.click("set");
+    assert_eq!(ui.widget(input).value, 2.5);
+    assert!(ui.has_text("n 2.5 changes 1"), "texts: {:?}", ui.texts());
+    // An out-of-range programmatic value is clamped by the reference
+    // applier — still silently (the signal keeps the raw value).
+    ui.click("big");
+    assert_eq!(ui.widget(input).value, 10.0);
+    assert!(ui.has_text("n 50 changes 1"), "texts: {:?}", ui.texts());
+}
+
+#[test]
+fn divider_is_thin_and_stretches_per_parent_axis() {
+    let ui = app(|| {
+        Column::new()
+            .child(Text::new("above"))
+            .child(Divider::new())
+            .child(
+                Row::new()
+                    .child(Button::new("left"))
+                    .child(Divider::new())
+                    .child(Button::new("right")),
+            )
+            .into()
+    });
+    let dividers: Vec<_> = ui
+        .widgets
+        .iter()
+        .filter(|(_, w)| w.kind == WidgetKind::Divider)
+        .map(|(id, _)| *id)
+        .collect();
+    assert_eq!(dividers.len(), 2);
+    let (a, b) = (ui.widget(dividers[0]), ui.widget(dividers[1]));
+    let (horizontal, vertical) = if a.frame.width >= a.frame.height {
+        (a, b)
+    } else {
+        (b, a)
+    };
+    // In a Column: full width, 1pt tall (window is 400 wide).
+    assert_eq!(horizontal.frame.height, 1.0);
+    assert_eq!(horizontal.frame.width, 400.0);
+    // In a Row: 1pt wide, full row height.
+    assert_eq!(vertical.frame.width, 1.0);
+    let left = ui.widget(ui.find_by_text("left").unwrap());
+    assert_eq!(
+        vertical.frame.height, left.frame.height,
+        "row divider should stretch to the row's height"
+    );
+}
+
+#[test]
+fn switch_and_number_input_get_default_frames() {
+    let ui = app(|| {
+        Column::new()
+            .align(Align::Start)
+            .child(Switch::new())
+            .child(NumberInput::new(0.0, 100.0))
+            .into()
+    });
+    let sw = ui.only(WidgetKind::Switch);
+    assert_eq!(
+        (ui.widget(sw).frame.width, ui.widget(sw).frame.height),
+        (40.0, 22.0)
+    );
+    let input = ui.only(WidgetKind::NumberInput);
+    assert_eq!(
+        (ui.widget(input).frame.width, ui.widget(input).frame.height),
+        (200.0, 28.0)
     );
 }

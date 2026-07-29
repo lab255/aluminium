@@ -153,14 +153,15 @@ class V {
   range(min, max) { this.min = min; this.max = max; return this; }
   indeterminate(f) { this.props.indeterminate = f; return this; }
   selected(f) { this.props.selected = f; return this; }
+  step(n) { this.props.step = n; return this; }
 
   /**
-   * Two-way binding. TextInput/TextArea ↔ Signal<string>, Checkbox ↔
-   * Signal<boolean>, Slider ↔ Signal<number>, Select ↔ Signal<number>
-   * (the selected index). The widget shows the signal's value and user
-   * edits write back to it. The writeback composes with onInput/onToggle/
-   * onChange/onSelect in either call order: the signal is updated first,
-   * then the handler runs, so the handler sees the new value.
+   * Two-way binding. TextInput/TextArea ↔ Signal<string>, Checkbox/Switch ↔
+   * Signal<boolean>, Slider/NumberInput ↔ Signal<number>, Select/RadioGroup
+   * ↔ Signal<number> (the selected index). The widget shows the signal's
+   * value and user edits write back to it. The writeback composes with
+   * onInput/onToggle/onChange/onSelect in either call order: the signal is
+   * updated first, then the handler runs, so the handler sees the new value.
    */
   bind(sig) {
     if (this.kind === 'textInput') {
@@ -171,15 +172,15 @@ class V {
       this.props.text = () => sig.get();
       this._writeback.input = (t) => sig.set(t);
       this._compose('input');
-    } else if (this.kind === 'checkbox') {
+    } else if (this.kind === 'checkbox' || this.kind === 'switch') {
       this.props.checked = () => sig.get();
       this._writeback.toggle = (v) => sig.set(v);
       this._compose('toggle');
-    } else if (this.kind === 'slider') {
+    } else if (this.kind === 'slider' || this.kind === 'numberInput') {
       this.props.value = () => sig.get();
       this._writeback.change = (v) => sig.set(v);
       this._compose('change');
-    } else if (this.kind === 'select') {
+    } else if (this.kind === 'select' || this.kind === 'radioGroup') {
       this.props.selected = () => sig.get();
       this._writeback.select = (i) => sig.set(i);
       this._compose('select');
@@ -277,6 +278,45 @@ export function Select(items) {
   const v = new V('select');
   v.items = items;
   return v;
+}
+
+/** Bare on/off toggle switch, with no built-in label. */
+export function Switch() {
+  return new V('switch');
+}
+
+/**
+ * Vertical stack of mutually exclusive radio buttons — one logical widget.
+ * `items` may be a string array or a reactive `() => string[]`; when the
+ * list shrinks under the current selection, the selection clamps to the
+ * last item without firing `onSelect`.
+ */
+export function RadioGroup(items) {
+  const v = new V('radioGroup');
+  v.items = items;
+  return v;
+}
+
+/**
+ * Editable numeric field with increment/decrement arrows (a spin box) over
+ * `[min, max]`. Arrow clicks step the value by `.step(n)` (default 1);
+ * typed edits commit on Enter or focus loss (unparseable input reverts
+ * silently). Committed values are clamped to the range.
+ */
+export function NumberInput(min, max) {
+  const v = new V('numberInput');
+  v.min = min;
+  v.max = max;
+  return v;
+}
+
+/**
+ * Thin separator line: 1pt thick along the parent stack's main axis and
+ * stretched across the cross axis (full width in a Column, full height in
+ * a Row).
+ */
+export function Divider() {
+  return new V('divider');
 }
 
 /** Vertical scrolling viewport around one content view. */

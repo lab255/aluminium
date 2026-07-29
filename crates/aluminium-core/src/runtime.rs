@@ -369,6 +369,10 @@ fn native_kind(kind: ElementKind) -> Option<WidgetKind> {
         ElementKind::Image => Some(WidgetKind::Image),
         ElementKind::ProgressBar => Some(WidgetKind::ProgressBar),
         ElementKind::Select => Some(WidgetKind::Select),
+        ElementKind::Switch => Some(WidgetKind::Switch),
+        ElementKind::RadioGroup => Some(WidgetKind::RadioGroup),
+        ElementKind::NumberInput => Some(WidgetKind::NumberInput),
+        ElementKind::Divider => Some(WidgetKind::Divider),
         ElementKind::Column | ElementKind::Row | ElementKind::Spacer => None,
     }
 }
@@ -376,7 +380,7 @@ fn native_kind(kind: ElementKind) -> Option<WidgetKind> {
 fn is_measured(kind: WidgetKind) -> bool {
     matches!(
         kind,
-        WidgetKind::Label | WidgetKind::Button | WidgetKind::Checkbox
+        WidgetKind::Label | WidgetKind::Button | WidgetKind::Checkbox | WidgetKind::RadioGroup
     )
 }
 
@@ -384,7 +388,7 @@ fn is_measured(kind: WidgetKind) -> bool {
 fn affects_measure(prop: &Prop) -> bool {
     matches!(
         prop,
-        Prop::Text(_) | Prop::FontSize(_) | Prop::Bold(_) | Prop::Wrap(_)
+        Prop::Text(_) | Prop::FontSize(_) | Prop::Bold(_) | Prop::Wrap(_) | Prop::Items(_)
     )
 }
 
@@ -393,7 +397,7 @@ fn affects_measure(prop: &Prop) -> bool {
 /// effects (which run immediately) can re-borrow.
 fn mount_view(rc: &Rc<RefCell<CoreInner>>, view: View, parent: LKey) {
     match view.node {
-        ViewNode::Element(el) => mount_element(rc, el, parent),
+        ViewNode::Element(el) => mount_element(rc, *el, parent),
         ViewNode::Dyn(dv) => {
             // Host container: a virtual column with the Dyn's style.
             let host = insert_node(rc, ElementKind::Column, &dv.style, parent);
@@ -489,9 +493,17 @@ fn mount_element(rc: &Rc<RefCell<CoreInner>>, el: Element, parent: LKey) {
                         _ => None,
                     })
                     .unwrap_or_default();
+                let items = props
+                    .iter()
+                    .find_map(|p| match p {
+                        Prop::Items(i) => Some(i.clone()),
+                        _ => None,
+                    })
+                    .unwrap_or_default();
                 let ctx = MeasureCtx {
                     kind: wkind,
                     text,
+                    items,
                     text_style: style.text_style(),
                     wrap: style.wrap,
                 };
@@ -544,6 +556,12 @@ fn insert_node(
         // Reserve the platform's permanent scrollbar gutter (0 on overlay-
         // scroller platforms) so content never lays out under the bar.
         taffy_style.scrollbar_width = inner.measurer.scrollbar_inset();
+    }
+    if kind == ElementKind::Divider {
+        // 1pt thick along the parent stack's main axis, stretched across
+        // the cross axis.
+        let parent_is_row = inner.nodes[parent].kind == ElementKind::Row;
+        layout::divider_axis(&mut taffy_style, style, parent_is_row);
     }
     let taffy_node = inner.taffy.new_leaf(taffy_style).expect("taffy new_leaf");
     let (parent_taffy, native_parent, window) = {
@@ -603,6 +621,7 @@ fn set_prop(rc: &Rc<RefCell<CoreInner>>, id: WidgetId, prop: Prop) {
                 Prop::FontSize(s) => ctx.text_style.size = *s,
                 Prop::Bold(b) => ctx.text_style.bold = *b,
                 Prop::Wrap(w) => ctx.wrap = *w,
+                Prop::Items(i) => ctx.items = i.clone(),
                 _ => {}
             }
             inner

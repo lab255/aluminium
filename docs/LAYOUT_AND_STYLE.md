@@ -32,12 +32,19 @@ sets no `.align(...)` its children default to cross-axis **`Stretch`** — a
 
 Leaf widgets get intrinsic sizes from platform text measurement plus
 per-kind chrome insets, so a `Button::new("OK")` is exactly as big as the
-native button needs to be. Widgets that no text measurement can size get
-fixed defaults when the style leaves their size auto: `TextInput` 180×28,
-`Slider` 180×24, `TextArea` 240×96, `ProgressBar` 180×12, `Select` 180×28,
-and `Image` 100×100. Images have no intrinsic size at all — the source
-file's dimensions never influence layout — so give an `Image` an explicit
-`width`/`height` unless the 100×100 default is what you want.
+native button needs to be (a `RadioGroup` measures the same way — widest
+item wide, one row per item tall). Widgets that no text measurement can
+size get fixed defaults when the style leaves their size auto: `TextInput`
+180×28, `Slider` 180×24, `TextArea` 240×96, `ProgressBar` 180×12, `Select`
+180×28, `Switch` 40×22, `NumberInput` 200×28, and `Image` 100×100. Images
+have no intrinsic size at all — the source file's dimensions never
+influence layout — so give an `Image` an explicit `width`/`height` unless
+the 100×100 default is what you want.
+
+`Divider` is special-cased on its parent stack's axis: 1 pt thick along
+the main axis and stretched across the cross axis, so it is full-width in
+a `Column` and full-height in a `Row`. An explicit `width`/`height`/
+`align_self` on the divider overrides the special case.
 
 ## Virtual containers
 
@@ -111,9 +118,10 @@ uniform) doesn't fit.
 ## Sizing
 
 Style methods are available on `Column`, `Row`, `Scroll`, `Text`, `Button`,
-`TextInput`, `TextArea`, `Checkbox`, `Slider`, `ProgressBar`, `Select`, and
-`Image` (not `Spacer` or `Dyn`). All take logical points and are static —
-set once at build time:
+`TextInput`, `TextArea`, `Checkbox`, `Switch`, `RadioGroup`, `Slider`,
+`NumberInput`, `ProgressBar`, `Select`, `Image`, and `Divider` (not
+`Spacer` or `Dyn`). All take logical points and are static — set once at
+build time:
 
 ```rust
 pub fn width(self, w: f32) -> Self
@@ -224,12 +232,12 @@ Text('Warning')
   .textAlign('center')
 ```
 
-* `font_size(f32)` also exists on `Button`, `TextInput`, `TextArea`, and
-  `Checkbox` — but **not** on `Slider`, `ProgressBar`, or `Image` (they
-  render no text) nor on `Select` (the drop-down keeps the platform theme
-  font). The default font size is `13.0`
-  (`aluminium::style::DEFAULT_FONT_SIZE`) on every platform, so text
-  measures and lays out identically everywhere.
+* `font_size(f32)` also exists on `Button`, `TextInput`, `TextArea`,
+  `Checkbox`, `RadioGroup`, and `NumberInput` — but **not** on `Slider`,
+  `Switch`, `ProgressBar`, `Image`, or `Divider` (they render no text) nor
+  on `Select` (the drop-down keeps the platform theme font). The default
+  font size is `13.0` (`aluminium::style::DEFAULT_FONT_SIZE`) on every
+  platform, so text measures and lays out identically everywhere.
 * `bold()`, `color(Rgba)`, `wrap()`, and `align_text(TextAlign)` are
   `Text`-only. `Rgba` components are `u8`; `Rgba::rgb(r, g, b)` is opaque,
   `Rgba::new(r, g, b, a)` adds alpha. Skip `.color(...)` to keep the

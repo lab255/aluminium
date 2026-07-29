@@ -439,6 +439,205 @@ run({ title: 'Select', width: 400, height: 300 }, () => {
 }
 
 #[test]
+fn switch_binds_and_programmatic_check_never_echoes() {
+    let dir = scratch("switch");
+    fs::write(
+        dir.join("switch.ts"),
+        r#"
+import { signal, Column, Text, Button, Switch, run } from 'aluminium';
+
+run({ title: 'Switch', width: 300, height: 200 }, () => {
+  const on = signal(false);
+  const toggles = signal(0);
+  return Column(
+    // The handler is set AFTER bind(): both must run, writeback first.
+    Switch().bind(on).onToggle(() => toggles.update((n: number) => n + 1))
+      .enabled(() => !on.get()),
+    Button('force').onClick(() => on.set(true)),
+    Text(() => `on:${on.get()} toggles:${toggles.get()}`),
+  ).gap(8);
+});
+"#,
+    )
+    .expect("write switch.ts");
+
+    let app = build_app(&dir.join("switch.ts")).expect("build_app");
+    let mut ui = HeadlessUi::new(app);
+
+    let switch = ui.only(WidgetKind::Switch);
+    assert!(!ui.widget(switch).checked, "bound initial value");
+    assert!(ui.widget(switch).enabled);
+    assert!(ui.has_text("on:false toggles:0"), "texts: {:?}", ui.texts());
+
+    // A programmatic set reaches the widget (and the enabled closure) but
+    // never echoes back through onToggle.
+    ui.click("force");
+    assert!(ui.widget(switch).checked);
+    assert!(!ui.widget(switch).enabled);
+    assert!(ui.has_text("on:true toggles:0"), "texts: {:?}", ui.texts());
+
+    // A real user flip runs the writeback first, then the handler.
+    ui.flip(switch);
+    assert!(!ui.widget(switch).checked);
+    assert!(ui.widget(switch).enabled);
+    assert!(ui.has_text("on:false toggles:1"), "texts: {:?}", ui.texts());
+}
+
+#[test]
+fn radio_group_binds_composes_and_clamps_silently() {
+    let dir = scratch("radio");
+    fs::write(
+        dir.join("radio.ts"),
+        r#"
+import { signal, Column, Text, Button, RadioGroup, run } from 'aluminium';
+
+run({ title: 'Radio', width: 400, height: 300 }, () => {
+  const options = signal(['red', 'green', 'blue']);
+  const choice = signal(1);
+  const picks = signal(0);
+  return Column(
+    // The handler is set AFTER bind(): both must run, writeback first.
+    RadioGroup(() => options.get()).bind(choice)
+      .onSelect(() => picks.update((n: number) => n + 1)),
+    Button('shrink').onClick(() => options.set(['only'])),
+    Text(() => `choice:${choice.get()} picks:${picks.get()}`),
+  ).gap(8);
+});
+"#,
+    )
+    .expect("write radio.ts");
+
+    let app = build_app(&dir.join("radio.ts")).expect("build_app");
+    let mut ui = HeadlessUi::new(app);
+
+    let group = ui.only(WidgetKind::RadioGroup);
+    assert_eq!(ui.widget(group).items, vec!["red", "green", "blue"]);
+    assert_eq!(ui.widget(group).selected, 1, "bound initial selection");
+    assert!(ui.has_text("choice:1 picks:0"), "texts: {:?}", ui.texts());
+
+    // A user pick runs the writeback and then the handler.
+    ui.select(group, 2);
+    assert_eq!(ui.widget(group).selected, 2);
+    assert!(ui.has_text("choice:2 picks:1"), "texts: {:?}", ui.texts());
+
+    // Items shrink under the selection: the backend clamps silently, so no
+    // SelectionChanged reaches the JS side — the signal keeps its value and
+    // the pick count stays put.
+    ui.click("shrink");
+    assert_eq!(ui.widget(group).items, vec!["only"]);
+    assert_eq!(ui.widget(group).selected, 0);
+    assert!(ui.has_text("choice:2 picks:1"), "texts: {:?}", ui.texts());
+}
+
+#[test]
+fn number_input_spins_commits_and_clamps() {
+    let dir = scratch("number");
+    fs::write(
+        dir.join("number.ts"),
+        r#"
+import { signal, Column, Text, Button, NumberInput, run } from 'aluminium';
+
+run({ title: 'Numbers', width: 400, height: 300 }, () => {
+  const qty = signal(5);
+  const changes = signal(0);
+  return Column(
+    // The handler is set AFTER bind(): both must run, writeback first.
+    NumberInput(0, 10).step(2.5).bind(qty)
+      .onChange(() => changes.update((n: number) => n + 1)),
+    Button('big').onClick(() => qty.set(50)),
+    Text(() => `qty:${qty.get()} changes:${changes.get()}`),
+  ).gap(8);
+});
+"#,
+    )
+    .expect("write number.ts");
+
+    let app = build_app(&dir.join("number.ts")).expect("build_app");
+    let mut ui = HeadlessUi::new(app);
+
+    let input = ui.only(WidgetKind::NumberInput);
+    assert_eq!((ui.widget(input).min, ui.widget(input).max), (0.0, 10.0));
+    assert_eq!(ui.widget(input).step, 2.5);
+    assert_eq!(ui.widget(input).value, 5.0, "bound initial value");
+    assert!(ui.has_text("qty:5 changes:0"), "texts: {:?}", ui.texts());
+
+    // Arrow clicks step by 2.5 and run the writeback then the handler.
+    ui.spin(input, true);
+    assert_eq!(ui.widget(input).value, 7.5);
+    assert!(ui.has_text("qty:7.5 changes:1"), "texts: {:?}", ui.texts());
+    ui.spin(input, true);
+    assert_eq!(ui.widget(input).value, 10.0);
+    assert!(ui.has_text("qty:10 changes:2"), "texts: {:?}", ui.texts());
+
+    // At the top of the range an up-arrow changes nothing and emits nothing.
+    ui.spin(input, true);
+    assert_eq!(ui.widget(input).value, 10.0);
+    assert!(ui.has_text("qty:10 changes:2"), "texts: {:?}", ui.texts());
+
+    // A typed commit beyond the range is clamped before it is emitted.
+    ui.commit_number(input, -3.0);
+    assert_eq!(ui.widget(input).value, 0.0);
+    assert!(ui.has_text("qty:0 changes:3"), "texts: {:?}", ui.texts());
+
+    // A programmatic out-of-range value clamps in the widget without
+    // echoing — the signal keeps the raw value and the count stays put.
+    ui.click("big");
+    assert_eq!(ui.widget(input).value, 10.0);
+    assert!(ui.has_text("qty:50 changes:3"), "texts: {:?}", ui.texts());
+}
+
+#[test]
+fn divider_is_thin_and_follows_parent_axis() {
+    let dir = scratch("divider");
+    fs::write(
+        dir.join("divider.ts"),
+        r#"
+import { Column, Row, Text, Button, Divider, run } from 'aluminium';
+
+run({ title: 'Divided', width: 400, height: 300 }, () => {
+  return Column(
+    Text('above'),
+    Divider(),
+    Row(
+      Button('left'),
+      Divider(),
+      Button('right'),
+    ),
+  );
+});
+"#,
+    )
+    .expect("write divider.ts");
+
+    let app = build_app(&dir.join("divider.ts")).expect("build_app");
+    let ui = HeadlessUi::new(app);
+
+    let dividers: Vec<_> = ui
+        .widgets
+        .iter()
+        .filter(|(_, w)| w.kind == WidgetKind::Divider)
+        .map(|(id, _)| *id)
+        .collect();
+    assert_eq!(dividers.len(), 2);
+    let (a, b) = (ui.widget(dividers[0]), ui.widget(dividers[1]));
+    let (horizontal, vertical) = if a.frame.width >= a.frame.height {
+        (a, b)
+    } else {
+        (b, a)
+    };
+    // In the Column: full window width, 1pt tall.
+    assert_eq!(horizontal.frame.height, 1.0);
+    assert_eq!(horizontal.frame.width, 400.0);
+    // In the Row: 1pt wide, stretched to the row's height.
+    assert_eq!(vertical.frame.width, 1.0);
+    let left = ui.widget(ui.find_by_text("left").expect("left button"));
+    assert_eq!(
+        vertical.frame.height, left.frame.height,
+        "row divider should stretch to the row's height"
+    );
+}
+
+#[test]
 fn window_size_and_breakpoint_react_to_resizes() {
     let dir = scratch("responsive");
     fs::write(

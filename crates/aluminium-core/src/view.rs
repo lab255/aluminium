@@ -22,7 +22,9 @@ pub struct View {
 }
 
 pub(crate) enum ViewNode {
-    Element(Element),
+    // Boxed: an Element is ~360 bytes of style + prop vectors, and Views
+    // travel by value through `children` vectors while being assembled.
+    Element(Box<Element>),
     Dyn(DynView),
 }
 
@@ -43,6 +45,10 @@ pub(crate) enum ElementKind {
     Image,
     ProgressBar,
     Select,
+    Switch,
+    RadioGroup,
+    NumberInput,
+    Divider,
 }
 
 type PropFn = Box<dyn Fn() -> Prop>;
@@ -205,7 +211,7 @@ macro_rules! into_view {
         impl From<$ty> for View {
             fn from(b: $ty) -> View {
                 View {
-                    node: ViewNode::Element(b.el),
+                    node: ViewNode::Element(Box::new(b.el)),
                 }
             }
         }
@@ -655,9 +661,7 @@ impl ProgressBar {
 
     /// Change the value range (static; the default is 0..=1).
     pub fn range(mut self, min: f64, max: f64) -> Self {
-        self.el
-            .props
-            .retain(|p| !matches!(p, Prop::Range { .. }));
+        self.el.props.retain(|p| !matches!(p, Prop::Range { .. }));
         self.el.props.push(Prop::Range { min, max });
         self
     }
@@ -738,6 +742,196 @@ impl Select {
 }
 style_methods!(Select);
 into_view!(Select);
+
+/// Bare on/off toggle switch, with no built-in label.
+pub struct Switch {
+    el: Element,
+}
+
+impl Switch {
+    #[allow(clippy::new_without_default)]
+    pub fn new() -> Self {
+        Self {
+            el: Element::new(ElementKind::Switch),
+        }
+    }
+
+    /// Two-way bind to a bool signal. Composes with `on_toggle` in either
+    /// call order — the write-back runs first, then the user handler.
+    pub fn bind(mut self, s: Signal<bool>) -> Self {
+        self.el
+            .dyn_props
+            .push(Box::new(move || Prop::Checked(s.get())));
+        self.el.handlers.toggle_writeback = Some(Rc::new(move |v: bool| s.set(v)));
+        self
+    }
+
+    /// Reactive checked state (one-way; pair with `on_toggle`).
+    pub fn checked(mut self, f: impl Fn() -> bool + 'static) -> Self {
+        self.el.dyn_props.push(Box::new(move || Prop::Checked(f())));
+        self
+    }
+    /// Called when the user flips the switch, with the new state.
+    pub fn on_toggle(mut self, f: impl Fn(bool) + 'static) -> Self {
+        self.el.handlers.on_toggle = Some(Rc::new(f));
+        self
+    }
+    /// Reactively enable/disable.
+    pub fn enabled(mut self, f: impl Fn() -> bool + 'static) -> Self {
+        self.el.dyn_props.push(Box::new(move || Prop::Enabled(f())));
+        self
+    }
+    fn el_mut(&mut self) -> &mut Element {
+        &mut self.el
+    }
+}
+style_methods!(Switch);
+into_view!(Switch);
+
+/// Vertical stack of mutually exclusive radio buttons — one logical widget.
+/// Always has a selection; the initial one is index 0 unless
+/// `selected`/`bind` says otherwise.
+pub struct RadioGroup {
+    el: Element,
+}
+
+impl RadioGroup {
+    pub fn new(items: impl IntoIterator<Item = impl Into<String>>) -> Self {
+        let mut el = Element::new(ElementKind::RadioGroup);
+        el.props
+            .push(Prop::Items(items.into_iter().map(Into::into).collect()));
+        Self { el }
+    }
+
+    /// A group whose item list re-renders reactively. The backend keeps the
+    /// current selection when its index is still in range, otherwise
+    /// clamps.
+    pub fn dynamic(f: impl Fn() -> Vec<String> + 'static) -> Self {
+        let mut el = Element::new(ElementKind::RadioGroup);
+        el.dyn_props.push(Box::new(move || Prop::Items(f())));
+        Self { el }
+    }
+
+    /// Two-way bind the selected index to a signal. Composes with
+    /// `on_select` in either call order — the write-back runs first, then
+    /// the user handler.
+    pub fn bind(mut self, s: Signal<usize>) -> Self {
+        self.el
+            .dyn_props
+            .push(Box::new(move || Prop::Selected(s.get())));
+        self.el.handlers.select_writeback = Some(Rc::new(move |i: usize| s.set(i)));
+        self
+    }
+
+    /// Reactive selected index (one-way; pair with `on_select`).
+    pub fn selected(mut self, f: impl Fn() -> usize + 'static) -> Self {
+        self.el
+            .dyn_props
+            .push(Box::new(move || Prop::Selected(f())));
+        self
+    }
+    /// Called when the user picks a radio button, with its index.
+    pub fn on_select(mut self, f: impl Fn(usize) + 'static) -> Self {
+        self.el.handlers.on_select = Some(Rc::new(f));
+        self
+    }
+    /// Reactively enable/disable the whole group.
+    pub fn enabled(mut self, f: impl Fn() -> bool + 'static) -> Self {
+        self.el.dyn_props.push(Box::new(move || Prop::Enabled(f())));
+        self
+    }
+    pub fn font_size(mut self, size: f32) -> Self {
+        self.el.style.font_size = Some(size);
+        self.el.props.push(Prop::FontSize(size));
+        self
+    }
+    fn el_mut(&mut self) -> &mut Element {
+        &mut self.el
+    }
+}
+style_methods!(RadioGroup);
+into_view!(RadioGroup);
+
+/// Editable numeric field with increment/decrement arrows (a spin box).
+/// Arrow clicks step the value within the range; typed edits commit on
+/// Enter or focus loss (unparseable input reverts silently).
+pub struct NumberInput {
+    el: Element,
+}
+
+impl NumberInput {
+    pub fn new(min: f64, max: f64) -> Self {
+        let mut el = Element::new(ElementKind::NumberInput);
+        el.props.push(Prop::Range { min, max });
+        el.props.push(Prop::Step(1.0));
+        Self { el }
+    }
+
+    /// Change the arrow-click increment (static; the default is 1).
+    pub fn step(mut self, step: f64) -> Self {
+        self.el.props.retain(|p| !matches!(p, Prop::Step(_)));
+        self.el.props.push(Prop::Step(step));
+        self
+    }
+
+    /// Two-way bind to an f64 signal. Composes with `on_change` in either
+    /// call order — the write-back runs first, then the user handler.
+    pub fn bind(mut self, s: Signal<f64>) -> Self {
+        self.el
+            .dyn_props
+            .push(Box::new(move || Prop::Value(s.get())));
+        self.el.handlers.change_writeback = Some(Rc::new(move |v: f64| s.set(v)));
+        self
+    }
+
+    /// Reactive value (one-way; pair with `on_change`).
+    pub fn value(mut self, f: impl Fn() -> f64 + 'static) -> Self {
+        self.el.dyn_props.push(Box::new(move || Prop::Value(f())));
+        self
+    }
+    /// Called when the user commits a new value (arrow click, or a typed
+    /// edit committed by Enter/focus loss), already clamped to the range.
+    pub fn on_change(mut self, f: impl Fn(f64) + 'static) -> Self {
+        self.el.handlers.on_change = Some(Rc::new(f));
+        self
+    }
+    /// Reactively enable/disable.
+    pub fn enabled(mut self, f: impl Fn() -> bool + 'static) -> Self {
+        self.el.dyn_props.push(Box::new(move || Prop::Enabled(f())));
+        self
+    }
+    pub fn font_size(mut self, size: f32) -> Self {
+        self.el.style.font_size = Some(size);
+        self.el.props.push(Prop::FontSize(size));
+        self
+    }
+    fn el_mut(&mut self) -> &mut Element {
+        &mut self.el
+    }
+}
+style_methods!(NumberInput);
+into_view!(NumberInput);
+
+/// Thin separator line: 1pt thick along the parent stack's main axis and
+/// stretched across the cross axis (full width in a `Column`, full height
+/// in a `Row`).
+pub struct Divider {
+    el: Element,
+}
+
+impl Divider {
+    #[allow(clippy::new_without_default)]
+    pub fn new() -> Self {
+        Self {
+            el: Element::new(ElementKind::Divider),
+        }
+    }
+    fn el_mut(&mut self) -> &mut Element {
+        &mut self.el
+    }
+}
+style_methods!(Divider);
+into_view!(Divider);
 
 // ---------------------------------------------------------------------------
 // Dynamic structure

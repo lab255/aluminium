@@ -13,6 +13,8 @@ use taffy::prelude::*;
 pub(crate) struct MeasureCtx {
     pub kind: WidgetKind,
     pub text: String,
+    /// `RadioGroup` only: one row per item.
+    pub items: Vec<String>,
     pub text_style: TextStyle,
     pub wrap: bool,
 }
@@ -25,14 +27,41 @@ pub(crate) fn chrome_insets(kind: WidgetKind) -> Size {
     match kind {
         WidgetKind::Label => Size::new(0.0, 0.0),
         WidgetKind::Button => Size::new(28.0, 10.0),
-        WidgetKind::Checkbox => Size::new(24.0, 6.0),
-        WidgetKind::TextInput => Size::new(12.0, 10.0),
+        // A RadioGroup row carries the same glyph + spacing chrome as a
+        // Checkbox; its height inset applies per row.
+        WidgetKind::Checkbox | WidgetKind::RadioGroup => Size::new(24.0, 6.0),
+        WidgetKind::TextInput | WidgetKind::NumberInput => Size::new(12.0, 10.0),
         WidgetKind::Slider
         | WidgetKind::Scroll
         | WidgetKind::TextArea
         | WidgetKind::Image
         | WidgetKind::ProgressBar
-        | WidgetKind::Select => Size::new(0.0, 0.0),
+        | WidgetKind::Select
+        | WidgetKind::Switch
+        | WidgetKind::Divider => Size::new(0.0, 0.0),
+    }
+}
+
+/// Vertical gap between a `RadioGroup`'s rows, in logical points.
+pub(crate) const RADIO_ROW_GAP: f32 = 8.0;
+
+/// Thickness of a `Divider` along its parent stack's main axis.
+pub(crate) const DIVIDER_THICKNESS: f32 = 1.0;
+
+/// Dividers are special-cased on the parent stack's axis: 1pt thick along
+/// the main axis and stretched across the cross axis (full width in a
+/// `Column`, full height in a `Row`). Explicit user dimensions and
+/// alignment still win.
+pub(crate) fn divider_axis(taffy_style: &mut taffy::Style, s: &Style, parent_is_row: bool) {
+    if parent_is_row {
+        if s.width == Dim::Auto {
+            taffy_style.size.width = length(DIVIDER_THICKNESS);
+        }
+    } else if s.height == Dim::Auto {
+        taffy_style.size.height = length(DIVIDER_THICKNESS);
+    }
+    if s.align_self.is_none() {
+        taffy_style.align_self = Some(AlignItems::STRETCH);
     }
 }
 
@@ -46,6 +75,11 @@ fn default_size(kind: ElementKind) -> (Dimension, Dimension) {
         ElementKind::Image => (length(100.0), length(100.0)),
         ElementKind::ProgressBar => (length(180.0), length(12.0)),
         ElementKind::Select => (length(180.0), length(28.0)),
+        // A switch has a fixed native footprint and no text to measure;
+        // backends may center the native control inside this frame.
+        ElementKind::Switch => (length(40.0), length(22.0)),
+        // TextInput's footprint plus 20pt for the arrow controls.
+        ElementKind::NumberInput => (length(200.0), length(28.0)),
         _ => (auto(), auto()),
     }
 }
@@ -178,6 +212,25 @@ pub(crate) fn measure(
         };
     };
     let insets = chrome_insets(ctx.kind);
+    // A RadioGroup measures as a stack of rows: each item is one text line
+    // plus the per-row chrome, rows separated by `RADIO_ROW_GAP`; the width
+    // is the widest item plus the glyph inset. Radio items never wrap.
+    if ctx.kind == WidgetKind::RadioGroup {
+        let mut width = 0.0f32;
+        let mut line_h = measurer.measure("", &ctx.text_style, None).height;
+        for item in &ctx.items {
+            let s = measurer.measure(item, &ctx.text_style, None);
+            width = width.max(s.width);
+            line_h = line_h.max(s.height);
+        }
+        let rows = ctx.items.len().max(1) as f32;
+        return taffy::Size {
+            width: known.width.unwrap_or(width + insets.width),
+            height: known
+                .height
+                .unwrap_or(rows * (line_h + insets.height) + (rows - 1.0) * RADIO_ROW_GAP),
+        };
+    }
     let max_width = if ctx.wrap {
         known
             .width

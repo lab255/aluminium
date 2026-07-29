@@ -43,6 +43,7 @@ pub struct FakeWidget {
     pub indeterminate: bool,
     pub items: Vec<String>,
     pub selected: usize,
+    pub step: f64,
     /// Creation order, for stable iteration in assertions.
     pub order: u64,
 }
@@ -156,6 +157,7 @@ impl HeadlessUi {
                         indeterminate: false,
                         items: Vec::new(),
                         selected: 0,
+                        step: 1.0,
                         order: self.order,
                     };
                     for p in props {
@@ -331,10 +333,14 @@ impl HeadlessUi {
         self.event(Event::ValueChanged { id, value });
     }
 
-    /// Simulate the user picking an option in a select.
+    /// Simulate the user picking an option in a select or radio group.
     pub fn select(&mut self, id: WidgetId, index: usize) {
         let w = self.widgets.get_mut(&id).expect("unknown select");
-        assert_eq!(w.kind, WidgetKind::Select);
+        assert!(
+            matches!(w.kind, WidgetKind::Select | WidgetKind::RadioGroup),
+            "select on a {:?}",
+            w.kind
+        );
         assert!(
             index < w.items.len(),
             "select index {index} out of range ({} items)",
@@ -342,6 +348,40 @@ impl HeadlessUi {
         );
         w.selected = index;
         self.event(Event::SelectionChanged { id, index });
+    }
+
+    /// Simulate the user flipping a switch to its opposite state.
+    pub fn flip(&mut self, id: WidgetId) {
+        let w = self.widgets.get_mut(&id).expect("unknown switch");
+        assert_eq!(w.kind, WidgetKind::Switch);
+        w.checked = !w.checked;
+        let value = w.checked;
+        self.event(Event::Toggled { id, value });
+    }
+
+    /// Simulate an arrow click on a number input: one step up or down,
+    /// clamped to the range. Nothing changes — and nothing is emitted —
+    /// when the value is already at the bound.
+    pub fn spin(&mut self, id: WidgetId, up: bool) {
+        let w = self.widgets.get_mut(&id).expect("unknown number input");
+        assert_eq!(w.kind, WidgetKind::NumberInput);
+        let delta = if up { w.step } else { -w.step };
+        let value = (w.value + delta).clamp(w.min, w.max);
+        if value == w.value {
+            return;
+        }
+        w.value = value;
+        self.event(Event::ValueChanged { id, value });
+    }
+
+    /// Simulate the user typing a number and committing it (Enter or focus
+    /// loss): parseable input is clamped to the range and emitted.
+    pub fn commit_number(&mut self, id: WidgetId, value: f64) {
+        let w = self.widgets.get_mut(&id).expect("unknown number input");
+        assert_eq!(w.kind, WidgetKind::NumberInput);
+        let value = value.clamp(w.min, w.max);
+        w.value = value;
+        self.event(Event::ValueChanged { id, value });
     }
 
     pub fn resize(&mut self, window: WindowId, width: f32, height: f32) {
@@ -370,10 +410,22 @@ fn apply_prop(w: &mut FakeWidget, prop: Prop) {
         }
         Prop::Placeholder(p) => w.placeholder = p,
         Prop::Checked(c) => w.checked = c,
-        Prop::Value(v) => w.value = v,
+        // NumberInput values are range-clamped on application (reference
+        // behavior; native spin controls do the same). Sliders and progress
+        // bars record as-is. Neither ever emits.
+        Prop::Value(v) => {
+            w.value = if w.kind == WidgetKind::NumberInput {
+                v.clamp(w.min, w.max)
+            } else {
+                v
+            };
+        }
         Prop::Range { min, max } => {
             w.min = min;
             w.max = max;
+            if w.kind == WidgetKind::NumberInput {
+                w.value = w.value.clamp(min, max);
+            }
         }
         Prop::Enabled(e) => w.enabled = e,
         Prop::FontSize(s) => w.font_size = Some(s),
@@ -384,8 +436,9 @@ fn apply_prop(w: &mut FakeWidget, prop: Prop) {
         Prop::Source(s) => w.source = s,
         Prop::Fit(f) => w.fit = f,
         Prop::Indeterminate(i) => w.indeterminate = i,
-        // Reference implementation of the Select clamping contract: keep the
-        // selection when still in range, clamp otherwise, emit nothing.
+        // Reference implementation of the Select/RadioGroup clamping
+        // contract: keep the selection when still in range, clamp otherwise,
+        // emit nothing.
         Prop::Items(items) => {
             w.items = items;
             w.selected = w.selected.min(w.items.len().saturating_sub(1));
@@ -393,6 +446,7 @@ fn apply_prop(w: &mut FakeWidget, prop: Prop) {
         Prop::Selected(i) => {
             w.selected = i.min(w.items.len().saturating_sub(1));
         }
+        Prop::Step(s) => w.step = s,
     }
 }
 
