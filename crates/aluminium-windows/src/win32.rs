@@ -1054,8 +1054,8 @@ fn create_widget(
             WC_STATIC,
             WS_CHILD | WS_VISIBLE | WINDOW_STYLE(SS_ETCHEDHORZ.0),
         ),
-        // Solid STATIC fallback. Material is intentionally ignored below;
-        // native blur has no faithful Win32 equivalent.
+        // Painted surface class (GDI fill + border). Material is intentionally
+        // ignored below; native blur has no faithful Win32 equivalent.
         WidgetKind::Surface => (ALU_SURFACE_CLASS, WS_CHILD | WS_VISIBLE | WS_CLIPCHILDREN),
     };
 

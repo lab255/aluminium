@@ -267,8 +267,9 @@ checking it draws and exits cleanly on `Quit`.
 `Surface` and `SecureInput` are appended widget kinds. SecureInput follows the
 TextInput contract using `NSSecureTextField`, a hidden GTK entry, or
 `ES_PASSWORD`. Surface accepts `Background`, `BorderColor`, `BorderWidth`,
-`CornerRadius`, `Material`, and the shared interaction props. Material takes
-precedence over Background while present.
+`CornerRadius`, `Material`, and the shared interaction props. With a material
+present, Background renders as a tint layer above the material and behind
+children; without one it fills the surface layer directly.
 
 Surface is a real native parent: `NativeParent::SurfaceContent(id)` makes child
 frames relative to its bounds. Backends create the parent first, clip children
