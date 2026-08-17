@@ -25,14 +25,14 @@ use objc2::{
     define_class, msg_send, sel, AnyThread, DefinedClass, MainThreadMarker, MainThreadOnly, Message,
 };
 use objc2_app_kit::{
-    NSApplication, NSApplicationActivationPolicy, NSApplicationDelegate,
-    NSApplicationTerminateReply, NSAutoresizingMaskOptions, NSBackingStoreType, NSBox, NSBoxType,
-    NSButton, NSColor, NSControl, NSControlStateValueOff, NSControlStateValueOn,
-    NSControlTextEditingDelegate, NSEvent, NSEventModifierFlags, NSEventType, NSImage,
-    NSLineBreakMode, NSMenu, NSMenuItem, NSPopUpButton, NSProgressIndicator,
-    NSProgressIndicatorStyle, NSScrollView, NSSlider, NSStepper, NSSwitch, NSTextAlignment,
-    NSTextDelegate, NSTextField, NSTextFieldDelegate, NSTextView, NSTextViewDelegate,
-    NSTitlePosition, NSView, NSWindow, NSWindowDelegate, NSWindowStyleMask,
+    NSAppearance, NSAppearanceCustomization, NSApplication, NSApplicationActivationPolicy,
+    NSApplicationDelegate, NSApplicationTerminateReply, NSAutoresizingMaskOptions,
+    NSBackingStoreType, NSBox, NSBoxType, NSButton, NSColor, NSControl, NSControlStateValueOff,
+    NSControlStateValueOn, NSControlTextEditingDelegate, NSEvent, NSEventModifierFlags,
+    NSEventType, NSImage, NSLineBreakMode, NSMenu, NSMenuItem, NSPopUpButton, NSProgressIndicator,
+    NSProgressIndicatorStyle, NSScrollView, NSSecureTextField, NSSlider, NSStepper, NSSwitch,
+    NSTextAlignment, NSTextDelegate, NSTextField, NSTextFieldDelegate, NSTextView,
+    NSTextViewDelegate, NSTitlePosition, NSView, NSWindow, NSWindowDelegate, NSWindowStyleMask,
 };
 use objc2_foundation::{
     ns_string, NSNotification, NSObject, NSObjectProtocol, NSPoint, NSProcessInfo, NSRect, NSSize,
@@ -128,6 +128,7 @@ enum NativeWidget {
     Label(Retained<NSTextField>),
     Button(Retained<NSButton>),
     TextInput(Retained<NSTextField>),
+    SecureInput(Retained<NSSecureTextField>),
     Checkbox(Retained<NSButton>),
     Slider(Retained<NSSlider>),
     Scroll {
@@ -175,6 +176,7 @@ enum NativeWidget {
         value: f64,
     },
     Divider(Retained<NSBox>),
+    Surface(Retained<FlippedView>),
 }
 
 struct WidgetEntry {
@@ -183,6 +185,7 @@ struct WidgetEntry {
     /// Current font parameters, so `FontSize` and `Bold` compose.
     font_size: f32,
     bold: bool,
+    family: aluminium_core::FontFamily,
 }
 
 struct WindowEntry {
@@ -305,7 +308,20 @@ impl Shared {
                 height,
                 min_width,
                 min_height,
-            } => self.create_window(window, &title, (width, height), (min_width, min_height)),
+                titlebar_transparent,
+                background,
+                movable_by_background,
+                appearance,
+            } => self.create_window(
+                window,
+                &title,
+                (width, height),
+                (min_width, min_height),
+                titlebar_transparent,
+                background,
+                movable_by_background,
+                appearance,
+            ),
             Mutation::SetWindowTitle { window, title } => {
                 let handle = self
                     .state
@@ -379,6 +395,12 @@ impl Shared {
             Mutation::Destroy { id } => self.destroy_widget(id),
             Mutation::CloseWindow { window } => self.close_window(window),
             Mutation::Quit => self.state.borrow_mut().quit = true,
+            Mutation::SetWindowAppearance { window, appearance } => {
+                if let Some(win) = self.state.borrow().windows.get(&window) {
+                    apply_window_appearance(&win.window, appearance);
+                }
+            }
+            Mutation::StartTimer { .. } | Mutation::StopTimer { .. } => {}
         }
     }
 
@@ -388,6 +410,10 @@ impl Shared {
         title: &str,
         size: (f32, f32),
         min_size: (f32, f32),
+        transparent: bool,
+        background: aluminium_core::WindowBackground,
+        movable: bool,
+        appearance: aluminium_core::WindowAppearance,
     ) {
         let (mtm, delegate) = {
             let st = self.state.borrow();
@@ -397,10 +423,13 @@ impl Shared {
             NSPoint::new(0.0, 0.0),
             NSSize::new(f64::from(size.0), f64::from(size.1)),
         );
-        let style = NSWindowStyleMask::Titled
+        let mut style = NSWindowStyleMask::Titled
             | NSWindowStyleMask::Closable
             | NSWindowStyleMask::Miniaturizable
             | NSWindowStyleMask::Resizable;
+        if transparent {
+            style |= NSWindowStyleMask::FullSizeContentView;
+        }
         // SAFETY: Standard window creation; we disable release-when-closed
         // below so the `Retained` we hold stays the sole owner.
         let window = unsafe {
@@ -417,6 +446,15 @@ impl Shared {
         unsafe { window.setReleasedWhenClosed(false) };
         window.setTitle(&NSString::from_str(title));
         window.setContentMinSize(NSSize::new(f64::from(min_size.0), f64::from(min_size.1)));
+        window.setMovableByWindowBackground(movable);
+        if transparent {
+            window.setTitlebarAppearsTransparent(true);
+        }
+        if !matches!(background, aluminium_core::WindowBackground::Default) {
+            window.setOpaque(false);
+            window.setBackgroundColor(Some(&NSColor::clearColor()));
+        }
+        apply_window_appearance(&window, appearance);
 
         // A flipped content view makes the core's y-down frames map directly
         // onto `setFrame:` with no coordinate conversion.
@@ -501,6 +539,19 @@ impl Shared {
                     field.setAction(action);
                 }
                 NativeWidget::TextInput(field)
+            }
+            WidgetKind::SecureInput => {
+                let field =
+                    NSSecureTextField::initWithFrame(NSSecureTextField::alloc(mtm), NSRect::ZERO);
+                unsafe {
+                    field.setDelegate(Some(ProtocolObject::from_ref(&*delegate)));
+                    field.setTarget(Some(target));
+                    field.setAction(action);
+                }
+                if let Some(cell) = field.cell() {
+                    cell.setSendsActionOnEndEditing(false);
+                }
+                NativeWidget::SecureInput(field)
             }
             WidgetKind::Checkbox => {
                 // SAFETY: same selector contract as for buttons.
@@ -689,6 +740,11 @@ impl Shared {
                 separator.setTitlePosition(NSTitlePosition::NoTitle);
                 NativeWidget::Divider(separator)
             }
+            WidgetKind::Surface => {
+                let view = FlippedView::new(mtm);
+                view.setWantsLayer(true);
+                NativeWidget::Surface(view)
+            }
         };
 
         let mut entry = WidgetEntry {
@@ -696,6 +752,7 @@ impl Shared {
             widget,
             font_size: DEFAULT_FONT_SIZE,
             bold: false,
+            family: aluminium_core::FontFamily::System,
         };
         // Match the core's measurement font (system font at the default
         // size) even before any FontSize prop arrives.
@@ -725,6 +782,22 @@ impl Shared {
                     }
                     None => {
                         violation(format_args!("Create {id} in unknown scroll {scroll_id}"));
+                        return;
+                    }
+                },
+                NativeParent::SurfaceContent(surface_id) => match st.widgets.get(&surface_id) {
+                    Some(WidgetEntry {
+                        widget: NativeWidget::Surface(view),
+                        ..
+                    }) => view.clone(),
+                    Some(_) => {
+                        violation(format_args!(
+                            "Create {id} parent {surface_id} not a Surface"
+                        ));
+                        return;
+                    }
+                    None => {
+                        violation(format_args!("Create {id} in unknown surface {surface_id}"));
                         return;
                     }
                 },
@@ -779,6 +852,7 @@ impl Shared {
             // Detach the delegate so no callbacks arrive for a dead id.
             // SAFETY: clearing the delegate is always valid.
             NativeWidget::TextInput(field) => unsafe { field.setDelegate(None) },
+            NativeWidget::SecureInput(field) => unsafe { field.setDelegate(None) },
             NativeWidget::NumberInput { field, .. } => unsafe { field.setDelegate(None) },
             NativeWidget::TextArea { text, .. } => text.setDelegate(None),
             _ => {}
@@ -987,6 +1061,7 @@ impl WidgetEntry {
     fn view(&self) -> &NSView {
         match &self.widget {
             NativeWidget::Label(field) | NativeWidget::TextInput(field) => field,
+            NativeWidget::SecureInput(field) => field,
             NativeWidget::Button(button) | NativeWidget::Checkbox(button) => button,
             NativeWidget::Slider(slider) => slider,
             NativeWidget::Scroll { scroll, .. } | NativeWidget::TextArea { scroll, .. } => scroll,
@@ -997,6 +1072,7 @@ impl WidgetEntry {
             NativeWidget::RadioGroup { container, .. }
             | NativeWidget::NumberInput { container, .. } => container,
             NativeWidget::Divider(separator) => separator,
+            NativeWidget::Surface(view) => view,
         }
     }
 
@@ -1006,6 +1082,7 @@ impl WidgetEntry {
     fn control(&self) -> Option<&NSControl> {
         match &self.widget {
             NativeWidget::Label(field) | NativeWidget::TextInput(field) => Some(field),
+            NativeWidget::SecureInput(field) => Some(field),
             NativeWidget::Button(button) | NativeWidget::Checkbox(button) => Some(button),
             NativeWidget::Slider(slider) => Some(slider),
             NativeWidget::Select(popup) => Some(popup),
@@ -1017,6 +1094,7 @@ impl WidgetEntry {
             | NativeWidget::RadioGroup { .. }
             | NativeWidget::NumberInput { .. }
             | NativeWidget::Divider(_) => None,
+            NativeWidget::Surface(_) => None,
         }
     }
 
@@ -1043,6 +1121,7 @@ impl WidgetEntry {
             | NativeWidget::Image(_)
             | NativeWidget::ProgressBar(_)
             | NativeWidget::Divider(_) => Vec::new(),
+            NativeWidget::Surface(_) => Vec::new(),
             _ => self
                 .control()
                 .map(|control| control.as_ref())
@@ -1066,17 +1145,24 @@ fn apply_prop(entry: &mut WidgetEntry, prop: Prop) {
             NativeWidget::TextInput(field) if field.stringValue().to_string() != text => {
                 field.setStringValue(&NSString::from_str(&text));
             }
+            NativeWidget::SecureInput(field) if field.stringValue().to_string() != text => {
+                field.setStringValue(&NSString::from_str(&text))
+            }
             // Same rule for the text area.
             NativeWidget::TextArea { text: view, .. } if view.string().to_string() != text => {
                 view.setString(&NSString::from_str(&text));
             }
             _ => {}
         },
-        Prop::Placeholder(text) => {
-            if let NativeWidget::TextInput(field) = &entry.widget {
-                field.setPlaceholderString(Some(&NSString::from_str(&text)));
+        Prop::Placeholder(text) => match &entry.widget {
+            NativeWidget::TextInput(field) => {
+                field.setPlaceholderString(Some(&NSString::from_str(&text)))
             }
-        }
+            NativeWidget::SecureInput(field) => {
+                field.setPlaceholderString(Some(&NSString::from_str(&text)))
+            }
+            _ => {}
+        },
         Prop::Checked(checked) => {
             let state = if checked {
                 NSControlStateValueOn
@@ -1318,7 +1404,7 @@ fn apply_prop(entry: &mut WidgetEntry, prop: Prop) {
                     }
                     let mtm = container.mtm();
                     let target: &AnyObject = target;
-                    let font = system_font(font_size, bold);
+                    let font = system_font(font_size, bold, entry.family);
                     for title in &items {
                         // SAFETY: `aluRadio:` is defined on `AluDelegate`
                         // (the target), taking a single object argument.
@@ -1381,7 +1467,65 @@ fn apply_prop(entry: &mut WidgetEntry, prop: Prop) {
                 stepper.setIncrement(step);
             }
         }
+        Prop::Background(color) => {
+            if let NativeWidget::Surface(view) = &entry.widget {
+                if let Some(layer) = backing_layer(view) {
+                    let color = ns_color(color);
+                    let cg = color.CGColor();
+                    let _: () = unsafe { msg_send![&*layer, setBackgroundColor: &*cg] };
+                }
+            }
+        }
+        Prop::BorderColor(color) => {
+            if let NativeWidget::Surface(view) = &entry.widget {
+                if let Some(layer) = backing_layer(view) {
+                    let color = ns_color(color);
+                    let cg = color.CGColor();
+                    let _: () = unsafe { msg_send![&*layer, setBorderColor: &*cg] };
+                }
+            }
+        }
+        Prop::BorderWidth(width) => {
+            if let NativeWidget::Surface(view) = &entry.widget {
+                if let Some(layer) = backing_layer(view) {
+                    let _: () = unsafe { msg_send![&*layer, setBorderWidth: f64::from(width)] };
+                }
+            }
+        }
+        Prop::CornerRadius(radius) => {
+            if let NativeWidget::Surface(view) = &entry.widget {
+                if let Some(layer) = backing_layer(view) {
+                    let _: () = unsafe { msg_send![&*layer, setCornerRadius: f64::from(radius)] };
+                    let _: () = unsafe { msg_send![&*layer, setMasksToBounds: true] };
+                }
+            }
+        }
+        Prop::Material(_) => {}
+        Prop::FontFamily(family) => {
+            entry.family = family;
+            update_font(entry);
+        }
     }
+}
+
+fn ns_color(Rgba { r, g, b, a }: Rgba) -> Retained<NSColor> {
+    NSColor::colorWithSRGBRed_green_blue_alpha(
+        f64::from(r) / 255.0,
+        f64::from(g) / 255.0,
+        f64::from(b) / 255.0,
+        f64::from(a) / 255.0,
+    )
+}
+
+fn apply_window_appearance(window: &NSWindow, appearance: aluminium_core::WindowAppearance) {
+    use aluminium_core::WindowAppearance;
+    let name = match appearance {
+        WindowAppearance::System => None,
+        WindowAppearance::Light => Some(ns_string!("NSAppearanceNameAqua")),
+        WindowAppearance::Dark => Some(ns_string!("NSAppearanceNameDarkAqua")),
+    };
+    let value = name.and_then(|name| NSAppearance::appearanceNamed(name));
+    window.setAppearance(value.as_deref());
 }
 
 /// Push the entry's current font parameters to the native control. Kept in
@@ -1400,7 +1544,11 @@ fn update_font(entry: &WidgetEntry) {
     }
     // The text view is not a control (and defaults to a non-system font).
     if let NativeWidget::TextArea { text, .. } = &entry.widget {
-        text.setFont(Some(&system_font(entry.font_size, entry.bold)));
+        text.setFont(Some(&system_font(
+            entry.font_size,
+            entry.bold,
+            entry.family,
+        )));
         return;
     }
     // Composites push the font to their text-bearing halves; a radio
@@ -1409,7 +1557,7 @@ fn update_font(entry: &WidgetEntry) {
         NativeWidget::RadioGroup {
             container, buttons, ..
         } => {
-            let font = system_font(entry.font_size, entry.bold);
+            let font = system_font(entry.font_size, entry.bold, entry.family);
             for button in buttons {
                 button.setFont(Some(&font));
             }
@@ -1417,13 +1565,21 @@ fn update_font(entry: &WidgetEntry) {
             return;
         }
         NativeWidget::NumberInput { field, .. } => {
-            field.setFont(Some(&system_font(entry.font_size, entry.bold)));
+            field.setFont(Some(&system_font(
+                entry.font_size,
+                entry.bold,
+                entry.family,
+            )));
             return;
         }
         _ => {}
     }
     if let Some(control) = entry.control() {
-        control.setFont(Some(&system_font(entry.font_size, entry.bold)));
+        control.setFont(Some(&system_font(
+            entry.font_size,
+            entry.bold,
+            entry.family,
+        )));
     }
 }
 
@@ -1560,7 +1716,7 @@ define_class!(
                         value: slider.doubleValue(),
                     },
                     // A text field's action fires on Enter.
-                    NativeWidget::TextInput(_) => Event::Submitted { id },
+                    NativeWidget::TextInput(_) | NativeWidget::SecureInput(_) => Event::Submitted { id },
                     NativeWidget::Select(popup) => {
                         let index = popup.indexOfSelectedItem();
                         if index < 0 {

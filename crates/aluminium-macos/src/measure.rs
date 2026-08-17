@@ -4,7 +4,7 @@
 use std::cell::RefCell;
 use std::collections::HashMap;
 
-use aluminium_core::protocol::{Size, TextMeasurer, TextStyle};
+use aluminium_core::protocol::{FontFamily, Size, TextMeasurer, TextStyle};
 use objc2::rc::Retained;
 use objc2::runtime::AnyObject;
 use objc2_app_kit::{
@@ -19,7 +19,7 @@ const UNBOUNDED: f64 = 1.0e6;
 
 /// The system UI font at `size`, bold or regular. Shared by the measurer and
 /// the widget controller so measured and rendered text use identical fonts.
-pub(crate) fn system_font(size: f32, bold: bool) -> Retained<NSFont> {
+pub(crate) fn system_font(size: f32, bold: bool, family: FontFamily) -> Retained<NSFont> {
     // SAFETY: The `NSFontWeight*` statics are plain CGFloat constants
     // exported by AppKit; reading them has no side effects.
     let weight = if bold {
@@ -27,14 +27,17 @@ pub(crate) fn system_font(size: f32, bold: bool) -> Retained<NSFont> {
     } else {
         unsafe { NSFontWeightRegular }
     };
-    NSFont::systemFontOfSize_weight(f64::from(size), weight)
+    match family {
+        FontFamily::System => NSFont::systemFontOfSize_weight(f64::from(size), weight),
+        FontFamily::Mono => NSFont::monospacedSystemFontOfSize_weight(f64::from(size), weight),
+    }
 }
 
 /// [`TextMeasurer`] implementation using `boundingRectWithSize:options:
 /// attributes:context:`. Fonts are cached per (size, weight) so measurement
 /// during layout stays allocation-light.
 pub(crate) struct MacTextMeasurer {
-    fonts: RefCell<HashMap<(u32, bool), Retained<NSFont>>>,
+    fonts: RefCell<HashMap<(u32, bool, FontFamily), Retained<NSFont>>>,
 }
 
 impl MacTextMeasurer {
@@ -44,18 +47,18 @@ impl MacTextMeasurer {
         }
     }
 
-    fn font(&self, size: f32, bold: bool) -> Retained<NSFont> {
+    fn font(&self, size: f32, bold: bool, family: FontFamily) -> Retained<NSFont> {
         self.fonts
             .borrow_mut()
-            .entry((size.to_bits(), bold))
-            .or_insert_with(|| system_font(size, bold))
+            .entry((size.to_bits(), bold, family))
+            .or_insert_with(|| system_font(size, bold, family))
             .clone()
     }
 }
 
 impl TextMeasurer for MacTextMeasurer {
     fn measure(&self, text: &str, style: &TextStyle, max_width: Option<f32>) -> Size {
-        let font = self.font(style.size, style.bold);
+        let font = self.font(style.size, style.bold, style.family);
         // SAFETY: `NSFontAttributeName` is a constant NSString exported by
         // AppKit; reading the static has no side effects.
         let key: &NSString = unsafe { NSFontAttributeName };
