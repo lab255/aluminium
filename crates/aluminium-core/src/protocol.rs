@@ -236,6 +236,13 @@ pub enum Prop {
     CornerRadius(f32),
     Material(Option<Material>),
     FontFamily(FontFamily),
+    /// Backend-internal interaction capability. Emitted only when a Surface
+    /// has a click handler, so native backends need not intercept mouse input
+    /// for inert surfaces.
+    Clickable(bool),
+    /// Backend-internal interaction capability. Emitted only when a Surface
+    /// has a hover handler, so native tracking resources are created lazily.
+    Hoverable(bool),
 }
 
 /// Where a native widget is attached and what its frames are relative to.

@@ -524,6 +524,9 @@ fn apply_prop(w: &mut FakeWidget, prop: Prop) {
         Prop::CornerRadius(v) => w.corner_radius = v,
         Prop::Material(v) => w.material = v,
         Prop::FontFamily(v) => w.font_family = v,
+        // Native resource hints only; headless interaction helpers dispatch
+        // through the core's registered handlers directly.
+        Prop::Clickable(_) | Prop::Hoverable(_) => {}
     }
 }
 

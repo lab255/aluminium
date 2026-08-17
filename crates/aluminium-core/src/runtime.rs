@@ -594,7 +594,7 @@ fn mount_element(rc: &Rc<RefCell<CoreInner>>, el: Element, parent: LKey) {
     let Element {
         kind,
         style,
-        props,
+        mut props,
         dyn_props,
         handlers,
         children,
@@ -604,6 +604,14 @@ fn mount_element(rc: &Rc<RefCell<CoreInner>>, el: Element, parent: LKey) {
     let widget_kind = native_kind(kind);
 
     if let Some(wkind) = widget_kind {
+        if wkind == WidgetKind::Surface {
+            if handlers.on_click.is_some() {
+                props.push(Prop::Clickable(true));
+            }
+            if handlers.on_hover.is_some() {
+                props.push(Prop::Hoverable(true));
+            }
+        }
         let id = {
             let mut inner = rc.borrow_mut();
             let id = WidgetId(inner.next_widget);

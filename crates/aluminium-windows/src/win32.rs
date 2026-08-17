@@ -76,12 +76,12 @@ use windows::Win32::UI::Shell::{DefSubclassProc, RemoveWindowSubclass, SetWindow
 use windows::Win32::UI::WindowsAndMessaging::{
     CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, GetAncestor, GetClientRect,
     GetMessageW, GetScrollInfo, GetWindowLongPtrW, GetWindowRect, GetWindowTextLengthW,
-    GetWindowTextW, LoadCursorW, MoveWindow, PostQuitMessage, RegisterClassW, ScrollWindowEx,
-    SendMessageW, SetWindowLongPtrW, SetWindowPos, SetWindowTextW, ShowWindow,
-    SystemParametersInfoW, TranslateMessage, WindowFromPoint, BM_GETCHECK, BM_SETCHECK, BN_CLICKED,
-    BS_AUTOCHECKBOX, BS_PUSHBUTTON, BS_RADIOBUTTON, CBN_SELCHANGE, CBS_DROPDOWNLIST, CB_ADDSTRING,
-    CB_GETCOUNT, CB_GETCURSEL, CB_RESETCONTENT, CB_SETCURSEL, CREATESTRUCTW, CS_HREDRAW,
-    CS_VREDRAW, CW_USEDEFAULT, EN_CHANGE, EN_KILLFOCUS, ES_AUTOHSCROLL, ES_AUTOVSCROLL,
+    GetWindowTextW, KillTimer, LoadCursorW, MoveWindow, PostQuitMessage, RegisterClassW,
+    ScrollWindowEx, SendMessageW, SetTimer, SetWindowLongPtrW, SetWindowPos, SetWindowTextW,
+    ShowWindow, SystemParametersInfoW, TranslateMessage, WindowFromPoint, BM_GETCHECK, BM_SETCHECK,
+    BN_CLICKED, BS_AUTOCHECKBOX, BS_PUSHBUTTON, BS_RADIOBUTTON, CBN_SELCHANGE, CBS_DROPDOWNLIST,
+    CB_ADDSTRING, CB_GETCOUNT, CB_GETCURSEL, CB_RESETCONTENT, CB_SETCURSEL, CREATESTRUCTW,
+    CS_HREDRAW, CS_VREDRAW, CW_USEDEFAULT, EN_CHANGE, EN_KILLFOCUS, ES_AUTOHSCROLL, ES_AUTOVSCROLL,
     ES_MULTILINE, ES_WANTRETURN, GA_ROOT, GWLP_USERDATA, GWL_STYLE, IDC_ARROW, IMAGE_BITMAP,
     MINMAXINFO, MSG, NONCLIENTMETRICSW, SB_BOTTOM, SB_LINEDOWN, SB_LINEUP, SB_PAGEDOWN, SB_PAGEUP,
     SB_THUMBPOSITION, SB_THUMBTRACK, SB_TOP, SB_VERT, SCROLLBAR_COMMAND, SCROLLINFO, SIF_PAGE,
@@ -90,8 +90,8 @@ use windows::Win32::UI::WindowsAndMessaging::{
     SW_SCROLLCHILDREN, SW_SHOW, SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS, WHEEL_DELTA, WINDOW_EX_STYLE,
     WINDOW_STYLE, WM_CHAR, WM_CLOSE, WM_COMMAND, WM_CTLCOLORSTATIC, WM_DPICHANGED,
     WM_GETMINMAXINFO, WM_HSCROLL, WM_KEYDOWN, WM_MOUSEWHEEL, WM_NCCREATE, WM_NCDESTROY, WM_NOTIFY,
-    WM_SETFONT, WM_SIZE, WM_USER, WM_VSCROLL, WNDCLASSW, WS_BORDER, WS_CHILD, WS_CLIPCHILDREN,
-    WS_OVERLAPPEDWINDOW, WS_TABSTOP, WS_VISIBLE, WS_VSCROLL,
+    WM_SETFONT, WM_SIZE, WM_TIMER, WM_USER, WM_VSCROLL, WNDCLASSW, WS_BORDER, WS_CHILD,
+    WS_CLIPCHILDREN, WS_OVERLAPPEDWINDOW, WS_TABSTOP, WS_VISIBLE, WS_VSCROLL,
 };
 
 /// Class name for top-level Aluminium windows.
@@ -100,6 +100,7 @@ const ALU_WINDOW_CLASS: PCWSTR = w!("AluminiumWindow");
 const ALU_SCROLL_CLASS: PCWSTR = w!("AluminiumScroll");
 /// Class name for `RadioGroup` container child windows.
 const ALU_GROUP_CLASS: PCWSTR = w!("AluminiumGroup");
+const ALU_ES_PASSWORD: u32 = 0x0020;
 
 /// `TBM_GETPOS` is absent from the Win32 metadata (its value collides with
 /// `WM_USER`); per CommCtrl.h it is `WM_USER + 0`.
@@ -300,6 +301,7 @@ struct State {
     fonts: HashMap<(u32, bool, u32), HFONT>,
     /// UI font face name (NUL-terminated, from NONCLIENTMETRICSW).
     face: [u16; 32],
+    timers: HashMap<u64, HWND>,
 }
 
 impl Drop for State {
@@ -388,6 +390,7 @@ pub fn run(core: UiCore) -> Result<(), AluError> {
             widget_ids: HashMap::new(),
             fonts: HashMap::new(),
             face,
+            timers: HashMap::new(),
         }),
         suppress: Cell::new(0),
         dispatching: Cell::new(false),
@@ -717,6 +720,7 @@ fn apply_batch(shared: &Rc<Shared>, batch: Vec<Mutation>) -> Result<(), AluError
                 height,
                 min_width,
                 min_height,
+                ..
             } => create_window(shared, window, &title, width, height, min_width, min_height)?,
             Mutation::SetWindowTitle { window, title } => {
                 let hwnd = shared.state.borrow().windows.get(&window.0).map(|w| w.hwnd);
@@ -742,6 +746,30 @@ fn apply_batch(shared: &Rc<Shared>, batch: Vec<Mutation>) -> Result<(), AluError
                 shared.quit.set(true);
                 // SAFETY: posts WM_QUIT to this thread's message queue.
                 unsafe { PostQuitMessage(0) };
+            }
+            Mutation::SetWindowAppearance { .. } => {
+                // Win32 has no per-window appearance override in this backend.
+            }
+            Mutation::StartTimer { id, ms } => {
+                stop_win_timer(shared, id);
+                let hwnd = shared
+                    .state
+                    .borrow()
+                    .windows
+                    .values()
+                    .next()
+                    .map(|w| w.hwnd);
+                if let Some(hwnd) = hwnd {
+                    // SAFETY: hwnd is live and WM_TIMER is handled on this
+                    // same UI thread. A zero interval uses USER_TIMER_MINIMUM.
+                    let native = unsafe { SetTimer(Some(hwnd), id as usize, ms as u32, None) };
+                    if native != 0 {
+                        shared.state.borrow_mut().timers.insert(id, hwnd);
+                    }
+                }
+            }
+            Mutation::StopTimer { id } => {
+                stop_win_timer(shared, id);
             }
         }
     }
@@ -911,6 +939,7 @@ fn create_widget(
         match parent {
             NativeParent::Window(w) => st.windows.get(&w.0).map(|d| (d.hwnd, w)),
             NativeParent::ScrollContent(s) => st.widgets.get(&s.0).map(|d| (d.hwnd, d.window)),
+            NativeParent::SurfaceContent(s) => st.widgets.get(&s.0).map(|d| (d.hwnd, d.window)),
         }
     };
     let Some((parent_hwnd, window)) = resolved else {
@@ -930,6 +959,14 @@ fn create_widget(
         WidgetKind::TextInput => (
             WC_EDIT,
             WS_CHILD | WS_VISIBLE | WS_TABSTOP | WS_BORDER | WINDOW_STYLE(ES_AUTOHSCROLL as u32),
+        ),
+        WidgetKind::SecureInput => (
+            WC_EDIT,
+            WS_CHILD
+                | WS_VISIBLE
+                | WS_TABSTOP
+                | WS_BORDER
+                | WINDOW_STYLE(ES_AUTOHSCROLL as u32 | ALU_ES_PASSWORD),
         ),
         WidgetKind::Checkbox => (
             WC_BUTTON,
@@ -977,6 +1014,9 @@ fn create_widget(
             WC_STATIC,
             WS_CHILD | WS_VISIBLE | WINDOW_STYLE(SS_ETCHEDHORZ.0),
         ),
+        // Solid STATIC fallback. Material is intentionally ignored below;
+        // native blur has no faithful Win32 equivalent.
+        WidgetKind::Surface => (WC_STATIC, WS_CHILD | WS_VISIBLE | WS_CLIPCHILDREN),
     };
 
     // Scroll and radio-group containers use our own classes and need the
@@ -1209,7 +1249,9 @@ fn apply_prop(shared: &Rc<Shared>, id: WidgetId, prop: Prop) {
             K::Button | K::Checkbox => set_text(shared, hwnd, &text.replace('&', "&&")),
             // Controlled-input rule: writing a value the control already
             // holds must not move the caret — skip entirely (guard).
-            K::TextInput if get_window_text(hwnd) != text => set_text(shared, hwnd, &text),
+            K::TextInput | K::SecureInput if get_window_text(hwnd) != text => {
+                set_text(shared, hwnd, &text)
+            }
             // Same controlled-input rule; multi-line EDITs store CRLF line
             // breaks while the protocol carries LF, so compare and write in
             // the control's own convention.
@@ -1223,7 +1265,7 @@ fn apply_prop(shared: &Rc<Shared>, id: WidgetId, prop: Prop) {
             _ => {}
         },
         Prop::Placeholder(text) => {
-            if kind == K::TextInput {
+            if matches!(kind, K::TextInput | K::SecureInput) {
                 let placeholder = wide(&text);
                 // SAFETY: the edit copies the string during the call;
                 // wParam 1 keeps the cue banner visible while focused.
@@ -1292,6 +1334,7 @@ fn apply_prop(shared: &Rc<Shared>, id: WidgetId, prop: Prop) {
                 kind,
                 K::Button
                     | K::TextInput
+                    | K::SecureInput
                     | K::Checkbox
                     | K::Slider
                     | K::TextArea
@@ -1336,6 +1379,7 @@ fn apply_prop(shared: &Rc<Shared>, id: WidgetId, prop: Prop) {
                     | K::Button
                     | K::Checkbox
                     | K::TextInput
+                    | K::SecureInput
                     | K::TextArea
                     | K::RadioGroup
                     | K::NumberInput
@@ -1490,6 +1534,22 @@ fn apply_prop(shared: &Rc<Shared>, id: WidgetId, prop: Prop) {
                     n.step = step;
                 }
             }
+        }
+        Prop::Background(_)
+        | Prop::BorderColor(_)
+        | Prop::BorderWidth(_)
+        | Prop::CornerRadius(_)
+        | Prop::Material(_) => {
+            // The Win32 Surface is an honest solid STATIC fallback; custom
+            // painting is intentionally deferred and material blur is not
+            // available through this backend.
+        }
+        Prop::FontFamily(_) => {
+            // Best-effort mono selection is not implemented on Win32 yet.
+        }
+        Prop::Clickable(_) | Prop::Hoverable(_) => {
+            // Capability hints are consumed by AppKit; explicit no-op keeps
+            // this cfg-gated match exhaustive.
         }
     }
 }
@@ -1958,6 +2018,7 @@ fn apply_frame(shared: &Rc<Shared>, id: WidgetId, frame: Rect) {
         // origin; subtract the parent's current scroll offset.
         let scroll_offset_px = match parent {
             NativeParent::Window(_) => 0,
+            NativeParent::SurfaceContent(_) => 0,
             NativeParent::ScrollContent(s) => st
                 .widgets
                 .get(&s.0)
@@ -2083,10 +2144,29 @@ fn close_window(shared: &Rc<Shared>, id: WindowId) {
             }
         }
     };
+    let timer_ids = shared
+        .state
+        .borrow()
+        .timers
+        .iter()
+        .filter_map(|(&timer, &owner)| (owner == hwnd).then_some(timer))
+        .collect::<Vec<_>>();
+    for timer in timer_ids {
+        stop_win_timer(shared, timer);
+    }
     // SAFETY: hwnd is a live top-level window; the core has already
     // destroyed all widgets parented to it (leaf-first contract).
     unsafe {
         let _ = DestroyWindow(hwnd);
+    }
+}
+
+fn stop_win_timer(shared: &Rc<Shared>, id: u64) {
+    if let Some(hwnd) = shared.state.borrow_mut().timers.remove(&id) {
+        // SAFETY: the timer was created for this hwnd and id by StartTimer.
+        unsafe {
+            let _ = KillTimer(Some(hwnd), id as usize);
+        }
     }
 }
 
@@ -2644,6 +2724,13 @@ fn handle_top_level(
         WM_GETMINMAXINFO => on_minmax(shared, hwnd, lparam),
         WM_DPICHANGED => on_dpi_changed(shared, hwnd, wparam, lparam),
         WM_MOUSEWHEEL => on_top_level_wheel(shared, wparam, lparam),
+        WM_TIMER => {
+            let id = wparam.0 as u64;
+            if shared.state.borrow().timers.contains_key(&id) {
+                dispatch_event(shared, Event::Tick { id });
+            }
+            Some(LRESULT(0))
+        }
         _ => control_message(shared, msg, wparam, lparam),
     }
 }
