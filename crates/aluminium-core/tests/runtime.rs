@@ -132,6 +132,23 @@ fn interval_can_start_from_an_event_handler() {
 }
 
 #[test]
+fn event_handler_can_override_its_windows_appearance() {
+    let shown = signal(Appearance::Light);
+    let mut ui = app(move || {
+        let appearance = use_appearance();
+        effect(move || shown.set(appearance()));
+        Button::new("dark")
+            .on_click(|| set_window_appearance(WindowAppearance::Dark))
+            .into()
+    });
+
+    ui.click("dark");
+
+    assert_eq!(ui.windows[&WindowId(1)].appearance, WindowAppearance::Dark);
+    assert_eq!(shown.get(), Appearance::Dark);
+}
+
+#[test]
 fn stale_tick_after_scope_disposal_is_a_no_op() {
     let ticks = signal(0_u32);
     let core = UiCore::new(App::new().window(Window::new("timer", move || {

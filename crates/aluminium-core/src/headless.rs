@@ -65,6 +65,7 @@ pub struct FakeWindow {
     pub background: WindowBackground,
     pub movable_by_background: bool,
     pub appearance: WindowAppearance,
+    pub effective_appearance: Appearance,
 }
 
 /// Test driver: owns a [`UiCore`] plus the fake native tree.
@@ -75,6 +76,7 @@ pub struct HeadlessUi {
     order: u64,
     quit: bool,
     timers: HashMap<u64, (u64, u64)>,
+    system_appearance: Appearance,
 }
 
 impl HeadlessUi {
@@ -88,6 +90,7 @@ impl HeadlessUi {
             order: 0,
             quit: false,
             timers: HashMap::new(),
+            system_appearance: Appearance::Light,
         };
         let batch = ui.core.init();
         ui.apply(batch);
@@ -97,6 +100,7 @@ impl HeadlessUi {
     /// Apply a mutation batch, validating protocol invariants.
     fn apply(&mut self, batch: Vec<Mutation>) {
         let mut created: Vec<WidgetId> = Vec::new();
+        let mut appearance_reports = Vec::new();
         for m in batch {
             match m {
                 Mutation::CreateWindow {
@@ -114,6 +118,11 @@ impl HeadlessUi {
                         !self.windows.contains_key(&window),
                         "window {window:?} created twice"
                     );
+                    let effective_appearance = match appearance {
+                        WindowAppearance::Dark => Appearance::Dark,
+                        WindowAppearance::Light => Appearance::Light,
+                        WindowAppearance::System => self.system_appearance,
+                    };
                     self.windows.insert(
                         window,
                         FakeWindow {
@@ -125,8 +134,10 @@ impl HeadlessUi {
                             background,
                             movable_by_background,
                             appearance,
+                            effective_appearance,
                         },
                     );
+                    appearance_reports.push((window, effective_appearance));
                 }
                 Mutation::SetWindowTitle { window, title } => {
                     self.windows
@@ -249,10 +260,17 @@ impl HeadlessUi {
                     self.quit = true;
                 }
                 Mutation::SetWindowAppearance { window, appearance } => {
-                    self.windows
-                        .get_mut(&window)
-                        .expect("unknown window")
-                        .appearance = appearance
+                    let effective = match appearance {
+                        WindowAppearance::Dark => Appearance::Dark,
+                        WindowAppearance::Light => Appearance::Light,
+                        WindowAppearance::System => self.system_appearance,
+                    };
+                    let fake = self.windows.get_mut(&window).expect("unknown window");
+                    fake.appearance = appearance;
+                    if fake.effective_appearance != effective {
+                        fake.effective_appearance = effective;
+                        appearance_reports.push((window, effective));
+                    }
                 }
                 Mutation::StartTimer { id, ms } => {
                     self.timers.insert(id, (ms, 0));
@@ -270,6 +288,14 @@ impl HeadlessUi {
                     "widget {id} created without a SetFrame in the same batch"
                 );
             }
+        }
+        // A native backend may observe the effective appearance synchronously
+        // while applying this mutation. Report only after the full batch.
+        for (window, appearance) in appearance_reports {
+            let batch = self
+                .core
+                .handle_event(Event::WindowAppearanceChanged { window, appearance });
+            self.apply(batch);
         }
     }
 
@@ -452,12 +478,19 @@ impl HeadlessUi {
         self.event(Event::HoverChanged { id, hovered });
     }
     pub fn set_appearance(&mut self, value: Appearance) {
+        self.system_appearance = value;
         let windows = self.windows.keys().copied().collect::<Vec<_>>();
         for window in windows {
-            self.event(Event::WindowAppearanceChanged {
-                window,
-                appearance: value,
-            });
+            if self.windows[&window].appearance == WindowAppearance::System {
+                let fake = self.windows.get_mut(&window).expect("known window");
+                if fake.effective_appearance != value {
+                    fake.effective_appearance = value;
+                    self.event(Event::WindowAppearanceChanged {
+                        window,
+                        appearance: value,
+                    });
+                }
+            }
         }
     }
     /// Advance the deterministic clock; simultaneous timers fire by ascending id.
@@ -553,6 +586,7 @@ impl Backend for HeadlessBackend {
             order: 0,
             quit: false,
             timers: HashMap::new(),
+            system_appearance: Appearance::Light,
         };
         ui.apply(batch);
         Ok(())

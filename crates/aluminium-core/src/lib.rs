@@ -57,6 +57,15 @@ pub fn use_appearance() -> impl Fn() -> Appearance {
     move || signal.get()
 }
 
+/// Set or reset the native appearance override for the current window.
+///
+/// Call this while building a window or from one of that window's event
+/// handlers/effects. The backend reports the resulting effective appearance
+/// through [`use_appearance`].
+pub fn set_window_appearance(appearance: WindowAppearance) {
+    runtime::set_current_window_appearance(appearance);
+}
+
 /// Everything an app typically needs.
 pub mod prelude {
     pub use crate::app::{App, Window};
@@ -70,7 +79,7 @@ pub mod prelude {
         TextArea, TextInput, View,
     };
     pub use crate::{
-        interval, use_appearance, Appearance, FontFamily, Material, WindowAppearance,
-        WindowBackground, TRANSPARENT_TITLEBAR_INSET,
+        interval, set_window_appearance, use_appearance, Appearance, FontFamily, Material,
+        WindowAppearance, WindowBackground, TRANSPARENT_TITLEBAR_INSET,
     };
 }

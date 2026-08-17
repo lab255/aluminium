@@ -290,7 +290,8 @@ styling APIs. Tracking geometry must be refreshed after every `SetFrame`.
 background, background dragging, and initial appearance. Applications use the
 cross-platform `TRANSPARENT_TITLEBAR_INSET` constant (28 logical points) when
 content should clear traffic lights. `SetWindowAppearance` changes or resets a
-window override.
+window override; the public `set_window_appearance` helper enqueues it for the
+current window through the normal mutation batch.
 
 `StartTimer` and `StopTimer` manage repeating main-loop timers. `Tick`,
 `HoverChanged`, and window-scoped `WindowAppearanceChanged` obey the normal

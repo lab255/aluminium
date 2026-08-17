@@ -22,6 +22,17 @@ The headless backend supports every widget and prop; it is what
 `ALUMINIUM_HEADLESS=1` and `alu run --headless` use, and what the test
 driver `HeadlessUi` operates on.
 
+## Window appearance
+
+`Window::appearance(WindowAppearance::System | Light | Dark)` chooses a
+window's initial native appearance. To change that override later, call
+`set_window_appearance(...)` while building the window or from one of its
+event handlers or effects. The function targets the current window and sends
+the existing `SetWindowAppearance` mutation in the event's normal batch.
+Passing `System` removes the override. `use_appearance()` reactively returns
+the resulting effective `Appearance::Light` or `Appearance::Dark` reported by
+the backend, which may differ from the requested override when it is `System`.
+
 ## Kind → native control
 
 | Kind | AppKit (macOS) | GTK 4 (Linux) | Win32 (Windows) | UIKit (iOS) |

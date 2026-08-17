@@ -20,7 +20,7 @@ use crate::app::App;
 use crate::layout::{self, MeasureCtx};
 use crate::protocol::{
     Appearance, Event, HeuristicMeasurer, Mutation, NativeParent, Prop, Rect, Size, TextMeasurer,
-    WidgetId, WidgetKind, WindowId,
+    WidgetId, WidgetKind, WindowAppearance, WindowId,
 };
 use crate::reactive::{batch, create_scope, dispose_scope, effect, run_in_scope, Scope, Signal};
 use crate::style::Style;
@@ -88,6 +88,7 @@ thread_local! {
     static CURRENT_WINDOW: RefCell<Option<Signal<Size>>> = const { RefCell::new(None) };
     static CURRENT_APPEARANCE: RefCell<Option<Signal<Appearance>>> = const { RefCell::new(None) };
     static CURRENT_CORE: RefCell<Option<Weak<RefCell<CoreInner>>>> = const { RefCell::new(None) };
+    static CURRENT_WINDOW_ID: RefCell<Option<WindowId>> = const { RefCell::new(None) };
 }
 
 struct CurrentCoreGuard(Option<Weak<RefCell<CoreInner>>>);
@@ -102,11 +103,41 @@ impl Drop for CurrentCoreGuard {
     }
 }
 
+struct CurrentWindowGuard(Option<WindowId>);
+impl CurrentWindowGuard {
+    fn enter(window: Option<WindowId>) -> Self {
+        Self(CURRENT_WINDOW_ID.with(|slot| slot.replace(window)))
+    }
+}
+impl Drop for CurrentWindowGuard {
+    fn drop(&mut self) {
+        CURRENT_WINDOW_ID.with(|slot| *slot.borrow_mut() = self.0.take());
+    }
+}
+
 pub(crate) fn current_window_size() -> Option<Signal<Size>> {
     CURRENT_WINDOW.with(|w| *w.borrow())
 }
 pub(crate) fn current_appearance() -> Option<Signal<Appearance>> {
     CURRENT_APPEARANCE.with(|v| *v.borrow())
+}
+
+pub(crate) fn set_current_window_appearance(appearance: WindowAppearance) {
+    let window = CURRENT_WINDOW_ID.with(|slot| {
+        slot.borrow().expect(
+            "set_window_appearance() must be called while building a window or handling one of its events",
+        )
+    });
+    CURRENT_CORE.with(|slot| {
+        let core = slot.borrow().clone().expect(
+            "set_window_appearance() must be called while building a window or handling one of its events",
+        );
+        let strong = core.upgrade().expect("UI core is no longer alive");
+        strong
+            .borrow_mut()
+            .mutations
+            .push(Mutation::SetWindowAppearance { window, appearance });
+    });
 }
 
 pub(crate) struct TimerRegistration {
@@ -246,6 +277,7 @@ impl UiCore {
             let builder = spec.builder.clone();
             let rc = self.inner.clone();
             run_in_scope(scope, || {
+                let _current_window = CurrentWindowGuard::enter(Some(window));
                 CURRENT_WINDOW.with(|w| *w.borrow_mut() = Some(size_signal));
                 CURRENT_APPEARANCE.with(|w| *w.borrow_mut() = Some(appearance_signal));
                 CURRENT_CORE.with(|w| *w.borrow_mut() = Some(Rc::downgrade(&self.inner)));
@@ -265,6 +297,26 @@ impl UiCore {
             return Vec::new();
         }
         let _current_core = CurrentCoreGuard::enter(&self.inner);
+        let event_window = match &event {
+            Event::Clicked { id }
+            | Event::HoverChanged { id, .. }
+            | Event::TextChanged { id, .. }
+            | Event::Submitted { id }
+            | Event::Toggled { id, .. }
+            | Event::ValueChanged { id, .. }
+            | Event::SelectionChanged { id, .. } => {
+                let inner = self.inner.borrow();
+                inner
+                    .widget_lookup
+                    .get(id)
+                    .map(|key| inner.nodes[*key].window)
+            }
+            Event::WindowAppearanceChanged { window, .. }
+            | Event::WindowResized { window, .. }
+            | Event::WindowCloseRequested { window } => Some(*window),
+            Event::AppearanceChanged(_) | Event::Tick { .. } => None,
+        };
+        let _current_window = CurrentWindowGuard::enter(event_window);
         match event {
             Event::Clicked { id } => {
                 let handler = self
@@ -581,6 +633,8 @@ fn mount_view(rc: &Rc<RefCell<CoreInner>>, view: View, parent: LKey) {
                 let prev_appearance = CURRENT_APPEARANCE
                     .with(|v| std::mem::replace(&mut *v.borrow_mut(), appearance));
                 let prev_core = CURRENT_CORE.with(|v| v.borrow_mut().replace(weak));
+                let window = rc.borrow().nodes[host].window;
+                let _current_window = CurrentWindowGuard::enter(Some(window));
                 let (scope, ()) = match owner {
                     Some(o) if crate::reactive::scope_is_alive(o) => run_in_scope(o, build),
                     _ => build(),
