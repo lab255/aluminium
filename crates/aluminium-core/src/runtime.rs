@@ -19,8 +19,8 @@
 use crate::app::App;
 use crate::layout::{self, MeasureCtx};
 use crate::protocol::{
-    Event, HeuristicMeasurer, Mutation, NativeParent, Prop, Rect, Size, TextMeasurer, WidgetId,
-    WidgetKind, WindowId,
+    Appearance, Event, HeuristicMeasurer, Mutation, NativeParent, Prop, Rect, Size, TextMeasurer,
+    WidgetId, WidgetKind, WindowId,
 };
 use crate::reactive::{batch, create_scope, dispose_scope, effect, run_in_scope, Scope, Signal};
 use crate::style::Style;
@@ -29,6 +29,7 @@ use slotmap::{new_key_type, SlotMap};
 use std::cell::RefCell;
 use std::collections::HashMap;
 use std::rc::Rc;
+use std::rc::Weak;
 
 new_key_type! {
     struct LKey;
@@ -57,6 +58,7 @@ struct WindowState {
     root: LKey,
     size: (f32, f32),
     size_signal: Signal<Size>,
+    appearance_signal: Signal<Appearance>,
     scope: Scope,
     open: bool,
 }
@@ -71,6 +73,8 @@ struct CoreInner {
     layout_dirty: bool,
     measurer: Rc<dyn TextMeasurer>,
     next_widget: u64,
+    next_timer: u64,
+    timers: HashMap<u64, Rc<RefCell<dyn FnMut()>>>,
     /// Last text value known to be in the native widget (from either
     /// direction), used to suppress caret-destroying echo writes.
     native_text: HashMap<WidgetId, String>,
@@ -82,12 +86,69 @@ struct CoreInner {
 thread_local! {
     /// Window whose UI is currently being built (for `use_window_size`).
     static CURRENT_WINDOW: RefCell<Option<Signal<Size>>> = const { RefCell::new(None) };
+    static CURRENT_APPEARANCE: RefCell<Option<Signal<Appearance>>> = const { RefCell::new(None) };
+    static CURRENT_CORE: RefCell<Option<Weak<RefCell<CoreInner>>>> = const { RefCell::new(None) };
+}
+
+struct CurrentCoreGuard(Option<Weak<RefCell<CoreInner>>>);
+impl CurrentCoreGuard {
+    fn enter(core: &Rc<RefCell<CoreInner>>) -> Self {
+        Self(CURRENT_CORE.with(|slot| slot.replace(Some(Rc::downgrade(core)))))
+    }
+}
+impl Drop for CurrentCoreGuard {
+    fn drop(&mut self) {
+        CURRENT_CORE.with(|slot| *slot.borrow_mut() = self.0.take());
+    }
 }
 
 pub(crate) fn current_window_size() -> Option<Signal<Size>> {
     CURRENT_WINDOW.with(|w| *w.borrow())
 }
+pub(crate) fn current_appearance() -> Option<Signal<Appearance>> {
+    CURRENT_APPEARANCE.with(|v| *v.borrow())
+}
 
+pub(crate) struct TimerRegistration {
+    pub id: u64,
+    core: Weak<RefCell<CoreInner>>,
+    active: Rc<std::cell::Cell<bool>>,
+}
+impl TimerRegistration {
+    pub fn cancel(&self) {
+        if !self.active.replace(false) {
+            return;
+        }
+        if let Some(core) = self.core.upgrade() {
+            let mut inner = core.borrow_mut();
+            inner.timers.remove(&self.id);
+            inner.mutations.push(Mutation::StopTimer { id: self.id });
+        }
+    }
+}
+pub(crate) fn register_timer(ms: u64, f: impl FnMut() + 'static) -> TimerRegistration {
+    assert!(ms > 0, "interval duration must be non-zero");
+    CURRENT_CORE.with(|slot| {
+        let core = slot
+            .borrow()
+            .clone()
+            .expect("interval() must be called while building a view");
+        let strong = core.upgrade().expect("UI core is no longer alive");
+        let id = {
+            let mut inner = strong.borrow_mut();
+            let id = inner.next_timer;
+            inner.next_timer += 1;
+            inner.timers.insert(id, Rc::new(RefCell::new(f)));
+            inner.mutations.push(Mutation::StartTimer { id, ms });
+            id
+        };
+        TimerRegistration {
+            id,
+            core,
+            active: Rc::new(std::cell::Cell::new(true)),
+        }
+    })
+}
 /// The platform-agnostic UI engine a backend drives. Cheap to clone.
 #[derive(Clone)]
 pub struct UiCore {
@@ -108,6 +169,8 @@ impl UiCore {
                 layout_dirty: false,
                 measurer: Rc::new(HeuristicMeasurer),
                 next_widget: 1,
+                next_timer: 1,
+                timers: HashMap::new(),
                 native_text: HashMap::new(),
                 frames: HashMap::new(),
                 scroll_content: HashMap::new(),
@@ -137,6 +200,10 @@ impl UiCore {
                     height: spec.height,
                     min_width: spec.min_width,
                     min_height: spec.min_height,
+                    titlebar_transparent: spec.titlebar_transparent,
+                    background: spec.background,
+                    movable_by_background: spec.movable_by_background,
+                    appearance: spec.appearance,
                 });
                 let taffy_root = inner
                     .taffy
@@ -157,8 +224,12 @@ impl UiCore {
             // window's UI, including the size signal. Register the window
             // state BEFORE mounting: `Dyn` effects run during the mount and
             // may look the window up (e.g. `use_breakpoint`).
-            let (scope, size_signal) =
-                create_scope(|| crate::reactive::signal(Size::new(spec.width, spec.height)));
+            let (scope, (size_signal, appearance_signal)) = create_scope(|| {
+                (
+                    crate::reactive::signal(Size::new(spec.width, spec.height)),
+                    crate::reactive::signal(Appearance::Light),
+                )
+            });
             {
                 let mut inner = self.inner.borrow_mut();
                 inner.windows.push(WindowState {
@@ -166,6 +237,7 @@ impl UiCore {
                     root: root_key,
                     size: (spec.width, spec.height),
                     size_signal,
+                    appearance_signal,
                     scope,
                     open: true,
                 });
@@ -175,9 +247,13 @@ impl UiCore {
             let rc = self.inner.clone();
             run_in_scope(scope, || {
                 CURRENT_WINDOW.with(|w| *w.borrow_mut() = Some(size_signal));
+                CURRENT_APPEARANCE.with(|w| *w.borrow_mut() = Some(appearance_signal));
+                CURRENT_CORE.with(|w| *w.borrow_mut() = Some(Rc::downgrade(&self.inner)));
                 let view = builder();
                 mount_view(&rc, view, root_key);
                 CURRENT_WINDOW.with(|w| *w.borrow_mut() = None);
+                CURRENT_APPEARANCE.with(|w| *w.borrow_mut() = None);
+                CURRENT_CORE.with(|w| *w.borrow_mut() = None);
             });
         }
         self.finish()
@@ -188,6 +264,7 @@ impl UiCore {
         if self.inner.borrow().quitting {
             return Vec::new();
         }
+        let _current_core = CurrentCoreGuard::enter(&self.inner);
         match event {
             Event::Clicked { id } => {
                 let handler = self
@@ -198,6 +275,45 @@ impl UiCore {
                     .and_then(|h| h.on_click.clone());
                 if let Some(h) = handler {
                     batch(|| h());
+                }
+            }
+            Event::HoverChanged { id, hovered } => {
+                let handler = self
+                    .inner
+                    .borrow()
+                    .handlers
+                    .get(&id)
+                    .and_then(|h| h.on_hover.clone());
+                if let Some(h) = handler {
+                    batch(|| h(hovered));
+                }
+            }
+            Event::AppearanceChanged(value) => {
+                let signals: Vec<_> = self
+                    .inner
+                    .borrow()
+                    .windows
+                    .iter()
+                    .map(|w| w.appearance_signal)
+                    .collect();
+                batch(|| signals.into_iter().for_each(|signal| signal.set(value)));
+            }
+            Event::WindowAppearanceChanged { window, appearance } => {
+                let signal = self
+                    .inner
+                    .borrow()
+                    .windows
+                    .iter()
+                    .find(|w| w.id == window)
+                    .map(|w| w.appearance_signal);
+                if let Some(signal) = signal {
+                    batch(|| signal.set(appearance));
+                }
+            }
+            Event::Tick { id } => {
+                let cb = self.inner.borrow().timers.get(&id).cloned();
+                if let Some(cb) = cb {
+                    batch(|| (cb.borrow_mut())());
                 }
             }
             Event::TextChanged { id, text } => {
@@ -373,6 +489,8 @@ fn native_kind(kind: ElementKind) -> Option<WidgetKind> {
         ElementKind::RadioGroup => Some(WidgetKind::RadioGroup),
         ElementKind::NumberInput => Some(WidgetKind::NumberInput),
         ElementKind::Divider => Some(WidgetKind::Divider),
+        ElementKind::Surface => Some(WidgetKind::Surface),
+        ElementKind::SecureInput => Some(WidgetKind::SecureInput),
         ElementKind::Column | ElementKind::Row | ElementKind::Spacer => None,
     }
 }
@@ -388,7 +506,12 @@ fn is_measured(kind: WidgetKind) -> bool {
 fn affects_measure(prop: &Prop) -> bool {
     matches!(
         prop,
-        Prop::Text(_) | Prop::FontSize(_) | Prop::Bold(_) | Prop::Wrap(_) | Prop::Items(_)
+        Prop::Text(_)
+            | Prop::FontSize(_)
+            | Prop::Bold(_)
+            | Prop::Wrap(_)
+            | Prop::Items(_)
+            | Prop::FontFamily(_)
     )
 }
 
@@ -443,11 +566,28 @@ fn mount_view(rc: &Rc<RefCell<CoreInner>>, view: View, parent: LKey) {
                         mount_view(&rc, view, host);
                     })
                 };
+                let (appearance, weak) = {
+                    let inner = rc.borrow();
+                    let window = inner.nodes[host].window;
+                    (
+                        inner
+                            .windows
+                            .iter()
+                            .find(|w| w.id == window)
+                            .map(|w| w.appearance_signal),
+                        Rc::downgrade(&rc),
+                    )
+                };
+                let prev_appearance = CURRENT_APPEARANCE
+                    .with(|v| std::mem::replace(&mut *v.borrow_mut(), appearance));
+                let prev_core = CURRENT_CORE.with(|v| v.borrow_mut().replace(weak));
                 let (scope, ()) = match owner {
                     Some(o) if crate::reactive::scope_is_alive(o) => run_in_scope(o, build),
                     _ => build(),
                 };
                 CURRENT_WINDOW.with(|w| *w.borrow_mut() = prev_window);
+                CURRENT_APPEARANCE.with(|v| *v.borrow_mut() = prev_appearance);
+                CURRENT_CORE.with(|v| *v.borrow_mut() = prev_core);
                 let mut inner = rc.borrow_mut();
                 if let Some(node) = inner.nodes.get_mut(host) {
                     node.dyn_scope = Some(scope);
@@ -462,7 +602,7 @@ fn mount_element(rc: &Rc<RefCell<CoreInner>>, el: Element, parent: LKey) {
     let Element {
         kind,
         style,
-        props,
+        mut props,
         dyn_props,
         handlers,
         children,
@@ -472,6 +612,14 @@ fn mount_element(rc: &Rc<RefCell<CoreInner>>, el: Element, parent: LKey) {
     let widget_kind = native_kind(kind);
 
     if let Some(wkind) = widget_kind {
+        if wkind == WidgetKind::Surface {
+            if handlers.on_click.is_some() {
+                props.push(Prop::Clickable(true));
+            }
+            if handlers.on_hover.is_some() {
+                props.push(Prop::Hoverable(true));
+            }
+        }
         let id = {
             let mut inner = rc.borrow_mut();
             let id = WidgetId(inner.next_widget);
@@ -480,7 +628,10 @@ fn mount_element(rc: &Rc<RefCell<CoreInner>>, el: Element, parent: LKey) {
             inner.nodes[key].widget = Some(id);
             inner.widget_lookup.insert(id, key);
             if let Some(Prop::Text(t)) = props.iter().find(|p| matches!(p, Prop::Text(_))) {
-                if matches!(wkind, WidgetKind::TextInput | WidgetKind::TextArea) {
+                if matches!(
+                    wkind,
+                    WidgetKind::TextInput | WidgetKind::SecureInput | WidgetKind::TextArea
+                ) {
                     inner.native_text.insert(id, t.clone());
                 }
             }
@@ -568,6 +719,8 @@ fn insert_node(
         let p = &inner.nodes[parent];
         let native_parent = if p.kind == ElementKind::Scroll {
             NativeParent::ScrollContent(p.widget.expect("scroll node has a widget"))
+        } else if p.kind == ElementKind::Surface {
+            NativeParent::SurfaceContent(p.widget.expect("surface node has a widget"))
         } else {
             p.native_parent
         };
@@ -603,7 +756,10 @@ fn set_prop(rc: &Rc<RefCell<CoreInner>>, id: WidgetId, prop: Prop) {
 
     // Controlled-input echo suppression: don't push a text value the native
     // widget already has (it would reset the caret).
-    if matches!(kind, ElementKind::TextInput | ElementKind::TextArea) {
+    if matches!(
+        kind,
+        ElementKind::TextInput | ElementKind::SecureInput | ElementKind::TextArea
+    ) {
         if let Prop::Text(t) = &prop {
             if inner.native_text.get(&id) == Some(t) {
                 return;
@@ -620,6 +776,7 @@ fn set_prop(rc: &Rc<RefCell<CoreInner>>, id: WidgetId, prop: Prop) {
                 Prop::Text(t) => ctx.text = t.clone(),
                 Prop::FontSize(s) => ctx.text_style.size = *s,
                 Prop::Bold(b) => ctx.text_style.bold = *b,
+                Prop::FontFamily(f) => ctx.text_style.family = *f,
                 Prop::Wrap(w) => ctx.wrap = *w,
                 Prop::Items(i) => ctx.items = i.clone(),
                 _ => {}
@@ -829,7 +986,7 @@ fn emit_frames(inner: &mut CoreInner, key: LKey, origin_x: f32, origin_y: f32) {
 
     // Children of a scroll live in its content coordinate space (origin 0,0);
     // everyone else accumulates within the same native-parent space.
-    let (cx, cy) = if kind == ElementKind::Scroll {
+    let (cx, cy) = if matches!(kind, ElementKind::Scroll | ElementKind::Surface) {
         (0.0, 0.0)
     } else {
         (abs_x, abs_y)

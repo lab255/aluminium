@@ -28,23 +28,34 @@ pub mod reactive;
 pub mod responsive;
 pub mod runtime;
 pub mod style;
+mod timer;
 pub mod view;
 
-pub use app::{App, Window};
+pub use app::{App, Window, TRANSPARENT_TITLEBAR_INSET};
 pub use backend::Backend;
 pub use error::AluError;
 pub use protocol::{
-    Event, HeuristicMeasurer, ImageFit, Mutation, NativeParent, Prop, Rect, Rgba, Size, TextAlign,
-    TextMeasurer, TextStyle, WidgetId, WidgetKind, WindowId,
+    Appearance, Event, FontFamily, HeuristicMeasurer, ImageFit, Material, Mutation, NativeParent,
+    Prop, Rect, Rgba, Size, TextAlign, TextMeasurer, TextStyle, WidgetId, WidgetKind,
+    WindowAppearance, WindowBackground, WindowId,
 };
 pub use reactive::{batch, effect, memo, on_cleanup, signal, untrack, Memo, Signal};
 pub use responsive::{use_breakpoint, use_window_size, Breakpoint};
 pub use runtime::UiCore;
 pub use style::{Align, Dim, Edges, Justify, Style};
+pub use timer::{interval, IntervalHandle};
 pub use view::{
     list, show, Button, Checkbox, Column, Divider, Dyn, Image, NumberInput, ProgressBar,
-    RadioGroup, Row, Scroll, Select, Slider, Spacer, Switch, Text, TextArea, TextInput, View,
+    RadioGroup, Row, Scroll, SecureInput, Select, Slider, Spacer, Surface, Switch, Text, TextArea,
+    TextInput, View,
 };
+
+/// Reactively read the effective light/dark appearance of the current window.
+pub fn use_appearance() -> impl Fn() -> Appearance {
+    let signal = runtime::current_appearance()
+        .expect("use_appearance() must be called while building a window");
+    move || signal.get()
+}
 
 /// Everything an app typically needs.
 pub mod prelude {
@@ -55,6 +66,11 @@ pub mod prelude {
     pub use crate::style::{Align, Dim, Edges, Justify, Style};
     pub use crate::view::{
         list, show, Button, Checkbox, Column, Divider, Dyn, Image, NumberInput, ProgressBar,
-        RadioGroup, Row, Scroll, Select, Slider, Spacer, Switch, Text, TextArea, TextInput, View,
+        RadioGroup, Row, Scroll, SecureInput, Select, Slider, Spacer, Surface, Switch, Text,
+        TextArea, TextInput, View,
+    };
+    pub use crate::{
+        interval, use_appearance, Appearance, FontFamily, Material, WindowAppearance,
+        WindowBackground, TRANSPARENT_TITLEBAR_INSET,
     };
 }

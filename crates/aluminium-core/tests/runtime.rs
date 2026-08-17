@@ -4,10 +4,192 @@
 
 use aluminium_core::headless::HeadlessUi;
 use aluminium_core::prelude::*;
-use aluminium_core::{WidgetKind, WindowId};
+use aluminium_core::{Event, Mutation, NativeParent, UiCore, WidgetKind, WindowId};
 
 fn app(content: impl Fn() -> View + 'static) -> HeadlessUi {
     HeadlessUi::new(App::new().window(Window::new("Test", content).size(400.0, 300.0)))
+}
+
+#[test]
+fn surface_props_parenting_click_and_hover() {
+    let clicked = aluminium_core::signal(false);
+    let hovered = aluminium_core::signal(false);
+    let set_clicked = clicked;
+    let set_hovered = hovered;
+    let mut ui = app(move || {
+        Surface::new()
+            .background(Rgba::new(1, 2, 3, 128))
+            .border_color(Rgba::rgb(4, 5, 6))
+            .border_width(2.0)
+            .corner_radius(9.0)
+            .material(Some(Material::Glass))
+            .on_click(move || set_clicked.set(true))
+            .on_hover(move |v| set_hovered.set(v))
+            .child(Text::new("inside").font_family(FontFamily::Mono))
+            .into()
+    });
+    let surface = ui.only(WidgetKind::Surface);
+    let label = ui.only(WidgetKind::Label);
+    let w = ui.widget(surface);
+    assert_eq!(w.background, Some(Rgba::new(1, 2, 3, 128)));
+    assert_eq!(w.border_width, 2.0);
+    assert_eq!(w.corner_radius, 9.0);
+    assert_eq!(w.material, Some(Material::Glass));
+    assert_eq!(
+        ui.widget(label).parent,
+        NativeParent::SurfaceContent(surface)
+    );
+    assert_eq!(ui.widget(label).font_family, FontFamily::Mono);
+    ui.click_id(surface);
+    ui.hover(surface, true);
+    assert!(clicked.get());
+    assert!(hovered.get());
+}
+
+#[test]
+fn secure_input_and_window_visual_options() {
+    let secret = aluminium_core::signal(String::new());
+    let mut ui = HeadlessUi::new(
+        App::new().window(
+            Window::new("glass", move || SecureInput::new().bind(secret).into())
+                .titlebar_transparent(true)
+                .background(WindowBackground::Glass)
+                .movable_by_background(true)
+                .appearance(WindowAppearance::Dark),
+        ),
+    );
+    let window = &ui.windows[&WindowId(1)];
+    assert!(window.titlebar_transparent && window.movable_by_background);
+    assert_eq!(window.background, WindowBackground::Glass);
+    assert_eq!(window.appearance, WindowAppearance::Dark);
+    let input = ui.only(WidgetKind::SecureInput);
+    ui.type_text(input, "s3cret");
+    assert_eq!(secret.get(), "s3cret");
+}
+
+#[test]
+fn appearance_and_timers_are_deterministic() {
+    let ticks = aluminium_core::signal(0_u32);
+    let shown = aluminium_core::signal(Appearance::Light);
+    let mut ui = app(move || {
+        let appearance = use_appearance();
+        effect(move || shown.set(appearance()));
+        let handle = interval(100, move || ticks.update(|n| *n += 1));
+        handle.detach();
+        Text::dynamic(move || ticks.get().to_string()).into()
+    });
+    ui.advance_timers(99);
+    assert_eq!(ticks.get(), 0);
+    ui.advance_timers(201);
+    assert_eq!(ticks.get(), 3);
+    ui.set_appearance(Appearance::Dark);
+    assert_eq!(shown.get(), Appearance::Dark);
+}
+
+#[test]
+fn surface_children_use_surface_local_frames() {
+    let ui = app(|| {
+        Column::new()
+            .padding(50.0)
+            .child(Surface::new().padding(10.0).child(Text::new("local")))
+            .into()
+    });
+    let surface = ui.only(WidgetKind::Surface);
+    let child = ui.only(WidgetKind::Label);
+    assert_eq!(
+        (ui.widget(surface).frame.x, ui.widget(surface).frame.y),
+        (50.0, 50.0)
+    );
+    assert_eq!(
+        (ui.widget(child).frame.x, ui.widget(child).frame.y),
+        (10.0, 10.0)
+    );
+}
+
+#[test]
+fn interval_can_start_from_an_event_handler() {
+    let core = UiCore::new(App::new().window(Window::new("timer", || {
+        Button::new("start")
+            .on_click(|| interval(10, || {}).detach())
+            .into()
+    })));
+    let button = core
+        .init()
+        .into_iter()
+        .find_map(|mutation| match mutation {
+            Mutation::Create {
+                id,
+                kind: WidgetKind::Button,
+                ..
+            } => Some(id),
+            _ => None,
+        })
+        .unwrap();
+    assert!(core
+        .handle_event(Event::Clicked { id: button })
+        .iter()
+        .any(|mutation| matches!(mutation, Mutation::StartTimer { ms: 10, .. })));
+}
+
+#[test]
+fn stale_tick_after_scope_disposal_is_a_no_op() {
+    let ticks = signal(0_u32);
+    let core = UiCore::new(App::new().window(Window::new("timer", move || {
+        interval(10, move || ticks.update(|n| *n += 1)).detach();
+        Text::new("timer").into()
+    })));
+    let timer = core
+        .init()
+        .into_iter()
+        .find_map(|mutation| match mutation {
+            Mutation::StartTimer { id, .. } => Some(id),
+            _ => None,
+        })
+        .unwrap();
+    core.handle_event(Event::WindowCloseRequested {
+        window: WindowId(1),
+    });
+    assert!(core.handle_event(Event::Tick { id: timer }).is_empty());
+    assert_eq!(ticks.get(), 0);
+}
+
+#[test]
+fn ticks_and_appearance_are_scoped_to_the_receiving_core_and_window() {
+    let first_ticks = signal(0_u32);
+    let second_ticks = signal(0_u32);
+    let light = signal(Appearance::Light);
+    let dark = signal(Appearance::Light);
+    let first = UiCore::new(App::new().window(Window::new("first", move || {
+        interval(10, move || first_ticks.update(|n| *n += 1)).detach();
+        let appearance = use_appearance();
+        effect(move || light.set(appearance()));
+        Text::new("first").into()
+    })));
+    let second = UiCore::new(App::new().window(Window::new("second", move || {
+        interval(10, move || second_ticks.update(|n| *n += 1)).detach();
+        let appearance = use_appearance();
+        effect(move || dark.set(appearance()));
+        Text::new("second").into()
+    })));
+    let first_timer = first
+        .init()
+        .into_iter()
+        .find_map(|mutation| match mutation {
+            Mutation::StartTimer { id, .. } => Some(id),
+            _ => None,
+        })
+        .unwrap();
+    let _ = second.init(); // both cores allocate timer id 1
+    first.handle_event(Event::Tick { id: first_timer });
+    first.handle_event(Event::WindowAppearanceChanged {
+        window: WindowId(1),
+        appearance: Appearance::Dark,
+    });
+    assert_eq!((first_ticks.get(), second_ticks.get()), (1, 0));
+    assert_eq!(
+        (light.get(), dark.get()),
+        (Appearance::Dark, Appearance::Light)
+    );
 }
 
 #[test]

@@ -2,8 +2,12 @@
 
 use crate::backend::Backend;
 use crate::error::AluError;
+use crate::protocol::{WindowAppearance, WindowBackground};
 use crate::runtime::UiCore;
 use crate::view::View;
+
+/// Recommended top padding when extending content beneath a transparent titlebar.
+pub const TRANSPARENT_TITLEBAR_INSET: f32 = 28.0;
 use std::rc::Rc;
 
 /// Description of a top-level window.
@@ -14,6 +18,10 @@ pub struct Window {
     pub height: f32,
     pub min_width: f32,
     pub min_height: f32,
+    pub titlebar_transparent: bool,
+    pub background: WindowBackground,
+    pub movable_by_background: bool,
+    pub appearance: WindowAppearance,
     /// Builds the window's UI. Runs once at startup inside the window's
     /// reactive scope.
     pub builder: Rc<dyn Fn() -> View>,
@@ -27,6 +35,10 @@ impl Window {
             height: 360.0,
             min_width: 200.0,
             min_height: 150.0,
+            titlebar_transparent: false,
+            background: WindowBackground::Default,
+            movable_by_background: false,
+            appearance: WindowAppearance::System,
             builder: Rc::new(content),
         }
     }
@@ -40,6 +52,22 @@ impl Window {
     pub fn min_size(mut self, width: f32, height: f32) -> Self {
         self.min_width = width;
         self.min_height = height;
+        self
+    }
+    pub fn titlebar_transparent(mut self, value: bool) -> Self {
+        self.titlebar_transparent = value;
+        self
+    }
+    pub fn background(mut self, value: WindowBackground) -> Self {
+        self.background = value;
+        self
+    }
+    pub fn movable_by_background(mut self, value: bool) -> Self {
+        self.movable_by_background = value;
+        self
+    }
+    pub fn appearance(mut self, value: WindowAppearance) -> Self {
+        self.appearance = value;
         self
     }
 }

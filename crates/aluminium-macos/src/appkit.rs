@@ -7,6 +7,7 @@
 //! protocol [`Event`], and feeds it to the core; the returned mutation batch
 //! is applied synchronously, all on the main thread.
 
+use std::cell::Cell;
 use std::cell::RefCell;
 use std::collections::HashMap;
 use std::fmt;
@@ -25,18 +26,20 @@ use objc2::{
     define_class, msg_send, sel, AnyThread, DefinedClass, MainThreadMarker, MainThreadOnly, Message,
 };
 use objc2_app_kit::{
-    NSApplication, NSApplicationActivationPolicy, NSApplicationDelegate,
-    NSApplicationTerminateReply, NSAutoresizingMaskOptions, NSBackingStoreType, NSBox, NSBoxType,
-    NSButton, NSColor, NSControl, NSControlStateValueOff, NSControlStateValueOn,
-    NSControlTextEditingDelegate, NSEvent, NSEventModifierFlags, NSEventType, NSImage,
-    NSLineBreakMode, NSMenu, NSMenuItem, NSPopUpButton, NSProgressIndicator,
-    NSProgressIndicatorStyle, NSScrollView, NSSlider, NSStepper, NSSwitch, NSTextAlignment,
-    NSTextDelegate, NSTextField, NSTextFieldDelegate, NSTextView, NSTextViewDelegate,
-    NSTitlePosition, NSView, NSWindow, NSWindowDelegate, NSWindowStyleMask,
+    NSAppearance, NSAppearanceCustomization, NSApplication, NSApplicationActivationPolicy,
+    NSApplicationDelegate, NSApplicationTerminateReply, NSAutoresizingMaskOptions,
+    NSBackingStoreType, NSBox, NSBoxType, NSButton, NSColor, NSControl, NSControlStateValueOff,
+    NSControlStateValueOn, NSControlTextEditingDelegate, NSEvent, NSEventModifierFlags,
+    NSEventType, NSImage, NSLineBreakMode, NSMenu, NSMenuItem, NSPopUpButton, NSProgressIndicator,
+    NSProgressIndicatorStyle, NSScrollView, NSSecureTextField, NSSlider, NSStepper, NSSwitch,
+    NSTextAlignment, NSTextDelegate, NSTextField, NSTextFieldDelegate, NSTextView,
+    NSTextViewDelegate, NSTitlePosition, NSTrackingArea, NSTrackingAreaOptions, NSView,
+    NSVisualEffectBlendingMode, NSVisualEffectMaterial, NSVisualEffectState, NSVisualEffectView,
+    NSWindow, NSWindowDelegate, NSWindowStyleMask, NSWindowTitleVisibility,
 };
 use objc2_foundation::{
-    ns_string, NSNotification, NSObject, NSObjectProtocol, NSPoint, NSProcessInfo, NSRect, NSSize,
-    NSString,
+    ns_string, NSClassFromString, NSNotification, NSObject, NSObjectProtocol, NSPoint,
+    NSProcessInfo, NSRect, NSSize, NSString, NSTimer,
 };
 
 use crate::measure::{system_font, MacTextMeasurer};
@@ -93,6 +96,10 @@ impl Backend for MacosBackend {
                 applying: false,
                 quit: false,
                 stopped: false,
+                timers: HashMap::new(),
+                timer_by_ptr: HashMap::new(),
+                appearances: HashMap::new(),
+                pending_appearances: HashMap::new(),
             }),
         });
         let delegate = AluDelegate::new(mtm, Rc::downgrade(&shared));
@@ -106,6 +113,8 @@ impl Backend for MacosBackend {
 
         let batch = shared.core.init();
         shared.apply(batch);
+
+        shared.report_all_appearances();
 
         if shared.state.borrow().quit {
             return Ok(());
@@ -128,6 +137,7 @@ enum NativeWidget {
     Label(Retained<NSTextField>),
     Button(Retained<NSButton>),
     TextInput(Retained<NSTextField>),
+    SecureInput(Retained<NSSecureTextField>),
     Checkbox(Retained<NSButton>),
     Slider(Retained<NSSlider>),
     Scroll {
@@ -175,6 +185,13 @@ enum NativeWidget {
         value: f64,
     },
     Divider(Retained<NSBox>),
+    Surface {
+        view: Retained<SurfaceView>,
+        effect: Option<Retained<NSView>>,
+        tint: Option<Retained<NSView>>,
+        background: Option<Rgba>,
+        material: Option<aluminium_core::Material>,
+    },
 }
 
 struct WidgetEntry {
@@ -183,6 +200,7 @@ struct WidgetEntry {
     /// Current font parameters, so `FontSize` and `Bold` compose.
     font_size: f32,
     bold: bool,
+    family: aluminium_core::FontFamily,
 }
 
 struct WindowEntry {
@@ -215,6 +233,10 @@ struct State {
     applying: bool,
     quit: bool,
     stopped: bool,
+    timers: HashMap<u64, Retained<NSTimer>>,
+    timer_by_ptr: HashMap<usize, u64>,
+    appearances: HashMap<WindowId, aluminium_core::Appearance>,
+    pending_appearances: HashMap<WindowId, aluminium_core::Appearance>,
 }
 
 /// The controller: the core plus all native handles, everything on the main
@@ -254,11 +276,19 @@ impl Shared {
         for mutation in batch {
             self.apply_mutation(mutation);
         }
-        let (pending, quit, mtm) = {
+        let (pending, appearances, quit, mtm) = {
             let mut st = self.state.borrow_mut();
             st.applying = false;
-            (std::mem::take(&mut st.pending_show), st.quit, st.mtm)
+            (
+                std::mem::take(&mut st.pending_show),
+                std::mem::take(&mut st.pending_appearances),
+                st.quit,
+                st.mtm,
+            )
         };
+        for (window, appearance) in appearances {
+            self.report_appearance(window, appearance);
+        }
         for id in pending {
             let shown = {
                 let st = self.state.borrow();
@@ -283,6 +313,7 @@ impl Shared {
             }
         }
         if quit {
+            self.stop_all_timers();
             self.stop_event_loop(mtm);
         }
     }
@@ -305,7 +336,20 @@ impl Shared {
                 height,
                 min_width,
                 min_height,
-            } => self.create_window(window, &title, (width, height), (min_width, min_height)),
+                titlebar_transparent,
+                background,
+                movable_by_background,
+                appearance,
+            } => self.create_window(
+                window,
+                &title,
+                (width, height),
+                (min_width, min_height),
+                titlebar_transparent,
+                background,
+                movable_by_background,
+                appearance,
+            ),
             Mutation::SetWindowTitle { window, title } => {
                 let handle = self
                     .state
@@ -347,6 +391,15 @@ impl Shared {
                 match view {
                     Some(view) => {
                         view.setFrame(ns_rect(frame));
+                        if let Some(WidgetEntry {
+                            widget: NativeWidget::Surface { view, .. },
+                            ..
+                        }) = self.state.borrow().widgets.get(&id)
+                        {
+                            // Tracking rectangles are geometry-dependent;
+                            // force AppKit to rebuild after every SetFrame.
+                            let _: () = unsafe { msg_send![&**view, updateTrackingAreas] };
+                        }
                         // Composite widgets place their internal children
                         // per frame (mechanical placement, not layout).
                         self.place_children(id);
@@ -379,15 +432,106 @@ impl Shared {
             Mutation::Destroy { id } => self.destroy_widget(id),
             Mutation::CloseWindow { window } => self.close_window(window),
             Mutation::Quit => self.state.borrow_mut().quit = true,
+            Mutation::SetWindowAppearance { window, appearance } => {
+                if let Some(win) = self.state.borrow().windows.get(&window) {
+                    apply_window_appearance(&win.window, appearance);
+                }
+            }
+            Mutation::StartTimer { id, ms } => self.start_timer(id, ms),
+            Mutation::StopTimer { id } => self.stop_timer(id),
         }
     }
 
+    fn start_timer(self: &Rc<Self>, id: u64, ms: u64) {
+        self.stop_timer(id);
+        let delegate = self.state.borrow().delegate.clone();
+        let Some(delegate) = delegate else { return };
+        // SAFETY: `aluTimer:` is a standard one-argument action on the
+        // retained delegate. The scheduled factory installs on the current
+        // (main) run loop, which is the only thread this backend uses.
+        let timer = unsafe {
+            NSTimer::scheduledTimerWithTimeInterval_target_selector_userInfo_repeats(
+                ms as f64 / 1000.0,
+                delegate.as_ref(),
+                sel!(aluTimer:),
+                None,
+                true,
+            )
+        };
+        let ptr = Retained::as_ptr(&timer) as usize;
+        let mut st = self.state.borrow_mut();
+        st.timer_by_ptr.insert(ptr, id);
+        st.timers.insert(id, timer);
+    }
+
+    fn stop_timer(&self, id: u64) {
+        let timer = self.state.borrow_mut().timers.remove(&id);
+        if let Some(timer) = timer {
+            self.state
+                .borrow_mut()
+                .timer_by_ptr
+                .remove(&(Retained::as_ptr(&timer) as usize));
+            timer.invalidate();
+        }
+    }
+
+    fn stop_all_timers(&self) {
+        let timers = {
+            let mut st = self.state.borrow_mut();
+            st.timer_by_ptr.clear();
+            st.timers
+                .drain()
+                .map(|(_, timer)| timer)
+                .collect::<Vec<_>>()
+        };
+        for timer in timers {
+            timer.invalidate();
+        }
+    }
+
+    fn report_appearance(
+        self: &Rc<Self>,
+        window: WindowId,
+        appearance: aluminium_core::Appearance,
+    ) {
+        let changed = {
+            let mut st = self.state.borrow_mut();
+            if st.appearances.get(&window) == Some(&appearance) {
+                false
+            } else {
+                st.appearances.insert(window, appearance);
+                true
+            }
+        };
+        if changed {
+            self.dispatch(Event::WindowAppearanceChanged { window, appearance });
+        }
+    }
+
+    fn report_all_appearances(self: &Rc<Self>) {
+        let roots = self
+            .state
+            .borrow()
+            .windows
+            .iter()
+            .map(|(&id, entry)| (id, entry.root.clone()))
+            .collect::<Vec<_>>();
+        for (id, root) in roots {
+            self.report_appearance(id, appearance_from(&root.effectiveAppearance()));
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
     fn create_window(
         self: &Rc<Self>,
         id: WindowId,
         title: &str,
         size: (f32, f32),
         min_size: (f32, f32),
+        transparent: bool,
+        background: aluminium_core::WindowBackground,
+        movable: bool,
+        appearance: aluminium_core::WindowAppearance,
     ) {
         let (mtm, delegate) = {
             let st = self.state.borrow();
@@ -397,10 +541,13 @@ impl Shared {
             NSPoint::new(0.0, 0.0),
             NSSize::new(f64::from(size.0), f64::from(size.1)),
         );
-        let style = NSWindowStyleMask::Titled
+        let mut style = NSWindowStyleMask::Titled
             | NSWindowStyleMask::Closable
             | NSWindowStyleMask::Miniaturizable
             | NSWindowStyleMask::Resizable;
+        if transparent {
+            style |= NSWindowStyleMask::FullSizeContentView;
+        }
         // SAFETY: Standard window creation; we disable release-when-closed
         // below so the `Retained` we hold stays the sole owner.
         let window = unsafe {
@@ -417,10 +564,27 @@ impl Shared {
         unsafe { window.setReleasedWhenClosed(false) };
         window.setTitle(&NSString::from_str(title));
         window.setContentMinSize(NSSize::new(f64::from(min_size.0), f64::from(min_size.1)));
+        window.setMovableByWindowBackground(movable);
+        if transparent {
+            window.setTitlebarAppearsTransparent(true);
+            window.setTitleVisibility(NSWindowTitleVisibility::Hidden);
+        }
+        match background {
+            aluminium_core::WindowBackground::Default => {}
+            aluminium_core::WindowBackground::Solid(color) => {
+                window.setOpaque(color.a == 255);
+                window.setBackgroundColor(Some(&ns_color(color)));
+            }
+            aluminium_core::WindowBackground::Glass => {
+                window.setOpaque(false);
+                window.setBackgroundColor(Some(&NSColor::clearColor()));
+            }
+        }
+        apply_window_appearance(&window, appearance);
 
         // A flipped content view makes the core's y-down frames map directly
         // onto `setFrame:` with no coordinate conversion.
-        let root = FlippedView::new(mtm);
+        let root = FlippedView::new_root(mtm, Rc::downgrade(self), id);
         window.setContentView(Some(&root));
         if let Some(delegate) = &delegate {
             window.setDelegate(Some(ProtocolObject::from_ref(&**delegate)));
@@ -501,6 +665,19 @@ impl Shared {
                     field.setAction(action);
                 }
                 NativeWidget::TextInput(field)
+            }
+            WidgetKind::SecureInput => {
+                let field =
+                    NSSecureTextField::initWithFrame(NSSecureTextField::alloc(mtm), NSRect::ZERO);
+                unsafe {
+                    field.setDelegate(Some(ProtocolObject::from_ref(&*delegate)));
+                    field.setTarget(Some(target));
+                    field.setAction(action);
+                }
+                if let Some(cell) = field.cell() {
+                    cell.setSendsActionOnEndEditing(false);
+                }
+                NativeWidget::SecureInput(field)
             }
             WidgetKind::Checkbox => {
                 // SAFETY: same selector contract as for buttons.
@@ -689,6 +866,17 @@ impl Shared {
                 separator.setTitlePosition(NSTitlePosition::NoTitle);
                 NativeWidget::Divider(separator)
             }
+            WidgetKind::Surface => {
+                let view = SurfaceView::new(mtm, Rc::downgrade(self), id);
+                view.setWantsLayer(true);
+                NativeWidget::Surface {
+                    view,
+                    effect: None,
+                    tint: None,
+                    background: None,
+                    material: None,
+                }
+            }
         };
 
         let mut entry = WidgetEntry {
@@ -696,6 +884,7 @@ impl Shared {
             widget,
             font_size: DEFAULT_FONT_SIZE,
             bold: false,
+            family: aluminium_core::FontFamily::System,
         };
         // Match the core's measurement font (system font at the default
         // size) even before any FontSize prop arrives.
@@ -704,11 +893,15 @@ impl Shared {
         // Resolve the native parent under a short borrow; `addSubview` and
         // the prop setters below run with no borrow held (see the
         // `apply_mutation` invariant).
-        let parent_view: Retained<FlippedView> = {
+        enum ParentView {
+            Flipped(Retained<FlippedView>),
+            Surface(Retained<SurfaceView>),
+        }
+        let parent_view = {
             let st = self.state.borrow();
             match parent {
                 NativeParent::Window(window) => match st.windows.get(&window) {
-                    Some(win) => win.root.clone(),
+                    Some(win) => ParentView::Flipped(win.root.clone()),
                     None => {
                         violation(format_args!("Create {id} in unknown window {window:?}"));
                         return;
@@ -718,7 +911,7 @@ impl Shared {
                     Some(WidgetEntry {
                         widget: NativeWidget::Scroll { content, .. },
                         ..
-                    }) => content.clone(),
+                    }) => ParentView::Flipped(content.clone()),
                     Some(_) => {
                         violation(format_args!("Create {id} parent {scroll_id} not a Scroll"));
                         return;
@@ -728,9 +921,28 @@ impl Shared {
                         return;
                     }
                 },
+                NativeParent::SurfaceContent(surface_id) => match st.widgets.get(&surface_id) {
+                    Some(WidgetEntry {
+                        widget: NativeWidget::Surface { view, .. },
+                        ..
+                    }) => ParentView::Surface(view.clone()),
+                    Some(_) => {
+                        violation(format_args!(
+                            "Create {id} parent {surface_id} not a Surface"
+                        ));
+                        return;
+                    }
+                    None => {
+                        violation(format_args!("Create {id} in unknown surface {surface_id}"));
+                        return;
+                    }
+                },
             }
         };
-        parent_view.addSubview(entry.view());
+        match parent_view {
+            ParentView::Flipped(view) => view.addSubview(entry.view()),
+            ParentView::Surface(view) => view.addSubview(entry.view()),
+        }
 
         // Apply `Range` before `Value` regardless of prop order: AppKit
         // clamps the slider's value to the current min/max.
@@ -779,8 +991,10 @@ impl Shared {
             // Detach the delegate so no callbacks arrive for a dead id.
             // SAFETY: clearing the delegate is always valid.
             NativeWidget::TextInput(field) => unsafe { field.setDelegate(None) },
+            NativeWidget::SecureInput(field) => unsafe { field.setDelegate(None) },
             NativeWidget::NumberInput { field, .. } => unsafe { field.setDelegate(None) },
             NativeWidget::TextArea { text, .. } => text.setDelegate(None),
+            NativeWidget::Surface { view, .. } => view.clear_tracking_area(),
             _ => {}
         }
         entry.view().removeFromSuperview();
@@ -806,6 +1020,9 @@ impl Shared {
         entry.window.setDelegate(None);
         entry.window.orderOut(None);
         entry.window.close();
+        if self.state.borrow().windows.is_empty() {
+            self.stop_all_timers();
+        }
     }
 
     /// Re-place the internal children of a composite widget after its frame
@@ -987,6 +1204,7 @@ impl WidgetEntry {
     fn view(&self) -> &NSView {
         match &self.widget {
             NativeWidget::Label(field) | NativeWidget::TextInput(field) => field,
+            NativeWidget::SecureInput(field) => field,
             NativeWidget::Button(button) | NativeWidget::Checkbox(button) => button,
             NativeWidget::Slider(slider) => slider,
             NativeWidget::Scroll { scroll, .. } | NativeWidget::TextArea { scroll, .. } => scroll,
@@ -997,6 +1215,7 @@ impl WidgetEntry {
             NativeWidget::RadioGroup { container, .. }
             | NativeWidget::NumberInput { container, .. } => container,
             NativeWidget::Divider(separator) => separator,
+            NativeWidget::Surface { view, .. } => view,
         }
     }
 
@@ -1006,6 +1225,7 @@ impl WidgetEntry {
     fn control(&self) -> Option<&NSControl> {
         match &self.widget {
             NativeWidget::Label(field) | NativeWidget::TextInput(field) => Some(field),
+            NativeWidget::SecureInput(field) => Some(field),
             NativeWidget::Button(button) | NativeWidget::Checkbox(button) => Some(button),
             NativeWidget::Slider(slider) => Some(slider),
             NativeWidget::Select(popup) => Some(popup),
@@ -1017,6 +1237,7 @@ impl WidgetEntry {
             | NativeWidget::RadioGroup { .. }
             | NativeWidget::NumberInput { .. }
             | NativeWidget::Divider(_) => None,
+            NativeWidget::Surface { .. } => None,
         }
     }
 
@@ -1043,6 +1264,7 @@ impl WidgetEntry {
             | NativeWidget::Image(_)
             | NativeWidget::ProgressBar(_)
             | NativeWidget::Divider(_) => Vec::new(),
+            NativeWidget::Surface { .. } => Vec::new(),
             _ => self
                 .control()
                 .map(|control| control.as_ref())
@@ -1066,17 +1288,24 @@ fn apply_prop(entry: &mut WidgetEntry, prop: Prop) {
             NativeWidget::TextInput(field) if field.stringValue().to_string() != text => {
                 field.setStringValue(&NSString::from_str(&text));
             }
+            NativeWidget::SecureInput(field) if field.stringValue().to_string() != text => {
+                field.setStringValue(&NSString::from_str(&text))
+            }
             // Same rule for the text area.
             NativeWidget::TextArea { text: view, .. } if view.string().to_string() != text => {
                 view.setString(&NSString::from_str(&text));
             }
             _ => {}
         },
-        Prop::Placeholder(text) => {
-            if let NativeWidget::TextInput(field) = &entry.widget {
-                field.setPlaceholderString(Some(&NSString::from_str(&text)));
+        Prop::Placeholder(text) => match &entry.widget {
+            NativeWidget::TextInput(field) => {
+                field.setPlaceholderString(Some(&NSString::from_str(&text)))
             }
-        }
+            NativeWidget::SecureInput(field) => {
+                field.setPlaceholderString(Some(&NSString::from_str(&text)))
+            }
+            _ => {}
+        },
         Prop::Checked(checked) => {
             let state = if checked {
                 NSControlStateValueOn
@@ -1318,7 +1547,7 @@ fn apply_prop(entry: &mut WidgetEntry, prop: Prop) {
                     }
                     let mtm = container.mtm();
                     let target: &AnyObject = target;
-                    let font = system_font(font_size, bold);
+                    let font = system_font(font_size, bold, entry.family);
                     for title in &items {
                         // SAFETY: `aluRadio:` is defined on `AluDelegate`
                         // (the target), taking a single object argument.
@@ -1381,6 +1610,199 @@ fn apply_prop(entry: &mut WidgetEntry, prop: Prop) {
                 stepper.setIncrement(step);
             }
         }
+        Prop::Background(color) => {
+            if let NativeWidget::Surface { background, .. } = &mut entry.widget {
+                *background = Some(color);
+                update_surface_background(&mut entry.widget);
+            }
+        }
+        Prop::BorderColor(color) => {
+            if let NativeWidget::Surface { view, .. } = &entry.widget {
+                if let Some(layer) = backing_layer(view) {
+                    let color = ns_color(color);
+                    let cg = color.CGColor();
+                    let _: () = unsafe { msg_send![&*layer, setBorderColor: &*cg] };
+                }
+            }
+        }
+        Prop::BorderWidth(width) => {
+            if let NativeWidget::Surface { view, .. } = &entry.widget {
+                if let Some(layer) = backing_layer(view) {
+                    let _: () = unsafe { msg_send![&*layer, setBorderWidth: f64::from(width)] };
+                }
+            }
+        }
+        Prop::CornerRadius(radius) => {
+            if let NativeWidget::Surface { view, .. } = &entry.widget {
+                if let Some(layer) = backing_layer(view) {
+                    let _: () = unsafe { msg_send![&*layer, setCornerRadius: f64::from(radius)] };
+                    let _: () = unsafe { msg_send![&*layer, setMasksToBounds: true] };
+                }
+            }
+        }
+        Prop::Material(value) => {
+            if let NativeWidget::Surface { material, .. } = &mut entry.widget {
+                *material = value;
+                update_surface_visual(&mut entry.widget);
+            }
+        }
+        Prop::FontFamily(family) => {
+            entry.family = family;
+            update_font(entry);
+        }
+        Prop::Clickable(enabled) => {
+            if let NativeWidget::Surface { view, .. } = &entry.widget {
+                view.set_clickable(enabled);
+            }
+        }
+        Prop::Hoverable(enabled) => {
+            if let NativeWidget::Surface { view, .. } = &entry.widget {
+                view.set_hoverable(enabled);
+            }
+        }
+    }
+}
+
+fn update_surface_visual(widget: &mut NativeWidget) {
+    let NativeWidget::Surface {
+        view,
+        effect,
+        tint,
+        background: _,
+        material,
+    } = widget
+    else {
+        return;
+    };
+    if let Some(old) = effect.take() {
+        old.removeFromSuperview();
+    }
+    if let Some(old) = tint.take() {
+        old.removeFromSuperview();
+    }
+    if let Some(layer) = backing_layer(view) {
+        let _: () = unsafe { msg_send![&*layer, setBackgroundColor: Option::<&AnyObject>::None] };
+    }
+    let Some(material) = *material else {
+        update_surface_background(widget);
+        return;
+    };
+    let native = make_material_view(view.mtm(), material);
+    native.setFrame(view.bounds());
+    native.setAutoresizingMask(
+        NSAutoresizingMaskOptions::ViewWidthSizable | NSAutoresizingMaskOptions::ViewHeightSizable,
+    );
+    native.setWantsLayer(true);
+    // Keep the material behind every Surface child, including when Material
+    // changes dynamically after children already exist.
+    let _: () = unsafe {
+        msg_send![&**view, addSubview: &*native, positioned: -1isize, relativeTo: Option::<&NSView>::None]
+    };
+    *effect = Some(native);
+    update_surface_background(widget);
+}
+
+fn update_surface_background(widget: &mut NativeWidget) {
+    let NativeWidget::Surface {
+        view,
+        effect,
+        tint,
+        background,
+        material,
+    } = widget
+    else {
+        return;
+    };
+    if let Some(layer) = backing_layer(view) {
+        let color = material
+            .is_none()
+            .then(|| background.map(ns_color))
+            .flatten();
+        let cg = color.as_ref().map(|color| color.CGColor());
+        let _: () = unsafe { msg_send![&*layer, setBackgroundColor: cg.as_deref()] };
+    }
+    if material.is_none() {
+        if let Some(old) = tint.take() {
+            old.removeFromSuperview();
+        }
+        return;
+    }
+    let overlay = tint.get_or_insert_with(|| {
+        let overlay = NSView::new(view.mtm());
+        overlay.setFrame(view.bounds());
+        overlay.setAutoresizingMask(
+            NSAutoresizingMaskOptions::ViewWidthSizable
+                | NSAutoresizingMaskOptions::ViewHeightSizable,
+        );
+        overlay.setWantsLayer(true);
+        let relative = effect.as_deref();
+        let _: () = unsafe {
+            msg_send![&**view, addSubview: &*overlay, positioned: 1isize, relativeTo: relative]
+        };
+        overlay
+    });
+    if let Some(layer) = backing_layer(overlay) {
+        let color = background.map(ns_color);
+        let cg = color.as_ref().map(|color| color.CGColor());
+        let _: () = unsafe { msg_send![&*layer, setBackgroundColor: cg.as_deref()] };
+    }
+}
+
+fn make_material_view(
+    mtm: MainThreadMarker,
+    material: aluminium_core::Material,
+) -> Retained<NSView> {
+    if material == aluminium_core::Material::Glass {
+        if let Some(class) = NSClassFromString(ns_string!("NSGlassEffectView")) {
+            // SAFETY: availability is checked at runtime; NSGlassEffectView
+            // is an NSView subclass and supports the standard `new` family.
+            let object: Retained<AnyObject> = unsafe { msg_send![class, new] };
+            if let Ok(view) = object.downcast::<NSView>() {
+                return view;
+            }
+        }
+    }
+    let effect = NSVisualEffectView::new(mtm);
+    effect.setMaterial(match material {
+        aluminium_core::Material::Sidebar => NSVisualEffectMaterial::Sidebar,
+        aluminium_core::Material::Glass | aluminium_core::Material::Popover => {
+            NSVisualEffectMaterial::Popover
+        }
+    });
+    effect.setBlendingMode(if material == aluminium_core::Material::Sidebar {
+        NSVisualEffectBlendingMode::BehindWindow
+    } else {
+        NSVisualEffectBlendingMode::WithinWindow
+    });
+    effect.setState(NSVisualEffectState::FollowsWindowActiveState);
+    effect.into_super()
+}
+
+fn ns_color(Rgba { r, g, b, a }: Rgba) -> Retained<NSColor> {
+    NSColor::colorWithSRGBRed_green_blue_alpha(
+        f64::from(r) / 255.0,
+        f64::from(g) / 255.0,
+        f64::from(b) / 255.0,
+        f64::from(a) / 255.0,
+    )
+}
+
+fn apply_window_appearance(window: &NSWindow, appearance: aluminium_core::WindowAppearance) {
+    use aluminium_core::WindowAppearance;
+    let name = match appearance {
+        WindowAppearance::System => None,
+        WindowAppearance::Light => Some(ns_string!("NSAppearanceNameAqua")),
+        WindowAppearance::Dark => Some(ns_string!("NSAppearanceNameDarkAqua")),
+    };
+    let value = name.and_then(NSAppearance::appearanceNamed);
+    window.setAppearance(value.as_deref());
+}
+
+fn appearance_from(appearance: &NSAppearance) -> aluminium_core::Appearance {
+    if appearance.name().to_string().contains("Dark") {
+        aluminium_core::Appearance::Dark
+    } else {
+        aluminium_core::Appearance::Light
     }
 }
 
@@ -1400,7 +1822,11 @@ fn update_font(entry: &WidgetEntry) {
     }
     // The text view is not a control (and defaults to a non-system font).
     if let NativeWidget::TextArea { text, .. } = &entry.widget {
-        text.setFont(Some(&system_font(entry.font_size, entry.bold)));
+        text.setFont(Some(&system_font(
+            entry.font_size,
+            entry.bold,
+            entry.family,
+        )));
         return;
     }
     // Composites push the font to their text-bearing halves; a radio
@@ -1409,7 +1835,7 @@ fn update_font(entry: &WidgetEntry) {
         NativeWidget::RadioGroup {
             container, buttons, ..
         } => {
-            let font = system_font(entry.font_size, entry.bold);
+            let font = system_font(entry.font_size, entry.bold, entry.family);
             for button in buttons {
                 button.setFont(Some(&font));
             }
@@ -1417,13 +1843,21 @@ fn update_font(entry: &WidgetEntry) {
             return;
         }
         NativeWidget::NumberInput { field, .. } => {
-            field.setFont(Some(&system_font(entry.font_size, entry.bold)));
+            field.setFont(Some(&system_font(
+                entry.font_size,
+                entry.bold,
+                entry.family,
+            )));
             return;
         }
         _ => {}
     }
     if let Some(control) = entry.control() {
-        control.setFont(Some(&system_font(entry.font_size, entry.bold)));
+        control.setFont(Some(&system_font(
+            entry.font_size,
+            entry.bold,
+            entry.family,
+        )));
     }
 }
 
@@ -1469,13 +1903,17 @@ fn install_main_menu(mtm: MainThreadMarker, app: &NSApplication, delegate: &AluD
 // Objective-C classes
 // ---------------------------------------------------------------------------
 
+struct FlippedViewIvars {
+    root: RefCell<Option<(Weak<Shared>, WindowId)>>,
+}
+
 define_class!(
     // SAFETY: NSView has no subclassing requirements beyond calling super
     // initializers (done in `new`); `FlippedView` has no `Drop` impl.
     #[unsafe(super = NSView)]
     #[thread_kind = MainThreadOnly]
     #[name = "AluminiumFlippedView"]
-    #[ivars = ()]
+    #[ivars = FlippedViewIvars]
     /// Plain container view with a top-left, y-down coordinate system so the
     /// core's frames apply verbatim.
     struct FlippedView;
@@ -1489,16 +1927,163 @@ define_class!(
         fn is_flipped(&self) -> bool {
             true
         }
+
+        #[unsafe(method(viewDidChangeEffectiveAppearance))]
+        fn view_did_change_effective_appearance(&self) {
+            let _: () = unsafe { msg_send![super(self), viewDidChangeEffectiveAppearance] };
+            let Some((weak, window)) = self.ivars().root.borrow().as_ref().cloned() else {
+                return;
+            };
+            let Some(shared) = weak.upgrade() else { return };
+            let appearance = appearance_from(&self.effectiveAppearance());
+            if shared.state.borrow().applying {
+                shared.state.borrow_mut().pending_appearances.insert(window, appearance);
+                return;
+            }
+            shared.report_appearance(window, appearance);
+        }
     }
 );
 
 impl FlippedView {
     fn new(mtm: MainThreadMarker) -> Retained<Self> {
-        let this = Self::alloc(mtm).set_ivars(());
+        let this = Self::alloc(mtm).set_ivars(FlippedViewIvars {
+            root: RefCell::new(None),
+        });
         // SAFETY: `NSView`'s designated initializer, called on an allocated
         // instance with initialized ivars.
         unsafe {
             msg_send![super(this), initWithFrame: NSRect::new(NSPoint::new(0.0, 0.0), NSSize::new(0.0, 0.0))]
+        }
+    }
+
+    fn new_root(mtm: MainThreadMarker, shared: Weak<Shared>, window: WindowId) -> Retained<Self> {
+        let view = Self::new(mtm);
+        *view.ivars().root.borrow_mut() = Some((shared, window));
+        view
+    }
+}
+
+struct SurfaceViewIvars {
+    shared: Weak<Shared>,
+    id: WidgetId,
+    clickable: Cell<bool>,
+    hoverable: Cell<bool>,
+    pressed: Cell<bool>,
+    tracking: RefCell<Option<Retained<NSTrackingArea>>>,
+}
+
+define_class!(
+    #[unsafe(super = NSView)]
+    #[thread_kind = MainThreadOnly]
+    #[name = "AluminiumSurfaceView"]
+    #[ivars = SurfaceViewIvars]
+    struct SurfaceView;
+
+    unsafe impl NSObjectProtocol for SurfaceView {}
+
+    impl SurfaceView {
+        #[unsafe(method(isFlipped))]
+        fn is_flipped(&self) -> bool { true }
+
+        #[unsafe(method(updateTrackingAreas))]
+        fn update_tracking_areas(&self) {
+            let _: () = unsafe { msg_send![super(self), updateTrackingAreas] };
+            if let Some(old) = self.ivars().tracking.borrow_mut().take() {
+                self.removeTrackingArea(&old);
+            }
+            if !self.ivars().hoverable.get() {
+                return;
+            }
+            let options = NSTrackingAreaOptions::MouseEnteredAndExited
+                | NSTrackingAreaOptions::ActiveInKeyWindow
+                | NSTrackingAreaOptions::InVisibleRect;
+            let area = unsafe {
+                NSTrackingArea::initWithRect_options_owner_userInfo(
+                    NSTrackingArea::alloc(),
+                    self.bounds(),
+                    options,
+                    Some(self),
+                    None,
+                )
+            };
+            self.addTrackingArea(&area);
+            *self.ivars().tracking.borrow_mut() = Some(area);
+        }
+
+        #[unsafe(method(mouseEntered:))]
+        fn mouse_entered(&self, _event: &NSEvent) { self.dispatch_hover(true); }
+
+        #[unsafe(method(mouseExited:))]
+        fn mouse_exited(&self, _event: &NSEvent) { self.dispatch_hover(false); }
+
+        #[unsafe(method(mouseDown:))]
+        fn mouse_down(&self, _event: &NSEvent) {
+            if self.ivars().clickable.get() {
+                self.ivars().pressed.set(true);
+            } else {
+                let _: () = unsafe { msg_send![super(self), mouseDown: _event] };
+            }
+        }
+
+        #[unsafe(method(mouseUp:))]
+        fn mouse_up(&self, _event: &NSEvent) {
+            if !self.ivars().clickable.get() {
+                let _: () = unsafe { msg_send![super(self), mouseUp: _event] };
+                return;
+            }
+            if !self.ivars().pressed.replace(false) { return; }
+            let point = self.convertPoint_fromView(_event.locationInWindow(), None);
+            let bounds = self.bounds();
+            if point.x < bounds.origin.x || point.y < bounds.origin.y
+                || point.x > bounds.origin.x + bounds.size.width
+                || point.y > bounds.origin.y + bounds.size.height
+            { return; }
+            if let Some(shared) = self.ivars().shared.upgrade() {
+                shared.dispatch(Event::Clicked { id: self.ivars().id });
+            }
+        }
+    }
+);
+
+impl SurfaceView {
+    fn new(mtm: MainThreadMarker, shared: Weak<Shared>, id: WidgetId) -> Retained<Self> {
+        let this = Self::alloc(mtm).set_ivars(SurfaceViewIvars {
+            shared,
+            id,
+            clickable: Cell::new(false),
+            hoverable: Cell::new(false),
+            pressed: Cell::new(false),
+            tracking: RefCell::new(None),
+        });
+        unsafe { msg_send![super(this), initWithFrame: NSRect::ZERO] }
+    }
+
+    fn set_clickable(&self, enabled: bool) {
+        self.ivars().clickable.set(enabled);
+    }
+
+    fn set_hoverable(&self, enabled: bool) {
+        if self.ivars().hoverable.replace(enabled) != enabled {
+            let _: () = unsafe { msg_send![self, updateTrackingAreas] };
+        }
+    }
+
+    fn clear_tracking_area(&self) {
+        self.ivars().hoverable.set(false);
+        if let Some(area) = self.ivars().tracking.borrow_mut().take() {
+            self.removeTrackingArea(&area);
+        }
+    }
+
+    fn dispatch_hover(&self, hovered: bool) {
+        if self.ivars().hoverable.get() {
+            if let Some(shared) = self.ivars().shared.upgrade() {
+                shared.dispatch(Event::HoverChanged {
+                    id: self.ivars().id,
+                    hovered,
+                });
+            }
         }
     }
 }
@@ -1560,7 +2145,7 @@ define_class!(
                         value: slider.doubleValue(),
                     },
                     // A text field's action fires on Enter.
-                    NativeWidget::TextInput(_) => Event::Submitted { id },
+                    NativeWidget::TextInput(_) | NativeWidget::SecureInput(_) => Event::Submitted { id },
                     NativeWidget::Select(popup) => {
                         let index = popup.indexOfSelectedItem();
                         if index < 0 {
@@ -1679,6 +2264,21 @@ define_class!(
             shared.dispatch(Event::ValueChanged { id, value });
         }
 
+        #[unsafe(method(aluTimer:))]
+        fn alu_timer(&self, sender: &AnyObject) {
+            let Some(shared) = self.ivars().shared.upgrade() else { return };
+            let id = {
+                let st = shared.state.borrow();
+                if st.applying { return; }
+                st.timer_by_ptr
+                    .get(&(sender as *const AnyObject as usize))
+                    .copied()
+            };
+            if let Some(id) = id {
+                shared.dispatch(Event::Tick { id });
+            }
+        }
+
         // Quit menu item: ask the core to close every window; it responds
         // with `CloseWindow`s and a final `Quit`.
         // SAFETY: signature matches a standard `-(void)action:(id)sender`.
@@ -1716,16 +2316,14 @@ define_class!(
                 let Some(&id) = st.widget_by_ptr.get(&ptr) else {
                     return;
                 };
-                let Some(WidgetEntry {
-                    widget: NativeWidget::TextInput(field),
-                    ..
-                }) = st.widgets.get(&id)
-                else {
-                    return;
+                let text = match st.widgets.get(&id).map(|entry| &entry.widget) {
+                    Some(NativeWidget::TextInput(field)) => field.stringValue().to_string(),
+                    Some(NativeWidget::SecureInput(field)) => field.stringValue().to_string(),
+                    _ => return,
                 };
                 Event::TextChanged {
                     id,
-                    text: field.stringValue().to_string(),
+                    text,
                 }
             };
             shared.dispatch(event);

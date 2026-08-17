@@ -10,7 +10,7 @@
 //!   subtree is torn down and rebuilt. Use for structural changes (lists,
 //!   conditionals).
 
-use crate::protocol::{ImageFit, Prop, Rgba, TextAlign};
+use crate::protocol::{FontFamily, ImageFit, Material, Prop, Rgba, TextAlign};
 use crate::reactive::Signal;
 use crate::style::{Align, Dim, Edges, Justify, Style};
 use std::rc::Rc;
@@ -49,6 +49,8 @@ pub(crate) enum ElementKind {
     RadioGroup,
     NumberInput,
     Divider,
+    Surface,
+    SecureInput,
 }
 
 type PropFn = Box<dyn Fn() -> Prop>;
@@ -61,6 +63,7 @@ pub(crate) struct Handlers {
     pub on_toggle: Option<Rc<dyn Fn(bool)>>,
     pub on_change: Option<Rc<dyn Fn(f64)>>,
     pub on_select: Option<Rc<dyn Fn(usize)>>,
+    pub on_hover: Option<Rc<dyn Fn(bool)>>,
     // Two-way `bind()` write-backs live in their own slots so that a user
     // handler installed in EITHER order relative to bind() never replaces
     // the binding. The runtime invokes the write-back first, then the user
@@ -261,6 +264,59 @@ style_methods!(Row);
 container_methods!(Row);
 into_view!(Row);
 
+/// A renderable native container whose children are clipped to its bounds.
+pub struct Surface {
+    el: Element,
+}
+impl Surface {
+    #[allow(clippy::new_without_default)]
+    pub fn new() -> Self {
+        Self {
+            el: Element::new(ElementKind::Surface),
+        }
+    }
+    pub fn background(mut self, v: Rgba) -> Self {
+        self.el.props.push(Prop::Background(v));
+        self
+    }
+    pub fn background_dynamic(mut self, f: impl Fn() -> Rgba + 'static) -> Self {
+        self.el
+            .dyn_props
+            .push(Box::new(move || Prop::Background(f())));
+        self
+    }
+    pub fn border_color(mut self, v: Rgba) -> Self {
+        self.el.props.push(Prop::BorderColor(v));
+        self
+    }
+    pub fn border_width(mut self, v: f32) -> Self {
+        self.el.props.push(Prop::BorderWidth(v));
+        self
+    }
+    pub fn corner_radius(mut self, v: f32) -> Self {
+        self.el.props.push(Prop::CornerRadius(v));
+        self
+    }
+    pub fn material(mut self, v: Option<Material>) -> Self {
+        self.el.props.push(Prop::Material(v));
+        self
+    }
+    pub fn on_click(mut self, f: impl Fn() + 'static) -> Self {
+        self.el.handlers.on_click = Some(Rc::new(f));
+        self
+    }
+    pub fn on_hover(mut self, f: impl Fn(bool) + 'static) -> Self {
+        self.el.handlers.on_hover = Some(Rc::new(f));
+        self
+    }
+    fn el_mut(&mut self) -> &mut Element {
+        &mut self.el
+    }
+}
+style_methods!(Surface);
+container_methods!(Surface);
+into_view!(Surface);
+
 /// Flexible or fixed empty space.
 pub struct Spacer {
     el: Element,
@@ -340,6 +396,27 @@ impl Text {
     pub fn color(mut self, color: Rgba) -> Self {
         self.el.style.text_color = Some(color);
         self.el.props.push(Prop::TextColor(Some(color)));
+        self
+    }
+    pub fn dynamic_color(mut self, f: impl Fn() -> Rgba + 'static) -> Self {
+        self.el
+            .dyn_props
+            .push(Box::new(move || Prop::TextColor(Some(f()))));
+        self
+    }
+    pub fn dynamic_font_size(mut self, f: impl Fn() -> f32 + 'static) -> Self {
+        self.el
+            .dyn_props
+            .push(Box::new(move || Prop::FontSize(f())));
+        self
+    }
+    pub fn dynamic_bold(mut self, f: impl Fn() -> bool + 'static) -> Self {
+        self.el.dyn_props.push(Box::new(move || Prop::Bold(f())));
+        self
+    }
+    pub fn font_family(mut self, v: FontFamily) -> Self {
+        self.el.style.font_family = v;
+        self.el.props.push(Prop::FontFamily(v));
         self
     }
     /// Allow wrapping onto multiple lines within the available width.
@@ -472,6 +549,61 @@ impl TextInput {
 }
 style_methods!(TextInput);
 into_view!(TextInput);
+
+/// Password entry with the same controlled-input API as [`TextInput`].
+pub struct SecureInput {
+    el: Element,
+}
+impl SecureInput {
+    #[allow(clippy::new_without_default)]
+    pub fn new() -> Self {
+        Self {
+            el: Element::new(ElementKind::SecureInput),
+        }
+    }
+    pub fn bind(mut self, s: Signal<String>) -> Self {
+        self.el
+            .dyn_props
+            .push(Box::new(move || Prop::Text(s.get())));
+        self.el.handlers.input_writeback = Some(Rc::new(move |v| s.set(v)));
+        self
+    }
+    pub fn text(mut self, f: impl Fn() -> String + 'static) -> Self {
+        self.el.dyn_props.push(Box::new(move || Prop::Text(f())));
+        self
+    }
+    pub fn placeholder(mut self, v: impl Into<String>) -> Self {
+        self.el.props.push(Prop::Placeholder(v.into()));
+        self
+    }
+    pub fn on_input(mut self, f: impl Fn(String) + 'static) -> Self {
+        self.el.handlers.on_input = Some(Rc::new(f));
+        self
+    }
+    pub fn on_submit(mut self, f: impl Fn() + 'static) -> Self {
+        self.el.handlers.on_submit = Some(Rc::new(f));
+        self
+    }
+    pub fn enabled(mut self, f: impl Fn() -> bool + 'static) -> Self {
+        self.el.dyn_props.push(Box::new(move || Prop::Enabled(f())));
+        self
+    }
+    pub fn font_size(mut self, v: f32) -> Self {
+        self.el.style.font_size = Some(v);
+        self.el.props.push(Prop::FontSize(v));
+        self
+    }
+    pub fn font_family(mut self, v: FontFamily) -> Self {
+        self.el.style.font_family = v;
+        self.el.props.push(Prop::FontFamily(v));
+        self
+    }
+    fn el_mut(&mut self) -> &mut Element {
+        &mut self.el
+    }
+}
+style_methods!(SecureInput);
+into_view!(SecureInput);
 
 /// Checkbox with a built-in label.
 pub struct Checkbox {

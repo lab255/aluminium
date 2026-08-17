@@ -74,6 +74,7 @@ struct Shared {
 struct State {
     windows: HashMap<WindowId, WindowEntry>,
     widgets: HashMap<WidgetId, WidgetEntry>,
+    timers: HashMap<u64, glib::SourceId>,
 }
 
 struct WindowEntry {
@@ -172,6 +173,15 @@ enum Native {
         class: String,
     },
     Separator(gtk4::Separator),
+    Surface {
+        fixed: gtk4::Fixed,
+        css: gtk4::CssProvider,
+        class: String,
+        background: Option<Rgba>,
+        border: Option<Rgba>,
+        border_width: f32,
+        radius: f32,
+    },
 }
 
 impl Native {
@@ -192,6 +202,7 @@ impl Native {
             Native::Radio { fixed, .. } => fixed.clone().upcast(),
             Native::Spin { spin, .. } => spin.clone().upcast(),
             Native::Separator(w) => w.clone().upcast(),
+            Native::Surface { fixed, .. } => fixed.clone().upcast(),
         }
     }
 }
@@ -276,6 +287,7 @@ fn apply(shared: &Rc<Shared>, batch: Vec<Mutation>) {
                 height,
                 min_width,
                 min_height,
+                ..
             } => {
                 create_window(
                     shared,
@@ -391,6 +403,12 @@ fn apply(shared: &Rc<Shared>, batch: Vec<Mutation>) {
                                     css,
                                 );
                             }
+                            Native::Surface { fixed, css, .. } => {
+                                gtk4::style_context_remove_provider_for_display(
+                                    &fixed.display(),
+                                    css,
+                                );
+                            }
                             _ => {}
                         }
                         entry.container.remove(&entry.native.root());
@@ -408,8 +426,54 @@ fn apply(shared: &Rc<Shared>, batch: Vec<Mutation>) {
                     Some(entry) => entry.window.destroy(),
                     None => debug_assert!(false, "CloseWindow for unknown {window:?}"),
                 }
+                if shared.state.borrow().windows.is_empty() {
+                    let timers = shared
+                        .state
+                        .borrow_mut()
+                        .timers
+                        .drain()
+                        .map(|(_, source)| source)
+                        .collect::<Vec<_>>();
+                    for source in timers {
+                        source.remove();
+                    }
+                }
             }
-            Mutation::Quit => quit = true,
+            Mutation::Quit => {
+                let timers = shared
+                    .state
+                    .borrow_mut()
+                    .timers
+                    .drain()
+                    .map(|(_, source)| source)
+                    .collect::<Vec<_>>();
+                for source in timers {
+                    source.remove();
+                }
+                quit = true;
+            }
+            Mutation::SetWindowAppearance { .. } => {
+                // GTK has no per-window appearance override contract yet.
+            }
+            Mutation::StartTimer { id, ms } => {
+                if let Some(old) = shared.state.borrow_mut().timers.remove(&id) {
+                    old.remove();
+                }
+                let weak = Rc::downgrade(shared);
+                let source = glib::timeout_add_local(Duration::from_millis(ms), move || {
+                    let Some(shared) = weak.upgrade() else {
+                        return glib::ControlFlow::Break;
+                    };
+                    dispatch(&shared, Event::Tick { id });
+                    glib::ControlFlow::Continue
+                });
+                shared.state.borrow_mut().timers.insert(id, source);
+            }
+            Mutation::StopTimer { id } => {
+                if let Some(source) = shared.state.borrow_mut().timers.remove(&id) {
+                    source.remove();
+                }
+            }
         }
     }
     shared.suppress.set(false);
@@ -535,6 +599,16 @@ fn create_widget(
                     return;
                 }
             },
+            NativeParent::SurfaceContent(surface) => match state.widgets.get(&surface) {
+                Some(WidgetEntry {
+                    native: Native::Surface { fixed, .. },
+                    ..
+                }) => fixed.clone(),
+                _ => {
+                    debug_assert!(false, "widget {id} created in unknown surface {surface}");
+                    return;
+                }
+            },
         }
     };
 
@@ -560,8 +634,9 @@ fn create_widget(
             });
             Native::Button { button, label }
         }
-        WidgetKind::TextInput => {
+        WidgetKind::TextInput | WidgetKind::SecureInput => {
             let entry = gtk4::Entry::new();
+            entry.set_visibility(kind != WidgetKind::SecureInput);
             let weak = Rc::downgrade(shared);
             entry.connect_changed(move |entry| {
                 if let Some(shared) = weak.upgrade() {
@@ -778,6 +853,27 @@ fn create_widget(
             // The orientation is provisional: every `SetFrame` re-infers
             // the real one from the frame's aspect, per contract.
             Native::Separator(gtk4::Separator::new(gtk4::Orientation::Horizontal))
+        }
+        WidgetKind::Surface => {
+            let fixed = gtk4::Fixed::new();
+            let class = format!("aluminium-surface-{}", id.0);
+            fixed.add_css_class(&class);
+            fixed.set_overflow(gtk4::Overflow::Hidden);
+            let css = gtk4::CssProvider::new();
+            gtk4::style_context_add_provider_for_display(
+                &fixed.display(),
+                &css,
+                gtk4::STYLE_PROVIDER_PRIORITY_APPLICATION,
+            );
+            Native::Surface {
+                fixed,
+                css,
+                class,
+                background: None,
+                border: None,
+                border_width: 0.0,
+                radius: 0.0,
+            }
         }
     };
 
@@ -1071,7 +1167,64 @@ fn apply_prop(shared: &Rc<Shared>, id: WidgetId, entry: &mut WidgetEntry, prop: 
                 spin.set_digits(if step.fract() == 0.0 { 0 } else { 2 });
             }
         }
+        Prop::Background(value) => {
+            if let Native::Surface { background, .. } = &mut entry.native {
+                *background = Some(value);
+                refresh_surface(&entry.native);
+            }
+        }
+        Prop::BorderColor(value) => {
+            if let Native::Surface { border, .. } = &mut entry.native {
+                *border = Some(value);
+                refresh_surface(&entry.native);
+            }
+        }
+        Prop::BorderWidth(value) => {
+            if let Native::Surface { border_width, .. } = &mut entry.native {
+                *border_width = value;
+                refresh_surface(&entry.native);
+            }
+        }
+        Prop::CornerRadius(value) => {
+            if let Native::Surface { radius, .. } = &mut entry.native {
+                *radius = value;
+                refresh_surface(&entry.native);
+            }
+        }
+        Prop::Material(_) => {
+            // GTK has no native blur material; the current solid background
+            // remains as the documented honest fallback.
+        }
+        Prop::FontFamily(_) => {
+            // GTK's platform backend currently keeps the theme font; mono is
+            // a documented best-effort property and intentionally ignored.
+        }
+        Prop::Clickable(_) | Prop::Hoverable(_) => {
+            // Surface interaction is implemented by the priority AppKit
+            // backend; these capability hints are safe no-ops on GTK.
+        }
     }
+}
+
+fn refresh_surface(native: &Native) {
+    let Native::Surface {
+        css,
+        class,
+        background,
+        border,
+        border_width,
+        radius,
+        ..
+    } = native
+    else {
+        return;
+    };
+    let rgba = |c: Rgba| format!("rgba({}, {}, {}, {:.3})", c.r, c.g, c.b, c.a as f32 / 255.0);
+    let background = background.map(rgba).unwrap_or_else(|| "transparent".into());
+    let border = border.map(rgba).unwrap_or_else(|| "transparent".into());
+    css.load_from_data(&format!(
+        ".{class} {{ background-color: {background}; border: {border_width}px solid {border}; border-radius: {radius}px; }}"
+    ));
 }
 
 /// (Re)build a radio group's rows for a new item list. Runs only under

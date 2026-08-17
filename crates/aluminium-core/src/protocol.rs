@@ -87,6 +87,47 @@ pub enum WidgetKind {
     /// AppKit: `NSBox` (separator). GTK: `GtkSeparator`. Win32: `STATIC`
     /// with `SS_ETCHEDHORZ`/`SS_ETCHEDVERT`.
     Divider,
+    /// Renderable container which may paint a color, border, radius, or material.
+    Surface,
+    /// Single-line password entry.
+    SecureInput,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Material {
+    Glass,
+    Sidebar,
+    Popover,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
+pub enum WindowBackground {
+    #[default]
+    Default,
+    Solid(Rgba),
+    Glass,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
+pub enum WindowAppearance {
+    #[default]
+    System,
+    Light,
+    Dark,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
+pub enum Appearance {
+    #[default]
+    Light,
+    Dark,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug, Default)]
+pub enum FontFamily {
+    #[default]
+    System,
+    Mono,
 }
 
 /// How an [`WidgetKind::Image`] scales into its frame.
@@ -189,6 +230,19 @@ pub enum Prop {
     /// A `NumberInput`'s arrow-click increment (default 1.0 when never
     /// applied). Applying it never emits `ValueChanged`.
     Step(f64),
+    Background(Rgba),
+    BorderColor(Rgba),
+    BorderWidth(f32),
+    CornerRadius(f32),
+    Material(Option<Material>),
+    FontFamily(FontFamily),
+    /// Backend-internal interaction capability. Emitted only when a Surface
+    /// has a click handler, so native backends need not intercept mouse input
+    /// for inert surfaces.
+    Clickable(bool),
+    /// Backend-internal interaction capability. Emitted only when a Surface
+    /// has a hover handler, so native tracking resources are created lazily.
+    Hoverable(bool),
 }
 
 /// Where a native widget is attached and what its frames are relative to.
@@ -200,6 +254,8 @@ pub enum NativeParent {
     /// Child of a `Scroll` widget's content area. Frames are relative to the
     /// scrollable content's top-left corner (unaffected by scroll position).
     ScrollContent(WidgetId),
+    /// Child of a Surface. Frames are relative to the surface's bounds.
+    SurfaceContent(WidgetId),
 }
 
 /// A rectangle in logical points, y-down, relative to the widget's
@@ -251,6 +307,10 @@ pub enum Mutation {
         height: f32,
         min_width: f32,
         min_height: f32,
+        titlebar_transparent: bool,
+        background: WindowBackground,
+        movable_by_background: bool,
+        appearance: WindowAppearance,
     },
     SetWindowTitle {
         window: WindowId,
@@ -289,6 +349,17 @@ pub enum Mutation {
     },
     /// Exit the event loop. Always the last mutation of its batch.
     Quit,
+    SetWindowAppearance {
+        window: WindowId,
+        appearance: WindowAppearance,
+    },
+    StartTimer {
+        id: u64,
+        ms: u64,
+    },
+    StopTimer {
+        id: u64,
+    },
 }
 
 /// A notification from the backend to the core.
@@ -337,6 +408,21 @@ pub enum Event {
         id: WidgetId,
         index: usize,
     },
+    HoverChanged {
+        id: WidgetId,
+        hovered: bool,
+    },
+    AppearanceChanged(Appearance),
+    Tick {
+        id: u64,
+    },
+    /// The effective appearance of one native window changed. Appended for
+    /// protocol compatibility; new backends must prefer this over the legacy
+    /// process-wide `AppearanceChanged` event.
+    WindowAppearanceChanged {
+        window: WindowId,
+        appearance: Appearance,
+    },
 }
 
 /// Font parameters that affect text measurement.
@@ -345,6 +431,7 @@ pub struct TextStyle {
     /// Size in logical points.
     pub size: f32,
     pub bold: bool,
+    pub family: FontFamily,
 }
 
 impl Default for TextStyle {
@@ -352,6 +439,7 @@ impl Default for TextStyle {
         Self {
             size: crate::style::DEFAULT_FONT_SIZE,
             bold: false,
+            family: FontFamily::System,
         }
     }
 }

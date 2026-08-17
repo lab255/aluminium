@@ -411,3 +411,14 @@ actually moved — and identical trees produce identical geometry on every
 platform. The normative details
 (coordinate spaces, batch ordering, invariants) are in
 [the backend contract](BACKEND_CONTRACT.md).
+# Visual containers and titlebar layout
+
+Surface participates in flex layout like Column and adds paint, borders,
+radii, materials, and clipped native children. Alpha is preserved; with a
+material present, Background renders as a tint layer above the material and
+behind children. Use a Row child for horizontal content.
+
+Transparent titlebars extend content beneath the window chrome. Pad a top row
+with the nominal `TRANSPARENT_TITLEBAR_INSET` (28 points) when it must remain
+below the traffic lights. It is a portable starting value, not a measurement
+of the current platform's titlebar controls.

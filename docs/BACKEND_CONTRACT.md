@@ -262,3 +262,45 @@ the main thread. Backends must not touch `UiCore` from other threads.
 backend; read `headless.rs` to see batch application done canonically. A
 native backend can be smoke-tested by running any example with a timeout and
 checking it draws and exits cleanly on `Quit`.
+# Visual layer additions
+
+`Surface` and `SecureInput` are appended widget kinds. SecureInput follows the
+TextInput contract using `NSSecureTextField`, a hidden GTK entry, or
+`ES_PASSWORD`. Surface accepts `Background`, `BorderColor`, `BorderWidth`,
+`CornerRadius`, `Material`, and the shared interaction props. With a material
+present, Background renders as a tint layer above the material and behind
+children; without one it fills the surface layer directly.
+
+Surface is a real native parent: `NativeParent::SurfaceContent(id)` makes child
+frames relative to its bounds. Backends create the parent first, clip children
+to rounded bounds, and destroy them leaf-first. This guarantees the surface
+paints behind its descendants. Horizontal surface content uses a single `Row`
+child; Surface itself has column flex direction.
+
+On AppKit, the Surface container remains the native parent and clipping/border
+owner. Its material view is its backmost subview: `Glass` uses a runtime-found
+`NSGlassEffectView`, otherwise `NSVisualEffectView` popover material; `Sidebar`
+and `Popover` use their corresponding visual-effect material, with Sidebar
+using behind-window blending. Replacing a material must preserve this ordering.
+`Clickable` and `Hoverable` are backend capability props emitted by the core
+only when the corresponding Surface handler exists. They are not application
+styling APIs. Tracking geometry must be refreshed after every `SetFrame`.
+
+`CreateWindow`'s appended fields control transparent/full-size titlebars,
+background, background dragging, and initial appearance. Applications use the
+cross-platform `TRANSPARENT_TITLEBAR_INSET` constant (28 logical points) when
+content should clear traffic lights. `SetWindowAppearance` changes or resets a
+window override.
+
+`StartTimer` and `StopTimer` manage repeating main-loop timers. `Tick`,
+`HoverChanged`, and window-scoped `WindowAppearanceChanged` obey the normal
+serialized main-thread
+event cycle. IDs are core-owned; a late tick after scope disposal is a no-op.
+Starting an existing timer ID replaces it. Stopping an absent ID is a no-op.
+Backends invalidate every remaining timer when their last window is torn down
+and on `Quit`. Effective appearance is reported per window after initial native
+window creation and thereafter only when the effective Light/Dark value changes;
+per-window overrides participate in the same effective-appearance path.
+
+`FontFamily(System|Mono)` applies to text-bearing widgets, and measurement must
+use the identical family.

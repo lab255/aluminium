@@ -30,7 +30,9 @@ pub(crate) fn chrome_insets(kind: WidgetKind) -> Size {
         // A RadioGroup row carries the same glyph + spacing chrome as a
         // Checkbox; its height inset applies per row.
         WidgetKind::Checkbox | WidgetKind::RadioGroup => Size::new(24.0, 6.0),
-        WidgetKind::TextInput | WidgetKind::NumberInput => Size::new(12.0, 10.0),
+        WidgetKind::TextInput | WidgetKind::SecureInput | WidgetKind::NumberInput => {
+            Size::new(12.0, 10.0)
+        }
         WidgetKind::Slider
         | WidgetKind::Scroll
         | WidgetKind::TextArea
@@ -39,6 +41,7 @@ pub(crate) fn chrome_insets(kind: WidgetKind) -> Size {
         | WidgetKind::Select
         | WidgetKind::Switch
         | WidgetKind::Divider => Size::new(0.0, 0.0),
+        WidgetKind::Surface => Size::new(0.0, 0.0),
     }
 }
 
@@ -69,7 +72,7 @@ pub(crate) fn divider_axis(taffy_style: &mut taffy::Style, s: &Style, parent_is_
 /// constrain them.
 fn default_size(kind: ElementKind) -> (Dimension, Dimension) {
     match kind {
-        ElementKind::TextInput => (length(180.0), length(28.0)),
+        ElementKind::TextInput | ElementKind::SecureInput => (length(180.0), length(28.0)),
         ElementKind::Slider => (length(180.0), length(24.0)),
         ElementKind::TextArea => (length(240.0), length(96.0)),
         ElementKind::Image => (length(100.0), length(100.0)),
@@ -191,7 +194,11 @@ pub(crate) fn to_taffy(kind: ElementKind, s: &Style) -> taffy::Style {
 
     // Containers default to stretching children on the cross axis, matching
     // what stack layouts do on every native platform.
-    if matches!(kind, ElementKind::Column | ElementKind::Row) && style.align_items.is_none() {
+    if matches!(
+        kind,
+        ElementKind::Column | ElementKind::Row | ElementKind::Surface
+    ) && style.align_items.is_none()
+    {
         style.align_items = Some(AlignItems::STRETCH);
     }
 

@@ -209,3 +209,12 @@ Aluminium is **v0.1** — young, honest about it, and moving:
 ## License
 
 MIT.
+# Visual layer roadmap
+
+The Rust API includes renderable Surface containers (RGBA paint, borders,
+radii, and glass/sidebar/popover materials), SecureInput, per-window appearance
+and transparent chrome, reactive effective-appearance reads, monospace text,
+and scope-cleaned repeating timers. Call `IntervalHandle::detach()` when a
+timer should live until scope cleanup instead of being cancelled when its
+handle goes out of scope. TypeScript descriptors do not yet expose
+this new visual layer and remain on the roadmap.

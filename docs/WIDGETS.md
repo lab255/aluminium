@@ -839,3 +839,17 @@ on a device). Beyond the per-widget notes above:
   self-terminate).
 * The default 13-pt font is applied explicitly (overriding UIKit's 17-pt
   label default) so rendering matches the core's text measurement.
+# Visual and security widgets
+
+`Surface::new()` is a renderable column container with full layout style. It
+supports alpha-preserving backgrounds, borders, corner radii, optional Glass,
+Sidebar, or Popover material, clicks, and hover reporting. Its children are
+native descendants clipped to the surface. Put a `Row` inside for horizontal
+flow.
+
+`SecureInput::new()` mirrors TextInput's `bind`, `text`, `placeholder`,
+`enabled`, `on_input`, and `on_submit` API with a native password field and the
+same caret-safe controlled-input rule.
+
+Text supports `FontFamily::System` and `FontFamily::Mono`, plus dynamic color,
+font-size, and bold setters that patch in place without rebuilding focus.
