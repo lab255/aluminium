@@ -5,7 +5,7 @@
 //! controls don't restyle arbitrarily — Aluminium styles *layout* richly and
 //! *text* modestly).
 
-use crate::protocol::{Rgba, TextAlign};
+use crate::protocol::{FontFamily, Rgba, TextAlign};
 
 pub const DEFAULT_FONT_SIZE: f32 = 13.0;
 
@@ -103,6 +103,7 @@ pub struct Style {
     // Text
     pub font_size: Option<f32>,
     pub bold: bool,
+    pub font_family: FontFamily,
     pub text_color: Option<Rgba>,
     pub wrap: bool,
     pub text_align: TextAlign,
@@ -128,6 +129,7 @@ impl Default for Style {
             align_self: None,
             font_size: None,
             bold: false,
+            font_family: FontFamily::System,
             text_color: None,
             wrap: false,
             text_align: TextAlign::Start,
@@ -140,6 +142,7 @@ impl Style {
         crate::protocol::TextStyle {
             size: self.font_size.unwrap_or(DEFAULT_FONT_SIZE),
             bold: self.bold,
+            family: self.font_family,
         }
     }
 }

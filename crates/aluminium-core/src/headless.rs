@@ -13,8 +13,9 @@ use crate::app::App;
 use crate::backend::Backend;
 use crate::error::AluError;
 use crate::protocol::{
-    Event, HeuristicMeasurer, ImageFit, Mutation, NativeParent, Prop, Rect, TextAlign, WidgetId,
-    WidgetKind, WindowId,
+    Appearance, Event, FontFamily, HeuristicMeasurer, ImageFit, Material, Mutation, NativeParent,
+    Prop, Rect, Rgba, TextAlign, WidgetId, WidgetKind, WindowAppearance, WindowBackground,
+    WindowId,
 };
 use crate::runtime::UiCore;
 use std::collections::HashMap;
@@ -44,6 +45,12 @@ pub struct FakeWidget {
     pub items: Vec<String>,
     pub selected: usize,
     pub step: f64,
+    pub background: Option<Rgba>,
+    pub border_color: Option<Rgba>,
+    pub border_width: f32,
+    pub corner_radius: f32,
+    pub material: Option<Material>,
+    pub font_family: FontFamily,
     /// Creation order, for stable iteration in assertions.
     pub order: u64,
 }
@@ -54,6 +61,10 @@ pub struct FakeWindow {
     pub width: f32,
     pub height: f32,
     pub open: bool,
+    pub titlebar_transparent: bool,
+    pub background: WindowBackground,
+    pub movable_by_background: bool,
+    pub appearance: WindowAppearance,
 }
 
 /// Test driver: owns a [`UiCore`] plus the fake native tree.
@@ -63,6 +74,7 @@ pub struct HeadlessUi {
     pub windows: HashMap<WindowId, FakeWindow>,
     order: u64,
     quit: bool,
+    timers: HashMap<u64, (u64, u64)>,
 }
 
 impl HeadlessUi {
@@ -75,6 +87,7 @@ impl HeadlessUi {
             windows: HashMap::new(),
             order: 0,
             quit: false,
+            timers: HashMap::new(),
         };
         let batch = ui.core.init();
         ui.apply(batch);
@@ -91,6 +104,10 @@ impl HeadlessUi {
                     title,
                     width,
                     height,
+                    titlebar_transparent,
+                    background,
+                    movable_by_background,
+                    appearance,
                     ..
                 } => {
                     assert!(
@@ -104,6 +121,10 @@ impl HeadlessUi {
                             width,
                             height,
                             open: true,
+                            titlebar_transparent,
+                            background,
+                            movable_by_background,
+                            appearance,
                         },
                     );
                 }
@@ -133,6 +154,12 @@ impl HeadlessUi {
                             });
                             assert_eq!(sw.kind, WidgetKind::Scroll, "parent of {id} not a Scroll");
                         }
+                        NativeParent::SurfaceContent(s) => {
+                            let sw = self.widgets.get(&s).unwrap_or_else(|| {
+                                panic!("widget {id} created in unknown surface {s}")
+                            });
+                            assert_eq!(sw.kind, WidgetKind::Surface);
+                        }
                     }
                     self.order += 1;
                     let mut w = FakeWidget {
@@ -158,6 +185,12 @@ impl HeadlessUi {
                         items: Vec::new(),
                         selected: 0,
                         step: 1.0,
+                        background: None,
+                        border_color: None,
+                        border_width: 0.0,
+                        corner_radius: 0.0,
+                        material: None,
+                        font_family: FontFamily::System,
                         order: self.order,
                     };
                     for p in props {
@@ -194,7 +227,7 @@ impl HeadlessUi {
                     let inside: Vec<WidgetId> = self
                         .widgets
                         .iter()
-                        .filter(|(_, w)| w.parent == NativeParent::ScrollContent(id))
+                        .filter(|(_, w)| matches!(w.parent, NativeParent::ScrollContent(p) | NativeParent::SurfaceContent(p) if p == id))
                         .map(|(id, _)| *id)
                         .collect();
                     assert!(
@@ -214,6 +247,18 @@ impl HeadlessUi {
                 }
                 Mutation::Quit => {
                     self.quit = true;
+                }
+                Mutation::SetWindowAppearance { window, appearance } => {
+                    self.windows
+                        .get_mut(&window)
+                        .expect("unknown window")
+                        .appearance = appearance
+                }
+                Mutation::StartTimer { id, ms } => {
+                    self.timers.insert(id, (ms, 0));
+                }
+                Mutation::StopTimer { id } => {
+                    self.timers.remove(&id);
                 }
             }
         }
@@ -299,7 +344,10 @@ impl HeadlessUi {
     pub fn type_text(&mut self, id: WidgetId, text: &str) {
         let w = self.widgets.get_mut(&id).expect("unknown input");
         assert!(
-            matches!(w.kind, WidgetKind::TextInput | WidgetKind::TextArea),
+            matches!(
+                w.kind,
+                WidgetKind::TextInput | WidgetKind::SecureInput | WidgetKind::TextArea
+            ),
             "type_text on a {:?}",
             w.kind
         );
@@ -399,6 +447,29 @@ impl HeadlessUi {
     pub fn request_close(&mut self, window: WindowId) {
         self.event(Event::WindowCloseRequested { window });
     }
+
+    pub fn hover(&mut self, id: WidgetId, hovered: bool) {
+        self.event(Event::HoverChanged { id, hovered });
+    }
+    pub fn set_appearance(&mut self, value: Appearance) {
+        self.event(Event::AppearanceChanged(value));
+    }
+    /// Advance the deterministic clock; simultaneous timers fire by ascending id.
+    pub fn advance_timers(&mut self, elapsed_ms: u64) {
+        let mut due = Vec::new();
+        for (&id, (period, elapsed)) in &mut self.timers {
+            *elapsed += elapsed_ms;
+            let count = *elapsed / *period;
+            *elapsed %= *period;
+            due.extend(std::iter::repeat_n(id, count as usize));
+        }
+        due.sort_unstable();
+        for id in due {
+            if self.timers.contains_key(&id) {
+                self.event(Event::Tick { id });
+            }
+        }
+    }
 }
 
 fn apply_prop(w: &mut FakeWidget, prop: Prop) {
@@ -447,6 +518,12 @@ fn apply_prop(w: &mut FakeWidget, prop: Prop) {
             w.selected = i.min(w.items.len().saturating_sub(1));
         }
         Prop::Step(s) => w.step = s,
+        Prop::Background(v) => w.background = Some(v),
+        Prop::BorderColor(v) => w.border_color = Some(v),
+        Prop::BorderWidth(v) => w.border_width = v,
+        Prop::CornerRadius(v) => w.corner_radius = v,
+        Prop::Material(v) => w.material = v,
+        Prop::FontFamily(v) => w.font_family = v,
     }
 }
 
@@ -466,6 +543,7 @@ impl Backend for HeadlessBackend {
             windows: HashMap::new(),
             order: 0,
             quit: false,
+            timers: HashMap::new(),
         };
         ui.apply(batch);
         Ok(())
