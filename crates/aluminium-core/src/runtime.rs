@@ -572,8 +572,7 @@ fn mount_view(rc: &Rc<RefCell<CoreInner>>, view: View, parent: LKey) {
                 };
                 let prev_appearance = CURRENT_APPEARANCE
                     .with(|v| std::mem::replace(&mut *v.borrow_mut(), appearance));
-                let prev_core =
-                    CURRENT_CORE.with(|v| std::mem::replace(&mut *v.borrow_mut(), Some(weak)));
+                let prev_core = CURRENT_CORE.with(|v| v.borrow_mut().replace(weak));
                 let (scope, ()) = match owner {
                     Some(o) if crate::reactive::scope_is_alive(o) => run_in_scope(o, build),
                     _ => build(),

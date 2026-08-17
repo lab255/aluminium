@@ -404,6 +404,7 @@ impl Shared {
         }
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn create_window(
         self: &Rc<Self>,
         id: WindowId,
@@ -1524,7 +1525,7 @@ fn apply_window_appearance(window: &NSWindow, appearance: aluminium_core::Window
         WindowAppearance::Light => Some(ns_string!("NSAppearanceNameAqua")),
         WindowAppearance::Dark => Some(ns_string!("NSAppearanceNameDarkAqua")),
     };
-    let value = name.and_then(|name| NSAppearance::appearanceNamed(name));
+    let value = name.and_then(NSAppearance::appearanceNamed);
     window.setAppearance(value.as_deref());
 }
 
