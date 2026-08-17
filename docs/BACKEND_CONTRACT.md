@@ -262,3 +262,30 @@ the main thread. Backends must not touch `UiCore` from other threads.
 backend; read `headless.rs` to see batch application done canonically. A
 native backend can be smoke-tested by running any example with a timeout and
 checking it draws and exits cleanly on `Quit`.
+# Visual layer additions
+
+`Surface` and `SecureInput` are appended widget kinds. SecureInput follows the
+TextInput contract using `NSSecureTextField`, a hidden GTK entry, or
+`ES_PASSWORD`. Surface accepts `Background`, `BorderColor`, `BorderWidth`,
+`CornerRadius`, `Material`, and the shared interaction props. Material takes
+precedence over Background while present.
+
+Surface is a real native parent: `NativeParent::SurfaceContent(id)` makes child
+frames relative to its bounds. Backends create the parent first, clip children
+to rounded bounds, and destroy them leaf-first. This guarantees the surface
+paints behind its descendants. Horizontal surface content uses a single `Row`
+child; Surface itself has column flex direction.
+
+`CreateWindow`'s appended fields control transparent/full-size titlebars,
+background, background dragging, and initial appearance. Applications use the
+cross-platform `TRANSPARENT_TITLEBAR_INSET` constant (28 logical points) when
+content should clear traffic lights. `SetWindowAppearance` changes or resets a
+window override.
+
+`StartTimer` and `StopTimer` manage repeating main-loop timers. `Tick`,
+`HoverChanged`, and `AppearanceChanged` obey the normal serialized main-thread
+event cycle. IDs are core-owned; a late tick after scope disposal is a no-op.
+Effective appearance is reported once at startup and after system changes.
+
+`FontFamily(System|Mono)` applies to text-bearing widgets, and measurement must
+use the identical family.

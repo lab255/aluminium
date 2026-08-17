@@ -27,6 +27,7 @@
 //! Validate without a GUI:  ALUMINIUM_HEADLESS=1 cargo run -p gallery-rs
 
 use aluminium::prelude::*;
+use std::time::{SystemTime, UNIX_EPOCH};
 
 /// A paragraph long enough to demonstrate word wrap at any window width.
 const LONG_TEXT: &str = "Labels can opt into word wrap with .wrap(): this \
@@ -51,7 +52,10 @@ fn main() -> Result<(), aluminium::AluError> {
         .window(
             Window::new("Aluminium Gallery", ui)
                 .size(760.0, 560.0)
-                .min_size(320.0, 400.0),
+                .min_size(320.0, 400.0)
+                .titlebar_transparent(true)
+                .background(WindowBackground::Glass)
+                .movable_by_background(true),
         )
         .run()
 }
@@ -77,6 +81,20 @@ fn ui() -> View {
     let advanced = signal(false);
     let shirt = signal(0usize);
     let qty = signal(1.0f64);
+    let password = signal(String::new());
+    let hovered = signal(false);
+    let clock = signal(0_u64);
+    let timer = interval(1_000, move || {
+        clock.set(
+            SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .map_or(0, |v| v.as_secs()),
+        );
+    });
+    std::mem::forget(timer); // the window scope's cleanup remains authoritative
+    let appearance_read = use_appearance();
+    let appearance = signal(Appearance::Light);
+    effect(move || appearance.set(appearance_read()));
 
     Column::new()
         .padding(16.0)
@@ -119,6 +137,7 @@ fn ui() -> View {
                     .child(select_section(fruit))
                     .child(form_section(advanced, shirt, qty))
                     .child(image_section())
+                    .child(glass_section(password, hovered, clock, appearance))
                     .into()
             } else {
                 // Two rows of three sections, then the form controls next
@@ -150,10 +169,47 @@ fn ui() -> View {
                             .child(form_section(advanced, shirt, qty).grow())
                             .child(image_section()),
                     )
+                    .child(glass_section(password, hovered, clock, appearance))
                     .into()
             }
         })))
         .into()
+}
+
+fn glass_section(
+    password: Signal<String>,
+    hovered: Signal<bool>,
+    clock: Signal<u64>,
+    appearance: Signal<Appearance>,
+) -> Surface {
+    Surface::new()
+        .material(Some(Material::Glass))
+        .background_dynamic(move || {
+            if hovered.get() {
+                Rgba::new(0, 122, 255, 45)
+            } else {
+                Rgba::new(255, 255, 255, 24)
+            }
+        })
+        .border_color(Rgba::new(255, 255, 255, 90))
+        .border_width(1.0)
+        .corner_radius(14.0)
+        .padding(14.0)
+        .gap(8.0)
+        .on_hover(move |value| hovered.set(value))
+        .child(Text::new("Glass & appearance").font_size(15.0).bold())
+        .child(Text::dynamic(move || {
+            format!("Effective appearance: {:?}", appearance.get())
+        }))
+        .child(
+            Text::dynamic(move || format!("1-second clock: {}", clock.get()))
+                .font_family(FontFamily::Mono),
+        )
+        .child(
+            SecureInput::new()
+                .placeholder("Secure input")
+                .bind(password),
+        )
 }
 
 /// Static text styling: sizes, weight, color, wrapping, and alignment.
