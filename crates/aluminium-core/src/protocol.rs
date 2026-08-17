@@ -416,6 +416,13 @@ pub enum Event {
     Tick {
         id: u64,
     },
+    /// The effective appearance of one native window changed. Appended for
+    /// protocol compatibility; new backends must prefer this over the legacy
+    /// process-wide `AppearanceChanged` event.
+    WindowAppearanceChanged {
+        window: WindowId,
+        appearance: Appearance,
+    },
 }
 
 /// Font parameters that affect text measurement.

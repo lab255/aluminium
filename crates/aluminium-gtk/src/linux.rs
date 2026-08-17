@@ -426,8 +426,32 @@ fn apply(shared: &Rc<Shared>, batch: Vec<Mutation>) {
                     Some(entry) => entry.window.destroy(),
                     None => debug_assert!(false, "CloseWindow for unknown {window:?}"),
                 }
+                if shared.state.borrow().windows.is_empty() {
+                    let timers = shared
+                        .state
+                        .borrow_mut()
+                        .timers
+                        .drain()
+                        .map(|(_, source)| source)
+                        .collect::<Vec<_>>();
+                    for source in timers {
+                        source.remove();
+                    }
+                }
             }
-            Mutation::Quit => quit = true,
+            Mutation::Quit => {
+                let timers = shared
+                    .state
+                    .borrow_mut()
+                    .timers
+                    .drain()
+                    .map(|(_, source)| source)
+                    .collect::<Vec<_>>();
+                for source in timers {
+                    source.remove();
+                }
+                quit = true;
+            }
             Mutation::SetWindowAppearance { .. } => {
                 // GTK has no per-window appearance override contract yet.
             }

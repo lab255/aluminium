@@ -90,6 +90,18 @@ thread_local! {
     static CURRENT_CORE: RefCell<Option<Weak<RefCell<CoreInner>>>> = const { RefCell::new(None) };
 }
 
+struct CurrentCoreGuard(Option<Weak<RefCell<CoreInner>>>);
+impl CurrentCoreGuard {
+    fn enter(core: &Rc<RefCell<CoreInner>>) -> Self {
+        Self(CURRENT_CORE.with(|slot| slot.replace(Some(Rc::downgrade(core)))))
+    }
+}
+impl Drop for CurrentCoreGuard {
+    fn drop(&mut self) {
+        CURRENT_CORE.with(|slot| *slot.borrow_mut() = self.0.take());
+    }
+}
+
 pub(crate) fn current_window_size() -> Option<Signal<Size>> {
     CURRENT_WINDOW.with(|w| *w.borrow())
 }
@@ -137,36 +149,6 @@ pub(crate) fn register_timer(ms: u64, f: impl FnMut() + 'static) -> TimerRegistr
         }
     })
 }
-fn dispatch_tick(id: u64) {
-    CURRENT_CORE.with(|_| {});
-    TIMER_DISPATCH.with(|d| {
-        if let Some(core) = d.borrow().as_ref().and_then(Weak::upgrade) {
-            let cb = core.borrow().timers.get(&id).cloned();
-            if let Some(cb) = cb {
-                batch(|| (cb.borrow_mut())());
-            }
-        }
-    });
-}
-fn set_appearance(value: Appearance) {
-    TIMER_DISPATCH.with(|d| {
-        if let Some(core) = d.borrow().as_ref().and_then(Weak::upgrade) {
-            let signals: Vec<_> = core
-                .borrow()
-                .windows
-                .iter()
-                .map(|w| w.appearance_signal)
-                .collect();
-            batch(|| {
-                for s in signals {
-                    s.set(value);
-                }
-            });
-        }
-    });
-}
-thread_local! { static TIMER_DISPATCH: RefCell<Option<Weak<RefCell<CoreInner>>>> = const { RefCell::new(None) }; }
-
 /// The platform-agnostic UI engine a backend drives. Cheap to clone.
 #[derive(Clone)]
 pub struct UiCore {
@@ -206,7 +188,6 @@ impl UiCore {
     /// Build all windows and their initial widget trees. Returns the initial
     /// mutation batch (window creations, widget creations, first layout).
     pub fn init(&self) -> Vec<Mutation> {
-        TIMER_DISPATCH.with(|v| *v.borrow_mut() = Some(Rc::downgrade(&self.inner)));
         for (i, spec) in self.app.windows.iter().enumerate() {
             let window = WindowId(i as u32 + 1);
             let root_style = Style::default();
@@ -283,6 +264,7 @@ impl UiCore {
         if self.inner.borrow().quitting {
             return Vec::new();
         }
+        let _current_core = CurrentCoreGuard::enter(&self.inner);
         match event {
             Event::Clicked { id } => {
                 let handler = self
@@ -306,8 +288,34 @@ impl UiCore {
                     batch(|| h(hovered));
                 }
             }
-            Event::AppearanceChanged(value) => set_appearance(value),
-            Event::Tick { id } => dispatch_tick(id),
+            Event::AppearanceChanged(value) => {
+                let signals: Vec<_> = self
+                    .inner
+                    .borrow()
+                    .windows
+                    .iter()
+                    .map(|w| w.appearance_signal)
+                    .collect();
+                batch(|| signals.into_iter().for_each(|signal| signal.set(value)));
+            }
+            Event::WindowAppearanceChanged { window, appearance } => {
+                let signal = self
+                    .inner
+                    .borrow()
+                    .windows
+                    .iter()
+                    .find(|w| w.id == window)
+                    .map(|w| w.appearance_signal);
+                if let Some(signal) = signal {
+                    batch(|| signal.set(appearance));
+                }
+            }
+            Event::Tick { id } => {
+                let cb = self.inner.borrow().timers.get(&id).cloned();
+                if let Some(cb) = cb {
+                    batch(|| (cb.borrow_mut())());
+                }
+            }
             Event::TextChanged { id, text } => {
                 {
                     // Record only for live widgets — events for destroyed
@@ -978,7 +986,7 @@ fn emit_frames(inner: &mut CoreInner, key: LKey, origin_x: f32, origin_y: f32) {
 
     // Children of a scroll live in its content coordinate space (origin 0,0);
     // everyone else accumulates within the same native-parent space.
-    let (cx, cy) = if kind == ElementKind::Scroll {
+    let (cx, cy) = if matches!(kind, ElementKind::Scroll | ElementKind::Surface) {
         (0.0, 0.0)
     } else {
         (abs_x, abs_y)

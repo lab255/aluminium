@@ -452,7 +452,13 @@ impl HeadlessUi {
         self.event(Event::HoverChanged { id, hovered });
     }
     pub fn set_appearance(&mut self, value: Appearance) {
-        self.event(Event::AppearanceChanged(value));
+        let windows = self.windows.keys().copied().collect::<Vec<_>>();
+        for window in windows {
+            self.event(Event::WindowAppearanceChanged {
+                window,
+                appearance: value,
+            });
+        }
     }
     /// Advance the deterministic clock; simultaneous timers fire by ascending id.
     pub fn advance_timers(&mut self, elapsed_ms: u64) {

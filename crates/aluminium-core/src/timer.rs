@@ -13,6 +13,11 @@ impl IntervalHandle {
     pub fn id(&self) -> u64 {
         self.registration.id
     }
+    /// Keep the interval alive until its owning reactive scope is disposed.
+    /// This consumes the handle without leaking its registration.
+    pub fn detach(self) {
+        std::mem::forget(self);
+    }
 }
 impl Drop for IntervalHandle {
     fn drop(&mut self) {

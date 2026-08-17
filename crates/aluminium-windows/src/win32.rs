@@ -39,12 +39,13 @@ use windows::Win32::Foundation::{
     LRESULT, POINT, RECT, WPARAM,
 };
 use windows::Win32::Graphics::Gdi::{
-    CreateCompatibleDC, CreateDIBSection, CreateFontW, DeleteDC, DeleteObject, DrawTextW,
-    GetSysColor, GetSysColorBrush, GetTextMetricsW, InvalidateRect, SelectObject, SetBkMode,
-    SetTextColor, UpdateWindow, BITMAPINFO, BITMAPINFOHEADER, BI_RGB, CLEARTYPE_QUALITY,
-    CLIP_DEFAULT_PRECIS, COLOR_BTNFACE, DEFAULT_CHARSET, DEFAULT_PITCH, DIB_RGB_COLORS,
-    DT_CALCRECT, DT_NOPREFIX, DT_WORDBREAK, FF_DONTCARE, FW_BOLD, FW_NORMAL, HBITMAP, HBRUSH, HDC,
-    HFONT, OUT_DEFAULT_PRECIS, TEXTMETRICW, TRANSPARENT,
+    BeginPaint, CreateCompatibleDC, CreateDIBSection, CreateFontW, CreateSolidBrush, DeleteDC,
+    DeleteObject, DrawTextW, EndPaint, FillRect, FrameRect, GetStockObject, GetSysColor,
+    GetSysColorBrush, GetTextMetricsW, InvalidateRect, SelectObject, SetBkMode, SetTextColor,
+    UpdateWindow, BITMAPINFO, BITMAPINFOHEADER, BI_RGB, CLEARTYPE_QUALITY, CLIP_DEFAULT_PRECIS,
+    COLOR_BTNFACE, DEFAULT_CHARSET, DEFAULT_PITCH, DIB_RGB_COLORS, DT_CALCRECT, DT_NOPREFIX,
+    DT_WORDBREAK, FF_DONTCARE, FW_BOLD, FW_NORMAL, HBITMAP, HBRUSH, HDC, HFONT, NULL_BRUSH,
+    OUT_DEFAULT_PRECIS, PAINTSTRUCT, TEXTMETRICW, TRANSPARENT,
 };
 use windows::Win32::Graphics::Imaging::{
     CLSID_WICImagingFactory, GUID_WICPixelFormat32bppPBGRA, IWICImagingFactory,
@@ -82,15 +83,15 @@ use windows::Win32::UI::WindowsAndMessaging::{
     BN_CLICKED, BS_AUTOCHECKBOX, BS_PUSHBUTTON, BS_RADIOBUTTON, CBN_SELCHANGE, CBS_DROPDOWNLIST,
     CB_ADDSTRING, CB_GETCOUNT, CB_GETCURSEL, CB_RESETCONTENT, CB_SETCURSEL, CREATESTRUCTW,
     CS_HREDRAW, CS_VREDRAW, CW_USEDEFAULT, EN_CHANGE, EN_KILLFOCUS, ES_AUTOHSCROLL, ES_AUTOVSCROLL,
-    ES_MULTILINE, ES_WANTRETURN, GA_ROOT, GWLP_USERDATA, GWL_STYLE, IDC_ARROW, IMAGE_BITMAP,
-    MINMAXINFO, MSG, NONCLIENTMETRICSW, SB_BOTTOM, SB_LINEDOWN, SB_LINEUP, SB_PAGEDOWN, SB_PAGEUP,
-    SB_THUMBPOSITION, SB_THUMBTRACK, SB_TOP, SB_VERT, SCROLLBAR_COMMAND, SCROLLINFO, SIF_PAGE,
-    SIF_POS, SIF_RANGE, SIF_TRACKPOS, SIZE_MINIMIZED, SM_CXVSCROLL, SPI_GETNONCLIENTMETRICS,
-    STM_SETIMAGE, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOZORDER, SW_ERASE, SW_INVALIDATE,
-    SW_SCROLLCHILDREN, SW_SHOW, SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS, WHEEL_DELTA, WINDOW_EX_STYLE,
-    WINDOW_STYLE, WM_CHAR, WM_CLOSE, WM_COMMAND, WM_CTLCOLORSTATIC, WM_DPICHANGED,
+    ES_MULTILINE, ES_WANTRETURN, GA_ROOT, GWLP_USERDATA, GWL_STYLE, HWND_MESSAGE, IDC_ARROW,
+    IMAGE_BITMAP, MINMAXINFO, MSG, NONCLIENTMETRICSW, SB_BOTTOM, SB_LINEDOWN, SB_LINEUP,
+    SB_PAGEDOWN, SB_PAGEUP, SB_THUMBPOSITION, SB_THUMBTRACK, SB_TOP, SB_VERT, SCROLLBAR_COMMAND,
+    SCROLLINFO, SIF_PAGE, SIF_POS, SIF_RANGE, SIF_TRACKPOS, SIZE_MINIMIZED, SM_CXVSCROLL,
+    SPI_GETNONCLIENTMETRICS, STM_SETIMAGE, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOZORDER, SW_ERASE,
+    SW_INVALIDATE, SW_SCROLLCHILDREN, SW_SHOW, SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS, WHEEL_DELTA,
+    WINDOW_EX_STYLE, WINDOW_STYLE, WM_CHAR, WM_CLOSE, WM_COMMAND, WM_CTLCOLORSTATIC, WM_DPICHANGED,
     WM_GETMINMAXINFO, WM_HSCROLL, WM_KEYDOWN, WM_MOUSEWHEEL, WM_NCCREATE, WM_NCDESTROY, WM_NOTIFY,
-    WM_SETFONT, WM_SIZE, WM_TIMER, WM_USER, WM_VSCROLL, WNDCLASSW, WS_BORDER, WS_CHILD,
+    WM_PAINT, WM_SETFONT, WM_SIZE, WM_TIMER, WM_USER, WM_VSCROLL, WNDCLASSW, WS_BORDER, WS_CHILD,
     WS_CLIPCHILDREN, WS_OVERLAPPEDWINDOW, WS_TABSTOP, WS_VISIBLE, WS_VSCROLL,
 };
 
@@ -100,6 +101,7 @@ const ALU_WINDOW_CLASS: PCWSTR = w!("AluminiumWindow");
 const ALU_SCROLL_CLASS: PCWSTR = w!("AluminiumScroll");
 /// Class name for `RadioGroup` container child windows.
 const ALU_GROUP_CLASS: PCWSTR = w!("AluminiumGroup");
+const ALU_SURFACE_CLASS: PCWSTR = w!("AluminiumSurface");
 const ALU_ES_PASSWORD: u32 = 0x0020;
 
 /// `TBM_GETPOS` is absent from the Win32 metadata (its value collides with
@@ -287,6 +289,9 @@ struct WidgetData {
     image: Option<ImageData>,
     radio: Option<RadioData>,
     number: Option<NumberData>,
+    background: Option<Rgba>,
+    border_color: Option<Rgba>,
+    border_width: f32,
 }
 
 /// Mutable maps behind the shared controller.
@@ -302,6 +307,7 @@ struct State {
     /// UI font face name (NUL-terminated, from NONCLIENTMETRICSW).
     face: [u16; 32],
     timers: HashMap<u64, HWND>,
+    timer_hwnd: HWND,
 }
 
 impl Drop for State {
@@ -391,6 +397,7 @@ pub fn run(core: UiCore) -> Result<(), AluError> {
             fonts: HashMap::new(),
             face,
             timers: HashMap::new(),
+            timer_hwnd: HWND::default(),
         }),
         suppress: Cell::new(0),
         dispatching: Cell::new(false),
@@ -400,6 +407,27 @@ pub fn run(core: UiCore) -> Result<(), AluError> {
         error: RefCell::new(None),
         wic: RefCell::new(None),
     });
+
+    // A message-only owner lets timers exist before window creation and
+    // survive closing window 1 (or every visible window).
+    let timer_hwnd = unsafe {
+        CreateWindowExW(
+            WINDOW_EX_STYLE(0),
+            ALU_WINDOW_CLASS,
+            PCWSTR::null(),
+            WINDOW_STYLE(0),
+            0,
+            0,
+            0,
+            0,
+            Some(HWND_MESSAGE),
+            None,
+            Some(hinstance),
+            Some(Rc::into_raw(shared.clone()) as *const c_void),
+        )
+    }
+    .map_err(|e| AluError::Backend(format!("timer window creation failed: {e}")))?;
+    shared.state.borrow_mut().timer_hwnd = timer_hwnd;
 
     // Initial batch; `show_created_windows` reveals the windows only after
     // the whole batch (including the first layout) has been applied.
@@ -475,6 +503,7 @@ fn register_classes(hinstance: HINSTANCE) -> Result<(), AluError> {
     register(ALU_WINDOW_CLASS, window_proc)?;
     register(ALU_SCROLL_CLASS, scroll_proc)?;
     register(ALU_GROUP_CLASS, group_proc)?;
+    register(ALU_SURFACE_CLASS, surface_proc)?;
     Ok(())
 }
 
@@ -744,6 +773,23 @@ fn apply_batch(shared: &Rc<Shared>, batch: Vec<Mutation>) -> Result<(), AluError
             Mutation::CloseWindow { window } => close_window(shared, window),
             Mutation::Quit => {
                 shared.quit.set(true);
+                let ids = shared
+                    .state
+                    .borrow()
+                    .timers
+                    .keys()
+                    .copied()
+                    .collect::<Vec<_>>();
+                for id in ids {
+                    stop_win_timer(shared, id);
+                }
+                let timer_hwnd = shared.state.borrow().timer_hwnd;
+                if !timer_hwnd.0.is_null() {
+                    unsafe {
+                        let _ = DestroyWindow(timer_hwnd);
+                    }
+                    shared.state.borrow_mut().timer_hwnd = HWND::default();
+                }
                 // SAFETY: posts WM_QUIT to this thread's message queue.
                 unsafe { PostQuitMessage(0) };
             }
@@ -752,14 +798,8 @@ fn apply_batch(shared: &Rc<Shared>, batch: Vec<Mutation>) -> Result<(), AluError
             }
             Mutation::StartTimer { id, ms } => {
                 stop_win_timer(shared, id);
-                let hwnd = shared
-                    .state
-                    .borrow()
-                    .windows
-                    .values()
-                    .next()
-                    .map(|w| w.hwnd);
-                if let Some(hwnd) = hwnd {
+                let hwnd = shared.state.borrow().timer_hwnd;
+                if !hwnd.0.is_null() {
                     // SAFETY: hwnd is live and WM_TIMER is handled on this
                     // same UI thread. A zero interval uses USER_TIMER_MINIMUM.
                     let native = unsafe { SetTimer(Some(hwnd), id as usize, ms as u32, None) };
@@ -1016,13 +1056,16 @@ fn create_widget(
         ),
         // Solid STATIC fallback. Material is intentionally ignored below;
         // native blur has no faithful Win32 equivalent.
-        WidgetKind::Surface => (WC_STATIC, WS_CHILD | WS_VISIBLE | WS_CLIPCHILDREN),
+        WidgetKind::Surface => (ALU_SURFACE_CLASS, WS_CHILD | WS_VISIBLE | WS_CLIPCHILDREN),
     };
 
     // Scroll and radio-group containers use our own classes and need the
     // shared state pointer (same WM_NCCREATE/WM_NCDESTROY protocol as
     // top-level windows).
-    let create_params = if matches!(kind, WidgetKind::Scroll | WidgetKind::RadioGroup) {
+    let create_params = if matches!(
+        kind,
+        WidgetKind::Scroll | WidgetKind::RadioGroup | WidgetKind::Surface
+    ) {
         Some(Rc::into_raw(shared.clone()) as *const c_void)
     } else {
         None
@@ -1096,6 +1139,9 @@ fn create_widget(
                     updown: HWND::default(), // created just below
                     step: 1.0,
                 }),
+                background: None,
+                border_color: None,
+                border_width: 0.0,
             },
         );
         st.widget_ids.insert(key(hwnd), id);
@@ -1535,14 +1581,38 @@ fn apply_prop(shared: &Rc<Shared>, id: WidgetId, prop: Prop) {
                 }
             }
         }
-        Prop::Background(_)
-        | Prop::BorderColor(_)
-        | Prop::BorderWidth(_)
-        | Prop::CornerRadius(_)
-        | Prop::Material(_) => {
-            // The Win32 Surface is an honest solid STATIC fallback; custom
-            // painting is intentionally deferred and material blur is not
-            // available through this backend.
+        Prop::Background(color) => {
+            if let Some(w) = shared.state.borrow_mut().widgets.get_mut(&id.0) {
+                if w.kind == K::Surface {
+                    w.background = Some(color);
+                    unsafe {
+                        let _ = InvalidateRect(Some(w.hwnd), None, true);
+                    }
+                }
+            }
+        }
+        Prop::BorderColor(color) => {
+            if let Some(w) = shared.state.borrow_mut().widgets.get_mut(&id.0) {
+                if w.kind == K::Surface {
+                    w.border_color = Some(color);
+                    unsafe {
+                        let _ = InvalidateRect(Some(w.hwnd), None, true);
+                    }
+                }
+            }
+        }
+        Prop::BorderWidth(width) => {
+            if let Some(w) = shared.state.borrow_mut().widgets.get_mut(&id.0) {
+                if w.kind == K::Surface {
+                    w.border_width = width.max(0.0);
+                    unsafe {
+                        let _ = InvalidateRect(Some(w.hwnd), None, true);
+                    }
+                }
+            }
+        }
+        Prop::CornerRadius(_) | Prop::Material(_) => {
+            // GDI fallback is rectangular and has no native material blur.
         }
         Prop::FontFamily(_) => {
             // Best-effort mono selection is not implemented on Win32 yet.
@@ -2629,6 +2699,68 @@ unsafe extern "system" fn group_proc(
         // SAFETY: standard forwarding.
         None => unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) },
     }
+}
+
+/// Layerless GDI fallback for Surface: solid fill plus a simple inset border.
+unsafe extern "system" fn surface_proc(
+    hwnd: HWND,
+    msg: u32,
+    _wparam: WPARAM,
+    lparam: LPARAM,
+) -> LRESULT {
+    if msg == WM_NCCREATE || msg == WM_NCDESTROY {
+        unsafe { handle_lifecycle(hwnd, msg, lparam) };
+        return unsafe { DefWindowProcW(hwnd, msg, _wparam, lparam) };
+    }
+    let Some(shared) = (unsafe { shared_from(hwnd) }) else {
+        return unsafe { DefWindowProcW(hwnd, msg, _wparam, lparam) };
+    };
+    if msg == WM_CTLCOLORSTATIC {
+        let hdc = HDC(_wparam.0 as *mut c_void);
+        unsafe {
+            SetBkMode(hdc, TRANSPARENT);
+        }
+        let brush = unsafe { GetStockObject(NULL_BRUSH) };
+        return LRESULT(brush.0 as isize);
+    }
+    if msg != WM_PAINT {
+        return unsafe { DefWindowProcW(hwnd, msg, _wparam, lparam) };
+    }
+    let visual = {
+        let st = shared.state.borrow();
+        st.widget_ids
+            .get(&key(hwnd))
+            .and_then(|id| st.widgets.get(&id.0))
+            .map(|w| (w.background, w.border_color, w.border_width))
+    };
+    let mut paint = PAINTSTRUCT::default();
+    let hdc = unsafe { BeginPaint(hwnd, &mut paint) };
+    let mut rect = RECT::default();
+    let _ = unsafe { GetClientRect(hwnd, &mut rect) };
+    let (background, border, width) = visual.unwrap_or((None, None, 0.0));
+    let bg = unsafe { CreateSolidBrush(colorref(background.unwrap_or(Rgba::rgb(240, 240, 240)))) };
+    unsafe {
+        FillRect(hdc, &rect, bg);
+        let _ = DeleteObject(bg.into());
+    }
+    if width > 0.0 {
+        let brush =
+            unsafe { CreateSolidBrush(colorref(border.unwrap_or(Rgba::rgb(128, 128, 128)))) };
+        for _ in 0..width.round().max(1.0) as i32 {
+            unsafe {
+                FrameRect(hdc, &rect, brush);
+            }
+            rect.left += 1;
+            rect.top += 1;
+            rect.right -= 1;
+            rect.bottom -= 1;
+        }
+        unsafe {
+            let _ = DeleteObject(brush.into());
+        }
+    }
+    let _ = unsafe { EndPaint(hwnd, &paint) };
+    LRESULT(0)
 }
 
 /// Radio-group container messages: row clicks and row text colors. Rows are

@@ -418,5 +418,6 @@ radii, materials, and clipped native children. Alpha is preserved; Material
 wins over Background while present. Use a Row child for horizontal content.
 
 Transparent titlebars extend content beneath the window chrome. Pad a top row
-with `TRANSPARENT_TITLEBAR_INSET` (28 points) when it must remain below the
-traffic lights.
+with the nominal `TRANSPARENT_TITLEBAR_INSET` (28 points) when it must remain
+below the traffic lights. It is a portable starting value, not a measurement
+of the current platform's titlebar controls.

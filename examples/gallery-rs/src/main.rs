@@ -91,7 +91,7 @@ fn ui() -> View {
                 .map_or(0, |v| v.as_secs()),
         );
     });
-    std::mem::forget(timer); // the window scope's cleanup remains authoritative
+    timer.detach(); // the window scope's cleanup remains authoritative
     let appearance_read = use_appearance();
     let appearance = signal(Appearance::Light);
     effect(move || appearance.set(appearance_read()));

@@ -35,7 +35,7 @@ use objc2_app_kit::{
     NSTextAlignment, NSTextDelegate, NSTextField, NSTextFieldDelegate, NSTextView,
     NSTextViewDelegate, NSTitlePosition, NSTrackingArea, NSTrackingAreaOptions, NSView,
     NSVisualEffectBlendingMode, NSVisualEffectMaterial, NSVisualEffectState, NSVisualEffectView,
-    NSWindow, NSWindowDelegate, NSWindowStyleMask,
+    NSWindow, NSWindowDelegate, NSWindowStyleMask, NSWindowTitleVisibility,
 };
 use objc2_foundation::{
     ns_string, NSClassFromString, NSNotification, NSObject, NSObjectProtocol, NSPoint,
@@ -98,7 +98,8 @@ impl Backend for MacosBackend {
                 stopped: false,
                 timers: HashMap::new(),
                 timer_by_ptr: HashMap::new(),
-                appearance: None,
+                appearances: HashMap::new(),
+                pending_appearances: HashMap::new(),
             }),
         });
         let delegate = AluDelegate::new(mtm, Rc::downgrade(&shared));
@@ -113,9 +114,7 @@ impl Backend for MacosBackend {
         let batch = shared.core.init();
         shared.apply(batch);
 
-        // Seed the reactive appearance signal exactly once after the initial
-        // native hierarchy exists. Later root-view callbacks are deduplicated.
-        shared.report_appearance(appearance_from(&app.effectiveAppearance()));
+        shared.report_all_appearances();
 
         if shared.state.borrow().quit {
             return Ok(());
@@ -189,6 +188,7 @@ enum NativeWidget {
     Surface {
         view: Retained<SurfaceView>,
         effect: Option<Retained<NSView>>,
+        tint: Option<Retained<NSView>>,
         background: Option<Rgba>,
         material: Option<aluminium_core::Material>,
     },
@@ -235,9 +235,8 @@ struct State {
     stopped: bool,
     timers: HashMap<u64, Retained<NSTimer>>,
     timer_by_ptr: HashMap<usize, u64>,
-    /// Last effective appearance delivered to the core; deduplicates root
-    /// view callbacks when an application has multiple windows.
-    appearance: Option<aluminium_core::Appearance>,
+    appearances: HashMap<WindowId, aluminium_core::Appearance>,
+    pending_appearances: HashMap<WindowId, aluminium_core::Appearance>,
 }
 
 /// The controller: the core plus all native handles, everything on the main
@@ -277,11 +276,19 @@ impl Shared {
         for mutation in batch {
             self.apply_mutation(mutation);
         }
-        let (pending, quit, mtm) = {
+        let (pending, appearances, quit, mtm) = {
             let mut st = self.state.borrow_mut();
             st.applying = false;
-            (std::mem::take(&mut st.pending_show), st.quit, st.mtm)
+            (
+                std::mem::take(&mut st.pending_show),
+                std::mem::take(&mut st.pending_appearances),
+                st.quit,
+                st.mtm,
+            )
         };
+        for (window, appearance) in appearances {
+            self.report_appearance(window, appearance);
+        }
         for id in pending {
             let shown = {
                 let st = self.state.borrow();
@@ -482,18 +489,35 @@ impl Shared {
         }
     }
 
-    fn report_appearance(self: &Rc<Self>, appearance: aluminium_core::Appearance) {
+    fn report_appearance(
+        self: &Rc<Self>,
+        window: WindowId,
+        appearance: aluminium_core::Appearance,
+    ) {
         let changed = {
             let mut st = self.state.borrow_mut();
-            if st.appearance == Some(appearance) {
+            if st.appearances.get(&window) == Some(&appearance) {
                 false
             } else {
-                st.appearance = Some(appearance);
+                st.appearances.insert(window, appearance);
                 true
             }
         };
         if changed {
-            self.dispatch(Event::AppearanceChanged(appearance));
+            self.dispatch(Event::WindowAppearanceChanged { window, appearance });
+        }
+    }
+
+    fn report_all_appearances(self: &Rc<Self>) {
+        let roots = self
+            .state
+            .borrow()
+            .windows
+            .iter()
+            .map(|(&id, entry)| (id, entry.root.clone()))
+            .collect::<Vec<_>>();
+        for (id, root) in roots {
+            self.report_appearance(id, appearance_from(&root.effectiveAppearance()));
         }
     }
 
@@ -543,10 +567,18 @@ impl Shared {
         window.setMovableByWindowBackground(movable);
         if transparent {
             window.setTitlebarAppearsTransparent(true);
+            window.setTitleVisibility(NSWindowTitleVisibility::Hidden);
         }
-        if !matches!(background, aluminium_core::WindowBackground::Default) {
-            window.setOpaque(false);
-            window.setBackgroundColor(Some(&NSColor::clearColor()));
+        match background {
+            aluminium_core::WindowBackground::Default => {}
+            aluminium_core::WindowBackground::Solid(color) => {
+                window.setOpaque(color.a == 255);
+                window.setBackgroundColor(Some(&ns_color(color)));
+            }
+            aluminium_core::WindowBackground::Glass => {
+                window.setOpaque(false);
+                window.setBackgroundColor(Some(&NSColor::clearColor()));
+            }
         }
         apply_window_appearance(&window, appearance);
 
@@ -840,6 +872,7 @@ impl Shared {
                 NativeWidget::Surface {
                     view,
                     effect: None,
+                    tint: None,
                     background: None,
                     material: None,
                 }
@@ -961,6 +994,7 @@ impl Shared {
             NativeWidget::SecureInput(field) => unsafe { field.setDelegate(None) },
             NativeWidget::NumberInput { field, .. } => unsafe { field.setDelegate(None) },
             NativeWidget::TextArea { text, .. } => text.setDelegate(None),
+            NativeWidget::Surface { view, .. } => view.clear_tracking_area(),
             _ => {}
         }
         entry.view().removeFromSuperview();
@@ -1579,7 +1613,7 @@ fn apply_prop(entry: &mut WidgetEntry, prop: Prop) {
         Prop::Background(color) => {
             if let NativeWidget::Surface { background, .. } = &mut entry.widget {
                 *background = Some(color);
-                update_surface_visual(&mut entry.widget);
+                update_surface_background(&mut entry.widget);
             }
         }
         Prop::BorderColor(color) => {
@@ -1633,7 +1667,8 @@ fn update_surface_visual(widget: &mut NativeWidget) {
     let NativeWidget::Surface {
         view,
         effect,
-        background,
+        tint,
+        background: _,
         material,
     } = widget
     else {
@@ -1642,16 +1677,16 @@ fn update_surface_visual(widget: &mut NativeWidget) {
     if let Some(old) = effect.take() {
         old.removeFromSuperview();
     }
-    if let Some(layer) = backing_layer(view) {
-        let color = if material.is_none() {
-            background.map(ns_color)
-        } else {
-            None
-        };
-        let cg = color.as_ref().map(|color| color.CGColor());
-        let _: () = unsafe { msg_send![&*layer, setBackgroundColor: cg.as_deref()] };
+    if let Some(old) = tint.take() {
+        old.removeFromSuperview();
     }
-    let Some(material) = *material else { return };
+    if let Some(layer) = backing_layer(view) {
+        let _: () = unsafe { msg_send![&*layer, setBackgroundColor: Option::<&AnyObject>::None] };
+    }
+    let Some(material) = *material else {
+        update_surface_background(widget);
+        return;
+    };
     let native = make_material_view(view.mtm(), material);
     native.setFrame(view.bounds());
     native.setAutoresizingMask(
@@ -1664,6 +1699,53 @@ fn update_surface_visual(widget: &mut NativeWidget) {
         msg_send![&**view, addSubview: &*native, positioned: -1isize, relativeTo: Option::<&NSView>::None]
     };
     *effect = Some(native);
+    update_surface_background(widget);
+}
+
+fn update_surface_background(widget: &mut NativeWidget) {
+    let NativeWidget::Surface {
+        view,
+        effect,
+        tint,
+        background,
+        material,
+    } = widget
+    else {
+        return;
+    };
+    if let Some(layer) = backing_layer(view) {
+        let color = material
+            .is_none()
+            .then(|| background.map(ns_color))
+            .flatten();
+        let cg = color.as_ref().map(|color| color.CGColor());
+        let _: () = unsafe { msg_send![&*layer, setBackgroundColor: cg.as_deref()] };
+    }
+    if material.is_none() {
+        if let Some(old) = tint.take() {
+            old.removeFromSuperview();
+        }
+        return;
+    }
+    let overlay = tint.get_or_insert_with(|| {
+        let overlay = NSView::new(view.mtm());
+        overlay.setFrame(view.bounds());
+        overlay.setAutoresizingMask(
+            NSAutoresizingMaskOptions::ViewWidthSizable
+                | NSAutoresizingMaskOptions::ViewHeightSizable,
+        );
+        overlay.setWantsLayer(true);
+        let relative = effect.as_deref();
+        let _: () = unsafe {
+            msg_send![&**view, addSubview: &*overlay, positioned: 1isize, relativeTo: relative]
+        };
+        overlay
+    });
+    if let Some(layer) = backing_layer(overlay) {
+        let color = background.map(ns_color);
+        let cg = color.as_ref().map(|color| color.CGColor());
+        let _: () = unsafe { msg_send![&*layer, setBackgroundColor: cg.as_deref()] };
+    }
 }
 
 fn make_material_view(
@@ -1849,14 +1931,16 @@ define_class!(
         #[unsafe(method(viewDidChangeEffectiveAppearance))]
         fn view_did_change_effective_appearance(&self) {
             let _: () = unsafe { msg_send![super(self), viewDidChangeEffectiveAppearance] };
-            let Some((weak, _window)) = self.ivars().root.borrow().as_ref().cloned() else {
+            let Some((weak, window)) = self.ivars().root.borrow().as_ref().cloned() else {
                 return;
             };
             let Some(shared) = weak.upgrade() else { return };
+            let appearance = appearance_from(&self.effectiveAppearance());
             if shared.state.borrow().applying {
+                shared.state.borrow_mut().pending_appearances.insert(window, appearance);
                 return;
             }
-            shared.report_appearance(appearance_from(&self.effectiveAppearance()));
+            shared.report_appearance(window, appearance);
         }
     }
 );
@@ -1935,12 +2019,26 @@ define_class!(
 
         #[unsafe(method(mouseDown:))]
         fn mouse_down(&self, _event: &NSEvent) {
-            if self.ivars().clickable.get() { self.ivars().pressed.set(true); }
+            if self.ivars().clickable.get() {
+                self.ivars().pressed.set(true);
+            } else {
+                let _: () = unsafe { msg_send![super(self), mouseDown: _event] };
+            }
         }
 
         #[unsafe(method(mouseUp:))]
         fn mouse_up(&self, _event: &NSEvent) {
+            if !self.ivars().clickable.get() {
+                let _: () = unsafe { msg_send![super(self), mouseUp: _event] };
+                return;
+            }
             if !self.ivars().pressed.replace(false) { return; }
+            let point = self.convertPoint_fromView(_event.locationInWindow(), None);
+            let bounds = self.bounds();
+            if point.x < bounds.origin.x || point.y < bounds.origin.y
+                || point.x > bounds.origin.x + bounds.size.width
+                || point.y > bounds.origin.y + bounds.size.height
+            { return; }
             if let Some(shared) = self.ivars().shared.upgrade() {
                 shared.dispatch(Event::Clicked { id: self.ivars().id });
             }
@@ -1968,6 +2066,13 @@ impl SurfaceView {
     fn set_hoverable(&self, enabled: bool) {
         if self.ivars().hoverable.replace(enabled) != enabled {
             let _: () = unsafe { msg_send![self, updateTrackingAreas] };
+        }
+    }
+
+    fn clear_tracking_area(&self) {
+        self.ivars().hoverable.set(false);
+        if let Some(area) = self.ivars().tracking.borrow_mut().take() {
+            self.removeTrackingArea(&area);
         }
     }
 
@@ -2211,16 +2316,14 @@ define_class!(
                 let Some(&id) = st.widget_by_ptr.get(&ptr) else {
                     return;
                 };
-                let Some(WidgetEntry {
-                    widget: NativeWidget::TextInput(field),
-                    ..
-                }) = st.widgets.get(&id)
-                else {
-                    return;
+                let text = match st.widgets.get(&id).map(|entry| &entry.widget) {
+                    Some(NativeWidget::TextInput(field)) => field.stringValue().to_string(),
+                    Some(NativeWidget::SecureInput(field)) => field.stringValue().to_string(),
+                    _ => return,
                 };
                 Event::TextChanged {
                     id,
-                    text: field.stringValue().to_string(),
+                    text,
                 }
             };
             shared.dispatch(event);

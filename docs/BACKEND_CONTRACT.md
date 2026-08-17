@@ -292,11 +292,12 @@ content should clear traffic lights. `SetWindowAppearance` changes or resets a
 window override.
 
 `StartTimer` and `StopTimer` manage repeating main-loop timers. `Tick`,
-`HoverChanged`, and `AppearanceChanged` obey the normal serialized main-thread
+`HoverChanged`, and window-scoped `WindowAppearanceChanged` obey the normal
+serialized main-thread
 event cycle. IDs are core-owned; a late tick after scope disposal is a no-op.
 Starting an existing timer ID replaces it. Stopping an absent ID is a no-op.
 Backends invalidate every remaining timer when their last window is torn down
-and on `Quit`. Effective appearance is reported once after initial native
+and on `Quit`. Effective appearance is reported per window after initial native
 window creation and thereafter only when the effective Light/Dark value changes;
 per-window overrides participate in the same effective-appearance path.
 
