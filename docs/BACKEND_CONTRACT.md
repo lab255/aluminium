@@ -291,7 +291,9 @@ background, background dragging, and initial appearance. Applications use the
 cross-platform `TRANSPARENT_TITLEBAR_INSET` constant (28 logical points) when
 content should clear traffic lights. `SetWindowAppearance` changes or resets a
 window override; the public `set_window_appearance` helper enqueues it for the
-current window through the normal mutation batch.
+window whose event is being handled through the normal mutation batch. The
+setter returned by `use_appearance_setter` instead captures its window during
+construction, so effects and timers can enqueue the same mutation safely.
 
 `StartTimer` and `StopTimer` manage repeating main-loop timers. `Tick`,
 `HoverChanged`, and window-scoped `WindowAppearanceChanged` obey the normal

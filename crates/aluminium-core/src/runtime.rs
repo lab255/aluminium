@@ -122,6 +122,18 @@ pub(crate) fn current_appearance() -> Option<Signal<Appearance>> {
     CURRENT_APPEARANCE.with(|v| *v.borrow())
 }
 
+pub(crate) fn current_window_appearance_setter() -> Option<impl Fn(WindowAppearance) + Clone> {
+    let window = CURRENT_WINDOW_ID.with(|slot| *slot.borrow())?;
+    let core = CURRENT_CORE.with(|slot| slot.borrow().clone())?;
+    Some(move |appearance| {
+        let strong = core.upgrade().expect("UI core is no longer alive");
+        strong
+            .borrow_mut()
+            .mutations
+            .push(Mutation::SetWindowAppearance { window, appearance });
+    })
+}
+
 pub(crate) fn set_current_window_appearance(appearance: WindowAppearance) {
     let window = CURRENT_WINDOW_ID.with(|slot| {
         slot.borrow().expect(

@@ -149,6 +149,53 @@ fn event_handler_can_override_its_windows_appearance() {
 }
 
 #[test]
+fn captured_appearance_setter_targets_its_own_window_across_event_batches() {
+    let shared = signal(false);
+    let mut ui = HeadlessUi::new(
+        App::new()
+            .window(Window::new("first", move || {
+                Button::new("trigger")
+                    .on_click(move || shared.set(true))
+                    .into()
+            }))
+            .window(Window::new("second", move || {
+                let set_appearance = use_appearance_setter();
+                effect(move || {
+                    if shared.get() {
+                        set_appearance(WindowAppearance::Dark);
+                    }
+                });
+                Text::new("second").into()
+            })),
+    );
+
+    ui.click("trigger");
+
+    assert_eq!(
+        ui.windows[&WindowId(1)].appearance,
+        WindowAppearance::System
+    );
+    assert_eq!(ui.windows[&WindowId(2)].appearance, WindowAppearance::Dark);
+}
+
+#[test]
+fn captured_appearance_setter_works_from_interval_ticks() {
+    let shown = signal(Appearance::Light);
+    let mut ui = app(move || {
+        let appearance = use_appearance();
+        effect(move || shown.set(appearance()));
+        let set_appearance = use_appearance_setter();
+        interval(10, move || set_appearance(WindowAppearance::Dark)).detach();
+        Text::new("timer").into()
+    });
+
+    ui.advance_timers(10);
+
+    assert_eq!(ui.windows[&WindowId(1)].appearance, WindowAppearance::Dark);
+    assert_eq!(shown.get(), Appearance::Dark);
+}
+
+#[test]
 fn stale_tick_after_scope_disposal_is_a_no_op() {
     let ticks = signal(0_u32);
     let core = UiCore::new(App::new().window(Window::new("timer", move || {

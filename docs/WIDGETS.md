@@ -26,9 +26,12 @@ driver `HeadlessUi` operates on.
 
 `Window::appearance(WindowAppearance::System | Light | Dark)` chooses a
 window's initial native appearance. To change that override later, call
-`set_window_appearance(...)` while building the window or from one of its
-event handlers or effects. The function targets the current window and sends
-the existing `SetWindowAppearance` mutation in the event's normal batch.
+`set_window_appearance(...)` from a direct event handler. It targets the window
+whose event is being handled and panics if there is no current window. From an
+effect or timer callback, capture `use_appearance_setter()` while building the
+window and call that setter later; it always targets the window that captured
+it. Both APIs send the existing `SetWindowAppearance` mutation in the event's
+normal batch.
 Passing `System` removes the override. `use_appearance()` reactively returns
 the resulting effective `Appearance::Light` or `Appearance::Dark` reported by
 the backend, which may differ from the requested override when it is `System`.

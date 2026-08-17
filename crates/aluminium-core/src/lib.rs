@@ -57,11 +57,20 @@ pub fn use_appearance() -> impl Fn() -> Appearance {
     move || signal.get()
 }
 
+/// Capture a setter for the window currently being built.
+///
+/// Unlike [`set_window_appearance`], this setter keeps targeting that window
+/// when called later from an effect or timer callback.
+pub fn use_appearance_setter() -> impl Fn(WindowAppearance) + Clone {
+    runtime::current_window_appearance_setter()
+        .expect("use_appearance_setter() must be called while building a window")
+}
+
 /// Set or reset the native appearance override for the current window.
 ///
-/// Call this while building a window or from one of that window's event
-/// handlers/effects. The backend reports the resulting effective appearance
-/// through [`use_appearance`].
+/// In an event handler, this targets the window whose event is being handled.
+/// Calling it without a current window panics. Effects and timers should
+/// capture [`use_appearance_setter`] while building instead.
 pub fn set_window_appearance(appearance: WindowAppearance) {
     runtime::set_current_window_appearance(appearance);
 }
@@ -79,7 +88,7 @@ pub mod prelude {
         TextArea, TextInput, View,
     };
     pub use crate::{
-        interval, set_window_appearance, use_appearance, Appearance, FontFamily, Material,
-        WindowAppearance, WindowBackground, TRANSPARENT_TITLEBAR_INSET,
+        interval, set_window_appearance, use_appearance, use_appearance_setter, Appearance,
+        FontFamily, Material, WindowAppearance, WindowBackground, TRANSPARENT_TITLEBAR_INSET,
     };
 }
