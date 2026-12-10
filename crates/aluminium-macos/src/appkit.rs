@@ -11,11 +11,12 @@ use std::cell::Cell;
 use std::cell::RefCell;
 use std::collections::HashMap;
 use std::fmt;
+use std::path::PathBuf;
 use std::rc::{Rc, Weak};
 
 use aluminium_core::protocol::{
-    Event, ImageFit, Mutation, NativeParent, Prop, Rect, Rgba, TextAlign, WidgetId, WidgetKind,
-    WindowId,
+    Event, FileDialogKind, FileDialogOptions, ImageFit, Mutation, NativeParent, Prop, Rect, Rgba,
+    TextAlign, WidgetId, WidgetKind, WindowId,
 };
 use aluminium_core::style::DEFAULT_FONT_SIZE;
 use aluminium_core::{AluError, Backend, UiCore};
@@ -30,15 +31,16 @@ use objc2_app_kit::{
     NSApplicationDelegate, NSApplicationTerminateReply, NSAutoresizingMaskOptions,
     NSBackingStoreType, NSBox, NSBoxType, NSButton, NSColor, NSControl, NSControlStateValueOff,
     NSControlStateValueOn, NSControlTextEditingDelegate, NSEvent, NSEventModifierFlags,
-    NSEventType, NSImage, NSLineBreakMode, NSMenu, NSMenuItem, NSPopUpButton, NSProgressIndicator,
-    NSProgressIndicatorStyle, NSScrollView, NSSecureTextField, NSSlider, NSStepper, NSSwitch,
-    NSTextAlignment, NSTextDelegate, NSTextField, NSTextFieldDelegate, NSTextView,
-    NSTextViewDelegate, NSTitlePosition, NSTrackingArea, NSTrackingAreaOptions, NSView,
+    NSEventType, NSImage, NSImageSymbolConfiguration, NSLineBreakMode, NSMenu, NSMenuItem,
+    NSModalResponseOK, NSOpenPanel, NSPopUpButton, NSProgressIndicator, NSProgressIndicatorStyle,
+    NSSavePanel, NSScrollView, NSSecureTextField, NSSecureTextFieldCell, NSSlider, NSStepper,
+    NSSwitch, NSTextAlignment, NSTextDelegate, NSTextField, NSTextFieldCell, NSTextFieldDelegate,
+    NSTextView, NSTextViewDelegate, NSTitlePosition, NSTrackingArea, NSTrackingAreaOptions, NSView,
     NSVisualEffectBlendingMode, NSVisualEffectMaterial, NSVisualEffectState, NSVisualEffectView,
     NSWindow, NSWindowDelegate, NSWindowStyleMask, NSWindowTitleVisibility,
 };
 use objc2_foundation::{
-    ns_string, NSClassFromString, NSNotification, NSObject, NSObjectProtocol, NSPoint,
+    ns_string, NSArray, NSClassFromString, NSNotification, NSObject, NSObjectProtocol, NSPoint,
     NSProcessInfo, NSRect, NSSize, NSString, NSTimer,
 };
 
@@ -100,6 +102,7 @@ impl Backend for MacosBackend {
                 timer_by_ptr: HashMap::new(),
                 appearances: HashMap::new(),
                 pending_appearances: HashMap::new(),
+                pending_file_dialogs: Vec::new(),
             }),
         });
         let delegate = AluDelegate::new(mtm, Rc::downgrade(&shared));
@@ -153,7 +156,11 @@ enum NativeWidget {
     },
     /// Plain layer-backed view; the backing layer's `contentsGravity`
     /// implements all three [`ImageFit`] modes (see [`backing_layer`]).
-    Image(Retained<NSView>),
+    Image {
+        view: Retained<NSView>,
+        symbol: Option<String>,
+        tint: Option<Rgba>,
+    },
     ProgressBar(Retained<NSProgressIndicator>),
     Select(Retained<NSPopUpButton>),
     Switch(Retained<NSSwitch>),
@@ -237,6 +244,7 @@ struct State {
     timer_by_ptr: HashMap<usize, u64>,
     appearances: HashMap<WindowId, aluminium_core::Appearance>,
     pending_appearances: HashMap<WindowId, aluminium_core::Appearance>,
+    pending_file_dialogs: Vec<(u64, WindowId, FileDialogKind, FileDialogOptions)>,
 }
 
 /// The controller: the core plus all native handles, everything on the main
@@ -276,12 +284,13 @@ impl Shared {
         for mutation in batch {
             self.apply_mutation(mutation);
         }
-        let (pending, appearances, quit, mtm) = {
+        let (pending, appearances, dialogs, quit, mtm) = {
             let mut st = self.state.borrow_mut();
             st.applying = false;
             (
                 std::mem::take(&mut st.pending_show),
                 std::mem::take(&mut st.pending_appearances),
+                std::mem::take(&mut st.pending_file_dialogs),
                 st.quit,
                 st.mtm,
             )
@@ -311,6 +320,10 @@ impl Shared {
                     height: h,
                 });
             }
+        }
+        for (id, window, kind, options) in dialogs {
+            let path = self.show_file_dialog(window, kind, options);
+            self.dispatch(Event::FileDialogCompleted { id, path });
         }
         if quit {
             self.stop_all_timers();
@@ -382,24 +395,29 @@ impl Shared {
                 }
             }
             Mutation::SetFrame { id, frame } => {
-                let view = self
-                    .state
-                    .borrow()
-                    .widgets
-                    .get(&id)
-                    .map(|entry| entry.view().retain());
+                let view = {
+                    let st = self.state.borrow();
+                    st.widgets.get(&id).map(|entry| {
+                        (
+                            entry.view().retain(),
+                            matches!(entry.widget, NativeWidget::Switch(_)),
+                        )
+                    })
+                };
                 match view {
-                    Some(view) => {
-                        view.setFrame(ns_rect(frame));
-                        if let Some(WidgetEntry {
-                            widget: NativeWidget::Surface { view, .. },
-                            ..
-                        }) = self.state.borrow().widgets.get(&id)
-                        {
-                            // Tracking rectangles are geometry-dependent;
-                            // force AppKit to rebuild after every SetFrame.
-                            let _: () = unsafe { msg_send![&**view, updateTrackingAreas] };
-                        }
+                    Some((view, is_switch)) => {
+                        // Surface tracking areas need no per-frame rebuild:
+                        // they are created with `InVisibleRect`, which
+                        // follows the view's geometry automatically.
+                        let rect = if is_switch {
+                            // NSSwitch draws distorted when stretched: keep
+                            // the control at its natural fitting size and
+                            // center it in the core's frame instead.
+                            centered_natural(&view, ns_rect(frame))
+                        } else {
+                            ns_rect(frame)
+                        };
+                        view.setFrame(rect);
                         // Composite widgets place their internal children
                         // per frame (mechanical placement, not layout).
                         self.place_children(id);
@@ -433,12 +451,62 @@ impl Shared {
             Mutation::CloseWindow { window } => self.close_window(window),
             Mutation::Quit => self.state.borrow_mut().quit = true,
             Mutation::SetWindowAppearance { window, appearance } => {
-                if let Some(win) = self.state.borrow().windows.get(&window) {
-                    apply_window_appearance(&win.window, appearance);
+                // Clone the handle out first: `setAppearance:` synchronously
+                // fires `viewDidChangeEffectiveAppearance`, which borrows
+                // `state`, so the borrow must not span the AppKit call.
+                let win = {
+                    let st = self.state.borrow();
+                    st.windows.get(&window).map(|win| win.window.clone())
+                };
+                if let Some(win) = win {
+                    apply_window_appearance(&win, appearance);
                 }
             }
             Mutation::StartTimer { id, ms } => self.start_timer(id, ms),
             Mutation::StopTimer { id } => self.stop_timer(id),
+            Mutation::ShowFileDialog {
+                id,
+                window,
+                kind,
+                options,
+            } => self
+                .state
+                .borrow_mut()
+                .pending_file_dialogs
+                .push((id, window, kind, options)),
+        }
+    }
+
+    fn show_file_dialog(
+        &self,
+        window: WindowId,
+        kind: FileDialogKind,
+        options: FileDialogOptions,
+    ) -> Option<PathBuf> {
+        let mtm = {
+            let st = self.state.borrow();
+            if !st.windows.contains_key(&window) {
+                return None;
+            }
+            st.mtm
+        };
+        match kind {
+            FileDialogKind::Open => {
+                let panel = NSOpenPanel::openPanel(mtm);
+                configure_file_panel(&panel, &options);
+                panel.setCanChooseFiles(true);
+                panel.setCanChooseDirectories(false);
+                panel.setAllowsMultipleSelection(false);
+                modal_panel_path(&panel)
+            }
+            FileDialogKind::Save => {
+                let panel = NSSavePanel::savePanel(mtm);
+                configure_file_panel(&panel, &options);
+                if let Some(filename) = options.default_filename.as_deref() {
+                    panel.setNameFieldStringValue(&NSString::from_str(filename));
+                }
+                modal_panel_path(&panel)
+            }
         }
     }
 
@@ -449,15 +517,19 @@ impl Shared {
         // SAFETY: `aluTimer:` is a standard one-argument action on the
         // retained delegate. The scheduled factory installs on the current
         // (main) run loop, which is the only thread this backend uses.
+        let interval = ms as f64 / 1000.0;
         let timer = unsafe {
             NSTimer::scheduledTimerWithTimeInterval_target_selector_userInfo_repeats(
-                ms as f64 / 1000.0,
+                interval,
                 delegate.as_ref(),
                 sel!(aluTimer:),
                 None,
                 true,
             )
         };
+        // Let the OS coalesce wakeups (Apple recommends >= 10% of the
+        // interval); ticks drive UI updates, not precise timing.
+        timer.setTolerance(interval * 0.1);
         let ptr = Retained::as_ptr(&timer) as usize;
         let mut st = self.state.borrow_mut();
         st.timer_by_ptr.insert(ptr, id);
@@ -645,10 +717,12 @@ impl Shared {
                         mtm,
                     )
                 };
+                button.setAlignment(NSTextAlignment::Center);
                 NativeWidget::Button(button)
             }
             WidgetKind::TextInput => {
                 let field = NSTextField::textFieldWithString(ns_string!(""), mtm);
+                install_centered_text_cell(&field, mtm);
                 // SAFETY: `AluDelegate` conforms to `NSTextFieldDelegate`.
                 unsafe { field.setDelegate(Some(ProtocolObject::from_ref(&*delegate))) };
                 // `textFieldWithString:` (unlike `initWithFrame:`) enables
@@ -669,6 +743,7 @@ impl Shared {
             WidgetKind::SecureInput => {
                 let field =
                     NSSecureTextField::initWithFrame(NSSecureTextField::alloc(mtm), NSRect::ZERO);
+                install_centered_secure_text_cell(&field, mtm);
                 unsafe {
                     field.setDelegate(Some(ProtocolObject::from_ref(&*delegate)));
                     field.setTarget(Some(target));
@@ -775,7 +850,11 @@ impl Shared {
                     // SAFETY: `contentsGravity` is a copied NSString property.
                     let _: () = unsafe { msg_send![&*layer, setContentsGravity: gravity] };
                 }
-                NativeWidget::Image(view)
+                NativeWidget::Image {
+                    view,
+                    symbol: None,
+                    tint: None,
+                }
             }
             WidgetKind::ProgressBar => {
                 let bar = NSProgressIndicator::new(mtm);
@@ -1027,12 +1106,12 @@ impl Shared {
 
     /// Re-place the internal children of a composite widget after its frame
     /// changes. Placement is mechanical per the contract, not layout: a
-    /// radio group splits its frame into equal-pitch rows; a number input
-    /// puts the stepper at the trailing edge and gives the field the rest.
-    /// No-op for every other widget.
+    /// radio group stacks natural-height rows on the core's measured pitch;
+    /// a number input puts the stepper at the trailing edge and gives the
+    /// field the rest. No-op for every other widget.
     fn place_children(self: &Rc<Self>, id: WidgetId) {
         enum Composite {
-            Radio(Retained<FlippedView>, Vec<Retained<NSButton>>),
+            Radio(Vec<Retained<NSButton>>),
             Number(
                 Retained<FlippedView>,
                 Retained<NSTextField>,
@@ -1044,9 +1123,9 @@ impl Shared {
         let composite = {
             let st = self.state.borrow();
             match st.widgets.get(&id).map(|entry| &entry.widget) {
-                Some(NativeWidget::RadioGroup {
-                    container, buttons, ..
-                }) => Some(Composite::Radio(container.clone(), buttons.clone())),
+                Some(NativeWidget::RadioGroup { buttons, .. }) => {
+                    Some(Composite::Radio(buttons.clone()))
+                }
                 Some(NativeWidget::NumberInput {
                     container,
                     field,
@@ -1061,7 +1140,7 @@ impl Shared {
             }
         };
         match composite {
-            Some(Composite::Radio(container, buttons)) => layout_radio_rows(&container, &buttons),
+            Some(Composite::Radio(buttons)) => layout_radio_rows(&buttons),
             Some(Composite::Number(container, field, stepper)) => {
                 layout_number_halves(&container, &field, &stepper);
             }
@@ -1141,6 +1220,36 @@ fn backing_layer(view: &NSView) -> Option<Retained<AnyObject>> {
     unsafe { msg_send![view, layer] }
 }
 
+fn update_symbol_image(view: &NSView, name: Option<&str>, tint: Option<Rgba>) {
+    let image = name.and_then(|name| {
+        let base = NSImage::imageWithSystemSymbolName_accessibilityDescription(
+            &NSString::from_str(name),
+            None,
+        );
+        let base = base?;
+        let color = match tint {
+            Some(Rgba { r, g, b, a }) => NSColor::colorWithSRGBRed_green_blue_alpha(
+                f64::from(r) / 255.0,
+                f64::from(g) / 255.0,
+                f64::from(b) / 255.0,
+                f64::from(a) / 255.0,
+            ),
+            None => NSColor::secondaryLabelColor(),
+        };
+        let configuration = NSImageSymbolConfiguration::configurationWithHierarchicalColor(&color);
+        base.imageWithSymbolConfiguration(&configuration)
+    });
+    if image.is_none() && name.is_some() {
+        eprintln!(
+            "aluminium-macos: unknown SF Symbol {:?}",
+            name.unwrap_or_default()
+        );
+    }
+    if let Some(layer) = backing_layer(view) {
+        let _: () = unsafe { msg_send![&*layer, setContents: image.as_deref()] };
+    }
+}
+
 /// The `kCAGravity*` constant for a fit mode, spelled by its documented
 /// string value so no QuartzCore linkage is needed.
 fn gravity_for(fit: ImageFit) -> &'static NSString {
@@ -1162,41 +1271,65 @@ fn number_text(value: f64) -> String {
     format!("{value}")
 }
 
-/// Place a radio group's rows: pitch = frame height / row count, each
-/// button at its natural size, vertically centered in its row and
-/// left-aligned. The core's measured height accounts for the rows and
-/// gaps, so the pitch works out to one control per row.
-fn layout_radio_rows(container: &NSView, buttons: &[Retained<NSButton>]) {
-    if buttons.is_empty() {
-        return;
-    }
-    let pitch = container.bounds().size.height / buttons.len() as f64;
-    for (i, button) in buttons.iter().enumerate() {
+/// Place a radio group's rows on the core's measure model: row `i` starts at
+/// `i × (row_h + RADIO_ROW_GAP)`, where `row_h` is the tallest button's
+/// natural height — exactly the core's per-row height (one text line; the
+/// group's vertical chrome inset is zero). Each button is centered in its
+/// row on an integer offset. Rows are top-aligned: a frame taller than
+/// measured leaves the slack at the bottom rather than drifting rows onto
+/// fractional offsets.
+fn layout_radio_rows(buttons: &[Retained<NSButton>]) {
+    let mut row_h = 0.0f64;
+    for button in buttons {
         button.sizeToFit();
+        row_h = row_h.max(button.frame().size.height);
+    }
+    let pitch = row_h + f64::from(aluminium_core::layout::RADIO_ROW_GAP);
+    for (i, button) in buttons.iter().enumerate() {
         let height = button.frame().size.height;
         // The container is flipped, so row `i` spans y = i * pitch down.
-        button.setFrameOrigin(NSPoint::new(0.0, pitch * i as f64 + (pitch - height) / 2.0));
+        let top = pitch * i as f64;
+        button.setFrameOrigin(NSPoint::new(0.0, (top + (row_h - height) / 2.0).round()));
     }
 }
 
 /// Place a number input's halves: the stepper at its natural size on the
-/// trailing edge, vertically centered; the field fills the remainder.
+/// trailing edge; the field at its natural bezel height filling the
+/// remaining width. Both are vertically centered on integer offsets — the
+/// field's bezel does not stretch, so giving it the full frame height would
+/// top-anchor the text and draw the bezel short of the frame.
 fn layout_number_halves(container: &NSView, field: &NSTextField, stepper: &NSStepper) {
     let bounds = container.bounds().size;
     stepper.sizeToFit();
     let stepper_size = stepper.frame().size;
     let field_width = (bounds.width - stepper_size.width - NUMBER_STEPPER_GAP).max(0.0);
+    let field_height = field.fittingSize().height.min(bounds.height);
     field.setFrame(NSRect::new(
-        NSPoint::new(0.0, 0.0),
-        NSSize::new(field_width, bounds.height),
+        NSPoint::new(0.0, ((bounds.height - field_height) / 2.0).round()),
+        NSSize::new(field_width, field_height),
     ));
     stepper.setFrame(NSRect::new(
         NSPoint::new(
             field_width + NUMBER_STEPPER_GAP,
-            (bounds.height - stepper_size.height) / 2.0,
+            ((bounds.height - stepper_size.height) / 2.0).round(),
         ),
         stepper_size,
     ));
+}
+
+/// A frame-sized control that must not stretch (NSSwitch): the control's
+/// natural fitting size, centered in `frame` on integer offsets. A frame
+/// smaller than the fitting size overhangs symmetrically rather than
+/// squashing the control.
+fn centered_natural(view: &NSView, frame: NSRect) -> NSRect {
+    let fit = view.fittingSize();
+    NSRect::new(
+        NSPoint::new(
+            frame.origin.x + ((frame.size.width - fit.width) / 2.0).round(),
+            frame.origin.y + ((frame.size.height - fit.height) / 2.0).round(),
+        ),
+        fit,
+    )
 }
 
 impl WidgetEntry {
@@ -1208,7 +1341,7 @@ impl WidgetEntry {
             NativeWidget::Button(button) | NativeWidget::Checkbox(button) => button,
             NativeWidget::Slider(slider) => slider,
             NativeWidget::Scroll { scroll, .. } | NativeWidget::TextArea { scroll, .. } => scroll,
-            NativeWidget::Image(view) => view,
+            NativeWidget::Image { view, .. } => view,
             NativeWidget::ProgressBar(bar) => bar,
             NativeWidget::Select(popup) => popup,
             NativeWidget::Switch(switch) => switch,
@@ -1232,7 +1365,7 @@ impl WidgetEntry {
             NativeWidget::Switch(switch) => Some(switch),
             NativeWidget::Scroll { .. }
             | NativeWidget::TextArea { .. }
-            | NativeWidget::Image(_)
+            | NativeWidget::Image { .. }
             | NativeWidget::ProgressBar(_)
             | NativeWidget::RadioGroup { .. }
             | NativeWidget::NumberInput { .. }
@@ -1261,7 +1394,7 @@ impl WidgetEntry {
                 vec![field.as_ref(), stepper.as_ref()]
             }
             NativeWidget::Scroll { .. }
-            | NativeWidget::Image(_)
+            | NativeWidget::Image { .. }
             | NativeWidget::ProgressBar(_)
             | NativeWidget::Divider(_) => Vec::new(),
             NativeWidget::Surface { .. } => Vec::new(),
@@ -1451,7 +1584,8 @@ fn apply_prop(entry: &mut WidgetEntry, prop: Prop) {
             }
         }
         Prop::Source(path) => {
-            if let NativeWidget::Image(view) = &entry.widget {
+            if let NativeWidget::Image { view, symbol, .. } = &mut entry.widget {
+                *symbol = None;
                 let image =
                     NSImage::initWithContentsOfFile(NSImage::alloc(), &NSString::from_str(&path));
                 if image.is_none() {
@@ -1467,8 +1601,20 @@ fn apply_prop(entry: &mut WidgetEntry, prop: Prop) {
                 }
             }
         }
+        Prop::Symbol(name) => {
+            if let NativeWidget::Image { view, symbol, tint } = &mut entry.widget {
+                *symbol = Some(name);
+                update_symbol_image(view, symbol.as_deref(), *tint);
+            }
+        }
+        Prop::ImageTint(color) => {
+            if let NativeWidget::Image { view, symbol, tint } = &mut entry.widget {
+                *tint = Some(color);
+                update_symbol_image(view, symbol.as_deref(), *tint);
+            }
+        }
         Prop::Fit(fit) => {
-            if let NativeWidget::Image(view) = &entry.widget {
+            if let NativeWidget::Image { view, .. } = &entry.widget {
                 if let Some(layer) = backing_layer(view) {
                     let gravity = gravity_for(fit);
                     // SAFETY: `contentsGravity` is a copied NSString property.
@@ -1572,7 +1718,7 @@ fn apply_prop(entry: &mut WidgetEntry, prop: Prop) {
                             NSControlStateValueOff
                         });
                     }
-                    layout_radio_rows(container, buttons);
+                    layout_radio_rows(buttons);
                 }
                 _ => {}
             }
@@ -1680,9 +1826,9 @@ fn update_surface_visual(widget: &mut NativeWidget) {
     if let Some(old) = tint.take() {
         old.removeFromSuperview();
     }
-    if let Some(layer) = backing_layer(view) {
-        let _: () = unsafe { msg_send![&*layer, setBackgroundColor: Option::<&AnyObject>::None] };
-    }
+    // The backing layer's color is reset by update_surface_background below,
+    // which both paths reach; CALayer's setter takes a CGColor, so clearing it
+    // with an Obj-C nil object here trips objc2's encoding check.
     let Some(material) = *material else {
         update_surface_background(widget);
         return;
@@ -1832,22 +1978,29 @@ fn update_font(entry: &WidgetEntry) {
     // Composites push the font to their text-bearing halves; a radio
     // group's rows change size with it, so they are re-placed too.
     match &entry.widget {
-        NativeWidget::RadioGroup {
-            container, buttons, ..
-        } => {
+        NativeWidget::RadioGroup { buttons, .. } => {
             let font = system_font(entry.font_size, entry.bold, entry.family);
             for button in buttons {
                 button.setFont(Some(&font));
             }
-            layout_radio_rows(container, buttons);
+            layout_radio_rows(buttons);
             return;
         }
-        NativeWidget::NumberInput { field, .. } => {
+        NativeWidget::NumberInput {
+            container,
+            field,
+            stepper,
+            ..
+        } => {
             field.setFont(Some(&system_font(
                 entry.font_size,
                 entry.bold,
                 entry.family,
             )));
+            // The field's natural bezel height tracks the font; re-center
+            // the halves so the new height takes effect without a frame
+            // change.
+            layout_number_halves(container, field, stepper);
             return;
         }
         _ => {}
@@ -1874,6 +2027,31 @@ fn ns_rect(frame: Rect) -> NSRect {
 
 /// A minimal main menu: one App menu containing Quit (Cmd+Q). Quit routes
 /// through `aluQuit:` so the core stays in charge of shutdown.
+#[allow(deprecated)]
+fn configure_file_panel(panel: &NSSavePanel, options: &FileDialogOptions) {
+    if !options.title.is_empty() {
+        panel.setTitle(Some(&NSString::from_str(&options.title)));
+    }
+    if !options.allowed_extensions.is_empty() {
+        let extensions: Vec<Retained<NSString>> = options
+            .allowed_extensions
+            .iter()
+            .map(|extension| NSString::from_str(extension.trim_start_matches('.')))
+            .collect();
+        panel.setAllowedFileTypes(Some(&NSArray::from_retained_slice(&extensions)));
+    }
+}
+
+fn modal_panel_path(panel: &NSSavePanel) -> Option<PathBuf> {
+    if panel.runModal() != NSModalResponseOK {
+        return None;
+    }
+    panel
+        .URL()
+        .and_then(|url| url.path())
+        .map(|path| PathBuf::from(path.to_string()))
+}
+
 fn install_main_menu(mtm: MainThreadMarker, app: &NSApplication, delegate: &AluDelegate) {
     let menubar = NSMenu::new(mtm);
     let app_item = NSMenuItem::new(mtm);
@@ -1902,6 +2080,85 @@ fn install_main_menu(mtm: MainThreadMarker, app: &NSApplication, delegate: &AluD
 // ---------------------------------------------------------------------------
 // Objective-C classes
 // ---------------------------------------------------------------------------
+
+define_class!(
+    #[unsafe(super = NSTextFieldCell)]
+    #[thread_kind = MainThreadOnly]
+    #[name = "AluminiumCenteredTextFieldCell"]
+    struct CenteredTextFieldCell;
+
+    unsafe impl NSObjectProtocol for CenteredTextFieldCell {}
+
+    impl CenteredTextFieldCell {
+        #[unsafe(method(drawingRectForBounds:))]
+        fn drawing_rect_for_bounds(&self, bounds: NSRect) -> NSRect {
+            let mut drawing: NSRect = unsafe { msg_send![super(self), drawingRectForBounds: bounds] };
+            let natural: NSSize = unsafe { msg_send![super(self), cellSizeForBounds: bounds] };
+            let slack = drawing.size.height - natural.height;
+            if slack > 0.0 {
+                drawing.origin.y += (slack / 2.0).round();
+                drawing.size.height -= slack;
+            }
+            drawing
+        }
+    }
+);
+
+impl CenteredTextFieldCell {
+    fn new(mtm: MainThreadMarker) -> Retained<Self> {
+        unsafe { msg_send![Self::alloc(mtm), initTextCell: ns_string!("")] }
+    }
+}
+
+define_class!(
+    #[unsafe(super = NSSecureTextFieldCell)]
+    #[thread_kind = MainThreadOnly]
+    #[name = "AluminiumCenteredSecureTextFieldCell"]
+    struct CenteredSecureTextFieldCell;
+
+    unsafe impl NSObjectProtocol for CenteredSecureTextFieldCell {}
+
+    impl CenteredSecureTextFieldCell {
+        #[unsafe(method(drawingRectForBounds:))]
+        fn drawing_rect_for_bounds(&self, bounds: NSRect) -> NSRect {
+            let mut drawing: NSRect = unsafe { msg_send![super(self), drawingRectForBounds: bounds] };
+            let natural: NSSize = unsafe { msg_send![super(self), cellSizeForBounds: bounds] };
+            let slack = drawing.size.height - natural.height;
+            if slack > 0.0 {
+                drawing.origin.y += (slack / 2.0).round();
+                drawing.size.height -= slack;
+            }
+            drawing
+        }
+    }
+);
+
+impl CenteredSecureTextFieldCell {
+    fn new(mtm: MainThreadMarker) -> Retained<Self> {
+        unsafe { msg_send![Self::alloc(mtm), initTextCell: ns_string!("")] }
+    }
+}
+
+fn configure_single_line_field(field: &NSTextField) {
+    field.setBezeled(true);
+    field.setDrawsBackground(true);
+    field.setEditable(true);
+    field.setSelectable(true);
+    field.setUsesSingleLineMode(true);
+    field.setLineBreakMode(NSLineBreakMode::ByClipping);
+}
+
+fn install_centered_text_cell(field: &NSTextField, mtm: MainThreadMarker) {
+    let cell = CenteredTextFieldCell::new(mtm);
+    field.setCell(Some(&cell));
+    configure_single_line_field(field);
+}
+
+fn install_centered_secure_text_cell(field: &NSSecureTextField, mtm: MainThreadMarker) {
+    let cell = CenteredSecureTextFieldCell::new(mtm);
+    field.setCell(Some(&cell));
+    configure_single_line_field(field);
+}
 
 struct FlippedViewIvars {
     root: RefCell<Option<(Weak<Shared>, WindowId)>>,

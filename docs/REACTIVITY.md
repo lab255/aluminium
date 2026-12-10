@@ -9,7 +9,9 @@ under the hood.
 
 The one distinction to internalize early: a signal read inside a **dynamic
 prop closure** patches a single native widget in place, while a read inside a
-**`Dyn` builder** tears down and rebuilds a whole subtree. Where you read
+**`Dyn` builder** re-runs the whole builder and *reconciles* its subtree —
+the reactive state inside it is rebuilt from scratch, and native widgets are
+reused wherever the new structure still matches the old one. Where you read
 decides which happens. This doc covers the primitives first, then that
 distinction, then the rules that keep updates loop-free.
 
@@ -263,11 +265,41 @@ Note that these props take **closures, never plain values** — `.enabled(true)`
 does not compile in Rust. Static text goes in the constructor
 (`Text::new("…")`, `Button::new("…")`).
 
-**2. `Dyn` views — tear down and rebuild.** The builder re-runs when a signal
-read *in its body* changes; the previous subtree — native widgets, effects,
-signals created inside it — is disposed via its scope and built anew.
+**2. `Dyn` views — rebuild and reconcile.** The builder re-runs when a
+signal read *in its body* changes. The previous subtree's *reactive* state —
+effects, signals, `on_cleanup`s created inside the builder — is disposed via
+its scope and built anew, exactly as if the subtree had been unmounted. The
+*native* side is cheaper: the runtime diffs the freshly built views against
+the existing widget tree **positionally** and reuses whatever still matches.
 
-Which of the two fires is decided purely by **where the read happens**:
+The reuse rule, precisely: child *i* of the new build is patched onto child
+*i* of the old tree when (a) both are the same element kind (`Text` onto
+`Text`, `Row` onto `Row`, a nested `Dyn` onto a nested `Dyn`, …) and (b) the
+new element supplies every prop the old node has ever applied — a
+conditional prop that disappeared this build (say a `.bold()` behind an
+`if`) disqualifies the node, because reuse would freeze the stale value. A
+patched node keeps its native widget and layout node; its style is re-set
+only if changed, each prop goes through an equality cutoff (identical values
+emit nothing), event handlers are rebound to the new closures, its dynamic
+props get fresh effects, and its children reconcile recursively. Nested
+`Dyn`s reuse their host and reconcile on their next run, so reuse cascades.
+At the **first mismatch**, the old children from that position on are
+destroyed and the rest of the new build mounts fresh — the guarantee is a
+*prefix* guarantee, not a diff of arbitrary edits.
+
+Two consequences worth internalizing:
+
+* A `Dyn` re-fire that produces an identical structure costs **nothing**:
+  no mutations reach the backend, no text is re-measured, no layout runs.
+* Reuse preserves *widget* identity, not *state* identity. Signals created
+  inside the builder still die on every rebuild — keep long-lived state
+  outside (see "Scopes and ownership"). Native-local state (an input's
+  caret, focus) survives only because the widget survives; under positional
+  reuse it stays with the *position*, not the row's data. If rows carry
+  native-local state and the list reorders or filters, use `list_keyed`.
+
+Which of the two granularities fires is decided purely by **where the read
+happens**:
 
 ```rust
 let count = signal(0);
@@ -277,8 +309,9 @@ Dyn::new(move || {
     Text::dynamic(move || format!("{}", count.get())).into()
 })
 
-// Rebuilds: the read is in the Dyn builder's own body. The whole subtree
-// (here, one Text widget) is destroyed and recreated on every change.
+// Rebuilds: the read is in the Dyn builder's own body. The builder re-runs
+// on every change — but reconciliation reuses the one Text widget and
+// reduces the update to a single SetProp (or nothing, if the text is equal).
 Dyn::new(move || {
     Text::new(format!("{}", count.get())).into()
 })
@@ -295,8 +328,10 @@ widgets — and dynamic props for everything else.
 ### Keeping rebuilds small
 
 A `Dyn` re-runs whenever any signal it read changes, even if the resulting
-structure would be identical. Hoist a memo above it so it only sees the value
-that actually decides the structure:
+structure would be identical. Reconciliation makes the identical case cheap
+(no mutations, no re-measure), but the builder itself still runs, its inner
+reactive state is still recreated, and its cleanups still fire. Hoist a memo
+above it so it only sees the value that actually decides the structure:
 
 ```rust
 let parity = memo(move || count.get() % 2 == 0);
@@ -341,13 +376,31 @@ List(
 
 * `show(cond, then)`: when `cond()` is false it renders an empty (virtual)
   `Column` placeholder. The subtree is **destroyed, not hidden** — signals
-  created inside it are disposed on hide and recreated fresh on re-show. If
-  you need state to survive, own it outside the `show`.
+  created inside it are disposed on hide and recreated fresh on re-show,
+  and because the placeholder is a different element kind, the native
+  widgets are rebuilt on every flip too. If you need state to survive, own
+  it outside the `show`.
 * `list(items, render)`: one view per item, stacked in a `Column`. It is
-  **not keyed**: any change to `items()` rebuilds the entire list. That's
-  fine at the scale of native form UIs; for a large list, wrap it in a
-  `Scroll` and keep per-row work cheap. Note the argument-order difference:
-  Rust `render` is `(usize, &T)`, TypeScript is `(item, index)`.
+  **positionally reconciled**: when `items()` changes, row `i`'s new view
+  patches row `i`'s old widgets under the reuse rule above. Filtering a
+  list down to a subset therefore destroys only the rows past the new
+  length and creates nothing; a keystroke that filters 300 visually
+  identical rows emits a handful of `SetProp`s instead of 300 destroys and
+  300 creates. Rows are *not* tracked by identity: inserting at the head
+  shifts every row's content down by one patch. Note the argument-order
+  difference: Rust `render` is `(usize, &T)`, TypeScript is
+  `(item, index)`.
+* `list_keyed(items, key, render)` (Rust only for now): like `list`, but
+  each row is tracked by `key(item)` — a stable, per-item-unique value.
+  Across re-runs a row whose key survives keeps its widgets (and their
+  native-local state: input text, focus) through filters, insertions,
+  removals, and reorders; a pure reorder emits only `SetFrame`s. Reordering
+  is expressed entirely through layout — the protocol has no move/reorder
+  mutation and doesn't need one, since frames determine visual order.
+  Limits: duplicate keys pair up in order (surplus rows mount fresh) but
+  defeat identity tracking; and when an *outer* `Dyn` rebuilds around a
+  keyed list, the key memory lives in the rebuilt closure and is lost, so
+  that one rebuild degrades to the positional pass before keying resumes.
 
 `Dyn` itself takes no style methods except `container_style(Style)` and
 `grow()` (which sets both `flex_grow = 1.0` and `align_self: Stretch` on the

@@ -595,6 +595,8 @@ impl Win32Measurer {
 
     /// Cached (font, line height) for a text style, at the 96-dpi reference.
     fn font(&self, style: &TextStyle) -> (HFONT, f32) {
+        // TODO: select a tabular-figure face for MonoDigits. Omitting family
+        // from this cache/path deliberately falls back to the System face.
         let cache_key = (style.size.to_bits(), style.bold);
         if let Some(entry) = self.fonts.borrow().get(&cache_key) {
             return *entry;
@@ -740,6 +742,7 @@ fn pump(shared: &Rc<Shared>) {
 // ---------------------------------------------------------------------------
 
 fn apply_batch(shared: &Rc<Shared>, batch: Vec<Mutation>) -> Result<(), AluError> {
+    let mut cancelled_dialogs = Vec::new();
     for mutation in batch {
         match mutation {
             Mutation::CreateWindow {
@@ -811,7 +814,15 @@ fn apply_batch(shared: &Rc<Shared>, batch: Vec<Mutation>) -> Result<(), AluError
             Mutation::StopTimer { id } => {
                 stop_win_timer(shared, id);
             }
+            Mutation::ShowFileDialog { id, .. } => {
+                // TODO: implement IFileOpenDialog/IFileSaveDialog and queue
+                // FileDialogCompleted through the normal event pump.
+                cancelled_dialogs.push(id);
+            }
         }
+    }
+    for id in cancelled_dialogs {
+        dispatch_event(shared, Event::FileDialogCompleted { id, path: None });
     }
     Ok(())
 }
@@ -1492,6 +1503,30 @@ fn apply_prop(shared: &Rc<Shared>, id: WidgetId, prop: Prop) {
                 }
             }
         }
+        Prop::Symbol(_) => {
+            // TODO: render a native symbolic-image source on Win32.
+            if kind == K::Image {
+                let changed = match shared
+                    .state
+                    .borrow_mut()
+                    .widgets
+                    .get_mut(&id.0)
+                    .and_then(|w| w.image.as_mut())
+                {
+                    Some(img) if !img.source.is_empty() => {
+                        img.source.clear();
+                        true
+                    }
+                    _ => false,
+                };
+                if changed {
+                    refresh_image(shared, id, true);
+                }
+            }
+        }
+        Prop::ImageTint(_) => {
+            // TODO: apply when Win32 gains a symbolic-image source.
+        }
         Prop::Fit(fit) => {
             if kind == K::Image {
                 let changed = match shared
@@ -1615,7 +1650,8 @@ fn apply_prop(shared: &Rc<Shared>, id: WidgetId, prop: Prop) {
             // GDI fallback is rectangular and has no native material blur.
         }
         Prop::FontFamily(_) => {
-            // Best-effort mono selection is not implemented on Win32 yet.
+            // TODO: implement MonoDigits; all families currently fall back
+            // to the System face on Win32.
         }
         Prop::Clickable(_) | Prop::Hoverable(_) => {
             // Capability hints are consumed by AppKit; explicit no-op keeps

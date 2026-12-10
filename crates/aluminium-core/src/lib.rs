@@ -35,9 +35,9 @@ pub use app::{App, Window, TRANSPARENT_TITLEBAR_INSET};
 pub use backend::Backend;
 pub use error::AluError;
 pub use protocol::{
-    Appearance, Event, FontFamily, HeuristicMeasurer, ImageFit, Material, Mutation, NativeParent,
-    Prop, Rect, Rgba, Size, TextAlign, TextMeasurer, TextStyle, WidgetId, WidgetKind,
-    WindowAppearance, WindowBackground, WindowId,
+    Appearance, Event, FileDialogKind, FileDialogOptions, FontFamily, HeuristicMeasurer, ImageFit,
+    Material, Mutation, NativeParent, Prop, Rect, Rgba, Size, TextAlign, TextMeasurer, TextStyle,
+    WidgetId, WidgetKind, WindowAppearance, WindowBackground, WindowId,
 };
 pub use reactive::{batch, effect, memo, on_cleanup, signal, untrack, Memo, Signal};
 pub use responsive::{use_breakpoint, use_window_size, Breakpoint};
@@ -45,9 +45,9 @@ pub use runtime::UiCore;
 pub use style::{Align, Dim, Edges, Justify, Style};
 pub use timer::{interval, IntervalHandle};
 pub use view::{
-    list, show, Button, Checkbox, Column, Divider, Dyn, Image, NumberInput, ProgressBar,
-    RadioGroup, Row, Scroll, SecureInput, Select, Slider, Spacer, Surface, Switch, Text, TextArea,
-    TextInput, View,
+    list, list_keyed, show, Button, Checkbox, Column, Divider, Dyn, Image, NumberInput,
+    ProgressBar, RadioGroup, Row, Scroll, SecureInput, Select, Slider, Spacer, Surface, Switch,
+    Text, TextArea, TextInput, View,
 };
 
 /// Reactively read the effective light/dark appearance of the current window.
@@ -75,6 +75,25 @@ pub fn set_window_appearance(appearance: WindowAppearance) {
     runtime::set_current_window_appearance(appearance);
 }
 
+/// Present a native single-file open panel and receive its result on the UI
+/// thread. Must be called while building a window or handling one of its
+/// events; event handlers are the normal use.
+pub fn open_file_dialog(
+    options: FileDialogOptions,
+    on_complete: impl FnOnce(Option<std::path::PathBuf>) + 'static,
+) {
+    runtime::request_file_dialog(FileDialogKind::Open, options, on_complete);
+}
+
+/// Present a native save panel and receive its result on the UI thread. Must
+/// be called while building a window or handling one of its events.
+pub fn save_file_dialog(
+    options: FileDialogOptions,
+    on_complete: impl FnOnce(Option<std::path::PathBuf>) + 'static,
+) {
+    runtime::request_file_dialog(FileDialogKind::Save, options, on_complete);
+}
+
 /// Everything an app typically needs.
 pub mod prelude {
     pub use crate::app::{App, Window};
@@ -83,12 +102,13 @@ pub mod prelude {
     pub use crate::responsive::{use_breakpoint, use_window_size, Breakpoint};
     pub use crate::style::{Align, Dim, Edges, Justify, Style};
     pub use crate::view::{
-        list, show, Button, Checkbox, Column, Divider, Dyn, Image, NumberInput, ProgressBar,
-        RadioGroup, Row, Scroll, SecureInput, Select, Slider, Spacer, Surface, Switch, Text,
-        TextArea, TextInput, View,
+        list, list_keyed, show, Button, Checkbox, Column, Divider, Dyn, Image, NumberInput,
+        ProgressBar, RadioGroup, Row, Scroll, SecureInput, Select, Slider, Spacer, Surface, Switch,
+        Text, TextArea, TextInput, View,
     };
     pub use crate::{
-        interval, set_window_appearance, use_appearance, use_appearance_setter, Appearance,
-        FontFamily, Material, WindowAppearance, WindowBackground, TRANSPARENT_TITLEBAR_INSET,
+        interval, open_file_dialog, save_file_dialog, set_window_appearance, use_appearance,
+        use_appearance_setter, Appearance, FileDialogOptions, FontFamily, Material,
+        WindowAppearance, WindowBackground, TRANSPARENT_TITLEBAR_INSET,
     };
 }

@@ -26,6 +26,7 @@ pub(crate) enum ViewNode {
     // travel by value through `children` vectors while being assembled.
     Element(Box<Element>),
     Dyn(DynView),
+    Keyed(KeyedView),
 }
 
 /// Layout-only or native element kinds. `Column`, `Row`, and `Spacer` are
@@ -53,7 +54,10 @@ pub(crate) enum ElementKind {
     SecureInput,
 }
 
-type PropFn = Box<dyn Fn() -> Prop>;
+// `Rc`, not `Box`: the runtime's reconciler clones each closure into its
+// reactive effect while keeping the original, so a node whose prop shape
+// turns out not to match can still be remounted from the same `Element`.
+type PropFn = Rc<dyn Fn() -> Prop>;
 
 #[derive(Default)]
 pub(crate) struct Handlers {
@@ -83,6 +87,10 @@ pub(crate) struct Element {
     pub dyn_props: Vec<PropFn>,
     pub handlers: Handlers,
     pub children: Vec<View>,
+    /// Measure with bold metrics even when the rendered weight is regular.
+    pub reserve_bold: bool,
+    /// Minimum number of text lines reserved by measurement.
+    pub min_lines: usize,
 }
 
 impl Element {
@@ -94,6 +102,8 @@ impl Element {
             dyn_props: Vec::new(),
             handlers: Handlers::default(),
             children: Vec::new(),
+            reserve_bold: false,
+            min_lines: 0,
         }
     }
 }
@@ -102,6 +112,19 @@ pub(crate) struct DynView {
     pub builder: Rc<dyn Fn() -> View>,
     /// Style of the virtual container that hosts the rebuilt subtree.
     pub style: Style,
+}
+
+pub(crate) struct KeyedView {
+    pub driver: Rc<std::cell::RefCell<dyn KeyedDriver>>,
+}
+
+/// Runtime-facing face of a keyed list ([`list_keyed`]). Each call re-reads
+/// the item source (tracking it for the hosting effect) and returns, per new
+/// slot, the previous run's child index that carried the same key (if any)
+/// alongside the freshly rendered view. The driver owns the key memory, so
+/// key types never cross into the untyped runtime.
+pub(crate) trait KeyedDriver {
+    fn plan(&mut self) -> Vec<(Option<usize>, View)>;
 }
 
 /// Generates the shared layout-style builder methods.
@@ -282,7 +305,7 @@ impl Surface {
     pub fn background_dynamic(mut self, f: impl Fn() -> Rgba + 'static) -> Self {
         self.el
             .dyn_props
-            .push(Box::new(move || Prop::Background(f())));
+            .push(Rc::new(move || Prop::Background(f())));
         self
     }
     pub fn border_color(mut self, v: Rgba) -> Self {
@@ -379,7 +402,7 @@ impl Text {
     /// Text that re-renders when the signals read inside `f` change.
     pub fn dynamic(f: impl Fn() -> String + 'static) -> Self {
         let mut el = Element::new(ElementKind::Label);
-        el.dyn_props.push(Box::new(move || Prop::Text(f())));
+        el.dyn_props.push(Rc::new(move || Prop::Text(f())));
         Self { el }
     }
 
@@ -393,6 +416,16 @@ impl Text {
         self.el.props.push(Prop::Bold(true));
         self
     }
+    /// Reserve the bold text footprint while leaving rendered weight reactive.
+    pub fn reserve_bold(mut self) -> Self {
+        self.el.reserve_bold = true;
+        self
+    }
+    /// Reserve at least `lines` line boxes in the measured height.
+    pub fn min_lines(mut self, lines: usize) -> Self {
+        self.el.min_lines = lines;
+        self
+    }
     pub fn color(mut self, color: Rgba) -> Self {
         self.el.style.text_color = Some(color);
         self.el.props.push(Prop::TextColor(Some(color)));
@@ -401,17 +434,15 @@ impl Text {
     pub fn dynamic_color(mut self, f: impl Fn() -> Rgba + 'static) -> Self {
         self.el
             .dyn_props
-            .push(Box::new(move || Prop::TextColor(Some(f()))));
+            .push(Rc::new(move || Prop::TextColor(Some(f()))));
         self
     }
     pub fn dynamic_font_size(mut self, f: impl Fn() -> f32 + 'static) -> Self {
-        self.el
-            .dyn_props
-            .push(Box::new(move || Prop::FontSize(f())));
+        self.el.dyn_props.push(Rc::new(move || Prop::FontSize(f())));
         self
     }
     pub fn dynamic_bold(mut self, f: impl Fn() -> bool + 'static) -> Self {
-        self.el.dyn_props.push(Box::new(move || Prop::Bold(f())));
+        self.el.dyn_props.push(Rc::new(move || Prop::Bold(f())));
         self
     }
     pub fn font_family(mut self, v: FontFamily) -> Self {
@@ -463,7 +494,7 @@ impl Button {
     /// A button whose label re-renders reactively.
     pub fn dynamic(f: impl Fn() -> String + 'static) -> Self {
         let mut el = Element::new(ElementKind::Button);
-        el.dyn_props.push(Box::new(move || Prop::Text(f())));
+        el.dyn_props.push(Rc::new(move || Prop::Text(f())));
         Self { el }
     }
 
@@ -473,7 +504,7 @@ impl Button {
     }
     /// Reactively enable/disable.
     pub fn enabled(mut self, f: impl Fn() -> bool + 'static) -> Self {
-        self.el.dyn_props.push(Box::new(move || Prop::Enabled(f())));
+        self.el.dyn_props.push(Rc::new(move || Prop::Enabled(f())));
         self
     }
     pub fn font_size(mut self, size: f32) -> Self {
@@ -505,9 +536,7 @@ impl TextInput {
     /// and edits write back to it. Composes with `on_input` in either call
     /// order — the write-back runs first, then the user handler.
     pub fn bind(mut self, s: Signal<String>) -> Self {
-        self.el
-            .dyn_props
-            .push(Box::new(move || Prop::Text(s.get())));
+        self.el.dyn_props.push(Rc::new(move || Prop::Text(s.get())));
         // Normal set: other subscribers (labels, memos) must update. The
         // echo back into this widget is suppressed by the core's
         // controlled-input rule, so the caret is safe.
@@ -517,7 +546,7 @@ impl TextInput {
 
     /// Reactive value (one-way; pair with `on_input` for custom handling).
     pub fn text(mut self, f: impl Fn() -> String + 'static) -> Self {
-        self.el.dyn_props.push(Box::new(move || Prop::Text(f())));
+        self.el.dyn_props.push(Rc::new(move || Prop::Text(f())));
         self
     }
     pub fn placeholder(mut self, text: impl Into<String>) -> Self {
@@ -535,7 +564,7 @@ impl TextInput {
         self
     }
     pub fn enabled(mut self, f: impl Fn() -> bool + 'static) -> Self {
-        self.el.dyn_props.push(Box::new(move || Prop::Enabled(f())));
+        self.el.dyn_props.push(Rc::new(move || Prop::Enabled(f())));
         self
     }
     pub fn font_size(mut self, size: f32) -> Self {
@@ -562,14 +591,12 @@ impl SecureInput {
         }
     }
     pub fn bind(mut self, s: Signal<String>) -> Self {
-        self.el
-            .dyn_props
-            .push(Box::new(move || Prop::Text(s.get())));
+        self.el.dyn_props.push(Rc::new(move || Prop::Text(s.get())));
         self.el.handlers.input_writeback = Some(Rc::new(move |v| s.set(v)));
         self
     }
     pub fn text(mut self, f: impl Fn() -> String + 'static) -> Self {
-        self.el.dyn_props.push(Box::new(move || Prop::Text(f())));
+        self.el.dyn_props.push(Rc::new(move || Prop::Text(f())));
         self
     }
     pub fn placeholder(mut self, v: impl Into<String>) -> Self {
@@ -585,7 +612,7 @@ impl SecureInput {
         self
     }
     pub fn enabled(mut self, f: impl Fn() -> bool + 'static) -> Self {
-        self.el.dyn_props.push(Box::new(move || Prop::Enabled(f())));
+        self.el.dyn_props.push(Rc::new(move || Prop::Enabled(f())));
         self
     }
     pub fn font_size(mut self, v: f32) -> Self {
@@ -622,13 +649,13 @@ impl Checkbox {
     pub fn bind(mut self, s: Signal<bool>) -> Self {
         self.el
             .dyn_props
-            .push(Box::new(move || Prop::Checked(s.get())));
+            .push(Rc::new(move || Prop::Checked(s.get())));
         self.el.handlers.toggle_writeback = Some(Rc::new(move |v: bool| s.set(v)));
         self
     }
 
     pub fn checked(mut self, f: impl Fn() -> bool + 'static) -> Self {
-        self.el.dyn_props.push(Box::new(move || Prop::Checked(f())));
+        self.el.dyn_props.push(Rc::new(move || Prop::Checked(f())));
         self
     }
     pub fn on_toggle(mut self, f: impl Fn(bool) + 'static) -> Self {
@@ -637,7 +664,7 @@ impl Checkbox {
     }
     /// Reactively enable/disable.
     pub fn enabled(mut self, f: impl Fn() -> bool + 'static) -> Self {
-        self.el.dyn_props.push(Box::new(move || Prop::Enabled(f())));
+        self.el.dyn_props.push(Rc::new(move || Prop::Enabled(f())));
         self
     }
     pub fn font_size(mut self, size: f32) -> Self {
@@ -669,13 +696,13 @@ impl Slider {
     pub fn bind(mut self, s: Signal<f64>) -> Self {
         self.el
             .dyn_props
-            .push(Box::new(move || Prop::Value(s.get())));
+            .push(Rc::new(move || Prop::Value(s.get())));
         self.el.handlers.change_writeback = Some(Rc::new(move |v: f64| s.set(v)));
         self
     }
 
     pub fn value(mut self, f: impl Fn() -> f64 + 'static) -> Self {
-        self.el.dyn_props.push(Box::new(move || Prop::Value(f())));
+        self.el.dyn_props.push(Rc::new(move || Prop::Value(f())));
         self
     }
     pub fn on_change(mut self, f: impl Fn(f64) + 'static) -> Self {
@@ -684,7 +711,7 @@ impl Slider {
     }
     /// Reactively enable/disable.
     pub fn enabled(mut self, f: impl Fn() -> bool + 'static) -> Self {
-        self.el.dyn_props.push(Box::new(move || Prop::Enabled(f())));
+        self.el.dyn_props.push(Rc::new(move || Prop::Enabled(f())));
         self
     }
     fn el_mut(&mut self) -> &mut Element {
@@ -711,9 +738,7 @@ impl TextArea {
     /// and edits write back to it. Composes with `on_input` in either call
     /// order — the write-back runs first, then the user handler.
     pub fn bind(mut self, s: Signal<String>) -> Self {
-        self.el
-            .dyn_props
-            .push(Box::new(move || Prop::Text(s.get())));
+        self.el.dyn_props.push(Rc::new(move || Prop::Text(s.get())));
         // The echo back into this widget is suppressed by the core's
         // controlled-input rule, so the caret is safe.
         self.el.handlers.input_writeback = Some(Rc::new(move |text: String| s.set(text)));
@@ -722,7 +747,7 @@ impl TextArea {
 
     /// Reactive value (one-way; pair with `on_input` for custom handling).
     pub fn text(mut self, f: impl Fn() -> String + 'static) -> Self {
-        self.el.dyn_props.push(Box::new(move || Prop::Text(f())));
+        self.el.dyn_props.push(Rc::new(move || Prop::Text(f())));
         self
     }
     /// Called after every user edit with the full new value.
@@ -731,7 +756,7 @@ impl TextArea {
         self
     }
     pub fn enabled(mut self, f: impl Fn() -> bool + 'static) -> Self {
-        self.el.dyn_props.push(Box::new(move || Prop::Enabled(f())));
+        self.el.dyn_props.push(Rc::new(move || Prop::Enabled(f())));
         self
     }
     pub fn font_size(mut self, size: f32) -> Self {
@@ -746,8 +771,9 @@ impl TextArea {
 style_methods!(TextArea);
 into_view!(TextArea);
 
-/// Image loaded from a file path. Images have no intrinsic size in layout —
-/// give them an explicit `width`/`height` (the default is 100×100).
+/// Image loaded from a file path or requested from the platform's symbol
+/// library. Images have no intrinsic size in layout — give them an explicit
+/// `width`/`height` (the default is 100×100).
 pub struct Image {
     el: Element,
 }
@@ -762,8 +788,22 @@ impl Image {
     /// An image whose source path re-renders reactively.
     pub fn dynamic(f: impl Fn() -> String + 'static) -> Self {
         let mut el = Element::new(ElementKind::Image);
-        el.dyn_props.push(Box::new(move || Prop::Source(f())));
+        el.dyn_props.push(Rc::new(move || Prop::Source(f())));
         Self { el }
+    }
+
+    /// An SF Symbol image on Apple platforms. Unsupported backends render an
+    /// empty image while preserving its layout frame.
+    pub fn symbol(name: impl Into<String>) -> Self {
+        let mut el = Element::new(ElementKind::Image);
+        el.props.push(Prop::Symbol(name.into()));
+        Self { el }
+    }
+
+    /// Tint an SF Symbol. Path-backed images ignore this property.
+    pub fn tint(mut self, color: Rgba) -> Self {
+        self.el.props.push(Prop::ImageTint(color));
+        self
     }
 
     /// How the image scales into its frame (default: `Contain`).
@@ -799,7 +839,7 @@ impl ProgressBar {
     }
     /// Reactive progress value, in the bar's range.
     pub fn value(mut self, f: impl Fn() -> f64 + 'static) -> Self {
-        self.el.dyn_props.push(Box::new(move || Prop::Value(f())));
+        self.el.dyn_props.push(Rc::new(move || Prop::Value(f())));
         self
     }
     /// Reactively switch the platform's indeterminate animation on or off.
@@ -807,7 +847,7 @@ impl ProgressBar {
     pub fn indeterminate(mut self, f: impl Fn() -> bool + 'static) -> Self {
         self.el
             .dyn_props
-            .push(Box::new(move || Prop::Indeterminate(f())));
+            .push(Rc::new(move || Prop::Indeterminate(f())));
         self
     }
     fn el_mut(&mut self) -> &mut Element {
@@ -836,7 +876,7 @@ impl Select {
     /// clamps.
     pub fn dynamic(f: impl Fn() -> Vec<String> + 'static) -> Self {
         let mut el = Element::new(ElementKind::Select);
-        el.dyn_props.push(Box::new(move || Prop::Items(f())));
+        el.dyn_props.push(Rc::new(move || Prop::Items(f())));
         Self { el }
     }
 
@@ -846,16 +886,14 @@ impl Select {
     pub fn bind(mut self, s: Signal<usize>) -> Self {
         self.el
             .dyn_props
-            .push(Box::new(move || Prop::Selected(s.get())));
+            .push(Rc::new(move || Prop::Selected(s.get())));
         self.el.handlers.select_writeback = Some(Rc::new(move |i: usize| s.set(i)));
         self
     }
 
     /// Reactive selected index (one-way; pair with `on_select`).
     pub fn selected(mut self, f: impl Fn() -> usize + 'static) -> Self {
-        self.el
-            .dyn_props
-            .push(Box::new(move || Prop::Selected(f())));
+        self.el.dyn_props.push(Rc::new(move || Prop::Selected(f())));
         self
     }
     /// Called when the user picks an option, with its index.
@@ -865,7 +903,7 @@ impl Select {
     }
     /// Reactively enable/disable.
     pub fn enabled(mut self, f: impl Fn() -> bool + 'static) -> Self {
-        self.el.dyn_props.push(Box::new(move || Prop::Enabled(f())));
+        self.el.dyn_props.push(Rc::new(move || Prop::Enabled(f())));
         self
     }
     fn el_mut(&mut self) -> &mut Element {
@@ -893,14 +931,14 @@ impl Switch {
     pub fn bind(mut self, s: Signal<bool>) -> Self {
         self.el
             .dyn_props
-            .push(Box::new(move || Prop::Checked(s.get())));
+            .push(Rc::new(move || Prop::Checked(s.get())));
         self.el.handlers.toggle_writeback = Some(Rc::new(move |v: bool| s.set(v)));
         self
     }
 
     /// Reactive checked state (one-way; pair with `on_toggle`).
     pub fn checked(mut self, f: impl Fn() -> bool + 'static) -> Self {
-        self.el.dyn_props.push(Box::new(move || Prop::Checked(f())));
+        self.el.dyn_props.push(Rc::new(move || Prop::Checked(f())));
         self
     }
     /// Called when the user flips the switch, with the new state.
@@ -910,7 +948,7 @@ impl Switch {
     }
     /// Reactively enable/disable.
     pub fn enabled(mut self, f: impl Fn() -> bool + 'static) -> Self {
-        self.el.dyn_props.push(Box::new(move || Prop::Enabled(f())));
+        self.el.dyn_props.push(Rc::new(move || Prop::Enabled(f())));
         self
     }
     fn el_mut(&mut self) -> &mut Element {
@@ -940,7 +978,7 @@ impl RadioGroup {
     /// clamps.
     pub fn dynamic(f: impl Fn() -> Vec<String> + 'static) -> Self {
         let mut el = Element::new(ElementKind::RadioGroup);
-        el.dyn_props.push(Box::new(move || Prop::Items(f())));
+        el.dyn_props.push(Rc::new(move || Prop::Items(f())));
         Self { el }
     }
 
@@ -950,16 +988,14 @@ impl RadioGroup {
     pub fn bind(mut self, s: Signal<usize>) -> Self {
         self.el
             .dyn_props
-            .push(Box::new(move || Prop::Selected(s.get())));
+            .push(Rc::new(move || Prop::Selected(s.get())));
         self.el.handlers.select_writeback = Some(Rc::new(move |i: usize| s.set(i)));
         self
     }
 
     /// Reactive selected index (one-way; pair with `on_select`).
     pub fn selected(mut self, f: impl Fn() -> usize + 'static) -> Self {
-        self.el
-            .dyn_props
-            .push(Box::new(move || Prop::Selected(f())));
+        self.el.dyn_props.push(Rc::new(move || Prop::Selected(f())));
         self
     }
     /// Called when the user picks a radio button, with its index.
@@ -969,7 +1005,7 @@ impl RadioGroup {
     }
     /// Reactively enable/disable the whole group.
     pub fn enabled(mut self, f: impl Fn() -> bool + 'static) -> Self {
-        self.el.dyn_props.push(Box::new(move || Prop::Enabled(f())));
+        self.el.dyn_props.push(Rc::new(move || Prop::Enabled(f())));
         self
     }
     pub fn font_size(mut self, size: f32) -> Self {
@@ -1011,14 +1047,14 @@ impl NumberInput {
     pub fn bind(mut self, s: Signal<f64>) -> Self {
         self.el
             .dyn_props
-            .push(Box::new(move || Prop::Value(s.get())));
+            .push(Rc::new(move || Prop::Value(s.get())));
         self.el.handlers.change_writeback = Some(Rc::new(move |v: f64| s.set(v)));
         self
     }
 
     /// Reactive value (one-way; pair with `on_change`).
     pub fn value(mut self, f: impl Fn() -> f64 + 'static) -> Self {
-        self.el.dyn_props.push(Box::new(move || Prop::Value(f())));
+        self.el.dyn_props.push(Rc::new(move || Prop::Value(f())));
         self
     }
     /// Called when the user commits a new value (arrow click, or a typed
@@ -1029,7 +1065,7 @@ impl NumberInput {
     }
     /// Reactively enable/disable.
     pub fn enabled(mut self, f: impl Fn() -> bool + 'static) -> Self {
-        self.el.dyn_props.push(Box::new(move || Prop::Enabled(f())));
+        self.el.dyn_props.push(Rc::new(move || Prop::Enabled(f())));
         self
     }
     pub fn font_size(mut self, size: f32) -> Self {
@@ -1119,7 +1155,11 @@ pub fn show(cond: impl Fn() -> bool + 'static, then: impl Fn() -> View + 'static
 }
 
 /// Build one view per item of a reactive list. Sugar over [`Dyn`] with a
-/// column container: the whole list re-renders when `items()` changes.
+/// column container: the builder re-runs when `items()` changes and the
+/// runtime reconciles the new rows against the old ones *positionally* —
+/// row `i` keeps its native widgets when its element kinds still match.
+/// Rows are not tracked by identity; for reorder-heavy lists or rows with
+/// native-local state (inputs, focus), use [`list_keyed`].
 pub fn list<T: Clone + 'static>(
     items: impl Fn() -> Vec<T> + 'static,
     render: impl Fn(usize, &T) -> View + 'static,
@@ -1132,4 +1172,76 @@ pub fn list<T: Clone + 'static>(
         col.into()
     })
     .into()
+}
+
+/// One view per item of a reactive list, **keyed**: across re-runs, a row
+/// whose key is unchanged keeps its subtree — native widgets, focus, input
+/// state — through filters, insertions, removals, and reorders. Reordering
+/// is expressed purely through layout (rows receive new frames); no native
+/// re-parenting happens.
+///
+/// `key` must produce a value that is unique per item and stable across
+/// runs. Duplicate keys are tolerated (they pair up in order; surplus rows
+/// mount fresh) but defeat identity tracking — don't rely on them.
+pub fn list_keyed<T, K>(
+    items: impl Fn() -> Vec<T> + 'static,
+    key: impl Fn(&T) -> K + 'static,
+    render: impl Fn(usize, &T) -> View + 'static,
+) -> View
+where
+    T: 'static,
+    K: Eq + std::hash::Hash + Clone + 'static,
+{
+    View {
+        node: ViewNode::Keyed(KeyedView {
+            driver: Rc::new(std::cell::RefCell::new(ListDriver {
+                items,
+                key,
+                render,
+                prev: Vec::new(),
+            })),
+        }),
+    }
+}
+
+/// The [`KeyedDriver`] behind [`list_keyed`]: remembers the previous run's
+/// keys and maps each new item to the old position holding the same key.
+struct ListDriver<K, I, KF, R> {
+    items: I,
+    key: KF,
+    render: R,
+    prev: Vec<K>,
+}
+
+impl<T, K, I, KF, R> KeyedDriver for ListDriver<K, I, KF, R>
+where
+    K: Eq + std::hash::Hash + Clone,
+    I: Fn() -> Vec<T>,
+    KF: Fn(&T) -> K,
+    R: Fn(usize, &T) -> View,
+{
+    fn plan(&mut self) -> Vec<(Option<usize>, View)> {
+        let items = (self.items)(); // tracked read: re-fires the host effect
+        let keys: Vec<K> = items.iter().map(|item| (self.key)(item)).collect();
+        let plan = {
+            // First unclaimed previous position per key; duplicates pair up
+            // in order and any surplus mounts fresh.
+            let mut pool: std::collections::HashMap<&K, std::collections::VecDeque<usize>> =
+                std::collections::HashMap::new();
+            for (i, k) in self.prev.iter().enumerate() {
+                pool.entry(k).or_default().push_back(i);
+            }
+            items
+                .iter()
+                .zip(&keys)
+                .enumerate()
+                .map(|(i, (item, k))| {
+                    let from = pool.get_mut(k).and_then(|q| q.pop_front());
+                    (from, (self.render)(i, item))
+                })
+                .collect()
+        };
+        self.prev = keys;
+        plan
+    }
 }

@@ -13,12 +13,13 @@ use crate::app::App;
 use crate::backend::Backend;
 use crate::error::AluError;
 use crate::protocol::{
-    Appearance, Event, FontFamily, HeuristicMeasurer, ImageFit, Material, Mutation, NativeParent,
-    Prop, Rect, Rgba, TextAlign, WidgetId, WidgetKind, WindowAppearance, WindowBackground,
-    WindowId,
+    Appearance, Event, FileDialogKind, FileDialogOptions, FontFamily, HeuristicMeasurer, ImageFit,
+    Material, Mutation, NativeParent, Prop, Rect, Rgba, TextAlign, WidgetId, WidgetKind,
+    WindowAppearance, WindowBackground, WindowId,
 };
 use crate::runtime::UiCore;
 use std::collections::HashMap;
+use std::path::PathBuf;
 
 /// In-memory stand-in for a native widget.
 #[derive(Debug)]
@@ -40,6 +41,8 @@ pub struct FakeWidget {
     pub align: TextAlign,
     pub scroll_content: Option<(f32, f32)>,
     pub source: String,
+    pub symbol: Option<String>,
+    pub image_tint: Option<Rgba>,
     pub fit: ImageFit,
     pub indeterminate: bool,
     pub items: Vec<String>,
@@ -53,6 +56,13 @@ pub struct FakeWidget {
     pub font_family: FontFamily,
     /// Creation order, for stable iteration in assertions.
     pub order: u64,
+}
+
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub struct PendingFileDialog {
+    pub window: WindowId,
+    pub kind: FileDialogKind,
+    pub options: FileDialogOptions,
 }
 
 #[derive(Debug)]
@@ -76,6 +86,7 @@ pub struct HeadlessUi {
     order: u64,
     quit: bool,
     timers: HashMap<u64, (u64, u64)>,
+    pub file_dialogs: HashMap<u64, PendingFileDialog>,
     system_appearance: Appearance,
 }
 
@@ -90,6 +101,7 @@ impl HeadlessUi {
             order: 0,
             quit: false,
             timers: HashMap::new(),
+            file_dialogs: HashMap::new(),
             system_appearance: Appearance::Light,
         };
         let batch = ui.core.init();
@@ -191,6 +203,8 @@ impl HeadlessUi {
                         align: TextAlign::Start,
                         scroll_content: None,
                         source: String::new(),
+                        symbol: None,
+                        image_tint: None,
                         fit: ImageFit::Contain,
                         indeterminate: false,
                         items: Vec::new(),
@@ -278,6 +292,21 @@ impl HeadlessUi {
                 Mutation::StopTimer { id } => {
                     self.timers.remove(&id);
                 }
+                Mutation::ShowFileDialog {
+                    id,
+                    window,
+                    kind,
+                    options,
+                } => {
+                    self.file_dialogs.insert(
+                        id,
+                        PendingFileDialog {
+                            window,
+                            kind,
+                            options,
+                        },
+                    );
+                }
             }
         }
         // Contract: every Create is followed by a SetFrame in the same batch.
@@ -302,6 +331,14 @@ impl HeadlessUi {
     fn event(&mut self, event: Event) {
         let batch = self.core.handle_event(event);
         self.apply(batch);
+    }
+
+    /// Complete a pending native file-dialog request in a headless test.
+    pub fn complete_file_dialog(&mut self, id: u64, path: Option<PathBuf>) {
+        self.file_dialogs
+            .remove(&id)
+            .unwrap_or_else(|| panic!("unknown file dialog {id}"));
+        self.event(Event::FileDialogCompleted { id, path });
     }
 
     // ---- queries -------------------------------------------------------
@@ -543,7 +580,15 @@ fn apply_prop(w: &mut FakeWidget, prop: Prop) {
         Prop::TextColor(_) => {}
         Prop::Wrap(wr) => w.wrap = wr,
         Prop::Align(a) => w.align = a,
-        Prop::Source(s) => w.source = s,
+        Prop::Source(s) => {
+            w.source = s;
+            w.symbol = None;
+        }
+        Prop::Symbol(s) => {
+            w.source.clear();
+            w.symbol = Some(s);
+        }
+        Prop::ImageTint(color) => w.image_tint = Some(color),
         Prop::Fit(f) => w.fit = f,
         Prop::Indeterminate(i) => w.indeterminate = i,
         // Reference implementation of the Select/RadioGroup clamping
@@ -586,6 +631,7 @@ impl Backend for HeadlessBackend {
             order: 0,
             quit: false,
             timers: HashMap::new(),
+            file_dialogs: HashMap::new(),
             system_appearance: Appearance::Light,
         };
         ui.apply(batch);

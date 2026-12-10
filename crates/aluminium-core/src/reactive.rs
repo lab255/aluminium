@@ -18,7 +18,7 @@
 use slotmap::{new_key_type, SlotMap};
 use std::any::Any;
 use std::cell::RefCell;
-use std::collections::VecDeque;
+use std::collections::BTreeMap;
 use std::fmt;
 use std::marker::PhantomData;
 use std::rc::Rc;
@@ -35,18 +35,30 @@ pub struct Scope(pub(crate) ScopeKey);
 
 struct SignalState {
     value: Rc<RefCell<dyn Any>>,
-    /// Effects that read this signal during their last run.
+    /// Effects that read this signal during their last run. Unordered: an
+    /// unsubscribe is a `swap_remove`, with each entry's position mirrored by
+    /// the owning effect's `deps` back-index.
     subscribers: Vec<EffectKey>,
+    /// The last (effect, run generation) that tracked this signal, so the
+    /// common repeat-read within one run dedups in O(1) instead of a linear
+    /// `contains` scan over `subscribers`.
+    last_tracked: Option<(EffectKey, u64)>,
 }
 
 struct EffectState {
     f: Rc<RefCell<dyn FnMut()>>,
-    /// Signals read during the last run (for unsubscribe-before-rerun).
-    deps: Vec<SignalKey>,
+    /// Signals read during the last run (for unsubscribe-before-rerun), each
+    /// paired with this effect's index in that signal's `subscribers`.
+    deps: Vec<(SignalKey, usize)>,
     alive: bool,
+    /// Present in the `pending` queue (avoids a linear `contains` there).
+    queued: bool,
     /// Monotonic creation index; the flush queue runs in this order so that
     /// parents (created earlier) run before children they may destroy.
     order: u64,
+    /// Bumped at the start of every run; pairs with
+    /// [`SignalState::last_tracked`] so stale stamps never dedup a re-read.
+    generation: u64,
 }
 
 #[derive(Default)]
@@ -73,8 +85,9 @@ struct Runtime {
     observer: Option<EffectKey>,
     /// Scope that newly created signals/effects are owned by.
     current_scope: Option<ScopeKey>,
-    /// Effects scheduled to re-run.
-    pending: VecDeque<EffectKey>,
+    /// Effects scheduled to re-run, keyed on creation order so the flush pops
+    /// the earliest-created pending effect in O(log n).
+    pending: BTreeMap<u64, EffectKey>,
     /// Depth of nested writes/batches; flush happens when it returns to zero.
     batch_depth: u32,
     flushing: bool,
@@ -122,6 +135,7 @@ pub fn signal<T: 'static>(value: T) -> Signal<T> {
         let key = rt.signals.insert(SignalState {
             value: Rc::new(RefCell::new(value)),
             subscribers: Vec::new(),
+            last_tracked: None,
         });
         if let Some(scope) = rt.current_scope {
             if let Some(state) = rt.scopes.get_mut(scope) {
@@ -283,7 +297,9 @@ pub fn effect(f: impl FnMut() + 'static) {
             f: Rc::new(RefCell::new(f)),
             deps: Vec::new(),
             alive: true,
+            queued: false,
             order,
+            generation: 0,
         });
         if let Some(scope) = rt.current_scope {
             if let Some(state) = rt.scopes.get_mut(scope) {
@@ -445,31 +461,45 @@ pub fn dispose_scope(scope: Scope) {
 
 fn track(key: SignalKey) {
     with_rt(|rt| {
-        if let Some(observer) = rt.observer {
-            let Some(sig) = rt.signals.get_mut(key) else {
-                return;
-            };
-            if !sig.subscribers.contains(&observer) {
-                sig.subscribers.push(observer);
-            }
-            if let Some(eff) = rt.effects.get_mut(observer) {
-                if !eff.deps.contains(&key) {
-                    eff.deps.push(key);
-                }
-            }
+        let Some(observer) = rt.observer else { return };
+        // An effect removed mid-run (its own scope disposed) must not leave a
+        // dangling subscriber entry, so check it before touching the signal.
+        let Some(eff) = rt.effects.get_mut(observer) else {
+            return;
+        };
+        let generation = eff.generation;
+        let Some(sig) = rt.signals.get_mut(key) else {
+            return;
+        };
+        if sig.last_tracked == Some((observer, generation)) {
+            return;
         }
+        sig.last_tracked = Some((observer, generation));
+        // A nested effect run can interleave stamps and let an outer effect
+        // subscribe twice; that's harmless (the back-index bookkeeping keeps
+        // every entry individually consistent, and `queued` dedups notify).
+        eff.deps.push((key, sig.subscribers.len()));
+        sig.subscribers.push(observer);
     });
 }
 
 fn notify(key: SignalKey) {
     let should_flush = with_rt(|rt| {
-        let Some(sig) = rt.signals.get(key) else {
+        let Runtime {
+            signals,
+            effects,
+            pending,
+            ..
+        } = rt;
+        let Some(sig) = signals.get(key) else {
             return false;
         };
-        let subs: Vec<EffectKey> = sig.subscribers.clone();
-        for ekey in subs {
-            if rt.effects.get(ekey).is_some_and(|e| e.alive) && !rt.pending.contains(&ekey) {
-                rt.pending.push_back(ekey);
+        for &ekey in &sig.subscribers {
+            if let Some(eff) = effects.get_mut(ekey) {
+                if eff.alive && !eff.queued {
+                    eff.queued = true;
+                    pending.insert(eff.order, ekey);
+                }
             }
         }
         rt.batch_depth == 0 && !rt.flushing && !rt.pending.is_empty()
@@ -480,13 +510,38 @@ fn notify(key: SignalKey) {
 }
 
 fn remove_effect_subscriptions(rt: &mut Runtime, ekey: EffectKey) {
-    let deps = match rt.effects.get_mut(ekey) {
+    let mut deps = match rt.effects.get_mut(ekey) {
         Some(eff) => std::mem::take(&mut eff.deps),
         None => return,
     };
-    for dep in deps {
-        if let Some(sig) = rt.signals.get_mut(dep) {
-            sig.subscribers.retain(|s| *s != ekey);
+    // O(1) per dep: `swap_remove` at the recorded index, then re-point the
+    // back-index of whichever subscription got moved into the hole — which
+    // may be another entry of this very effect (its deps were taken above,
+    // so patch the local list).
+    let mut i = 0;
+    while i < deps.len() {
+        let (skey, idx) = deps[i];
+        i += 1;
+        let Some(sig) = rt.signals.get_mut(skey) else {
+            continue;
+        };
+        debug_assert_eq!(sig.subscribers.get(idx), Some(&ekey));
+        sig.subscribers.swap_remove(idx);
+        if let Some(&moved) = sig.subscribers.get(idx) {
+            let old_index = sig.subscribers.len();
+            let moved_deps = if moved == ekey {
+                &mut deps
+            } else if let Some(eff) = rt.effects.get_mut(moved) {
+                &mut eff.deps
+            } else {
+                continue;
+            };
+            if let Some(entry) = moved_deps
+                .iter_mut()
+                .find(|(s, j)| *s == skey && *j == old_index)
+            {
+                entry.1 = idx;
+            }
         }
     }
 }
@@ -506,7 +561,13 @@ fn run_effect(key: EffectKey) {
     let Ok(mut guard) = f.try_borrow_mut() else {
         return;
     };
-    with_rt(|rt| remove_effect_subscriptions(rt, key));
+    with_rt(|rt| {
+        remove_effect_subscriptions(rt, key);
+        // Invalidate previous-run dedup stamps before re-collecting deps.
+        if let Some(eff) = rt.effects.get_mut(key) {
+            eff.generation += 1;
+        }
+    });
     let prev = with_rt(|rt| rt.observer.replace(key));
     guard();
     drop(guard);
@@ -525,22 +586,17 @@ fn flush() {
         // Run the earliest-created pending effect first: parent Dyn views are
         // created before their children, and a parent rebuild disposes the
         // children — running parents first avoids wasted or stale child runs.
+        // Effects that died while queued are skipped.
         let next = with_rt(|rt| {
-            let mut best: Option<(usize, u64)> = None;
-            for (i, ekey) in rt.pending.iter().enumerate() {
-                if let Some(eff) = rt.effects.get(*ekey) {
-                    if eff.alive && best.is_none_or(|(_, o)| eff.order < o) {
-                        best = Some((i, eff.order));
+            while let Some((_, ekey)) = rt.pending.pop_first() {
+                if let Some(eff) = rt.effects.get_mut(ekey) {
+                    eff.queued = false;
+                    if eff.alive {
+                        return Some(ekey);
                     }
                 }
             }
-            match best {
-                Some((i, _)) => rt.pending.remove(i),
-                None => {
-                    rt.pending.clear();
-                    None
-                }
-            }
+            None
         });
         let Some(key) = next else { break };
         run_effect(key);

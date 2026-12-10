@@ -30,20 +30,46 @@ pub(crate) fn system_font(size: f32, bold: bool, family: FontFamily) -> Retained
     match family {
         FontFamily::System => NSFont::systemFontOfSize_weight(f64::from(size), weight),
         FontFamily::Mono => NSFont::monospacedSystemFontOfSize_weight(f64::from(size), weight),
+        FontFamily::MonoDigits => {
+            NSFont::monospacedDigitSystemFontOfSize_weight(f64::from(size), weight)
+        }
     }
 }
 
+/// Font-identity key: (size bits, bold, family).
+type FontKey = (u32, bool, FontFamily);
+
+/// Measurement-result key: (text, font, width constraint). The width is
+/// `None` for unconstrained measures and the *rounded* width for constrained
+/// ones, so non-wrapping text (whose size is width-independent) hits the same
+/// entry on every live-resize tick.
+type MeasureKey = (String, FontKey, Option<u32>);
+
+/// `boundingRectWithSize` dominates layout cost (~9µs a call); taffy's own
+/// cache is keyed on available space and misses during live resize even when
+/// the result cannot change. Cap after which the memo resets wholesale — a
+/// full window of text re-measures in single-digit milliseconds, so a rare
+/// clear beats tracking recency.
+const RESULT_CACHE_CAP: usize = 4096;
+
 /// [`TextMeasurer`] implementation using `boundingRectWithSize:options:
-/// attributes:context:`. Fonts are cached per (size, weight) so measurement
-/// during layout stays allocation-light.
+/// attributes:context:`. Fonts and measurement results are cached so
+/// measurement during layout stays allocation-light and repeat measures are
+/// hash lookups.
 pub(crate) struct MacTextMeasurer {
-    fonts: RefCell<HashMap<(u32, bool, FontFamily), Retained<NSFont>>>,
+    fonts: RefCell<HashMap<FontKey, Retained<NSFont>>>,
+    results: RefCell<HashMap<MeasureKey, Size>>,
+    /// Empty text measures as (0, line-height); memoized per font so the
+    /// "Ag" probe runs once, not on every empty label.
+    line_heights: RefCell<HashMap<FontKey, f32>>,
 }
 
 impl MacTextMeasurer {
     pub(crate) fn new() -> Self {
         Self {
             fonts: RefCell::new(HashMap::new()),
+            results: RefCell::new(HashMap::new()),
+            line_heights: RefCell::new(HashMap::new()),
         }
     }
 
@@ -54,23 +80,41 @@ impl MacTextMeasurer {
             .or_insert_with(|| system_font(size, bold, family))
             .clone()
     }
-}
 
-impl TextMeasurer for MacTextMeasurer {
-    fn measure(&self, text: &str, style: &TextStyle, max_width: Option<f32>) -> Size {
+    fn attrs(&self, style: &TextStyle) -> Retained<NSDictionary<NSString, AnyObject>> {
         let font = self.font(style.size, style.bold, style.family);
         // SAFETY: `NSFontAttributeName` is a constant NSString exported by
         // AppKit; reading the static has no side effects.
         let key: &NSString = unsafe { NSFontAttributeName };
         let font_obj: &AnyObject = &font;
-        let attrs: Retained<NSDictionary<NSString, AnyObject>> =
-            NSDictionary::from_slices(&[key], &[font_obj]);
+        NSDictionary::from_slices(&[key], &[font_obj])
+    }
+}
+
+impl TextMeasurer for MacTextMeasurer {
+    fn measure(&self, text: &str, style: &TextStyle, max_width: Option<f32>) -> Size {
+        let font_key = (style.size.to_bits(), style.bold, style.family);
         if text.is_empty() {
             // Contract: empty text measures as (0, line-height).
-            let line = bounding_size("Ag", &attrs, None);
+            if let Some(&height) = self.line_heights.borrow().get(&font_key) {
+                return Size::new(0.0, height);
+            }
+            let line = bounding_size("Ag", &self.attrs(style), None);
+            self.line_heights.borrow_mut().insert(font_key, line.height);
             return Size::new(0.0, line.height);
         }
-        bounding_size(text, &attrs, max_width)
+        let width_key = max_width.map(|w| w.max(0.0).round() as u32);
+        let key = (text.to_string(), font_key, width_key);
+        if let Some(&size) = self.results.borrow().get(&key) {
+            return size;
+        }
+        let size = bounding_size(text, &self.attrs(style), max_width);
+        let mut results = self.results.borrow_mut();
+        if results.len() >= RESULT_CACHE_CAP {
+            results.clear();
+        }
+        results.insert(key, size);
+        size
     }
 }
 

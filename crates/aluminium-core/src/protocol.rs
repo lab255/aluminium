@@ -17,6 +17,7 @@
 //! See `docs/BACKEND_CONTRACT.md` for the full behavioral contract.
 
 use std::fmt;
+use std::path::PathBuf;
 
 /// Identifies a native widget. Allocated by the core; never reused.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Debug)]
@@ -128,6 +129,8 @@ pub enum FontFamily {
     #[default]
     System,
     Mono,
+    /// System UI font with tabular numeral advances.
+    MonoDigits,
 }
 
 /// How an [`WidgetKind::Image`] scales into its frame.
@@ -140,6 +143,46 @@ pub enum ImageFit {
     Cover,
     /// Scale each axis independently to fill the frame exactly.
     Stretch,
+}
+
+/// Which native file panel to present.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum FileDialogKind {
+    Open,
+    Save,
+}
+
+/// Options shared by native open and save panels.
+#[derive(Clone, PartialEq, Eq, Debug, Default)]
+pub struct FileDialogOptions {
+    pub title: String,
+    /// Filename extensions without a leading dot (a leading dot is accepted
+    /// and stripped by native backends).
+    pub allowed_extensions: Vec<String>,
+    /// Initial filename for save panels. Ignored by open panels.
+    pub default_filename: Option<String>,
+}
+
+impl FileDialogOptions {
+    pub fn new(title: impl Into<String>) -> Self {
+        Self {
+            title: title.into(),
+            ..Self::default()
+        }
+    }
+
+    pub fn allowed_extensions(
+        mut self,
+        extensions: impl IntoIterator<Item = impl Into<String>>,
+    ) -> Self {
+        self.allowed_extensions = extensions.into_iter().map(Into::into).collect();
+        self
+    }
+
+    pub fn default_filename(mut self, filename: impl Into<String>) -> Self {
+        self.default_filename = Some(filename.into());
+        self
+    }
 }
 
 /// Horizontal text alignment within a label's frame.
@@ -180,7 +223,7 @@ impl Rgba {
 /// * `Slider`: `Value`, `Range`, `Enabled`
 /// * `Scroll`: none
 /// * `TextArea`: `Text`, `FontSize`, `Enabled`
-/// * `Image`: `Source`, `Fit`
+/// * `Image`: `Source`, `Symbol`, `ImageTint`, `Fit`
 /// * `ProgressBar`: `Value`, `Range`, `Indeterminate`
 /// * `Select`: `Items`, `Selected`, `Enabled`
 /// * `Switch`: `Checked`, `Enabled`
@@ -215,6 +258,10 @@ pub enum Prop {
     /// directory). A path that fails to load must render as empty — log at
     /// most, never panic.
     Source(String),
+    /// An SF Symbol name on Apple platforms. Other backends render empty.
+    Symbol(String),
+    /// Tint for an SF Symbol. Ignored for path-backed images.
+    ImageTint(Rgba),
     Fit(ImageFit),
     /// Show the platform's indeterminate/marquee animation. While `true`,
     /// `Value` is ignored.
@@ -360,6 +407,14 @@ pub enum Mutation {
     StopTimer {
         id: u64,
     },
+    /// Present a native file panel. The backend eventually returns exactly
+    /// one `FileDialogCompleted` event, including cancellation as `None`.
+    ShowFileDialog {
+        id: u64,
+        window: WindowId,
+        kind: FileDialogKind,
+        options: FileDialogOptions,
+    },
 }
 
 /// A notification from the backend to the core.
@@ -423,6 +478,10 @@ pub enum Event {
         window: WindowId,
         appearance: Appearance,
     },
+    FileDialogCompleted {
+        id: u64,
+        path: Option<PathBuf>,
+    },
 }
 
 /// Font parameters that affect text measurement.
@@ -472,6 +531,8 @@ pub struct HeuristicMeasurer;
 
 impl TextMeasurer for HeuristicMeasurer {
     fn measure(&self, text: &str, style: &TextStyle, max_width: Option<f32>) -> Size {
+        // The heuristic has no font faces, so MonoDigits intentionally uses
+        // the same metrics as System (with stable equal-width characters).
         let char_w = style.size * if style.bold { 0.62 } else { 0.58 };
         let line_h = (style.size * 1.4).ceil();
         if text.is_empty() {

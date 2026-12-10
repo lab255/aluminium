@@ -33,13 +33,17 @@ sets no `.align(...)` its children default to cross-axis **`Stretch`** — a
 Leaf widgets get intrinsic sizes from platform text measurement plus
 per-kind chrome insets, so a `Button::new("OK")` is exactly as big as the
 native button needs to be (a `RadioGroup` measures the same way — widest
-item wide, one row per item tall). Widgets that no text measurement can
-size get fixed defaults when the style leaves their size auto: `TextInput`
-180×28, `Slider` 180×24, `TextArea` 240×96, `ProgressBar` 180×12, `Select`
-180×28, `Switch` 40×22, `NumberInput` 200×28, and `Image` 100×100. Images
-have no intrinsic size at all — the source file's dimensions never
-influence layout — so give an `Image` an explicit `width`/`height` unless
-the 100×100 default is what you want.
+item wide, one row per item tall — and a `Select` is its widest item plus
+chevron chrome, one row tall). Widgets that no text measurement can size
+get fixed defaults when the style leaves their size auto: `TextInput`
+180×24, `Slider` 180×24, `TextArea` 240×96, `ProgressBar` 180×12, `Switch`
+54×24, `NumberInput` 200×24, and `Image` 100×100. The 24pt input heights
+are the natural platform control height at the default 13pt font; a larger
+`font_size` on a `TextInput`/`NumberInput` adds ~1.2pt of height per font
+point (an approximation of the growing bezel — set an explicit `height`
+when it matters). Images have no intrinsic size at all — the source file's
+dimensions never influence layout — so give an `Image` an explicit
+`width`/`height` unless the 100×100 default is what you want.
 
 `Divider` is special-cased on its parent stack's axis: 1 pt thick along
 the main axis and stretched across the cross axis, so it is full-width in

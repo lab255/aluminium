@@ -67,8 +67,10 @@ fn run(self, core: UiCore) -> Result<(), AluError>
 
 The Win32 `Switch` mapping is a **documented fallback**: Win32 has no
 native switch control, so it renders as an unlabeled checkbox. A `Switch`
-frame is a fixed 40×22 logical points; when the native control's own size
-differs, the backend may center it within the frame.
+frame is a fixed 54×24 logical points (the natural `NSSwitch` footprint);
+when the native control's own size differs, the backend may center it at
+its natural size within the frame rather than stretch it — the AppKit
+backend does this for `NSSwitch`, which draws distorted when stretched.
 
 Positioning model per platform:
 
@@ -93,6 +95,12 @@ debug; ignore in release).
   content size, and min content size. Show it only after the whole initial
   batch is applied (so the first paint is fully laid out).
 * `SetWindowTitle`.
+* `ShowFileDialog { id, window, kind, options }` — after the current batch is
+  fully applied, present one native open/save panel for `window`, then deliver
+  exactly one `FileDialogCompleted { id, path }` event. Cancellation is
+  `path: None`. AppKit uses app-modal (`runModal`) `NSOpenPanel`/`NSSavePanel`
+  dialogs and uses `window` only as a liveness check. Unsupported backends
+  carry explicit TODOs and synthesize the single completion with `None`.
 * `Create { id, kind, parent, props }` — create the native control, attach to
   the given parent, apply all props. The same batch always contains a
   `SetFrame` for `id` afterward. Siblings arrive in document order.
@@ -125,6 +133,8 @@ debug; ignore in release).
 | `Wrap`          | Label                               | Multi-line word wrap within the frame. |
 | `Align`         | Label                               | Horizontal alignment within the frame. |
 | `Source`        | Image                               | File path; see the image rule below. |
+| `Symbol`        | Image                               | SF Symbol name on Apple platforms; unsupported backends render empty. |
+| `ImageTint`     | Image                               | Caller color for a symbol; ignored for path images and currently a no-op outside AppKit. |
 | `Fit`           | Image                               | See the image rule below. |
 | `Indeterminate` | ProgressBar                         | See the indeterminate rule below. |
 | `Items`         | Select, RadioGroup                  | Must not fire `SelectionChanged`; see the select rules below. |
@@ -152,10 +162,14 @@ with one `WidgetId`, however many native controls the backend composes it
 from.
 
 **RadioGroup row placement:** laying out the rows inside the frame is
-mechanical, not layout: with `n` items, the row pitch is
-`frame.height / n`; each native control is vertically centered in its row
-and left-aligned. The core's measured height already accounts for the rows
-and inter-row gaps, so the pitch works out to one control per row.
+mechanical, not layout: rows follow the core's measure model — row `i`
+starts at `i × (row_h + RADIO_ROW_GAP)` from the frame's top, where `row_h`
+is the native control's natural (text-line) height and `RADIO_ROW_GAP`
+(8 pt, exported by `aluminium-core`) is the inter-row gap. Each native
+control is placed at its natural size, centered in its row on an integer
+offset, left-aligned. Rows are top-aligned: a frame taller than the
+measured height leaves the slack at the bottom — never distribute it into
+the pitch, which lands rows on fractional pixel offsets.
 
 **NumberInput rules:** an arrow click (up/down) changes the value by `Step`,
 clamps it to the range, and emits `ValueChanged`. Typed edits commit on
@@ -180,6 +194,12 @@ panicking is not. `Fit` selects how the image scales into its frame:
 `Contain` (default) preserves aspect ratio and letterboxes; `Cover`
 preserves aspect ratio and crops — the backend **must clip** the overflow to
 the frame; `Stretch` fills both axes independently.
+
+`Symbol` selects an SF Symbol by name on macOS and iOS and replaces any path
+source; an unknown name renders empty. GTK and Win32 currently render symbols
+empty with explicit TODOs. `ImageTint` colors the symbol on AppKit
+(hierarchical rendering is acceptable); without it AppKit uses
+`secondaryLabelColor`. Tint is currently a no-op on GTK, Win32, and iOS.
 
 **ProgressBar indeterminate rule:** while `Indeterminate(true)` is applied,
 show the platform's indeterminate/marquee/pulse animation and **ignore**
@@ -216,6 +236,9 @@ does, Win32 EN_CHANGE does), the backend must guard against it (e.g. a
 * `WindowCloseRequested` — the user clicked close. Do **not** close the
   window yourself; the core responds with `CloseWindow` (and `Quit` when it
   was the last window).
+* `FileDialogCompleted { id, path }` — result of the corresponding
+  `ShowFileDialog`; `None` means cancellation. Deliver it on the main thread
+  after the requesting mutation batch has fully applied.
 
 Every event → `handle_event` → apply returned batch, synchronously, on the
 main thread.

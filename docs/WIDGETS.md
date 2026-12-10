@@ -36,6 +36,33 @@ Passing `System` removes the override. `use_appearance()` reactively returns
 the resulting effective `Appearance::Light` or `Appearance::Dark` reported by
 the backend, which may differ from the requested override when it is `System`.
 
+## Native file dialogs
+
+Open/save panels use the normal main-thread mutation/event cycle. Call them
+from a direct event handler; completion runs once on the UI thread and
+receives `None` when the user cancels:
+
+```rust
+open_file_dialog(
+    FileDialogOptions::new("Import vault").allowed_extensions(["kse", "json"]),
+    |path: Option<std::path::PathBuf>| { /* import when Some */ },
+);
+
+save_file_dialog(
+    FileDialogOptions::new("Export vault")
+        .allowed_extensions(["kse"])
+        .default_filename("vault.kse"),
+    |path: Option<std::path::PathBuf>| { /* export when Some */ },
+);
+```
+
+These helpers panic when called outside a window build or event-handler
+context. macOS uses `NSOpenPanel`/`NSSavePanel`. GTK, Win32, and iOS currently
+carry explicit implementation TODOs and immediately complete with `None`
+(cancelled), so every request still invokes its callback exactly once.
+Extensions may be passed with or without a leading dot; `default_filename` is
+ignored by open panels.
+
 ## Kind → native control
 
 | Kind | AppKit (macOS) | GTK 4 (Linux) | Win32 (Windows) | UIKit (iOS) |
@@ -210,6 +237,8 @@ TS: one overloaded factory — `Text('static')` or `Text(() => dynamic)`.
 |---|---|---|
 | `font_size(f32)` | no | default 13.0 on every platform |
 | `bold()` | no | no argument |
+| `reserve_bold()` | no | measure with bold metrics; render at the live weight |
+| `min_lines(n)` | no | reserve at least `n` text line boxes |
 | `color(Rgba)` | no | TS `color('#rrggbb')` — 6-digit hex only, no alpha |
 | `wrap()` | no | allow multi-line word wrap |
 | `align_text(TextAlign)` | no | `Start`/`Center`/`End`; TS `textAlign('start' \| 'center' \| 'end')` |
@@ -266,6 +295,10 @@ Backends: AppKit `NSButton` (momentary push); GTK `GtkButton` holding an
 explicit `GtkLabel` child so font props apply; Win32 `BUTTON`
 (`BS_PUSHBUTTON`); iOS `UIButton` (System type, `TouchUpInside`).
 
+Button labels are centered horizontally and vertically inside their assigned
+layout frame, including when flex layout stretches a button beyond its
+intrinsic size.
+
 Quirk: on Win32 the BUTTON class treats `&` as a mnemonic prefix, so the
 backend doubles it (`&` → `&&`) — labels with ampersands render correctly
 everywhere.
@@ -305,6 +338,12 @@ Backends: AppKit editable `NSTextField` — action fires on Enter only
 comctl32 subclass catching `VK_RETURN` for Enter-submit (if subclassing
 fails, Enter-submit is silently unavailable but the control still works);
 iOS `UITextField` (`EditingDidEndOnExit` → submit).
+
+Single-line content and placeholder text stay vertically centered when the
+field is taller than its intrinsic height. AppKit uses a vertically-centering
+`NSTextFieldCell`; `SecureInput` follows the same rule with an
+`NSSecureTextFieldCell` subclass. The other native controls center
+single-line text by default.
 
 ## TextArea
 
@@ -427,9 +466,11 @@ Row(Text('Advanced options'), Spacer(), Switch().bind(advanced))
   .gap(8).align('center')
 ```
 
-Nothing measures a switch; its intrinsic size is a fixed 40×22 on every
-platform. When the native control's own size differs, the backend may
-center it within that frame.
+Nothing measures a switch; its intrinsic size is a fixed 54×24 on every
+platform (the natural `NSSwitch` footprint). When the native control's own
+size differs from the frame, the backend may center it at its natural size
+rather than stretch it — AppKit does exactly that, since a stretched
+`NSSwitch` draws distorted.
 
 Backends: AppKit `NSSwitch`; GTK `GtkSwitch`; Win32 `BUTTON`
 (`BS_AUTOCHECKBOX` with empty text) — a documented fallback, since Win32
@@ -513,8 +554,9 @@ const qty = signal(1);
 NumberInput(0, 10).step(0.5).bind(qty)
 ```
 
-Unconstrained, a number input is 200×28 — `TextInput`'s 180 plus 20 for
-the arrow controls.
+Unconstrained, a number input is 200×24 — `TextInput`'s 180 plus 20 for
+the arrow controls, at the natural single-line field height (a larger
+`font_size` grows the height with it).
 
 Backends: AppKit an `NSTextField` + `NSStepper` composite in a container
 view, kept in sync both ways; GTK `GtkSpinButton`; Win32 `EDIT` with an
@@ -592,7 +634,10 @@ TS: one overloaded factory — `Select(['A', 'B'])` or `Select(() => items)`.
 | `enabled(f)` | yes | |
 
 No `font_size` — the drop-down renders in the platform theme font.
-Unconstrained, a select is 180×28 (the same default as `TextInput`).
+Unconstrained, a select is text-measured: its width is the widest item
+title plus a 32-pt chrome inset (bezel, chevron, and cell margins), and
+its height is one line plus 8 pt of bezel — 24 pt at the default font. A
+long option list therefore never truncates to an arbitrary default width.
 
 Events: `SelectionChanged { index }` → `on_select`, emitted **only for
 real user picks**. Programmatic changes — `selected` closures re-running,
@@ -673,11 +718,11 @@ const size = signal(0);
 RadioGroup(['Small', 'Medium', 'Large']).bind(size)
 ```
 
-Unlike `Select`, a radio group is text-measured: its intrinsic width is
-the widest item plus a 24-pt glyph inset, and its height stacks one row
-per item (item line height plus per-row chrome, rows 8 pt apart). Items
-never wrap. `font_size` works, since the group renders its own item labels
-(another difference from `Select`).
+Like `Select`, a radio group is text-measured: its intrinsic width is the
+widest item plus a 22-pt glyph inset, and its height stacks one row per
+item — a row is exactly one item line tall (the radio glyph rides within
+the line box), rows 8 pt apart. Items never wrap. `font_size` works, since
+the group renders its own item labels (a difference from `Select`).
 
 Backends: AppKit radio-style `NSButton`s inside a dedicated plain
 container `NSView` sized to the frame — the backend manages the exclusive
@@ -695,6 +740,7 @@ Symbol `circle` / `inset.filled.circle` glyphs and managed selection.
 ```rust
 Image::new(source: impl Into<String>)              // static path
 Image::dynamic(f: impl Fn() -> String + 'static)   // reactive path
+Image::symbol(name: impl Into<String>)             // static SF Symbol
 ```
 
 TS: one overloaded factory — `Image('logo.png')` or `Image(() => path)`.
@@ -702,6 +748,7 @@ TS: one overloaded factory — `Image('logo.png')` or `Image(() => path)`.
 | Prop | Reactive? | Notes |
 |---|---|---|
 | `fit(ImageFit)` | no | `Contain` (default) / `Cover` / `Stretch`; TS `fit('contain' \| 'cover' \| 'stretch')` |
+| `tint(Rgba)` | no | SF Symbols only; currently applied by AppKit only (a no-op on GTK, Win32, and UIKit); defaults to the adaptive secondary-label color on AppKit |
 
 Events: none. No `enabled`, no `font_size`.
 
@@ -709,6 +756,11 @@ The source is a file path — absolute, or relative to the process working
 directory. A path that fails to load renders as **empty** (a line on
 stderr at most, never a panic), so a missing asset cannot take the app
 down.
+
+`Image::symbol("key.fill")` requests an SF Symbol on macOS (and a native
+system image on UIKit). macOS applies `.tint(color)` as a hierarchical symbol
+color; without an explicit tint it uses the adaptive secondary-label color.
+Unsupported backends render an empty image while preserving its layout frame.
 
 Fit modes: `Contain` scales aspect-preserving so the whole image fits
 (letterboxed); `Cover` scales aspect-preserving so the frame is covered,
@@ -834,7 +886,7 @@ ignore anything else:
 | NumberInput | `Value`, `Range`, `Step`, `Enabled`, `FontSize` |
 | ProgressBar | `Value`, `Range`, `Indeterminate` |
 | Select | `Items`, `Selected`, `Enabled` |
-| Image | `Source`, `Fit` |
+| Image | `Source` or `Symbol`, optional `ImageTint`, `Fit` |
 | Divider | none |
 | Scroll | none |
 
@@ -865,5 +917,10 @@ flow.
 `enabled`, `on_input`, and `on_submit` API with a native password field and the
 same caret-safe controlled-input rule.
 
-Text supports `FontFamily::System` and `FontFamily::Mono`, plus dynamic color,
+Text supports `FontFamily::System`, `FontFamily::Mono`, and
+`FontFamily::MonoDigits` (the system UI face with tabular figures; currently
+an explicit System fallback outside macOS). It also supports dynamic color,
 font-size, and bold setters that patch in place without rebuilding focus.
+Use `reserve_bold()` with `dynamic_bold(...)` when weight changes must not
+change intrinsic width, and `min_lines(n)` to keep a dynamic text slot at least
+`n` line boxes tall.

@@ -19,20 +19,35 @@
 use crate::app::App;
 use crate::layout::{self, MeasureCtx};
 use crate::protocol::{
-    Appearance, Event, HeuristicMeasurer, Mutation, NativeParent, Prop, Rect, Size, TextMeasurer,
-    WidgetId, WidgetKind, WindowAppearance, WindowId,
+    Appearance, Event, FileDialogKind, FileDialogOptions, HeuristicMeasurer, Mutation,
+    NativeParent, Prop, Rect, Size, TextMeasurer, WidgetId, WidgetKind, WindowAppearance, WindowId,
 };
 use crate::reactive::{batch, create_scope, dispose_scope, effect, run_in_scope, Scope, Signal};
 use crate::style::Style;
-use crate::view::{Element, ElementKind, Handlers, View, ViewNode};
+use crate::view::{Element, ElementKind, Handlers, KeyedDriver, View, ViewNode};
 use slotmap::{new_key_type, SlotMap};
 use std::cell::RefCell;
 use std::collections::HashMap;
+use std::path::PathBuf;
 use std::rc::Rc;
 use std::rc::Weak;
 
 new_key_type! {
     struct LKey;
+}
+
+/// What a logical node hosts. Reconciliation must never pair a plain
+/// `Column` element with a `Dyn`/keyed host (all three share
+/// `ElementKind::Column`): a host's children belong to its rebuild effect,
+/// not to the surrounding element tree.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum HostRole {
+    /// A regular element node.
+    None,
+    /// Virtual container owned by a `Dyn` rebuild effect.
+    Dyn,
+    /// Virtual container owned by a keyed-list effect.
+    Keyed,
 }
 
 /// A node in the logical tree. Every view element gets one; only native
@@ -44,19 +59,26 @@ struct LNode {
     widget: Option<WidgetId>,
     native_parent: NativeParent,
     window: WindowId,
-    /// For `Dyn` hosts: the reactive scope owning the current subtree.
+    /// For `Dyn`/keyed hosts: the reactive scope owning the current subtree.
     dyn_scope: Option<Scope>,
+    host_role: HostRole,
     /// The user left `min_height` at `Auto`, so the pre-layout pass may
     /// toggle this node's minimum between min-content and 0 depending on
     /// whether a `Scroll` currently lives below it. An explicit user
     /// minimum (even an explicit 0) is never touched.
     relax_min_height: bool,
+    /// Last value applied per prop discriminant, so a reactive re-fire that
+    /// recomputes an identical value is a no-op (see [`set_prop`]).
+    applied_props: Vec<Prop>,
 }
 
 struct WindowState {
     id: WindowId,
     root: LKey,
     size: (f32, f32),
+    /// Size the root style was last pinned to; skips the per-relayout root
+    /// `set_style` (which would invalidate taffy's root cache) when unchanged.
+    last_layout_size: Option<(f32, f32)>,
     size_signal: Signal<Size>,
     appearance_signal: Signal<Appearance>,
     scope: Scope,
@@ -70,17 +92,27 @@ struct CoreInner {
     handlers: HashMap<WidgetId, Handlers>,
     windows: Vec<WindowState>,
     mutations: Vec<Mutation>,
+    /// Index into `mutations` of each still-pending `Create`, so mount-time
+    /// `set_prop` calls merge into it in O(1). Cleared when a batch drains.
+    pending_creates: HashMap<WidgetId, usize>,
     layout_dirty: bool,
     measurer: Rc<dyn TextMeasurer>,
     next_widget: u64,
     next_timer: u64,
     timers: HashMap<u64, Rc<RefCell<dyn FnMut()>>>,
+    next_file_dialog: u64,
+    file_dialogs: HashMap<u64, PendingFileDialog>,
     /// Last text value known to be in the native widget (from either
     /// direction), used to suppress caret-destroying echo writes.
     native_text: HashMap<WidgetId, String>,
     frames: HashMap<WidgetId, Rect>,
     scroll_content: HashMap<WidgetId, Size>,
     quitting: bool,
+}
+
+struct PendingFileDialog {
+    window: WindowId,
+    callback: Box<dyn FnOnce(Option<PathBuf>)>,
 }
 
 thread_local! {
@@ -152,6 +184,40 @@ pub(crate) fn set_current_window_appearance(appearance: WindowAppearance) {
     });
 }
 
+pub(crate) fn request_file_dialog(
+    kind: FileDialogKind,
+    options: FileDialogOptions,
+    callback: impl FnOnce(Option<PathBuf>) + 'static,
+) {
+    let window = CURRENT_WINDOW_ID.with(|slot| {
+        slot.borrow().expect(
+            "file dialogs must be requested while building a window or handling one of its events",
+        )
+    });
+    CURRENT_CORE.with(|slot| {
+        let core = slot.borrow().clone().expect(
+            "file dialogs must be requested while building a window or handling one of its events",
+        );
+        let strong = core.upgrade().expect("UI core is no longer alive");
+        let mut inner = strong.borrow_mut();
+        let id = inner.next_file_dialog;
+        inner.next_file_dialog += 1;
+        inner.file_dialogs.insert(
+            id,
+            PendingFileDialog {
+                window,
+                callback: Box::new(callback),
+            },
+        );
+        inner.mutations.push(Mutation::ShowFileDialog {
+            id,
+            window,
+            kind,
+            options,
+        });
+    });
+}
+
 pub(crate) struct TimerRegistration {
     pub id: u64,
     core: Weak<RefCell<CoreInner>>,
@@ -209,11 +275,14 @@ impl UiCore {
                 handlers: HashMap::new(),
                 windows: Vec::new(),
                 mutations: Vec::new(),
+                pending_creates: HashMap::new(),
                 layout_dirty: false,
                 measurer: Rc::new(HeuristicMeasurer),
                 next_widget: 1,
                 next_timer: 1,
                 timers: HashMap::new(),
+                next_file_dialog: 1,
+                file_dialogs: HashMap::new(),
                 native_text: HashMap::new(),
                 frames: HashMap::new(),
                 scroll_content: HashMap::new(),
@@ -260,7 +329,9 @@ impl UiCore {
                     native_parent: NativeParent::Window(window),
                     window,
                     dyn_scope: None,
+                    host_role: HostRole::None,
                     relax_min_height: true,
+                    applied_props: Vec::new(),
                 })
             };
             // The window scope owns everything created while building this
@@ -279,6 +350,7 @@ impl UiCore {
                     id: window,
                     root: root_key,
                     size: (spec.width, spec.height),
+                    last_layout_size: None,
                     size_signal,
                     appearance_signal,
                     scope,
@@ -326,6 +398,12 @@ impl UiCore {
             Event::WindowAppearanceChanged { window, .. }
             | Event::WindowResized { window, .. }
             | Event::WindowCloseRequested { window } => Some(*window),
+            Event::FileDialogCompleted { id, .. } => self
+                .inner
+                .borrow()
+                .file_dialogs
+                .get(id)
+                .map(|dialog| dialog.window),
             Event::AppearanceChanged(_) | Event::Tick { .. } => None,
         };
         let _current_window = CurrentWindowGuard::enter(event_window);
@@ -515,11 +593,25 @@ impl UiCore {
                 unmount_children(&self.inner, root);
                 dispose_scope(scope);
                 let mut inner = self.inner.borrow_mut();
+                inner
+                    .file_dialogs
+                    .retain(|_, dialog| dialog.window != window);
                 inner.mutations.push(Mutation::CloseWindow { window });
                 if inner.windows.iter().all(|w| !w.open) {
                     inner.quitting = true;
                 }
                 drop(inner);
+            }
+            Event::FileDialogCompleted { id, path } => {
+                let callback = self
+                    .inner
+                    .borrow_mut()
+                    .file_dialogs
+                    .remove(&id)
+                    .map(|dialog| dialog.callback);
+                if let Some(callback) = callback {
+                    batch(|| callback(path));
+                }
             }
         }
         self.finish()
@@ -530,6 +622,7 @@ impl UiCore {
         relayout_if_dirty(&self.inner);
         let mut inner = self.inner.borrow_mut();
         let mut out = std::mem::take(&mut inner.mutations);
+        inner.pending_creates.clear();
         if inner.quitting {
             out.push(Mutation::Quit);
         }
@@ -562,7 +655,11 @@ fn native_kind(kind: ElementKind) -> Option<WidgetKind> {
 fn is_measured(kind: WidgetKind) -> bool {
     matches!(
         kind,
-        WidgetKind::Label | WidgetKind::Button | WidgetKind::Checkbox | WidgetKind::RadioGroup
+        WidgetKind::Label
+            | WidgetKind::Button
+            | WidgetKind::Checkbox
+            | WidgetKind::RadioGroup
+            | WidgetKind::Select
     )
 }
 
@@ -588,79 +685,381 @@ fn mount_view(rc: &Rc<RefCell<CoreInner>>, view: View, parent: LKey) {
         ViewNode::Dyn(dv) => {
             // Host container: a virtual column with the Dyn's style.
             let host = insert_node(rc, ElementKind::Column, &dv.style, parent);
-            let builder = dv.builder;
+            rc.borrow_mut().nodes[host].host_role = HostRole::Dyn;
+            spawn_dyn_effect(rc, host, dv.builder);
+        }
+        ViewNode::Keyed(kv) => {
+            let host = insert_node(rc, ElementKind::Column, &Style::default(), parent);
+            rc.borrow_mut().nodes[host].host_role = HostRole::Keyed;
+            spawn_keyed_effect(rc, host, kv.driver);
+        }
+    }
+}
+
+fn spawn_dyn_effect(rc: &Rc<RefCell<CoreInner>>, host: LKey, builder: Rc<dyn Fn() -> View>) {
+    spawn_rebuild_effect(rc, host, move |rc, host| {
+        let view = builder();
+        reconcile_children(rc, host, vec![view]);
+    });
+}
+
+fn spawn_keyed_effect(
+    rc: &Rc<RefCell<CoreInner>>,
+    host: LKey,
+    driver: Rc<RefCell<dyn KeyedDriver>>,
+) {
+    spawn_rebuild_effect(rc, host, move |rc, host| {
+        let plan = driver.borrow_mut().plan();
+        keyed_reconcile(rc, host, plan);
+    });
+}
+
+/// Install the reactive effect that (re)builds a `Dyn`/keyed host's subtree.
+/// On every run the previous subtree's reactive scope is disposed first —
+/// its dyn-prop effects, nested rebuild effects, and signals die and its
+/// cleanups run, exactly as a full unmount — while the native widgets stay
+/// alive for the reconciler, which then patches them against the freshly
+/// built views instead of tearing the subtree down.
+fn spawn_rebuild_effect(
+    rc: &Rc<RefCell<CoreInner>>,
+    host: LKey,
+    body: impl Fn(&Rc<RefCell<CoreInner>>, LKey) + 'static,
+) {
+    let rc = rc.clone();
+    // The scope that owns this host (and its effect). Rebuilds run during a
+    // reactive flush, where no scope is current — the fresh subtree scope
+    // must still be parented HERE so that disposing an ancestor (outer Dyn
+    // rebuild, window close) reaches it.
+    let owner = crate::reactive::current_scope();
+    effect(move || {
+        let old_scope = {
+            let mut inner = rc.borrow_mut();
+            let Some(node) = inner.nodes.get_mut(host) else {
+                return; // host was unmounted; effect will be disposed
+            };
+            node.dyn_scope.take()
+        };
+        // Dispose the old subtree's reactive state before building the new
+        // one (a reused host's scope may already be dead from an ancestor's
+        // rebuild; disposing again is a no-op).
+        if let Some(scope) = old_scope {
+            dispose_scope(scope);
+        }
+        // Rebuild inside a fresh scope. Reads inside the builder body track
+        // as dependencies of *this* effect; reads inside child effects
+        // don't (they switch the observer).
+        let (window_signal, appearance, window) = {
+            let inner = rc.borrow();
+            let win = inner.nodes[host].window;
+            let state = inner.windows.iter().find(|w| w.id == win);
+            (
+                state.map(|w| w.size_signal),
+                state.map(|w| w.appearance_signal),
+                win,
+            )
+        };
+        let prev_window =
+            CURRENT_WINDOW.with(|w| std::mem::replace(&mut *w.borrow_mut(), window_signal));
+        let prev_appearance =
+            CURRENT_APPEARANCE.with(|v| std::mem::replace(&mut *v.borrow_mut(), appearance));
+        let prev_core = CURRENT_CORE.with(|v| v.borrow_mut().replace(Rc::downgrade(&rc)));
+        let _current_window = CurrentWindowGuard::enter(Some(window));
+        let build = || create_scope(|| body(&rc, host));
+        let (scope, ()) = match owner {
+            Some(o) if crate::reactive::scope_is_alive(o) => run_in_scope(o, build),
+            _ => build(),
+        };
+        CURRENT_WINDOW.with(|w| *w.borrow_mut() = prev_window);
+        CURRENT_APPEARANCE.with(|v| *v.borrow_mut() = prev_appearance);
+        CURRENT_CORE.with(|v| *v.borrow_mut() = prev_core);
+        if let Some(node) = rc.borrow_mut().nodes.get_mut(host) {
+            node.dyn_scope = Some(scope);
+        }
+        // Note: no unconditional relayout. Structural changes and real prop
+        // or style changes each mark `layout_dirty` themselves, so a rebuild
+        // that reconciles to an identical tree costs nothing further.
+    });
+}
+
+/// Positionally reconcile the children of `host` against freshly built
+/// views. A child whose shape matches the view at the same index is patched
+/// in place — same taffy node, same native widget, style/props/handlers
+/// updated, children reconciled recursively. At the first mismatch the
+/// remaining old children are unmounted and the remaining views mounted
+/// fresh (positional prefix semantics).
+fn reconcile_children(rc: &Rc<RefCell<CoreInner>>, host: LKey, views: Vec<View>) {
+    let old: Vec<LKey> = rc.borrow().nodes[host].children.clone();
+    let parent_is_row = rc.borrow().nodes[host].kind == ElementKind::Row;
+    let new_len = views.len();
+    let mut fell_back = false;
+    for (idx, view) in views.into_iter().enumerate() {
+        if !fell_back && idx < old.len() {
+            match try_patch(rc, old[idx], view, parent_is_row) {
+                Ok(()) => continue,
+                Err(view) => {
+                    unmount_tail(rc, host, idx);
+                    fell_back = true;
+                    mount_view(rc, *view, host);
+                }
+            }
+        } else {
+            mount_view(rc, view, host);
+        }
+    }
+    if !fell_back {
+        unmount_tail(rc, host, new_len);
+    }
+}
+
+/// Attempt to reuse the existing node `key` for `view`. Returns the view
+/// back on a structural mismatch so the caller can mount it fresh.
+fn try_patch(
+    rc: &Rc<RefCell<CoreInner>>,
+    key: LKey,
+    view: View,
+    parent_is_row: bool,
+) -> Result<(), Box<View>> {
+    let (kind, role) = {
+        let inner = rc.borrow();
+        let node = &inner.nodes[key];
+        (node.kind, node.host_role)
+    };
+    match view.node {
+        ViewNode::Element(el) if role == HostRole::None && el.kind == kind => {
+            patch_element(rc, key, *el, parent_is_row).map_err(|el| {
+                Box::new(View {
+                    node: ViewNode::Element(el),
+                })
+            })
+        }
+        ViewNode::Dyn(dv) if role == HostRole::Dyn => {
+            // Reuse the host container. The new builder's effect disposes
+            // whatever remains of the old subtree scope and reconciles the
+            // host's existing children on its first run, so reuse cascades
+            // through nested Dyns.
+            patch_style(rc, key, ElementKind::Column, &dv.style, parent_is_row);
+            spawn_dyn_effect(rc, key, dv.builder);
+            Ok(())
+        }
+        ViewNode::Keyed(kv) if role == HostRole::Keyed => {
+            // A fresh driver has no key memory; its first plan degrades to
+            // the positional pass — the soundest reuse available when the
+            // keyed host itself was rebuilt by an ancestor.
+            spawn_keyed_effect(rc, key, kv.driver);
+            Ok(())
+        }
+        node => Err(Box::new(View { node })),
+    }
+}
+
+/// Patch an existing same-kind node from a freshly built element: style,
+/// props (routed through the equality cutoff, so unchanged values are
+/// free), event handlers, and children. Returns the element back if its
+/// prop shape doesn't cover everything the node already has applied —
+/// reuse would then freeze a prop the new element never sets (e.g. a
+/// conditional `.bold()` that is gone this time), so the caller remounts.
+fn patch_element(
+    rc: &Rc<RefCell<CoreInner>>,
+    key: LKey,
+    el: Element,
+    parent_is_row: bool,
+) -> Result<(), Box<Element>> {
+    let Element {
+        kind,
+        style,
+        mut props,
+        dyn_props,
+        handlers,
+        children,
+        reserve_bold,
+        min_lines,
+    } = el;
+    patch_style(rc, key, kind, &style, parent_is_row);
+    patch_measure_policy(rc, key, reserve_bold, min_lines);
+    let widget = rc.borrow().nodes[key].widget;
+    if let Some(id) = widget {
+        if kind == ElementKind::Surface {
+            if handlers.on_click.is_some() {
+                props.push(Prop::Clickable(true));
+            }
+            if handlers.on_hover.is_some() {
+                props.push(Prop::Hoverable(true));
+            }
+        }
+        // Rebind events to the new closures.
+        rc.borrow_mut().handlers.insert(id, handlers);
+        // Prop discriminants supplied by THIS build; dyn-prop effects report
+        // theirs during their first run (which executes synchronously below).
+        let seen: Rc<RefCell<Vec<std::mem::Discriminant<Prop>>>> = Rc::new(RefCell::new(
+            Vec::with_capacity(props.len() + dyn_props.len()),
+        ));
+        for prop in &props {
+            seen.borrow_mut().push(std::mem::discriminant(prop));
+            set_prop(rc, id, prop.clone());
+        }
+        for dyn_prop in &dyn_props {
             let rc = rc.clone();
-            // The scope that owns this Dyn (and its effect). Rebuilds run
-            // during a reactive flush, where no scope is current — the fresh
-            // subtree scope must still be parented HERE so that disposing an
-            // ancestor (outer Dyn rebuild, window close) reaches it.
-            let owner = crate::reactive::current_scope();
+            let dyn_prop = dyn_prop.clone();
+            let mut report = Some(seen.clone());
             effect(move || {
-                // Tear down the previous subtree (widgets + reactive scope).
-                let old_scope = {
-                    let mut inner = rc.borrow_mut();
-                    let Some(node) = inner.nodes.get_mut(host) else {
-                        return; // host was unmounted; effect will be disposed
-                    };
-                    node.dyn_scope.take()
-                };
-                unmount_children(&rc, host);
-                if let Some(scope) = old_scope {
-                    dispose_scope(scope);
+                let prop = dyn_prop();
+                if let Some(seen) = report.take() {
+                    seen.borrow_mut().push(std::mem::discriminant(&prop));
                 }
-                // Rebuild inside a fresh scope. Reads inside `builder` track
-                // as dependencies of *this* effect; reads inside child
-                // effects don't (they switch the observer).
-                let window_signal = {
-                    let inner = rc.borrow();
-                    inner.nodes.get(host).and_then(|n| {
-                        let win = n.window;
-                        inner
-                            .windows
-                            .iter()
-                            .find(|w| w.id == win)
-                            .map(|w| w.size_signal)
-                    })
-                };
-                let prev_window =
-                    CURRENT_WINDOW.with(|w| std::mem::replace(&mut *w.borrow_mut(), window_signal));
-                let build = || {
-                    create_scope(|| {
-                        let view = builder();
-                        mount_view(&rc, view, host);
-                    })
-                };
-                let (appearance, weak) = {
-                    let inner = rc.borrow();
-                    let window = inner.nodes[host].window;
-                    (
-                        inner
-                            .windows
-                            .iter()
-                            .find(|w| w.id == window)
-                            .map(|w| w.appearance_signal),
-                        Rc::downgrade(&rc),
-                    )
-                };
-                let prev_appearance = CURRENT_APPEARANCE
-                    .with(|v| std::mem::replace(&mut *v.borrow_mut(), appearance));
-                let prev_core = CURRENT_CORE.with(|v| v.borrow_mut().replace(weak));
-                let window = rc.borrow().nodes[host].window;
-                let _current_window = CurrentWindowGuard::enter(Some(window));
-                let (scope, ()) = match owner {
-                    Some(o) if crate::reactive::scope_is_alive(o) => run_in_scope(o, build),
-                    _ => build(),
-                };
-                CURRENT_WINDOW.with(|w| *w.borrow_mut() = prev_window);
-                CURRENT_APPEARANCE.with(|v| *v.borrow_mut() = prev_appearance);
-                CURRENT_CORE.with(|v| *v.borrow_mut() = prev_core);
-                let mut inner = rc.borrow_mut();
-                if let Some(node) = inner.nodes.get_mut(host) {
-                    node.dyn_scope = Some(scope);
-                }
-                inner.layout_dirty = true;
+                set_prop(&rc, id, prop);
             });
         }
+        let stale = {
+            let seen = seen.borrow();
+            let inner = rc.borrow();
+            let node = &inner.nodes[key];
+            let missing = node
+                .applied_props
+                .iter()
+                .any(|p| !seen.contains(&std::mem::discriminant(p)));
+            // Editable text is tracked in `native_text`, not `applied_props`.
+            let editable = matches!(
+                kind,
+                ElementKind::TextInput | ElementKind::SecureInput | ElementKind::TextArea
+            );
+            missing
+                || (editable
+                    && inner.native_text.contains_key(&id)
+                    && !seen.contains(&std::mem::discriminant(&Prop::Text(String::new()))))
+        };
+        if stale {
+            // Give the element back for a fresh mount. Props patched so far
+            // are transient (this widget is about to be destroyed), and the
+            // effects created above go inert once the id is unmounted.
+            let handlers = rc.borrow_mut().handlers.remove(&id).unwrap_or_default();
+            props.retain(|p| !matches!(p, Prop::Clickable(_) | Prop::Hoverable(_)));
+            return Err(Box::new(Element {
+                kind,
+                style,
+                props,
+                dyn_props,
+                handlers,
+                children,
+                reserve_bold,
+                min_lines,
+            }));
+        }
+    } else {
+        // Virtual node: children only; dynamic props/handlers don't apply.
+        debug_assert!(dyn_props.is_empty());
+    }
+    reconcile_children(rc, key, children);
+    Ok(())
+}
+
+/// Update the taffy style of an existing node, calling `set_style` (which
+/// invalidates taffy's caches for the subtree) only on an actual change.
+fn patch_style(
+    rc: &Rc<RefCell<CoreInner>>,
+    key: LKey,
+    kind: ElementKind,
+    style: &Style,
+    parent_is_row: bool,
+) {
+    let mut inner = rc.borrow_mut();
+    let CoreInner {
+        taffy,
+        nodes,
+        measurer,
+        layout_dirty,
+        ..
+    } = &mut *inner;
+    let mut new_style = layout::to_taffy(kind, style);
+    if kind == ElementKind::Scroll {
+        new_style.scrollbar_width = measurer.scrollbar_inset();
+    }
+    if kind == ElementKind::Divider {
+        layout::divider_axis(&mut new_style, style, parent_is_row);
+    }
+    let node = &mut nodes[key];
+    let new_relax = style.min_height == crate::style::Dim::Auto;
+    let needs_update = {
+        let current = taffy.style(node.taffy).expect("taffy style");
+        // The pre-layout scroll pass may have relaxed this node's auto
+        // minimum height to 0; keep whatever it decided (it re-decides on
+        // every relayout) so an unchanged style compares equal here.
+        if node.relax_min_height
+            && new_relax
+            && matches!(kind, ElementKind::Column | ElementKind::Row)
+        {
+            new_style.min_size.height = current.min_size.height;
+        }
+        *current != new_style
+    };
+    node.relax_min_height = new_relax;
+    if needs_update {
+        taffy
+            .set_style(node.taffy, new_style)
+            .expect("taffy set_style");
+        *layout_dirty = true;
+    }
+}
+
+/// Reconcile a keyed host: `plan` pairs each new slot with the old child
+/// index that carried the same key (if any). Reused subtrees are patched
+/// and re-ordered logically (taffy child order); reordering emits no
+/// protocol mutations of its own — the native widgets simply receive new
+/// frames on the next layout, which is what determines visual order.
+fn keyed_reconcile(rc: &Rc<RefCell<CoreInner>>, host: LKey, plan: Vec<(Option<usize>, View)>) {
+    let old: Vec<LKey> = rc.borrow().nodes[host].children.clone();
+    // No key memory at all (first run, or a fresh driver after an ancestor
+    // rebuilt this host): the positional pass is the soundest reuse.
+    if !old.is_empty() && plan.iter().all(|(from, _)| from.is_none()) {
+        let views = plan.into_iter().map(|(_, view)| view).collect();
+        return reconcile_children(rc, host, views);
+    }
+    let mut used = vec![false; old.len()];
+    let mut new_children: Vec<LKey> = Vec::with_capacity(plan.len());
+    for (from, view) in plan {
+        let reusable = from.filter(|&i| i < old.len() && !used[i]);
+        let view = match reusable {
+            Some(i) => match try_patch(rc, old[i], view, false) {
+                Ok(()) => {
+                    used[i] = true;
+                    new_children.push(old[i]);
+                    continue;
+                }
+                Err(view) => *view,
+            },
+            None => view,
+        };
+        // Fresh mount lands appended under `host`; claim it for its slot.
+        mount_view(rc, view, host);
+        let mounted = rc.borrow_mut().nodes[host]
+            .children
+            .pop()
+            .expect("mount_view appends a child");
+        new_children.push(mounted);
+    }
+    let mut inner = rc.borrow_mut();
+    for (i, &child) in old.iter().enumerate() {
+        if !used[i] {
+            remove_subtree(&mut inner, child);
+        }
+    }
+    let CoreInner {
+        taffy,
+        nodes,
+        layout_dirty,
+        ..
+    } = &mut *inner;
+    // `children` still lists the surviving old keys in old order (fresh
+    // mounts were popped right back off); install the new order in both
+    // the logical and the taffy tree when it differs.
+    if nodes[host].children != new_children {
+        let taffy_children: Vec<taffy::NodeId> =
+            new_children.iter().map(|k| nodes[*k].taffy).collect();
+        let host_taffy = nodes[host].taffy;
+        taffy
+            .set_children(host_taffy, &taffy_children)
+            .expect("taffy set_children");
+        nodes[host].children = new_children;
+        *layout_dirty = true;
     }
 }
 
@@ -672,6 +1071,8 @@ fn mount_element(rc: &Rc<RefCell<CoreInner>>, el: Element, parent: LKey) {
         dyn_props,
         handlers,
         children,
+        reserve_bold,
+        min_lines,
     } = el;
 
     let key = insert_node(rc, kind, &style, parent);
@@ -717,12 +1118,16 @@ fn mount_element(rc: &Rc<RefCell<CoreInner>>, el: Element, parent: LKey) {
                         _ => None,
                     })
                     .unwrap_or_default();
+                let mut text_style = style.text_style();
+                text_style.bold |= reserve_bold;
                 let ctx = MeasureCtx {
                     kind: wkind,
                     text,
                     items,
-                    text_style: style.text_style(),
+                    text_style,
                     wrap: style.wrap,
+                    reserve_bold,
+                    min_lines,
                 };
                 let taffy_node = inner.nodes[key].taffy;
                 inner
@@ -731,12 +1136,38 @@ fn mount_element(rc: &Rc<RefCell<CoreInner>>, el: Element, parent: LKey) {
                     .expect("taffy set_node_context");
             }
             inner.handlers.insert(id, handlers);
+            // Seed the per-prop cutoff with the mount-time props (last
+            // occurrence wins, matching backend apply order) so a reactive
+            // re-fire recomputing an identical value is a no-op — and so
+            // the reconciler knows exactly what this node has applied.
+            // Editable-text `Text` stays out: `native_text` is authoritative
+            // for it.
+            let editable = matches!(
+                kind,
+                ElementKind::TextInput | ElementKind::SecureInput | ElementKind::TextArea
+            );
+            let mut seeded: Vec<Prop> = Vec::with_capacity(props.len());
+            for p in &props {
+                if editable && matches!(p, Prop::Text(_)) {
+                    continue;
+                }
+                match seeded
+                    .iter_mut()
+                    .find(|q| std::mem::discriminant(&**q) == std::mem::discriminant(p))
+                {
+                    Some(q) => *q = p.clone(),
+                    None => seeded.push(p.clone()),
+                }
+            }
+            inner.nodes[key].applied_props = seeded;
+            let create_index = inner.mutations.len();
             inner.mutations.push(Mutation::Create {
                 id,
                 kind: wkind,
                 parent: native_parent,
                 props,
             });
+            inner.pending_creates.insert(id, create_index);
             inner.layout_dirty = true;
             id
         };
@@ -804,11 +1235,51 @@ fn insert_node(
         native_parent,
         window,
         dyn_scope: None,
+        host_role: HostRole::None,
         relax_min_height: style.min_height == crate::style::Dim::Auto,
+        applied_props: Vec::new(),
     });
     inner.nodes[parent].children.push(key);
     inner.layout_dirty = true;
     key
+}
+
+/// Keep measurement-only text policies in sync when a reconciled label is
+/// reused. These flags never reach a backend; they affect only intrinsic size.
+fn patch_measure_policy(
+    rc: &Rc<RefCell<CoreInner>>,
+    key: LKey,
+    reserve_bold: bool,
+    min_lines: usize,
+) {
+    let mut inner = rc.borrow_mut();
+    let live_bold = inner.nodes[key]
+        .applied_props
+        .iter()
+        .find_map(|prop| match prop {
+            Prop::Bold(value) => Some(*value),
+            _ => None,
+        })
+        .unwrap_or(false);
+    let taffy_node = inner.nodes[key].taffy;
+    let Some(ctx) = inner.taffy.get_node_context_mut(taffy_node) else {
+        return;
+    };
+    let measured_bold = live_bold || reserve_bold;
+    if ctx.reserve_bold == reserve_bold
+        && ctx.min_lines == min_lines
+        && ctx.text_style.bold == measured_bold
+    {
+        return;
+    }
+    ctx.reserve_bold = reserve_bold;
+    ctx.min_lines = min_lines;
+    ctx.text_style.bold = measured_bold;
+    inner
+        .taffy
+        .mark_dirty(taffy_node)
+        .expect("taffy mark_dirty");
+    inner.layout_dirty = true;
 }
 
 /// Apply a (possibly reactive) prop change to a widget.
@@ -819,18 +1290,35 @@ fn set_prop(rc: &Rc<RefCell<CoreInner>>, id: WidgetId, prop: Prop) {
     };
 
     let kind = inner.nodes[key].kind;
+    let editable_text = matches!(
+        kind,
+        ElementKind::TextInput | ElementKind::SecureInput | ElementKind::TextArea
+    ) && matches!(prop, Prop::Text(_));
 
     // Controlled-input echo suppression: don't push a text value the native
     // widget already has (it would reset the caret).
-    if matches!(
-        kind,
-        ElementKind::TextInput | ElementKind::SecureInput | ElementKind::TextArea
-    ) {
+    if editable_text {
         if let Prop::Text(t) = &prop {
             if inner.native_text.get(&id) == Some(t) {
                 return;
             }
             inner.native_text.insert(id, t.clone());
+        }
+    } else {
+        // Unchanged-prop cutoff: reactive re-fires routinely recompute an
+        // identical value (a timer tick re-rendering a static label); an
+        // equal prop must cost nothing — no re-measure, no relayout, no
+        // mutation. Editable-text `Text` is excluded because the native
+        // value drifts under user edits; `native_text` above is
+        // authoritative for it.
+        let applied = &mut inner.nodes[key].applied_props;
+        match applied
+            .iter_mut()
+            .find(|p| std::mem::discriminant(&**p) == std::mem::discriminant(&prop))
+        {
+            Some(p) if *p == prop => return,
+            Some(p) => *p = prop.clone(),
+            None => applied.push(prop.clone()),
         }
     }
 
@@ -841,7 +1329,7 @@ fn set_prop(rc: &Rc<RefCell<CoreInner>>, id: WidgetId, prop: Prop) {
             match &prop {
                 Prop::Text(t) => ctx.text = t.clone(),
                 Prop::FontSize(s) => ctx.text_style.size = *s,
-                Prop::Bold(b) => ctx.text_style.bold = *b,
+                Prop::Bold(b) => ctx.text_style.bold = *b || ctx.reserve_bold,
                 Prop::FontFamily(f) => ctx.text_style.family = *f,
                 Prop::Wrap(w) => ctx.wrap = *w,
                 Prop::Items(i) => ctx.items = i.clone(),
@@ -857,13 +1345,11 @@ fn set_prop(rc: &Rc<RefCell<CoreInner>>, id: WidgetId, prop: Prop) {
 
     // Merge into a pending Create for the same widget if one is in flight
     // (initial mount): backends then see a single fully-specified Create.
-    for m in inner.mutations.iter_mut().rev() {
-        if let Mutation::Create { id: cid, props, .. } = m {
-            if *cid == id {
-                props.retain(|p| std::mem::discriminant(p) != std::mem::discriminant(&prop));
-                props.push(prop);
-                return;
-            }
+    if let Some(&idx) = inner.pending_creates.get(&id) {
+        if let Mutation::Create { props, .. } = &mut inner.mutations[idx] {
+            props.retain(|p| std::mem::discriminant(p) != std::mem::discriminant(&prop));
+            props.push(prop);
+            return;
         }
     }
     inner.mutations.push(Mutation::SetProp { id, prop });
@@ -872,24 +1358,33 @@ fn set_prop(rc: &Rc<RefCell<CoreInner>>, id: WidgetId, prop: Prop) {
 /// Remove all children of `host`: destroy native widgets leaf-first, drop
 /// logical + taffy nodes, and clear lookup entries. `host` itself survives.
 fn unmount_children(rc: &Rc<RefCell<CoreInner>>, host: LKey) {
-    let mut inner = rc.borrow_mut();
-    let children = std::mem::take(&mut inner.nodes[host].children);
-    let mut destroyed_any = false;
-    for child in children {
-        remove_subtree(&mut inner, child, &mut destroyed_any);
-    }
-    if destroyed_any {
-        inner.layout_dirty = true;
-    }
+    unmount_tail(rc, host, 0);
 }
 
-fn remove_subtree(inner: &mut CoreInner, key: LKey, destroyed_any: &mut bool) {
+/// Remove the children of `host` from index `start` on (see
+/// [`unmount_children`]). No-op when `start` is past the last child.
+fn unmount_tail(rc: &Rc<RefCell<CoreInner>>, host: LKey, start: usize) {
+    let mut inner = rc.borrow_mut();
+    let node = &mut inner.nodes[host];
+    if start >= node.children.len() {
+        return;
+    }
+    let removed = node.children.split_off(start);
+    for child in removed {
+        remove_subtree(&mut inner, child);
+    }
+    // Any removal reshapes the taffy tree, whether or not a native widget
+    // was involved (virtual columns and spacers still occupy layout space).
+    inner.layout_dirty = true;
+}
+
+fn remove_subtree(inner: &mut CoreInner, key: LKey) {
     let Some(node) = inner.nodes.get_mut(key) else {
         return;
     };
     let children = std::mem::take(&mut node.children);
     for child in children {
-        remove_subtree(inner, child, destroyed_any);
+        remove_subtree(inner, child);
     }
     let node = inner.nodes.remove(key).expect("node exists");
     if let Some(id) = node.widget {
@@ -899,7 +1394,6 @@ fn remove_subtree(inner: &mut CoreInner, key: LKey, destroyed_any: &mut bool) {
         inner.native_text.remove(&id);
         inner.frames.remove(&id);
         inner.scroll_content.remove(&id);
-        *destroyed_any = true;
     }
     // Detach from the taffy parent then drop the taffy node. Children were
     // already removed recursively above, so this removes a leaf.
@@ -920,37 +1414,49 @@ fn relayout_if_dirty(rc: &Rc<RefCell<CoreInner>>) {
         return;
     }
     let mut inner = rc.borrow_mut();
-    let inner = &mut *inner;
-    inner.layout_dirty = false;
-    let measurer = inner.measurer.clone();
+    let CoreInner {
+        taffy,
+        nodes,
+        windows,
+        mutations,
+        measurer,
+        frames,
+        scroll_content,
+        layout_dirty,
+        ..
+    } = &mut *inner;
+    *layout_dirty = false;
+    let measurer = measurer.clone();
 
-    for wi in 0..inner.windows.len() {
-        if !inner.windows[wi].open {
+    for window in windows.iter_mut() {
+        if !window.open {
             continue;
         }
-        let (w, h) = inner.windows[wi].size;
-        let root = inner.windows[wi].root;
-        let root_taffy = inner.nodes[root].taffy;
+        let (w, h) = window.size;
+        let root = window.root;
+        let root_taffy = nodes[root].taffy;
 
-        // Pin the root to the window's content size.
-        let mut root_style = layout::to_taffy(ElementKind::Column, &Style::default());
-        root_style.size = taffy::Size {
-            width: taffy::prelude::length(w),
-            height: taffy::prelude::length(h),
-        };
-        inner
-            .taffy
-            .set_style(root_taffy, root_style)
-            .expect("taffy set_style");
+        // Pin the root to the window's content size (skipped when unchanged:
+        // `set_style` would needlessly invalidate the root's taffy cache).
+        if window.last_layout_size != Some((w, h)) {
+            window.last_layout_size = Some((w, h));
+            let mut root_style = layout::to_taffy(ElementKind::Column, &Style::default());
+            root_style.size = taffy::Size {
+                width: taffy::prelude::length(w),
+                height: taffy::prelude::length(h),
+            };
+            taffy
+                .set_style(root_taffy, root_style)
+                .expect("taffy set_style");
+        }
 
         // Flexbox's implicit `min-height: min-content` would keep any
         // ancestor stack of a Scroll from shrinking, so scrolling would
         // never activate for nested viewports. Relax auto min-heights to 0
         // on exactly those ancestors (explicit user minimums are kept).
-        relax_scroll_ancestors(inner, root);
+        relax_scroll_ancestors(nodes, taffy, root);
 
-        inner
-            .taffy
+        taffy
             .compute_layout_with_measure(
                 root_taffy,
                 taffy::Size {
@@ -963,7 +1469,14 @@ fn relayout_if_dirty(rc: &Rc<RefCell<CoreInner>>) {
             )
             .expect("taffy compute_layout");
 
-        emit_frames(inner, root, 0.0, 0.0);
+        let mut emitter = FrameEmitter {
+            nodes,
+            taffy,
+            frames,
+            scroll_content,
+            mutations,
+        };
+        emitter.emit(root, 0.0, 0.0);
     }
 }
 
@@ -972,19 +1485,16 @@ fn relayout_if_dirty(rc: &Rc<RefCell<CoreInner>>) {
 /// ancestor of one. Only `auto` minimums are touched — an explicit
 /// `min_height` from the user survives — and `set_style` is only called on
 /// an actual change, so already-relaxed nodes don't re-dirty the tree.
-fn relax_scroll_ancestors(inner: &mut CoreInner, key: LKey) -> bool {
-    let (kind, taffy_node, children, eligible) = {
-        let node = &inner.nodes[key];
-        (
-            node.kind,
-            node.taffy,
-            node.children.clone(),
-            node.relax_min_height,
-        )
-    };
+fn relax_scroll_ancestors(
+    nodes: &SlotMap<LKey, LNode>,
+    taffy: &mut taffy::TaffyTree<MeasureCtx>,
+    key: LKey,
+) -> bool {
+    let node = &nodes[key];
+    let (kind, taffy_node, eligible) = (node.kind, node.taffy, node.relax_min_height);
     let mut contains = kind == ElementKind::Scroll;
-    for child in children {
-        contains |= relax_scroll_ancestors(inner, child);
+    for &child in &node.children {
+        contains |= relax_scroll_ancestors(nodes, taffy, child);
     }
     // Two-way: relax while a Scroll lives below, restore min-content when it
     // no longer does (a Dyn may swap the Scroll out; its host node — and any
@@ -995,69 +1505,75 @@ fn relax_scroll_ancestors(inner: &mut CoreInner, key: LKey) -> bool {
     if eligible && matches!(kind, ElementKind::Column | ElementKind::Row) {
         let auto_min: taffy::Dimension = taffy::prelude::auto();
         let desired = if contains {
-            taffy::prelude::length(0.0)
+            taffy::prelude::length(0.0_f32)
         } else {
             auto_min
         };
-        let style = inner.taffy.style(taffy_node).expect("taffy style");
+        let style = taffy.style(taffy_node).expect("taffy style");
         if style.min_size.height != desired {
             let mut style = style.clone();
             style.min_size.height = desired;
-            inner
-                .taffy
-                .set_style(taffy_node, style)
-                .expect("taffy set_style");
+            taffy.set_style(taffy_node, style).expect("taffy set_style");
         }
     }
     contains
 }
 
-/// Walk the logical tree accumulating positions; emit `SetFrame` for real
-/// widgets whose frame changed, and scroll content sizes.
-fn emit_frames(inner: &mut CoreInner, key: LKey, origin_x: f32, origin_y: f32) {
-    let (taffy_node, widget, kind, children) = {
-        let node = &inner.nodes[key];
-        (node.taffy, node.widget, node.kind, node.children.clone())
-    };
-    let layout = *inner.taffy.layout(taffy_node).expect("taffy layout");
-    let abs_x = origin_x + layout.location.x;
-    let abs_y = origin_y + layout.location.y;
+/// Walks the logical tree accumulating positions; emits `SetFrame` for real
+/// widgets whose frame changed, and scroll content sizes. Split borrows of
+/// [`CoreInner`] so the traversal never clones per-node child lists.
+struct FrameEmitter<'a> {
+    nodes: &'a SlotMap<LKey, LNode>,
+    taffy: &'a taffy::TaffyTree<MeasureCtx>,
+    frames: &'a mut HashMap<WidgetId, Rect>,
+    scroll_content: &'a mut HashMap<WidgetId, Size>,
+    mutations: &'a mut Vec<Mutation>,
+}
 
-    if let Some(id) = widget {
-        let frame = rounded(Rect::new(
-            abs_x,
-            abs_y,
-            layout.size.width,
-            layout.size.height,
-        ));
-        if inner.frames.get(&id) != Some(&frame) {
-            inner.frames.insert(id, frame);
-            inner.mutations.push(Mutation::SetFrame { id, frame });
-        }
-        if kind == ElementKind::Scroll {
-            let content = Size::new(
-                layout.content_size.width.max(layout.size.width).round(),
-                layout.content_size.height.max(layout.size.height).round(),
-            );
-            if inner.scroll_content.get(&id) != Some(&content) {
-                inner.scroll_content.insert(id, content);
-                inner.mutations.push(Mutation::SetScrollContentSize {
-                    id,
-                    width: content.width,
-                    height: content.height,
-                });
+impl FrameEmitter<'_> {
+    fn emit(&mut self, key: LKey, origin_x: f32, origin_y: f32) {
+        let nodes = self.nodes;
+        let node = &nodes[key];
+        let layout = *self.taffy.layout(node.taffy).expect("taffy layout");
+        let abs_x = origin_x + layout.location.x;
+        let abs_y = origin_y + layout.location.y;
+
+        if let Some(id) = node.widget {
+            let frame = rounded(Rect::new(
+                abs_x,
+                abs_y,
+                layout.size.width,
+                layout.size.height,
+            ));
+            if self.frames.get(&id) != Some(&frame) {
+                self.frames.insert(id, frame);
+                self.mutations.push(Mutation::SetFrame { id, frame });
+            }
+            if node.kind == ElementKind::Scroll {
+                let content = Size::new(
+                    layout.content_size.width.max(layout.size.width).round(),
+                    layout.content_size.height.max(layout.size.height).round(),
+                );
+                if self.scroll_content.get(&id) != Some(&content) {
+                    self.scroll_content.insert(id, content);
+                    self.mutations.push(Mutation::SetScrollContentSize {
+                        id,
+                        width: content.width,
+                        height: content.height,
+                    });
+                }
             }
         }
-    }
 
-    // Children of a scroll live in its content coordinate space (origin 0,0);
-    // everyone else accumulates within the same native-parent space.
-    let (cx, cy) = if matches!(kind, ElementKind::Scroll | ElementKind::Surface) {
-        (0.0, 0.0)
-    } else {
-        (abs_x, abs_y)
-    };
-    for child in children {
-        emit_frames(inner, child, cx, cy);
+        // Children of a scroll live in its content coordinate space (origin
+        // 0,0); everyone else accumulates within the same native-parent space.
+        let (cx, cy) = if matches!(node.kind, ElementKind::Scroll | ElementKind::Surface) {
+            (0.0, 0.0)
+        } else {
+            (abs_x, abs_y)
+        };
+        for &child in &node.children {
+            self.emit(child, cx, cy);
+        }
     }
 }

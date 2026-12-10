@@ -276,6 +276,7 @@ fn dispatch(shared: &Rc<Shared>, event: Event) {
 /// and honor `Quit`.
 fn apply(shared: &Rc<Shared>, batch: Vec<Mutation>) {
     let mut to_show: Vec<gtk4::ApplicationWindow> = Vec::new();
+    let mut cancelled_dialogs = Vec::new();
     let mut quit = false;
     shared.suppress.set(true);
     for mutation in batch {
@@ -474,12 +475,20 @@ fn apply(shared: &Rc<Shared>, batch: Vec<Mutation>) {
                     source.remove();
                 }
             }
+            Mutation::ShowFileDialog { id, .. } => {
+                // TODO: implement GtkFileDialog and dispatch a
+                // FileDialogCompleted event on its main-context callback.
+                cancelled_dialogs.push(id);
+            }
         }
     }
     shared.suppress.set(false);
     // Show windows only after the whole batch (first paint is laid out).
     for window in to_show {
         window.present();
+    }
+    for id in cancelled_dialogs {
+        dispatch(shared, Event::FileDialogCompleted { id, path: None });
     }
     if quit {
         // Release the loop hold (only `Quit` may end the loop; `quit()` is
@@ -1073,6 +1082,17 @@ fn apply_prop(shared: &Rc<Shared>, id: WidgetId, entry: &mut WidgetEntry, prop: 
                 }
             }
         }
+        Prop::Symbol(_) => {
+            // TODO: render a cross-platform symbolic-image source on GTK.
+            if let Native::Picture(picture) = &entry.native {
+                // SF Symbols are Apple-only; preserve the layout but render
+                // an empty image on GTK.
+                picture.set_filename(None::<&std::path::Path>);
+            }
+        }
+        Prop::ImageTint(_) => {
+            // TODO: apply when a cross-platform symbolic-image source exists.
+        }
         Prop::Fit(fit) => {
             if let Native::Picture(picture) = &entry.native {
                 // `Cover` overshoots the frame by design; the
@@ -1196,8 +1216,8 @@ fn apply_prop(shared: &Rc<Shared>, id: WidgetId, entry: &mut WidgetEntry, prop: 
             // remains as the documented honest fallback.
         }
         Prop::FontFamily(_) => {
-            // GTK's platform backend currently keeps the theme font; mono is
-            // a documented best-effort property and intentionally ignored.
+            // TODO: select tabular figures for MonoDigits. Font families
+            // currently fall back to the System/theme font on GTK.
         }
         Prop::Clickable(_) | Prop::Hoverable(_) => {
             // Surface interaction is implemented by the priority AppKit
@@ -1440,6 +1460,8 @@ impl GtkMeasurer {
 
 impl TextMeasurer for GtkMeasurer {
     fn measure(&self, text: &str, style: &TextStyle, max_width: Option<f32>) -> Size {
+        // TODO: select tabular figures for MonoDigits; the theme's System
+        // family is the measurement fallback for every family for now.
         let mut desc = self.base.clone();
         desc.set_size((style.size * pango::SCALE as f32).round() as i32);
         desc.set_weight(if style.bold {

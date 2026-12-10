@@ -96,7 +96,7 @@
 //!   pass occurring while a batch is being applied.
 
 use std::cell::{Cell, RefCell};
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 use std::ptr::NonNull;
 use std::rc::{Rc, Weak};
 
@@ -173,6 +173,8 @@ impl UiKitMeasurer {
     }
 
     fn font(&self, style: &TextStyle) -> Retained<UIFont> {
+        // TODO: use monospacedDigitSystemFont for MonoDigits. Until then the
+        // UIKit backend intentionally falls back to the System font.
         let key = (style.size.to_bits(), style.bold);
         if let Some(font) = self.fonts.borrow().get(&key) {
             return font.clone();
@@ -352,11 +354,10 @@ struct Shared {
     by_ptr: RefCell<HashMap<usize, WidgetId>>,
     /// The single target-action receiver all controls point at.
     proxy: RefCell<Option<Retained<EventProxy>>>,
+    pending_events: RefCell<VecDeque<Event>>,
     /// Re-entrancy guard: `handle_event` must never be called while a batch
-    /// is being applied. UIKit schedules layout on the run loop rather than
-    /// running it inside our setters, so this should never trip; it is
-    /// defense in depth (a skipped resize is re-delivered by the next layout
-    /// pass).
+    /// is being applied. Events received meanwhile remain in `pending_events`
+    /// for the outer pump to deliver after the current batch.
     dispatching: Cell<bool>,
 }
 
@@ -458,6 +459,7 @@ impl Shared {
             windows: RefCell::new(HashMap::new()),
             by_ptr: RefCell::new(HashMap::new()),
             proxy: RefCell::new(None),
+            pending_events: RefCell::new(VecDeque::new()),
             dispatching: Cell::new(false),
         });
         let proxy = EventProxy::new(mtm, Rc::downgrade(&shared));
@@ -475,11 +477,20 @@ impl Shared {
     /// Feed one event to the core and apply the resulting batch. Guards
     /// against re-entrant delivery (see [`Shared::dispatching`]).
     fn dispatch(self: &Rc<Self>, event: Event) {
+        self.pending_events.borrow_mut().push_back(event);
+        self.pump();
+    }
+
+    fn pump(self: &Rc<Self>) {
         if self.dispatching.replace(true) {
             return;
         }
-        let batch = self.core.handle_event(event);
-        self.apply(batch);
+        loop {
+            let event = self.pending_events.borrow_mut().pop_front();
+            let Some(event) = event else { break };
+            let batch = self.core.handle_event(event);
+            self.apply(batch);
+        }
         self.dispatching.set(false);
     }
 
@@ -541,6 +552,11 @@ impl Shared {
                     // (there is no supported exit API and App Review rejects
                     // programmatic exits); the OS owns process lifetime. The
                     // core has already torn the UI down at this point.
+                }
+                Mutation::ShowFileDialog { id, .. } => {
+                    // TODO: implement UIDocumentPickerViewController and
+                    // dispatch FileDialogCompleted from its delegate.
+                    self.dispatch(Event::FileDialogCompleted { id, path: None });
                 }
             }
         }
@@ -1166,6 +1182,13 @@ impl Shared {
                             image_view.setImage(None);
                         }
                     }
+                }
+                Prop::Symbol(name) => {
+                    image_view
+                        .setImage(UIImage::systemImageNamed(&NSString::from_str(&name)).as_deref());
+                }
+                Prop::ImageTint(_) => {
+                    // TODO: mirror the macOS caller-specified symbol tint.
                 }
                 Prop::Fit(fit) => image_view.setContentMode(match fit {
                     ImageFit::Contain => UIViewContentMode::ScaleAspectFit,
@@ -1891,6 +1914,7 @@ define_class!(
             state.dispatching.set(true);
             state.apply(batch);
             state.dispatching.set(false);
+            state.pump();
             state.show_windows();
             true
         }
