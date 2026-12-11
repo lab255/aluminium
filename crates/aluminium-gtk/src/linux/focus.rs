@@ -1,0 +1,279 @@
+//! Keyboard focus: `Mutation::Focus` and `Event::FocusChanged`.
+//!
+//! GTK keeps one focus widget per window. The backend maps it to the core's
+//! widget (the innermost widget whose native root contains it) and reports
+//! every change, whatever caused it: Tab, a click, a `Focus` request, or a
+//! widget being hidden, disabled or destroyed.
+//!
+//! Reports go out one at a time and are reconciled with GTK's state after
+//! each, so the core's reply to a report can redirect the move in progress
+//! (the contract's "reports agree with the final state" rules): `focused:
+//! false` for the old widget is sent first, its reply is applied, and only
+//! then is whatever GTK has focused *now* reported as gaining focus, if it
+//! can take focus at that point. A newer `Focus` in the reply therefore
+//! wins, and a target the reply disabled, hid or destroyed is never
+//! reported.
+
+use super::native::Native;
+use super::{dispatch, Shared, State, WidgetEntry};
+use aluminium_core::protocol::{Event, NativeParent, WidgetId, WidgetKind, WindowId};
+use gtk4::prelude::*;
+use std::rc::Rc;
+
+/// Most reports one [`sync`] delivers before giving up on a reply loop
+/// (focus handlers that keep moving focus).
+const MAX_REPORTS: usize = 64;
+
+/// Follow `window`'s focus widget.
+pub(super) fn watch(shared: &Rc<Shared>, window: &gtk4::ApplicationWindow) {
+    let weak = Rc::downgrade(shared);
+    window.connect_focus_widget_notify(move |_| {
+        if let Some(shared) = weak.upgrade() {
+            // Changes made while a batch is applied are reconciled when it
+            // ends.
+            if !shared.suppress.get() {
+                sync(&shared);
+            }
+        }
+    });
+}
+
+/// Report focus changes until the reported focus agrees with GTK's.
+pub(super) fn sync(shared: &Rc<Shared>) {
+    if shared.syncing_focus.replace(true) {
+        return;
+    }
+    for _ in 0..MAX_REPORTS {
+        let actual = current(shared);
+        let reported = shared.focus_reported.get();
+        if actual == reported {
+            break;
+        }
+        if let Some(old) = reported {
+            shared.focus_reported.set(None);
+            dispatch(
+                shared,
+                Event::FocusChanged {
+                    id: old,
+                    focused: false,
+                },
+            );
+            // The reply may have moved focus: look again before reporting
+            // a gain.
+            continue;
+        }
+        if let Some(new) = actual {
+            shared.focus_reported.set(Some(new));
+            dispatch(
+                shared,
+                Event::FocusChanged {
+                    id: new,
+                    focused: true,
+                },
+            );
+        }
+    }
+    shared.syncing_focus.set(false);
+}
+
+/// Forget a widget that is being destroyed: its focus loss is not reported.
+/// GTK's focus is taken off it first, so it does not land on an ancestor
+/// the contract would not focus.
+pub(super) fn forget(shared: &Shared, id: WidgetId) {
+    if shared.focus_reported.get() == Some(id) {
+        shared.focus_reported.set(None);
+    }
+    let root = shared
+        .state
+        .borrow()
+        .widgets
+        .get(&id)
+        .map(|entry| entry.native.root());
+    if let Some(root) = root {
+        clear_inside(&root);
+    }
+}
+
+/// Take GTK's focus away when it is on `root` or inside it (the widget is
+/// being hidden, disabled or destroyed). The change is reported at the end
+/// of the batch.
+pub(super) fn clear_inside(root: &gtk4::Widget) {
+    let Some(window) = root.root().and_then(|r| r.downcast::<gtk4::Window>().ok()) else {
+        return;
+    };
+    if let Some(focus) = gtk4::prelude::RootExt::focus(&window) {
+        if focus == *root || focus.is_ancestor(root) {
+            gtk4::prelude::GtkWindowExt::set_focus(&window, None::<&gtk4::Widget>);
+        }
+    }
+}
+
+/// Apply a `Focus` request: ignored for a widget that is gone, hidden,
+/// disabled or cannot take focus.
+pub(super) fn request(shared: &Rc<Shared>, id: WidgetId) {
+    let target = {
+        let state = shared.state.borrow();
+        let Some(entry) = state.widgets.get(&id) else {
+            return;
+        };
+        if !can_take_focus(entry) {
+            return;
+        }
+        focus_target(entry)
+    };
+    let Some(target) = target else {
+        return;
+    };
+    // Make its window the active one, then focus inside it.
+    if let Some(window) = target
+        .root()
+        .and_then(|r| r.downcast::<gtk4::Window>().ok())
+    {
+        if !window.is_active() {
+            window.present();
+        }
+    }
+    if !target.grab_focus() {
+        target.child_focus(gtk4::DirectionType::TabForward);
+    }
+}
+
+/// The widget GTK focuses for a core widget: the control itself, inside
+/// any wrapper the backend placed around it.
+fn focus_target(entry: &WidgetEntry) -> Option<gtk4::Widget> {
+    Some(match &entry.native {
+        Native::Switch { switch, .. } => switch.clone().upcast(),
+        Native::Scale { scale, .. } => scale.clone().upcast(),
+        Native::TextArea { view, .. } => view.clone().upcast(),
+        Native::Spin(field) => field.widget().clone().upcast(),
+        Native::Radio { rows, .. } => {
+            let row = rows
+                .iter()
+                .find(|(row, _)| row.is_active())
+                .or(rows.first())?;
+            row.0.clone().upcast()
+        }
+        other => other.root(),
+    })
+}
+
+/// Whether the contract lets this widget take focus now: an interactive
+/// kind (or a `Focusable` surface) that is visible and enabled.
+pub(super) fn can_take_focus(entry: &WidgetEntry) -> bool {
+    let kind_can = match entry.kind {
+        WidgetKind::Surface => entry.state.focusable,
+        WidgetKind::Button
+        | WidgetKind::TextInput
+        | WidgetKind::SecureInput
+        | WidgetKind::TextArea
+        | WidgetKind::Checkbox
+        | WidgetKind::Switch
+        | WidgetKind::Slider
+        | WidgetKind::Select
+        | WidgetKind::RadioGroup
+        | WidgetKind::NumberInput => true,
+        _ => false,
+    };
+    if !kind_can {
+        return false;
+    }
+    let root = entry.native.root();
+    // Visible here and in every ancestor (a hidden surface hides its
+    // content), and enabled.
+    let visible = std::iter::successors(Some(root.clone()), |w| w.parent())
+        .take_while(|w| !w.is::<gtk4::Window>())
+        .all(|w| w.is_visible());
+    let enabled = match &entry.native {
+        Native::TextArea { view, .. } => view.is_editable(),
+        _ => root.is_sensitive(),
+    };
+    visible && enabled
+}
+
+/// The core widget GTK's focus is on, if it may be reported: the focus
+/// widget of the active window (or, when no window is active, as under a
+/// display without a window manager, the window holding the reported
+/// focus, else the first window with any focus).
+pub(super) fn current(shared: &Shared) -> Option<WidgetId> {
+    let state = shared.state.borrow();
+    let mut windows: Vec<(&WindowId, &gtk4::ApplicationWindow)> = state
+        .windows
+        .iter()
+        .map(|(id, w)| (id, &w.window))
+        .collect();
+    windows.sort_by_key(|(id, _)| **id);
+    let focus_of = |window: &gtk4::ApplicationWindow| {
+        gtk4::prelude::RootExt::focus(window).and_then(|w| widget_for(&state, &w))
+    };
+    let chosen = windows
+        .iter()
+        .find(|(_, w)| w.is_active())
+        .map(|(_, w)| focus_of(w))
+        .or_else(|| {
+            let reported = shared.focus_reported.get()?;
+            windows
+                .iter()
+                .map(|(_, w)| focus_of(w))
+                .find(|f| *f == Some(reported))
+        })
+        .or_else(|| {
+            windows
+                .iter()
+                .map(|(_, w)| focus_of(w))
+                .find(Option::is_some)
+        })
+        .flatten()?;
+    let entry = state.widgets.get(&chosen)?;
+    can_take_focus(entry).then_some(chosen)
+}
+
+/// The innermost core widget whose native root is `widget` or contains it.
+pub(super) fn widget_for(state: &State, widget: &gtk4::Widget) -> Option<WidgetId> {
+    std::iter::successors(Some(widget.clone()), |w| w.parent())
+        .find_map(|w| state.roots.get(&w).copied())
+}
+
+/// The core widgets of `window` in document order: a depth-first walk of
+/// the native tree, read from GTK, through scroll content and surfaces.
+/// `visible_only` skips hidden widgets and everything inside them.
+pub(super) fn document_order(
+    shared: &Shared,
+    window: WindowId,
+    visible_only: bool,
+) -> Vec<WidgetId> {
+    let state = shared.state.borrow();
+    let Some(root) = state.windows.get(&window).map(|w| w.root.clone()) else {
+        return Vec::new();
+    };
+    let mut out = Vec::new();
+    walk(&state, &root, visible_only, &mut out);
+    out
+}
+
+fn walk(
+    state: &State,
+    canvas: &super::canvas::Canvas,
+    visible_only: bool,
+    out: &mut Vec<WidgetId>,
+) {
+    for child in canvas.children() {
+        let Some(id) = state.roots.get(&child).copied() else {
+            continue;
+        };
+        if visible_only && !child.is_visible() {
+            continue;
+        }
+        out.push(id);
+        let Some(entry) = state.widgets.get(&id) else {
+            continue;
+        };
+        for parent in [
+            NativeParent::ScrollContent(id),
+            NativeParent::SurfaceContent(id),
+        ] {
+            if let Some(content) = entry.native.child_canvas(parent) {
+                walk(state, &content, visible_only, out);
+            }
+        }
+    }
+}

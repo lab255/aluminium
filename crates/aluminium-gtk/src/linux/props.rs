@@ -6,7 +6,8 @@ use super::canvas::SurfaceStyle;
 use super::native::{self, Native};
 use super::{dispatch, Shared, WidgetEntry};
 use aluminium_core::protocol::{
-    ColorValue, Event, ImageFit, Prop, Rect, Rgba, TextAlign, WidgetId,
+    ButtonRole, ButtonStyle, ColorValue, ControlSize, Event, ImageFit, Prop, Rect, Rgba, TextAlign,
+    Truncation, WidgetId,
 };
 use gtk4::gdk;
 use gtk4::glib;
@@ -42,6 +43,9 @@ fn gdk_rgba(color: Rgba) -> gdk::RGBA {
 /// Apply one prop. Props that don't apply to the widget's kind are ignored,
 /// as the contract requires.
 pub(super) fn apply(shared: &Rc<Shared>, id: WidgetId, entry: &mut WidgetEntry, prop: Prop) {
+    if super::a11y::apply(entry, &prop) {
+        return;
+    }
     match prop {
         Prop::Text(text) => match &entry.native {
             Native::Label(label) => label.set_text(&text),
@@ -124,29 +128,90 @@ pub(super) fn apply(shared: &Rc<Shared>, id: WidgetId, entry: &mut WidgetEntry, 
             Native::Spin(field) => field.set_range(min, max),
             _ => {}
         },
-        Prop::Enabled(enabled) => match &entry.native {
-            // For `Radio`, the canvas's insensitivity propagates to every
-            // row, including rows rebuilt by a later `Items`.
-            Native::Button { .. }
-            | Native::Entry(_)
-            | Native::Password(_)
-            | Native::Check { .. }
-            | Native::Scale { .. }
-            | Native::Select { .. }
-            | Native::Switch { .. }
-            | Native::Radio { .. }
-            | Native::Spin(_) => entry.native.root().set_sensitive(enabled),
-            Native::TextArea { view, .. } => {
-                // Not `set_sensitive` on the scrolled window: that would
-                // freeze scrolling too. A disabled area is read-only and
-                // skipped by focus traversal; its content stays visible
-                // and scrollable.
-                view.set_editable(enabled);
-                view.set_can_focus(enabled);
-                view.set_cursor_visible(enabled);
+        Prop::Enabled(enabled) => {
+            if matches!(entry.native, Native::Button { .. }) {
+                shared.defaults_dirty.set(true);
             }
-            _ => {}
-        },
+            if !enabled {
+                // A disabled widget cannot keep focus; the loss is
+                // reported when the batch ends.
+                super::focus::clear_inside(&entry.native.root());
+            }
+            apply_enabled(entry, enabled)
+        }
+        Prop::Hidden(hidden) => {
+            entry.state.hidden = hidden;
+            // A hidden default button is no longer the default; a hidden
+            // surface may hold one.
+            shared.defaults_dirty.set(true);
+            let root = entry.native.root();
+            if hidden {
+                super::focus::clear_inside(&root);
+            }
+            // Hides everything parented to it too; nothing is destroyed.
+            root.set_visible(!hidden);
+        }
+        Prop::Tooltip(text) => {
+            let root = entry.native.root();
+            root.set_tooltip_text((!text.is_empty()).then_some(text.as_str()));
+        }
+        Prop::Focusable(on) => {
+            if let Native::Surface { canvas, .. } = &entry.native {
+                entry.state.focusable = on;
+                canvas.set_focusable(on);
+                canvas.set_focus_on_click(on);
+                if on {
+                    canvas.add_css_class("alu-focusable");
+                } else {
+                    canvas.remove_css_class("alu-focusable");
+                    super::focus::clear_inside(canvas.upcast_ref());
+                }
+            }
+        }
+        Prop::KeyEquivalent(shortcut) => {
+            if matches!(entry.native, Native::Button { .. }) {
+                entry.state.key_equivalent = Some(shortcut);
+            }
+        }
+        Prop::ButtonRole(role) => {
+            if matches!(entry.native, Native::Button { .. }) {
+                entry.state.button_role = role;
+                update_button_classes(entry);
+                // Which button is the window's default may have changed.
+                super::keys::refresh_default_later(shared, &entry.native.root());
+            }
+        }
+        Prop::ButtonStyle(style) => {
+            if matches!(entry.native, Native::Button { .. }) {
+                entry.state.button_style = style;
+                update_button_classes(entry);
+            }
+        }
+        Prop::ControlSize(size) => {
+            entry.state.control_size = size;
+            let root = entry.native.root();
+            for class in [SMALL_CLASS, LARGE_CLASS] {
+                root.remove_css_class(class);
+            }
+            match size {
+                ControlSize::Small => root.add_css_class(SMALL_CLASS),
+                ControlSize::Large => root.add_css_class(LARGE_CLASS),
+                _ => {}
+            }
+        }
+        Prop::LineLimit(lines) => {
+            entry.state.line_limit = lines;
+            update_label_layout(entry);
+        }
+        Prop::Truncation(truncation) => {
+            entry.state.truncation = Some(truncation);
+            update_label_layout(entry);
+        }
+        Prop::Selectable(selectable) => {
+            if let Native::Label(label) = &entry.native {
+                label.set_selectable(selectable);
+            }
+        }
         Prop::FontSize(size) => {
             entry.font.size = size;
             refresh_font(shared, entry);
@@ -176,13 +241,8 @@ pub(super) fn apply(shared: &Rc<Shared>, id: WidgetId, entry: &mut WidgetEntry, 
         Prop::Wrap(wrap) => {
             if let Native::Label(label) = &entry.native {
                 label.set_wrap(wrap);
-                // Wrapped text grows downwards instead; ellipsizing it too
-                // would cut every line to one.
-                label.set_ellipsize(if wrap {
-                    gtk4::pango::EllipsizeMode::None
-                } else {
-                    gtk4::pango::EllipsizeMode::End
-                });
+                entry.state.wrap = wrap;
+                update_label_layout(entry);
             }
         }
         Prop::Align(align) => {
@@ -328,10 +388,112 @@ pub(super) fn apply(shared: &Rc<Shared>, id: WidgetId, entry: &mut WidgetEntry, 
             // GTK has no blur material; the surface keeps its solid
             // background. `Capabilities::materials` stays false.
         }
-        Prop::Clickable(on) => set_clickable(shared, id, entry, on),
+        Prop::Clickable(on) => {
+            entry.state.clickable = on;
+            set_clickable(shared, id, entry, on)
+        }
         Prop::Hoverable(on) => set_hoverable(shared, id, entry, on),
         other => aluminium_core::unhandled!("gtk", "Prop", &other),
     }
+}
+
+/// `Enabled` on the native control.
+fn apply_enabled(entry: &WidgetEntry, enabled: bool) {
+    match &entry.native {
+        // For `Radio`, the canvas's insensitivity propagates to every
+        // row, including rows rebuilt by a later `Items`.
+        Native::Button { .. }
+        | Native::Entry(_)
+        | Native::Password(_)
+        | Native::Check { .. }
+        | Native::Scale { .. }
+        | Native::Select { .. }
+        | Native::Switch { .. }
+        | Native::Radio { .. }
+        | Native::Spin(_) => entry.native.root().set_sensitive(enabled),
+        Native::TextArea { view, .. } => {
+            // Not `set_sensitive` on the scrolled window: that would
+            // freeze scrolling too. A disabled area is read-only and
+            // skipped by focus traversal; its content stays visible
+            // and scrollable.
+            view.set_editable(enabled);
+            view.set_can_focus(enabled);
+            view.set_cursor_visible(enabled);
+        }
+        _ => {}
+    }
+}
+
+/// The CSS classes `ControlSize` selects (`css::BASE_RULES` styles them).
+pub(super) const SMALL_CLASS: &str = "alu-size-small";
+pub(super) const LARGE_CLASS: &str = "alu-size-large";
+
+/// A button's style classes, from its `ButtonStyle` and `ButtonRole`
+/// together: the default button and a prominent one are `suggested-action`
+/// (GTK's accent-filled button), a destructive one `destructive-action`, a
+/// plain one `flat` and a link-styled one `link`.
+fn update_button_classes(entry: &WidgetEntry) {
+    let Native::Button { button, .. } = &entry.native else {
+        return;
+    };
+    let state = &entry.state;
+    let wanted = [
+        (
+            "suggested-action",
+            state.button_style == ButtonStyle::Prominent
+                || state.button_role == ButtonRole::Default,
+        ),
+        (
+            "destructive-action",
+            state.button_role == ButtonRole::Destructive,
+        ),
+        // Marks the style itself, which `suggested-action` (also the
+        // default button's) cannot tell apart.
+        (
+            "alu-prominent",
+            state.button_style == ButtonStyle::Prominent,
+        ),
+        ("flat", state.button_style == ButtonStyle::Plain),
+        ("link", state.button_style == ButtonStyle::Link),
+    ];
+    for (class, on) in wanted {
+        if on {
+            button.add_css_class(class);
+        } else {
+            button.remove_css_class(class);
+        }
+    }
+}
+
+/// A label's line limit and ellipsizing, from `Wrap`, `LineLimit` and
+/// `Truncation` together. Without a `Truncation` prop text that does not
+/// fit is clipped at the frame (the protocol default, `Truncation::None`),
+/// except that a wrapping label with a line limit ends its last line in
+/// "…"; an explicit `Truncation` decides. GTK applies a line limit only to
+/// an ellipsizing label; a non-truncating one is clipped by its frame,
+/// which the core sized for that many lines.
+fn update_label_layout(entry: &WidgetEntry) {
+    let Native::Label(label) = &entry.native else {
+        return;
+    };
+    let state = &entry.state;
+    use gtk4::pango::EllipsizeMode;
+    let ellipsize = match state.truncation {
+        Some(Truncation::None) => EllipsizeMode::None,
+        Some(Truncation::Middle) => EllipsizeMode::Middle,
+        Some(_) => EllipsizeMode::End,
+        // A wrapping label with a line limit cuts its last line (GTK only
+        // honours `lines` while ellipsizing). Otherwise the contract's
+        // default, `Truncation::None`: text that does not fit is clipped.
+        None if state.wrap && state.line_limit > 0 => EllipsizeMode::End,
+        None => EllipsizeMode::None,
+    };
+    label.set_ellipsize(ellipsize);
+    label.set_lines(if state.line_limit == 0 {
+        -1
+    } else {
+        state.line_limit.min(i32::MAX as u32) as i32
+    });
 }
 
 fn update_surface(entry: &mut WidgetEntry, change: impl FnOnce(&mut SurfaceStyle)) {

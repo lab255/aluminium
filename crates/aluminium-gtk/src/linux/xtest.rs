@@ -1,7 +1,8 @@
-//! Real pointer input for the test driver on X11, so a driver click is
-//! delivered by GTK itself, as a user's is: picked at the pointer, run
-//! through the capture, target and bubble phases, and subject to grabs,
-//! sensitivity and each controller's propagation phase.
+//! Real pointer and keyboard input for the test driver on X11, so a driver
+//! click or key press is delivered by GTK itself, as a user's is: picked at
+//! the pointer (or sent to the focus window), run through the capture,
+//! target and bubble phases, and subject to grabs, sensitivity and each
+//! controller's propagation phase.
 //!
 //! The input comes from the X server's XTEST extension. libX11 is opened at
 //! run time, so the backend links neither X11 nor libXtst (which is often
@@ -19,6 +20,8 @@ const RTLD_NOW: c_int = 2;
 /// `X_XTestFakeInput`, the XTEST minor opcode.
 const FAKE_INPUT: u8 = 2;
 /// Core event types, as FakeInput takes them.
+const KEY_PRESS: u8 = 2;
+const KEY_RELEASE: u8 = 3;
 const BUTTON_PRESS: u8 = 4;
 const BUTTON_RELEASE: u8 = 5;
 /// `sz_xXTestFakeInputReq`: the request header and one core event.
@@ -44,6 +47,18 @@ type WarpPointer = unsafe extern "C" fn(
 ) -> c_int;
 type Sync = unsafe extern "C" fn(*mut XDisplay, c_int) -> c_int;
 type GetRequest = unsafe extern "C" fn(*mut XDisplay, u8, usize) -> *mut u8;
+type KeysymToKeycode = unsafe extern "C" fn(*mut XDisplay, c_ulong) -> u8;
+type QueryPointer = unsafe extern "C" fn(
+    *mut XDisplay,
+    c_ulong,
+    *mut c_ulong,
+    *mut c_ulong,
+    *mut c_int,
+    *mut c_int,
+    *mut c_int,
+    *mut c_int,
+    *mut c_uint,
+) -> c_int;
 
 /// The libX11 entry points used.
 struct Xlib {
@@ -54,6 +69,8 @@ struct Xlib {
     warp_pointer: WarpPointer,
     sync: Sync,
     get_request: GetRequest,
+    keysym_to_keycode: KeysymToKeycode,
+    query_pointer: QueryPointer,
 }
 
 /// The function `name` in `lib`, as the function pointer type `F`.
@@ -84,6 +101,8 @@ impl Xlib {
                 warp_pointer: symbol(lib, c"XWarpPointer")?,
                 sync: symbol(lib, c"XSync")?,
                 get_request: symbol(lib, c"_XGetRequest")?,
+                keysym_to_keycode: symbol(lib, c"XKeysymToKeycode")?,
+                query_pointer: symbol(lib, c"XQueryPointer")?,
             })
         }
     }
@@ -146,6 +165,28 @@ impl Pointer {
         }
     }
 
+    /// Where the pointer is on the root window, in device pixels.
+    pub(super) fn position(&self) -> Option<(i32, i32)> {
+        let (mut root, mut child) = (0, 0);
+        let (mut x, mut y, mut wx, mut wy, mut mask) = (0, 0, 0, 0, 0);
+        // SAFETY: a valid display and root window; every out-pointer is a
+        // live local.
+        let on_screen = unsafe {
+            (self.xlib.query_pointer)(
+                self.display,
+                self.root,
+                &mut root,
+                &mut child,
+                &mut x,
+                &mut y,
+                &mut wx,
+                &mut wy,
+                &mut mask,
+            )
+        };
+        (on_screen != 0).then_some((x, y))
+    }
+
     /// Move the pointer by `(dx, dy)` device pixels.
     pub(super) fn move_by(&self, dx: i32, dy: i32) {
         // SAFETY: a valid display; `None` windows make the warp relative.
@@ -158,6 +199,32 @@ impl Pointer {
     /// Press or release `button`, as the device would, and wait until the
     /// server has processed it.
     pub(super) fn button(&self, button: u8, pressed: bool) {
+        self.fake(
+            if pressed {
+                BUTTON_PRESS
+            } else {
+                BUTTON_RELEASE
+            },
+            button,
+        );
+    }
+
+    /// The keycode the server's keymap gives `keysym`, if any.
+    pub(super) fn keycode(&self, keysym: u32) -> Option<u8> {
+        // SAFETY: a valid display.
+        let code = unsafe { (self.xlib.keysym_to_keycode)(self.display, c_ulong::from(keysym)) };
+        (code != 0).then_some(code)
+    }
+
+    /// Press or release the key with `keycode`, as the keyboard would. The
+    /// server sends the event to the focus window (the window under the
+    /// pointer, without a window manager).
+    pub(super) fn key(&self, keycode: u8, pressed: bool) {
+        self.fake(if pressed { KEY_PRESS } else { KEY_RELEASE }, keycode);
+    }
+
+    /// One XTEST FakeInput request for a core device event.
+    fn fake(&self, event: u8, detail: u8) {
         // SAFETY: `_XGetRequest` reserves FAKE_INPUT_LEN bytes in the
         // display's buffer and fills in the 4-byte header (major opcode,
         // length); the rest is written here before the next Xlib call.
@@ -169,12 +236,8 @@ impl Pointer {
             let req = std::slice::from_raw_parts_mut(req, FAKE_INPUT_LEN);
             req[4..].fill(0);
             req[1] = FAKE_INPUT;
-            req[4] = if pressed {
-                BUTTON_PRESS
-            } else {
-                BUTTON_RELEASE
-            };
-            req[5] = button;
+            req[4] = event;
+            req[5] = detail;
             // time 0: no delay; root, coordinates and device unused for a
             // core button event.
             (self.xlib.sync)(self.display, 0);

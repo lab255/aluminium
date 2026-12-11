@@ -24,15 +24,29 @@
 //!
 //! * **One CSS provider** ([`css`]) for the whole application, reloaded at
 //!   most once per batch.
+//!
+//! * **Order, focus and keys** ([`canvas`], [`focus`], [`keys`]). Native
+//!   sibling order is document order; Tab follows it; `Focus` requests run
+//!   after the batch and every focus change is reported; a capture-phase key
+//!   controller on each window implements the contract's keyboard dispatch
+//!   (key equivalents, default and cancel buttons, focusable surfaces).
+//!
+//! * **Metrics** ([`metrics`]). Control sizes come from prototype GTK
+//!   widgets measured at startup, so the core never sizes a control below
+//!   the theme's minimum.
 
+mod a11y;
 mod appearance;
 mod canvas;
 mod check;
 mod css;
 mod dialogs;
 mod driver;
+mod focus;
 mod font;
+mod keys;
 mod measure;
+mod metrics;
 mod native;
 mod number;
 mod props;
@@ -42,8 +56,9 @@ pub use check::{AllocationMismatch, CHECK_FRAMES_ENV};
 pub use driver::GtkTestDriver;
 
 use aluminium_core::protocol::{
-    Appearance, Capabilities, Event, FontFamily, Mutation, Rect, Size, TextMeasurer, TextStyle,
-    WidgetId, WidgetKind, WindowAppearance, WindowId,
+    AccessibilityRole, Appearance, ButtonRole, ButtonStyle, Capabilities, ControlSize, Event,
+    FontFamily, Mutation, Rect, Shortcut, Size, TextMeasurer, TextStyle, Truncation, WidgetId,
+    WidgetKind, WindowAppearance, WindowId,
 };
 use aluminium_core::{AluError, UiCore};
 use canvas::Canvas;
@@ -90,6 +105,20 @@ pub(crate) struct Shared {
     /// Handlers on the process-wide `GtkSettings`, disconnected on drop so
     /// a finished backend instance leaves nothing behind.
     settings_handlers: RefCell<Vec<glib::SignalHandlerId>>,
+    /// The widget last reported focused (`FocusChanged { focused: true }`
+    /// without a matching `false` yet).
+    focus_reported: Cell<Option<WidgetId>>,
+    /// True while [`focus::sync`] is delivering reports.
+    syncing_focus: Cell<bool>,
+    /// A button's role, visibility or enablement changed: GTK's default
+    /// widget is recomputed at the end of the batch.
+    defaults_dirty: Cell<bool>,
+    /// What the core sizes controls with: measured from GTK, or the core's
+    /// defaults when the test driver substitutes a measurer.
+    metrics: metrics::Metrics,
+    /// Scripted file-panel responses from the test driver, used in order;
+    /// `None` until it scripts one (panels are then real GTK panels).
+    dialog_script: RefCell<Option<std::collections::VecDeque<Option<Vec<std::path::PathBuf>>>>>,
 }
 
 impl Drop for Shared {
@@ -111,6 +140,9 @@ pub(crate) struct State {
     timers: HashMap<u64, glib::SourceId>,
     /// File panels on screen, by request id.
     dialogs: HashMap<u64, dialogs::PendingDialog>,
+    /// Each widget's native root, back to its id: how a GTK widget (the
+    /// focus widget, a canvas child) is mapped to the core's widget.
+    roots: HashMap<gtk4::Widget, WidgetId>,
 }
 
 pub(crate) struct WindowEntry {
@@ -123,6 +155,11 @@ pub(crate) struct WindowEntry {
     override_seq: u64,
     /// The effective appearance last reported to the core.
     reported: Option<Appearance>,
+    /// The backing scale last reported to the core (1 until reported).
+    scale: f32,
+    /// A scale the test driver simulates in place of the surface's (X11
+    /// cannot change a surface's scale while it runs).
+    simulated_scale: Option<f32>,
 }
 
 pub(crate) struct WidgetEntry {
@@ -135,6 +172,32 @@ pub(crate) struct WidgetEntry {
     font_applied: Option<FontState>,
     /// The last `SetFrame`.
     frame: Option<Rect>,
+    /// Interaction state the backend needs beyond the native widget.
+    state: WidgetState,
+}
+
+/// Props a widget's behaviour depends on after they are applied: keyboard
+/// dispatch, focus validity, accessibility and label layout read them.
+#[derive(Clone, Debug, Default)]
+pub(crate) struct WidgetState {
+    hidden: bool,
+    a11y_hidden: bool,
+    a11y_label: Option<String>,
+    a11y_help: Option<String>,
+    a11y_role: Option<AccessibilityRole>,
+    a11y_identifier: Option<String>,
+    /// Surfaces: takes keyboard focus and reports keys.
+    focusable: bool,
+    /// Surfaces: has a click handler.
+    clickable: bool,
+    key_equivalent: Option<Shortcut>,
+    button_role: ButtonRole,
+    button_style: ButtonStyle,
+    control_size: ControlSize,
+    /// Labels.
+    wrap: bool,
+    line_limit: u32,
+    truncation: Option<Truncation>,
 }
 
 /// What this backend supports beyond the base protocol.
@@ -148,6 +211,22 @@ fn capabilities() -> Capabilities {
     caps.surface_pointer = true;
     caps.file_dialogs = true;
     caps.timers = true;
+    caps.sibling_order = true;
+    caps.hidden = true;
+    caps.accessibility = true;
+    caps.focus = true;
+    caps.key_events = true;
+    caps.key_equivalents = true;
+    caps.button_roles = true;
+    caps.button_styles = true;
+    caps.control_sizes = true;
+    caps.tooltips = true;
+    caps.text_truncation = true;
+    caps.selectable_text = true;
+    caps.window_scale = true;
+    // Composition is not observed yet: text edits report `composing:
+    // false` and a programmatic `Text` is never held.
+    caps.ime_composition = false;
     caps
 }
 
@@ -175,6 +254,15 @@ impl Shared {
         frame_check: Rc<check::FrameCheck>,
     ) -> Rc<Self> {
         let measurer = measure::GtkMeasurer::new();
+        // A substituted measurer (the test driver's heuristic) comes with
+        // the core's default metrics, so frames equal the headless
+        // backend's.
+        let css = css::AppCss::new();
+        let metrics = if layout_measurer.is_some() {
+            metrics::Metrics::core_default()
+        } else {
+            metrics::Metrics::measured(&measurer, &css)
+        };
         let layout_measurer = layout_measurer.unwrap_or_else(|| Rc::new(measurer.clone()));
         let hold = app.as_ref().map(|app| app.hold());
         Rc::new(Shared {
@@ -183,7 +271,7 @@ impl Shared {
             hold: RefCell::new(hold),
             suppress: Cell::new(false),
             state: RefCell::new(State::default()),
-            css: css::AppCss::new(),
+            css,
             measurer,
             layout_measurer,
             system_appearance: appearance::SystemAppearance::new(),
@@ -191,8 +279,13 @@ impl Shared {
             syncing_appearance: Cell::new(false),
             quit: Cell::new(false),
             event_log: RefCell::new(None),
+            dialog_script: RefCell::new(None),
             frame_check,
             settings_handlers: RefCell::new(Vec::new()),
+            focus_reported: Cell::new(None),
+            syncing_focus: Cell::new(false),
+            defaults_dirty: Cell::new(false),
+            metrics,
         })
     }
 
@@ -202,6 +295,7 @@ impl Shared {
         self.core.set_capabilities(capabilities());
         self.core
             .set_measurer(MeasurerHandle(self.layout_measurer.clone()));
+        self.core.set_metrics(self.metrics.clone());
         let mut handlers = Vec::new();
         if let Some(settings) = gtk4::Settings::default() {
             // The measurer's base font comes from these settings.
@@ -317,6 +411,8 @@ pub(crate) fn dispatch(shared: &Rc<Shared>, event: Event) {
 #[derive(Default)]
 struct AfterBatch {
     to_show: Vec<gtk4::ApplicationWindow>,
+    /// `Focus` requests, applied in order once everything else is.
+    focus: Vec<WidgetId>,
     dialogs: Vec<dialogs::DialogRequest>,
     /// Panels taken down with their window, still owed a completion.
     cancelled_dialogs: Vec<u64>,
@@ -333,6 +429,7 @@ pub(crate) fn apply(shared: &Rc<Shared>, batch: Vec<Mutation>) {
     }
     // Font classes added by this batch, in one stylesheet reload.
     shared.css.flush();
+    keys::refresh_defaults(shared);
     shared.suppress.set(false);
 
     // Exactly one completion per request, even when its window closed.
@@ -345,10 +442,30 @@ pub(crate) fn apply(shared: &Rc<Shared>, batch: Vec<Mutation>) {
     }
     // Show windows only after the whole batch, so the first paint is laid
     // out.
+    // GTK's initial focus, given and taken back here, is never reported.
+    let quiet = shared.syncing_focus.replace(true);
+    let presented = !after.to_show.is_empty();
     for window in after.to_show {
         window.present();
+        // GTK focuses the first focusable widget of a window it shows.
+        // The contract has no such initial focus (the core asks for one
+        // with `Focus`, for `.autofocus()`), so take it back before
+        // anything is reported.
+        gtk4::prelude::GtkWindowExt::set_focus(&window, None::<&gtk4::Widget>);
     }
+    shared.syncing_focus.set(quiet);
+    if presented {
+        // Showing a window and moving its focus can reset its default
+        // widget.
+        shared.defaults_dirty.set(true);
+        keys::refresh_defaults(shared);
+    }
+    for id in after.focus {
+        focus::request(shared, id);
+    }
+    focus::sync(shared);
     sync_appearance(shared);
+    sync_scales(shared);
     for request in after.dialogs {
         dialogs::present(shared, request);
     }
@@ -387,8 +504,11 @@ fn apply_mutation(shared: &Rc<Shared>, mutation: Mutation, after: &mut AfterBatc
             kind,
             parent,
             props,
+            before,
             ..
-        } => native::create(shared, id, kind, parent, props),
+        } => native::create(shared, id, kind, parent, props, before),
+        Mutation::Reorder { id, before } => native::reorder(shared, id, before),
+        Mutation::Focus { id } => after.focus.push(id),
         Mutation::SetProp { id, prop } => {
             // Taken out of the map while it is changed: a prop may need
             // `shared.state` (a radio rebuild wires fresh rows).
@@ -419,9 +539,33 @@ fn apply_mutation(shared: &Rc<Shared>, mutation: Mutation, after: &mut AfterBatc
             }
         }
         Mutation::Destroy { id } => {
-            let removed = shared.state.borrow_mut().widgets.remove(&id);
+            // A destroyed widget's focus loss is not reported.
+            focus::forget(shared, id);
+            let removed = {
+                let mut state = shared.state.borrow_mut();
+                let removed = state.widgets.remove(&id);
+                if let Some(entry) = &removed {
+                    state.roots.remove(&entry.native.root());
+                }
+                removed
+            };
             match removed {
-                Some(mut entry) => native::destroy(&mut entry),
+                Some(mut entry) => {
+                    if entry.kind == WidgetKind::Button {
+                        shared.defaults_dirty.set(true);
+                        // GTK keeps no reference to its default widget: let
+                        // the window drop it before the button goes.
+                        let root = entry.native.root();
+                        if let Some(window) =
+                            root.root().and_then(|r| r.downcast::<gtk4::Window>().ok())
+                        {
+                            if window.default_widget().as_ref() == Some(&root) {
+                                window.set_default_widget(None::<&gtk4::Widget>);
+                            }
+                        }
+                    }
+                    native::destroy(&mut entry)
+                }
                 None => debug_assert!(false, "Destroy for unknown widget {id}"),
             }
         }
@@ -550,6 +694,9 @@ fn create_window(
         None => gtk4::ApplicationWindow::builder().build(),
     };
     window.set_title(Some(title));
+    keys::attach(shared, id, &window);
+    focus::watch(shared, &window);
+    connect_scale(shared, &window);
     // GTK's default size is for the whole window (a client-side headerbar
     // included), so the content area may come out smaller than requested.
     // The root canvas's first allocation reports the actual content size
@@ -602,9 +749,83 @@ fn create_window(
             appearance,
             override_seq,
             reported: None,
+            scale: 1.0,
+            simulated_scale: None,
         },
     );
     window
+}
+
+/// The backing scale of `window`'s surface: GDK's fractional `scale` where
+/// the surface has one (GTK 4.12+, used on Wayland), else the integer scale
+/// factor (`GDK_SCALE` on X11). 1 before the window is realized.
+pub(crate) fn window_scale(window: &gtk4::ApplicationWindow) -> f32 {
+    if let Some(surface) = window.surface() {
+        if surface.find_property("scale").is_some() {
+            let scale = surface.property::<f64>("scale") as f32;
+            if scale.is_finite() && scale > 0.0 {
+                return scale;
+            }
+        }
+    }
+    window.scale_factor().max(1) as f32
+}
+
+/// Report scale changes: the integer factor on every backend, and the
+/// surface's fractional scale where GDK has one.
+fn connect_scale(shared: &Rc<Shared>, window: &gtk4::ApplicationWindow) {
+    let weak = Rc::downgrade(shared);
+    window.connect_scale_factor_notify(move |_| {
+        if let Some(shared) = weak.upgrade() {
+            if !shared.suppress.get() {
+                sync_scales(&shared);
+            }
+        }
+    });
+    let weak = Rc::downgrade(shared);
+    window.connect_realize(move |window| {
+        let Some(surface) = window.surface() else {
+            return;
+        };
+        if surface.find_property("scale").is_none() {
+            return;
+        }
+        let weak = weak.clone();
+        surface.connect_notify_local(Some("scale"), move |_, _| {
+            if let Some(shared) = weak.upgrade() {
+                if !shared.suppress.get() {
+                    sync_scales(&shared);
+                }
+            }
+        });
+    });
+}
+
+/// Send `WindowScaleChanged` for every window whose scale differs from the
+/// last one reported (1 for a new window, so a window created at scale 1
+/// reports nothing).
+pub(crate) fn sync_scales(shared: &Rc<Shared>) {
+    loop {
+        let next = {
+            let mut state = shared.state.borrow_mut();
+            let mut windows: Vec<(&WindowId, &mut WindowEntry)> =
+                state.windows.iter_mut().collect();
+            windows.sort_by_key(|(id, _)| **id);
+            windows.into_iter().find_map(|(id, entry)| {
+                let scale = entry
+                    .simulated_scale
+                    .unwrap_or_else(|| window_scale(&entry.window));
+                (scale != entry.scale).then(|| {
+                    entry.scale = scale;
+                    (*id, scale)
+                })
+            })
+        };
+        let Some((window, scale)) = next else {
+            break;
+        };
+        dispatch(shared, Event::WindowScaleChanged { window, scale });
+    }
 }
 
 /// Most reports one [`sync_appearance`] delivers per window: a bound for

@@ -1,0 +1,595 @@
+//! Accessibility: the protocol's accessibility props on `GtkAccessible`,
+//! which GTK exports to AT-SPI.
+//!
+//! * `AccessibilityLabel` and `AccessibilityHelp` are the accessible
+//!   `label` and `description` properties (an empty string resets them, so
+//!   GTK's own name, a button's text say, applies again).
+//! * `AccessibilityHidden` is the accessible `hidden` state, which removes
+//!   the widget and its content from the AT-SPI tree.
+//! * `AccessibilityIdentifier` is the widget name.
+//! * `AccessibilityRole` (surfaces and images) is the accessible role. GTK
+//!   fixes a widget's role when it is constructed, so the role comes from
+//!   the `Create` props ([`initial_role`]); a clickable surface without an
+//!   explicit role is a button. A later change of role cannot be applied
+//!   and is logged in debug builds.
+//!
+//! The props go on the widget assistive technology sees as the control:
+//! the switch or scale inside the backend's centring wrapper, the text view
+//! inside a text area's scrolled window ([`node`]).
+
+use super::native::Native;
+use super::WidgetEntry;
+use aluminium_core::protocol::{AccessibilityRole, Prop, WidgetKind};
+use gtk4::prelude::*;
+
+/// The GTK role closest to a protocol role.
+pub(crate) fn gtk_role(role: AccessibilityRole) -> gtk4::AccessibleRole {
+    use gtk4::AccessibleRole as G;
+    match role {
+        AccessibilityRole::Group => G::Group,
+        AccessibilityRole::Text => G::Label,
+        AccessibilityRole::Heading => G::Heading,
+        AccessibilityRole::Button => G::Button,
+        AccessibilityRole::Link => G::Link,
+        AccessibilityRole::Checkbox => G::Checkbox,
+        AccessibilityRole::Switch => G::Switch,
+        AccessibilityRole::RadioGroup => G::RadioGroup,
+        AccessibilityRole::Slider => G::Slider,
+        AccessibilityRole::ProgressIndicator => G::ProgressBar,
+        AccessibilityRole::PopUpButton => G::ComboBox,
+        AccessibilityRole::TextField
+        | AccessibilityRole::SecureTextField
+        | AccessibilityRole::TextArea => G::TextBox,
+        AccessibilityRole::SpinButton => G::SpinButton,
+        AccessibilityRole::Image => G::Img,
+        AccessibilityRole::ScrollArea => G::Generic,
+        AccessibilityRole::Separator => G::Separator,
+        AccessibilityRole::List => G::List,
+        AccessibilityRole::ListItem => G::ListItem,
+        other => {
+            aluminium_core::unhandled!("gtk", "AccessibilityRole", &other);
+            G::Group
+        }
+    }
+}
+
+/// The role a surface or image is constructed with, from its `Create`
+/// props: an explicit `AccessibilityRole`, else a button for a clickable
+/// surface. `None` keeps the widget's own role.
+pub(super) fn initial_role(kind: WidgetKind, props: &[Prop]) -> Option<gtk4::AccessibleRole> {
+    if !matches!(kind, WidgetKind::Surface | WidgetKind::Image) {
+        return None;
+    }
+    let explicit = props.iter().rev().find_map(|p| match p {
+        Prop::AccessibilityRole(role) => Some(*role),
+        _ => None,
+    });
+    let clickable = props.iter().any(|p| matches!(p, Prop::Clickable(true)));
+    match (explicit, kind) {
+        (Some(role), _) => Some(gtk_role(role)),
+        (None, WidgetKind::Surface) if clickable => Some(gtk4::AccessibleRole::Button),
+        _ => None,
+    }
+}
+
+/// The widget assistive technology sees as the control.
+pub(crate) fn node(native: &Native) -> gtk4::Widget {
+    match native {
+        Native::Switch { switch, .. } => switch.clone().upcast(),
+        Native::Scale { scale, .. } => scale.clone().upcast(),
+        Native::TextArea { view, .. } => view.clone().upcast(),
+        other => other.root(),
+    }
+}
+
+/// Apply the accessibility props. Returns `false` for any other prop.
+pub(super) fn apply(entry: &mut WidgetEntry, prop: &Prop) -> bool {
+    let node = node(&entry.native);
+    match prop {
+        Prop::AccessibilityLabel(label) => {
+            if label.is_empty() {
+                node.reset_property(gtk4::AccessibleProperty::Label);
+                entry.state.a11y_label = None;
+            } else {
+                node.update_property(&[gtk4::accessible::Property::Label(label)]);
+                if matches!(entry.native, Native::Select { .. }) {
+                    // A drop-down is labelled by its displayed item, and
+                    // the relation outranks the label property.
+                    node.reset_relation(gtk4::AccessibleRelation::LabelledBy);
+                }
+                entry.state.a11y_label = Some(label.clone());
+            }
+        }
+        Prop::AccessibilityHelp(help) => {
+            if help.is_empty() {
+                node.reset_property(gtk4::AccessibleProperty::Description);
+                entry.state.a11y_help = None;
+            } else {
+                node.update_property(&[gtk4::accessible::Property::Description(help)]);
+                entry.state.a11y_help = Some(help.clone());
+            }
+        }
+        Prop::AccessibilityHidden(hidden) => {
+            // On the root: the whole widget (a surface's content too)
+            // leaves the tree. A widget created hidden also has no role
+            // (see `native::create`), which is what makes GTK's AT-SPI
+            // bridge leave it out; the role is fixed once realized, so a
+            // later change only sets the hidden state, which assistive
+            // technology reads but GTK still lists.
+            let root = entry.native.root();
+            root.update_state(&[gtk4::accessible::State::Hidden(*hidden)]);
+            if !*hidden && root.accessible_role() == gtk4::AccessibleRole::None {
+                aluminium_core::unhandled!(
+                    "gtk",
+                    "AccessibilityHidden(false) after creation",
+                    hidden
+                );
+            }
+            entry.state.a11y_hidden = *hidden;
+        }
+        Prop::AccessibilityIdentifier(identifier) => {
+            node.set_widget_name(identifier);
+            entry.state.a11y_identifier = (!identifier.is_empty()).then(|| identifier.clone());
+        }
+        Prop::AccessibilityRole(role) => {
+            if matches!(entry.kind, WidgetKind::Surface | WidgetKind::Image) {
+                if node.accessible_role() != gtk_role(*role) {
+                    // Fixed at construction; see the module docs.
+                    aluminium_core::unhandled!("gtk", "AccessibilityRole change", role);
+                }
+                entry.state.a11y_role = Some(*role);
+            }
+        }
+        _ => return false,
+    }
+    true
+}
+
+/// Reading GTK's accessibility tree back from AT-SPI, for the test driver.
+pub(crate) mod atspi {
+    use super::super::native::Native;
+    use super::super::{Shared, State};
+    use aluminium_core::protocol::{WidgetId, WidgetKind, WindowId};
+    use gtk4::gio;
+    use gtk4::glib;
+    use gtk4::prelude::*;
+    use std::fmt::Write as _;
+
+    const ACCESSIBLE: &str = "org.a11y.atspi.Accessible";
+    /// AT-SPI state bits (`AtspiStateType`).
+    const CHECKED: u32 = 4;
+    const BUSY: u32 = 3;
+    const FOCUSABLE: u32 = 11;
+    const FOCUSED: u32 = 12;
+    const MULTI_LINE: u32 = 17;
+    const SENSITIVE: u32 = 24;
+    /// `ATSPI_ROLE_PASSWORD_TEXT`.
+    const ROLE_PASSWORD_TEXT: u32 = 40;
+    const TIMEOUT_MS: i32 = 5000;
+
+    /// An object on the accessibility bus.
+    #[derive(Clone, Debug)]
+    struct Node {
+        bus: String,
+        path: String,
+    }
+
+    struct Bus {
+        conn: gio::DBusConnection,
+    }
+
+    impl Bus {
+        fn connect() -> Result<Self, String> {
+            let context = glib::MainContext::default();
+            let session = gio::bus_get_sync(gio::BusType::Session, gio::Cancellable::NONE)
+                .map_err(|e| format!("no D-Bus session bus: {e}"))?;
+            let reply = context
+                .block_on(session.call_future(
+                    Some("org.a11y.Bus"),
+                    "/org/a11y/bus",
+                    "org.a11y.Bus",
+                    "GetAddress",
+                    None,
+                    None,
+                    gio::DBusCallFlags::NONE,
+                    TIMEOUT_MS,
+                ))
+                .map_err(|e| format!("no accessibility bus (is at-spi2-core installed?): {e}"))?;
+            let address: String = reply.child_value(0).get().unwrap_or_default();
+            let conn = context
+                .block_on(gio::DBusConnection::for_address_future(
+                    &address,
+                    gio::DBusConnectionFlags::AUTHENTICATION_CLIENT
+                        | gio::DBusConnectionFlags::MESSAGE_BUS_CONNECTION,
+                    None::<&gio::DBusAuthObserver>,
+                ))
+                .map_err(|e| format!("cannot connect to the accessibility bus: {e}"))?;
+            Ok(Bus { conn })
+        }
+
+        fn call(
+            &self,
+            node: &Node,
+            iface: &str,
+            method: &str,
+            args: Option<&glib::Variant>,
+        ) -> Result<glib::Variant, String> {
+            glib::MainContext::default()
+                .block_on(self.conn.call_future(
+                    Some(&node.bus),
+                    &node.path,
+                    iface,
+                    method,
+                    args,
+                    None,
+                    gio::DBusCallFlags::NONE,
+                    TIMEOUT_MS,
+                ))
+                .map_err(|e| format!("{iface}.{method} on {}: {e}", node.path))
+        }
+
+        fn property(&self, node: &Node, iface: &str, name: &str) -> Option<glib::Variant> {
+            self.call(
+                node,
+                "org.freedesktop.DBus.Properties",
+                "Get",
+                Some(&(iface, name).to_variant()),
+            )
+            .ok()?
+            .child_value(0)
+            .as_variant()
+        }
+
+        fn string_property(&self, node: &Node, name: &str) -> String {
+            self.property(node, ACCESSIBLE, name)
+                .and_then(|v| v.get::<String>())
+                .unwrap_or_default()
+        }
+
+        fn children(&self, node: &Node) -> Result<Vec<Node>, String> {
+            let reply = self.call(node, ACCESSIBLE, "GetChildren", None)?;
+            let list = reply.child_value(0);
+            Ok((0..list.n_children())
+                .map(|i| {
+                    let child = list.child_value(i);
+                    Node {
+                        bus: child.child_value(0).get().unwrap_or_default(),
+                        path: child.child_value(1).str().unwrap_or_default().to_owned(),
+                    }
+                })
+                .collect())
+        }
+
+        fn role_name(&self, node: &Node) -> String {
+            self.call(node, ACCESSIBLE, "GetRoleName", None)
+                .ok()
+                .and_then(|v| v.child_value(0).get())
+                .unwrap_or_default()
+        }
+
+        fn role(&self, node: &Node) -> u32 {
+            self.call(node, ACCESSIBLE, "GetRole", None)
+                .ok()
+                .and_then(|v| v.child_value(0).get())
+                .unwrap_or_default()
+        }
+
+        fn states(&self, node: &Node) -> u64 {
+            let Ok(reply) = self.call(node, ACCESSIBLE, "GetState", None) else {
+                return 0;
+            };
+            let words = reply.child_value(0);
+            let low: u32 = words.child_value(0).get().unwrap_or(0);
+            let high: u32 = if words.n_children() > 1 {
+                words.child_value(1).get().unwrap_or(0)
+            } else {
+                0
+            };
+            u64::from(low) | (u64::from(high) << 32)
+        }
+
+        fn attribute(&self, node: &Node, name: &str) -> Option<String> {
+            let reply = self.call(node, ACCESSIBLE, "GetAttributes", None).ok()?;
+            let map = reply.child_value(0);
+            (0..map.n_children()).find_map(|i| {
+                let entry = map.child_value(i);
+                let key: String = entry.child_value(0).get()?;
+                (key == name).then(|| entry.child_value(1).get())?
+            })
+        }
+
+        fn text(&self, node: &Node) -> Option<String> {
+            self.call(
+                node,
+                "org.a11y.atspi.Text",
+                "GetText",
+                Some(&(0i32, -1i32).to_variant()),
+            )
+            .ok()?
+            .child_value(0)
+            .get()
+        }
+
+        fn value(&self, node: &Node) -> Option<f64> {
+            self.property(node, "org.a11y.atspi.Value", "CurrentValue")?
+                .get()
+        }
+
+        /// The first node below `node`, depth first, whose role name is
+        /// `role`.
+        fn find(&self, node: &Node, role: &str) -> Result<Option<Node>, String> {
+            for child in self.children(node)? {
+                if self.role_name(&child) == role {
+                    return Ok(Some(child));
+                }
+                if let Some(found) = self.find(&child, role)? {
+                    return Ok(Some(found));
+                }
+            }
+            Ok(None)
+        }
+    }
+
+    fn has(states: u64, bit: u32) -> bool {
+        states & (1 << bit) != 0
+    }
+
+    /// The accessibility tree of every open window, read from AT-SPI, in
+    /// the form of `HeadlessUi::a11y_tree`.
+    pub(crate) fn dump(shared: &Shared) -> Result<String, String> {
+        let bus = Bus::connect()?;
+        let app = find_application(&bus)?;
+        let top_levels = bus.children(&app)?;
+        let windows: Vec<(WindowId, String, super::super::canvas::Canvas)> = {
+            let state = shared.state.borrow();
+            let mut windows: Vec<_> = state
+                .windows
+                .iter()
+                .map(|(id, w)| {
+                    (
+                        *id,
+                        w.window.title().map(|t| t.to_string()).unwrap_or_default(),
+                        w.root.clone(),
+                    )
+                })
+                .collect();
+            windows.sort_by_key(|(id, ..)| *id);
+            windows
+        };
+        let mut used = Vec::new();
+        let mut out = String::new();
+        for (id, title, root) in windows {
+            // Windows are matched by their accessible name, the title.
+            let node = top_levels
+                .iter()
+                .enumerate()
+                .find(|(i, node)| !used.contains(i) && bus.string_property(node, "Name") == title)
+                .map(|(i, node)| (i, node.clone()))
+                .ok_or_else(|| format!("window {id:?} {title:?} is not in the AT-SPI tree"))?;
+            used.push(node.0);
+            let name = bus.string_property(&node.1, "Name");
+            let _ = writeln!(out, "window {name:?}");
+            // The window's child is its root canvas.
+            let canvas_node = bus
+                .children(&node.1)?
+                .into_iter()
+                .next()
+                .ok_or_else(|| format!("window {title:?} has no content in AT-SPI"))?;
+            let state = shared.state.borrow();
+            walk(&bus, &state, &canvas_node, &root, 1, &mut out)?;
+        }
+        Ok(out)
+    }
+
+    /// This process's application object on the accessibility bus.
+    fn find_application(bus: &Bus) -> Result<Node, String> {
+        let registry = Node {
+            bus: "org.a11y.atspi.Registry".into(),
+            path: "/org/a11y/atspi/accessible/root".into(),
+        };
+        let pid = std::process::id();
+        let dbus = Node {
+            bus: "org.freedesktop.DBus".into(),
+            path: "/org/freedesktop/DBus".into(),
+        };
+        for app in bus.children(&registry)? {
+            let owner = bus
+                .call(
+                    &dbus,
+                    "org.freedesktop.DBus",
+                    "GetConnectionUnixProcessID",
+                    Some(&(app.bus.as_str(),).to_variant()),
+                )
+                .ok()
+                .and_then(|v| v.child_value(0).get::<u32>());
+            if owner == Some(pid) {
+                return Ok(app);
+            }
+        }
+        Err("this process has no application in the AT-SPI registry".into())
+    }
+
+    /// Print the core widgets under `canvas`, pairing each presented native
+    /// child with the AT-SPI child at the same position.
+    fn walk(
+        bus: &Bus,
+        state: &State,
+        canvas_node: &Node,
+        canvas: &super::super::canvas::Canvas,
+        depth: usize,
+        out: &mut String,
+    ) -> Result<(), String> {
+        let presented: Vec<WidgetId> = canvas
+            .children()
+            .iter()
+            .filter(|child| child.is_visible())
+            .filter_map(|child| state.roots.get(child).copied())
+            .filter(|id| state.widgets.get(id).is_some_and(|e| !e.state.a11y_hidden))
+            .collect();
+        let nodes = bus.children(canvas_node)?;
+        if nodes.len() != presented.len() {
+            let seen: Vec<String> = nodes
+                .iter()
+                .map(|n| format!("{} {:?}", bus.role_name(n), bus.string_property(n, "Name")))
+                .collect();
+            return Err(format!(
+                "AT-SPI has {} children under {} ({seen:?}), but {} widgets are presented: \
+                 {presented:?}",
+                nodes.len(),
+                canvas_node.path,
+                presented.len()
+            ));
+        }
+        for (id, node) in presented.into_iter().zip(nodes) {
+            let entry = &state.widgets[&id];
+            // The node assistive technology sees as the control.
+            let control = match &entry.native {
+                Native::Switch { .. } | Native::Scale { .. } => bus
+                    .children(&node)?
+                    .into_iter()
+                    .next()
+                    .ok_or_else(|| format!("{id}: wrapper without its control in AT-SPI"))?,
+                Native::TextArea { .. } => bus
+                    .find(&node, "text box")?
+                    .ok_or_else(|| format!("{id}: text area without a text box in AT-SPI"))?,
+                _ => node.clone(),
+            };
+            let states = bus.states(&control);
+            let role_name = bus.role_name(&control);
+            let role =
+                role_for(entry.kind, &role_name, bus.role(&control), states).ok_or_else(|| {
+                    format!(
+                        "{id} {:?}: unexpected AT-SPI role {role_name:?}",
+                        entry.kind
+                    )
+                })?;
+            let _ = write!(out, "{}{role}", "  ".repeat(depth));
+            let mut name = bus.string_property(&control, "Name");
+            // Without an app-given label GTK names a drop-down after its
+            // displayed item and a button-role surface after the text inside
+            // it. The contract computes no such names (headless leaves them
+            // unnamed), so they are not part of the comparison.
+            if entry.state.a11y_label.is_none()
+                && matches!(entry.kind, WidgetKind::Select | WidgetKind::Surface)
+            {
+                name.clear();
+            }
+            if !name.is_empty() {
+                let _ = write!(out, " {name:?}");
+            }
+            let widget_name = super::node(&entry.native).widget_name();
+            if entry.state.a11y_identifier.as_deref() == Some(widget_name.as_str()) {
+                let _ = write!(out, " id={widget_name:?}");
+            }
+            match entry.kind {
+                WidgetKind::TextInput | WidgetKind::TextArea => {
+                    let _ = write!(out, " value={:?}", bus.text(&control).unwrap_or_default());
+                }
+                WidgetKind::SecureInput => {
+                    let shown = bus.text(&control).unwrap_or_default();
+                    let _ = write!(out, " value=\"{}\"", "•".repeat(shown.chars().count()));
+                }
+                WidgetKind::Slider | WidgetKind::NumberInput => {
+                    let _ = write!(out, " value={}", bus.value(&control).unwrap_or(f64::NAN));
+                }
+                WidgetKind::ProgressBar if has(states, BUSY) => {
+                    let _ = write!(out, " value=indeterminate");
+                }
+                WidgetKind::ProgressBar => {
+                    let _ = write!(out, " value={}", bus.value(&control).unwrap_or(f64::NAN));
+                }
+                WidgetKind::Checkbox | WidgetKind::Switch if has(states, CHECKED) => {
+                    let _ = write!(out, " checked");
+                }
+                WidgetKind::Select => {
+                    let item = bus
+                        .find(&control, "label")?
+                        .map(|label| bus.string_property(&label, "Name"))
+                        .unwrap_or_default();
+                    let _ = write!(out, " selected={item:?}");
+                }
+                WidgetKind::RadioGroup => {
+                    let mut item = String::new();
+                    for row in bus.children(&control)? {
+                        if has(bus.states(&row), CHECKED) {
+                            item = bus.string_property(&row, "Name");
+                        }
+                    }
+                    let _ = write!(out, " selected={item:?}");
+                }
+                _ => {}
+            }
+            if matches!(entry.kind, WidgetKind::TextInput | WidgetKind::SecureInput) {
+                if let Some(placeholder) = bus.attribute(&control, "placeholder-text") {
+                    if !placeholder.is_empty() {
+                        let _ = write!(out, " placeholder={placeholder:?}");
+                    }
+                }
+            }
+            // GTK describes a widget by its tooltip when the app gives no
+            // help; the contract's `help` is `AccessibilityHelp` only.
+            let help = if entry.state.a11y_help.is_some() {
+                bus.string_property(&control, "Description")
+            } else {
+                String::new()
+            };
+            if !help.is_empty() {
+                let _ = write!(out, " help={help:?}");
+            }
+            if !has(states, SENSITIVE) {
+                let _ = write!(out, " disabled");
+            }
+            if entry.kind == WidgetKind::Surface && has(states, FOCUSABLE) {
+                let _ = write!(out, " focusable");
+            }
+            if has(states, FOCUSED) {
+                let _ = write!(out, " focused");
+            }
+            out.push('\n');
+            match &entry.native {
+                Native::Scroll { content, .. } => {
+                    let content_node = bus
+                        .find(&node, "group")?
+                        .ok_or_else(|| format!("{id}: scroll content not in AT-SPI"))?;
+                    walk(bus, state, &content_node, content, depth + 1, out)?;
+                }
+                Native::Surface { canvas, .. } => {
+                    walk(bus, state, &node, canvas, depth + 1, out)?;
+                }
+                _ => {}
+            }
+        }
+        Ok(())
+    }
+
+    /// The protocol role name for a GTK role, as AT-SPI reports it. GTK's
+    /// text box covers three protocol roles; the AT-SPI role (password
+    /// text) and the multi-line state tell them apart.
+    fn role_for(kind: WidgetKind, gtk: &str, atspi_role: u32, states: u64) -> Option<&'static str> {
+        Some(match gtk {
+            "label" => "text",
+            "heading" => "heading",
+            "button" | "toggle button" => "button",
+            "link" => "link",
+            "checkbox" => "checkbox",
+            "switch" => "switch",
+            "radio group" => "radio-group",
+            "slider" => "slider",
+            "progress bar" => "progress",
+            "combo box" => "pop-up-button",
+            "text box" if atspi_role == ROLE_PASSWORD_TEXT || kind == WidgetKind::SecureInput => {
+                "secure-text-field"
+            }
+            "text box" if has(states, MULTI_LINE) => "text-area",
+            "text box" => "text-field",
+            "spin button" => "spin-button",
+            "image" | "img" => "image",
+            "separator" => "separator",
+            "group" => "group",
+            "generic" if kind == WidgetKind::Scroll => "scroll-area",
+            "list" => "list",
+            "list item" => "list-item",
+            _ => return None,
+        })
+    }
+}
