@@ -1,0 +1,768 @@
+//! The interaction vocabulary: visibility, focus and keyboard,
+//! accessibility, control variants, label text policies and IME
+//! composition.
+
+mod common;
+use aluminium_core::{Prop, WidgetId};
+use common::*;
+use std::cell::RefCell;
+use std::rc::Rc;
+
+fn props_of(batch: &[Mutation], id: WidgetId) -> Vec<Prop> {
+    batch
+        .iter()
+        .find_map(|m| match m {
+            Mutation::Create {
+                id: created, props, ..
+            } if *created == id => Some(props.clone()),
+            _ => None,
+        })
+        .unwrap_or_else(|| panic!("no Create for {id}"))
+}
+
+fn set_props(batch: &[Mutation], id: WidgetId) -> Vec<Prop> {
+    batch
+        .iter()
+        .filter_map(|m| match m {
+            Mutation::SetProp { id: target, prop } if *target == id => Some(prop.clone()),
+            _ => None,
+        })
+        .collect()
+}
+
+fn created_ids(batch: &[Mutation]) -> Vec<WidgetId> {
+    batch
+        .iter()
+        .filter_map(|m| match m {
+            Mutation::Create { id, .. } => Some(*id),
+            _ => None,
+        })
+        .collect()
+}
+
+// ---------------------------------------------------------------------------
+// Visibility
+
+#[test]
+fn hidden_removes_a_widget_from_layout_and_restores_the_same_widget() {
+    let hide = signal(false);
+    let mut ui = app(move || {
+        Column::new()
+            .gap(10.0)
+            .child(Text::new("top"))
+            .child(Button::new("middle").hidden(hide))
+            .child(Text::new("bottom"))
+            .into()
+    });
+    let middle = ui.find_by_text("middle").unwrap();
+    let bottom = ui.find_by_text("bottom").unwrap();
+    let shown_bottom = ui.widget(bottom).frame;
+    let shown_middle = ui.widget(middle).frame;
+    let widgets = ui.widgets.len();
+
+    hide.set(true);
+    ui.flush();
+    assert_eq!(ui.widgets.len(), widgets, "hiding destroys nothing");
+    assert!(ui.widget(middle).hidden && ui.is_hidden(middle));
+    assert_eq!(
+        ui.widget(bottom).frame.y,
+        ui.widget(ui.find_by_text("top").unwrap()).frame.y
+            + ui.widget(ui.find_by_text("top").unwrap()).frame.height
+            + 10.0,
+        "the hidden button takes no space: bottom moves up under top"
+    );
+    assert_eq!(
+        ui.widget(middle).frame,
+        shown_middle,
+        "a hidden widget keeps its frame"
+    );
+
+    hide.set(false);
+    ui.flush();
+    assert_eq!(ui.find_by_text("middle"), Some(middle), "same WidgetId");
+    assert!(!ui.widget(middle).hidden);
+    assert_eq!(ui.widget(bottom).frame, shown_bottom);
+}
+
+#[test]
+fn hidden_toggles_emit_only_hidden_and_frames() {
+    let hide = signal(false);
+    let core = UiCore::new(App::new().window(Window::new("t", move || {
+        Column::new()
+            .child(Button::new("b").hidden(hide))
+            .child(Text::new("after"))
+            .into()
+    })));
+    let init = core.init();
+    let b = find_button(&init, "b");
+    assert!(
+        !props_of(&init, b).contains(&Prop::Hidden(false)),
+        "a visible widget is created without a Hidden prop"
+    );
+    hide.set(true);
+    let batch = core.flush();
+    assert_eq!(set_props(&batch, b), vec![Prop::Hidden(true)]);
+    assert!(batch
+        .iter()
+        .all(|m| matches!(m, Mutation::SetProp { .. } | Mutation::SetFrame { .. })));
+    assert!(
+        !batch
+            .iter()
+            .any(|m| matches!(m, Mutation::SetFrame { id, .. } if *id == b)),
+        "no frames for a hidden widget"
+    );
+    hide.set(false);
+    let batch = core.flush();
+    assert_eq!(set_props(&batch, b), vec![Prop::Hidden(false)]);
+}
+
+#[test]
+fn a_widget_created_hidden_carries_hidden_in_its_create() {
+    let core = UiCore::new(App::new().window(Window::new("t", || {
+        Column::new().child(Button::new("b").hidden(true)).into()
+    })));
+    let init = core.init();
+    let b = find_button(&init, "b");
+    assert!(props_of(&init, b).contains(&Prop::Hidden(true)));
+    assert!(
+        init.iter()
+            .any(|m| matches!(m, Mutation::SetFrame { id, .. } if *id == b)),
+        "every Create still gets a SetFrame"
+    );
+}
+
+#[test]
+fn hiding_a_virtual_container_hides_its_native_widgets() {
+    let hide = signal(false);
+    let mut ui = app(move || {
+        Column::new()
+            .child(
+                Row::new()
+                    .hidden(hide)
+                    .child(Text::new("a"))
+                    .child(Surface::new().child(Text::new("in surface"))),
+            )
+            .child(Text::new("after"))
+            .into()
+    });
+    let a = ui.find_by_text("a").unwrap();
+    let inner = ui.find_by_text("in surface").unwrap();
+    let surface = ui.only(WidgetKind::Surface);
+    hide.set(true);
+    ui.flush();
+    assert!(ui.widget(a).hidden && ui.widget(surface).hidden);
+    // The surface hides its own content natively; it gets no prop.
+    assert!(!ui.widget(inner).hidden);
+    assert!(ui.is_hidden(inner));
+    assert_eq!(ui.widget(ui.find_by_text("after").unwrap()).frame.y, 0.0);
+    hide.set(false);
+    ui.flush();
+    assert!(!ui.is_hidden(a) && !ui.is_hidden(inner));
+}
+
+#[test]
+fn hidden_survives_reconciliation_and_resets_when_dropped() {
+    let hide_in_build = signal(true);
+    let mut ui = app(move || {
+        Dyn::new(move || {
+            let b = Button::new("b");
+            if hide_in_build.get() {
+                b.hidden(true).into()
+            } else {
+                b.into()
+            }
+        })
+        .into()
+    });
+    let b = ui.find_by_text("b").unwrap();
+    assert!(ui.widget(b).hidden);
+    hide_in_build.set(false);
+    ui.flush();
+    assert_eq!(ui.find_by_text("b"), Some(b), "the button is reused");
+    assert!(!ui.widget(b).hidden, "a rebuild without .hidden shows it");
+}
+
+// ---------------------------------------------------------------------------
+// Focus and keyboard
+
+#[test]
+fn autofocus_emits_focus_and_focus_changed_drives_on_focus() {
+    let log = Rc::new(RefCell::new(Vec::new()));
+    let core = UiCore::new(App::new().window(Window::new("t", {
+        let log = log.clone();
+        move || {
+            let log = log.clone();
+            Column::new()
+                .child(Button::new("other"))
+                .child(
+                    TextInput::new()
+                        .autofocus()
+                        .on_focus(move |f| log.borrow_mut().push(f)),
+                )
+                .into()
+        }
+    })));
+    let init = core.init();
+    let input = created_ids(&init)[1];
+    assert_eq!(
+        init.last(),
+        Some(&Mutation::Focus { id: input }),
+        "focus is requested after the input's create and frame"
+    );
+    core.handle_event(Event::FocusChanged {
+        id: input,
+        focused: true,
+    });
+    core.handle_event(Event::FocusChanged {
+        id: input,
+        focused: false,
+    });
+    assert_eq!(*log.borrow(), vec![true, false]);
+}
+
+#[test]
+fn headless_applies_focus_requests_and_reports_changes() {
+    let log = Rc::new(RefCell::new(Vec::new()));
+    let mut ui = app({
+        let log = log.clone();
+        move || {
+            let (a, b) = (log.clone(), log.clone());
+            Column::new()
+                .child(
+                    TextInput::new()
+                        .a11y_label("first")
+                        .autofocus()
+                        .on_focus(move |f| a.borrow_mut().push(("first", f))),
+                )
+                .child(
+                    TextInput::new()
+                        .a11y_label("second")
+                        .on_focus(move |f| b.borrow_mut().push(("second", f))),
+                )
+                .into()
+        }
+    });
+    let inputs: Vec<WidgetId> = ui.native_children(NativeParent::Window(WindowId(1)));
+    assert_eq!(ui.focused(), Some(inputs[0]));
+    ui.tab(WindowId(1), true);
+    assert_eq!(ui.focused(), Some(inputs[1]));
+    assert_eq!(
+        *log.borrow(),
+        vec![("first", true), ("first", false), ("second", true)]
+    );
+    assert!(ui.snapshot(inputs[1]).unwrap().focused);
+}
+
+#[test]
+fn focus_handle_moves_focus_from_a_handler() {
+    let field = FocusHandle::new();
+    let mut ui = app({
+        let field = field.clone();
+        move || {
+            let target = field.clone();
+            Column::new()
+                .child(TextInput::new().a11y_label("search").focus_handle(&field))
+                .child(Button::new("go").on_click(move || target.focus()))
+                .into()
+        }
+    });
+    let input = ui.only(WidgetKind::TextInput);
+    assert_eq!(field.widget(), Some(input));
+    assert_eq!(ui.focused(), None);
+    ui.click("go");
+    assert_eq!(ui.focused(), Some(input));
+    assert!(field.is_focused());
+}
+
+#[test]
+fn focus_handle_unbinds_on_unmount_and_waits_while_unbound() {
+    let field = FocusHandle::new();
+    let mounted = signal(false);
+    let mut ui = app({
+        let field = field.clone();
+        move || {
+            let field = field.clone();
+            show(
+                move || mounted.get(),
+                move || TextInput::new().focus_handle(&field).into(),
+            )
+        }
+    });
+    assert_eq!(field.widget(), None);
+    field.focus(); // waits for the widget
+    mounted.set(true);
+    ui.flush();
+    let input = ui.only(WidgetKind::TextInput);
+    assert_eq!(
+        ui.focused(),
+        Some(input),
+        "the pending request is issued on bind"
+    );
+    mounted.set(false);
+    ui.flush();
+    assert_eq!(field.widget(), None);
+    assert_eq!(ui.focused(), None);
+}
+
+#[test]
+fn focus_requests_for_hidden_or_disabled_widgets_are_ignored() {
+    let mut ui = app(|| {
+        Column::new()
+            .child(Button::new("hidden").hidden(true).autofocus())
+            .child(Button::new("disabled").enabled(false).autofocus())
+            .into()
+    });
+    assert_eq!(ui.focused(), None);
+    ui.tab(WindowId(1), true);
+    assert_eq!(ui.focused(), None, "nothing focusable");
+}
+
+#[test]
+fn hiding_the_focused_widget_moves_focus_away() {
+    let hide = signal(false);
+    let log = Rc::new(RefCell::new(Vec::new()));
+    let mut ui = app({
+        let log = log.clone();
+        move || {
+            let log = log.clone();
+            Button::new("b")
+                .hidden(hide)
+                .autofocus()
+                .on_focus(move |f| log.borrow_mut().push(f))
+                .into()
+        }
+    });
+    assert!(ui.focused().is_some());
+    hide.set(true);
+    ui.flush();
+    assert_eq!(ui.focused(), None);
+    assert_eq!(*log.borrow(), vec![true, false]);
+}
+
+#[test]
+fn tab_follows_document_order_after_a_keyed_reorder() {
+    let rows = signal(vec!["a", "b", "c"]);
+    let mut ui = app(move || list_keyed(move || rows.get(), |s| *s, |_, s| Button::new(*s).into()));
+    rows.set(vec!["c", "a", "b"]);
+    ui.flush();
+    let mut visited = Vec::new();
+    for _ in 0..3 {
+        ui.tab(WindowId(1), true);
+        visited.push(ui.widget(ui.focused().unwrap()).text.clone());
+    }
+    assert_eq!(visited, vec!["c", "a", "b"]);
+}
+
+#[test]
+fn key_down_reaches_a_focusable_surface() {
+    let keys = Rc::new(RefCell::new(Vec::new()));
+    let mut ui = app({
+        let keys = keys.clone();
+        move || {
+            let keys = keys.clone();
+            Surface::new()
+                .a11y_role(AccessibilityRole::Button)
+                .a11y_label("custom")
+                .on_key_down(move |key, mods| keys.borrow_mut().push((key, mods)))
+                .into()
+        }
+    });
+    let surface = ui.only(WidgetKind::Surface);
+    assert!(ui.widget(surface).focusable);
+    ui.tab(WindowId(1), true);
+    assert_eq!(ui.focused(), Some(surface));
+    ui.key_down(surface, Key::Space, Modifiers::NONE);
+    ui.key_down(
+        surface,
+        Key::Character('k'),
+        Modifiers::SHIFT | Modifiers::ALT,
+    );
+    assert_eq!(
+        *keys.borrow(),
+        vec![
+            (Key::Space, Modifiers::NONE),
+            (Key::Character('k'), Modifiers::SHIFT | Modifiers::ALT)
+        ]
+    );
+}
+
+#[test]
+fn return_and_escape_activate_default_and_cancel_buttons() {
+    let log = Rc::new(RefCell::new(Vec::new()));
+    let mut ui = app({
+        let log = log.clone();
+        move || {
+            let (ok, cancel, save) = (log.clone(), log.clone(), log.clone());
+            Column::new()
+                .child(TextArea::new().a11y_label("notes"))
+                .child(
+                    Button::new("OK")
+                        .role(ButtonRole::Default)
+                        .on_click(move || ok.borrow_mut().push("ok")),
+                )
+                .child(
+                    Button::new("Cancel")
+                        .role(ButtonRole::Cancel)
+                        .on_click(move || cancel.borrow_mut().push("cancel")),
+                )
+                .child(
+                    Button::new("Save")
+                        .shortcut(Shortcut::primary('s'))
+                        .on_click(move || save.borrow_mut().push("save")),
+                )
+                .into()
+        }
+    });
+    let w = WindowId(1);
+    ui.press_key(w, Key::Enter, Modifiers::NONE);
+    ui.press_key(w, Key::Escape, Modifiers::NONE);
+    ui.press_key(w, Key::Character('s'), Modifiers::PRIMARY);
+    assert_eq!(ui.press_key(w, Key::Character('s'), Modifiers::NONE), None);
+    // A focused text area consumes Return.
+    let notes = ui.only(WidgetKind::TextArea);
+    ui.focus(notes);
+    assert_eq!(ui.press_key(w, Key::Enter, Modifiers::NONE), None);
+    assert_eq!(*log.borrow(), vec!["ok", "cancel", "save"]);
+}
+
+#[test]
+fn button_variants_reach_the_backend() {
+    let core = UiCore::new(App::new().window(Window::new("t", || {
+        Button::new("b")
+            .role(ButtonRole::Destructive)
+            .button_style(ButtonStyle::Prominent)
+            .control_size(ControlSize::Large)
+            .shortcut(Shortcut::new(Key::Delete, Modifiers::PRIMARY))
+            .tooltip("Deletes everything")
+            .into()
+    })));
+    let init = core.init();
+    let props = props_of(&init, find_button(&init, "b"));
+    for expected in [
+        Prop::ButtonRole(ButtonRole::Destructive),
+        Prop::ButtonStyle(ButtonStyle::Prominent),
+        Prop::ControlSize(ControlSize::Large),
+        Prop::KeyEquivalent(Shortcut::new(Key::Delete, Modifiers::PRIMARY)),
+        Prop::Tooltip("Deletes everything".into()),
+    ] {
+        assert!(
+            props.contains(&expected),
+            "{expected:?} missing from {props:?}"
+        );
+    }
+}
+
+#[test]
+fn primary_modifier_is_command_on_apple_and_control_elsewhere() {
+    let expected = if cfg!(any(target_os = "macos", target_os = "ios")) {
+        Modifiers::META
+    } else {
+        Modifiers::CONTROL
+    };
+    assert_eq!(Modifiers::PRIMARY, expected);
+    assert_eq!(Shortcut::primary('c').modifiers, expected);
+    let both = Modifiers::SHIFT | Modifiers::CONTROL;
+    assert!(both.contains(Modifiers::SHIFT) && !both.contains(Modifiers::ALT));
+    assert_eq!(Modifiers::from_bits(both.bits()), both);
+}
+
+// ---------------------------------------------------------------------------
+// Accessibility
+
+#[test]
+fn accessibility_props_reach_the_backend_and_the_tree_dump() {
+    let label = signal("Volume".to_string());
+    let mut ui = app(move || {
+        Column::new()
+            .child(
+                Slider::new(0.0, 10.0)
+                    .a11y_label(move || label.get())
+                    .a11y_help("Adjusts the volume")
+                    .test_id("volume"),
+            )
+            .child(
+                Image::symbol("star")
+                    .a11y_role(AccessibilityRole::Button)
+                    .a11y_label("Favorite"),
+            )
+            .child(Text::new("decoration").a11y_hidden(true))
+            .child(
+                Surface::new()
+                    .on_click(|| {})
+                    .a11y_label("Card")
+                    .child(Text::new("inside")),
+            )
+            .into()
+    });
+    let slider = ui.find_by_test_id("volume").unwrap();
+    assert_eq!(ui.widget(slider).a11y_label.as_deref(), Some("Volume"));
+    assert_eq!(
+        ui.a11y_tree(),
+        "window \"Test\"\n\
+         \x20 slider \"Volume\" id=\"volume\" value=0 help=\"Adjusts the volume\"\n\
+         \x20 button \"Favorite\"\n\
+         \x20 button \"Card\"\n\
+         \x20   text \"inside\"\n"
+    );
+    label.set("Loudness".into());
+    ui.flush();
+    assert!(ui.a11y_tree().contains("slider \"Loudness\""));
+    assert_eq!(ui.unlabeled_interactive(), Vec::new());
+    let snap = ui.snapshot(slider).unwrap();
+    assert_eq!(snap.a11y_role.as_deref(), Some("slider"));
+    assert_eq!(snap.a11y_label.as_deref(), Some("Loudness"));
+}
+
+#[test]
+fn unlabeled_interactive_widgets_are_reported() {
+    let ui = app(|| {
+        Column::new()
+            .child(Button::new("named"))
+            .child(TextInput::new().placeholder("placeholder is not a name"))
+            .child(Switch::new().hidden(true))
+            .child(Surface::new().on_click(|| {}))
+            .into()
+    });
+    let input = ui.only(WidgetKind::TextInput);
+    let surface = ui.only(WidgetKind::Surface);
+    // The hidden switch is not in the accessibility tree.
+    assert_eq!(ui.unlabeled_interactive(), vec![input, surface]);
+}
+
+#[test]
+fn implicit_roles_cover_every_widget_kind() {
+    use aluminium_core::AccessibilityRole as R;
+    let cases = [
+        (WidgetKind::Label, R::Text),
+        (WidgetKind::Button, R::Button),
+        (WidgetKind::TextInput, R::TextField),
+        (WidgetKind::SecureInput, R::SecureTextField),
+        (WidgetKind::TextArea, R::TextArea),
+        (WidgetKind::Checkbox, R::Checkbox),
+        (WidgetKind::Switch, R::Switch),
+        (WidgetKind::Slider, R::Slider),
+        (WidgetKind::Select, R::PopUpButton),
+        (WidgetKind::RadioGroup, R::RadioGroup),
+        (WidgetKind::NumberInput, R::SpinButton),
+        (WidgetKind::ProgressBar, R::ProgressIndicator),
+        (WidgetKind::Image, R::Image),
+        (WidgetKind::Scroll, R::ScrollArea),
+        (WidgetKind::Divider, R::Separator),
+        (WidgetKind::Surface, R::Group),
+    ];
+    for (kind, role) in cases {
+        assert_eq!(kind.accessibility_role(), role, "{kind:?}");
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Label text policies
+
+#[test]
+fn line_limit_caps_the_measured_height_of_a_wrapping_label() {
+    const LONG: &str = "one two three four five six seven eight nine ten eleven twelve";
+    let ui = app(|| {
+        Column::new()
+            .width(80.0)
+            .child(Text::new(LONG).wrap())
+            .child(Text::new(LONG).wrap().line_limit(2).selectable(true))
+            .into()
+    });
+    let ids = ui.native_children(NativeParent::Window(WindowId(1)));
+    let line = (13.0f32 * 1.4).ceil();
+    assert!(ui.widget(ids[0]).frame.height > 2.0 * line);
+    assert_eq!(ui.widget(ids[1]).frame.height, 2.0 * line);
+    assert_eq!(ui.widget(ids[1]).line_limit, 2);
+    assert!(ui.widget(ids[1]).selectable);
+}
+
+#[test]
+fn a_truncating_label_can_shrink_below_its_text_width() {
+    const TITLE: &str = "A rather long document title that cannot fit";
+    let make = |truncation: Truncation| {
+        move || {
+            Row::new()
+                .width(200.0)
+                .child(Text::new(TITLE).truncation(truncation))
+                .child(Button::new("Share"))
+                .into()
+        }
+    };
+    let clipped = app(make(Truncation::None));
+    let truncated = app(make(Truncation::Middle));
+    let natural = clipped
+        .widget(clipped.find_by_text(TITLE).unwrap())
+        .frame
+        .width;
+    let label = truncated.find_by_text(TITLE).unwrap();
+    let button = truncated.find_by_text("Share").unwrap();
+    assert!(natural > 200.0, "the untruncated label overflows its row");
+    let frame = truncated.widget(label).frame;
+    assert!(frame.width < natural);
+    assert_eq!(
+        frame.x + frame.width,
+        truncated.widget(button).frame.x,
+        "the label gives up exactly the button's space"
+    );
+    assert_eq!(truncated.widget(label).truncation, Truncation::Middle);
+}
+
+// ---------------------------------------------------------------------------
+// IME composition
+
+/// A controlled input that upper-cases what the user types, plus a log of
+/// what its handler saw.
+fn upper_casing_input() -> (HeadlessUi, WidgetId, Rc<RefCell<Vec<String>>>) {
+    let value = signal(String::new());
+    let seen = Rc::new(RefCell::new(Vec::new()));
+    let ui = app({
+        let seen = seen.clone();
+        move || {
+            let seen = seen.clone();
+            TextInput::new()
+                .text(move || value.get())
+                .on_input(move |text| {
+                    seen.borrow_mut().push(text.clone());
+                    value.set(text.to_uppercase());
+                })
+                .into()
+        }
+    });
+    let input = ui.only(WidgetKind::TextInput);
+    (ui, input, seen)
+}
+
+#[test]
+fn programmatic_text_waits_for_composition_to_end() {
+    let (mut ui, input, seen) = upper_casing_input();
+    ui.compose_text(input, "ni");
+    assert_eq!(*seen.borrow(), vec!["ni"], "handlers see provisional text");
+    assert_eq!(ui.widget(input).text, "ni", "the marked text is untouched");
+    ui.compose_text(input, "nih");
+    assert_eq!(ui.widget(input).text, "nih");
+    // The commit's handler wants "NIH" again: the signal did not change,
+    // so only the held write can deliver it.
+    ui.commit_text(input, "nih");
+    assert_eq!(*seen.borrow(), vec!["ni", "nih", "nih"]);
+    assert_eq!(ui.widget(input).text, "NIH");
+}
+
+#[test]
+fn a_write_during_the_commit_supersedes_the_held_one() {
+    let (mut ui, input, seen) = upper_casing_input();
+    ui.compose_text(input, "ni");
+    ui.compose_text(input, "nih");
+    ui.commit_text(input, "日");
+    assert_eq!(*seen.borrow(), vec!["ni", "nih", "日"]);
+    assert_eq!(
+        ui.widget(input).text,
+        "日",
+        "the stale held \"NIH\" is dropped"
+    );
+    // An ordinary edit afterwards is controlled again at once.
+    ui.type_text(input, "abc");
+    assert_eq!(ui.widget(input).text, "ABC");
+}
+
+#[test]
+fn the_core_holds_text_while_composing() {
+    let value = signal(String::new());
+    let core = UiCore::new(App::new().window(Window::new("t", move || {
+        TextInput::new().text(move || value.get()).into()
+    })));
+    let init = core.init();
+    let input = created_ids(&init)[0];
+    core.handle_event(Event::TextEdited(
+        aluminium_core::TextEdit::new(input, "k").composing(true),
+    ));
+    value.set("from a timer".into());
+    assert!(
+        core.flush().is_empty(),
+        "no Text is sent while the input is composing"
+    );
+    let batch = core.handle_event(Event::TextEdited(aluminium_core::TextEdit::new(
+        input, "か",
+    )));
+    assert_eq!(
+        set_props(&batch, input),
+        vec![Prop::Text("from a timer".into())]
+    );
+}
+
+#[test]
+fn legacy_text_changed_is_a_committed_edit() {
+    let value = signal(String::new());
+    let core = UiCore::new(App::new().window(Window::new("t", move || {
+        TextInput::new().bind(value).into()
+    })));
+    let init = core.init();
+    let input = created_ids(&init)[0];
+    core.handle_event(Event::TextChanged {
+        id: input,
+        text: "abc".into(),
+    });
+    assert_eq!(value.get_untracked(), "abc");
+    core.handle_event(Event::TextEdited(
+        aluminium_core::TextEdit::new(input, "abcd").composing(true),
+    ));
+    assert_eq!(value.get_untracked(), "abcd");
+}
+
+// ---------------------------------------------------------------------------
+// API consistency
+
+#[test]
+fn enabled_takes_a_static_value_a_closure_or_a_signal() {
+    let on = signal(true);
+    let core = UiCore::new(App::new().window(Window::new("t", move || {
+        Column::new()
+            .child(Button::new("static").enabled(false))
+            .child(Button::new("closure").enabled(move || !on.get()))
+            .child(Button::new("signal").enabled(on))
+            .into()
+    })));
+    let init = core.init();
+    assert!(props_of(&init, find_button(&init, "static")).contains(&Prop::Enabled(false)));
+    assert!(props_of(&init, find_button(&init, "closure")).contains(&Prop::Enabled(false)));
+    let signal_button = find_button(&init, "signal");
+    assert!(props_of(&init, signal_button).contains(&Prop::Enabled(true)));
+    on.set(false);
+    let batch = core.flush();
+    assert_eq!(set_props(&batch, signal_button), vec![Prop::Enabled(false)]);
+}
+
+#[test]
+fn children_accepts_anything_that_converts_into_a_view() {
+    let ui = app(|| {
+        Column::new()
+            .children(["a", "b"])
+            .children((0..2).map(|i| Text::new(format!("t{i}"))))
+            .into()
+    });
+    assert_eq!(ui.texts(), vec!["a", "b", "t0", "t1"]);
+}
+
+#[test]
+fn height_percent_sizes_against_the_parent() {
+    let ui = app(|| {
+        Column::new()
+            .height(200.0)
+            .child(Surface::new().height_percent(25.0))
+            .into()
+    });
+    assert_eq!(ui.widget(ui.only(WidgetKind::Surface)).frame.height, 50.0);
+}
+
+#[test]
+#[allow(deprecated)]
+fn deprecated_background_dynamic_still_works() {
+    let ui = app(|| {
+        Surface::new()
+            .background_dynamic(|| Rgba::rgb(1, 2, 3))
+            .into()
+    });
+    assert_eq!(
+        ui.widget(ui.only(WidgetKind::Surface)).background,
+        Some(Rgba::rgb(1, 2, 3))
+    );
+}
