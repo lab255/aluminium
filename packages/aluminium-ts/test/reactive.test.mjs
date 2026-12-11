@@ -606,6 +606,33 @@ for (const between of ['a scope', 'a scope and an effect']) {
   }
 }
 
+test('a self-scheduling shallow effect does not starve a deeper one', () => {
+  // `pump` re-queues itself on every run until `stop` is set; only the
+  // deeper `watcher` sets it. Strict depth priority ran `pump` until the
+  // flush limit; fair queueing lets `watcher` in after one retry.
+  const go = signal(false);
+  const n = signal(0);
+  const stop = signal(false);
+  let pumpRuns = 0;
+  effect(() => {
+    const v = n.get();
+    if (go.get() && !stop.peek()) {
+      pumpRuns++;
+      n.set(v + 1);
+    }
+  });
+  createScope().run(() =>
+    createScope().run(() =>
+      effect(() => {
+        if (n.get() >= 2) stop.set(true);
+      }),
+    ),
+  );
+  go.set(true);
+  assert.equal(stop.peek(), true);
+  assert.ok(pumpRuns <= 4, `pump ran ${pumpRuns} times`);
+});
+
 test('an effect whose first run throws is disposed before the error propagates', () => {
   const s = signal(0);
   let runs = 0;

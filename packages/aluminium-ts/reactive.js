@@ -32,13 +32,14 @@ let currentObserver = null;
 let batchDepth = 0;
 let flushing = false;
 /**
- * Effects waiting to run: a binary min-heap ordered by owner depth, then by
- * queue order. Popping the shallowest first means an owner always runs
- * before any pending descendant, however late it was queued, so a re-run
- * owner disposes its stale children before they could run.
+ * Effects waiting to run, first in first out from `queueHead`. Plain FIFO
+ * is fair: an effect that keeps re-queuing itself goes to the back each
+ * time, so it cannot starve the rest. Owners still run before their
+ * descendants because {@link runTop} brings a node's stale owners up to
+ * date before the node itself, whatever order they were queued in.
  */
 let queue = [];
-let queueSeq = 0;
+let queueHead = 0;
 /**
  * Advanced whenever a computation that owns children leaves CLEAN, which
  * is the only way an owner chain that was clean can become stale. A
@@ -47,39 +48,22 @@ let queueSeq = 0;
  */
 let staleEpoch = 0;
 
-function before(a, b) {
-  return a._depth !== b._depth ? a._depth < b._depth : a._queueSeq < b._queueSeq;
-}
-
 function enqueue(node) {
-  node._queueSeq = queueSeq++;
-  let i = queue.push(node) - 1;
-  while (i > 0) {
-    const parent = (i - 1) >> 1;
-    if (!before(queue[i], queue[parent])) break;
-    [queue[i], queue[parent]] = [queue[parent], queue[i]];
-    i = parent;
-  }
+  queue.push(node);
 }
 
 function dequeue() {
-  const top = queue[0];
-  const last = queue.pop();
-  if (queue.length > 0) {
-    queue[0] = last;
-    let i = 0;
-    for (;;) {
-      const l = 2 * i + 1;
-      const r = l + 1;
-      let m = i;
-      if (l < queue.length && before(queue[l], queue[m])) m = l;
-      if (r < queue.length && before(queue[r], queue[m])) m = r;
-      if (m === i) break;
-      [queue[i], queue[m]] = [queue[m], queue[i]];
-      i = m;
-    }
+  const node = queue[queueHead];
+  queue[queueHead++] = undefined;
+  if (queueHead === queue.length) {
+    queue = [];
+    queueHead = 0;
+  } else if (queueHead >= 1024 && queueHead * 2 >= queue.length) {
+    // Drop the consumed front so a long flush does not keep it alive.
+    queue = queue.slice(queueHead);
+    queueHead = 0;
   }
-  return top;
+  return node;
 }
 
 const defaultEquals = Object.is;
@@ -101,8 +85,6 @@ function equalsOption(options) {
 class Owner {
   constructor(parent) {
     this._parent = null;
-    /** Distance from the root owner; owners always run before deeper nodes. */
-    this._depth = 0;
     /**
      * The nearest computation (effect or computed value) above this node,
      * skipping plain scopes: the owners whose re-run would dispose it.
@@ -113,7 +95,6 @@ class Owner {
     this._disposed = false;
     if (parent && !parent._disposed) {
       this._parent = parent;
-      this._depth = parent._depth + 1;
       this._ownerComputation = parent instanceof Computation ? parent : parent._ownerComputation;
       (parent._owned || (parent._owned = [])).push(this);
     }
@@ -327,7 +308,6 @@ class Computation extends Owner {
     super(currentOwner);
     this._fn = fn;
     this._effect = effect;
-    this._queueSeq = 0;
     /** See {@link staleEpoch}. */
     this._chainCleanAt = -1;
     this._value = undefined;
@@ -474,15 +454,16 @@ function flush() {
   let failed = false;
   let error;
   try {
-    while (queue.length > 0) {
+    while (queueHead < queue.length) {
       const node = dequeue();
       if (node._disposed || node._state === CLEAN) continue;
       if (++runs > MAX_FLUSH_RUNS) {
         // Leave nothing stuck in a queued state, or it could never be
         // queued again.
         node._state = CLEAN;
-        for (const stuck of queue) stuck._state = CLEAN;
+        for (let i = queueHead; i < queue.length; i++) queue[i]._state = CLEAN;
         queue = [];
+        queueHead = 0;
         throw new Error(
           `aluminium: effects did not settle after ${MAX_FLUSH_RUNS} runs — ` +
             'an effect probably writes a signal it also reads',
