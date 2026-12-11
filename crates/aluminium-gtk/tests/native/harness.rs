@@ -124,3 +124,40 @@ fn ensure_display() -> Result<Option<Xvfb>, String> {
     println!("native GTK tests: started Xvfb on :{display}");
     Ok(Some(Xvfb(child)))
 }
+
+/// Move the X pointer to `(x, y)` on the root window, as a real mouse
+/// would: the server generates the motion and crossing events GTK sees.
+/// The suite always runs on X11 (its own Xvfb or `DISPLAY`), and GTK links
+/// libX11 anyway, so this needs no extra crate.
+pub fn warp_pointer(x: i32, y: i32) {
+    use std::os::raw::{c_char, c_int, c_uint, c_ulong, c_void};
+    #[link(name = "X11")]
+    extern "C" {
+        fn XOpenDisplay(name: *const c_char) -> *mut c_void;
+        fn XDefaultRootWindow(display: *mut c_void) -> c_ulong;
+        #[allow(clippy::too_many_arguments)]
+        fn XWarpPointer(
+            display: *mut c_void,
+            src: c_ulong,
+            dest: c_ulong,
+            src_x: c_int,
+            src_y: c_int,
+            src_width: c_uint,
+            src_height: c_uint,
+            dest_x: c_int,
+            dest_y: c_int,
+        ) -> c_int;
+        fn XSync(display: *mut c_void, discard: c_int) -> c_int;
+        fn XCloseDisplay(display: *mut c_void) -> c_int;
+    }
+    // SAFETY: a private connection, used and closed on this thread; null
+    // means the default display (`DISPLAY`).
+    unsafe {
+        let display = XOpenDisplay(std::ptr::null());
+        assert!(!display.is_null(), "cannot open the X display");
+        let root = XDefaultRootWindow(display);
+        XWarpPointer(display, 0, root, 0, 0, 0, 0, x, y);
+        XSync(display, 0);
+        XCloseDisplay(display);
+    }
+}

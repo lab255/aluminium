@@ -1,6 +1,8 @@
 //! Apps the native tests drive.
 
 use aluminium_core::prelude::*;
+use std::cell::Cell;
+use std::rc::Rc;
 
 /// The gallery's committed test image.
 pub fn gradient_path() -> String {
@@ -335,4 +337,28 @@ pub fn file_dialog() -> App {
             .child(Text::dynamic(move || format!("result {}", result.get())))
             .into()
     }))
+}
+
+/// A hoverable surface filling a large window, so it sits under Xvfb's
+/// initial pointer (the screen centre); a label shows the hover state, and
+/// the window's `on_cleanup` counts into `cleanups`.
+pub fn hover_cleanup(cleanups: Rc<Cell<u32>>) -> App {
+    App::new().window(
+        Window::new("Hover", move || {
+            let cleanups = cleanups.clone();
+            on_cleanup(move || cleanups.set(cleanups.get() + 1));
+            let hovered = signal(false);
+            Column::new()
+                .grow()
+                .child(
+                    Surface::new()
+                        .grow()
+                        .background(Rgba::new(0, 0, 0, 30))
+                        .on_hover(move |h| hovered.set(h))
+                        .child(Text::dynamic(move || format!("hovered {}", hovered.get()))),
+                )
+                .into()
+        })
+        .size(1000.0, 700.0),
+    )
 }

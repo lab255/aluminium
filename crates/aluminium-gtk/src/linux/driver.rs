@@ -2,12 +2,13 @@
 
 use super::check::{self, AllocationMismatch, FrameCheck};
 use super::native::{self, Native};
-use super::{props, stop_timers, sync_appearance, Shared, WidgetEntry};
+use super::{dispatch, props, stop_timers, sync_appearance, Shared, WidgetEntry};
 use aluminium_core::inspect::{BackendTestDriver, NativeAction, WidgetSnapshot};
 use aluminium_core::protocol::{
     Appearance, Capabilities, Event, Rect, TextMeasurer, WidgetId, WidgetKind, WindowId,
 };
 use aluminium_core::{AluError, App, UiCore};
+use gtk4::gio;
 use gtk4::glib;
 use gtk4::pango;
 use gtk4::prelude::*;
@@ -405,24 +406,44 @@ impl NativeHandles {
 
 impl Drop for GtkTestDriver {
     fn drop(&mut self) {
-        // Tear the native tree down so the next driver starts clean.
-        stop_timers(&self.shared);
-        let (widgets, windows) = {
-            let mut state = self.shared.state.borrow_mut();
-            state.dialogs.clear();
+        let shared = &self.shared;
+        stop_timers(shared);
+        // Close every open window through the core while its native widgets
+        // still exist, as the user closing it would: the core runs the
+        // window's cleanups and answers with leaf-first `Destroy`s and
+        // `CloseWindow`, which `apply` performs with native callbacks
+        // suppressed (unparenting a hovered surface emits `leave`, for
+        // one), and its file panels are cancelled.
+        let mut open: Vec<WindowId> = shared.state.borrow().windows.keys().copied().collect();
+        open.sort();
+        for window in open {
+            dispatch(shared, Event::WindowCloseRequested { window });
+        }
+        // From here on nothing reaches the core: what is left is torn down
+        // natively, and GTK may still deliver queued events.
+        shared.suppress.set(true);
+        let (widgets, windows, dialogs) = {
+            let mut state = shared.state.borrow_mut();
             let widgets: Vec<WidgetEntry> = state.widgets.drain().map(|(_, e)| e).collect();
             let windows: Vec<gtk4::ApplicationWindow> =
                 state.windows.drain().map(|(_, w)| w.window).collect();
-            (widgets, windows)
+            let dialogs: Vec<gio::Cancellable> = state
+                .dialogs
+                .drain()
+                .map(|(_, cancellable)| cancellable)
+                .collect();
+            (widgets, windows, dialogs)
         };
+        for cancellable in dialogs {
+            cancellable.cancel();
+        }
         for mut entry in widgets {
             native::destroy(&mut entry);
         }
-        self.shared.suppress.set(true);
         for window in windows {
             window.destroy();
         }
-        self.shared.system_appearance.restore();
+        shared.system_appearance.restore();
         // Let GTK finish the teardown it queued.
         let context = glib::MainContext::default();
         while context.pending() {

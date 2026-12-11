@@ -1,7 +1,7 @@
 //! The native test cases.
 
 use crate::apps;
-use crate::harness::Case;
+use crate::harness::{self, Case};
 use aluminium_core::headless::HeadlessUi;
 use aluminium_core::inspect::{BackendTestDriver, NativeAction, WidgetSnapshot};
 use aluminium_core::{
@@ -9,6 +9,8 @@ use aluminium_core::{
 };
 use aluminium_gtk::{GtkBackend, GtkTestDriver, CHECK_FRAMES_ENV};
 use gtk4::prelude::*;
+use std::cell::Cell;
+use std::rc::Rc;
 use std::time::Duration;
 
 pub const ALL: &[Case] = &[
@@ -84,6 +86,10 @@ pub const ALL: &[Case] = &[
     ),
     ("smoke_hook_quits", smoke_hook_quits),
     (
+        "dropping_the_driver_closes_windows_through_the_core",
+        dropping_the_driver_closes_windows_through_the_core,
+    ),
+    (
         "report_frames_below_gtk_minimums",
         report_frames_below_gtk_minimums,
     ),
@@ -132,6 +138,29 @@ fn only(driver: &GtkTestDriver, kind: WidgetKind) -> WidgetId {
 }
 
 /// Every widget is mapped and allocated exactly its last frame.
+/// Move the real X pointer to the centre of `id`. Without a window
+/// manager, X11 toplevels sit at the screen origin, so window coordinates
+/// (plus the surface's client-side shadow offset) are screen coordinates.
+fn move_pointer_to(driver: &GtkTestDriver, id: WidgetId) {
+    let widget = driver.native_widget(id).expect("widget");
+    let native = widget.native().expect("native");
+    let centre =
+        gtk4::graphene::Point::new(widget.width() as f32 / 2.0, widget.height() as f32 / 2.0);
+    let point = widget
+        .compute_point(&native, &centre)
+        .expect("point in the toplevel");
+    let (dx, dy) = native.surface_transform();
+    harness::warp_pointer(
+        (f64::from(point.x()) + dx).round() as i32,
+        (f64::from(point.y()) + dy).round() as i32,
+    );
+}
+
+/// Move the real X pointer away from every test window.
+fn park_pointer() {
+    harness::warp_pointer(1279, 799);
+}
+
 fn assert_allocations_exact(driver: &GtkTestDriver) -> usize {
     let widgets = driver.widgets();
     for (id, kind) in &widgets {
@@ -728,6 +757,32 @@ fn file_dialog_completes_exactly_once() {
     );
     assert_eq!(driver.open_file_dialogs(), 0);
     find_text(&driver, "result cancelled");
+}
+
+/// Dropping the driver closes its windows through the core while the
+/// native widgets still exist, so window cleanups run, and no native
+/// callback from the teardown (here the `leave` GTK emits when the hovered
+/// surface is unparented) reaches the core.
+fn dropping_the_driver_closes_windows_through_the_core() {
+    let cleanups = Rc::new(Cell::new(0));
+    let driver = boot(apps::hover_cleanup(cleanups.clone()));
+    let mut driver = driver;
+    let surface = only(&driver, WidgetKind::Surface);
+    move_pointer_to(&driver, surface);
+    driver.pump(SETTLE);
+    // Precondition: the real pointer is over the surface.
+    assert!(
+        driver.events().contains(&Event::HoverChanged {
+            id: surface,
+            hovered: true
+        }),
+        "the X pointer should start over the surface: {:?}",
+        driver.events()
+    );
+    find_text(&driver, "hovered true");
+    drop(driver);
+    park_pointer();
+    assert_eq!(cleanups.get(), 1, "the window's on_cleanup ran once");
 }
 
 fn smoke_hook_quits() {
