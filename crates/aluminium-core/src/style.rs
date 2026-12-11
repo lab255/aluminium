@@ -5,8 +5,12 @@
 //! controls don't restyle arbitrarily — Aluminium styles *layout* richly and
 //! *text* modestly).
 
+use crate::metrics::PlatformMetrics;
 use crate::protocol::{FontFamily, Rgba, TextAlign};
 
+/// The body font size of [`DefaultMetrics`](crate::metrics::DefaultMetrics)
+/// (AppKit's 13pt system font). Layout no longer assumes it: text with no
+/// size uses the backend's [`PlatformMetrics::body_font`].
 pub const DEFAULT_FONT_SIZE: f32 = 13.0;
 
 /// A length: automatic, absolute logical points, or percent of the parent.
@@ -102,9 +106,13 @@ pub struct Style {
     pub justify_content: Option<Justify>,
     pub align_self: Option<Align>,
     // Text
+    /// Font size in logical points; `None` is the platform body size.
     pub font_size: Option<f32>,
     pub bold: bool,
     pub font_family: FontFamily,
+    /// The concrete text colour set with `Text::color`, if any. Token,
+    /// system and adaptive colours are applied as props and not mirrored
+    /// here.
     pub text_color: Option<Rgba>,
     pub wrap: bool,
     pub text_align: TextAlign,
@@ -139,9 +147,11 @@ impl Default for Style {
 }
 
 impl Style {
-    pub(crate) fn text_style(&self) -> crate::protocol::TextStyle {
+    /// The font this style measures with. An unset size is the platform body
+    /// size from [`PlatformMetrics::body_font`].
+    pub(crate) fn text_style(&self, metrics: &dyn PlatformMetrics) -> crate::protocol::TextStyle {
         crate::protocol::TextStyle {
-            size: self.font_size.unwrap_or(DEFAULT_FONT_SIZE),
+            size: self.font_size.unwrap_or_else(|| metrics.body_font().size),
             bold: self.bold,
             family: self.font_family,
         }

@@ -198,10 +198,11 @@ fn patch_style(
         taffy,
         nodes,
         measurer,
+        metrics,
         layout_dirty,
         ..
     } = &mut *inner;
-    let mut new_style = layout::to_taffy(kind, style);
+    let mut new_style = layout::to_taffy(kind, style, &**metrics);
     if kind == ElementKind::Scroll {
         new_style.scrollbar_width = measurer.scrollbar_inset();
     }

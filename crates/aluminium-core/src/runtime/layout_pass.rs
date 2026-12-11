@@ -30,6 +30,7 @@ pub(super) fn relayout_if_dirty(rc: &Rc<RefCell<CoreInner>>) {
         windows,
         mutations,
         measurer,
+        metrics,
         frames,
         scroll_content,
         layout_dirty,
@@ -37,6 +38,7 @@ pub(super) fn relayout_if_dirty(rc: &Rc<RefCell<CoreInner>>) {
     } = &mut *inner;
     *layout_dirty = false;
     let measurer = measurer.clone();
+    let metrics = metrics.clone();
 
     for window in windows.iter_mut() {
         if !window.open {
@@ -50,7 +52,8 @@ pub(super) fn relayout_if_dirty(rc: &Rc<RefCell<CoreInner>>) {
         // `set_style` would needlessly invalidate the root's taffy cache).
         if window.last_layout_size != Some((w, h)) {
             window.last_layout_size = Some((w, h));
-            let mut root_style = layout::to_taffy(ElementKind::Column, &Style::default());
+            let mut root_style =
+                layout::to_taffy(ElementKind::Column, &Style::default(), &*metrics);
             root_style.size = taffy::Size {
                 width: taffy::prelude::length(w),
                 height: taffy::prelude::length(h),
@@ -74,7 +77,13 @@ pub(super) fn relayout_if_dirty(rc: &Rc<RefCell<CoreInner>>) {
                     height: taffy::AvailableSpace::Definite(h),
                 },
                 |known, available, _node, ctx, _style| {
-                    layout::measure(known, available, ctx.map(|c| &*c), measurer.as_ref())
+                    layout::measure(
+                        known,
+                        available,
+                        ctx.map(|c| &*c),
+                        measurer.as_ref(),
+                        metrics.as_ref(),
+                    )
                 },
             )
             .expect("taffy compute_layout");

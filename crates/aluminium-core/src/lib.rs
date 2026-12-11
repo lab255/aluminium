@@ -24,6 +24,7 @@ pub mod error;
 pub mod headless;
 pub mod inspect;
 pub mod layout;
+pub mod metrics;
 pub mod protocol;
 pub mod reactive;
 pub mod responsive;
@@ -35,6 +36,7 @@ pub mod view;
 pub use app::{App, Window, TRANSPARENT_TITLEBAR_INSET};
 pub use backend::Backend;
 pub use error::AluError;
+pub use metrics::{ControlMetrics, DefaultMetrics, PlatformMetrics};
 pub use protocol::{
     Appearance, Capabilities, ColorValue, ControlSize, Event, FileDialogKind, FileDialogOptions,
     FontFamily, HeuristicMeasurer, ImageFit, Material, Mutation, NativeParent, Prop, Rect, Rgba,

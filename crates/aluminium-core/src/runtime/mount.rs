@@ -209,7 +209,7 @@ fn mount_element(rc: &Rc<RefCell<CoreInner>>, el: Element, parent: LKey) {
                         _ => None,
                     })
                     .unwrap_or_default();
-                let mut text_style = style.text_style();
+                let mut text_style = style.text_style(&*inner.metrics);
                 text_style.bold |= reserve_bold;
                 // The backend applies the create props in order and skips
                 // families it does not support (see set_prop), so the font on
@@ -230,6 +230,7 @@ fn mount_element(rc: &Rc<RefCell<CoreInner>>, el: Element, parent: LKey) {
                     wrap: style.wrap,
                     reserve_bold,
                     min_lines,
+                    word_floor: Default::default(),
                 };
                 let taffy_node = inner.nodes[key].taffy;
                 inner
@@ -301,7 +302,7 @@ fn insert_node(
     parent: LKey,
 ) -> LKey {
     let mut inner = rc.borrow_mut();
-    let mut taffy_style = layout::to_taffy(kind, style);
+    let mut taffy_style = layout::to_taffy(kind, style, &*inner.metrics);
     if kind == ElementKind::Scroll {
         // Reserve the platform's permanent scrollbar gutter (0 on overlay-
         // scroller platforms) so content never lays out under the bar.
