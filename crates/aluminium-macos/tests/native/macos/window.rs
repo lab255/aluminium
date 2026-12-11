@@ -1,5 +1,8 @@
 //! Window placement: cascading and frame autosave.
 
+use std::cell::Cell;
+use std::rc::Rc;
+
 use aluminium_core::inspect::BackendTestDriver;
 use aluminium_core::prelude::*;
 use aluminium_core::WindowId;
@@ -12,6 +15,10 @@ use objc2_foundation::{NSPoint, NSRect, NSSize, NSString};
 use super::common::{driver, SETTLE};
 
 pub const TESTS: &[(&str, fn())] = &[
+    (
+        "window::dropping_the_driver_closes_its_windows_through_the_core",
+        dropping_the_driver_closes_its_windows_through_the_core,
+    ),
     (
         "window::additional_windows_cascade_down_and_to_the_right",
         additional_windows_cascade_down_and_to_the_right,
@@ -103,4 +110,36 @@ fn a_moved_window_reopens_at_its_saved_frame() {
         "window 1 did not reopen at its saved frame"
     );
     drop(second);
+}
+
+/// The end of a driver scenario closes its windows the way the user would,
+/// through the core, while the native controller still exists: each
+/// window's reactive scope is disposed, so `on_cleanup` runs once and
+/// nothing the window captured is left alive. Repeated conformance runs in
+/// one process would otherwise accumulate state.
+fn dropping_the_driver_closes_its_windows_through_the_core() {
+    let cleanups = Rc::new(Cell::new(0));
+    let captured = Rc::new(());
+    let app = {
+        let (cleanups, captured) = (cleanups.clone(), captured.clone());
+        App::new()
+            .window(Window::new("Cleanup", move || {
+                let (cleanups, captured) = (cleanups.clone(), captured.clone());
+                on_cleanup(move || {
+                    cleanups.set(cleanups.get() + 1);
+                    drop(captured);
+                });
+                Text::new("Cleanup").into()
+            }))
+            .window(Window::new("Other", || Text::new("Other").into()))
+    };
+    let driver = driver(app);
+    assert_eq!(cleanups.get(), 0);
+    drop(driver);
+    assert_eq!(cleanups.get(), 1, "the window's on_cleanup ran once");
+    assert_eq!(
+        Rc::strong_count(&captured),
+        1,
+        "the window's captured state was released"
+    );
 }

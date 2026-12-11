@@ -6,7 +6,7 @@ use std::rc::Rc;
 use std::time::{Duration, Instant};
 
 use aluminium_core::inspect::{BackendTestDriver, NativeAction, WidgetSnapshot};
-use aluminium_core::protocol::{Mutation, Rect, TextMeasurer, WidgetId, WindowId};
+use aluminium_core::protocol::{Event, Mutation, Rect, TextMeasurer, WidgetId, WindowId};
 use aluminium_core::{AluError, App, UiCore};
 
 use objc2::rc::Retained;
@@ -241,7 +241,26 @@ impl MacosTestDriver {
 }
 
 impl Drop for MacosTestDriver {
+    /// Close every window through the core, as the user closing each one
+    /// would, while the controller is still alive: the core disposes each
+    /// window's reactive scope (running its `on_cleanup`s) and the backend
+    /// applies the resulting teardown. Then close natively whatever is left
+    /// (nothing, unless the driver is dropped mid-batch or by a panic).
     fn drop(&mut self) {
+        // The last window closing quits the core; there is no run loop to
+        // stop, and a stray `-[NSApplication stop:]` would reach the next
+        // test's.
+        self.shared.state.borrow_mut().stopped = true;
+        let unwinding = std::thread::panicking();
+        let applying = self.shared.state.borrow().applying;
+        if !unwinding && !applying {
+            let mut open: Vec<WindowId> =
+                self.shared.state.borrow().windows.keys().copied().collect();
+            open.sort();
+            for window in open {
+                self.shared.dispatch(Event::WindowCloseRequested { window });
+            }
+        }
         self.shared.stop_all_timers();
         let windows: Vec<Retained<NSWindow>> = {
             let mut st = self.shared.state.borrow_mut();
