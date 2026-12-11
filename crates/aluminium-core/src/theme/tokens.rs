@@ -73,6 +73,160 @@ impl ThemeMetrics {
     }
 }
 
+/// A named value in [`ThemeMetrics`], so a component style can refer to the
+/// theme's metrics instead of copying them (see [`Length`]).
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+#[non_exhaustive]
+pub enum MetricToken {
+    SpacingXxs,
+    SpacingXs,
+    SpacingSm,
+    SpacingMd,
+    SpacingLg,
+    SpacingXl,
+    SpacingXxl,
+    RadiusSmall,
+    RadiusMedium,
+    RadiusLarge,
+    BorderWidth,
+    ControlHeightSmall,
+    ControlHeightRegular,
+    ControlHeightLarge,
+    FocusRingWidth,
+    FocusRingOffset,
+}
+
+impl MetricToken {
+    /// This metric scaled by `factor` (a pill radius is half a height).
+    pub const fn times(self, factor: f32) -> Length {
+        Length::Metric(self, factor)
+    }
+}
+
+impl ThemeMetrics {
+    /// The value of `token`, in logical points.
+    pub fn get(&self, token: MetricToken) -> f32 {
+        use MetricToken as M;
+        match token {
+            M::SpacingXxs => self.spacing.xxs,
+            M::SpacingXs => self.spacing.xs,
+            M::SpacingSm => self.spacing.sm,
+            M::SpacingMd => self.spacing.md,
+            M::SpacingLg => self.spacing.lg,
+            M::SpacingXl => self.spacing.xl,
+            M::SpacingXxl => self.spacing.xxl,
+            M::RadiusSmall => self.radius.small,
+            M::RadiusMedium => self.radius.medium,
+            M::RadiusLarge => self.radius.large,
+            M::BorderWidth => self.border_width,
+            M::ControlHeightSmall => self.control_height_small,
+            M::ControlHeightRegular => self.control_height_regular,
+            M::ControlHeightLarge => self.control_height_large,
+            M::FocusRingWidth => self.focus_ring_width,
+            M::FocusRingOffset => self.focus_ring_offset,
+        }
+    }
+}
+
+/// A length in a component style: fixed points, or a [`MetricToken`]
+/// (times a factor) read from the theme's metrics when the style is
+/// resolved, so editing `theme.metrics` carries through to every style that
+/// refers to it.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub enum Length {
+    Points(f32),
+    Metric(MetricToken, f32),
+}
+
+impl Length {
+    /// The length in logical points under `metrics`.
+    pub fn resolve(self, metrics: &ThemeMetrics) -> f32 {
+        match self {
+            Length::Points(points) => points,
+            Length::Metric(token, factor) => metrics.get(token) * factor,
+        }
+    }
+}
+
+impl From<f32> for Length {
+    fn from(points: f32) -> Self {
+        Length::Points(points)
+    }
+}
+
+impl From<MetricToken> for Length {
+    fn from(token: MetricToken) -> Self {
+        Length::Metric(token, 1.0)
+    }
+}
+
+/// Per-edge [`Length`]s: [`Edges`] whose values may refer to the theme's
+/// metrics.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub struct Insets {
+    pub left: Length,
+    pub top: Length,
+    pub right: Length,
+    pub bottom: Length,
+}
+
+impl Insets {
+    pub fn all(v: impl Into<Length>) -> Self {
+        let v = v.into();
+        Self::symmetric(v, v)
+    }
+
+    pub fn symmetric(horizontal: impl Into<Length>, vertical: impl Into<Length>) -> Self {
+        let (h, v) = (horizontal.into(), vertical.into());
+        Self {
+            left: h,
+            top: v,
+            right: h,
+            bottom: v,
+        }
+    }
+
+    /// The insets in logical points under `metrics`.
+    pub fn resolve(self, metrics: &ThemeMetrics) -> Edges {
+        Edges {
+            left: self.left.resolve(metrics),
+            top: self.top.resolve(metrics),
+            right: self.right.resolve(metrics),
+            bottom: self.bottom.resolve(metrics),
+        }
+    }
+}
+
+impl From<Edges> for Insets {
+    fn from(e: Edges) -> Self {
+        Self {
+            left: e.left.into(),
+            top: e.top.into(),
+            right: e.right.into(),
+            bottom: e.bottom.into(),
+        }
+    }
+}
+
+impl From<f32> for Insets {
+    fn from(v: f32) -> Self {
+        Insets::all(v)
+    }
+}
+
+impl From<MetricToken> for Insets {
+    fn from(token: MetricToken) -> Self {
+        Insets::all(token)
+    }
+}
+
+impl<H: Into<Length>, V: Into<Length>> From<(H, V)> for Insets {
+    /// (horizontal, vertical)
+    fn from((h, v): (H, V)) -> Self {
+        Insets::symmetric(h, v)
+    }
+}
+
 /// An easing curve.
 #[derive(Clone, Copy, PartialEq, Debug)]
 #[non_exhaustive]
@@ -149,16 +303,19 @@ pub enum ControlState {
 }
 
 /// How a themed control looks in one state. `None` fields inherit from the
-/// rest state (see [`ComponentStyle::resolve`]).
+/// rest state (see [`ComponentStyle::resolve`]). Colours and lengths may be
+/// tokens; resolve them against the theme where the style is used
+/// ([`Theme::resolve`](super::Theme::resolve), [`Length::resolve`],
+/// [`Insets::resolve`]), so later edits to the theme carry through.
 #[derive(Clone, Copy, PartialEq, Debug, Default)]
 #[non_exhaustive]
 pub struct StateStyle {
     pub background: Option<Color>,
     pub foreground: Option<Color>,
     pub border: Option<Color>,
-    pub border_width: Option<f32>,
-    pub radius: Option<f32>,
-    pub padding: Option<Edges>,
+    pub border_width: Option<Length>,
+    pub radius: Option<Length>,
+    pub padding: Option<Insets>,
     pub shadow: Option<Shadow>,
 }
 
@@ -184,16 +341,20 @@ impl StateStyle {
         self.foreground = Some(color.into());
         self
     }
-    pub fn border(mut self, color: impl Into<Color>, width: f32) -> Self {
+    /// Border colour and width: points or a [`MetricToken`].
+    pub fn border(mut self, color: impl Into<Color>, width: impl Into<Length>) -> Self {
         self.border = Some(color.into());
-        self.border_width = Some(width);
+        self.border_width = Some(width.into());
         self
     }
-    pub fn radius(mut self, radius: f32) -> Self {
-        self.radius = Some(radius);
+    /// Corner radius: points or a [`MetricToken`].
+    pub fn radius(mut self, radius: impl Into<Length>) -> Self {
+        self.radius = Some(radius.into());
         self
     }
-    pub fn padding(mut self, padding: impl Into<Edges>) -> Self {
+    /// Padding: points, a [`MetricToken`], `(horizontal, vertical)` of
+    /// either, or [`Edges`].
+    pub fn padding(mut self, padding: impl Into<Insets>) -> Self {
         self.padding = Some(padding.into());
         self
     }

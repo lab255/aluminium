@@ -32,8 +32,8 @@ mod tests;
 
 pub use color::{Color, ColorToken, Palette, MAX_TOKEN_ALIASES};
 pub use tokens::{
-    ButtonStyles, ComponentStyle, Components, ControlState, ControlStyle, Easing, Motion, Radii,
-    Shadow, Spacing, StateStyle, ThemeMetrics,
+    ButtonStyles, ComponentStyle, Components, ControlState, ControlStyle, Easing, Insets, Length,
+    MetricToken, Motion, Radii, Shadow, Spacing, StateStyle, ThemeMetrics,
 };
 pub use typography::{FontWeight, TextRole, TypeScale, TypeStyle};
 

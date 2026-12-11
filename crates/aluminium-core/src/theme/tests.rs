@@ -919,8 +919,64 @@ fn component_states_inherit_from_rest() {
     let hover = bordered.resolve(ControlState::Hover);
     assert_eq!(hover.background, Some(ColorToken::FillHover.into()));
     assert_eq!(hover.foreground, bordered.rest.foreground);
-    assert_eq!(hover.radius, Some(theme.metrics.radius.medium));
+    assert_eq!(
+        hover.radius.map(|r| r.resolve(&theme.metrics)),
+        Some(theme.metrics.radius.medium)
+    );
     assert_eq!(bordered.resolve(ControlState::Rest), bordered.rest);
+}
+
+#[test]
+fn component_styles_read_the_theme_metrics_when_resolved() {
+    let mut theme = Theme::aluminium();
+    theme.metrics.radius.medium = 27.0;
+    theme.metrics.radius.small = 3.0;
+    theme.metrics.spacing.md = 21.0;
+    theme.metrics.border_width = 2.0;
+    theme.metrics.control_height_small = 30.0;
+    let m = &theme.metrics;
+    let c = &theme.components;
+    for button in [c.button.bordered, c.button.prominent, c.button.plain] {
+        let rest = button.resolve(ControlState::Rest);
+        assert_eq!(rest.radius.unwrap().resolve(m), 27.0);
+        assert_eq!(rest.padding.unwrap().resolve(m).left, 21.0);
+    }
+    let field = c.text_field.resolve(ControlState::Focused);
+    assert_eq!(field.radius.unwrap().resolve(m), 27.0);
+    assert_eq!(field.border_width.unwrap().resolve(m), 2.0);
+    assert_eq!(c.checkbox.rest.radius.unwrap().resolve(m), 3.0);
+    assert_eq!(c.switch.rest.radius.unwrap().resolve(m), 15.0, "a pill");
+    // Fixed lengths stay fixed.
+    let fixed = StateStyle::default().radius(5.0).padding((1.0, 2.0));
+    assert_eq!(fixed.radius.unwrap().resolve(m), 5.0);
+    assert_eq!(
+        fixed.padding.unwrap().resolve(m),
+        crate::Edges::symmetric(1.0, 2.0)
+    );
+    // A scope that edits the metrics restyles its subtree's components.
+    let ui = HeadlessUi::new(
+        App::new()
+            .window(Window::new("t", || {
+                ThemeScope::modify_with(
+                    |t| t.metrics.radius.medium = 27.0,
+                    || {
+                        let radius = use_theme().with(|t| {
+                            t.components
+                                .button
+                                .bordered
+                                .rest
+                                .radius
+                                .unwrap()
+                                .resolve(&t.metrics)
+                        });
+                        Text::new(format!("radius {radius}"))
+                    },
+                )
+                .into()
+            }))
+            .theme(Theme::aluminium()),
+    );
+    assert!(ui.has_text("radius 27"), "{:?}", ui.texts());
 }
 
 #[test]

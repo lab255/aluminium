@@ -2,8 +2,8 @@
 
 use super::color::{Color, ColorToken, Palette};
 use super::tokens::{
-    ButtonStyles, ComponentStyle, Components, ControlStyle, Easing, Motion, Radii, Shadow, Spacing,
-    StateStyle, ThemeMetrics,
+    ButtonStyles, ComponentStyle, Components, ControlStyle, Easing, MetricToken, Motion, Radii,
+    Shadow, Spacing, StateStyle, ThemeMetrics,
 };
 use super::typography::{FontWeight, TypeScale, TypeStyle};
 use super::Theme;
@@ -151,20 +151,22 @@ const MOTION: Motion = Motion {
     easing: Easing::CubicBezier(0.2, 0.0, 0.0, 1.0),
 };
 
-/// Component styles written against tokens and the theme's metrics, so a
-/// palette or metric change carries through without editing them.
-fn components(metrics: &ThemeMetrics) -> Components {
+/// Component styles written against colour and metric tokens, never
+/// copied values, so editing a theme's palette or metrics restyles every
+/// component.
+fn components() -> Components {
     use ColorToken as T;
-    let radius = metrics.radius.medium;
-    let border = metrics.border_width;
-    let padding = (metrics.spacing.md, metrics.spacing.xs);
+    use MetricToken as M;
+    let radius = M::RadiusMedium;
+    let border = M::BorderWidth;
+    let padding = (M::SpacingMd, M::SpacingXs);
     let field = ComponentStyle {
         rest: StateStyle::default()
             .background(T::ControlBackground)
             .foreground(T::Label)
             .border(T::Separator, border)
             .radius(radius)
-            .padding((metrics.spacing.sm, metrics.spacing.xs)),
+            .padding((M::SpacingSm, M::SpacingXs)),
         focused: StateStyle::default().border(T::Accent, border),
         disabled: StateStyle::default()
             .background(T::FillDisabled)
@@ -176,7 +178,7 @@ fn components(metrics: &ThemeMetrics) -> Components {
             .background(T::ControlBackground)
             .foreground(T::OnAccent)
             .border(T::Separator, border)
-            .radius(metrics.radius.small),
+            .radius(M::RadiusSmall),
         hover: StateStyle::default().background(T::FillHover),
         pressed: StateStyle::default().background(T::FillPressed),
         selected: StateStyle::default().background(T::Accent),
@@ -236,18 +238,18 @@ fn components(metrics: &ThemeMetrics) -> Components {
         },
         checkbox: toggle,
         switch: ComponentStyle {
-            rest: toggle.rest.radius(metrics.control_height_small / 2.0),
+            rest: toggle.rest.radius(M::ControlHeightSmall.times(0.5)),
             ..toggle
         },
         radio: ComponentStyle {
-            rest: toggle.rest.radius(metrics.control_height_small / 2.0),
+            rest: toggle.rest.radius(M::ControlHeightSmall.times(0.5)),
             ..toggle
         },
         slider: ComponentStyle {
             rest: StateStyle::default()
                 .background(T::FillPressed)
                 .foreground(T::Accent)
-                .radius(metrics.radius.small),
+                .radius(M::RadiusSmall),
             disabled: StateStyle::default().foreground(T::TertiaryLabel),
             ..ComponentStyle::default()
         },
@@ -255,7 +257,7 @@ fn components(metrics: &ThemeMetrics) -> Components {
             rest: StateStyle::default()
                 .background(T::FillPressed)
                 .foreground(T::Accent)
-                .radius(metrics.radius.small),
+                .radius(M::RadiusSmall),
             ..ComponentStyle::default()
         },
         select: ComponentStyle {
@@ -274,14 +276,13 @@ impl Theme {
     /// keep their platform metrics. A themed control beside a native one
     /// therefore matches by default.
     pub fn system() -> Theme {
-        let metrics = system_metrics();
         Theme {
             name: Cow::Borrowed("System"),
             colors: system_palette(),
             type_scale: system_type_scale(),
-            metrics,
+            metrics: system_metrics(),
             motion: MOTION,
-            components: components(&metrics),
+            components: components(),
             control_style: ControlStyle::Auto,
         }
     }
@@ -290,14 +291,13 @@ impl Theme {
     /// a dark value for every colour token (chosen by each window's
     /// appearance) and a fixed type scale.
     pub fn aluminium() -> Theme {
-        let metrics = aluminium_metrics();
         Theme {
             name: Cow::Borrowed("Aluminium"),
             colors: aluminium_palette(),
             type_scale: aluminium_type_scale(),
-            metrics,
+            metrics: aluminium_metrics(),
             motion: MOTION,
-            components: components(&metrics),
+            components: components(),
             control_style: ControlStyle::Auto,
         }
     }
