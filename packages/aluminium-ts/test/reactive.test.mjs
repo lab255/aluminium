@@ -12,6 +12,7 @@ import {
   untrack,
   onCleanup,
   createScope,
+  __countOperations,
 } from '../reactive.js';
 
 // ---------------------------------------------------------------------------
@@ -803,53 +804,91 @@ test('a computed that briefly refers to itself recovers when the condition clear
 /** Collect garbage where the runtime allows it (Bun; Node with --expose-gc). */
 const collectGarbage = globalThis.Bun ? () => globalThis.Bun.gc(true) : (globalThis.gc ?? (() => {}));
 
-/**
- * Best of five samples of `measure(n)`, which returns the milliseconds its
- * measured section took. Garbage is collected before each sample, so a
- * sample does not pay for what the earlier tests left behind.
- */
-function bestOf(measure, n) {
-  let best = Infinity;
-  for (let i = 0; i < 5; i++) best = Math.min(best, measure(n, collectGarbage));
-  return best;
+/** Run `fn` with operation counting on; returns the counts. */
+function counted(fn) {
+  const counts = { walkSteps: 0, queueOps: 0, runs: 0 };
+  __countOperations(counts);
+  try {
+    fn();
+  } finally {
+    __countOperations(null);
+  }
+  return counts;
 }
 
-test('owner-first flushing stays roughly linear in nesting depth', () => {
-  // `n` nested scopes, each holding an effect that reads `s`: one write
-  // queues all `n` effects, each `i` owners deep. Walking every effect's
-  // ancestor chain made this quadratic. Only the writes are timed: building
-  // and disposing the tree is allocation-heavy and adds GC noise.
-  const writes = (n, beforeTiming = () => {}) => {
+/** `n` nested scopes, each holding an effect that reads the returned signal. */
+function nestedScopes(n, body = () => {}) {
+  const s = signal(0);
+  const root = createScope();
+  let scope = root;
+  for (let i = 0; i < n; i++) {
+    scope = scope.run(() => {
+      effect(() => {
+        s.get();
+        body();
+      });
+      return createScope();
+    });
+  }
+  return { s, root };
+}
+
+test('owner-first flushing does constant work per effect in nested scopes', () => {
+  // One write queues all `n` effects, each `i` owners deep. Walking every
+  // effect's ancestor chain made this quadratic; owner walks now skip
+  // plain scopes. Operation counts are deterministic, unlike timings.
+  for (const n of [1000, 4000]) {
+    const { s, root } = nestedScopes(n);
+    const counts = counted(() => {
+      for (let k = 1; k <= 5; k++) s.set(k);
+    });
+    root.dispose();
+    assert.equal(counts.runs, 5 * n);
+    const perRun = (counts.walkSteps + counts.queueOps) / counts.runs;
+    assert.ok(perRun <= 3, `${n} scopes: ${JSON.stringify(counts)}`);
+  }
+});
+
+test('owner walks under nested effects stay linear', () => {
+  // `d` nested effects, each also owning a leaf effect that reads `s`. A
+  // write queues every leaf, innermost first, and each leaf's owner chain
+  // is up to `d` long, so uncached walks would take ~d^2/2 steps. Chains
+  // already seen clean stop the walk.
+  for (const d of [200, 800]) {
     const s = signal(0);
     const root = createScope();
-    let scope = root;
-    let runs = 0;
-    for (let i = 0; i < n; i++) {
-      scope = scope.run(() => {
-        effect(() => {
-          s.get();
-          runs++;
-        });
-        return createScope();
-      });
-    }
-    beforeTiming();
+    root.run(() => {
+      const level = (i) => {
+        if (i < d) effect(() => level(i + 1));
+        effect(() => s.get());
+      };
+      level(0);
+    });
+    const counts = counted(() => s.set(1));
+    root.dispose();
+    assert.equal(counts.runs, d + 1, 'only the leaves re-ran');
+    assert.ok(counts.walkSteps <= 3 * d, `depth ${d}: ${JSON.stringify(counts)}`);
+  }
+});
+
+test('wall-clock smoke check: the nested-scope flush scales', () => {
+  // The single timing check; the counts above are the precise ones. The
+  // margin is wide on purpose (linear measures 2-9x, quadratic 17x+).
+  const writes = (n) => {
+    const { s, root } = nestedScopes(n);
+    collectGarbage();
     const start = performance.now();
     for (let k = 1; k <= 5; k++) s.set(k);
     const elapsed = performance.now() - start;
-    assert.equal(runs, n * 6);
     root.dispose();
     return elapsed;
   };
   writes(500); // warm up the JIT
-  const small = bestOf(writes, 1000);
-  const large = bestOf(writes, 4000);
-  // Linear predicts 4x (the queue is a heap, so a little more), though
-  // cache effects push Bun to ~9x at worst; quadratic predicts 16x and
-  // measured 17-30x. Generous bound, with a floor so tiny timings cannot
-  // fail it.
+  const best = (n) => Math.min(writes(n), writes(n), writes(n));
+  const small = best(1000);
+  const large = best(4000);
   if (process.env.ALU_TIMINGS) console.log(`    1k: ${small.toFixed(1)}ms, 4k: ${large.toFixed(1)}ms`);
-  assert.ok(large < Math.max(small * 12, 40), `1k: ${small.toFixed(1)}ms, 4k: ${large.toFixed(1)}ms`);
+  assert.ok(large < Math.max(small * 20, 100), `1k: ${small.toFixed(1)}ms, 4k: ${large.toFixed(1)}ms`);
 });
 
 test('effects still run in creation order within one depth', () => {

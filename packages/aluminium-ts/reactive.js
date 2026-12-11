@@ -48,11 +48,29 @@ let queueHead = 0;
  */
 let staleEpoch = 0;
 
+/**
+ * Operation counters for the linearity tests, or null (the default, when
+ * nothing is counted). See {@link __countOperations}.
+ */
+let counters = null;
+
+/**
+ * Test-only: count owner-walk steps, queue operations and computation runs
+ * into `target` (`{ walkSteps, queueOps, runs }`, numbers), or stop
+ * counting with `null`. Not part of the public API.
+ * @internal
+ */
+export function __countOperations(target) {
+  counters = target;
+}
+
 function enqueue(node) {
+  if (counters !== null) counters.queueOps++;
   queue.push(node);
 }
 
 function dequeue() {
+  if (counters !== null) counters.queueOps++;
   const node = queue[queueHead];
   queue[queueHead++] = undefined;
   if (queueHead === queue.length) {
@@ -60,6 +78,7 @@ function dequeue() {
     queueHead = 0;
   } else if (queueHead >= 1024 && queueHead * 2 >= queue.length) {
     // Drop the consumed front so a long flush does not keep it alive.
+    if (counters !== null) counters.queueOps += queue.length - queueHead;
     queue = queue.slice(queueHead);
     queueHead = 0;
   }
@@ -345,6 +364,7 @@ function update(node) {
 }
 
 function run(node) {
+  if (counters !== null) counters.runs++;
   let cleanupFailed = false;
   let cleanupError;
   try {
@@ -434,11 +454,13 @@ function runTop(node) {
     owner !== null && owner._chainCleanAt !== staleEpoch;
     owner = owner._ownerComputation
   ) {
+    if (counters !== null) counters.walkSteps++;
     chain.push(owner);
   }
   // The outermost owners that are clean form a clean chain up to the root
   // (or up to an owner already recorded as one).
   for (let i = chain.length - 1; i > 0 && chain[i]._state === CLEAN; i--) {
+    if (counters !== null) counters.walkSteps++;
     chain[i]._chainCleanAt = staleEpoch;
   }
   for (let i = chain.length - 1; i >= 0; i--) {

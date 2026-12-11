@@ -1568,52 +1568,38 @@ run({ title: 'Async root' }, (async () => {
 }
 
 #[test]
-fn catching_many_pending_rejections_stays_roughly_linear() {
+fn catching_thousands_of_pending_rejections_reports_only_the_uncaught_one() {
     // Every `Promise.reject` is recorded as unhandled and every `.catch`
-    // then un-records it, both synchronously. With all of them pending at
-    // once, un-recording must not rescan the whole pending set.
+    // then un-records it, both synchronously, so all 8,000 are pending at
+    // once. The engine's unit tests check that this stays linear by
+    // counting slot visits; this checks the outcome end to end.
     let (script, _) = load(
         "manyrejections",
         r#"
 import { Column, Button, run } from 'aluminium';
 
-function burst(n: number) {
+function burst(n: number, uncaught: number) {
   const promises: Promise<never>[] = [];
   for (let i = 0; i < n; i++) promises.push(Promise.reject(new Error(`r${i}`)));
-  for (const p of promises) p.catch(() => {});
+  promises.forEach((p, i) => {
+    if (i !== uncaught) p.catch(() => {});
+  });
 }
 
-run({ title: 'Rejections' }, () =>
-  Column(
-    Button('small').onClick(() => burst(2000)),
-    Button('large').onClick(() => burst(8000)),
-  ),
-);
+run({ title: 'Rejections' }, () => Column(Button('burst').onClick(() => burst(8000, 4321))));
 "#,
     );
     let mut ui = HeadlessUi::new(script.app);
-    let mut best = |label: &str| {
-        (0..3)
-            .map(|_| {
-                let start = std::time::Instant::now();
-                ui.click(label);
-                start.elapsed()
-            })
-            .min()
-            .expect("three runs")
-    };
-    let small = best("small");
-    let large = best("large");
-    if std::env::var_os("ALU_TIMINGS").is_some() {
-        eprintln!("2k: {small:?}, 8k: {large:?}");
-    }
-    // 4x the work; a linear implementation lands near 4x (measured 4-5x;
-    // QuickJS's cycle collector scans the retained promises, so a little
-    // more), the quadratic one at 12-14x. Sizes large enough for the
-    // quadratic term to dominate; a floor for very fast machines.
-    let bound = (small * 9).max(std::time::Duration::from_millis(80));
-    assert!(large < bound, "2k: {small:?}, 8k: {large:?}");
-    assert!(script.errors.is_empty(), "{:?}", script.errors.messages());
+    ui.click("burst");
+    let messages = script.errors.messages();
+    assert_eq!(messages.len(), 1, "{messages:?}");
+    assert!(messages[0].contains("r4321"), "{}", messages[0]);
+    ui.click("burst");
+    assert_eq!(
+        script.errors.count(),
+        2,
+        "the storage is reusable after a drain"
+    );
 }
 
 /// Load a script that is expected to fail, returning the error text.

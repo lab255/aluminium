@@ -213,6 +213,9 @@ struct PendingRejections<T = Rejection> {
     slots: Vec<Option<(usize, T)>>,
     /// Slot of each live entry, by promise identity.
     index: HashMap<usize, usize>,
+    /// Slots visited, for the tests' linearity checks.
+    #[cfg(test)]
+    visits: usize,
 }
 
 /// Slots and index entries a drained [`PendingRejections`] keeps allocated.
@@ -223,12 +226,22 @@ impl<T> Default for PendingRejections<T> {
         PendingRejections {
             slots: Vec::new(),
             index: HashMap::new(),
+            #[cfg(test)]
+            visits: 0,
         }
     }
 }
 
 impl<T> PendingRejections<T> {
+    fn visit(&mut self, _slots: usize) {
+        #[cfg(test)]
+        {
+            self.visits += _slots;
+        }
+    }
+
     fn push(&mut self, promise: usize, entry: T) {
+        self.visit(1);
         self.index.insert(promise, self.slots.len());
         self.slots.push(Some((promise, entry)));
     }
@@ -236,12 +249,14 @@ impl<T> PendingRejections<T> {
     /// Un-record the rejection of `promise`, if it is pending.
     fn remove(&mut self, promise: usize) -> Option<T> {
         let slot = self.index.remove(&promise)?;
+        self.visit(1);
         self.slots[slot].take().map(|(_, entry)| entry)
     }
 
     /// Un-record every pending rejection `matches` accepts. Linear; only
     /// used once, when the entry module fails.
     fn remove_where(&mut self, mut matches: impl FnMut(&T) -> bool) -> Vec<T> {
+        self.visit(self.slots.len());
         let mut removed = Vec::new();
         for slot in &mut self.slots {
             if slot.as_ref().is_some_and(|(_, entry)| matches(entry)) {
@@ -256,6 +271,7 @@ impl<T> PendingRejections<T> {
     /// Take every live entry, in recording order, leaving the set empty and
     /// its storage back to a small size.
     fn take(&mut self) -> Vec<T> {
+        self.visit(self.slots.len());
         self.index.clear();
         let live = self
             .slots
@@ -1154,5 +1170,35 @@ mod tests {
         pending.push(4, "d");
         assert_eq!(pending.take(), vec!["a", "d"]);
         assert!(pending.take().is_empty());
+    }
+
+    /// Slots the rejection tracker visits while a script rejects `n`
+    /// promises and then catches them, all `n` pending at once.
+    fn rejection_visits(n: usize) -> usize {
+        let engine = Engine::new().expect("engine");
+        engine.rejections.borrow_mut().visits = 0;
+        engine
+            .with_js(|ctx| {
+                ctx.eval::<(), _>(format!(
+                    "const ps = [];
+                     for (let i = 0; i < {n}; i++) ps.push(Promise.reject(new Error('r' + i)));
+                     for (const p of ps) p.catch(() => {{}});"
+                ))
+            })
+            .expect("script runs");
+        assert!(engine.errors.is_empty(), "{:?}", engine.errors.messages());
+        let visits = engine.rejections.borrow().visits;
+        visits
+    }
+
+    #[test]
+    fn catching_pending_rejections_visits_each_slot_a_bounded_number_of_times() {
+        // Deterministic stand-in for a timing ratio: record, un-record and
+        // the end-of-drain compaction each visit a slot once, so about 3n.
+        // Rescanning the pending set per catch would be ~n^2/2.
+        for n in [2_000, 8_000] {
+            let visits = rejection_visits(n);
+            assert!(visits <= 4 * n, "{n} rejections: {visits} slot visits");
+        }
     }
 }
