@@ -101,8 +101,8 @@ use std::ptr::NonNull;
 use std::rc::{Rc, Weak};
 
 use aluminium_core::{
-    AluError, App, Backend, Event, ImageFit, Mutation, NativeParent, Prop, Rect, Size, TextAlign,
-    TextMeasurer, TextStyle, UiCore, WidgetId, WidgetKind, WindowId,
+    AluError, App, Backend, ColorValue, Event, ImageFit, Mutation, NativeParent, Prop, Rect, Rgba,
+    Size, TextAlign, TextMeasurer, TextStyle, UiCore, WidgetId, WidgetKind, WindowId,
 };
 use block2::RcBlock;
 use objc2::rc::{Allocated, Retained};
@@ -302,6 +302,9 @@ enum NativeWidget {
     /// Separator-colored hairline; the 1 pt frame is the line itself, in
     /// either orientation.
     Divider(Retained<UIView>),
+    /// Stand-in for a widget kind this backend does not implement: an empty
+    /// view, so frames, props and destroy for its id stay valid.
+    Placeholder(Retained<UIView>),
 }
 
 impl NativeWidget {
@@ -322,6 +325,7 @@ impl NativeWidget {
             NativeWidget::RadioGroup { container, .. } => container,
             NativeWidget::NumberInput { container, .. } => container,
             NativeWidget::Divider(v) => v,
+            NativeWidget::Placeholder(v) => v,
         }
     }
 }
@@ -521,6 +525,7 @@ impl Shared {
                     kind,
                     parent,
                     props,
+                    ..
                 } => {
                     self.create_widget(id, kind, parent);
                     for prop in props {
@@ -558,6 +563,14 @@ impl Shared {
                     // dispatch FileDialogCompleted from its delegate.
                     self.dispatch(Event::FileDialogCompleted { id, path: None });
                 }
+                Mutation::SetWindowAppearance { .. }
+                | Mutation::StartTimer { .. }
+                | Mutation::StopTimer { .. } => {
+                    // Not implemented on the iOS scaffold, which is frozen
+                    // against new protocol work: appearance overrides are
+                    // ignored and timers never tick.
+                }
+                other => aluminium_core::unhandled!("uikit", "Mutation", &other),
             }
         }
     }
@@ -856,6 +869,15 @@ impl Shared {
                 view.setUserInteractionEnabled(false);
                 NativeWidget::Divider(view)
             }
+            WidgetKind::Surface | WidgetKind::SecureInput => {
+                // Not implemented on the frozen iOS scaffold. A plain view
+                // keeps the id valid and hosts a Surface's children.
+                NativeWidget::Placeholder(UIView::new(mtm))
+            }
+            other => {
+                aluminium_core::unhandled!("uikit", "WidgetKind", &other);
+                NativeWidget::Placeholder(UIView::new(mtm))
+            }
         };
 
         // Attach to the native parent. Subviews of a UIScrollView live in
@@ -864,23 +886,37 @@ impl Shared {
         {
             let windows = self.windows.borrow();
             let widgets = self.widgets.borrow();
-            let parent_view: &UIView = match parent {
+            let parent_view: Option<&UIView> = match parent {
                 NativeParent::Window(w) => match windows.get(&w.0) {
-                    Some(entry) => &entry.content,
+                    Some(entry) => Some(&entry.content),
                     None => {
                         debug_assert!(false, "widget {id} created in unknown window {w:?}");
                         return;
                     }
                 },
                 NativeParent::ScrollContent(s) => match widgets.get(&s.0).map(|e| &e.native) {
-                    Some(NativeWidget::Scroll(scroll)) => scroll,
+                    Some(NativeWidget::Scroll(scroll)) => Some(scroll),
                     _ => {
                         debug_assert!(false, "widget {id} created in unknown scroll {s}");
                         return;
                     }
                 },
+                NativeParent::SurfaceContent(s) => match widgets.get(&s.0) {
+                    Some(entry) => Some(entry.native.view()),
+                    None => {
+                        debug_assert!(false, "widget {id} created in unknown surface {s}");
+                        return;
+                    }
+                },
+                other => {
+                    // Left detached: the id stays valid but nothing shows.
+                    aluminium_core::unhandled!("uikit", "NativeParent", &other);
+                    None
+                }
             };
-            parent_view.addSubview(native.view());
+            if let Some(parent_view) = parent_view {
+                parent_view.addSubview(native.view());
+            }
         }
 
         let default_style = TextStyle::default();
@@ -1050,8 +1086,8 @@ impl Shared {
             return;
         };
 
-        // Font-affecting props recompose the UIFont from stored state.
         match prop {
+            // Font-affecting props recompose the UIFont from stored state.
             Prop::FontSize(size) => {
                 entry.font_size = size;
                 Self::update_font(entry);
@@ -1062,14 +1098,47 @@ impl Shared {
                 Self::update_font(entry);
                 return;
             }
-            _ => {}
+            // Every other prop this backend knows goes to the per-widget
+            // matches below, whose `_ => {}` arms ignore props that do not
+            // apply to that widget kind (or are not implemented on UIKit
+            // yet). A prop added to the protocol after this list is reported
+            // here once, instead of vanishing silently in those arms.
+            Prop::Text(_)
+            | Prop::Placeholder(_)
+            | Prop::Checked(_)
+            | Prop::Value(_)
+            | Prop::Range { .. }
+            | Prop::Enabled(_)
+            | Prop::TextColor(_)
+            | Prop::Wrap(_)
+            | Prop::Align(_)
+            | Prop::Source(_)
+            | Prop::Symbol(_)
+            | Prop::ImageTint(_)
+            | Prop::Fit(_)
+            | Prop::Indeterminate(_)
+            | Prop::Items(_)
+            | Prop::Selected(_)
+            | Prop::Step(_)
+            | Prop::Background(_)
+            | Prop::BorderColor(_)
+            | Prop::BorderWidth(_)
+            | Prop::CornerRadius(_)
+            | Prop::Material(_)
+            | Prop::FontFamily(_)
+            | Prop::Clickable(_)
+            | Prop::Hoverable(_) => {}
+            other => {
+                aluminium_core::unhandled!("uikit", "Prop", &other);
+                return;
+            }
         }
 
         match &entry.native {
             NativeWidget::Label(label) => match prop {
                 Prop::Text(text) => label.setText(Some(&NSString::from_str(&text))),
                 Prop::TextColor(color) => {
-                    let ui_color = match color {
+                    let ui_color = match color.map(resolve_color) {
                         Some(c) => UIColor::colorWithRed_green_blue_alpha(
                             c.r as CGFloat / 255.0,
                             c.g as CGFloat / 255.0,
@@ -1190,11 +1259,21 @@ impl Shared {
                 Prop::ImageTint(_) => {
                     // TODO: mirror the macOS caller-specified symbol tint.
                 }
-                Prop::Fit(fit) => image_view.setContentMode(match fit {
-                    ImageFit::Contain => UIViewContentMode::ScaleAspectFit,
-                    ImageFit::Cover => UIViewContentMode::ScaleAspectFill,
-                    ImageFit::Stretch => UIViewContentMode::ScaleToFill,
-                }),
+                Prop::Fit(fit) => {
+                    // An unknown fit keeps the current content mode.
+                    let mode = match fit {
+                        ImageFit::Contain => Some(UIViewContentMode::ScaleAspectFit),
+                        ImageFit::Cover => Some(UIViewContentMode::ScaleAspectFill),
+                        ImageFit::Stretch => Some(UIViewContentMode::ScaleToFill),
+                        other => {
+                            aluminium_core::unhandled!("uikit", "ImageFit", &other);
+                            None
+                        }
+                    };
+                    if let Some(mode) = mode {
+                        image_view.setContentMode(mode);
+                    }
+                }
                 _ => {}
             },
             NativeWidget::ProgressBar {
@@ -1353,7 +1432,7 @@ impl Shared {
                 }
                 _ => {}
             },
-            NativeWidget::Divider(_) => {}
+            NativeWidget::Divider(_) | NativeWidget::Placeholder(_) => {}
         }
     }
 
@@ -1534,7 +1613,8 @@ impl Shared {
             | NativeWidget::ProgressBar { .. }
             | NativeWidget::Select { .. }
             | NativeWidget::Switch { .. }
-            | NativeWidget::Divider(_) => {}
+            | NativeWidget::Divider(_)
+            | NativeWidget::Placeholder(_) => {}
         }
     }
 
@@ -2009,5 +2089,21 @@ pub fn launch(app: App) -> ! {
         // success.
         Ok(()) => unreachable!("UIApplicationMain returned"),
         Err(err) => panic!("aluminium-mobile failed to launch: {err}"),
+    }
+}
+
+/// Resolve a protocol colour to sRGB.
+///
+/// PLACEHOLDER: `ColorValue::System` goes through the core's static
+/// light-appearance table. A real mapping would use the dynamic `UIColor`s
+/// (`labelColor`, `tintColor`, ...).
+fn resolve_color(color: ColorValue) -> Rgba {
+    match color {
+        ColorValue::Rgba(rgba) => rgba,
+        ColorValue::System(system) => system.placeholder_rgba(),
+        other => {
+            aluminium_core::unhandled!("uikit", "ColorValue", &other);
+            other.placeholder_rgba()
+        }
     }
 }

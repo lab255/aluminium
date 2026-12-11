@@ -11,6 +11,7 @@ pub const TRANSPARENT_TITLEBAR_INSET: f32 = 28.0;
 use std::rc::Rc;
 
 /// Description of a top-level window.
+#[non_exhaustive]
 pub struct Window {
     pub title: String,
     /// Initial content-area size in logical points.

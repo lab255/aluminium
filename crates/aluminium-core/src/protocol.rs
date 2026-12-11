@@ -36,6 +36,7 @@ impl fmt::Display for WidgetId {
 /// The set of native widgets a backend must provide. Deliberately small: each
 /// maps to a first-class control on every target platform.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
+#[non_exhaustive]
 pub enum WidgetKind {
     /// Static text. AppKit: `NSTextField` (label config). GTK: `GtkLabel`.
     /// Win32: `STATIC`.
@@ -95,6 +96,7 @@ pub enum WidgetKind {
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
+#[non_exhaustive]
 pub enum Material {
     Glass,
     Sidebar,
@@ -102,14 +104,16 @@ pub enum Material {
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
+#[non_exhaustive]
 pub enum WindowBackground {
     #[default]
     Default,
-    Solid(Rgba),
+    Solid(ColorValue),
     Glass,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
+#[non_exhaustive]
 pub enum WindowAppearance {
     #[default]
     System,
@@ -118,6 +122,7 @@ pub enum WindowAppearance {
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
+#[non_exhaustive]
 pub enum Appearance {
     #[default]
     Light,
@@ -125,6 +130,7 @@ pub enum Appearance {
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug, Default)]
+#[non_exhaustive]
 pub enum FontFamily {
     #[default]
     System,
@@ -135,6 +141,7 @@ pub enum FontFamily {
 
 /// How an [`WidgetKind::Image`] scales into its frame.
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
+#[non_exhaustive]
 pub enum ImageFit {
     /// Scale preserving aspect ratio so the whole image fits (letterboxed).
     #[default]
@@ -147,6 +154,7 @@ pub enum ImageFit {
 
 /// Which native file panel to present.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
+#[non_exhaustive]
 pub enum FileDialogKind {
     Open,
     Save,
@@ -154,6 +162,7 @@ pub enum FileDialogKind {
 
 /// Options shared by native open and save panels.
 #[derive(Clone, PartialEq, Eq, Debug, Default)]
+#[non_exhaustive]
 pub struct FileDialogOptions {
     pub title: String,
     /// Filename extensions without a leading dot (a leading dot is accepted
@@ -212,6 +221,141 @@ impl Rgba {
     }
 }
 
+/// A platform colour that the backend resolves itself, so it follows the
+/// system's light/dark appearance, accent colour and contrast settings.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+#[non_exhaustive]
+pub enum SystemColor {
+    /// Primary text.
+    Label,
+    /// Secondary text, such as captions and subtitles.
+    SecondaryLabel,
+    /// Tertiary text, such as disabled or de-emphasised labels.
+    TertiaryLabel,
+    /// Placeholder text in empty inputs.
+    PlaceholderText,
+    /// Link text.
+    Link,
+    /// The user's accent colour.
+    Accent,
+    /// The window's background.
+    WindowBackground,
+    /// The background of controls and content areas.
+    ControlBackground,
+    /// Separator lines.
+    Separator,
+    /// The background of selected content.
+    SelectedContentBackground,
+}
+
+impl SystemColor {
+    /// A static light-appearance approximation of this colour.
+    ///
+    /// This is a placeholder: the headless backend uses it, and native
+    /// backends use it until they map system colours to the platform's own
+    /// dynamic colours (WS-4, WS-5 and WS-6 replace it).
+    pub const fn placeholder_rgba(self) -> Rgba {
+        match self {
+            SystemColor::Label => Rgba::new(0, 0, 0, 217),
+            SystemColor::SecondaryLabel => Rgba::new(0, 0, 0, 128),
+            SystemColor::TertiaryLabel => Rgba::new(0, 0, 0, 66),
+            SystemColor::PlaceholderText => Rgba::new(0, 0, 0, 63),
+            SystemColor::Link => Rgba::rgb(0, 104, 218),
+            SystemColor::Accent => Rgba::rgb(0, 122, 255),
+            SystemColor::WindowBackground => Rgba::rgb(236, 236, 236),
+            SystemColor::ControlBackground => Rgba::rgb(255, 255, 255),
+            SystemColor::Separator => Rgba::new(0, 0, 0, 26),
+            SystemColor::SelectedContentBackground => Rgba::rgb(0, 99, 225),
+        }
+    }
+}
+
+/// A colour as carried by the protocol: either a concrete sRGB value or a
+/// [`SystemColor`] the backend resolves. Existing `Rgba` call sites convert
+/// through `From<Rgba>`.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+#[non_exhaustive]
+pub enum ColorValue {
+    Rgba(Rgba),
+    System(SystemColor),
+}
+
+impl ColorValue {
+    /// The concrete colour, resolving system colours through
+    /// [`SystemColor::placeholder_rgba`].
+    pub const fn placeholder_rgba(self) -> Rgba {
+        match self {
+            ColorValue::Rgba(rgba) => rgba,
+            ColorValue::System(system) => system.placeholder_rgba(),
+        }
+    }
+}
+
+impl From<Rgba> for ColorValue {
+    fn from(rgba: Rgba) -> Self {
+        ColorValue::Rgba(rgba)
+    }
+}
+
+impl From<SystemColor> for ColorValue {
+    fn from(system: SystemColor) -> Self {
+        ColorValue::System(system)
+    }
+}
+
+/// The size class of a control. Defined for WS-1 Phase B; nothing emits it
+/// yet.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug, Default)]
+#[non_exhaustive]
+pub enum ControlSize {
+    Small,
+    #[default]
+    Regular,
+    Large,
+}
+
+/// What a backend supports beyond the base protocol. A backend declares it
+/// with [`UiCore::set_capabilities`](crate::UiCore::set_capabilities) before
+/// `init`; apps and tests read it back with
+/// [`UiCore::capabilities`](crate::UiCore::capabilities). Every field
+/// defaults to `false`, so a backend that declares nothing claims nothing.
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
+#[non_exhaustive]
+pub struct Capabilities {
+    /// Reports each window's effective light/dark appearance with
+    /// `WindowAppearanceChanged` (on creation and whenever it changes).
+    pub window_appearance_reports: bool,
+    /// Honours `SetWindowAppearance` and `CreateWindow`'s `appearance`,
+    /// forcing a window light or dark. Independent of reporting: a platform
+    /// may follow the system appearance without allowing a per-window
+    /// override, or the reverse.
+    pub window_appearance_override: bool,
+    /// Honours `CreateWindow`'s transparent titlebar, `WindowBackground` and
+    /// background dragging.
+    pub window_chrome: bool,
+    /// Renders `Prop::Material` on surfaces.
+    pub materials: bool,
+    /// Clips surfaces to `Prop::CornerRadius`.
+    pub surface_corner_radius: bool,
+    /// Blends translucent surface backgrounds (alpha below 255).
+    pub surface_alpha: bool,
+    /// Delivers `Clicked` and `HoverChanged` for clickable and hoverable
+    /// surfaces.
+    pub surface_pointer: bool,
+    /// Presents native file panels (otherwise every request completes as
+    /// cancelled).
+    pub file_dialogs: bool,
+    /// Renders `Prop::Symbol` images.
+    pub symbol_images: bool,
+    /// Applies `Prop::ImageTint`.
+    pub image_tint: bool,
+    /// Resolves `ColorValue::System` to the platform's dynamic colours
+    /// rather than static placeholders.
+    pub system_colors: bool,
+    /// Runs `StartTimer` timers.
+    pub timers: bool,
+}
+
 /// A settable property of a native widget.
 ///
 /// Which props apply to which kinds (this table is the source of truth;
@@ -233,6 +377,7 @@ impl Rgba {
 ///
 /// Backends must ignore props that don't apply to a widget's kind.
 #[derive(Clone, PartialEq, Debug)]
+#[non_exhaustive]
 pub enum Prop {
     /// Label/button/checkbox text, or the text input/area's current value.
     /// For `TextInput` and `TextArea`, backends MUST NOT reset
@@ -251,7 +396,7 @@ pub enum Prop {
     FontSize(f32),
     Bold(bool),
     /// `None` restores the platform default text color.
-    TextColor(Option<Rgba>),
+    TextColor(Option<ColorValue>),
     Wrap(bool),
     Align(TextAlign),
     /// Image file path (absolute, or relative to the process working
@@ -261,7 +406,7 @@ pub enum Prop {
     /// An SF Symbol name on Apple platforms. Other backends render empty.
     Symbol(String),
     /// Tint for an SF Symbol. Ignored for path-backed images.
-    ImageTint(Rgba),
+    ImageTint(ColorValue),
     Fit(ImageFit),
     /// Show the platform's indeterminate/marquee animation. While `true`,
     /// `Value` is ignored.
@@ -277,8 +422,8 @@ pub enum Prop {
     /// A `NumberInput`'s arrow-click increment (default 1.0 when never
     /// applied). Applying it never emits `ValueChanged`.
     Step(f64),
-    Background(Rgba),
-    BorderColor(Rgba),
+    Background(ColorValue),
+    BorderColor(ColorValue),
     BorderWidth(f32),
     CornerRadius(f32),
     Material(Option<Material>),
@@ -294,6 +439,7 @@ pub enum Prop {
 
 /// Where a native widget is attached and what its frames are relative to.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
+#[non_exhaustive]
 pub enum NativeParent {
     /// Direct child of the window's content area. Frames are relative to the
     /// content area's top-left corner, in logical points, y-down.
@@ -342,6 +488,7 @@ impl Size {
 /// An instruction from the core to the backend. Backends apply each batch in
 /// order, then return control to the event loop.
 #[derive(Clone, PartialEq, Debug)]
+#[non_exhaustive]
 pub enum Mutation {
     /// Create a top-level window. Emitted before any `Create` targeting it.
     /// The backend should show the window after applying the full initial
@@ -422,6 +569,7 @@ pub enum Mutation {
 /// Backends deliver events one at a time from the main thread and apply the
 /// returned mutation batch before delivering the next event.
 #[derive(Clone, PartialEq, Debug)]
+#[non_exhaustive]
 pub enum Event {
     /// The window's content area changed size (logical points). Also deliver
     /// once after the window is first shown if the actual content size
@@ -521,6 +669,17 @@ pub trait TextMeasurer {
     /// behind the scrollbar.
     fn scrollbar_inset(&self) -> f32 {
         0.0
+    }
+
+    /// Whether the backend renders `family` (the default says yes). For a
+    /// family it does not support, the backend leaves the native font as it
+    /// is, so the core keeps measuring with the previous family (the system
+    /// font at creation) and layout matches what is drawn. Backends that
+    /// ignore families entirely can keep the default: they render and
+    /// measure every family the same way.
+    fn supports_family(&self, family: FontFamily) -> bool {
+        let _ = family;
+        true
     }
 }
 

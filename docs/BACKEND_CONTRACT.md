@@ -129,12 +129,12 @@ debug; ignore in release).
 | `Enabled`       | Button, TextInput, Checkbox, Slider, TextArea, Select, Switch, RadioGroup, NumberInput | |
 | `FontSize`      | Label, Button, Checkbox, TextInput, TextArea, RadioGroup, NumberInput | Logical points. Use the platform's default UI font at that size. |
 | `Bold`          | Label                               | |
-| `TextColor`     | Label                               | `None` restores the platform default (important for dark mode). |
+| `TextColor`     | Label                               | `None` restores the platform default (important for dark mode). A [colour value](#colours). |
 | `Wrap`          | Label                               | Multi-line word wrap within the frame. |
 | `Align`         | Label                               | Horizontal alignment within the frame. |
 | `Source`        | Image                               | File path; see the image rule below. |
 | `Symbol`        | Image                               | SF Symbol name on Apple platforms; unsupported backends render empty. |
-| `ImageTint`     | Image                               | Caller color for a symbol; ignored for path images and currently a no-op outside AppKit. |
+| `ImageTint`     | Image                               | Caller [colour](#colours) for a symbol; ignored for path images and currently a no-op outside AppKit. |
 | `Fit`           | Image                               | See the image rule below. |
 | `Indeterminate` | ProgressBar                         | See the indeterminate rule below. |
 | `Items`         | Select, RadioGroup                  | Must not fire `SelectionChanged`; see the select rules below. |
@@ -215,6 +215,26 @@ If the platform fires its change notification on programmatic sets (GTK
 does, Win32 EN_CHANGE does), the backend must guard against it (e.g. a
 `suppress_events` flag during batch application).
 
+## Colours
+
+`TextColor`, `Background`, `BorderColor`, `ImageTint` and
+`WindowBackground::Solid` carry a `ColorValue`:
+
+* `ColorValue::Rgba` is a concrete 8-bit sRGB colour with alpha. Apply it
+  as is.
+* `ColorValue::System(SystemColor)` names a platform colour (label,
+  secondary label, accent, window background, separator, ...). The backend
+  resolves it, ideally to the platform's own dynamic colour so it follows
+  light/dark appearance, accent colour and increased contrast without the
+  core re-sending anything.
+
+A backend that does not map system colours yet resolves them through
+`SystemColor::placeholder_rgba`, a static light-appearance table, and must
+leave `Capabilities::system_colors` false. The headless backend does the
+same, so its `FakeWidget` colour fields (`text_color`, `background`,
+`border_color`, `image_tint`) and a `FakeWindow`'s `Solid` background
+always hold the effective concrete `Rgba`.
+
 ## Events
 
 * `Clicked` — button activated (mouse or keyboard).
@@ -274,17 +294,78 @@ Overlay-scroller platforms (macOS, GTK, iOS) keep the default; Win32 returns
 `SM_CXVSCROLL` converted to logical points. The core reserves that gutter
 during layout, so backends must NOT shrink content frames themselves.
 
+`TextMeasurer::supports_family` (default `true`) says whether the backend
+renders a `FontFamily`. A backend that skips the setter for some families,
+as AppKit does for families it does not know, must return `false` for them.
+The core then keeps measuring with the family still on screen: the
+previous one, or the system font if the widget was created with an
+unsupported family. Layout and rendering therefore stay in step. The prop
+is still sent, so the backend can report it. Backends that ignore families
+altogether keep the default.
+
 ## Threading
 
 Everything — `init`, `handle_event`, mutation application, measurement — on
 the main thread. Backends must not touch `UiCore` from other threads.
 
+## Protocol evolution and capabilities
+
+These protocol types are `#[non_exhaustive]`, so variants and fields can be
+added to them without breaking backends:
+
+* enums: `Mutation`, `Event`, `Prop`, `WidgetKind`, `NativeParent`,
+  `ColorValue`, `SystemColor`, `WindowBackground`, `WindowAppearance`,
+  `Appearance`, `Material`, `ImageFit`, `FontFamily`, `FileDialogKind` and
+  `ControlSize`;
+* structs: `Capabilities` and `FileDialogOptions` (and, on the app side,
+  `Style` and `Window`).
+
+The plain value types `WidgetId`, `WindowId`, `Rect`, `Size`, `Rgba`,
+`TextAlign` and `TextStyle` are not `#[non_exhaustive]`. Changing them is a
+breaking change.
+
+Individual enum variants are not `#[non_exhaustive]` either. If a field is
+added to a struct variant, a pattern that lists every field without `..`
+stops compiling. Destructure `Mutation::Create` and `Mutation::CreateWindow`,
+which are expected to grow, with a trailing `..`, for example
+`Mutation::Create { id, kind, parent, props, .. }`. All four native backends
+do.
+
+Every backend `match` on a non-exhaustive enum needs a wildcard arm. That
+arm calls `aluminium_core::unhandled!(backend, category, &value)`, which
+prints one line per variant in debug builds and nothing in release, and
+otherwise leaves the native tree as it is:
+
+* An unknown `Mutation` or `Prop` is ignored, and an unknown value inside a
+  known prop (an `ImageFit`, `Material`, `FontFamily` or `WindowAppearance`,
+  say) skips the setter, keeping the current native state rather than
+  guessing.
+* An unknown `WidgetKind` still gets a native placeholder (an empty view),
+  so the `SetFrame`, `SetProp` and `Destroy` that follow for its id stay
+  valid.
+* An unknown `NativeParent` leaves the widget detached where the platform
+  allows it. Where it does not (Win32 child windows need a parent), the
+  widget is not created, and the backend drops every later mutation for its
+  id, and for widgets created under its content area, until their `Destroy`.
+
+Silently ignoring something is not the same as supporting it. A backend
+declares what it supports with `UiCore::set_capabilities(Capabilities)`
+before `init`; apps and tests read it back with `UiCore::capabilities()`.
+Every capability defaults to `false`, so a backend that declares nothing
+claims nothing.
+
 ## Testing backends
 
 `cargo test -p aluminium-core` exercises the protocol against the headless
 backend; read `headless.rs` to see batch application done canonically. A
-native backend can be smoke-tested by running any example with a timeout and
-checking it draws and exits cleanly on `Quit`.
+native backend can be smoke-tested with the smoke hook: when
+`ALUMINIUM_SMOKE_MS=<n>` is set (`n` from 1 to 2147483647, Win32's
+`USER_TIMER_MAXIMUM`; other values are ignored with a warning),
+`UiCore::init` also emits a `StartTimer` for `n` milliseconds, and that timer's `Tick` closes every window as if the
+user had closed each one, ending in `Quit`. A backend that runs timers and
+handles `Quit` therefore exits cleanly with no further support, for example
+`ALUMINIUM_SMOKE_MS=500 cargo run -p counter-rs`.
+
 # Visual layer additions
 
 `Surface` and `SecureInput` are appended widget kinds. SecureInput follows the

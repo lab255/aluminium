@@ -39,6 +39,8 @@ pub struct FakeWidget {
     pub bold: bool,
     pub wrap: bool,
     pub align: TextAlign,
+    /// Effective text colour; `None` is the platform default.
+    pub text_color: Option<Rgba>,
     pub scroll_content: Option<(f32, f32)>,
     pub source: String,
     pub symbol: Option<String>,
@@ -72,6 +74,8 @@ pub struct FakeWindow {
     pub height: f32,
     pub open: bool,
     pub titlebar_transparent: bool,
+    /// As created, except that a `Solid` colour holds the effective
+    /// `ColorValue::Rgba` (system colours resolved like widget colours).
     pub background: WindowBackground,
     pub movable_by_background: bool,
     pub appearance: WindowAppearance,
@@ -134,6 +138,8 @@ impl HeadlessUi {
                         WindowAppearance::Dark => Appearance::Dark,
                         WindowAppearance::Light => Appearance::Light,
                         WindowAppearance::System => self.system_appearance,
+                        #[allow(unreachable_patterns)]
+                        other => unreferenced_variant("WindowAppearance", &other),
                     };
                     self.windows.insert(
                         window,
@@ -143,7 +149,12 @@ impl HeadlessUi {
                             height,
                             open: true,
                             titlebar_transparent,
-                            background,
+                            background: match background {
+                                WindowBackground::Solid(color) => {
+                                    WindowBackground::Solid(color.placeholder_rgba().into())
+                                }
+                                other => other,
+                            },
                             movable_by_background,
                             appearance,
                             effective_appearance,
@@ -183,6 +194,8 @@ impl HeadlessUi {
                             });
                             assert_eq!(sw.kind, WidgetKind::Surface);
                         }
+                        #[allow(unreachable_patterns)]
+                        other => unreferenced_variant("NativeParent", &other),
                     }
                     self.order += 1;
                     let mut w = FakeWidget {
@@ -201,6 +214,7 @@ impl HeadlessUi {
                         bold: false,
                         wrap: false,
                         align: TextAlign::Start,
+                        text_color: None,
                         scroll_content: None,
                         source: String::new(),
                         symbol: None,
@@ -278,6 +292,8 @@ impl HeadlessUi {
                         WindowAppearance::Dark => Appearance::Dark,
                         WindowAppearance::Light => Appearance::Light,
                         WindowAppearance::System => self.system_appearance,
+                        #[allow(unreachable_patterns)]
+                        other => unreferenced_variant("WindowAppearance", &other),
                     };
                     let fake = self.windows.get_mut(&window).expect("unknown window");
                     fake.appearance = appearance;
@@ -307,6 +323,8 @@ impl HeadlessUi {
                         },
                     );
                 }
+                #[allow(unreachable_patterns)]
+                other => unreferenced_variant("Mutation", &other),
             }
         }
         // Contract: every Create is followed by a SetFrame in the same batch.
@@ -577,6 +595,10 @@ fn apply_prop(w: &mut FakeWidget, prop: Prop) {
         Prop::Enabled(e) => w.enabled = e,
         Prop::FontSize(s) => w.font_size = Some(s),
         Prop::Bold(b) => w.bold = b,
+        // The contract assigns TextColor to labels; other kinds ignore it.
+        Prop::TextColor(color) if w.kind == WidgetKind::Label => {
+            w.text_color = color.map(|c| c.placeholder_rgba());
+        }
         Prop::TextColor(_) => {}
         Prop::Wrap(wr) => w.wrap = wr,
         Prop::Align(a) => w.align = a,
@@ -588,7 +610,9 @@ fn apply_prop(w: &mut FakeWidget, prop: Prop) {
             w.source.clear();
             w.symbol = Some(s);
         }
-        Prop::ImageTint(color) => w.image_tint = Some(color),
+        // Headless resolves system colours through the static placeholder
+        // table, so assertions compare concrete sRGB values.
+        Prop::ImageTint(color) => w.image_tint = Some(color.placeholder_rgba()),
         Prop::Fit(f) => w.fit = f,
         Prop::Indeterminate(i) => w.indeterminate = i,
         // Reference implementation of the Select/RadioGroup clamping
@@ -602,8 +626,8 @@ fn apply_prop(w: &mut FakeWidget, prop: Prop) {
             w.selected = i.min(w.items.len().saturating_sub(1));
         }
         Prop::Step(s) => w.step = s,
-        Prop::Background(v) => w.background = Some(v),
-        Prop::BorderColor(v) => w.border_color = Some(v),
+        Prop::Background(v) => w.background = Some(v.placeholder_rgba()),
+        Prop::BorderColor(v) => w.border_color = Some(v.placeholder_rgba()),
         Prop::BorderWidth(v) => w.border_width = v,
         Prop::CornerRadius(v) => w.corner_radius = v,
         Prop::Material(v) => w.material = v,
@@ -611,7 +635,21 @@ fn apply_prop(w: &mut FakeWidget, prop: Prop) {
         // Native resource hints only; headless interaction helpers dispatch
         // through the core's registered handlers directly.
         Prop::Clickable(_) | Prop::Hoverable(_) => {}
+        #[allow(unreachable_patterns)]
+        other => unreferenced_variant("Prop", &other),
     }
+}
+
+/// The headless backend is the protocol's reference implementation: every
+/// variant needs reference behaviour here before anything emits it. The
+/// wildcard arms that call this are unreachable today; they keep core
+/// compiling when a variant is added, and fail loudly in any test that
+/// emits the variant before headless handles it.
+fn unreferenced_variant(category: &str, value: &dyn std::fmt::Debug) -> ! {
+    panic!(
+        "headless backend has no reference behaviour for {category} {value:?}; \
+         add it to headless.rs before emitting this variant"
+    )
 }
 
 /// Backend that builds the UI and immediately quits. For smoke-testing app
@@ -636,5 +674,63 @@ impl Backend for HeadlessBackend {
         };
         ui.apply(batch);
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::protocol::{ColorValue, SystemColor};
+
+    fn only_widget(kind: WidgetKind, view: fn() -> crate::view::View) -> FakeWidget {
+        let ui = HeadlessUi::new(App::new().window(crate::app::Window::new("t", view)));
+        let id = ui.only(kind);
+        let mut widgets = ui.widgets;
+        widgets.remove(&id).expect("widget exists")
+    }
+
+    fn surface() -> FakeWidget {
+        only_widget(WidgetKind::Surface, || crate::view::Surface::new().into())
+    }
+
+    fn label() -> FakeWidget {
+        only_widget(WidgetKind::Label, || crate::view::Text::new("a").into())
+    }
+
+    #[test]
+    fn colour_props_resolve_system_colours_through_the_placeholder_table() {
+        let mut w = surface();
+        apply_prop(&mut w, Prop::Background(SystemColor::Accent.into()));
+        apply_prop(
+            &mut w,
+            Prop::BorderColor(ColorValue::Rgba(Rgba::rgb(1, 2, 3))),
+        );
+        apply_prop(&mut w, Prop::ImageTint(SystemColor::Label.into()));
+        assert_eq!(w.background, Some(SystemColor::Accent.placeholder_rgba()));
+        assert_eq!(w.border_color, Some(Rgba::rgb(1, 2, 3)));
+        assert_eq!(w.image_tint, Some(SystemColor::Label.placeholder_rgba()));
+    }
+
+    #[test]
+    fn text_colour_records_the_effective_colour_and_resets_to_default() {
+        let mut w = label();
+        assert_eq!(w.text_color, None);
+        apply_prop(&mut w, Prop::TextColor(Some(Rgba::rgb(9, 8, 7).into())));
+        assert_eq!(w.text_color, Some(Rgba::rgb(9, 8, 7)));
+        apply_prop(
+            &mut w,
+            Prop::TextColor(Some(SystemColor::SecondaryLabel.into())),
+        );
+        assert_eq!(
+            w.text_color,
+            Some(SystemColor::SecondaryLabel.placeholder_rgba())
+        );
+        apply_prop(&mut w, Prop::TextColor(None));
+        assert_eq!(w.text_color, None, "None restores the platform default");
+
+        // TextColor applies to labels only; a surface ignores it.
+        let mut s = surface();
+        apply_prop(&mut s, Prop::TextColor(Some(Rgba::rgb(9, 8, 7).into())));
+        assert_eq!(s.text_color, None);
     }
 }

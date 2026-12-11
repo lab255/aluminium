@@ -83,6 +83,7 @@ pub enum Justify {
 /// Full style for a view node. Users normally set these through builder
 /// methods (`.padding(16)`, `.grow()`) rather than constructing `Style`.
 #[derive(Clone, PartialEq, Debug)]
+#[non_exhaustive]
 pub struct Style {
     pub width: Dim,
     pub height: Dim,

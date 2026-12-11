@@ -15,8 +15,8 @@ use std::path::PathBuf;
 use std::rc::{Rc, Weak};
 
 use aluminium_core::protocol::{
-    Event, FileDialogKind, FileDialogOptions, ImageFit, Mutation, NativeParent, Prop, Rect, Rgba,
-    TextAlign, WidgetId, WidgetKind, WindowId,
+    ColorValue, Event, FileDialogKind, FileDialogOptions, ImageFit, Mutation, NativeParent, Prop,
+    Rect, Rgba, TextAlign, WidgetId, WidgetKind, WindowId,
 };
 use aluminium_core::style::DEFAULT_FONT_SIZE;
 use aluminium_core::{AluError, Backend, UiCore};
@@ -192,6 +192,9 @@ enum NativeWidget {
         value: f64,
     },
     Divider(Retained<NSBox>),
+    /// Stand-in for a widget kind this backend does not implement: an empty
+    /// view, so frames, props and destroy for its id stay valid.
+    Placeholder(Retained<NSView>),
     Surface {
         view: Retained<SurfaceView>,
         effect: Option<Retained<NSView>>,
@@ -353,6 +356,7 @@ impl Shared {
                 background,
                 movable_by_background,
                 appearance,
+                ..
             } => self.create_window(
                 window,
                 &title,
@@ -380,6 +384,7 @@ impl Shared {
                 kind,
                 parent,
                 props,
+                ..
             } => self.create_widget(id, kind, parent, props),
             Mutation::SetProp { id, prop } => {
                 // The entry is taken out of the map while the prop lands: a
@@ -474,6 +479,7 @@ impl Shared {
                 .borrow_mut()
                 .pending_file_dialogs
                 .push((id, window, kind, options)),
+            other => aluminium_core::unhandled!("appkit", "Mutation", &other),
         }
     }
 
@@ -506,6 +512,10 @@ impl Shared {
                     panel.setNameFieldStringValue(&NSString::from_str(filename));
                 }
                 modal_panel_path(&panel)
+            }
+            other => {
+                aluminium_core::unhandled!("appkit", "FileDialogKind", &other);
+                None
             }
         }
     }
@@ -644,6 +654,7 @@ impl Shared {
         match background {
             aluminium_core::WindowBackground::Default => {}
             aluminium_core::WindowBackground::Solid(color) => {
+                let color = resolve_color(color);
                 window.setOpaque(color.a == 255);
                 window.setBackgroundColor(Some(&ns_color(color)));
             }
@@ -651,6 +662,7 @@ impl Shared {
                 window.setOpaque(false);
                 window.setBackgroundColor(Some(&NSColor::clearColor()));
             }
+            other => aluminium_core::unhandled!("appkit", "WindowBackground", &other),
         }
         apply_window_appearance(&window, appearance);
 
@@ -846,9 +858,10 @@ impl Shared {
                     // The layer default is `resize` (stretch); the contract
                     // default is Contain, applied here in case no `Fit`
                     // prop ever arrives.
-                    let gravity = gravity_for(ImageFit::Contain);
-                    // SAFETY: `contentsGravity` is a copied NSString property.
-                    let _: () = unsafe { msg_send![&*layer, setContentsGravity: gravity] };
+                    if let Some(gravity) = gravity_for(ImageFit::Contain) {
+                        // SAFETY: `contentsGravity` is a copied NSString property.
+                        let _: () = unsafe { msg_send![&*layer, setContentsGravity: gravity] };
+                    }
                 }
                 NativeWidget::Image {
                     view,
@@ -956,6 +969,12 @@ impl Shared {
                     material: None,
                 }
             }
+            other => {
+                // An empty view keeps the id valid for the frames, props and
+                // destroy the core will still send for it.
+                aluminium_core::unhandled!("appkit", "WidgetKind", &other);
+                NativeWidget::Placeholder(NSView::new(mtm))
+            }
         };
 
         let mut entry = WidgetEntry {
@@ -975,6 +994,7 @@ impl Shared {
         enum ParentView {
             Flipped(Retained<FlippedView>),
             Surface(Retained<SurfaceView>),
+            Detached,
         }
         let parent_view = {
             let st = self.state.borrow();
@@ -1016,11 +1036,16 @@ impl Shared {
                         return;
                     }
                 },
+                other => {
+                    aluminium_core::unhandled!("appkit", "NativeParent", &other);
+                    ParentView::Detached
+                }
             }
         };
         match parent_view {
             ParentView::Flipped(view) => view.addSubview(entry.view()),
             ParentView::Surface(view) => view.addSubview(entry.view()),
+            ParentView::Detached => {}
         }
 
         // Apply `Range` before `Value` regardless of prop order: AppKit
@@ -1251,12 +1276,17 @@ fn update_symbol_image(view: &NSView, name: Option<&str>, tint: Option<Rgba>) {
 }
 
 /// The `kCAGravity*` constant for a fit mode, spelled by its documented
-/// string value so no QuartzCore linkage is needed.
-fn gravity_for(fit: ImageFit) -> &'static NSString {
+/// string value so no QuartzCore linkage is needed. `None` for a fit this
+/// backend does not know; the caller then leaves the current gravity alone.
+fn gravity_for(fit: ImageFit) -> Option<&'static NSString> {
     match fit {
-        ImageFit::Contain => ns_string!("resizeAspect"),
-        ImageFit::Cover => ns_string!("resizeAspectFill"),
-        ImageFit::Stretch => ns_string!("resize"),
+        ImageFit::Contain => Some(ns_string!("resizeAspect")),
+        ImageFit::Cover => Some(ns_string!("resizeAspectFill")),
+        ImageFit::Stretch => Some(ns_string!("resize")),
+        other => {
+            aluminium_core::unhandled!("appkit", "ImageFit", &other);
+            None
+        }
     }
 }
 
@@ -1349,6 +1379,7 @@ impl WidgetEntry {
             | NativeWidget::NumberInput { container, .. } => container,
             NativeWidget::Divider(separator) => separator,
             NativeWidget::Surface { view, .. } => view,
+            NativeWidget::Placeholder(view) => view,
         }
     }
 
@@ -1370,7 +1401,7 @@ impl WidgetEntry {
             | NativeWidget::RadioGroup { .. }
             | NativeWidget::NumberInput { .. }
             | NativeWidget::Divider(_) => None,
-            NativeWidget::Surface { .. } => None,
+            NativeWidget::Surface { .. } | NativeWidget::Placeholder(_) => None,
         }
     }
 
@@ -1551,7 +1582,7 @@ fn apply_prop(entry: &mut WidgetEntry, prop: Prop) {
         }
         Prop::TextColor(color) => {
             if let NativeWidget::Label(field) = &entry.widget {
-                match color {
+                match color.map(resolve_color) {
                     Some(Rgba { r, g, b, a }) => {
                         field.setTextColor(Some(&NSColor::colorWithSRGBRed_green_blue_alpha(
                             f64::from(r) / 255.0,
@@ -1609,14 +1640,14 @@ fn apply_prop(entry: &mut WidgetEntry, prop: Prop) {
         }
         Prop::ImageTint(color) => {
             if let NativeWidget::Image { view, symbol, tint } = &mut entry.widget {
-                *tint = Some(color);
+                *tint = Some(resolve_color(color));
                 update_symbol_image(view, symbol.as_deref(), *tint);
             }
         }
         Prop::Fit(fit) => {
             if let NativeWidget::Image { view, .. } = &entry.widget {
-                if let Some(layer) = backing_layer(view) {
-                    let gravity = gravity_for(fit);
+                // An unknown fit keeps the current gravity.
+                if let (Some(layer), Some(gravity)) = (backing_layer(view), gravity_for(fit)) {
                     // SAFETY: `contentsGravity` is a copied NSString property.
                     let _: () = unsafe { msg_send![&*layer, setContentsGravity: gravity] };
                 }
@@ -1758,14 +1789,14 @@ fn apply_prop(entry: &mut WidgetEntry, prop: Prop) {
         }
         Prop::Background(color) => {
             if let NativeWidget::Surface { background, .. } = &mut entry.widget {
-                *background = Some(color);
+                *background = Some(resolve_color(color));
                 update_surface_background(&mut entry.widget);
             }
         }
         Prop::BorderColor(color) => {
             if let NativeWidget::Surface { view, .. } = &entry.widget {
                 if let Some(layer) = backing_layer(view) {
-                    let color = ns_color(color);
+                    let color = ns_color(resolve_color(color));
                     let cg = color.CGColor();
                     let _: () = unsafe { msg_send![&*layer, setBorderColor: &*cg] };
                 }
@@ -1787,12 +1818,23 @@ fn apply_prop(entry: &mut WidgetEntry, prop: Prop) {
             }
         }
         Prop::Material(value) => {
+            // An unknown material keeps the current visual rather than
+            // replacing it with a guess.
+            if value.is_some_and(|m| ns_material(m).is_none()) {
+                return;
+            }
             if let NativeWidget::Surface { material, .. } = &mut entry.widget {
                 *material = value;
                 update_surface_visual(&mut entry.widget);
             }
         }
         Prop::FontFamily(family) => {
+            // An unknown family keeps the current font rather than
+            // falling back to the system font.
+            if !crate::measure::supports_family(family) {
+                aluminium_core::unhandled!("appkit", "FontFamily", &family);
+                return;
+            }
             entry.family = family;
             update_font(entry);
         }
@@ -1806,6 +1848,7 @@ fn apply_prop(entry: &mut WidgetEntry, prop: Prop) {
                 view.set_hoverable(enabled);
             }
         }
+        other => aluminium_core::unhandled!("appkit", "Prop", &other),
     }
 }
 
@@ -1894,6 +1937,22 @@ fn update_surface_background(widget: &mut NativeWidget) {
     }
 }
 
+/// The visual-effect material for a protocol material (Glass falls back to
+/// Popover where `NSGlassEffectView` is unavailable). `None` for a material
+/// this backend does not know.
+fn ns_material(material: aluminium_core::Material) -> Option<NSVisualEffectMaterial> {
+    match material {
+        aluminium_core::Material::Sidebar => Some(NSVisualEffectMaterial::Sidebar),
+        aluminium_core::Material::Glass | aluminium_core::Material::Popover => {
+            Some(NSVisualEffectMaterial::Popover)
+        }
+        other => {
+            aluminium_core::unhandled!("appkit", "Material", &other);
+            None
+        }
+    }
+}
+
 fn make_material_view(
     mtm: MainThreadMarker,
     material: aluminium_core::Material,
@@ -1909,12 +1968,10 @@ fn make_material_view(
         }
     }
     let effect = NSVisualEffectView::new(mtm);
-    effect.setMaterial(match material {
-        aluminium_core::Material::Sidebar => NSVisualEffectMaterial::Sidebar,
-        aluminium_core::Material::Glass | aluminium_core::Material::Popover => {
-            NSVisualEffectMaterial::Popover
-        }
-    });
+    // apply_prop never stores an unknown material, so this is always Some.
+    if let Some(ns) = ns_material(material) {
+        effect.setMaterial(ns);
+    }
     effect.setBlendingMode(if material == aluminium_core::Material::Sidebar {
         NSVisualEffectBlendingMode::BehindWindow
     } else {
@@ -1922,6 +1979,23 @@ fn make_material_view(
     });
     effect.setState(NSVisualEffectState::FollowsWindowActiveState);
     effect.into_super()
+}
+
+/// Resolve a protocol colour to sRGB.
+///
+/// PLACEHOLDER (WS-4): `ColorValue::System` goes through the core's static
+/// light-appearance table. Replace it with the dynamic `NSColor`s
+/// (`labelColor`, `controlAccentColor`, ...) so system colours follow
+/// appearance, accent and contrast changes.
+fn resolve_color(color: ColorValue) -> Rgba {
+    match color {
+        ColorValue::Rgba(rgba) => rgba,
+        ColorValue::System(system) => system.placeholder_rgba(),
+        other => {
+            aluminium_core::unhandled!("appkit", "ColorValue", &other);
+            other.placeholder_rgba()
+        }
+    }
 }
 
 fn ns_color(Rgba { r, g, b, a }: Rgba) -> Retained<NSColor> {
@@ -1939,6 +2013,11 @@ fn apply_window_appearance(window: &NSWindow, appearance: aluminium_core::Window
         WindowAppearance::System => None,
         WindowAppearance::Light => Some(ns_string!("NSAppearanceNameAqua")),
         WindowAppearance::Dark => Some(ns_string!("NSAppearanceNameDarkAqua")),
+        other => {
+            // Keep whatever override the window already has.
+            aluminium_core::unhandled!("appkit", "WindowAppearance", &other);
+            return;
+        }
     };
     let value = name.and_then(NSAppearance::appearanceNamed);
     window.setAppearance(value.as_deref());

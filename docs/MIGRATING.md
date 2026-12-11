@@ -1,0 +1,77 @@
+# Migrating
+
+Source changes needed when upgrading Aluminium across a breaking change.
+
+## Non-exhaustive types and `ColorValue`
+
+Several public types are now `#[non_exhaustive]`, so new fields and variants
+can be added in minor releases. The full list is in
+[the backend contract](BACKEND_CONTRACT.md#protocol-evolution-and-capabilities).
+For applications this changes three things.
+
+### Struct literals for `Style`, `Window` and `FileDialogOptions`
+
+A non-exhaustive struct cannot be built with a literal outside the crate,
+including the `..Default::default()` form. That is error E0639: "cannot
+create non-exhaustive struct using struct expression".
+
+Use the constructors and builder methods instead, or start from the default
+and assign fields:
+
+```rust
+// Before
+let style = Style { height: Dim::Percent(50.0), ..Style::default() };
+let window = Window { width: 800.0, height: 600.0, ..Window::new("App", content) };
+let options = FileDialogOptions {
+    title: "Export".into(),
+    allowed_extensions: vec!["csv".into()],
+    ..Default::default()
+};
+
+// After
+let mut style = Style::default();
+style.height = Dim::Percent(50.0);
+let window = Window::new("App", content).size(800.0, 600.0);
+let options = FileDialogOptions::new("Export").allowed_extensions(["csv"]);
+```
+
+Reading and assigning public fields still works: `style.height = …`,
+`window.title`, and so on.
+
+### Colours are `ColorValue`
+
+`WindowBackground::Solid` and the colour props (`TextColor`, `Background`,
+`BorderColor`, `ImageTint`) now hold a `ColorValue`: either a concrete `Rgba`
+or a named platform `SystemColor` such as `Label` or `WindowBackground`.
+Passing an `Rgba` directly is a type mismatch (error E0308); convert it with
+`.into()`:
+
+```rust
+// Before
+let window = Window::new("App", content).background(WindowBackground::Solid(rgba));
+
+// After
+let window = Window::new("App", content).background(WindowBackground::Solid(rgba.into()));
+```
+
+Or name a system colour instead:
+
+```rust
+let window = Window::new("App", content)
+    .background(WindowBackground::Solid(SystemColor::WindowBackground.into()));
+```
+
+System colours do not follow light and dark mode yet. Every backend
+currently resolves them through a static light-appearance table
+(`SystemColor::placeholder_rgba`), so for now they are fixed sRGB values.
+Mapping them to the platforms' dynamic colours is planned; a backend
+that does so declares `Capabilities::system_colors`.
+
+View builders that take a colour, such as `Text::color` and
+`Surface::background`, still accept `Rgba`.
+
+### Matching on protocol enums
+
+Code outside the crate that matches on a non-exhaustive enum, such as
+`Appearance`, `WindowAppearance` or `ImageFit`, needs a wildcard arm:
+`_ => …`.

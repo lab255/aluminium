@@ -17,6 +17,16 @@ use objc2_foundation::{NSDictionary, NSSize, NSString};
 /// real label, small enough to stay numerically safe as a `CGFloat`.
 const UNBOUNDED: f64 = 1.0e6;
 
+/// Families this backend renders. The widget controller skips the setter
+/// for any other family, and the measurer reports it unsupported so the core
+/// keeps measuring with the family still on screen.
+pub(crate) fn supports_family(family: FontFamily) -> bool {
+    matches!(
+        family,
+        FontFamily::System | FontFamily::Mono | FontFamily::MonoDigits
+    )
+}
+
 /// The system UI font at `size`, bold or regular. Shared by the measurer and
 /// the widget controller so measured and rendered text use identical fonts.
 pub(crate) fn system_font(size: f32, bold: bool, family: FontFamily) -> Retained<NSFont> {
@@ -32,6 +42,10 @@ pub(crate) fn system_font(size: f32, bold: bool, family: FontFamily) -> Retained
         FontFamily::Mono => NSFont::monospacedSystemFontOfSize_weight(f64::from(size), weight),
         FontFamily::MonoDigits => {
             NSFont::monospacedDigitSystemFontOfSize_weight(f64::from(size), weight)
+        }
+        other => {
+            aluminium_core::unhandled!("appkit", "FontFamily", &other);
+            NSFont::systemFontOfSize_weight(f64::from(size), weight)
         }
     }
 }
@@ -92,6 +106,10 @@ impl MacTextMeasurer {
 }
 
 impl TextMeasurer for MacTextMeasurer {
+    fn supports_family(&self, family: FontFamily) -> bool {
+        supports_family(family)
+    }
+
     fn measure(&self, text: &str, style: &TextStyle, max_width: Option<f32>) -> Size {
         let font_key = (style.size.to_bits(), style.bold, style.family);
         if text.is_empty() {

@@ -22,6 +22,7 @@ pub mod app;
 pub mod backend;
 pub mod error;
 pub mod headless;
+pub mod inspect;
 pub mod layout;
 pub mod protocol;
 pub mod reactive;
@@ -35,9 +36,10 @@ pub use app::{App, Window, TRANSPARENT_TITLEBAR_INSET};
 pub use backend::Backend;
 pub use error::AluError;
 pub use protocol::{
-    Appearance, Event, FileDialogKind, FileDialogOptions, FontFamily, HeuristicMeasurer, ImageFit,
-    Material, Mutation, NativeParent, Prop, Rect, Rgba, Size, TextAlign, TextMeasurer, TextStyle,
-    WidgetId, WidgetKind, WindowAppearance, WindowBackground, WindowId,
+    Appearance, Capabilities, ColorValue, ControlSize, Event, FileDialogKind, FileDialogOptions,
+    FontFamily, HeuristicMeasurer, ImageFit, Material, Mutation, NativeParent, Prop, Rect, Rgba,
+    Size, SystemColor, TextAlign, TextMeasurer, TextStyle, WidgetId, WidgetKind, WindowAppearance,
+    WindowBackground, WindowId,
 };
 pub use reactive::{batch, effect, memo, on_cleanup, signal, untrack, Memo, Signal};
 pub use responsive::{use_breakpoint, use_window_size, Breakpoint};

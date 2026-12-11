@@ -27,11 +27,13 @@ use std::ffi::c_void;
 use std::rc::Rc;
 
 use aluminium_core::protocol::{
-    Event, ImageFit, Mutation, NativeParent, Prop, Rect, Rgba, Size, TextAlign, TextMeasurer,
-    TextStyle, WidgetId, WidgetKind, WindowId,
+    ColorValue, Event, ImageFit, Mutation, NativeParent, Prop, Rect, Rgba, Size, TextAlign,
+    TextMeasurer, TextStyle, WidgetId, WidgetKind, WindowId,
 };
 use aluminium_core::style::DEFAULT_FONT_SIZE;
 use aluminium_core::{AluError, UiCore};
+
+use crate::skipped::SkippedWidgets;
 
 use windows::core::{w, PCWSTR};
 use windows::Win32::Foundation::{
@@ -187,6 +189,22 @@ fn to_pt(px: i32, dpi: u32) -> f32 {
     px as f32 * 96.0 / dpi.max(1) as f32
 }
 
+/// Resolve a protocol colour to sRGB.
+///
+/// PLACEHOLDER (WS-5): `ColorValue::System` goes through the core's static
+/// light-appearance table. Replace it with `GetSysColor` and the dark-mode
+/// aware equivalents.
+fn resolve_color(color: ColorValue) -> Rgba {
+    match color {
+        ColorValue::Rgba(rgba) => rgba,
+        ColorValue::System(system) => system.placeholder_rgba(),
+        other => {
+            aluminium_core::unhandled!("win32", "ColorValue", &other);
+            other.placeholder_rgba()
+        }
+    }
+}
+
 fn colorref(c: Rgba) -> COLORREF {
     COLORREF(c.r as u32 | (c.g as u32) << 8 | (c.b as u32) << 16)
 }
@@ -308,6 +326,9 @@ struct State {
     face: [u16; 32],
     timers: HashMap<u64, HWND>,
     timer_hwnd: HWND,
+    /// Widgets that were not created natively (unknown `NativeParent`);
+    /// mutations addressed to them are dropped in `apply_batch`.
+    skipped: SkippedWidgets,
 }
 
 impl Drop for State {
@@ -398,6 +419,7 @@ pub fn run(core: UiCore) -> Result<(), AluError> {
             face,
             timers: HashMap::new(),
             timer_hwnd: HWND::default(),
+            skipped: SkippedWidgets::default(),
         }),
         suppress: Cell::new(0),
         dispatching: Cell::new(false),
@@ -744,6 +766,9 @@ fn pump(shared: &Rc<Shared>) {
 fn apply_batch(shared: &Rc<Shared>, batch: Vec<Mutation>) -> Result<(), AluError> {
     let mut cancelled_dialogs = Vec::new();
     for mutation in batch {
+        if !shared.state.borrow_mut().skipped.admit(&mutation) {
+            continue;
+        }
         match mutation {
             Mutation::CreateWindow {
                 window,
@@ -766,6 +791,7 @@ fn apply_batch(shared: &Rc<Shared>, batch: Vec<Mutation>) -> Result<(), AluError
                 kind,
                 parent,
                 props,
+                ..
             } => create_widget(shared, id, kind, parent, props)?,
             Mutation::SetProp { id, prop } => apply_prop(shared, id, prop),
             Mutation::SetFrame { id, frame } => apply_frame(shared, id, frame),
@@ -819,6 +845,7 @@ fn apply_batch(shared: &Rc<Shared>, batch: Vec<Mutation>) -> Result<(), AluError
                 // FileDialogCompleted through the normal event pump.
                 cancelled_dialogs.push(id);
             }
+            other => aluminium_core::unhandled!("win32", "Mutation", &other),
         }
     }
     for id in cancelled_dialogs {
@@ -991,6 +1018,15 @@ fn create_widget(
             NativeParent::Window(w) => st.windows.get(&w.0).map(|d| (d.hwnd, w)),
             NativeParent::ScrollContent(s) => st.widgets.get(&s.0).map(|d| (d.hwnd, d.window)),
             NativeParent::SurfaceContent(s) => st.widgets.get(&s.0).map(|d| (d.hwnd, d.window)),
+            other => {
+                // No parent HWND to attach to: the widget is not created,
+                // and every later mutation for it (or for children of its
+                // content area) is dropped by `SkippedWidgets`.
+                aluminium_core::unhandled!("win32", "NativeParent", &other);
+                drop(st);
+                shared.state.borrow_mut().skipped.skip(id);
+                return Ok(());
+            }
         }
     };
     let Some((parent_hwnd, window)) = resolved else {
@@ -1068,6 +1104,12 @@ fn create_widget(
         // Painted surface class (GDI fill + border). Material is intentionally
         // ignored below; native blur has no faithful Win32 equivalent.
         WidgetKind::Surface => (ALU_SURFACE_CLASS, WS_CHILD | WS_VISIBLE | WS_CLIPCHILDREN),
+        // An empty STATIC keeps the id valid for the frames, props and
+        // destroy the core will still send for it.
+        other => {
+            aluminium_core::unhandled!("win32", "WidgetKind", &other);
+            (WC_STATIC, WS_CHILD | WS_VISIBLE)
+        }
     };
 
     // Scroll and radio-group containers use our own classes and need the
@@ -1458,7 +1500,7 @@ fn apply_prop(shared: &Rc<Shared>, id: WidgetId, prop: Prop) {
         Prop::TextColor(color) => {
             if kind == K::Label {
                 if let Some(w) = shared.state.borrow_mut().widgets.get_mut(&id.0) {
-                    w.color = color;
+                    w.color = color.map(resolve_color);
                 }
                 // The color takes effect in WM_CTLCOLORSTATIC; repaint now.
                 // SAFETY: hwnd is live.
@@ -1528,7 +1570,12 @@ fn apply_prop(shared: &Rc<Shared>, id: WidgetId, prop: Prop) {
             // TODO: apply when Win32 gains a symbolic-image source.
         }
         Prop::Fit(fit) => {
-            if kind == K::Image {
+            // An unknown fit is never stored, so the current one stays.
+            let known = matches!(fit, ImageFit::Contain | ImageFit::Cover | ImageFit::Stretch);
+            if !known {
+                aluminium_core::unhandled!("win32", "ImageFit", &fit);
+            }
+            if known && kind == K::Image {
                 let changed = match shared
                     .state
                     .borrow_mut()
@@ -1619,7 +1666,7 @@ fn apply_prop(shared: &Rc<Shared>, id: WidgetId, prop: Prop) {
         Prop::Background(color) => {
             if let Some(w) = shared.state.borrow_mut().widgets.get_mut(&id.0) {
                 if w.kind == K::Surface {
-                    w.background = Some(color);
+                    w.background = Some(resolve_color(color));
                     unsafe {
                         let _ = InvalidateRect(Some(w.hwnd), None, true);
                     }
@@ -1629,7 +1676,7 @@ fn apply_prop(shared: &Rc<Shared>, id: WidgetId, prop: Prop) {
         Prop::BorderColor(color) => {
             if let Some(w) = shared.state.borrow_mut().widgets.get_mut(&id.0) {
                 if w.kind == K::Surface {
-                    w.border_color = Some(color);
+                    w.border_color = Some(resolve_color(color));
                     unsafe {
                         let _ = InvalidateRect(Some(w.hwnd), None, true);
                     }
@@ -1657,6 +1704,7 @@ fn apply_prop(shared: &Rc<Shared>, id: WidgetId, prop: Prop) {
             // Capability hints are consumed by AppKit; explicit no-op keeps
             // this cfg-gated match exhaustive.
         }
+        other => aluminium_core::unhandled!("win32", "Prop", &other),
     }
 }
 
@@ -2131,6 +2179,10 @@ fn apply_frame(shared: &Rc<Shared>, id: WidgetId, frame: Rect) {
                 .and_then(|p| p.scroll.as_ref())
                 .map(|sc| sc.offset_px)
                 .unwrap_or(0),
+            other => {
+                aluminium_core::unhandled!("win32", "NativeParent", &other);
+                0
+            }
         };
         (hwnd, kind, dpi, scroll_offset_px)
     };
@@ -2395,12 +2447,6 @@ fn render_image_pixels(
             // (Contain), all in device pixels.
             let (sw, sh, clip, ox, oy) = match fit {
                 ImageFit::Stretch => (w_px, h_px, None, 0, 0),
-                ImageFit::Contain => {
-                    let scale = (w_px as f64 / iw).min(h_px as f64 / ih);
-                    let sw = ((iw * scale).round() as i32).clamp(1, w_px);
-                    let sh = ((ih * scale).round() as i32).clamp(1, h_px);
-                    (sw, sh, None, (w_px - sw) / 2, (h_px - sh) / 2)
-                }
                 ImageFit::Cover => {
                     let scale = (w_px as f64 / iw).max(h_px as f64 / ih);
                     let sw = ((iw * scale).round() as i32).max(w_px);
@@ -2412,6 +2458,14 @@ fn render_image_pixels(
                         Height: h_px,
                     };
                     (sw, sh, Some(clip), 0, 0)
+                }
+                // Contain. `Prop::Fit` never stores an unknown fit, so this
+                // arm only sees Contain in practice.
+                _ => {
+                    let scale = (w_px as f64 / iw).min(h_px as f64 / ih);
+                    let sw = ((iw * scale).round() as i32).clamp(1, w_px);
+                    let sh = ((ih * scale).round() as i32).clamp(1, h_px);
+                    (sw, sh, None, (w_px - sw) / 2, (h_px - sh) / 2)
                 }
             };
             let scaler = factory.CreateBitmapScaler()?;

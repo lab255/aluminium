@@ -626,6 +626,7 @@ Tasks:
 8. **Contract fixes.** Radio row placement (M2), number formatting rounded to step precision (M3), caret preserved on programmatic text, wheel delta accumulation (M5), a decoded-image cache (M4).
 9. `catch_unwind` in every window procedure; a caught panic stops the loop and returns an error.
 10. Implement `BackendTestDriver` and native tests.
+11. **Timer intervals.** WS-5 owns clamping `StartTimer` intervals. `StartTimer` still casts `ms` to `u32`, so an app interval of 2³² ms or more wraps, and 2³² itself becomes zero. Saturate it instead, since `SetTimer` clamps at `USER_TIMER_MAXIMUM`. WS-1 Phase A only bounds `ALUMINIUM_SMOKE_MS`.
 
 Acceptance (on the Windows CI runner):
 

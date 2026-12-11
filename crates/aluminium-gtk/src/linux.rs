@@ -40,8 +40,8 @@
 //!   unique class.
 
 use aluminium_core::protocol::{
-    Event, ImageFit, Mutation, NativeParent, Prop, Rgba, Size, TextAlign, TextMeasurer, TextStyle,
-    WidgetId, WidgetKind, WindowId,
+    ColorValue, Event, ImageFit, Mutation, NativeParent, Prop, Rgba, Size, TextAlign, TextMeasurer,
+    TextStyle, WidgetId, WidgetKind, WindowId,
 };
 use aluminium_core::{AluError, UiCore};
 use gtk4::gio;
@@ -182,6 +182,8 @@ enum Native {
         border_width: f32,
         radius: f32,
     },
+    /// Stand-in for a widget kind this backend does not implement.
+    Placeholder(gtk4::Fixed),
 }
 
 impl Native {
@@ -203,6 +205,7 @@ impl Native {
             Native::Spin { spin, .. } => spin.clone().upcast(),
             Native::Separator(w) => w.clone().upcast(),
             Native::Surface { fixed, .. } => fixed.clone().upcast(),
+            Native::Placeholder(fixed) => fixed.clone().upcast(),
         }
     }
 }
@@ -312,6 +315,7 @@ fn apply(shared: &Rc<Shared>, batch: Vec<Mutation>) {
                 kind,
                 parent,
                 props,
+                ..
             } => create_widget(shared, id, kind, parent, props),
             Mutation::SetProp { id, prop } => {
                 let mut state = shared.state.borrow_mut();
@@ -480,6 +484,7 @@ fn apply(shared: &Rc<Shared>, batch: Vec<Mutation>) {
                 // FileDialogCompleted event on its main-context callback.
                 cancelled_dialogs.push(id);
             }
+            other => aluminium_core::unhandled!("gtk", "Mutation", &other),
         }
     }
     shared.suppress.set(false);
@@ -618,6 +623,11 @@ fn create_widget(
                     return;
                 }
             },
+            other => {
+                // A detached container keeps the id valid without showing it.
+                aluminium_core::unhandled!("gtk", "NativeParent", &other);
+                gtk4::Fixed::new()
+            }
         }
     };
 
@@ -884,6 +894,12 @@ fn create_widget(
                 radius: 0.0,
             }
         }
+        other => {
+            // An empty container keeps the id valid for the frames, props
+            // and destroy the core will still send for it.
+            aluminium_core::unhandled!("gtk", "WidgetKind", &other);
+            Native::Placeholder(gtk4::Fixed::new())
+        }
     };
 
     container.put(&native.root(), 0.0, 0.0);
@@ -900,6 +916,22 @@ fn create_widget(
         apply_prop(shared, id, &mut entry, prop);
     }
     shared.state.borrow_mut().widgets.insert(id, entry);
+}
+
+/// Resolve a protocol colour to sRGB.
+///
+/// PLACEHOLDER (WS-6): `ColorValue::System` goes through the core's static
+/// light-appearance table. Replace it with the theme's named colours so
+/// system colours follow the GTK theme and dark mode.
+fn resolve_color(color: ColorValue) -> Rgba {
+    match color {
+        ColorValue::Rgba(rgba) => rgba,
+        ColorValue::System(system) => system.placeholder_rgba(),
+        other => {
+            aluminium_core::unhandled!("gtk", "ColorValue", &other);
+            other.placeholder_rgba()
+        }
+    }
 }
 
 /// Apply one prop to one widget. Props that don't apply to the widget's kind
@@ -1041,7 +1073,7 @@ fn apply_prop(shared: &Rc<Shared>, id: WidgetId, entry: &mut WidgetEntry, prop: 
             // Contract: TextColor applies to labels only; `None` restores
             // the theme default (font_attrs simply omits the attribute).
             if matches!(entry.native, Native::Label(_)) {
-                entry.font.color = color;
+                entry.font.color = color.map(resolve_color);
                 refresh_font(entry);
             }
         }
@@ -1096,12 +1128,18 @@ fn apply_prop(shared: &Rc<Shared>, id: WidgetId, entry: &mut WidgetEntry, prop: 
         Prop::Fit(fit) => {
             if let Native::Picture(picture) = &entry.native {
                 // `Cover` overshoots the frame by design; the
-                // `Overflow::Hidden` set at creation clips it.
-                picture.set_content_fit(match fit {
+                // `Overflow::Hidden` set at creation clips it. An unknown
+                // fit keeps the current one.
+                let content_fit = match fit {
                     ImageFit::Contain => gtk4::ContentFit::Contain,
                     ImageFit::Cover => gtk4::ContentFit::Cover,
                     ImageFit::Stretch => gtk4::ContentFit::Fill,
-                });
+                    other => {
+                        aluminium_core::unhandled!("gtk", "ImageFit", &other);
+                        return;
+                    }
+                };
+                picture.set_content_fit(content_fit);
             }
         }
         Prop::Indeterminate(on) => {
@@ -1189,13 +1227,13 @@ fn apply_prop(shared: &Rc<Shared>, id: WidgetId, entry: &mut WidgetEntry, prop: 
         }
         Prop::Background(value) => {
             if let Native::Surface { background, .. } = &mut entry.native {
-                *background = Some(value);
+                *background = Some(resolve_color(value));
                 refresh_surface(&entry.native);
             }
         }
         Prop::BorderColor(value) => {
             if let Native::Surface { border, .. } = &mut entry.native {
-                *border = Some(value);
+                *border = Some(resolve_color(value));
                 refresh_surface(&entry.native);
             }
         }
@@ -1223,6 +1261,7 @@ fn apply_prop(shared: &Rc<Shared>, id: WidgetId, entry: &mut WidgetEntry, prop: 
             // Surface interaction is implemented by the priority AppKit
             // backend; these capability hints are safe no-ops on GTK.
         }
+        other => aluminium_core::unhandled!("gtk", "Prop", &other),
     }
 }
 
@@ -1337,7 +1376,7 @@ fn refresh_font(entry: &WidgetEntry) {
         Native::Button { label, .. } => label.set_attributes(attrs.as_ref()),
         // `Entry::set_attributes` takes a plain reference; an empty list
         // clears previous attributes.
-        Native::Entry(input) => input.set_attributes(&attrs.unwrap_or_else(pango::AttrList::new)),
+        Native::Entry(input) => input.set_attributes(&attrs.unwrap_or_default()),
         Native::Check(check) => {
             if let Some(label) = check_button_label(check) {
                 label.set_attributes(attrs.as_ref());
@@ -1445,9 +1484,7 @@ impl GtkMeasurer {
         // carries the theme's default font settings.
         let probe = gtk4::Label::new(None);
         let context = probe.pango_context();
-        let base = context
-            .font_description()
-            .unwrap_or_else(pango::FontDescription::new);
+        let base = context.font_description().unwrap_or_default();
         let layout = pango::Layout::new(&context);
         layout.set_wrap(pango::WrapMode::WordChar);
         GtkMeasurer {

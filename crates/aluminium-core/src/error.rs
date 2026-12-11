@@ -3,6 +3,7 @@
 use thiserror::Error;
 
 #[derive(Debug, Error)]
+#[non_exhaustive]
 pub enum AluError {
     /// Invalid application setup (no windows, bad configuration).
     #[error("setup error: {0}")]
