@@ -82,9 +82,10 @@ pub struct FakeWidget {
     pub selectable: bool,
     /// The user is composing with an input method (marked text exists).
     pub composing: bool,
-    /// The latest programmatic `Text` that arrived while composing. It is
-    /// discarded when composition ends: the core answers the committing
-    /// edit with the text it still wants.
+    /// The latest programmatic `Text` that arrived while composing (the
+    /// marked-text guard). It is discarded when the composition ends, and
+    /// the ending edit reports `discarded_text`, so the core answers with
+    /// the text it wants.
     pub deferred_text: Option<String>,
     /// Creation order, for stable iteration in assertions.
     pub order: u64,
@@ -235,6 +236,9 @@ pub struct HeadlessUi {
     children: HashMap<NativeParent, Vec<WidgetId>>,
     /// The widget with keyboard focus.
     focused: Option<WidgetId>,
+    /// Each composing input's text before its composition began, restored
+    /// by [`HeadlessUi::cancel_composition`].
+    composition_base: HashMap<WidgetId, String>,
 }
 
 impl HeadlessUi {
@@ -259,6 +263,7 @@ impl HeadlessUi {
             system_appearance: Appearance::Light,
             children: HashMap::new(),
             focused: None,
+            composition_base: HashMap::new(),
         }
     }
 
@@ -653,35 +658,64 @@ impl HeadlessUi {
         );
         w.text = text.to_string();
         w.composing = false;
-        w.deferred_text = None;
-        self.event(Event::TextChanged {
-            id,
-            text: text.to_string(),
-        });
+        let discarded = w.deferred_text.take().is_some();
+        self.composition_base.remove(&id);
+        if discarded {
+            self.event(Event::TextEdited(
+                TextEdit::new(id, text).discarded_text(true),
+            ));
+        } else {
+            self.event(Event::TextChanged {
+                id,
+                text: text.to_string(),
+            });
+        }
     }
 
     /// Simulate an input method updating its marked (provisional) text:
     /// the input's text becomes `text` and the core receives a `TextEdited`
-    /// with `composing: true`. Until [`HeadlessUi::commit_text`], a
-    /// programmatic `Text` for the input is not applied, as the contract
-    /// requires of native backends.
+    /// with `composing: true`. Until the composition ends
+    /// ([`HeadlessUi::commit_text`] or [`HeadlessUi::cancel_composition`]),
+    /// a programmatic `Text` for the input is held, not applied, as the
+    /// contract requires of native backends.
     pub fn compose_text(&mut self, id: WidgetId, text: &str) {
         let w = self.text_widget(id);
-        w.text = text.to_string();
+        let before = std::mem::replace(&mut w.text, text.to_string());
         w.composing = true;
+        self.composition_base.entry(id).or_insert(before);
         self.event(Event::TextEdited(TextEdit::new(id, text).composing(true)));
     }
 
     /// Simulate the input method committing its composition as `text`. Any
-    /// `Text` held back during composition is discarded, and the core
-    /// receives a `TextEdited` with `composing: false`; its answer carries
-    /// the text the app still wants.
+    /// `Text` held during the composition is discarded, and the core
+    /// receives a `TextEdited` with `composing: false` (and
+    /// `discarded_text` when a `Text` was discarded); its answer carries the
+    /// text the app wants.
     pub fn commit_text(&mut self, id: WidgetId, text: &str) {
+        self.end_composition(id, Some(text));
+    }
+
+    /// Simulate the user cancelling the composition (Escape in most input
+    /// methods): the input reverts to its text before the composition
+    /// began, and the core is told exactly as for a commit.
+    pub fn cancel_composition(&mut self, id: WidgetId) {
+        self.end_composition(id, None);
+    }
+
+    fn end_composition(&mut self, id: WidgetId, committed: Option<&str>) {
+        let base = self.composition_base.remove(&id);
         let w = self.text_widget(id);
-        w.text = text.to_string();
+        assert!(w.composing, "no composition in progress on {id}");
+        w.text = match committed {
+            Some(text) => text.to_string(),
+            None => base.unwrap_or_default(),
+        };
         w.composing = false;
-        w.deferred_text = None;
-        self.event(Event::TextEdited(TextEdit::new(id, text)));
+        let discarded = w.deferred_text.take().is_some();
+        let text = w.text.clone();
+        self.event(Event::TextEdited(
+            TextEdit::new(id, text).discarded_text(discarded),
+        ));
     }
 
     fn text_widget(&mut self, id: WidgetId) -> &mut FakeWidget {
@@ -1183,9 +1217,10 @@ impl HeadlessUi {
 
 fn apply_prop(w: &mut FakeWidget, prop: Prop) {
     match prop {
-        // IME contract: a programmatic Text never lands while the user is
-        // composing. The core holds such writes itself once it knows; this
-        // covers one sent before the core saw the composition start.
+        // The marked-text guard: a programmatic Text never lands while the
+        // user is composing. The core holds such writes itself once it
+        // knows; this covers one sent before the core saw the composition
+        // start. It is discarded when the composition ends.
         Prop::Text(t) if w.composing => w.deferred_text = Some(t),
         Prop::Text(t) => {
             // Controlled-input contract: equal text must not disturb state.

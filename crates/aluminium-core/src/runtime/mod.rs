@@ -129,17 +129,20 @@ struct CoreInner {
     focused: Option<WidgetId>,
     /// Focus handles bound to mounted widgets, unbound on unmount.
     focus_handles: HashMap<WidgetId, FocusHandle>,
-    /// Text inputs whose input method is composing (or just committed).
+    /// Text inputs whose input method has marked text.
     composition: HashMap<WidgetId, Composition>,
+    /// The latest programmatic text of each editable input: what the app
+    /// wants it to show, whether that value was sent, held back during a
+    /// composition, or suppressed as an echo of what the input already has.
+    wanted_text: HashMap<WidgetId, String>,
 }
 
-/// IME state of one text input, from `TextEdited::composing`.
+/// IME state of one composing text input, from `TextEdit::composing`.
 #[derive(Default)]
 struct Composition {
-    /// Marked text exists. `false` while the committing edit's handlers run.
-    active: bool,
-    /// The latest programmatic text held back during composition.
-    held: Option<String>,
+    /// Programmatic text was held back while composing; the edit that ends
+    /// the composition is answered with the wanted text.
+    held: bool,
 }
 
 /// Label text policies that change measurement.
@@ -219,6 +222,7 @@ impl UiCore {
                 focused: None,
                 focus_handles: HashMap::new(),
                 composition: HashMap::new(),
+                wanted_text: HashMap::new(),
             })),
             app: Rc::new(app),
         }

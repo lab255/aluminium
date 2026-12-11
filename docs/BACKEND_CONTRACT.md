@@ -306,7 +306,7 @@ always hold the effective concrete `Rgba`.
 * `SelectionChanged { index }` — the **user** picked an option in a select
   or radio group. Never emitted for `Items`/`Selected` prop applications or
   the clamping they cause.
-* `TextEdited(TextEdit { id, text, composing })` — the IME-aware form of
+* `TextEdited(TextEdit { id, text, composing, discarded_text })` — the IME-aware form of
   `TextChanged`; see [Text input and IME composition](#text-input-and-ime-composition).
 * `FocusChanged { id, focused }` and `KeyDown { id, key, modifiers }` — see
   [Focus and keyboard](#focus-and-keyboard).
@@ -400,34 +400,55 @@ so the two can be compared.
 
 ## Text input and IME composition
 
-`Event::TextEdited(TextEdit { id, text, composing })` reports every user
-edit of a text input, secure input or text area. `text` is the widget's full
-native text, including any marked (uncommitted) input-method text, and
-`composing` is true while marked text exists. Build it with
-`TextEdit::new(id, text).composing(flag)`; the struct is
-`#[non_exhaustive]` so fields (a sequence number, say) can be added without
-breaking backends. The legacy `TextChanged { id, text }` is still accepted and
-means `composing: false`.
+`Event::TextEdited(TextEdit { id, text, composing, discarded_text })`
+reports every user edit of a text input, secure input or text area. `text`
+is the widget's full native text, including any marked (uncommitted)
+input-method text, and `composing` is true while marked text exists. Build
+it with `TextEdit::new(id, text).composing(flag).discarded_text(flag)`; the
+struct is `#[non_exhaustive]` so fields (a sequence number, say) can be
+added without breaking backends. The legacy `TextChanged { id, text }` is
+still accepted and means `composing: false, discarded_text: false`.
 
 **A backend must not apply a programmatic `Text` while the input method has
-marked text; it defers the write until composition ends.** Replacing the text
-mid-composition would cancel or corrupt the user's input (a Japanese or
-Chinese conversion in progress, a dead-key accent). The deferral works with
-the core:
+marked text.** Replacing the text mid-composition would cancel or corrupt the
+user's input (a Japanese or Chinese conversion in progress, a dead-key
+accent).
 
-1. While the user composes, send `TextEdited` with `composing: true` for each
-   change. The core keeps sending the handlers the provisional text but holds
-   back any programmatic `Text` for that widget itself.
-2. A `Text` that arrives anyway while marked text exists (sent before the
-   core saw the composition start) is held, not applied.
-3. When composition ends (committed or cancelled), **discard** any held
-   `Text` and send `TextEdited` with `composing: false` and the final text.
-   The core's reply carries the text the app still wants, if it differs from
-   the committed text; apply it as usual.
+**Ownership.** The core owns the text the app *wants* the input to show:
+the latest value of its `Text` prop, whether that value was sent, held back,
+or not sent because the input already showed it. The backend owns only the
+native text and the marked-text state. A held `Text` is never applied later
+by the backend; the core decides what the input shows once composition ends.
+
+1. **While composing**, send `TextEdited` with `composing: true` for each
+   change. The core keeps passing the provisional text to the handlers but
+   sends no `Text` for that widget.
+2. **The marked-text guard.** A `Text` can still arrive while marked text
+   exists, because the core sent it before it received the first
+   `composing: true` edit. Hold it (the latest replaces an earlier one); do
+   not apply it.
+3. **When composition ends**, whether committed or cancelled, discard any held
+   `Text` and send one `TextEdited` with `composing: false` and the input's
+   text after the end: the committed text, or, after a cancel, whatever the
+   input method restored. Set `discarded_text: true` if you discarded a held
+   `Text`.
+4. **The core's reply.** If a write was held back on either side (by the core
+   in step 1, or by the backend as `discarded_text` reports) and the wanted
+   text differs from the input's text after the commit handlers ran, the reply
+   contains `Text(wanted)`. Apply it as usual. A one-way input therefore ends
+   up showing the app's latest value. A bound input keeps the committed text,
+   because the binding wrote it into the model and made it the wanted text. A
+   write made by the commit's own handlers is sent normally and supersedes
+   anything held.
+5. **Nothing discarded**: when the end of a composition reports nothing
+   discarded and the core held nothing, the committed text stands, exactly as
+   after typing. This happens when an earlier `Text` was applied and the user
+   then composed on top of it. Do not set `discarded_text` in that case.
 
 A backend that cannot observe composition sends `composing: false` (or
-`TextChanged`) and leaves `Capabilities::ime_composition` false.
-`HeadlessUi::compose_text` and `commit_text` are the reference.
+`TextChanged`), never holds a `Text`, and leaves
+`Capabilities::ime_composition` false. `HeadlessUi::compose_text`,
+`commit_text` and `cancel_composition` are the reference.
 
 ## Scale and pixel snapping
 

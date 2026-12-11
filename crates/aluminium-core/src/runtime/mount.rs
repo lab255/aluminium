@@ -416,6 +416,7 @@ pub(super) fn remove_subtree(inner: &mut CoreInner, key: LKey) {
         inner.scroll_content.remove(&id);
         inner.hidden_applied.remove(&id);
         inner.composition.remove(&id);
+        inner.wanted_text.remove(&id);
         if let Some(handle) = inner.focus_handles.remove(&id) {
             focus::unbind(&handle, id);
         }

@@ -111,27 +111,33 @@ impl UiCore {
             // knows and reaches the handlers: `on_input` and `bind` see
             // provisional IME text too. While composing, programmatic text
             // for the input is held back (props.rs), so a transforming
-            // handler cannot break the composition; the committing edit
-            // sends whatever text is still wanted afterwards.
+            // handler cannot break the composition. The edit that ends the
+            // composition is answered with the text the app still wants
+            // when a write was held back on either side: by the core, or by
+            // the backend (`discarded_text`) for a write the core sent
+            // before it learnt the input was composing.
             Event::TextEdited(TextEdit {
                 id,
                 text,
                 composing,
+                discarded_text,
+                ..
             }) => {
-                let live = {
+                let (live, held_by_core) = {
                     // Record only for live widgets — events for destroyed
                     // ids must not grow the map.
                     let mut inner = self.inner.borrow_mut();
                     let live = inner.widget_lookup.contains_key(&id);
+                    let mut held_by_core = false;
                     if live {
                         inner.native_text.insert(id, text.clone());
                         if composing {
-                            inner.composition.entry(id).or_default().active = true;
-                        } else if let Some(composition) = inner.composition.get_mut(&id) {
-                            composition.active = false;
+                            inner.composition.entry(id).or_default();
+                        } else if let Some(composition) = inner.composition.remove(&id) {
+                            held_by_core = composition.held;
                         }
                     }
-                    live
+                    (live, held_by_core)
                 };
                 // `finish` borrows the core, so the borrow above must end
                 // before returning through it.
@@ -154,8 +160,8 @@ impl UiCore {
                         h(text);
                     }
                 });
-                if !composing {
-                    self.resend_held_text(id);
+                if !composing && (held_by_core || discarded_text) {
+                    self.resend_wanted_text(id);
                 }
             }
             Event::Submitted { id } => {
@@ -319,21 +325,22 @@ impl UiCore {
 }
 
 impl UiCore {
-    /// After a composition commits: send the text held back while it was
-    /// composing, unless the commit's own handlers wrote newer text or the
-    /// input already shows it.
-    fn resend_held_text(&self, id: WidgetId) {
+    /// After a composition ends with a write held back (by the core or the
+    /// backend): send the text the app wants the input to show, unless the
+    /// input already shows it. A write made by the commit's own handlers
+    /// has already updated both sides, so it is never repeated.
+    fn resend_wanted_text(&self, id: WidgetId) {
         let mut inner = self.inner.borrow_mut();
-        let Some(held) = inner.composition.remove(&id).and_then(|c| c.held) else {
+        let Some(wanted) = inner.wanted_text.get(&id).cloned() else {
             return;
         };
-        if inner.native_text.get(&id) == Some(&held) {
+        if inner.native_text.get(&id) == Some(&wanted) {
             return;
         }
-        inner.native_text.insert(id, held.clone());
+        inner.native_text.insert(id, wanted.clone());
         inner.mutations.push(Mutation::SetProp {
             id,
-            prop: Prop::Text(held),
+            prop: Prop::Text(wanted),
         });
     }
 

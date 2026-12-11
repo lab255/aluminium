@@ -735,6 +735,108 @@ fn the_core_holds_text_while_composing() {
     );
 }
 
+/// A one-way input whose text a timer sets.
+fn timer_driven_input() -> (HeadlessUi, WidgetId, Signal<String>) {
+    let value = signal("original".to_string());
+    let ui = app(move || TextInput::new().text(move || value.get()).into());
+    let input = ui.only(WidgetKind::TextInput);
+    (ui, input, value)
+}
+
+/// Astra's reproduction: the timer's write reaches the backend before the
+/// core learns that the input method already has marked text. Only the
+/// backend can hold it; when the composition commits, the backend discards
+/// it and says so, and the core re-sends the text the app wants. This also
+/// pins the headless marked-text guard: without it the write lands on the
+/// marked text mid-composition.
+#[test]
+fn a_write_only_the_backend_held_is_resent_when_the_composition_commits() {
+    let (mut ui, input, value) = timer_driven_input();
+    value.set("from a timer".into());
+    // The input method was already composing when the write arrived.
+    ui.compose_text(input, "k");
+    assert_eq!(ui.widget(input).text, "k", "marked text is never replaced");
+    assert_eq!(
+        ui.widget(input).deferred_text.as_deref(),
+        Some("from a timer")
+    );
+    ui.commit_text(input, "か");
+    assert_eq!(ui.widget(input).deferred_text, None);
+    assert_eq!(ui.widget(input).text, "from a timer");
+}
+
+#[test]
+fn a_write_held_by_either_side_is_resent_when_the_composition_is_cancelled() {
+    // Held by the core: it knew about the composition.
+    let (mut ui, input, value) = timer_driven_input();
+    ui.compose_text(input, "k");
+    value.set("from a timer".into());
+    ui.flush();
+    assert_eq!(ui.widget(input).text, "k");
+    ui.cancel_composition(input);
+    assert_eq!(ui.widget(input).text, "from a timer");
+
+    // Held only by the backend.
+    let (mut ui, input, value) = timer_driven_input();
+    value.set("from a timer".into());
+    ui.compose_text(input, "k");
+    ui.cancel_composition(input);
+    assert_eq!(ui.widget(input).text, "from a timer");
+}
+
+#[test]
+fn the_core_answers_a_commit_that_discarded_text_with_the_wanted_text() {
+    let wanted = signal("initial".to_owned());
+    let core = UiCore::new(App::new().window(Window::new("t", move || {
+        TextInput::new().text(move || wanted.get()).into()
+    })));
+    let input = created_ids(&core.init())[0];
+    wanted.set("from a timer".into());
+    assert_eq!(
+        set_props(&core.flush(), input),
+        vec![Prop::Text("from a timer".into())]
+    );
+    // The backend had marked text, so it holds that write.
+    core.handle_event(Event::TextEdited(
+        aluminium_core::TextEdit::new(input, "k").composing(true),
+    ));
+    let reply = core.handle_event(Event::TextEdited(
+        aluminium_core::TextEdit::new(input, "か").discarded_text(true),
+    ));
+    assert_eq!(
+        set_props(&reply, input),
+        vec![Prop::Text("from a timer".into())]
+    );
+}
+
+/// The other reading of the same core-side sequence: the backend applied
+/// the write, and the user then composed on top of it. Nothing was
+/// discarded, so the committed text stands, exactly as after typing.
+#[test]
+fn composing_on_top_of_an_applied_write_keeps_the_committed_text() {
+    let (mut ui, input, value) = timer_driven_input();
+    value.set("from a timer".into());
+    ui.flush();
+    assert_eq!(ui.widget(input).text, "from a timer");
+    ui.compose_text(input, "from a timerk");
+    ui.commit_text(input, "from a timerか");
+    assert_eq!(ui.widget(input).text, "from a timerか");
+}
+
+/// A two-way binding takes the commit into the model, so a write the
+/// backend discarded is stale and must not come back.
+#[test]
+fn a_bound_input_keeps_the_commit_over_a_discarded_write() {
+    let value = signal("original".to_string());
+    let mut ui = app(move || TextInput::new().bind(value).into());
+    let input = ui.only(WidgetKind::TextInput);
+    value.set("from a timer".into());
+    ui.compose_text(input, "k");
+    ui.commit_text(input, "か");
+    assert_eq!(value.get_untracked(), "か");
+    assert_eq!(ui.widget(input).text, "か");
+}
+
 #[test]
 fn legacy_text_changed_is_a_committed_edit() {
     let value = signal(String::new());

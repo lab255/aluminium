@@ -37,15 +37,13 @@ pub(super) fn set_prop(rc: &Rc<RefCell<CoreInner>>, id: WidgetId, prop: Prop) {
     // widget already has (it would reset the caret).
     if editable_text {
         if let Prop::Text(t) = &prop {
-            // IME: while the user composes, hold programmatic text back; the
-            // committing edit re-sends it if it is still wanted (events.rs).
-            // A write during the commit itself supersedes the held one.
+            inner.wanted_text.insert(id, t.clone());
+            // IME: while the user composes, hold programmatic text back;
+            // the edit that ends the composition re-sends the wanted text
+            // if the input does not show it (events.rs).
             if let Some(composition) = inner.composition.get_mut(&id) {
-                if composition.active {
-                    composition.held = Some(t.clone());
-                    return;
-                }
-                inner.composition.remove(&id);
+                composition.held = true;
+                return;
             }
             if inner.native_text.get(&id) == Some(t) {
                 return;

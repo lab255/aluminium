@@ -595,6 +595,12 @@ pub struct TextEdit {
     /// The input method has marked text: the user is still composing, and
     /// `text` contains provisional characters.
     pub composing: bool,
+    /// Set on the edit that ends a composition (`composing: false`) when the
+    /// backend received a `Text` for this widget while it had marked text
+    /// and discarded it. The core answers with the text it wants the input
+    /// to show, so a write the core sent before it learnt about the
+    /// composition is not lost.
+    pub discarded_text: bool,
 }
 
 impl TextEdit {
@@ -604,12 +610,20 @@ impl TextEdit {
             id,
             text: text.into(),
             composing: false,
+            discarded_text: false,
         }
     }
 
     /// Set whether the input method is composing.
     pub fn composing(mut self, composing: bool) -> Self {
         self.composing = composing;
+        self
+    }
+
+    /// Set whether the backend discarded a `Text` it held during the
+    /// composition this edit ends (see [`TextEdit::discarded_text`]).
+    pub fn discarded_text(mut self, discarded: bool) -> Self {
+        self.discarded_text = discarded;
         self
     }
 }
@@ -683,8 +697,9 @@ pub struct Capabilities {
     pub text_truncation: bool,
     /// Makes labels with `Prop::Selectable` selectable and copyable.
     pub selectable_text: bool,
-    /// Reports IME composition through `TextEdit::composing` and defers
-    /// programmatic `Text` while marked text exists.
+    /// Reports IME composition through `TextEdit::composing`, holds a
+    /// programmatic `Text` that arrives while marked text exists, and reports
+    /// discarding it through `TextEdit::discarded_text`.
     pub ime_composition: bool,
     /// Reports each window's backing scale with `Event::WindowScaleChanged`.
     pub window_scale: bool,
@@ -1044,7 +1059,9 @@ pub enum Event {
         id: u64,
         path: Option<PathBuf>,
     },
-    /// Every user edit to a text input, with its IME composition state.
+    /// Every user edit to a text input, with its IME composition state. See
+    /// "Text input and IME composition" in `docs/BACKEND_CONTRACT.md` for who
+    /// owns a `Text` held during composition.
     TextEdited(TextEdit),
     /// A widget gained (`focused: true`) or lost keyboard focus. Sent for
     /// user focus changes and for those caused by `Mutation::Focus`.
