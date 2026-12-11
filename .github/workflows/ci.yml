@@ -170,11 +170,12 @@ jobs:
         include:
           - os: macos-latest
             blocking: true
-          # Non-blocking until WS-6 Phase A (GTK) and WS-5 Phase A (Win32)
-          # merge; then flip `blocking` to true.
-          - os: ubuntu-latest
-            blocking: false
+          # WS-5 Phase A (Win32) has merged.
           - os: windows-latest
+            blocking: true
+          # Non-blocking until WS-6 Phase A (GTK) merges; then flip
+          # `blocking` to true.
+          - os: ubuntu-latest
             blocking: false
     runs-on: ${{ matrix.os }}
     continue-on-error: ${{ !matrix.blocking }}

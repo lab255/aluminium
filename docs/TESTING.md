@@ -264,7 +264,7 @@ default).
 | Job | Runs on | Blocking | What it does |
 |---|---|---|---|
 | `check (os)` | macOS, Ubuntu, Windows | yes | fmt, clippy (`-D warnings`), rustdoc (`-D warnings`), build, `cargo test --workspace` (test kit included), headless smoke of every Rust and TypeScript example; on Linux also the smoke runner's self-test; on macOS also check, clippy and rustdoc for the iOS backend |
-| `native smoke (os)` | macOS, Ubuntu (Xvfb), Windows | macOS only | every Rust example on the native backend, quit by `ALUMINIUM_SMOKE_MS` and required to stay up that long, reusing the binaries `check` built |
+| `native smoke (os)` | macOS, Ubuntu (Xvfb), Windows | macOS and Windows | every Rust example on the native backend, quit by `ALUMINIUM_SMOKE_MS` and required to stay up that long, reusing the binaries `check` built |
 | `msrv` | Ubuntu | yes | `cargo check` at the `rust-version` in `Cargo.toml`, for the workspace and for the Win32 and AppKit backends on their targets |
 | `cargo deny` | Ubuntu | yes | advisories, licenses, bans and sources per `deny.toml`; known advisories are ignored there one by one, each with a reason and an owner |
 | `typescript (…)` | Ubuntu | yes | `npm ci`, `npm run typecheck` and `npm test` in `packages/aluminium-ts`, then the reactive tests under Bun; every step is skipped while `packages/aluminium-ts/package.json` does not exist |
@@ -282,8 +282,7 @@ Non-blocking steps and jobs, and what unblocks each:
 
 | Item | Becomes blocking when |
 |---|---|
-| `native smoke (ubuntu-latest)` | WS-6 Phase A merges: set `blocking: true` in the matrix |
-| `native smoke (windows-latest)` | WS-5 Phase A merges: same |
+| `native smoke (ubuntu-latest)` | WS-6 Phase A merges: set `blocking: true` in the matrix (Windows became blocking when WS-5 Phase A merged) |
 
 **Speed and caching.** Each OS does all of its Rust work in one job, with
 one checkout, toolchain install and cache restore. The smoke jobs download
