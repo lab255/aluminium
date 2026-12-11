@@ -1,0 +1,182 @@
+//! The core as a host for ops clients and for work from other threads:
+//! the [`UiHandle`] queue, app-event delivery, and local tasks.
+
+use super::context::CurrentCoreGuard;
+use super::handle::{Message, Shared, TaskSlot, UiHandle};
+use super::tree::{AppEvent, NodeId, Op, OpError};
+use super::UiCore;
+use crate::protocol::{Event, Mutation, TextEdit};
+use crate::reactive::batch;
+use std::cell::RefCell;
+use std::rc::Rc;
+use std::sync::Arc;
+
+/// Closes the handle queue when the last `UiCore` clone drops.
+pub(super) struct QueueOwner(pub(super) Arc<Shared>);
+
+impl Drop for QueueOwner {
+    fn drop(&mut self) {
+        self.0.close();
+    }
+}
+
+impl UiCore {
+    /// A handle other threads use to post work to this core.
+    pub fn handle(&self) -> UiHandle {
+        UiHandle {
+            shared: self.inner.borrow().shared.clone(),
+        }
+    }
+
+    /// Install the function a [`UiHandle`] calls, from any thread, after
+    /// posting work. It must arrange for [`UiCore::wake`] to run on the UI
+    /// thread soon (post a no-op event to the platform's loop, say), and
+    /// must not call into the core itself.
+    pub fn set_waker(&self, waker: impl Fn() + Send + Sync + 'static) {
+        self.inner.borrow().shared.set_waker(Some(Arc::new(waker)));
+    }
+
+    /// Whether work posted through a [`UiHandle`] is waiting for
+    /// [`UiCore::wake`].
+    pub fn has_posted_work(&self) -> bool {
+        self.inner.borrow().shared.has_pending()
+    }
+
+    /// Run the work posted through [`UiHandle`]s, in order, and return the
+    /// resulting mutation batch. Backends call this on the UI thread after
+    /// their waker fires. Same as [`UiCore::flush`].
+    pub fn wake(&self) -> Vec<Mutation> {
+        self.flush()
+    }
+
+    /// Apply ops from a client on the UI thread. Mutations come out of the
+    /// next [`UiCore::flush`] (or event). On error, the failing op and
+    /// those after it are not applied.
+    pub fn apply_ops(&self, ops: &[Op]) -> Result<(), OpError> {
+        let result = {
+            let mut inner = self.inner.borrow_mut();
+            let before = inner.tree.windows.len();
+            let result = ops
+                .iter()
+                .try_for_each(|op| inner.tree.apply_client_op(op.clone()));
+            if inner.tree.windows.len() < before
+                && inner.tree.windows.is_empty()
+                && inner.quit_on_last_window_closed
+            {
+                inner.quitting = true;
+            }
+            result
+        };
+        result
+    }
+
+    /// Send each finished batch's [`AppEvent`]s to `sink`, on the UI
+    /// thread, after the batch's mutations are computed. The sink must not
+    /// call into the core; it may post to a [`UiHandle`].
+    pub fn set_app_event_sink(&self, sink: impl FnMut(Vec<AppEvent>) + 'static) {
+        self.inner.borrow_mut().app_event_sink = Some(Rc::new(RefCell::new(sink)));
+    }
+
+    /// The app events of finished batches, when no sink is installed.
+    pub fn take_app_events(&self) -> Vec<AppEvent> {
+        std::mem::take(&mut self.inner.borrow_mut().app_events)
+    }
+
+    /// Hand held app events to the sink, if there is one.
+    pub(super) fn deliver_app_events(&self) {
+        let (sink, events) = {
+            let mut inner = self.inner.borrow_mut();
+            let Some(sink) = inner.app_event_sink.clone() else {
+                return;
+            };
+            if inner.app_events.is_empty() {
+                return;
+            }
+            (sink, std::mem::take(&mut inner.app_events))
+        };
+        (sink.borrow_mut())(events);
+    }
+
+    /// Run queued work until the queue is empty. Work queued meanwhile (a
+    /// closure posting ops, a task waking itself) runs in the same drain.
+    pub(super) fn drain_queue(&self) {
+        let _current_core = CurrentCoreGuard::enter(&self.inner);
+        loop {
+            if self.inner.borrow().quitting {
+                return;
+            }
+            let Some(message) = self.inner.borrow().shared.pop() else {
+                return;
+            };
+            match message {
+                Message::Ops(ops) => {
+                    if let Err(error) = self.apply_ops(&ops) {
+                        self.inner
+                            .borrow_mut()
+                            .app_events
+                            .push(AppEvent::Rejected { error });
+                    }
+                }
+                Message::Run(f) => batch(f),
+                Message::Poll(id) => self.poll_task(id),
+            }
+        }
+    }
+
+    fn poll_task(&self, id: u64) {
+        // Out of the map while it runs: the task may spawn others.
+        let Some(mut task) = self.inner.borrow_mut().tasks.remove(&id) else {
+            return;
+        };
+        if !batch(|| task.poll()) {
+            self.inner.borrow_mut().tasks.insert(id, task);
+        }
+    }
+
+    /// Whether `event` belongs to the ops client: it targets a client
+    /// node's widget, a window the client opened, or a client timer.
+    pub(super) fn is_client_event(&self, event: &Event) -> bool {
+        let inner = self.inner.borrow();
+        let tree = &inner.tree;
+        let client_widget = |id| tree.node_of(id).is_some_and(|n| n.0 < NodeId::RESERVED);
+        let client_window = |w| tree.window(w).is_some_and(|w| w.client);
+        match event {
+            Event::Clicked { id }
+            | Event::HoverChanged { id, .. }
+            | Event::TextChanged { id, .. }
+            | Event::Submitted { id }
+            | Event::Toggled { id, .. }
+            | Event::ValueChanged { id, .. }
+            | Event::SelectionChanged { id, .. }
+            | Event::TextEdited(TextEdit { id, .. })
+            | Event::FocusChanged { id, .. }
+            | Event::KeyDown { id, .. } => client_widget(*id),
+            Event::WindowAppearanceChanged { window, .. }
+            | Event::WindowResized { window, .. }
+            | Event::WindowScaleChanged { window, .. }
+            | Event::WindowCloseRequested { window } => client_window(*window),
+            Event::Tick { id } => tree.client_timers.contains_key(id),
+            Event::AppearanceChanged(_) | Event::FileDialogCompleted { .. } => false,
+        }
+    }
+
+    /// Let the tree handle an event for the ops client.
+    pub(super) fn client_event(&self, event: Event) {
+        let mut inner = self.inner.borrow_mut();
+        let inner = &mut *inner;
+        inner.tree.client_event(event, &mut inner.app_events);
+    }
+}
+
+/// Register a local task with the current core and queue its first poll.
+pub(super) fn spawn_task(core: &Rc<RefCell<super::CoreInner>>, future: super::handle::LocalTask) {
+    let mut inner = core.borrow_mut();
+    let id = inner.next_task;
+    inner.next_task += 1;
+    let slot = TaskSlot::new(id, future, &inner.shared);
+    let first_poll = slot.waker();
+    inner.tasks.insert(id, slot);
+    drop(inner);
+    // Outside the borrow: this calls the backend's waker.
+    first_poll.wake();
+}

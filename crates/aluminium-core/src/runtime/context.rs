@@ -288,3 +288,18 @@ pub(crate) fn register_timer(
         active: Rc::new(std::cell::Cell::new(true)),
     })
 }
+
+/// A [`UiHandle`](super::UiHandle) to the core current on this thread
+/// (while a window builds, or an event, timer or posted closure runs).
+pub fn ui_handle() -> Option<super::UiHandle> {
+    let core = CURRENT_CORE.with(|slot| slot.borrow().clone())?.upgrade()?;
+    let shared = core.try_borrow().ok()?.shared.clone();
+    Some(super::UiHandle { shared })
+}
+
+/// Register a local task with the core current on this thread.
+pub(super) fn spawn_task(future: super::handle::LocalTask) -> Option<()> {
+    let core = CURRENT_CORE.with(|slot| slot.borrow().clone())?.upgrade()?;
+    super::client::spawn_task(&core, future);
+    Some(())
+}

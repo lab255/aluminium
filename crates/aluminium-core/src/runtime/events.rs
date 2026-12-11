@@ -42,13 +42,23 @@ impl UiCore {
 
     fn dispatch(&self, event: Event) -> Vec<Mutation> {
         if self.inner.borrow().quitting {
-            return Vec::new();
+            return self.quit_batch();
         }
         // The legacy text event is a committed edit.
         let event = match event {
             Event::TextChanged { id, text } => Event::TextEdited(TextEdit::new(id, text)),
             other => other,
         };
+        // Events of an ops client's nodes, windows and timers go to it, as
+        // app events; a global appearance change reaches both kinds of
+        // window.
+        if self.is_client_event(&event) {
+            self.client_event(event);
+            return self.finish();
+        }
+        if let Event::AppearanceChanged(_) = event {
+            self.client_event(event.clone());
+        }
         let _current_core = CurrentCoreGuard::enter(&self.inner);
         let _current_window = CurrentWindowGuard::enter(self.event_window(&event));
         match self.route(event) {

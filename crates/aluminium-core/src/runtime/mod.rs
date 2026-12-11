@@ -31,7 +31,11 @@ use std::rc::{Rc, Weak};
 #[path = "../tree/mod.rs"]
 pub mod tree;
 
-use tree::{NodeId, Tree};
+#[path = "../handle.rs"]
+pub mod handle;
+
+pub use handle::{spawn_local, SpawnError, UiClosed, UiHandle};
+use tree::{AppEvent, NodeId, Tree};
 
 /// What a builder-layer node hosts. Reconciliation must never pair a plain
 /// `Column` element with a `Dyn`/keyed host (all three are virtual
@@ -84,6 +88,8 @@ struct CoreInner {
     next_file_dialog: u64,
     file_dialogs: HashMap<u64, PendingFileDialog>,
     quitting: bool,
+    /// Set once a batch has ended with `Quit`; later calls return nothing.
+    quit_sent: bool,
     capabilities: Capabilities,
     /// The timer armed by `ALUMINIUM_SMOKE_MS`, whose tick closes every
     /// window.
@@ -111,6 +117,16 @@ struct CoreInner {
     panic_policy: PanicPolicy,
     /// The message of the panic that stopped the core, until taken.
     panic: Option<String>,
+    /// The queue [`UiHandle`]s post to.
+    shared: std::sync::Arc<handle::Shared>,
+    /// Local tasks (see [`spawn_local`]), by id.
+    tasks: HashMap<u64, handle::TaskSlot>,
+    next_task: u64,
+    /// Events for the ops client, held until the batch finishes.
+    app_events: Vec<AppEvent>,
+    /// Where finished batches' app events go; `None` keeps them for
+    /// [`UiCore::take_app_events`].
+    app_event_sink: Option<AppEventSink>,
 }
 
 impl CoreInner {
@@ -151,6 +167,7 @@ struct PendingFileDialog {
     callback: Box<dyn FnOnce(Option<PathBuf>)>,
 }
 
+mod client;
 mod context;
 mod events;
 mod focus;
@@ -175,19 +192,26 @@ pub(crate) use context::{
     request_file_dialog, set_current_window_appearance, TimerRegistration,
 };
 pub use context::{
-    try_open_file_dialog, try_save_file_dialog, try_set_window_appearance, ContextError, TimerError,
+    try_open_file_dialog, try_save_file_dialog, try_set_window_appearance, ui_handle, ContextError,
+    TimerError,
 };
+
+type AppEventSink = Rc<RefCell<dyn FnMut(Vec<AppEvent>)>>;
 
 /// The platform-agnostic UI engine a backend drives. Cheap to clone.
 #[derive(Clone)]
 pub struct UiCore {
     inner: Rc<RefCell<CoreInner>>,
     app: Rc<App>,
+    /// Closes the handle queue when the last clone drops (effects may keep
+    /// `inner` alive past that).
+    _queue: Rc<client::QueueOwner>,
 }
 
 impl UiCore {
     pub fn new(app: App) -> Self {
         let app = Rc::new(app);
+        let shared = handle::Shared::new();
         UiCore {
             inner: Rc::new(RefCell::new(CoreInner {
                 tree: Tree::new(),
@@ -199,6 +223,7 @@ impl UiCore {
                 next_file_dialog: 1,
                 file_dialogs: HashMap::new(),
                 quitting: false,
+                quit_sent: false,
                 capabilities: Capabilities::default(),
                 smoke_timer: None,
                 smoke_armed_at: None,
@@ -210,8 +235,14 @@ impl UiCore {
                 next_close_handler: 1,
                 panic_policy: PanicPolicy::default(),
                 panic: None,
+                shared: shared.clone(),
+                tasks: HashMap::new(),
+                next_task: 1,
+                app_events: Vec::new(),
+                app_event_sink: None,
             })),
             app,
+            _queue: Rc::new(client::QueueOwner(shared)),
         }
     }
 
@@ -269,13 +300,27 @@ impl UiCore {
     /// Drain the mutations caused by signal writes made outside
     /// [`UiCore::handle_event`] (from a callback the app owns, or a test),
     /// after relayout. Returns nothing once the core is quitting.
+    ///
+    /// Work posted through a [`UiHandle`] runs first, as in
+    /// [`UiCore::wake`].
     pub fn flush(&self) -> Vec<Mutation> {
         self.contain(|| {
             if self.inner.borrow().quitting {
-                return Vec::new();
+                return self.quit_batch();
             }
+            self.drain_queue();
             self.finish()
         })
+    }
+
+    /// For a call made while quitting: `[Quit]` (after what is pending) if
+    /// quitting began outside a call, as [`UiCore::apply_ops`] can, and
+    /// nothing once `Quit` was sent.
+    fn quit_batch(&self) -> Vec<Mutation> {
+        if self.inner.borrow().quit_sent {
+            return Vec::new();
+        }
+        self.finish()
     }
 
     /// Relayout if needed and drain pending mutations.
@@ -285,8 +330,11 @@ impl UiCore {
         let mut out = inner.tree.finish();
         if inner.quitting {
             out.push(Mutation::Quit);
+            inner.quit_sent = true;
+            inner.shared.close();
         }
         drop(inner);
+        self.deliver_app_events();
         out
     }
 }

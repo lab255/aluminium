@@ -56,6 +56,8 @@ impl UiCore {
                 let mut inner = self.inner.borrow_mut();
                 inner.panic.get_or_insert(message);
                 inner.quitting = true;
+                inner.quit_sent = true;
+                inner.shared.close();
                 inner.tree.mutations.clear();
                 inner.tree.pending_creates.clear();
                 inner.tree.pending_focus.clear();

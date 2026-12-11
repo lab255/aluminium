@@ -314,6 +314,10 @@ pub enum AppEvent {
     },
     /// A timer started with [`Op::StartTimer`] fired.
     Timer { id: u64 },
+    /// Ops posted through a [`UiHandle`](crate::runtime::UiHandle) failed:
+    /// `error` is the first failing op's; it and the rest of its batch were
+    /// not applied.
+    Rejected { error: OpError },
 }
 
 /// What happened to a node. See the matching [`Event`] variants.
@@ -359,6 +363,7 @@ pub enum WindowEventKind {
 /// Why an op failed. Ops before the failing one in a batch stay applied;
 /// the failing one and those after it are not applied.
 #[derive(Clone, PartialEq, Eq, Debug)]
+#[cfg_attr(feature = "wire", derive(serde::Serialize, serde::Deserialize))]
 #[non_exhaustive]
 pub enum OpError {
     /// No live node has this id.
