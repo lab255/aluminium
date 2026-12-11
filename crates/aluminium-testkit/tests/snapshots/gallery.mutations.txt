@@ -1,0 +1,323 @@
+# Mutation stream of gallery-rs: init, then its scenario.
+> init
+CreateWindow { window: WindowId(1), title: "Aluminium Gallery", width: 760.0, height: 560.0, min_width: 320.0, min_height: 400.0, titlebar_transparent: true, background: Glass, movable_by_background: true, appearance: System }
+StartTimer { id: 1, ms: 1000 }
+Create { id: WidgetId(1), kind: Label, parent: Window(WindowId(1)), props: [Text("Aluminium gallery"), FontSize(22.0), Bold(true)] }
+Create { id: WidgetId(2), kind: Label, parent: Window(WindowId(1)), props: [TextColor(Some(Rgba(Rgba { r: 130, g: 130, b: 130, a: 255 }))), Text("760 × 560 pt · Medium")] }
+Create { id: WidgetId(3), kind: Label, parent: Window(WindowId(1)), props: [Text("Resize the window: sections sit side by side when there is room and stack vertically below 600 pt."), Wrap(true), TextColor(Some(Rgba(Rgba { r: 130, g: 130, b: 130, a: 255 })))] }
+Create { id: WidgetId(4), kind: Scroll, parent: Window(WindowId(1)), props: [] }
+Create { id: WidgetId(5), kind: Label, parent: ScrollContent(WidgetId(4)), props: [Text("Text"), FontSize(15.0), Bold(true)] }
+Create { id: WidgetId(6), kind: Label, parent: ScrollContent(WidgetId(4)), props: [Text("Plain label")] }
+Create { id: WidgetId(7), kind: Label, parent: ScrollContent(WidgetId(4)), props: [Text("Larger and bold"), FontSize(17.0), Bold(true)] }
+Create { id: WidgetId(8), kind: Label, parent: ScrollContent(WidgetId(4)), props: [Text("Colored"), TextColor(Some(Rgba(Rgba { r: 0, g: 122, b: 255, a: 255 })))] }
+Create { id: WidgetId(9), kind: Label, parent: ScrollContent(WidgetId(4)), props: [Text("Labels can opt into word wrap with .wrap(): this paragraph re-flows to fit whatever width the layout gives it, and the row of sections below reflows around it. Native text, native wrapping — the core only computes the frame."), Wrap(true)] }
+Create { id: WidgetId(10), kind: Label, parent: ScrollContent(WidgetId(4)), props: [Text("Centered within its box"), Align(Center)] }
+Create { id: WidgetId(11), kind: Label, parent: ScrollContent(WidgetId(4)), props: [Text("Controls"), FontSize(15.0), Bold(true)] }
+Create { id: WidgetId(12), kind: Button, parent: ScrollContent(WidgetId(4)), props: [Text("Click me")] }
+Create { id: WidgetId(13), kind: Label, parent: ScrollContent(WidgetId(4)), props: [Text("0 clicks")] }
+Create { id: WidgetId(14), kind: Checkbox, parent: ScrollContent(WidgetId(4)), props: [Text("I have read the fine print"), Checked(false)] }
+Create { id: WidgetId(15), kind: Button, parent: ScrollContent(WidgetId(4)), props: [Text("Continue"), Enabled(false)] }
+Create { id: WidgetId(16), kind: Label, parent: ScrollContent(WidgetId(4)), props: [Text("Level: 35 %")] }
+Create { id: WidgetId(17), kind: Slider, parent: ScrollContent(WidgetId(4)), props: [Range { min: 0.0, max: 100.0 }, Value(35.0)] }
+Create { id: WidgetId(18), kind: Label, parent: ScrollContent(WidgetId(4)), props: [Text("Input"), FontSize(15.0), Bold(true)] }
+Create { id: WidgetId(19), kind: TextInput, parent: ScrollContent(WidgetId(4)), props: [Placeholder("Type your name…"), Text("")] }
+Create { id: WidgetId(20), kind: Label, parent: ScrollContent(WidgetId(4)), props: [Text("Hello, stranger.")] }
+Create { id: WidgetId(21), kind: Label, parent: ScrollContent(WidgetId(4)), props: [Text("Enter pressed 0 time(s)")] }
+Create { id: WidgetId(22), kind: Button, parent: ScrollContent(WidgetId(4)), props: [Text("Clear"), Enabled(false)] }
+Create { id: WidgetId(23), kind: Label, parent: ScrollContent(WidgetId(4)), props: [Text("Text area"), FontSize(15.0), Bold(true)] }
+Create { id: WidgetId(24), kind: TextArea, parent: ScrollContent(WidgetId(4)), props: [Text("")] }
+Create { id: WidgetId(25), kind: Label, parent: ScrollContent(WidgetId(4)), props: [TextColor(Some(Rgba(Rgba { r: 130, g: 130, b: 130, a: 255 }))), Text("0 chars · 1 line(s)")] }
+Create { id: WidgetId(26), kind: Label, parent: ScrollContent(WidgetId(4)), props: [Text("Progress"), FontSize(15.0), Bold(true)] }
+Create { id: WidgetId(27), kind: Label, parent: ScrollContent(WidgetId(4)), props: [Text("Progress: 40 %")] }
+Create { id: WidgetId(28), kind: Slider, parent: ScrollContent(WidgetId(4)), props: [Range { min: 0.0, max: 1.0 }, Value(0.4)] }
+Create { id: WidgetId(29), kind: ProgressBar, parent: ScrollContent(WidgetId(4)), props: [Range { min: 0.0, max: 1.0 }, Value(0.4), Indeterminate(false)] }
+Create { id: WidgetId(30), kind: Checkbox, parent: ScrollContent(WidgetId(4)), props: [Text("Indeterminate"), Checked(false)] }
+Create { id: WidgetId(31), kind: Label, parent: ScrollContent(WidgetId(4)), props: [Text("Select"), FontSize(15.0), Bold(true)] }
+Create { id: WidgetId(32), kind: Select, parent: ScrollContent(WidgetId(4)), props: [Items(["Apple", "Banana", "Cherry", "Dragonfruit", "Elderberry"]), Selected(0)] }
+Create { id: WidgetId(33), kind: Label, parent: ScrollContent(WidgetId(4)), props: [Text("Picked: Apple")] }
+Create { id: WidgetId(34), kind: Label, parent: ScrollContent(WidgetId(4)), props: [Text("Form controls"), FontSize(15.0), Bold(true)] }
+Create { id: WidgetId(35), kind: Label, parent: ScrollContent(WidgetId(4)), props: [Text("Advanced options")] }
+Create { id: WidgetId(36), kind: Switch, parent: ScrollContent(WidgetId(4)), props: [Checked(false)] }
+Create { id: WidgetId(37), kind: Divider, parent: ScrollContent(WidgetId(4)), props: [] }
+Create { id: WidgetId(38), kind: RadioGroup, parent: ScrollContent(WidgetId(4)), props: [Items(["Small", "Medium", "Large"]), Selected(0)] }
+Create { id: WidgetId(39), kind: Label, parent: ScrollContent(WidgetId(4)), props: [Text("Size: Small")] }
+Create { id: WidgetId(40), kind: Divider, parent: ScrollContent(WidgetId(4)), props: [] }
+Create { id: WidgetId(41), kind: Label, parent: ScrollContent(WidgetId(4)), props: [Text("Quantity: 1")] }
+Create { id: WidgetId(42), kind: NumberInput, parent: ScrollContent(WidgetId(4)), props: [Range { min: 0.0, max: 10.0 }, Step(0.5), Value(1.0)] }
+Create { id: WidgetId(43), kind: Label, parent: ScrollContent(WidgetId(4)), props: [Text("Image"), FontSize(15.0), Bold(true)] }
+Create { id: WidgetId(44), kind: Image, parent: ScrollContent(WidgetId(4)), props: [Source("examples/gallery-rs/assets/gradient.png"), Fit(Contain)] }
+Create { id: WidgetId(45), kind: Label, parent: ScrollContent(WidgetId(4)), props: [Text("Contain"), TextColor(Some(Rgba(Rgba { r: 130, g: 130, b: 130, a: 255 })))] }
+Create { id: WidgetId(46), kind: Image, parent: ScrollContent(WidgetId(4)), props: [Source("examples/gallery-rs/assets/gradient.png"), Fit(Cover)] }
+Create { id: WidgetId(47), kind: Label, parent: ScrollContent(WidgetId(4)), props: [Text("Cover"), TextColor(Some(Rgba(Rgba { r: 130, g: 130, b: 130, a: 255 })))] }
+Create { id: WidgetId(48), kind: Image, parent: ScrollContent(WidgetId(4)), props: [Source("examples/gallery-rs/assets/gradient.png"), Fit(Stretch)] }
+Create { id: WidgetId(49), kind: Label, parent: ScrollContent(WidgetId(4)), props: [Text("Stretch"), TextColor(Some(Rgba(Rgba { r: 130, g: 130, b: 130, a: 255 })))] }
+Create { id: WidgetId(50), kind: Surface, parent: ScrollContent(WidgetId(4)), props: [Material(Some(Glass)), BorderColor(Rgba(Rgba { r: 255, g: 255, b: 255, a: 90 })), BorderWidth(1.0), CornerRadius(14.0), Hoverable(true), Background(Rgba(Rgba { r: 255, g: 255, b: 255, a: 24 }))] }
+Create { id: WidgetId(51), kind: Label, parent: SurfaceContent(WidgetId(50)), props: [Text("Glass & appearance"), FontSize(15.0), Bold(true)] }
+Create { id: WidgetId(52), kind: Label, parent: SurfaceContent(WidgetId(50)), props: [Text("Effective appearance: Light")] }
+Create { id: WidgetId(53), kind: Label, parent: SurfaceContent(WidgetId(50)), props: [FontFamily(Mono), Text("1-second clock: 0")] }
+Create { id: WidgetId(54), kind: SecureInput, parent: SurfaceContent(WidgetId(50)), props: [Placeholder("Secure input"), Text("")] }
+SetFrame { id: WidgetId(1), frame: Rect { x: 16.0, y: 16.0, width: 236.0, height: 31.0 } }
+SetFrame { id: WidgetId(2), frame: Rect { x: 581.0, y: 22.0, width: 163.0, height: 19.0 } }
+SetFrame { id: WidgetId(3), frame: Rect { x: 16.0, y: 59.0, width: 728.0, height: 38.0 } }
+SetFrame { id: WidgetId(4), frame: Rect { x: 16.0, y: 109.0, width: 728.0, height: 435.0 } }
+SetScrollContentSize { id: WidgetId(4), width: 728.0, height: 914.0 }
+SetFrame { id: WidgetId(5), frame: Rect { x: 0.0, y: 8.0, width: 289.0, height: 21.0 } }
+SetFrame { id: WidgetId(6), frame: Rect { x: 0.0, y: 39.0, width: 289.0, height: 19.0 } }
+SetFrame { id: WidgetId(7), frame: Rect { x: 0.0, y: 68.0, width: 289.0, height: 24.0 } }
+SetFrame { id: WidgetId(8), frame: Rect { x: 0.0, y: 102.0, width: 289.0, height: 19.0 } }
+SetFrame { id: WidgetId(9), frame: Rect { x: 0.0, y: 131.0, width: 289.0, height: 133.0 } }
+SetFrame { id: WidgetId(10), frame: Rect { x: 0.0, y: 274.0, width: 289.0, height: 19.0 } }
+SetFrame { id: WidgetId(11), frame: Rect { x: 309.0, y: 8.0, width: 219.0, height: 21.0 } }
+SetFrame { id: WidgetId(12), frame: Rect { x: 309.0, y: 39.0, width: 85.0, height: 27.0 } }
+SetFrame { id: WidgetId(13), frame: Rect { x: 402.0, y: 43.0, width: 65.0, height: 19.0 } }
+SetFrame { id: WidgetId(14), frame: Rect { x: 309.0, y: 76.0, width: 219.0, height: 19.0 } }
+SetFrame { id: WidgetId(15), frame: Rect { x: 309.0, y: 105.0, width: 219.0, height: 27.0 } }
+SetFrame { id: WidgetId(16), frame: Rect { x: 309.0, y: 156.0, width: 219.0, height: 19.0 } }
+SetFrame { id: WidgetId(17), frame: Rect { x: 309.0, y: 185.0, width: 180.0, height: 24.0 } }
+SetFrame { id: WidgetId(18), frame: Rect { x: 548.0, y: 8.0, width: 180.0, height: 21.0 } }
+SetFrame { id: WidgetId(19), frame: Rect { x: 548.0, y: 39.0, width: 180.0, height: 24.0 } }
+SetFrame { id: WidgetId(20), frame: Rect { x: 548.0, y: 73.0, width: 180.0, height: 19.0 } }
+SetFrame { id: WidgetId(21), frame: Rect { x: 548.0, y: 102.0, width: 180.0, height: 19.0 } }
+SetFrame { id: WidgetId(22), frame: Rect { x: 548.0, y: 145.0, width: 180.0, height: 27.0 } }
+SetFrame { id: WidgetId(23), frame: Rect { x: 0.0, y: 313.0, width: 291.0, height: 21.0 } }
+SetFrame { id: WidgetId(24), frame: Rect { x: 0.0, y: 344.0, width: 240.0, height: 96.0 } }
+SetFrame { id: WidgetId(25), frame: Rect { x: 0.0, y: 450.0, width: 291.0, height: 19.0 } }
+SetFrame { id: WidgetId(26), frame: Rect { x: 311.0, y: 313.0, width: 231.0, height: 21.0 } }
+SetFrame { id: WidgetId(27), frame: Rect { x: 311.0, y: 344.0, width: 231.0, height: 19.0 } }
+SetFrame { id: WidgetId(28), frame: Rect { x: 311.0, y: 373.0, width: 180.0, height: 24.0 } }
+SetFrame { id: WidgetId(29), frame: Rect { x: 311.0, y: 407.0, width: 180.0, height: 12.0 } }
+SetFrame { id: WidgetId(30), frame: Rect { x: 311.0, y: 429.0, width: 231.0, height: 19.0 } }
+SetFrame { id: WidgetId(31), frame: Rect { x: 562.0, y: 313.0, width: 166.0, height: 21.0 } }
+SetFrame { id: WidgetId(32), frame: Rect { x: 562.0, y: 344.0, width: 166.0, height: 27.0 } }
+SetFrame { id: WidgetId(33), frame: Rect { x: 562.0, y: 381.0, width: 166.0, height: 19.0 } }
+SetFrame { id: WidgetId(34), frame: Rect { x: 0.0, y: 489.0, width: 316.0, height: 21.0 } }
+SetFrame { id: WidgetId(35), frame: Rect { x: 0.0, y: 523.0, width: 125.0, height: 19.0 } }
+SetFrame { id: WidgetId(36), frame: Rect { x: 262.0, y: 520.0, width: 54.0, height: 24.0 } }
+SetFrame { id: WidgetId(37), frame: Rect { x: 0.0, y: 564.0, width: 316.0, height: 1.0 } }
+SetFrame { id: WidgetId(38), frame: Rect { x: 0.0, y: 575.0, width: 316.0, height: 73.0 } }
+SetFrame { id: WidgetId(39), frame: Rect { x: 0.0, y: 658.0, width: 316.0, height: 19.0 } }
+SetFrame { id: WidgetId(40), frame: Rect { x: 0.0, y: 687.0, width: 316.0, height: 1.0 } }
+SetFrame { id: WidgetId(41), frame: Rect { x: 0.0, y: 698.0, width: 316.0, height: 19.0 } }
+SetFrame { id: WidgetId(42), frame: Rect { x: 0.0, y: 727.0, width: 200.0, height: 24.0 } }
+SetFrame { id: WidgetId(43), frame: Rect { x: 336.0, y: 489.0, width: 392.0, height: 21.0 } }
+SetFrame { id: WidgetId(44), frame: Rect { x: 336.0, y: 520.0, width: 120.0, height: 80.0 } }
+SetFrame { id: WidgetId(45), frame: Rect { x: 336.0, y: 604.0, width: 120.0, height: 19.0 } }
+SetFrame { id: WidgetId(46), frame: Rect { x: 472.0, y: 520.0, width: 120.0, height: 80.0 } }
+SetFrame { id: WidgetId(47), frame: Rect { x: 472.0, y: 604.0, width: 120.0, height: 19.0 } }
+SetFrame { id: WidgetId(48), frame: Rect { x: 608.0, y: 520.0, width: 120.0, height: 80.0 } }
+SetFrame { id: WidgetId(49), frame: Rect { x: 608.0, y: 604.0, width: 120.0, height: 19.0 } }
+SetFrame { id: WidgetId(50), frame: Rect { x: 0.0, y: 771.0, width: 728.0, height: 135.0 } }
+SetFrame { id: WidgetId(51), frame: Rect { x: 14.0, y: 14.0, width: 700.0, height: 21.0 } }
+SetFrame { id: WidgetId(52), frame: Rect { x: 14.0, y: 43.0, width: 700.0, height: 19.0 } }
+SetFrame { id: WidgetId(53), frame: Rect { x: 14.0, y: 70.0, width: 700.0, height: 19.0 } }
+SetFrame { id: WidgetId(54), frame: Rect { x: 14.0, y: 97.0, width: 180.0, height: 24.0 } }
+> WindowAppearanceChanged { window: WindowId(1), appearance: Light }
+# step 0: Click on "Click me"
+> Clicked { id: WidgetId(12) }
+SetProp { id: WidgetId(13), prop: Text("1 clicks") }
+# step 1: expect "1 clicks" Text("1 clicks")
+# step 2: Toggle on "I have read the fine print"
+> Toggled { id: WidgetId(14), value: true }
+SetProp { id: WidgetId(14), prop: Checked(true) }
+SetProp { id: WidgetId(15), prop: Enabled(true) }
+# step 3: expect "Continue" Enabled(true)
+# step 4: SetText("Ada") on placeholder "Type your name…"
+> TextChanged { id: WidgetId(19), text: "Ada" }
+SetProp { id: WidgetId(20), prop: Text("Hello, Ada!") }
+SetProp { id: WidgetId(22), prop: Enabled(true) }
+# step 5: Submit on placeholder "Type your name…"
+> Submitted { id: WidgetId(19) }
+SetProp { id: WidgetId(21), prop: Text("Enter pressed 1 time(s)") }
+# step 6: expect "Hello, Ada!" Text("Hello, Ada!")
+# step 7: expect "Enter pressed 1 time(s)" Text("Enter pressed 1 time(s)")
+# step 8: SetValue(80.0) on Slider[0]
+> ValueChanged { id: WidgetId(17), value: 80.0 }
+SetProp { id: WidgetId(16), prop: Text("Level: 80 %") }
+SetProp { id: WidgetId(17), prop: Value(80.0) }
+# step 9: Select(1) on Select[0]
+> SelectionChanged { id: WidgetId(32), index: 1 }
+SetProp { id: WidgetId(32), prop: Selected(1) }
+SetProp { id: WidgetId(33), prop: Text("Picked: Banana") }
+# step 10: Toggle on Switch[0]
+> Toggled { id: WidgetId(36), value: true }
+SetProp { id: WidgetId(36), prop: Checked(true) }
+Create { id: WidgetId(55), kind: Label, parent: ScrollContent(WidgetId(4)), props: [Text("Advanced mode is on."), TextColor(Some(Rgba(Rgba { r: 0, g: 122, b: 255, a: 255 })))] }
+SetScrollContentSize { id: WidgetId(4), width: 728.0, height: 933.0 }
+SetFrame { id: WidgetId(55), frame: Rect { x: 0.0, y: 554.0, width: 316.0, height: 19.0 } }
+SetFrame { id: WidgetId(37), frame: Rect { x: 0.0, y: 583.0, width: 316.0, height: 1.0 } }
+SetFrame { id: WidgetId(38), frame: Rect { x: 0.0, y: 594.0, width: 316.0, height: 73.0 } }
+SetFrame { id: WidgetId(39), frame: Rect { x: 0.0, y: 677.0, width: 316.0, height: 19.0 } }
+SetFrame { id: WidgetId(40), frame: Rect { x: 0.0, y: 706.0, width: 316.0, height: 1.0 } }
+SetFrame { id: WidgetId(41), frame: Rect { x: 0.0, y: 717.0, width: 316.0, height: 19.0 } }
+SetFrame { id: WidgetId(42), frame: Rect { x: 0.0, y: 746.0, width: 200.0, height: 24.0 } }
+SetFrame { id: WidgetId(50), frame: Rect { x: 0.0, y: 790.0, width: 728.0, height: 135.0 } }
+# step 11: Select(2) on RadioGroup[0]
+> SelectionChanged { id: WidgetId(38), index: 2 }
+SetProp { id: WidgetId(38), prop: Selected(2) }
+SetProp { id: WidgetId(39), prop: Text("Size: Large") }
+# step 12: Step(true) on NumberInput[0]
+> ValueChanged { id: WidgetId(42), value: 1.5 }
+SetProp { id: WidgetId(41), prop: Text("Quantity: 1.5") }
+SetProp { id: WidgetId(42), prop: Value(1.5) }
+# step 13: snapshot "interacted"
+# step 14: Resize { width: 480.0, height: 700.0 } window 1
+> WindowResized { window: WindowId(1), width: 480.0, height: 700.0 }
+SetProp { id: WidgetId(2), prop: Text("480 × 700 pt · Compact") }
+Destroy { id: WidgetId(5) }
+Destroy { id: WidgetId(6) }
+Destroy { id: WidgetId(7) }
+Destroy { id: WidgetId(8) }
+Destroy { id: WidgetId(9) }
+Destroy { id: WidgetId(10) }
+Destroy { id: WidgetId(11) }
+Destroy { id: WidgetId(12) }
+Destroy { id: WidgetId(13) }
+Destroy { id: WidgetId(14) }
+Destroy { id: WidgetId(15) }
+Destroy { id: WidgetId(16) }
+Destroy { id: WidgetId(17) }
+Destroy { id: WidgetId(18) }
+Destroy { id: WidgetId(19) }
+Destroy { id: WidgetId(20) }
+Destroy { id: WidgetId(21) }
+Destroy { id: WidgetId(22) }
+Destroy { id: WidgetId(23) }
+Destroy { id: WidgetId(24) }
+Destroy { id: WidgetId(25) }
+Destroy { id: WidgetId(26) }
+Destroy { id: WidgetId(27) }
+Destroy { id: WidgetId(28) }
+Destroy { id: WidgetId(29) }
+Destroy { id: WidgetId(30) }
+Destroy { id: WidgetId(31) }
+Destroy { id: WidgetId(32) }
+Destroy { id: WidgetId(33) }
+Destroy { id: WidgetId(34) }
+Destroy { id: WidgetId(35) }
+Destroy { id: WidgetId(36) }
+Destroy { id: WidgetId(55) }
+Destroy { id: WidgetId(37) }
+Destroy { id: WidgetId(38) }
+Destroy { id: WidgetId(39) }
+Destroy { id: WidgetId(40) }
+Destroy { id: WidgetId(41) }
+Destroy { id: WidgetId(42) }
+Destroy { id: WidgetId(43) }
+Destroy { id: WidgetId(44) }
+Destroy { id: WidgetId(45) }
+Destroy { id: WidgetId(46) }
+Destroy { id: WidgetId(47) }
+Destroy { id: WidgetId(48) }
+Destroy { id: WidgetId(49) }
+Destroy { id: WidgetId(51) }
+Destroy { id: WidgetId(52) }
+Destroy { id: WidgetId(53) }
+Destroy { id: WidgetId(54) }
+Destroy { id: WidgetId(50) }
+Create { id: WidgetId(56), kind: Label, parent: ScrollContent(WidgetId(4)), props: [Text("Text"), FontSize(15.0), Bold(true)] }
+Create { id: WidgetId(57), kind: Label, parent: ScrollContent(WidgetId(4)), props: [Text("Plain label")] }
+Create { id: WidgetId(58), kind: Label, parent: ScrollContent(WidgetId(4)), props: [Text("Larger and bold"), FontSize(17.0), Bold(true)] }
+Create { id: WidgetId(59), kind: Label, parent: ScrollContent(WidgetId(4)), props: [Text("Colored"), TextColor(Some(Rgba(Rgba { r: 0, g: 122, b: 255, a: 255 })))] }
+Create { id: WidgetId(60), kind: Label, parent: ScrollContent(WidgetId(4)), props: [Text("Labels can opt into word wrap with .wrap(): this paragraph re-flows to fit whatever width the layout gives it, and the row of sections below reflows around it. Native text, native wrapping — the core only computes the frame."), Wrap(true)] }
+Create { id: WidgetId(61), kind: Label, parent: ScrollContent(WidgetId(4)), props: [Text("Centered within its box"), Align(Center)] }
+Create { id: WidgetId(62), kind: Label, parent: ScrollContent(WidgetId(4)), props: [Text("Controls"), FontSize(15.0), Bold(true)] }
+Create { id: WidgetId(63), kind: Button, parent: ScrollContent(WidgetId(4)), props: [Text("Click me")] }
+Create { id: WidgetId(64), kind: Label, parent: ScrollContent(WidgetId(4)), props: [Text("1 clicks")] }
+Create { id: WidgetId(65), kind: Checkbox, parent: ScrollContent(WidgetId(4)), props: [Text("I have read the fine print"), Checked(true)] }
+Create { id: WidgetId(66), kind: Button, parent: ScrollContent(WidgetId(4)), props: [Text("Continue"), Enabled(true)] }
+Create { id: WidgetId(67), kind: Label, parent: ScrollContent(WidgetId(4)), props: [Text("Level: 80 %")] }
+Create { id: WidgetId(68), kind: Slider, parent: ScrollContent(WidgetId(4)), props: [Range { min: 0.0, max: 100.0 }, Value(80.0)] }
+Create { id: WidgetId(69), kind: Label, parent: ScrollContent(WidgetId(4)), props: [Text("Input"), FontSize(15.0), Bold(true)] }
+Create { id: WidgetId(70), kind: TextInput, parent: ScrollContent(WidgetId(4)), props: [Placeholder("Type your name…"), Text("Ada")] }
+Create { id: WidgetId(71), kind: Label, parent: ScrollContent(WidgetId(4)), props: [Text("Hello, Ada!")] }
+Create { id: WidgetId(72), kind: Label, parent: ScrollContent(WidgetId(4)), props: [Text("Enter pressed 1 time(s)")] }
+Create { id: WidgetId(73), kind: Button, parent: ScrollContent(WidgetId(4)), props: [Text("Clear"), Enabled(true)] }
+Create { id: WidgetId(74), kind: Label, parent: ScrollContent(WidgetId(4)), props: [Text("Text area"), FontSize(15.0), Bold(true)] }
+Create { id: WidgetId(75), kind: TextArea, parent: ScrollContent(WidgetId(4)), props: [Text("")] }
+Create { id: WidgetId(76), kind: Label, parent: ScrollContent(WidgetId(4)), props: [TextColor(Some(Rgba(Rgba { r: 130, g: 130, b: 130, a: 255 }))), Text("0 chars · 1 line(s)")] }
+Create { id: WidgetId(77), kind: Label, parent: ScrollContent(WidgetId(4)), props: [Text("Progress"), FontSize(15.0), Bold(true)] }
+Create { id: WidgetId(78), kind: Label, parent: ScrollContent(WidgetId(4)), props: [Text("Progress: 40 %")] }
+Create { id: WidgetId(79), kind: Slider, parent: ScrollContent(WidgetId(4)), props: [Range { min: 0.0, max: 1.0 }, Value(0.4)] }
+Create { id: WidgetId(80), kind: ProgressBar, parent: ScrollContent(WidgetId(4)), props: [Range { min: 0.0, max: 1.0 }, Value(0.4), Indeterminate(false)] }
+Create { id: WidgetId(81), kind: Checkbox, parent: ScrollContent(WidgetId(4)), props: [Text("Indeterminate"), Checked(false)] }
+Create { id: WidgetId(82), kind: Label, parent: ScrollContent(WidgetId(4)), props: [Text("Select"), FontSize(15.0), Bold(true)] }
+Create { id: WidgetId(83), kind: Select, parent: ScrollContent(WidgetId(4)), props: [Items(["Apple", "Banana", "Cherry", "Dragonfruit", "Elderberry"]), Selected(1)] }
+Create { id: WidgetId(84), kind: Label, parent: ScrollContent(WidgetId(4)), props: [Text("Picked: Banana")] }
+Create { id: WidgetId(85), kind: Label, parent: ScrollContent(WidgetId(4)), props: [Text("Form controls"), FontSize(15.0), Bold(true)] }
+Create { id: WidgetId(86), kind: Label, parent: ScrollContent(WidgetId(4)), props: [Text("Advanced options")] }
+Create { id: WidgetId(87), kind: Switch, parent: ScrollContent(WidgetId(4)), props: [Checked(true)] }
+Create { id: WidgetId(88), kind: Label, parent: ScrollContent(WidgetId(4)), props: [Text("Advanced mode is on."), TextColor(Some(Rgba(Rgba { r: 0, g: 122, b: 255, a: 255 })))] }
+Create { id: WidgetId(89), kind: Divider, parent: ScrollContent(WidgetId(4)), props: [] }
+Create { id: WidgetId(90), kind: RadioGroup, parent: ScrollContent(WidgetId(4)), props: [Items(["Small", "Medium", "Large"]), Selected(2)] }
+Create { id: WidgetId(91), kind: Label, parent: ScrollContent(WidgetId(4)), props: [Text("Size: Large")] }
+Create { id: WidgetId(92), kind: Divider, parent: ScrollContent(WidgetId(4)), props: [] }
+Create { id: WidgetId(93), kind: Label, parent: ScrollContent(WidgetId(4)), props: [Text("Quantity: 1.5")] }
+Create { id: WidgetId(94), kind: NumberInput, parent: ScrollContent(WidgetId(4)), props: [Range { min: 0.0, max: 10.0 }, Step(0.5), Value(1.5)] }
+Create { id: WidgetId(95), kind: Label, parent: ScrollContent(WidgetId(4)), props: [Text("Image"), FontSize(15.0), Bold(true)] }
+Create { id: WidgetId(96), kind: Image, parent: ScrollContent(WidgetId(4)), props: [Source("examples/gallery-rs/assets/gradient.png"), Fit(Contain)] }
+Create { id: WidgetId(97), kind: Label, parent: ScrollContent(WidgetId(4)), props: [Text("Contain"), TextColor(Some(Rgba(Rgba { r: 130, g: 130, b: 130, a: 255 })))] }
+Create { id: WidgetId(98), kind: Image, parent: ScrollContent(WidgetId(4)), props: [Source("examples/gallery-rs/assets/gradient.png"), Fit(Cover)] }
+Create { id: WidgetId(99), kind: Label, parent: ScrollContent(WidgetId(4)), props: [Text("Cover"), TextColor(Some(Rgba(Rgba { r: 130, g: 130, b: 130, a: 255 })))] }
+Create { id: WidgetId(100), kind: Image, parent: ScrollContent(WidgetId(4)), props: [Source("examples/gallery-rs/assets/gradient.png"), Fit(Stretch)] }
+Create { id: WidgetId(101), kind: Label, parent: ScrollContent(WidgetId(4)), props: [Text("Stretch"), TextColor(Some(Rgba(Rgba { r: 130, g: 130, b: 130, a: 255 })))] }
+Create { id: WidgetId(102), kind: Surface, parent: ScrollContent(WidgetId(4)), props: [Material(Some(Glass)), BorderColor(Rgba(Rgba { r: 255, g: 255, b: 255, a: 90 })), BorderWidth(1.0), CornerRadius(14.0), Hoverable(true), Background(Rgba(Rgba { r: 255, g: 255, b: 255, a: 24 }))] }
+Create { id: WidgetId(103), kind: Label, parent: SurfaceContent(WidgetId(102)), props: [Text("Glass & appearance"), FontSize(15.0), Bold(true)] }
+Create { id: WidgetId(104), kind: Label, parent: SurfaceContent(WidgetId(102)), props: [Text("Effective appearance: Light")] }
+Create { id: WidgetId(105), kind: Label, parent: SurfaceContent(WidgetId(102)), props: [FontFamily(Mono), Text("1-second clock: 0")] }
+Create { id: WidgetId(106), kind: SecureInput, parent: SurfaceContent(WidgetId(102)), props: [Placeholder("Secure input"), Text("")] }
+SetFrame { id: WidgetId(2), frame: Rect { x: 294.0, y: 22.0, width: 170.0, height: 19.0 } }
+SetFrame { id: WidgetId(3), frame: Rect { x: 16.0, y: 59.0, width: 448.0, height: 38.0 } }
+SetFrame { id: WidgetId(4), frame: Rect { x: 16.0, y: 109.0, width: 448.0, height: 575.0 } }
+SetScrollContentSize { id: WidgetId(4), width: 448.0, height: 1697.0 }
+SetFrame { id: WidgetId(56), frame: Rect { x: 0.0, y: 8.0, width: 448.0, height: 21.0 } }
+SetFrame { id: WidgetId(57), frame: Rect { x: 0.0, y: 39.0, width: 448.0, height: 19.0 } }
+SetFrame { id: WidgetId(58), frame: Rect { x: 0.0, y: 68.0, width: 448.0, height: 24.0 } }
+SetFrame { id: WidgetId(59), frame: Rect { x: 0.0, y: 102.0, width: 448.0, height: 19.0 } }
+SetFrame { id: WidgetId(60), frame: Rect { x: 0.0, y: 131.0, width: 448.0, height: 76.0 } }
+SetFrame { id: WidgetId(61), frame: Rect { x: 0.0, y: 217.0, width: 448.0, height: 19.0 } }
+SetFrame { id: WidgetId(62), frame: Rect { x: 0.0, y: 256.0, width: 448.0, height: 21.0 } }
+SetFrame { id: WidgetId(63), frame: Rect { x: 0.0, y: 287.0, width: 85.0, height: 27.0 } }
+SetFrame { id: WidgetId(64), frame: Rect { x: 93.0, y: 291.0, width: 65.0, height: 19.0 } }
+SetFrame { id: WidgetId(65), frame: Rect { x: 0.0, y: 324.0, width: 448.0, height: 19.0 } }
+SetFrame { id: WidgetId(66), frame: Rect { x: 0.0, y: 353.0, width: 448.0, height: 27.0 } }
+SetFrame { id: WidgetId(67), frame: Rect { x: 0.0, y: 404.0, width: 448.0, height: 19.0 } }
+SetFrame { id: WidgetId(68), frame: Rect { x: 0.0, y: 433.0, width: 180.0, height: 24.0 } }
+SetFrame { id: WidgetId(69), frame: Rect { x: 0.0, y: 477.0, width: 448.0, height: 21.0 } }
+SetFrame { id: WidgetId(70), frame: Rect { x: 0.0, y: 508.0, width: 180.0, height: 24.0 } }
+SetFrame { id: WidgetId(71), frame: Rect { x: 0.0, y: 542.0, width: 448.0, height: 19.0 } }
+SetFrame { id: WidgetId(72), frame: Rect { x: 0.0, y: 571.0, width: 448.0, height: 19.0 } }
+SetFrame { id: WidgetId(73), frame: Rect { x: 0.0, y: 614.0, width: 448.0, height: 27.0 } }
+SetFrame { id: WidgetId(74), frame: Rect { x: 0.0, y: 661.0, width: 448.0, height: 21.0 } }
+SetFrame { id: WidgetId(75), frame: Rect { x: 0.0, y: 692.0, width: 240.0, height: 96.0 } }
+SetFrame { id: WidgetId(76), frame: Rect { x: 0.0, y: 798.0, width: 448.0, height: 19.0 } }
+SetFrame { id: WidgetId(77), frame: Rect { x: 0.0, y: 837.0, width: 448.0, height: 21.0 } }
+SetFrame { id: WidgetId(78), frame: Rect { x: 0.0, y: 868.0, width: 448.0, height: 19.0 } }
+SetFrame { id: WidgetId(79), frame: Rect { x: 0.0, y: 897.0, width: 180.0, height: 24.0 } }
+SetFrame { id: WidgetId(80), frame: Rect { x: 0.0, y: 931.0, width: 180.0, height: 12.0 } }
+SetFrame { id: WidgetId(81), frame: Rect { x: 0.0, y: 953.0, width: 448.0, height: 19.0 } }
+SetFrame { id: WidgetId(82), frame: Rect { x: 0.0, y: 992.0, width: 448.0, height: 21.0 } }
+SetFrame { id: WidgetId(83), frame: Rect { x: 0.0, y: 1023.0, width: 448.0, height: 27.0 } }
+SetFrame { id: WidgetId(84), frame: Rect { x: 0.0, y: 1060.0, width: 448.0, height: 19.0 } }
+SetFrame { id: WidgetId(85), frame: Rect { x: 0.0, y: 1099.0, width: 448.0, height: 21.0 } }
+SetFrame { id: WidgetId(86), frame: Rect { x: 0.0, y: 1133.0, width: 125.0, height: 19.0 } }
+SetFrame { id: WidgetId(87), frame: Rect { x: 394.0, y: 1130.0, width: 54.0, height: 24.0 } }
+SetFrame { id: WidgetId(88), frame: Rect { x: 0.0, y: 1164.0, width: 448.0, height: 19.0 } }
+SetFrame { id: WidgetId(89), frame: Rect { x: 0.0, y: 1193.0, width: 448.0, height: 1.0 } }
+SetFrame { id: WidgetId(90), frame: Rect { x: 0.0, y: 1204.0, width: 448.0, height: 73.0 } }
+SetFrame { id: WidgetId(91), frame: Rect { x: 0.0, y: 1287.0, width: 448.0, height: 19.0 } }
+SetFrame { id: WidgetId(92), frame: Rect { x: 0.0, y: 1316.0, width: 448.0, height: 1.0 } }
+SetFrame { id: WidgetId(93), frame: Rect { x: 0.0, y: 1327.0, width: 448.0, height: 19.0 } }
+SetFrame { id: WidgetId(94), frame: Rect { x: 0.0, y: 1356.0, width: 200.0, height: 24.0 } }
+SetFrame { id: WidgetId(95), frame: Rect { x: 0.0, y: 1400.0, width: 448.0, height: 21.0 } }
+SetFrame { id: WidgetId(96), frame: Rect { x: 0.0, y: 1431.0, width: 120.0, height: 80.0 } }
+SetFrame { id: WidgetId(97), frame: Rect { x: 0.0, y: 1515.0, width: 120.0, height: 19.0 } }
+SetFrame { id: WidgetId(98), frame: Rect { x: 136.0, y: 1431.0, width: 120.0, height: 80.0 } }
+SetFrame { id: WidgetId(99), frame: Rect { x: 136.0, y: 1515.0, width: 120.0, height: 19.0 } }
+SetFrame { id: WidgetId(100), frame: Rect { x: 272.0, y: 1431.0, width: 120.0, height: 80.0 } }
+SetFrame { id: WidgetId(101), frame: Rect { x: 272.0, y: 1515.0, width: 120.0, height: 19.0 } }
+SetFrame { id: WidgetId(102), frame: Rect { x: 0.0, y: 1554.0, width: 448.0, height: 135.0 } }
+SetFrame { id: WidgetId(103), frame: Rect { x: 14.0, y: 14.0, width: 420.0, height: 21.0 } }
+SetFrame { id: WidgetId(104), frame: Rect { x: 14.0, y: 43.0, width: 420.0, height: 19.0 } }
+SetFrame { id: WidgetId(105), frame: Rect { x: 14.0, y: 70.0, width: 420.0, height: 19.0 } }
+SetFrame { id: WidgetId(106), frame: Rect { x: 14.0, y: 97.0, width: 180.0, height: 24.0 } }
+# step 15: snapshot "stacked"

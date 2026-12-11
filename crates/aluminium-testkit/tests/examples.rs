@@ -1,0 +1,182 @@
+//! Golden snapshots and cross-target checks for every Rust example.
+//!
+//! Re-bless after an intended change with
+//! `ALUMINIUM_BLESS=1 cargo test -p aluminium-testkit --test examples`,
+//! then review the snapshot diff.
+
+use aluminium_core::inspect::NativeAction;
+use aluminium_core::{WidgetId, WindowId};
+use aluminium_testkit::examples::{scenario, Example, ALL};
+use aluminium_testkit::{
+    check_golden, run, DriverTarget, HeadlessDriver, HeadlessTarget, RecordingTarget, Scenario,
+    ScenarioTarget, Tree, WindowAction,
+};
+use std::time::Duration;
+
+fn scenario_for(example: &Example) -> Scenario {
+    scenario(*example).unwrap_or_else(|| panic!("{} has no scenario", example.name))
+}
+
+/// Check every example, then fail once with all mismatches, so one run
+/// reports (or blesses) everything.
+fn for_each_example(check: impl Fn(&Example) -> Result<(), String>) {
+    let failures: Vec<String> = ALL.iter().filter_map(|e| check(e).err()).collect();
+    assert!(failures.is_empty(), "{}", failures.join("\n\n"));
+}
+
+#[test]
+fn every_example_is_compiled_in_and_has_a_scenario() {
+    let mut on_disk: Vec<String> =
+        std::fs::read_dir(concat!(env!("CARGO_MANIFEST_DIR"), "/../../examples"))
+            .unwrap()
+            .filter_map(|e| e.ok()?.file_name().into_string().ok())
+            .filter(|name| name.ends_with("-rs"))
+            .collect();
+    on_disk.sort();
+    let compiled: Vec<&str> = ALL.iter().map(|e| e.name).collect();
+    assert_eq!(compiled, on_disk);
+    assert_eq!(
+        compiled.len(),
+        8,
+        "the design review names eight Rust examples"
+    );
+    for example in ALL {
+        assert!(
+            scenario(*example).is_some(),
+            "{} has no scenario",
+            example.name
+        );
+    }
+}
+
+#[test]
+fn example_scenarios_pass_and_match_snapshots() {
+    for_each_example(|example| {
+        let scenario = scenario_for(example);
+        let report =
+            run(&scenario, &mut HeadlessTarget::new(scenario.app())).map_err(|e| e.to_string())?;
+        let mut text = String::new();
+        for (name, tree) in report.snapshots {
+            text.push_str(&format!("## {name}\n{tree}\n"));
+        }
+        check_golden(&format!("{}.scenario.txt", example.short_name()), &text)
+    });
+}
+
+#[test]
+fn mutation_streams_match_goldens() {
+    for_each_example(|example| {
+        let scenario = scenario_for(example);
+        let mut recorder = RecordingTarget::new(scenario.app());
+        run(&scenario, &mut recorder).map_err(|e| e.to_string())?;
+        let log = format!(
+            "# Mutation stream of {}: init, then its scenario.\n{}",
+            example.name,
+            recorder.log()
+        );
+        check_golden(&format!("{}.mutations.txt", example.short_name()), &log)
+    });
+}
+
+/// Layout at the window's minimum size, its default size, and a large
+/// size. Each size is a fresh app resized once from its default, so the
+/// snapshots do not depend on each other.
+#[test]
+fn layout_snapshots_at_three_window_sizes() {
+    for_each_example(|example| {
+        let spec = &example.app().windows[0];
+        let sizes = [
+            ("minimum", spec.min_width, spec.min_height),
+            ("default", spec.width, spec.height),
+            ("large", 1280.0, 900.0),
+        ];
+        let mut text = String::new();
+        for (name, width, height) in sizes {
+            let mut target = HeadlessTarget::new(example.app());
+            target.window_action(WindowId(1), &WindowAction::Resize { width, height })?;
+            text.push_str(&format!(
+                "## {name} {width}x{height}\n{}\n",
+                target.tree().render()
+            ));
+        }
+        check_golden(&format!("{}.layout.txt", example.short_name()), &text)
+    });
+}
+
+/// Forwards every step to two targets and requires identical trees after
+/// each one.
+struct Lockstep<A, B> {
+    a: A,
+    b: B,
+}
+
+impl<A: ScenarioTarget, B: ScenarioTarget> Lockstep<A, B> {
+    fn agree(&self, after: &str) -> Result<(), String> {
+        let (a, b) = (self.a.tree().render(), self.b.tree().render());
+        if a == b {
+            Ok(())
+        } else {
+            Err(format!(
+                "targets disagree after {after}\n--- first\n{a}--- second\n{b}"
+            ))
+        }
+    }
+}
+
+impl<A: ScenarioTarget, B: ScenarioTarget> ScenarioTarget for Lockstep<A, B> {
+    fn tree(&self) -> Tree {
+        self.a.tree()
+    }
+    fn perform(&mut self, id: WidgetId, action: &NativeAction) -> Result<(), String> {
+        self.a.perform(id, action)?;
+        self.b.perform(id, action)?;
+        self.agree(&format!("{action:?} on {id}"))
+    }
+    fn window_action(&mut self, window: WindowId, action: &WindowAction) -> Result<(), String> {
+        self.a.window_action(window, action)?;
+        self.b.window_action(window, action)?;
+        self.agree(&format!("{action:?}"))
+    }
+    fn wait(&mut self, ms: u64) {
+        self.a.wait(ms);
+        self.b.wait(ms);
+    }
+}
+
+/// The recorder's mirror must never drift from the headless reference.
+#[test]
+fn recorder_agrees_with_headless_after_every_step() {
+    for_each_example(|example| {
+        let scenario = scenario_for(example);
+        let mut both = Lockstep {
+            a: HeadlessTarget::new(scenario.app()),
+            b: RecordingTarget::new(scenario.app()),
+        };
+        both.agree("init")?;
+        run(&scenario, &mut both)
+            .map(drop)
+            .map_err(|e| e.to_string())
+    });
+}
+
+/// The generic driver runner, over the loopback driver, produces exactly
+/// what the headless runner produces.
+#[test]
+fn driver_runner_matches_headless_runner() {
+    for_each_example(|example| {
+        let scenario = scenario_for(example);
+        let mut driver = DriverTarget::new(HeadlessDriver::new(scenario.app()), scenario.app());
+        driver.settle = Duration::ZERO;
+        let via_driver = run(&scenario, &mut driver).map_err(|e| e.to_string())?;
+        let via_headless =
+            run(&scenario, &mut HeadlessTarget::new(scenario.app())).map_err(|e| e.to_string())?;
+        if via_driver == via_headless {
+            Ok(())
+        } else {
+            Err(format!(
+                "{}: driver and headless snapshots differ",
+                example.name
+            ))
+        }
+    });
+}

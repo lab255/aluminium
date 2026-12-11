@@ -1,0 +1,199 @@
+//! The scenario runner and the recorder's contract checks.
+
+use aluminium_core::prelude::*;
+use aluminium_core::{Mutation, NativeParent, Rect, WidgetId, WidgetKind, WindowId};
+use aluminium_testkit::recorder::Mirror;
+use aluminium_testkit::{run, Expect, HeadlessTarget, Locator, RecordingTarget, Scenario};
+
+fn form() -> App {
+    App::new().window(Window::new("form", || {
+        let on = signal(false);
+        let level = signal(0.0);
+        let pick = signal(0usize);
+        Column::new()
+            .child(Checkbox::new("Agree").bind(on))
+            .child(Text::dynamic(move || format!("agree={}", on.get())))
+            .child(Slider::new(0.0, 10.0).bind(level))
+            .child(Text::dynamic(move || format!("level={}", level.get())))
+            .child(Select::new(["a", "b", "c"]).bind(pick))
+            .child(TextInput::new().placeholder("Name"))
+            .into()
+    }))
+}
+
+fn form_scenario() -> Scenario {
+    Scenario::new("form", form)
+        .toggle("Agree")
+        .expect_shown("agree=true")
+        .expect("Agree", Expect::Checked(true))
+        .set_value(Locator::nth(WidgetKind::Slider, 0), 4.0)
+        .expect_shown("level=4")
+        .select(Locator::nth(WidgetKind::Select, 0), 2)
+        .expect(Locator::nth(WidgetKind::Select, 0), Expect::Selected(2))
+        .type_text(Locator::placeholder("Name"), "Ada")
+        .expect_text(Locator::placeholder("Name"), "Ada")
+        .resize(300.0, 200.0)
+        .snapshot("end")
+}
+
+#[test]
+fn a_scenario_runs_identically_on_headless_and_the_recorder() {
+    let scenario = form_scenario();
+    let headless = run(&scenario, &mut HeadlessTarget::new(scenario.app())).unwrap();
+    let recorded = run(&scenario, &mut RecordingTarget::new(scenario.app())).unwrap();
+    assert_eq!(headless, recorded);
+    assert!(headless.snapshots[0]
+        .1
+        .contains("window 1 \"form\" 300x200"));
+}
+
+#[test]
+fn a_failing_expectation_names_the_step_and_shows_the_tree() {
+    let scenario = Scenario::new("form", form)
+        .toggle("Agree")
+        .expect("Agree", Expect::Checked(false));
+    let error = run(&scenario, &mut HeadlessTarget::new(scenario.app())).unwrap_err();
+    assert_eq!(error.step, 1);
+    assert!(
+        error.message.contains("found Some(true)"),
+        "{}",
+        error.message
+    );
+    assert!(
+        error.tree.contains("Checkbox #1 \"Agree\""),
+        "{}",
+        error.tree
+    );
+}
+
+#[test]
+fn unknown_locators_and_misapplied_actions_are_errors_not_panics() {
+    let missing = Scenario::new("form", form).click("No such button");
+    let error = run(&missing, &mut HeadlessTarget::new(missing.app())).unwrap_err();
+    assert!(
+        error.message.contains("no widget matches"),
+        "{}",
+        error.message
+    );
+
+    let misapplied = Scenario::new("form", form).toggle(Locator::nth(WidgetKind::Slider, 0));
+    for target in [
+        &mut HeadlessTarget::new(misapplied.app()) as &mut dyn aluminium_testkit::ScenarioTarget,
+        &mut RecordingTarget::new(misapplied.app()),
+    ] {
+        let error = run(&misapplied, target).unwrap_err();
+        assert!(
+            error.message.contains("does not apply to a Slider"),
+            "{}",
+            error.message
+        );
+    }
+
+    let out_of_range = Scenario::new("form", form).select(Locator::nth(WidgetKind::Select, 0), 9);
+    let error = run(&out_of_range, &mut HeadlessTarget::new(out_of_range.app())).unwrap_err();
+    assert!(error.message.contains("out of range"), "{}", error.message);
+}
+
+#[test]
+fn expect_absent_fails_when_the_widget_exists() {
+    let scenario = Scenario::new("form", form).expect_absent("Agree");
+    let error = run(&scenario, &mut HeadlessTarget::new(scenario.app())).unwrap_err();
+    assert!(error.message.contains("matches"), "{}", error.message);
+}
+
+#[test]
+fn closing_the_last_window_records_close_and_quit() {
+    let scenario = Scenario::new("form", form).request_close();
+    let mut recorder = RecordingTarget::new(scenario.app());
+    run(&scenario, &mut recorder).unwrap();
+    assert!(recorder.mirror.quit);
+    assert!(recorder
+        .log()
+        .contains("CloseWindow { window: WindowId(1) }\nQuit\n"));
+}
+
+#[test]
+fn waiting_fires_due_timers_on_both_headless_targets() {
+    let ticking = || {
+        App::new().window(Window::new("t", || {
+            let ticks = signal(0);
+            interval(100, move || ticks.update(|t| *t += 1)).detach();
+            Text::dynamic(move || format!("ticks={}", ticks.get())).into()
+        }))
+    };
+    let scenario = Scenario::new("ticks", ticking)
+        .wait(250)
+        .expect_shown("ticks=2")
+        .wait(50)
+        .expect_shown("ticks=3");
+    run(&scenario, &mut HeadlessTarget::new(scenario.app())).unwrap();
+    run(&scenario, &mut RecordingTarget::new(scenario.app())).unwrap();
+}
+
+// ---- the mirror's contract checks ------------------------------------------
+
+#[test]
+#[should_panic(expected = "while children")]
+fn the_mirror_rejects_destroying_a_parent_before_its_children() {
+    let mut mirror = Mirror::default();
+    mirror.apply(&[
+        create_window(),
+        create(1, WidgetKind::Scroll, NativeParent::Window(WindowId(1))),
+        frame(1),
+        create(
+            2,
+            WidgetKind::Label,
+            NativeParent::ScrollContent(WidgetId(1)),
+        ),
+        frame(2),
+    ]);
+    mirror.apply(&[Mutation::Destroy { id: WidgetId(1) }]);
+}
+
+#[test]
+#[should_panic(expected = "without a SetFrame")]
+fn the_mirror_rejects_a_create_without_a_frame() {
+    let mut mirror = Mirror::default();
+    mirror.apply(&[
+        create_window(),
+        create(1, WidgetKind::Label, NativeParent::Window(WindowId(1))),
+    ]);
+}
+
+#[test]
+#[should_panic(expected = "Quit must be the last mutation")]
+fn the_mirror_rejects_mutations_after_quit() {
+    let mut mirror = Mirror::default();
+    mirror.apply(&[Mutation::Quit, Mutation::StopTimer { id: 1 }]);
+}
+
+fn create_window() -> Mutation {
+    Mutation::CreateWindow {
+        window: WindowId(1),
+        title: "w".into(),
+        width: 100.0,
+        height: 100.0,
+        min_width: 0.0,
+        min_height: 0.0,
+        titlebar_transparent: false,
+        background: Default::default(),
+        movable_by_background: false,
+        appearance: Default::default(),
+    }
+}
+
+fn create(id: u64, kind: WidgetKind, parent: NativeParent) -> Mutation {
+    Mutation::Create {
+        id: WidgetId(id),
+        kind,
+        parent,
+        props: Vec::new(),
+    }
+}
+
+fn frame(id: u64) -> Mutation {
+    Mutation::SetFrame {
+        id: WidgetId(id),
+        frame: Rect::new(0.0, 0.0, 10.0, 10.0),
+    }
+}

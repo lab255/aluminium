@@ -1,0 +1,155 @@
+//! Scenario runner over the core's [`HeadlessUi`], the protocol's reference
+//! backend. Every batch it applies is checked against the contract (frames
+//! after creates, leaf-first destroys, no unknown ids).
+
+use crate::scenario::{ScenarioTarget, WindowAction};
+use crate::tree::{state_snapshot, NodeInfo, Tree, WindowInfo};
+use aluminium_core::headless::{FakeWidget, HeadlessUi};
+use aluminium_core::inspect::{NativeAction, WidgetSnapshot};
+use aluminium_core::{App, WidgetId, WidgetKind, WindowId};
+
+/// Runs scenarios against [`HeadlessUi`].
+pub struct HeadlessTarget {
+    pub ui: HeadlessUi,
+}
+
+impl HeadlessTarget {
+    pub fn new(app: App) -> Self {
+        HeadlessTarget {
+            ui: HeadlessUi::new(app),
+        }
+    }
+
+    fn widget(&self, id: WidgetId) -> Result<&FakeWidget, String> {
+        self.ui
+            .widgets
+            .get(&id)
+            .ok_or_else(|| format!("no widget {id}"))
+    }
+}
+
+/// A [`FakeWidget`]'s state in driver terms.
+pub fn snapshot_of(w: &FakeWidget) -> WidgetSnapshot {
+    state_snapshot(
+        w.kind,
+        w.frame,
+        &w.text,
+        w.enabled,
+        w.checked,
+        w.value,
+        w.selected,
+        w.items.len(),
+    )
+}
+
+/// The headless tree in backend-neutral terms.
+pub fn tree_of(ui: &HeadlessUi) -> Tree {
+    Tree {
+        windows: ui
+            .windows
+            .iter()
+            .map(|(id, w)| WindowInfo {
+                id: *id,
+                title: w.title.clone(),
+                width: w.width,
+                height: w.height,
+                open: w.open,
+            })
+            .collect(),
+        nodes: ui
+            .widgets
+            .iter()
+            .map(|(id, w)| NodeInfo {
+                id: *id,
+                parent: w.parent,
+                order: w.order,
+                placeholder: w.placeholder.clone(),
+                state: Some(snapshot_of(w)),
+            })
+            .collect(),
+    }
+}
+
+fn expect_kind(w: &FakeWidget, kinds: &[WidgetKind], action: &NativeAction) -> Result<(), String> {
+    if kinds.contains(&w.kind) {
+        Ok(())
+    } else {
+        Err(format!("{action:?} does not apply to a {:?}", w.kind))
+    }
+}
+
+impl ScenarioTarget for HeadlessTarget {
+    fn tree(&self) -> Tree {
+        tree_of(&self.ui)
+    }
+
+    fn perform(&mut self, id: WidgetId, action: &NativeAction) -> Result<(), String> {
+        use WidgetKind as K;
+        let w = self.widget(id)?;
+        match action {
+            NativeAction::Click => self.ui.click_id(id),
+            NativeAction::SetText(text) => {
+                expect_kind(w, &[K::TextInput, K::SecureInput, K::TextArea], action)?;
+                self.ui.type_text(id, text);
+            }
+            NativeAction::Submit => {
+                expect_kind(w, &[K::TextInput, K::SecureInput], action)?;
+                self.ui.submit(id);
+            }
+            NativeAction::Toggle => match w.kind {
+                K::Switch => self.ui.flip(id),
+                // HeadlessUi toggles checkboxes by label only, so the label
+                // must lead back to this checkbox.
+                K::Checkbox => {
+                    let label = w.text.clone();
+                    if self.ui.find_by_text(&label) != Some(id) {
+                        return Err(format!(
+                            "cannot toggle {id}: an earlier widget shares its label {label:?}"
+                        ));
+                    }
+                    self.ui.toggle(&label);
+                }
+                _ => return expect_kind(w, &[K::Checkbox, K::Switch], action),
+            },
+            NativeAction::SetValue(value) => match w.kind {
+                K::Slider => self.ui.set_slider(id, *value),
+                K::NumberInput => self.ui.commit_number(id, *value),
+                _ => return expect_kind(w, &[K::Slider, K::NumberInput], action),
+            },
+            NativeAction::Step(up) => {
+                expect_kind(w, &[K::NumberInput], action)?;
+                self.ui.spin(id, *up);
+            }
+            NativeAction::Select(index) => {
+                expect_kind(w, &[K::Select, K::RadioGroup], action)?;
+                if *index >= w.items.len() {
+                    return Err(format!(
+                        "index {index} out of range ({} items)",
+                        w.items.len()
+                    ));
+                }
+                self.ui.select(id, *index);
+            }
+            NativeAction::Hover(inside) => self.ui.hover(id, *inside),
+            // The headless backend has no focus model.
+            NativeAction::Focus => {}
+            other => return Err(format!("headless target does not support {other:?}")),
+        }
+        Ok(())
+    }
+
+    fn window_action(&mut self, window: WindowId, action: &WindowAction) -> Result<(), String> {
+        if !self.ui.windows.contains_key(&window) {
+            return Err(format!("no window {}", window.0));
+        }
+        match action {
+            WindowAction::Resize { width, height } => self.ui.resize(window, *width, *height),
+            WindowAction::RequestClose => self.ui.request_close(window),
+        }
+        Ok(())
+    }
+
+    fn wait(&mut self, ms: u64) {
+        self.ui.advance_timers(ms);
+    }
+}

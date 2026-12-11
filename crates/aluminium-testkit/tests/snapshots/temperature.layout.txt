@@ -1,0 +1,36 @@
+## minimum 320x140
+window 1 "Temperature" 320x140
+  Label #1 "Temperature converter" [16,16 288x31]
+  TextInput #2 "" [16,59 56x24]
+  Label #3 "Celsius =" [80,62 72x19]
+  TextInput #4 "" [160,59 56x24]
+  Label #5 "Fahrenheit" [224,62 80x19]
+  Button #6 "0 °C" [16,95 55x27]
+  Button #7 "100 °C" [79,95 70x27]
+  Button #8 "98.6 °F" [157,95 77x27]
+  Button #9 "-40°" [242,95 55x27]
+
+## default 440x180
+window 1 "Temperature" 440x180
+  Label #1 "Temperature converter" [16,16 408x31]
+  TextInput #2 "" [16,59 116x24]
+  Label #3 "Celsius =" [140,62 72x19]
+  TextInput #4 "" [220,59 116x24]
+  Label #5 "Fahrenheit" [344,62 80x19]
+  Button #6 "0 °C" [16,95 55x27]
+  Button #7 "100 °C" [79,95 70x27]
+  Button #8 "98.6 °F" [157,95 77x27]
+  Button #9 "-40°" [242,95 55x27]
+
+## large 1280x900
+window 1 "Temperature" 1280x900
+  Label #1 "Temperature converter" [16,16 1248x31]
+  TextInput #2 "" [16,59 536x24]
+  Label #3 "Celsius =" [560,62 72x19]
+  TextInput #4 "" [640,59 536x24]
+  Label #5 "Fahrenheit" [1184,62 80x19]
+  Button #6 "0 °C" [16,95 55x27]
+  Button #7 "100 °C" [79,95 70x27]
+  Button #8 "98.6 °F" [157,95 77x27]
+  Button #9 "-40°" [242,95 55x27]
+

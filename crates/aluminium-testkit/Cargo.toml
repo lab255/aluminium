@@ -1,0 +1,12 @@
+[package]
+name = "aluminium-testkit"
+description = "Test infrastructure for Aluminium: scenarios, golden mutation streams, layout snapshots and the reconciler oracle"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+publish = false
+
+[dependencies]
+aluminium-core = { workspace = true }

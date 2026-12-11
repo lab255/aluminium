@@ -1,0 +1,498 @@
+//! A headless target that records the exact mutation stream.
+//!
+//! [`HeadlessUi`](aluminium_core::headless::HeadlessUi) applies batches
+//! internally and does not expose them, so the recorder drives a
+//! [`UiCore`] itself. It applies every batch to its own [`Mirror`] (which
+//! checks the same contract invariants as `HeadlessUi`, plus "`Quit` ends
+//! its batch"), synthesizes events with the same rules as `HeadlessUi`'s
+//! interaction helpers, and keeps a text log of every event and batch for
+//! golden files. A test runs each example scenario on both targets and
+//! requires identical trees after every step, so the mirror cannot drift
+//! from the reference.
+
+use crate::scenario::{ScenarioTarget, WindowAction};
+use crate::tree::{state_snapshot, NodeInfo, Tree, WindowInfo};
+use aluminium_core::inspect::NativeAction;
+use aluminium_core::{
+    App, Appearance, Event, HeuristicMeasurer, Mutation, NativeParent, Prop, Rect, UiCore,
+    WidgetId, WidgetKind, WindowAppearance, WindowId,
+};
+use std::collections::{BTreeMap, HashMap};
+use std::fmt::Write as _;
+
+/// The fields of a native widget that scenarios observe.
+#[derive(Clone, Debug)]
+pub struct MirrorWidget {
+    pub kind: WidgetKind,
+    pub parent: NativeParent,
+    pub order: u64,
+    pub frame: Option<Rect>,
+    pub text: String,
+    pub placeholder: String,
+    pub checked: bool,
+    pub value: f64,
+    pub min: f64,
+    pub max: f64,
+    pub step: f64,
+    pub enabled: bool,
+    pub items: Vec<String>,
+    pub selected: usize,
+}
+
+#[derive(Clone, Debug)]
+pub struct MirrorWindow {
+    pub title: String,
+    pub width: f32,
+    pub height: f32,
+    pub open: bool,
+    pub appearance: WindowAppearance,
+    pub effective: Appearance,
+}
+
+/// A validating model of the native tree, built only from mutations.
+#[derive(Default, Debug)]
+pub struct Mirror {
+    pub widgets: HashMap<WidgetId, MirrorWidget>,
+    pub windows: BTreeMap<WindowId, MirrorWindow>,
+    /// Timer id → (period, elapsed) in milliseconds.
+    pub timers: BTreeMap<u64, (u64, u64)>,
+    pub quit: bool,
+    order: u64,
+}
+
+impl Mirror {
+    /// Apply one batch, panicking on any contract violation. Returns the
+    /// appearance reports a backend sends once the batch is applied.
+    pub fn apply(&mut self, batch: &[Mutation]) -> Vec<(WindowId, Appearance)> {
+        let mut created = Vec::new();
+        let mut reports = Vec::new();
+        for (index, m) in batch.iter().enumerate() {
+            match m {
+                Mutation::CreateWindow {
+                    window,
+                    title,
+                    width,
+                    height,
+                    appearance,
+                    ..
+                } => {
+                    assert!(
+                        !self.windows.contains_key(window),
+                        "contract: window {window:?} created twice"
+                    );
+                    let effective = effective(*appearance);
+                    self.windows.insert(
+                        *window,
+                        MirrorWindow {
+                            title: title.clone(),
+                            width: *width,
+                            height: *height,
+                            open: true,
+                            appearance: *appearance,
+                            effective,
+                        },
+                    );
+                    reports.push((*window, effective));
+                }
+                Mutation::SetWindowTitle { window, title } => {
+                    self.window_mut(*window).title = title.clone();
+                }
+                Mutation::Create {
+                    id,
+                    kind,
+                    parent,
+                    props,
+                    ..
+                } => {
+                    assert!(
+                        !self.widgets.contains_key(id),
+                        "contract: widget {id} created twice"
+                    );
+                    self.check_parent(*id, *parent);
+                    self.order += 1;
+                    let mut w = MirrorWidget {
+                        kind: *kind,
+                        parent: *parent,
+                        order: self.order,
+                        frame: None,
+                        text: String::new(),
+                        placeholder: String::new(),
+                        checked: false,
+                        value: 0.0,
+                        min: 0.0,
+                        max: 1.0,
+                        step: 1.0,
+                        enabled: true,
+                        items: Vec::new(),
+                        selected: 0,
+                    };
+                    for prop in props {
+                        apply_prop(&mut w, prop);
+                    }
+                    self.widgets.insert(*id, w);
+                    created.push(*id);
+                }
+                Mutation::SetProp { id, prop } => apply_prop(self.widget_mut(*id, "SetProp"), prop),
+                Mutation::SetFrame { id, frame } => {
+                    self.widget_mut(*id, "SetFrame").frame = Some(*frame);
+                }
+                Mutation::SetScrollContentSize { id, .. } => {
+                    let kind = self.widget_mut(*id, "SetScrollContentSize").kind;
+                    assert_eq!(
+                        kind,
+                        WidgetKind::Scroll,
+                        "contract: SetScrollContentSize on a {kind:?}"
+                    );
+                }
+                Mutation::Destroy { id } => {
+                    let inside: Vec<WidgetId> = self
+                        .widgets
+                        .iter()
+                        .filter(|(_, w)| {
+                            w.parent == NativeParent::ScrollContent(*id)
+                                || w.parent == NativeParent::SurfaceContent(*id)
+                        })
+                        .map(|(child, _)| *child)
+                        .collect();
+                    assert!(
+                        inside.is_empty(),
+                        "contract: Destroy {id} while children {inside:?} still exist"
+                    );
+                    assert!(
+                        self.widgets.remove(id).is_some(),
+                        "contract: Destroy for unknown widget {id}"
+                    );
+                }
+                Mutation::CloseWindow { window } => self.window_mut(*window).open = false,
+                Mutation::Quit => {
+                    assert_eq!(
+                        index,
+                        batch.len() - 1,
+                        "contract: Quit must be the last mutation of its batch"
+                    );
+                    self.quit = true;
+                }
+                Mutation::SetWindowAppearance { window, appearance } => {
+                    let effective = effective(*appearance);
+                    let w = self.window_mut(*window);
+                    w.appearance = *appearance;
+                    if w.effective != effective {
+                        w.effective = effective;
+                        reports.push((*window, effective));
+                    }
+                }
+                Mutation::StartTimer { id, ms } => {
+                    self.timers.insert(*id, (*ms, 0));
+                }
+                Mutation::StopTimer { id } => {
+                    self.timers.remove(id);
+                }
+                Mutation::ShowFileDialog { window, .. } => {
+                    assert!(
+                        self.windows.contains_key(window),
+                        "contract: ShowFileDialog for unknown window {window:?}"
+                    );
+                }
+                other => panic!("mirror: no model for {other:?}; add it to recorder.rs"),
+            }
+        }
+        for id in created {
+            if let Some(w) = self.widgets.get(&id) {
+                assert!(
+                    w.frame.is_some(),
+                    "contract: widget {id} created without a SetFrame in the same batch"
+                );
+            }
+        }
+        reports
+    }
+
+    fn check_parent(&self, id: WidgetId, parent: NativeParent) {
+        let container = |p: WidgetId, kind: WidgetKind| {
+            let w = self
+                .widgets
+                .get(&p)
+                .unwrap_or_else(|| panic!("contract: widget {id} created in unknown parent {p}"));
+            assert_eq!(
+                w.kind, kind,
+                "contract: parent {p} of {id} is not a {kind:?}"
+            );
+        };
+        match parent {
+            NativeParent::Window(w) => assert!(
+                self.windows.contains_key(&w),
+                "contract: widget {id} created in unknown window {w:?}"
+            ),
+            NativeParent::ScrollContent(p) => container(p, WidgetKind::Scroll),
+            NativeParent::SurfaceContent(p) => container(p, WidgetKind::Surface),
+            other => panic!("mirror: no model for parent {other:?}"),
+        }
+    }
+
+    fn widget_mut(&mut self, id: WidgetId, what: &str) -> &mut MirrorWidget {
+        self.widgets
+            .get_mut(&id)
+            .unwrap_or_else(|| panic!("contract: {what} for unknown widget {id}"))
+    }
+
+    fn window_mut(&mut self, id: WindowId) -> &mut MirrorWindow {
+        self.windows
+            .get_mut(&id)
+            .unwrap_or_else(|| panic!("contract: mutation for unknown window {id:?}"))
+    }
+
+    /// The tree in backend-neutral terms.
+    pub fn tree(&self) -> Tree {
+        Tree {
+            windows: self
+                .windows
+                .iter()
+                .map(|(id, w)| WindowInfo {
+                    id: *id,
+                    title: w.title.clone(),
+                    width: w.width,
+                    height: w.height,
+                    open: w.open,
+                })
+                .collect(),
+            nodes: self
+                .widgets
+                .iter()
+                .map(|(id, w)| NodeInfo {
+                    id: *id,
+                    parent: w.parent,
+                    order: w.order,
+                    placeholder: w.placeholder.clone(),
+                    state: Some(state_snapshot(
+                        w.kind,
+                        w.frame.unwrap_or_default(),
+                        &w.text,
+                        w.enabled,
+                        w.checked,
+                        w.value,
+                        w.selected,
+                        w.items.len(),
+                    )),
+                })
+                .collect(),
+        }
+    }
+}
+
+/// Headless resolves `System` against a light system appearance.
+fn effective(appearance: WindowAppearance) -> Appearance {
+    match appearance {
+        WindowAppearance::Dark => Appearance::Dark,
+        _ => Appearance::Light,
+    }
+}
+
+/// Same semantics as the headless reference for the observed fields.
+fn apply_prop(w: &mut MirrorWidget, prop: &Prop) {
+    match prop {
+        Prop::Text(t) => w.text = t.clone(),
+        Prop::Placeholder(p) => w.placeholder = p.clone(),
+        Prop::Checked(c) => w.checked = *c,
+        Prop::Value(v) if w.kind == WidgetKind::NumberInput => w.value = v.clamp(w.min, w.max),
+        Prop::Value(v) => w.value = *v,
+        Prop::Range { min, max } => {
+            w.min = *min;
+            w.max = *max;
+            if w.kind == WidgetKind::NumberInput {
+                w.value = w.value.clamp(*min, *max);
+            }
+        }
+        Prop::Enabled(e) => w.enabled = *e,
+        Prop::Items(items) => {
+            w.items = items.clone();
+            w.selected = w.selected.min(w.items.len().saturating_sub(1));
+        }
+        Prop::Selected(i) => w.selected = (*i).min(w.items.len().saturating_sub(1)),
+        Prop::Step(s) => w.step = *s,
+        // Recorded in the mutation log; not observed by scenarios.
+        _ => {}
+    }
+}
+
+/// Drives a [`UiCore`] directly and records every event and batch.
+pub struct RecordingTarget {
+    core: UiCore,
+    pub mirror: Mirror,
+    log: String,
+}
+
+impl RecordingTarget {
+    pub fn new(app: App) -> Self {
+        let core = UiCore::new(app);
+        core.set_measurer(HeuristicMeasurer);
+        let mut target = RecordingTarget {
+            core,
+            mirror: Mirror::default(),
+            log: String::new(),
+        };
+        let batch = target.core.init();
+        target.log.push_str("> init\n");
+        target.apply(batch);
+        target
+    }
+
+    /// Every event and mutation so far, one per line. Lines starting with
+    /// `#` label scenario steps, `>` an event, and the rest are mutations
+    /// in `Debug` form, so nothing the core emits is left out.
+    pub fn log(&self) -> &str {
+        &self.log
+    }
+
+    fn apply(&mut self, batch: Vec<Mutation>) {
+        for m in &batch {
+            let _ = writeln!(self.log, "{m:?}");
+        }
+        let reports = self.mirror.apply(&batch);
+        for (window, appearance) in reports {
+            self.event(Event::WindowAppearanceChanged { window, appearance });
+        }
+    }
+
+    /// Deliver an event and apply the batch it returns.
+    pub fn event(&mut self, event: Event) {
+        let _ = writeln!(self.log, "> {event:?}");
+        let batch = self.core.handle_event(event);
+        self.apply(batch);
+    }
+
+    fn widget(&mut self, id: WidgetId) -> Result<&mut MirrorWidget, String> {
+        self.mirror
+            .widgets
+            .get_mut(&id)
+            .ok_or_else(|| format!("no widget {id}"))
+    }
+}
+
+impl ScenarioTarget for RecordingTarget {
+    fn tree(&self) -> Tree {
+        self.mirror.tree()
+    }
+
+    fn perform(&mut self, id: WidgetId, action: &NativeAction) -> Result<(), String> {
+        use WidgetKind as K;
+        let w = self.widget(id)?;
+        let wrong_kind =
+            |w: &MirrorWidget| Err(format!("{action:?} does not apply to a {:?}", w.kind));
+        let event = match action {
+            NativeAction::Click => Some(Event::Clicked { id }),
+            NativeAction::SetText(text) => match w.kind {
+                K::TextInput | K::SecureInput | K::TextArea => {
+                    w.text = text.clone();
+                    Some(Event::TextChanged {
+                        id,
+                        text: text.clone(),
+                    })
+                }
+                _ => return wrong_kind(w),
+            },
+            NativeAction::Submit => match w.kind {
+                K::TextInput | K::SecureInput => Some(Event::Submitted { id }),
+                _ => return wrong_kind(w),
+            },
+            NativeAction::Toggle => match w.kind {
+                K::Checkbox | K::Switch => {
+                    w.checked = !w.checked;
+                    Some(Event::Toggled {
+                        id,
+                        value: w.checked,
+                    })
+                }
+                _ => return wrong_kind(w),
+            },
+            NativeAction::SetValue(value) => match w.kind {
+                K::Slider => {
+                    w.value = *value;
+                    Some(Event::ValueChanged { id, value: *value })
+                }
+                K::NumberInput => {
+                    w.value = value.clamp(w.min, w.max);
+                    Some(Event::ValueChanged { id, value: w.value })
+                }
+                _ => return wrong_kind(w),
+            },
+            // An arrow click at a bound changes nothing and emits nothing.
+            NativeAction::Step(up) => match w.kind {
+                K::NumberInput => {
+                    let delta = if *up { w.step } else { -w.step };
+                    let value = (w.value + delta).clamp(w.min, w.max);
+                    (value != w.value).then(|| {
+                        w.value = value;
+                        Event::ValueChanged { id, value }
+                    })
+                }
+                _ => return wrong_kind(w),
+            },
+            NativeAction::Select(index) => match w.kind {
+                K::Select | K::RadioGroup if *index < w.items.len() => {
+                    w.selected = *index;
+                    Some(Event::SelectionChanged { id, index: *index })
+                }
+                K::Select | K::RadioGroup => {
+                    return Err(format!(
+                        "index {index} out of range ({} items)",
+                        w.items.len()
+                    ))
+                }
+                _ => return wrong_kind(w),
+            },
+            NativeAction::Hover(hovered) => Some(Event::HoverChanged {
+                id,
+                hovered: *hovered,
+            }),
+            NativeAction::Focus => None,
+            other => return Err(format!("recorder does not support {other:?}")),
+        };
+        if let Some(event) = event {
+            self.event(event);
+        }
+        Ok(())
+    }
+
+    fn window_action(&mut self, window: WindowId, action: &WindowAction) -> Result<(), String> {
+        let w = self
+            .mirror
+            .windows
+            .get_mut(&window)
+            .ok_or_else(|| format!("no window {}", window.0))?;
+        let event = match action {
+            WindowAction::Resize { width, height } => {
+                w.width = *width;
+                w.height = *height;
+                Event::WindowResized {
+                    window,
+                    width: *width,
+                    height: *height,
+                }
+            }
+            WindowAction::RequestClose => Event::WindowCloseRequested { window },
+        };
+        self.event(event);
+        Ok(())
+    }
+
+    /// Same deterministic clock as `HeadlessUi::advance_timers`: due ticks
+    /// fire by ascending timer id, skipping timers stopped meanwhile.
+    fn wait(&mut self, ms: u64) {
+        let mut due = Vec::new();
+        for (&id, (period, elapsed)) in &mut self.mirror.timers {
+            *elapsed += ms;
+            due.extend(std::iter::repeat_n(id, (*elapsed / *period) as usize));
+            *elapsed %= *period;
+        }
+        due.sort_unstable();
+        for id in due {
+            if self.mirror.timers.contains_key(&id) {
+                self.event(Event::Tick { id });
+            }
+        }
+    }
+
+    fn begin_step(&mut self, index: usize, description: &str) {
+        let _ = writeln!(self.log, "# step {index}: {description}");
+    }
+}

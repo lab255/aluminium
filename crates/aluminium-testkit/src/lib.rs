@@ -1,0 +1,33 @@
+//! # aluminium-testkit
+//!
+//! Test infrastructure for Aluminium (see `docs/TESTING.md`):
+//!
+//! * [`scenario`]: a backend-neutral script format (build an app; click,
+//!   type, toggle, select, resize; assert and snapshot) and the [`run`]
+//!   function that executes it against any [`ScenarioTarget`].
+//! * Targets: [`HeadlessTarget`] over the core's `HeadlessUi`,
+//!   [`RecordingTarget`] which also records the exact mutation stream, and
+//!   [`DriverTarget`], the generic runner over a native backend's
+//!   `BackendTestDriver`.
+//! * [`golden`]: checked-in snapshot files, re-blessed with
+//!   `ALUMINIUM_BLESS=1`.
+//! * [`examples`]: every Rust example compiled in, with a scenario for each
+//!   ([`examples::scenario`]).
+
+pub mod driver;
+pub mod examples;
+pub mod golden;
+pub mod headless;
+pub mod recorder;
+pub mod scenario;
+pub mod tree;
+
+pub use driver::{DriverTarget, HeadlessDriver, WindowTestDriver};
+pub use golden::{assert_golden, check_golden};
+pub use headless::HeadlessTarget;
+pub use recorder::RecordingTarget;
+pub use scenario::{
+    run, Expect, Locator, Report, Scenario, ScenarioError, ScenarioTarget, Step, WindowAction,
+    MAIN_WINDOW,
+};
+pub use tree::Tree;

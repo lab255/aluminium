@@ -1,0 +1,80 @@
+# Mutation stream of calc-rs: init, then its scenario.
+> init
+CreateWindow { window: WindowId(1), title: "Calculator", width: 280.0, height: 400.0, min_width: 240.0, min_height: 340.0, titlebar_transparent: false, background: Default, movable_by_background: false, appearance: System }
+Create { id: WidgetId(1), kind: Label, parent: Window(WindowId(1)), props: [FontSize(30.0), Align(End), Text("0")] }
+Create { id: WidgetId(2), kind: Button, parent: Window(WindowId(1)), props: [Text("C"), FontSize(18.0)] }
+Create { id: WidgetId(3), kind: Button, parent: Window(WindowId(1)), props: [Text("±"), FontSize(18.0)] }
+Create { id: WidgetId(4), kind: Button, parent: Window(WindowId(1)), props: [Text("%"), FontSize(18.0)] }
+Create { id: WidgetId(5), kind: Button, parent: Window(WindowId(1)), props: [Text("÷"), FontSize(18.0)] }
+Create { id: WidgetId(6), kind: Button, parent: Window(WindowId(1)), props: [Text("7"), FontSize(18.0)] }
+Create { id: WidgetId(7), kind: Button, parent: Window(WindowId(1)), props: [Text("8"), FontSize(18.0)] }
+Create { id: WidgetId(8), kind: Button, parent: Window(WindowId(1)), props: [Text("9"), FontSize(18.0)] }
+Create { id: WidgetId(9), kind: Button, parent: Window(WindowId(1)), props: [Text("×"), FontSize(18.0)] }
+Create { id: WidgetId(10), kind: Button, parent: Window(WindowId(1)), props: [Text("4"), FontSize(18.0)] }
+Create { id: WidgetId(11), kind: Button, parent: Window(WindowId(1)), props: [Text("5"), FontSize(18.0)] }
+Create { id: WidgetId(12), kind: Button, parent: Window(WindowId(1)), props: [Text("6"), FontSize(18.0)] }
+Create { id: WidgetId(13), kind: Button, parent: Window(WindowId(1)), props: [Text("−"), FontSize(18.0)] }
+Create { id: WidgetId(14), kind: Button, parent: Window(WindowId(1)), props: [Text("1"), FontSize(18.0)] }
+Create { id: WidgetId(15), kind: Button, parent: Window(WindowId(1)), props: [Text("2"), FontSize(18.0)] }
+Create { id: WidgetId(16), kind: Button, parent: Window(WindowId(1)), props: [Text("3"), FontSize(18.0)] }
+Create { id: WidgetId(17), kind: Button, parent: Window(WindowId(1)), props: [Text("+"), FontSize(18.0)] }
+Create { id: WidgetId(18), kind: Button, parent: Window(WindowId(1)), props: [Text("0"), FontSize(18.0)] }
+Create { id: WidgetId(19), kind: Button, parent: Window(WindowId(1)), props: [Text("."), FontSize(18.0)] }
+Create { id: WidgetId(20), kind: Button, parent: Window(WindowId(1)), props: [Text("⌫"), FontSize(18.0)] }
+Create { id: WidgetId(21), kind: Button, parent: Window(WindowId(1)), props: [Text("="), FontSize(18.0)] }
+SetFrame { id: WidgetId(1), frame: Rect { x: 12.0, y: 12.0, width: 256.0, height: 42.0 } }
+SetFrame { id: WidgetId(2), frame: Rect { x: 12.0, y: 62.0, width: 58.0, height: 34.0 } }
+SetFrame { id: WidgetId(3), frame: Rect { x: 78.0, y: 62.0, width: 58.0, height: 34.0 } }
+SetFrame { id: WidgetId(4), frame: Rect { x: 144.0, y: 62.0, width: 58.0, height: 34.0 } }
+SetFrame { id: WidgetId(5), frame: Rect { x: 210.0, y: 62.0, width: 58.0, height: 34.0 } }
+SetFrame { id: WidgetId(6), frame: Rect { x: 12.0, y: 104.0, width: 58.0, height: 34.0 } }
+SetFrame { id: WidgetId(7), frame: Rect { x: 78.0, y: 104.0, width: 58.0, height: 34.0 } }
+SetFrame { id: WidgetId(8), frame: Rect { x: 144.0, y: 104.0, width: 58.0, height: 34.0 } }
+SetFrame { id: WidgetId(9), frame: Rect { x: 210.0, y: 104.0, width: 58.0, height: 34.0 } }
+SetFrame { id: WidgetId(10), frame: Rect { x: 12.0, y: 146.0, width: 58.0, height: 34.0 } }
+SetFrame { id: WidgetId(11), frame: Rect { x: 78.0, y: 146.0, width: 58.0, height: 34.0 } }
+SetFrame { id: WidgetId(12), frame: Rect { x: 144.0, y: 146.0, width: 58.0, height: 34.0 } }
+SetFrame { id: WidgetId(13), frame: Rect { x: 210.0, y: 146.0, width: 58.0, height: 34.0 } }
+SetFrame { id: WidgetId(14), frame: Rect { x: 12.0, y: 188.0, width: 58.0, height: 34.0 } }
+SetFrame { id: WidgetId(15), frame: Rect { x: 78.0, y: 188.0, width: 58.0, height: 34.0 } }
+SetFrame { id: WidgetId(16), frame: Rect { x: 144.0, y: 188.0, width: 58.0, height: 34.0 } }
+SetFrame { id: WidgetId(17), frame: Rect { x: 210.0, y: 188.0, width: 58.0, height: 34.0 } }
+SetFrame { id: WidgetId(18), frame: Rect { x: 12.0, y: 230.0, width: 58.0, height: 34.0 } }
+SetFrame { id: WidgetId(19), frame: Rect { x: 78.0, y: 230.0, width: 58.0, height: 34.0 } }
+SetFrame { id: WidgetId(20), frame: Rect { x: 144.0, y: 230.0, width: 58.0, height: 34.0 } }
+SetFrame { id: WidgetId(21), frame: Rect { x: 210.0, y: 230.0, width: 58.0, height: 34.0 } }
+> WindowAppearanceChanged { window: WindowId(1), appearance: Light }
+# step 0: Click on "7"
+> Clicked { id: WidgetId(6) }
+SetProp { id: WidgetId(1), prop: Text("7") }
+# step 1: Click on "+"
+> Clicked { id: WidgetId(17) }
+# step 2: Click on "5"
+> Clicked { id: WidgetId(11) }
+SetProp { id: WidgetId(1), prop: Text("5") }
+# step 3: Click on "="
+> Clicked { id: WidgetId(21) }
+SetProp { id: WidgetId(1), prop: Text("12") }
+# step 4: expect Label[0] Text("12")
+# step 5: Click on "×"
+> Clicked { id: WidgetId(9) }
+# step 6: Click on "2"
+> Clicked { id: WidgetId(15) }
+SetProp { id: WidgetId(1), prop: Text("2") }
+# step 7: Click on "="
+> Clicked { id: WidgetId(21) }
+SetProp { id: WidgetId(1), prop: Text("24") }
+# step 8: expect Label[0] Text("24")
+# step 9: Click on "÷"
+> Clicked { id: WidgetId(5) }
+# step 10: Click on Button[17]
+> Clicked { id: WidgetId(19) }
+SetProp { id: WidgetId(1), prop: Text("0.") }
+# step 11: Click on "="
+> Clicked { id: WidgetId(21) }
+SetProp { id: WidgetId(1), prop: Text("Error") }
+# step 12: snapshot "divide-by-zero"
+# step 13: Click on "C"
+> Clicked { id: WidgetId(2) }
+SetProp { id: WidgetId(1), prop: Text("0") }
+# step 14: expect Label[0] Text("0")
