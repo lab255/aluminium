@@ -208,27 +208,17 @@ reconcile that puts the right widgets in the wrong order fails.
 
 ### Known issues
 
-**Stale layout after a removal.** `remove_subtree`
-(`crates/aluminium-core/src/runtime/mount.rs`) removes a child's taffy node
-without marking its parent dirty. taffy 0.12's `TaffyTree::remove` does not
-mark it either. Every ancestor therefore keeps its cached layout, and
-shrinking a `list` leaves the old space behind. The oracle found this. The
-fix belongs to the core: mark the removed node's taffy parent dirty.
-
-WS-1B fixes it, and this branch merges after WS-1B. The oracle compares
-layout strictly, so **until this branch is rebased on that fix, the
-required oracle fails** on the default seed (`after change 0 (List(0, []))
-… differs from a fresh mount in layout only`). With the fix applied
-locally, the default seed and seeds 1, 3, 12, 20, 24 and 33 pass.
-`tests/known_issues.rs` pins the bug as an ignored test. After the rebase,
-remove its `#[ignore]` and this entry.
-
 **An updated select keeps a selection clamped to its old items.** Rebuild a
 select whose selection index is out of range for its old items but in
 range for its new ones. It keeps index 0, while a fresh mount clamps to
 the last item. The oracle found this with `ALUMINIUM_ORACLE_SEED=26`; the
-default seed does not reach it. `tests/known_issues.rs` pins it. The fix
-belongs to the core or the headless backend (WS-1).
+default seed does not reach it. `tests/known_issues.rs` pins it as an
+ignored test. The fix belongs to the core or the headless backend (WS-1).
+
+`tests/known_issues.rs` also keeps a fixed one as a regression test:
+shrinking a `list` left stale layout, because `remove_subtree` did not mark
+the removed node's taffy parent dirty. The strict oracle found it, and
+WS-1B fixed it.
 
 ### Writing a native test driver
 

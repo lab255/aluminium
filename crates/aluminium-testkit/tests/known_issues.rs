@@ -1,19 +1,17 @@
-//! Known core bugs found by the test kit, pinned as ignored tests with the
-//! correct expectation. Run them with
+//! Core bugs found by the test kit, each pinned with the correct
+//! expectation. Open ones are ignored; run them with
 //! `cargo test -p aluminium-testkit --test known_issues -- --ignored`.
-//! When one starts passing, delete its `#[ignore]`. The stale-layout one
-//! passes once WS-1B's fix is on the branch.
+//! When one starts passing, delete its `#[ignore]` and keep it as a
+//! regression test.
 
 use aluminium_core::headless::HeadlessUi;
 use aluminium_core::prelude::*;
 
-/// Shrinking a `list` must give its space back. Today the remaining
-/// siblings keep their old frames: `remove_subtree`
-/// (`aluminium-core/src/runtime/mount.rs`) removes the taffy node without
-/// marking its parent dirty, and taffy 0.12's `remove` does not either, so
-/// every ancestor keeps a stale cached layout.
+/// Shrinking a `list` must give its space back. Fixed by WS-1B (26832b6):
+/// `remove_subtree` (`aluminium-core/src/runtime/mount.rs`) removed the
+/// taffy node without marking its parent dirty, and taffy 0.12's `remove`
+/// does not either, so every ancestor kept a stale cached layout.
 #[test]
-#[ignore = "core bug: removing a child leaves its ancestors' layout stale (docs/TESTING.md)"]
 fn shrinking_a_list_moves_the_widgets_below_it_up() {
     let app = |rows: Vec<u8>| {
         App::new().window(Window::new("list", move || {
