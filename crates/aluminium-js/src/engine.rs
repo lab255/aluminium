@@ -22,11 +22,21 @@
 //! call): a `Persistent` must never outlive its runtime, and closures owned
 //! by thread-local reactive state can be dropped during thread teardown in
 //! an unspecified order — a leaked runtime makes those drops always safe.
+//!
+//! # Errors
+//!
+//! Every uncaught JavaScript error — a throwing root or `Dyn` builder, an
+//! unknown view kind, a failing handler, effect, prop closure or timer
+//! callback, an unhandled promise rejection — is printed to stderr with an
+//! `aluminium:` prefix *and* recorded in the app's [`ErrorLog`]. The app keeps
+//! running (one broken handler must not take the UI down), but the log lets
+//! `alu run` exit non-zero so CI catches it.
 
 use crate::descriptor;
-use crate::transpile::{is_typescript, transpile_source};
-use aluminium_core::reactive::{self, Signal};
-use aluminium_core::{AluError, App, Size, Window};
+use crate::sourcemap;
+use crate::transpile::{is_typescript, transpile_mapped};
+use aluminium_core::reactive::{self, Scope, Signal};
+use aluminium_core::{AluError, App, IntervalHandle, Size, Window};
 use rquickjs::loader::{ImportAttributes, Loader, Resolver};
 use rquickjs::module::Declared;
 use rquickjs::prelude::Func;
@@ -34,13 +44,24 @@ use rquickjs::{
     Context, Ctx, Error as JsError, Exception, Function, Module, Object, Persistent, Runtime, Value,
 };
 use std::cell::{Cell, RefCell};
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
+use std::io::Write as _;
 use std::path::{Path, PathBuf};
 use std::ptr::NonNull;
 use std::rc::{Rc, Weak};
 
 /// The JavaScript source of the built-in `aluminium` module.
 const ALUMINIUM_JS: &str = include_str!("../../../packages/aluminium-ts/index.js");
+
+/// The runtime globals (`console`, timers), evaluated once per engine.
+const PRELUDE_JS: &str = include_str!("prelude.js");
+
+/// Longest timer delay: Win32's `USER_TIMER_MAXIMUM` (about 24.8 days), the
+/// smallest limit among the native backends. Longer delays are clamped.
+const MAX_TIMER_MS: u64 = 0x7FFF_FFFF;
+
+/// How many error messages an [`ErrorLog`] keeps; later ones are counted.
+const MAX_LOGGED_ERRORS: usize = 100;
 
 /// Default window geometry, mirroring [`Window::new`].
 const DEFAULT_WIDTH: f32 = 480.0;
@@ -64,6 +85,76 @@ impl Drop for CtxStackGuard {
             stack.borrow_mut().pop();
         });
     }
+}
+
+/// Uncaught JavaScript errors reported while an app ran. Cheap to clone; all
+/// clones share one log. See the module docs for what counts.
+#[derive(Clone, Default)]
+pub struct ErrorLog {
+    inner: Rc<ErrorLogInner>,
+}
+
+#[derive(Default)]
+struct ErrorLogInner {
+    count: Cell<usize>,
+    messages: RefCell<Vec<String>>,
+}
+
+impl ErrorLog {
+    /// How many errors were reported.
+    pub fn count(&self) -> usize {
+        self.inner.count.get()
+    }
+
+    /// True when no error was reported.
+    pub fn is_empty(&self) -> bool {
+        self.count() == 0
+    }
+
+    /// The reported messages, oldest first, each as `context: message` with
+    /// stack frames mapped to the TypeScript source. Only the first 100 are
+    /// kept; [`count`](Self::count) covers all of them.
+    pub fn messages(&self) -> Vec<String> {
+        self.inner.messages.borrow().clone()
+    }
+
+    fn push(&self, message: String) {
+        self.inner.count.set(self.inner.count.get() + 1);
+        let mut messages = self.inner.messages.borrow_mut();
+        if messages.len() < MAX_LOGGED_ERRORS {
+            messages.push(message);
+        }
+    }
+}
+
+/// A loaded script app: the [`App`] to run plus the log its JavaScript
+/// reports uncaught errors to. Check the log after the app returns.
+#[non_exhaustive]
+pub struct ScriptApp {
+    pub app: App,
+    pub errors: ErrorLog,
+}
+
+/// An unhandled promise rejection waiting for the end of a microtask drain.
+struct Rejection {
+    promise: usize,
+    /// Identity of the reason when it is an object, to match it against the
+    /// exception the entry module failed with.
+    reason: Option<usize>,
+    text: String,
+}
+
+/// A JavaScript timer as the host tracks it.
+enum TimerSlot {
+    /// Created during module evaluation, before a UI core exists; started
+    /// when the first window builds.
+    Pending { ms: u64, repeat: bool },
+    /// Registered with the core. The per-timer scope parents the core
+    /// interval's cleanup, so clearing the timer frees everything.
+    Active {
+        scope: Scope,
+        handle: IntervalHandle,
+    },
 }
 
 /// One `run(options, root)` call recorded from JavaScript.
@@ -98,7 +189,17 @@ pub(crate) struct Engine {
     /// (the tracker fires unhandled-then-handled for e.g.
     /// `Promise.reject(e).catch(f)`), so survivors are only reported after
     /// a microtask drain leaves the job queue empty.
-    rejections: Rc<RefCell<Vec<(usize, String)>>>,
+    rejections: Rc<RefCell<Vec<Rejection>>>,
+    /// Every uncaught error, for the caller's exit status.
+    errors: ErrorLog,
+    /// Root scope that owns every timer, so a timer's lifetime follows
+    /// `setTimeout`/`clearTimeout` semantics instead of whichever reactive
+    /// scope happened to be current when it was created.
+    timer_root: Scope,
+    /// JavaScript timers by their JS-visible id.
+    timers: RefCell<BTreeMap<u32, TimerSlot>>,
+    /// The prelude's tick dispatcher, `fire(id)`.
+    timer_fire: RefCell<Option<Persistent<Function<'static>>>>,
 }
 
 impl Engine {
@@ -116,21 +217,26 @@ impl Engine {
         // the derived promise — so the only way to see them is the host
         // rejection tracker. Record them here; `with_js` reports whatever
         // survives each microtask drain.
-        let rejections: Rc<RefCell<Vec<(usize, String)>>> = Rc::new(RefCell::new(Vec::new()));
+        let rejections: Rc<RefCell<Vec<Rejection>>> = Rc::new(RefCell::new(Vec::new()));
         let tracked = rejections.clone();
         runtime.set_host_promise_rejection_tracker(Some(Box::new(
             move |_ctx: Ctx<'_>, promise: Value<'_>, reason: Value<'_>, is_handled: bool| {
                 let key = value_identity(&promise);
                 let mut pending = tracked.borrow_mut();
                 if is_handled {
-                    pending.retain(|(k, _)| *k != key);
+                    pending.retain(|r| r.promise != key);
                 } else {
-                    pending.push((key, thrown_text(&reason)));
+                    pending.push(Rejection {
+                        promise: key,
+                        reason: reason.is_object().then(|| value_identity(&reason)),
+                        text: thrown_text(&reason),
+                    });
                 }
             },
         )));
 
         let raw_ctx = context.with(|ctx| ctx.as_raw());
+        let (timer_root, ()) = reactive::create_scope(|| ());
         let engine = Rc::new(Engine {
             _runtime: runtime,
             context,
@@ -140,6 +246,10 @@ impl Engine {
             runs: RefCell::new(Vec::new()),
             started: Cell::new(false),
             rejections,
+            errors: ErrorLog::default(),
+            timer_root,
+            timers: RefCell::new(BTreeMap::new()),
+            timer_fire: RefCell::new(None),
         });
 
         // Pin the runtime for the life of the thread/process: `Persistent`
@@ -149,9 +259,18 @@ impl Engine {
         let weak = Rc::downgrade(&engine);
         engine
             .context
-            .with(|ctx| install_host_functions(&ctx, weak))
-            .map_err(|e| AluError::Script(format!("failed to install host functions: {e}")))?;
+            .with(|ctx| {
+                install_host_functions(&ctx, weak)?;
+                ctx.eval::<(), _>(PRELUDE_JS)
+            })
+            .map_err(|e| AluError::Script(format!("failed to install the JS runtime: {e}")))?;
         Ok(engine)
+    }
+
+    /// Report an uncaught error: print it and record it in the error log.
+    pub(crate) fn report(&self, context: &str, message: &str) {
+        eprintln!("aluminium: {context}: {message}");
+        self.errors.push(format!("{context}: {message}"));
     }
 
     /// Enter JavaScript. Re-entrant: when called while JS is already active
@@ -185,10 +304,7 @@ impl Engine {
                 while ctx.execute_pending_job() {
                     // SAFETY: the context is valid for this `with` scope.
                     if unsafe { rquickjs::qjs::JS_HasException(ctx.as_raw().as_ptr()) } {
-                        eprintln!(
-                            "aluminium: uncaught error in promise job: {}",
-                            exception_text(&ctx)
-                        );
+                        self.report("uncaught error in promise job", &exception_text(&ctx));
                     }
                 }
                 self.report_unhandled_rejections();
@@ -223,12 +339,14 @@ impl Engine {
             .map_err(|e| AluError::Script(format!("cannot open {}: {e}", path.display())))?;
         let source = std::fs::read_to_string(&canonical)
             .map_err(|e| AluError::Script(format!("cannot read {}: {e}", canonical.display())))?;
+        let name = canonical.to_string_lossy().into_owned();
         let code = if is_typescript(&canonical) {
-            transpile_source(&source, &canonical)?
+            let (code, map) = transpile_mapped(&source, &canonical)?;
+            sourcemap::register(&name, map);
+            code
         } else {
             source
         };
-        let name = canonical.to_string_lossy().into_owned();
         self.with_js(|ctx| -> Result<(), AluError> {
             let promise = Module::evaluate(ctx.clone(), name.as_str(), code)
                 .map_err(|e| AluError::Script(js_error_message(ctx, e)))?;
@@ -236,9 +354,23 @@ impl Engine {
             // drain — reporting here would flag rejections that a queued
             // microtask handles a moment later. (`finish` executes no jobs
             // once the module promise has settled.)
-            promise
-                .finish::<()>()
-                .map_err(|e| AluError::Script(js_error_message(ctx, e)))
+            promise.finish::<()>().map_err(|e| {
+                if !e.is_exception() {
+                    return AluError::Script(e.to_string());
+                }
+                // A throwing module body also rejects the module's
+                // evaluation promises, which the tracker records as
+                // unhandled. This error is returned to the caller, so it
+                // must not be reported a second (and third) time.
+                let thrown = ctx.catch();
+                let text = thrown_text(&thrown);
+                let identity = thrown.is_object().then(|| value_identity(&thrown));
+                self.rejections.borrow_mut().retain(|r| match identity {
+                    Some(id) => r.reason != Some(id),
+                    None => r.text != text,
+                });
+                AluError::Script(text)
+            })
         })
     }
 
@@ -247,9 +379,60 @@ impl Engine {
     /// a later job (or synchronously: the tracker fires unhandled-then-
     /// handled for `Promise.reject(e).catch(f)`).
     fn report_unhandled_rejections(&self) {
-        let survived: Vec<(usize, String)> = self.rejections.borrow_mut().drain(..).collect();
-        for (_, message) in survived {
-            eprintln!("aluminium: uncaught error in promise (async handler?): {message}");
+        let survived: Vec<Rejection> = self.rejections.borrow_mut().drain(..).collect();
+        for rejection in survived {
+            self.report(
+                "uncaught error in promise (async handler?)",
+                &rejection.text,
+            );
+        }
+    }
+
+    /// Start (or, during module evaluation, queue) the JS timer `id`.
+    fn start_timer(self: &Rc<Self>, id: u32, ms: u64, repeat: bool) {
+        if !self.started.get() {
+            self.timers
+                .borrow_mut()
+                .insert(id, TimerSlot::Pending { ms, repeat });
+            return;
+        }
+        let weak = Rc::downgrade(self);
+        let (scope, handle) = reactive::run_in_scope(self.timer_root, || {
+            reactive::create_scope(|| {
+                aluminium_core::interval(ms, move || fire_timer(&weak, id, repeat))
+            })
+        });
+        self.timers
+            .borrow_mut()
+            .insert(id, TimerSlot::Active { scope, handle });
+    }
+
+    /// Start the timers queued during module evaluation. Called when a
+    /// window builds, the first moment a UI core is available.
+    pub(crate) fn start_pending_timers(self: &Rc<Self>) {
+        let pending: Vec<(u32, u64, bool)> = self
+            .timers
+            .borrow()
+            .iter()
+            .filter_map(|(id, slot)| match slot {
+                TimerSlot::Pending { ms, repeat } => Some((*id, *ms, *repeat)),
+                TimerSlot::Active { .. } => None,
+            })
+            .collect();
+        for (id, ms, repeat) in pending {
+            self.start_timer(id, ms, repeat);
+        }
+    }
+
+    /// Cancel the JS timer `id` and free its scope. Unknown ids are ignored.
+    fn stop_timer(&self, id: u32) {
+        // Take the slot out first: disposing runs cleanups, which must not
+        // find the map borrowed.
+        let slot = self.timers.borrow_mut().remove(&id);
+        if let Some(TimerSlot::Active { scope, handle }) = slot {
+            handle.cancel();
+            drop(handle);
+            reactive::dispose_scope(scope);
         }
     }
 
@@ -295,7 +478,18 @@ impl Engine {
 ///
 /// The JS engine stays alive for the life of the returned app — view
 /// closures call back into JavaScript whenever the UI updates.
+///
+/// Uncaught errors are printed to stderr but not returned; use
+/// [`load_app`] to also get the [`ErrorLog`].
 pub fn build_app(path: &Path) -> Result<App, AluError> {
+    load_app(path).map(|script| script.app)
+}
+
+/// Like [`build_app`], also returning the [`ErrorLog`] that the app's
+/// uncaught JavaScript errors are recorded in. Errors that stop the script
+/// from loading at all (transpile errors, a throwing module body, no `run`
+/// call) are returned as `Err` instead.
+pub fn load_app(path: &Path) -> Result<ScriptApp, AluError> {
     let engine = Engine::new()?;
     engine.eval_entry(path)?;
     let runs: Vec<RunCall> = engine.runs.borrow_mut().drain(..).collect();
@@ -324,7 +518,35 @@ pub fn build_app(path: &Path) -> Result<App, AluError> {
             );
         app = app.window(window);
     }
-    Ok(app)
+    Ok(ScriptApp {
+        app,
+        errors: engine.errors.clone(),
+    })
+}
+
+/// A core tick for JS timer `id`: free a one-shot timer, then let the
+/// prelude's dispatcher call the JS callback.
+fn fire_timer(weak: &Weak<Engine>, id: u32, repeat: bool) {
+    let Some(engine) = weak.upgrade() else { return };
+    if !repeat {
+        engine.stop_timer(id);
+    }
+    let fire = engine.timer_fire.borrow().clone();
+    let Some(fire) = fire else { return };
+    if let Err(message) = engine.call_js::<(u32,), ()>(&fire, (id,)) {
+        engine.report("uncaught error in timer callback", &message);
+    }
+}
+
+/// Clamp a JavaScript delay to what core timers accept: at least 1ms (the
+/// HTML spec treats negative and NaN delays as 0), at most
+/// [`MAX_TIMER_MS`].
+fn timer_ms(delay: f64) -> u64 {
+    if delay.is_nan() || delay < 1.0 {
+        1
+    } else {
+        (delay as u64).min(MAX_TIMER_MS)
+    }
 }
 
 /// Format a call failure: pending-exception details when there are any,
@@ -350,7 +572,9 @@ fn thrown_text(value: &Value<'_>) -> String {
             .message()
             .unwrap_or_else(|| "unknown error".to_string());
         match exception.stack() {
-            Some(stack) if !stack.trim().is_empty() => format!("{message}\n{stack}"),
+            Some(stack) if !stack.trim().is_empty() => {
+                format!("{message}\n{}", sourcemap::rewrite_stack(stack.trim_end()))
+            }
             _ => message,
         }
     } else if let Ok(text) = value.get::<rquickjs::Coerced<String>>() {
@@ -426,7 +650,7 @@ fn install_host_functions<'js>(ctx: &Ctx<'js>, weak: Weak<Engine>) -> rquickjs::
                 reactive::effect(move || {
                     let Some(engine) = weak.upgrade() else { return };
                     if let Err(message) = engine.call_js::<(), ()>(&persistent, ()) {
-                        eprintln!("aluminium: uncaught error in effect: {message}");
+                        engine.report("uncaught error in effect", &message);
                     }
                 });
                 Ok(())
@@ -514,6 +738,57 @@ fn install_host_functions<'js>(ctx: &Ctx<'js>, weak: Weak<Engine>) -> rquickjs::
                 Ok(())
             },
         ),
+    )?;
+
+    globals.set(
+        "__alu_print",
+        Func::from(|stream: u32, text: String| {
+            // A closed pipe (`alu run app.ts | head`) must not panic the app,
+            // so write errors are ignored rather than unwrapped.
+            if stream == 2 {
+                let _ = writeln!(std::io::stderr().lock(), "{text}");
+            } else {
+                let _ = writeln!(std::io::stdout().lock(), "{text}");
+            }
+        }),
+    )?;
+
+    globals.set(
+        "__alu_map_stack",
+        Func::from(|stack: String| sourcemap::rewrite_stack(&stack)),
+    )?;
+
+    let w = weak.clone();
+    globals.set(
+        "__alu_timer_install",
+        Func::from(
+            move |ctx: Ctx<'js>, fire: Function<'js>| -> rquickjs::Result<()> {
+                let engine = engine_of(&w, &ctx)?;
+                *engine.timer_fire.borrow_mut() = Some(Persistent::save(&ctx, fire));
+                Ok(())
+            },
+        ),
+    )?;
+
+    let w = weak.clone();
+    globals.set(
+        "__alu_timer_start",
+        Func::from(
+            move |ctx: Ctx<'js>, id: u32, delay: f64, repeat: bool| -> rquickjs::Result<()> {
+                let engine = engine_of(&w, &ctx)?;
+                engine.start_timer(id, timer_ms(delay), repeat);
+                Ok(())
+            },
+        ),
+    )?;
+
+    let w = weak.clone();
+    globals.set(
+        "__alu_timer_stop",
+        Func::from(move |ctx: Ctx<'js>, id: u32| -> rquickjs::Result<()> {
+            engine_of(&w, &ctx)?.stop_timer(id);
+            Ok(())
+        }),
     )?;
 
     Ok(())
@@ -612,8 +887,10 @@ impl Loader for AluLoader {
         let source = std::fs::read_to_string(path)
             .map_err(|e| JsError::new_loading_message(name, e.to_string()))?;
         let code = if is_typescript(path) {
-            transpile_source(&source, path)
-                .map_err(|e| JsError::new_loading_message(name, e.to_string()))?
+            let (code, map) = transpile_mapped(&source, path)
+                .map_err(|e| JsError::new_loading_message(name, e.to_string()))?;
+            sourcemap::register(name, map);
+            code
         } else {
             source
         };

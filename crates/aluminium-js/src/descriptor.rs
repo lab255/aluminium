@@ -21,13 +21,16 @@ use std::rc::Rc;
 type JsFn = Persistent<Function<'static>>;
 
 /// Build the window root: call the JS root function and convert its result.
-/// Errors are printed to stderr and yield an empty view — a broken root must
-/// not poison the runtime.
+/// Errors are reported (stderr plus the app's error log) and yield an empty
+/// view — a broken root must not poison the runtime.
 pub(crate) fn build_root(engine: &Rc<Engine>, root: &JsFn) -> View {
+    // The first moment a UI core exists: start timers that module-level
+    // code created.
+    engine.start_pending_timers();
     engine.with_js(|ctx| match call_view(engine, ctx, root) {
         Ok(view) => view,
         Err(message) => {
-            eprintln!("aluminium: error while building the UI root: {message}");
+            engine.report("error while building the UI root", &message);
             Column::new().into()
         }
     })
@@ -136,7 +139,7 @@ fn to_view<'js>(engine: &Rc<Engine>, ctx: &Ctx<'js>, value: Value<'js>) -> Resul
                 let pers = Persistent::save(ctx, f);
                 input = input.on_input(move |text: String| {
                     if let Err(message) = engine.call_js::<(String,), ()>(&pers, (text,)) {
-                        eprintln!("aluminium: error in onInput handler: {message}");
+                        engine.report("error in onInput handler", &message);
                     }
                 });
             }
@@ -164,7 +167,7 @@ fn to_view<'js>(engine: &Rc<Engine>, ctx: &Ctx<'js>, value: Value<'js>) -> Resul
                 let pers = Persistent::save(ctx, f);
                 checkbox = checkbox.on_toggle(move |v: bool| {
                     if let Err(message) = engine.call_js::<(bool,), ()>(&pers, (v,)) {
-                        eprintln!("aluminium: error in onToggle handler: {message}");
+                        engine.report("error in onToggle handler", &message);
                     }
                 });
             }
@@ -188,7 +191,7 @@ fn to_view<'js>(engine: &Rc<Engine>, ctx: &Ctx<'js>, value: Value<'js>) -> Resul
                 let pers = Persistent::save(ctx, f);
                 slider = slider.on_change(move |v: f64| {
                     if let Err(message) = engine.call_js::<(f64,), ()>(&pers, (v,)) {
-                        eprintln!("aluminium: error in onChange handler: {message}");
+                        engine.report("error in onChange handler", &message);
                     }
                 });
             }
@@ -208,7 +211,7 @@ fn to_view<'js>(engine: &Rc<Engine>, ctx: &Ctx<'js>, value: Value<'js>) -> Resul
                 let pers = Persistent::save(ctx, f);
                 area = area.on_input(move |text: String| {
                     if let Err(message) = engine.call_js::<(String,), ()>(&pers, (text,)) {
-                        eprintln!("aluminium: error in onInput handler: {message}");
+                        engine.report("error in onInput handler", &message);
                     }
                 });
             }
@@ -262,7 +265,7 @@ fn to_view<'js>(engine: &Rc<Engine>, ctx: &Ctx<'js>, value: Value<'js>) -> Resul
                         .call_js::<(), Coerced<f64>>(&pers, ())
                         .map(|v| v.0.max(0.0) as usize)
                         .unwrap_or_else(|message| {
-                            eprintln!("aluminium: error in selected() closure: {message}");
+                            engine.report("error in selected() closure", &message);
                             0
                         })
                 });
@@ -272,7 +275,7 @@ fn to_view<'js>(engine: &Rc<Engine>, ctx: &Ctx<'js>, value: Value<'js>) -> Resul
                 let pers = Persistent::save(ctx, f);
                 select = select.on_select(move |index: usize| {
                     if let Err(message) = engine.call_js::<(f64,), ()>(&pers, (index as f64,)) {
-                        eprintln!("aluminium: error in onSelect handler: {message}");
+                        engine.report("error in onSelect handler", &message);
                     }
                 });
             }
@@ -291,7 +294,7 @@ fn to_view<'js>(engine: &Rc<Engine>, ctx: &Ctx<'js>, value: Value<'js>) -> Resul
                 let pers = Persistent::save(ctx, f);
                 switch = switch.on_toggle(move |v: bool| {
                     if let Err(message) = engine.call_js::<(bool,), ()>(&pers, (v,)) {
-                        eprintln!("aluminium: error in onToggle handler: {message}");
+                        engine.report("error in onToggle handler", &message);
                     }
                 });
             }
@@ -317,7 +320,7 @@ fn to_view<'js>(engine: &Rc<Engine>, ctx: &Ctx<'js>, value: Value<'js>) -> Resul
                         .call_js::<(), Coerced<f64>>(&pers, ())
                         .map(|v| v.0.max(0.0) as usize)
                         .unwrap_or_else(|message| {
-                            eprintln!("aluminium: error in selected() closure: {message}");
+                            engine.report("error in selected() closure", &message);
                             0
                         })
                 });
@@ -327,7 +330,7 @@ fn to_view<'js>(engine: &Rc<Engine>, ctx: &Ctx<'js>, value: Value<'js>) -> Resul
                 let pers = Persistent::save(ctx, f);
                 group = group.on_select(move |index: usize| {
                     if let Err(message) = engine.call_js::<(f64,), ()>(&pers, (index as f64,)) {
-                        eprintln!("aluminium: error in onSelect handler: {message}");
+                        engine.report("error in onSelect handler", &message);
                     }
                 });
             }
@@ -355,7 +358,7 @@ fn to_view<'js>(engine: &Rc<Engine>, ctx: &Ctx<'js>, value: Value<'js>) -> Resul
                 let pers = Persistent::save(ctx, f);
                 input = input.on_change(move |v: f64| {
                     if let Err(message) = engine.call_js::<(f64,), ()>(&pers, (v,)) {
-                        eprintln!("aluminium: error in onChange handler: {message}");
+                        engine.report("error in onChange handler", &message);
                     }
                 });
             }
@@ -387,7 +390,7 @@ fn to_view<'js>(engine: &Rc<Engine>, ctx: &Ctx<'js>, value: Value<'js>) -> Resul
                 engine.with_js(|ctx| match call_view(&engine, ctx, &pers) {
                     Ok(view) => view,
                     Err(message) => {
-                        eprintln!("aluminium: error in Dyn builder: {message}");
+                        engine.report("error in Dyn builder", &message);
                         Column::new().into()
                     }
                 })
@@ -455,7 +458,7 @@ fn items_source<'js>(
                 .call_js::<(), Vec<Coerced<String>>>(&pers, ())
                 .map(|items| items.into_iter().map(|s| s.0).collect())
                 .unwrap_or_else(|message| {
-                    eprintln!("aluminium: error in items() closure: {message}");
+                    engine.report("error in items() closure", &message);
                     Vec::new()
                 })
         })))
@@ -484,7 +487,7 @@ fn js_string_getter<'js>(
             .call_js::<(), Coerced<String>>(&pers, ())
             .map(|s| s.0)
             .unwrap_or_else(|message| {
-                eprintln!("aluminium: error in {what}() closure: {message}");
+                engine.report(&format!("error in {what}() closure"), &message);
                 String::new()
             })
     }
@@ -504,7 +507,7 @@ fn js_f64_getter<'js>(
             .call_js::<(), Coerced<f64>>(&pers, ())
             .map(|v| v.0)
             .unwrap_or_else(|message| {
-                eprintln!("aluminium: error in {what}() closure: {message}");
+                engine.report(&format!("error in {what}() closure"), &message);
                 0.0
             })
     }
@@ -525,7 +528,7 @@ fn js_bool_getter<'js>(
             .call_js::<(), Coerced<bool>>(&pers, ())
             .map(|b| b.0)
             .unwrap_or_else(|message| {
-                eprintln!("aluminium: error in {what}() closure: {message}");
+                engine.report(&format!("error in {what}() closure"), &message);
                 fallback
             })
     }
@@ -542,7 +545,7 @@ fn js_action<'js>(
     let pers = Persistent::save(ctx, f);
     move || {
         if let Err(message) = engine.call_js::<(), ()>(&pers, ()) {
-            eprintln!("aluminium: error in {what} handler: {message}");
+            engine.report(&format!("error in {what} handler"), &message);
         }
     }
 }
