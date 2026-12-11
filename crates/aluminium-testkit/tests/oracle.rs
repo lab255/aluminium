@@ -29,6 +29,7 @@ fn quick(cases: u32) -> OracleConfig {
     OracleConfig {
         cases,
         perturb: None,
+        cleanup_fault: None,
         ..OracleConfig::from_env()
     }
 }
@@ -131,6 +132,7 @@ fn a_layout_regression_fails_the_oracle() {
     check_case(&initial, &changes, CaseOptions::default()).unwrap();
     let faulty = CaseOptions {
         perturb: Some(shift_updated_frames),
+        ..CaseOptions::default()
     };
     let report = check_case(&initial, &changes, faulty).unwrap_err();
     assert!(report.contains("in layout only"), "{report}");
@@ -157,6 +159,7 @@ fn a_sibling_order_regression_fails_the_oracle() {
     check_case(&initial, &changes, CaseOptions::default()).unwrap();
     let faulty = CaseOptions {
         perturb: Some(swap_first_two),
+        ..CaseOptions::default()
     };
     let report = check_case(&initial, &changes, faulty).unwrap_err();
     assert!(!report.contains("in layout only"), "{report}");
@@ -195,4 +198,51 @@ fn a_rebuild_inside_a_theme_scope_resolves_the_scope_accent() {
         .map(|w| w.text_color)
         .collect();
     assert_eq!(colors, [Some(Rgba::rgb(200, 0, 0))]);
+}
+
+/// Astra: a cleanup that panics when a window containing a `Scroll` closes
+/// left the passing case `Ok(())` with two mounts live, and every oracle
+/// test passed. Teardown is now part of the case: the same case, with the
+/// panic injected through the test-only `cleanup_fault` hook, fails
+/// directly and through `oracle::run`.
+#[test]
+fn a_teardown_panic_fails_a_case_whose_trees_match() {
+    fn cleanup_panics() {
+        panic!("injected cleanup panic");
+    }
+    // The change re-runs a `Dyn` beside the scroll, so the scroll's scope
+    // lives until its window closes.
+    let initial = model(row(vec![
+        Node::Scroll(Box::new(label("a"))),
+        Node::DynSlot(0),
+    ]));
+    let changes = vec![Change::Dyn(0, label("bb"))];
+    check_case(&initial, &changes, CaseOptions::default()).unwrap();
+    assert_eq!(live_mounts(), 0);
+
+    // On its own thread: the panic leaves that thread's reactive runtime
+    // broken.
+    let report = std::thread::spawn(move || {
+        let faulty = CaseOptions {
+            cleanup_fault: Some(cleanup_panics),
+            ..CaseOptions::default()
+        };
+        check_case(&initial, &changes, faulty)
+    })
+    .join()
+    .unwrap()
+    .unwrap_err();
+    assert!(report.contains("the trees matched, but"), "{report}");
+    assert!(report.contains("injected cleanup panic"), "{report}");
+    assert!(
+        report.contains("oracle mount(s) are still live"),
+        "{report}"
+    );
+
+    let failed = oracle::run(OracleConfig {
+        cleanup_fault: Some(cleanup_panics),
+        ..quick(50)
+    })
+    .unwrap_err();
+    assert!(failed.contains("injected cleanup panic"), "{failed}");
 }

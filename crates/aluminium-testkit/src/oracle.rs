@@ -161,6 +161,8 @@ impl Model {
 
 thread_local! {
     static NEXT: RefCell<Option<Change>> = const { RefCell::new(None) };
+    /// [`CaseOptions::cleanup_fault`] for the case running on this thread.
+    static CLEANUP_FAULT: std::cell::Cell<Option<fn()>> = const { std::cell::Cell::new(None) };
 }
 
 struct Slots {
@@ -259,7 +261,14 @@ fn build(node: &Node, slots: &Rc<Slots>) -> View {
             .gap(f32::from(*gap))
             .children(children.iter().map(|c| build(c, slots)))
             .into(),
-        Node::Scroll(content) => Scroll::new(build(content, slots)).into(),
+        Node::Scroll(content) => {
+            if let Some(fault) = CLEANUP_FAULT.with(std::cell::Cell::get) {
+                // Runs when the scope that built this scroll is disposed,
+                // which closing its window does.
+                on_cleanup(fault);
+            }
+            Scroll::new(build(content, slots)).into()
+        }
         Node::Surface {
             background,
             children,
@@ -527,6 +536,11 @@ pub type Perturb = fn(&mut HeadlessUi, &HashMap<WidgetId, Placement>);
 #[derive(Clone, Copy, Debug, Default)]
 pub struct CaseOptions {
     pub perturb: Option<Perturb>,
+    /// Test-only fault injection: the oracle app registers this with
+    /// `on_cleanup` in every `Scroll` it builds, so it runs when that
+    /// window closes. A panicking hook models a core cleanup bug, which
+    /// must fail the case and must not leak mounts silently.
+    pub cleanup_fault: Option<fn()>,
 }
 
 /// One mount: a reactive scope created *before* the UI is built, and the UI
@@ -573,27 +587,36 @@ impl Mounts {
         self.0[index].ui.as_mut().expect("mounted")
     }
 
-    fn close_last(&mut self) {
-        if let Some(mount) = self.0.pop() {
-            tear_down(mount);
+    fn close_last(&mut self) -> Result<(), String> {
+        match self.0.pop() {
+            Some(mount) => tear_down(mount),
+            None => Ok(()),
         }
     }
 
-    fn close_all(&mut self) {
+    /// Tear down every mount, even after one fails; returns the first
+    /// failure.
+    fn close_all(&mut self) -> Result<(), String> {
+        let mut first = Ok(());
         while !self.0.is_empty() {
-            self.close_last();
+            let result = self.close_last();
+            if first.is_ok() {
+                first = result;
+            }
         }
+        first
     }
 }
 
 /// Close every open window, then dispose the mount's scope, which frees
-/// whatever closing did not (everything, if construction panicked). A case
-/// that panicked may have left the UI in a state the contract checks
-/// reject; that does not matter here, so a panic while tearing down is
-/// swallowed.
-fn tear_down(mount: Mount) {
+/// whatever closing did not (everything, if construction panicked). Both
+/// always run; a panic in either is caught and returned, and [`check_case`]
+/// decides whether it fails the case.
+fn tear_down(mount: Mount) -> Result<(), String> {
+    let mut result = Ok(());
     if let Some(mut ui) = mount.ui {
-        let _ = catch_unwind(AssertUnwindSafe(|| {
+        // Dropping the UI runs core cleanup too, so it happens in here.
+        result = catch_unwind(AssertUnwindSafe(move || {
             let mut open: Vec<WindowId> = ui
                 .windows
                 .iter()
@@ -604,9 +627,13 @@ fn tear_down(mount: Mount) {
             for window in open {
                 ui.request_close(window);
             }
-        }));
+            drop(ui);
+        }))
+        .map_err(|payload| format!("closing a window panicked: {}", panic_message(payload)));
     }
-    let _ = catch_unwind(AssertUnwindSafe(|| dispose_scope(mount.scope)));
+    let disposed = catch_unwind(AssertUnwindSafe(|| dispose_scope(mount.scope)))
+        .map_err(|payload| format!("disposing a mount panicked: {}", panic_message(payload)));
+    result.and(disposed)
 }
 
 fn panic_message(payload: Box<dyn std::any::Any + Send>) -> String {
@@ -622,14 +649,44 @@ fn panic_message(payload: Box<dyn std::any::Any + Send>) -> String {
 /// every frame must be equal. A contract violation (a panic inside
 /// `HeadlessUi`) is reported as a failure like any other. Every mount is
 /// torn down before this returns, whatever the outcome.
+///
+/// Teardown is part of the case. If the trees matched, a panic while
+/// tearing down fails the case, and so does any oracle mount the case
+/// leaves live on this thread. If the case had already failed, that
+/// failure is reported: a contract violation can leave a UI that its own
+/// teardown rejects.
 pub fn check_case(initial: &Model, changes: &[Change], options: CaseOptions) -> Result<(), String> {
+    let live_before = live_mounts();
+    let previous_fault = CLEANUP_FAULT.with(|f| f.replace(options.cleanup_fault));
     let mut mounts = Mounts::default();
     let outcome = catch_unwind(AssertUnwindSafe(|| {
         compare_steps(&mut mounts, initial, changes, options)
     }))
     .unwrap_or_else(|payload| Err(panic_message(payload)));
-    mounts.close_all();
-    outcome
+    let teardown = mounts.close_all();
+    CLEANUP_FAULT.with(|f| f.set(previous_fault));
+    outcome?;
+    match teardown_problems(teardown, live_before) {
+        None => Ok(()),
+        Some(problems) => Err(format!("the trees matched, but {problems}")),
+    }
+}
+
+/// What went wrong in a teardown: its error, and any oracle mounts on this
+/// thread beyond the `live_before` there were when the torn-down mounts were
+/// made. `None` if nothing did.
+fn teardown_problems(teardown: Result<(), String>, live_before: usize) -> Option<String> {
+    let mut problems = Vec::new();
+    if let Err(error) = teardown {
+        problems.push(format!("tearing down failed: {error}"));
+    }
+    let leaked = live_mounts().saturating_sub(live_before);
+    if leaked > 0 {
+        problems.push(format!(
+            "{leaked} oracle mount(s) are still live after teardown"
+        ));
+    }
+    (!problems.is_empty()).then(|| problems.join("; "))
 }
 
 fn compare_steps(
@@ -652,13 +709,20 @@ fn compare_steps(
         if let Some(perturb) = options.perturb {
             perturb(mounts.ui_mut(incremental), &before);
         }
+        let live_before_fresh = live_mounts();
         let fresh = mounts.mount(&model);
         let difference = compare(mounts.ui(incremental), mounts.ui(fresh));
-        mounts.close_last();
+        let closed = mounts.close_last();
         if let Some(difference) = difference {
             return Err(format!(
                 "after change {index} ({change:?}) the incremental tree differs from a fresh \
                  mount{difference}"
+            ));
+        }
+        if let Some(problems) = teardown_problems(closed, live_before_fresh) {
+            return Err(format!(
+                "after change {index} ({change:?}) the trees matched, but for the fresh mount \
+                 {problems}"
             ));
         }
     }
@@ -806,6 +870,8 @@ pub struct OracleConfig {
     pub max_changes: usize,
     /// Fault injection, for testing the oracle itself.
     pub perturb: Option<Perturb>,
+    /// See [`CaseOptions::cleanup_fault`].
+    pub cleanup_fault: Option<fn()>,
 }
 
 /// What a passing run saw.
@@ -831,6 +897,7 @@ impl OracleConfig {
             seed: parse("ALUMINIUM_ORACLE_SEED").unwrap_or(DEFAULT_SEED),
             max_changes: 6,
             perturb: None,
+            cleanup_fault: None,
         }
     }
 }
@@ -889,10 +956,21 @@ pub fn run(config: OracleConfig) -> Result<Outcome, String> {
     );
     let options = CaseOptions {
         perturb: config.perturb,
+        cleanup_fault: config.cleanup_fault,
     };
     runner
         .run(&strategy, |(initial, changes)| {
-            isolated(|| check_case(&initial, &changes, options)).map_err(TestCaseError::fail)
+            isolated(|| {
+                let result = check_case(&initial, &changes, options);
+                // The case thread exits next; nothing may outlive it.
+                match live_mounts() {
+                    0 => result,
+                    live => result.and(Err(format!(
+                        "{live} oracle mount(s) still live on the case thread"
+                    ))),
+                }
+            })
+            .map_err(TestCaseError::fail)
         })
         .map(|()| Outcome {
             cases: config.cases,

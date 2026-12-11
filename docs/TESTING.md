@@ -183,6 +183,11 @@ torn down when the case ends: on success, on failure and on every
 shrinking attempt. Each mount is registered for teardown in its own
 reactive scope before it is built, so even a mount whose construction
 panics leaves nothing behind (`oracle::live_mounts()` stays at zero).
+Teardown is part of the case. If the trees matched, a panic while tearing
+down, or an oracle mount left live, fails the case, and `oracle::run`
+requires zero live mounts on the case thread before it exits.
+`CaseOptions::cleanup_fault` (test only) injects a panicking cleanup into
+every `Scroll` the oracle app builds, to keep this under test.
 
 | Variable | Default | Meaning |
 |---|---|---|
