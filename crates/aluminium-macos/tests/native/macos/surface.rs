@@ -49,6 +49,10 @@ pub const TESTS: &[(&str, fn())] = &[
         a_material_change_waits_for_a_composition_in_a_text_area,
     ),
     (
+        "surface::a_material_change_keeps_a_focused_child_surface_focused",
+        a_material_change_keeps_a_focused_child_surface_focused,
+    ),
+    (
         "surface::a_plain_surface_is_not_a_button",
         a_plain_surface_is_not_a_button,
     ),
@@ -429,6 +433,62 @@ fn a_material_change_waits_for_a_composition_in_a_text_input() {
 
 fn a_material_change_waits_for_a_composition_in_a_text_area() {
     material_change_waits_for_a_composition(WidgetKind::TextArea);
+}
+
+/// A clickable surface inside another has keyboard focus when the outer
+/// surface's material changes, moving it into the effect view. It keeps
+/// focus, so Space still presses it.
+fn a_material_change_keeps_a_focused_child_surface_focused() {
+    let mut driver = driver(App::new().window(Window::new("Material", || {
+        let clicks = signal(0);
+        Column::new()
+            .padding(16.0)
+            .child(
+                Surface::new().padding(8.0).child(
+                    Surface::new()
+                        .on_click(move || clicks.set(clicks.get() + 1))
+                        .child(Text::new("Press me")),
+                ),
+            )
+            .child(Text::dynamic(move || format!("Clicks: {}", clicks.get())))
+            .into()
+    })));
+    let window = make_key(&mut driver, WindowId(1));
+    let surfaces: Vec<_> = driver
+        .widget_ids()
+        .into_iter()
+        .filter(|&id| {
+            driver
+                .snapshot(id)
+                .is_some_and(|s| s.kind == WidgetKind::Surface)
+        })
+        .collect();
+    let (inner, outer): (Vec<_>, Vec<_>) = surfaces
+        .into_iter()
+        .partition(|&id| driver.view(id).is_some_and(|v| v.acceptsFirstResponder()));
+    let (inner, outer) = (inner[0], outer[0]);
+    let inner_view = driver.view(inner).expect("inner surface view");
+    assert!(
+        window.makeFirstResponder(Some(&inner_view)),
+        "the surface takes focus"
+    );
+
+    driver.apply(vec![Mutation::SetProp {
+        id: outer,
+        prop: Prop::Material(Some(Material::Popover)),
+    }]);
+    driver.pump(SETTLE);
+    let focused = window.firstResponder().expect("a first responder");
+    assert!(
+        std::ptr::eq(
+            Retained::as_ptr(&focused).cast::<u8>(),
+            Retained::as_ptr(&inner_view).cast::<u8>()
+        ),
+        "the inner surface kept focus"
+    );
+    window.sendEvent(&key(&window, " ", 49));
+    driver.pump(SETTLE);
+    find_text(&driver, "Clicks: 1");
 }
 
 /// Without a click handler a surface is a plain container: no button role,

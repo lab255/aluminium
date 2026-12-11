@@ -534,28 +534,32 @@ fn collect_texts(view: &NSView, texts: &mut Vec<String>) {
     }
 }
 
-/// An edit in progress in a view about to leave its window: the view that
-/// was editing (a field, whose field editor was first responder, or a text
-/// view) and the selection.
+/// Keyboard focus in a view about to leave its window: the focused view
+/// (a field, whose field editor was first responder; a text view; or any
+/// other view, such as a clickable surface) and, when editing text, the
+/// selection.
 struct Editing {
     window: Retained<NSWindow>,
     view: Retained<NSView>,
-    selection: NSRange,
+    selection: Option<NSRange>,
 }
 
 impl Editing {
-    /// The edit in progress under `container`, if there is one.
+    /// The focus under `container`, if it is there.
     fn inside(container: &NSView) -> Option<Self> {
         let window = container.window()?;
-        let text = window.firstResponder()?.downcast::<NSTextView>().ok()?;
-        let view = focused_view(&text)?;
+        let responder = window.firstResponder()?;
+        let (view, selection) = match responder.downcast::<NSTextView>() {
+            Ok(text) => (focused_view(&text)?, Some(text.selectedRange())),
+            Err(responder) => (responder.downcast::<NSView>().ok()?, None),
+        };
         if !view.isDescendantOf(container) {
             return None;
         }
         Some(Self {
             window,
             view,
-            selection: text.selectedRange(),
+            selection,
         })
     }
 
@@ -565,6 +569,9 @@ impl Editing {
         if !self.window.makeFirstResponder(Some(&self.view)) {
             return;
         }
+        let Some(selection) = self.selection else {
+            return;
+        };
         let editor = match self.view.downcast_ref::<NSControl>() {
             Some(control) => control
                 .currentEditor()
@@ -573,8 +580,8 @@ impl Editing {
         };
         if let Some(editor) = editor {
             let length = editor.string().length();
-            if self.selection.location + self.selection.length <= length {
-                editor.setSelectedRange(self.selection);
+            if selection.location + selection.length <= length {
+                editor.setSelectedRange(selection);
             }
         }
     }
