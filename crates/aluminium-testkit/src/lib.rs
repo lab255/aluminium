@@ -14,7 +14,9 @@
 //! * [`examples`]: every Rust example compiled in, with a scenario for each
 //!   ([`examples::scenario`]).
 //! * [`oracle`]: the reconciler property test.
+//! * [`a11y`]: the normalized accessibility-tree format and its comparison.
 
+pub mod a11y;
 pub mod driver;
 pub mod examples;
 pub mod golden;
