@@ -293,7 +293,7 @@ enum InputKind {
 /// become at most one `TextChanged`.
 struct InputCall {
     depth: u32,
-    view: *const AluTextView,
+    view: *const (),
     kind: InputKind,
     was_composing: bool,
     /// The widget the view edits, found when the call began: ending the
@@ -320,13 +320,80 @@ pub(super) fn defer_edit(id: WidgetId) -> bool {
     })
 }
 
-/// Whether an input-method call on widget `id` is in progress; it settles
-/// any composition itself when it returns.
+/// Whether an input-method call on widget `id` is in progress. It settles
+/// any composition itself when it returns, and a programmatic `Text` for
+/// the widget waits for it: written mid-call, it would land between the
+/// steps of an edit (`unmarkText` empties the marked text, then inserts
+/// it), splicing the two.
 pub(super) fn in_input_call(id: WidgetId) -> bool {
     CALL.with(|call| {
         call.borrow()
             .as_ref()
             .is_some_and(|call| call.widget == Some(id))
+    })
+}
+
+/// How [`enter_call`] entered an input-method call. Dropping it leaves
+/// the call, also when a panic unwinds through it, so the depth can never
+/// stay raised.
+enum CallScope {
+    /// Inside a call already in progress on the same view.
+    Nested(NestedGuard),
+    /// The outermost call; [`OuterGuard::finish`] returns its record.
+    Outer(OuterGuard),
+}
+
+struct NestedGuard;
+
+impl Drop for NestedGuard {
+    fn drop(&mut self) {
+        CALL.with(|call| {
+            if let Some(call) = call.borrow_mut().as_mut() {
+                call.depth -= 1;
+            }
+        });
+    }
+}
+
+struct OuterGuard {
+    /// The record of a call on another view that this one runs inside
+    /// (only app code can nest those), restored on leaving.
+    enclosing: Option<Option<InputCall>>,
+}
+
+impl OuterGuard {
+    /// Leave the call, returning its record.
+    fn finish(mut self) -> Option<InputCall> {
+        let enclosing = self.enclosing.take().flatten();
+        CALL.with(|call| std::mem::replace(&mut *call.borrow_mut(), enclosing))
+    }
+}
+
+impl Drop for OuterGuard {
+    fn drop(&mut self) {
+        if let Some(enclosing) = self.enclosing.take() {
+            CALL.with(|call| *call.borrow_mut() = enclosing);
+        }
+    }
+}
+
+/// Enter an input-method call on `view`: one level deeper when a call on
+/// it is in progress, or a new outermost call recorded by `outer`.
+fn enter_call(view: *const (), outer: impl FnOnce() -> InputCall) -> CallScope {
+    let nested = CALL.with(|call| match call.borrow_mut().as_mut() {
+        Some(call) if call.view == view => {
+            call.depth += 1;
+            true
+        }
+        _ => false,
+    });
+    if nested {
+        return CallScope::Nested(NestedGuard);
+    }
+    let record = outer();
+    let enclosing = CALL.with(|call| call.borrow_mut().replace(record));
+    CallScope::Outer(OuterGuard {
+        enclosing: Some(enclosing),
     })
 }
 
@@ -398,47 +465,33 @@ impl AluTextView {
     /// commit) and reports the edit, once.
     fn input_call(&self, kind: InputKind, f: impl FnOnce()) {
         let me: *const Self = self;
-        let nested = CALL.with(|call| match call.borrow_mut().as_mut() {
-            Some(call) if call.view == me => {
-                call.depth += 1;
-                true
-            }
-            _ => false,
-        });
-        if nested {
-            f();
-            CALL.with(|call| {
-                if let Some(call) = call.borrow_mut().as_mut() {
-                    call.depth -= 1;
-                }
-            });
-            return;
-        }
-        let outer = InputCall {
+        let scope = enter_call(me.cast(), || InputCall {
             depth: 1,
-            view: me,
+            view: me.cast(),
             kind,
             was_composing: self.hasMarkedText(),
             widget: self.widget(),
             edited: false,
-        };
-        // A call on another view (another window's editor) runs inside
-        // this one only through app code; keep its record apart.
-        let enclosing = CALL.with(|call| call.borrow_mut().replace(outer));
+        });
         f();
-        let Some(call) = CALL.with(|call| std::mem::replace(&mut *call.borrow_mut(), enclosing))
-        else {
+        let CallScope::Outer(guard) = scope else {
+            return;
+        };
+        let Some(call) = guard.finish() else {
             return;
         };
         let (Some(id), Some(shared)) = (call.widget, self.ivars().shared.upgrade()) else {
             return;
         };
         let ended = call.was_composing && !self.hasMarkedText();
-        let how = ended.then_some(match call.kind {
-            InputKind::SetMarked => CompositionEnd::Cancelled,
-            InputKind::Insert | InputKind::Unmark => CompositionEnd::Committed,
-        });
-        shared.input_call_ended(id, how, call.edited);
+        // A `Text` held during the call settles now: a commit (or a plain
+        // edit) wins over it, a cancel applies it. While a composition is
+        // still in progress it waits for that instead.
+        let how = match call.kind {
+            InputKind::SetMarked if ended => CompositionEnd::Cancelled,
+            _ => CompositionEnd::Committed,
+        };
+        shared.input_call_ended(id, how, ended, call.edited);
     }
 
     /// The widget this view edits: itself (a text area) or, for the field
@@ -459,16 +512,18 @@ impl AluTextView {
 }
 
 impl Shared {
-    /// An input-method call on text widget `id` returned. When it ended a
-    /// composition (`how`), settle a `Text` held during it (see
-    /// [`settle_composition`]) and apply what waited for it. Report the
-    /// edit once: not at all when the held write was applied (the core
-    /// wrote that text), otherwise when the call edited the text or a
-    /// commit dropped a held write.
+    /// An input-method call on text widget `id` returned: settle a `Text`
+    /// held during the call or the composition it ended (see
+    /// [`settle_composition`]: `how` the call ended it, or `Committed` for a
+    /// plain edit) and, when a composition `ended`, apply what waited for
+    /// it. Report the edit once: not at all when the held write was applied
+    /// (the core wrote that text), otherwise when the call edited the text
+    /// or a commit dropped a held write.
     pub(super) fn input_call_ended(
         self: &Rc<Self>,
         id: WidgetId,
-        how: Option<CompositionEnd>,
+        how: CompositionEnd,
+        ended: bool,
         edited: bool,
     ) {
         let event = {
@@ -481,7 +536,7 @@ impl Shared {
             let Some(entry) = st.widgets.get_mut(&id) else {
                 return;
             };
-            let settled = how.and_then(|how| settle_composition(entry, how));
+            let settled = settle_composition(entry, how);
             let text = match &entry.widget {
                 NativeWidget::TextInput(field) => Some(field.stringValue().to_string()),
                 NativeWidget::TextArea { text, .. } => Some(text.string().to_string()),
@@ -496,7 +551,7 @@ impl Shared {
         if let Some(text) = event {
             self.dispatch(Event::TextChanged { id, text });
         }
-        if how.is_some() {
+        if ended {
             self.apply_pending_materials();
         }
     }
@@ -611,4 +666,74 @@ fn install_centered_secure_text_cell(field: &NSSecureTextField, mtm: MainThreadM
     let cell = CenteredSecureTextFieldCell::new(mtm);
     field.setCell(Some(&cell));
     configure_single_line_field(field);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A stand-in for a text view's address; never dereferenced.
+    fn view(n: usize) -> *const () {
+        std::ptr::without_provenance(n)
+    }
+
+    fn record(n: usize) -> InputCall {
+        InputCall {
+            depth: 1,
+            view: view(n),
+            kind: InputKind::Insert,
+            was_composing: false,
+            widget: Some(WidgetId(7)),
+            edited: false,
+        }
+    }
+
+    fn depth() -> Option<u32> {
+        CALL.with(|call| call.borrow().as_ref().map(|call| call.depth))
+    }
+
+    /// A panic inside a nested or outermost call leaves the call as a
+    /// normal return would: the depth drops back, and the outermost call's
+    /// record goes, so later calls are not taken for nested ones and
+    /// programmatic text is not held forever.
+    #[test]
+    fn a_panic_inside_an_input_call_leaves_it() {
+        let outer = enter_call(view(1), || record(1));
+        assert_eq!(depth(), Some(1));
+        assert!(in_input_call(WidgetId(7)));
+        let caught = std::panic::catch_unwind(|| {
+            let _nested = enter_call(view(1), || unreachable!("nested"));
+            assert_eq!(depth(), Some(2));
+            panic!("injected");
+        });
+        assert!(caught.is_err());
+        assert_eq!(depth(), Some(1), "the nested level was left");
+        drop(outer);
+
+        let caught = std::panic::catch_unwind(|| {
+            let _outer = enter_call(view(1), || record(1));
+            let _nested = enter_call(view(1), || unreachable!("nested"));
+            panic!("injected");
+        });
+        assert!(caught.is_err());
+        assert_eq!(depth(), None, "the outermost call was left");
+        assert!(!in_input_call(WidgetId(7)));
+    }
+
+    /// A call on another view inside one in progress keeps its own record,
+    /// and leaving it restores the enclosing call's.
+    #[test]
+    fn a_call_on_another_view_restores_the_enclosing_one() {
+        let outer = enter_call(view(1), || record(1));
+        let CallScope::Outer(inner) = enter_call(view(2), || record(2)) else {
+            panic!("a call on another view is outermost");
+        };
+        assert_eq!(inner.finish().map(|call| call.view as usize), Some(2));
+        assert_eq!(depth(), Some(1));
+        let CallScope::Outer(outer) = outer else {
+            panic!("the first call is outermost");
+        };
+        assert_eq!(outer.finish().map(|call| call.view as usize), Some(1));
+        assert_eq!(depth(), None);
+    }
 }

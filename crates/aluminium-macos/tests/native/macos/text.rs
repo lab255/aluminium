@@ -7,16 +7,39 @@ use aluminium_macos::MacosTestDriver;
 
 use objc2::msg_send;
 use objc2::rc::Retained;
+use std::cell::{Cell, RefCell};
+use std::ptr::NonNull;
+use std::rc::Rc;
+
+use block2::RcBlock;
+use objc2::runtime::{AnyClass, AnyObject, Imp, ProtocolObject, Sel};
+use objc2::sel;
 use objc2::MainThreadMarker;
 use objc2_app_kit::{
     NSApplication, NSControl, NSEvent, NSEventModifierFlags, NSEventType, NSTextView, NSView,
     NSWindow,
 };
-use objc2_foundation::{NSPoint, NSRange, NSString};
+use objc2_foundation::{NSNotification, NSNotificationCenter, NSPoint, NSRange, NSString};
 
 use super::common::{driver, find_text, make_key, only, SETTLE};
 
 pub const TESTS: &[(&str, fn())] = &[
+    (
+        "text::a_write_inside_a_commit_waits_for_it_in_a_text_input",
+        a_write_inside_a_commit_waits_for_it_in_a_text_input,
+    ),
+    (
+        "text::a_write_inside_a_commit_waits_for_it_in_a_text_area",
+        a_write_inside_a_commit_waits_for_it_in_a_text_area,
+    ),
+    (
+        "text::a_write_from_a_text_change_observer_waits_for_the_commit_in_a_text_input",
+        a_write_from_a_text_change_observer_waits_for_the_commit_in_a_text_input,
+    ),
+    (
+        "text::a_write_from_a_text_change_observer_waits_for_the_commit_in_a_text_area",
+        a_write_from_a_text_change_observer_waits_for_the_commit_in_a_text_area,
+    ),
     (
         "text::tab_during_a_composition_commits_it",
         tab_during_a_composition_commits_it,
@@ -670,4 +693,171 @@ fn one_commit_over_a_held_write_is_one_input_event_in_a_text_input() {
 
 fn one_commit_over_a_held_write_is_one_input_event_in_a_text_area() {
     one_input_event_per_commit(WidgetKind::TextArea, true);
+}
+
+/// Where a test injects a model write inside a commit.
+#[derive(Clone, Copy, Debug)]
+enum Inject {
+    /// Right after the `setMarkedText:` that `unmarkText` makes to empty
+    /// the marked text, before it inserts that text again.
+    AfterNestedSetMarkedText,
+    /// From an `NSTextDidChangeNotification` observer on the editor.
+    TextDidChange,
+}
+
+/// A hook run after a text view's `setMarkedText:`.
+type Hook = Box<dyn Fn(&NSTextView)>;
+
+thread_local! {
+    /// Run after each `setMarkedText:` on an `AluminiumTextView` while
+    /// [`after_set_marked_text`] is installed.
+    static AFTER_SET_MARKED: RefCell<Option<Hook>> = const { RefCell::new(None) };
+    static ORIGINAL_SET_MARKED: Cell<Option<Imp>> = const { Cell::new(None) };
+}
+
+type SetMarkedText = unsafe extern "C-unwind" fn(&NSTextView, Sel, &AnyObject, NSRange, NSRange);
+
+unsafe extern "C-unwind" fn set_marked_text_then_hook(
+    this: &NSTextView,
+    cmd: Sel,
+    string: &AnyObject,
+    selected: NSRange,
+    replacement: NSRange,
+) {
+    let original = ORIGINAL_SET_MARKED.get().expect("installed");
+    // SAFETY: `original` is the method's own implementation, which has
+    // this signature.
+    unsafe {
+        let original: SetMarkedText = std::mem::transmute(original);
+        original(this, cmd, string, selected, replacement);
+    }
+    AFTER_SET_MARKED.with(|hook| {
+        if let Some(hook) = hook.borrow().as_ref() {
+            hook(this);
+        }
+    });
+}
+
+/// Run `hook` after every `setMarkedText:selectedRange:replacementRange:`
+/// on the backend's text views (its own override included) until the
+/// returned guard drops.
+fn after_set_marked_text(hook: impl Fn(&NSTextView) + 'static) -> impl Drop {
+    struct Restore(&'static objc2::runtime::Method);
+    impl Drop for Restore {
+        fn drop(&mut self) {
+            AFTER_SET_MARKED.with(|hook| hook.borrow_mut().take());
+            if let Some(original) = ORIGINAL_SET_MARKED.take() {
+                // SAFETY: restores the implementation replaced below.
+                unsafe { self.0.set_implementation(original) };
+            }
+        }
+    }
+    let class = AnyClass::get(c"AluminiumTextView").expect("the backend's text view class");
+    let method = class
+        .instance_method(sel!(setMarkedText:selectedRange:replacementRange:))
+        .expect("the override");
+    AFTER_SET_MARKED.with(|slot| *slot.borrow_mut() = Some(Box::new(hook)));
+    // SAFETY: the replacement has the method's signature and calls the
+    // original implementation first.
+    let original = unsafe {
+        method.set_implementation(std::mem::transmute::<SetMarkedText, Imp>(
+            set_marked_text_then_hook,
+        ))
+    };
+    ORIGINAL_SET_MARKED.set(Some(original));
+    Restore(method)
+}
+
+/// The user composes `ni` at the caret in `ab|cd` and commits it, and the
+/// model is written synchronously from inside the commit (`inject`),
+/// through the app, as a hover does. `unmarkText` empties the marked text
+/// with a nested `setMarkedText:` and then inserts it again; a write
+/// landing in between, or from an observer of the edit, would splice into
+/// it (`SEniRVER`, `SERVERni`, or the commit lost). It waits for the
+/// commit instead, which wins: `abnicd`, in the widget and the model.
+fn write_inside_a_commit(kind: WidgetKind, inject: Inject) {
+    let mut driver = driver(composition_app(kind == WidgetKind::TextArea));
+    let window = make_key(&mut driver, WindowId(1));
+    let input = only_input(&driver, kind);
+    let surface = driver
+        .view(only(&driver, WidgetKind::Surface))
+        .expect("surface view");
+    driver.perform(input, NativeAction::Focus);
+    driver.pump(SETTLE);
+    let editor = editor_of(&driver, input);
+    type_at_end(&mut driver, &editor, "abcd");
+    find_text(&driver, "Value: abcd");
+    editor.setSelectedRange(NSRange::new(2, 0));
+    mark(&mut driver, &editor, "ni");
+
+    let injected = Rc::new(Cell::new(false));
+    let event = key_down(&window, "a", 0);
+    let write = {
+        let injected = injected.clone();
+        move || {
+            if !injected.replace(true) {
+                // SAFETY: a surface view handles `mouseEntered:`; the
+                // event is not read.
+                let _: () = unsafe { msg_send![&*surface, mouseEntered: &*event] };
+            }
+        }
+    };
+    let center = NSNotificationCenter::defaultCenter();
+    let mut token = None;
+    let mut hook = None;
+    match inject {
+        Inject::AfterNestedSetMarkedText => {
+            hook = Some(after_set_marked_text(move |view| {
+                if !has_marked_text(view) {
+                    write();
+                }
+            }));
+        }
+        Inject::TextDidChange => {
+            let block = RcBlock::new(move |_: NonNull<NSNotification>| write());
+            // SAFETY: the block takes the notification, as the method
+            // requires; the observer is removed below.
+            token = Some(unsafe {
+                center.addObserverForName_object_queue_usingBlock(
+                    Some(&NSString::from_str("NSTextDidChangeNotification")),
+                    Some(&editor),
+                    None,
+                    &block,
+                )
+            });
+        }
+    }
+    // SAFETY: as in `compose`.
+    unsafe {
+        let _: () = msg_send![&*editor, unmarkText];
+    }
+    if let Some(token) = token {
+        // SAFETY: `token` is the observer `addObserverForName…` returned.
+        unsafe { center.removeObserver(ProtocolObject::as_ref(&*token)) };
+    }
+    drop(hook);
+    driver.pump(SETTLE);
+    assert!(injected.get(), "{inject:?}: the write was injected");
+    assert_eq!(
+        text_of(&driver, input),
+        "abnicd",
+        "{kind:?}, {inject:?}: the write did not splice into the commit"
+    );
+    find_text(&driver, "Value: abnicd");
+}
+
+fn a_write_inside_a_commit_waits_for_it_in_a_text_input() {
+    write_inside_a_commit(WidgetKind::TextInput, Inject::AfterNestedSetMarkedText);
+}
+
+fn a_write_inside_a_commit_waits_for_it_in_a_text_area() {
+    write_inside_a_commit(WidgetKind::TextArea, Inject::AfterNestedSetMarkedText);
+}
+
+fn a_write_from_a_text_change_observer_waits_for_the_commit_in_a_text_input() {
+    write_inside_a_commit(WidgetKind::TextInput, Inject::TextDidChange);
+}
+
+fn a_write_from_a_text_change_observer_waits_for_the_commit_in_a_text_area() {
+    write_inside_a_commit(WidgetKind::TextArea, Inject::TextDidChange);
 }

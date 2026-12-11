@@ -377,7 +377,16 @@ impl Shared {
                 let entry = self.state.borrow_mut().widgets.remove(&id);
                 match entry {
                     Some(mut entry) => {
-                        apply_prop(&mut entry, prop);
+                        match prop {
+                            // Hold it while the user's edit is mid-call
+                            // (see `text::in_input_call`).
+                            aluminium_core::protocol::Prop::Text(text)
+                                if super::text::in_input_call(id) =>
+                            {
+                                entry.deferred_text = Some(text);
+                            }
+                            prop => apply_prop(&mut entry, prop),
+                        }
                         self.state.borrow_mut().widgets.insert(id, entry);
                     }
                     None => violation(format_args!("SetProp for unknown widget {id}")),
