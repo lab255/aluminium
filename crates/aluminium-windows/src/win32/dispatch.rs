@@ -71,7 +71,8 @@ pub(super) fn pump(shared: &Rc<Shared>) {
     if shared.dispatching.get() {
         return;
     }
-    let _dispatching = Dispatching::enter(shared);
+    // SABOTAGE (38ef683 behaviour): no restore on unwind.
+    shared.dispatching.set(true);
     while !shared.quit.get() {
         let next = shared.pending.borrow_mut().pop_front();
         let batch = match next {
@@ -103,6 +104,7 @@ pub(super) fn pump(shared: &Rc<Shared>) {
         shared.pending.borrow_mut().clear();
         shared.pending_scale.borrow_mut().clear();
     }
+    shared.dispatching.set(false);
 }
 
 /// Top-level window style. `WS_CLIPCHILDREN` keeps the window's own

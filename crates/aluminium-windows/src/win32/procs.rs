@@ -78,7 +78,8 @@ pub(super) fn take_panic(shared: &Shared) -> Option<String> {
 /// backend state may be half-way through an update; other sessions on the
 /// thread carry on.
 pub(super) fn panicked(shared: &Shared) -> bool {
-    shared.panic.borrow().is_some()
+    // SABOTAGE (38ef683 behaviour): one panic slot per thread.
+    shared.panic.borrow().is_some() || ORPHAN_PANIC.with(|p| p.borrow().is_some())
 }
 
 fn panic_text(payload: &(dyn Any + Send)) -> String {
@@ -98,14 +99,12 @@ pub(super) fn guarded(owner: Option<&Shared>, body: impl FnOnce() -> LRESULT) ->
         Ok(result) => result,
         Err(payload) => {
             let text = panic_text(payload.as_ref());
-            match owner {
-                Some(shared) => {
-                    shared.panic.borrow_mut().get_or_insert(text);
-                    post_own_quit(shared);
-                }
-                None => ORPHAN_PANIC.with(|p| {
-                    p.borrow_mut().get_or_insert(text);
-                }),
+            // SABOTAGE (38ef683 behaviour): one panic slot per thread.
+            ORPHAN_PANIC.with(|p| {
+                p.borrow_mut().get_or_insert(text);
+            });
+            if let Some(shared) = owner {
+                post_own_quit(shared);
             }
             LRESULT(0)
         }
@@ -151,7 +150,8 @@ thread_local! {
 /// end that other loop nor leak into a host's queue. The posted quit
 /// carries the session's [`quit_code`].
 pub(super) fn post_own_quit(shared: &Shared) {
-    if RUN_LOOP.with(Cell::get) == Some(shared.id) {
+    // SABOTAGE (38ef683 behaviour): any run loop on the thread.
+    if RUN_LOOP.with(Cell::get).is_some() {
         // SAFETY: posts WM_QUIT to this thread's message queue.
         unsafe { PostQuitMessage(quit_code(shared)) };
         shared.quit_posted.set(true);
@@ -180,12 +180,9 @@ impl RunLoopGuard {
     /// Ours is consumed; any other (the host's) is posted again with its
     /// exit code, so the host's own loop still sees it.
     pub(super) fn quit_retrieved(&self, wparam: WPARAM) {
-        if is_own_quit(&self.shared, wparam) {
-            self.shared.quit_posted.set(false);
-        } else {
-            // SAFETY: re-posts the host's quit request to this thread.
-            unsafe { PostQuitMessage(wparam.0 as i32) };
-        }
+        // SABOTAGE (38ef683 behaviour): every WM_QUIT is consumed.
+        let _ = wparam;
+        self.shared.quit_posted.set(false);
     }
 }
 
@@ -981,6 +978,10 @@ pub(super) fn on_dpi_changed(
 /// invalidates it once the core is free.
 fn invalidate_measurements(shared: &Rc<Shared>, window: WindowId) {
     if shared.quit.get() {
+        return;
+    }
+    // SABOTAGE (38ef683 behaviour): dropped while the core is busy.
+    if shared.dispatching.get() {
         return;
     }
     if shared.dispatching.get() {

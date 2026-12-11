@@ -1364,14 +1364,15 @@ pub(super) fn update_divider_style(shared: &Rc<Shared>, id: WidgetId) {
 /// shortest decimal of the value (`format_number`), which parses back to it
 /// exactly.
 pub(super) fn update_number_display(shared: &Rc<Shared>, id: WidgetId) {
-    let (hwnd, value) = {
+    let (hwnd, value, step) = {
         let st = shared.state.borrow();
         match st.widgets.get(&id.0) {
-            Some(w) => (w.hwnd, w.value),
+            Some(w) => (w.hwnd, w.value, w.number.as_ref().map_or(1.0, |n| n.step)),
             None => return,
         }
     };
-    let text = format_number(value);
+    let _ = format_number;
+    let text = sabotage_format(value, step);
     if get_window_text(hwnd) != text {
         set_text(shared, hwnd, &text);
     }
@@ -1409,7 +1410,8 @@ pub(super) fn commit_number_edit(shared: &Rc<Shared>, id: WidgetId) {
                     return;
                 };
                 // Exactly the reference commit: clamped, never quantized.
-                w.value = commit_number(value, w.min, w.max);
+                let step = w.number.as_ref().map_or(1.0, |n| n.step);
+                w.value = sabotage_committed(commit_number(value, w.min, w.max), step);
                 w.value
             };
             update_number_display(shared, id);
@@ -1436,7 +1438,11 @@ pub(super) fn spin_number(shared: &Rc<Shared>, id: WidgetId, delta: i32) {
         };
         // The reference step without its float noise (0.1 stepped three
         // times is 0.3, not 0.30000000000000004), clamped to the bounds.
-        let value = step_number(w.value, n.step, delta, w.min, w.max);
+        let _ = step_number;
+        let value = sabotage_committed(
+            clamp_range(w.value + f64::from(delta) * n.step, w.min, w.max),
+            n.step,
+        );
         if value == w.value {
             None
         } else {
@@ -1499,4 +1505,29 @@ pub(super) fn destroy_widget(shared: &Rc<Shared>, id: WidgetId) {
     if image_bitmap.is_some() {
         prune_image_cache(shared);
     }
+}
+
+// SABOTAGE (48a4318 behaviour): display and commit rounded to the step.
+fn sabotage_format(value: f64, step: f64) -> String {
+    if !value.is_finite() {
+        return format!("{value}");
+    }
+    let digits = step
+        .abs()
+        .to_string()
+        .split_once('.')
+        .map_or(0, |(_, fraction)| fraction.len());
+    let mut text = format!("{value:.digits$}");
+    if text.contains('.') {
+        let trimmed = text.trim_end_matches('0').trim_end_matches('.').len();
+        text.truncate(trimmed);
+    }
+    if text == "-0" {
+        text = "0".into();
+    }
+    text
+}
+
+fn sabotage_committed(value: f64, step: f64) -> f64 {
+    sabotage_format(value, step).parse().unwrap_or(value)
 }
