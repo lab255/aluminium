@@ -225,11 +225,20 @@ these specifics:
   `async`:
 
   ```ts
-  Button('Save').onClick(async () => {
-    status.set('saving…');
-    await new Promise((resolve) => setTimeout(resolve, 500));
-    status.set('saved');
-  });
+  import { signal, Column, Text, Button, run } from 'aluminium';
+
+  const status = signal('idle');
+
+  run({ title: 'Save' }, () =>
+    Column(
+      Text(() => status.get()),
+      Button('Save').onClick(async () => {
+        status.set('saving…');
+        await new Promise<void>((resolve) => setTimeout(resolve, 500));
+        status.set('saved');
+      }),
+    ),
+  );
   ```
 * A timer's lifetime follows `setTimeout`/`clearTimeout`, not reactive
   scopes: one created inside a `Dyn` builder keeps running across rebuilds
@@ -321,7 +330,7 @@ pins the TypeScript compiler and runs the checks:
 ```sh
 cd packages/aluminium-ts
 npm ci                  # once
-npm run typecheck       # tsc on examples/ and on test/types.test.ts
+npm run typecheck       # tsc on examples/, test/types.test.ts and the doc programs
 npm test                # JS reactive runtime unit tests on Node
 npm run test:bun        # ... and on Bun
 ```
@@ -330,6 +339,10 @@ npm run test:bun        # ... and on Bun
 with the methods its widget honours, and each `// @ts-expect-error` line
 there (`Button('x').placeholder('y')`, `TextInput().bind(numberSignal)`, …)
 must fail to compile, so a declaration that loosens fails the check.
+`test/doc-snippets.mjs` compiles every ` ```ts ` block in this document and
+the package README that starts with an `import`, so complete examples here
+must stay valid programs; keep signature listings and fragments
+import-free.
 
 ## Headless mode
 

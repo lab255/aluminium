@@ -14,7 +14,7 @@
     "reactive.d.ts"
   ],
   "scripts": {
-    "typecheck": "tsc -p ../../examples/tsconfig.json && tsc -p test/tsconfig.json",
+    "typecheck": "tsc -p ../../examples/tsconfig.json && tsc -p test/tsconfig.json && node test/doc-snippets.mjs",
     "test": "node test/reactive.test.mjs",
     "test:node": "node test/reactive.test.mjs",
     "test:bun": "bun test/reactive.test.mjs"

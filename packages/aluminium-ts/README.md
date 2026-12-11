@@ -36,7 +36,7 @@ module in `tsconfig.json` and include the globals:
 
 ```sh
 npm ci
-npm run typecheck   # tsc on ../../examples and test/types.test.ts
+npm run typecheck   # tsc on ../../examples, test/types.test.ts and doc programs
 npm test            # reactive runtime unit tests on Node
 npm run test:bun    # ... and on Bun
 ```
