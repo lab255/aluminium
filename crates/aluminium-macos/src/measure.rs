@@ -171,7 +171,9 @@ impl MacTextMeasurer {
             return width;
         }
         let attrs = self.attrs(style);
-        let width = unbreakable_runs(text)
+        // Each distinct run once: text repeats its words.
+        let runs: std::collections::HashSet<String> = unbreakable_runs(text).into_iter().collect();
+        let width = runs
             .iter()
             .map(|run| bounding_size(run, &attrs, None).width)
             .fold(0.0f32, f32::max);
@@ -266,16 +268,36 @@ fn unbreakable_runs(text: &str) -> Vec<String> {
     let ns = NSString::from_str(text);
     let attributed = NSAttributedString::initWithString(NSAttributedString::alloc(), &ns);
     let length = ns.length();
-    let whole = NSRange::new(0, length);
     // Walk the break opportunities from the end: each answer is where a
-    // line would start if the character before `end` did not fit.
+    // line would start if the character before `end` did not fit. The
+    // text system analyses the range it is given from its start, so each
+    // search looks only at a window before `end`, keeping the walk linear.
+    // A break near the window's start may lack context (a Thai word cut in
+    // half), so it only counts past a margin, or at the very start of the
+    // text; otherwise the window doubles, which only long unbreakable runs
+    // need.
+    const WINDOW: usize = 64;
+    const MARGIN: usize = 24;
     let mut starts = Vec::new();
     let mut end = length;
     while end > 0 {
-        let start = attributed.lineBreakBeforeIndex_withinRange(end, whole);
-        if start == NSNotFound as usize || start == 0 || start >= end {
+        let mut window = WINDOW;
+        let start = loop {
+            let from = end.saturating_sub(window);
+            let found =
+                attributed.lineBreakBeforeIndex_withinRange(end, NSRange::new(from, end - from));
+            let valid = found != NSNotFound as usize && found > from && found < end;
+            if valid && (from == 0 || found >= from + MARGIN) {
+                break Some(found);
+            }
+            if from == 0 {
+                break None;
+            }
+            window *= 2;
+        };
+        let Some(start) = start else {
             break;
-        }
+        };
         starts.push(start);
         end = start;
     }
@@ -505,6 +527,98 @@ mod tests {
         ];
         for (text, expected) in cases {
             assert_eq!(unbreakable_runs(text), expected, "{text:?}");
+        }
+    }
+
+    /// The cold longest-run floor for `words` repetitions of "word ", the
+    /// fastest of three runs, each with a fresh measurer.
+    fn cold_floor_time(words: usize) -> std::time::Duration {
+        let text = "word ".repeat(words);
+        let style = TextStyle::default();
+        (0..3)
+            .map(|_| {
+                let measurer = MacTextMeasurer::new();
+                let start = std::time::Instant::now();
+                let _ = measurer.measure(&text, &style, Some(1.0));
+                start.elapsed()
+            })
+            .min()
+            .expect("three runs")
+    }
+
+    /// Finding the floor is one pass over the text: four times the words
+    /// take about four times as long, not sixteen.
+    #[test]
+    fn the_longest_run_floor_scales_linearly() {
+        let small = cold_floor_time(2048);
+        let large = cold_floor_time(8192);
+        let ratio = large.as_secs_f64() / small.as_secs_f64();
+        println!("2048 words: {small:?}, 8192 words: {large:?}, ratio {ratio:.1}");
+        assert!(
+            ratio < 8.0,
+            "{small:?} for 2048 words but {large:?} for 8192"
+        );
+    }
+
+    /// In a release build, the cold floor for 8192 words stays within a
+    /// frame budget's order of magnitude (it ran 2.4 s when each break was
+    /// searched from the start of the text).
+    #[cfg(not(debug_assertions))]
+    #[test]
+    fn the_cold_floor_for_8192_words_takes_under_50_ms() {
+        let time = cold_floor_time(8192);
+        println!("8192 words: {time:?}");
+        assert!(time.as_millis() < 50, "{time:?}");
+    }
+
+    /// The runs a walk over the whole text finds: each search is given the
+    /// entire text before the break, so it has all the context there is.
+    fn runs_with_full_context(text: &str) -> Vec<String> {
+        let ns = NSString::from_str(text);
+        let attributed = NSAttributedString::initWithString(NSAttributedString::alloc(), &ns);
+        let mut bounds = vec![ns.length()];
+        let mut end = ns.length();
+        while end > 0 {
+            let start = attributed.lineBreakBeforeIndex_withinRange(end, NSRange::new(0, end));
+            if start == NSNotFound as usize || start == 0 || start >= end {
+                break;
+            }
+            bounds.push(start);
+            end = start;
+        }
+        bounds.push(0);
+        bounds.reverse();
+        bounds
+            .windows(2)
+            .map(|pair| {
+                ns.substringWithRange(NSRange::new(pair[0], pair[1] - pair[0]))
+                    .to_string()
+            })
+            .map(|run| {
+                run.trim_end_matches(|c: char| c.is_whitespace() || c == '\u{200b}')
+                    .to_owned()
+            })
+            .filter(|run| !run.is_empty())
+            .collect()
+    }
+
+    /// Searching only a window before each break finds the same runs as
+    /// searching with the whole text, in texts much longer than the window:
+    /// Thai, whose word boundaries need context, Japanese, and a mix with
+    /// a run longer than the window.
+    #[test]
+    fn windowed_runs_match_runs_found_with_the_whole_text() {
+        let long_word = "x".repeat(300);
+        for text in [
+            "ภาษาไทยเป็นภาษาที่ไม่มีการเว้นวรรคระหว่างคำ ".repeat(20),
+            "日本語のテキストは、文字と文字の間で改行できます。".repeat(20),
+            format!("short words {long_word} then ภาษาไทย and 日本語、です。 ").repeat(5),
+        ] {
+            assert_eq!(
+                unbreakable_runs(&text),
+                runs_with_full_context(&text),
+                "{text:?}"
+            );
         }
     }
 }
