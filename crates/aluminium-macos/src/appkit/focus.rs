@@ -115,14 +115,23 @@ impl Shared {
             // linked is in this window's tree now, and a view leaving it
             // is unlinked by AppKit as it deallocates (and relinked here
             // after the batch that removed it).
+            //
+            // The root view is in the cycle, between the last control and
+            // the first: from the window itself (nothing focused) Tab
+            // starts at the first control, and since `setNextKeyView:` also
+            // sets the target's `previousKeyView`, Shift-Tab from the first
+            // control reaches the last (AppKit skips the root, which cannot
+            // become key). Linked from outside the cycle instead, the root
+            // would become the first control's only predecessor, and
+            // Shift-Tab would stop there.
+            let cycle: Vec<&NSView> = std::iter::once(&*root)
+                .chain(order.iter().map(|v| &**v))
+                .collect();
             unsafe {
-                for (i, view) in order.iter().enumerate() {
-                    view.setNextKeyView(Some(&order[(i + 1) % order.len()]));
+                for (i, view) in cycle.iter().enumerate() {
+                    let next = cycle[(i + 1) % cycle.len()];
+                    view.setNextKeyView((next != *view).then_some(next));
                 }
-                // From the window itself (nothing focused), Tab starts at
-                // the first control. No initial first responder is set: a
-                // window opens with nothing focused, as headless does.
-                root.setNextKeyView(order.first().map(|v| &**v));
             }
             // Without an initial first responder AppKit focuses the first
             // key view when the window first becomes key. The root view
@@ -295,8 +304,13 @@ impl Shared {
     /// Apply the batch's last `Focus` request, then report what changed.
     /// Called once a batch is fully applied.
     pub(super) fn finish_focus(self: &Rc<Self>) {
-        let request = self.state.borrow_mut().focus_request.take();
-        if let Some(id) = request.filter(|&id| self.can_focus(id)) {
+        // The batch's requests in order, as headless applies them: one for
+        // a widget that cannot take focus now (disabled, hidden, gone) is
+        // ignored, so the last usable request wins.
+        let requests = std::mem::take(&mut self.state.borrow_mut().focus_requests);
+        let request = requests.last().copied();
+        let usable = requests.into_iter().rev().find(|&id| self.can_focus(id));
+        if let Some(id) = usable {
             let target = {
                 let st = self.state.borrow();
                 st.widgets.get(&id).map(focus_view)

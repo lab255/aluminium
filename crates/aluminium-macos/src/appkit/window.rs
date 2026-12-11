@@ -278,15 +278,29 @@ pub(super) fn apply_window_appearance(
     window.setAppearance(value.as_deref());
 }
 
-/// Light or dark, as AppKit itself decides it for an appearance, rather
-/// than by the spelling of its name. A name can say "Dark" for an
-/// appearance that draws light: one made with `appearanceNamed:` from a
-/// high-contrast dark name, for instance, which AppKit draws as Aqua.
+/// Light or dark, as AppKit draws an appearance: dark exactly when the
+/// label colour resolves light under it. Neither the name nor
+/// `bestMatchFromAppearancesWithNames:` is enough: an appearance made with
+/// `appearanceNamed:` from a high-contrast dark name draws light, yet
+/// matches DarkAqua when the app itself is dark.
 pub(super) fn appearance_from(appearance: &NSAppearance) -> aluminium_core::Appearance {
-    // SAFETY: AppKit's appearance name constants, read on the main thread.
-    let (aqua, dark) = unsafe { (NSAppearanceNameAqua, NSAppearanceNameDarkAqua) };
-    let best = appearance.bestMatchFromAppearancesWithNames(&NSArray::from_slice(&[aqua, dark]));
-    if best.is_some_and(|name| &*name == dark) {
+    let label_brightness = super::color::with_appearance(appearance, || {
+        NSColor::labelColor()
+            .colorUsingColorSpace(&NSColorSpace::sRGBColorSpace())
+            .map(|c| (c.redComponent() + c.greenComponent() + c.blueComponent()) / 3.0)
+    });
+    let dark = match label_brightness {
+        Some(brightness) => brightness > 0.5,
+        None => {
+            // SAFETY: AppKit's appearance name constants, read on the main
+            // thread.
+            let (aqua, dark) = unsafe { (NSAppearanceNameAqua, NSAppearanceNameDarkAqua) };
+            appearance
+                .bestMatchFromAppearancesWithNames(&NSArray::from_slice(&[aqua, dark]))
+                .is_some_and(|name| &*name == dark)
+        }
+    };
+    if dark {
         aluminium_core::Appearance::Dark
     } else {
         aluminium_core::Appearance::Light

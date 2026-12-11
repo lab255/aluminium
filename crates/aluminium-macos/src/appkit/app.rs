@@ -67,11 +67,14 @@ impl Backend for MacosBackend {
             ));
         };
 
+        let measurer = MacTextMeasurer::new();
         let options = LaunchOptions {
             frame_autosave: true,
             platform_metrics: true,
+            answer_file_dialogs: false,
+            layout_measurer: Some(measurer.clone()),
         };
-        let shared = Shared::launch(mtm, core, MacTextMeasurer::new(), options);
+        let shared = Shared::launch(mtm, core, measurer, options);
 
         if shared.state.borrow().quit {
             return Ok(());
@@ -133,6 +136,14 @@ pub(super) struct LaunchOptions {
     /// real controls. Off only for conformance tests, which compare frames
     /// with the headless backend's `DefaultMetrics`.
     pub(super) platform_metrics: bool,
+    /// The test driver answers file panels itself (see
+    /// `State::file_dialog_responses`), from the first batch on: a panel
+    /// the app opens while its windows are built must not block the
+    /// driver's construction.
+    pub(super) answer_file_dialogs: bool,
+    /// A clone of the layout measurer, when it is the AppKit one, so its
+    /// caches can be cleared when the system fonts change.
+    pub(super) layout_measurer: Option<MacTextMeasurer>,
 }
 
 /// What this backend supports beyond the base protocol.
@@ -223,8 +234,8 @@ pub(super) struct State {
     pub(super) focused: Option<WidgetId>,
     /// The key window, or the last of ours that was key.
     pub(super) focus_window: Option<WindowId>,
-    /// The current batch's last `Focus` request, applied after it.
-    pub(super) focus_request: Option<WidgetId>,
+    /// The current batch's `Focus` requests in order, applied after it.
+    pub(super) focus_requests: Vec<WidgetId>,
     /// `sync_focus` is running; a nested call only marks `focus_dirty`.
     pub(super) focus_syncing: bool,
     /// The native focus may have moved since the last sync.
@@ -262,6 +273,10 @@ pub(super) struct Shared {
     /// installed its own (`LaunchOptions::platform_metrics`); cleared when
     /// the system fonts change.
     pub(super) metrics: Option<super::metrics::MetricsCache>,
+    /// Clones of the AppKit text measurers in use (the core's layout
+    /// measurer, when it is one, and the metrics' chrome probe), sharing
+    /// their caches: cleared when the system fonts change.
+    pub(super) text_measurers: Vec<MacTextMeasurer>,
 }
 
 impl Shared {
@@ -280,9 +295,13 @@ impl Shared {
 
         core.set_measurer(measurer);
         core.set_capabilities(capabilities());
+        let mut text_measurers: Vec<MacTextMeasurer> =
+            options.layout_measurer.into_iter().collect();
         let metrics = options.platform_metrics.then(|| {
             let cache = super::metrics::MetricsCache::default();
-            core.set_metrics(super::metrics::MacMetrics::new(mtm, cache.clone()));
+            let probe = MacTextMeasurer::new();
+            text_measurers.push(probe.clone());
+            core.set_metrics(super::metrics::MacMetrics::new(mtm, cache.clone(), probe));
             cache
         });
 
@@ -304,7 +323,7 @@ impl Shared {
                 appearances: HashMap::new(),
                 pending_appearances: HashMap::new(),
                 pending_file_dialogs: Vec::new(),
-                file_dialog_responses: None,
+                file_dialog_responses: options.answer_file_dialogs.then(VecDeque::new),
                 modal_depth: 0,
                 frame_autosave: options.frame_autosave,
                 cascade_from: None,
@@ -312,7 +331,7 @@ impl Shared {
                 key_loop_dirty: false,
                 focused: None,
                 focus_window: None,
-                focus_request: None,
+                focus_requests: Vec::new(),
                 focus_syncing: false,
                 focus_dirty: false,
                 focus_requests_applied: 0,
@@ -323,6 +342,7 @@ impl Shared {
             field_editors: RefCell::new(HashMap::new()),
             materials_held: Cell::new(false),
             metrics,
+            text_measurers,
         });
         let delegate = AluDelegate::new(mtm, Rc::downgrade(&shared));
         shared.state.borrow_mut().delegate = Some(delegate.clone());
@@ -332,7 +352,7 @@ impl Shared {
         app.setDelegate(Some(ProtocolObject::from_ref(&*delegate)));
 
         install_main_menu(mtm, &app, &delegate);
-        if shared.metrics.is_some() {
+        if shared.metrics.is_some() || !shared.text_measurers.is_empty() {
             observe_system_fonts(&delegate);
         }
 
@@ -630,7 +650,7 @@ impl Shared {
             Mutation::Focus { id } => {
                 let mut st = self.state.borrow_mut();
                 if st.widgets.contains_key(&id) {
-                    st.focus_request = Some(id);
+                    st.focus_requests.push(id);
                 } else {
                     drop(st);
                     violation(format_args!("Focus for unknown widget {id}"));

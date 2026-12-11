@@ -30,6 +30,10 @@ pub const TESTS: &[(&str, fn())] = &[
         tab_visits_a_reordered_form_in_document_order,
     ),
     (
+        "order::tab_and_shift_tab_wrap_all_the_way_round",
+        tab_and_shift_tab_wrap_all_the_way_round,
+    ),
+    (
         "order::hidden_hides_the_native_view_and_tab_skips_it",
         hidden_hides_the_native_view_and_tab_skips_it,
     ),
@@ -237,6 +241,63 @@ fn tab_visits_a_reordered_form_in_document_order() {
         back.push(text_of(&driver, focused(&driver).expect("focus")));
     }
     assert_eq!(back, ["b", "c", "z"], "Shift-Tab goes back the same way");
+}
+
+/// Tab and Shift-Tab go all the way round the loop and wrap, in a window
+/// of fields only and through a reordered form.
+fn tab_and_shift_tab_wrap_all_the_way_round() {
+    let fields = App::new().window(Window::new("Fields", || {
+        Column::new()
+            .child(TextInput::new().text(|| "a".into()))
+            .child(TextInput::new().text(|| "b".into()))
+            .child(TextInput::new().text(|| "c".into()))
+            .into()
+    }));
+    let mut first = driver(fields);
+    let driver = &mut first;
+    let window = make_key(driver, WindowId(1));
+    let order = inputs_by_position(driver);
+    assert!(window.makeFirstResponder(Some(&driver.view(order[0]).expect("a"))));
+    driver.pump(SETTLE);
+    let walk = |driver: &mut MacosTestDriver, shift: bool, presses: usize| {
+        (0..presses)
+            .map(|_| {
+                press_tab(driver, &window, shift);
+                text_of(driver, focused(driver).expect("focus"))
+            })
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(
+        walk(driver, true, 4),
+        ["c", "b", "a", "c"],
+        "Shift-Tab wraps"
+    );
+    assert_eq!(walk(driver, false, 4), ["a", "b", "c", "a"], "Tab wraps");
+    drop(first);
+
+    let mut driver = super::common::driver(form());
+    let window = make_key(&mut driver, WindowId(1));
+    driver.perform(find_text(&driver, "Reverse"), NativeAction::Click);
+    driver.pump(SETTLE);
+    let order = inputs_by_position(&driver);
+    assert_eq!(texts(&driver, &order), ["c", "b", "a"]);
+    assert!(window.makeFirstResponder(Some(&driver.view(order[0]).expect("c"))));
+    driver.pump(SETTLE);
+    let walk = |driver: &mut MacosTestDriver, shift: bool, presses: usize| {
+        (0..presses)
+            .map(|_| {
+                press_tab(driver, &window, shift);
+                text_of(driver, focused(driver).expect("focus"))
+            })
+            .collect::<Vec<_>>()
+    };
+    // The buttons are not key views without full keyboard access.
+    assert_eq!(walk(&mut driver, false, 3), ["b", "a", "c"], "Tab wraps");
+    assert_eq!(
+        walk(&mut driver, true, 3),
+        ["a", "b", "c"],
+        "Shift-Tab wraps"
+    );
 }
 
 /// `Hidden` hides the native view, keeping it (and its text); Tab passes

@@ -126,8 +126,8 @@ pub(super) fn apply_prop(entry: &mut WidgetEntry, prop: Prop) {
                 }
                 *selected = (*selected).min(items.len().saturating_sub(1));
                 reflect_radio_selection(buttons, *selected);
-                layout_radio_rows(buttons);
                 super::a11y::refresh_inner(entry);
+                // Sizes the new rows, then lays them out at that size.
                 super::widget::apply_control_size(entry);
             }
             _ => {}

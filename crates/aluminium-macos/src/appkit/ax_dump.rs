@@ -23,6 +23,7 @@ use objc2_app_kit::NSView;
 use objc2_foundation::{NSArray, NSNumber, NSString};
 
 use super::app::Shared;
+use super::surface::SurfaceView;
 use super::widget::NativeWidget;
 
 /// A role and subrole AppKit reports, as the protocol's role name.
@@ -184,12 +185,18 @@ impl Shared {
         let _ = write!(out, "{}{name}", "  ".repeat(depth));
 
         let value = value(element);
-        let label =
-            ns_string_attr(element, sel!(accessibilityLabel)).or_else(|| match name.as_str() {
-                "button" | "checkbox" => ns_string_attr(element, sel!(accessibilityTitle)),
-                "text" => string(value.clone()).filter(|s| !s.is_empty()),
-                _ => None,
-            });
+        let surface = element.downcast_ref::<SurfaceView>();
+        // A surface's own label only: the name AppKit makes up from its
+        // text is a VoiceOver fallback the headless tree does not have.
+        let own_label = match surface {
+            Some(surface) => surface.explicit_label(),
+            None => ns_string_attr(element, sel!(accessibilityLabel)),
+        };
+        let label = own_label.or_else(|| match name.as_str() {
+            "button" | "checkbox" => ns_string_attr(element, sel!(accessibilityTitle)),
+            "text" => string(value.clone()).filter(|s| !s.is_empty()),
+            _ => None,
+        });
         if let Some(label) = label {
             let _ = write!(out, " {label:?}");
         }
@@ -197,8 +204,16 @@ impl Shared {
             let _ = write!(out, " id={identifier:?}");
         }
         match name.as_str() {
-            "text-field" | "text-area" | "secure-text-field" => {
+            "text-field" | "text-area" => {
                 let _ = write!(out, " value={:?}", string(value).unwrap_or_default());
+            }
+            "secure-text-field" => {
+                // AppKit masks a secure field's value with one bullet per
+                // UTF-16 unit; the reference format has one per character.
+                let bullets = self
+                    .secure_length(id)
+                    .unwrap_or_else(|| string(value).map_or(0, |v| v.chars().count()));
+                let _ = write!(out, " value=\"{}\"", "•".repeat(bullets));
             }
             "slider" | "spin-button" => {
                 if let Some(v) = number(&value) {
@@ -238,10 +253,12 @@ impl Shared {
             }
         }
         // AppKit reports a view's tooltip as its help when it has none of
-        // its own; that is the `Tooltip` prop, not `AccessibilityHelp`.
+        // its own; that is the `Tooltip` prop, not `AccessibilityHelp`. An
+        // explicit help is reported even when it reads like the tooltip.
         let tooltip = tooltip(element);
-        if let Some(help) =
-            ns_string_attr(element, sel!(accessibilityHelp)).filter(|h| Some(h) != tooltip.as_ref())
+        let explicit = self.entry_flag(id, |entry| entry.has_a11y_help);
+        if let Some(help) = ns_string_attr(element, sel!(accessibilityHelp))
+            .filter(|h| explicit || Some(h) != tooltip.as_ref())
         {
             let _ = write!(out, " help={help:?}");
         }
@@ -255,21 +272,35 @@ impl Shared {
         if !enabled {
             let _ = write!(out, " disabled");
         }
-        if name == "group" || name == "list-item" {
-            // A focusable surface: assistive apps may focus it.
-            // SAFETY: `accessibilityIsAttributeSettable:` takes an
-            // attribute name and returns BOOL.
-            let settable: bool = unsafe {
-                msg_send![element, accessibilityIsAttributeSettable: &*NSString::from_str("AXFocused")]
-            };
-            if settable {
-                let _ = write!(out, " focusable");
-            }
+        // A focusable surface, whatever its role (a clickable one is a
+        // button). Read from the surface, not from whether AppKit lets
+        // `AXFocused` be set, which depends on the user's keyboard
+        // navigation setting.
+        if surface.is_some_and(SurfaceView::is_focusable) {
+            let _ = write!(out, " focusable");
         }
         if focused {
             let _ = write!(out, " focused");
         }
         out.push('\n');
+    }
+
+    fn entry_flag(
+        &self,
+        id: WidgetId,
+        f: impl FnOnce(&super::widget::WidgetEntry) -> bool,
+    ) -> bool {
+        self.state.borrow().widgets.get(&id).is_some_and(f)
+    }
+
+    /// How many characters a secure input holds.
+    fn secure_length(&self, id: WidgetId) -> Option<usize> {
+        match self.state.borrow().widgets.get(&id).map(|e| &e.widget) {
+            Some(NativeWidget::SecureInput(field)) => {
+                Some(field.stringValue().to_string().chars().count())
+            }
+            _ => None,
+        }
     }
 
     /// Whether a progress bar is indeterminate, which NSAccessibility has no

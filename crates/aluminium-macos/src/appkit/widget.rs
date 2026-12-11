@@ -103,6 +103,10 @@ pub(super) struct WidgetEntry {
     /// then would destroy the composition, so it waits for the composition
     /// to end (see `text::settle_composition`).
     pub(super) deferred_text: Option<String>,
+    /// An `AccessibilityHelp` is set. AppKit reports a view's tooltip as
+    /// its help when it has none, so the AX dump needs to know which help
+    /// is the app's own.
+    pub(super) has_a11y_help: bool,
     /// `Prop::Tooltip`, kept so a radio group's rebuilt rows get it too.
     pub(super) tooltip: Option<String>,
     /// `Prop::AccessibilityHidden`, kept for the same reason.
@@ -246,6 +250,7 @@ impl Shared {
             bold: false,
             family: aluminium_core::FontFamily::System,
             deferred_text: None,
+            has_a11y_help: false,
             tooltip: None,
             a11y_hidden: false,
             key_equivalent: None,
@@ -625,6 +630,8 @@ pub(super) fn apply_control_size(entry: &WidgetEntry) {
             for button in buttons {
                 button.setControlSize(size);
             }
+            // The rows were fitted at their old size.
+            super::choice::layout_radio_rows(buttons);
         }
         NativeWidget::NumberInput { field, stepper, .. } => {
             field.setControlSize(size);

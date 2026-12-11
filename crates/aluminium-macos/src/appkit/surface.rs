@@ -26,10 +26,10 @@ use objc2::{
     define_class, msg_send, sel, AnyThread, DefinedClass, MainThreadMarker, MainThreadOnly, Message,
 };
 use objc2_app_kit::{
-    NSAccessibilityGroupRole, NSApplication, NSAutoresizingMaskOptions, NSBezierPath, NSColor,
-    NSControl, NSEvent, NSTextField, NSTextInputClient, NSTextView, NSTrackingArea,
-    NSTrackingAreaOptions, NSView, NSVisualEffectBlendingMode, NSVisualEffectMaterial,
-    NSVisualEffectState, NSVisualEffectView, NSWindow,
+    NSAccessibility, NSAccessibilityGroupRole, NSApplication, NSAutoresizingMaskOptions,
+    NSBezierPath, NSColor, NSControl, NSEvent, NSScrollView, NSTextField, NSTextInputClient,
+    NSTextView, NSTrackingArea, NSTrackingAreaOptions, NSView, NSVisualEffectBlendingMode,
+    NSVisualEffectMaterial, NSVisualEffectState, NSVisualEffectView, NSWindow,
 };
 use objc2_foundation::{
     ns_string, NSArray, NSClassFromString, NSObjectProtocol, NSRange, NSRect, NSString,
@@ -513,6 +513,22 @@ impl SurfaceView {
         self.ivars().clickable.get()
     }
 
+    /// The label set on the surface (`AccessibilityLabel`), without the
+    /// name `accessibilityLabel` makes up for an unlabelled clickable
+    /// surface from the text inside it.
+    pub(super) fn explicit_label(&self) -> Option<String> {
+        // SAFETY: NSView's `accessibilityLabel` takes no arguments and
+        // returns an NSString or nil; `NSView` is this class's superclass.
+        let own: Option<Retained<NSString>> = unsafe {
+            msg_send![
+                super(self, <NSView as objc2::ClassType>::class()),
+                accessibilityLabel
+            ]
+        };
+        own.map(|label| label.to_string())
+            .filter(|label| !label.is_empty())
+    }
+
     pub(super) fn is_focusable(&self) -> bool {
         self.ivars().focusable.get()
     }
@@ -581,8 +597,28 @@ fn fill(parent: &NSView, child: &NSView) {
 /// The text of the labels under `view`, in subview order.
 fn collect_texts(view: &NSView, texts: &mut Vec<String>) {
     for child in view.subviews().iter() {
+        // What the user cannot see or assistive apps are not told about
+        // is not part of the name: hidden views, a label whose cell (its
+        // element) is out of the tree, and accessibility-hidden surfaces
+        // and scroll views with their content.
+        if child.isHidden() {
+            continue;
+        }
+        if let Some(surface) = child.downcast_ref::<SurfaceView>() {
+            if surface.ivars().a11y_hidden.get() {
+                continue;
+            }
+        }
+        if let Some(scroll) = child.downcast_ref::<NSScrollView>() {
+            if !scroll.isAccessibilityElement() {
+                continue;
+            }
+        }
         if let Some(field) = child.downcast_ref::<NSTextField>() {
-            if !field.isEditable() {
+            let exposed = field
+                .cell()
+                .is_none_or(|cell| cell.isAccessibilityElement());
+            if !field.isEditable() && exposed {
                 let text = field.stringValue().to_string();
                 if !text.is_empty() {
                     texts.push(text);

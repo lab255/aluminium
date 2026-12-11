@@ -20,6 +20,14 @@ use super::common::{driver, find_text, make_key, only, SETTLE};
 
 pub const TESTS: &[(&str, fn())] = &[
     (
+        "focus::snapshots_report_one_focus_and_the_exposed_element",
+        snapshots_report_one_focus_and_the_exposed_element,
+    ),
+    (
+        "focus::a_request_for_a_widget_that_cannot_take_focus_is_ignored",
+        a_request_for_a_widget_that_cannot_take_focus_is_ignored,
+    ),
+    (
         "focus::a_focus_request_focuses_the_widget_and_reports_it",
         a_focus_request_focuses_the_widget_and_reports_it,
     ),
@@ -515,4 +523,98 @@ fn button_roles_are_drawn_natively() {
     let destructive: bool = unsafe { msg_send![&*button("Delete"), hasDestructiveAction] };
     let ok: bool = unsafe { msg_send![&*button("OK"), hasDestructiveAction] };
     assert!(destructive && !ok);
+}
+
+/// `valid.focus()` then `disabled.focus()` in one handler: the second
+/// request cannot be honoured and is ignored, as headless ignores it, so
+/// the valid one wins.
+fn a_request_for_a_widget_that_cannot_take_focus_is_ignored() {
+    let mut driver = driver(App::new().window(Window::new("Focus", || {
+        let valid = aluminium_core::FocusHandle::new();
+        let disabled = aluminium_core::FocusHandle::new();
+        let (v, d) = (valid.clone(), disabled.clone());
+        Column::new()
+            .padding(16.0)
+            .gap(8.0)
+            .child(
+                TextInput::new()
+                    .text(|| "valid".into())
+                    .focus_handle(&valid),
+            )
+            .child(
+                TextInput::new()
+                    .text(|| "disabled".into())
+                    .enabled(false)
+                    .focus_handle(&disabled),
+            )
+            .child(Button::new("Go").on_click(move || {
+                v.focus();
+                d.focus();
+            }))
+            .into()
+    })));
+    make_key(&mut driver, WindowId(1));
+    driver.perform(find_text(&driver, "Go"), NativeAction::Click);
+    driver.pump(SETTLE);
+    assert_eq!(focused(&driver), Some(find_text(&driver, "valid")));
+}
+
+/// Snapshots agree with headless on focus: after focus moves to another
+/// window only that window's widget is focused (AppKit keeps a first
+/// responder in the old one), and a focused radio row makes its group
+/// focused. A text input's role is its exposed element's (the cell's).
+fn snapshots_report_one_focus_and_the_exposed_element() {
+    let there = aluminium_core::FocusHandle::new();
+    let target = there.clone();
+    let mut driver = driver(
+        App::new()
+            .window(Window::new("One", move || {
+                let there = there.clone();
+                Column::new()
+                    .padding(16.0)
+                    .gap(8.0)
+                    .child(TextInput::new().text(|| "here".into()))
+                    .child(RadioGroup::new(["A", "B"]))
+                    .child(Button::new("Move").on_click(move || there.focus()))
+                    .into()
+            }))
+            .window(Window::new("Two", move || {
+                TextInput::new()
+                    .text(|| "there".into())
+                    .focus_handle(&target)
+                    .into()
+            })),
+    );
+    let (here, there) = (find_text(&driver, "here"), find_text(&driver, "there"));
+    assert_eq!(
+        driver.snapshot(here).unwrap().a11y_role.as_deref(),
+        Some("AXTextField")
+    );
+
+    let window = make_key(&mut driver, WindowId(1));
+    let radio = only(&driver, WidgetKind::RadioGroup);
+    let row = driver
+        .view(radio)
+        .unwrap()
+        .subviews()
+        .firstObject()
+        .expect("row");
+    assert!(window.makeFirstResponder(Some(&row)));
+    driver.pump(SETTLE);
+    assert!(
+        driver.snapshot(radio).unwrap().focused,
+        "a focused row focuses its group"
+    );
+
+    driver.perform(here, NativeAction::Focus);
+    driver.pump(SETTLE);
+    assert_eq!(focused(&driver), Some(here));
+    driver.perform(find_text(&driver, "Move"), NativeAction::Click);
+    driver.pump(SETTLE);
+    let focused_now: Vec<WidgetId> = driver
+        .widget_ids()
+        .into_iter()
+        .filter(|&id| driver.snapshot(id).is_some_and(|s| s.focused))
+        .collect();
+    assert_eq!(focused_now, [there], "one focus, in the window it moved to");
 }

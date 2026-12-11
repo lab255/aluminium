@@ -27,12 +27,20 @@ pub const TESTS: &[(&str, fn())] = &[
         key_press_reports_keys_to_a_focusable_surface,
     ),
     (
+        "hooks::space_does_not_click_a_surface_whose_key_handler_moved_focus_away",
+        space_does_not_click_a_surface_whose_key_handler_moved_focus_away,
+    ),
+    (
         "hooks::a_composition_is_committed_over_the_text_before_it",
         a_composition_is_committed_over_the_text_before_it,
     ),
     (
         "hooks::a_cancelled_composition_applies_the_held_write",
         a_cancelled_composition_applies_the_held_write,
+    ),
+    (
+        "hooks::compositions_commit_and_cancel_anywhere_in_the_text",
+        compositions_commit_and_cancel_anywhere_in_the_text,
     ),
     (
         "hooks::a_simulated_scale_is_reported",
@@ -49,6 +57,10 @@ pub const TESTS: &[(&str, fn())] = &[
     (
         "hooks::a_widget_in_a_hidden_surface_reads_as_hidden",
         a_widget_in_a_hidden_surface_reads_as_hidden,
+    ),
+    (
+        "hooks::a_file_panel_opened_while_building_does_not_block_the_driver",
+        a_file_panel_opened_while_building_does_not_block_the_driver,
     ),
     (
         "hooks::presentation_props_are_read_back_from_the_controls",
@@ -215,6 +227,59 @@ fn key_press_reports_keys_to_a_focusable_surface() {
     }
 }
 
+/// A surface's key handler moves focus to an input in another window: the
+/// Space that ran it must not then click the surface, although AppKit
+/// keeps the surface as its old window's first responder.
+fn space_does_not_click_a_surface_whose_key_handler_moved_focus_away() {
+    let elsewhere = aluminium_core::FocusHandle::new();
+    let target = elsewhere.clone();
+    let clicks = signal(0);
+    let mut driver = driver(
+        App::new()
+            .window(Window::new("One", move || {
+                let elsewhere = elsewhere.clone();
+                Column::new()
+                    .padding(16.0)
+                    .gap(8.0)
+                    .child(
+                        Surface::new()
+                            .focusable(true)
+                            .height(60.0)
+                            .on_click(move || clicks.update(|c| *c += 1))
+                            .on_key_down(move |_, _| elsewhere.focus()),
+                    )
+                    .child(Text::dynamic(move || format!("clicks {}", clicks.get())))
+                    .into()
+            }))
+            .window(Window::new("Two", move || {
+                TextInput::new().focus_handle(&target).into()
+            })),
+    );
+    let surface = only(&driver, WidgetKind::Surface);
+    driver
+        .key_press(WindowId(1), Key::Escape, Modifiers::NONE)
+        .unwrap();
+    driver.perform(surface, NativeAction::Focus);
+    driver.pump(SETTLE);
+    assert_eq!(focused(&driver), Some(surface));
+
+    driver
+        .key_press(WindowId(1), Key::Space, Modifiers::NONE)
+        .unwrap();
+    driver.pump(SETTLE);
+    let input = only(&driver, WidgetKind::TextInput);
+    assert!(
+        driver.window(WindowId(2)).unwrap().isKeyWindow(),
+        "focus moved to window 2"
+    );
+    assert!(driver.snapshot(input).unwrap().focused);
+    assert_eq!(
+        label(&driver, "clicks"),
+        "clicks 0",
+        "the surface was not clicked"
+    );
+}
+
 fn ime_app() -> App {
     App::new().window(Window::new("IME", || {
         let text = signal(String::from("draft"));
@@ -274,11 +339,51 @@ fn a_cancelled_composition_applies_the_held_write() {
     );
 }
 
+/// Compositions that replace the text, extend it, sit in the middle or
+/// follow an emoji, each committed and cancelled: a commit leaves the
+/// committed text, a cancel the text from before the composition.
+fn compositions_commit_and_cancel_anywhere_in_the_text() {
+    let cases: &[(&str, &[&str], &str)] = &[
+        ("draft", &["x"], "draft漢"),
+        ("draft", &["dr仮"], "dr仮名"),
+        ("draft", &["draftか", "draftかん"], "draft漢"),
+        ("draft", &["drXaft", "drXYaft"], "drZaft"),
+        ("a🦊b", &["a🦊😀b"], "a🦊😃b"),
+    ];
+    for &(base, composes, committed) in cases {
+        for commit in [true, false] {
+            let mut driver = driver(App::new().window(Window::new("IME", move || {
+                TextInput::new().text(move || base.to_string()).into()
+            })));
+            let input = only(&driver, WidgetKind::TextInput);
+            for text in composes {
+                driver.compose_text(input, text).unwrap();
+                driver.pump(SETTLE);
+                assert_eq!(driver.snapshot(input).unwrap().text.as_deref(), Some(*text));
+            }
+            let expected = if commit {
+                driver.commit_composition(input, committed).unwrap();
+                committed
+            } else {
+                driver.cancel_composition(input).unwrap();
+                base
+            };
+            driver.pump(SETTLE);
+            assert_eq!(
+                driver.snapshot(input).unwrap().text.as_deref(),
+                Some(expected),
+                "{base:?} {composes:?} commit={commit}"
+            );
+        }
+    }
+}
+
 fn a_simulated_scale_is_reported() {
     let mut driver = driver(App::new().window(Window::new("Scale", || Text::new("x").into())));
     driver.simulate_scale(WindowId(1), 1.5).unwrap();
     driver.pump(SETTLE);
     assert_eq!(driver.reported_scale(WindowId(1)), 1.5);
+    assert_eq!(driver.window_scale(WindowId(1)), 1.5);
     assert!(driver.simulate_scale(WindowId(9), 2.0).is_err());
 }
 
@@ -388,9 +493,22 @@ fn presentation_props_are_read_back_from_the_controls() {
                     .truncation(Truncation::End),
             )
             .child(Text::new("Copy me").selectable(true))
+            .child(ProgressBar::new().indeterminate(|| true))
+            .child(ProgressBar::new().value(|| 0.5))
             .into()
     })));
     let id = |text: &str| find_text(&driver, text);
+    let bars: Vec<WidgetId> = driver
+        .widget_ids()
+        .into_iter()
+        .filter(|&id| {
+            driver
+                .snapshot(id)
+                .is_some_and(|s| s.kind == WidgetKind::ProgressBar)
+        })
+        .collect();
+    assert_eq!(driver.indeterminate(bars[0]), Some(true));
+    assert_eq!(driver.indeterminate(bars[1]), Some(false));
     assert_eq!(driver.button_style(id("Plain")), Some(ButtonStyle::Plain));
     assert_eq!(
         driver.button_style(id("Prominent")),
@@ -417,6 +535,7 @@ fn presentation_props_are_read_back_from_the_controls() {
     assert_eq!(driver.line_limit(id("Wrapped")), Some(2));
     assert_eq!(driver.truncation(id("Wrapped")), Some(Truncation::End));
     assert_eq!(driver.truncation(id("Copy me")), Some(Truncation::None));
+    assert_eq!(driver.indeterminate(id("Copy me")), None);
 }
 
 /// The snapshot's `hidden` covers a widget inside a hidden container, as
@@ -441,4 +560,21 @@ fn a_widget_in_a_hidden_surface_reads_as_hidden() {
     driver.perform(find_text(&driver, "Toggle"), NativeAction::Click);
     driver.pump(SETTLE);
     assert!(driver.snapshot(inside).unwrap().hidden);
+}
+
+/// A file panel the app opens while its first window is built runs in the
+/// driver's first batch; with nothing armed yet it is cancelled, so
+/// building the driver does not wait on it.
+fn a_file_panel_opened_while_building_does_not_block_the_driver() {
+    let driver = driver(App::new().window(Window::new("Files", || {
+        let result = signal(String::from("waiting"));
+        open_file_dialog(FileDialogOptions::new("At start"), move |path| {
+            result.set(match path {
+                Some(_) => "picked".to_string(),
+                None => "cancelled".to_string(),
+            })
+        });
+        Text::dynamic(move || format!("result {}", result.get())).into()
+    })));
+    assert_eq!(label(&driver, "result"), "result cancelled");
 }

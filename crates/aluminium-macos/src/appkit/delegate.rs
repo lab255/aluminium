@@ -202,6 +202,9 @@ define_class!(
                 if let Some(metrics) = &shared.metrics {
                     metrics.clear();
                 }
+                for measurer in &shared.text_measurers {
+                    measurer.clear();
+                }
             }
         }
 

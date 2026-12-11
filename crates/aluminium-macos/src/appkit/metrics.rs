@@ -61,11 +61,17 @@ pub(super) struct MacMetrics {
 }
 
 impl MacMetrics {
-    pub(super) fn new(mtm: MainThreadMarker, cache: MetricsCache) -> Self {
+    /// `measurer` measures the probes' titles; the backend keeps a clone
+    /// to clear with `cache` when the system fonts change.
+    pub(super) fn new(
+        mtm: MainThreadMarker,
+        cache: MetricsCache,
+        measurer: MacTextMeasurer,
+    ) -> Self {
         Self {
             mtm,
             cache,
-            measurer: MacTextMeasurer::new(),
+            measurer,
         }
     }
 

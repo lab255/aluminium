@@ -6,7 +6,11 @@ use aluminium_core::prelude::*;
 use aluminium_core::WidgetKind;
 use aluminium_macos::MacosTestDriver;
 
-use objc2_app_kit::{NSFontSetChangedNotification, NSView};
+use std::cell::Cell;
+
+use objc2::runtime::{AnyClass, Imp, Sel};
+use objc2::sel;
+use objc2_app_kit::{NSFont, NSFontSetChangedNotification, NSView};
 use objc2_foundation::NSNotificationCenter;
 
 use super::common::{driver, find_text, only};
@@ -28,6 +32,10 @@ pub const TESTS: &[(&str, fn())] = &[
         "metrics::a_system_font_change_forgets_the_measured_metrics",
         a_system_font_change_forgets_the_measured_metrics,
     ),
+    (
+        "metrics::a_measurement_after_a_font_change_uses_the_new_font",
+        a_measurement_after_a_font_change_uses_the_new_font,
+    ),
 ];
 
 /// Metrics are measured once per kind and size, and measured again after
@@ -48,6 +56,65 @@ fn a_system_font_change_forgets_the_measured_metrics() {
             .postNotificationName_object(NSFontSetChangedNotification, None);
     }
     assert_eq!(driver.cached_control_metrics(), Some(0), "forgotten");
+    assert_eq!(
+        driver.cached_text_entries(),
+        0,
+        "the measurers' fonts and sizes too"
+    );
+}
+
+type SystemFont = unsafe extern "C-unwind" fn(&AnyClass, Sel, f64, f64) -> *mut NSFont;
+
+thread_local! {
+    static ORIGINAL_SYSTEM_FONT: Cell<Option<Imp>> = const { Cell::new(None) };
+}
+
+/// `+[NSFont systemFontOfSize:weight:]`, answering with the font twice
+/// the size: a system font change a test can make.
+unsafe extern "C-unwind" fn doubled_system_font(
+    class: &AnyClass,
+    cmd: Sel,
+    size: f64,
+    weight: f64,
+) -> *mut NSFont {
+    let original = ORIGINAL_SYSTEM_FONT.get().expect("swizzled");
+    // SAFETY: the original implementation, with its own signature.
+    unsafe { std::mem::transmute::<Imp, SystemFont>(original)(class, cmd, size * 2.0, weight) }
+}
+
+/// After `NSFontSetChangedNotification`, text is measured again in the
+/// font the system now gives, not with a font or size cached before.
+fn a_measurement_after_a_font_change_uses_the_new_font() {
+    let driver = driver(App::new().window(Window::new("Fonts", || Text::new("x").into())));
+    let before = driver
+        .measure_text("Measure me", 13.0)
+        .expect("AppKit measurer");
+
+    let method = AnyClass::get(c"NSFont")
+        .expect("NSFont")
+        .class_method(sel!(systemFontOfSize:weight:))
+        .expect("systemFontOfSize:weight:");
+    // SAFETY: the replacement has the method's signature and calls the
+    // original; it is restored below.
+    let original = unsafe {
+        method.set_implementation(std::mem::transmute::<SystemFont, Imp>(doubled_system_font))
+    };
+    ORIGINAL_SYSTEM_FONT.set(Some(original));
+    let cached = driver.measure_text("Measure me", 13.0).unwrap();
+    // SAFETY: posting AppKit's notification constant, as the system does.
+    unsafe {
+        NSNotificationCenter::defaultCenter()
+            .postNotificationName_object(NSFontSetChangedNotification, None);
+    }
+    let after = driver.measure_text("Measure me", 13.0).unwrap();
+    // SAFETY: restores the implementation replaced above.
+    unsafe { method.set_implementation(original) };
+
+    assert_eq!(cached, before, "cached until the fonts change");
+    assert!(
+        after.0 > before.0 * 1.8 && after.1 > before.1 * 1.8,
+        "measured again in the new font: {before:?} -> {after:?}"
+    );
 }
 
 /// The core's frame for a widget, and its native view's fitting size.

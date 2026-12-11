@@ -20,6 +20,14 @@ pub const TESTS: &[(&str, fn())] = &[
         "a11y::the_accessibility_props_reach_the_platform_tree",
         the_accessibility_props_reach_the_platform_tree,
     ),
+    (
+        "a11y::a_clickable_surface_is_named_by_its_visible_text_only",
+        a_clickable_surface_is_named_by_its_visible_text_only,
+    ),
+    (
+        "a11y::help_equal_to_the_tooltip_and_masked_values_match_headless",
+        help_equal_to_the_tooltip_and_masked_values_match_headless,
+    ),
 ];
 
 /// The gallery window, as its accessibility snapshot test builds it, in
@@ -105,6 +113,67 @@ fn the_accessibility_props_reach_the_platform_tree() {
     native.pump(SETTLE);
     headless.click("Rename");
     let (actual, expected) = (native.a11y_tree(), headless.a11y_tree());
+    assert_eq!(
+        actual, expected,
+        "\n--- native ---\n{actual}\n--- headless ---\n{expected}"
+    );
+}
+
+/// A clickable surface without a label is named after the text inside it,
+/// leaving out text that is hidden or accessibility-hidden.
+fn a_clickable_surface_is_named_by_its_visible_text_only() {
+    let app = || {
+        App::new().window(Window::new("Name", || {
+            Surface::new()
+                .on_click(|| {})
+                .child(
+                    Column::new()
+                        .child(Text::new("Visible"))
+                        .child(Text::new("Omitted").a11y_hidden(true))
+                        .child(Text::new("Gone").hidden(true)),
+                )
+                .into()
+        }))
+    };
+    let native = driver(app());
+    let surface = super::common::only(&native, aluminium_core::WidgetKind::Surface);
+    let view = native.view(surface).expect("surface");
+    // SAFETY: `accessibilityLabel` returns an NSString or nil.
+    let label: Option<objc2::rc::Retained<objc2_foundation::NSString>> =
+        unsafe { objc2::msg_send![&*view, accessibilityLabel] };
+    assert_eq!(label.map(|l| l.to_string()).as_deref(), Some("Visible"));
+    let headless = HeadlessUi::new(app());
+    let (actual, expected) = (native.a11y_tree(), headless.a11y_tree());
+    assert_eq!(
+        actual, expected,
+        "\n--- native ---\n{actual}\n--- headless ---\n{expected}"
+    );
+}
+
+/// An explicit help that reads like the tooltip is still help (only the
+/// help AppKit derives from a tooltip is left out), and a secure field's
+/// mask has one bullet per character, an emoji included.
+fn help_equal_to_the_tooltip_and_masked_values_match_headless() {
+    let app = || {
+        App::new().window(Window::new("Help", || {
+            Column::new()
+                .padding(16.0)
+                .gap(8.0)
+                .child(
+                    Button::new("Save")
+                        .tooltip("Saves the file")
+                        .a11y_help("Saves the file"),
+                )
+                .child(Button::new("Open").tooltip("Opens a file"))
+                .child(SecureInput::new().text(|| "a🦊".to_string()))
+                .into()
+        }))
+    };
+    let native = driver(app());
+    let headless = HeadlessUi::new(app());
+    let (actual, expected) = (native.a11y_tree(), headless.a11y_tree());
+    assert!(expected.contains("help=\"Saves the file\""), "{expected}");
+    assert!(expected.contains("value=\"••\""), "{expected}");
     assert_eq!(
         actual, expected,
         "\n--- native ---\n{actual}\n--- headless ---\n{expected}"

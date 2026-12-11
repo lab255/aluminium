@@ -390,12 +390,15 @@ impl Shared {
                 };
                 self.dispatch(Event::KeyDown { id, key, modifiers });
                 // The reply ran app code: click only if the surface still
-                // has focus and can take it.
+                // has focus and its window is still the key window. AppKit
+                // keeps a first responder in a window that stops being key,
+                // so focus moved to another window leaves the surface its
+                // old window's first responder.
                 let window = surface.window();
                 if surface.is_clickable()
                     && key == Key::Space
                     && plain
-                    && window.is_some_and(|w| self.focused_in(&w) == Some(id))
+                    && window.is_some_and(|w| w.isKeyWindow() && self.focused_in(&w) == Some(id))
                 {
                     surface.perform_press();
                     return Focused::Consumed;

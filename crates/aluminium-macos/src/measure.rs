@@ -3,6 +3,7 @@
 
 use std::cell::RefCell;
 use std::collections::HashMap;
+use std::rc::Rc;
 
 use aluminium_core::protocol::{FontFamily, Size, TextMeasurer, TextStyle};
 use objc2::rc::Retained;
@@ -82,6 +83,11 @@ const WRAPPED_PER_TEXT: usize = 8;
 /// over, and also the long paragraphs whose measurement is expensive.
 const TEXT_CACHE_BUDGET: usize = 4 << 20;
 
+/// The most one string may cost and still be cached: a sixteenth of the
+/// budget. A bigger one is measured but not kept; caching it would evict
+/// everything else, and a string larger than the budget would overrun it.
+const MAX_ENTRY_COST: usize = TEXT_CACHE_BUDGET / 16;
+
 /// What one cached string costs on top of its text: the map slot, the
 /// entry and its wrapped widths, rounded up.
 const ENTRY_OVERHEAD: usize = 192;
@@ -112,6 +118,11 @@ struct TextCache {
 impl TextCache {
     fn cost(text: &str) -> usize {
         text.len() + ENTRY_OVERHEAD
+    }
+
+    /// Whether `text` is small enough to cache (see [`MAX_ENTRY_COST`]).
+    fn admits(text: &str) -> bool {
+        Self::cost(text) <= MAX_ENTRY_COST
     }
 
     /// The entry for `text` in `font`, marked as just used. Allocates
@@ -198,7 +209,15 @@ impl TextCache {
 /// probe at width 1 gets the longest word, not one character per line), and
 /// caches each result under the whole-point width it was actually measured
 /// at.
+///
+/// A clone shares the caches: the backend keeps one to clear when the
+/// system's fonts change, while the core measures with the other.
+#[derive(Clone)]
 pub struct MacTextMeasurer {
+    caches: Rc<Caches>,
+}
+
+struct Caches {
     fonts: RefCell<HashMap<FontKey, Retained<NSFont>>>,
     texts: RefCell<TextCache>,
     /// Empty text measures as (0, line-height); memoized per font so the
@@ -210,23 +229,33 @@ impl MacTextMeasurer {
     /// A measurer with empty caches.
     pub fn new() -> Self {
         Self {
-            fonts: RefCell::new(HashMap::new()),
-            texts: RefCell::new(TextCache::default()),
-            line_heights: RefCell::new(HashMap::new()),
+            caches: Rc::new(Caches {
+                fonts: RefCell::new(HashMap::new()),
+                texts: RefCell::new(TextCache::default()),
+                line_heights: RefCell::new(HashMap::new()),
+            }),
         }
     }
 
-    /// Forget every cached font and measurement. The backend calls it when
-    /// the system's fonts change, since a cached size may no longer be what
-    /// AppKit draws.
+    /// Forget every cached font and measurement, in this measurer and its
+    /// clones. The backend calls it when the system's fonts change, since a
+    /// cached font or size may no longer be what AppKit draws.
     pub fn clear(&self) {
-        self.fonts.borrow_mut().clear();
-        *self.texts.borrow_mut() = TextCache::default();
-        self.line_heights.borrow_mut().clear();
+        self.caches.fonts.borrow_mut().clear();
+        *self.caches.texts.borrow_mut() = TextCache::default();
+        self.caches.line_heights.borrow_mut().clear();
+    }
+
+    /// How many fonts, strings and line heights are cached.
+    pub(crate) fn cached_entries(&self) -> usize {
+        self.caches.fonts.borrow().len()
+            + self.caches.texts.borrow().count
+            + self.caches.line_heights.borrow().len()
     }
 
     fn font(&self, style: &TextStyle) -> Retained<NSFont> {
-        self.fonts
+        self.caches
+            .fonts
             .borrow_mut()
             .entry(font_key(style))
             .or_insert_with(|| system_font(style.size, style.bold, style.family))
@@ -252,11 +281,20 @@ impl MacTextMeasurer {
         f: impl FnOnce(&mut TextEntry) -> R,
     ) -> R {
         let key = font_key(style);
-        if let Some(entry) = self.texts.borrow_mut().get(&key, text) {
+        if let Some(entry) = self.caches.texts.borrow_mut().get(&key, text) {
             return f(entry);
         }
         let natural = bounding_size(text, &self.attrs(style), None);
-        f(self.texts.borrow_mut().insert(key, text, natural))
+        if !TextCache::admits(text) {
+            // Measured, not cached: a scratch entry for this call only.
+            return f(&mut TextEntry {
+                natural,
+                longest_run: None,
+                wrapped: Vec::new(),
+                last_used: 0,
+            });
+        }
+        f(self.caches.texts.borrow_mut().insert(key, text, natural))
     }
 
     /// The width of the widest unbreakable run of `text`.
@@ -278,7 +316,7 @@ impl MacTextMeasurer {
     /// Strings currently cached, across fonts.
     #[cfg(test)]
     fn cached_texts(&self) -> usize {
-        self.texts.borrow().count
+        self.caches.texts.borrow().count
     }
 }
 
@@ -297,11 +335,14 @@ impl TextMeasurer for MacTextMeasurer {
         if text.is_empty() {
             // Contract: empty text measures as (0, line-height).
             let font_key = font_key(style);
-            if let Some(&height) = self.line_heights.borrow().get(&font_key) {
+            if let Some(&height) = self.caches.line_heights.borrow().get(&font_key) {
                 return Size::new(0.0, height);
             }
             let line = bounding_size("Ag", &self.attrs(style), None);
-            self.line_heights.borrow_mut().insert(font_key, line.height);
+            self.caches
+                .line_heights
+                .borrow_mut()
+                .insert(font_key, line.height);
             return Size::new(0.0, line.height);
         }
         let natural = self.with_entry(text, style, |entry| entry.natural);
@@ -539,7 +580,7 @@ mod tests {
         let mut max_bytes = 0;
         for i in 0..20_000 {
             m.measure(&format!("{filler}{i}"), &style, None);
-            max_bytes = max_bytes.max(m.texts.borrow().bytes);
+            max_bytes = max_bytes.max(m.caches.texts.borrow().bytes);
             if i % 500 == 0 {
                 // Still on screen: the next layout asks for it again.
                 let before = measurements();
@@ -552,7 +593,7 @@ mod tests {
             "{max_bytes} bytes cached, over the {TEXT_CACHE_BUDGET} budget"
         );
         assert!(m.cached_texts() < 20_000 / 4, "old strings were evicted");
-        let cache = m.texts.borrow();
+        let cache = m.caches.texts.borrow();
         let charged: usize = cache
             .by_font
             .values()
@@ -564,6 +605,30 @@ mod tests {
 
     /// A width a layout keeps asking for survives a resize that asks for
     /// many others in between.
+    #[test]
+    fn a_string_too_big_to_cache_is_measured_but_not_kept() {
+        let m = MacTextMeasurer::new();
+        let style = style();
+        m.measure("Short", &style, None);
+        let before = m.caches.texts.borrow().bytes;
+        // One string larger than the whole budget, and one just over the
+        // per-entry limit.
+        for len in [TEXT_CACHE_BUDGET + 1, MAX_ENTRY_COST - ENTRY_OVERHEAD + 1] {
+            let big = "a".repeat(len);
+            let size = m.measure(&big, &style, None);
+            assert!(size.width > 0.0, "measured");
+            assert_eq!(m.measure(&big, &style, None), size, "the same again");
+            let cache = m.caches.texts.borrow();
+            assert_eq!(cache.bytes, before, "not charged: {len} bytes");
+            assert!(cache.bytes <= TEXT_CACHE_BUDGET);
+            assert_eq!(cache.count, 1, "only the short string is cached");
+        }
+        // At the limit it is cached.
+        let fits = "b".repeat(MAX_ENTRY_COST - ENTRY_OVERHEAD);
+        m.measure(&fits, &style, None);
+        assert_eq!(m.caches.texts.borrow().count, 2);
+    }
+
     #[test]
     fn a_width_in_use_survives_a_live_resize() {
         let m = MacTextMeasurer::new();
@@ -645,7 +710,7 @@ mod tests {
             assert_eq!(m.measure("Hello", &style, Some(width)), natural);
         }
         assert_eq!(m.cached_texts(), 1);
-        let texts = m.texts.borrow();
+        let texts = m.caches.texts.borrow();
         let entry = &texts.by_font[&font_key(&style)]["Hello"];
         assert!(
             entry.wrapped.is_empty(),
@@ -715,7 +780,7 @@ mod tests {
         for i in 0..100 {
             m.measure(SENTENCE, &style, Some(60.0 + i as f32));
         }
-        let texts = m.texts.borrow();
+        let texts = m.caches.texts.borrow();
         assert_eq!(
             texts.by_font[&font_key(&style)][SENTENCE].wrapped.len(),
             WRAPPED_PER_TEXT

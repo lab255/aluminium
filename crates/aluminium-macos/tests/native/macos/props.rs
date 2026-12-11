@@ -16,6 +16,10 @@ use super::common::{driver, find_text, only, SETTLE};
 
 pub const TESTS: &[(&str, fn())] = &[
     (
+        "props::radio_rows_fit_their_control_size_when_built_and_rebuilt",
+        radio_rows_fit_their_control_size_when_built_and_rebuilt,
+    ),
+    (
         "props::button_styles_set_the_bezel_and_tint",
         button_styles_set_the_bezel_and_tint,
     ),
@@ -170,4 +174,36 @@ fn a_selectable_label_is_selectable() {
     let driver = driver(app);
     assert!(label(driver.view(find_text(&driver, "Copy me")).unwrap()).isSelectable());
     assert!(!label(driver.view(find_text(&driver, "Plain")).unwrap()).isSelectable());
+}
+
+/// Every radio row is as big as AppKit fits it at the group's control
+/// size: when the group is built, and when a later `Items` rebuilds them.
+fn radio_rows_fit_their_control_size_when_built_and_rebuilt() {
+    let app = App::new().window(Window::new("Rows", || {
+        Column::new()
+            .child(RadioGroup::new(["One", "Two"]).control_size(ControlSize::Large))
+            .into()
+    }));
+    let mut driver = driver(app);
+    let radio = only(&driver, WidgetKind::RadioGroup);
+    let check = |driver: &aluminium_macos::MacosTestDriver, when: &str| {
+        let rows = driver.view(radio).unwrap().subviews();
+        assert!(!rows.is_empty());
+        for row in rows.iter() {
+            assert_eq!(control_size(&row), NSControlSize::Large, "{when}");
+            let (frame, fit) = (row.frame().size, row.fittingSize());
+            assert_eq!(
+                (frame.width, frame.height),
+                (fit.width, fit.height),
+                "{when}: row clipped"
+            );
+        }
+    };
+    check(&driver, "built");
+    driver.apply(vec![Mutation::SetProp {
+        id: radio,
+        prop: Prop::Items(vec!["Alpha".into(), "Beta".into(), "Gamma".into()]),
+    }]);
+    driver.pump(SETTLE);
+    check(&driver, "rebuilt");
 }

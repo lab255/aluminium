@@ -63,7 +63,9 @@ pub struct MacosTestDriver {
 impl MacosTestDriver {
     /// Build `app` with the AppKit text measurer.
     pub fn new(app: App) -> Result<Self, AluError> {
-        Self::launch(app, MacTextMeasurer::new(), false, true)
+        let measurer = MacTextMeasurer::new();
+        let layout = Some(measurer.clone());
+        Self::launch(app, measurer, layout, false, true)
     }
 
     /// Build `app` with a custom text measurer and the core's
@@ -75,7 +77,7 @@ impl MacosTestDriver {
         app: App,
         measurer: impl TextMeasurer + 'static,
     ) -> Result<Self, AluError> {
-        Self::launch(app, measurer, false, false)
+        Self::launch(app, measurer, None, false, false)
     }
 
     /// Build `app` with window frame autosave on, as
@@ -84,12 +86,15 @@ impl MacosTestDriver {
     /// not move the next test's windows. Frames are saved in this
     /// process's user defaults under `aluminium-window-<id>`.
     pub fn with_frame_autosave(app: App) -> Result<Self, AluError> {
-        Self::launch(app, MacTextMeasurer::new(), true, true)
+        let measurer = MacTextMeasurer::new();
+        let layout = Some(measurer.clone());
+        Self::launch(app, measurer, layout, true, true)
     }
 
     fn launch(
         app: App,
         measurer: impl TextMeasurer + 'static,
+        layout_measurer: Option<MacTextMeasurer>,
         frame_autosave: bool,
         platform_metrics: bool,
     ) -> Result<Self, AluError> {
@@ -104,12 +109,13 @@ impl MacosTestDriver {
         let options = LaunchOptions {
             frame_autosave,
             platform_metrics,
+            answer_file_dialogs: true,
+            layout_measurer,
         };
         let shared = Shared::launch(mtm, UiCore::new(app), measurer, options);
         if !LAUNCHED.replace(true) {
             NSApplication::sharedApplication(mtm).finishLaunching();
         }
-        shared.state.borrow_mut().file_dialog_responses = Some(VecDeque::new());
         Ok(Self {
             shared,
             mtm,
@@ -173,6 +179,30 @@ impl MacosTestDriver {
     /// default metrics ([`MacosTestDriver::with_measurer`]).
     pub fn cached_control_metrics(&self) -> Option<usize> {
         self.shared.metrics.as_ref().map(|m| m.len())
+    }
+
+    /// How many fonts, strings and line heights the AppKit text measurers
+    /// (layout and metrics probes) hold cached. A system font change
+    /// empties them.
+    pub fn cached_text_entries(&self) -> usize {
+        self.shared
+            .text_measurers
+            .iter()
+            .map(MacTextMeasurer::cached_entries)
+            .sum()
+    }
+
+    /// Measure `text` at `size` points in the system font with the layout
+    /// measurer, through its caches, as the core measures a label.
+    pub fn measure_text(&self, text: &str, size: f32) -> Option<(f32, f32)> {
+        // The layout measurer comes first (see `Shared::launch`).
+        let measurer = self.shared.text_measurers.first()?;
+        let style = aluminium_core::protocol::TextStyle {
+            size,
+            ..Default::default()
+        };
+        let measured = measurer.measure(text, &style, None);
+        Some((measured.width, measured.height))
     }
 
     /// The accessibility tree of every window as AppKit reports it to
@@ -368,21 +398,17 @@ impl MacosTestDriver {
 
     /// Simulate an input method updating its marked text so that the
     /// input `id` reads `text` (the whole text, as
-    /// `HeadlessUi::compose_text` takes it). What `text` shares with the
-    /// input's text before the composition stays unmarked; the rest is
-    /// sent as marked text through `setMarkedText:selectedRange:
-    /// replacementRange:`, the `NSTextInputClient` call an input method
-    /// makes.
+    /// `HeadlessUi::compose_text` takes it), with `setMarkedText:
+    /// selectedRange:replacementRange:`, the `NSTextInputClient` call an
+    /// input method makes. What changes is planned by [`plan_composition`]
+    /// from one snapshot of the editor.
     pub fn compose_text(&mut self, id: WidgetId, text: &str) -> Result<(), String> {
         let editor = self.text_editor(id)?;
-        let base = self
-            .compositions
+        self.compositions
             .entry(id)
-            .or_insert_with(|| editor.string().to_string())
-            .clone();
-        let (start, marked) = split_composition(&base, text);
-        let marked = NSString::from_str(marked);
-        let replace = NSRange::new(start, utf16_len(&editor.string().to_string()) - start);
+            .or_insert_with(|| editor.string().to_string());
+        let (replace, marked) = plan_composition(&editor_snapshot(&editor), text)?;
+        let marked = NSString::from_str(&marked);
         // SAFETY: the editor implements NSTextInputClient; an NSString is
         // a valid marked string and `replace` lies within its text.
         unsafe {
@@ -400,10 +426,9 @@ impl MacosTestDriver {
     /// that the input reads `text`, with `insertText:replacementRange:`.
     pub fn commit_composition(&mut self, id: WidgetId, text: &str) -> Result<(), String> {
         let editor = self.composing_editor(id)?;
-        let base = self.compositions.remove(&id).unwrap_or_default();
-        let (start, inserted) = split_composition(&base, text);
-        let inserted = NSString::from_str(inserted);
-        let replace = NSRange::new(start, utf16_len(&editor.string().to_string()) - start);
+        let (replace, inserted) = plan_composition(&editor_snapshot(&editor), text)?;
+        self.compositions.remove(&id);
+        let inserted = NSString::from_str(&inserted);
         // SAFETY: as in `compose_text`.
         unsafe {
             let _: () = msg_send![&*editor, insertText: &*inserted, replacementRange: replace];
@@ -413,10 +438,16 @@ impl MacosTestDriver {
 
     /// Simulate the user cancelling the composition in `id` (Escape in
     /// most input methods): the input method empties the marked text and
-    /// ends the composition, leaving the text from before it.
+    /// ends the composition. The input then reads its text from before the
+    /// composition, as `HeadlessUi::cancel_composition` reverts it: AppKit
+    /// does not bring back text the composition replaced, so the driver
+    /// puts it back as an ordinary edit, unless the end of the composition
+    /// changed the text otherwise (a held write applied).
     pub fn cancel_composition(&mut self, id: WidgetId) -> Result<(), String> {
         let editor = self.composing_editor(id)?;
-        self.compositions.remove(&id);
+        let base = self.compositions.remove(&id);
+        let snapshot = editor_snapshot(&editor);
+        let unmarked = String::from_utf16(&snapshot.unmarked()).map_err(|e| e.to_string())?;
         let empty = NSString::from_str("");
         // SAFETY: as in `compose_text`; NSNotFound as the replacement
         // location means "the marked text".
@@ -428,6 +459,15 @@ impl MacosTestDriver {
                 replacementRange: NSRange::new(isize::MAX as usize, 0)
             ];
             let _: () = msg_send![&*editor, unmarkText];
+        }
+        let now = editor.string();
+        if let Some(base) = base.filter(|base| now.to_string() == unmarked && *base != unmarked) {
+            let base = NSString::from_str(&base);
+            let all = NSRange::new(0, now.length());
+            if editor.shouldChangeTextInRange_replacementString(all, Some(&base)) {
+                editor.replaceCharactersInRange_withString(all, &base);
+                editor.didChangeText();
+            }
         }
         Ok(())
     }
@@ -559,6 +599,21 @@ impl MacosTestDriver {
         })
     }
 
+    /// Whether a progress bar is indeterminate (`isIndeterminate`).
+    pub fn indeterminate(&self, id: WidgetId) -> Option<bool> {
+        self.with_entry(id, |entry| match &entry.widget {
+            NativeWidget::ProgressBar(bar) => Some(bar.isIndeterminate()),
+            _ => None,
+        })
+    }
+
+    /// The backing scale the backend last reported to the core for
+    /// `window` with `WindowScaleChanged` (1.0 until one is); the name the
+    /// conformance hooks use for [`MacosTestDriver::reported_scale`].
+    pub fn window_scale(&self, window: WindowId) -> f32 {
+        self.reported_scale(window)
+    }
+
     /// A control's size (`controlSize`); for a radio group, its first row's.
     pub fn control_size(&self, id: WidgetId) -> Option<ControlSize> {
         self.with_entry(id, |entry| {
@@ -598,21 +653,97 @@ impl MacosTestDriver {
     }
 }
 
-/// Where `text` departs from `base` (the input's text before the
-/// composition), in UTF-16 units, and the rest of `text`: the part an
-/// input method has marked or commits.
-fn split_composition<'a>(base: &str, text: &'a str) -> (usize, &'a str) {
-    let shared: usize = base
-        .chars()
-        .zip(text.chars())
-        .take_while(|(a, b)| a == b)
-        .map(|(c, _)| c.len_utf8())
-        .sum();
-    (utf16_len(&text[..shared]), &text[shared..])
+/// A text view's text in UTF-16 units and its marked range, read at once.
+struct EditorSnapshot {
+    text: Vec<u16>,
+    /// The marked text's range, if an input method is composing.
+    marked: Option<(usize, usize)>,
 }
 
-fn utf16_len(text: &str) -> usize {
-    text.encode_utf16().count()
+impl EditorSnapshot {
+    /// The text without the marked text.
+    fn unmarked(&self) -> Vec<u16> {
+        match self.marked {
+            Some((at, len)) => [&self.text[..at], &self.text[at + len..]].concat(),
+            None => self.text.clone(),
+        }
+    }
+}
+
+fn editor_snapshot(editor: &NSTextView) -> EditorSnapshot {
+    let text: Vec<u16> = editor.string().to_string().encode_utf16().collect();
+    // SAFETY: `hasMarkedText` and `markedRange` are NSTextInputClient
+    // getters.
+    let (composing, range): (bool, NSRange) = unsafe {
+        (
+            msg_send![editor, hasMarkedText],
+            msg_send![editor, markedRange],
+        )
+    };
+    let marked = (composing && range.location <= text.len()).then(|| {
+        (
+            range.location,
+            range.length.min(text.len() - range.location),
+        )
+    });
+    EditorSnapshot { text, marked }
+}
+
+/// Plan the input-method call that makes the editor read `target`: the
+/// range of the editor's current text to replace (always covering the
+/// marked text, if any) and the string to put there, both in UTF-16
+/// units. The unmarked text stays where `target` keeps it (the longest
+/// common prefix and suffix, never splitting a surrogate pair), so a
+/// composition can extend the text, replace part of it, or sit in the
+/// middle.
+fn plan_composition(snapshot: &EditorSnapshot, target: &str) -> Result<(NSRange, String), String> {
+    let unmarked = snapshot.unmarked();
+    let target16: Vec<u16> = target.encode_utf16().collect();
+    let low = |unit: u16| (0xdc00..=0xdfff).contains(&unit);
+    let mut prefix = unmarked
+        .iter()
+        .zip(&target16)
+        .take_while(|(a, b)| a == b)
+        .count();
+    if prefix > 0 && prefix < unmarked.len().min(target16.len()) + 1 {
+        // Do not end the prefix between the halves of a surrogate pair.
+        let splits = |v: &[u16]| v.get(prefix).is_some_and(|&u| low(u));
+        if splits(&unmarked) || splits(&target16) {
+            prefix -= 1;
+        }
+    }
+    let room = unmarked.len().min(target16.len()) - prefix;
+    let mut suffix = unmarked
+        .iter()
+        .rev()
+        .zip(target16.iter().rev())
+        .take(room)
+        .take_while(|(a, b)| a == b)
+        .count();
+    if suffix > 0 {
+        let starts_low = |v: &[u16]| v.get(v.len() - suffix).is_some_and(|&u| low(u));
+        if starts_low(&unmarked) || starts_low(&target16) {
+            suffix -= 1;
+        }
+    }
+    // The span of the unmarked text that changes, widened to the place the
+    // marked text sits so that the call replaces it too.
+    let anchor = snapshot.marked.map_or(prefix, |(at, _)| at);
+    let start = prefix.min(anchor);
+    let end = (unmarked.len() - suffix).max(anchor);
+    let marked_len = snapshot.marked.map_or(0, |(_, len)| len);
+    let kept_tail = unmarked.len() - end;
+    let inserted = target16
+        .get(
+            start
+                ..target16
+                    .len()
+                    .checked_sub(kept_tail)
+                    .ok_or("target shorter than kept text")?,
+        )
+        .ok_or_else(|| format!("cannot reach {target:?} from the current text"))?;
+    let inserted = String::from_utf16(inserted).map_err(|e| e.to_string())?;
+    Ok((NSRange::new(start, end - start + marked_len), inserted))
 }
 
 impl Drop for MacosTestDriver {
@@ -719,13 +850,43 @@ impl BackendTestDriver for MacosTestDriver {
         // Hidden itself or inside a hidden surface or scroll: either way
         // the user cannot see it.
         snapshot.hidden = view.isHiddenOrHasHiddenAncestor();
-        snapshot.focused = is_focused(input_view(entry));
-        // SAFETY: every NSView implements the informal accessibility
+        // One widget has focus: the first responder of the focus window
+        // (the key window, or the last of ours that was key while the app
+        // is inactive). AppKit keeps a first responder in every window, so
+        // another window's is not focus. A radio group has it when one of
+        // its rows does.
+        let focus_window = st
+            .focus_window
+            .and_then(|w| st.windows.get(&w))
+            .map(|w| &w.window);
+        let in_focus_window = |v: &NSView| {
+            v.window()
+                .zip(focus_window)
+                .is_some_and(|(window, focus)| std::ptr::eq(&*window, &**focus))
+        };
+        snapshot.focused = match &entry.widget {
+            NativeWidget::RadioGroup { buttons, .. } => {
+                buttons.iter().any(|b| is_focused(b) && in_focus_window(b))
+            }
+            _ => {
+                let input = input_view(entry);
+                is_focused(input) && in_focus_window(input)
+            }
+        };
+        // The element AppKit exposes: a control's cell, else the view.
+        let element: Retained<AnyObject> = {
+            let element = super::a11y::element(&entry.widget);
+            match element.downcast_ref::<NSControl>().and_then(|c| c.cell()) {
+                Some(cell) => cell.into(),
+                None => element.retain().into(),
+            }
+        };
+        // SAFETY: views and cells implement the informal accessibility
         // protocol; both getters return an NSString or nil.
         let (role, label): (Option<Retained<NSString>>, Option<Retained<NSString>>) = unsafe {
             (
-                msg_send![view, accessibilityRole],
-                msg_send![view, accessibilityLabel],
+                msg_send![&*element, accessibilityRole],
+                msg_send![&*element, accessibilityLabel],
             )
         };
         snapshot.a11y_role = role.map(|r| r.to_string());
@@ -900,5 +1061,72 @@ impl BackendTestDriver for MacosTestDriver {
             }
             (_, action) => panic!("{action:?} does not apply to widget {id}"),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{plan_composition, EditorSnapshot};
+
+    fn utf16(text: &str) -> Vec<u16> {
+        text.encode_utf16().collect()
+    }
+
+    /// Apply a plan to the snapshot's text, as the editor would.
+    fn apply(snapshot: &EditorSnapshot, target: &str) -> String {
+        let (range, inserted) = plan_composition(snapshot, target).expect("plan");
+        let mut text = snapshot.text.clone();
+        text.splice(
+            range.location..range.location + range.length,
+            utf16(&inserted),
+        );
+        String::from_utf16(&text).unwrap()
+    }
+
+    fn plain(text: &str) -> EditorSnapshot {
+        EditorSnapshot {
+            text: utf16(text),
+            marked: None,
+        }
+    }
+
+    #[test]
+    fn a_plan_reaches_the_target_from_any_composition() {
+        for (text, marked, target) in [
+            ("draft", None, "draftか"),             // extends the text
+            ("draftか", Some((5, 1)), "draftかん"), // grows the marked text
+            ("draft", None, "x"),                   // replaces it all
+            ("x", Some((0, 1)), "draft漢"),         // commits over a replacement
+            ("draft", None, "dr仮"),                // replaces a tail
+            ("draft", None, "drXaft"),              // in the middle
+            ("drXaft", Some((2, 1)), "drXYaft"),    // grows mid-text marked text
+            ("a🦊b", None, "a🦊😀b"),               // after a surrogate pair
+            ("😀", None, "😃"),                     // shares half a pair
+            ("😀x", Some((2, 1)), "😀"),            // empties the marked text
+        ] {
+            let snapshot = EditorSnapshot {
+                text: utf16(text),
+                marked,
+            };
+            assert_eq!(
+                apply(&snapshot, target),
+                target,
+                "{text:?} {marked:?} -> {target:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_plan_never_splits_a_surrogate_pair() {
+        let (range, inserted) = plan_composition(&plain("😀"), "😃").unwrap();
+        assert_eq!((range.location, range.length), (0, 2));
+        assert_eq!(inserted, "😃");
+    }
+
+    #[test]
+    fn a_plan_keeps_text_outside_the_change() {
+        let (range, inserted) = plan_composition(&plain("draft"), "drXaft").unwrap();
+        assert_eq!((range.location, range.length), (2, 0));
+        assert_eq!(inserted, "X");
     }
 }
