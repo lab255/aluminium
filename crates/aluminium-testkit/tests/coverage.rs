@@ -180,16 +180,18 @@ fn every_prop_and_event_variant_has_a_scenario() {
 fn a_new_variant_without_a_scenario_fails() {
     let coverage = scenario_coverage();
     let exempt = exemptions(UNCOVERED);
+    // Windows checkouts may have CRLF line endings.
+    let protocol = PROTOCOL.replace("\r\n", "\n");
     for (enum_name, anchor) in [
         ("Prop", "pub enum Prop {\n"),
         ("Event", "pub enum Event {\n"),
     ] {
-        let source = PROTOCOL.replacen(
+        let source = protocol.replacen(
             anchor,
             &format!("{anchor}    /// A variant no scenario knows.\n    Unscripted(bool),\n"),
             1,
         );
-        assert_ne!(source, PROTOCOL);
+        assert_ne!(source, protocol);
         let problems = problems(&source, &coverage, &exempt);
         assert_eq!(problems.len(), 1, "{problems:?}");
         assert!(
