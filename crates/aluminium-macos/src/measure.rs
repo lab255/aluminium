@@ -1,7 +1,7 @@
 //! Text measurement backed by AppKit's `NSString` drawing APIs, so that the
 //! core's layout matches what AppKit will actually render.
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 
 use aluminium_core::protocol::{FontFamily, Size, TextMeasurer, TextStyle};
@@ -53,26 +53,46 @@ pub(crate) fn system_font(size: f32, bold: bool, family: FontFamily) -> Retained
 /// Font-identity key: (size bits, bold, family).
 type FontKey = (u32, bool, FontFamily);
 
-/// Measurement-result key: (text, font, width constraint). The width is
-/// `None` for unconstrained measures and the *rounded* width for constrained
-/// ones, so non-wrapping text (whose size is width-independent) hits the same
-/// entry on every live-resize tick.
-type MeasureKey = (String, FontKey, Option<u32>);
+/// What the measurer knows about one string in one font.
+struct TextEntry {
+    /// The unconstrained size: every line at its natural width.
+    natural: Size,
+    /// The width of the widest run that cannot break across lines (see
+    /// [`unbreakable_runs`]); measured the first time a wrap width narrower
+    /// than `natural` is asked for.
+    longest_run: Option<f32>,
+    /// Wrapped sizes keyed by the whole-point width they were measured at,
+    /// most recent last. Live resize asks for a new width on every tick, so
+    /// this holds only the last few.
+    wrapped: Vec<(u32, Size)>,
+}
+
+/// Wrapped sizes remembered per string. A window being resized asks for
+/// one width per tick, so older widths are rarely asked for again.
+const WRAPPED_PER_TEXT: usize = 8;
 
 /// `boundingRectWithSize` dominates layout cost (~9µs a call); taffy's own
 /// cache is keyed on available space and misses during live resize even when
-/// the result cannot change. Cap after which the memo resets wholesale — a
-/// full window of text re-measures in single-digit milliseconds, so a rare
-/// clear beats tracking recency.
-const RESULT_CACHE_CAP: usize = 4096;
+/// the result cannot change. Strings remembered before the memo resets
+/// wholesale — a full window of text re-measures in single-digit
+/// milliseconds, so a rare clear beats tracking recency.
+const TEXT_CACHE_CAP: usize = 4096;
 
-/// [`TextMeasurer`] implementation using `boundingRectWithSize:options:
-/// attributes:context:`. Fonts and measurement results are cached so
-/// measurement during layout stays allocation-light and repeat measures are
-/// hash lookups.
+/// The AppKit [`TextMeasurer`]: measures with `boundingRectWithSize:
+/// options:attributes:context:` in the fonts the widgets render with, so the
+/// core's layout matches what AppKit draws.
+///
+/// Fonts and results are cached. A repeat measure of a string is a pair of
+/// hash lookups by `&str` and allocates nothing. A wrapping measure returns
+/// the natural size when the text already fits, never measures narrower
+/// than the widest unbreakable run (so a min-content probe at width 1 gets
+/// the longest word, not one character per line), and caches each result
+/// under the whole-point width it was actually measured at.
 pub struct MacTextMeasurer {
     fonts: RefCell<HashMap<FontKey, Retained<NSFont>>>,
-    results: RefCell<HashMap<MeasureKey, Size>>,
+    texts: RefCell<HashMap<FontKey, HashMap<String, TextEntry>>>,
+    /// Strings across all fonts in `texts`.
+    text_count: Cell<usize>,
     /// Empty text measures as (0, line-height); memoized per font so the
     /// "Ag" probe runs once, not on every empty label.
     line_heights: RefCell<HashMap<FontKey, f32>>,
@@ -83,26 +103,84 @@ impl MacTextMeasurer {
     pub fn new() -> Self {
         Self {
             fonts: RefCell::new(HashMap::new()),
-            results: RefCell::new(HashMap::new()),
+            texts: RefCell::new(HashMap::new()),
+            text_count: Cell::new(0),
             line_heights: RefCell::new(HashMap::new()),
         }
     }
 
-    fn font(&self, size: f32, bold: bool, family: FontFamily) -> Retained<NSFont> {
+    fn font(&self, style: &TextStyle) -> Retained<NSFont> {
         self.fonts
             .borrow_mut()
-            .entry((size.to_bits(), bold, family))
-            .or_insert_with(|| system_font(size, bold, family))
+            .entry(font_key(style))
+            .or_insert_with(|| system_font(style.size, style.bold, style.family))
             .clone()
     }
 
     fn attrs(&self, style: &TextStyle) -> Retained<NSDictionary<NSString, AnyObject>> {
-        let font = self.font(style.size, style.bold, style.family);
+        let font = self.font(style);
         // SAFETY: `NSFontAttributeName` is a constant NSString exported by
         // AppKit; reading the static has no side effects.
         let key: &NSString = unsafe { NSFontAttributeName };
         let font_obj: &AnyObject = &font;
         NSDictionary::from_slices(&[key], &[font_obj])
+    }
+
+    /// Run `f` on the entry for `text`, measuring its natural size first if
+    /// it is not cached yet. Only a miss allocates (the key and the
+    /// attribute dictionary).
+    fn with_entry<R>(
+        &self,
+        text: &str,
+        style: &TextStyle,
+        f: impl FnOnce(&mut TextEntry) -> R,
+    ) -> R {
+        let key = font_key(style);
+        {
+            let mut texts = self.texts.borrow_mut();
+            if let Some(entry) = texts
+                .get_mut(&key)
+                .and_then(|by_text| by_text.get_mut(text))
+            {
+                return f(entry);
+            }
+        }
+        let natural = bounding_size(text, &self.attrs(style), None);
+        let mut texts = self.texts.borrow_mut();
+        if self.text_count.get() >= TEXT_CACHE_CAP {
+            texts.clear();
+            self.text_count.set(0);
+        }
+        self.text_count.set(self.text_count.get() + 1);
+        let entry = texts
+            .entry(key)
+            .or_default()
+            .entry(text.to_owned())
+            .or_insert(TextEntry {
+                natural,
+                longest_run: None,
+                wrapped: Vec::new(),
+            });
+        f(entry)
+    }
+
+    /// The width of the widest unbreakable run of `text`.
+    fn longest_run(&self, text: &str, style: &TextStyle) -> f32 {
+        if let Some(width) = self.with_entry(text, style, |entry| entry.longest_run) {
+            return width;
+        }
+        let attrs = self.attrs(style);
+        let width = unbreakable_runs(text)
+            .map(|run| bounding_size(run, &attrs, None).width)
+            .fold(0.0f32, f32::max);
+        self.with_entry(text, style, |entry| entry.longest_run = Some(width));
+        width
+    }
+
+    /// Strings currently cached, across fonts.
+    #[cfg(test)]
+    fn cached_texts(&self) -> usize {
+        self.texts.borrow().values().map(HashMap::len).sum()
     }
 }
 
@@ -118,9 +196,9 @@ impl TextMeasurer for MacTextMeasurer {
     }
 
     fn measure(&self, text: &str, style: &TextStyle, max_width: Option<f32>) -> Size {
-        let font_key = (style.size.to_bits(), style.bold, style.family);
         if text.is_empty() {
             // Contract: empty text measures as (0, line-height).
+            let font_key = font_key(style);
             if let Some(&height) = self.line_heights.borrow().get(&font_key) {
                 return Size::new(0.0, height);
             }
@@ -128,19 +206,92 @@ impl TextMeasurer for MacTextMeasurer {
             self.line_heights.borrow_mut().insert(font_key, line.height);
             return Size::new(0.0, line.height);
         }
-        let width_key = max_width.map(|w| w.max(0.0).round() as u32);
-        let key = (text.to_string(), font_key, width_key);
-        if let Some(&size) = self.results.borrow().get(&key) {
+        let natural = self.with_entry(text, style, |entry| entry.natural);
+        let Some(max_width) = max_width else {
+            return natural;
+        };
+        // Text that already fits is its natural size; caching it again
+        // under this width would only crowd out useful entries.
+        if natural.width <= max_width {
+            return natural;
+        }
+        // Words don't break: never wrap narrower than the widest run that
+        // cannot break. The core probes min-content with a 1pt width and
+        // relies on this floor.
+        let floor = self.longest_run(text, style);
+        // Measure at a whole-point width and key the result by that same
+        // width, so every lookup returns a value computed at its key. Round
+        // down: the result then fits the width that was asked for. The
+        // floor is already whole (measured sizes are rounded up).
+        let width = max_width.max(floor).floor();
+        if width >= natural.width {
+            return natural;
+        }
+        let key = width as u32;
+        if let Some(size) = self.with_entry(text, style, |entry| {
+            entry
+                .wrapped
+                .iter()
+                .find(|(k, _)| *k == key)
+                .map(|(_, size)| *size)
+        }) {
             return size;
         }
-        let size = bounding_size(text, &self.attrs(style), max_width);
-        let mut results = self.results.borrow_mut();
-        if results.len() >= RESULT_CACHE_CAP {
-            results.clear();
-        }
-        results.insert(key, size);
+        let size = bounding_size(text, &self.attrs(style), Some(width));
+        self.with_entry(text, style, |entry| {
+            if entry.wrapped.len() >= WRAPPED_PER_TEXT {
+                entry.wrapped.remove(0);
+            }
+            entry.wrapped.push((key, size));
+        });
         size
     }
+}
+
+fn font_key(style: &TextStyle) -> FontKey {
+    (style.size.to_bits(), style.bold, style.family)
+}
+
+/// The runs of `text` that AppKit's word wrapping keeps on one line:
+/// whitespace-separated words, except that each Han, kana or full-width
+/// character is a run of its own, since Chinese and Japanese break between
+/// characters. Hyphens are not treated as break opportunities, which can
+/// only make the floor wider than AppKit needs, never narrower.
+fn unbreakable_runs(text: &str) -> impl Iterator<Item = &str> {
+    let mut runs = Vec::new();
+    let mut start = None;
+    for (i, c) in text.char_indices() {
+        if c.is_whitespace() || breaks_around(c) {
+            if let Some(s) = start.take() {
+                runs.push(&text[s..i]);
+            }
+            if breaks_around(c) {
+                runs.push(&text[i..i + c.len_utf8()]);
+            }
+        } else if start.is_none() {
+            start = Some(i);
+        }
+    }
+    if let Some(s) = start {
+        runs.push(&text[s..]);
+    }
+    runs.into_iter()
+}
+
+/// Characters a line may break before and after: CJK ideographs, kana, CJK
+/// symbols and punctuation, and full-width forms. (Hangul is not here:
+/// Korean wraps at spaces.)
+fn breaks_around(c: char) -> bool {
+    matches!(
+        u32::from(c),
+        0x2E80..=0x2FFF   // CJK radicals, Kangxi radicals
+        | 0x3000..=0x30FF // CJK symbols and punctuation, hiragana, katakana
+        | 0x3400..=0x4DBF // CJK extension A
+        | 0x4E00..=0x9FFF // CJK unified ideographs
+        | 0xF900..=0xFAFF // CJK compatibility ideographs
+        | 0xFF00..=0xFFEF // half-width and full-width forms
+        | 0x20000..=0x3FFFF // CJK extensions B and later
+    )
 }
 
 /// Measure `text` with the given attributes, wrapping to `max_width` when
@@ -166,4 +317,183 @@ fn bounding_size(
         rect.size.width.ceil() as f32,
         rect.size.height.ceil() as f32,
     )
+}
+
+#[cfg(test)]
+mod tests {
+    //! `NSFont` and the `NSString` drawing methods are thread-safe, so these
+    //! run on libtest's worker threads. Tests that need AppKit controls live
+    //! in the main-thread `native` test target.
+
+    use super::*;
+    use std::alloc::{GlobalAlloc, Layout, System};
+
+    /// Counts this thread's heap allocations, so a test can assert that a
+    /// code path allocates nothing without seeing other tests' threads.
+    struct CountingAllocator;
+
+    thread_local! {
+        static ALLOCATIONS: Cell<usize> = const { Cell::new(0) };
+    }
+
+    // SAFETY: defers to the system allocator; the counter is a const-init
+    // thread-local `Cell`, which never allocates.
+    unsafe impl GlobalAlloc for CountingAllocator {
+        unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
+            let _ = ALLOCATIONS.try_with(|n| n.set(n.get() + 1));
+            // SAFETY: the caller's contract is forwarded unchanged.
+            unsafe { System.alloc(layout) }
+        }
+
+        unsafe fn dealloc(&self, ptr: *mut u8, layout: Layout) {
+            // SAFETY: the caller's contract is forwarded unchanged.
+            unsafe { System.dealloc(ptr, layout) }
+        }
+    }
+
+    #[global_allocator]
+    static GLOBAL: CountingAllocator = CountingAllocator;
+
+    fn allocations_during(f: impl FnOnce()) -> usize {
+        let before = ALLOCATIONS.with(Cell::get);
+        f();
+        ALLOCATIONS.with(Cell::get) - before
+    }
+
+    fn style() -> TextStyle {
+        TextStyle::default()
+    }
+
+    const SENTENCE: &str = "The quick brown fox jumps over the lazy dog";
+
+    #[test]
+    fn a_cache_hit_allocates_nothing() {
+        let m = MacTextMeasurer::new();
+        let style = style();
+        let natural = m.measure(SENTENCE, &style, None);
+        let wrapped = m.measure(SENTENCE, &style, Some(80.0));
+        let fits = m.measure(SENTENCE, &style, Some(1000.0));
+        let empty = m.measure("", &style, None);
+        let allocations = allocations_during(|| {
+            assert_eq!(m.measure(SENTENCE, &style, None), natural);
+            assert_eq!(m.measure(SENTENCE, &style, Some(80.0)), wrapped);
+            assert_eq!(m.measure(SENTENCE, &style, Some(80.4)), wrapped);
+            assert_eq!(m.measure(SENTENCE, &style, Some(1000.0)), fits);
+            assert_eq!(m.measure("", &style, None), empty);
+        });
+        assert_eq!(allocations, 0, "cache hits must not allocate");
+    }
+
+    #[test]
+    fn text_that_fits_is_its_natural_size_and_adds_no_entry() {
+        let m = MacTextMeasurer::new();
+        let style = style();
+        let natural = m.measure("Hello", &style, None);
+        for width in [natural.width, natural.width + 0.5, 500.0] {
+            assert_eq!(m.measure("Hello", &style, Some(width)), natural);
+        }
+        assert_eq!(m.cached_texts(), 1);
+        let texts = m.texts.borrow();
+        let entry = &texts[&font_key(&style)]["Hello"];
+        assert!(
+            entry.wrapped.is_empty(),
+            "no wrapped entry for fitting text"
+        );
+        assert_eq!(entry.longest_run, None, "no run measured for fitting text");
+    }
+
+    #[test]
+    fn wrapping_never_goes_below_the_longest_word() {
+        let m = MacTextMeasurer::new();
+        let style = style();
+        let longest = m
+            .measure("jumps", &style, None)
+            .width
+            .max(m.measure("quick", &style, None).width);
+        for width in [1.0, 5.0, 20.0, longest - 1.0] {
+            let size = m.measure(SENTENCE, &style, Some(width));
+            assert!(
+                size.width >= longest - 1.0,
+                "at {width}: {size:?} is narrower than the longest word ({longest})"
+            );
+        }
+    }
+
+    #[test]
+    fn cached_results_equal_fresh_measurements() {
+        // Every width maps to a whole-point key and is measured at exactly
+        // that key, so a warm cache answers what a cold measurer would.
+        let warm = MacTextMeasurer::new();
+        let style = style();
+        let widths: Vec<f32> = (0..400).map(|i| 40.0 + i as f32 * 0.25).collect();
+        for &w in widths.iter().chain(widths.iter().rev()) {
+            let cold = MacTextMeasurer::new().measure(SENTENCE, &style, Some(w));
+            assert_eq!(
+                warm.measure(SENTENCE, &style, Some(w)),
+                cold,
+                "at width {w}"
+            );
+        }
+    }
+
+    #[test]
+    fn wrapped_results_fit_the_requested_width() {
+        let m = MacTextMeasurer::new();
+        let style = style();
+        let natural = m.measure(SENTENCE, &style, None);
+        let mut w = 60.0;
+        while w < natural.width {
+            let size = m.measure(SENTENCE, &style, Some(w));
+            assert!(
+                size.width <= w,
+                "at {w}: {size:?} is wider than the constraint"
+            );
+            assert!(
+                size.height > natural.height,
+                "at {w}: {size:?} did not wrap"
+            );
+            w += 3.3;
+        }
+    }
+
+    #[test]
+    fn live_resize_keeps_a_bounded_number_of_widths_per_text() {
+        let m = MacTextMeasurer::new();
+        let style = style();
+        for i in 0..100 {
+            m.measure(SENTENCE, &style, Some(60.0 + i as f32));
+        }
+        let texts = m.texts.borrow();
+        assert_eq!(
+            texts[&font_key(&style)][SENTENCE].wrapped.len(),
+            WRAPPED_PER_TEXT
+        );
+    }
+
+    #[test]
+    fn unbreakable_runs_are_words_and_single_cjk_characters() {
+        let runs: Vec<&str> =
+            unbreakable_runs("  well-known  words\tand 日本語テキスト, ok ").collect();
+        assert_eq!(
+            runs,
+            [
+                "well-known",
+                "words",
+                "and",
+                "日",
+                "本",
+                "語",
+                "テ",
+                "キ",
+                "ス",
+                "ト",
+                ",",
+                "ok"
+            ]
+        );
+        assert_eq!(
+            unbreakable_runs("한국어 문장").collect::<Vec<_>>(),
+            ["한국어", "문장"]
+        );
+    }
 }

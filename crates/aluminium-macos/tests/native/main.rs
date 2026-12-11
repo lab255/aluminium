@@ -14,6 +14,7 @@
 mod macos {
     mod common;
     mod conformance;
+    mod measure;
     mod menu;
     mod text;
     mod timer;
@@ -26,6 +27,7 @@ mod macos {
         let mut tests = Vec::new();
         tests.extend_from_slice(conformance::TESTS);
         tests.extend_from_slice(menu::TESTS);
+        tests.extend_from_slice(measure::TESTS);
         tests.extend_from_slice(text::TESTS);
         tests.extend_from_slice(timer::TESTS);
         tests
