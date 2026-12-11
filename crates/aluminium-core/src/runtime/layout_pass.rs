@@ -10,64 +10,55 @@ use std::cell::RefCell;
 use std::collections::HashMap;
 use std::rc::Rc;
 
-/// Snap a window-space coordinate to the nearest device pixel at `scale`
-/// (device pixels per logical point). At scale 1 this is rounding to whole
-/// points.
-fn snap(value: f32, scale: f32) -> f32 {
-    if scale == 1.0 {
-        value.round()
-    } else {
-        (value * scale).round() / scale
-    }
+/// Snap a canonical window-space coordinate to the nearest device pixel at
+/// `scale` (device pixels per logical point), returned in logical points.
+fn snap(value: f64, scale: f32) -> f32 {
+    let scale = f64::from(scale);
+    ((value * scale).round() / scale) as f32
 }
 
-/// Snaps the window-space edges of one layout pass, one axis per instance.
+/// One axis of a node's canonical, unsnapped window-space edges.
 ///
-/// Frames snap their *edges*, not their origin and size separately, so every
-/// edge lands on a device pixel. Two widgets that touch in the layout must
-/// also touch on screen, but their shared edge is reached by different `f32`
-/// sums (`(origin + a.x) + a.width` for one, `origin + b.x` for the other),
-/// which can differ in the last bit and land on opposite sides of a rounding
-/// tie. So each edge is snapped once: the first raw value seen within
-/// [`EdgeSnapper::TOLERANCE`] device pixels of an earlier one reuses that
-/// edge's snapped position, making neighbours bit-identical.
-struct EdgeSnapper {
-    scale: f32,
-    /// Bucket (device pixels / tolerance, floored) → (raw device position,
-    /// snapped logical position).
-    seen: HashMap<i64, Vec<(f32, f32)>>,
+/// # Why neighbours share an edge exactly
+///
+/// Every edge is computed structurally from the node's own chain of
+/// ancestors, never by comparing it with other edges, so its device
+/// position cannot depend on unrelated widgets or on traversal order:
+///
+/// * `near = parent.near + loc` and `far = parent.near + fl32(loc + size)`,
+///   where `loc` and `size` are taffy's parent-relative `f32` values and the
+///   outer sum is `f64` (exact for any realistic coordinate).
+/// * Taffy's flexbox places consecutive items by accumulating, in `f32`,
+///   `total += offset + margins + size` and `loc = total + offset + margin`.
+///   For two items that touch (no gap, margin or justify offset) that makes
+///   the second item's `loc` bit-identical to `fl32(first.loc +
+///   first.size)`. Both edges are then the same `f64` expression with the
+///   same operands, so they snap to the same device pixel.
+/// * A child flush with its parent's far edge (`fl32(loc + size)` equal to
+///   the parent's size) takes the parent's canonical far edge, so an edge
+///   shared across levels (a child filling a virtual column, and that
+///   column's next sibling) is also exact.
+#[derive(Clone, Copy, Default)]
+struct Span {
+    near: f64,
+    far: f64,
+    /// Taffy's size of the node on this axis.
+    size: f32,
 }
 
-impl EdgeSnapper {
-    /// Raw edges closer than this many device pixels are the same edge.
-    const TOLERANCE: f32 = 0.01;
-
-    fn new(scale: f32) -> Self {
-        Self {
-            scale,
-            seen: HashMap::new(),
+impl Span {
+    /// The span of a child at `loc` with `size` on this axis.
+    fn child(self, loc: f32, size: f32) -> Span {
+        let far_rel = loc + size;
+        Span {
+            near: self.near + f64::from(loc),
+            far: if far_rel == self.size {
+                self.far
+            } else {
+                self.near + f64::from(far_rel)
+            },
+            size,
         }
-    }
-
-    fn snap(&mut self, value: f32) -> f32 {
-        let device = value * self.scale;
-        if !device.is_finite() {
-            return snap(value, self.scale);
-        }
-        let bucket = (device / Self::TOLERANCE).floor() as i64;
-        for b in bucket - 1..=bucket + 1 {
-            if let Some(edges) = self.seen.get(&b) {
-                if let Some(&(_, snapped)) = edges
-                    .iter()
-                    .find(|(raw, _)| (raw - device).abs() <= Self::TOLERANCE)
-                {
-                    return snapped;
-                }
-            }
-        }
-        let snapped = snap(value, self.scale);
-        self.seen.entry(bucket).or_default().push((device, snapped));
-        snapped
     }
 }
 
@@ -185,8 +176,7 @@ pub(super) fn relayout_if_dirty(rc: &Rc<RefCell<CoreInner>>) {
             mutations,
             hidden_applied,
             pending_creates,
-            x_edges: EdgeSnapper::new(window.scale),
-            y_edges: EdgeSnapper::new(window.scale),
+            scale: window.scale,
         };
         emitter.emit(
             root,
@@ -250,16 +240,15 @@ struct FrameEmitter<'a> {
     mutations: &'a mut Vec<Mutation>,
     hidden_applied: &'a mut HashMap<WidgetId, bool>,
     pending_creates: &'a HashMap<WidgetId, usize>,
-    x_edges: EdgeSnapper,
-    y_edges: EdgeSnapper,
+    scale: f32,
 }
 
-/// Where a node's taffy location is measured from.
+/// The parent a node's taffy location is relative to.
 #[derive(Clone, Copy, Default)]
 struct Origin {
-    /// The parent's unsnapped position in window space.
-    x: f32,
-    y: f32,
+    /// The parent's canonical window-space edges.
+    x: Span,
+    y: Span,
     /// The snapped window-space origin of the current native parent, which
     /// frames are relative to.
     native_x: f32,
@@ -281,10 +270,11 @@ impl FrameEmitter<'_> {
         let nodes = self.nodes;
         let node = &nodes[key];
         let layout = *self.taffy.layout(node.taffy).expect("taffy layout");
-        let abs_x = origin.x + layout.location.x;
-        let abs_y = origin.y + layout.location.y;
-        let left = self.x_edges.snap(abs_x);
-        let top = self.y_edges.snap(abs_y);
+        let x = origin.x.child(layout.location.x, layout.size.width);
+        let y = origin.y.child(layout.location.y, layout.size.height);
+        let scale = self.scale;
+        let left = snap(x.near, scale);
+        let top = snap(y.near, scale);
         let subtree_hidden = visibility.subtree_hidden || node.hidden;
 
         if let Some(id) = node.widget {
@@ -292,8 +282,8 @@ impl FrameEmitter<'_> {
             // A hidden widget keeps its last frame; one created hidden still
             // gets the frame every `Create` must be followed by.
             if !subtree_hidden || !self.frames.contains_key(&id) {
-                let right = self.x_edges.snap(abs_x + layout.size.width);
-                let bottom = self.y_edges.snap(abs_y + layout.size.height);
+                let right = snap(x.far, scale);
+                let bottom = snap(y.far, scale);
                 let frame = Rect::new(
                     left - origin.native_x,
                     top - origin.native_y,
@@ -306,13 +296,11 @@ impl FrameEmitter<'_> {
                 }
             }
             if node.kind == ElementKind::Scroll && !subtree_hidden {
+                let content_width = layout.content_size.width.max(layout.size.width);
+                let content_height = layout.content_size.height.max(layout.size.height);
                 let content = Size::new(
-                    self.x_edges
-                        .snap(abs_x + layout.content_size.width.max(layout.size.width))
-                        - left,
-                    self.y_edges
-                        .snap(abs_y + layout.content_size.height.max(layout.size.height))
-                        - top,
+                    snap(x.near + f64::from(content_width), scale) - left,
+                    snap(y.near + f64::from(content_height), scale) - top,
                 );
                 if self.scroll_content.get(&id) != Some(&content) {
                     self.scroll_content.insert(id, content);
@@ -329,17 +317,13 @@ impl FrameEmitter<'_> {
         // space; everyone else stays within the same native-parent space.
         let child_origin = if matches!(node.kind, ElementKind::Scroll | ElementKind::Surface) {
             Origin {
-                x: abs_x,
-                y: abs_y,
+                x,
+                y,
                 native_x: left,
                 native_y: top,
             }
         } else {
-            Origin {
-                x: abs_x,
-                y: abs_y,
-                ..origin
-            }
+            Origin { x, y, ..origin }
         };
         let child_visibility = Visibility {
             virtual_hidden: node.widget.is_none() && (visibility.virtual_hidden || node.hidden),
