@@ -1,0 +1,4 @@
+# Conformance scenarios the windows backend is known to fail, one per line:
+#   <scenario>: <reason>
+# See tests/conformance/README.md. A listed scenario that passes fails CI:
+# remove its line in the PR that makes it pass.

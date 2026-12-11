@@ -1,0 +1,19 @@
+# Conformance scenarios the macos backend is known to fail, one per line:
+#   <scenario>: <reason>
+# See tests/conformance/README.md. A listed scenario that passes fails CI:
+# remove its line in the PR that makes it pass.
+
+images: MacosTestDriver has no a11y_tree() dump yet (WS-4 Phase B)
+accessibility-props: MacosTestDriver has no a11y_tree() dump yet, and the AppKit backend ignores the accessibility props (WS-4 Phase B)
+hidden: the AppKit backend ignores Prop::Hidden (WS-4 Phase B)
+focus: the AppKit backend ignores Mutation::Focus and reports no FocusChanged (WS-4 Phase B)
+key-down: MacosTestDriver has no key_press() hook, and the backend ignores Prop::Focusable and reports no KeyDown (WS-4 Phase B)
+tab-order-after-reorder: MacosTestDriver has no a11y_tree() dump or key_press() hook, and the backend ignores Mutation::Reorder (WS-4 Phase B)
+insert-before: MacosTestDriver has no a11y_tree() dump yet (WS-4 Phase B)
+key-equivalents-and-roles: MacosTestDriver has no key_press() hook, and the backend ignores KeyEquivalent and ButtonRole (WS-4 Phase B)
+ime-commit: MacosTestDriver has no compose_text()/commit_composition() hooks, and the backend reports no composition (WS-4 Phase B)
+ime-cancel: MacosTestDriver has no compose_text()/cancel_composition() hooks, and the backend reports no composition (WS-4 Phase B)
+scale: MacosTestDriver has no simulate_scale() hook, and the backend reports no WindowScaleChanged (WS-4 Phase B)
+system-appearance: MacosTestDriver has no simulate_system_appearance() hook (WS-4)
+file-dialog-cancel: MacosTestDriver has no cancel_file_dialogs() hook; AppKit runs the panel modally, so the scenario cannot dismiss it (WS-4)
+gallery-accessibility: MacosTestDriver has no a11y_tree() dump yet (WS-4 Phase B acceptance: the gallery's AX tree equals headless)

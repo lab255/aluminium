@@ -87,7 +87,14 @@ name = "aluminium-testkit"
 version = "0.1.0"
 dependencies = [
  "aluminium-core",
+ "aluminium-gtk",
+ "aluminium-macos",
+ "aluminium-windows",
+ "gtk4",
+ "objc2-app-kit",
+ "objc2-foundation",
  "proptest",
+ "windows",
 ]
 
 [[package]]

@@ -14,13 +14,19 @@
 //! * [`examples`]: every Rust example compiled in, with a scenario for each
 //!   ([`examples::scenario`]).
 //! * [`oracle`]: the reconciler property test.
+//! * [`conformance`]: the native conformance scenarios, the per-platform
+//!   expected-failure lists, and the verdict over a run.
 //! * [`a11y`]: the normalized accessibility-tree format and its comparison.
+//! * [`native`]: the [`TestDriverExt`] implementations for each platform's
+//!   backend test driver, and [`native::launch`].
 
 pub mod a11y;
+pub mod conformance;
 pub mod driver;
 pub mod examples;
 pub mod golden;
 pub mod headless;
+pub mod native;
 pub mod oracle;
 pub mod recorder;
 pub mod scenario;

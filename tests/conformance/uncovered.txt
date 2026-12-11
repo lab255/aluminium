@@ -1,0 +1,8 @@
+# Prop and Event variants no conformance scenario produces, one per line:
+#   Enum::Variant: reason
+# crates/aluminium-testkit/tests/coverage.rs fails on any variant that is
+# neither produced by a scenario nor listed here, and on a listed variant
+# that a scenario does produce. Keep this list short: a variant belongs here
+# only when no backend-neutral scenario can produce it.
+
+Event::AppearanceChanged: the legacy process-wide event; the headless reference and the core's own reports use WindowAppearanceChanged, which the system-appearance scenario covers, and backends must prefer it
