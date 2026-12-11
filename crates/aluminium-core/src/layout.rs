@@ -4,7 +4,7 @@
 //! Layout runs centrally in the core so every platform produces identical
 //! geometry; backends only ever receive final frames. Control chrome and
 //! default sizes come from the backend's
-//! [`PlatformMetrics`](crate::metrics::PlatformMetrics).
+//! [`PlatformMetrics`].
 
 use crate::metrics::{ControlMetrics, PlatformMetrics};
 use crate::protocol::{ControlSize, Size, TextMeasurer, TextStyle, WidgetKind};

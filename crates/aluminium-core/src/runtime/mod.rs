@@ -175,6 +175,14 @@ mod snapping;
 
 pub use focus::FocusHandle;
 
+/// Steps the frame-snapping contact search has taken on this thread. Not
+/// part of the API: complexity tests compare it at two tree sizes instead of
+/// timing the layout pass.
+#[doc(hidden)]
+pub fn __snapping_operations() -> u64 {
+    snapping::operation_count()
+}
+
 pub(crate) use context::{
     current_appearance, current_window_appearance_setter, current_window_size, register_timer,
     request_file_dialog, set_current_window_appearance, TimerRegistration,

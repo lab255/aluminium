@@ -1,31 +1,32 @@
 //! The layout pass scales linearly with the number of children, including
 //! when many of them share an edge.
+//!
+//! Complexity is measured in operations, not wall-clock time: the
+//! frame-snapping contact search counts its steps (sort comparisons, sweep
+//! visits, union-find steps), so the check is deterministic and cannot flake
+//! on a busy CI runner.
 
 mod common;
+use aluminium_core::runtime::__snapping_operations;
 use common::*;
-use std::time::{Duration, Instant};
 
 /// A named content builder for `n` children.
 type Case = (&'static str, fn(usize) -> View);
 
-/// The fastest of several resizes (the layout pass and the frames it
-/// emits), so scheduling noise does not count.
-fn resize_time(content: impl Fn() -> View + 'static) -> Duration {
+/// The contact-search steps one resize takes (the layout pass and the
+/// frames it emits). The counter is per thread and each test runs on its
+/// own thread, so other tests do not add to it.
+fn resize_operations(content: impl Fn() -> View + 'static) -> u64 {
     let core = UiCore::new(App::new().window(Window::new("test", content).size(600.0, 500.0)));
     core.init();
-    (0..7)
-        .map(|i| {
-            let width = 603.0 + if i % 2 == 0 { 1.0 } else { 0.0 };
-            let start = Instant::now();
-            std::hint::black_box(core.handle_event(Event::WindowResized {
-                window: WindowId(1),
-                width,
-                height: 500.0,
-            }));
-            start.elapsed()
-        })
-        .min()
-        .expect("samples")
+    let before = __snapping_operations();
+    let batch = core.handle_event(Event::WindowResized {
+        window: WindowId(1),
+        width: 604.0,
+        height: 500.0,
+    });
+    assert!(!batch.is_empty(), "the resize relays out");
+    __snapping_operations() - before
 }
 
 /// Astra: every hidden row is the same zero-size box, and the sibling scan
@@ -33,6 +34,10 @@ fn resize_time(content: impl Fn() -> View + 'static) -> Duration {
 /// 0.4ms to 198ms per resize. Hidden children take no part in contacts, and
 /// the contact search is O(n log n) even when every child shares an edge
 /// (zero-height rows all at one position).
+///
+/// Linear growth from 1k to 4k children is a ratio of 4; `n log n` about
+/// 4.8; quadratic 16. The pairwise scan this guards against measured a
+/// ratio of about 16 in operations as it did in time.
 #[test]
 fn relayout_scales_linearly_with_many_children() {
     let cases: [Case; 3] = [
@@ -53,14 +58,13 @@ fn relayout_scales_linearly_with_many_children() {
         }),
     ];
     for (name, build) in cases {
-        let small = resize_time(move || build(1000));
-        let large = resize_time(move || build(4000));
-        // Linear is a ratio of 4, quadratic 16. Below the floor the timings
-        // are too small to compare.
-        let ratio = large.as_secs_f64() / small.as_secs_f64().max(1e-9);
+        let small = resize_operations(move || build(1000));
+        let large = resize_operations(move || build(4000));
+        assert!(small > 0, "{name}: the contact search ran");
+        let ratio = large as f64 / small as f64;
         assert!(
-            large < Duration::from_millis(5) || ratio < 9.0,
-            "{name}: 1k children {small:?}, 4k children {large:?} (×{ratio:.1})"
+            ratio < 6.0,
+            "{name}: 1k children took {small} steps, 4k took {large} (×{ratio:.1})"
         );
     }
 }
