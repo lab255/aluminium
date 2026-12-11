@@ -190,7 +190,6 @@ impl ScriptRuntime {
 /// allocation can reuse the address, and a later "handled" notification for
 /// an unrelated promise would erase this entry.
 struct Rejection {
-    promise: usize,
     /// Identity of the reason when it is an object, to match it against the
     /// exception the entry module failed with.
     reason: Option<usize>,
@@ -202,49 +201,71 @@ struct Rejection {
 }
 
 /// Unhandled rejections waiting for the end of a microtask drain, in the
-/// order they were recorded.
+/// order they were recorded, keyed by promise identity. Generic so tests can
+/// drive it without a JS runtime.
 ///
 /// `Promise.reject(e).catch(f)` records and un-records synchronously, so a
 /// loop of them can leave thousands pending at once; un-recording must not
 /// rescan or shift the whole set. Handled entries become tombstones (found
-/// through `index`) and are compacted away by [`PendingRejections::take`].
-#[derive(Default)]
-struct PendingRejections {
-    slots: Vec<Option<Rejection>>,
+/// through `index`) and are compacted away by [`PendingRejections::take`],
+/// which also gives back the storage a burst grew.
+struct PendingRejections<T = Rejection> {
+    slots: Vec<Option<(usize, T)>>,
     /// Slot of each live entry, by promise identity.
     index: HashMap<usize, usize>,
 }
 
-impl PendingRejections {
-    fn push(&mut self, rejection: Rejection) {
-        self.index.insert(rejection.promise, self.slots.len());
-        self.slots.push(Some(rejection));
+/// Slots and index entries a drained [`PendingRejections`] keeps allocated.
+const RETAINED_REJECTION_CAPACITY: usize = 64;
+
+impl<T> Default for PendingRejections<T> {
+    fn default() -> Self {
+        PendingRejections {
+            slots: Vec::new(),
+            index: HashMap::new(),
+        }
+    }
+}
+
+impl<T> PendingRejections<T> {
+    fn push(&mut self, promise: usize, entry: T) {
+        self.index.insert(promise, self.slots.len());
+        self.slots.push(Some((promise, entry)));
     }
 
     /// Un-record the rejection of `promise`, if it is pending.
-    fn remove(&mut self, promise: usize) -> Option<Rejection> {
+    fn remove(&mut self, promise: usize) -> Option<T> {
         let slot = self.index.remove(&promise)?;
-        self.slots[slot].take()
+        self.slots[slot].take().map(|(_, entry)| entry)
     }
 
     /// Un-record every pending rejection `matches` accepts. Linear; only
     /// used once, when the entry module fails.
-    fn remove_where(&mut self, mut matches: impl FnMut(&Rejection) -> bool) -> Vec<Rejection> {
+    fn remove_where(&mut self, mut matches: impl FnMut(&T) -> bool) -> Vec<T> {
         let mut removed = Vec::new();
         for slot in &mut self.slots {
-            if slot.as_ref().is_some_and(&mut matches) {
-                let rejection = slot.take().expect("checked above");
-                self.index.remove(&rejection.promise);
-                removed.push(rejection);
+            if slot.as_ref().is_some_and(|(_, entry)| matches(entry)) {
+                let (promise, entry) = slot.take().expect("checked above");
+                self.index.remove(&promise);
+                removed.push(entry);
             }
         }
         removed
     }
 
-    /// Take every live entry, in recording order, leaving the set empty.
-    fn take(&mut self) -> Vec<Rejection> {
+    /// Take every live entry, in recording order, leaving the set empty and
+    /// its storage back to a small size.
+    fn take(&mut self) -> Vec<T> {
         self.index.clear();
-        self.slots.drain(..).flatten().collect()
+        let live = self
+            .slots
+            .drain(..)
+            .flatten()
+            .map(|(_, entry)| entry)
+            .collect();
+        self.slots.shrink_to(RETAINED_REJECTION_CAPACITY);
+        self.index.shrink_to(RETAINED_REJECTION_CAPACITY);
+        live
     }
 }
 
@@ -342,13 +363,12 @@ impl Engine {
                     drop(removed);
                 } else {
                     let rejection = Rejection {
-                        promise: key,
                         reason: reason.is_object().then(|| value_identity(&reason)),
                         text: thrown_text(&reason),
                         _promise: Persistent::save(&ctx, promise),
                         _reason: Persistent::save(&ctx, reason),
                     };
-                    tracked.borrow_mut().push(rejection);
+                    tracked.borrow_mut().push(key, rejection);
                 }
             },
         )));
@@ -1093,5 +1113,46 @@ impl Loader for AluLoader {
             source
         };
         Module::declare(ctx.clone(), name, code)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_drained_rejection_set_gives_back_its_storage() {
+        let mut pending = PendingRejections::<u32>::default();
+        for key in 0..16_384 {
+            pending.push(key, key as u32);
+        }
+        for key in 0..16_384 {
+            assert_eq!(pending.remove(key), Some(key as u32));
+        }
+        assert!(pending.take().is_empty());
+        assert!(
+            pending.slots.capacity() <= RETAINED_REJECTION_CAPACITY,
+            "slots capacity {}",
+            pending.slots.capacity()
+        );
+        assert!(
+            pending.index.capacity() <= 2 * RETAINED_REJECTION_CAPACITY,
+            "index capacity {}",
+            pending.index.capacity()
+        );
+    }
+
+    #[test]
+    fn a_drain_reports_survivors_in_recording_order() {
+        let mut pending = PendingRejections::<&str>::default();
+        pending.push(1, "a");
+        pending.push(2, "b");
+        pending.push(3, "c");
+        assert_eq!(pending.remove(2), Some("b"));
+        assert_eq!(pending.remove(2), None, "already removed");
+        assert_eq!(pending.remove_where(|entry| *entry == "c"), vec!["c"]);
+        pending.push(4, "d");
+        assert_eq!(pending.take(), vec!["a", "d"]);
+        assert!(pending.take().is_empty());
     }
 }
