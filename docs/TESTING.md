@@ -202,14 +202,42 @@ frames change.
 
 ### Writing a native test driver
 
-A backend implements `aluminium_core::inspect::BackendTestDriver`: `pump`
-the native loop, `snapshot` a widget's native state by id, and `perform` a
-`NativeAction` through the native control so events take the real path. It
-also implements the test kit's `WindowTestDriver` for resizing and closing
-windows. That trait is a local shim until the core trait gains a window
-method. `HeadlessDriver` in `src/driver.rs` is the minimal loopback
-implementation, and `tests/examples.rs` runs every example scenario through
-it.
+A backend implements `aluminium_core::inspect::BackendTestDriver`:
+
+* `pump` runs the native loop until it is idle;
+* `snapshot` reads a widget's native state by id;
+* `perform` carries out a `NativeAction` through the native control, so
+  events take the real path.
+
+It also implements the test kit's `TestDriverExt`, which is a local
+extension until the core trait gains the same methods:
+
+* `perform_window` resizes or closes a window;
+* `window` reads a window's state back, or returns
+  `WindowReadback::Unverifiable`;
+* `advance` lets scenario time pass.
+
+`DriverTarget` runs a headless shadow of the app in lockstep. The shadow
+supplies structure and resolves locators. Everything else is read back
+from the driver:
+
+* Every id the shadow destroys is retired. A retired widget that the
+  driver still reports fails the scenario.
+* Window state comes from `window`. A window the app closed but the backend
+  still shows fails the scenario.
+* A snapshot that includes an unverifiable window fails instead of trusting
+  the shadow.
+
+Scenario time passes only in `wait` steps, by the same amount on the shadow
+and on the driver (`advance`). Actions do not move the clock. After an
+action the runner pumps for at most `settle`, which is a wall-clock budget
+for the native loop to go idle. A real backend can spend that time, so
+keep timers in conformance scenarios longer than `settle` (50 ms by
+default).
+
+`HeadlessDriver` in `src/driver.rs` is the minimal loopback implementation.
+`tests/examples.rs` runs every example scenario through it, and
+`tests/driver.rs` covers the checks above with deliberately faulty drivers.
 
 ## CI (`.github/workflows/ci.yml`)
 

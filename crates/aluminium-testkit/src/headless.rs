@@ -54,6 +54,7 @@ pub fn tree_of(ui: &HeadlessUi) -> Tree {
                 width: w.width,
                 height: w.height,
                 open: w.open,
+                verified: true,
             })
             .collect(),
         nodes: ui
@@ -67,6 +68,7 @@ pub fn tree_of(ui: &HeadlessUi) -> Tree {
                 state: Some(snapshot_of(w)),
             })
             .collect(),
+        problems: Vec::new(),
     }
 }
 

@@ -19,6 +19,10 @@ pub struct WindowInfo {
     pub width: f32,
     pub height: f32,
     pub open: bool,
+    /// Whether this state was read back from the window itself. A native
+    /// driver that cannot read a window back leaves it `false`; the
+    /// rendering then says so, and a snapshot that includes it fails.
+    pub verified: bool,
 }
 
 /// A native widget as a target sees it.
@@ -41,6 +45,10 @@ pub struct NodeInfo {
 pub struct Tree {
     pub windows: Vec<WindowInfo>,
     pub nodes: Vec<NodeInfo>,
+    /// Inconsistencies the target found that no locator would reveal, such
+    /// as a widget the app destroyed that the backend still has. The runner
+    /// fails the scenario at the first step after which any exist.
+    pub problems: Vec<String>,
 }
 
 impl Tree {
@@ -65,6 +73,11 @@ impl Tree {
         windows.sort_by_key(|w| w.id);
         let nodes = self.in_order();
         for w in &windows {
+            if !w.verified {
+                let _ = writeln!(out, "window {} <state not read back>", w.id.0);
+                self.render_children(&mut out, &nodes, NativeParent::Window(w.id), 1);
+                continue;
+            }
             let _ = writeln!(
                 out,
                 "window {} {:?} {}x{}{}",
@@ -81,6 +94,9 @@ impl Tree {
         let reachable = self.reachable(&windows);
         for n in nodes.iter().filter(|n| !reachable.contains(&n.id)) {
             let _ = writeln!(out, "orphan {}", line(n));
+        }
+        for problem in &self.problems {
+            let _ = writeln!(out, "problem: {problem}");
         }
         out
     }

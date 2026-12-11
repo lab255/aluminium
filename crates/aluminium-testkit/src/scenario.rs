@@ -106,7 +106,7 @@ impl From<WidgetId> for Locator {
 }
 
 /// A window-level action. [`NativeAction`] covers widgets only; a native
-/// driver supports these through [`WindowTestDriver`](crate::WindowTestDriver).
+/// driver supports these through [`TestDriverExt`](crate::TestDriverExt).
 #[derive(Clone, PartialEq, Debug)]
 #[non_exhaustive]
 pub enum WindowAction {
@@ -416,13 +416,25 @@ pub fn run(scenario: &Scenario, target: &mut dyn ScenarioTarget) -> Result<Repor
                 Err(_) => Ok(()),
             },
             Step::Snapshot { name } => {
-                report
-                    .snapshots
-                    .push((name.clone(), target.tree().render()));
-                Ok(())
+                let tree = target.tree();
+                match tree.windows.iter().find(|w| !w.verified) {
+                    Some(w) => Err(format!(
+                        "this target cannot read window {} back from the native window, \
+                         so snapshot {name:?} cannot be verified",
+                        w.id.0
+                    )),
+                    None => {
+                        report.snapshots.push((name.clone(), tree.render()));
+                        Ok(())
+                    }
+                }
             }
         };
         outcome.map_err(|message| fail(target, message))?;
+        let problems = target.tree().problems;
+        if !problems.is_empty() {
+            return Err(fail(target, problems.join("\n")));
+        }
     }
     Ok(report)
 }

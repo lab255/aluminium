@@ -253,6 +253,7 @@ impl Mirror {
                     width: w.width,
                     height: w.height,
                     open: w.open,
+                    verified: true,
                 })
                 .collect(),
             nodes: self
@@ -275,6 +276,7 @@ impl Mirror {
                     )),
                 })
                 .collect(),
+            problems: Vec::new(),
         }
     }
 }

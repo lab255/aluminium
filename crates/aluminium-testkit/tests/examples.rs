@@ -11,7 +11,6 @@ use aluminium_testkit::{
     check_golden, run, DriverTarget, HeadlessDriver, HeadlessTarget, RecordingTarget, Scenario,
     ScenarioTarget, Tree, WindowAction,
 };
-use std::time::Duration;
 
 fn scenario_for(example: &Example) -> Scenario {
     scenario(*example)
@@ -181,8 +180,8 @@ fn recorder_agrees_with_headless_after_every_step() {
 fn driver_runner_matches_headless_runner() {
     for_each_example(|example| {
         let scenario = scenario_for(example);
+        // The public default settle: actions must not move either clock.
         let mut driver = DriverTarget::new(HeadlessDriver::new(scenario.app()), scenario.app());
-        driver.settle = Duration::ZERO;
         let via_driver = run(&scenario, &mut driver).map_err(|e| e.to_string())?;
         let via_headless =
             run(&scenario, &mut HeadlessTarget::new(scenario.app())).map_err(|e| e.to_string())?;
