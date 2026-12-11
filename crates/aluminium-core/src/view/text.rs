@@ -1,6 +1,6 @@
 //! Text labels.
 
-use super::{Element, ElementKind, View, ViewNode};
+use super::{Element, ElementBuilder, ElementKind, View, ViewNode};
 use crate::protocol::{FontFamily, Prop, Rgba, TextAlign};
 use crate::style::{Align, Dim, Edges, Style};
 use std::rc::Rc;
@@ -82,10 +82,8 @@ impl Text {
         self.el.props.push(Prop::Align(align));
         self
     }
-    fn el_mut(&mut self) -> &mut Element {
-        &mut self.el
-    }
 }
+element_builder!(Text);
 style_methods!(Text);
 into_view!(Text);
 

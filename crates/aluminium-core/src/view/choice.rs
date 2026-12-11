@@ -1,6 +1,6 @@
 //! Toggles and pickers: checkboxes, switches, selects and radio groups.
 
-use super::{Element, ElementKind, View, ViewNode};
+use super::{Element, ElementBuilder, ElementKind, View, ViewNode};
 use crate::protocol::Prop;
 use crate::reactive::Signal;
 use crate::style::{Align, Dim, Edges, Style};
@@ -46,10 +46,8 @@ impl Checkbox {
         self.el.props.push(Prop::FontSize(size));
         self
     }
-    fn el_mut(&mut self) -> &mut Element {
-        &mut self.el
-    }
 }
+element_builder!(Checkbox);
 style_methods!(Checkbox);
 into_view!(Checkbox);
 
@@ -102,10 +100,8 @@ impl Select {
         self.el.dyn_props.push(Rc::new(move || Prop::Enabled(f())));
         self
     }
-    fn el_mut(&mut self) -> &mut Element {
-        &mut self.el
-    }
 }
+element_builder!(Select);
 style_methods!(Select);
 into_view!(Select);
 
@@ -147,10 +143,8 @@ impl Switch {
         self.el.dyn_props.push(Rc::new(move || Prop::Enabled(f())));
         self
     }
-    fn el_mut(&mut self) -> &mut Element {
-        &mut self.el
-    }
 }
+element_builder!(Switch);
 style_methods!(Switch);
 into_view!(Switch);
 
@@ -209,9 +203,7 @@ impl RadioGroup {
         self.el.props.push(Prop::FontSize(size));
         self
     }
-    fn el_mut(&mut self) -> &mut Element {
-        &mut self.el
-    }
 }
+element_builder!(RadioGroup);
 style_methods!(RadioGroup);
 into_view!(RadioGroup);

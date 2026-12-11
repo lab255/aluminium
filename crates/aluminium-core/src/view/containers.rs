@@ -1,6 +1,6 @@
 //! Container builders: stacks, surfaces, spacers and scroll viewports.
 
-use super::{Element, ElementKind, View, ViewNode};
+use super::{Element, ElementBuilder, ElementKind, View, ViewNode};
 use crate::protocol::{Material, Prop, Rgba};
 use crate::style::{Align, Dim, Edges, Justify, Style};
 use std::rc::Rc;
@@ -20,10 +20,8 @@ impl Column {
             el: Element::new(ElementKind::Column),
         }
     }
-    fn el_mut(&mut self) -> &mut Element {
-        &mut self.el
-    }
 }
+element_builder!(Column);
 style_methods!(Column);
 container_methods!(Column);
 into_view!(Column);
@@ -40,10 +38,8 @@ impl Row {
             el: Element::new(ElementKind::Row),
         }
     }
-    fn el_mut(&mut self) -> &mut Element {
-        &mut self.el
-    }
 }
+element_builder!(Row);
 style_methods!(Row);
 container_methods!(Row);
 into_view!(Row);
@@ -93,10 +89,8 @@ impl Surface {
         self.el.handlers.on_hover = Some(Rc::new(f));
         self
     }
-    fn el_mut(&mut self) -> &mut Element {
-        &mut self.el
-    }
 }
+element_builder!(Surface);
 style_methods!(Surface);
 container_methods!(Surface);
 into_view!(Surface);
@@ -123,6 +117,7 @@ impl Spacer {
         Self { el }
     }
 }
+element_builder!(Spacer);
 into_view!(Spacer);
 
 /// Vertical scrolling viewport around a single content view.
@@ -138,9 +133,7 @@ impl Scroll {
         el.children.push(content.into());
         Self { el }
     }
-    fn el_mut(&mut self) -> &mut Element {
-        &mut self.el
-    }
 }
+element_builder!(Scroll);
 style_methods!(Scroll);
 into_view!(Scroll);

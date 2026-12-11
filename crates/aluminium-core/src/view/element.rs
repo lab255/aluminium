@@ -102,3 +102,12 @@ pub(crate) struct KeyedView {
 pub(crate) trait KeyedDriver {
     fn plan(&mut self) -> Vec<(Option<usize>, View)>;
 }
+
+/// Access to the [`Element`] behind a builder. Every element-backed builder
+/// implements it (through the `element_builder!` macro), so core modules
+/// outside `view` can add builder methods without reaching into private
+/// fields: `impl Button { pub fn x(mut self) -> Self { self.el_mut()...; self } }`
+/// with this trait in scope.
+pub(crate) trait ElementBuilder {
+    fn el_mut(&mut self) -> &mut Element;
+}

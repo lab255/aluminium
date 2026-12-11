@@ -24,6 +24,18 @@ pub(crate) enum ViewNode {
     Keyed(KeyedView),
 }
 
+/// Implements [`ElementBuilder`] for a builder struct with an `el: Element`
+/// field.
+macro_rules! element_builder {
+    ($ty:ident) => {
+        impl $crate::view::ElementBuilder for $ty {
+            fn el_mut(&mut self) -> &mut $crate::view::Element {
+                &mut self.el
+            }
+        }
+    };
+}
+
 /// Generates the shared layout-style builder methods.
 macro_rules! style_methods {
     ($ty:ident) => {
@@ -152,7 +164,9 @@ mod text;
 pub use choice::{Checkbox, RadioGroup, Select, Switch};
 pub use containers::{Column, Row, Scroll, Spacer, Surface};
 pub use dynamic::{list, list_keyed, show, Dyn};
-pub(crate) use element::{DynView, Element, ElementKind, Handlers, KeyedDriver, KeyedView};
+pub(crate) use element::{
+    DynView, Element, ElementBuilder, ElementKind, Handlers, KeyedDriver, KeyedView,
+};
 pub use inputs::{Button, NumberInput, SecureInput, Slider, TextArea, TextInput};
 pub use media::{Divider, Image, ProgressBar};
 pub use text::Text;

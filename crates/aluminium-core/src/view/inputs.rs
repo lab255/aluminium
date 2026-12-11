@@ -1,6 +1,6 @@
 //! Buttons, text entry, sliders and number inputs.
 
-use super::{Element, ElementKind, View, ViewNode};
+use super::{Element, ElementBuilder, ElementKind, View, ViewNode};
 use crate::protocol::{FontFamily, Prop};
 use crate::reactive::Signal;
 use crate::style::{Align, Dim, Edges, Style};
@@ -39,10 +39,8 @@ impl Button {
         self.el.props.push(Prop::FontSize(size));
         self
     }
-    fn el_mut(&mut self) -> &mut Element {
-        &mut self.el
-    }
 }
+element_builder!(Button);
 style_methods!(Button);
 into_view!(Button);
 
@@ -99,10 +97,8 @@ impl TextInput {
         self.el.props.push(Prop::FontSize(size));
         self
     }
-    fn el_mut(&mut self) -> &mut Element {
-        &mut self.el
-    }
 }
+element_builder!(TextInput);
 style_methods!(TextInput);
 into_view!(TextInput);
 
@@ -152,10 +148,8 @@ impl SecureInput {
         self.el.props.push(Prop::FontFamily(v));
         self
     }
-    fn el_mut(&mut self) -> &mut Element {
-        &mut self.el
-    }
 }
+element_builder!(SecureInput);
 style_methods!(SecureInput);
 into_view!(SecureInput);
 
@@ -194,10 +188,8 @@ impl Slider {
         self.el.dyn_props.push(Rc::new(move || Prop::Enabled(f())));
         self
     }
-    fn el_mut(&mut self) -> &mut Element {
-        &mut self.el
-    }
 }
+element_builder!(Slider);
 style_methods!(Slider);
 into_view!(Slider);
 
@@ -244,10 +236,8 @@ impl TextArea {
         self.el.props.push(Prop::FontSize(size));
         self
     }
-    fn el_mut(&mut self) -> &mut Element {
-        &mut self.el
-    }
 }
+element_builder!(TextArea);
 style_methods!(TextArea);
 into_view!(TextArea);
 
@@ -304,9 +294,7 @@ impl NumberInput {
         self.el.props.push(Prop::FontSize(size));
         self
     }
-    fn el_mut(&mut self) -> &mut Element {
-        &mut self.el
-    }
 }
+element_builder!(NumberInput);
 style_methods!(NumberInput);
 into_view!(NumberInput);

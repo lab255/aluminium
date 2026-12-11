@@ -1,6 +1,6 @@
 //! Images, progress bars and dividers.
 
-use super::{Element, ElementKind, View, ViewNode};
+use super::{Element, ElementBuilder, ElementKind, View, ViewNode};
 use crate::protocol::{ImageFit, Prop, Rgba};
 use crate::style::{Align, Dim, Edges, Style};
 use std::rc::Rc;
@@ -45,10 +45,8 @@ impl Image {
         self.el.props.push(Prop::Fit(fit));
         self
     }
-    fn el_mut(&mut self) -> &mut Element {
-        &mut self.el
-    }
 }
+element_builder!(Image);
 style_methods!(Image);
 into_view!(Image);
 
@@ -84,10 +82,8 @@ impl ProgressBar {
             .push(Rc::new(move || Prop::Indeterminate(f())));
         self
     }
-    fn el_mut(&mut self) -> &mut Element {
-        &mut self.el
-    }
 }
+element_builder!(ProgressBar);
 style_methods!(ProgressBar);
 into_view!(ProgressBar);
 
@@ -105,9 +101,7 @@ impl Divider {
             el: Element::new(ElementKind::Divider),
         }
     }
-    fn el_mut(&mut self) -> &mut Element {
-        &mut self.el
-    }
 }
+element_builder!(Divider);
 style_methods!(Divider);
 into_view!(Divider);
