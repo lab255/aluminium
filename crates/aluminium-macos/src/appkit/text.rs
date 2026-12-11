@@ -215,7 +215,9 @@ pub(super) struct Lines {
 /// * wrapping: word wrap, at most `limit` lines, and with a truncation the
 ///   last visible line ends in an ellipsis (`truncatesLastVisibleLine`).
 ///   AppKit cannot cut a wrapped label in the middle, so `Middle` ends it
-///   too.
+///   too;
+/// * wrapping limited to one line: that line is the whole label, so it is
+///   laid out single-line, where `Middle` can cut in the middle.
 pub(super) fn apply_lines(entry: &WidgetEntry) {
     let NativeWidget::Label(field) = &entry.widget else {
         return;
@@ -225,6 +227,7 @@ pub(super) fn apply_lines(entry: &WidgetEntry) {
         limit,
         truncation,
     } = entry.lines;
+    let wrap = wrap && limit != 1;
     let truncates = truncation != Truncation::None;
     let mode = match (wrap, truncation) {
         (true, _) => NSLineBreakMode::ByWordWrapping,

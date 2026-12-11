@@ -43,10 +43,10 @@ use objc2::rc::Retained;
 use objc2::runtime::{AnyObject, Sel};
 use objc2::{define_class, msg_send, ClassType, MainThreadMarker, MainThreadOnly};
 use objc2_app_kit::{
-    NSButton, NSEvent, NSEventModifierFlags, NSResponder, NSTextInputClient, NSTextView, NSView,
-    NSWindow,
+    NSButton, NSEvent, NSEventModifierFlags, NSEventType, NSResponder, NSTextInputClient,
+    NSTextView, NSView, NSWindow,
 };
-use objc2_foundation::{NSObjectProtocol, NSString};
+use objc2_foundation::{NSObjectProtocol, NSPoint, NSString};
 
 use super::app::Shared;
 use super::widget::NativeWidget;
@@ -160,6 +160,87 @@ pub(super) fn key_of(event: &NSEvent) -> Option<(Key, Modifiers)> {
         }
     };
     Some((key, modifiers))
+}
+
+/// A key-down event for `key` in `window`, as the event queue delivers a
+/// real key press: the virtual key code of an ANSI keyboard and the
+/// characters AppKit's key bindings read. [`key_of`] reads it back as
+/// `key` and `modifiers`.
+pub(super) fn key_event(
+    window: &NSWindow,
+    key: Key,
+    modifiers: Modifiers,
+) -> Option<Retained<NSEvent>> {
+    let shift = modifiers.contains(Modifiers::SHIFT);
+    let (code, ch): (u16, char) = match key {
+        Key::Enter => (36, '\r'),
+        Key::Tab if shift => (48, '\u{19}'), // back-tab
+        Key::Tab => (48, '\t'),
+        Key::Space => (49, ' '),
+        Key::Escape => (53, '\u{1b}'),
+        Key::Backspace => (51, '\u{7f}'),
+        Key::Delete => (117, '\u{f728}'),
+        Key::ArrowLeft => (123, '\u{f702}'),
+        Key::ArrowRight => (124, '\u{f703}'),
+        Key::ArrowDown => (125, '\u{f701}'),
+        Key::ArrowUp => (126, '\u{f700}'),
+        Key::Home => (115, '\u{f729}'),
+        Key::End => (119, '\u{f72b}'),
+        Key::PageUp => (116, '\u{f72c}'),
+        Key::PageDown => (121, '\u{f72d}'),
+        Key::F(n @ 1..=20) => {
+            const CODES: [u16; 20] = [
+                122, 120, 99, 118, 96, 97, 98, 100, 101, 109, 103, 111, 105, 107, 113, 106, 64, 79,
+                80, 90,
+            ];
+            let ch = char::from_u32(0xf704 + u32::from(n) - 1)?;
+            (CODES[usize::from(n) - 1], ch)
+        }
+        Key::F(_) => return None,
+        Key::Character(c) => (ansi_key_code(c), c),
+        _ => return None,
+    };
+    let mut flags = NSEventModifierFlags::empty();
+    for (modifier, flag) in [
+        (Modifiers::SHIFT, NSEventModifierFlags::Shift),
+        (Modifiers::CONTROL, NSEventModifierFlags::Control),
+        (Modifiers::ALT, NSEventModifierFlags::Option),
+        (Modifiers::META, NSEventModifierFlags::Command),
+    ] {
+        if modifiers.contains(modifier) {
+            flags |= flag;
+        }
+    }
+    if (0xf700..=0xf8ff).contains(&(ch as u32)) {
+        flags |= NSEventModifierFlags::Function;
+    }
+    let ignoring = ch.to_string();
+    let characters = match key {
+        Key::Character(c) if shift => c.to_uppercase().collect(),
+        _ => ignoring.clone(),
+    };
+    NSEvent::keyEventWithType_location_modifierFlags_timestamp_windowNumber_context_characters_charactersIgnoringModifiers_isARepeat_keyCode(
+        NSEventType::KeyDown,
+        NSPoint::new(0.0, 0.0),
+        flags,
+        0.0,
+        window.windowNumber(),
+        None,
+        &NSString::from_str(&characters),
+        &NSString::from_str(&ignoring),
+        false,
+        code,
+    )
+}
+
+/// The ANSI keyboard's virtual key code for a character, or that of `a`
+/// (0) for one it has no key for; [`key_of`] reads such keys by their
+/// characters, not their code.
+fn ansi_key_code(c: char) -> u16 {
+    const KEYS: &str = "asdfhgzxcv\0bqweryt123465=97-80]ou[ip\0lj'k;\\,/nm.\0\0`";
+    KEYS.chars()
+        .position(|k| k == c.to_ascii_lowercase() && k != '\0')
+        .map_or(0, |at| at as u16)
 }
 
 /// Keys a focused text-entry control consumes; the headless reference's

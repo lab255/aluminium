@@ -18,6 +18,7 @@ mod macos {
     mod common;
     mod conformance;
     mod focus;
+    mod hooks;
     mod lifecycle;
     mod measure;
     mod menu;
@@ -40,6 +41,7 @@ mod macos {
         tests.extend_from_slice(colors::TESTS);
         tests.extend_from_slice(conformance::TESTS);
         tests.extend_from_slice(focus::TESTS);
+        tests.extend_from_slice(hooks::TESTS);
         tests.extend_from_slice(menu::TESTS);
         tests.extend_from_slice(measure::TESTS);
         tests.extend_from_slice(metrics::TESTS);

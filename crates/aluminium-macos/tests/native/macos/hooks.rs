@@ -1,0 +1,400 @@
+//! The driver's conformance hooks (`key_press`, the composition calls,
+//! `simulate_scale`, `simulate_system_appearance`,
+//! `respond_to_next_file_dialog`) and its read-back of presentation props.
+
+use std::path::PathBuf;
+
+use aluminium_core::inspect::{BackendTestDriver, NativeAction};
+use aluminium_core::prelude::*;
+use aluminium_core::{FileDialogOptions, Key, Modifiers, WidgetId, WidgetKind, WindowId};
+use aluminium_macos::MacosTestDriver;
+use objc2::MainThreadMarker;
+use objc2_app_kit::NSApplication;
+
+use super::common::{driver, find_text, only, SETTLE};
+
+pub const TESTS: &[(&str, fn())] = &[
+    (
+        "hooks::key_press_tabs_in_document_order_and_reaches_shortcuts",
+        key_press_tabs_in_document_order_and_reaches_shortcuts,
+    ),
+    (
+        "hooks::key_press_reports_keys_to_a_focusable_surface",
+        key_press_reports_keys_to_a_focusable_surface,
+    ),
+    (
+        "hooks::a_composition_is_committed_over_the_text_before_it",
+        a_composition_is_committed_over_the_text_before_it,
+    ),
+    (
+        "hooks::a_cancelled_composition_applies_the_held_write",
+        a_cancelled_composition_applies_the_held_write,
+    ),
+    (
+        "hooks::a_simulated_scale_is_reported",
+        a_simulated_scale_is_reported,
+    ),
+    (
+        "hooks::a_simulated_system_appearance_reaches_the_window",
+        a_simulated_system_appearance_reaches_the_window,
+    ),
+    (
+        "hooks::an_armed_file_panel_answer_completes_the_request",
+        an_armed_file_panel_answer_completes_the_request,
+    ),
+    (
+        "hooks::a_widget_in_a_hidden_surface_reads_as_hidden",
+        a_widget_in_a_hidden_surface_reads_as_hidden,
+    ),
+    (
+        "hooks::presentation_props_are_read_back_from_the_controls",
+        presentation_props_are_read_back_from_the_controls,
+    ),
+];
+
+/// The label whose text starts with `prefix`.
+fn label(driver: &MacosTestDriver, prefix: &str) -> String {
+    driver
+        .widget_ids()
+        .into_iter()
+        .filter_map(|id| driver.snapshot(id).and_then(|s| s.text))
+        .find(|t| t.starts_with(prefix))
+        .unwrap_or_else(|| panic!("no label starting {prefix:?}"))
+}
+
+fn focused(driver: &MacosTestDriver) -> Option<WidgetId> {
+    driver
+        .widget_ids()
+        .into_iter()
+        .find(|&id| driver.snapshot(id).is_some_and(|s| s.focused))
+}
+
+fn by_placeholder(driver: &MacosTestDriver, text: &str) -> WidgetId {
+    // Placeholders are not in the snapshot; the inputs here are created
+    // in document order, so their ids are too.
+    let inputs: Vec<WidgetId> = driver
+        .widget_ids()
+        .into_iter()
+        .filter(|&id| {
+            driver
+                .snapshot(id)
+                .is_some_and(|s| s.kind == WidgetKind::TextInput)
+        })
+        .collect();
+    let index = ["first", "second"]
+        .iter()
+        .position(|p| *p == text)
+        .expect("placeholder");
+    inputs[index]
+}
+
+/// Tab and Shift-Tab move focus through the key-view loop, and a
+/// Command shortcut clicks its button: the same route a real key press
+/// takes through `sendEvent:`.
+fn key_press_tabs_in_document_order_and_reaches_shortcuts() {
+    let mut driver = driver(App::new().window(Window::new("Keys", || {
+        let saves = signal(0);
+        Column::new()
+            .padding(16.0)
+            .gap(8.0)
+            .child(TextInput::new().placeholder("first"))
+            .child(TextInput::new().placeholder("second"))
+            .child(
+                Button::new("Save")
+                    .shortcut(Shortcut::primary('s'))
+                    .on_click(move || saves.update(|s| *s += 1)),
+            )
+            .child(Text::dynamic(move || format!("saves {}", saves.get())))
+            .into()
+    })));
+    let (first, second) = (
+        by_placeholder(&driver, "first"),
+        by_placeholder(&driver, "second"),
+    );
+    driver.perform(first, NativeAction::Focus);
+    driver.pump(SETTLE);
+    assert_eq!(focused(&driver), Some(first));
+
+    driver
+        .key_press(WindowId(1), Key::Tab, Modifiers::NONE)
+        .unwrap();
+    driver.pump(SETTLE);
+    assert_eq!(focused(&driver), Some(second), "Tab");
+    driver
+        .key_press(WindowId(1), Key::Tab, Modifiers::SHIFT)
+        .unwrap();
+    driver.pump(SETTLE);
+    assert_eq!(focused(&driver), Some(first), "Shift-Tab");
+
+    driver
+        .key_press(WindowId(1), Key::Character('s'), Modifiers::PRIMARY)
+        .unwrap();
+    driver.pump(SETTLE);
+    assert_eq!(label(&driver, "saves"), "saves 1");
+    assert!(driver
+        .key_press(WindowId(9), Key::Tab, Modifiers::NONE)
+        .is_err());
+}
+
+/// Characters and arrows reach a focused focusable surface as `KeyDown`.
+fn key_press_reports_keys_to_a_focusable_surface() {
+    let mut driver = driver(App::new().window(Window::new("Keys", || {
+        let last = signal(String::from("none"));
+        Column::new()
+            .padding(16.0)
+            .gap(8.0)
+            .child(
+                Surface::new()
+                    .focusable(true)
+                    .height(80.0)
+                    .on_key_down(move |key, modifiers| last.set(format!("{key:?} {modifiers:?}"))),
+            )
+            .child(Text::dynamic(move || format!("last {}", last.get())))
+            .into()
+    })));
+    let surface = only(&driver, WidgetKind::Surface);
+    driver.perform(surface, NativeAction::Focus);
+    driver.pump(SETTLE);
+    for (key, modifiers) in [
+        (Key::Character('x'), Modifiers::NONE),
+        (Key::Character('q'), Modifiers::SHIFT),
+        (Key::ArrowDown, Modifiers::NONE),
+        (Key::F(5), Modifiers::NONE),
+        (Key::Character('`'), Modifiers::ALT),
+    ] {
+        driver.key_press(WindowId(1), key, modifiers).unwrap();
+        driver.pump(SETTLE);
+        assert_eq!(
+            label(&driver, "last"),
+            format!("last {key:?} {modifiers:?}")
+        );
+    }
+}
+
+fn ime_app() -> App {
+    App::new().window(Window::new("IME", || {
+        let text = signal(String::from("draft"));
+        Column::new()
+            .padding(16.0)
+            .gap(8.0)
+            .child(
+                TextInput::new()
+                    .placeholder("first")
+                    .text(move || text.get()),
+            )
+            .child(Text::dynamic(move || format!("value {}", text.get())))
+            .child(Button::new("Reset").on_click(move || text.set("reset".to_string())))
+            .into()
+    }))
+}
+
+/// The hooks take the field's whole text, as `HeadlessUi` does: what it
+/// shares with the text before the composition stays, the rest is marked,
+/// and the commit replaces the marked text.
+fn a_composition_is_committed_over_the_text_before_it() {
+    let mut driver = driver(ime_app());
+    let input = only(&driver, WidgetKind::TextInput);
+    assert!(
+        driver.commit_composition(input, "x").is_err(),
+        "nothing to commit"
+    );
+    driver.compose_text(input, "draftか").unwrap();
+    driver.pump(SETTLE);
+    driver.compose_text(input, "draftかん").unwrap();
+    driver.pump(SETTLE);
+    driver.commit_composition(input, "draft漢").unwrap();
+    driver.pump(SETTLE);
+    assert_eq!(
+        driver.snapshot(input).unwrap().text.as_deref(),
+        Some("draft漢")
+    );
+    assert!(
+        driver.cancel_composition(input).is_err(),
+        "the composition ended"
+    );
+}
+
+/// A write held during a composition is applied when it is cancelled.
+fn a_cancelled_composition_applies_the_held_write() {
+    let mut driver = driver(ime_app());
+    let input = only(&driver, WidgetKind::TextInput);
+    driver.compose_text(input, "draftか").unwrap();
+    driver.pump(SETTLE);
+    driver.perform(find_text(&driver, "Reset"), NativeAction::Click);
+    driver.pump(SETTLE);
+    driver.cancel_composition(input).unwrap();
+    driver.pump(SETTLE);
+    assert_eq!(
+        driver.snapshot(input).unwrap().text.as_deref(),
+        Some("reset")
+    );
+}
+
+fn a_simulated_scale_is_reported() {
+    let mut driver = driver(App::new().window(Window::new("Scale", || Text::new("x").into())));
+    driver.simulate_scale(WindowId(1), 1.5).unwrap();
+    driver.pump(SETTLE);
+    assert_eq!(driver.reported_scale(WindowId(1)), 1.5);
+    assert!(driver.simulate_scale(WindowId(9), 2.0).is_err());
+}
+
+/// Setting the application's appearance reaches a window that follows
+/// the system, and dropping the driver puts the system setting back.
+fn a_simulated_system_appearance_reaches_the_window() {
+    let app = || {
+        App::new().window(Window::new("Appearance", || {
+            let appearance = use_appearance();
+            Text::dynamic(move || format!("{:?}", appearance())).into()
+        }))
+    };
+    {
+        let mut driver = driver(app());
+        driver
+            .simulate_system_appearance(Some(Appearance::Dark))
+            .unwrap();
+        driver.pump(SETTLE);
+        assert_eq!(label(&driver, "D"), "Dark");
+        driver
+            .simulate_system_appearance(Some(Appearance::Light))
+            .unwrap();
+        driver.pump(SETTLE);
+        assert_eq!(label(&driver, "L"), "Light");
+        driver
+            .simulate_system_appearance(Some(Appearance::Dark))
+            .unwrap();
+        driver.pump(SETTLE);
+    }
+    let mtm = MainThreadMarker::new().expect("main thread");
+    assert!(
+        NSApplication::sharedApplication(mtm).appearance().is_none(),
+        "dropping the driver restores the system appearance"
+    );
+}
+
+/// An armed answer completes a file panel's request: Cancel as `None`, a
+/// chosen path as that path, and a panel with nothing armed is cancelled.
+fn an_armed_file_panel_answer_completes_the_request() {
+    let mut driver = driver(App::new().window(Window::new("Files", || {
+        let result = signal(String::from("idle"));
+        Column::new()
+            .padding(16.0)
+            .gap(8.0)
+            .child(Button::new("Open").on_click(move || {
+                result.set("open".to_string());
+                open_file_dialog(FileDialogOptions::new("Pick a file"), move |path| {
+                    result.set(match path {
+                        Some(p) => format!("picked {}", p.display()),
+                        None => "cancelled".to_string(),
+                    })
+                });
+            }))
+            .child(Text::dynamic(move || format!("result {}", result.get())))
+            .into()
+    })));
+    let open = find_text(&driver, "Open");
+
+    driver.respond_to_next_file_dialog(None).unwrap();
+    driver.perform(open, NativeAction::Click);
+    driver.pump(SETTLE);
+    assert_eq!(label(&driver, "result"), "result cancelled");
+
+    let path = PathBuf::from("/tmp/aluminium-armed.txt");
+    driver
+        .respond_to_next_file_dialog(Some(vec![path.clone()]))
+        .unwrap();
+    driver.perform(open, NativeAction::Click);
+    driver.pump(SETTLE);
+    assert_eq!(
+        label(&driver, "result"),
+        format!("result picked {}", path.display())
+    );
+
+    driver.perform(open, NativeAction::Click);
+    driver.pump(SETTLE);
+    assert_eq!(label(&driver, "result"), "result cancelled", "unarmed");
+    assert!(driver
+        .respond_to_next_file_dialog(Some(Vec::new()))
+        .is_err());
+}
+
+/// `tooltip`, `selectable`, `line_limit`, `truncation`, `control_size` and
+/// `button_style` read the native controls. A wrapped label limited to one
+/// line is single-line natively, so it can truncate in the middle.
+fn presentation_props_are_read_back_from_the_controls() {
+    let driver = driver(App::new().window(Window::new("Variants", || {
+        Column::new()
+            .padding(16.0)
+            .gap(8.0)
+            .child(Button::new("Plain").button_style(ButtonStyle::Plain))
+            .child(Button::new("Prominent").button_style(ButtonStyle::Prominent))
+            .child(Button::new("Link").button_style(ButtonStyle::Link))
+            .child(Button::new("Small").control_size(ControlSize::Small))
+            .child(Checkbox::new("Large").control_size(ControlSize::Large))
+            .child(Button::new("Save").tooltip("Saves the file"))
+            .child(
+                Text::new("A long description limited to one line")
+                    .wrap()
+                    .line_limit(1)
+                    .truncation(Truncation::Middle),
+            )
+            .child(
+                Text::new("Wrapped")
+                    .wrap()
+                    .line_limit(2)
+                    .truncation(Truncation::End),
+            )
+            .child(Text::new("Copy me").selectable(true))
+            .into()
+    })));
+    let id = |text: &str| find_text(&driver, text);
+    assert_eq!(driver.button_style(id("Plain")), Some(ButtonStyle::Plain));
+    assert_eq!(
+        driver.button_style(id("Prominent")),
+        Some(ButtonStyle::Prominent)
+    );
+    assert_eq!(driver.button_style(id("Link")), Some(ButtonStyle::Link));
+    assert_eq!(driver.button_style(id("Save")), Some(ButtonStyle::Bordered));
+    assert_eq!(driver.button_style(id("Copy me")), None);
+    assert_eq!(driver.control_size(id("Small")), Some(ControlSize::Small));
+    assert_eq!(driver.control_size(id("Large")), Some(ControlSize::Large));
+    assert_eq!(driver.control_size(id("Save")), Some(ControlSize::Regular));
+    assert_eq!(
+        driver.tooltip(id("Save")).as_deref(),
+        Some("Saves the file")
+    );
+    assert_eq!(driver.tooltip(id("Plain")), None);
+    assert_eq!(driver.selectable(id("Copy me")), Some(true));
+    assert_eq!(driver.selectable(id("Wrapped")), Some(false));
+    assert_eq!(driver.selectable(id("Save")), None);
+
+    let one_line = id("A long description limited to one line");
+    assert_eq!(driver.line_limit(one_line), Some(1));
+    assert_eq!(driver.truncation(one_line), Some(Truncation::Middle));
+    assert_eq!(driver.line_limit(id("Wrapped")), Some(2));
+    assert_eq!(driver.truncation(id("Wrapped")), Some(Truncation::End));
+    assert_eq!(driver.truncation(id("Copy me")), Some(Truncation::None));
+}
+
+/// The snapshot's `hidden` covers a widget inside a hidden container, as
+/// the headless reference's does.
+fn a_widget_in_a_hidden_surface_reads_as_hidden() {
+    let mut driver = driver(App::new().window(Window::new("Hidden", || {
+        let shown = signal(true);
+        Column::new()
+            .padding(16.0)
+            .gap(8.0)
+            .child(Button::new("Toggle").on_click(move || shown.update(|s| *s = !*s)))
+            .child(
+                Surface::new()
+                    .hidden(move || !shown.get())
+                    .padding(8.0)
+                    .child(Text::new("Inside")),
+            )
+            .into()
+    })));
+    let inside = find_text(&driver, "Inside");
+    assert!(!driver.snapshot(inside).unwrap().hidden);
+    driver.perform(find_text(&driver, "Toggle"), NativeAction::Click);
+    driver.pump(SETTLE);
+    assert!(driver.snapshot(inside).unwrap().hidden);
+}
