@@ -1085,8 +1085,8 @@ impl Shared {
             return;
         };
 
-        // Font-affecting props recompose the UIFont from stored state.
         match prop {
+            // Font-affecting props recompose the UIFont from stored state.
             Prop::FontSize(size) => {
                 entry.font_size = size;
                 Self::update_font(entry);
@@ -1097,7 +1097,40 @@ impl Shared {
                 Self::update_font(entry);
                 return;
             }
-            _ => {}
+            // Every other prop this backend knows goes to the per-widget
+            // matches below, whose `_ => {}` arms ignore props that do not
+            // apply to that widget kind (or are not implemented on UIKit
+            // yet). A prop added to the protocol after this list is reported
+            // here once, instead of vanishing silently in those arms.
+            Prop::Text(_)
+            | Prop::Placeholder(_)
+            | Prop::Checked(_)
+            | Prop::Value(_)
+            | Prop::Range { .. }
+            | Prop::Enabled(_)
+            | Prop::TextColor(_)
+            | Prop::Wrap(_)
+            | Prop::Align(_)
+            | Prop::Source(_)
+            | Prop::Symbol(_)
+            | Prop::ImageTint(_)
+            | Prop::Fit(_)
+            | Prop::Indeterminate(_)
+            | Prop::Items(_)
+            | Prop::Selected(_)
+            | Prop::Step(_)
+            | Prop::Background(_)
+            | Prop::BorderColor(_)
+            | Prop::BorderWidth(_)
+            | Prop::CornerRadius(_)
+            | Prop::Material(_)
+            | Prop::FontFamily(_)
+            | Prop::Clickable(_)
+            | Prop::Hoverable(_) => {}
+            other => {
+                aluminium_core::unhandled!("uikit", "Prop", &other);
+                return;
+            }
         }
 
         match &entry.native {
@@ -1225,15 +1258,21 @@ impl Shared {
                 Prop::ImageTint(_) => {
                     // TODO: mirror the macOS caller-specified symbol tint.
                 }
-                Prop::Fit(fit) => image_view.setContentMode(match fit {
-                    ImageFit::Contain => UIViewContentMode::ScaleAspectFit,
-                    ImageFit::Cover => UIViewContentMode::ScaleAspectFill,
-                    ImageFit::Stretch => UIViewContentMode::ScaleToFill,
-                    other => {
-                        aluminium_core::unhandled!("uikit", "ImageFit", &other);
-                        UIViewContentMode::ScaleAspectFit
+                Prop::Fit(fit) => {
+                    // An unknown fit keeps the current content mode.
+                    let mode = match fit {
+                        ImageFit::Contain => Some(UIViewContentMode::ScaleAspectFit),
+                        ImageFit::Cover => Some(UIViewContentMode::ScaleAspectFill),
+                        ImageFit::Stretch => Some(UIViewContentMode::ScaleToFill),
+                        other => {
+                            aluminium_core::unhandled!("uikit", "ImageFit", &other);
+                            None
+                        }
+                    };
+                    if let Some(mode) = mode {
+                        image_view.setContentMode(mode);
                     }
-                }),
+                }
                 _ => {}
             },
             NativeWidget::ProgressBar {
