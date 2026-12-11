@@ -47,6 +47,8 @@ pub(crate) mod layout_pass;
 pub(crate) mod order;
 pub(crate) mod snapping;
 pub(crate) mod store;
+#[cfg(feature = "wire")]
+pub mod wire;
 
 #[cfg(test)]
 mod tests;
@@ -105,6 +107,29 @@ pub enum NodeKind {
 }
 
 impl NodeKind {
+    /// Every kind, in tag order.
+    pub const ALL: [NodeKind; 19] = [
+        NodeKind::Column,
+        NodeKind::Row,
+        NodeKind::Spacer,
+        NodeKind::Label,
+        NodeKind::Button,
+        NodeKind::TextInput,
+        NodeKind::Checkbox,
+        NodeKind::Slider,
+        NodeKind::Scroll,
+        NodeKind::TextArea,
+        NodeKind::Image,
+        NodeKind::ProgressBar,
+        NodeKind::Select,
+        NodeKind::Switch,
+        NodeKind::RadioGroup,
+        NodeKind::NumberInput,
+        NodeKind::Divider,
+        NodeKind::Surface,
+        NodeKind::SecureInput,
+    ];
+
     pub(crate) fn element(self) -> ElementKind {
         match self {
             NodeKind::Column => ElementKind::Column,
@@ -255,7 +280,11 @@ pub enum Op {
     /// widgets. For text inputs, prefer [`Op::SetText`].
     SetProp { id: NodeId, prop: Prop },
     /// Replace the node's layout style.
-    SetStyle { id: NodeId, style: Style },
+    SetStyle {
+        id: NodeId,
+        #[cfg_attr(feature = "wire", serde(with = "wire::style"))]
+        style: Style,
+    },
     /// Insert `child` into `parent`, before its child `before` (last when
     /// `None`). `child` must be detached, or already a child of `parent`,
     /// in which case it moves (its widgets get a `Reorder`). A window root
