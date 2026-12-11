@@ -37,11 +37,13 @@
 
 use aluminium_core::headless::{FakeWidget, HeadlessUi};
 use aluminium_core::prelude::*;
-use aluminium_core::{NativeParent, WidgetId};
+use aluminium_core::{NativeParent, Rect, WidgetId, WindowId};
 use proptest::prelude::*;
 use proptest::test_runner::{Config, RngSeed, TestCaseError, TestError, TestRunner};
 use std::cell::RefCell;
+use std::collections::HashMap;
 use std::fmt::Write as _;
+use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::rc::Rc;
 
 /// How many keyed lists and nested `Dyn`s a model provides.
@@ -163,6 +165,32 @@ struct Slots {
     dyns: Vec<Signal<Rc<Node>>>,
 }
 
+thread_local! {
+    static LIVE_MOUNTS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+impl Slots {
+    fn new(lists: Vec<Signal<Rc<KeyedItems>>>, dyns: Vec<Signal<Rc<Node>>>) -> Self {
+        LIVE_MOUNTS.with(|n| n.set(n.get() + 1));
+        Slots { lists, dyns }
+    }
+}
+
+/// The slots live as long as the reactive scope of the window that built
+/// them, so counting them counts mounted oracle windows.
+impl Drop for Slots {
+    fn drop(&mut self) {
+        LIVE_MOUNTS.with(|n| n.set(n.get() - 1));
+    }
+}
+
+/// How many oracle windows on this thread still hold live reactive state.
+/// Zero after every [`check_case`] and [`run`], whether they pass or fail:
+/// each mount is torn down by closing its window.
+pub fn live_mounts() -> usize {
+    LIVE_MOUNTS.with(std::cell::Cell::get)
+}
+
 const TEXTS: &[&str] = &["", "a", "bb", "Ok", "Cancel", "a b c d e f g h"];
 
 fn gray(level: u8) -> Rgba {
@@ -175,18 +203,18 @@ pub fn app(model: &Model) -> App {
     App::new().window(
         Window::new("oracle", move || {
             let root = signal(Rc::new(model.root.clone()));
-            let slots = Rc::new(Slots {
-                lists: model
+            let slots = Rc::new(Slots::new(
+                model
                     .lists
                     .iter()
                     .map(|items| signal(Rc::new(items.clone())))
                     .collect(),
-                dyns: model
+                model
                     .dyns
                     .iter()
                     .map(|node| signal(Rc::new(node.clone())))
                     .collect(),
-            });
+            ));
             let on_step = slots.clone();
             let build_slots = slots.clone();
             Column::new()
@@ -452,49 +480,181 @@ pub fn change() -> impl Strategy<Value = Change> {
 // ---------------------------------------------------------------------------
 // Checking
 
+/// Where a widget was before a step: its native parent, frame and scroll
+/// extent.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub struct Placement {
+    pub parent: NativeParent,
+    pub frame: Rect,
+    pub scroll_content: Option<(f32, f32)>,
+}
+
+/// Fault injection for testing the oracle itself: called on the incremental
+/// tree after every step, with each widget's placement before the step.
+pub type Perturb = fn(&mut HeadlessUi, &HashMap<WidgetId, Placement>);
+
+/// How [`check_case`] compares.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct CaseOptions {
+    /// Fail on every layout difference, waived or not (see the module docs).
+    pub strict_layout: bool,
+    pub perturb: Option<Perturb>,
+}
+
+/// The mounts a case has open. Each is closed when the case ends, on every
+/// path: success, a mismatch, or a panic (a contract violation), which is
+/// also every attempt proptest makes while shrinking. Closing the window
+/// disposes its reactive scope; without it, every case's signals, effects
+/// and scopes would stay registered on the test thread.
+#[derive(Default)]
+struct Mounts(Vec<HeadlessUi>);
+
+impl Mounts {
+    fn mount(&mut self, model: &Model) -> usize {
+        self.0.push(HeadlessUi::new(app(model)));
+        self.0.len() - 1
+    }
+
+    fn close_last(&mut self) {
+        if let Some(ui) = self.0.pop() {
+            close(ui);
+        }
+    }
+
+    fn close_all(&mut self) {
+        while !self.0.is_empty() {
+            self.close_last();
+        }
+    }
+}
+
+/// Close every open window. A case that panicked may have left the UI in a
+/// state the contract checks reject; that does not matter here, so a panic
+/// while closing is swallowed.
+fn close(mut ui: HeadlessUi) {
+    let _ = catch_unwind(AssertUnwindSafe(|| {
+        let mut open: Vec<WindowId> = ui
+            .windows
+            .iter()
+            .filter(|(_, w)| w.open)
+            .map(|(id, _)| *id)
+            .collect();
+        open.sort();
+        for window in open {
+            ui.request_close(window);
+        }
+    }));
+}
+
+fn panic_message(payload: Box<dyn std::any::Any + Send>) -> String {
+    payload
+        .downcast_ref::<String>()
+        .cloned()
+        .or_else(|| payload.downcast_ref::<&str>().map(|s| s.to_string()))
+        .unwrap_or_else(|| "panic with a non-string payload".to_string())
+}
+
 /// Apply `changes` one by one through the step button and compare the
-/// headless tree with a fresh mount after each. Contract violations panic
-/// inside `HeadlessUi`; the proptest runner reports those as failures too.
+/// headless tree with a fresh mount after each. A contract violation
+/// (a panic inside `HeadlessUi`) is reported as a failure like any other.
 ///
-/// Returns how many steps differed only in layout (see the module docs);
-/// with `strict_layout` such a step fails instead.
+/// Returns how many steps had waived layout differences (see the module
+/// docs). Every mount is closed before this returns, whatever the outcome.
 pub fn check_case(
     initial: &Model,
     changes: &[Change],
-    strict_layout: bool,
+    options: CaseOptions,
+) -> Result<usize, String> {
+    let mut mounts = Mounts::default();
+    let outcome = catch_unwind(AssertUnwindSafe(|| {
+        compare_steps(&mut mounts, initial, changes, options)
+    }))
+    .unwrap_or_else(|payload| Err(panic_message(payload)));
+    mounts.close_all();
+    outcome
+}
+
+fn compare_steps(
+    mounts: &mut Mounts,
+    initial: &Model,
+    changes: &[Change],
+    options: CaseOptions,
 ) -> Result<usize, String> {
     let mut stale_layout_steps = 0;
-    let mut ui = HeadlessUi::new(app(initial));
-    let step = ui
+    let incremental = mounts.mount(initial);
+    let step = mounts.0[incremental]
         .find_by_text(STEP_LABEL)
         .ok_or("the oracle app has no step button")?;
     let mut model = initial.clone();
     for (index, change) in changes.iter().enumerate() {
+        let before = placements(&mounts.0[incremental]);
         model.apply(change);
         NEXT.with(|next| *next.borrow_mut() = Some(change.clone()));
-        ui.click_id(step);
-        let fresh_ui = HeadlessUi::new(app(&model));
-        let incremental = canonical(&ui);
-        let fresh = canonical(&fresh_ui);
-        if incremental == fresh {
-            continue;
+        mounts.0[incremental].click_id(step);
+        if let Some(perturb) = options.perturb {
+            perturb(&mut mounts.0[incremental], &before);
         }
-        let layout_only = canonical_without_layout(&ui) == canonical_without_layout(&fresh_ui);
-        if layout_only && !strict_layout {
-            stale_layout_steps += 1;
-            continue;
-        }
-        return Err(format!(
-            "after change {index} ({change:?}) the incremental tree differs from a fresh \
-             mount{}\n--- incremental\n{incremental}--- fresh\n{fresh}",
-            if layout_only {
-                " in layout only (the known stale-layout bug; see the oracle module docs)"
-            } else {
-                ""
+        let fresh = mounts.mount(&model);
+        let verdict = compare(&mounts.0[incremental], &mounts.0[fresh], options);
+        mounts.close_last();
+        match verdict {
+            Verdict::Equal => {}
+            Verdict::Waived => stale_layout_steps += 1,
+            Verdict::Differs {
+                layout_only,
+                detail,
+            } => {
+                return Err(format!(
+                    "after change {index} ({change:?}) the incremental tree differs from a \
+                     fresh mount{}\n{detail}",
+                    if layout_only { " in layout only" } else { "" }
+                ))
             }
-        ));
+        }
     }
     Ok(stale_layout_steps)
+}
+
+/// Every widget's placement, by id.
+pub fn placements(ui: &HeadlessUi) -> HashMap<WidgetId, Placement> {
+    ui.widgets
+        .iter()
+        .map(|(id, w)| {
+            (
+                *id,
+                Placement {
+                    parent: w.parent,
+                    frame: w.frame,
+                    scroll_content: w.scroll_content,
+                },
+            )
+        })
+        .collect()
+}
+
+enum Verdict {
+    Equal,
+    /// Differs only in layout, and only in ways the known bug explains.
+    Waived,
+    Differs {
+        layout_only: bool,
+        detail: String,
+    },
+}
+
+fn compare(incremental: &HeadlessUi, fresh: &HeadlessUi, options: CaseOptions) -> Verdict {
+    let (inc, fr) = (canonical(incremental), canonical(fresh));
+    if inc == fr {
+        return Verdict::Equal;
+    }
+    let layout_only = canonical_without_layout(incremental) == canonical_without_layout(fresh);
+    if layout_only && !options.strict_layout {
+        return Verdict::Waived;
+    }
+    Verdict::Differs {
+        layout_only,
+        detail: format!("--- incremental\n{inc}--- fresh\n{fr}"),
+    }
 }
 
 /// The headless tree in a form that ignores widget ids and creation order.
@@ -627,6 +787,8 @@ pub struct OracleConfig {
     pub max_changes: usize,
     /// Fail on layout-only differences too (see the module docs).
     pub strict_layout: bool,
+    /// Fault injection, for testing the oracle itself.
+    pub perturb: Option<Perturb>,
 }
 
 /// What a passing run saw.
@@ -656,6 +818,7 @@ impl OracleConfig {
             max_changes: 6,
             strict_layout: std::env::var_os("ALUMINIUM_ORACLE_STRICT_LAYOUT")
                 .is_some_and(|v| !v.is_empty() && v != "0"),
+            perturb: None,
         }
     }
 }
@@ -676,8 +839,11 @@ pub fn run(config: OracleConfig) -> Result<Outcome, String> {
     let stale = std::cell::Cell::new(0);
     runner
         .run(&strategy, |(initial, changes)| {
-            let steps = check_case(&initial, &changes, config.strict_layout)
-                .map_err(TestCaseError::fail)?;
+            let options = CaseOptions {
+                strict_layout: config.strict_layout,
+                perturb: config.perturb,
+            };
+            let steps = check_case(&initial, &changes, options).map_err(TestCaseError::fail)?;
             stale.set(stale.get() + steps);
             Ok(())
         })
