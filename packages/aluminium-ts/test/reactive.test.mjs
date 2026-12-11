@@ -708,4 +708,23 @@ test('an effect whose queued first re-run throws is disposed too', () => {
   assert.equal(runs, 2, 'no orphan keeps running after effect() threw');
 });
 
+test('a computed that briefly refers to itself recovers when the condition clears', () => {
+  const loop = signal(false);
+  const base = signal(1);
+  let self;
+  self = computed(() => (loop.get() ? self.get() + 1 : base.get()));
+  const seen = [];
+  effect(() => {
+    try {
+      seen.push(self.get());
+    } catch (e) {
+      seen.push(/cycle/.test(e.message) ? 'cycle' : e.message);
+    }
+  });
+  loop.set(true);
+  loop.set(false);
+  base.set(5);
+  assert.deepEqual(seen, [1, 'cycle', 1, 5]);
+});
+
 await run();

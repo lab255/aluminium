@@ -432,13 +432,11 @@ export function computed(fn, options) {
   return {
     get() {
       if (!node._disposed) {
-        try {
-          update(node);
-        } finally {
-          // Subscribe even when the update throws (a cycle), so a caller
-          // that catches still hears about the next change.
-          track(node);
-        }
+        // Only a cycle makes update() throw. Do not subscribe then: inside
+        // the cycle the observer is this node itself, and a self-dependency
+        // would keep it from recovering once the condition clears.
+        update(node);
+        track(node);
       }
       if (node._threw) throw node._value;
       return node._value;
