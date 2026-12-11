@@ -14,7 +14,8 @@ use aluminium_core::protocol::{Event, NativeParent, WidgetId, WidgetKind, Window
 
 use super::core_shim::ScaleChange;
 use super::dispatch::{
-    apply_batch, dispatch_event, pump, WINDOW_EX_STYLE_TOP_LEVEL, WINDOW_STYLE_TOP_LEVEL,
+    apply_batch, dispatch_event, pump, Dispatching, WINDOW_EX_STYLE_TOP_LEVEL,
+    WINDOW_STYLE_TOP_LEVEL,
 };
 use super::frames::{apply_frame, flush_frames, scroll_to, snapshot_scroll};
 use super::state::{Shared, State};
@@ -922,12 +923,13 @@ fn invalidate_measurements(shared: &Rc<Shared>, window: WindowId) {
     }
     // Native events raised while the batch applies queue up behind it, as
     // during `dispatch::pump`.
-    shared.dispatching.set(true);
-    let applied = shared
-        .core
-        .invalidate_measurements(window)
-        .map(|batch| apply_batch(shared, batch));
-    shared.dispatching.set(false);
+    let applied = {
+        let _dispatching = Dispatching::enter(shared);
+        shared
+            .core
+            .invalidate_measurements(window)
+            .map(|batch| apply_batch(shared, batch))
+    };
     match applied {
         Some(Ok(())) => pump(shared),
         Some(Err(err)) => {

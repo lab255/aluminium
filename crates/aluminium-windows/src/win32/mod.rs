@@ -52,7 +52,7 @@ use aluminium_core::{AluError, UiCore};
 
 use crate::skipped::SkippedWidgets;
 use comctl::VisualStyles;
-use dispatch::{apply_batch, show_created_windows};
+use dispatch::{apply_batch, show_created_windows, Dispatching};
 use procs::{
     group_proc, remove_own_quit, scroll_proc, surface_proc, take_panic, window_proc, RunLoopGuard,
 };
@@ -226,10 +226,10 @@ impl Session {
         // after the whole batch (including the first layout) has been
         // applied.
         let shared = &session.shared;
-        shared.dispatching.set(true);
-        let init_result = apply_batch(shared, shared.core.init());
-        shared.dispatching.set(false);
-        init_result?;
+        {
+            let _dispatching = Dispatching::enter(shared);
+            apply_batch(shared, shared.core.init())?;
+        }
         show_created_windows(shared);
         absorb_panic(shared);
         if let Some(err) = shared.error.borrow_mut().take() {
@@ -313,19 +313,21 @@ fn close_open_windows(shared: &Rc<Shared>) {
     // Native events raised while the batches apply are not delivered (the
     // session is ending), and nothing is shown.
     shared.quit.set(true);
-    shared.dispatching.set(true);
-    // An app cleanup that panics must not unwind out of a destructor.
-    let _ = catch_unwind(AssertUnwindSafe(|| {
-        for window in windows {
+    let _dispatching = Dispatching::enter(shared);
+    // Each window on its own: an app cleanup that panics while one window
+    // closes must neither unwind out of a destructor nor keep the other
+    // windows' scopes (and their effects) alive.
+    for window in windows {
+        let closed = catch_unwind(AssertUnwindSafe(|| {
             let batch = shared
                 .core
                 .handle_event(Event::WindowCloseRequested { window });
-            if apply_batch(shared, batch).is_err() {
-                break;
-            }
+            apply_batch(shared, batch)
+        }));
+        if matches!(closed, Ok(Err(_))) {
+            break; // the native side is broken; release_leftovers cleans up
         }
-    }));
-    shared.dispatching.set(false);
+    }
     let _ = take_panic(); // anything caught in a procedure meanwhile
 }
 

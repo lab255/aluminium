@@ -731,6 +731,75 @@ fn dropping_a_driver_closes_its_windows_through_the_core() {
 }
 
 #[test]
+fn a_panicking_cleanup_in_one_window_does_not_keep_another_alive() {
+    let _serial = serial();
+    use std::cell::Cell;
+    use std::rc::Rc;
+    let cleanups = Rc::new(Cell::new(0u32));
+    let runs = Rc::new(Cell::new(0u32));
+    let external = signal(0u32);
+    let app = {
+        let (cleanups, runs) = (cleanups.clone(), runs.clone());
+        App::new()
+            .window(
+                Window::new("First", || {
+                    on_cleanup(|| panic!("cleanup exploded"));
+                    Column::new().child(Text::new("First")).into()
+                })
+                .size(200.0, 100.0),
+            )
+            .window(
+                Window::new("Second", move || {
+                    let cleanups = cleanups.clone();
+                    on_cleanup(move || cleanups.set(cleanups.get() + 1));
+                    let runs = runs.clone();
+                    effect(move || {
+                        external.get();
+                        runs.set(runs.get() + 1);
+                    });
+                    Column::new().child(Text::new("Second")).into()
+                })
+                .size(200.0, 100.0),
+            )
+    };
+    let driver = start(app);
+    let runs_before = runs.get();
+    drop(driver); // window 1 closes first, and its cleanup panics
+    assert_eq!(cleanups.get(), 1, "window 2 was not closed");
+    external.set(1);
+    assert_eq!(runs.get(), runs_before, "window 2's effect outlived it");
+}
+
+#[test]
+fn a_panicking_handler_does_not_stop_drop_from_closing_windows() {
+    let _serial = serial();
+    use std::cell::Cell;
+    use std::rc::Rc;
+    let cleanups = Rc::new(Cell::new(0u32));
+    let app = {
+        let cleanups = cleanups.clone();
+        window(move || {
+            let cleanups = cleanups.clone();
+            on_cleanup(move || cleanups.set(cleanups.get() + 1));
+            Column::new()
+                .child(Button::new("Boom").on_click(|| panic!("handler exploded")))
+                .into()
+        })
+    };
+    let mut driver = start(app);
+    let button = nth(&driver, WidgetKind::Button, 0);
+    driver.perform(button, NativeAction::Click); // panics inside dispatch
+    driver.pump(SETTLE);
+    assert!(driver.take_error().is_some());
+    assert!(
+        !driver.session().shared.dispatching.get(),
+        "the panic left the core marked as mid-dispatch"
+    );
+    drop(driver);
+    assert_eq!(cleanups.get(), 1, "drop skipped the core's close path");
+}
+
+#[test]
 fn repeated_driver_sessions_do_not_leak_gdi_objects() {
     let _serial = serial();
     fn app() -> App {

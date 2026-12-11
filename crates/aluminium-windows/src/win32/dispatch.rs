@@ -41,12 +41,34 @@ pub(super) fn dispatch_event(shared: &Rc<Shared>, event: Event) {
     pump(shared);
 }
 
+/// Marks the core as mid-dispatch (`Shared::dispatching`) for the guard's
+/// lifetime and restores the previous state when dropped — on unwind too,
+/// so a panicking app handler (caught at the window procedure boundary)
+/// cannot leave the flag set and lock every later core call out.
+pub(super) struct Dispatching<'a> {
+    shared: &'a Shared,
+    previous: bool,
+}
+
+impl<'a> Dispatching<'a> {
+    pub(super) fn enter(shared: &'a Shared) -> Self {
+        let previous = shared.dispatching.replace(true);
+        Dispatching { shared, previous }
+    }
+}
+
+impl Drop for Dispatching<'_> {
+    fn drop(&mut self) {
+        self.shared.dispatching.set(self.previous);
+    }
+}
+
 /// Drain the pending event queue, one `handle_event` + batch at a time.
 pub(super) fn pump(shared: &Rc<Shared>) {
     if shared.dispatching.get() {
         return;
     }
-    shared.dispatching.set(true);
+    let _dispatching = Dispatching::enter(shared);
     while !shared.quit.get() {
         let next = shared.pending.borrow_mut().pop_front();
         let Some(event) = next else { break };
@@ -66,7 +88,6 @@ pub(super) fn pump(shared: &Rc<Shared>) {
     if shared.quit.get() {
         shared.pending.borrow_mut().clear();
     }
-    shared.dispatching.set(false);
 }
 
 /// Top-level window style. `WS_CLIPCHILDREN` keeps the window's own
