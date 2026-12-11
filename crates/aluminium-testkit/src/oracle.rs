@@ -14,6 +14,10 @@
 //! * [`Change::Dyn`] re-runs one nested `Dyn` (positional reconcile at
 //!   depth).
 //!
+//! Trees may also contain [`Node::Themed`] scopes (WS-2A's `ThemeScope`)
+//! and accent-coloured widgets, so a rebuild inside a scope must resolve
+//! the accent through it, exactly as a fresh mount does.
+//!
 //! After every change, the headless tree (validated against the contract on
 //! every batch) is compared with a fresh [`HeadlessUi`] mounted from the
 //! updated model. The comparison is structural, because widget ids differ
@@ -55,6 +59,7 @@ pub enum Node {
     },
     Scroll(Box<Node>),
     Surface {
+        /// A gray level, or [`ACCENT`] for the theme's accent token.
         background: Option<u8>,
         children: Vec<Node>,
     },
@@ -62,6 +67,7 @@ pub enum Node {
         text: &'static str,
         bold: bool,
         size: Option<u8>,
+        /// A gray level, or [`ACCENT`] for the theme's accent token.
         color: Option<u8>,
         wrap: bool,
     },
@@ -108,6 +114,13 @@ pub enum Node {
     },
     /// A `Dyn` whose builder returns this subtree (built once per mount).
     Dyn(Box<Node>),
+    /// A `ThemeScope` whose accent is `Rgba::rgb(accent, 0, 0)` around
+    /// `child`. Accent-coloured widgets inside resolve through it, including
+    /// those a nested `Dyn` or keyed list rebuilds.
+    Themed {
+        accent: u8,
+        child: Box<Node>,
+    },
     /// The keyed list in slot `n` of the model.
     KeyedSlot(usize),
     /// The nested `Dyn` reading slot `n` of the model.
@@ -183,8 +196,21 @@ pub fn live_mounts() -> usize {
 
 const TEXTS: &[&str] = &["", "a", "bb", "Ok", "Cancel", "a b c d e f g h"];
 
+/// In [`Node::Label`]'s `color` and [`Node::Surface`]'s `background`: use
+/// [`ColorToken::Accent`], which resolves through the enclosing theme.
+pub const ACCENT: u8 = 1;
+
 fn gray(level: u8) -> Rgba {
     Rgba::rgb(level, level, level)
+}
+
+/// A gray level, or the accent token for [`ACCENT`].
+fn shade(level: u8) -> Color {
+    if level == ACCENT {
+        ColorToken::Accent.into()
+    } else {
+        gray(level).into()
+    }
 }
 
 /// The oracle app for `model`: a step button above the model's tree.
@@ -240,7 +266,7 @@ fn build(node: &Node, slots: &Rc<Slots>) -> View {
         } => {
             let mut surface = Surface::new().padding(4.0);
             if let Some(level) = background {
-                surface = surface.background(gray(*level));
+                surface = surface.background(shade(*level));
             }
             surface
                 .children(children.iter().map(|c| build(c, slots)))
@@ -261,7 +287,7 @@ fn build(node: &Node, slots: &Rc<Slots>) -> View {
                 label = label.font_size(f32::from(*size));
             }
             if let Some(level) = color {
-                label = label.color(gray(*level));
+                label = label.color(shade(*level));
             }
             if *wrap {
                 label = label.wrap();
@@ -331,6 +357,14 @@ fn build(node: &Node, slots: &Rc<Slots>) -> View {
             let (inner, slots) = ((**inner).clone(), slots.clone());
             Dyn::new(move || build(&inner, &slots)).into()
         }
+        Node::Themed { accent, child } => {
+            let accent = Rgba::rgb(*accent, 0, 0);
+            ThemeScope::modify(
+                move |theme| theme.colors.accent = accent.into(),
+                build(child, slots),
+            )
+            .into()
+        }
         Node::KeyedSlot(slot) => {
             let items = slots.lists[*slot];
             let slots = slots.clone();
@@ -365,7 +399,7 @@ fn leaf() -> impl Strategy<Value = Node> {
             text(),
             any::<bool>(),
             prop::option::of(prop::sample::select(&[10u8, 13, 20][..])),
-            prop::option::of(prop::sample::select(&[0u8, 128][..])),
+            prop::option::of(prop::sample::select(&[0u8, 128, ACCENT][..])),
             any::<bool>(),
         )
             .prop_map(|(text, bold, size, color, wrap)| Node::Label {
@@ -424,14 +458,20 @@ pub fn tree(slots: bool) -> BoxedStrategy<Node> {
                 }),
                 inner.clone().prop_map(|n| Node::Scroll(Box::new(n))),
                 (
-                    prop::option::of(prop::sample::select(&[200u8, 240][..])),
+                    prop::option::of(prop::sample::select(&[200u8, 240, ACCENT][..])),
                     prop::collection::vec(inner.clone(), 0..3)
                 )
                     .prop_map(|(background, children)| Node::Surface {
                         background,
                         children
                     }),
-                inner.prop_map(|n| Node::Dyn(Box::new(n))),
+                inner.clone().prop_map(|n| Node::Dyn(Box::new(n))),
+                (prop::sample::select(&[60u8, 200][..]), inner).prop_map(|(accent, n)| {
+                    Node::Themed {
+                        accent,
+                        child: Box::new(n),
+                    }
+                }),
             ]
         })
         .boxed()

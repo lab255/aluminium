@@ -3,10 +3,10 @@
 //! changes, compared strictly with a fresh mount after every change.
 
 use aluminium_core::headless::HeadlessUi;
-use aluminium_core::{NativeParent, WidgetId};
+use aluminium_core::{NativeParent, Rgba, WidgetId};
 use aluminium_testkit::oracle::{
     self, check_case, live_mounts, CaseOptions, Change, Model, Node, OracleConfig, Placement,
-    STEP_LABEL,
+    ACCENT, STEP_LABEL,
 };
 use std::collections::HashMap;
 use std::time::Instant;
@@ -160,4 +160,39 @@ fn a_sibling_order_regression_fails_the_oracle() {
     };
     let report = check_case(&initial, &changes, faulty).unwrap_err();
     assert!(!report.contains("in layout only"), "{report}");
+}
+
+/// WS-2A's `ThemeScope` is in the oracle's trees. A `Dyn` inside a scope
+/// rebuilds an accent-coloured label, and the result must match a fresh
+/// mount. The fresh mount itself must resolve the accent through the scope
+/// (`rgb(200, 0, 0)`), not the app theme, or the generated scopes would
+/// test nothing.
+#[test]
+fn a_rebuild_inside_a_theme_scope_resolves_the_scope_accent() {
+    let accent_label = |text| Node::Label {
+        text,
+        bold: false,
+        size: None,
+        color: Some(ACCENT),
+        wrap: false,
+    };
+    let scoped = Model {
+        root: Node::Themed {
+            accent: 200,
+            child: Box::new(Node::DynSlot(0)),
+        },
+        lists: [Vec::new(), Vec::new()],
+        dyns: [accent_label("a"), Node::Divider],
+    };
+    let changes = [Change::Dyn(0, accent_label("bb"))];
+    check_case(&scoped, &changes, CaseOptions::default()).unwrap();
+
+    let ui = HeadlessUi::new(oracle::app(&scoped));
+    let colors: Vec<Option<Rgba>> = ui
+        .widgets
+        .values()
+        .filter(|w| w.text == "a")
+        .map(|w| w.text_color)
+        .collect();
+    assert_eq!(colors, [Some(Rgba::rgb(200, 0, 0))]);
 }

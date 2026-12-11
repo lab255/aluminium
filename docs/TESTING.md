@@ -158,14 +158,16 @@ Nothing else in the test kit changes for a new example.
 ### The reconciler oracle
 
 `tests/oracle.rs` is a property test (proptest). Each case is a random view
-tree with nested containers, scrolls, surfaces, `Dyn`s and keyed lists,
-followed by up to six random changes. A change is one of three kinds:
+tree with nested containers, scrolls, surfaces, `Dyn`s, keyed lists and
+theme scopes (`ThemeScope` with its own accent, around widgets that may use
+the accent token), followed by up to six random changes. A change is one of three kinds:
 rebuild the whole tree, re-run a keyed list, or re-run a nested `Dyn`.
 Each change goes through the real event path (a hidden button) and the
 reconciler. After every change, the headless tree must equal the tree that
 mounting the updated view from scratch produces, compared strictly:
-structure, every prop and every frame. Contract violations (for example, a parent destroyed
-before its children) fail the case inside `HeadlessUi`. proptest then
+structure, every prop (including colours resolved through a scope) and
+every frame. Contract violations (for example, a parent destroyed before
+its children) fail the case inside `HeadlessUi`. proptest then
 shrinks the case to a minimal counterexample.
 
 Each case runs on its own thread, and so on a fresh reactive runtime. The
@@ -182,7 +184,7 @@ panics leaves nothing behind (`oracle::live_mounts()` stays at zero).
 | `ALUMINIUM_ORACLE_CASES` | 1000 | number of cases |
 | `ALUMINIUM_ORACLE_SEED` | fixed | RNG seed; CI is reproducible, set another to explore |
 
-1,000 cases take about 6 seconds in a debug build.
+1,000 cases take 3 to 8 seconds in a debug build.
 
 **Checking that the oracle catches a real bug.** Inject the design
 review's example bug into `remove_subtree`
