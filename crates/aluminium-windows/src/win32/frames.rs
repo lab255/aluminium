@@ -1,0 +1,291 @@
+//! Frames and scrolling: placing widgets from logical-point frames and
+//! driving `Scroll` containers.
+
+use std::rc::Rc;
+
+use aluminium_core::protocol::{NativeParent, Rect, Size, WidgetId, WidgetKind};
+
+use super::images::refresh_image;
+use super::state::Shared;
+use super::widgets::{fit_select_field, layout_radio_rows, update_divider_style};
+use super::{COMBO_LIST_PT, SCROLL_LINE_PT};
+use crate::logic::to_px;
+
+use windows::Win32::Foundation::{HWND, WPARAM};
+use windows::Win32::UI::Controls::{SetScrollInfo, UDM_SETBUDDY};
+use windows::Win32::UI::WindowsAndMessaging::{
+    BeginDeferWindowPos, DeferWindowPos, EndDeferWindowPos, ScrollWindowEx, SendMessageW,
+    SetWindowPos, SB_VERT, SCROLLINFO, SIF_PAGE, SIF_POS, SIF_RANGE, SWP_NOACTIVATE, SWP_NOZORDER,
+    SW_ERASE, SW_INVALIDATE, SW_SCROLLCHILDREN,
+};
+
+/// Record a widget's frame (logical points). The native window moves when
+/// the batch ends, in [`flush_frames`], together with every other frame the
+/// batch changed.
+pub(super) fn apply_frame(shared: &Rc<Shared>, id: WidgetId, frame: Rect) {
+    let mut st = shared.state.borrow_mut();
+    let Some(w) = st.widgets.get_mut(&id.0) else {
+        debug_assert!(false, "SetFrame for unknown widget {id}");
+        return;
+    };
+    w.frame = frame;
+    if !st.pending_frames.contains(&id) {
+        st.pending_frames.push(id);
+    }
+}
+
+/// One pending native move, in device pixels relative to the parent HWND's
+/// client area.
+struct Move {
+    id: WidgetId,
+    hwnd: HWND,
+    parent: HWND,
+    rect: (i32, i32, i32, i32),
+}
+
+/// Move every widget whose frame changed since the last flush. Siblings
+/// move in one `BeginDeferWindowPos`/`EndDeferWindowPos` pass per parent
+/// window, so a relayout repaints once instead of once per control, and
+/// then each moved widget gets its kind-specific follow-up (scroll metrics,
+/// image re-render, radio rows, divider orientation, up-down buddy).
+pub(super) fn flush_frames(shared: &Rc<Shared>) {
+    let ids = std::mem::take(&mut shared.state.borrow_mut().pending_frames);
+    if ids.is_empty() {
+        return;
+    }
+    let moves: Vec<Move> = {
+        let st = shared.state.borrow();
+        ids.iter()
+            .filter_map(|&id| {
+                let w = st.widgets.get(&id.0)?;
+                let dpi = st.windows.get(&w.window.0).map(|d| d.dpi).unwrap_or(96);
+                // Frames inside a scroll are relative to the (unscrolled)
+                // content origin; subtract the parent's current offset.
+                let (parent, scroll_offset_px) = match w.parent {
+                    NativeParent::Window(win) => (st.windows.get(&win.0)?.hwnd, 0),
+                    NativeParent::SurfaceContent(s) => (st.widgets.get(&s.0)?.hwnd, 0),
+                    NativeParent::ScrollContent(s) => {
+                        let p = st.widgets.get(&s.0)?;
+                        (p.hwnd, p.scroll.as_ref().map_or(0, |sc| sc.offset_px))
+                    }
+                    other => {
+                        aluminium_core::unhandled!("win32", "NativeParent", &other);
+                        return None;
+                    }
+                };
+                // A combobox's window height is its dropped-down extent;
+                // the closed field is fitted to the frame afterwards
+                // (`fit_select_field`).
+                let height = if w.kind == WidgetKind::Select {
+                    w.frame.height + COMBO_LIST_PT
+                } else {
+                    w.frame.height
+                };
+                Some(Move {
+                    id,
+                    hwnd: w.hwnd,
+                    parent,
+                    rect: (
+                        to_px(w.frame.x, dpi),
+                        to_px(w.frame.y, dpi) - scroll_offset_px,
+                        to_px(w.frame.width, dpi),
+                        to_px(height, dpi),
+                    ),
+                })
+            })
+            .collect()
+    };
+
+    let mut parents: Vec<HWND> = Vec::new();
+    for m in &moves {
+        if !parents.contains(&m.parent) {
+            parents.push(m.parent);
+        }
+    }
+    for parent in parents {
+        let group: Vec<&Move> = moves.iter().filter(|m| m.parent == parent).collect();
+        defer_moves(&group);
+    }
+    for m in &moves {
+        after_move(shared, m.id, m.hwnd);
+    }
+}
+
+/// Move one parent's children in a single deferred pass, falling back to
+/// individual `SetWindowPos` calls if the pass cannot be built.
+fn defer_moves(group: &[&Move]) {
+    let flags = SWP_NOZORDER | SWP_NOACTIVATE;
+    // SAFETY: every HWND is a live child of the same parent, owned by this
+    // backend; a failed DeferWindowPos frees the structure, after which the
+    // remaining moves are applied one by one.
+    unsafe {
+        if let Ok(mut hdwp) = BeginDeferWindowPos(group.len() as i32) {
+            let mut done = 0;
+            for m in group {
+                let (x, y, w, h) = m.rect;
+                match DeferWindowPos(hdwp, m.hwnd, None, x, y, w, h, flags) {
+                    Ok(next) => {
+                        hdwp = next;
+                        done += 1;
+                    }
+                    Err(_) => break,
+                }
+            }
+            if done == group.len() && EndDeferWindowPos(hdwp).is_ok() {
+                return;
+            }
+        }
+        for m in group {
+            let (x, y, w, h) = m.rect;
+            let _ = SetWindowPos(m.hwnd, None, x, y, w, h, flags);
+        }
+    }
+}
+
+/// Kind-specific work after a widget's native window moved.
+fn after_move(shared: &Rc<Shared>, id: WidgetId, hwnd: HWND) {
+    let Some(kind) = shared.state.borrow().widgets.get(&id.0).map(|w| w.kind) else {
+        return;
+    };
+    match kind {
+        WidgetKind::Scroll => update_scroll_metrics(shared, id),
+        // Re-render only when the frame's pixel size actually changed (a
+        // pure move keeps the bitmap).
+        WidgetKind::Image => refresh_image(shared, id, false),
+        WidgetKind::RadioGroup => layout_radio_rows(shared, id),
+        WidgetKind::Divider => update_divider_style(shared, id),
+        WidgetKind::Select => fit_select_field(shared, id),
+        WidgetKind::NumberInput => {
+            // Re-attach the buddy: UDM_SETBUDDY re-tiles the up-down into
+            // the (just moved) EDIT's right edge; moving the EDIT alone
+            // leaves the up-down behind.
+            let updown = shared
+                .state
+                .borrow()
+                .widgets
+                .get(&id.0)
+                .and_then(|w| w.number.as_ref().map(|n| n.updown));
+            if let Some(updown) = updown {
+                // SAFETY: both HWNDs are live; raises no notifications.
+                unsafe {
+                    SendMessageW(updown, UDM_SETBUDDY, Some(WPARAM(hwnd.0 as usize)), None);
+                }
+            }
+        }
+        _ => {}
+    }
+}
+
+pub(super) fn apply_scroll_content(shared: &Rc<Shared>, id: WidgetId, width: f32, height: f32) {
+    {
+        let mut st = shared.state.borrow_mut();
+        let Some(sc) = st.widgets.get_mut(&id.0).and_then(|w| w.scroll.as_mut()) else {
+            debug_assert!(false, "SetScrollContentSize for non-scroll widget {id}");
+            return;
+        };
+        sc.content = Size::new(width, height);
+    }
+    update_scroll_metrics(shared, id);
+}
+
+// ---------------------------------------------------------------------------
+// Scrolling
+// ---------------------------------------------------------------------------
+
+/// (offset px, line px, viewport px, max offset px) for a scroll widget.
+pub(super) fn snapshot_scroll(shared: &Rc<Shared>, id: WidgetId) -> Option<(i32, i32, i32, i32)> {
+    let st = shared.state.borrow();
+    let w = st.widgets.get(&id.0)?;
+    let sc = w.scroll.as_ref()?;
+    let dpi = st.windows.get(&w.window.0).map(|d| d.dpi).unwrap_or(96);
+    let viewport = to_px(w.frame.height, dpi);
+    let content = to_px(sc.content.height, dpi);
+    Some((
+        sc.offset_px,
+        to_px(SCROLL_LINE_PT, dpi),
+        viewport,
+        (content - viewport).max(0),
+    ))
+}
+
+/// Publish a scroll widget's range/page/pos to its scroll bar and re-clamp
+/// the offset when the content or viewport shrank.
+pub(super) fn update_scroll_metrics(shared: &Rc<Shared>, id: WidgetId) {
+    let Some((offset, _line, viewport, max_off)) = snapshot_scroll(shared, id) else {
+        return;
+    };
+    let hwnd = {
+        let st = shared.state.borrow();
+        match st.widgets.get(&id.0) {
+            Some(w) => w.hwnd,
+            None => return,
+        }
+    };
+    let content = viewport + max_off; // == content_px when it overflows
+    let si = SCROLLINFO {
+        cbSize: std::mem::size_of::<SCROLLINFO>() as u32,
+        fMask: SIF_RANGE | SIF_PAGE | SIF_POS,
+        nMin: 0,
+        nMax: content.max(1) - 1,
+        nPage: viewport.max(0) as u32,
+        nPos: offset,
+        nTrackPos: 0,
+    };
+    // SAFETY: si is valid; the bar hides itself when the page covers the
+    // range. Raises no core-visible events.
+    unsafe {
+        SetScrollInfo(hwnd, SB_VERT, &si, true);
+    }
+    if offset > max_off {
+        scroll_to(shared, id, max_off);
+    }
+}
+
+/// Scroll a `Scroll` widget to `target_px` (clamped), moving its children
+/// with `ScrollWindowEx` and updating the scroll bar position.
+pub(super) fn scroll_to(shared: &Rc<Shared>, id: WidgetId, target_px: i32) {
+    let Some((old, _line, _viewport, max_off)) = snapshot_scroll(shared, id) else {
+        return;
+    };
+    let hwnd = {
+        let st = shared.state.borrow();
+        match st.widgets.get(&id.0) {
+            Some(w) => w.hwnd,
+            None => return,
+        }
+    };
+    let new = target_px.clamp(0, max_off);
+    if new == old {
+        return;
+    }
+    // SAFETY: hwnd is live; SW_SCROLLCHILDREN moves the child controls
+    // (all children of a scroll container belong to its content).
+    unsafe {
+        ScrollWindowEx(
+            hwnd,
+            0,
+            old - new,
+            None,
+            None,
+            None,
+            None,
+            SW_SCROLLCHILDREN | SW_INVALIDATE | SW_ERASE,
+        );
+    }
+    {
+        let mut st = shared.state.borrow_mut();
+        if let Some(sc) = st.widgets.get_mut(&id.0).and_then(|w| w.scroll.as_mut()) {
+            sc.offset_px = new;
+        }
+    }
+    let si = SCROLLINFO {
+        cbSize: std::mem::size_of::<SCROLLINFO>() as u32,
+        fMask: SIF_POS,
+        nPos: new,
+        ..Default::default()
+    };
+    // SAFETY: si is valid.
+    unsafe {
+        SetScrollInfo(hwnd, SB_VERT, &si, true);
+    }
+}

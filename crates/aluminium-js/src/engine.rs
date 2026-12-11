@@ -22,11 +22,21 @@
 //! call): a `Persistent` must never outlive its runtime, and closures owned
 //! by thread-local reactive state can be dropped during thread teardown in
 //! an unspecified order — a leaked runtime makes those drops always safe.
+//!
+//! # Errors
+//!
+//! Every uncaught JavaScript error — a throwing root or `Dyn` builder, an
+//! unknown view kind, a failing handler, effect, prop closure or timer
+//! callback, an unhandled promise rejection — is printed to stderr with an
+//! `aluminium:` prefix *and* recorded in the app's [`ErrorLog`]. The app keeps
+//! running (one broken handler must not take the UI down), but the log lets
+//! `alu run` exit non-zero so CI catches it.
 
 use crate::descriptor;
-use crate::transpile::{is_typescript, transpile_source};
-use aluminium_core::reactive::{self, Signal};
-use aluminium_core::{AluError, App, Size, Window};
+use crate::sourcemap;
+use crate::transpile::{is_typescript, transpile_mapped};
+use aluminium_core::reactive::{self, Scope, Signal};
+use aluminium_core::{AluError, App, IntervalHandle, Size, Window};
 use rquickjs::loader::{ImportAttributes, Loader, Resolver};
 use rquickjs::module::Declared;
 use rquickjs::prelude::Func;
@@ -34,13 +44,24 @@ use rquickjs::{
     Context, Ctx, Error as JsError, Exception, Function, Module, Object, Persistent, Runtime, Value,
 };
 use std::cell::{Cell, RefCell};
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
+use std::io::Write as _;
 use std::path::{Path, PathBuf};
 use std::ptr::NonNull;
 use std::rc::{Rc, Weak};
 
 /// The JavaScript source of the built-in `aluminium` module.
 const ALUMINIUM_JS: &str = include_str!("../../../packages/aluminium-ts/index.js");
+
+/// The runtime globals (`console`, timers), evaluated once per engine.
+const PRELUDE_JS: &str = include_str!("prelude.js");
+
+/// Longest timer delay: Win32's `USER_TIMER_MAXIMUM` (about 24.8 days), the
+/// smallest limit among the native backends. Longer delays are clamped.
+const MAX_TIMER_MS: u64 = 0x7FFF_FFFF;
+
+/// How many error messages an [`ErrorLog`] keeps; later ones are counted.
+const MAX_LOGGED_ERRORS: usize = 100;
 
 /// Default window geometry, mirroring [`Window::new`].
 const DEFAULT_WIDTH: f32 = 480.0;
@@ -53,6 +74,26 @@ thread_local! {
     /// exactly while JavaScript is executing on this thread.
     static ACTIVE_CTX: RefCell<Vec<NonNull<rquickjs::qjs::JSContext>>> =
         const { RefCell::new(Vec::new()) };
+    /// Every engine created on this thread, for [`thread_timer_usage`].
+    static ENGINES: RefCell<Vec<Weak<Engine>>> = const { RefCell::new(Vec::new()) };
+}
+
+/// Timer slots and JS timer callbacks held by every script engine created
+/// on this thread, summed: `(slots, callbacks)`. Diagnostics for tests,
+/// which need it when [`load_app`] fails and returns no [`ScriptRuntime`].
+#[doc(hidden)]
+pub fn thread_timer_usage() -> (usize, usize) {
+    let engines: Vec<Rc<Engine>> =
+        ENGINES.with(|list| list.borrow().iter().filter_map(Weak::upgrade).collect());
+    engines
+        .into_iter()
+        .fold((0, 0), |(slots, callbacks), engine| {
+            let runtime = ScriptRuntime { engine };
+            (
+                slots + runtime.timer_slots(),
+                callbacks + runtime.timer_callbacks(),
+            )
+        })
 }
 
 /// Pops the active-context stack even on unwind.
@@ -64,6 +105,197 @@ impl Drop for CtxStackGuard {
             stack.borrow_mut().pop();
         });
     }
+}
+
+/// Uncaught JavaScript errors reported while an app ran. Cheap to clone; all
+/// clones share one log. See the module docs for what counts.
+#[derive(Clone, Default)]
+pub struct ErrorLog {
+    inner: Rc<ErrorLogInner>,
+}
+
+#[derive(Default)]
+struct ErrorLogInner {
+    count: Cell<usize>,
+    messages: RefCell<Vec<String>>,
+}
+
+impl ErrorLog {
+    /// How many errors were reported.
+    pub fn count(&self) -> usize {
+        self.inner.count.get()
+    }
+
+    /// True when no error was reported.
+    pub fn is_empty(&self) -> bool {
+        self.count() == 0
+    }
+
+    /// The reported messages, oldest first, each as `context: message` with
+    /// stack frames mapped to the TypeScript source. Only the first 100 are
+    /// kept; [`count`](Self::count) covers all of them.
+    pub fn messages(&self) -> Vec<String> {
+        self.inner.messages.borrow().clone()
+    }
+
+    fn push(&self, message: String) {
+        self.inner.count.set(self.inner.count.get() + 1);
+        let mut messages = self.inner.messages.borrow_mut();
+        if messages.len() < MAX_LOGGED_ERRORS {
+            messages.push(message);
+        }
+    }
+}
+
+/// A loaded script app: the [`App`] to run plus the log its JavaScript
+/// reports uncaught errors to. Check the log after the app returns.
+#[non_exhaustive]
+pub struct ScriptApp {
+    pub app: App,
+    pub errors: ErrorLog,
+    /// Introspection into the script's runtime state.
+    pub runtime: ScriptRuntime,
+}
+
+/// A read-only view of a loaded script's runtime state, for embedders and
+/// tests. Cheap to clone.
+#[derive(Clone)]
+pub struct ScriptRuntime {
+    engine: Rc<Engine>,
+}
+
+impl ScriptRuntime {
+    /// Host-side timer slots: timers started on (or queued for) the core.
+    pub fn timer_slots(&self) -> usize {
+        self.engine.timers.borrow().len()
+    }
+
+    /// Timer callbacks the JavaScript side still holds, each with whatever
+    /// its closure captured.
+    pub fn timer_callbacks(&self) -> usize {
+        let count = self.engine.timer_count.borrow().clone();
+        count.map_or(0, |count| {
+            self.engine
+                .call_js::<(), u32>(&count, ())
+                .map_or(0, |n| n as usize)
+        })
+    }
+}
+
+/// An unhandled promise rejection waiting for the end of a microtask drain.
+///
+/// The promise and the reason are *retained* until the entry is reported or
+/// discarded. Entries are matched by heap address, and an address is only an
+/// identity while its object is alive: once QuickJS frees a promise, the next
+/// allocation can reuse the address, and a later "handled" notification for
+/// an unrelated promise would erase this entry.
+struct Rejection {
+    /// Identity of the reason when it is an object, to match it against the
+    /// exception the entry module failed with.
+    reason: Option<usize>,
+    text: String,
+    /// Keeps `promise` alive, so its address stays unique.
+    _promise: Persistent<Value<'static>>,
+    /// Keeps the reason alive, so its address stays unique.
+    _reason: Persistent<Value<'static>>,
+}
+
+/// Unhandled rejections waiting for the end of a microtask drain, in the
+/// order they were recorded, keyed by promise identity. Generic so tests can
+/// drive it without a JS runtime.
+///
+/// `Promise.reject(e).catch(f)` records and un-records synchronously, so a
+/// loop of them can leave thousands pending at once; un-recording must not
+/// rescan or shift the whole set. Handled entries become tombstones (found
+/// through `index`) and are compacted away by [`PendingRejections::take`],
+/// which also gives back the storage a burst grew.
+struct PendingRejections<T = Rejection> {
+    slots: Vec<Option<(usize, T)>>,
+    /// Slot of each live entry, by promise identity.
+    index: HashMap<usize, usize>,
+    /// Slots visited, for the tests' linearity checks.
+    #[cfg(test)]
+    visits: usize,
+}
+
+/// Slots and index entries a drained [`PendingRejections`] keeps allocated.
+const RETAINED_REJECTION_CAPACITY: usize = 64;
+
+impl<T> Default for PendingRejections<T> {
+    fn default() -> Self {
+        PendingRejections {
+            slots: Vec::new(),
+            index: HashMap::new(),
+            #[cfg(test)]
+            visits: 0,
+        }
+    }
+}
+
+impl<T> PendingRejections<T> {
+    fn visit(&mut self, _slots: usize) {
+        #[cfg(test)]
+        {
+            self.visits += _slots;
+        }
+    }
+
+    fn push(&mut self, promise: usize, entry: T) {
+        self.visit(1);
+        self.index.insert(promise, self.slots.len());
+        self.slots.push(Some((promise, entry)));
+    }
+
+    /// Un-record the rejection of `promise`, if it is pending.
+    fn remove(&mut self, promise: usize) -> Option<T> {
+        let slot = self.index.remove(&promise)?;
+        self.visit(1);
+        self.slots[slot].take().map(|(_, entry)| entry)
+    }
+
+    /// Un-record every pending rejection `matches` accepts. Linear; only
+    /// used once, when the entry module fails.
+    fn remove_where(&mut self, mut matches: impl FnMut(&T) -> bool) -> Vec<T> {
+        self.visit(self.slots.len());
+        let mut removed = Vec::new();
+        for slot in &mut self.slots {
+            if slot.as_ref().is_some_and(|(_, entry)| matches(entry)) {
+                let (promise, entry) = slot.take().expect("checked above");
+                self.index.remove(&promise);
+                removed.push(entry);
+            }
+        }
+        removed
+    }
+
+    /// Take every live entry, in recording order, leaving the set empty and
+    /// its storage back to a small size.
+    fn take(&mut self) -> Vec<T> {
+        self.visit(self.slots.len());
+        self.index.clear();
+        let live = self
+            .slots
+            .drain(..)
+            .flatten()
+            .map(|(_, entry)| entry)
+            .collect();
+        self.slots.shrink_to(RETAINED_REJECTION_CAPACITY);
+        self.index.shrink_to(RETAINED_REJECTION_CAPACITY);
+        live
+    }
+}
+
+/// A JavaScript timer as the host tracks it.
+enum TimerSlot {
+    /// Created during module evaluation, before a UI core exists; started
+    /// when the first window builds.
+    Pending { ms: u64, repeat: bool },
+    /// Registered with the core. The per-timer scope parents the core
+    /// interval's cleanup, so clearing the timer frees everything.
+    Active {
+        scope: Scope,
+        handle: IntervalHandle,
+    },
 }
 
 /// One `run(options, root)` call recorded from JavaScript.
@@ -98,7 +330,25 @@ pub(crate) struct Engine {
     /// (the tracker fires unhandled-then-handled for e.g.
     /// `Promise.reject(e).catch(f)`), so survivors are only reported after
     /// a microtask drain leaves the job queue empty.
-    rejections: Rc<RefCell<Vec<(usize, String)>>>,
+    rejections: Rc<RefCell<PendingRejections>>,
+    /// Every uncaught error, for the caller's exit status.
+    errors: ErrorLog,
+    /// Root scope that owns every timer, so a timer's lifetime follows
+    /// `setTimeout`/`clearTimeout` semantics instead of whichever reactive
+    /// scope happened to be current when it was created.
+    timer_root: Scope,
+    /// JavaScript timers by their JS-visible id.
+    timers: RefCell<BTreeMap<u32, TimerSlot>>,
+    /// The prelude's tick dispatcher, `fire(id)`.
+    timer_fire: RefCell<Option<Persistent<Function<'static>>>>,
+    /// The prelude's `count()`: how many callbacks it holds.
+    timer_count: RefCell<Option<Persistent<Function<'static>>>>,
+    /// The prelude's `reset()`: drop every callback.
+    timer_reset: RefCell<Option<Persistent<Function<'static>>>>,
+    /// Windows whose UI was built and whose scope is not yet disposed. When
+    /// the last one closes, the app is over and its timers are torn down
+    /// (as they are when the app is dropped; see [`AppTeardown`]).
+    open_windows: Cell<usize>,
 }
 
 impl Engine {
@@ -116,21 +366,31 @@ impl Engine {
         // the derived promise — so the only way to see them is the host
         // rejection tracker. Record them here; `with_js` reports whatever
         // survives each microtask drain.
-        let rejections: Rc<RefCell<Vec<(usize, String)>>> = Rc::new(RefCell::new(Vec::new()));
+        let rejections: Rc<RefCell<PendingRejections>> = Rc::default();
         let tracked = rejections.clone();
         runtime.set_host_promise_rejection_tracker(Some(Box::new(
-            move |_ctx: Ctx<'_>, promise: Value<'_>, reason: Value<'_>, is_handled: bool| {
+            move |ctx: Ctx<'_>, promise: Value<'_>, reason: Value<'_>, is_handled: bool| {
                 let key = value_identity(&promise);
-                let mut pending = tracked.borrow_mut();
                 if is_handled {
-                    pending.retain(|(k, _)| *k != key);
+                    // Every pending entry retains its promise, so an entry
+                    // with this address *is* this promise.
+                    let removed = tracked.borrow_mut().remove(key);
+                    // Release the retained handles outside the borrow.
+                    drop(removed);
                 } else {
-                    pending.push((key, thrown_text(&reason)));
+                    let rejection = Rejection {
+                        reason: reason.is_object().then(|| value_identity(&reason)),
+                        text: thrown_text(&reason),
+                        _promise: Persistent::save(&ctx, promise),
+                        _reason: Persistent::save(&ctx, reason),
+                    };
+                    tracked.borrow_mut().push(key, rejection);
                 }
             },
         )));
 
         let raw_ctx = context.with(|ctx| ctx.as_raw());
+        let (timer_root, ()) = reactive::create_scope(|| ());
         let engine = Rc::new(Engine {
             _runtime: runtime,
             context,
@@ -140,6 +400,13 @@ impl Engine {
             runs: RefCell::new(Vec::new()),
             started: Cell::new(false),
             rejections,
+            errors: ErrorLog::default(),
+            timer_root,
+            timers: RefCell::new(BTreeMap::new()),
+            timer_fire: RefCell::new(None),
+            timer_count: RefCell::new(None),
+            timer_reset: RefCell::new(None),
+            open_windows: Cell::new(0),
         });
 
         // Pin the runtime for the life of the thread/process: `Persistent`
@@ -147,11 +414,21 @@ impl Engine {
         std::mem::forget(engine.clone());
 
         let weak = Rc::downgrade(&engine);
+        ENGINES.with(|list| list.borrow_mut().push(weak.clone()));
         engine
             .context
-            .with(|ctx| install_host_functions(&ctx, weak))
-            .map_err(|e| AluError::Script(format!("failed to install host functions: {e}")))?;
+            .with(|ctx| {
+                install_host_functions(&ctx, weak)?;
+                ctx.eval::<(), _>(PRELUDE_JS)
+            })
+            .map_err(|e| AluError::Script(format!("failed to install the JS runtime: {e}")))?;
         Ok(engine)
+    }
+
+    /// Report an uncaught error: print it and record it in the error log.
+    pub(crate) fn report(&self, context: &str, message: &str) {
+        eprintln!("aluminium: {context}: {message}");
+        self.errors.push(format!("{context}: {message}"));
     }
 
     /// Enter JavaScript. Re-entrant: when called while JS is already active
@@ -185,10 +462,7 @@ impl Engine {
                 while ctx.execute_pending_job() {
                     // SAFETY: the context is valid for this `with` scope.
                     if unsafe { rquickjs::qjs::JS_HasException(ctx.as_raw().as_ptr()) } {
-                        eprintln!(
-                            "aluminium: uncaught error in promise job: {}",
-                            exception_text(&ctx)
-                        );
+                        self.report("uncaught error in promise job", &exception_text(&ctx));
                     }
                 }
                 self.report_unhandled_rejections();
@@ -223,12 +497,14 @@ impl Engine {
             .map_err(|e| AluError::Script(format!("cannot open {}: {e}", path.display())))?;
         let source = std::fs::read_to_string(&canonical)
             .map_err(|e| AluError::Script(format!("cannot read {}: {e}", canonical.display())))?;
+        let name = canonical.to_string_lossy().into_owned();
         let code = if is_typescript(&canonical) {
-            transpile_source(&source, &canonical)?
+            let (code, map) = transpile_mapped(&source, &canonical)?;
+            sourcemap::register(self.raw_ctx.as_ptr() as usize, &name, map);
+            code
         } else {
             source
         };
-        let name = canonical.to_string_lossy().into_owned();
         self.with_js(|ctx| -> Result<(), AluError> {
             let promise = Module::evaluate(ctx.clone(), name.as_str(), code)
                 .map_err(|e| AluError::Script(js_error_message(ctx, e)))?;
@@ -236,9 +512,27 @@ impl Engine {
             // drain — reporting here would flag rejections that a queued
             // microtask handles a moment later. (`finish` executes no jobs
             // once the module promise has settled.)
-            promise
-                .finish::<()>()
-                .map_err(|e| AluError::Script(js_error_message(ctx, e)))
+            promise.finish::<()>().map_err(|e| {
+                if !e.is_exception() {
+                    return AluError::Script(e.to_string());
+                }
+                // A throwing module body also rejects the module's
+                // evaluation promises, which the tracker records as
+                // unhandled. This error is returned to the caller, so it
+                // must not be reported a second (and third) time.
+                let thrown = ctx.catch();
+                let text = thrown_text(&thrown);
+                let identity = thrown.is_object().then(|| value_identity(&thrown));
+                let removed = self
+                    .rejections
+                    .borrow_mut()
+                    .remove_where(|r| match identity {
+                        Some(id) => r.reason == Some(id),
+                        None => r.text == text,
+                    });
+                drop(removed);
+                AluError::Script(text)
+            })
         })
     }
 
@@ -247,9 +541,93 @@ impl Engine {
     /// a later job (or synchronously: the tracker fires unhandled-then-
     /// handled for `Promise.reject(e).catch(f)`).
     fn report_unhandled_rejections(&self) {
-        let survived: Vec<(usize, String)> = self.rejections.borrow_mut().drain(..).collect();
-        for (_, message) in survived {
-            eprintln!("aluminium: uncaught error in promise (async handler?): {message}");
+        let survived = self.rejections.borrow_mut().take();
+        for rejection in survived {
+            self.report(
+                "uncaught error in promise (async handler?)",
+                &rejection.text,
+            );
+        }
+    }
+
+    /// Start (or, during module evaluation, queue) the JS timer `id`.
+    fn start_timer(self: &Rc<Self>, id: u32, ms: u64, repeat: bool) {
+        if !self.started.get() {
+            self.timers
+                .borrow_mut()
+                .insert(id, TimerSlot::Pending { ms, repeat });
+            return;
+        }
+        let weak = Rc::downgrade(self);
+        let (scope, handle) = reactive::run_in_scope(self.timer_root, || {
+            reactive::create_scope(|| {
+                aluminium_core::interval(ms, move || fire_timer(&weak, id, repeat))
+            })
+        });
+        self.timers
+            .borrow_mut()
+            .insert(id, TimerSlot::Active { scope, handle });
+    }
+
+    /// Start the timers queued during module evaluation. Called when a
+    /// window builds, the first moment a UI core is available.
+    pub(crate) fn start_pending_timers(self: &Rc<Self>) {
+        let pending: Vec<(u32, u64, bool)> = self
+            .timers
+            .borrow()
+            .iter()
+            .filter_map(|(id, slot)| match slot {
+                TimerSlot::Pending { ms, repeat } => Some((*id, *ms, *repeat)),
+                TimerSlot::Active { .. } => None,
+            })
+            .collect();
+        for (id, ms, repeat) in pending {
+            self.start_timer(id, ms, repeat);
+        }
+    }
+
+    /// Track a window whose UI is being built. Must be called inside the
+    /// window's reactive scope: its disposal (the window closing) counts the
+    /// window back out, and the last one out tears the timers down.
+    pub(crate) fn track_window(self: &Rc<Self>) {
+        self.open_windows.set(self.open_windows.get() + 1);
+        let weak = Rc::downgrade(self);
+        reactive::on_cleanup(move || {
+            let Some(engine) = weak.upgrade() else { return };
+            let open = engine.open_windows.get().saturating_sub(1);
+            engine.open_windows.set(open);
+            if open == 0 {
+                engine.teardown_timers();
+            }
+        });
+    }
+
+    /// App teardown: stop every timer and release every JS callback, with
+    /// whatever its closure captured. The engine itself is pinned for the
+    /// thread's life (see the module docs), so anything left here would
+    /// outlive the app, which matters to embedders that load several.
+    fn teardown_timers(&self) {
+        let ids: Vec<u32> = self.timers.borrow().keys().copied().collect();
+        for id in ids {
+            self.stop_timer(id);
+        }
+        let reset = self.timer_reset.borrow().clone();
+        if let Some(reset) = reset {
+            if let Err(message) = self.call_js::<(), ()>(&reset, ()) {
+                self.report("error while releasing timers", &message);
+            }
+        }
+    }
+
+    /// Cancel the JS timer `id` and free its scope. Unknown ids are ignored.
+    fn stop_timer(&self, id: u32) {
+        // Take the slot out first: disposing runs cleanups, which must not
+        // find the map borrowed.
+        let slot = self.timers.borrow_mut().remove(&id);
+        if let Some(TimerSlot::Active { scope, handle }) = slot {
+            handle.cancel();
+            drop(handle);
+            reactive::dispose_scope(scope);
         }
     }
 
@@ -295,8 +673,22 @@ impl Engine {
 ///
 /// The JS engine stays alive for the life of the returned app — view
 /// closures call back into JavaScript whenever the UI updates.
+///
+/// Uncaught errors are printed to stderr but not returned; use
+/// [`load_app`] to also get the [`ErrorLog`].
 pub fn build_app(path: &Path) -> Result<App, AluError> {
+    load_app(path).map(|script| script.app)
+}
+
+/// Like [`build_app`], also returning the [`ErrorLog`] that the app's
+/// uncaught JavaScript errors are recorded in. Errors that stop the script
+/// from loading at all (transpile errors, a throwing module body, no `run`
+/// call) are returned as `Err` instead.
+pub fn load_app(path: &Path) -> Result<ScriptApp, AluError> {
     let engine = Engine::new()?;
+    // Before evaluating: the module can create timers and then fail (throw,
+    // or never call `run`), and the early return must release them too.
+    let teardown = Rc::new(AppTeardown(Rc::downgrade(&engine)));
     engine.eval_entry(path)?;
     let runs: Vec<RunCall> = engine.runs.borrow_mut().drain(..).collect();
     // Startup is over: `__alu_run` rejects later calls with a JS exception
@@ -313,18 +705,69 @@ pub fn build_app(path: &Path) -> Result<App, AluError> {
     for call in runs {
         let eng = engine.clone();
         let root = call.root;
-        let window = Window::new(call.title, move || descriptor::build_root(&eng, &root))
-            .size(
-                call.width.unwrap_or(DEFAULT_WIDTH),
-                call.height.unwrap_or(DEFAULT_HEIGHT),
-            )
-            .min_size(
-                call.min_width.unwrap_or(DEFAULT_MIN_WIDTH),
-                call.min_height.unwrap_or(DEFAULT_MIN_HEIGHT),
-            );
+        let teardown = teardown.clone();
+        let window = Window::new(call.title, move || {
+            let _app_alive = &teardown;
+            descriptor::build_root(&eng, &root)
+        })
+        .size(
+            call.width.unwrap_or(DEFAULT_WIDTH),
+            call.height.unwrap_or(DEFAULT_HEIGHT),
+        )
+        .min_size(
+            call.min_width.unwrap_or(DEFAULT_MIN_WIDTH),
+            call.min_height.unwrap_or(DEFAULT_MIN_HEIGHT),
+        );
         app = app.window(window);
     }
-    Ok(app)
+    Ok(ScriptApp {
+        app,
+        errors: engine.errors.clone(),
+        runtime: ScriptRuntime {
+            engine: engine.clone(),
+        },
+    })
+}
+
+/// Shared by every window builder of one app, so it drops with the app:
+/// when `run_with` returns, or when an app is dropped running or unrun. If
+/// loading fails, it drops on the early return instead.
+/// Closing the last window is not the only way an app ends (a backend can
+/// return with windows still open), and the engine is pinned for the
+/// thread's life, so this is what releases the timers then.
+struct AppTeardown(Weak<Engine>);
+
+impl Drop for AppTeardown {
+    fn drop(&mut self) {
+        if let Some(engine) = self.0.upgrade() {
+            engine.teardown_timers();
+        }
+    }
+}
+
+/// A core tick for JS timer `id`: free a one-shot timer, then let the
+/// prelude's dispatcher call the JS callback.
+fn fire_timer(weak: &Weak<Engine>, id: u32, repeat: bool) {
+    let Some(engine) = weak.upgrade() else { return };
+    if !repeat {
+        engine.stop_timer(id);
+    }
+    let fire = engine.timer_fire.borrow().clone();
+    let Some(fire) = fire else { return };
+    if let Err(message) = engine.call_js::<(u32,), ()>(&fire, (id,)) {
+        engine.report("uncaught error in timer callback", &message);
+    }
+}
+
+/// Clamp a JavaScript delay to what core timers accept: at least 1ms (the
+/// HTML spec treats negative and NaN delays as 0), at most
+/// [`MAX_TIMER_MS`].
+fn timer_ms(delay: f64) -> u64 {
+    if delay.is_nan() || delay < 1.0 {
+        1
+    } else {
+        (delay as u64).min(MAX_TIMER_MS)
+    }
 }
 
 /// Format a call failure: pending-exception details when there are any,
@@ -350,7 +793,13 @@ fn thrown_text(value: &Value<'_>) -> String {
             .message()
             .unwrap_or_else(|| "unknown error".to_string());
         match exception.stack() {
-            Some(stack) if !stack.trim().is_empty() => format!("{message}\n{stack}"),
+            Some(stack) if !stack.trim().is_empty() => {
+                let owner = value.ctx().as_raw().as_ptr() as usize;
+                format!(
+                    "{message}\n{}",
+                    sourcemap::rewrite_stack(owner, stack.trim_end())
+                )
+            }
             _ => message,
         }
     } else if let Ok(text) = value.get::<rquickjs::Coerced<String>>() {
@@ -360,7 +809,8 @@ fn thrown_text(value: &Value<'_>) -> String {
     }
 }
 
-/// Identity of a JS heap value, for keying tracker entries by promise.
+/// Identity of a JS heap value, for keying tracker entries by promise. Only
+/// meaningful while the value is alive (see [`Rejection`]).
 fn value_identity(value: &Value<'_>) -> usize {
     // SAFETY: reading the pointer half of the tagged union is always
     // defined; promises are heap objects, so this is their address.
@@ -426,7 +876,7 @@ fn install_host_functions<'js>(ctx: &Ctx<'js>, weak: Weak<Engine>) -> rquickjs::
                 reactive::effect(move || {
                     let Some(engine) = weak.upgrade() else { return };
                     if let Err(message) = engine.call_js::<(), ()>(&persistent, ()) {
-                        eprintln!("aluminium: uncaught error in effect: {message}");
+                        engine.report("uncaught error in effect", &message);
                     }
                 });
                 Ok(())
@@ -514,6 +964,65 @@ fn install_host_functions<'js>(ctx: &Ctx<'js>, weak: Weak<Engine>) -> rquickjs::
                 Ok(())
             },
         ),
+    )?;
+
+    globals.set(
+        "__alu_print",
+        Func::from(|stream: u32, text: String| {
+            // A closed pipe (`alu run app.ts | head`) must not panic the app,
+            // so write errors are ignored rather than unwrapped.
+            if stream == 2 {
+                let _ = writeln!(std::io::stderr().lock(), "{text}");
+            } else {
+                let _ = writeln!(std::io::stdout().lock(), "{text}");
+            }
+        }),
+    )?;
+
+    globals.set(
+        "__alu_map_stack",
+        Func::from(|ctx: Ctx<'js>, stack: String| {
+            sourcemap::rewrite_stack(ctx.as_raw().as_ptr() as usize, &stack)
+        }),
+    )?;
+
+    let w = weak.clone();
+    globals.set(
+        "__alu_timer_install",
+        Func::from(
+            move |ctx: Ctx<'js>,
+                  fire: Function<'js>,
+                  count: Function<'js>,
+                  reset: Function<'js>|
+                  -> rquickjs::Result<()> {
+                let engine = engine_of(&w, &ctx)?;
+                *engine.timer_fire.borrow_mut() = Some(Persistent::save(&ctx, fire));
+                *engine.timer_count.borrow_mut() = Some(Persistent::save(&ctx, count));
+                *engine.timer_reset.borrow_mut() = Some(Persistent::save(&ctx, reset));
+                Ok(())
+            },
+        ),
+    )?;
+
+    let w = weak.clone();
+    globals.set(
+        "__alu_timer_start",
+        Func::from(
+            move |ctx: Ctx<'js>, id: u32, delay: f64, repeat: bool| -> rquickjs::Result<()> {
+                let engine = engine_of(&w, &ctx)?;
+                engine.start_timer(id, timer_ms(delay), repeat);
+                Ok(())
+            },
+        ),
+    )?;
+
+    let w = weak.clone();
+    globals.set(
+        "__alu_timer_stop",
+        Func::from(move |ctx: Ctx<'js>, id: u32| -> rquickjs::Result<()> {
+            engine_of(&w, &ctx)?.stop_timer(id);
+            Ok(())
+        }),
     )?;
 
     Ok(())
@@ -612,11 +1121,84 @@ impl Loader for AluLoader {
         let source = std::fs::read_to_string(path)
             .map_err(|e| JsError::new_loading_message(name, e.to_string()))?;
         let code = if is_typescript(path) {
-            transpile_source(&source, path)
-                .map_err(|e| JsError::new_loading_message(name, e.to_string()))?
+            let (code, map) = transpile_mapped(&source, path)
+                .map_err(|e| JsError::new_loading_message(name, e.to_string()))?;
+            sourcemap::register(ctx.as_raw().as_ptr() as usize, name, map);
+            code
         } else {
             source
         };
         Module::declare(ctx.clone(), name, code)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_drained_rejection_set_gives_back_its_storage() {
+        let mut pending = PendingRejections::<u32>::default();
+        for key in 0..16_384 {
+            pending.push(key, key as u32);
+        }
+        for key in 0..16_384 {
+            assert_eq!(pending.remove(key), Some(key as u32));
+        }
+        assert!(pending.take().is_empty());
+        assert!(
+            pending.slots.capacity() <= RETAINED_REJECTION_CAPACITY,
+            "slots capacity {}",
+            pending.slots.capacity()
+        );
+        assert!(
+            pending.index.capacity() <= 2 * RETAINED_REJECTION_CAPACITY,
+            "index capacity {}",
+            pending.index.capacity()
+        );
+    }
+
+    #[test]
+    fn a_drain_reports_survivors_in_recording_order() {
+        let mut pending = PendingRejections::<&str>::default();
+        pending.push(1, "a");
+        pending.push(2, "b");
+        pending.push(3, "c");
+        assert_eq!(pending.remove(2), Some("b"));
+        assert_eq!(pending.remove(2), None, "already removed");
+        assert_eq!(pending.remove_where(|entry| *entry == "c"), vec!["c"]);
+        pending.push(4, "d");
+        assert_eq!(pending.take(), vec!["a", "d"]);
+        assert!(pending.take().is_empty());
+    }
+
+    /// Slots the rejection tracker visits while a script rejects `n`
+    /// promises and then catches them, all `n` pending at once.
+    fn rejection_visits(n: usize) -> usize {
+        let engine = Engine::new().expect("engine");
+        engine.rejections.borrow_mut().visits = 0;
+        engine
+            .with_js(|ctx| {
+                ctx.eval::<(), _>(format!(
+                    "const ps = [];
+                     for (let i = 0; i < {n}; i++) ps.push(Promise.reject(new Error('r' + i)));
+                     for (const p of ps) p.catch(() => {{}});"
+                ))
+            })
+            .expect("script runs");
+        assert!(engine.errors.is_empty(), "{:?}", engine.errors.messages());
+        let visits = engine.rejections.borrow().visits;
+        visits
+    }
+
+    #[test]
+    fn catching_pending_rejections_visits_each_slot_a_bounded_number_of_times() {
+        // Deterministic stand-in for a timing ratio: record, un-record and
+        // the end-of-drain compaction each visit a slot once, so about 3n.
+        // Rescanning the pending set per catch would be ~n^2/2.
+        for n in [2_000, 8_000] {
+            let visits = rejection_visits(n);
+            assert!(visits <= 4 * n, "{n} rejections: {visits} slot visits");
+        }
     }
 }

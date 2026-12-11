@@ -1,0 +1,466 @@
+//! The real Win32 implementation. Windows-only (`windows` crate is
+//! target-gated in Cargo.toml).
+//!
+//! Modules:
+//!
+//! * this module — [`run`]: DPI awareness, common controls, window classes,
+//!   text measurer, initial batch, show, message loop.
+//! * `state` — the controller state. One `Rc<Shared>` is owned by `run`;
+//!   every top-level window and every `Scroll`, `RadioGroup` or `Surface`
+//!   container holds another strong reference in its `GWLP_USERDATA`
+//!   (stashed during `WM_NCCREATE` from `CREATESTRUCTW.lpCreateParams`,
+//!   released in `WM_NCDESTROY`), and every single-line `EDIT` subclass
+//!   holds one in its `dwRefData`.
+//! * `dispatch` — event dispatch (`dispatch_event`/`pump`) serializes
+//!   [`UiCore::handle_event`] calls: events raised re-entrantly while a
+//!   batch is being applied are queued and delivered afterwards, so the
+//!   core is never re-entered. Batch application (`apply_batch`)
+//!   translates `Mutation`s to Win32 calls.
+//! * `widgets` — widget creation, props and destruction.
+//! * `frames` — frames and scrolling.
+//! * `images` — WIC decoding for `Image`.
+//! * `text` — fonts and the text measurer.
+//! * `procs` and `subclass` — window procedures and `EDIT` subclasses.
+//! * `util` — unit and string conversions.
+//!
+//! All protocol geometry is logical points; conversion to pixels happens
+//! here, at the owning top-level window's current DPI (`dpi / 96`).
+
+mod comctl;
+mod core_shim;
+mod dispatch;
+pub(crate) mod driver;
+mod frames;
+mod images;
+mod procs;
+mod state;
+mod subclass;
+#[cfg(test)]
+mod tests;
+mod text;
+mod util;
+mod widgets;
+
+use std::cell::{Cell, RefCell};
+use std::collections::{HashMap, VecDeque};
+use std::ffi::c_void;
+use std::panic::{catch_unwind, AssertUnwindSafe};
+use std::rc::Rc;
+
+use aluminium_core::protocol::{Capabilities, Event, WindowId};
+use aluminium_core::{AluError, UiCore};
+
+use crate::skipped::SkippedWidgets;
+use comctl::VisualStyles;
+use dispatch::{apply_batch, pump, show_created_windows, Dispatching};
+use procs::{group_proc, scroll_proc, surface_proc, take_panic, window_proc};
+use state::{Shared, State};
+use text::{message_font_face, Win32Measurer};
+
+use windows::core::{w, PCWSTR};
+use windows::Win32::Foundation::{
+    GetLastError, ERROR_CLASS_ALREADY_EXISTS, HINSTANCE, HWND, LPARAM, LRESULT, WPARAM,
+};
+use windows::Win32::Graphics::Gdi::{DeleteObject, COLOR_BTNFACE, HBRUSH, HGDIOBJ};
+use windows::Win32::System::LibraryLoader::GetModuleHandleW;
+use windows::Win32::UI::HiDpi::{
+    GetDpiForSystem, SetProcessDpiAwarenessContext, DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2,
+};
+use windows::Win32::UI::WindowsAndMessaging::{
+    CreateWindowExW, DestroyWindow, DispatchMessageW, GetAncestor, GetMessageW, IsDialogMessageW,
+    LoadCursorW, PostQuitMessage, RegisterClassW, TranslateMessage, GA_ROOT, HWND_MESSAGE,
+    IDC_ARROW, MSG, WINDOW_EX_STYLE, WINDOW_STYLE, WM_USER, WNDCLASSW,
+};
+
+/// Class name for top-level Aluminium windows.
+pub(super) const ALU_WINDOW_CLASS: PCWSTR = w!("AluminiumWindow");
+/// Class name for `Scroll` container child windows.
+pub(super) const ALU_SCROLL_CLASS: PCWSTR = w!("AluminiumScroll");
+/// Class name for `RadioGroup` container child windows.
+pub(super) const ALU_GROUP_CLASS: PCWSTR = w!("AluminiumGroup");
+pub(super) const ALU_SURFACE_CLASS: PCWSTR = w!("AluminiumSurface");
+pub(super) const ALU_ES_PASSWORD: u32 = 0x0020;
+
+/// `TBM_GETPOS` is absent from the Win32 metadata (its value collides with
+/// `WM_USER`); per CommCtrl.h it is `WM_USER + 0`.
+pub(super) const TBM_GETPOS: u32 = WM_USER;
+
+/// Slider `f64` values are mapped linearly onto this many trackbar ticks.
+pub(super) const SLIDER_TICKS: f64 = 1000.0;
+
+/// ProgressBar `f64` values are mapped linearly onto this integer range.
+pub(super) const PROGRESS_TICKS: f64 = 10_000.0;
+
+/// Extra height (logical points) added to a combobox's window for its
+/// dropped-down list. The closed field is sized separately
+/// (`widgets::fit_select_field`), so the surplus only reserves room for the
+/// list to open into (comctl32 v6 sizes the list to its items regardless).
+pub(super) const COMBO_LIST_PT: f32 = 200.0;
+
+/// A NumberInput up-down's internal 32-bit position range. The position is
+/// parked mid-range and never moves (UDN_DELTAPOS is vetoed — the value
+/// lives in `WidgetData.value`); the explicitly ascending range only fixes
+/// the arrow orientation (up = positive `iDelta`, never the control's
+/// inverted 100..0 default).
+pub(super) const UPDOWN_RANGE: isize = 1000;
+
+/// One "line" of arrow/wheel scrolling, in logical points.
+pub(super) const SCROLL_LINE_PT: f32 = 20.0;
+
+/// Wheel lines per notch when the system setting cannot be read.
+pub(super) const DEFAULT_WHEEL_LINES: u32 = 3;
+
+// ---------------------------------------------------------------------------
+// Entry point
+// ---------------------------------------------------------------------------
+
+/// Drive `core` with the Win32 event loop until the core sends `Quit`.
+pub fn run(core: UiCore) -> Result<(), AluError> {
+    Session::start(core, true, false)?.run_loop()
+}
+
+/// What this backend supports beyond the base protocol.
+fn capabilities() -> Capabilities {
+    let mut capabilities = Capabilities::default();
+    capabilities.timers = true;
+    capabilities
+}
+
+/// A started backend on the current thread: visual styles active, classes
+/// registered, the initial batch applied and its windows shown. [`run`]
+/// drives it to completion; the test driver pumps it in slices.
+struct Session {
+    pub(super) shared: Rc<Shared>,
+    /// This session's use of the thread's comctl32 v6 activation. Dropped
+    /// after `Drop::drop` has destroyed every window, so no control
+    /// outlives the activation it was created under.
+    styles: VisualStyles,
+}
+
+impl Session {
+    /// Set up the backend for `core` and apply its initial batch.
+    /// `platform_measurer` installs the GDI text measurer; the test driver
+    /// passes `false` after installing its own.
+    /// `log_events` records every event delivered to the core in
+    /// `Shared::event_log`, from the first one on.
+    fn start(core: UiCore, platform_measurer: bool, log_events: bool) -> Result<Self, AluError> {
+        // Per-monitor DPI awareness must be set before any window is
+        // created. It fails when awareness was already set (by a manifest,
+        // or an earlier session in this process) — fine.
+        // SAFETY: process-level flag, no pointers involved.
+        unsafe {
+            let _ = SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
+        }
+
+        // Common Controls 6.0 for every control this thread creates.
+        let styles = VisualStyles::activate().map_err(AluError::Backend)?;
+
+        // SAFETY: NULL module name = handle of the current executable.
+        let module = unsafe { GetModuleHandleW(None) }
+            .map_err(|e| AluError::Backend(format!("GetModuleHandleW failed: {e}")))?;
+        let hinstance = HINSTANCE::from(module);
+        register_classes(hinstance)?;
+
+        let face = message_font_face();
+        // SAFETY: plain query.
+        let measure_dpi = Rc::new(Cell::new(unsafe { GetDpiForSystem() }.max(1)));
+        if platform_measurer {
+            core.set_measurer(Win32Measurer::new(face, measure_dpi.clone())?);
+        }
+        core.set_capabilities(capabilities());
+
+        let shared = Rc::new(Shared {
+            core: core.clone(),
+            hinstance,
+            state: RefCell::new(State {
+                windows: HashMap::new(),
+                window_ids: HashMap::new(),
+                widgets: HashMap::new(),
+                widget_ids: HashMap::new(),
+                fonts: HashMap::new(),
+                face,
+                timers: HashMap::new(),
+                timer_hwnd: HWND::default(),
+                skipped: SkippedWidgets::default(),
+                pending_frames: Vec::new(),
+            }),
+            suppress: Cell::new(0),
+            dispatching: Cell::new(false),
+            pending: RefCell::new(VecDeque::new()),
+            pending_scale: RefCell::new(VecDeque::new()),
+            pending_show: RefCell::new(Vec::new()),
+            quit: Cell::new(false),
+            panic: RefCell::new(None),
+            error: RefCell::new(None),
+            wic: RefCell::new(None),
+            images: RefCell::new(HashMap::new()),
+            measure_dpi,
+            event_log: RefCell::new(log_events.then(Vec::new)),
+        });
+        let session = Session { shared, styles };
+
+        // A message-only owner lets timers exist before window creation and
+        // survive closing window 1 (or every visible window).
+        // SAFETY: the class is registered; the Rc handed over is released
+        // in WM_NCDESTROY.
+        let timer_hwnd = unsafe {
+            CreateWindowExW(
+                WINDOW_EX_STYLE(0),
+                ALU_WINDOW_CLASS,
+                PCWSTR::null(),
+                WINDOW_STYLE(0),
+                0,
+                0,
+                0,
+                0,
+                Some(HWND_MESSAGE),
+                None,
+                Some(hinstance),
+                Some(Rc::into_raw(session.shared.clone()) as *const c_void),
+            )
+        }
+        .map_err(|e| AluError::Backend(format!("timer window creation failed: {e}")))?;
+        session.shared.state.borrow_mut().timer_hwnd = timer_hwnd;
+
+        // Initial batch; `show_created_windows` reveals the windows only
+        // after the whole batch (including the first layout) has been
+        // applied.
+        let shared = &session.shared;
+        {
+            let _dispatching = Dispatching::enter(shared);
+            apply_batch(shared, shared.core.init())?;
+        }
+        show_created_windows(shared);
+        // Deliver what the batch queued meanwhile (a window created at
+        // another monitor's DPI is rescaled while it applies).
+        pump(shared);
+        absorb_panic(shared);
+        if let Some(err) = shared.error.borrow_mut().take() {
+            return Err(err);
+        }
+        Ok(session)
+    }
+
+    /// Run the message loop until the core quits or something fails.
+    fn run_loop(self) -> Result<(), AluError> {
+        let mut msg = MSG::default();
+        while !self.shared.quit.get() {
+            if let Some(err) = self.shared.error.borrow_mut().take() {
+                return Err(err);
+            }
+            // SAFETY: msg is valid for writes; None = messages for any
+            // window on this thread.
+            let got = unsafe { GetMessageW(&mut msg, None, 0, 0) };
+            match got.0 {
+                0 => {
+                    // WM_QUIT is always the host's (the backend never posts
+                    // it): end the loop and hand it back untouched, exit
+                    // code included, for the host's own loop.
+                    // SAFETY: re-posts the host's quit request.
+                    unsafe { PostQuitMessage(msg.wParam.0 as i32) };
+                    break;
+                }
+                -1 => {
+                    return Err(AluError::Backend(format!(
+                        "GetMessageW failed: {}",
+                        windows::core::Error::from_thread()
+                    )))
+                }
+                _ => process_message(&self.shared, &msg),
+            }
+        }
+        absorb_panic(&self.shared);
+        match self.shared.error.borrow_mut().take() {
+            Some(err) => Err(err),
+            None => Ok(()),
+        }
+    }
+}
+
+impl Drop for Session {
+    fn drop(&mut self) {
+        let shared = &self.shared;
+        // Collect a panic nobody took (this session's, or one no session
+        // owns, which would otherwise wait for the next session).
+        absorb_panic(shared);
+        close_open_windows(shared);
+        release_leftovers(shared);
+        let _ = &self.styles;
+    }
+}
+
+/// Close every window the core still has open (a test driver dropped while
+/// its app runs, or an error exit) through the core's own close path, as if
+/// the user had closed each one: the window's reactive scope is disposed,
+/// so its cleanups run and its effects stop, and the resulting batch
+/// destroys its widgets through `destroy_widget`, which frees what they own
+/// (Surface brushes, image bitmaps), then closes the window.
+fn close_open_windows(shared: &Rc<Shared>) {
+    if shared.dispatching.get() {
+        return; // the core is mid-event; it must not be re-entered
+    }
+    let mut windows: Vec<WindowId> = shared
+        .state
+        .borrow()
+        .windows
+        .keys()
+        .map(|id| WindowId(*id))
+        .collect();
+    windows.sort();
+    if windows.is_empty() {
+        return;
+    }
+    // Native events raised while the batches apply are not delivered (the
+    // session is ending), and nothing is shown.
+    shared.quit.set(true);
+    let _dispatching = Dispatching::enter(shared);
+    // Each window on its own: an app cleanup that panics while one window
+    // closes must neither unwind out of a destructor nor keep the other
+    // windows' scopes (and their effects) alive.
+    for window in windows {
+        let closed = catch_unwind(AssertUnwindSafe(|| {
+            let batch = shared
+                .core
+                .handle_event(Event::WindowCloseRequested { window });
+            apply_batch(shared, batch)
+        }));
+        if matches!(closed, Ok(Err(_))) {
+            break; // the native side is broken; release_leftovers cleans up
+        }
+    }
+    let _ = shared.panic.take(); // anything caught in a procedure meanwhile
+}
+
+/// Release whatever the core's close path did not (the core had already
+/// quit, a batch failed, or a cleanup panicked): GDI objects owned by
+/// widgets, then every remaining top-level window, which takes its child
+/// controls and their `Rc<Shared>` references with it.
+fn release_leftovers(shared: &Rc<Shared>) {
+    shared.quit.set(true);
+    let (owned, hwnds) = {
+        let mut st = shared.state.borrow_mut();
+        let owned: Vec<HGDIOBJ> = st
+            .widgets
+            .values_mut()
+            .flat_map(|w| {
+                let brush = std::mem::take(&mut w.surface_brush);
+                let bitmap = w
+                    .image
+                    .as_mut()
+                    .map(|img| std::mem::take(&mut img.hbitmap))
+                    .unwrap_or_default();
+                [HGDIOBJ(brush.0), HGDIOBJ(bitmap.0)]
+            })
+            .filter(|h| !h.0.is_null())
+            .collect();
+        let hwnds: Vec<HWND> = st
+            .windows
+            .values()
+            .map(|w| w.hwnd)
+            .chain(std::iter::once(st.timer_hwnd))
+            .filter(|h| !h.0.is_null())
+            .collect();
+        (owned, hwnds)
+    };
+    for hwnd in hwnds {
+        // SAFETY: top-level (or message-only) windows owned by this
+        // session, on this thread; destroying one destroys its children.
+        unsafe {
+            let _ = DestroyWindow(hwnd);
+        }
+    }
+    for object in owned {
+        // SAFETY: GDI objects the widgets owned; the controls that used
+        // them were destroyed above.
+        unsafe {
+            let _ = DeleteObject(object);
+        }
+    }
+}
+
+/// Deliver one queued message. Keyboard navigation (Tab, Shift+Tab, arrow
+/// keys within groups, mnemonics, Space and Enter on buttons) goes through
+/// `IsDialogMessageW` for the top-level window that owns the target, so
+/// containers behave like dialogs; everything else is translated and
+/// dispatched as usual. A panic caught in any window procedure becomes the
+/// session's error and stops the loop.
+fn process_message(shared: &Rc<Shared>, msg: &MSG) {
+    let dialog = (!msg.hwnd.0.is_null())
+        .then(|| {
+            // SAFETY: plain window-manager query.
+            let root = unsafe { GetAncestor(msg.hwnd, GA_ROOT) };
+            let ours = shared
+                .state
+                .try_borrow()
+                .is_ok_and(|st| st.window_ids.contains_key(&util::key(root)));
+            ours.then_some(root)
+        })
+        .flatten();
+    // SAFETY: msg came from GetMessageW/PeekMessageW on this thread; root
+    // is a live top-level window of this session.
+    let handled = dialog.is_some_and(|root| unsafe { IsDialogMessageW(root, msg) }.as_bool());
+    if !handled {
+        // SAFETY: as above.
+        unsafe {
+            let _ = TranslateMessage(msg);
+            DispatchMessageW(msg);
+        }
+    }
+    absorb_panic(shared);
+}
+
+/// Turn a panic caught in a window procedure into the session's error and
+/// stop the loop.
+fn absorb_panic(shared: &Rc<Shared>) {
+    if let Some(panic) = take_panic(shared) {
+        let mut error = shared.error.borrow_mut();
+        if error.is_none() {
+            *error = Some(AluError::Backend(format!(
+                "panic in a window procedure: {panic}"
+            )));
+        }
+        shared.quit.set(true);
+    }
+}
+
+/// Register the window classes. Idempotent within a process. None of them
+/// redraws on resize (no `CS_HREDRAW`/`CS_VREDRAW`): children are moved
+/// explicitly and repaint themselves, so a full-window invalidation on every
+/// live-resize tick would only add flicker.
+fn register_classes(hinstance: HINSTANCE) -> Result<(), AluError> {
+    // SAFETY: IDC_ARROW is a stock cursor resource id.
+    let cursor = unsafe { LoadCursorW(None, IDC_ARROW) }
+        .map_err(|e| AluError::Backend(format!("LoadCursorW failed: {e}")))?;
+    // The `COLOR_* + 1` convention selects a system-color class background.
+    let button_face = HBRUSH((COLOR_BTNFACE.0 + 1) as isize as *mut c_void);
+    let register = |name: PCWSTR,
+                    wndproc: unsafe extern "system" fn(HWND, u32, WPARAM, LPARAM) -> LRESULT,
+                    background: HBRUSH|
+     -> Result<(), AluError> {
+        let wc = WNDCLASSW {
+            lpfnWndProc: Some(wndproc),
+            hInstance: hinstance,
+            hCursor: cursor,
+            hbrBackground: background,
+            lpszClassName: name,
+            ..Default::default()
+        };
+        // SAFETY: wc is fully initialized and outlives the call.
+        if unsafe { RegisterClassW(&wc) } == 0 {
+            // SAFETY: reads the calling thread's last-error slot.
+            if unsafe { GetLastError() } != ERROR_CLASS_ALREADY_EXISTS {
+                return Err(AluError::Backend(format!(
+                    "RegisterClassW failed: {}",
+                    windows::core::Error::from_thread()
+                )));
+            }
+        }
+        Ok(())
+    };
+    register(ALU_WINDOW_CLASS, window_proc, button_face)?;
+    register(ALU_SCROLL_CLASS, scroll_proc, button_face)?;
+    register(ALU_GROUP_CLASS, group_proc, button_face)?;
+    // Surfaces paint their whole client area in WM_PAINT and skip erasing.
+    register(ALU_SURFACE_CLASS, surface_proc, HBRUSH::default())?;
+    Ok(())
+}
