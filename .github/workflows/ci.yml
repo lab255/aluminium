@@ -8,7 +8,7 @@ name: CI
 #                 hook, on the binaries `check` built (no second compile)
 #   msrv          cargo check at the workspace's declared rust-version
 #   deny          cargo deny: licenses, bans, sources (advisories reported)
-#   typescript    the TypeScript type-check slot (WS-8 supplies the script)
+#   typescript    tsc type-check and JS reactive tests (Node, Bun) for WS-8
 #   ci-ok         one aggregate result: the only check branch protection needs
 #
 # Runner time on Windows and Ubuntu is the scarce resource, so each OS does
@@ -252,44 +252,46 @@ jobs:
         with:
           command: check ${{ matrix.checks }}
 
-  # The TypeScript type-check slot. WS-8 Phase A delivers an
-  # `npm run typecheck` script; this job runs it as soon as a package.json
-  # with a `typecheck` script exists at the repository root or in
-  # packages/aluminium-ts, and is a no-op until then. To wire it explicitly,
-  # set TYPECHECK_DIR below.
+  # TypeScript (WS-8): type-check the examples and the package, then run the
+  # JS reactive unit tests under Node and Bun. Every step is guarded on
+  # packages/aluminium-ts/package.json, so the job passes as a no-op on any
+  # tree from before WS-8 Phase A, whatever the merge order.
   typescript:
-    name: typescript typecheck
+    name: typescript (typecheck, node and bun tests)
     runs-on: ubuntu-latest
     timeout-minutes: 10
-    env:
-      TYPECHECK_DIR: ""
     steps:
       - uses: actions/checkout@v4
 
-      - name: Find the typecheck script
-        id: find
-        run: |
-          for dir in ${TYPECHECK_DIR:-. packages/aluminium-ts}; do
-            if [[ -f "$dir/package.json" ]] &&
-               node -e 'process.exit(require(process.argv[1]).scripts?.typecheck ? 0 : 1)' "$PWD/$dir/package.json"; then
-              echo "dir=$dir" >> "$GITHUB_OUTPUT"
-              echo "Found a typecheck script in $dir/package.json"
-              exit 0
-            fi
-          done
-          echo "::notice::No npm typecheck script yet; WS-8 Phase A supplies it. Skipping."
+      - name: No TypeScript package yet
+        if: hashFiles('packages/aluminium-ts/package.json') == ''
+        run: echo "::notice::packages/aluminium-ts/package.json not present (WS-8 Phase A adds it); skipping."
 
       - uses: actions/setup-node@v4
-        if: steps.find.outputs.dir != ''
+        if: hashFiles('packages/aluminium-ts/package.json') != ''
         with:
           node-version: 22
+          cache: npm
+          cache-dependency-path: packages/aluminium-ts/package-lock.json
+
+      - name: npm ci
+        if: hashFiles('packages/aluminium-ts/package.json') != ''
+        run: npm ci --prefix packages/aluminium-ts
 
       - name: npm run typecheck
-        if: steps.find.outputs.dir != ''
-        working-directory: ${{ steps.find.outputs.dir }}
-        run: |
-          if [[ -f package-lock.json ]]; then npm ci; else npm install --no-audit --no-fund; fi
-          npm run typecheck
+        if: hashFiles('packages/aluminium-ts/package.json') != ''
+        run: npm run typecheck --prefix packages/aluminium-ts
+
+      - name: Reactive unit tests (Node)
+        if: hashFiles('packages/aluminium-ts/package.json') != ''
+        run: npm test --prefix packages/aluminium-ts
+
+      - uses: oven-sh/setup-bun@v2
+        if: hashFiles('packages/aluminium-ts/package.json') != ''
+
+      - name: Reactive unit tests (Bun)
+        if: hashFiles('packages/aluminium-ts/package.json') != ''
+        run: bun packages/aluminium-ts/test/reactive.test.mjs
 
   ci-ok:
     name: ci-ok
