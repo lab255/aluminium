@@ -3,35 +3,46 @@
 //! Maps the Aluminium backend protocol (see `docs/BACKEND_CONTRACT.md`) onto
 //! real GTK 4 widgets:
 //!
-//! | Protocol kind | GTK widget                                |
-//! |---------------|-------------------------------------------|
-//! | `Label`       | `GtkLabel`                                |
-//! | `Button`      | `GtkButton`                               |
-//! | `TextInput`   | `GtkEntry`                                |
-//! | `Checkbox`    | `GtkCheckButton`                          |
-//! | `Slider`      | `GtkScale` (horizontal)                   |
-//! | `Scroll`      | `GtkScrolledWindow` + `GtkFixed`          |
-//! | `TextArea`    | `GtkTextView` in a `GtkScrolledWindow`    |
-//! | `Image`       | `GtkPicture`                              |
-//! | `ProgressBar` | `GtkProgressBar`                          |
-//! | `Select`      | `GtkDropDown` + `GtkStringList`           |
-//! | `Switch`      | `GtkSwitch`                               |
-//! | `RadioGroup`  | grouped `GtkCheckButton`s in a `GtkFixed` |
-//! | `NumberInput` | `GtkSpinButton`                           |
-//! | `Divider`     | `GtkSeparator`                            |
+//! | Protocol kind | GTK widget                                       |
+//! |---------------|--------------------------------------------------|
+//! | `Label`       | `GtkLabel`                                       |
+//! | `Button`      | `GtkButton` with a `GtkLabel` child              |
+//! | `TextInput`   | `GtkEntry`                                       |
+//! | `SecureInput` | `GtkPasswordEntry`                               |
+//! | `Checkbox`    | `GtkCheckButton` with a `GtkLabel` child         |
+//! | `Slider`      | `GtkScale` (horizontal)                          |
+//! | `Scroll`      | `GtkScrolledWindow` + canvas                     |
+//! | `TextArea`    | `GtkTextView` in a `GtkScrolledWindow`           |
+//! | `Image`       | `GtkPicture`                                     |
+//! | `ProgressBar` | `GtkProgressBar`                                 |
+//! | `Select`      | `GtkDropDown` + `GtkStringList`                  |
+//! | `Switch`      | `GtkSwitch`, natural size, centred in its frame  |
+//! | `RadioGroup`  | grouped `GtkCheckButton`s in a canvas            |
+//! | `NumberInput` | `GtkSpinButton`                                  |
+//! | `Divider`     | `GtkSeparator`                                   |
+//! | `Surface`     | canvas painting background, border and clip      |
 //!
-//! Each window hosts a `GtkFixed` as its coordinate container; the core
-//! computes every frame and the backend just `put`s/`move`s widgets. Text is
-//! measured with Pango so layout matches rendering exactly.
+//! Every native parent is a *canvas*, a small custom container that
+//! allocates each child exactly the frame the core computed and clips
+//! whatever the child draws outside it. Text is measured with Pango using
+//! the same absolute pixel font sizes the widgets render with, so layout
+//! matches rendering.
 //!
 //! The real implementation only compiles on Linux (the `gtk4` dependency is
-//! target-gated); on other platforms [`GtkBackend::run`] returns a
+//! target-gated); on other platforms [`GtkBackend::run`] returns an
 //! [`AluError::Backend`] error so the crate still builds everywhere.
+//!
+//! On Linux the crate also exports [`GtkTestDriver`], a
+//! [`BackendTestDriver`](aluminium_core::inspect::BackendTestDriver) for
+//! native tests.
 
 use aluminium_core::{AluError, Backend, UiCore};
 
 #[cfg(target_os = "linux")]
 mod linux;
+
+#[cfg(target_os = "linux")]
+pub use linux::{AllocationMismatch, GtkTestDriver, CHECK_FRAMES_ENV};
 
 /// The Linux (GTK 4) backend.
 ///
@@ -44,33 +55,42 @@ mod linux;
 /// use aluminium_gtk::GtkBackend;
 ///
 /// let app = App::new().window(Window::new("Hello", || Text::new("Hi").into()));
-/// app.run_with(GtkBackend::new()).unwrap();
+/// app.run_with(GtkBackend::new().application_id("org.example.Hello"))
+///     .unwrap();
 /// ```
+#[derive(Clone, Debug, Default)]
 pub struct GtkBackend {
-    _priv: (),
+    application_id: Option<String>,
 }
 
 impl GtkBackend {
-    /// Creates a GTK backend. Cheap; GTK itself is initialized inside
-    /// [`Backend::run`] (via `gtk4::Application`), not here.
+    /// Creates a GTK backend with no application id. Cheap; GTK itself is
+    /// initialized inside [`Backend::run`], not here.
     pub fn new() -> Self {
-        GtkBackend { _priv: () }
+        Self::default()
     }
-}
 
-impl Default for GtkBackend {
-    fn default() -> Self {
-        Self::new()
+    /// Sets the `GApplication` id, a reverse-DNS name such as
+    /// `"org.example.Notes"`. It should match the app's `.desktop` file
+    /// name, which is how the desktop finds the app's icon and groups its
+    /// windows, and it is the app's identity for portals.
+    ///
+    /// The application stays non-unique: launching it twice starts two
+    /// independent processes, each with its own windows. An invalid id makes
+    /// [`Backend::run`] fail with [`AluError::Setup`].
+    pub fn application_id(mut self, id: impl Into<String>) -> Self {
+        self.application_id = Some(id.into());
+        self
     }
 }
 
 impl Backend for GtkBackend {
     fn run(self, core: UiCore) -> Result<(), AluError> {
         #[cfg(target_os = "linux")]
-        return linux::run(core);
+        return linux::run(core, self.application_id.as_deref());
         #[cfg(not(target_os = "linux"))]
         {
-            let _ = core;
+            let _ = (core, self.application_id);
             Err(AluError::Backend(
                 "the GTK backend is only available on Linux".into(),
             ))

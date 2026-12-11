@@ -1,0 +1,564 @@
+//! The native control(s) behind each `WidgetId`: creation, signal wiring,
+//! frame application and teardown.
+
+use super::canvas::Canvas;
+use super::font::FontState;
+use super::{dispatch, props, Shared, WidgetEntry};
+use aluminium_core::layout::RADIO_ROW_GAP;
+use aluminium_core::protocol::{Event, NativeParent, Prop, Rect, WidgetId, WidgetKind};
+use gtk4::glib;
+use gtk4::pango;
+use gtk4::prelude::*;
+use std::rc::Rc;
+
+/// The native control(s) behind one `WidgetId`.
+pub(crate) enum Native {
+    Label(gtk4::Label),
+    /// The button carries its own `GtkLabel` so the font can be applied to
+    /// it as Pango attributes.
+    Button {
+        button: gtk4::Button,
+        label: gtk4::Label,
+    },
+    Entry(gtk4::Entry),
+    Password(gtk4::PasswordEntry),
+    /// Like `Button`, the check button's label is our own child widget, so
+    /// fonts apply without reaching into GTK's private children.
+    Check {
+        check: gtk4::CheckButton,
+        label: gtk4::Label,
+    },
+    /// The scale sits at its natural height, centred vertically in a
+    /// frame-sized wrapper: below its theme minimum (Adwaita's is 34px, the
+    /// core's slider is 24pt) a `GtkScale`'s padding swallows the trough.
+    Scale {
+        wrapper: Canvas,
+        scale: gtk4::Scale,
+    },
+    Scroll {
+        scrolled: gtk4::ScrolledWindow,
+        /// The scrollable content children are placed in.
+        content: Canvas,
+    },
+    TextArea {
+        /// The frame-mapped root; the text view scrolls inside it.
+        scrolled: gtk4::ScrolledWindow,
+        view: gtk4::TextView,
+        /// The CSS font class currently on the view (`GtkTextView` has no
+        /// Pango attribute API).
+        font_class: Option<String>,
+    },
+    Picture(gtk4::Picture),
+    Progress {
+        bar: gtk4::ProgressBar,
+        /// Last-applied determinate state, kept because GTK forgets the
+        /// fraction while pulsing: it is restored when `Indeterminate`
+        /// flips back off.
+        value: f64,
+        min: f64,
+        max: f64,
+        /// The pulse timer while indeterminate. Must be removed explicitly
+        /// (also on `Destroy`): dropping a `SourceId` does not stop it.
+        pulse: Option<glib::SourceId>,
+    },
+    Select {
+        drop_down: gtk4::DropDown,
+        /// The string model backing the drop-down; spliced in place when
+        /// `Items` changes.
+        model: gtk4::StringList,
+        /// The CSS font class currently on the drop-down.
+        font_class: Option<String>,
+    },
+    /// The switch sits at its natural size, centred in a frame-sized
+    /// wrapper: a stretched `GtkSwitch` draws distorted.
+    Switch {
+        wrapper: Canvas,
+        switch: gtk4::Switch,
+    },
+    Radio {
+        /// The frame-sized container the rows are placed in.
+        canvas: Canvas,
+        /// Hidden group anchor: never shown, never active. Every row joins
+        /// its group, which keeps GTK's radio rendering and exclusivity
+        /// intact across `Items` rebuilds, single-row groups included.
+        anchor: gtk4::CheckButton,
+        /// One grouped check button (with its own label) per item.
+        rows: Vec<(gtk4::CheckButton, gtk4::Label)>,
+    },
+    Spin(gtk4::SpinButton),
+    Separator(gtk4::Separator),
+    Surface {
+        canvas: Canvas,
+        style: super::canvas::SurfaceStyle,
+        click: Option<gtk4::GestureClick>,
+        motion: Option<gtk4::EventControllerMotion>,
+    },
+    /// Stand-in for a widget kind this backend does not implement.
+    Placeholder(Canvas),
+}
+
+impl Native {
+    /// The widget that is placed at the frame and removed on `Destroy`.
+    pub(crate) fn root(&self) -> gtk4::Widget {
+        match self {
+            Native::Label(w) => w.clone().upcast(),
+            Native::Button { button, .. } => button.clone().upcast(),
+            Native::Entry(w) => w.clone().upcast(),
+            Native::Password(w) => w.clone().upcast(),
+            Native::Check { check, .. } => check.clone().upcast(),
+            Native::Scale { wrapper, .. } => wrapper.clone().upcast(),
+            Native::Scroll { scrolled, .. } => scrolled.clone().upcast(),
+            Native::TextArea { scrolled, .. } => scrolled.clone().upcast(),
+            Native::Picture(w) => w.clone().upcast(),
+            Native::Progress { bar, .. } => bar.clone().upcast(),
+            Native::Select { drop_down, .. } => drop_down.clone().upcast(),
+            Native::Switch { wrapper, .. } => wrapper.clone().upcast(),
+            Native::Radio { canvas, .. } => canvas.clone().upcast(),
+            Native::Spin(w) => w.clone().upcast(),
+            Native::Separator(w) => w.clone().upcast(),
+            Native::Surface { canvas, .. } => canvas.clone().upcast(),
+            Native::Placeholder(canvas) => canvas.clone().upcast(),
+        }
+    }
+
+    /// The canvas children of this widget are placed in, if it is a native
+    /// parent.
+    pub(crate) fn child_canvas(&self, parent: NativeParent) -> Option<Canvas> {
+        match (self, parent) {
+            (Native::Scroll { content, .. }, NativeParent::ScrollContent(_)) => {
+                Some(content.clone())
+            }
+            (Native::Surface { canvas, .. }, NativeParent::SurfaceContent(_)) => {
+                Some(canvas.clone())
+            }
+            _ => None,
+        }
+    }
+}
+
+/// Create a native widget, wire its user-interaction signals, apply the
+/// initial props, and place it in its parent's canvas. The `SetFrame` that
+/// the contract guarantees later in the same batch gives it its frame.
+pub(super) fn create(
+    shared: &Rc<Shared>,
+    id: WidgetId,
+    kind: WidgetKind,
+    parent: NativeParent,
+    props: Vec<Prop>,
+) {
+    debug_assert!(
+        !shared.state.borrow().widgets.contains_key(&id),
+        "widget {id} created twice"
+    );
+    let container: Canvas = {
+        let state = shared.state.borrow();
+        let found = match parent {
+            NativeParent::Window(window) => state.windows.get(&window).map(|w| w.root.clone()),
+            NativeParent::ScrollContent(owner) | NativeParent::SurfaceContent(owner) => state
+                .widgets
+                .get(&owner)
+                .and_then(|entry| entry.native.child_canvas(parent)),
+            other => {
+                // A detached canvas keeps the id valid without showing it.
+                aluminium_core::unhandled!("gtk", "NativeParent", &other);
+                Some(Canvas::new())
+            }
+        };
+        match found {
+            Some(canvas) => canvas,
+            None => {
+                debug_assert!(false, "widget {id} created under unknown parent {parent:?}");
+                return;
+            }
+        }
+    };
+
+    let native = build(shared, id, kind);
+    container.put(&native.root(), Rect::default());
+    let mut entry = WidgetEntry {
+        kind,
+        native,
+        container,
+        font: FontState::default(),
+        font_applied: None,
+        frame: None,
+    };
+    // Apply `Value` last: `set_range` clamps the current value, so a value
+    // applied before its range would be clipped to the placeholder range.
+    let (values, others): (Vec<Prop>, Vec<Prop>) =
+        props.into_iter().partition(|p| matches!(p, Prop::Value(_)));
+    for prop in others.into_iter().chain(values) {
+        props::apply(shared, id, &mut entry, prop);
+    }
+    // Every text-bearing widget gets its font, even one created with no
+    // font props: the core measured it at the default font.
+    props::refresh_font(shared, &mut entry);
+    shared.state.borrow_mut().widgets.insert(id, entry);
+}
+
+fn build(shared: &Rc<Shared>, id: WidgetId, kind: WidgetKind) -> Native {
+    match kind {
+        WidgetKind::Label => {
+            let label = gtk4::Label::new(None);
+            label.add_css_class("alu-label");
+            // Word wrapping that never breaks inside a word, exactly as the
+            // measurer lays text out; it only takes effect once `Wrap`
+            // turns wrapping on.
+            label.set_wrap_mode(pango::WrapMode::Word);
+            // A label that does not wrap and does not fit ends in "…".
+            label.set_ellipsize(pango::EllipsizeMode::End);
+            // TextAlign::Start is the protocol default.
+            label.set_xalign(0.0);
+            Native::Label(label)
+        }
+        WidgetKind::Button => {
+            let label = gtk4::Label::new(None);
+            label.set_ellipsize(pango::EllipsizeMode::End);
+            let button = gtk4::Button::new();
+            button.set_child(Some(&label));
+            let weak = Rc::downgrade(shared);
+            button.connect_clicked(move |_| {
+                if let Some(shared) = weak.upgrade() {
+                    dispatch(&shared, Event::Clicked { id });
+                }
+            });
+            Native::Button { button, label }
+        }
+        WidgetKind::TextInput => {
+            let entry = gtk4::Entry::new();
+            connect_editable(shared, id, &entry);
+            let weak = Rc::downgrade(shared);
+            entry.connect_activate(move |_| {
+                if let Some(shared) = weak.upgrade() {
+                    dispatch(&shared, Event::Submitted { id });
+                }
+            });
+            Native::Entry(entry)
+        }
+        WidgetKind::SecureInput => {
+            let entry = gtk4::PasswordEntry::new();
+            entry.set_show_peek_icon(true);
+            connect_editable(shared, id, &entry);
+            let weak = Rc::downgrade(shared);
+            entry.connect_activate(move |_| {
+                if let Some(shared) = weak.upgrade() {
+                    dispatch(&shared, Event::Submitted { id });
+                }
+            });
+            Native::Password(entry)
+        }
+        WidgetKind::Checkbox => {
+            let label = gtk4::Label::new(None);
+            label.set_xalign(0.0);
+            label.set_ellipsize(pango::EllipsizeMode::End);
+            let check = gtk4::CheckButton::new();
+            check.set_child(Some(&label));
+            let weak = Rc::downgrade(shared);
+            check.connect_toggled(move |check| {
+                if let Some(shared) = weak.upgrade() {
+                    dispatch(
+                        &shared,
+                        Event::Toggled {
+                            id,
+                            value: check.is_active(),
+                        },
+                    );
+                }
+            });
+            Native::Check { check, label }
+        }
+        WidgetKind::Slider => {
+            // Placeholder range; the contract sends `Range` at create time.
+            let scale = gtk4::Scale::with_range(gtk4::Orientation::Horizontal, 0.0, 1.0, 0.01);
+            scale.set_draw_value(false);
+            let weak = Rc::downgrade(shared);
+            scale.connect_value_changed(move |scale| {
+                if let Some(shared) = weak.upgrade() {
+                    dispatch(
+                        &shared,
+                        Event::ValueChanged {
+                            id,
+                            value: scale.value(),
+                        },
+                    );
+                }
+            });
+            let wrapper = Canvas::new();
+            wrapper.put(&scale, Rect::default());
+            Native::Scale { wrapper, scale }
+        }
+        WidgetKind::Scroll => {
+            let scrolled = gtk4::ScrolledWindow::new();
+            // Vertical scrolling only, per contract.
+            scrolled.set_policy(gtk4::PolicyType::Never, gtk4::PolicyType::Automatic);
+            let content = Canvas::new();
+            scrolled.set_child(Some(&content));
+            Native::Scroll { scrolled, content }
+        }
+        WidgetKind::TextArea => {
+            let view = gtk4::TextView::new();
+            // Word-with-char-fallback wrapping, so lines never overflow the
+            // frame horizontally and only the vertical bar can appear.
+            view.set_wrap_mode(gtk4::WrapMode::WordChar);
+            let scrolled = gtk4::ScrolledWindow::new();
+            scrolled.set_policy(gtk4::PolicyType::Never, gtk4::PolicyType::Automatic);
+            // Text areas are input fields; the frame makes them read as one.
+            scrolled.set_has_frame(true);
+            scrolled.set_child(Some(&view));
+            let weak = Rc::downgrade(shared);
+            view.buffer().connect_changed(move |buffer| {
+                if let Some(shared) = weak.upgrade() {
+                    let (start, end) = buffer.bounds();
+                    dispatch(
+                        &shared,
+                        Event::TextChanged {
+                            id,
+                            text: buffer.text(&start, &end, true).to_string(),
+                        },
+                    );
+                }
+            });
+            Native::TextArea {
+                scrolled,
+                view,
+                font_class: None,
+            }
+        }
+        WidgetKind::Image => {
+            let picture = gtk4::Picture::new();
+            // GtkPicture's default content-fit is already `Contain`, the
+            // protocol default. `Overflow::Hidden` keeps `Cover`'s
+            // aspect-preserving overshoot clipped to the frame.
+            picture.set_overflow(gtk4::Overflow::Hidden);
+            Native::Picture(picture)
+        }
+        WidgetKind::ProgressBar => Native::Progress {
+            // Placeholder range; the contract sends `Range` at create time.
+            bar: gtk4::ProgressBar::new(),
+            value: 0.0,
+            min: 0.0,
+            max: 1.0,
+            pulse: None,
+        },
+        WidgetKind::Select => {
+            let model = gtk4::StringList::new(&[]);
+            // No expression: `GtkDropDown` renders `GtkStringList` items
+            // directly.
+            let drop_down = gtk4::DropDown::new(Some(model.clone()), gtk4::Expression::NONE);
+            let weak = Rc::downgrade(shared);
+            // `notify::selected` also fires for programmatic `set_selected`
+            // and model splices, but those happen under `suppress`, so only
+            // real user picks get past `dispatch`.
+            drop_down.connect_selected_notify(move |drop_down| {
+                if let Some(shared) = weak.upgrade() {
+                    let index = drop_down.selected();
+                    // An empty drop-down has no selection to report.
+                    if index == gtk4::INVALID_LIST_POSITION {
+                        return;
+                    }
+                    dispatch(
+                        &shared,
+                        Event::SelectionChanged {
+                            id,
+                            index: index as usize,
+                        },
+                    );
+                }
+            });
+            Native::Select {
+                drop_down,
+                model,
+                font_class: None,
+            }
+        }
+        WidgetKind::Switch => {
+            let switch = gtk4::Switch::new();
+            let wrapper = Canvas::new();
+            wrapper.put(&switch, Rect::default());
+            let weak = Rc::downgrade(shared);
+            // `notify::active` also fires for programmatic `set_active`
+            // (the `Checked` prop), but only ever under `suppress`.
+            switch.connect_active_notify(move |switch| {
+                if let Some(shared) = weak.upgrade() {
+                    dispatch(
+                        &shared,
+                        Event::Toggled {
+                            id,
+                            value: switch.is_active(),
+                        },
+                    );
+                }
+            });
+            Native::Switch { wrapper, switch }
+        }
+        // The rows themselves are (re)built by `Items`, which the contract
+        // guarantees among the create props, before `Selected`.
+        WidgetKind::RadioGroup => Native::Radio {
+            canvas: Canvas::new(),
+            anchor: gtk4::CheckButton::new(),
+            rows: Vec::new(),
+        },
+        WidgetKind::NumberInput => Native::Spin(build_spin(shared, id)),
+        // The orientation is provisional: every `SetFrame` re-infers it
+        // from the frame's aspect, per contract.
+        WidgetKind::Divider => {
+            Native::Separator(gtk4::Separator::new(gtk4::Orientation::Horizontal))
+        }
+        WidgetKind::Surface => {
+            let canvas = Canvas::new();
+            let style = super::canvas::SurfaceStyle::default();
+            canvas.set_surface_style(style);
+            Native::Surface {
+                canvas,
+                style,
+                click: None,
+                motion: None,
+            }
+        }
+        other => {
+            // An empty canvas keeps the id valid for the frames, props and
+            // destroy the core will still send for it.
+            aluminium_core::unhandled!("gtk", "WidgetKind", &other);
+            Native::Placeholder(Canvas::new())
+        }
+    }
+}
+
+/// `TextChanged` after every user edit of an entry or password entry.
+fn connect_editable(shared: &Rc<Shared>, id: WidgetId, editable: &impl IsA<gtk4::Editable>) {
+    let weak = Rc::downgrade(shared);
+    editable.connect_changed(move |editable| {
+        if let Some(shared) = weak.upgrade() {
+            dispatch(
+                &shared,
+                Event::TextChanged {
+                    id,
+                    text: editable.text().to_string(),
+                },
+            );
+        }
+    });
+}
+
+/// A spin button that follows the number-input contract (finding M3):
+///
+/// * arrow clicks and arrow keys step by `Step` and clamp, with one
+///   `value-changed` per change (GTK's own behaviour);
+/// * typed text commits on Enter or focus loss: text that parses (a decimal
+///   point or comma) is clamped to the range (`UpdatePolicy::Always`), and
+///   text that does not parse reverts to the last committed value without
+///   emitting (the `input` handler answers with the current value, which
+///   GTK treats as no change);
+/// * values display as plain decimals without trailing zeros.
+fn build_spin(shared: &Rc<Shared>, id: WidgetId) -> gtk4::SpinButton {
+    // Placeholder range and step; the contract sends `Range` (and the
+    // builder always sends `Step`) at create time.
+    let spin = gtk4::SpinButton::with_range(0.0, 1.0, 1.0);
+    spin.set_update_policy(gtk4::SpinButtonUpdatePolicy::Always);
+    spin.set_numeric(false);
+    spin.connect_input(|spin| {
+        Some(Ok(
+            props::parse_number(&spin.text()).unwrap_or_else(|| spin.value())
+        ))
+    });
+    spin.connect_output(|spin| {
+        let text = props::format_number(spin.value());
+        if spin.text() != text {
+            spin.set_text(&text);
+        }
+        glib::Propagation::Stop
+    });
+    let weak = Rc::downgrade(shared);
+    spin.connect_value_changed(move |spin| {
+        if let Some(shared) = weak.upgrade() {
+            dispatch(
+                &shared,
+                Event::ValueChanged {
+                    id,
+                    value: spin.value(),
+                },
+            );
+        }
+    });
+    spin
+}
+
+/// Apply a new frame to an entry's native internals. The root itself has
+/// already been moved by its canvas.
+pub(super) fn frame_changed(shared: &Shared, entry: &WidgetEntry, frame: Rect) {
+    match &entry.native {
+        // Contract: a divider's orientation is inferred from its frame.
+        Native::Separator(separator) => {
+            separator.set_orientation(if frame.width >= frame.height {
+                gtk4::Orientation::Horizontal
+            } else {
+                gtk4::Orientation::Vertical
+            });
+        }
+        Native::Switch { wrapper, switch } => {
+            let (_, width, _, _) = switch.measure(gtk4::Orientation::Horizontal, -1);
+            let (_, height, _, _) = switch.measure(gtk4::Orientation::Vertical, -1);
+            wrapper.set_frame(
+                switch,
+                Rect::new(
+                    ((frame.width - width as f32) / 2.0).round(),
+                    ((frame.height - height as f32) / 2.0).round(),
+                    width as f32,
+                    height as f32,
+                ),
+            );
+        }
+        Native::Scale { wrapper, scale } => {
+            let width = frame.width.round() as i32;
+            let (_, height, _, _) = scale.measure(gtk4::Orientation::Vertical, width);
+            wrapper.set_frame(
+                scale,
+                Rect::new(
+                    0.0,
+                    ((frame.height - height as f32) / 2.0).round(),
+                    frame.width,
+                    height as f32,
+                ),
+            );
+        }
+        Native::Radio { .. } => place_radio_rows(shared, entry),
+        _ => {}
+    }
+}
+
+/// Place a radio group's rows per contract (finding M2): row `i` starts at
+/// `i × (row_h + RADIO_ROW_GAP)`, where `row_h` is the text line height the
+/// core measured the group with. Each check button sits at its natural size,
+/// centred in its row on an integer offset and left-aligned. Rows are
+/// top-aligned: slack in a taller frame stays at the bottom.
+pub(super) fn place_radio_rows(shared: &Shared, entry: &WidgetEntry) {
+    let Native::Radio { canvas, rows, .. } = &entry.native else {
+        return;
+    };
+    let row_h = shared
+        .layout_measurer
+        .measure("", &entry.font.text_style(), None)
+        .height;
+    for (index, (row, _)) in rows.iter().enumerate() {
+        let (_, width, _, _) = row.measure(gtk4::Orientation::Horizontal, -1);
+        let (_, height, _, _) = row.measure(gtk4::Orientation::Vertical, -1);
+        let top = index as f32 * (row_h + RADIO_ROW_GAP);
+        let offset = ((row_h - height as f32) / 2.0).round();
+        canvas.set_frame(
+            row,
+            Rect::new(0.0, top + offset, width as f32, height as f32),
+        );
+    }
+}
+
+/// Release what a widget holds beyond its GTK references, then remove it
+/// from its canvas.
+pub(super) fn destroy(entry: &mut WidgetEntry) {
+    if let Native::Progress { pulse, .. } = &mut entry.native {
+        // A live pulse timer holds the bar and would tick forever.
+        if let Some(source) = pulse.take() {
+            source.remove();
+        }
+    }
+    entry.container.remove(&entry.native.root());
+}

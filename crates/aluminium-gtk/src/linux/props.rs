@@ -1,0 +1,612 @@
+//! Prop application. Every function here runs while `suppress` is set, so
+//! the change notifications GTK emits for programmatic sets never reach the
+//! core.
+
+use super::canvas::SurfaceStyle;
+use super::native::{self, Native};
+use super::{dispatch, Shared, WidgetEntry};
+use aluminium_core::protocol::{
+    ColorValue, Event, ImageFit, Prop, Rect, Rgba, TextAlign, WidgetId,
+};
+use gtk4::gdk;
+use gtk4::glib;
+use gtk4::prelude::*;
+use std::rc::Rc;
+use std::time::Duration;
+
+/// Resolve a protocol colour to sRGB.
+///
+/// PLACEHOLDER (WS-6 Phase B): `ColorValue::System` goes through the core's
+/// static light-appearance table, and `Capabilities::system_colors` stays
+/// false until system colours map to the GTK theme's named colours.
+pub(super) fn resolve_color(color: ColorValue) -> Rgba {
+    match color {
+        ColorValue::Rgba(rgba) => rgba,
+        ColorValue::System(system) => system.placeholder_rgba(),
+        other => {
+            aluminium_core::unhandled!("gtk", "ColorValue", &other);
+            other.placeholder_rgba()
+        }
+    }
+}
+
+fn gdk_rgba(color: Rgba) -> gdk::RGBA {
+    gdk::RGBA::new(
+        f32::from(color.r) / 255.0,
+        f32::from(color.g) / 255.0,
+        f32::from(color.b) / 255.0,
+        f32::from(color.a) / 255.0,
+    )
+}
+
+/// Apply one prop. Props that don't apply to the widget's kind are ignored,
+/// as the contract requires.
+pub(super) fn apply(shared: &Rc<Shared>, id: WidgetId, entry: &mut WidgetEntry, prop: Prop) {
+    match prop {
+        Prop::Text(text) => match &entry.native {
+            Native::Label(label) => label.set_text(&text),
+            Native::Button { label, .. } | Native::Check { label, .. } => label.set_text(&text),
+            // Controlled-input rule: writing the value the widget already
+            // holds would reset the caret, so do nothing.
+            Native::Entry(input) => {
+                if input.text().as_str() != text {
+                    input.set_text(&text);
+                }
+            }
+            Native::Password(input) => {
+                if input.text().as_str() != text {
+                    input.set_text(&text);
+                }
+            }
+            Native::TextArea { view, .. } => {
+                let buffer = view.buffer();
+                let (start, end) = buffer.bounds();
+                if buffer.text(&start, &end, true).as_str() != text {
+                    buffer.set_text(&text);
+                }
+            }
+            _ => {}
+        },
+        Prop::Placeholder(placeholder) => match &entry.native {
+            Native::Entry(input) => input.set_placeholder_text(Some(&placeholder)),
+            Native::Password(input) => input.set_placeholder_text(Some(&placeholder)),
+            _ => {}
+        },
+        Prop::Checked(checked) => match &entry.native {
+            Native::Check { check, .. } => check.set_active(checked),
+            // `set_active` keeps the underlying `state` in sync by default.
+            Native::Switch { switch, .. } => switch.set_active(checked),
+            _ => {}
+        },
+        Prop::Value(value) => match &mut entry.native {
+            Native::Scale { scale, .. } => scale.set_value(value),
+            // GTK clamps to the adjustment's range, matching the headless
+            // reference.
+            Native::Spin(spin) => spin.set_value(value),
+            Native::Progress {
+                bar,
+                value: last,
+                min,
+                max,
+                pulse,
+            } => {
+                *last = value;
+                // While indeterminate the value is only remembered.
+                if pulse.is_none() {
+                    bar.set_fraction(fraction(*min, *max, value));
+                }
+            }
+            _ => {}
+        },
+        Prop::Range { min, max } => match &mut entry.native {
+            Native::Scale { scale, .. } => {
+                scale.set_range(min, max);
+                // Arrow keys move 1% and Page keys 10% of the real range.
+                let span = max - min;
+                if span > 0.0 {
+                    scale.set_increments(span / 100.0, span / 10.0);
+                }
+            }
+            Native::Progress {
+                bar,
+                value,
+                min: lo,
+                max: hi,
+                pulse,
+            } => {
+                *lo = min;
+                *hi = max;
+                if pulse.is_none() {
+                    bar.set_fraction(fraction(min, max, *value));
+                }
+            }
+            // Re-clamps the current value into the new range, silently.
+            Native::Spin(spin) => spin.set_range(min, max),
+            _ => {}
+        },
+        Prop::Enabled(enabled) => match &entry.native {
+            // For `Radio`, the canvas's insensitivity propagates to every
+            // row, including rows rebuilt by a later `Items`.
+            Native::Button { .. }
+            | Native::Entry(_)
+            | Native::Password(_)
+            | Native::Check { .. }
+            | Native::Scale { .. }
+            | Native::Select { .. }
+            | Native::Switch { .. }
+            | Native::Radio { .. }
+            | Native::Spin(_) => entry.native.root().set_sensitive(enabled),
+            Native::TextArea { view, .. } => {
+                // Not `set_sensitive` on the scrolled window: that would
+                // freeze scrolling too. A disabled area is read-only and
+                // skipped by focus traversal; its content stays visible
+                // and scrollable.
+                view.set_editable(enabled);
+                view.set_can_focus(enabled);
+                view.set_cursor_visible(enabled);
+            }
+            _ => {}
+        },
+        Prop::FontSize(size) => {
+            entry.font.size = size;
+            refresh_font(shared, entry);
+        }
+        Prop::Bold(bold) => {
+            entry.font.bold = bold;
+            refresh_font(shared, entry);
+        }
+        Prop::FontFamily(family) => {
+            // An unknown family keeps the current font; the core keeps
+            // measuring with it too (`supports_family`).
+            if super::font::supports_family(family) {
+                entry.font.family = family;
+                refresh_font(shared, entry);
+            } else {
+                aluminium_core::unhandled!("gtk", "FontFamily", &family);
+            }
+        }
+        Prop::TextColor(color) => {
+            // Contract: TextColor applies to labels only; `None` restores
+            // the theme colour (the attribute is simply left out).
+            if matches!(entry.native, Native::Label(_)) {
+                entry.font.color = color.map(resolve_color);
+                refresh_font(shared, entry);
+            }
+        }
+        Prop::Wrap(wrap) => {
+            if let Native::Label(label) = &entry.native {
+                label.set_wrap(wrap);
+                // Wrapped text grows downwards instead; ellipsizing it too
+                // would cut every line to one.
+                label.set_ellipsize(if wrap {
+                    gtk4::pango::EllipsizeMode::None
+                } else {
+                    gtk4::pango::EllipsizeMode::End
+                });
+            }
+        }
+        Prop::Align(align) => {
+            if let Native::Label(label) = &entry.native {
+                // `xalign` places a single line inside the allocation;
+                // `justify` aligns the lines of a wrapped block. Both are
+                // needed for both cases to work.
+                let (xalign, justify) = match align {
+                    TextAlign::Start => (0.0, gtk4::Justification::Left),
+                    TextAlign::Center => (0.5, gtk4::Justification::Center),
+                    TextAlign::End => (1.0, gtk4::Justification::Right),
+                };
+                label.set_xalign(xalign);
+                label.set_justify(justify);
+            }
+        }
+        Prop::Source(source) => {
+            if let Native::Picture(picture) = &entry.native {
+                // Contract: a source that fails to load renders empty and
+                // never panics. A file that exists but does not decode gets
+                // the same result from GTK itself (with a warning).
+                if std::path::Path::new(&source).exists() {
+                    picture.set_filename(Some(&source));
+                } else {
+                    eprintln!("aluminium-gtk: image source not found: {source}");
+                    picture.set_filename(None::<&std::path::Path>);
+                }
+            }
+        }
+        Prop::Symbol(_) => {
+            // SF Symbols are Apple-only: render empty, keep the layout.
+            // `Capabilities::symbol_images` stays false.
+            if let Native::Picture(picture) = &entry.native {
+                picture.set_filename(None::<&std::path::Path>);
+            }
+        }
+        Prop::ImageTint(_) => {
+            // Applies to symbols only, which GTK renders empty;
+            // `Capabilities::image_tint` stays false.
+        }
+        Prop::Fit(fit) => {
+            if let Native::Picture(picture) = &entry.native {
+                let content_fit = match fit {
+                    ImageFit::Contain => gtk4::ContentFit::Contain,
+                    ImageFit::Cover => gtk4::ContentFit::Cover,
+                    ImageFit::Stretch => gtk4::ContentFit::Fill,
+                    other => {
+                        aluminium_core::unhandled!("gtk", "ImageFit", &other);
+                        return;
+                    }
+                };
+                picture.set_content_fit(content_fit);
+            }
+        }
+        Prop::Indeterminate(on) => {
+            if let Native::Progress {
+                bar,
+                value,
+                min,
+                max,
+                pulse,
+            } = &mut entry.native
+            {
+                if on {
+                    if pulse.is_none() {
+                        // Pulse once so the marquee shows this frame, then
+                        // keep it moving from a timer.
+                        bar.pulse();
+                        let bar = bar.clone();
+                        *pulse = Some(glib::timeout_add_local(
+                            Duration::from_millis(100),
+                            move || {
+                                bar.pulse();
+                                glib::ControlFlow::Continue
+                            },
+                        ));
+                    }
+                } else if let Some(source) = pulse.take() {
+                    source.remove();
+                    // Pulsing made GTK forget the fraction; restore it.
+                    bar.set_fraction(fraction(*min, *max, *value));
+                }
+            }
+        }
+        Prop::Items(items) => {
+            if matches!(entry.native, Native::Radio { .. }) {
+                rebuild_radio_rows(shared, id, entry, &items);
+            } else if let Native::Select {
+                drop_down, model, ..
+            } = &entry.native
+            {
+                // Neither the splice's notifications nor the `set_selected`
+                // below reach the core (we are under `suppress`), so the
+                // clamping is silent, per contract.
+                let previous = match drop_down.selected() {
+                    // Previously empty: fall back to the first item, like
+                    // the headless reference implementation.
+                    gtk4::INVALID_LIST_POSITION => 0,
+                    position => position,
+                };
+                let strings: Vec<&str> = items.iter().map(String::as_str).collect();
+                model.splice(0, model.n_items(), &strings);
+                match strings.len() as u32 {
+                    0 => drop_down.set_selected(gtk4::INVALID_LIST_POSITION),
+                    count => drop_down.set_selected(previous.min(count - 1)),
+                }
+            }
+        }
+        Prop::Selected(index) => match &entry.native {
+            Native::Select {
+                drop_down, model, ..
+            } => {
+                let count = model.n_items();
+                if count > 0 {
+                    drop_down.set_selected(index.min(count as usize - 1) as u32);
+                }
+            }
+            Native::Radio { rows, .. } => {
+                // Same silent clamping; the group turns the previously
+                // active row off by itself.
+                if let Some((row, _)) = rows.get(index.min(rows.len().saturating_sub(1))) {
+                    row.set_active(true);
+                }
+            }
+            _ => {}
+        },
+        Prop::Step(step) => {
+            if let Native::Spin(spin) = &entry.native {
+                // Arrow clicks and arrow keys move one step; Page keys ten.
+                spin.set_increments(step, step * 10.0);
+                spin.set_climb_rate(step);
+                // Digits follow the step (0.5 → 1, 0.25 → 2), so GTK sizes
+                // the field for the values the arrows can reach.
+                spin.set_digits(step_digits(step));
+            }
+        }
+        Prop::Background(value) => update_surface(entry, |style| {
+            style.background = Some(gdk_rgba(resolve_color(value)))
+        }),
+        Prop::BorderColor(value) => update_surface(entry, |style| {
+            style.border = Some(gdk_rgba(resolve_color(value)))
+        }),
+        Prop::BorderWidth(value) => update_surface(entry, |style| style.border_width = value),
+        Prop::CornerRadius(value) => update_surface(entry, |style| style.radius = value),
+        Prop::Material(_) => {
+            // GTK has no blur material; the surface keeps its solid
+            // background. `Capabilities::materials` stays false.
+        }
+        Prop::Clickable(on) => set_clickable(shared, id, entry, on),
+        Prop::Hoverable(on) => set_hoverable(shared, id, entry, on),
+        other => aluminium_core::unhandled!("gtk", "Prop", &other),
+    }
+}
+
+fn update_surface(entry: &mut WidgetEntry, change: impl FnOnce(&mut SurfaceStyle)) {
+    if let Native::Surface { canvas, style, .. } = &mut entry.native {
+        change(style);
+        canvas.set_surface_style(*style);
+    }
+}
+
+/// A clickable surface reports `Clicked` for a primary-button press and
+/// release inside its bounds.
+fn set_clickable(shared: &Rc<Shared>, id: WidgetId, entry: &mut WidgetEntry, on: bool) {
+    let Native::Surface { canvas, click, .. } = &mut entry.native else {
+        return;
+    };
+    match (on, click.take()) {
+        (true, Some(existing)) => *click = Some(existing),
+        (true, None) => {
+            let gesture = gtk4::GestureClick::new();
+            gesture.set_button(gdk::BUTTON_PRIMARY);
+            let weak = Rc::downgrade(shared);
+            gesture.connect_released(move |gesture, presses, x, y| {
+                let inside = gesture.widget().is_some_and(|widget| {
+                    x >= 0.0
+                        && y >= 0.0
+                        && x < f64::from(widget.width())
+                        && y < f64::from(widget.height())
+                });
+                if presses == 1 && inside {
+                    if let Some(shared) = weak.upgrade() {
+                        dispatch(&shared, Event::Clicked { id });
+                    }
+                }
+            });
+            canvas.add_controller(gesture.clone());
+            *click = Some(gesture);
+        }
+        (false, Some(existing)) => canvas.remove_controller(&existing),
+        (false, None) => {}
+    }
+}
+
+/// A hoverable surface reports `HoverChanged` as the pointer enters and
+/// leaves it.
+fn set_hoverable(shared: &Rc<Shared>, id: WidgetId, entry: &mut WidgetEntry, on: bool) {
+    let Native::Surface { canvas, motion, .. } = &mut entry.native else {
+        return;
+    };
+    match (on, motion.take()) {
+        (true, Some(existing)) => *motion = Some(existing),
+        (true, None) => {
+            let controller = gtk4::EventControllerMotion::new();
+            let weak = Rc::downgrade(shared);
+            controller.connect_enter(move |_, _, _| {
+                if let Some(shared) = weak.upgrade() {
+                    dispatch(&shared, Event::HoverChanged { id, hovered: true });
+                }
+            });
+            let weak = Rc::downgrade(shared);
+            controller.connect_leave(move |_| {
+                if let Some(shared) = weak.upgrade() {
+                    dispatch(&shared, Event::HoverChanged { id, hovered: false });
+                }
+            });
+            canvas.add_controller(controller.clone());
+            *motion = Some(controller);
+        }
+        (false, Some(existing)) => canvas.remove_controller(&existing),
+        (false, None) => {}
+    }
+}
+
+/// (Re)build a radio group's rows for a new item list. Keeps the current
+/// selection while its index is still in range, otherwise clamps to the
+/// last item (the first when the group was empty), and never emits
+/// `SelectionChanged`.
+fn rebuild_radio_rows(
+    shared: &Rc<Shared>,
+    id: WidgetId,
+    entry: &mut WidgetEntry,
+    items: &[String],
+) {
+    let Native::Radio {
+        canvas,
+        anchor,
+        rows,
+    } = &mut entry.native
+    else {
+        return;
+    };
+    let previous = rows
+        .iter()
+        .position(|(row, _)| row.is_active())
+        .unwrap_or(0);
+    for (row, _) in rows.drain(..) {
+        canvas.remove(&row);
+    }
+    for (index, item) in items.iter().enumerate() {
+        let label = gtk4::Label::new(Some(item));
+        label.set_xalign(0.0);
+        let row = gtk4::CheckButton::new();
+        row.set_child(Some(&label));
+        // Membership in the hidden anchor's group renders (and toggles)
+        // the row radio-style.
+        row.set_group(Some(anchor));
+        let weak = Rc::downgrade(shared);
+        row.connect_toggled(move |row| {
+            // The row being turned off emits `toggled` too; only the newly
+            // active one reports the pick.
+            if !row.is_active() {
+                return;
+            }
+            if let Some(shared) = weak.upgrade() {
+                dispatch(&shared, Event::SelectionChanged { id, index });
+            }
+        });
+        canvas.put(&row, Rect::default());
+        rows.push((row, label));
+    }
+    if let Some((row, _)) = rows.get(previous.min(items.len().saturating_sub(1))) {
+        row.set_active(true);
+    }
+    // The fresh labels need the font, then their natural sizes are known.
+    entry.font_applied = None;
+    refresh_font(shared, entry);
+    native::place_radio_rows(shared, entry);
+}
+
+/// Apply the widget's [`FontState`](super::font::FontState) if it changed:
+/// Pango attributes where GTK has an attribute API, a shared CSS font class
+/// otherwise.
+pub(super) fn refresh_font(shared: &Shared, entry: &mut WidgetEntry) {
+    if entry.font_applied == Some(entry.font) {
+        return;
+    }
+    entry.font_applied = Some(entry.font);
+    let attrs = entry.font.attrs();
+    match &mut entry.native {
+        Native::Label(label) => label.set_attributes(Some(&attrs)),
+        Native::Button { label, .. } | Native::Check { label, .. } => {
+            label.set_attributes(Some(&attrs))
+        }
+        Native::Radio { rows, .. } => {
+            for (_, label) in rows.iter() {
+                label.set_attributes(Some(&attrs));
+            }
+        }
+        Native::Entry(input) => set_text_attributes(input, &attrs),
+        Native::Password(input) => set_text_attributes(input, &attrs),
+        Native::Spin(spin) => set_text_attributes(spin, &attrs),
+        Native::TextArea {
+            view, font_class, ..
+        } => set_font_class(shared, view, font_class, &entry.font),
+        Native::Select {
+            drop_down,
+            font_class,
+            ..
+        } => set_font_class(shared, drop_down, font_class, &entry.font),
+        _ => {}
+    }
+}
+
+/// Set attributes on the `GtkText` inside an editable (entries, password
+/// entries and spin buttons all delegate to one).
+fn set_text_attributes(editable: &impl IsA<gtk4::Editable>, attrs: &gtk4::pango::AttrList) {
+    if let Some(text) = editable
+        .delegate()
+        .and_then(|delegate| delegate.downcast::<gtk4::Text>().ok())
+    {
+        text.set_attributes(Some(attrs));
+    }
+}
+
+fn set_font_class(
+    shared: &Shared,
+    widget: &impl IsA<gtk4::Widget>,
+    current: &mut Option<String>,
+    font: &super::font::FontState,
+) {
+    let class = font.css_class();
+    if current.as_deref() == Some(class.as_str()) {
+        return;
+    }
+    shared.css.ensure_class(&class, || font.css_declarations());
+    if let Some(old) = current.take() {
+        widget.remove_css_class(&old);
+    }
+    widget.add_css_class(&class);
+    *current = Some(class);
+}
+
+/// Normalized, clamped progress fraction. An empty or inverted range has no
+/// meaningful position: show an empty bar rather than divide by zero.
+fn fraction(min: f64, max: f64, value: f64) -> f64 {
+    let span = max - min;
+    if span <= 0.0 {
+        return 0.0;
+    }
+    ((value - min) / span).clamp(0.0, 1.0)
+}
+
+/// Most decimals a number input displays.
+const MAX_DIGITS: u32 = 6;
+
+/// The decimals needed to show every multiple of `step` exactly (0.5 → 1,
+/// 0.25 → 2, 1 → 0), capped at [`MAX_DIGITS`].
+pub(super) fn step_digits(step: f64) -> u32 {
+    let step = step.abs();
+    (0..MAX_DIGITS)
+        .find(|&digits| {
+            let scaled = step * 10f64.powi(digits as i32);
+            (scaled - scaled.round()).abs() < 1e-9 * scaled.max(1.0)
+        })
+        .unwrap_or(MAX_DIGITS)
+}
+
+/// A number-input value as a plain decimal without trailing zeros (`5`,
+/// `2.5`, `0.3` rather than `0.30000000000000004`).
+pub(super) fn format_number(value: f64) -> String {
+    let text = format!("{value:.prec$}", prec = MAX_DIGITS as usize);
+    let text = text.trim_end_matches('0').trim_end_matches('.');
+    match text {
+        "-0" | "" => "0".to_owned(),
+        other => other.to_owned(),
+    }
+}
+
+/// Parse typed number-input text. Accepts a decimal point or, when there is
+/// no point, a decimal comma; anything else (or a non-finite result) is
+/// unparseable.
+pub(super) fn parse_number(text: &str) -> Option<f64> {
+    let text = text.trim();
+    let normalized = if text.contains('.') {
+        text.to_owned()
+    } else {
+        text.replacen(',', ".", 1)
+    };
+    normalized.parse::<f64>().ok().filter(|v| v.is_finite())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn step_digits_follow_the_step() {
+        assert_eq!(step_digits(1.0), 0);
+        assert_eq!(step_digits(10.0), 0);
+        assert_eq!(step_digits(0.5), 1);
+        assert_eq!(step_digits(0.1), 1);
+        assert_eq!(step_digits(0.25), 2);
+        assert_eq!(step_digits(0.001), 3);
+        assert_eq!(step_digits(1.0 / 3.0), MAX_DIGITS);
+    }
+
+    #[test]
+    fn numbers_display_without_trailing_zeros() {
+        assert_eq!(format_number(5.0), "5");
+        assert_eq!(format_number(2.5), "2.5");
+        assert_eq!(format_number(0.1 + 0.2), "0.3");
+        assert_eq!(format_number(-0.0), "0");
+        assert_eq!(format_number(-1.25), "-1.25");
+    }
+
+    #[test]
+    fn typed_numbers_accept_a_point_or_a_comma() {
+        assert_eq!(parse_number(" 2.5 "), Some(2.5));
+        assert_eq!(parse_number("2,5"), Some(2.5));
+        assert_eq!(parse_number("-3"), Some(-3.0));
+        assert_eq!(parse_number("abc"), None);
+        assert_eq!(parse_number(""), None);
+        assert_eq!(parse_number("inf"), None);
+        assert_eq!(parse_number("1,000.5"), None);
+    }
+}
