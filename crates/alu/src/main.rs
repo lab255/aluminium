@@ -6,6 +6,11 @@
 //! * `alu build app.ts` — just transpile to JavaScript (debugging aid).
 //!
 //! Exit codes: 0 success, 1 script error (details on stderr), 2 usage.
+//! `alu run` also exits 1 when the app reported any uncaught JavaScript
+//! error while it ran — a throwing root or `Dyn` builder, an unknown view
+//! kind, a failing handler or timer, an unhandled promise rejection — even
+//! though the app itself kept going. Under `--headless` the run is startup
+//! only, so any startup error fails the run.
 
 use aluminium::AppExt;
 use clap::{Parser, Subcommand};
@@ -65,11 +70,21 @@ fn main() -> ExitCode {
 fn execute(cli: Cli) -> Result<(), aluminium::AluError> {
     match cli.command {
         Command::Run { file, headless } => {
-            let app = aluminium_js::build_app(&file)?;
+            let script = aluminium_js::load_app(&file)?;
+            let errors = script.errors.clone();
             if headless {
-                app.run_with(aluminium::headless::HeadlessBackend)
+                script.app.run_with(aluminium::headless::HeadlessBackend)?;
             } else {
-                app.run()
+                script.app.run()?;
+            }
+            match errors.count() {
+                0 => Ok(()),
+                1 => Err(aluminium::AluError::Script(
+                    "the app reported an uncaught error (see above)".into(),
+                )),
+                n => Err(aluminium::AluError::Script(format!(
+                    "the app reported {n} uncaught errors (see above)"
+                ))),
             }
         }
         Command::Build { file, output } => {

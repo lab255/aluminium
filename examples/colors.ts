@@ -21,7 +21,7 @@ import {
   Dyn,
   run,
 } from 'aluminium';
-import type { Signal } from 'aluminium';
+import type { HexColor, Signal } from 'aluminium';
 
 /** Named preset colors for the one-click swatch buttons. */
 const PRESETS: [string, number, number, number][] = [
@@ -43,8 +43,8 @@ const toChannel = (raw: number, webSafe: boolean): number => {
 };
 
 /** `[r, g, b]` → `'#RRGGBB'`. */
-const toHex = (rgb: number[]): string =>
-  '#' + rgb.map((c: number) => c.toString(16).toUpperCase().padStart(2, '0')).join('');
+const toHex = (rgb: number[]): HexColor =>
+  `#${rgb.map((c: number) => c.toString(16).toUpperCase().padStart(2, '0')).join('')}`;
 
 // The swatch body: a few lines of full-block glyphs. Block characters render
 // in the label's text color, so coloring the label paints a patch.

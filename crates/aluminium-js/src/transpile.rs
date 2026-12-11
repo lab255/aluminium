@@ -2,13 +2,15 @@
 //! and print plain JavaScript.
 //!
 //! The output is what QuickJS executes. oxc's code generator re-prints the
-//! AST, so generated line numbers track the source closely (statements stay
-//! in order) but are not guaranteed identical; *transpile-time* errors are
+//! AST, so generated line numbers drift from the source; modules transpiled
+//! for execution also get a source map (see [`crate::sourcemap`]) that maps
+//! runtime stack frames back to the TypeScript. *Transpile-time* errors are
 //! always reported against the original source with exact `file:line:col`.
 
+use crate::sourcemap::LineMap;
 use aluminium_core::AluError;
 use oxc::allocator::Allocator;
-use oxc::codegen::Codegen;
+use oxc::codegen::{Codegen, CodegenOptions};
 use oxc::diagnostics::OxcDiagnostic;
 use oxc::parser::Parser;
 use oxc::semantic::SemanticBuilder;
@@ -31,6 +33,20 @@ pub fn transpile_path(path: &Path) -> Result<String, AluError> {
 /// extension (unknown extensions are treated as TypeScript modules). Errors
 /// are reported as [`AluError::Script`] with `file:line:col` locations.
 pub fn transpile_source(source: &str, file: &Path) -> Result<String, AluError> {
+    transpile(source, file, false).map(|(code, _)| code)
+}
+
+/// Transpile like [`transpile_source`], also returning the generated →
+/// original position map used to rewrite runtime stack traces.
+pub(crate) fn transpile_mapped(source: &str, file: &Path) -> Result<(String, LineMap), AluError> {
+    transpile(source, file, true).map(|(code, map)| (code, map.unwrap_or_default()))
+}
+
+fn transpile(
+    source: &str,
+    file: &Path,
+    with_map: bool,
+) -> Result<(String, Option<LineMap>), AluError> {
     let source_type = SourceType::from_path(file).unwrap_or_else(|_| SourceType::ts());
     let allocator = Allocator::default();
 
@@ -71,7 +87,22 @@ pub fn transpile_source(source: &str, file: &Path) -> Result<String, AluError> {
         )));
     }
 
-    Ok(Codegen::new().build(&program).code)
+    let options = CodegenOptions {
+        source_map_path: with_map.then(|| file.to_path_buf()),
+        ..CodegenOptions::default()
+    };
+    let generated = Codegen::new().with_options(options).build(&program);
+    let map = generated.map.map(|map| {
+        LineMap::from_tokens(map.get_tokens().map(|token| {
+            (
+                token.get_dst_line(),
+                token.get_dst_col(),
+                token.get_src_line(),
+                token.get_src_col(),
+            )
+        }))
+    });
+    Ok((generated.code, map))
 }
 
 /// Is this an extension the loader should transpile before executing?
