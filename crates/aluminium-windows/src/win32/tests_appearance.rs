@@ -99,20 +99,21 @@ fn the_system_theme_override_reports_window_appearance_changed() {
     let mut events = appearance_events(&driver.take_events());
     if first[0] == Appearance::Dark {
         // Already dark: no change to report.
-        assert_eq!(events, vec![]);
+        assert_eq!(events, vec![], "already dark: no report");
         driver.set_system_appearance(Some(Appearance::Light));
         driver.pump(SETTLE);
         events = appearance_events(&driver.take_events());
-        assert_eq!(events, vec![Appearance::Light]);
+        assert_eq!(events, vec![Appearance::Light], "dark system to light");
         driver.set_system_appearance(Some(Appearance::Dark));
         driver.pump(SETTLE);
         events = appearance_events(&driver.take_events());
     }
-    assert_eq!(events, vec![Appearance::Dark]);
+    assert_eq!(events, vec![Appearance::Dark], "system to dark");
     let label = nth(&driver, WidgetKind::Label, 0);
     assert_eq!(
         driver.snapshot(label).unwrap().text.as_deref(),
-        Some("Dark")
+        Some("Dark"),
+        "use_appearance() followed the report"
     );
 
     // Dark painting: the window colour behind labels, light text, and the
@@ -120,18 +121,21 @@ fn the_system_theme_override_reports_window_appearance_changed() {
     let label_hwnd = driver.hwnd(label).unwrap();
     assert_eq!(
         ctl_colors(label_hwnd, WM_CTLCOLORSTATIC),
-        (cref(DARK_FACE), cref(DARK_TEXT))
+        (cref(DARK_FACE), cref(DARK_TEXT)),
+        "dark label colours (brush, text)"
     );
     let edit = driver.hwnd(nth(&driver, WidgetKind::TextInput, 0)).unwrap();
     assert_eq!(
         ctl_colors(edit, WM_CTLCOLOREDIT),
-        (cref(DARK_CONTROL), cref(DARK_TEXT))
+        (cref(DARK_CONTROL), cref(DARK_TEXT)),
+        "dark edit colours (brush, text)"
     );
     // The system label colour followed the appearance.
     let system_label = driver.hwnd(nth(&driver, WidgetKind::Label, 1)).unwrap();
     assert_eq!(
         ctl_colors(system_label, WM_CTLCOLORSTATIC).1,
-        cref(system_rgba(SystemColor::Label, Palette::Dark))
+        cref(system_rgba(SystemColor::Label, Palette::Dark)),
+        "dark SystemColor::Label text"
     );
 
     // Back to light: reported once, painted light.
@@ -139,24 +143,31 @@ fn the_system_theme_override_reports_window_appearance_changed() {
     driver.pump(SETTLE);
     assert_eq!(
         appearance_events(&driver.take_events()),
-        vec![Appearance::Light]
+        vec![Appearance::Light],
+        "dark to light"
     );
     let light_face = Palette::Light.face();
     assert_eq!(
         ctl_colors(label_hwnd, WM_CTLCOLORSTATIC).0,
-        cref(light_face)
+        cref(light_face),
+        "light label brush"
     );
     assert_eq!(
         ctl_colors(system_label, WM_CTLCOLORSTATIC).1,
         cref(composite(
             system_rgba(SystemColor::Label, Palette::Light),
             light_face
-        ))
+        )),
+        "light SystemColor::Label text"
     );
     // A repeated notification with no change reports nothing.
     driver.set_system_appearance(Some(Appearance::Light));
     driver.pump(SETTLE);
-    assert_eq!(appearance_events(&driver.take_events()), vec![]);
+    assert_eq!(
+        appearance_events(&driver.take_events()),
+        vec![],
+        "a repeated notification reports nothing"
+    );
     assert!(driver.take_error().is_none());
 }
 

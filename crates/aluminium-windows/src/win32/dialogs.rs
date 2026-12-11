@@ -277,34 +277,45 @@ fn answer(title: &str, path: Option<&std::path::Path>, timeout: std::time::Durat
         }
         return true;
     };
-    // The file name box: the first visible Edit inside a ComboBoxEx32 (the
-    // dialog's "File name" field).
+    // The file name box: the visible Edit in a ComboBox (inside a
+    // ComboBoxEx32 in an open dialog, a DirectUI sink in a save dialog)
+    // that is not the address bar's (hidden until clicked, but skipped
+    // explicitly in case it is showing).
     struct Search {
         edit: Option<HWND>,
     }
+    fn class_of(hwnd: HWND) -> String {
+        let mut buf = [0u16; 64];
+        // SAFETY: the buffer is valid for its length.
+        let len = unsafe { GetClassNameW(hwnd, &mut buf) }.max(0) as usize;
+        String::from_utf16_lossy(&buf[..len])
+    }
     unsafe extern "system" fn visit(hwnd: HWND, data: LPARAM) -> windows::core::BOOL {
+        use windows::Win32::UI::WindowsAndMessaging::GetParent;
         // SAFETY: data is the &mut Search passed below, alive for the call.
         let search = unsafe { &mut *(data.0 as *mut Search) };
-        let mut buf = [0u16; 32];
-        let len = unsafe { GetClassNameW(hwnd, &mut buf) }.max(0) as usize;
-        let class = String::from_utf16_lossy(&buf[..len]);
-        if class == "Edit" && unsafe { IsWindowVisible(hwnd) }.as_bool() {
-            let mut parent_buf = [0u16; 32];
-            // SAFETY: plain query.
-            let mut parent = unsafe { windows::Win32::UI::WindowsAndMessaging::GetParent(hwnd) }
-                .unwrap_or_default();
-            // The edit sits in a ComboBox inside the ComboBoxEx32.
-            for _ in 0..2 {
-                let len = unsafe { GetClassNameW(parent, &mut parent_buf) }.max(0) as usize;
-                if String::from_utf16_lossy(&parent_buf[..len]) == "ComboBoxEx32" {
-                    search.edit = Some(hwnd);
-                    return false.into();
-                }
-                parent = unsafe { windows::Win32::UI::WindowsAndMessaging::GetParent(parent) }
-                    .unwrap_or_default();
+        // SAFETY: plain queries on windows of the dialog.
+        if class_of(hwnd) != "Edit" || !unsafe { IsWindowVisible(hwnd) }.as_bool() {
+            return true.into();
+        }
+        let mut parent = unsafe { GetParent(hwnd) }.unwrap_or_default();
+        if class_of(parent) != "ComboBox" {
+            return true.into();
+        }
+        for _ in 0..4 {
+            parent = unsafe { GetParent(parent) }.unwrap_or_default();
+            if parent.0.is_null() {
+                break;
+            }
+            if matches!(
+                class_of(parent).as_str(),
+                "Address Band Root" | "ReBarWindow32"
+            ) {
+                return true.into();
             }
         }
-        true.into()
+        search.edit = Some(hwnd);
+        false.into()
     }
     let mut search = Search { edit: None };
     // Wait for the dialog to finish populating.
@@ -324,6 +335,17 @@ fn answer(title: &str, path: Option<&std::path::Path>, timeout: std::time::Durat
         std::thread::sleep(std::time::Duration::from_millis(50));
     }
     let Some(edit) = search.edit else {
+        // Never leave the dialog blocking the UI thread's modal loop: the
+        // caller sees a cancel (and this helper's failure).
+        // SAFETY: a command to a live window; processed by its own thread.
+        unsafe {
+            let _ = PostMessageW(
+                Some(dialog),
+                WM_COMMAND,
+                WPARAM(IDCANCEL.0 as usize),
+                LPARAM(0),
+            );
+        }
         return false;
     };
     let text = wide(&path.to_string_lossy());
@@ -338,5 +360,42 @@ fn answer(title: &str, path: Option<&std::path::Path>, timeout: std::time::Durat
         );
         let _ = PostMessageW(Some(dialog), WM_COMMAND, WPARAM(IDOK.0 as usize), LPARAM(0));
     }
-    true
+    closes_or_cancel(dialog, deadline)
+}
+
+/// Wait for `dialog` to close after an answer. If it is still open at
+/// `deadline` (the dialog refused the path and showed a message box, say),
+/// dismiss the message box and cancel the dialog, so the UI thread's modal
+/// loop always ends; returns whether the answer closed it.
+fn closes_or_cancel(dialog: HWND, deadline: std::time::Instant) -> bool {
+    use windows::Win32::UI::WindowsAndMessaging::{
+        GetLastActivePopup, IsWindow, IDCANCEL, WM_COMMAND,
+    };
+    let deadline = deadline.max(std::time::Instant::now() + std::time::Duration::from_secs(5));
+    // SAFETY (loop and below): plain queries and posted commands to the
+    // dialog's windows, processed by their own thread.
+    while std::time::Instant::now() < deadline {
+        if !unsafe { IsWindow(Some(dialog)) }.as_bool() {
+            return true;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    }
+    unsafe {
+        let popup = GetLastActivePopup(dialog);
+        if popup != dialog {
+            let _ = PostMessageW(
+                Some(popup),
+                WM_COMMAND,
+                WPARAM(IDCANCEL.0 as usize),
+                LPARAM(0),
+            );
+        }
+        let _ = PostMessageW(
+            Some(dialog),
+            WM_COMMAND,
+            WPARAM(IDCANCEL.0 as usize),
+            LPARAM(0),
+        );
+    }
+    false
 }
