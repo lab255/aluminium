@@ -211,10 +211,17 @@ fn mount_element(rc: &Rc<RefCell<CoreInner>>, el: Element, parent: LKey) {
                     .unwrap_or_default();
                 let mut text_style = style.text_style();
                 text_style.bold |= reserve_bold;
-                if !inner.measurer.supports_family(text_style.family) {
-                    // The backend keeps its default font (see set_prop).
-                    text_style.family = FontFamily::System;
-                }
+                // The backend applies the create props in order and skips
+                // families it does not support (see set_prop), so the font on
+                // screen is the last supported family, else its default.
+                text_style.family = props
+                    .iter()
+                    .rev()
+                    .find_map(|p| match p {
+                        Prop::FontFamily(f) if inner.measurer.supports_family(*f) => Some(*f),
+                        _ => None,
+                    })
+                    .unwrap_or(FontFamily::System);
                 let ctx = MeasureCtx {
                     kind: wkind,
                     text,

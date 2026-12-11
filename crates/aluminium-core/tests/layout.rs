@@ -581,3 +581,57 @@ fn unsupported_font_family_at_creation_measures_the_default_font() {
     // the unsupported family, so the core measures the system font.
     assert_eq!(width, Some(44.0), "4 system chars plus the 4pt inset");
 }
+
+/// Mono is twice as wide as System; MonoDigits is unsupported.
+fn created_label_width(label: Text) -> Option<f32> {
+    use aluminium_core::{FontFamily, Size, TextMeasurer, TextStyle};
+
+    struct Stub;
+    impl TextMeasurer for Stub {
+        fn measure(&self, text: &str, style: &TextStyle, _: Option<f32>) -> Size {
+            let per_char = if style.family == FontFamily::Mono {
+                20.0
+            } else {
+                10.0
+            };
+            Size {
+                width: per_char * text.len() as f32,
+                height: 16.0,
+            }
+        }
+        fn supports_family(&self, family: FontFamily) -> bool {
+            family != FontFamily::MonoDigits
+        }
+    }
+
+    let label = std::cell::RefCell::new(Some(label));
+    let core = UiCore::new(App::new().window(Window::new("fonts", move || {
+        Row::new()
+            .child(label.borrow_mut().take().expect("built once"))
+            .into()
+    })));
+    core.set_measurer(Stub);
+    core.init().iter().find_map(|m| match m {
+        Mutation::SetFrame { frame, .. } if frame.height == 16.0 => Some(frame.width),
+        _ => None,
+    })
+}
+
+#[test]
+fn mono_then_unsupported_family_at_creation_measures_mono() {
+    use aluminium_core::FontFamily;
+    let label = Text::new("abcd")
+        .font_family(FontFamily::Mono)
+        .font_family(FontFamily::MonoDigits);
+    // The backend applies Mono and skips MonoDigits: 4 Mono chars + 4pt inset.
+    assert_eq!(created_label_width(label), Some(84.0));
+}
+
+#[test]
+fn unsupported_then_mono_family_at_creation_measures_mono() {
+    use aluminium_core::FontFamily;
+    let label = Text::new("abcd")
+        .font_family(FontFamily::MonoDigits)
+        .font_family(FontFamily::Mono);
+    assert_eq!(created_label_width(label), Some(84.0));
+}
