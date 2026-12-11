@@ -87,6 +87,9 @@ jobs:
       - name: rustdoc aluminium-macos (warnings denied except one known link)
         if: ${{ !cancelled() && runner.os == 'macOS' }}
         shell: bash
+        # Plain text, so the warning lines can be matched exactly.
+        env:
+          CARGO_TERM_COLOR: never
         run: |
           known='warning: unresolved link to `MacosBackend::run`'
           out=$(cargo doc -p aluminium-macos --no-deps --locked 2>&1)
