@@ -249,6 +249,7 @@ pub(super) fn create_widget(
                 background: None,
                 surface_fill: None,
                 surface_brush: HBRUSH::default(),
+                surface_px: (0, 0),
                 border_color: None,
                 border_width: 0.0,
             },

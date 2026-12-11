@@ -22,8 +22,8 @@ use crate::logic::{to_pt, to_px};
 
 use windows::Win32::Foundation::{COLORREF, HANDLE, HWND, LPARAM, RECT, WPARAM};
 use windows::Win32::Graphics::Gdi::{
-    CreateCompatibleDC, DeleteDC, DeleteObject, GetDC, GetObjectW, GetTextColor, MapWindowPoints,
-    ReleaseDC, HBRUSH, HGDIOBJ, LOGFONTW,
+    CreateCompatibleDC, CreateRectRgn, DeleteDC, DeleteObject, GetDC, GetObjectW, GetTextColor,
+    GetUpdateRgn, MapWindowPoints, PtInRegion, ReleaseDC, HBRUSH, HGDIOBJ, LOGFONTW,
 };
 use windows::Win32::System::ApplicationInstallationAndServicing::{
     GetCurrentActCtx, ReleaseActCtx,
@@ -32,10 +32,10 @@ use windows::Win32::System::Threading::{GetCurrentProcess, GetGuiResources, GR_G
 use windows::Win32::UI::Controls::{EM_GETCUEBANNER, EM_GETSEL, EM_SETSEL};
 use windows::Win32::UI::Input::KeyboardAndMouse::{GetFocus, SetFocus, VK_TAB};
 use windows::Win32::UI::WindowsAndMessaging::{
-    CreateWindowExW, DestroyWindow, FindWindowW, GetParent, GetWindowRect, PeekMessageW,
-    PostMessageW, SendMessageW, HWND_MESSAGE, MSG, PM_NOREMOVE, PM_REMOVE, WA_ACTIVE, WA_INACTIVE,
-    WINDOW_EX_STYLE, WINDOW_STYLE, WM_ACTIVATE, WM_APP, WM_CLOSE, WM_CTLCOLORSTATIC, WM_DPICHANGED,
-    WM_QUIT,
+    CreateWindowExW, DestroyWindow, FindWindowW, GetClientRect, GetParent, GetWindowRect,
+    PeekMessageW, PostMessageW, SendMessageW, HWND_MESSAGE, MSG, PM_NOREMOVE, PM_REMOVE, WA_ACTIVE,
+    WA_INACTIVE, WINDOW_EX_STYLE, WINDOW_STYLE, WM_ACTIVATE, WM_APP, WM_CLOSE, WM_CTLCOLORSTATIC,
+    WM_DPICHANGED, WM_QUIT,
 };
 
 /// Long enough for any posted message chain to settle; [`pump`] returns as
@@ -278,6 +278,70 @@ fn a_surface_inside_a_scroll_inherits_the_enclosing_surface_fill() {
     driver.perform(button, NativeAction::Click);
     driver.pump(SETTLE);
     check(&driver, Rgba::rgb(40, 60, 80));
+}
+
+#[test]
+fn growing_a_bordered_surface_repaints_its_old_border() {
+    let _serial = serial();
+    let long = signal(true);
+    let mut driver = start(window(move || {
+        Column::new()
+            .padding(12.0)
+            .gap(8.0)
+            .child(Button::new("Shorten").on_click(move || long.set(false)))
+            .child(
+                Row::new()
+                    .gap(8.0)
+                    .child(
+                        Surface::new()
+                            .background(Rgba::rgb(230, 236, 245))
+                            .border_width(2.0)
+                            .height(60.0)
+                            .grow(),
+                    )
+                    // When this label shrinks, the surface beside it grows.
+                    .child(Text::dynamic(move || {
+                        if long.get() {
+                            "A rather long label".into()
+                        } else {
+                            "Short".into()
+                        }
+                    })),
+            )
+            .into()
+    }));
+    let surface = driver.hwnd(nth(&driver, WidgetKind::Surface, 0)).unwrap();
+    let client = |hwnd: HWND| {
+        let mut rect = RECT::default();
+        // SAFETY: rect is valid for writes.
+        unsafe { GetClientRect(hwnd, &mut rect) }.expect("GetClientRect");
+        rect
+    };
+    let before = client(surface);
+    // Painted and validated: nothing pending.
+    driver.pump(SETTLE);
+
+    // The click applies the new layout synchronously (no paint yet).
+    let button = nth(&driver, WidgetKind::Button, 0);
+    driver.perform(button, NativeAction::Click);
+    let after = client(surface);
+    assert!(
+        after.right > before.right,
+        "the surface did not grow: {before:?} -> {after:?}"
+    );
+    // SAFETY: the region is created and deleted here; surface is live.
+    let (old_edge, new_edge) = unsafe {
+        let region = CreateRectRgn(0, 0, 0, 0);
+        GetUpdateRgn(surface, region, false);
+        let mid = after.bottom / 2;
+        let probe = |x: i32| PtInRegion(region, x, mid).as_bool();
+        let result = (probe(before.right - 1), probe(after.right - 1));
+        let _ = DeleteObject(HGDIOBJ(region.0));
+        result
+    };
+    assert!(old_edge, "the old right border is not repainted");
+    assert!(new_edge, "the new right border is not painted");
+    driver.pump(SETTLE);
 }
 
 // ---- acceptance: SecureInput (C3) ------------------------------------------

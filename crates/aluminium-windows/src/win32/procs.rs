@@ -30,7 +30,7 @@ use crate::logic::{to_pt, to_px};
 use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
 use windows::Win32::Graphics::Gdi::{
     BeginPaint, CreateSolidBrush, DeleteObject, EndPaint, FillRect, FrameRect, GetSysColorBrush,
-    SetBkMode, SetTextColor, COLOR_BTNFACE, HBRUSH, HDC, PAINTSTRUCT, TRANSPARENT,
+    InvalidateRect, SetBkMode, SetTextColor, COLOR_BTNFACE, HBRUSH, HDC, PAINTSTRUCT, TRANSPARENT,
 };
 use windows::Win32::UI::Controls::{NMHDR, NMUPDOWN, UDN_DELTAPOS};
 use windows::Win32::UI::HiDpi::AdjustWindowRectExForDpi;
@@ -344,7 +344,80 @@ pub(super) fn handle_surface_message(
             paint_surface(shared, hwnd);
             Some(LRESULT(0))
         }
+        WM_SIZE => {
+            invalidate_border_strips(shared, hwnd, loword_l(lparam), hiword_l(lparam));
+            None
+        }
         _ => control_message(shared, hwnd, msg, wparam, lparam),
+    }
+}
+
+/// A Surface was resized to `width` × `height` pixels. Without
+/// `CS_HREDRAW`/`CS_VREDRAW` Windows keeps the old client pixels and only
+/// asks for the newly exposed area, so a bordered surface would keep its
+/// old right and bottom border lines inside the grown area (and lose them
+/// at the new edges when shrinking). Invalidate the border strips at both
+/// the old and the new size.
+fn invalidate_border_strips(shared: &Rc<Shared>, hwnd: HWND, width: i32, height: i32) {
+    let (old, border_px) = {
+        let mut st = shared.state.borrow_mut();
+        let Some(id) = st.widget_ids.get(&key(hwnd)).copied() else {
+            return;
+        };
+        let dpi = st
+            .widgets
+            .get(&id.0)
+            .and_then(|w| st.windows.get(&w.window.0))
+            .map_or(96, |d| d.dpi);
+        let Some(w) = st.widgets.get_mut(&id.0) else {
+            return;
+        };
+        let old = std::mem::replace(&mut w.surface_px, (width, height));
+        let border_px = if w.border_width > 0.0 {
+            to_px(w.border_width, dpi).max(1)
+        } else {
+            0
+        };
+        (old, border_px)
+    };
+    if border_px == 0 || old == (width, height) {
+        return;
+    }
+    let tall = old.1.max(height);
+    let wide = old.0.max(width);
+    let strips = [
+        // Right edges, old and new.
+        RECT {
+            left: old.0 - border_px,
+            top: 0,
+            right: old.0,
+            bottom: tall,
+        },
+        RECT {
+            left: width - border_px,
+            top: 0,
+            right: width,
+            bottom: tall,
+        },
+        // Bottom edges, old and new.
+        RECT {
+            left: 0,
+            top: old.1 - border_px,
+            right: wide,
+            bottom: old.1,
+        },
+        RECT {
+            left: 0,
+            top: height - border_px,
+            right: wide,
+            bottom: height,
+        },
+    ];
+    for strip in strips {
+        // SAFETY: hwnd is live; the rectangle is clipped to the client area.
+        unsafe {
+            let _ = InvalidateRect(Some(hwnd), Some(&strip), false);
+        }
     }
 }
 

@@ -113,6 +113,9 @@ pub(super) struct WidgetData {
     /// while the surface paints the default window colour.
     pub(super) surface_fill: Option<Rgba>,
     pub(super) surface_brush: HBRUSH,
+    /// A Surface's client size in pixels as of its last `WM_SIZE`, so a
+    /// resize can invalidate where the border used to be.
+    pub(super) surface_px: (i32, i32),
     pub(super) border_color: Option<Rgba>,
     pub(super) border_width: f32,
 }
