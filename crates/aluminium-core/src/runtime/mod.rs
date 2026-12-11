@@ -167,6 +167,7 @@ mod mount;
 mod order;
 mod props;
 mod reconcile;
+mod snapping;
 
 pub use focus::FocusHandle;
 

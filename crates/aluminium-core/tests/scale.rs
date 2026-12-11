@@ -374,3 +374,270 @@ fn a_stationary_widget_keeps_its_frame_when_an_unrelated_one_changes() {
     ui.flush();
     assert_eq!(ui.widget(id).frame, original);
 }
+
+/// Device pixel of a snapped coordinate, without the grid assertion.
+fn px(value: f32, scale: f32) -> i64 {
+    (value * scale).round() as i64
+}
+
+/// The frames of the window's top-level widgets with these test ids.
+fn by_test_id(ui: &HeadlessUi, ids: &[&str]) -> Vec<Rect> {
+    ids.iter()
+        .map(|id| ui.widget(ui.find_by_test_id(id).expect("test id")).frame)
+        .collect()
+}
+
+/// Astra: taffy reaches the shared edge as `padding + (margin + width)` for
+/// the first surface and `(padding + margin) + width` for the second, which
+/// differ in the last bit and straddle a tie at scale 1.5.
+#[test]
+fn a_leading_margin_does_not_split_the_shared_edge() {
+    let mut ui = app(|| {
+        Row::new()
+            .padding(0.1)
+            .child(Surface::new().width(2.8).height(8.0).margin(Edges {
+                left: 0.1,
+                ..Default::default()
+            }))
+            .child(Surface::new().width(12.0).height(8.0))
+            .into()
+    });
+    ui.set_scale(WindowId(1), 1.5);
+    let frames = frames_in_order(&ui);
+    let (a, b) = (frames[0], frames[1]);
+    assert_eq!(px(a.x + a.width, 1.5), px(b.x, 1.5), "{a:?} | {b:?}");
+}
+
+/// Astra: centre and end justification compute the shared edge through
+/// their own sums.
+#[test]
+fn centred_and_end_justified_neighbours_share_an_edge() {
+    for (justify, first, second) in [(Justify::Center, 2.1, 13.5), (Justify::End, 2.0, 12.3)] {
+        let mut ui = app(move || {
+            Row::new()
+                .justify(justify)
+                .padding(0.1)
+                .width(29.4)
+                .child(Surface::new().width(first).height(8.0))
+                .child(Surface::new().width(second).height(8.0))
+                .into()
+        });
+        ui.set_scale(WindowId(1), 1.5);
+        let frames = frames_in_order(&ui);
+        let (a, b) = (frames[0], frames[1]);
+        assert_eq!(
+            px(a.x + a.width, 1.5),
+            px(b.x, 1.5),
+            "{justify:?}: {a:?} | {b:?}"
+        );
+    }
+}
+
+/// Astra: a zero-width surface at the end of an end-justified row, after a
+/// 0.1pt sibling, received a width of -0.8pt at scale 1.25. Zero stays zero.
+#[test]
+fn a_zero_width_end_aligned_child_stays_zero_wide() {
+    for (row_width, scale) in [(2.7, 1.25), (10.9, 1.5)] {
+        let mut ui = app(move || {
+            Row::new()
+                .child(Surface::new().width(0.1).height(8.0))
+                .child(
+                    Row::new()
+                        .width(row_width)
+                        .justify(Justify::End)
+                        .child(Surface::new().width(0.0).height(8.0).test_id("zero")),
+                )
+                .into()
+        });
+        ui.set_scale(WindowId(1), scale);
+        let zero = by_test_id(&ui, &["zero"])[0];
+        assert_eq!(zero.width, 0.0, "{row_width} at {scale}: {zero:?}");
+    }
+}
+
+/// Astra: an empty 2.7pt scroll at y = 0.1 reported content one device pixel
+/// taller than its viewport, a phantom overflow. Viewport and content share
+/// one edge computation.
+#[test]
+fn an_empty_scroll_reports_content_exactly_its_viewport() {
+    for (height, scale) in [(2.7, 1.25), (10.9, 1.5)] {
+        let mut ui = app(move || {
+            Column::new()
+                .child(Surface::new().height(0.1))
+                .child(Scroll::new(Column::new()).height(height))
+                .into()
+        });
+        ui.set_scale(WindowId(1), scale);
+        let scroll = ui.widget(ui.only(WidgetKind::Scroll));
+        let (width, content_height) = scroll.scroll_content.expect("content size");
+        assert_eq!(width, scroll.frame.width, "{height} at {scale}: {scroll:?}");
+        assert_eq!(
+            content_height, scroll.frame.height,
+            "{height} at {scale}: {scroll:?}"
+        );
+    }
+}
+
+/// Only edges that touch are merged: a 0.37pt gap is still a gap of
+/// `round(32.37 s) - round(32 s)` device pixels.
+#[test]
+fn a_small_gap_is_kept() {
+    for scale in [1.25_f32, 1.5, 1.75, 2.0, 3.0] {
+        let mut ui = app(|| {
+            Row::new()
+                .gap(0.37)
+                .child(Surface::new().width(32.0).height(10.0).test_id("lo"))
+                .child(Surface::new().width(12.0).height(10.0).test_id("hi"))
+                .into()
+        });
+        ui.set_scale(WindowId(1), scale);
+        let frames = by_test_id(&ui, &["lo", "hi"]);
+        let gap = px(frames[1].x, scale) - px(frames[0].x + frames[0].width, scale);
+        let expected =
+            (32.37 * f64::from(scale)).round() as i64 - (32.0 * f64::from(scale)).round() as i64;
+        assert_eq!(gap, expected, "scale {scale}: {frames:?}");
+    }
+}
+
+/// The f32 step `steps` away from `value`.
+fn nudge(value: f32, steps: i32) -> f32 {
+    f32::from_bits(value.to_bits().wrapping_add_signed(steps))
+}
+
+/// Rows of surfaces whose intended contacts sit exactly on half-device-pixel
+/// rounding ties, and one or two `f32` steps either side: fractional padding
+/// and leading margins, gaps cancelled by negative margins, every
+/// justification that keeps the items touching (start, centre, end, and
+/// space-between with no free space). Above each row, an unrelated row ends
+/// on, or a hair from, the same tie. Every frame is non-negative and on the
+/// grid, every contact is one device edge, and changing the unrelated row
+/// moves nothing in the tested one.
+///
+/// Wrapped, reversed and absolutely positioned items are not expressible with
+/// the builders; `runtime::snapping`'s unit test covers them through taffy.
+#[test]
+fn rows_with_contacts_on_rounding_ties_keep_one_shared_edge() {
+    let mut contacts = 0;
+    for seed in 1..=16_u64 {
+        for justify in [
+            Justify::Start,
+            Justify::Center,
+            Justify::End,
+            Justify::SpaceBetween,
+        ] {
+            for cancelled_gap in [false, true] {
+                let mut rng = Rng(seed.wrapping_mul(0x9E37_79B9_7F4A_7C15) + 7);
+                let widths: Vec<f32> = (0..3).map(|_| 0.1 + rng.tenths(160)).collect();
+                let pad = 0.1 + rng.tenths(9);
+                let lead = rng.tenths(9);
+                let gap = if cancelled_gap {
+                    0.1 + rng.tenths(9)
+                } else {
+                    0.0
+                };
+                let content: f32 = lead + widths.iter().sum::<f32>();
+                let row_width = if justify == Justify::SpaceBetween {
+                    content + 2.0 * pad
+                } else {
+                    content + 2.0 * pad + 9.3
+                };
+                // Where the first contact lies in the row, near enough
+                // (a few ulps) to aim the row's offset at a tie.
+                let free = f64::from(row_width) - 2.0 * f64::from(pad) - f64::from(content);
+                let shift = match justify {
+                    Justify::Center => free / 2.0,
+                    Justify::End => free,
+                    _ => 0.0,
+                };
+                let contact = f64::from(pad) + shift + f64::from(lead) + f64::from(widths[0]);
+                let case = format!(
+                    "seed {seed}, {justify:?}, gap {gap}: widths {widths:?}, pad {pad}, lead {lead}"
+                );
+
+                let offset = signal(0.0_f32);
+                let unrelated = signal(0.0_f32);
+                let w = widths.clone();
+                let tested_row = move || {
+                    let mut row = Row::new()
+                        .padding(pad)
+                        .gap(gap)
+                        .justify(justify)
+                        .width(row_width);
+                    for (i, &width) in w.iter().enumerate() {
+                        let margin = if i == 0 { lead } else { -gap };
+                        row = row.child(
+                            Surface::new()
+                                .width(width)
+                                .height(8.0)
+                                .margin(Edges {
+                                    left: margin,
+                                    ..Default::default()
+                                })
+                                .test_id(["a", "b", "c"][i]),
+                        );
+                    }
+                    row
+                };
+                let mut ui = app(move || {
+                    let tested_row = tested_row.clone();
+                    Column::new()
+                        .child(Dyn::new(move || {
+                            Row::new()
+                                .child(Column::new().width(offset.get()))
+                                .child(
+                                    Surface::new()
+                                        .width(unrelated.get())
+                                        .height(8.0)
+                                        .test_id("unrelated"),
+                                )
+                                .into()
+                        }))
+                        .child(Dyn::new(move || {
+                            Row::new()
+                                .child(Column::new().width(offset.get()))
+                                .child(tested_row())
+                                .into()
+                        }))
+                        .into()
+                });
+                for scale in [1.25_f32, 1.5, 1.75, 2.0, 3.0] {
+                    ui.set_scale(WindowId(1), scale);
+                    let s = f64::from(scale);
+                    let tie = ((contact * s).ceil() + 0.5) / s;
+                    for steps in -2..=2 {
+                        offset.set(nudge((tie - contact) as f32, steps));
+                        unrelated.set(contact as f32);
+                        ui.flush();
+                        let frames = by_test_id(&ui, &["a", "b", "c"]);
+                        let case = format!("{case}, scale {scale}, step {steps}: {frames:?}");
+                        for f in &frames {
+                            assert!(f.width >= 0.0 && f.height >= 0.0, "{case}: negative");
+                            device_frame(*f, scale, &case);
+                        }
+                        for pair in frames.windows(2) {
+                            contacts += 1;
+                            assert_eq!(
+                                px(pair[0].x + pair[0].width, scale),
+                                px(pair[1].x, scale),
+                                "{case}"
+                            );
+                        }
+                        // An unrelated widget ending on, or a hair from, the
+                        // same edge cannot move it.
+                        for hair in [1e-4_f32, 0.3, 0.0] {
+                            unrelated.set(contact as f32 + hair);
+                            ui.flush();
+                            assert_eq!(
+                                by_test_id(&ui, &["a", "b", "c"]),
+                                frames,
+                                "{case}: unrelated width {}",
+                                contact as f32 + hair
+                            );
+                        }
+                    }
+                }
+            }
+        }
+    }
+    assert!(contacts > 3_500, "only {contacts} contacts were exercised");
+}

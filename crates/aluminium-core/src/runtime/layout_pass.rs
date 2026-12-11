@@ -1,5 +1,6 @@
 //! The layout pass: compute taffy layout and emit changed frames.
 
+use super::snapping::{self, Box2};
 use super::{CoreInner, LKey, LNode, TextPolicy};
 use crate::layout::{self, MeasureCtx};
 use crate::protocol::{Mutation, Prop, Rect, Size, TextMeasurer, Truncation, WidgetId, WidgetKind};
@@ -9,58 +10,6 @@ use slotmap::SlotMap;
 use std::cell::RefCell;
 use std::collections::HashMap;
 use std::rc::Rc;
-
-/// Snap a canonical window-space coordinate to the nearest device pixel at
-/// `scale` (device pixels per logical point), returned in logical points.
-fn snap(value: f64, scale: f32) -> f32 {
-    let scale = f64::from(scale);
-    ((value * scale).round() / scale) as f32
-}
-
-/// One axis of a node's canonical, unsnapped window-space edges.
-///
-/// # Why neighbours share an edge exactly
-///
-/// Every edge is computed structurally from the node's own chain of
-/// ancestors, never by comparing it with other edges, so its device
-/// position cannot depend on unrelated widgets or on traversal order:
-///
-/// * `near = parent.near + loc` and `far = parent.near + fl32(loc + size)`,
-///   where `loc` and `size` are taffy's parent-relative `f32` values and the
-///   outer sum is `f64` (exact for any realistic coordinate).
-/// * Taffy's flexbox places consecutive items by accumulating, in `f32`,
-///   `total += offset + margins + size` and `loc = total + offset + margin`.
-///   For two items that touch (no gap, margin or justify offset) that makes
-///   the second item's `loc` bit-identical to `fl32(first.loc +
-///   first.size)`. Both edges are then the same `f64` expression with the
-///   same operands, so they snap to the same device pixel.
-/// * A child flush with its parent's far edge (`fl32(loc + size)` equal to
-///   the parent's size) takes the parent's canonical far edge, so an edge
-///   shared across levels (a child filling a virtual column, and that
-///   column's next sibling) is also exact.
-#[derive(Clone, Copy, Default)]
-struct Span {
-    near: f64,
-    far: f64,
-    /// Taffy's size of the node on this axis.
-    size: f32,
-}
-
-impl Span {
-    /// The span of a child at `loc` with `size` on this axis.
-    fn child(self, loc: f32, size: f32) -> Span {
-        let far_rel = loc + size;
-        Span {
-            near: self.near + f64::from(loc),
-            far: if far_rel == self.size {
-                self.far
-            } else {
-                self.near + f64::from(far_rel)
-            },
-            size,
-        }
-    }
-}
 
 /// `layout::measure` plus the label text policies the runtime tracks
 /// (`LineLimit`, `Truncation`).
@@ -168,6 +117,12 @@ pub(super) fn relayout_if_dirty(rc: &Rc<RefCell<CoreInner>>) {
             )
             .expect("taffy compute_layout");
 
+        let root_layout = *taffy.layout(root_taffy).expect("taffy layout");
+        let root_box = snapping::root_box(
+            root_layout.size.width,
+            root_layout.size.height,
+            window.scale,
+        );
         let mut emitter = FrameEmitter {
             nodes,
             taffy,
@@ -180,7 +135,8 @@ pub(super) fn relayout_if_dirty(rc: &Rc<RefCell<CoreInner>>) {
         };
         emitter.emit(
             root,
-            Origin::default(),
+            root_box,
+            (0.0, 0.0),
             Visibility {
                 virtual_hidden: false,
                 subtree_hidden: false,
@@ -243,18 +199,6 @@ struct FrameEmitter<'a> {
     scale: f32,
 }
 
-/// The parent a node's taffy location is relative to.
-#[derive(Clone, Copy, Default)]
-struct Origin {
-    /// The parent's canonical window-space edges.
-    x: Span,
-    y: Span,
-    /// The snapped window-space origin of the current native parent, which
-    /// frames are relative to.
-    native_x: f32,
-    native_y: f32,
-}
-
 #[derive(Clone, Copy)]
 struct Visibility {
     /// A virtual ancestor below the nearest native ancestor is hidden. Its
@@ -266,15 +210,16 @@ struct Visibility {
 }
 
 impl FrameEmitter<'_> {
-    fn emit(&mut self, key: LKey, origin: Origin, visibility: Visibility) {
+    /// Emit `key`, whose snapped box is `edges`, and its subtree. `native`
+    /// is the snapped window-space origin of the current native parent,
+    /// which frames are relative to.
+    fn emit(&mut self, key: LKey, edges: Box2, native: (f32, f32), visibility: Visibility) {
         let nodes = self.nodes;
         let node = &nodes[key];
         let layout = *self.taffy.layout(node.taffy).expect("taffy layout");
-        let x = origin.x.child(layout.location.x, layout.size.width);
-        let y = origin.y.child(layout.location.y, layout.size.height);
         let scale = self.scale;
-        let left = snap(x.near, scale);
-        let top = snap(y.near, scale);
+        let [x, y] = edges;
+        let (left, top) = (x.snapped_near, y.snapped_near);
         let subtree_hidden = visibility.subtree_hidden || node.hidden;
 
         if let Some(id) = node.widget {
@@ -282,13 +227,11 @@ impl FrameEmitter<'_> {
             // A hidden widget keeps its last frame; one created hidden still
             // gets the frame every `Create` must be followed by.
             if !subtree_hidden || !self.frames.contains_key(&id) {
-                let right = snap(x.far, scale);
-                let bottom = snap(y.far, scale);
                 let frame = Rect::new(
-                    left - origin.native_x,
-                    top - origin.native_y,
-                    right - left,
-                    bottom - top,
+                    left - native.0,
+                    top - native.1,
+                    x.snapped_far - left,
+                    y.snapped_far - top,
                 );
                 if self.frames.get(&id) != Some(&frame) {
                     self.frames.insert(id, frame);
@@ -296,11 +239,20 @@ impl FrameEmitter<'_> {
                 }
             }
             if node.kind == ElementKind::Scroll && !subtree_hidden {
-                let content_width = layout.content_size.width.max(layout.size.width);
-                let content_height = layout.content_size.height.max(layout.size.height);
+                // The content extent is an edge like any other: where it
+                // coincides with the viewport's far edge it *is* that edge.
+                let extent = |axis: snapping::Axis, content: f32, size: f32| {
+                    let far = axis.near + f64::from(content.max(size));
+                    let snapped = if (far - axis.far).abs() < snapping::tolerance(far, axis.far) {
+                        axis.snapped_far
+                    } else {
+                        snapping::snap(far, scale)
+                    };
+                    snapped.max(axis.snapped_far) - axis.snapped_near
+                };
                 let content = Size::new(
-                    snap(x.near + f64::from(content_width), scale) - left,
-                    snap(y.near + f64::from(content_height), scale) - top,
+                    extent(x, layout.content_size.width, layout.size.width),
+                    extent(y, layout.content_size.height, layout.size.height),
                 );
                 if self.scroll_content.get(&id) != Some(&content) {
                     self.scroll_content.insert(id, content);
@@ -313,24 +265,47 @@ impl FrameEmitter<'_> {
             }
         }
 
+        if node.children.is_empty() {
+            return;
+        }
         // Children of a scroll or surface live in its content coordinate
         // space; everyone else stays within the same native-parent space.
-        let child_origin = if matches!(node.kind, ElementKind::Scroll | ElementKind::Surface) {
-            Origin {
-                x,
-                y,
-                native_x: left,
-                native_y: top,
-            }
+        let child_native = if matches!(node.kind, ElementKind::Scroll | ElementKind::Surface) {
+            (left, top)
         } else {
-            Origin { x, y, ..origin }
+            native
         };
         let child_visibility = Visibility {
             virtual_hidden: node.widget.is_none() && (visibility.virtual_hidden || node.hidden),
             subtree_hidden,
         };
-        for &child in &node.children {
-            self.emit(child, child_origin, child_visibility);
+        let insets = [
+            (
+                layout.padding.left + layout.border.left,
+                layout.padding.right + layout.border.right,
+            ),
+            (
+                layout.padding.top + layout.border.top,
+                layout.padding.bottom + layout.border.bottom,
+            ),
+        ];
+        let content = snapping::content_box(&edges, insets, scale);
+        let raw: Vec<[(f64, f64); 2]> = node
+            .children
+            .iter()
+            .map(|&child| {
+                let l = self.taffy.layout(nodes[child].taffy).expect("taffy layout");
+                let cx = x.near + f64::from(l.location.x);
+                let cy = y.near + f64::from(l.location.y);
+                [
+                    (cx, cx + f64::from(l.size.width)),
+                    (cy, cy + f64::from(l.size.height)),
+                ]
+            })
+            .collect();
+        let boxes = snapping::snap_children(&content, &raw, scale);
+        for (&child, child_edges) in node.children.iter().zip(boxes) {
+            self.emit(child, child_edges, child_native, child_visibility);
         }
     }
 

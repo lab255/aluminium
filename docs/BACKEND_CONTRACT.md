@@ -514,19 +514,47 @@ A backend that cannot observe composition sends `composing: false` (or
 ## Scale and pixel snapping
 
 The core lays out in unrounded logical units, then snaps every frame
-**edge** to the window's device-pixel grid: the left edge is
-`round(x × scale) / scale`, the right edge `round((x + width) × scale) /
-scale`, and the width is their difference (likewise vertically). Edges are
-snapped in window coordinates, so a widget inside a surface lands on the
-same grid as one directly in the window. Each edge's position is computed
-structurally from the widget's own chain of ancestors (its parent's edge plus
-its layout offset), never by comparing it with other widgets' edges. Two
-widgets that touch in the layout therefore get bit-identical values for
-their shared edge and touch exactly on screen, with no gaps or overlaps. A
-widget whose own layout did not change keeps its device pixels when an
-unrelated widget changes. At scale 1
-this is rounding to whole points. Scroll content sizes are snapped the same
-way.
+**edge** to the window's device-pixel grid, `round(edge × scale) / scale`;
+the width is the difference of the snapped edges (likewise vertically).
+Edges are snapped in window coordinates, so a widget inside a surface lands
+on the same grid as one directly in the window. At scale 1 this is rounding
+to whole points.
+
+Each edge is snapped from its own unrounded window position, except where
+it is an edge shared with another box. Layout computes such an edge
+separately for each side, in `f32`, through different sums (a leading
+margin, end or centre justification, wrapped and reversed lines, a gap
+cancelled by a negative margin, absolute insets), so the two values can
+differ in the last bits and fall on opposite sides of a rounding tie. The
+core finds contacts locally and snaps each one once:
+
+* **Siblings.** Within one parent, one child's far edge and another child's
+  near edge on the same axis are one edge when they are within ε of each
+  other and the two children overlap on the other axis (they sit side by
+  side, in whatever order layout placed them).
+* **Parent and child.** A child's edge within ε of its parent's content-box
+  edge (inside padding and border) is that edge. Without padding or border
+  the content-box edge is the parent's own edge, so an edge shared across
+  levels lines up too.
+* A shared edge takes the parent's snapped edge when it is one, otherwise
+  the snapped position of its lowest unrounded value. A box of no size on an
+  axis has a single edge there.
+* After snapping, `far ≥ near`: a zero-size box stays zero, never negative.
+
+ε is `max(10⁻³ pt, 4 × f32::EPSILON × |edge|)`. Two computations of one
+edge differ by a few `f32` units in the last place: under 10⁻³ pt for
+coordinates up to about 4096 pt, and proportionally beyond. Nothing
+intentional is that small: 10⁻³ pt is 0.003 device pixels at scale 3, so
+treating such a gap as contact changes nothing visible, while a real gap
+(0.37 pt, say) stays a gap.
+
+Widgets that touch in the layout therefore touch exactly on screen, with no
+gaps or overlaps. A widget's device edges depend only on its own, its
+parent's and the touching siblings' unrounded edges, never on unrelated
+widgets, so a widget whose layout did not change keeps its device pixels
+when an unrelated one changes. A scroll view's content size is computed the
+same way: content that ends on the viewport's edge is exactly the
+viewport's size, so an empty scroll view never reports a phantom overflow.
 
 The backend reports each window's backing scale factor (device pixels per
 logical point) with `WindowScaleChanged { window, scale }`: after creating
