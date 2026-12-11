@@ -81,7 +81,7 @@ pub(super) fn pump(shared: &Rc<Shared>) {
             Err(err) => {
                 *shared.error.borrow_mut() = Some(err);
                 shared.quit.set(true);
-                post_own_quit(0);
+                post_own_quit(shared);
             }
         }
     }
@@ -159,7 +159,7 @@ pub(super) fn apply_batch(shared: &Rc<Shared>, batch: Vec<Mutation>) -> Result<(
                     }
                     shared.state.borrow_mut().timer_hwnd = HWND::default();
                 }
-                post_own_quit(0);
+                post_own_quit(shared);
             }
             Mutation::SetWindowAppearance { .. } => {
                 // Win32 has no per-window appearance override in this backend.

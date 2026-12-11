@@ -33,9 +33,9 @@ use windows::Win32::UI::Controls::{EM_GETCUEBANNER, EM_GETSEL, EM_SETSEL};
 use windows::Win32::UI::Input::KeyboardAndMouse::{GetFocus, SetFocus, VK_TAB};
 use windows::Win32::UI::WindowsAndMessaging::{
     CreateWindowExW, DestroyWindow, FindWindowW, GetClientRect, GetParent, GetWindowRect,
-    PeekMessageW, PostMessageW, SendMessageW, HWND_MESSAGE, MSG, PM_NOREMOVE, PM_REMOVE, WA_ACTIVE,
-    WA_INACTIVE, WINDOW_EX_STYLE, WINDOW_STYLE, WM_ACTIVATE, WM_APP, WM_CLOSE, WM_CTLCOLORSTATIC,
-    WM_DPICHANGED, WM_QUIT,
+    PeekMessageW, PostMessageW, PostQuitMessage, SendMessageW, HWND_MESSAGE, MSG, PM_NOREMOVE,
+    PM_REMOVE, WA_ACTIVE, WA_INACTIVE, WINDOW_EX_STYLE, WINDOW_STYLE, WM_ACTIVATE, WM_APP,
+    WM_CLOSE, WM_CTLCOLORSTATIC, WM_DPICHANGED, WM_QUIT,
 };
 
 /// Long enough for any posted message chain to settle; [`pump`] returns as
@@ -1121,6 +1121,147 @@ fn run_removes_only_its_own_quit_message() {
         posted.contains(&3),
         "the host's message was drained: {posted:?}"
     );
+}
+
+/// Post `WM_CLOSE` to the Aluminium window titled `title`, if it exists.
+fn close_window_titled(title: &str) {
+    let title = super::util::wide(title);
+    // SAFETY: plain window-manager calls on this thread's windows.
+    unsafe {
+        if let Ok(top) = FindWindowW(
+            super::ALU_WINDOW_CLASS,
+            windows::core::PCWSTR(title.as_ptr()),
+        ) {
+            let _ = PostMessageW(Some(top), WM_CLOSE, WPARAM(0), LPARAM(0));
+        }
+    }
+}
+
+#[test]
+fn another_session_closing_its_last_window_does_not_end_run() {
+    let _serial = serial();
+    use std::cell::Cell;
+    use std::rc::Rc;
+    // Session A: a driver whose only window the running app closes.
+    let mut a = start(window(|| Column::new().child(Text::new("A")).into()));
+    let a_top = {
+        let st = a.session().shared.state.borrow();
+        st.windows.values().next().expect("A's window").hwnd.0 as isize
+    };
+    // Session B: run() on the same thread. Tick 1 closes A's last window
+    // (A's core quits); B closes its own window on tick 10.
+    const TICKS: u32 = 10;
+    let title = "session isolation: run";
+    let ticks = Rc::new(Cell::new(0u32));
+    let app = {
+        let ticks = ticks.clone();
+        App::new().window(
+            Window::new(title, move || {
+                let ticks = ticks.clone();
+                interval(30, move || {
+                    ticks.set(ticks.get() + 1);
+                    if ticks.get() == 1 {
+                        // SAFETY: a message to this thread's own window.
+                        unsafe {
+                            let _ = PostMessageW(
+                                Some(HWND(a_top as *mut _)),
+                                WM_CLOSE,
+                                WPARAM(0),
+                                LPARAM(0),
+                            );
+                        }
+                    }
+                    if ticks.get() == TICKS {
+                        close_window_titled(title);
+                    }
+                })
+                .detach();
+                Column::new().child(Text::new("B")).into()
+            })
+            .size(200.0, 100.0),
+        )
+    };
+    super::run(aluminium_core::UiCore::new(app)).expect("run");
+    assert!(a.is_stopped(), "A's window was not closed");
+    assert!(
+        ticks.get() >= TICKS,
+        "A quitting ended B's run() after {} of {TICKS} ticks",
+        ticks.get()
+    );
+    assert!(!quit_pending(), "a stale WM_QUIT was left behind");
+    assert!(a.take_error().is_none());
+}
+
+#[test]
+fn a_panic_in_one_driver_does_not_stop_another() {
+    let _serial = serial();
+    use std::cell::Cell;
+    use std::rc::Rc;
+    let mut a = start(window(|| {
+        Column::new()
+            .child(Button::new("Boom").on_click(|| panic!("handler exploded in A")))
+            .into()
+    }));
+    let clicks = Rc::new(Cell::new(0u32));
+    let mut b = start({
+        let clicks = clicks.clone();
+        window(move || {
+            let clicks = clicks.clone();
+            Column::new()
+                .child(Button::new("Count").on_click(move || clicks.set(clicks.get() + 1)))
+                .into()
+        })
+    });
+    let boom = nth(&a, WidgetKind::Button, 0);
+    a.perform(boom, NativeAction::Click); // panics in A's window procedure
+                                          // B looks first: A's panic is neither B's to report nor B's to stop for.
+    assert!(!b.is_stopped(), "B stopped for A's panic");
+    let count = nth(&b, WidgetKind::Button, 0);
+    b.perform(count, NativeAction::Click);
+    b.pump(SETTLE);
+    assert!(!b.is_stopped(), "B stopped for A's panic");
+    assert!(b.take_error().is_none(), "B reported A's panic");
+    assert_eq!(clicks.get(), 1, "B's handlers stopped running");
+    assert!(a.is_stopped(), "A did not stop");
+    let error = a.take_error().expect("A's panic was lost").to_string();
+    assert!(error.contains("handler exploded in A"), "{error}");
+}
+
+#[test]
+fn the_driver_hands_a_hosts_quit_back_with_its_exit_code() {
+    let _serial = serial();
+    let mut driver = start(window(|| Column::new().child(Text::new("Guest")).into()));
+    // SAFETY: posts WM_QUIT to this thread's queue; removed below.
+    unsafe { PostQuitMessage(42) };
+    driver.pump(SETTLE);
+    let mut msg = MSG::default();
+    // SAFETY: msg is valid for writes; the range admits WM_QUIT only.
+    let found = unsafe { PeekMessageW(&mut msg, None, WM_QUIT, WM_QUIT, PM_REMOVE) }.as_bool();
+    assert!(found, "the host's WM_QUIT was swallowed");
+    assert_eq!(msg.wParam.0, 42, "the host's exit code changed");
+    assert!(!driver.is_stopped(), "the host's quit stopped the driver");
+}
+
+#[test]
+fn run_ends_on_a_hosts_quit_and_hands_it_back_with_its_exit_code() {
+    let _serial = serial();
+    let app = App::new().window(
+        Window::new("host quit test", || {
+            interval(30, || {
+                // SAFETY: posts WM_QUIT to this thread's queue.
+                unsafe { PostQuitMessage(42) };
+            })
+            .detach();
+            Column::new().child(Text::new("Running")).into()
+        })
+        .size(200.0, 100.0),
+    );
+    super::run(aluminium_core::UiCore::new(app)).expect("run");
+    let mut msg = MSG::default();
+    // SAFETY: msg is valid for writes; the range admits WM_QUIT only.
+    let found = unsafe { PeekMessageW(&mut msg, None, WM_QUIT, WM_QUIT, PM_REMOVE) }.as_bool();
+    assert!(found, "run() swallowed the host's WM_QUIT");
+    assert_eq!(msg.wParam.0, 42, "the host's exit code changed");
 }
 
 #[test]

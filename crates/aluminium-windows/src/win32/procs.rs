@@ -9,6 +9,7 @@ use std::cell::{Cell, RefCell};
 use std::ffi::c_void;
 use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::rc::Rc;
+use std::sync::atomic::{AtomicU32, Ordering};
 
 use aluminium_core::protocol::{Event, NativeParent, WidgetId, WidgetKind, WindowId};
 
@@ -55,22 +56,29 @@ use windows::Win32::UI::WindowsAndMessaging::{
 // ---------------------------------------------------------------------------
 
 thread_local! {
-    /// The first panic caught in a window procedure on this thread, until
-    /// the message loop takes it.
-    static PANIC: RefCell<Option<String>> = const { RefCell::new(None) };
+    /// A panic caught where no session could be identified (a window's
+    /// creation/destruction bookkeeping, which runs no app code). The next
+    /// session to look for its own panic takes it.
+    static ORPHAN_PANIC: RefCell<Option<String>> = const { RefCell::new(None) };
 }
 
-/// Take the panic caught since the last call, if any.
-pub(super) fn take_panic() -> Option<String> {
-    PANIC.with(|p| p.borrow_mut().take())
+/// Take the panic caught in `shared`'s procedures since the last call (or,
+/// failing that, one no session owns), if any.
+pub(super) fn take_panic(shared: &Shared) -> Option<String> {
+    shared
+        .panic
+        .borrow_mut()
+        .take()
+        .or_else(|| ORPHAN_PANIC.with(|p| p.borrow_mut().take()))
 }
 
-/// Whether a caught panic is waiting for the loop. Procedures then skip
-/// everything but the default handling (and the `Rc` bookkeeping in
-/// `handle_lifecycle`), since the core and the backend state may be
-/// half-way through an update.
-pub(super) fn panicked() -> bool {
-    PANIC.with(|p| p.borrow().is_some())
+/// Whether a panic caught in `shared`'s procedures is waiting for its loop.
+/// That session's procedures then skip everything but the default handling
+/// (and the `Rc` bookkeeping in `handle_lifecycle`), since its core and
+/// backend state may be half-way through an update; other sessions on the
+/// thread carry on.
+pub(super) fn panicked(shared: &Shared) -> bool {
+    shared.panic.borrow().is_some()
 }
 
 fn panic_text(payload: &(dyn Any + Send)) -> String {
@@ -81,84 +89,126 @@ fn panic_text(payload: &(dyn Any + Send)) -> String {
         .unwrap_or_else(|| "non-string panic payload".into())
 }
 
+/// Run a window or subclass procedure body. A panic is caught at this
+/// boundary (unwinding into a Windows frame would abort the process),
+/// recorded in `owner`'s panic slot, and `owner`'s loop is asked to stop
+/// ([`post_own_quit`]); the message itself gets `0`.
+pub(super) fn guarded(owner: Option<&Shared>, body: impl FnOnce() -> LRESULT) -> LRESULT {
+    match catch_unwind(AssertUnwindSafe(body)) {
+        Ok(result) => result,
+        Err(payload) => {
+            let text = panic_text(payload.as_ref());
+            match owner {
+                Some(shared) => {
+                    shared.panic.borrow_mut().get_or_insert(text);
+                    post_own_quit(shared);
+                }
+                None => ORPHAN_PANIC.with(|p| {
+                    p.borrow_mut().get_or_insert(text);
+                }),
+            }
+            LRESULT(0)
+        }
+    }
+}
+
 // ---------------------------------------------------------------------------
 // WM_QUIT ownership
 // ---------------------------------------------------------------------------
 
-thread_local! {
-    /// Whether `Session::run_loop` is running on this thread. Only then
-    /// does the backend post `WM_QUIT`: the loop itself stops on
-    /// `Shared::quit`, but `WM_QUIT` also ends any modal loop (window
-    /// move/size, a combobox drop-down) that a stop request arrives in.
-    static RUN_LOOP: Cell<bool> = const { Cell::new(false) };
-    /// A `WM_QUIT` this backend posted that no loop has retrieved yet.
-    static OWN_QUIT: Cell<bool> = const { Cell::new(false) };
+static NEXT_SESSION: AtomicU32 = AtomicU32::new(1);
+
+/// A fresh [`Shared::id`].
+pub(super) fn next_session_id() -> u32 {
+    NEXT_SESSION.fetch_add(1, Ordering::Relaxed)
 }
 
-/// Ask the running message loop to stop with `WM_QUIT`. Callers set
+/// The exit code a session's `WM_QUIT` carries: `"A"` in the top byte and
+/// the low 24 bits of the session id. A host's own exit code could only
+/// collide by choosing this exact value.
+fn quit_code(shared: &Shared) -> i32 {
+    (0x4100_0000 | (shared.id & 0x00FF_FFFF)) as i32
+}
+
+/// Whether a retrieved `WM_QUIT` (its `wParam`) is the one `shared` posted.
+fn is_own_quit(shared: &Shared, wparam: WPARAM) -> bool {
+    wparam.0 as u32 as i32 == quit_code(shared)
+}
+
+thread_local! {
+    /// The session whose [`Session::run_loop`](super::Session) is the
+    /// innermost one running on this thread, if any.
+    static RUN_LOOP: Cell<Option<u32>> = const { Cell::new(None) };
+}
+
+/// Ask `shared`'s message loop to stop with `WM_QUIT`. Callers set
 /// `Shared::quit` first, which is what loops and the test driver's pump
-/// actually check; outside [`Session::run_loop`](super::Session) (a test
-/// driver, or startup) nothing is posted, so no `WM_QUIT` can leak into a
-/// host's queue.
-pub(super) fn post_own_quit(code: i32) {
-    if RUN_LOOP.with(Cell::get) {
+/// actually check; `WM_QUIT` is for any modal loop (window move/size, a
+/// combobox drop-down) that the stop request arrives in. It is posted only
+/// while `shared`'s own [`Session::run_loop`](super::Session) is the
+/// innermost loop: a test driver, startup, or a session whose windows are
+/// pumped by another session's loop posts nothing, so its quit can neither
+/// end that other loop nor leak into a host's queue. The posted quit
+/// carries the session's [`quit_code`].
+pub(super) fn post_own_quit(shared: &Shared) {
+    if RUN_LOOP.with(Cell::get) == Some(shared.id) {
         // SAFETY: posts WM_QUIT to this thread's message queue.
-        unsafe { PostQuitMessage(code) };
-        OWN_QUIT.with(|q| q.set(true));
+        unsafe { PostQuitMessage(quit_code(shared)) };
+        shared.quit_posted.set(true);
     }
 }
 
-/// Marks this thread's message loop as [`Session::run_loop`](super::Session)
-/// for the guard's lifetime; dropping it removes a `WM_QUIT` the backend
-/// posted and no loop retrieved.
-pub(super) struct RunLoopGuard(());
+/// Marks `shared`'s loop as the innermost [`Session::run_loop`](super::Session)
+/// on this thread for the guard's lifetime. Dropping it restores the outer
+/// loop (if any) and removes a `WM_QUIT` the session posted that no loop
+/// retrieved.
+pub(super) struct RunLoopGuard {
+    shared: Rc<Shared>,
+    outer: Option<u32>,
+}
 
 impl RunLoopGuard {
-    pub(super) fn enter() -> Self {
-        RUN_LOOP.with(|r| r.set(true));
-        RunLoopGuard(())
+    pub(super) fn enter(shared: &Rc<Shared>) -> Self {
+        let outer = RUN_LOOP.with(|r| r.replace(Some(shared.id)));
+        RunLoopGuard {
+            shared: shared.clone(),
+            outer,
+        }
     }
 
-    /// The loop retrieved a `WM_QUIT` (ours, or the host's: there is one
-    /// quit flag per thread).
-    pub(super) fn quit_retrieved(&self) {
-        OWN_QUIT.with(|q| q.set(false));
+    /// The loop retrieved a `WM_QUIT` with this `wParam`, which ends it.
+    /// Ours is consumed; any other (the host's) is posted again with its
+    /// exit code, so the host's own loop still sees it.
+    pub(super) fn quit_retrieved(&self, wparam: WPARAM) {
+        if is_own_quit(&self.shared, wparam) {
+            self.shared.quit_posted.set(false);
+        } else {
+            // SAFETY: re-posts the host's quit request to this thread.
+            unsafe { PostQuitMessage(wparam.0 as i32) };
+        }
     }
 }
 
 impl Drop for RunLoopGuard {
     fn drop(&mut self) {
-        RUN_LOOP.with(|r| r.set(false));
-        remove_own_quit();
+        RUN_LOOP.with(|r| r.set(self.outer));
+        remove_own_quit(&self.shared);
     }
 }
 
-/// Remove the backend's own pending `WM_QUIT`, if any, and nothing else:
-/// the filter is `WM_QUIT..=WM_QUIT`, so a host's queued messages stay.
-pub(super) fn remove_own_quit() {
-    if OWN_QUIT.with(|q| q.replace(false)) {
+/// Remove `shared`'s own pending `WM_QUIT`, if any, and nothing else: the
+/// filter is `WM_QUIT..=WM_QUIT`, so a host's queued messages stay, and a
+/// `WM_QUIT` that turns out not to carry this session's code (the thread
+/// has a single quit slot, which the host may have overwritten) is posted
+/// back with its own code.
+pub(super) fn remove_own_quit(shared: &Shared) {
+    if shared.quit_posted.replace(false) {
         let mut msg = MSG::default();
         // SAFETY: msg is valid for writes; the range admits WM_QUIT only.
-        unsafe {
-            let _ = PeekMessageW(&mut msg, None, WM_QUIT, WM_QUIT, PM_REMOVE);
-        }
-    }
-}
-
-/// Run a window or subclass procedure body. A panic is caught at this
-/// boundary (unwinding into a Windows frame would abort the process),
-/// recorded for the message loop, and the loop is asked to stop
-/// ([`post_own_quit`]); the message itself gets `0`.
-pub(super) fn guarded(body: impl FnOnce() -> LRESULT) -> LRESULT {
-    match catch_unwind(AssertUnwindSafe(body)) {
-        Ok(result) => result,
-        Err(payload) => {
-            let text = panic_text(payload.as_ref());
-            PANIC.with(|p| {
-                p.borrow_mut().get_or_insert(text);
-            });
-            post_own_quit(1);
-            LRESULT(0)
+        let found = unsafe { PeekMessageW(&mut msg, None, WM_QUIT, WM_QUIT, PM_REMOVE) };
+        if found.as_bool() && !is_own_quit(shared, msg.wParam) {
+            // SAFETY: re-posts the host's quit request to this thread.
+            unsafe { PostQuitMessage(msg.wParam.0 as i32) };
         }
     }
 }
@@ -215,7 +265,9 @@ pub(super) unsafe fn handle_lifecycle(hwnd: HWND, msg: u32, lparam: LPARAM) {
 type Handler = fn(&Rc<Shared>, HWND, u32, WPARAM, LPARAM) -> Option<LRESULT>;
 
 /// The body shared by every registered class: `Rc` bookkeeping on
-/// creation and destruction, then `handler`, then the default procedure.
+/// creation and destruction, then `handler`, then the default procedure,
+/// all inside [`guarded`] (a panic in `handler` is charged to the window's
+/// own session).
 ///
 /// # Safety
 /// `hwnd` must belong to a class whose `GWLP_USERDATA` follows the
@@ -228,25 +280,32 @@ unsafe fn class_proc(
     handler: Handler,
 ) -> LRESULT {
     if msg == WM_NCCREATE || msg == WM_NCDESTROY {
-        // SAFETY: forwarded from the caller.
-        unsafe { handle_lifecycle(hwnd, msg, lparam) };
-        // SAFETY: standard forwarding.
-        return unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) };
-    }
-    if panicked() {
-        // SAFETY: standard forwarding.
-        return unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) };
+        // No session to charge a panic to here: releasing the window's
+        // reference may drop the last `Rc<Shared>`.
+        return guarded(None, || {
+            // SAFETY: forwarded from the caller; then standard forwarding.
+            unsafe {
+                handle_lifecycle(hwnd, msg, lparam);
+                DefWindowProcW(hwnd, msg, wparam, lparam)
+            }
+        });
     }
     // SAFETY: forwarded from the caller.
     let Some(shared) = (unsafe { shared_from(hwnd) }) else {
         // SAFETY: standard forwarding.
         return unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) };
     };
-    match handler(&shared, hwnd, msg, wparam, lparam) {
-        Some(result) => result,
-        // SAFETY: standard forwarding.
-        None => unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) },
-    }
+    guarded(Some(&shared), || {
+        if panicked(&shared) {
+            // SAFETY: standard forwarding.
+            return unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) };
+        }
+        match handler(&shared, hwnd, msg, wparam, lparam) {
+            Some(result) => result,
+            // SAFETY: standard forwarding.
+            None => unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) },
+        }
+    })
 }
 
 /// Window procedure for top-level Aluminium windows.
@@ -257,7 +316,7 @@ pub(super) unsafe extern "system" fn window_proc(
     lparam: LPARAM,
 ) -> LRESULT {
     // SAFETY: this proc is only registered for the top-level class.
-    guarded(|| unsafe { class_proc(hwnd, msg, wparam, lparam, handle_top_level) })
+    unsafe { class_proc(hwnd, msg, wparam, lparam, handle_top_level) }
 }
 
 /// Window procedure for `Scroll` container windows.
@@ -268,7 +327,7 @@ pub(super) unsafe extern "system" fn scroll_proc(
     lparam: LPARAM,
 ) -> LRESULT {
     // SAFETY: this proc is only registered for the scroll class.
-    guarded(|| unsafe { class_proc(hwnd, msg, wparam, lparam, handle_scroll_message) })
+    unsafe { class_proc(hwnd, msg, wparam, lparam, handle_scroll_message) }
 }
 
 /// Window procedure for `RadioGroup` container windows.
@@ -279,7 +338,7 @@ pub(super) unsafe extern "system" fn group_proc(
     lparam: LPARAM,
 ) -> LRESULT {
     // SAFETY: this proc is only registered for the group class.
-    guarded(|| unsafe { class_proc(hwnd, msg, wparam, lparam, handle_group_message) })
+    unsafe { class_proc(hwnd, msg, wparam, lparam, handle_group_message) }
 }
 
 /// Window procedure for `Surface` containers.
@@ -290,7 +349,7 @@ pub(super) unsafe extern "system" fn surface_proc(
     lparam: LPARAM,
 ) -> LRESULT {
     // SAFETY: this proc is only registered for the surface class.
-    guarded(|| unsafe { class_proc(hwnd, msg, wparam, lparam, handle_surface_message) })
+    unsafe { class_proc(hwnd, msg, wparam, lparam, handle_surface_message) }
 }
 
 /// The brush a container paints behind its controls: the nearest enclosing
@@ -935,7 +994,7 @@ fn invalidate_measurements(shared: &Rc<Shared>, window: WindowId) {
         Some(Err(err)) => {
             *shared.error.borrow_mut() = Some(err);
             shared.quit.set(true);
-            post_own_quit(0);
+            post_own_quit(shared);
         }
         None => {}
     }

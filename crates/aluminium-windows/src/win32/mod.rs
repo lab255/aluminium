@@ -54,7 +54,8 @@ use crate::skipped::SkippedWidgets;
 use comctl::VisualStyles;
 use dispatch::{apply_batch, show_created_windows, Dispatching};
 use procs::{
-    group_proc, remove_own_quit, scroll_proc, surface_proc, take_panic, window_proc, RunLoopGuard,
+    group_proc, next_session_id, remove_own_quit, scroll_proc, surface_proc, take_panic,
+    window_proc, RunLoopGuard,
 };
 use state::{Shared, State};
 use text::{message_font_face, Win32Measurer};
@@ -172,6 +173,7 @@ impl Session {
         core.set_capabilities(capabilities());
 
         let shared = Rc::new(Shared {
+            id: next_session_id(),
             core: core.clone(),
             hinstance,
             state: RefCell::new(State {
@@ -191,6 +193,8 @@ impl Session {
             pending: RefCell::new(VecDeque::new()),
             pending_show: RefCell::new(Vec::new()),
             quit: Cell::new(false),
+            panic: RefCell::new(None),
+            quit_posted: Cell::new(false),
             error: RefCell::new(None),
             wic: RefCell::new(None),
             images: RefCell::new(HashMap::new()),
@@ -243,7 +247,7 @@ impl Session {
         // Declared after `self`'s binding, so it drops first: a WM_QUIT the
         // backend posted but the loop did not retrieve is removed before
         // the session tears down.
-        let run_loop = RunLoopGuard::enter();
+        let run_loop = RunLoopGuard::enter(&self.shared);
         let mut msg = MSG::default();
         while !self.shared.quit.get() {
             if let Some(err) = self.shared.error.borrow_mut().take() {
@@ -254,8 +258,11 @@ impl Session {
             let got = unsafe { GetMessageW(&mut msg, None, 0, 0) };
             match got.0 {
                 0 => {
-                    run_loop.quit_retrieved();
-                    break; // WM_QUIT
+                    // WM_QUIT: ours ends the loop; another one (the
+                    // host's) ends it too and is handed back to the
+                    // host's loop.
+                    run_loop.quit_retrieved(msg.wParam);
+                    break;
                 }
                 -1 => {
                     return Err(AluError::Backend(format!(
@@ -277,14 +284,14 @@ impl Session {
 impl Drop for Session {
     fn drop(&mut self) {
         let shared = &self.shared;
-        // A panic nobody collected must not leave this thread's procedures
-        // skipping their work for the next session.
+        // Collect a panic nobody took (this session's, or one no session
+        // owns, which would otherwise wait for the next session).
         absorb_panic(shared);
         close_open_windows(shared);
         release_leftovers(shared);
-        // Remove a WM_QUIT the backend posted, if it is still pending, and
+        // Remove a WM_QUIT this session posted, if it is still pending, and
         // nothing else: the thread's queue may hold the host's messages.
-        remove_own_quit();
+        remove_own_quit(shared);
         let _ = &self.styles;
     }
 }
@@ -328,7 +335,7 @@ fn close_open_windows(shared: &Rc<Shared>) {
             break; // the native side is broken; release_leftovers cleans up
         }
     }
-    let _ = take_panic(); // anything caught in a procedure meanwhile
+    let _ = shared.panic.take(); // anything caught in a procedure meanwhile
 }
 
 /// Release whatever the core's close path did not (the core had already
@@ -412,7 +419,7 @@ fn process_message(shared: &Rc<Shared>, msg: &MSG) {
 /// Turn a panic caught in a window procedure into the session's error and
 /// stop the loop.
 fn absorb_panic(shared: &Rc<Shared>) {
-    if let Some(panic) = take_panic() {
+    if let Some(panic) = take_panic(shared) {
         let mut error = shared.error.borrow_mut();
         if error.is_none() {
             *error = Some(AluError::Backend(format!(

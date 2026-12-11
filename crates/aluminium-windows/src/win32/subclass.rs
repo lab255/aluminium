@@ -40,7 +40,8 @@ fn queries_enter(lparam: LPARAM) -> bool {
         || (msg.message == WM_CHAR && msg.wParam.0 == '\r' as usize)
 }
 
-/// Shared body of the EDIT subclasses: `on_enter` runs for Enter.
+/// Shared body of the EDIT subclasses: `on_enter` runs for Enter. Runs
+/// inside [`guarded`]; a panic is charged to the control's session.
 ///
 /// # Safety
 /// Must be called from a comctl32 subclass procedure installed with
@@ -58,49 +59,57 @@ unsafe fn edit_subclass(
 ) -> LRESULT {
     let comctl = comctl32();
     if msg == WM_NCDESTROY {
-        // SAFETY: uninstall ourselves and release the Rc taken at install
-        // time, then let the chain see WM_NCDESTROY.
+        // No session to charge a panic to: this releases our reference.
+        return guarded(None, || {
+            // SAFETY: uninstall ourselves and release the Rc taken at
+            // install time, then let the chain see WM_NCDESTROY.
+            unsafe {
+                comctl.remove_window_subclass(hwnd, this, uidsubclass);
+                if dwrefdata != 0 {
+                    drop(Rc::from_raw(dwrefdata as *const Shared));
+                }
+                comctl.def_subclass_proc(hwnd, msg, wparam, lparam)
+            }
+        });
+    }
+    let shared = (dwrefdata != 0).then(|| {
+        let ptr = dwrefdata as *const Shared;
+        // SAFETY: dwrefdata came from Rc::into_raw at subclass install time
+        // and is released only on WM_NCDESTROY above; bump the count so the
+        // Rc survives anything this message does (the window may be
+        // destroyed meanwhile).
         unsafe {
-            comctl.remove_window_subclass(hwnd, this, uidsubclass);
-            if dwrefdata != 0 {
-                drop(Rc::from_raw(dwrefdata as *const Shared));
-            }
-            return comctl.def_subclass_proc(hwnd, msg, wparam, lparam);
+            Rc::increment_strong_count(ptr);
+            Rc::from_raw(ptr)
         }
-    }
-    if panicked() {
-        // SAFETY: standard forwarding along the subclass chain.
-        return unsafe { comctl.def_subclass_proc(hwnd, msg, wparam, lparam) };
-    }
-    match msg {
-        WM_GETDLGCODE => {
+    });
+    guarded(shared.as_deref(), || {
+        if shared.as_deref().is_some_and(panicked) {
             // SAFETY: standard forwarding along the subclass chain.
-            let code = unsafe { comctl.def_subclass_proc(hwnd, msg, wparam, lparam) };
-            if queries_enter(lparam) {
-                LRESULT(code.0 | DLGC_WANTMESSAGE as isize)
-            } else {
-                code
-            }
+            return unsafe { comctl.def_subclass_proc(hwnd, msg, wparam, lparam) };
         }
-        WM_KEYDOWN if wparam.0 as u16 == VK_RETURN.0 => {
-            if dwrefdata != 0 {
-                let ptr = dwrefdata as *const Shared;
-                // SAFETY: dwrefdata came from Rc::into_raw at subclass
-                // install time and is released only on WM_NCDESTROY above;
-                // bump the count so the Rc survives anything dispatch does.
-                let shared = unsafe {
-                    Rc::increment_strong_count(ptr);
-                    Rc::from_raw(ptr)
-                };
-                on_enter(&shared, WidgetId(uidsubclass as u64));
+        match msg {
+            WM_GETDLGCODE => {
+                // SAFETY: standard forwarding along the subclass chain.
+                let code = unsafe { comctl.def_subclass_proc(hwnd, msg, wparam, lparam) };
+                if queries_enter(lparam) {
+                    LRESULT(code.0 | DLGC_WANTMESSAGE as isize)
+                } else {
+                    code
+                }
             }
-            LRESULT(0)
+            WM_KEYDOWN if wparam.0 as u16 == VK_RETURN.0 => {
+                if let Some(shared) = &shared {
+                    on_enter(shared, WidgetId(uidsubclass as u64));
+                }
+                LRESULT(0)
+            }
+            // Swallow the matching WM_CHAR so the edit doesn't beep on Enter.
+            WM_CHAR if wparam.0 == '\r' as usize => LRESULT(0),
+            // SAFETY: standard forwarding along the subclass chain.
+            _ => unsafe { comctl.def_subclass_proc(hwnd, msg, wparam, lparam) },
         }
-        // Swallow the matching WM_CHAR so the edit doesn't beep on Enter.
-        WM_CHAR if wparam.0 == '\r' as usize => LRESULT(0),
-        // SAFETY: standard forwarding along the subclass chain.
-        _ => unsafe { comctl.def_subclass_proc(hwnd, msg, wparam, lparam) },
-    }
+    })
 }
 
 fn submit(shared: &Rc<Shared>, id: WidgetId) {
@@ -118,21 +127,19 @@ pub(super) unsafe extern "system" fn edit_proc(
     uidsubclass: usize,
     dwrefdata: usize,
 ) -> LRESULT {
-    guarded(|| {
-        // SAFETY: installed by create_widget with the documented refdata.
-        unsafe {
-            edit_subclass(
-                hwnd,
-                msg,
-                wparam,
-                lparam,
-                Some(edit_proc),
-                uidsubclass,
-                dwrefdata,
-                submit,
-            )
-        }
-    })
+    // SAFETY: installed by create_widget with the documented refdata.
+    unsafe {
+        edit_subclass(
+            hwnd,
+            msg,
+            wparam,
+            lparam,
+            Some(edit_proc),
+            uidsubclass,
+            dwrefdata,
+            submit,
+        )
+    }
 }
 
 /// Subclass on a NumberInput's EDIT half: Enter commits the typed value
@@ -146,19 +153,17 @@ pub(super) unsafe extern "system" fn number_edit_proc(
     uidsubclass: usize,
     dwrefdata: usize,
 ) -> LRESULT {
-    guarded(|| {
-        // SAFETY: installed by create_widget with the documented refdata.
-        unsafe {
-            edit_subclass(
-                hwnd,
-                msg,
-                wparam,
-                lparam,
-                Some(number_edit_proc),
-                uidsubclass,
-                dwrefdata,
-                commit_number_edit,
-            )
-        }
-    })
+    // SAFETY: installed by create_widget with the documented refdata.
+    unsafe {
+        edit_subclass(
+            hwnd,
+            msg,
+            wparam,
+            lparam,
+            Some(number_edit_proc),
+            uidsubclass,
+            dwrefdata,
+            commit_number_edit,
+        )
+    }
 }

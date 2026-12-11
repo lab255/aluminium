@@ -169,6 +169,10 @@ impl Drop for State {
 /// single-line `EDIT` subclass holds one in its `dwRefData`. Everything
 /// runs on the one UI thread.
 pub(super) struct Shared {
+    /// Unique among this process's sessions; tags the `WM_QUIT` this
+    /// session posts (`procs::post_own_quit`), so a loop can tell its own
+    /// quit request from another session's or the host's.
+    pub(super) id: u32,
     pub(super) core: UiCore,
     pub(super) hinstance: HINSTANCE,
     pub(super) state: RefCell<State>,
@@ -184,6 +188,13 @@ pub(super) struct Shared {
     /// first layout) has been applied — for every batch, not just `init`.
     pub(super) pending_show: RefCell<Vec<WindowId>>,
     pub(super) quit: Cell<bool>,
+    /// The first panic caught in one of this session's window or subclass
+    /// procedures, until its loop (or the test driver) takes it. Per
+    /// session, so another session on the thread neither consumes it nor
+    /// stops for it.
+    pub(super) panic: RefCell<Option<String>>,
+    /// A `WM_QUIT` this session posted that no loop has retrieved yet.
+    pub(super) quit_posted: Cell<bool>,
     /// First fatal error hit inside the message loop; returned by `run`.
     pub(super) error: RefCell<Option<AluError>>,
     /// WIC factory for `Image` decoding, created on first use (COM is

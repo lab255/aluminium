@@ -25,14 +25,18 @@
 //!   96 DPI.
 //! * Text is measured with `DrawTextW(DT_CALCRECT)` at the DPI of the most
 //!   recently created or rescaled window and converted back to points.
-//! * The backend posts `WM_QUIT` only from its own message loop
-//!   ([`Backend::run`]) and removes it if no loop retrieved it; it never
-//!   removes any other message from the thread's queue. Dropping a
-//!   `Win32TestDriver` closes its windows through the core, so app cleanups
-//!   run and native resources are freed.
+//! * Several sessions (a [`Backend::run`] and test drivers) can share a
+//!   thread. A session posts `WM_QUIT` only while its own message loop
+//!   ([`Backend::run`]) is the innermost one, tagged with the session's id
+//!   as the exit code, and removes it if no loop retrieved it; it never
+//!   removes any other message from the thread's queue. A `WM_QUIT` the
+//!   loop did not post (the host's) ends it too and is posted again with
+//!   its exit code. Dropping a `Win32TestDriver` closes its windows through
+//!   the core, so app cleanups run and native resources are freed.
 //! * A panic in an event handler (or anywhere in a window procedure) is
-//!   caught at the procedure boundary; the loop stops and [`Backend::run`]
-//!   returns an error.
+//!   caught at the procedure boundary and charged to the session owning
+//!   the window; that session stops and [`Backend::run`] (or the driver's
+//!   `take_error`) returns an error. Other sessions carry on.
 //!
 //! Unsupported protocol features are reported through the core's
 //! `Capabilities`; only `timers` is set.
