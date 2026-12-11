@@ -1,0 +1,130 @@
+//! The one application-level CSS provider.
+//!
+//! Earlier versions registered a display-wide provider per widget and
+//! reloaded it on every prop change (finding M4). Now there is one provider
+//! per backend instance. Rules are keyed by what they style (a font, not a
+//! widget), so a thousand labels at the default font share one rule. The
+//! stylesheet is rebuilt at most once per mutation batch, and only when a
+//! rule was added.
+
+use gtk4::gdk;
+use gtk4::prelude::*;
+use std::cell::{Cell, RefCell};
+use std::collections::BTreeMap;
+
+/// Rules that apply to every Aluminium widget of a kind, whatever its props.
+const BASE_RULES: &str = "\
+/* A label's text area is its frame minus 2px each side: the core measures
+   labels with a 4px chrome inset (AppKit's label cell padding). Padding is
+   inside the allocation, so the frame still equals the allocation. */
+label.alu-label { padding: 0 2px; }
+";
+
+/// Horizontal chrome per side the core budgets for a button's text
+/// (`chrome_insets(Button)` is 24pt wide).
+const BUTTON_CHROME_X: i32 = 12;
+
+/// The button padding that makes the theme's chrome match the core's
+/// budget: a button's text area is its frame minus margin, border and
+/// padding, and themes differ (Adwaita pads 10px a side, Yaru 16px plus a
+/// 1px border), so padding is fitted to the theme's border and margin
+/// rather than fixed. Read from a probe button; call again when the theme
+/// changes.
+pub(crate) fn button_chrome_rule() -> String {
+    let probe = gtk4::Button::new();
+    probe.add_css_class("alu-button");
+    // `GtkStyleContext` is deprecated, but it is the only way to read a
+    // theme's computed border and margin.
+    #[allow(deprecated)]
+    let (border, margin) = {
+        let style = probe.style_context();
+        (style.border(), style.margin())
+    };
+    let side =
+        |border: i16, margin: i16| (BUTTON_CHROME_X - i32::from(border) - i32::from(margin)).max(0);
+    format!(
+        "button.alu-button {{ padding-left: {}px; padding-right: {}px; }}\n",
+        side(border.left(), margin.left()),
+        side(border.right(), margin.right()),
+    )
+}
+
+pub(crate) struct AppCss {
+    provider: gtk4::CssProvider,
+    display: Option<gdk::Display>,
+    /// Selector → declarations.
+    rules: RefCell<BTreeMap<String, String>>,
+    /// Rules computed from the current theme ([`button_chrome_rule`]).
+    theme_rules: RefCell<String>,
+    dirty: Cell<bool>,
+}
+
+impl AppCss {
+    /// Register a provider on the default display at application priority.
+    pub(crate) fn new() -> Self {
+        let provider = gtk4::CssProvider::new();
+        let display = gdk::Display::default();
+        if let Some(display) = &display {
+            gtk4::style_context_add_provider_for_display(
+                display,
+                &provider,
+                gtk4::STYLE_PROVIDER_PRIORITY_APPLICATION,
+            );
+        }
+        let css = AppCss {
+            provider,
+            display,
+            rules: RefCell::new(BTreeMap::new()),
+            theme_rules: RefCell::new(String::new()),
+            dirty: Cell::new(true),
+        };
+        css.refresh_theme_rules();
+        css.flush();
+        css
+    }
+
+    /// Make sure a rule for `class` exists. `declarations` must depend only
+    /// on `class`: an existing rule is never rewritten.
+    pub(crate) fn ensure_class(&self, class: &str, declarations: impl FnOnce() -> String) {
+        let mut rules = self.rules.borrow_mut();
+        if !rules.contains_key(class) {
+            rules.insert(class.to_owned(), declarations());
+            self.dirty.set(true);
+        }
+    }
+
+    /// Recompute the theme-dependent rules (after a theme change). The
+    /// sheet is reloaded at the next [`flush`](Self::flush) if they changed.
+    pub(crate) fn refresh_theme_rules(&self) {
+        let rules = button_chrome_rule();
+        if *self.theme_rules.borrow() != rules {
+            self.theme_rules.replace(rules);
+            self.dirty.set(true);
+        }
+    }
+
+    /// Reload the stylesheet if a rule changed since the last flush.
+    /// Called once at the end of every batch.
+    pub(crate) fn flush(&self) {
+        if !self.dirty.replace(false) {
+            return;
+        }
+        let mut sheet = String::from(BASE_RULES);
+        sheet.push_str(&self.theme_rules.borrow());
+        for (class, declarations) in self.rules.borrow().iter() {
+            // Font properties inherit, but themes set fonts on some inner
+            // nodes; the rule covers the widget and all of its descendants
+            // (a drop-down's popover list included).
+            sheet.push_str(&format!(".{class}, .{class} * {{ {declarations} }}\n"));
+        }
+        self.provider.load_from_data(&sheet);
+    }
+}
+
+impl Drop for AppCss {
+    fn drop(&mut self) {
+        if let Some(display) = &self.display {
+            gtk4::style_context_remove_provider_for_display(display, &self.provider);
+        }
+    }
+}

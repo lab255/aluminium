@@ -52,7 +52,7 @@ jobs:
         if: runner.os == 'Linux'
         run: |
           sudo apt-get update
-          sudo apt-get install -y --no-install-recommends libgtk-4-dev
+          sudo apt-get install -y --no-install-recommends libgtk-4-dev xvfb
 
       - uses: dtolnay/rust-toolchain@stable
         with:
@@ -124,8 +124,14 @@ jobs:
       # snapshots for every example, the scenario runners, and the
       # reconciler oracle (1,000 cases, compared strictly; its time is in
       # the log line "finished in ..." for tests/oracle.rs).
+      #
+      # On Linux, aluminium-gtk's native suite starts its own Xvfb, and
+      # ALUMINIUM_GTK_REQUIRE_DISPLAY makes it fail rather than skip if
+      # it cannot.
       - name: Test
         if: ${{ !cancelled() }}
+        env:
+          ALUMINIUM_GTK_REQUIRE_DISPLAY: ${{ runner.os == 'Linux' && '1' || '' }}
         run: cargo test --workspace --locked
 
       # The smoke runner's own tests (stub examples, a few seconds): an
@@ -191,10 +197,9 @@ jobs:
           # WS-5 Phase A (Win32) has merged.
           - os: windows-latest
             blocking: true
-          # Non-blocking until WS-6 Phase A (GTK) merges; then flip
-          # `blocking` to true.
+          # WS-6 Phase A (GTK) makes this blocking.
           - os: ubuntu-latest
-            blocking: false
+            blocking: true
     runs-on: ${{ matrix.os }}
     continue-on-error: ${{ !matrix.blocking }}
     timeout-minutes: 15
@@ -323,8 +328,10 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
-      # Non-blocking legs (continue-on-error) report success to `needs`, so
-      # any failure or cancellation here is a blocking one.
+      # Every leg is blocking now, native smoke on Linux included (WS-6
+      # Phase A). A leg marked non-blocking (continue-on-error) would
+      # report success to `needs`, so any failure or cancellation here is
+      # a blocking one.
       - name: All blocking jobs passed
         env:
           RESULTS: ${{ join(needs.*.result, ' ') }}
