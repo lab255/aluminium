@@ -262,6 +262,13 @@ impl BackendTestDriver for GtkTestDriver {
     }
 
     fn perform(&mut self, id: WidgetId, action: NativeAction) {
+        // A user cannot operate a disabled control, so neither can the
+        // driver: every action on one is a no-op. `enabled` is what
+        // `snapshot` reports (insensitive, or a read-only text area).
+        let enabled = self.snapshot(id).map(|snapshot| snapshot.enabled);
+        if enabled == Some(false) {
+            return;
+        }
         // Clone the handles out first: the action dispatches synchronously
         // and the resulting batch needs the state.
         let Some((native, root)) = self

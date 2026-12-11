@@ -410,3 +410,27 @@ pub fn precise_numbers() -> App {
             .into()
     }))
 }
+
+/// Every interactive kind, disabled.
+pub fn disabled_controls() -> App {
+    App::new().window(
+        Window::new("Disabled", || {
+            let off = || false;
+            Column::new()
+                .padding(8.0)
+                .gap(8.0)
+                .child(Button::new("Button").enabled(off).on_click(|| {}))
+                .child(Checkbox::new("Check").enabled(off))
+                .child(TextInput::new().enabled(off))
+                .child(SecureInput::new().enabled(off))
+                .child(Slider::new(0.0, 10.0).enabled(off))
+                .child(Select::new(["A", "B"]).enabled(off))
+                .child(RadioGroup::new(["A", "B"]).enabled(off))
+                .child(Switch::new().enabled(off))
+                .child(NumberInput::new(0.0, 10.0).step(1.0).enabled(off))
+                .child(TextArea::new().enabled(off))
+                .into()
+        })
+        .size(400.0, 700.0),
+    )
+}

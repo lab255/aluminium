@@ -67,6 +67,10 @@ pub const ALL: &[Case] = &[
         "scripted_form_state_equals_headless_with_pango",
         scripted_form_state_equals_headless_with_pango,
     ),
+    (
+        "driver_does_not_operate_disabled_controls",
+        driver_does_not_operate_disabled_controls,
+    ),
     ("number_input_contract", number_input_contract),
     (
         "number_input_displays_exactly_what_it_commits",
@@ -696,6 +700,50 @@ fn number_input_contract() {
         vec![Event::ValueChanged { id, value: 3.5 }]
     );
     assert_eq!(spin.text(), "3.5");
+}
+
+/// Every action on a disabled control is a no-op: no event, no change.
+fn driver_does_not_operate_disabled_controls() {
+    let mut driver = boot(apps::disabled_controls());
+    for (id, kind) in driver.widgets() {
+        let actions: Vec<NativeAction> = match kind {
+            WidgetKind::Button => vec![NativeAction::Click],
+            WidgetKind::Checkbox | WidgetKind::Switch => vec![NativeAction::Toggle],
+            WidgetKind::TextInput | WidgetKind::SecureInput => {
+                vec![NativeAction::SetText("typed".into()), NativeAction::Submit]
+            }
+            WidgetKind::TextArea => vec![NativeAction::SetText("typed".into())],
+            WidgetKind::Slider => vec![NativeAction::SetValue(5.0)],
+            WidgetKind::NumberInput => {
+                vec![NativeAction::SetValue(5.0), NativeAction::Step(true)]
+            }
+            WidgetKind::Select | WidgetKind::RadioGroup => vec![NativeAction::Select(1)],
+            _ => continue,
+        };
+        let before = driver.snapshot(id).expect("snapshot");
+        assert!(!before.enabled, "{id} {kind:?} is disabled");
+        for action in actions.into_iter().chain([NativeAction::Focus]) {
+            driver.clear_events();
+            driver.perform(id, action.clone());
+            driver.pump(SETTLE);
+            assert_eq!(driver.events(), vec![], "{id} {kind:?} {action:?}");
+            assert_eq!(
+                driver.snapshot(id).as_ref(),
+                Some(&before),
+                "{id} {kind:?} {action:?} changed it"
+            );
+        }
+    }
+
+    // The form's Submit button, before "I agree" is checked.
+    let mut driver = boot(apps::form());
+    let submit = find_text(&driver, "Submit");
+    assert!(!driver.snapshot(submit).expect("snapshot").enabled);
+    driver.clear_events();
+    driver.perform(submit, NativeAction::Click);
+    driver.pump(SETTLE);
+    assert_eq!(driver.events(), vec![]);
+    find_text(&driver, "Submitted 0 times");
 }
 
 fn spin_button(driver: &GtkTestDriver, id: WidgetId) -> gtk4::SpinButton {
