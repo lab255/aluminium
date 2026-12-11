@@ -18,7 +18,7 @@ use objc2_app_kit::{
 };
 use objc2_foundation::{NSDate, NSDefaultRunLoopMode, NSString};
 
-use super::app::Shared;
+use super::app::{LaunchOptions, Shared};
 use super::widget::{NativeWidget, WidgetEntry};
 use crate::measure::MacTextMeasurer;
 
@@ -60,6 +60,23 @@ impl MacosTestDriver {
         app: App,
         measurer: impl TextMeasurer + 'static,
     ) -> Result<Self, AluError> {
+        Self::launch(app, measurer, false)
+    }
+
+    /// Build `app` with window frame autosave on, as
+    /// [`MacosBackend`](crate::MacosBackend) runs it. The other
+    /// constructors leave it off so window positions saved by one test do
+    /// not move the next test's windows. Frames are saved in this
+    /// process's user defaults under `aluminium-window-<id>`.
+    pub fn with_frame_autosave(app: App) -> Result<Self, AluError> {
+        Self::launch(app, MacTextMeasurer::new(), true)
+    }
+
+    fn launch(
+        app: App,
+        measurer: impl TextMeasurer + 'static,
+        frame_autosave: bool,
+    ) -> Result<Self, AluError> {
         let Some(mtm) = MainThreadMarker::new() else {
             return Err(AluError::Backend(
                 "the AppKit test driver must run on the main thread".into(),
@@ -68,7 +85,8 @@ impl MacosTestDriver {
         if app.windows.is_empty() {
             return Err(AluError::Setup("App has no windows".into()));
         }
-        let shared = Shared::launch(mtm, UiCore::new(app), measurer);
+        let options = LaunchOptions { frame_autosave };
+        let shared = Shared::launch(mtm, UiCore::new(app), measurer, options);
         if !LAUNCHED.replace(true) {
             NSApplication::sharedApplication(mtm).finishLaunching();
         }

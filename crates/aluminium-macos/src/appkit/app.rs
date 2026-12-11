@@ -16,7 +16,9 @@ use objc2::{sel, MainThreadMarker, Message};
 use objc2_app_kit::{
     NSApplication, NSApplicationActivationPolicy, NSEvent, NSEventModifierFlags, NSEventType,
 };
-use objc2_foundation::{NSPoint, NSRunLoop, NSRunLoopCommonModes, NSSize, NSString, NSTimer};
+use objc2_foundation::{
+    NSObjectProtocol, NSPoint, NSRunLoop, NSRunLoopCommonModes, NSSize, NSString, NSTimer,
+};
 
 use super::delegate::AluDelegate;
 use super::menu::install_main_menu;
@@ -61,7 +63,10 @@ impl Backend for MacosBackend {
             ));
         };
 
-        let shared = Shared::launch(mtm, core, MacTextMeasurer::new());
+        let options = LaunchOptions {
+            frame_autosave: true,
+        };
+        let shared = Shared::launch(mtm, core, MacTextMeasurer::new(), options);
 
         if shared.state.borrow().quit {
             return Ok(());
@@ -70,10 +75,30 @@ impl Backend for MacosBackend {
         // Required when launching unbundled (e.g. `cargo run`) so the window
         // comes to the front.
         let app = NSApplication::sharedApplication(mtm);
-        app.activate();
+        activate(&app);
         app.run();
         Ok(())
     }
+}
+
+/// Bring the app to the front. `activate` exists from macOS 14; earlier
+/// systems only have `activateIgnoringOtherApps:`, and sending `activate`
+/// there would raise an unrecognized-selector exception.
+pub(super) fn activate(app: &NSApplication) {
+    if app.respondsToSelector(sel!(activate)) {
+        app.activate();
+    } else {
+        #[allow(deprecated)]
+        app.activateIgnoringOtherApps(true);
+    }
+}
+
+/// How [`Shared::launch`] sets the app up.
+pub(super) struct LaunchOptions {
+    /// Save and restore each window's frame in the user defaults, under
+    /// `aluminium-window-<id>`. The test driver turns it off so one test
+    /// run's window positions cannot leak into the next.
+    pub(super) frame_autosave: bool,
 }
 
 /// What this backend supports beyond the base protocol.
@@ -120,6 +145,13 @@ pub(super) struct State {
     pub(super) appearances: HashMap<WindowId, aluminium_core::Appearance>,
     pub(super) pending_appearances: HashMap<WindowId, aluminium_core::Appearance>,
     pub(super) pending_file_dialogs: Vec<(u64, WindowId, FileDialogKind, FileDialogOptions)>,
+    /// See [`LaunchOptions::frame_autosave`].
+    pub(super) frame_autosave: bool,
+    /// Where the next new window's top-left corner goes, so additional
+    /// windows cascade instead of stacking exactly on top of each other.
+    /// `None` until the first window is placed, and again once every
+    /// window has closed.
+    pub(super) cascade_from: Option<NSPoint>,
     /// Events delivered to the core so far. The test driver watches it to
     /// tell an idle loop from a busy one.
     pub(super) dispatches: u64,
@@ -143,6 +175,7 @@ impl Shared {
         mtm: MainThreadMarker,
         core: UiCore,
         measurer: impl TextMeasurer + 'static,
+        options: LaunchOptions,
     ) -> Rc<Self> {
         let app = NSApplication::sharedApplication(mtm);
         app.setActivationPolicy(NSApplicationActivationPolicy::Regular);
@@ -168,6 +201,8 @@ impl Shared {
                 appearances: HashMap::new(),
                 pending_appearances: HashMap::new(),
                 pending_file_dialogs: Vec::new(),
+                frame_autosave: options.frame_autosave,
+                cascade_from: None,
                 dispatches: 0,
             }),
         });

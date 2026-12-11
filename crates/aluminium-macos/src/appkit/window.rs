@@ -71,9 +71,14 @@ impl Shared {
         movable: bool,
         appearance: aluminium_core::WindowAppearance,
     ) {
-        let (mtm, delegate) = {
+        let (mtm, delegate, autosave, cascade_from) = {
             let st = self.state.borrow();
-            (st.mtm, st.delegate.clone())
+            (
+                st.mtm,
+                st.delegate.clone(),
+                st.frame_autosave,
+                st.cascade_from,
+            )
         };
         let content_rect = NSRect::new(
             NSPoint::new(0.0, 0.0),
@@ -129,9 +134,30 @@ impl Shared {
         if let Some(delegate) = &delegate {
             window.setDelegate(Some(ProtocolObject::from_ref(&**delegate)));
         }
-        window.center();
+        let restored = autosave && {
+            let name = frame_autosave_name(id);
+            // Naming the frame restores a saved one when it exists; the
+            // explicit `setFrameUsingName:` reports whether it did. Any
+            // size change is reported to the core after the window shows.
+            window.setFrameAutosaveName(&name);
+            window.setFrameUsingName(&name)
+        };
+        let cascade_from = if restored {
+            // Leave the user's frame alone and keep cascading from the
+            // last placed window.
+            cascade_from
+        } else {
+            Some(match cascade_from {
+                None => {
+                    window.center();
+                    window.cascadeTopLeftFromPoint(NSPoint::new(0.0, 0.0))
+                }
+                Some(point) => window.cascadeTopLeftFromPoint(point),
+            })
+        };
 
         let mut st = self.state.borrow_mut();
+        st.cascade_from = cascade_from;
         st.window_by_ptr
             .insert(Retained::as_ptr(&window) as usize, id);
         st.windows.insert(
@@ -160,6 +186,11 @@ impl Shared {
             st.window_by_ptr
                 .remove(&(Retained::as_ptr(&entry.window) as usize));
             st.pending_show.retain(|w| *w != id);
+            st.appearances.remove(&id);
+            st.pending_appearances.remove(&id);
+            if st.windows.is_empty() {
+                st.cascade_from = None;
+            }
             entry
         };
         // Detach first so closing produces no further delegate callbacks.
@@ -170,6 +201,11 @@ impl Shared {
             self.stop_all_timers();
         }
     }
+}
+
+/// The user-defaults key a window's frame is saved under.
+pub(super) fn frame_autosave_name(id: WindowId) -> Retained<NSString> {
+    NSString::from_str(&format!("aluminium-window-{}", id.0))
 }
 
 pub(super) fn apply_window_appearance(

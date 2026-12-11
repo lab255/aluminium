@@ -11,6 +11,7 @@ use objc2::MainThreadMarker;
 use objc2_app_kit::{NSApplication, NSApplicationTerminateReply};
 
 use super::common::driver;
+use super::window::SavedFrames;
 
 pub const TESTS: &[(&str, fn())] = &[
     (
@@ -56,6 +57,8 @@ fn a_system_terminate_closes_the_windows_then_terminates_now() {
 /// core's smoke timer closes the windows and `run` returns `Ok`. This must
 /// be the last test: `run` drives `-[NSApplication run]`.
 fn backend_run_returns_after_the_smoke_hook_quits() {
+    // `run` autosaves window frames; leave no trace in the user defaults.
+    let _saved = SavedFrames::cleared(&[1, 2]);
     std::env::set_var("ALUMINIUM_SMOKE_MS", "300");
     let result = two_windows().run_with(MacosBackend::new());
     std::env::remove_var("ALUMINIUM_SMOKE_MS");
