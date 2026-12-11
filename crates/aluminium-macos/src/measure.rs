@@ -266,40 +266,47 @@ fn font_key(style: &TextStyle) -> FontKey {
 /// a zero-width space has no width, so both are trimmed from each run.
 fn unbreakable_runs(text: &str) -> Vec<String> {
     let ns = NSString::from_str(text);
-    let attributed = NSAttributedString::initWithString(NSAttributedString::alloc(), &ns);
     let length = ns.length();
     // Walk the break opportunities from the end: each answer is where a
-    // line would start if the character before `end` did not fit. The
-    // text system analyses the range it is given from its start, so each
-    // search looks only at a window before `end`, keeping the walk linear.
-    // A break near the window's start may lack context (a Thai word cut in
-    // half), so it only counts past a margin, or at the very start of the
-    // text; otherwise the window doubles, which only long unbreakable runs
-    // need.
-    const WINDOW: usize = 64;
-    const MARGIN: usize = 24;
+    // line would start if the character before `end` did not fit. Each
+    // search sees only a window of text before `end`, as a string of its
+    // own: the text system analyses what it is given from its start (and,
+    // for Thai and similar scripts, prepares the whole string), so the
+    // walk stays linear. A break near the window's start may lack context
+    // (a Thai word cut in half), so it only counts past a margin, or at
+    // the very start of the text; otherwise the window doubles, which only
+    // long unbreakable runs need.
+    const WINDOW: usize = 32;
+    const MARGIN: usize = 12;
     let mut starts = Vec::new();
     let mut end = length;
+    let mut window = WINDOW;
     while end > 0 {
-        let mut window = WINDOW;
-        let start = loop {
-            let from = end.saturating_sub(window);
+        let from = end.saturating_sub(window);
+        let slice = ns.substringWithRange(NSRange::new(from, end - from));
+        let attributed = NSAttributedString::initWithString(NSAttributedString::alloc(), &slice);
+        // Take each break this window gives with enough context before it.
+        let mut local_end = end - from;
+        loop {
             let found =
-                attributed.lineBreakBeforeIndex_withinRange(end, NSRange::new(from, end - from));
-            let valid = found != NSNotFound as usize && found > from && found < end;
-            if valid && (from == 0 || found >= from + MARGIN) {
-                break Some(found);
+                attributed.lineBreakBeforeIndex_withinRange(local_end, NSRange::new(0, local_end));
+            let valid = found != NSNotFound as usize && found > 0 && found < local_end;
+            if !valid || (from > 0 && found < MARGIN) {
+                break;
             }
-            if from == 0 {
-                break None;
-            }
-            window *= 2;
-        };
-        let Some(start) = start else {
+            starts.push(from + found);
+            local_end = found;
+        }
+        if from == 0 {
             break;
-        };
-        starts.push(start);
-        end = start;
+        }
+        if local_end < end - from {
+            end = from + local_end;
+            window = WINDOW;
+        } else {
+            // A run longer than the window: look further back.
+            window *= 2;
+        }
     }
     starts.push(0);
     starts.reverse();
@@ -532,43 +539,58 @@ mod tests {
 
     /// The cold longest-run floor for `words` repetitions of "word ", the
     /// fastest of three runs, each with a fresh measurer.
-    fn cold_floor_time(words: usize) -> std::time::Duration {
-        let text = "word ".repeat(words);
+    /// The fastest of three cold floors (a new measurer each time) for
+    /// `text` repeated `count` times. Only the floor: the wrapped layout at
+    /// that width is AppKit's own.
+    fn cold_floor_time(text: &str, count: usize) -> std::time::Duration {
+        let text = text.repeat(count);
         let style = TextStyle::default();
         (0..3)
             .map(|_| {
                 let measurer = MacTextMeasurer::new();
                 let start = std::time::Instant::now();
-                let _ = measurer.measure(&text, &style, Some(1.0));
+                let _ = measurer.longest_run(&text, &style);
                 start.elapsed()
             })
             .min()
             .expect("three runs")
     }
 
-    /// Finding the floor is one pass over the text: four times the words
-    /// take about four times as long, not sixteen.
+    /// English words, Thai words with no spaces between them, and Japanese,
+    /// which breaks between most characters.
+    const SCRIPTS: [&str; 3] = ["word ", "ภาษาไทย", "日本語です。"];
+
+    /// Finding the floor is one pass over the text, in every script: four
+    /// times the text takes about four times as long, not sixteen.
     #[test]
     fn the_longest_run_floor_scales_linearly() {
-        let small = cold_floor_time(2048);
-        let large = cold_floor_time(8192);
-        let ratio = large.as_secs_f64() / small.as_secs_f64();
-        println!("2048 words: {small:?}, 8192 words: {large:?}, ratio {ratio:.1}");
-        assert!(
-            ratio < 8.0,
-            "{small:?} for 2048 words but {large:?} for 8192"
-        );
+        for script in SCRIPTS {
+            let small = cold_floor_time(script, 2048);
+            let large = cold_floor_time(script, 8192);
+            let ratio = large.as_secs_f64() / small.as_secs_f64();
+            println!("{script:?} ×2048: {small:?}, ×8192: {large:?}, ratio {ratio:.1}");
+            assert!(
+                ratio < 8.0,
+                "{script:?}: {small:?} for 2048 but {large:?} for 8192"
+            );
+        }
     }
 
     /// In a release build, the cold floor for 8192 words stays within a
-    /// frame budget's order of magnitude (it ran 2.4 s when each break was
-    /// searched from the start of the text).
+    /// frame budget's order of magnitude, in every script. It ran 2.4 s for
+    /// English when each break was searched from the start of the text, and
+    /// 1.4 s for 2048 × "ภาษาไทย" when each search was given the whole
+    /// string. The cost is per break opportunity (each is one call into the
+    /// text system, about 1–2 µs), so each script gets 8192 of them: "ภาษาไทย"
+    /// is two words, and "日本語です。" breaks five times.
     #[cfg(not(debug_assertions))]
     #[test]
     fn the_cold_floor_for_8192_words_takes_under_50_ms() {
-        let time = cold_floor_time(8192);
-        println!("8192 words: {time:?}");
-        assert!(time.as_millis() < 50, "{time:?}");
+        for (script, words) in SCRIPTS.into_iter().zip([1, 2, 5]) {
+            let time = cold_floor_time(script, 8192 / words);
+            println!("{script:?} ×{}: {time:?}", 8192 / words);
+            assert!(time.as_millis() < 50, "{script:?}: {time:?}");
+        }
     }
 
     /// The runs a walk over the whole text finds: each search is given the
