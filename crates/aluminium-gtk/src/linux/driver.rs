@@ -5,7 +5,8 @@ use super::native::{self, Native};
 use super::{dispatch, props, stop_timers, sync_appearance, Shared, WidgetEntry};
 use aluminium_core::inspect::{BackendTestDriver, NativeAction, WidgetSnapshot};
 use aluminium_core::protocol::{
-    Appearance, Capabilities, Event, Rect, TextMeasurer, WidgetId, WidgetKind, WindowId,
+    Appearance, Capabilities, Event, Rect, Size, TextMeasurer, TextStyle, WidgetId, WidgetKind,
+    WindowId,
 };
 use aluminium_core::{AluError, App, UiCore};
 use gtk4::gio;
@@ -131,6 +132,12 @@ impl GtkTestDriver {
         let font = run.item().analysis().font();
         let description = font.describe_with_absolute_size();
         Some(f64::from(description.size()) / f64::from(pango::SCALE))
+    }
+
+    /// Measure `text` with the backend's Pango measurer, the one a real run
+    /// lays out with (even when this driver gave the core another).
+    pub fn measure_text(&self, text: &str, style: &TextStyle, max_width: Option<f32>) -> Size {
+        self.shared.measurer.measure(text, style, max_width)
     }
 
     /// The native root widget of `id`.

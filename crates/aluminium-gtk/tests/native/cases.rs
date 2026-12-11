@@ -24,6 +24,10 @@ pub const ALL: &[Case] = &[
     ),
     ("text_fits_the_measured_frame", text_fits_the_measured_frame),
     (
+        "wrapped_text_is_never_narrower_than_its_longest_word",
+        wrapped_text_is_never_narrower_than_its_longest_word,
+    ),
+    (
         "fonts_are_absolute_pixels_at_the_measured_size",
         fonts_are_absolute_pixels_at_the_measured_size,
     ),
@@ -303,6 +307,26 @@ fn text_fits_the_measured_frame() {
     }
     assert!(checked > 10);
     println!("    {checked} labels and buttons fit their frames");
+}
+
+/// The measurer's longest-word floor (H5): wrapping never breaks inside a
+/// word, so at any wrap width, however narrow, the text is at least as
+/// wide as its longest word unwrapped.
+fn wrapped_text_is_never_narrower_than_its_longest_word() {
+    let driver = boot(apps::plain());
+    let style = aluminium_core::protocol::TextStyle::default();
+    let text = "a Incomprehensibilities b";
+    let word = driver.measure_text("Incomprehensibilities", &style, None);
+    for max_width in [1.0, 20.0, word.width / 2.0] {
+        let wrapped = driver.measure_text(text, &style, Some(max_width));
+        assert!(
+            wrapped.width >= word.width,
+            "at wrap width {max_width}: {} < the word's {}",
+            wrapped.width,
+            word.width
+        );
+        assert!(wrapped.height > word.height, "it wrapped onto more lines");
+    }
 }
 
 fn fonts_are_absolute_pixels_at_the_measured_size() {
