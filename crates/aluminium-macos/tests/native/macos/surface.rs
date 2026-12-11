@@ -31,6 +31,10 @@ pub const TESTS: &[(&str, fn())] = &[
         a_clickable_surface_is_a_button_pressed_by_space_and_return,
     ),
     (
+        "surface::a_mouse_click_reaches_the_surface_through_its_material",
+        a_mouse_click_reaches_the_surface_through_its_material,
+    ),
+    (
         "surface::a_plain_surface_is_not_a_button",
         a_plain_surface_is_not_a_button,
     ),
@@ -184,6 +188,61 @@ fn a_clickable_surface_is_a_button_pressed_by_space_and_return() {
         window.sendEvent(&key(&window, characters, key_code));
         driver.pump(SETTLE);
         find_text(&driver, &format!("Clicks: {clicks}"));
+    }
+}
+
+fn mouse(window: &NSWindow, kind: NSEventType, at: NSPoint) -> Retained<NSEvent> {
+    NSEvent::mouseEventWithType_location_modifierFlags_timestamp_windowNumber_context_eventNumber_clickCount_pressure(
+        kind,
+        at,
+        NSEventModifierFlags::empty(),
+        0.0,
+        window.windowNumber(),
+        None,
+        0,
+        1,
+        1.0,
+    )
+    .expect("mouse event")
+}
+
+/// A click inside the surface, on its background or on its text, presses
+/// it, with or without a material between the children and the surface.
+fn a_mouse_click_reaches_the_surface_through_its_material() {
+    let mut driver = driver(clickable());
+    let window = make_key(&mut driver, WindowId(1));
+    let surface = only(&driver, WidgetKind::Surface);
+    let view = driver.view(surface).expect("surface view");
+    let label = driver
+        .view(find_text(&driver, "Press me"))
+        .expect("label view");
+    let mut clicks = 0;
+    for material in [None, Some(Material::Popover), Some(Material::Glass)] {
+        driver.apply(vec![Mutation::SetProp {
+            id: surface,
+            prop: Prop::Material(material),
+        }]);
+        driver.pump(SETTLE);
+        let bounds = view.bounds();
+        // Clear of the window's resize edges.
+        let background = view.convertPoint_toView(
+            NSPoint::new(bounds.size.width * 0.8, bounds.size.height - 3.0),
+            None,
+        );
+        let text = label.convertPoint_toView(
+            NSPoint::new(
+                label.bounds().size.width / 2.0,
+                label.bounds().size.height / 2.0,
+            ),
+            None,
+        );
+        for at in [background, text] {
+            window.sendEvent(&mouse(&window, NSEventType::LeftMouseDown, at));
+            window.sendEvent(&mouse(&window, NSEventType::LeftMouseUp, at));
+            driver.pump(SETTLE);
+            clicks += 1;
+            find_text(&driver, &format!("Clicks: {clicks}"));
+        }
     }
 }
 
