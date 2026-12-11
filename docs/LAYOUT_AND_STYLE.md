@@ -48,10 +48,13 @@ when it matters). Images have no intrinsic size at all — the source file's
 dimensions never influence layout — so give an `Image` an explicit
 `width`/`height` unless the 100×100 default is what you want.
 
-A wrapping label is never measured narrower than its longest word, even
-when the platform measurer would return something narrower: the core
-measures the longest whitespace-delimited word itself and uses it as the
-floor, so a wrapping label in a `Row` cannot collapse.
+A wrapping label's minimum content width is never narrower than its
+longest word, even when the platform measurer would return something
+narrower: the core measures the longest whitespace-delimited word itself
+and uses it as the floor, so a wrapping label in a `Row` cannot collapse.
+The floor only raises that intrinsic minimum. A label with a fixed or
+allocated width is measured at that width, so its height covers every
+wrapped line (a CJK paragraph with no spaces wraps per character).
 
 ### Platform metrics
 

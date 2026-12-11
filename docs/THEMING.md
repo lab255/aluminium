@@ -21,12 +21,25 @@ the default control tier:
 | `type_scale` | `TypeScale` | One `TypeStyle` (family, size, weight, line height) per `TextRole`: `LargeTitle`, `Title1`–`Title3`, `Headline`, `Body`, `Callout`, `Footnote`, `Caption`. |
 | `metrics` | `ThemeMetrics` | Spacing scale, corner radii, border width, control heights per `ControlSize`, focus ring width and offset. |
 | `motion` | `Motion` | Short, medium and long durations and an easing curve. `motion.effective(reduce_motion)` collapses durations to zero. |
-| `components` | `Components` | Per-control style tables for the themed tier: background, foreground, border, radius, padding and shadow for each `ControlState` (rest, hover, pressed, focused, disabled, selected), and each button variant. Non-rest states inherit from rest (`ComponentStyle::resolve`). |
+| `components` | `Components` | Per-control style tables for the themed tier: background, foreground, border, radius, padding and shadow for each `ControlState` (rest, hover, pressed, focused, disabled, selected), and each button variant. Non-rest states inherit from rest (`ComponentStyle::resolve`). Colours are usually `ColorToken`s and lengths `MetricToken`s (see below). |
 | `control_style` | `ControlStyle` | `Auto`, `Native` or `Themed`: the tier controls use unless a control or a nearer scope chooses. |
 
 `ThemeMetrics` and `Components` describe the themed tier. Native controls
 are sized by the backend's [`PlatformMetrics`](LAYOUT_AND_STYLE.md#platform-metrics),
 not by the theme.
+
+Component styles refer to the palette and the metrics instead of copying
+them. A `StateStyle`'s radius and border width are `Length`s and its
+padding is `Insets`: plain points, or a `MetricToken` (`RadiusMedium`,
+`SpacingMd`, `BorderWidth`, `ControlHeightSmall.times(0.5)`, …) read when
+the style is resolved with `Length::resolve(&theme.metrics)` /
+`Insets::resolve`, just as colour tokens resolve against `theme.colors`.
+So editing a metric restyles every component that uses it:
+
+```rust
+let mut theme = Theme::aluminium();
+theme.metrics.radius.medium = 12.0;   // every button and field: 12pt corners
+```
 
 Two presets:
 
@@ -102,12 +115,15 @@ App::new()
 ```
 
 `App::theme` accepts a `Theme`, a `Signal<Theme>`, a `Memo<Theme>`, or
-`ThemeSource::computed(|| …)`. With a signal, `theme.set(Theme::system())`
-re-themes every window. An app with no theme uses `Theme::system()`.
+`ThemeSource::computed(|| …)` (evaluated where the theme is read; wrap it
+in a `Memo` to share one evaluation). With a signal,
+`theme.set(Theme::system())` re-themes every window. An app with no theme
+uses `Theme::system()`. If `App::theme` is called more than once, the last
+call wins.
 
-**Call `App::theme` after adding the windows**: it applies to the windows
-the app has at that point (a debug assertion catches calling it on an app
-with none).
+**Call `App::theme` after adding the windows**: for now it applies to the
+windows the app has at that point (a debug assertion catches calling it on
+an app with none).
 
 ## Theming a subtree
 
@@ -128,10 +144,11 @@ ThemeScope::control_style(ControlStyle::Themed, toolbar())
 The scope applies to everything inside it, including views a `Dyn` inside
 it rebuilds later, and a scope that is itself rebuilt by an outer `Dyn`.
 
-A scope lays out as a transparent column around its child that copies the
-child's flex grow, shrink and basis and its self-alignment, so wrapping a
-view does not change how its parent sizes it. A percentage width or height
-on the child resolves against that column.
+A scope adds no node to the tree: the child is laid out exactly as it
+would be without the scope (percentage sizes, a divider's stretch, flex
+growth and alignment all resolve against the real parent). The scope
+reaches the child's reactive work instead: dynamic props in the subtree
+run inside it, and `Dyn` and keyed rebuilds see its theme as context.
 
 ### Build-time reads
 
@@ -187,16 +204,32 @@ reactive: switching to a theme with a different type scale re-measures and
 re-lays out the label in place. It is named `text_style` because every
 builder's `style` already replaces the whole layout `Style`.
 
-Font settings made **before** `text_style` (`font_size`, `bold`, a
-non-system `font_family`) are kept and override the role; settings made
-after it are overridden. The protocol has only regular and bold, so
-semibold and heavier weights render bold. A `TypeStyle`'s line height is
-carried for the themed tier; native labels use the platform line height.
+The protocol has only regular and bold, so semibold and heavier weights
+render bold. A `TypeStyle`'s line height is carried for the themed tier;
+native labels use the platform line height.
 
 `TypeScale::relative_to_platform_body` scales every role by
 `platform body size / scale body size`. `Theme::system()` sets it, so its
 macOS 13pt-based scale starts from whatever `PlatformMetrics::body_font()`
 the backend reports; `Theme::aluminium()` does not.
+
+## Override order
+
+Every builder setter follows one rule: **the last call wins**. A later
+setter of the same property overrides an earlier one whether either is
+static, a theme token or dynamic, and the earlier one stays overridden when
+the theme or appearance changes:
+
+```rust
+Text::new("a").color(ColorToken::Accent).color(Rgba::rgb(200, 0, 0))   // red
+Text::new("b").color(Rgba::rgb(200, 0, 0)).color(ColorToken::Accent)   // accent
+Text::new("c").text_style(TextRole::Title1).font_size(30.0)            // 30pt, Title1 weight
+Text::new("d").font_size(9.0).text_style(TextRole::Body)               // Body size
+Surface::new().background_dynamic(f).background(ColorToken::ControlBackground)
+```
+
+`text_style` sets size, weight and family, so a later `font_size`
+overrides only the size; the role's weight still follows the theme.
 
 ## Not yet
 
