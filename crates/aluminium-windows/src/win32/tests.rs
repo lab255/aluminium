@@ -1246,36 +1246,34 @@ fn another_session_closing_its_last_window_does_not_end_run() {
 #[test]
 fn a_panic_in_one_driver_does_not_stop_another() {
     let _serial = serial();
-    use std::cell::Cell;
-    use std::rc::Rc;
     let mut a = start(window(|| {
         Column::new()
             .child(Button::new("Boom").on_click(|| panic!("handler exploded in A")))
             .into()
     }));
-    let clicks = Rc::new(Cell::new(0u32));
-    let mut b = start({
-        let clicks = clicks.clone();
-        window(move || {
-            let clicks = clicks.clone();
-            Column::new()
-                .child(Button::new("Count").on_click(move || clicks.set(clicks.get() + 1)))
-                .into()
-        })
-    });
+    let typed = signal(String::new());
+    let mut b = start(window(move || {
+        Column::new().child(TextInput::new().bind(typed)).into()
+    }));
     let boom = nth(&a, WidgetKind::Button, 0);
     a.perform(boom, NativeAction::Click); // panics in A's window procedure
                                           // B looks first: A's panic is neither B's to report nor B's to stop for.
     assert!(!b.is_stopped(), "B stopped for A's panic");
-    let count = nth(&b, WidgetKind::Button, 0);
-    b.perform(count, NativeAction::Click);
-    b.pump(SETTLE);
-    assert!(!b.is_stopped(), "B stopped for A's panic");
     assert!(b.take_error().is_none(), "B reported A's panic");
-    assert_eq!(clicks.get(), 1, "B's handlers stopped running");
     assert!(a.is_stopped(), "A did not stop");
     let error = a.take_error().expect("A's panic was lost").to_string();
     assert!(error.contains("handler exploded in A"), "{error}");
+    // B's procedures still deliver events to its core. (Typing, not a
+    // click: BM_CLICK depends on which window is active.)
+    let input = nth(&b, WidgetKind::TextInput, 0);
+    b.perform(input, NativeAction::SetText("still alive".into()));
+    b.pump(SETTLE);
+    assert!(!b.is_stopped(), "B stopped for A's panic");
+    assert_eq!(
+        typed.get(),
+        "still alive",
+        "B's events stopped reaching its core"
+    );
 }
 
 #[test]
