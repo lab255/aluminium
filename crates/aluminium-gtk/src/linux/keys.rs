@@ -13,7 +13,8 @@
 //!    focused `Focusable` surface reports the key as `KeyDown`, and plain
 //!    Space then clicks it if it is clickable and still focused. Plain
 //!    Return in a text input or secure input activates it (`Submitted`)
-//!    and continues.
+//!    and continues; plain Return in a number input commits what is
+//!    typed there (`ValueChanged`) and continues.
 //! 3. The first visible, enabled button in document order whose
 //!    `KeyEquivalent` matches is clicked.
 //! 4. Plain Return clicks the first visible, enabled `Default` button and
@@ -159,10 +160,15 @@ pub(super) fn on_key(
     key: Key,
     modifiers: Modifiers,
 ) -> bool {
+    if composing(shared, window) {
+        // Step 1: the input method takes the key (Return commits the
+        // composition, Escape cancels it).
+        return false;
+    }
     let plain = modifiers.is_empty();
     let focused = focused_in(shared, window);
     if let Some((id, kind)) = focused {
-        let (composing, focusable, clickable, entry_widget) = {
+        let (focusable, clickable, entry_widget) = {
             let state = shared.state.borrow();
             let Some(entry) = state.widgets.get(&id) else {
                 return false;
@@ -176,18 +182,14 @@ pub(super) fn on_key(
                     let e = e.clone();
                     Some(Box::new(move || e.emit_activate()))
                 }
+                Native::Spin(field) => {
+                    let field = field.clone();
+                    Some(Box::new(move || field.commit_typed()))
+                }
                 _ => None,
             };
-            (
-                false,
-                entry.state.focusable,
-                entry.state.clickable,
-                entry_widget,
-            )
+            (entry.state.focusable, entry.state.clickable, entry_widget)
         };
-        if composing {
-            return false;
-        }
         let text_entry = matches!(
             kind,
             WidgetKind::TextInput
@@ -204,6 +206,13 @@ pub(super) fn on_key(
                 // `activate` reports `Submitted`; then dispatch continues.
                 if let Some(activate) = entry_widget {
                     activate();
+                }
+            }
+            WidgetKind::NumberInput if key == Key::Enter && plain => {
+                // Commit the typed value (`ValueChanged`), then continue:
+                // the default button sees the committed value.
+                if let Some(commit) = entry_widget {
+                    commit();
                 }
             }
             WidgetKind::Button | WidgetKind::Checkbox | WidgetKind::Switch
@@ -249,6 +258,56 @@ pub(super) fn on_key(
         return true;
     }
     key == Key::Enter && plain
+}
+
+/// The object data key holding whether a text widget has preedit text.
+const PREEDIT: &str = "alu-preedit";
+
+/// Follow the preedit (marked) text of a text control's GTK text widget,
+/// which is the widget GTK focuses and the input method types into.
+pub(super) fn track_preedit(native: &Native) {
+    let text: gtk4::Widget = match native {
+        Native::Entry(e) => match e.delegate() {
+            Some(d) => d.upcast(),
+            None => return,
+        },
+        Native::Password(e) => match e.delegate() {
+            Some(d) => d.upcast(),
+            None => return,
+        },
+        Native::Spin(field) => match field.widget().delegate() {
+            Some(d) => d.upcast(),
+            None => return,
+        },
+        Native::TextArea { view, .. } => view.clone().upcast(),
+        _ => return,
+    };
+    // `GtkText` and `GtkTextView` both have `preedit-changed`.
+    text.connect_local("preedit-changed", false, |args| {
+        let widget = args[0].get::<glib::Object>().ok()?;
+        let preedit = args[1].get::<String>().unwrap_or_default();
+        // SAFETY: the key is only ever set to a `bool`, here, and read as one.
+        unsafe { widget.set_data(PREEDIT, !preedit.is_empty()) };
+        None
+    });
+}
+
+/// Whether the widget GTK has focused in `window` has preedit text.
+fn composing(shared: &Shared, window: WindowId) -> bool {
+    let Some(gtk_window) = shared
+        .state
+        .borrow()
+        .windows
+        .get(&window)
+        .map(|w| w.window.clone())
+    else {
+        return false;
+    };
+    let Some(focus) = gtk4::prelude::RootExt::focus(&gtk_window) else {
+        return false;
+    };
+    // SAFETY: as in `track_preedit`.
+    unsafe { focus.data::<bool>(PREEDIT).is_some_and(|p| *p.as_ref()) }
 }
 
 /// The focused core widget of `window`, if it can take focus.

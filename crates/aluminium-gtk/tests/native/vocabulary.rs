@@ -658,7 +658,12 @@ fn labels_truncate_limit_lines_and_select() {
                     .padding(12.0)
                     .gap(6.0)
                     .child(Text::new(long).truncation(Truncation::Middle))
-                    .child(Text::new(long).wrap().line_limit(2))
+                    .child(
+                        Text::new(long)
+                            .wrap()
+                            .line_limit(2)
+                            .truncation(Truncation::End),
+                    )
                     .child(Text::new("copy me").selectable(true))
                     .into()
             })

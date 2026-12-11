@@ -33,8 +33,10 @@
 //! edges to device pixels, so a frame can start or end on a fraction of a
 //! logical pixel. GTK positions a child with a transform, which takes the
 //! exact origin, but allocates whole logical pixels: a child gets the whole
-//! pixels its frame contains ([`alloc_size`]) and the paint clip is the exact
-//! frame, so what is drawn covers exactly the frame's device pixels.
+//! logical pixels that cover its frame's device pixels ([`alloc_size`]),
+//! and the paint clip is the exact frame, so what is drawn covers exactly
+//! the frame's device pixels. Hit testing follows the allocation, so it can
+//! reach up to one device pixel past a fractional frame's far edge.
 
 use aluminium_core::protocol::Rect;
 use gtk4::gdk;
@@ -57,13 +59,45 @@ pub(crate) struct SurfaceStyle {
 
 type ResizeHandler = std::rc::Rc<dyn Fn(i32, i32)>;
 
-/// The whole logical pixels GTK allocates for a frame extent: the extent
-/// itself at scale 1 (frames are whole there), otherwise the whole pixels it
-/// contains, so a widget never draws beyond its frame. The epsilon absorbs
-/// `f32` noise in an extent that is meant to be whole.
-pub(crate) fn alloc_size(extent: f32) -> i32 {
-    (extent + 1e-3).floor().max(0.0) as i32
+/// The whole logical pixels GTK allocates for a frame extent at `scale`
+/// device pixels per point: the extent rounded to device pixels (the core
+/// snaps frame edges to them), then the whole logical pixels that cover
+/// it. At scale 1 that is the extent itself; at scale 2 a 10.5-pt extent
+/// gets 11, and the paint clip keeps it to the frame's 21 device pixels.
+pub(crate) fn alloc_size(extent: f32, scale: f32) -> i32 {
+    let scale = scale.max(1.0);
+    let device = (extent.max(0.0) * scale).round();
+    (device / scale - 1e-3).ceil().max(0.0) as i32
 }
+
+/// How much of a child's frame height is painted: all of it, except for a
+/// wrapping label with a line limit and no truncation, which GTK lays out
+/// in full (it only honours `lines` while ellipsizing): that is clipped
+/// after its last allowed line.
+fn paint_height(widget: &gtk4::Widget, height: f32) -> f32 {
+    let Some(label) = widget.downcast_ref::<gtk4::Label>() else {
+        return height;
+    };
+    let lines = label.lines();
+    if lines <= 0 || !label.wraps() || label.ellipsize() != gtk4::pango::EllipsizeMode::None {
+        return height;
+    }
+    let layout = label.layout();
+    if layout.line_count() <= lines {
+        return height;
+    }
+    let mut iter = layout.iter();
+    for _ in 1..lines {
+        iter.next_line();
+    }
+    let (_, logical) = iter.line_extents();
+    let (_, top) = label.layout_offsets();
+    let bottom = top as f32 + (logical.y() + logical.height()) as f32 / gtk4::pango::SCALE as f32;
+    bottom.clamp(0.0, height)
+}
+
+/// The action that presses a clickable surface.
+const PRESS_ACTION: &str = "surface.press";
 
 mod imp {
     use super::*;
@@ -79,6 +113,8 @@ mod imp {
         pub(super) surface: Cell<Option<SurfaceStyle>>,
         pub(super) on_resize: RefCell<Option<ResizeHandler>>,
         pub(super) last_size: Cell<Option<(i32, i32)>>,
+        /// What the `surface.press` action does (a clickable surface).
+        pub(super) on_press: RefCell<Option<std::rc::Rc<dyn Fn()>>>,
     }
 
     #[glib::object_subclass]
@@ -90,11 +126,26 @@ mod imp {
         fn class_init(klass: &mut Self::Class) {
             klass.set_css_name("alu-canvas");
             klass.set_accessible_role(gtk4::AccessibleRole::Group);
+            // A clickable surface's press, for assistive technology: GTK's
+            // AT-SPI bridge offers a widget's enabled actions through the
+            // Action interface, so `DoAction` clicks the surface.
+            klass.install_action(PRESS_ACTION, None, |canvas, _, _| {
+                let handler = canvas.imp().on_press.borrow().clone();
+                if let Some(handler) = handler {
+                    handler();
+                }
+            });
         }
     }
 
     impl ObjectImpl for Canvas {
+        fn constructed(&self) {
+            self.parent_constructed();
+            self.obj().action_set_enabled(PRESS_ACTION, false);
+        }
+
         fn dispose(&self) {
+            self.on_press.borrow_mut().take();
             while let Some(child) = self.obj().first_child() {
                 child.unparent();
             }
@@ -210,9 +261,10 @@ mod imp {
                 let _ = widget.measure(gtk4::Orientation::Vertical, -1);
                 let transform =
                     gsk::Transform::new().translate(&graphene::Point::new(frame.x, frame.y));
+                let scale = obj.scale_factor() as f32;
                 widget.allocate(
-                    alloc_size(frame.width),
-                    alloc_size(frame.height),
+                    alloc_size(frame.width, scale),
+                    alloc_size(frame.height, scale),
                     -1,
                     Some(transform),
                 );
@@ -244,7 +296,7 @@ mod imp {
                     frame.x,
                     frame.y,
                     frame.width.max(0.0),
-                    frame.height.max(0.0),
+                    paint_height(&widget, frame.height.max(0.0)),
                 ));
                 obj.snapshot_child(&widget, snapshot);
                 snapshot.pop();
@@ -381,6 +433,13 @@ impl Canvas {
             imp.surface.set(Some(style));
             self.queue_draw();
         }
+    }
+
+    /// What pressing the surface through its accessible action does;
+    /// `None` disables the action (the surface is not clickable).
+    pub(crate) fn set_press_handler(&self, handler: Option<std::rc::Rc<dyn Fn()>>) {
+        self.action_set_enabled(PRESS_ACTION, handler.is_some());
+        self.imp().on_press.replace(handler);
     }
 
     /// Call `handler` with the canvas's size whenever its allocation

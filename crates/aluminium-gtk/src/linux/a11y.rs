@@ -110,21 +110,34 @@ pub(super) fn apply(entry: &mut WidgetEntry, prop: &Prop) -> bool {
             }
         }
         Prop::AccessibilityHidden(hidden) => {
-            // On the root: the whole widget (a surface's content too)
-            // leaves the tree. A widget created hidden also has no role
-            // (see `native::create`), which is what makes GTK's AT-SPI
-            // bridge leave it out; the role is fixed once realized, so a
-            // later change only sets the hidden state, which assistive
-            // technology reads but GTK still lists.
+            // On the root: the whole widget (a surface's content too). GTK's
+            // AT-SPI bridge leaves it out of its parent's children and sends
+            // a children-changed removal (an addition when it clears). It
+            // can change either way at any time.
             let root = entry.native.root();
             root.update_state(&[gtk4::accessible::State::Hidden(*hidden)]);
-            if !*hidden && root.accessible_role() == gtk4::AccessibleRole::None {
-                aluminium_core::unhandled!(
-                    "gtk",
-                    "AccessibilityHidden(false) after creation",
-                    hidden
-                );
+            if !entry.state.a11y_hidden_watched {
+                // Mapping the widget clears the state: set again then.
+                entry.state.a11y_hidden_watched = true;
+                root.connect_map(|root| {
+                    // GTK marks a widget not hidden as it maps it, after
+                    // this handler: set the app's value again once it has.
+                    let weak = root.downgrade();
+                    gtk4::glib::idle_add_local_full(gtk4::glib::Priority::HIGH, move || {
+                        if let Some(root) = weak.upgrade() {
+                            // SAFETY: the key only ever holds a `bool`.
+                            let hidden =
+                                unsafe { root.data::<bool>(HIDDEN_KEY).map(|p| *p.as_ref()) };
+                            if hidden == Some(true) && root.is_mapped() {
+                                root.update_state(&[gtk4::accessible::State::Hidden(true)]);
+                            }
+                        }
+                        gtk4::glib::ControlFlow::Break
+                    });
+                });
             }
+            // SAFETY: as above.
+            unsafe { root.set_data(HIDDEN_KEY, *hidden) };
             entry.state.a11y_hidden = *hidden;
         }
         Prop::AccessibilityIdentifier(identifier) => {
@@ -144,6 +157,9 @@ pub(super) fn apply(entry: &mut WidgetEntry, prop: &Prop) -> bool {
     }
     true
 }
+
+/// Object data holding a widget's `AccessibilityHidden`.
+const HIDDEN_KEY: &str = "alu-a11y-hidden";
 
 /// Reading GTK's accessibility tree back from AT-SPI, for the test driver.
 pub(crate) mod atspi {
@@ -340,7 +356,11 @@ pub(crate) mod atspi {
         let bus = Bus::connect()?;
         let app = find_application(&bus)?;
         let top_levels = bus.children(&app)?;
-        let windows: Vec<(WindowId, String, super::super::canvas::Canvas)> = {
+        // Everything the walk needs from the backend's state, copied out
+        // first: the D-Bus calls below run the main loop (GTK answers them
+        // from it), and a timer or input handled meanwhile must find the
+        // state free.
+        let windows: Vec<(WindowId, String, Vec<Item>)> = {
             let state = shared.state.borrow();
             let mut windows: Vec<_> = state
                 .windows
@@ -349,7 +369,7 @@ pub(crate) mod atspi {
                     (
                         *id,
                         w.window.title().map(|t| t.to_string()).unwrap_or_default(),
-                        w.root.clone(),
+                        items(&state, &w.root),
                     )
                 })
                 .collect();
@@ -358,7 +378,7 @@ pub(crate) mod atspi {
         };
         let mut used = Vec::new();
         let mut out = String::new();
-        for (id, title, root) in windows {
+        for (id, title, items) in windows {
             // Windows are matched by their accessible name, the title.
             let node = top_levels
                 .iter()
@@ -375,10 +395,72 @@ pub(crate) mod atspi {
                 .into_iter()
                 .next()
                 .ok_or_else(|| format!("window {title:?} has no content in AT-SPI"))?;
-            let state = shared.state.borrow();
-            walk(&bus, &state, &canvas_node, &root, 1, &mut out)?;
+            walk(&bus, &canvas_node, &items, 1, &mut out)?;
         }
         Ok(out)
+    }
+
+    /// Which AT-SPI node under a widget's own is the control.
+    #[derive(Clone, Copy)]
+    enum Control {
+        /// The widget's node itself.
+        Own,
+        /// Its first child (a switch or slider in its centring wrapper).
+        FirstChild,
+        /// The text box inside (a text view in its scrolled window).
+        TextBox,
+    }
+
+    /// One presented widget, copied out of the backend's state.
+    struct Item {
+        id: WidgetId,
+        kind: WidgetKind,
+        control: Control,
+        has_label: bool,
+        has_help: bool,
+        /// The test identifier, when the native widget carries it.
+        identifier: Option<String>,
+        /// A scroll's or surface's content.
+        content: Option<Vec<Item>>,
+    }
+
+    /// The widgets of `canvas` assistive technology should be shown, in
+    /// order: visible, and not `AccessibilityHidden`. The walk checks that
+    /// GTK lists exactly these.
+    fn items(state: &State, canvas: &super::super::canvas::Canvas) -> Vec<Item> {
+        canvas
+            .children()
+            .iter()
+            .filter(|child| child.is_visible())
+            .filter_map(|child| state.roots.get(child).copied())
+            .filter(|id| state.widgets.get(id).is_some_and(|e| !e.state.a11y_hidden))
+            .filter_map(|id| {
+                let entry = state.widgets.get(&id)?;
+                let control = match &entry.native {
+                    Native::Switch { .. } | Native::Scale { .. } => Control::FirstChild,
+                    Native::TextArea { .. } => Control::TextBox,
+                    _ => Control::Own,
+                };
+                let widget_name = super::node(&entry.native).widget_name().to_string();
+                let identifier = (entry.state.a11y_identifier.as_deref()
+                    == Some(widget_name.as_str()))
+                .then_some(widget_name);
+                let content = match &entry.native {
+                    Native::Scroll { content, .. } => Some(items(state, content)),
+                    Native::Surface { canvas, .. } => Some(items(state, canvas)),
+                    _ => None,
+                };
+                Some(Item {
+                    id,
+                    kind: entry.kind,
+                    control,
+                    has_label: entry.state.a11y_label.is_some(),
+                    has_help: entry.state.a11y_help.is_some(),
+                    identifier,
+                    content,
+                })
+            })
+            .collect()
     }
 
     /// This process's application object on the accessibility bus.
@@ -409,59 +491,247 @@ pub(crate) mod atspi {
         Err("this process has no application in the AT-SPI registry".into())
     }
 
-    /// Print the core widgets under `canvas`, pairing each presented native
-    /// child with the AT-SPI child at the same position.
+    /// The AT-SPI node of widget `id` (the node assistive technology sees
+    /// as the control), found the way [`dump`] pairs widgets and nodes.
+    fn locate(bus: &Bus, shared: &Shared, id: WidgetId) -> Result<Node, String> {
+        let app = find_application(bus)?;
+        let top_levels = bus.children(&app)?;
+        let windows: Vec<(String, Vec<Item>)> = {
+            let state = shared.state.borrow();
+            state
+                .windows
+                .values()
+                .map(|w| {
+                    (
+                        w.window.title().map(|t| t.to_string()).unwrap_or_default(),
+                        items(&state, &w.root),
+                    )
+                })
+                .collect()
+        };
+        fn search(
+            bus: &Bus,
+            canvas_node: &Node,
+            items: &[Item],
+            id: WidgetId,
+        ) -> Result<Option<Node>, String> {
+            let nodes = bus.children(canvas_node)?;
+            for (item, node) in items.iter().zip(nodes) {
+                if item.id == id {
+                    return Ok(Some(
+                        match item.control {
+                            Control::FirstChild => bus.children(&node)?.into_iter().next(),
+                            Control::TextBox => bus.find(&node, "text box")?,
+                            Control::Own => Some(node),
+                        }
+                        .ok_or_else(|| format!("{id}: control not in AT-SPI"))?,
+                    ));
+                }
+                let inner = match (&item.content, item.kind) {
+                    (Some(content), WidgetKind::Scroll) => match bus.find(&node, "group")? {
+                        Some(content_node) => search(bus, &content_node, content, id)?,
+                        None => None,
+                    },
+                    (Some(content), _) => search(bus, &node, content, id)?,
+                    (None, _) => None,
+                };
+                if inner.is_some() {
+                    return Ok(inner);
+                }
+            }
+            Ok(None)
+        }
+        for (title, items) in windows {
+            let Some(window) = top_levels
+                .iter()
+                .find(|node| bus.string_property(node, "Name") == title)
+            else {
+                continue;
+            };
+            let Some(canvas_node) = bus.children(window)?.into_iter().next() else {
+                continue;
+            };
+            if let Some(node) = search(bus, &canvas_node, &items, id)? {
+                return Ok(node);
+            }
+        }
+        Err(format!("{id} is not in the AT-SPI tree"))
+    }
+
+    /// The object path of widget `id`'s node on the accessibility bus.
+    pub(crate) fn node_path(shared: &Shared, id: WidgetId) -> Result<String, String> {
+        let bus = Bus::connect()?;
+        Ok(locate(&bus, shared, id)?.path)
+    }
+
+    /// Records the objects GTK announces to assistive technology as added
+    /// to or removed from its tree (the AT-SPI cache's `AddAccessible` and
+    /// `RemoveAccessible`, and children-changed events), as `("add" |
+    /// "remove", object path)`.
+    pub(crate) struct Recorder {
+        /// Unsubscribes when dropped.
+        _subscription: gio::SignalSubscription,
+        events: std::rc::Rc<std::cell::RefCell<Vec<(String, String)>>>,
+    }
+
+    impl Recorder {
+        /// Register for the events with the AT-SPI registry (GTK sends them
+        /// only while someone listens) and start recording.
+        pub(crate) fn start() -> Result<Self, String> {
+            let bus = Bus::connect()?;
+            let registry = Node {
+                bus: "org.a11y.atspi.Registry".into(),
+                path: "/org/a11y/atspi/registry".into(),
+            };
+            const REGISTRY: &str = "org.a11y.atspi.Registry";
+            const EVENT: &str = "object:children-changed";
+            let empty: Vec<String> = Vec::new();
+            bus.call(
+                &registry,
+                REGISTRY,
+                "RegisterEvent",
+                Some(&(EVENT, empty, "").to_variant()),
+            )
+            .or_else(|_| {
+                bus.call(
+                    &registry,
+                    REGISTRY,
+                    "RegisterEvent",
+                    Some(&(EVENT,).to_variant()),
+                )
+            })?;
+            let events = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+            let sink = events.clone();
+            let subscription = bus.conn.subscribe_to_signal(
+                None,
+                None,
+                None,
+                None,
+                None,
+                gio::DBusSignalFlags::NONE,
+                move |signal| {
+                    let args = signal.parameters;
+                    // An object reference is `(bus name, object path)`.
+                    let path_of = |reference: &glib::Variant| {
+                        (reference.n_children() >= 2)
+                            .then(|| reference.child_value(1).str().map(str::to_owned))
+                            .flatten()
+                    };
+                    let event = match (signal.interface_name, signal.signal_name) {
+                        // `(item)`, the item's first field its reference.
+                        ("org.a11y.atspi.Cache", "AddAccessible") if args.n_children() == 1 => {
+                            let item = args.child_value(0);
+                            (item.n_children() > 0)
+                                .then(|| path_of(&item.child_value(0)))
+                                .flatten()
+                                .map(|path| ("add".to_owned(), path))
+                        }
+                        ("org.a11y.atspi.Cache", "RemoveAccessible") if args.n_children() == 1 => {
+                            path_of(&args.child_value(0)).map(|path| ("remove".to_owned(), path))
+                        }
+                        // `(detail, index, 0, <child reference>, properties)`.
+                        ("org.a11y.atspi.Event.Object", "ChildrenChanged")
+                            if args.n_children() >= 4 =>
+                        {
+                            let detail: String = args.child_value(0).get().unwrap_or_default();
+                            let child = args.child_value(3);
+                            let child = child.as_variant().unwrap_or(child);
+                            path_of(&child).map(|path| (detail, path))
+                        }
+                        _ => None,
+                    };
+                    let Some((detail, path)) = event else {
+                        return;
+                    };
+                    sink.borrow_mut().push((detail, path));
+                },
+            );
+            Ok(Recorder {
+                _subscription: subscription,
+                events,
+            })
+        }
+
+        /// The events recorded so far.
+        pub(crate) fn events(&self) -> Vec<(String, String)> {
+            self.events.borrow().clone()
+        }
+    }
+
+    /// The names of the actions AT-SPI offers on widget `id`.
+    pub(crate) fn actions(shared: &Shared, id: WidgetId) -> Result<Vec<String>, String> {
+        const ACTION: &str = "org.a11y.atspi.Action";
+        let bus = Bus::connect()?;
+        let node = locate(&bus, shared, id)?;
+        let count = bus
+            .property(&node, ACTION, "NActions")
+            .and_then(|v| v.get::<i32>())
+            .unwrap_or(0);
+        (0..count)
+            .map(|i| {
+                bus.call(&node, ACTION, "GetName", Some(&(i,).to_variant()))
+                    .map(|v| v.child_value(0).get::<String>().unwrap_or_default())
+            })
+            .collect()
+    }
+
+    /// Ask AT-SPI to perform action `index` on widget `id`, as assistive
+    /// technology does. AT-SPI's answer: whether it was performed.
+    pub(crate) fn do_action(shared: &Shared, id: WidgetId, index: i32) -> Result<bool, String> {
+        let bus = Bus::connect()?;
+        let node = locate(&bus, shared, id)?;
+        let reply = bus.call(
+            &node,
+            "org.a11y.atspi.Action",
+            "DoAction",
+            Some(&(index,).to_variant()),
+        )?;
+        Ok(reply.child_value(0).get::<bool>().unwrap_or(false))
+    }
+
+    /// Print `items`, pairing each with the AT-SPI child of `canvas_node` at
+    /// the same position.
     fn walk(
         bus: &Bus,
-        state: &State,
         canvas_node: &Node,
-        canvas: &super::super::canvas::Canvas,
+        items: &[Item],
         depth: usize,
         out: &mut String,
     ) -> Result<(), String> {
-        let presented: Vec<WidgetId> = canvas
-            .children()
-            .iter()
-            .filter(|child| child.is_visible())
-            .filter_map(|child| state.roots.get(child).copied())
-            .filter(|id| state.widgets.get(id).is_some_and(|e| !e.state.a11y_hidden))
-            .collect();
         let nodes = bus.children(canvas_node)?;
-        if nodes.len() != presented.len() {
+        if nodes.len() != items.len() {
             let seen: Vec<String> = nodes
                 .iter()
                 .map(|n| format!("{} {:?}", bus.role_name(n), bus.string_property(n, "Name")))
                 .collect();
+            let presented: Vec<WidgetId> = items.iter().map(|item| item.id).collect();
             return Err(format!(
                 "AT-SPI has {} children under {} ({seen:?}), but {} widgets are presented: \
                  {presented:?}",
                 nodes.len(),
                 canvas_node.path,
-                presented.len()
+                items.len()
             ));
         }
-        for (id, node) in presented.into_iter().zip(nodes) {
-            let entry = &state.widgets[&id];
+        for (item, node) in items.iter().zip(nodes) {
+            let id = item.id;
             // The node assistive technology sees as the control.
-            let control = match &entry.native {
-                Native::Switch { .. } | Native::Scale { .. } => bus
+            let control = match item.control {
+                Control::FirstChild => bus
                     .children(&node)?
                     .into_iter()
                     .next()
                     .ok_or_else(|| format!("{id}: wrapper without its control in AT-SPI"))?,
-                Native::TextArea { .. } => bus
+                Control::TextBox => bus
                     .find(&node, "text box")?
                     .ok_or_else(|| format!("{id}: text area without a text box in AT-SPI"))?,
-                _ => node.clone(),
+                Control::Own => node.clone(),
             };
             let states = bus.states(&control);
             let role_name = bus.role_name(&control);
             let role =
-                role_for(entry.kind, &role_name, bus.role(&control), states).ok_or_else(|| {
-                    format!(
-                        "{id} {:?}: unexpected AT-SPI role {role_name:?}",
-                        entry.kind
-                    )
+                role_for(item.kind, &role_name, bus.role(&control), states).ok_or_else(|| {
+                    format!("{id} {:?}: unexpected AT-SPI role {role_name:?}", item.kind)
                 })?;
             let _ = write!(out, "{}{role}", "  ".repeat(depth));
             let mut name = bus.string_property(&control, "Name");
@@ -469,19 +739,16 @@ pub(crate) mod atspi {
             // displayed item and a button-role surface after the text inside
             // it. The contract computes no such names (headless leaves them
             // unnamed), so they are not part of the comparison.
-            if entry.state.a11y_label.is_none()
-                && matches!(entry.kind, WidgetKind::Select | WidgetKind::Surface)
-            {
+            if !item.has_label && matches!(item.kind, WidgetKind::Select | WidgetKind::Surface) {
                 name.clear();
             }
             if !name.is_empty() {
                 let _ = write!(out, " {name:?}");
             }
-            let widget_name = super::node(&entry.native).widget_name();
-            if entry.state.a11y_identifier.as_deref() == Some(widget_name.as_str()) {
-                let _ = write!(out, " id={widget_name:?}");
+            if let Some(identifier) = &item.identifier {
+                let _ = write!(out, " id={identifier:?}");
             }
-            match entry.kind {
+            match item.kind {
                 WidgetKind::TextInput | WidgetKind::TextArea => {
                     let _ = write!(out, " value={:?}", bus.text(&control).unwrap_or_default());
                 }
@@ -519,7 +786,7 @@ pub(crate) mod atspi {
                 }
                 _ => {}
             }
-            if matches!(entry.kind, WidgetKind::TextInput | WidgetKind::SecureInput) {
+            if matches!(item.kind, WidgetKind::TextInput | WidgetKind::SecureInput) {
                 if let Some(placeholder) = bus.attribute(&control, "placeholder-text") {
                     if !placeholder.is_empty() {
                         let _ = write!(out, " placeholder={placeholder:?}");
@@ -528,7 +795,7 @@ pub(crate) mod atspi {
             }
             // GTK describes a widget by its tooltip when the app gives no
             // help; the contract's `help` is `AccessibilityHelp` only.
-            let help = if entry.state.a11y_help.is_some() {
+            let help = if item.has_help {
                 bus.string_property(&control, "Description")
             } else {
                 String::new()
@@ -539,24 +806,22 @@ pub(crate) mod atspi {
             if !has(states, SENSITIVE) {
                 let _ = write!(out, " disabled");
             }
-            if entry.kind == WidgetKind::Surface && has(states, FOCUSABLE) {
+            if item.kind == WidgetKind::Surface && has(states, FOCUSABLE) {
                 let _ = write!(out, " focusable");
             }
             if has(states, FOCUSED) {
                 let _ = write!(out, " focused");
             }
             out.push('\n');
-            match &entry.native {
-                Native::Scroll { content, .. } => {
+            match (&item.content, item.kind) {
+                (Some(content), WidgetKind::Scroll) => {
                     let content_node = bus
                         .find(&node, "group")?
                         .ok_or_else(|| format!("{id}: scroll content not in AT-SPI"))?;
-                    walk(bus, state, &content_node, content, depth + 1, out)?;
+                    walk(bus, &content_node, content, depth + 1, out)?;
                 }
-                Native::Surface { canvas, .. } => {
-                    walk(bus, state, &node, canvas, depth + 1, out)?;
-                }
-                _ => {}
+                (Some(content), _) => walk(bus, &node, content, depth + 1, out)?,
+                (None, _) => {}
             }
         }
         Ok(())

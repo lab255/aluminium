@@ -67,6 +67,46 @@ mod hidpi {
         let native = driver.native_widget(label).unwrap();
         assert_eq!(native.scale_factor(), 2);
     }
+
+    /// A 10.5-point extent is 21 device pixels at scale 2: GTK's whole-point
+    /// allocation must cover all of them, so the last device pixel of the
+    /// frame still hits the widget.
+    pub fn the_last_device_pixel_of_a_fractional_frame_hits() {
+        let mut driver = GtkTestDriver::new(
+            App::new().window(
+                Window::new("Fraction", || {
+                    Column::new()
+                        .padding(10.0)
+                        .child(Surface::new().on_click(|| {}).width(10.5).height(21.0))
+                        .into()
+                })
+                .size(120.0, 80.0),
+            ),
+        )
+        .expect("GTK driver");
+        driver.pump(Duration::from_millis(400));
+        let window = WindowId(1);
+        assert_eq!(driver.scale(window), Some(2.0));
+        let id = driver
+            .widgets()
+            .into_iter()
+            .find(|(_, k)| *k == WidgetKind::Surface)
+            .unwrap()
+            .0;
+        let frame = driver.frame(id).unwrap();
+        assert_eq!(frame.width, 10.5);
+        let allocation = driver.allocation(id).unwrap();
+        assert_eq!((allocation.width, allocation.height), (11.0, 21.0));
+        assert!(
+            driver.allocation_mismatches().is_empty(),
+            "{:#?}",
+            driver.allocation_mismatches()
+        );
+        // The centre of the frame's last device-pixel column.
+        let x = (frame.x + 10.25) as f64;
+        let y = (frame.y + 3.0) as f64;
+        assert_eq!(driver.pick(window, x, y), Some(id));
+    }
 }
 
 fn main() {
@@ -74,10 +114,16 @@ fn main() {
     {
         // Before GTK opens the display.
         std::env::set_var("GDK_SCALE", "2");
-        std::process::exit(harness::run(&[(
-            "scale_two_is_reported_and_laid_out_in_points",
-            hidpi::scale_two_is_reported_and_laid_out_in_points,
-        )]));
+        std::process::exit(harness::run(&[
+            (
+                "scale_two_is_reported_and_laid_out_in_points",
+                hidpi::scale_two_is_reported_and_laid_out_in_points,
+            ),
+            (
+                "the_last_device_pixel_of_a_fractional_frame_hits",
+                hidpi::the_last_device_pixel_of_a_fractional_frame_hits,
+            ),
+        ]));
     }
     #[cfg(not(target_os = "linux"))]
     println!("native GTK tests run on Linux only");

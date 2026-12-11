@@ -376,6 +376,7 @@ fn check(text: &str, size: f32, radio: bool) -> gtk4::CheckButton {
 fn drop_down(css: &AppCss, text: &str, size: f32) -> gtk4::DropDown {
     let model = gtk4::StringList::new(&[text]);
     let drop_down = gtk4::DropDown::new(Some(model), gtk4::Expression::NONE);
+    drop_down.add_css_class("alu-select");
     let font = font(size);
     let class = font.css_class();
     css.ensure_class(&class, || font.css_declarations());

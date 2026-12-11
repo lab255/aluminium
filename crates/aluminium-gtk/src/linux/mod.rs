@@ -182,6 +182,8 @@ pub(crate) struct WidgetEntry {
 pub(crate) struct WidgetState {
     hidden: bool,
     a11y_hidden: bool,
+    /// Whether the root re-applies `a11y_hidden` when it is mapped.
+    pub(crate) a11y_hidden_watched: bool,
     a11y_label: Option<String>,
     a11y_help: Option<String>,
     a11y_role: Option<AccessibilityRole>,

@@ -419,6 +419,9 @@ fn apply_enabled(entry: &WidgetEntry, enabled: bool) {
             view.set_editable(enabled);
             view.set_can_focus(enabled);
             view.set_cursor_visible(enabled);
+            // The view stays sensitive, so GTK would still report it
+            // enabled to assistive technology.
+            view.update_state(&[gtk4::accessible::State::Disabled(!enabled)]);
         }
         _ => {}
     }
@@ -482,10 +485,10 @@ fn update_label_layout(entry: &WidgetEntry) {
         Some(Truncation::None) => EllipsizeMode::None,
         Some(Truncation::Middle) => EllipsizeMode::Middle,
         Some(_) => EllipsizeMode::End,
-        // A wrapping label with a line limit cuts its last line (GTK only
-        // honours `lines` while ellipsizing). Otherwise the contract's
-        // default, `Truncation::None`: text that does not fit is clipped.
-        None if state.wrap && state.line_limit > 0 => EllipsizeMode::End,
+        // The contract's default, `Truncation::None`: text that does not
+        // fit is clipped. GTK only honours `lines` while ellipsizing, so
+        // the canvas clips a line-limited label after its last line
+        // (`canvas::paint_height`).
         None => EllipsizeMode::None,
     };
     label.set_ellipsize(ellipsize);
@@ -531,8 +534,18 @@ fn set_clickable(shared: &Rc<Shared>, id: WidgetId, entry: &mut WidgetEntry, on:
             });
             canvas.add_controller(gesture.clone());
             *click = Some(gesture);
+            // The same click for assistive technology (AT-SPI `DoAction`).
+            let weak = Rc::downgrade(shared);
+            canvas.set_press_handler(Some(Rc::new(move || {
+                if let Some(shared) = weak.upgrade() {
+                    dispatch(&shared, Event::Clicked { id });
+                }
+            })));
         }
-        (false, Some(existing)) => canvas.remove_controller(&existing),
+        (false, Some(existing)) => {
+            canvas.remove_controller(&existing);
+            canvas.set_press_handler(None);
+        }
         (false, None) => {}
     }
 }

@@ -36,6 +36,8 @@ const SETTLE: Duration = Duration::from_millis(50);
 /// display (an X11 server such as Xvfb, or Wayland).
 pub struct GtkTestDriver {
     shared: Rc<Shared>,
+    /// Records AT-SPI children-changed events, once started.
+    a11y_recorder: Option<a11y::atspi::Recorder>,
 }
 
 impl GtkTestDriver {
@@ -65,7 +67,10 @@ impl GtkTestDriver {
         );
         shared.event_log.replace(Some(Vec::new()));
         shared.boot();
-        Ok(GtkTestDriver { shared })
+        Ok(GtkTestDriver {
+            shared,
+            a11y_recorder: None,
+        })
     }
 
     /// The core this driver feeds.
@@ -249,11 +254,48 @@ impl GtkTestDriver {
     }
 
     /// The accessibility tree of every open window as assistive technology
-    /// reads it, over AT-SPI, in the form of
-    /// [`HeadlessUi::a11y_tree`](aluminium_core::headless::HeadlessUi::a11y_tree).
+    /// reads it, over AT-SPI, normalized to the form of
+    /// [`HeadlessUi::a11y_tree`](aluminium_core::headless::HeadlessUi::a11y_tree)
+    /// (GTK's role names mapped to the protocol's, and names GTK computes
+    /// where the contract computes none left out).
     /// Needs a D-Bus session bus with the AT-SPI bus (`at-spi2-core`).
     pub fn a11y_tree(&self) -> Result<String, String> {
         a11y::atspi::dump(&self.shared)
+    }
+
+    /// The object path of `id`'s node on the accessibility bus.
+    pub fn a11y_node_path(&self, id: WidgetId) -> Result<String, String> {
+        a11y::atspi::node_path(&self.shared, id)
+    }
+
+    /// Start recording the objects GTK announces to assistive technology
+    /// over AT-SPI as added to or removed from its tree (including for
+    /// `AccessibilityHidden`). Replaces any earlier recording.
+    pub fn a11y_record_tree_changes(&mut self) -> Result<(), String> {
+        self.a11y_recorder = None;
+        self.a11y_recorder = Some(a11y::atspi::Recorder::start()?);
+        Ok(())
+    }
+
+    /// The announcements recorded so far, as `("add" | "remove", object
+    /// path)`. Pump first to receive them.
+    pub fn a11y_tree_changes(&self) -> Vec<(String, String)> {
+        self.a11y_recorder
+            .as_ref()
+            .map(|r| r.events())
+            .unwrap_or_default()
+    }
+
+    /// The names of the actions AT-SPI offers on `id`.
+    pub fn a11y_actions(&self, id: WidgetId) -> Result<Vec<String>, String> {
+        a11y::atspi::actions(&self.shared, id)
+    }
+
+    /// Perform AT-SPI action `index` on `id` over the accessibility bus, as
+    /// a screen reader does; whether AT-SPI says it was performed. Pump
+    /// afterwards to see the events it caused.
+    pub fn a11y_do_action(&mut self, id: WidgetId, index: i32) -> Result<bool, String> {
+        a11y::atspi::do_action(&self.shared, id, index)
     }
 
     /// The control metrics this backend gave the core, per kind and
@@ -296,6 +338,40 @@ impl GtkTestDriver {
         )
     }
 
+    /// The backing scale the backend last reported to the core for
+    /// `window` (`WindowScaleChanged`); 1 before any report, and for an
+    /// unknown window.
+    pub fn window_scale(&self, window: WindowId) -> f32 {
+        self.shared
+            .state
+            .borrow()
+            .windows
+            .get(&window)
+            .map_or(1.0, |entry| entry.scale)
+    }
+
+    /// Whether progress bar `id` is indeterminate: its native bar is
+    /// pulsing. `None` for anything else.
+    pub fn indeterminate(&self, id: WidgetId) -> Option<bool> {
+        let state = self.shared.state.borrow();
+        match &state.widgets.get(&id)?.native {
+            Native::Progress { pulse, .. } => Some(pulse.is_some()),
+            _ => None,
+        }
+    }
+
+    /// Activate `window` as a window manager does when the user switches
+    /// to it: the X server moves its input focus there (X11 only) and GTK
+    /// sees FocusOut and FocusIn. Pump afterwards.
+    pub fn activate_window(&mut self, window: WindowId) {
+        let gtk_window = self.window(window).expect("an open window");
+        let display = WidgetExt::display(&gtk_window);
+        let pointer = xtest::Pointer::open(&display.name()).expect("an X display");
+        let surface = gtk_window.surface().expect("a mapped window");
+        let xid = xtest::xid(&surface).expect("an X11 surface");
+        pointer.activate(xid);
+    }
+
     /// Script the next file panel: it completes with the first of `paths`
     /// (the protocol reports one), or is cancelled for `None`. Each call
     /// arms one response, used in order. Once a response has been armed,
@@ -326,13 +402,14 @@ impl GtkTestDriver {
         Some(self.label(id)?.is_selectable())
     }
 
-    /// The label's line limit as GTK applies it (0: no limit; GTK limits
-    /// lines only while ellipsizing); `None` for other kinds.
+    /// The label's line limit as GTK applies it (0: no limit): GTK's
+    /// `lines`, which it enforces while ellipsizing and the canvas
+    /// enforces otherwise; `None` for other kinds.
     pub fn line_limit(&self, id: WidgetId) -> Option<u32> {
-        let label = self.label(id)?;
-        let lines = label.lines();
-        let applied = lines > 0 && label.ellipsize() != pango::EllipsizeMode::None;
-        Some(if applied { lines as u32 } else { 0 })
+        // GTK keeps `lines` while ellipsizing; otherwise the canvas clips a
+        // wrapping label after that many lines (`canvas::paint_height`),
+        // and an unwrapped one is a single line anyway.
+        Some(self.label(id)?.lines().max(0) as u32)
     }
 
     /// The label's truncation, read from its ellipsizing mode; `None` for
@@ -474,7 +551,9 @@ impl BackendTestDriver for GtkTestDriver {
         // produces, report that frame, so snapshots compare with the
         // headless backend's; otherwise the allocation as GTK has it.
         let frame = match (check::allocation(entry), entry.frame) {
-            (Some(allocation), Some(frame)) if check::allocation_matches(frame, allocation) => {
+            (Some(allocation), Some(frame))
+                if check::allocation_matches(frame, allocation, root.scale_factor() as f32) =>
+            {
                 frame
             }
             (Some(allocation), _) => allocation,

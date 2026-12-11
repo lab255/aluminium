@@ -46,6 +46,8 @@ type WarpPointer = unsafe extern "C" fn(
     c_int,
 ) -> c_int;
 type Sync = unsafe extern "C" fn(*mut XDisplay, c_int) -> c_int;
+type SetInputFocus = unsafe extern "C" fn(*mut XDisplay, c_ulong, c_int, c_ulong) -> c_int;
+type RaiseWindow = unsafe extern "C" fn(*mut XDisplay, c_ulong) -> c_int;
 type GetRequest = unsafe extern "C" fn(*mut XDisplay, u8, usize) -> *mut u8;
 type KeysymToKeycode = unsafe extern "C" fn(*mut XDisplay, c_ulong) -> u8;
 type QueryPointer = unsafe extern "C" fn(
@@ -71,6 +73,8 @@ struct Xlib {
     get_request: GetRequest,
     keysym_to_keycode: KeysymToKeycode,
     query_pointer: QueryPointer,
+    set_input_focus: SetInputFocus,
+    raise_window: RaiseWindow,
 }
 
 /// The function `name` in `lib`, as the function pointer type `F`.
@@ -103,6 +107,8 @@ impl Xlib {
                 get_request: symbol(lib, c"_XGetRequest")?,
                 keysym_to_keycode: symbol(lib, c"XKeysymToKeycode")?,
                 query_pointer: symbol(lib, c"XQueryPointer")?,
+                set_input_focus: symbol(lib, c"XSetInputFocus")?,
+                raise_window: symbol(lib, c"XRaiseWindow")?,
             })
         }
     }
@@ -209,6 +215,23 @@ impl Pointer {
         );
     }
 
+    /// Raise X window `window` and give it the input focus, as a window
+    /// manager does when the user activates it: the server sends FocusOut
+    /// to the old focus window and FocusIn to this one.
+    pub(super) fn activate(&self, window: c_ulong) {
+        /// `RevertToParent`.
+        const REVERT_TO_PARENT: c_int = 2;
+        // SAFETY: a valid display; an unknown window only makes the server
+        // send an error, which Xlib reports without aborting the request.
+        unsafe {
+            (self.xlib.raise_window)(self.display, window);
+            // `CurrentTime`: the server's time, never older than its last
+            // focus change.
+            (self.xlib.set_input_focus)(self.display, window, REVERT_TO_PARENT, 0);
+            (self.xlib.sync)(self.display, 0);
+        }
+    }
+
     /// The keycode the server's keymap gives `keysym`, if any.
     pub(super) fn keycode(&self, keysym: u32) -> Option<u8> {
         // SAFETY: a valid display.
@@ -242,6 +265,21 @@ impl Pointer {
             // core button event.
             (self.xlib.sync)(self.display, 0);
         }
+    }
+}
+
+/// The X window of a GTK surface on X11 (`gdk_x11_surface_get_xid`, looked
+/// up in the running process so the backend does not link GDK's X11 API).
+pub(super) fn xid(surface: &gtk4::gdk::Surface) -> Option<c_ulong> {
+    use gtk4::glib::translate::ToGlibPtr;
+    type GetXid = unsafe extern "C" fn(*mut c_void) -> c_ulong;
+    // SAFETY: `RTLD_DEFAULT` (null) searches the loaded libraries; the
+    // symbol has this signature, and `surface` is a live GdkSurface.
+    unsafe {
+        let get: GetXid = symbol(std::ptr::null_mut(), c"gdk_x11_surface_get_xid")?;
+        let ptr: *mut gtk4::gdk::ffi::GdkSurface = surface.to_glib_none().0;
+        let id = get(ptr.cast());
+        (id != 0).then_some(id)
     }
 }
 

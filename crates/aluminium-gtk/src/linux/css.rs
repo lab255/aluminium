@@ -19,6 +19,14 @@ const BASE_RULES: &str = "\
    inside the allocation, so the frame still equals the allocation. */
 label.alu-label { padding: 0 2px; }
 
+/* The core sizes a button or drop-down at its text plus the measured
+   chrome. Themes also give the content a minimum width (Adwaita 16px), so
+   for text narrower than that (empty, x or +) GTK's minimum was above the
+   frame. Without that floor GTK's minimum is exactly text plus chrome.
+   (Keeping the floor needs a minimum width in `ControlMetrics`; see the
+   WS-2 request.) */
+button.alu-button, dropdown.alu-select > button { min-width: 0; }
+
 /* ControlSize. GTK has no control sizes of its own; these shrink or grow
    the theme's controls around their text. The core sizes each control from
    these very rules (`metrics` measures prototypes carrying the classes). */

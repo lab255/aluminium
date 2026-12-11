@@ -12,7 +12,6 @@
 //! ALUMINIUM_SMOKE_MS=1500 ALUMINIUM_GTK_CHECK_FRAMES=1 cargo run -p gallery-rs
 //! ```
 
-use super::canvas::alloc_size;
 use super::{Shared, WidgetEntry};
 use aluminium_core::protocol::{Rect, WidgetId, WidgetKind};
 use aluminium_core::AluError;
@@ -167,31 +166,30 @@ pub(crate) fn allocation(entry: &WidgetEntry) -> Option<Rect> {
     ))
 }
 
-/// The allocation a frame should produce: the exact origin, and the whole
-/// logical pixels of its size ([`alloc_size`]).
-pub(crate) fn expected_allocation(frame: Rect) -> Rect {
-    Rect::new(
-        frame.x,
-        frame.y,
-        alloc_size(frame.width) as f32,
-        alloc_size(frame.height) as f32,
-    )
+/// Whether `allocation` is what `frame` should produce at `scale` device
+/// pixels per point: the exact origin (within a thousandth of a pixel: it
+/// goes through a `f32` transform), and, in each direction, whole logical
+/// pixels that cover every device pixel of the frame without a whole
+/// spare logical pixel. Stated as that property, not with the canvas's
+/// own rounding, so a rounding bug there shows up here.
+pub(crate) fn allocation_matches(frame: Rect, allocation: Rect, scale: f32) -> bool {
+    let covers = |extent: f32, allocated: f32| {
+        let device_pixels = (extent * scale).round();
+        allocated.fract() == 0.0
+            && allocated * scale >= device_pixels - 1e-3
+            && allocated < device_pixels / scale + 1.0 - 1e-3
+    };
+    (frame.x - allocation.x).abs() < 1e-3
+        && (frame.y - allocation.y).abs() < 1e-3
+        && covers(frame.width, allocation.width)
+        && covers(frame.height, allocation.height)
 }
 
-/// Whether `allocation` is what `frame` should produce (origins within a
-/// thousandth of a pixel: they go through a `f32` transform).
-pub(crate) fn allocation_matches(frame: Rect, allocation: Rect) -> bool {
-    let expected = expected_allocation(frame);
-    (expected.x - allocation.x).abs() < 1e-3
-        && (expected.y - allocation.y).abs() < 1e-3
-        && expected.width == allocation.width
-        && expected.height == allocation.height
-}
-
-/// The frame and allocation of a widget that can be checked: it has a
-/// frame and is mapped.
-fn checkable(entry: &WidgetEntry) -> Option<(Rect, Rect)> {
-    Some((entry.frame?, allocation(entry)?))
+/// The frame and allocation of a widget that can be checked (it has a
+/// frame and is mapped), and its scale.
+fn checkable(entry: &WidgetEntry) -> Option<(Rect, Rect, f32)> {
+    let scale = entry.native.root().scale_factor() as f32;
+    Some((entry.frame?, allocation(entry)?, scale))
 }
 
 /// Every mapped widget whose allocation differs from its frame.
@@ -200,8 +198,8 @@ pub(crate) fn mismatches<'a>(
 ) -> Vec<AllocationMismatch> {
     let mut found: Vec<AllocationMismatch> = widgets
         .filter_map(|(id, entry)| {
-            let (frame, allocation) = checkable(entry)?;
-            (!allocation_matches(frame, allocation)).then_some(AllocationMismatch {
+            let (frame, allocation, scale) = checkable(entry)?;
+            (!allocation_matches(frame, allocation, scale)).then_some(AllocationMismatch {
                 id: *id,
                 kind: entry.kind,
                 frame,

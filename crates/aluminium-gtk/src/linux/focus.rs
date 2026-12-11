@@ -24,18 +24,26 @@ use std::rc::Rc;
 /// (focus handlers that keep moving focus).
 const MAX_REPORTS: usize = 64;
 
-/// Follow `window`'s focus widget.
+/// Follow `window`'s focus widget, and whether it is the active window:
+/// the reported focus is the active window's, so switching windows moves
+/// it (a loss in the old window, then a gain in the new one) even though
+/// neither window's own focus widget changes.
 pub(super) fn watch(shared: &Rc<Shared>, window: &gtk4::ApplicationWindow) {
-    let weak = Rc::downgrade(shared);
-    window.connect_focus_widget_notify(move |_| {
-        if let Some(shared) = weak.upgrade() {
-            // Changes made while a batch is applied are reconciled when it
-            // ends.
-            if !shared.suppress.get() {
-                sync(&shared);
+    let on_change = {
+        let weak = Rc::downgrade(shared);
+        move || {
+            if let Some(shared) = weak.upgrade() {
+                // Changes made while a batch is applied are reconciled when
+                // it ends.
+                if !shared.suppress.get() {
+                    sync(&shared);
+                }
             }
         }
-    });
+    };
+    let on_active = on_change.clone();
+    window.connect_focus_widget_notify(move |_| on_change());
+    window.connect_is_active_notify(move |_| on_active());
 }
 
 /// Report focus changes until the reported focus agrees with GTK's.

@@ -179,6 +179,7 @@ pub(super) fn create(
     // role a surface or image is created with comes from its props.
     let role = super::a11y::initial_role(kind, &props);
     let native = build(shared, id, kind, role);
+    super::keys::track_preedit(&native);
     let before_widget = before.and_then(|b| {
         let state = shared.state.borrow();
         let found = state.widgets.get(&b).map(|e| e.native.root());
@@ -186,21 +187,6 @@ pub(super) fn create(
         found
     });
     let root = native.root();
-    if props
-        .iter()
-        .rev()
-        .find_map(|p| match p {
-            Prop::AccessibilityHidden(hidden) => Some(*hidden),
-            _ => None,
-        })
-        .unwrap_or(false)
-    {
-        // GTK's AT-SPI bridge leaves out accessibles with no role, but
-        // still lists ones that are only in the hidden state. The role can
-        // be set until the accessible is realized, so here, before it is
-        // shown.
-        root.set_property("accessible-role", gtk4::AccessibleRole::None);
-    }
     container.put_before(&root, Rect::default(), before_widget.as_ref());
     shared.state.borrow_mut().roots.insert(root, id);
     let mut entry = WidgetEntry {
@@ -240,6 +226,8 @@ pub(super) fn reorder(shared: &Shared, id: WidgetId, before: Option<WidgetId>) {
     entry
         .container
         .reorder(&entry.native.root(), before.as_ref());
+    // The first `Default` button in document order may have changed.
+    shared.defaults_dirty.set(true);
 }
 
 fn build(
@@ -403,6 +391,7 @@ fn build(
             // No expression: `GtkDropDown` renders `GtkStringList` items
             // directly.
             let drop_down = gtk4::DropDown::new(Some(model.clone()), gtk4::Expression::NONE);
+            drop_down.add_css_class("alu-select");
             let weak = Rc::downgrade(shared);
             // `notify::selected` also fires for programmatic `set_selected`
             // and model splices, but those happen under `suppress`, so only

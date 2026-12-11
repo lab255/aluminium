@@ -37,11 +37,13 @@
 //!   with `FocusChanged` (loss before gain). GTK's own initial focus is
 //!   taken back: a window opens with nothing focused unless the app asks.
 //! * **Keyboard.** A capture-phase key controller on each window runs the
-//!   contract's dispatch: the focused control's own keys, then key
-//!   equivalents, then Return and Escape for the `Default` and `Cancel`
-//!   buttons. A focusable surface reports `KeyDown`.
-//! * **Accessibility.** Labels, help, identifiers (the widget name), roles
-//!   and hidden state go to GTK's accessible objects, so AT-SPI sees them.
+//!   contract's dispatch: the input method's keys while it composes, the
+//!   focused control's own keys, then key equivalents, then Return and
+//!   Escape for the `Default` and `Cancel` buttons (Return commits a typed
+//!   number first). A focusable surface reports `KeyDown`.
+//! * **Accessibility.** Labels, help, identifiers (the widget name), roles,
+//!   values and hidden state go to GTK's accessible objects, so AT-SPI sees
+//!   them; a clickable surface offers a press action.
 //! * **Styles.** `ButtonStyle`, the `Default` role and `ControlSize` are CSS
 //!   classes (`suggested-action`, `flat`, `alu-size-small`, ...); tooltips,
 //!   truncation, line limits and selectable labels map to GTK directly.
