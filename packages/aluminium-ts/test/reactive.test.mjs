@@ -727,4 +727,60 @@ test('a computed that briefly refers to itself recovers when the condition clear
   assert.deepEqual(seen, [1, 'cycle', 1, 5]);
 });
 
+/** Best-of-three wall time of `fn(n)`, in milliseconds. */
+function timed(fn, n) {
+  let best = Infinity;
+  for (let i = 0; i < 3; i++) {
+    const start = performance.now();
+    fn(n);
+    best = Math.min(best, performance.now() - start);
+  }
+  return best;
+}
+
+test('owner-first flushing stays roughly linear in nesting depth', () => {
+  // `n` nested scopes, each holding an effect that reads `s`: one write
+  // queues all `n` effects, each `i` owners deep. Walking every effect's
+  // ancestor chain made this quadratic.
+  const scenario = (n) => {
+    const s = signal(0);
+    const root = createScope();
+    let scope = root;
+    let runs = 0;
+    for (let i = 0; i < n; i++) {
+      scope = scope.run(() => {
+        effect(() => {
+          s.get();
+          runs++;
+        });
+        return createScope();
+      });
+    }
+    for (let k = 1; k <= 5; k++) s.set(k);
+    assert.equal(runs, n * 6);
+    root.dispose();
+  };
+  scenario(500); // warm up the JIT
+  const small = timed(scenario, 1000);
+  const large = timed(scenario, 4000);
+  // Linear predicts 4x; quadratic predicts 16x. Generous bound for noisy
+  // CI machines, with a floor so tiny timings cannot fail it.
+  if (process.env.ALU_TIMINGS) console.log(`    1k: ${small.toFixed(1)}ms, 4k: ${large.toFixed(1)}ms`);
+  assert.ok(large < Math.max(small * 9, 25), `1k: ${small.toFixed(1)}ms, 4k: ${large.toFixed(1)}ms`);
+});
+
+test('effects still run in creation order within one depth', () => {
+  const s = signal(0);
+  const order = [];
+  for (const name of ['a', 'b', 'c']) {
+    effect(() => {
+      s.get();
+      order.push(name);
+    });
+  }
+  order.length = 0;
+  s.set(1);
+  assert.deepEqual(order, ['a', 'b', 'c']);
+});
+
 await run();

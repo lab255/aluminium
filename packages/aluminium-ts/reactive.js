@@ -31,8 +31,49 @@ let currentOwner = null;
 let currentObserver = null;
 let batchDepth = 0;
 let flushing = false;
-/** Effects waiting to run, in the order they were reached. */
+/**
+ * Effects waiting to run: a binary min-heap ordered by owner depth, then by
+ * queue order. Popping the shallowest first means an owner always runs
+ * before any pending descendant, however late it was queued, so a re-run
+ * owner disposes its stale children before they could run.
+ */
 let queue = [];
+let queueSeq = 0;
+
+function before(a, b) {
+  return a._depth !== b._depth ? a._depth < b._depth : a._queueSeq < b._queueSeq;
+}
+
+function enqueue(node) {
+  node._queueSeq = queueSeq++;
+  let i = queue.push(node) - 1;
+  while (i > 0) {
+    const parent = (i - 1) >> 1;
+    if (!before(queue[i], queue[parent])) break;
+    [queue[i], queue[parent]] = [queue[parent], queue[i]];
+    i = parent;
+  }
+}
+
+function dequeue() {
+  const top = queue[0];
+  const last = queue.pop();
+  if (queue.length > 0) {
+    queue[0] = last;
+    let i = 0;
+    for (;;) {
+      const l = 2 * i + 1;
+      const r = l + 1;
+      let m = i;
+      if (l < queue.length && before(queue[l], queue[m])) m = l;
+      if (r < queue.length && before(queue[r], queue[m])) m = r;
+      if (m === i) break;
+      [queue[i], queue[m]] = [queue[m], queue[i]];
+      i = m;
+    }
+  }
+  return top;
+}
 
 const defaultEquals = Object.is;
 const neverEquals = () => false;
@@ -53,11 +94,14 @@ function equalsOption(options) {
 class Owner {
   constructor(parent) {
     this._parent = null;
+    /** Distance from the root owner; owners always run before deeper nodes. */
+    this._depth = 0;
     this._owned = null;
     this._cleanups = null;
     this._disposed = false;
     if (parent && !parent._disposed) {
       this._parent = parent;
+      this._depth = parent._depth + 1;
       (parent._owned || (parent._owned = [])).push(this);
     }
   }
@@ -202,7 +246,7 @@ function mark(node, state) {
   node._state = state;
   if (!wasClean) return;
   if (node._effect) {
-    queue.push(node);
+    enqueue(node);
   } else {
     for (const observer of node._observers) mark(observer, CHECK);
   }
@@ -245,6 +289,7 @@ class Computation extends Owner {
     super(currentOwner);
     this._fn = fn;
     this._effect = effect;
+    this._queueSeq = 0;
     this._value = undefined;
     /** True once `_value` holds a successful result, so `equals` may compare. */
     this._hasValue = false;
@@ -351,13 +396,22 @@ function run(node) {
  * outermost first. An owner re-run disposes the children of its previous
  * run, so a child queued by the same write is skipped instead of re-running
  * against data its owner is about to remove (a `Show` hiding a row whose
- * data was just deleted). This makes the result independent of the order
- * in which writes reached the queue.
+ * data was just deleted). Together with the depth-ordered queue this makes
+ * the result independent of the order in which writes reached the queue.
+ *
+ * Queued effect owners are shallower, so the heap has already run them;
+ * only lazy computed owners can still be stale here. The walk therefore
+ * stops at the first owner that is not a stale computation, which keeps it
+ * O(1) for ordinary trees instead of O(depth) per effect.
  */
 function runTop(node) {
   const chain = [node];
-  for (let owner = node._parent; owner; owner = owner._parent) {
-    if (owner instanceof Computation && owner._state !== CLEAN) chain.push(owner);
+  for (
+    let owner = node._parent;
+    owner instanceof Computation && owner._state !== CLEAN;
+    owner = owner._parent
+  ) {
+    chain.push(owner);
   }
   for (let i = chain.length - 1; i >= 0; i--) {
     const current = chain[i];
@@ -373,29 +427,26 @@ function flush() {
   let error;
   try {
     while (queue.length > 0) {
-      const pending = queue;
-      queue = [];
-      for (let i = 0; i < pending.length; i++) {
-        const node = pending[i];
-        if (node._disposed || node._state === CLEAN) continue;
-        if (++runs > MAX_FLUSH_RUNS) {
-          // Leave nothing stuck in a queued state, or it could never be
-          // queued again.
-          for (const stuck of pending.slice(i).concat(queue)) stuck._state = CLEAN;
-          queue = [];
-          throw new Error(
-            `aluminium: effects did not settle after ${MAX_FLUSH_RUNS} runs — ` +
-              'an effect probably writes a signal it also reads',
-          );
-        }
-        try {
-          runTop(node);
-        } catch (e) {
-          // One failing effect must not starve the rest of the queue.
-          if (!failed) {
-            failed = true;
-            error = e;
-          }
+      const node = dequeue();
+      if (node._disposed || node._state === CLEAN) continue;
+      if (++runs > MAX_FLUSH_RUNS) {
+        // Leave nothing stuck in a queued state, or it could never be
+        // queued again.
+        node._state = CLEAN;
+        for (const stuck of queue) stuck._state = CLEAN;
+        queue = [];
+        throw new Error(
+          `aluminium: effects did not settle after ${MAX_FLUSH_RUNS} runs — ` +
+            'an effect probably writes a signal it also reads',
+        );
+      }
+      try {
+        runTop(node);
+      } catch (e) {
+        // One failing effect must not starve the rest of the queue.
+        if (!failed) {
+          failed = true;
+          error = e;
         }
       }
     }
