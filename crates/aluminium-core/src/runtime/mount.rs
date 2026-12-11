@@ -5,7 +5,7 @@ use super::props::set_prop;
 use super::reconcile::{keyed_reconcile, reconcile_children};
 use super::{CoreInner, HostRole, LKey, LNode};
 use crate::layout::{self, MeasureCtx};
-use crate::protocol::{Mutation, NativeParent, Prop, WidgetId, WidgetKind};
+use crate::protocol::{FontFamily, Mutation, NativeParent, Prop, WidgetId, WidgetKind};
 use crate::reactive::{create_scope, dispose_scope, effect, run_in_scope};
 use crate::style::Style;
 use crate::view::{Element, ElementKind, KeyedDriver, View, ViewNode};
@@ -211,6 +211,10 @@ fn mount_element(rc: &Rc<RefCell<CoreInner>>, el: Element, parent: LKey) {
                     .unwrap_or_default();
                 let mut text_style = style.text_style();
                 text_style.bold |= reserve_bold;
+                if !inner.measurer.supports_family(text_style.family) {
+                    // The backend keeps its default font (see set_prop).
+                    text_style.family = FontFamily::System;
+                }
                 let ctx = MeasureCtx {
                     kind: wkind,
                     text,

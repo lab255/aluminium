@@ -294,6 +294,15 @@ Overlay-scroller platforms (macOS, GTK, iOS) keep the default; Win32 returns
 `SM_CXVSCROLL` converted to logical points. The core reserves that gutter
 during layout, so backends must NOT shrink content frames themselves.
 
+`TextMeasurer::supports_family` (default `true`) says whether the backend
+renders a `FontFamily`. A backend that skips the setter for some families,
+as AppKit does for families it does not know, must return `false` for them.
+The core then keeps measuring with the family still on screen: the
+previous one, or the system font if the widget was created with an
+unsupported family. Layout and rendering therefore stay in step. The prop
+is still sent, so the backend can report it. Backends that ignore families
+altogether keep the default.
+
 ## Threading
 
 Everything — `init`, `handle_event`, mutation application, measurement — on

@@ -59,8 +59,13 @@ pub(super) fn set_prop(rc: &Rc<RefCell<CoreInner>>, id: WidgetId, prop: Prop) {
         }
     }
 
-    // Keep the measurement context in sync for size-affecting props.
-    if affects_measure(&prop) {
+    // Keep the measurement context in sync for size-affecting props. A
+    // family the backend does not render leaves the native font, and so the
+    // measured one, unchanged; the prop is still sent so the backend can
+    // report it.
+    let unsupported_family =
+        matches!(prop, Prop::FontFamily(f) if !inner.measurer.supports_family(f));
+    if affects_measure(&prop) && !unsupported_family {
         let taffy_node = inner.nodes[key].taffy;
         if let Some(ctx) = inner.taffy.get_node_context_mut(taffy_node) {
             match &prop {

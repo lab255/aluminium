@@ -460,3 +460,124 @@ fn text_min_lines_clamps_measured_height() {
     let label = ui.only(WidgetKind::Label);
     assert_eq!(ui.widget(label).frame.height, 57.0);
 }
+
+#[test]
+fn unsupported_font_family_keeps_measuring_the_family_on_screen() {
+    use aluminium_core::{FontFamily, Prop, Size, TextMeasurer, TextStyle};
+
+    // Mono is twice as wide as System, and this backend does not render
+    // MonoDigits, as AppKit does not render a family added after it.
+    struct Stub;
+    impl TextMeasurer for Stub {
+        fn measure(&self, text: &str, style: &TextStyle, _: Option<f32>) -> Size {
+            let per_char = if style.family == FontFamily::Mono {
+                20.0
+            } else {
+                10.0
+            };
+            Size {
+                width: per_char * text.len() as f32,
+                height: 16.0,
+            }
+        }
+        fn supports_family(&self, family: FontFamily) -> bool {
+            family != FontFamily::MonoDigits
+        }
+    }
+
+    let family = signal(FontFamily::Mono);
+    let next = signal(Vec::<FontFamily>::new());
+    let core = UiCore::new(App::new().window(Window::new("fonts", move || {
+        Column::new()
+            .child(Row::new().child(Dyn::new(move || {
+                Text::new("abcd").font_family(family.get()).into()
+            })))
+            .child(Button::new("next").on_click(move || {
+                let mut queue = next.get_untracked();
+                family.set(queue.remove(0));
+                next.set(queue);
+            }))
+            .into()
+    })));
+    core.set_measurer(Stub);
+    let init = core.init();
+    let label = init
+        .iter()
+        .find_map(|m| match m {
+            Mutation::Create { id, props, .. } if props.contains(&Prop::Text("abcd".into())) => {
+                Some(*id)
+            }
+            _ => None,
+        })
+        .expect("label created");
+    let button = find_button(&init, "next");
+    let width_in = |batch: &[Mutation]| {
+        batch.iter().rev().find_map(|m| match m {
+            Mutation::SetFrame { id, frame, .. } if *id == label => Some(frame.width),
+            _ => None,
+        })
+    };
+    // Labels add a 4pt inset to the measured text.
+    assert_eq!(width_in(&init), Some(84.0), "Mono measures at 20pt a char");
+
+    // Switching to an unsupported family: the prop still reaches the backend
+    // (which reports and ignores it), but the label keeps its Mono width
+    // because Mono is what stays on screen.
+    next.set(vec![FontFamily::MonoDigits, FontFamily::System]);
+    let batch = core.handle_event(Event::Clicked { id: button });
+    assert!(batch.iter().any(|m| matches!(
+        m,
+        Mutation::SetProp { id, prop: Prop::FontFamily(FontFamily::MonoDigits), .. } if *id == label
+    )));
+    assert!(
+        !batch.iter().any(|m| matches!(m, Mutation::Create { .. })),
+        "the label is updated in place"
+    );
+    assert_eq!(
+        width_in(&batch),
+        None,
+        "no relayout: the measured font is unchanged"
+    );
+
+    // A supported family is measured again.
+    let batch = core.handle_event(Event::Clicked { id: button });
+    assert_eq!(width_in(&batch), Some(44.0));
+}
+
+#[test]
+fn unsupported_font_family_at_creation_measures_the_default_font() {
+    use aluminium_core::{FontFamily, Size, TextMeasurer, TextStyle};
+
+    struct Stub;
+    impl TextMeasurer for Stub {
+        fn measure(&self, text: &str, style: &TextStyle, _: Option<f32>) -> Size {
+            let per_char = if style.family == FontFamily::System {
+                10.0
+            } else {
+                20.0
+            };
+            Size {
+                width: per_char * text.len() as f32,
+                height: 16.0,
+            }
+        }
+        fn supports_family(&self, family: FontFamily) -> bool {
+            family != FontFamily::MonoDigits
+        }
+    }
+
+    let core = UiCore::new(App::new().window(Window::new("fonts", || {
+        Row::new()
+            .child(Text::new("abcd").font_family(FontFamily::MonoDigits))
+            .into()
+    })));
+    core.set_measurer(Stub);
+    let init = core.init();
+    let width = init.iter().find_map(|m| match m {
+        Mutation::SetFrame { frame, .. } if frame.height == 16.0 => Some(frame.width),
+        _ => None,
+    });
+    // The backend creates the label with its default (system) font and skips
+    // the unsupported family, so the core measures the system font.
+    assert_eq!(width, Some(44.0), "4 system chars plus the 4pt inset");
+}

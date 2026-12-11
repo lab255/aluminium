@@ -670,6 +670,17 @@ pub trait TextMeasurer {
     fn scrollbar_inset(&self) -> f32 {
         0.0
     }
+
+    /// Whether the backend renders `family` (the default says yes). For a
+    /// family it does not support, the backend leaves the native font as it
+    /// is, so the core keeps measuring with the previous family (the system
+    /// font at creation) and layout matches what is drawn. Backends that
+    /// ignore families entirely can keep the default: they render and
+    /// measure every family the same way.
+    fn supports_family(&self, family: FontFamily) -> bool {
+        let _ = family;
+        true
+    }
 }
 
 /// Character-metrics approximation used by the headless backend and as a

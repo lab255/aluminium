@@ -1831,8 +1831,7 @@ fn apply_prop(entry: &mut WidgetEntry, prop: Prop) {
         Prop::FontFamily(family) => {
             // An unknown family keeps the current font rather than
             // falling back to the system font.
-            use aluminium_core::FontFamily as F;
-            if !matches!(family, F::System | F::Mono | F::MonoDigits) {
+            if !crate::measure::supports_family(family) {
                 aluminium_core::unhandled!("appkit", "FontFamily", &family);
                 return;
             }
