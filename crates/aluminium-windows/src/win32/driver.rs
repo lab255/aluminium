@@ -8,11 +8,13 @@
 //! through the controls (`BM_CLICK`, `EM_REPLACESEL`, posted key messages),
 //! so the events they raise take the same path a user's would.
 
+use std::collections::HashMap;
 use std::time::{Duration, Instant};
 
 use aluminium_core::inspect::{BackendTestDriver, NativeAction, WidgetSnapshot};
 use aluminium_core::protocol::{
-    Appearance, Event, NativeParent, Rect, TextMeasurer, WidgetId, WidgetKind,
+    Appearance, Event, Key, Modifiers, NativeParent, Rect, TextMeasurer, WidgetId, WidgetKind,
+    WindowId,
 };
 use aluminium_core::{AluError, App, UiCore};
 
@@ -30,15 +32,17 @@ use windows::Win32::UI::Controls::{
     WM_MOUSELEAVE,
 };
 use windows::Win32::UI::Input::KeyboardAndMouse::{
-    GetActiveWindow, GetFocus, IsWindowEnabled, SetActiveWindow, SetFocus, VIRTUAL_KEY, VK_DOWN,
-    VK_RETURN, VK_UP,
+    GetActiveWindow, GetFocus, GetKeyboardState, IsWindowEnabled, SetActiveWindow, SetFocus,
+    SetKeyboardState, VkKeyScanW, VIRTUAL_KEY, VK_CONTROL, VK_DOWN, VK_LCONTROL, VK_LMENU,
+    VK_LSHIFT, VK_LWIN, VK_MENU, VK_RETURN, VK_SHIFT, VK_UP,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     GetAncestor, GetClientRect, GetParent, GetWindowRect, IsWindowVisible,
     MsgWaitForMultipleObjects, PeekMessageW, PostMessageW, PostQuitMessage, SendMessageW,
     SetCursorPos, SetForegroundWindow, BM_CLICK, BM_GETCHECK, CBN_SELCHANGE, CB_GETCURSEL,
-    CB_SETCURSEL, GA_ROOT, MSG, PM_REMOVE, QS_ALLINPUT, WM_COMMAND, WM_HSCROLL, WM_KEYDOWN,
-    WM_KEYUP, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEMOVE, WM_QUIT, WM_SETTINGCHANGE,
+    CB_SETCURSEL, GA_ROOT, MSG, PM_REMOVE, QS_ALLINPUT, WM_COMMAND, WM_DPICHANGED, WM_HSCROLL,
+    WM_IME_ENDCOMPOSITION, WM_IME_STARTCOMPOSITION, WM_KEYDOWN, WM_KEYUP, WM_LBUTTONDOWN,
+    WM_LBUTTONUP, WM_MOUSEMOVE, WM_QUIT, WM_SETTINGCHANGE, WM_SYSKEYDOWN, WM_SYSKEYUP,
 };
 
 /// How long the queue must stay empty for [`BackendTestDriver::pump`] to
@@ -58,6 +62,9 @@ const IDLE: Duration = Duration::from_millis(25);
 /// on one thread.
 pub struct Win32TestDriver {
     session: Session,
+    /// Each composing input's text before its composition began, for
+    /// [`Win32TestDriver::cancel_composition`].
+    composition_base: HashMap<WidgetId, String>,
 }
 
 impl Win32TestDriver {
@@ -82,7 +89,12 @@ impl Win32TestDriver {
 
     fn start(core: UiCore, platform_measurer: bool) -> Result<Self, AluError> {
         let session = Session::start(core, platform_measurer, true)?;
-        let driver = Win32TestDriver { session };
+        // Dialogs open from the message loop, which has not run yet.
+        session.shared.hold_dialogs.set(true);
+        let driver = Win32TestDriver {
+            session,
+            composition_base: HashMap::new(),
+        };
         // Best effort: keyboard focus behaves as for a user when the window
         // is in the foreground.
         if let Some(hwnd) = driver.first_window() {
@@ -180,10 +192,10 @@ impl Win32TestDriver {
     /// `HeadlessUi::a11y_tree`, for comparison with it. The tree, its
     /// order and almost every field come from UI Automation's control
     /// view; see the backend's `uia` module for the exceptions.
-    pub fn a11y_tree(&self) -> Result<String, AluError> {
+    pub fn a11y_tree(&self) -> Result<String, String> {
         let value_of = |id: WidgetId| self.snapshot(id).and_then(|s| s.value);
         super::uia::dump(&self.session.shared, &value_of)
-            .map_err(|e| AluError::Backend(format!("UI Automation dump failed: {e}")))
+            .map_err(|e| format!("UI Automation dump failed: {e}"))
     }
 
     /// Stand in for the system's light/dark app mode (`None` reads the
@@ -227,6 +239,11 @@ impl Win32TestDriver {
         path: Option<std::path::PathBuf>,
         timeout: Duration,
     ) -> std::thread::JoinHandle<bool> {
+        let shared = &self.session.shared;
+        shared.dialog_answers.set(shared.dialog_answers.get() + 1);
+        if !shared.pending_dialogs.borrow().is_empty() {
+            super::dialogs::post(shared);
+        }
         super::dialogs::answer_dialog(title, path, timeout)
     }
 
@@ -641,4 +658,282 @@ impl BackendTestDriver for Win32TestDriver {
             (other, _) => aluminium_core::unhandled!("win32 driver", "NativeAction", &other),
         }
     }
+}
+
+/// How long a hook pumps to deliver what it posted.
+const HOOK_SETTLE: Duration = Duration::from_millis(100);
+
+/// The conformance suite's driver hooks (`aluminium_testkit::native::hooks`).
+/// Each sends its input through the message queue the way Windows
+/// delivers the real thing, and returns once it has been delivered.
+impl Win32TestDriver {
+    /// The top-level window of `window`, while it is open.
+    pub fn window_hwnd(&self, window: WindowId) -> Option<HWND> {
+        self.session
+            .shared
+            .state
+            .borrow()
+            .windows
+            .get(&window.0)
+            .map(|w| w.hwnd)
+    }
+
+    /// Press `key` with `modifiers` held, in `window`: the key goes to the
+    /// focused control if the window holds the focus, else to the window.
+    /// The modifiers are set in this thread's key state for the press (as
+    /// the keyboard leaves them) and restored afterwards; `TranslateMessage`
+    /// produces the characters, as for a real key.
+    pub fn key_press(
+        &mut self,
+        window: WindowId,
+        key: Key,
+        modifiers: Modifiers,
+    ) -> Result<(), String> {
+        let top = self
+            .window_hwnd(window)
+            .ok_or_else(|| format!("no window {}", window.0))?;
+        let vk = virtual_key(key).ok_or_else(|| format!("{key:?} has no virtual key"))?;
+        // SAFETY: plain focus queries.
+        let target = unsafe {
+            let focus = GetFocus();
+            if !focus.0.is_null() && GetAncestor(focus, GA_ROOT) == top {
+                focus
+            } else {
+                top
+            }
+        };
+        let mut keys = [0u8; 256];
+        // SAFETY: the buffer is the documented 256 bytes.
+        unsafe { GetKeyboardState(&mut keys) }.map_err(|e| e.to_string())?;
+        let saved = keys;
+        for (flag, vks) in [
+            (Modifiers::SHIFT, [VK_SHIFT, VK_LSHIFT]),
+            (Modifiers::CONTROL, [VK_CONTROL, VK_LCONTROL]),
+            (Modifiers::ALT, [VK_MENU, VK_LMENU]),
+            (Modifiers::META, [VK_LWIN, VK_LWIN]),
+        ] {
+            if modifiers.contains(flag) {
+                for vk in vks {
+                    keys[vk.0 as usize] = 0x80;
+                }
+            }
+        }
+        let alt = modifiers.contains(Modifiers::ALT);
+        let (down, up, context) = if alt {
+            (WM_SYSKEYDOWN, WM_SYSKEYUP, 1 << 29)
+        } else {
+            (WM_KEYDOWN, WM_KEYUP, 0)
+        };
+        // SAFETY: the key state buffer is 256 bytes; posting to a live
+        // window of this thread.
+        unsafe {
+            SetKeyboardState(&keys).map_err(|e| e.to_string())?;
+            let _ = PostMessageW(
+                Some(target),
+                down,
+                WPARAM(vk.0 as usize),
+                LPARAM(1 | context),
+            );
+            let _ = PostMessageW(
+                Some(target),
+                up,
+                WPARAM(vk.0 as usize),
+                LPARAM((0xC000_0001u32 as isize) | context),
+            );
+        }
+        self.pump(HOOK_SETTLE);
+        // SAFETY: as above.
+        unsafe {
+            let _ = SetKeyboardState(&saved);
+        }
+        Ok(())
+    }
+
+    /// Set the input method's provisional text in `id`: the composition
+    /// starts (`WM_IME_STARTCOMPOSITION`) if it has not, then the edit's
+    /// text becomes `text` while composing.
+    pub fn compose_text(&mut self, id: WidgetId, text: &str) -> Result<(), String> {
+        let hwnd = self.text_hwnd(id)?;
+        if !self.composing(id) {
+            self.composition_base.insert(id, get_window_text(hwnd));
+            // SAFETY: posting to a live control of this thread.
+            unsafe {
+                let _ = PostMessageW(Some(hwnd), WM_IME_STARTCOMPOSITION, WPARAM(0), LPARAM(0));
+            }
+            self.pump(HOOK_SETTLE);
+        }
+        self.type_into(hwnd, &edit_text(self.kind(id), text));
+        self.pump(HOOK_SETTLE);
+        Ok(())
+    }
+
+    /// The input method commits `text`: the result string replaces the
+    /// provisional text, then the composition ends
+    /// (`WM_IME_ENDCOMPOSITION`).
+    pub fn commit_composition(&mut self, id: WidgetId, text: &str) -> Result<(), String> {
+        self.end_composition(id, Some(text))
+    }
+
+    /// The user cancels the composition: the provisional text goes and the
+    /// text from before the composition is back, then the composition
+    /// ends.
+    pub fn cancel_composition(&mut self, id: WidgetId) -> Result<(), String> {
+        self.end_composition(id, None)
+    }
+
+    /// Move `window` to a display with backing scale `scale`: the
+    /// `WM_DPICHANGED` Windows sends, with the window's rectangle scaled
+    /// as the suggested one.
+    pub fn simulate_scale(&mut self, window: WindowId, scale: f32) -> Result<(), String> {
+        let hwnd = self
+            .window_hwnd(window)
+            .ok_or_else(|| format!("no window {}", window.0))?;
+        if !(scale.is_finite() && scale > 0.0) {
+            return Err(format!("invalid scale {scale}"));
+        }
+        let dpi = (scale * 96.0).round() as usize;
+        let old = {
+            let st = self.session.shared.state.borrow();
+            st.windows.get(&window.0).map_or(96, |w| w.dpi).max(1)
+        };
+        let rect = screen_rect(hwnd).ok_or("GetWindowRect failed")?;
+        let grow = |v: i32| (v as f32 * dpi as f32 / old as f32).round() as i32;
+        let suggested = RECT {
+            left: rect.left,
+            top: rect.top,
+            right: rect.left + grow(rect.right - rect.left),
+            bottom: rect.top + grow(rect.bottom - rect.top),
+        };
+        // SAFETY: lParam points at the suggested rectangle, which outlives
+        // the synchronous send (the system sends it too).
+        unsafe {
+            SendMessageW(
+                hwnd,
+                WM_DPICHANGED,
+                Some(WPARAM(dpi << 16 | dpi)),
+                Some(LPARAM(&suggested as *const RECT as isize)),
+            );
+        }
+        self.pump(HOOK_SETTLE);
+        Ok(())
+    }
+
+    /// [`Win32TestDriver::set_system_appearance`], delivered.
+    pub fn simulate_system_appearance(
+        &mut self,
+        appearance: Option<Appearance>,
+    ) -> Result<(), String> {
+        self.set_system_appearance(appearance);
+        self.pump(HOOK_SETTLE);
+        Ok(())
+    }
+
+    /// Dismiss every file dialog the app has asked for, as the user
+    /// pressing Cancel would: each opens (dialogs wait for an answer in a
+    /// driver session) and a helper thread presses its Cancel button.
+    pub fn cancel_file_dialogs(&mut self) -> Result<(), String> {
+        let titles = super::dialogs::pending_titles(&self.session.shared);
+        for title in titles {
+            let helper = self.answer_file_dialog(&title, None, Duration::from_secs(20));
+            let deadline = Instant::now() + Duration::from_secs(25);
+            while !helper.is_finished() && Instant::now() < deadline {
+                self.pump(HOOK_SETTLE);
+            }
+            let answered = helper.is_finished() && helper.join().unwrap_or(false);
+            if !answered {
+                return Err(format!("the file dialog {title:?} never appeared"));
+            }
+        }
+        self.pump(HOOK_SETTLE);
+        Ok(())
+    }
+
+    fn kind(&self, id: WidgetId) -> Option<WidgetKind> {
+        let st = self.session.shared.state.borrow();
+        st.widgets.get(&id.0).map(|w| w.kind)
+    }
+
+    fn composing(&self, id: WidgetId) -> bool {
+        let st = self.session.shared.state.borrow();
+        st.widgets.get(&id.0).is_some_and(|w| w.composing)
+    }
+
+    /// The EDIT of a text widget, refusing what a user could not type into.
+    fn text_hwnd(&self, id: WidgetId) -> Result<HWND, String> {
+        match self.kind(id) {
+            Some(WidgetKind::TextInput | WidgetKind::SecureInput | WidgetKind::TextArea) => {}
+            Some(other) => return Err(format!("{id} is a {other:?}, not a text input")),
+            None => return Err(format!("no widget {id}")),
+        }
+        let hwnd = self
+            .hwnd(id)
+            .ok_or_else(|| format!("{id} has no control"))?;
+        // SAFETY: plain query.
+        if !unsafe { IsWindowEnabled(hwnd) }.as_bool() {
+            return Err(format!("{id} is disabled"));
+        }
+        Ok(hwnd)
+    }
+
+    fn end_composition(&mut self, id: WidgetId, committed: Option<&str>) -> Result<(), String> {
+        let hwnd = self.text_hwnd(id)?;
+        if !self.composing(id) {
+            return Err(format!("no composition in progress in {id}"));
+        }
+        let base = self.composition_base.remove(&id).unwrap_or_default();
+        let text = committed.map_or(base, str::to_string);
+        if get_window_text(hwnd) != edit_text(self.kind(id), &text) {
+            self.type_into(hwnd, &edit_text(self.kind(id), &text));
+        }
+        // SAFETY: posting to a live control of this thread.
+        unsafe {
+            let _ = PostMessageW(Some(hwnd), WM_IME_ENDCOMPOSITION, WPARAM(0), LPARAM(0));
+        }
+        self.pump(HOOK_SETTLE);
+        Ok(())
+    }
+}
+
+/// `text` as an EDIT of `kind` holds it (CRLF line breaks in a TextArea).
+fn edit_text(kind: Option<WidgetKind>, text: &str) -> String {
+    if kind == Some(WidgetKind::TextArea) {
+        text.replace("\r\n", "\n").replace('\n', "\r\n")
+    } else {
+        text.to_string()
+    }
+}
+
+/// The virtual key for `key`; characters through the keyboard layout.
+fn virtual_key(key: Key) -> Option<VIRTUAL_KEY> {
+    let vk = match key {
+        Key::Enter => 0x0D,
+        Key::Tab => 0x09,
+        Key::Space => 0x20,
+        Key::Escape => 0x1B,
+        Key::Backspace => 0x08,
+        Key::Delete => 0x2E,
+        Key::ArrowLeft => 0x25,
+        Key::ArrowRight => 0x27,
+        Key::ArrowUp => 0x26,
+        Key::ArrowDown => 0x28,
+        Key::Home => 0x24,
+        Key::End => 0x23,
+        Key::PageUp => 0x21,
+        Key::PageDown => 0x22,
+        Key::F(n @ 1..=24) => 0x70 + u16::from(n) - 1,
+        Key::F(_) => return None,
+        Key::Character(c) if c.is_ascii_alphanumeric() => c.to_ascii_uppercase() as u16,
+        Key::Character(c) => {
+            let mut buf = [0u16; 2];
+            let unit = *c.encode_utf16(&mut buf).first()?;
+            // SAFETY: plain keyboard-layout query.
+            let scan = unsafe { VkKeyScanW(unit) };
+            if scan == -1 {
+                return None;
+            }
+            (scan as u16) & 0xFF
+        }
+        _ => return None,
+    };
+    Some(VIRTUAL_KEY(vk))
 }

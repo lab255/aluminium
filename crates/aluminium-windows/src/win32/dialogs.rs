@@ -81,7 +81,7 @@ pub(super) fn request(
     post(shared);
 }
 
-fn post(shared: &Shared) {
+pub(super) fn post(shared: &Shared) {
     let hwnd = shared.state.borrow().timer_hwnd;
     // SAFETY: posts a private message to this session's live message-only
     // window.
@@ -112,6 +112,13 @@ pub(super) fn show_pending(shared: &Rc<Shared>) {
         return;
     }
     loop {
+        if shared.hold_dialogs.get() {
+            let armed = shared.dialog_answers.get();
+            if armed == 0 {
+                break;
+            }
+            shared.dialog_answers.set(armed - 1);
+        }
         let next = shared.pending_dialogs.borrow_mut().pop_front();
         let Some(dialog) = next else { break };
         if shared.quit.get() {
@@ -223,11 +230,27 @@ fn answer(title: &str, path: Option<&std::path::Path>, timeout: std::time::Durat
     };
     let deadline = std::time::Instant::now() + timeout;
     let title_w = wide(title);
+    // An untitled dialog has the system's (localized) title: match any
+    // dialog of this process instead.
+    let title_arg = if title.is_empty() {
+        PCWSTR::null()
+    } else {
+        PCWSTR(title_w.as_ptr())
+    };
     let dialog = loop {
-        // SAFETY: plain window-manager query with NUL-terminated strings.
-        let found = unsafe { FindWindowW(windows::core::w!("#32770"), PCWSTR(title_w.as_ptr())) };
+        // SAFETY: plain window-manager queries; the strings are
+        // NUL-terminated and outlive the calls.
+        let found = unsafe { FindWindowW(windows::core::w!("#32770"), title_arg) };
         if let Ok(hwnd) = found {
-            if unsafe { IsWindowVisible(hwnd) }.as_bool() {
+            let mut pid = 0u32;
+            // SAFETY: pid is valid for writes.
+            unsafe {
+                windows::Win32::UI::WindowsAndMessaging::GetWindowThreadProcessId(
+                    hwnd,
+                    Some(&mut pid),
+                );
+            }
+            if pid == std::process::id() && unsafe { IsWindowVisible(hwnd) }.as_bool() {
                 break hwnd;
             }
         }
@@ -310,4 +333,14 @@ fn answer(title: &str, path: Option<&std::path::Path>, timeout: std::time::Durat
         let _ = PostMessageW(Some(dialog), WM_COMMAND, WPARAM(IDOK.0 as usize), LPARAM(0));
     }
     true
+}
+
+/// The titles of the dialogs queued but not yet shown, in order.
+pub(super) fn pending_titles(shared: &Shared) -> Vec<String> {
+    shared
+        .pending_dialogs
+        .borrow()
+        .iter()
+        .map(|d| d.options.title.clone())
+        .collect()
 }

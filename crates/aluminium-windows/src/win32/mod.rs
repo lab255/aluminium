@@ -45,6 +45,7 @@ mod focus;
 mod frames;
 mod images;
 mod keyboard;
+mod metrics;
 mod order;
 mod pointer;
 mod procs;
@@ -54,6 +55,8 @@ mod subclass;
 mod tests;
 #[cfg(test)]
 mod tests_appearance;
+#[cfg(test)]
+mod tests_hooks;
 #[cfg(test)]
 mod tests_interaction;
 mod text;
@@ -70,6 +73,7 @@ use std::rc::Rc;
 
 use aluminium_core::protocol::{Capabilities, Event, WindowId};
 use aluminium_core::{AluError, DefaultMetrics, PlatformMetrics, UiCore};
+use metrics::Win32Metrics;
 
 use crate::skipped::SkippedWidgets;
 use comctl::VisualStyles;
@@ -204,13 +208,21 @@ impl Session {
         let face = message_font_face();
         // SAFETY: plain query.
         let measure_dpi = Rc::new(Cell::new(unsafe { GetDpiForSystem() }.max(1)));
-        if platform_measurer {
-            core.set_measurer(Win32Measurer::new(face, measure_dpi.clone())?);
-        }
-        core.set_capabilities(capabilities());
         // The body font the core measures unsized text with; widgets start
-        // with it so measured and drawn text agree.
-        let body_size = DefaultMetrics.body_font().size;
+        // with it so measured and drawn text agree. With the platform
+        // measurer the metrics come from the system font and real controls;
+        // a driver with its own measurer keeps the core's defaults so its
+        // frames match `HeadlessUi`.
+        let body_size = if platform_measurer {
+            core.set_measurer(Win32Measurer::new(face, measure_dpi.clone())?);
+            let metrics = Win32Metrics::measure(hinstance, &face, measure_dpi.get());
+            let body = metrics.body_font().size;
+            core.set_metrics(metrics);
+            body
+        } else {
+            DefaultMetrics.body_font().size
+        };
+        core.set_capabilities(capabilities());
 
         let shared = Rc::new(Shared {
             core: core.clone(),
@@ -248,6 +260,8 @@ impl Session {
             acc_props: RefCell::new(None),
             system_override: Cell::new(None),
             pending_dialogs: RefCell::new(VecDeque::new()),
+            hold_dialogs: Cell::new(false),
+            dialog_answers: Cell::new(0),
         });
         let session = Session { shared, styles };
 

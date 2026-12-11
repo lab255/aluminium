@@ -53,7 +53,7 @@ fn focus_events(events: &[Event]) -> Vec<(WidgetId, bool)> {
         .collect()
 }
 
-fn button_named(driver: &Win32TestDriver, name: &str) -> WidgetId {
+pub(super) fn button_named(driver: &Win32TestDriver, name: &str) -> WidgetId {
     driver
         .widgets()
         .into_iter()
@@ -374,7 +374,7 @@ fn tooltip_text_reads_back_and_follows_the_prop() {
 
 // ---- keyboard dispatch -----------------------------------------------------
 
-fn keyboard_form() -> App {
+pub(super) fn keyboard_form() -> App {
     window(|| {
         let log = signal(Vec::<String>::new());
         let push = move |s: &'static str| move || log.update(|l| l.push(s.to_string()));
@@ -430,7 +430,7 @@ fn press_with_control_on(driver: &mut Win32TestDriver, hwnd: HWND, key: u8) {
     }
 }
 
-fn log_text(driver: &Win32TestDriver) -> String {
+pub(super) fn log_text(driver: &Win32TestDriver) -> String {
     let label = nth(driver, WidgetKind::Label, 0);
     driver.snapshot(label).unwrap().text.unwrap_or_default()
 }
@@ -779,7 +779,7 @@ fn the_gallery_ui_automation_tree_equals_the_headless_a11y_tree() {
 // ---- file dialogs ----------------------------------------------------------
 
 /// An app with buttons that open and save files, showing each result.
-fn dialog_app() -> App {
+pub(super) fn dialog_app() -> App {
     window(|| {
         let result = signal(String::from("none"));
         Column::new()
@@ -802,7 +802,7 @@ fn dialog_app() -> App {
     })
 }
 
-fn completed_paths(events: &[Event]) -> Vec<Option<std::path::PathBuf>> {
+pub(super) fn completed_paths(events: &[Event]) -> Vec<Option<std::path::PathBuf>> {
     events
         .iter()
         .filter_map(|e| match e {
@@ -868,4 +868,112 @@ fn a_save_dialog_returns_the_path_typed_and_cancel_returns_none() {
     assert_eq!(completed_paths(&driver.take_events()), vec![None]);
     assert!(driver.take_error().is_none());
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+// ---------------------------------------------------------------------------
+// Platform metrics
+// ---------------------------------------------------------------------------
+
+/// `BCM_GETIDEALSIZE` of a live button-class control, in pixels.
+fn ideal_size(hwnd: HWND) -> (i32, i32) {
+    let mut size = windows::Win32::Foundation::SIZE::default();
+    // SAFETY: size is valid for writes; hwnd is a live button.
+    let ok = unsafe {
+        SendMessageW(
+            hwnd,
+            windows::Win32::UI::Controls::BCM_GETIDEALSIZE,
+            None,
+            Some(LPARAM(&mut size as *mut _ as isize)),
+        )
+    };
+    assert_ne!(ok.0, 0, "BCM_GETIDEALSIZE failed");
+    (size.cx, size.cy)
+}
+
+#[test]
+fn controls_get_the_size_windows_measures_for_them() {
+    let _serial = serial();
+    let driver = start(window(|| {
+        Column::new()
+            .child(Row::new().child(Button::new("Save changes")))
+            .child(Row::new().child(Checkbox::new("Remember this choice")))
+            .child(Row::new().child(Select::new(["Small", "Medium", "Largest option"])))
+            .into()
+    }));
+    let dpi = {
+        let hwnd = driver.hwnd(nth(&driver, WidgetKind::Button, 0)).unwrap();
+        // SAFETY: plain query on a live window.
+        unsafe { windows::Win32::UI::HiDpi::GetDpiForWindow(hwnd) }
+    };
+    let px = |pt: f32| (pt * dpi as f32 / 96.0).round() as i32;
+
+    for kind in [WidgetKind::Button, WidgetKind::Checkbox] {
+        let id = nth(&driver, kind, 0);
+        let (w, h) = ideal_size(driver.hwnd(id).unwrap());
+        let frame = driver.snapshot(id).unwrap().frame;
+        // The frame is the control's own ideal size (a pixel of rounding
+        // each way), not the core's AppKit-derived default chrome.
+        assert!(
+            (px(frame.width) - w).abs() <= 1 && (px(frame.height) - h).abs() <= 1,
+            "{kind:?} frame {frame:?} at {dpi} DPI, ideal {w}x{h}px"
+        );
+    }
+
+    // A drop-down list fixes its own closed height; the frame matches it,
+    // so the backend never has to stretch the selection field.
+    let select = nth(&driver, WidgetKind::Select, 0);
+    let rect = screen_rect(driver.hwnd(select).unwrap());
+    let frame = driver.snapshot(select).unwrap().frame;
+    assert!(
+        (px(frame.height) - (rect.bottom - rect.top)).abs() <= 1,
+        "select frame {frame:?}, native {}px",
+        rect.bottom - rect.top
+    );
+}
+
+#[test]
+fn the_body_font_is_the_system_message_font() {
+    let _serial = serial();
+    let driver = start(window(|| Column::new().child(Button::new("Body")).into()));
+    let hwnd = driver.hwnd(nth(&driver, WidgetKind::Button, 0)).unwrap();
+    // SAFETY: plain queries on a live window; the LOGFONT is valid for
+    // writes of its own size.
+    let (dpi, font_height) = unsafe {
+        let dpi = windows::Win32::UI::HiDpi::GetDpiForWindow(hwnd);
+        let font = SendMessageW(
+            hwnd,
+            windows::Win32::UI::WindowsAndMessaging::WM_GETFONT,
+            None,
+            None,
+        );
+        let mut lf = windows::Win32::Graphics::Gdi::LOGFONTW::default();
+        let n = windows::Win32::Graphics::Gdi::GetObjectW(
+            windows::Win32::Graphics::Gdi::HGDIOBJ(font.0 as *mut _),
+            std::mem::size_of_val(&lf) as i32,
+            Some(&mut lf as *mut _ as *mut std::ffi::c_void),
+        );
+        assert!(n > 0, "the button has no font");
+        (dpi, lf.lfHeight.abs())
+    };
+    let mut ncm = windows::Win32::UI::WindowsAndMessaging::NONCLIENTMETRICSW {
+        cbSize: std::mem::size_of::<windows::Win32::UI::WindowsAndMessaging::NONCLIENTMETRICSW>()
+            as u32,
+        ..Default::default()
+    };
+    // SAFETY: ncm.cbSize is set; ncm is valid for writes.
+    unsafe {
+        windows::Win32::UI::HiDpi::SystemParametersInfoForDpi(
+            windows::Win32::UI::WindowsAndMessaging::SPI_GETNONCLIENTMETRICS.0,
+            ncm.cbSize,
+            Some(&mut ncm as *mut _ as *mut std::ffi::c_void),
+            0,
+            dpi,
+        )
+    }
+    .expect("SPI_GETNONCLIENTMETRICS");
+    assert_eq!(
+        font_height,
+        ncm.lfMessageFont.lfHeight.abs(),
+        "controls draw in the message font's size at {dpi} DPI"
+    );
 }
