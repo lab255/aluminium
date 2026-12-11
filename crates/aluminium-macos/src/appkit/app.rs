@@ -1,0 +1,438 @@
+//! The backend entry point and the controller that applies mutation batches.
+
+use std::cell::RefCell;
+use std::collections::HashMap;
+use std::rc::Rc;
+
+use aluminium_core::protocol::{
+    Event, FileDialogKind, FileDialogOptions, Mutation, WidgetId, WindowId,
+};
+use aluminium_core::{AluError, Backend, UiCore};
+
+use objc2::rc::Retained;
+use objc2::runtime::ProtocolObject;
+use objc2::{sel, MainThreadMarker, Message};
+use objc2_app_kit::{
+    NSApplication, NSApplicationActivationPolicy, NSEvent, NSEventModifierFlags, NSEventType,
+};
+use objc2_foundation::{NSPoint, NSSize, NSString, NSTimer};
+
+use super::delegate::AluDelegate;
+use super::menu::install_main_menu;
+use super::widget::{apply_prop, NativeWidget, WidgetEntry};
+use super::window::{apply_window_appearance, WindowEntry};
+use super::{ns_rect, violation};
+use crate::measure::MacTextMeasurer;
+
+/// The macOS (AppKit) backend.
+///
+/// Owns nothing until [`Backend::run`] is called; `run` takes over the main
+/// thread, builds the UI through the core's mutation protocol, and drives
+/// `NSApplication`'s event loop until the core emits [`Mutation::Quit`].
+pub struct MacosBackend {
+    _private: (),
+}
+
+impl MacosBackend {
+    /// Create the backend. Must later be `run` from the process main thread.
+    pub fn new() -> Self {
+        Self { _private: () }
+    }
+}
+
+impl Default for MacosBackend {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl Backend for MacosBackend {
+    fn run(self, core: UiCore) -> Result<(), AluError> {
+        let Some(mtm) = MainThreadMarker::new() else {
+            return Err(AluError::Backend(
+                "the AppKit backend must run on the main thread".into(),
+            ));
+        };
+
+        let app = NSApplication::sharedApplication(mtm);
+        app.setActivationPolicy(NSApplicationActivationPolicy::Regular);
+
+        core.set_measurer(MacTextMeasurer::new());
+
+        let shared = Rc::new(Shared {
+            core,
+            state: RefCell::new(State {
+                mtm,
+                delegate: None,
+                windows: HashMap::new(),
+                window_by_ptr: HashMap::new(),
+                widgets: HashMap::new(),
+                widget_by_ptr: HashMap::new(),
+                pending_show: Vec::new(),
+                applying: false,
+                quit: false,
+                stopped: false,
+                timers: HashMap::new(),
+                timer_by_ptr: HashMap::new(),
+                appearances: HashMap::new(),
+                pending_appearances: HashMap::new(),
+                pending_file_dialogs: Vec::new(),
+            }),
+        });
+        let delegate = AluDelegate::new(mtm, Rc::downgrade(&shared));
+        shared.state.borrow_mut().delegate = Some(delegate.clone());
+        // Route `terminate:` (Dock Quit, logout, quit Apple events) through
+        // `applicationShouldTerminate:` so the core stays in charge. The
+        // application delegate property is weak; `State.delegate` owns it.
+        app.setDelegate(Some(ProtocolObject::from_ref(&*delegate)));
+
+        install_main_menu(mtm, &app, &delegate);
+
+        let batch = shared.core.init();
+        shared.apply(batch);
+
+        shared.report_all_appearances();
+
+        if shared.state.borrow().quit {
+            return Ok(());
+        }
+
+        // Required when launching unbundled (e.g. `cargo run`) so the window
+        // comes to the front.
+        app.activate();
+        app.run();
+        Ok(())
+    }
+}
+
+/// Mutable backend state behind the [`Shared`] controller.
+pub(super) struct State {
+    pub(super) mtm: MainThreadMarker,
+    /// The one delegate object receiving all AppKit callbacks. Set once
+    /// before `init` and never changed. This is the delegate's only strong
+    /// reference — AppKit's delegate/target properties are weak, and the
+    /// delegate refers back to [`Shared`] weakly — so it drops with the
+    /// controller when `run` returns.
+    pub(super) delegate: Option<Retained<AluDelegate>>,
+    pub(super) windows: HashMap<WindowId, WindowEntry>,
+    /// NSWindow pointer -> id, for window delegate callbacks.
+    pub(super) window_by_ptr: HashMap<usize, WindowId>,
+    pub(super) widgets: HashMap<WidgetId, WidgetEntry>,
+    /// NSControl pointer -> id, for target/action + text delegate dispatch.
+    pub(super) widget_by_ptr: HashMap<usize, WidgetId>,
+    /// Windows created in the current batch, shown after it is applied.
+    pub(super) pending_show: Vec<WindowId>,
+    /// True while a mutation batch is being applied; suppresses any event
+    /// AppKit might echo for programmatic property sets.
+    pub(super) applying: bool,
+    pub(super) quit: bool,
+    pub(super) stopped: bool,
+    pub(super) timers: HashMap<u64, Retained<NSTimer>>,
+    pub(super) timer_by_ptr: HashMap<usize, u64>,
+    pub(super) appearances: HashMap<WindowId, aluminium_core::Appearance>,
+    pub(super) pending_appearances: HashMap<WindowId, aluminium_core::Appearance>,
+    pub(super) pending_file_dialogs: Vec<(u64, WindowId, FileDialogKind, FileDialogOptions)>,
+}
+
+/// The controller: the core plus all native handles, everything on the main
+/// thread. `run`'s `Rc` is the only strong handle — the delegate object
+/// holds a `Weak` — so the core and all native views are released when
+/// `run` returns.
+pub(super) struct Shared {
+    pub(super) core: UiCore,
+    pub(super) state: RefCell<State>,
+}
+
+impl Shared {
+    /// Translate one user interaction into a core event and apply the
+    /// resulting batch. Never re-entered: AppKit delivers callbacks one at a
+    /// time on the main thread, and `applying` filters programmatic echoes.
+    pub(super) fn dispatch(self: &Rc<Self>, event: Event) {
+        if self.state.borrow().applying {
+            return;
+        }
+        let batch = self.core.handle_event(event);
+        self.apply(batch);
+    }
+
+    /// Apply a mutation batch in order, then perform deferred work: show
+    /// newly created windows and stop the event loop on `Quit`.
+    pub(super) fn apply(self: &Rc<Self>, batch: Vec<Mutation>) {
+        self.state.borrow_mut().applying = true;
+        for mutation in batch {
+            self.apply_mutation(mutation);
+        }
+        let (pending, appearances, dialogs, quit, mtm) = {
+            let mut st = self.state.borrow_mut();
+            st.applying = false;
+            (
+                std::mem::take(&mut st.pending_show),
+                std::mem::take(&mut st.pending_appearances),
+                std::mem::take(&mut st.pending_file_dialogs),
+                st.quit,
+                st.mtm,
+            )
+        };
+        for (window, appearance) in appearances {
+            self.report_appearance(window, appearance);
+        }
+        for id in pending {
+            let shown = {
+                let st = self.state.borrow();
+                st.windows
+                    .get(&id)
+                    .map(|entry| (entry.window.clone(), entry.requested))
+            };
+            let Some((window, requested)) = shown else {
+                continue; // window closed within its creation batch
+            };
+            window.makeKeyAndOrderFront(None);
+            // Contract: report the actual content size if the OS granted a
+            // different one (e.g. clamped by the minimum content size).
+            let actual = window.contentRectForFrameRect(window.frame()).size;
+            let (w, h) = (actual.width as f32, actual.height as f32);
+            if (w - requested.0).abs() > 0.5 || (h - requested.1).abs() > 0.5 {
+                self.dispatch(Event::WindowResized {
+                    window: id,
+                    width: w,
+                    height: h,
+                });
+            }
+        }
+        for (id, window, kind, options) in dialogs {
+            let path = self.show_file_dialog(window, kind, options);
+            self.dispatch(Event::FileDialogCompleted { id, path });
+        }
+        if quit {
+            self.stop_all_timers();
+            self.stop_event_loop(mtm);
+        }
+    }
+
+    /// Apply one mutation.
+    ///
+    /// Invariant (here and in every helper below): no `state` borrow is
+    /// held across a call into AppKit. AppKit calls can synchronously
+    /// re-enter the delegate — e.g. removing or unfocusing a text field
+    /// with an active editing session fires its cell's action — and every
+    /// callback starts by borrowing `state`, so a borrow held across the
+    /// call would panic. Native handles are cloned out under a short
+    /// borrow and the AppKit work happens after it is released.
+    fn apply_mutation(self: &Rc<Self>, mutation: Mutation) {
+        match mutation {
+            Mutation::CreateWindow {
+                window,
+                title,
+                width,
+                height,
+                min_width,
+                min_height,
+                titlebar_transparent,
+                background,
+                movable_by_background,
+                appearance,
+                ..
+            } => self.create_window(
+                window,
+                &title,
+                (width, height),
+                (min_width, min_height),
+                titlebar_transparent,
+                background,
+                movable_by_background,
+                appearance,
+            ),
+            Mutation::SetWindowTitle { window, title } => {
+                let handle = self
+                    .state
+                    .borrow()
+                    .windows
+                    .get(&window)
+                    .map(|entry| entry.window.clone());
+                match handle {
+                    Some(win) => win.setTitle(&NSString::from_str(&title)),
+                    None => violation(format_args!("SetWindowTitle for unknown {window:?}")),
+                }
+            }
+            Mutation::Create {
+                id,
+                kind,
+                parent,
+                props,
+                ..
+            } => self.create_widget(id, kind, parent, props),
+            Mutation::SetProp { id, prop } => {
+                // The entry is taken out of the map while the prop lands: a
+                // re-entrant callback looking the widget up mid-set finds
+                // nothing and returns.
+                let entry = self.state.borrow_mut().widgets.remove(&id);
+                match entry {
+                    Some(mut entry) => {
+                        apply_prop(&mut entry, prop);
+                        self.state.borrow_mut().widgets.insert(id, entry);
+                    }
+                    None => violation(format_args!("SetProp for unknown widget {id}")),
+                }
+            }
+            Mutation::SetFrame { id, frame } => {
+                let view = {
+                    let st = self.state.borrow();
+                    st.widgets.get(&id).map(|entry| {
+                        (
+                            entry.view().retain(),
+                            matches!(entry.widget, NativeWidget::Switch(_)),
+                        )
+                    })
+                };
+                match view {
+                    Some((view, is_switch)) => {
+                        // Surface tracking areas need no per-frame rebuild:
+                        // they are created with `InVisibleRect`, which
+                        // follows the view's geometry automatically.
+                        let rect = if is_switch {
+                            // NSSwitch draws distorted when stretched: keep
+                            // the control at its natural fitting size and
+                            // center it in the core's frame instead.
+                            super::button::centered_natural(&view, ns_rect(frame))
+                        } else {
+                            ns_rect(frame)
+                        };
+                        view.setFrame(rect);
+                        // Composite widgets place their internal children
+                        // per frame (mechanical placement, not layout).
+                        self.place_children(id);
+                    }
+                    None => violation(format_args!("SetFrame for unknown widget {id}")),
+                }
+            }
+            Mutation::SetScrollContentSize { id, width, height } => {
+                let content = {
+                    let st = self.state.borrow();
+                    match st.widgets.get(&id) {
+                        Some(WidgetEntry {
+                            widget: NativeWidget::Scroll { content, .. },
+                            ..
+                        }) => Some(content.clone()),
+                        Some(_) => {
+                            violation(format_args!("SetScrollContentSize for non-scroll {id}"));
+                            None
+                        }
+                        None => {
+                            violation(format_args!("SetScrollContentSize for unknown widget {id}"));
+                            None
+                        }
+                    }
+                };
+                if let Some(content) = content {
+                    content.setFrameSize(NSSize::new(f64::from(width), f64::from(height)));
+                }
+            }
+            Mutation::Destroy { id } => self.destroy_widget(id),
+            Mutation::CloseWindow { window } => self.close_window(window),
+            Mutation::Quit => self.state.borrow_mut().quit = true,
+            Mutation::SetWindowAppearance { window, appearance } => {
+                // Clone the handle out first: `setAppearance:` synchronously
+                // fires `viewDidChangeEffectiveAppearance`, which borrows
+                // `state`, so the borrow must not span the AppKit call.
+                let win = {
+                    let st = self.state.borrow();
+                    st.windows.get(&window).map(|win| win.window.clone())
+                };
+                if let Some(win) = win {
+                    apply_window_appearance(&win, appearance);
+                }
+            }
+            Mutation::StartTimer { id, ms } => self.start_timer(id, ms),
+            Mutation::StopTimer { id } => self.stop_timer(id),
+            Mutation::ShowFileDialog {
+                id,
+                window,
+                kind,
+                options,
+            } => self
+                .state
+                .borrow_mut()
+                .pending_file_dialogs
+                .push((id, window, kind, options)),
+            other => aluminium_core::unhandled!("appkit", "Mutation", &other),
+        }
+    }
+
+    fn start_timer(self: &Rc<Self>, id: u64, ms: u64) {
+        self.stop_timer(id);
+        let delegate = self.state.borrow().delegate.clone();
+        let Some(delegate) = delegate else { return };
+        // SAFETY: `aluTimer:` is a standard one-argument action on the
+        // retained delegate. The scheduled factory installs on the current
+        // (main) run loop, which is the only thread this backend uses.
+        let interval = ms as f64 / 1000.0;
+        let timer = unsafe {
+            NSTimer::scheduledTimerWithTimeInterval_target_selector_userInfo_repeats(
+                interval,
+                delegate.as_ref(),
+                sel!(aluTimer:),
+                None,
+                true,
+            )
+        };
+        // Let the OS coalesce wakeups (Apple recommends >= 10% of the
+        // interval); ticks drive UI updates, not precise timing.
+        timer.setTolerance(interval * 0.1);
+        let ptr = Retained::as_ptr(&timer) as usize;
+        let mut st = self.state.borrow_mut();
+        st.timer_by_ptr.insert(ptr, id);
+        st.timers.insert(id, timer);
+    }
+
+    fn stop_timer(&self, id: u64) {
+        let timer = self.state.borrow_mut().timers.remove(&id);
+        if let Some(timer) = timer {
+            self.state
+                .borrow_mut()
+                .timer_by_ptr
+                .remove(&(Retained::as_ptr(&timer) as usize));
+            timer.invalidate();
+        }
+    }
+
+    pub(super) fn stop_all_timers(&self) {
+        let timers = {
+            let mut st = self.state.borrow_mut();
+            st.timer_by_ptr.clear();
+            st.timers
+                .drain()
+                .map(|(_, timer)| timer)
+                .collect::<Vec<_>>()
+        };
+        for timer in timers {
+            timer.invalidate();
+        }
+    }
+
+    /// Exit `NSApplication::run` cleanly: `stop:` takes effect only after an
+    /// event is processed, so post a no-op event to wake the loop.
+    fn stop_event_loop(self: &Rc<Self>, mtm: MainThreadMarker) {
+        {
+            let mut st = self.state.borrow_mut();
+            if st.stopped {
+                return;
+            }
+            st.stopped = true;
+        }
+        let app = NSApplication::sharedApplication(mtm);
+        app.stop(None);
+        if let Some(wake) = NSEvent::otherEventWithType_location_modifierFlags_timestamp_windowNumber_context_subtype_data1_data2(
+            NSEventType::ApplicationDefined,
+            NSPoint::new(0.0, 0.0),
+            NSEventModifierFlags::empty(),
+            0.0,
+            0,
+            None,
+            0,
+            0,
+            0,
+        ) {
+            app.postEvent_atStart(&wake, true);
+        }
+    }
+}

@@ -1,0 +1,564 @@
+//! The native widget handle: creation, prop dispatch, and destruction.
+//!
+//! Each widget family's module creates its controls and applies the props
+//! specific to it. This module holds what crosses families: the handle enum,
+//! parenting, `Enabled`, and fonts.
+
+use std::rc::Rc;
+
+use aluminium_core::protocol::{NativeParent, Prop, WidgetId, WidgetKind};
+use aluminium_core::style::DEFAULT_FONT_SIZE;
+
+use objc2::rc::Retained;
+use objc2::runtime::AnyObject;
+use objc2::sel;
+use objc2_app_kit::{
+    NSBox, NSButton, NSControl, NSPopUpButton, NSProgressIndicator, NSScrollView,
+    NSSecureTextField, NSSlider, NSStepper, NSSwitch, NSTextField, NSTextView, NSView,
+};
+
+use super::app::Shared;
+use super::surface::SurfaceView;
+use super::violation;
+use super::window::FlippedView;
+use super::{button, choice, container, image, range, surface, text};
+use crate::measure::system_font;
+
+/// A native widget handle, one variant per [`WidgetKind`].
+pub(super) enum NativeWidget {
+    Label(Retained<NSTextField>),
+    Button(Retained<NSButton>),
+    TextInput(Retained<NSTextField>),
+    SecureInput(Retained<NSSecureTextField>),
+    Checkbox(Retained<NSButton>),
+    Slider(Retained<NSSlider>),
+    Scroll {
+        scroll: Retained<NSScrollView>,
+        /// Flipped document view that scroll children are parented into.
+        content: Retained<FlippedView>,
+    },
+    TextArea {
+        /// The enclosing scroll view; this is the frame target.
+        scroll: Retained<NSScrollView>,
+        /// The editable document view; this is the event source.
+        text: Retained<NSTextView>,
+    },
+    /// Plain layer-backed view; the backing layer's `contentsGravity`
+    /// implements all three [`ImageFit`](aluminium_core::ImageFit) modes
+    /// (see [`image::backing_layer`]).
+    Image {
+        view: Retained<NSView>,
+        symbol: Option<String>,
+        tint: Option<aluminium_core::Rgba>,
+    },
+    ProgressBar(Retained<NSProgressIndicator>),
+    Select(Retained<NSPopUpButton>),
+    Switch(Retained<NSSwitch>),
+    RadioGroup {
+        /// Dedicated per-group container sized to the frame; the rows are
+        /// placed inside it mechanically (see [`choice::layout_radio_rows`]).
+        container: Retained<FlippedView>,
+        /// One radio-style `NSButton` per item, rebuilt by `Prop::Items`.
+        buttons: Vec<Retained<NSButton>>,
+        /// Owner-managed selection: the group always has one, per the
+        /// contract, and AppKit's same-superview auto-grouping is not
+        /// relied on.
+        selected: usize,
+        /// Carries `Prop::Enabled` onto rows a later `Items` creates.
+        enabled: bool,
+        /// Target for the rows' `aluRadio:` action; rows are created at
+        /// `Items` time, long after `create_widget`'s delegate borrow ends.
+        target: Retained<super::delegate::AluDelegate>,
+    },
+    NumberInput {
+        /// Frame target holding the field + stepper composite.
+        container: Retained<FlippedView>,
+        /// The editable half; commits arrive via `controlTextDidEndEditing:`.
+        field: Retained<NSTextField>,
+        /// The arrow half; steps and clamps natively, sends `aluStep:`.
+        stepper: Retained<NSStepper>,
+        /// Last committed value: the revert target for unparsable edits and
+        /// the dedupe reference for no-op commits.
+        value: f64,
+    },
+    Divider(Retained<NSBox>),
+    /// Stand-in for a widget kind this backend does not implement: an empty
+    /// view, so frames, props and destroy for its id stay valid.
+    Placeholder(Retained<NSView>),
+    Surface {
+        view: Retained<SurfaceView>,
+        effect: Option<Retained<NSView>>,
+        tint: Option<Retained<NSView>>,
+        background: Option<aluminium_core::Rgba>,
+        material: Option<aluminium_core::Material>,
+    },
+}
+
+pub(super) struct WidgetEntry {
+    pub(super) kind: WidgetKind,
+    pub(super) widget: NativeWidget,
+    /// Current font parameters, so `FontSize` and `Bold` compose.
+    pub(super) font_size: f32,
+    pub(super) bold: bool,
+    pub(super) family: aluminium_core::FontFamily,
+}
+
+impl WidgetEntry {
+    /// The outermost view for this widget (frame target, superview child).
+    pub(super) fn view(&self) -> &NSView {
+        match &self.widget {
+            NativeWidget::Label(field) | NativeWidget::TextInput(field) => field,
+            NativeWidget::SecureInput(field) => field,
+            NativeWidget::Button(button) | NativeWidget::Checkbox(button) => button,
+            NativeWidget::Slider(slider) => slider,
+            NativeWidget::Scroll { scroll, .. } | NativeWidget::TextArea { scroll, .. } => scroll,
+            NativeWidget::Image { view, .. } => view,
+            NativeWidget::ProgressBar(bar) => bar,
+            NativeWidget::Select(popup) => popup,
+            NativeWidget::Switch(switch) => switch,
+            NativeWidget::RadioGroup { container, .. }
+            | NativeWidget::NumberInput { container, .. } => container,
+            NativeWidget::Divider(separator) => separator,
+            NativeWidget::Surface { view, .. } => view,
+            NativeWidget::Placeholder(view) => view,
+        }
+    }
+
+    /// The widget as an `NSControl`, when it is one. Composites return
+    /// `None` — their `Enabled` and font handling address each half
+    /// explicitly.
+    pub(super) fn control(&self) -> Option<&NSControl> {
+        match &self.widget {
+            NativeWidget::Label(field) | NativeWidget::TextInput(field) => Some(field),
+            NativeWidget::SecureInput(field) => Some(field),
+            NativeWidget::Button(button) | NativeWidget::Checkbox(button) => Some(button),
+            NativeWidget::Slider(slider) => Some(slider),
+            NativeWidget::Select(popup) => Some(popup),
+            NativeWidget::Switch(switch) => Some(switch),
+            NativeWidget::Scroll { .. }
+            | NativeWidget::TextArea { .. }
+            | NativeWidget::Image { .. }
+            | NativeWidget::ProgressBar(_)
+            | NativeWidget::RadioGroup { .. }
+            | NativeWidget::NumberInput { .. }
+            | NativeWidget::Divider(_) => None,
+            NativeWidget::Surface { .. } | NativeWidget::Placeholder(_) => None,
+        }
+    }
+
+    /// The views whose pointers identify this widget in callbacks: the
+    /// control itself for target/action senders and text-field
+    /// notifications, the text area's inner text view for `textDidChange:`
+    /// (the notification object is the document view, not the enclosing
+    /// scroll view), the radio group's container (row buttons come and go
+    /// with `Items`, so `aluRadio:` resolves the sender through its
+    /// superview instead), and both halves of the number composite (the
+    /// stepper sends `aluStep:`; the field posts end-editing
+    /// notifications). Empty for widgets that emit no events.
+    pub(super) fn event_sources(&self) -> Vec<&NSView> {
+        match &self.widget {
+            NativeWidget::TextArea { text, .. } => vec![text.as_ref()],
+            NativeWidget::RadioGroup { container, .. } => {
+                let container: &NSView = container;
+                vec![container]
+            }
+            NativeWidget::NumberInput { field, stepper, .. } => {
+                vec![field.as_ref(), stepper.as_ref()]
+            }
+            NativeWidget::Scroll { .. }
+            | NativeWidget::Image { .. }
+            | NativeWidget::ProgressBar(_)
+            | NativeWidget::Divider(_) => Vec::new(),
+            NativeWidget::Surface { .. } => Vec::new(),
+            _ => self
+                .control()
+                .map(|control| control.as_ref())
+                .into_iter()
+                .collect(),
+        }
+    }
+}
+
+impl Shared {
+    pub(super) fn create_widget(
+        self: &Rc<Self>,
+        id: WidgetId,
+        kind: WidgetKind,
+        parent: NativeParent,
+        props: Vec<Prop>,
+    ) {
+        let (mtm, delegate) = {
+            let st = self.state.borrow();
+            (st.mtm, st.delegate.clone())
+        };
+        let Some(delegate) = delegate else {
+            violation(format_args!("Create {id} before delegate installation"));
+            return;
+        };
+        let target: &AnyObject = &delegate;
+        let action = Some(sel!(aluAction:));
+
+        let widget = match kind {
+            WidgetKind::Label => text::create_label(mtm),
+            WidgetKind::Button => button::create_button(mtm, target, action),
+            WidgetKind::TextInput => text::create_text_input(mtm, &delegate, target, action),
+            WidgetKind::SecureInput => text::create_secure_input(mtm, &delegate, target, action),
+            WidgetKind::Checkbox => button::create_checkbox(mtm, target, action),
+            WidgetKind::Slider => range::create_slider(mtm, target, action),
+            WidgetKind::Scroll => container::create_scroll(mtm),
+            WidgetKind::TextArea => text::create_text_area(mtm, &delegate),
+            WidgetKind::Image => image::create_image(mtm),
+            WidgetKind::ProgressBar => range::create_progress_bar(mtm),
+            WidgetKind::Select => choice::create_select(mtm, target, action),
+            WidgetKind::Switch => button::create_switch(mtm, target, action),
+            WidgetKind::RadioGroup => choice::create_radio_group(mtm, &delegate),
+            WidgetKind::NumberInput => range::create_number_input(mtm, &delegate, target),
+            WidgetKind::Divider => container::create_divider(mtm),
+            WidgetKind::Surface => surface::create_surface(mtm, Rc::downgrade(self), id),
+            other => {
+                // An empty view keeps the id valid for the frames, props and
+                // destroy the core will still send for it.
+                aluminium_core::unhandled!("appkit", "WidgetKind", &other);
+                container::create_placeholder(mtm)
+            }
+        };
+
+        let mut entry = WidgetEntry {
+            kind,
+            widget,
+            font_size: DEFAULT_FONT_SIZE,
+            bold: false,
+            family: aluminium_core::FontFamily::System,
+        };
+        // Match the core's measurement font (system font at the default
+        // size) even before any FontSize prop arrives.
+        update_font(&entry);
+
+        // Resolve the native parent under a short borrow; `addSubview` and
+        // the prop setters below run with no borrow held (see the
+        // `apply_mutation` invariant).
+        enum ParentView {
+            Flipped(Retained<FlippedView>),
+            Surface(Retained<SurfaceView>),
+            Detached,
+        }
+        let parent_view = {
+            let st = self.state.borrow();
+            match parent {
+                NativeParent::Window(window) => match st.windows.get(&window) {
+                    Some(win) => ParentView::Flipped(win.root.clone()),
+                    None => {
+                        violation(format_args!("Create {id} in unknown window {window:?}"));
+                        return;
+                    }
+                },
+                NativeParent::ScrollContent(scroll_id) => match st.widgets.get(&scroll_id) {
+                    Some(WidgetEntry {
+                        widget: NativeWidget::Scroll { content, .. },
+                        ..
+                    }) => ParentView::Flipped(content.clone()),
+                    Some(_) => {
+                        violation(format_args!("Create {id} parent {scroll_id} not a Scroll"));
+                        return;
+                    }
+                    None => {
+                        violation(format_args!("Create {id} in unknown scroll {scroll_id}"));
+                        return;
+                    }
+                },
+                NativeParent::SurfaceContent(surface_id) => match st.widgets.get(&surface_id) {
+                    Some(WidgetEntry {
+                        widget: NativeWidget::Surface { view, .. },
+                        ..
+                    }) => ParentView::Surface(view.clone()),
+                    Some(_) => {
+                        violation(format_args!(
+                            "Create {id} parent {surface_id} not a Surface"
+                        ));
+                        return;
+                    }
+                    None => {
+                        violation(format_args!("Create {id} in unknown surface {surface_id}"));
+                        return;
+                    }
+                },
+                other => {
+                    aluminium_core::unhandled!("appkit", "NativeParent", &other);
+                    ParentView::Detached
+                }
+            }
+        };
+        match parent_view {
+            ParentView::Flipped(view) => view.addSubview(entry.view()),
+            ParentView::Surface(view) => view.addSubview(entry.view()),
+            ParentView::Detached => {}
+        }
+
+        // Apply `Range` before `Value` regardless of prop order: AppKit
+        // clamps the slider's value to the current min/max.
+        for prop in props
+            .iter()
+            .filter(|p| matches!(p, Prop::Range { .. }))
+            .cloned()
+        {
+            apply_prop(&mut entry, prop);
+        }
+        for prop in props
+            .into_iter()
+            .filter(|p| !matches!(p, Prop::Range { .. }))
+        {
+            apply_prop(&mut entry, prop);
+        }
+
+        let mut st = self.state.borrow_mut();
+        // Register widgets that emit events for pointer-based dispatch.
+        for source in entry.event_sources() {
+            st.widget_by_ptr
+                .insert(source as *const NSView as *const () as usize, id);
+        }
+        st.widgets.insert(id, entry);
+    }
+
+    pub(super) fn destroy_widget(self: &Rc<Self>, id: WidgetId) {
+        // Unregister under the borrow, then release it: removing a focused
+        // text field ends its editing session, which can synchronously
+        // fire its action. The re-entrant callback must be able to borrow
+        // `state`; it then finds the id gone (and `applying` set) and
+        // returns.
+        let entry = {
+            let mut st = self.state.borrow_mut();
+            let Some(entry) = st.widgets.remove(&id) else {
+                violation(format_args!("Destroy for unknown widget {id}"));
+                return;
+            };
+            for source in entry.event_sources() {
+                st.widget_by_ptr
+                    .remove(&(source as *const NSView as *const () as usize));
+            }
+            entry
+        };
+        match &entry.widget {
+            // Detach the delegate so no callbacks arrive for a dead id.
+            // SAFETY: clearing the delegate is always valid.
+            NativeWidget::TextInput(field) => unsafe { field.setDelegate(None) },
+            NativeWidget::SecureInput(field) => unsafe { field.setDelegate(None) },
+            NativeWidget::NumberInput { field, .. } => unsafe { field.setDelegate(None) },
+            NativeWidget::TextArea { text, .. } => text.setDelegate(None),
+            NativeWidget::Surface { view, .. } => view.clear_tracking_area(),
+            _ => {}
+        }
+        entry.view().removeFromSuperview();
+    }
+
+    /// Re-place the internal children of a composite widget after its frame
+    /// changes. Placement is mechanical per the contract, not layout: a
+    /// radio group stacks natural-height rows on the core's measured pitch;
+    /// a number input puts the stepper at the trailing edge and gives the
+    /// field the rest. No-op for every other widget.
+    pub(super) fn place_children(self: &Rc<Self>, id: WidgetId) {
+        enum Composite {
+            Radio(Vec<Retained<NSButton>>),
+            Number(
+                Retained<FlippedView>,
+                Retained<NSTextField>,
+                Retained<NSStepper>,
+            ),
+        }
+        // Handles are cloned out under a short borrow; the AppKit frame
+        // work happens after it is released (see `apply_mutation`).
+        let composite = {
+            let st = self.state.borrow();
+            match st.widgets.get(&id).map(|entry| &entry.widget) {
+                Some(NativeWidget::RadioGroup { buttons, .. }) => {
+                    Some(Composite::Radio(buttons.clone()))
+                }
+                Some(NativeWidget::NumberInput {
+                    container,
+                    field,
+                    stepper,
+                    ..
+                }) => Some(Composite::Number(
+                    container.clone(),
+                    field.clone(),
+                    stepper.clone(),
+                )),
+                _ => None,
+            }
+        };
+        match composite {
+            Some(Composite::Radio(buttons)) => choice::layout_radio_rows(&buttons),
+            Some(Composite::Number(container, field, stepper)) => {
+                range::layout_number_halves(&container, &field, &stepper);
+            }
+            None => {}
+        }
+    }
+}
+
+/// Apply one property. Props that don't apply to the widget's kind are
+/// ignored, per the contract.
+///
+/// Font and `Enabled` props cross widget families and are handled here;
+/// every other known prop goes to the widget's family module, which ignores
+/// the ones that do not apply. Unknown props are reported once and ignored.
+pub(super) fn apply_prop(entry: &mut WidgetEntry, prop: Prop) {
+    match prop {
+        Prop::Enabled(enabled) => apply_enabled(entry, enabled),
+        Prop::FontSize(size) => {
+            entry.font_size = size;
+            update_font(entry);
+        }
+        Prop::Bold(bold) => {
+            if matches!(entry.kind, WidgetKind::Label) {
+                entry.bold = bold;
+                update_font(entry);
+            }
+        }
+        Prop::FontFamily(family) => {
+            // An unknown family keeps the current font rather than
+            // falling back to the system font.
+            if !crate::measure::supports_family(family) {
+                aluminium_core::unhandled!("appkit", "FontFamily", &family);
+                return;
+            }
+            entry.family = family;
+            update_font(entry);
+        }
+        prop @ (Prop::Text(_)
+        | Prop::Placeholder(_)
+        | Prop::TextColor(_)
+        | Prop::Wrap(_)
+        | Prop::Align(_)
+        | Prop::Checked(_)
+        | Prop::Value(_)
+        | Prop::Range { .. }
+        | Prop::Indeterminate(_)
+        | Prop::Step(_)
+        | Prop::Items(_)
+        | Prop::Selected(_)
+        | Prop::Source(_)
+        | Prop::Symbol(_)
+        | Prop::ImageTint(_)
+        | Prop::Fit(_)
+        | Prop::Background(_)
+        | Prop::BorderColor(_)
+        | Prop::BorderWidth(_)
+        | Prop::CornerRadius(_)
+        | Prop::Material(_)
+        | Prop::Clickable(_)
+        | Prop::Hoverable(_)) => match &entry.widget {
+            NativeWidget::Label(_)
+            | NativeWidget::TextInput(_)
+            | NativeWidget::SecureInput(_)
+            | NativeWidget::TextArea { .. } => text::apply_prop(entry, prop),
+            NativeWidget::Button(_) | NativeWidget::Checkbox(_) | NativeWidget::Switch(_) => {
+                button::apply_prop(entry, prop)
+            }
+            NativeWidget::Select(_) | NativeWidget::RadioGroup { .. } => {
+                choice::apply_prop(entry, prop)
+            }
+            NativeWidget::Slider(_)
+            | NativeWidget::ProgressBar(_)
+            | NativeWidget::NumberInput { .. } => range::apply_prop(entry, prop),
+            NativeWidget::Image { .. } => image::apply_prop(entry, prop),
+            NativeWidget::Surface { .. } => surface::apply_prop(entry, prop),
+            // No family-specific prop applies to these.
+            NativeWidget::Scroll { .. }
+            | NativeWidget::Divider(_)
+            | NativeWidget::Placeholder(_) => {}
+        },
+        other => aluminium_core::unhandled!("appkit", "Prop", &other),
+    }
+}
+
+fn apply_enabled(entry: &mut WidgetEntry, enabled: bool) {
+    match &mut entry.widget {
+        // A text view is not a control: enabling maps to editability,
+        // and the text stays selectable/copyable either way.
+        NativeWidget::TextArea { text, .. } => text.setEditable(enabled),
+        // Composites forward to every interactive half; the stored
+        // flag carries the state onto rows a later `Items` creates.
+        NativeWidget::RadioGroup {
+            buttons,
+            enabled: stored,
+            ..
+        } => {
+            *stored = enabled;
+            for button in buttons.iter() {
+                button.setEnabled(enabled);
+            }
+        }
+        NativeWidget::NumberInput { field, stepper, .. } => {
+            field.setEnabled(enabled);
+            stepper.setEnabled(enabled);
+        }
+        _ => {
+            if let Some(control) = entry.control() {
+                control.setEnabled(enabled);
+            }
+        }
+    }
+}
+
+/// Push the entry's current font parameters to the native control. Kept in
+/// lockstep with [`MacTextMeasurer`](crate::measure::MacTextMeasurer) via
+/// [`system_font`].
+pub(super) fn update_font(entry: &WidgetEntry) {
+    if matches!(
+        entry.kind,
+        WidgetKind::Slider
+            | WidgetKind::Scroll
+            | WidgetKind::Image
+            | WidgetKind::ProgressBar
+            | WidgetKind::Switch
+            | WidgetKind::Divider
+    ) {
+        return;
+    }
+    // The text view is not a control (and defaults to a non-system font).
+    if let NativeWidget::TextArea { text, .. } = &entry.widget {
+        text.setFont(Some(&system_font(
+            entry.font_size,
+            entry.bold,
+            entry.family,
+        )));
+        return;
+    }
+    // Composites push the font to their text-bearing halves; a radio
+    // group's rows change size with it, so they are re-placed too.
+    match &entry.widget {
+        NativeWidget::RadioGroup { buttons, .. } => {
+            let font = system_font(entry.font_size, entry.bold, entry.family);
+            for button in buttons {
+                button.setFont(Some(&font));
+            }
+            choice::layout_radio_rows(buttons);
+            return;
+        }
+        NativeWidget::NumberInput {
+            container,
+            field,
+            stepper,
+            ..
+        } => {
+            field.setFont(Some(&system_font(
+                entry.font_size,
+                entry.bold,
+                entry.family,
+            )));
+            // The field's natural bezel height tracks the font; re-center
+            // the halves so the new height takes effect without a frame
+            // change.
+            range::layout_number_halves(container, field, stepper);
+            return;
+        }
+        _ => {}
+    }
+    if let Some(control) = entry.control() {
+        control.setFont(Some(&system_font(
+            entry.font_size,
+            entry.bold,
+            entry.family,
+        )));
+    }
+}

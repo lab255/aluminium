@@ -1,0 +1,66 @@
+//! The AppKit implementation of the Aluminium backend contract.
+//!
+//! Architecture: a single [`Shared`](app::Shared) controller (`Rc`) owns the
+//! [`UiCore`](aluminium_core::UiCore) plus a flat `WidgetId -> native view`
+//! map. One Objective-C delegate object
+//! ([`AluDelegate`](delegate::AluDelegate)) receives every target/action
+//! callback, text-field delegate notification, and window delegate callback,
+//! translates it into a protocol [`Event`](aluminium_core::Event), and feeds
+//! it to the core; the returned mutation batch is applied synchronously, all
+//! on the main thread.
+//!
+//! Module map:
+//!
+//! * [`app`] — the backend entry point, the controller, batch application.
+//! * [`window`] — windows, the flipped root view, appearance reporting.
+//! * [`delegate`] — the Objective-C delegate that turns callbacks into events.
+//! * [`menu`] — the main menu bar.
+//! * [`dialog`] — open and save panels.
+//! * [`widget`] — the native widget handle, creation, props, destruction.
+//! * One module per widget family: [`text`] (labels and text entry),
+//!   [`button`] (buttons, checkboxes, switches), [`choice`] (selects, radio
+//!   groups), [`range`] (sliders, progress bars, number inputs), [`image`],
+//!   [`surface`], and [`container`] (scroll views, dividers, placeholders).
+//! * [`color`] — colour conversion.
+
+use std::fmt;
+
+use aluminium_core::protocol::Rect;
+use objc2_foundation::{NSPoint, NSRect, NSSize};
+
+mod app;
+mod button;
+mod choice;
+mod color;
+mod container;
+mod delegate;
+mod dialog;
+mod image;
+mod menu;
+mod range;
+mod surface;
+mod text;
+mod widget;
+mod window;
+
+pub use app::MacosBackend;
+
+/// Stand-in for an unbounded extent. Large enough for any real document,
+/// small enough to stay numerically safe as a `CGFloat`.
+const UNBOUNDED: f64 = 1.0e6;
+
+/// Contract-violation handling: loud in debug, ignored (logged) in release.
+fn violation(args: fmt::Arguments<'_>) {
+    if cfg!(debug_assertions) {
+        panic!("aluminium-macos: protocol violation: {args}");
+    } else {
+        eprintln!("aluminium-macos: ignoring protocol violation: {args}");
+    }
+}
+
+fn ns_rect(frame: Rect) -> NSRect {
+    NSRect::new(
+        NSPoint::new(f64::from(frame.x), f64::from(frame.y)),
+        NSSize::new(f64::from(frame.width), f64::from(frame.height)),
+    )
+}
