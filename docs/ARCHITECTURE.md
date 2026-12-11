@@ -41,8 +41,9 @@ Consequences:
 
 * Every platform lays out identically (same flexbox engine, same
   device-pixel edge snapping at each window's scale).
-* A new backend is a weekend project, not a re-architecture: 16 widget
-  kinds, 15 mutations, 17 events (see `docs/BACKEND_CONTRACT.md`).
+* A new backend is a bounded job, not a re-architecture: 17 widget kinds
+  and a short list of mutations and events (see `docs/BACKEND_CONTRACT.md`),
+  with `Capabilities` flags so features can land one at a time.
 * The whole UI logic is testable without a display — the headless backend
   applies the same protocol to an in-memory tree and validates contract
   invariants on every batch.
@@ -69,6 +70,27 @@ Two granularities of dynamism:
 * **`Dyn` views** — the builder closure re-runs when its dependencies change;
   the old subtree (widgets, effects, nested signals) is disposed and rebuilt.
   `show(cond, view)` and `list(items, render)` are sugar over `Dyn`.
+
+## Menus, dialogs and presentation (aluminium-core/src/view/presentation.rs)
+
+App-level UI that is not a widget lives in `view/presentation.rs` and
+`view/menu.rs`, behind a narrow `PresentationHost` trait the runtime
+implements (emit a mutation, find a widget's window, check that a window is
+open):
+
+* **Menus** are lowered from the `MenuBar`/`Menu` builders to plain
+  `NativeMenu` data with core-allocated item ids. The bar builder runs in an
+  effect, so a signal it reads rebuilds the bar (with new ids); a reactive
+  `enabled`/`checked` gets its own effect and sends `SetMenuItemState`
+  instead. Each item's handler is kept by id, so `MenuAction` runs it only
+  while the item is live and enabled.
+* **Alerts and file dialogs** keep their one-shot callbacks by request id
+  and drop them when the window closes, so a late completion finds nothing.
+* **Animation** is positional: `with_animation` emits a `Transaction` into
+  the batch being built, and everything after it, including the relayout at
+  the end of the batch, animates. Reduced motion suppresses it in the core.
+* **Environment** is one app-wide signal, set from `EnvironmentChanged` and
+  read with `use_environment()`.
 
 ## Layout (aluminium-core/src/layout.rs)
 

@@ -63,6 +63,124 @@ carry explicit implementation TODOs and immediately complete with `None`
 Extensions may be passed with or without a leading dot; `default_filename` is
 ignored by open panels.
 
+## Multiple selection, folders and sheets
+
+`choose_files` is the general form of `open_file_dialog`: it reports every
+chosen path, or none when the user cancels.
+
+```rust
+choose_files(
+    FileDialogOptions::new("Add photos")
+        .allowed_extensions(["jpg", "png"])
+        .multiple(true),
+    |paths: Vec<std::path::PathBuf>| { /* empty on cancel */ },
+);
+choose_files(
+    FileDialogOptions::new("Choose a project folder")
+        .directories(true)
+        .presentation(DialogPresentation::Sheet),
+    |paths| { /* at most one folder */ },
+);
+```
+
+`directories(true)` chooses folders instead of files and ignores
+`allowed_extensions`. `presentation(DialogPresentation::Sheet)` attaches the
+panel to the window where the platform has sheets, and is modal elsewhere.
+When the window closes before the user answers, the callback is dropped
+without running.
+
+## Alerts
+
+```rust
+show_alert(
+    AlertOptions::new("Delete “Notes.txt”?")
+        .message("This cannot be undone.")
+        .style(AlertStyle::Warning)
+        .button(AlertButton::new("Delete").role(ButtonRole::Destructive))
+        .button(AlertButton::new("Cancel").role(ButtonRole::Cancel)),
+    |button: Option<usize>| {
+        if button == Some(0) { /* delete */ }
+    },
+);
+```
+
+The callback runs exactly once, with the index of the chosen button in the
+order given, or `None` if the alert closed without one. An alert with no
+buttons gets a single default "OK". Like the file dialogs, `show_alert` must
+be called while building a window or handling one of its events (a menu
+item's handler counts: it runs in the key window) and panics otherwise. If the
+window closes first, the callback is dropped without running.
+`.presentation(DialogPresentation::Sheet)` attaches the alert to the window.
+
+## Menus
+
+`App::menu_bar` gives the app its menu bar. Without one, the platform's
+standard bar is used (on macOS: the app menu with Quit, Edit, Window and
+Help).
+
+```rust
+App::new()
+    .window(Window::new("Editor", editor))
+    .menu_bar(move || {
+        MenuBar::new()
+            .menu(
+                Menu::new("File")
+                    .item(MenuItem::new("Save", save).shortcut(Shortcut::primary('s'))
+                        .enabled(move || dirty.get()))
+                    .separator()
+                    .submenu(Menu::new("Export").item(MenuItem::new("PDF…", export_pdf)))
+                    .item(MenuItem::role(MenuRole::Quit)),
+            )
+            .menu(Menu::standard_edit())
+            .menu(Menu::new("View").item(
+                MenuItem::new("Sidebar", move || sidebar.set(!sidebar.get()))
+                    .checked(move || sidebar.get()),
+            ))
+            .menu(Menu::standard_window())
+    })
+```
+
+* `enabled` and `checked` take a value or a closure. A closure is reactive:
+  when it changes, just that item updates. A disabled item's handler never
+  runs.
+* The builder itself is reactive too: if it reads a signal (a list of recent
+  files, say), the bar is rebuilt when the signal changes.
+* `MenuItem::role(MenuRole::...)` is a standard item with the platform's
+  title and shortcut. Editing roles (Undo, Redo, Cut, Copy, Paste, Delete,
+  Select All) act on the focused control and window roles (Close Window,
+  Minimize, Zoom) on the key window; they ignore `on_select`. About,
+  Settings and Quit run their `on_select` handler when they have one.
+  Without one, Quit closes every window (each window's close handling still
+  applies) and About shows the platform's about panel; Settings without a
+  handler is disabled. On macOS, About, Settings and Quit move into the app
+  menu wherever you put them.
+* `MenuBar::standard()` is File (Close Window, Quit), Edit and Window;
+  `Menu::standard_edit()`, `standard_window()` and `standard_file()` are its
+  parts.
+* Handlers run in the key window, so `show_alert` and the file dialogs work
+  in them.
+* A shortcut works while the window has focus, unless a focused text field
+  uses the key itself (Cmd/Ctrl-A, C, V, X, Z) or a button has the same key
+  equivalent.
+
+Any widget can have a context menu, built when the user asks for it
+(secondary click, Control-click, the Menu key):
+
+```rust
+Surface::new()
+    .child(Text::new(name.clone()))
+    .context_menu(move || {
+        Menu::new("")
+            .item(MenuItem::new("Rename", rename.clone()))
+            .item(MenuItem::new("Delete", delete.clone()).enabled(can_delete))
+            .separator()
+            .item(MenuItem::role(MenuRole::Copy))
+    })
+```
+
+An empty menu shows nothing. The menu closes, and its handlers are dropped,
+if the widget is hidden or destroyed while it is open.
+
 ## Kind → native control
 
 | Kind | AppKit (macOS) | GTK 4 (Linux) | Win32 (Windows) | UIKit (iOS) |
@@ -81,6 +199,7 @@ ignored by open panels.
 | Image | layer-backed `NSView` (`contentsGravity`) | `GtkPicture` | `STATIC` (`SS_BITMAP`, WIC-rendered) | `UIImageView` |
 | Divider | `NSBox` (separator type) | `GtkSeparator` | `STATIC` (`SS_ETCHEDHORZ`/`SS_ETCHEDVERT`) | hairline `UIView` (separator color) |
 | Scroll | `NSScrollView` | `GtkScrolledWindow` | custom class `"AluminiumScroll"` (`WS_VSCROLL`) | `UIScrollView` |
+| Shape | `NSView` + `CAShapeLayer` | custom widget drawing a `GskPath` | Direct2D path geometry | empty placeholder (frozen) |
 | Column / Row / Spacer / Dyn host | — | — | — | — |
 
 The last row is the point: virtual containers exist nowhere natively. The
@@ -1006,3 +1125,86 @@ role is a button), `.focusable(true)` puts it in the Tab order, and
 surface with `on_click` (assistive technology announces it as a button) or
 `on_key_down` is focusable by default; opt out with `.focusable(false)`,
 which wins wherever it appears in the chain. While focused it is clicked by Space, like a button. `Image` also takes `.a11y_role(...)`.
+
+## Presentation primitives
+
+A `Surface` also takes a drop shadow, an opacity and per-corner radii:
+
+```rust
+Surface::new()
+    .background(Rgba::rgb(255, 255, 255))
+    .shadow(Shadow::new(Rgba::new(0, 0, 0, 60), 0.0, 2.0, 8.0))
+    .corner_radii(CornerRadii::new(12.0, 12.0, 0.0, 0.0))
+    .opacity(move || if enabled.get() { 1.0 } else { 0.5 })
+```
+
+`corner_radius(r)` and `corner_radii(..)` replace each other; the last one
+wins. `opacity` (0 to 1, clamped) applies to the surface and its content as a
+group; a transparent widget still takes clicks, so use `hidden` to remove it.
+
+`Shape` draws a vector path, scaled from its view box to its frame (by
+default the frame is the view box's size):
+
+```rust
+let check = PathBuilder::new(16.0, 16.0)
+    .move_to(3.0, 8.5)
+    .line_to(6.5, 12.0)
+    .line_to(13.0, 4.0)
+    .build();
+Shape::new(check).stroke(Stroke::new(SystemColor::Accent, 2.0).cap(LineCap::Round));
+Shape::new(PathBuilder::ellipse(8.0, 8.0))
+    .fill(Rgba::rgb(52, 199, 89))
+    .a11y_label("Online");
+```
+
+`fill`, `stroke` and the path have dynamic forms (`dynamic_fill`,
+`dynamic_stroke`, `Shape::dynamic`). A shape without an accessibility label is
+decoration and is hidden from assistive technology.
+
+### Pointer input
+
+`Surface` and `Shape` can report the pointer directly:
+
+```rust
+Surface::new()
+    .cursor(CursorKind::Crosshair)
+    .on_pointer(move |e: PointerEvent| match e.phase {
+        PointerPhase::Down => start.set(Some((e.x, e.y))),
+        PointerPhase::Move => current.set((e.x, e.y)),
+        PointerPhase::Up | PointerPhase::Cancel => start.set(None),
+        _ => {}
+    })
+```
+
+`on_pointer` reports presses and drags; `on_pointer_events(mask, f)` picks
+them (`PointerMask::PRESS`, `DRAG`, `HOVER`). Positions are relative to the
+widget. After a `Down`, the widget keeps receiving the pointer, even outside
+itself, until the `Up` of that button, or a `Cancel` if the widget is hidden
+or the system takes the pointer away. `cursor` works on any widget.
+
+### Animation
+
+`with_animation` animates the changes it makes:
+
+```rust
+Button::new("Details").on_click(move || {
+    with_animation(Animation::default(), || expanded.set(!expanded.get()));
+})
+```
+
+Frames that change as a result (widgets moving to make room) and the
+animatable props (opacity, colours, border, corner radii, shadow, shape fill
+and stroke) move to their new values over the animation; new widgets simply
+appear. `Animation::default()` is 250 ms ease-in-out; `Animation::linear(ms)`,
+`ease_in`, `ease_out` and `ease_in_out` choose the curve. When the user has
+asked for reduced motion, nothing animates and every change is immediate.
+
+### Environment
+
+`use_environment()` returns a reactive reader of the user's settings:
+`reduce_motion`, `increase_contrast`, the `accent` colour, and `text_scale`.
+
+```rust
+let env = use_environment();
+Text::dynamic(move || if env().increase_contrast { "High contrast" } else { "" }.into())
+```

@@ -75,6 +75,11 @@ fn run(self, core: UiCore) -> Result<(), AluError>
 | `RadioGroup`  | radio `NSButton`s in a container `NSView` | grouped `GtkCheckButton`s in a `GtkFixed` | owner-managed `BUTTON` (`BS_RADIOBUTTON`) children |
 | `NumberInput` | `NSTextField` + `NSStepper`  | `GtkSpinButton`                | `EDIT` + `msctls_updown32` buddy |
 | `Divider`     | `NSBox` (separator type)     | `GtkSeparator`                 | `STATIC` (`SS_ETCHEDHORZ`/`SS_ETCHEDVERT`) |
+| `Shape`       | layer-backed `NSView` + `CAShapeLayer` | custom widget drawing a `GskPath` | child window drawn with Direct2D |
+
+`Surface` and `SecureInput` are described under
+[Visual layer additions](#visual-layer-additions), and `Shape` under
+[Presentation primitives](#presentation-primitives).
 
 The Win32 `Switch` mapping is a **documented fallback**: Win32 has no
 native switch control, so it renders as an unlabeled checkbox. A `Switch`
@@ -118,7 +123,8 @@ debug; ignore in release).
 * `SetWindowTitle`.
 * `ShowFileDialog { id, window, kind, options }` — after the current batch is
   fully applied, present one native open/save panel for `window`, then deliver
-  exactly one `FileDialogCompleted { id, path }` event. Cancellation is
+  exactly one `FileDialogCompleted { id, path }` or `FileDialogFinished`
+  event (see [File dialogs](#file-dialogs)). Cancellation is
   `path: None`. AppKit uses app-modal (`runModal`) `NSOpenPanel`/`NSSavePanel`
   dialogs and uses `window` only as a liveness check. Unsupported backends
   carry explicit TODOs and synthesize the single completion with `None`.
@@ -147,6 +153,9 @@ debug; ignore in release).
   the end of a batch, after the frames. Report the resulting change with
   `FocusChanged`.
 * `Quit` — exit the loop after this batch.
+* `SetMenuBar`, `SetMenuItemState`, `ShowContextMenu` — see [Menus](#menus).
+* `ShowAlert` — see [Alerts](#alerts).
+* `Transaction` — see [Transactions](#transactions).
 
 ## Props
 
@@ -182,6 +191,12 @@ debug; ignore in release).
 | `LineLimit`     | Label                               | At most this many lines (`0`: no limit). The core measures at most that many lines; draw at most that many, truncating the last according to `Truncation`. |
 | `Truncation`    | Label                               | `None` (clip), `End` or `Middle` ellipsis when the text does not fit its frame. The core measures a truncating single-line label's minimum width as zero, so it can shrink in a row. |
 | `Selectable`    | Label                               | The user can select and copy the text (AppKit `selectable`, GTK `selectable`, Win32 a read-only edit or equivalent). |
+| `ContextMenu`   | every kind                          | See [Context menus](#context-menus). |
+| `PointerEvents` | Surface, Shape                      | See [Pointer events](#pointer-events). |
+| `Cursor`        | every kind                          | See [Pointer events](#pointer-events). |
+| `Shadow`, `CornerRadii` | Surface                     | See [Surface additions](#surface-additions). |
+| `Opacity`       | Surface, Shape                      | See [Surface additions](#surface-additions). |
+| `Path`, `Fill`, `Stroke` | Shape                      | See [Shape](#shape). |
 
 **Controlled-input rule (TextInput.Text, TextArea.Text):** programmatic
 `SetProp(Text)` must not move the caret or clear the selection when the new
@@ -320,6 +335,12 @@ always hold the effective concrete `Rgba`.
 * `FileDialogCompleted { id, path }` — result of the corresponding
   `ShowFileDialog`; `None` means cancellation. Deliver it on the main thread
   after the requesting mutation batch has fully applied.
+  `FileDialogFinished(FileDialogResult)` is its multi-path form; see
+  [File dialogs](#file-dialogs).
+* `MenuAction`, `ContextMenuRequested` — see [Menus](#menus).
+* `AlertCompleted` — see [Alerts](#alerts).
+* `Pointer(PointerEvent)` — see [Pointer events](#pointer-events).
+* `EnvironmentChanged(Environment)` — see [Environment](#environment).
 
 Every event → `handle_event` → apply returned batch, synchronously, on the
 main thread.
@@ -450,6 +471,9 @@ consumes it ends dispatch. "Plain" means no modifiers.
 3. **Key equivalents.** The first visible, enabled button in document order
    whose `KeyEquivalent` matches the key and modifiers exactly emits
    `Clicked`.
+   Then **menu shortcuts**: the first enabled menu bar item whose shortcut
+   matches is chosen (see
+   [Menu shortcuts in keyboard dispatch](#menu-shortcuts-in-keyboard-dispatch)).
 4. **Button roles.** Plain Return clicks the window's first visible, enabled
    `Default` button, and plain Escape its `Cancel` button. A focused push
    button does not take Return: on Win32 the backend keeps the declared
@@ -625,12 +649,18 @@ added to them without breaking backends:
   `ColorValue`, `SystemColor`, `WindowBackground`, `WindowAppearance`,
   `Appearance`, `Material`, `ImageFit`, `FontFamily`, `FileDialogKind`,
   `ControlSize`, `ButtonStyle`, `ButtonRole`, `Truncation`,
-  `AccessibilityRole` and `Key`;
-* structs: `Capabilities`, `FileDialogOptions` and `TextEdit` (and, on the
-  app side, `Style` and `Window`).
+  `AccessibilityRole`, `Key`, `MenuRole`, `SubmenuRole`, `NativeMenuEntry`,
+  `AlertStyle`, `DialogPresentation`, `PointerPhase`, `PointerButton`,
+  `CursorKind`, `PathCommand`, `FillRule`, `LineCap`, `LineJoin` and
+  `AnimationCurve`;
+* structs: `Capabilities`, `FileDialogOptions`, `TextEdit`, `Shortcut`,
+  `NativeMenu`, `NativeMenuItem`, `AlertButton`, `AlertOptions`,
+  `FileDialogResult`, `PointerEvent`, `Shadow`, `ShapePath`, `Stroke` and
+  `Environment` (and, on the app side, `Style` and `Window`).
 
 The plain value types `WidgetId`, `WindowId`, `Rect`, `Size`, `Rgba`,
-`TextAlign`, `TextStyle`, `Modifiers` and `Shortcut` are not
+`TextAlign`, `TextStyle`, `Modifiers`, `MenuItemId`, `PointerMask` and
+`CornerRadii` are not
 `#[non_exhaustive]`. Changing them is a breaking change.
 
 Individual enum variants are not `#[non_exhaustive]` either. If a field is
@@ -665,7 +695,8 @@ claims nothing. The interaction vocabulary has one capability per feature:
 `sibling_order`, `hidden`, `accessibility`, `focus`, `key_events`,
 `key_equivalents`, `button_roles`, `button_styles`, `control_sizes`,
 `tooltips`, `text_truncation`, `selectable_text`, `ime_composition` and
-`window_scale`.
+`window_scale`. Menus, dialogs, pointer events and the presentation
+primitives have theirs too; see [Phase C capabilities](#phase-c-capabilities).
 
 ## Testing backends
 
@@ -675,7 +706,8 @@ headless backend declares `headless_capabilities()`: everything it models
 and validates (`sibling_order`, `hidden`, `accessibility`, `focus`,
 `key_events`, `key_equivalents`, `button_roles`, `ime_composition`,
 `window_scale`, appearance reports and overrides, `timers`, `file_dialogs`,
-`surface_pointer`), but none of the purely visual features, because it draws
+`surface_pointer`, and the [Phase C](#phase-c-capabilities) features it
+models), but none of the purely visual features, because it draws
 nothing. A conformance runner can therefore use a native backend's declared
 capabilities to choose which reference scenarios apply. A
 native backend can be smoke-tested with the smoke hook: when
@@ -731,3 +763,459 @@ per-window overrides participate in the same effective-appearance path.
 
 `FontFamily(System|Mono)` applies to text-bearing widgets, and measurement must
 use the identical family.
+
+# Menus, dialogs, pointer and presentation
+
+This part of the contract covers the protocol added in WS-1 Phase C. Each
+feature has a `Capabilities` flag. A backend that leaves the flag false may
+ignore the mutations and props involved (with the `unhandled!` diagnostic),
+but must still keep the event promises listed under *If unsupported*, so the
+core never waits on an answer that will not come.
+
+Common rules for everything below:
+
+* **Ids.** Every id in this section is allocated by the core: menu item
+  ids (`MenuItemId`), alert ids and file dialog ids. Ids are never reused
+  within a process. A backend never invents one; it only echoes ids it was
+  given.
+* **Late events are safe.** The core ignores an event whose id it no
+  longer knows: a `MenuAction` for an item of a replaced menu bar or a closed
+  context menu, an `AlertCompleted` or `FileDialogFinished` for a window
+  that has closed, a `Pointer` for a destroyed widget. A backend does not
+  need to filter these out, and must not panic on their account.
+* **Main thread, one event at a time,** as everywhere else. A modal
+  dialog's nested run loop must not deliver an event while a batch is being
+  applied.
+
+## Menus
+
+`Capabilities::menu_bar` (the app's bar), `Capabilities::context_menus`.
+
+### Model
+
+A menu is plain data: `NativeMenu { title, entries, role }`, whose entries
+are `NativeMenuEntry::Item(NativeMenuItem)`, `Submenu(NativeMenu)` or
+`Separator`. An item carries:
+
+| Field      | Meaning |
+|------------|---------|
+| `id`       | Core-allocated `MenuItemId`, unique across every menu ever sent. |
+| `title`    | The visible title. For a role item the core fills in the role's standard English title (`MenuRole::title`); a backend may substitute the platform's localized title. |
+| `shortcut` | `Option<Shortcut>`, shown in the menu and matched by [keyboard dispatch](#menu-shortcuts-in-keyboard-dispatch). `Modifiers::PRIMARY` is Command on Apple platforms and Control elsewhere. For a role item the core fills in the role's standard shortcut. |
+| `enabled`  | Whether the item can be chosen. A disabled item is drawn disabled and reports nothing. |
+| `checked`  | `None`: not a checkable item. `Some(state)`: show a check mark when `true`. |
+| `role`     | `Option<MenuRole>`: a standard item. See below. |
+| `action`   | Whether choosing the item reports `Event::MenuAction`. `false` only for role items the platform performs itself. |
+
+`NativeMenu::role` (`SubmenuRole::Window`, `Help`) marks a submenu the
+platform treats specially: AppKit registers it with `setWindowsMenu:` or
+`setHelpMenu:`. Other backends may ignore it.
+
+### Roles
+
+A role item behaves like the platform's own standard item:
+
+* **Always native** (`MenuRole::is_always_native`): `Undo`, `Redo`, `Cut`,
+  `Copy`, `Paste`, `Delete`, `SelectAll` act on the focused control;
+  `CloseWindow`, `Minimize`, `Zoom`, `BringAllToFront` on the key window;
+  `Hide`, `HideOthers`, `ShowAll`, `Services` on the app. Their `action` is
+  always `false`. AppKit sends the standard selector (`undo:`, `copy:`,
+  `performClose:`, `hide:`, ...) to a nil target, so the responder chain
+  validates and performs it. GTK and Win32 perform the equivalent on the
+  focused widget or key window. `CloseWindow` must go through the normal
+  close path, so the core sees `WindowCloseRequested` and decides.
+* **About, Settings, Quit** report `MenuAction` when the app gave them a
+  handler (`action: true`). Without one:
+  * `Quit` performs the standard quit: send `WindowCloseRequested` for every
+    open window, in ascending `WindowId` order, stopping once a `Quit`
+    mutation has been applied. This is the same path as
+    [termination](#termination).
+  * `About` shows the platform's standard about panel where one exists
+    (`orderFrontStandardAboutPanel:`); elsewhere it does nothing.
+  * `Settings` has no standard behaviour, so the core sends it disabled.
+* **macOS-only roles** (`MenuRole::is_macos_only`: `Hide`, `HideOthers`,
+  `ShowAll`, `Services`, `BringAllToFront`) are omitted by other backends,
+  together with any separator left doubled, leading or trailing by the
+  omission.
+
+### Menu bar
+
+`Mutation::SetMenuBar { menus }` replaces the whole bar. `menus` holds one
+`NativeMenu` per top-level menu, in order.
+
+* **The standard bar.** `menus: None`, or no `SetMenuBar` at all, means the
+  platform's standard bar. Without an app bar the core sends nothing, so a
+  backend installs its standard bar at startup, before `init`'s batch is
+  applied, and keeps it until a `SetMenuBar { menus: Some(..) }` arrives.
+  The standard bar is:
+  * **AppKit:** the app menu (About *App*, Hide *App*, Hide Others, Show
+    All, Quit *App*), Edit (Undo, Redo, Cut, Copy, Paste, Delete, Select
+    All, each the standard selector to a nil target), Window (Minimize,
+    Zoom, Bring All to Front, registered with `setWindowsMenu:`) and Help.
+    Command-W performs `performClose:`; Quit goes through
+    [termination](#termination).
+  * **GTK and Win32:** no menu bar. Ctrl-Q quits and Ctrl-W closes the key
+    window through the same paths as the `Quit` and `CloseWindow` roles,
+    and the editing shortcuts are the controls' own.
+* **App menu assembly on macOS.** AppKit's first menu is always the app
+  menu. The backend builds it from the app's `About`, `Settings` and `Quit`
+  role items, wherever they appear in `menus`, plus the native `Hide`,
+  `Hide Others`, `Show All` and `Services`, in the platform's standard order
+  (About, separator, Settings, separator, Services, separator, Hide, Hide
+  Others, Show All, separator, Quit). Those three items are moved, not
+  copied: the menu they came from no longer shows them, and a top-level
+  menu left empty is dropped. When the app supplies no `Quit` item, the
+  standard Quit is added anyway. Other backends leave the items where the
+  app put them.
+* **Replacement.** A `SetMenuBar` replaces the previous bar entirely.
+  Every item id in it is new; the previous bar's ids are dead, and a late
+  `MenuAction` for one is ignored by the core.
+* **Ordering.** The initial bar comes in `init`'s batch after every
+  `CreateWindow`. Later bars come in any batch, when a signal the app's
+  menu builder read changes.
+* **Windows.** The bar belongs to the app, not to a window. GTK and Win32,
+  which draw menus inside windows, show the same bar in every window,
+  rebuilding each when it changes. Closing a window does not affect it.
+
+`Mutation::SetMenuItemState { item, enabled, checked }` updates one item of
+the bar or of the context menu on screen, without rebuilding anything. It
+carries the item's full state: apply `enabled` and `checked` as given. An
+unknown `item` (a menu since replaced or closed) is ignored. The core
+sends it when a reactive `enabled` or `checked` value changes.
+
+### Choosing an item
+
+When the user chooses an enabled item whose `action` is `true`, deliver
+`Event::MenuAction { item, window }` after the menu has closed. `window` is
+the key window at the time of the choice, or `None` when no window of the
+app is key. The core runs the item's handler with `window` as the current
+window (for a context menu item, the widget's window when `window` is
+`None`), so window-scoped calls such as `show_alert` target it. A disabled
+item reports nothing; if a backend reports it anyway the core runs nothing.
+
+### Context menus
+
+`Prop::ContextMenu(true)` marks a widget the app gave a context menu
+(sent once, in `Create`'s props; any kind). The menu itself is built only
+when asked for:
+
+1. When the user asks for a context menu on such a widget (secondary click,
+   Control-click on macOS, the Menu key or Shift-F10 while it has focus,
+   a long press), deliver `Event::ContextMenuRequested { id, x, y }`, with
+   `(x, y)` relative to the widget's frame (the keyboard form uses the
+   widget's centre). Do not show a native menu of your own for a widget with
+   this prop. A widget without it gets no context menu from the core; a
+   native control keeps its own (a text field's Cut/Copy/Paste).
+2. The core's reply contains `Mutation::ShowContextMenu { id, menu, x, y }`
+   when the app's menu has at least one entry, and nothing otherwise.
+   Show `menu` after the batch is fully applied, as a popup at `(x, y)`
+   relative to widget `id` (AppKit `popUpMenuPositioningItem:atLocation:inView:`,
+   GTK a `GtkPopoverMenu` on the widget, Win32 `TrackPopupMenuEx`).
+3. Choosing an item reports `MenuAction` as above. Dismissing the menu
+   reports nothing.
+
+At most one context menu is shown at a time. A new `ShowContextMenu`
+replaces the one on screen; the old menu's ids die with it. If widget `id`
+is destroyed or hidden while its menu is shown, close the menu without
+reporting anything. A `ShowContextMenu` for a widget that is unknown or
+hidden by the time the batch is applied is ignored.
+
+*If unsupported* (`context_menus: false`): ignore `Prop::ContextMenu` and
+never send `ContextMenuRequested`.
+
+### Menu shortcuts in keyboard dispatch
+
+Menu shortcuts are matched between steps 3 and 4 of
+[keyboard dispatch](#keyboard-dispatch): after the text-input editing keys
+and button key equivalents, and before button roles. The first enabled item
+of the bar, searched depth-first in menu order, whose shortcut matches the
+key and modifiers exactly is chosen, exactly as if clicked: a `MenuAction`
+when its `action` is true, else its role's native behaviour. A disabled
+item's shortcut does nothing and does not stop dispatch. AppKit gets this
+order from `performKeyEquivalent:` (the key window's controls see the key
+before the main menu). `HeadlessUi::press_key` is the reference.
+
+## Termination
+
+A platform request to quit the whole app (AppKit `applicationShouldTerminate:`
+from Dock Quit, logout, restart or a quit Apple event; the `Quit` role or
+standard shortcut; Win32 `WM_QUERYENDSESSION`; GTK's app `quit` action)
+goes through the core, never around it:
+
+1. Unless a `Quit` mutation has already been applied, send
+   `WindowCloseRequested` for every open window, in ascending `WindowId`
+   order, applying each reply before sending the next. Stop as soon as a
+   reply's `Quit` has been applied.
+2. If `Quit` was applied, the app agreed: AppKit answers `TerminateNow`
+   (AppKit then ends the process, so `Backend::run` does not return); the
+   other backends end their loop and return from `run`.
+3. If a window is still open, the app refused (the core kept the window, for
+   example to ask about unsaved changes). Only then does AppKit answer
+   `TerminateCancel`, and Win32 return `FALSE` from `WM_QUERYENDSESSION`.
+   Never answer `TerminateCancel` for any other reason: it tells logout and
+   restart that the app refused, and cancels them.
+
+## Alerts
+
+`Capabilities::alerts`; `Capabilities::sheets` for sheet presentation.
+
+`Mutation::ShowAlert { id, window, style, title, message, buttons,
+presentation }` asks for a standard alert with a title, a message (possibly
+empty) and at least one button, in order. Each `AlertButton` has a
+`title` and a `role`:
+
+* `ButtonRole::Default` is the button Return chooses, drawn with emphasis.
+* `ButtonRole::Cancel` is the button Escape chooses.
+* `ButtonRole::Destructive` is drawn as destructive where the platform has
+  a style for it.
+
+`style` (`Informational`, `Warning`, `Critical`) selects the icon and
+emphasis (AppKit `NSAlertStyle`, GTK `AdwAlertDialog` or
+`GtkAlertDialog`, Win32 `TaskDialogIndirect` with the matching main icon).
+Button order on screen follows the platform's convention; the reported
+index is always into `buttons` as sent.
+
+Rules:
+
+* **Ordering.** Present the alert after the batch is fully applied, like
+  `ShowFileDialog`. Several alerts may be pending at once: show them one at
+  a time per window, in the order of their `ShowAlert`s.
+* **Presentation.** `DialogPresentation::Modal` is an app-modal alert
+  (AppKit `runModal`). `Sheet` attaches it to `window` (AppKit
+  `beginSheetModalForWindow:completionHandler:`, GTK a transient modal
+  dialog, Win32 a dialog owned by the window). A backend without
+  `sheets` presents a `Sheet` as `Modal`.
+* **Completion.** Deliver exactly one `Event::AlertCompleted { id, button }`
+  per `ShowAlert`. `button` is `Some(index)` of the chosen button, or `None`
+  when the alert closed without one (a platform that lets the user dismiss
+  it otherwise). The core calls the app's callback once, with the same
+  value; an index out of range reads as `None`.
+* **Closed window.** When `window` closes (a `CloseWindow` mutation) while
+  its alert is pending or on screen, dismiss the alert and report nothing.
+  The core has already dropped the callback, and ignores a late
+  `AlertCompleted`.
+* `window` is always open when the core sends `ShowAlert`; the alert id is
+  never reused.
+
+*If unsupported* (`alerts: false`): deliver `AlertCompleted { id, button:
+None }` for each `ShowAlert`, after the batch, so the app's callback still
+runs once.
+
+## File dialogs
+
+`Capabilities::file_dialogs`, plus `file_dialog_multiple`,
+`file_dialog_directories` and `sheets`.
+
+`FileDialogOptions` gained:
+
+* `multiple` — an open panel may return several paths
+  (`allowsMultipleSelection`).
+* `directories` — an open panel chooses directories instead of files
+  (`canChooseDirectories` with `canChooseFiles` off;
+  `GTK_FILE_CHOOSER_ACTION_SELECT_FOLDER`; `FOS_PICKFOLDERS`).
+  `allowed_extensions` is ignored when it is set.
+* `presentation` — `Modal` or `Sheet` on `window`, as for alerts.
+
+Save panels ignore `multiple` and `directories`.
+
+A backend that supports these options completes a dialog with
+`Event::FileDialogFinished(FileDialogResult { id, paths })`: every chosen
+path in the platform's order, or an empty list for a cancel. More than one
+path for a dialog without `multiple` is a contract violation. The older
+`Event::FileDialogCompleted { id, path }` remains valid and means
+`paths` of zero or one; the core treats the two identically, and a
+backend may keep sending it if it supports neither new option.
+
+A backend that lacks `file_dialog_multiple` returns at most one path even
+when `multiple` is set; one that lacks `file_dialog_directories` shows a
+file panel. When a dialog's window closes first, close the panel if the
+platform allows, and report nothing; the core drops the callback and
+ignores a late completion.
+
+## Pointer events
+
+`Capabilities::pointer_events`; `Capabilities::cursors` for `Prop::Cursor`.
+
+`Prop::PointerEvents(mask)` applies to `Surface` and `Shape`. It is a set
+of `PointerMask` flags; the default is none:
+
+* `PRESS` — report `Down` and `Up` of any button, and capture the pointer
+  between them.
+* `DRAG` — report `Move` while this widget holds the capture.
+* `HOVER` — report `Move` while the pointer is over the widget and no
+  button is down (the core sends `Hoverable` for enter and exit; `HOVER`
+  is for position).
+
+`Event::Pointer(PointerEvent { id, phase, x, y, button, modifiers,
+click_count })` reports them:
+
+* `(x, y)` is relative to widget `id`'s frame, in logical points, and may
+  be outside it (negative, or beyond its size) during a capture.
+* `button` is the button that went down or up, and the capturing button
+  for `Move` and `Cancel` during a capture; `None` for a hover `Move`.
+* `modifiers` are the flags held at the time.
+* `click_count` is the platform's multi-click count for `Down` and `Up`
+  (1 for a single click, 2 for a double click; AppKit `clickCount`, GTK
+  `n_press`, Win32 `WM_*DBLCLK` and the double-click time). The `Up` reports
+  the same count as its `Down`. `Move` and `Cancel` report 0 or the
+  press's count; the core does not read it.
+
+**Hit testing.** A press goes to the topmost visible widget under the
+pointer that takes pointer input. Native controls take it. A `Surface` or
+`Shape` takes it when it has a non-empty mask or `Clickable(true)`.
+Labels, images, dividers, progress bars, scroll views (their content
+excepted), and surfaces and shapes without either let the press through to
+what is beneath. `HeadlessUi::hit_test` is the reference.
+
+**Capture.** A `Down` on a widget with `PRESS` captures the pointer for
+that widget until the `Up` of the same button:
+
+* Every `Move` (with `DRAG`) and the `Up` go to the capturing widget,
+  wherever the pointer is, even outside the window. AppKit gets this from
+  `mouseDragged:`, GTK from a `GtkGestureDrag` or a grab, Win32 from
+  `SetCapture`.
+* A press of another button during a capture is not reported and does not
+  move the capture.
+* If the capturing widget is hidden (itself or an ancestor), or the system
+  takes the pointer away (the window loses key status, a system gesture
+  begins, `WM_CANCELMODE`, `WM_CAPTURECHANGED`), deliver `Cancel` at the
+  last reported position, and end the capture. No `Up` follows.
+* If the capturing widget is destroyed, end the capture silently.
+* A `Clickable(true)` surface still reports `Clicked` when a primary press
+  that started on it ends over it, after the `Up`.
+
+`Prop::Cursor(CursorKind)` sets the cursor shown while the pointer is over
+the widget (any kind), and during a capture by it. `CursorKind::Default`
+restores the platform's arrow. The core sends it only when the app set a
+cursor. A backend without `cursors` ignores it.
+
+*If unsupported* (`pointer_events: false`): ignore `PointerEvents`; the app
+receives no `Pointer` events.
+
+## Presentation primitives
+
+### Surface additions
+
+| Prop | Capability | Applies to | Rules |
+|------|------------|------------|-------|
+| `Shadow(Option<Shadow>)` | `surface_shadow` | Surface | `Shadow { color, offset_x, offset_y, blur }`: a drop shadow following the surface's rounded shape, offset in logical points (positive y is down), `blur` the blur radius (≥ 0). `None` removes it. The shadow is drawn outside the surface's bounds, so its clipping must not clip the shadow (AppKit: shadow on an unclipped host layer, content clipped on a sublayer). |
+| `Opacity(f32)` | `surface_opacity` | Surface, Shape | 0 to 1, default 1. Applies to the widget and everything inside it, composited as a group (`CALayer.opacity`, `gtk_widget_set_opacity`, a layered or `DirectComposition` visual on Win32). Opacity 0 still takes pointer input and focus; use `Hidden` to remove a widget. |
+| `CornerRadii(CornerRadii)` | `surface_corner_radii` | Surface | Per-corner radii (`top_left`, `top_right`, `bottom_right`, `bottom_left`), each ≥ 0. Replaces `CornerRadius`; a later `CornerRadius(r)` means `CornerRadii::all(r)`. Children are clipped to the same shape. AppKit: `maskedCorners` handles only equal radii, so unequal radii need a `CAShapeLayer` mask. |
+
+`Shadow`, `Opacity` and `CornerRadii` are animatable (see
+[Transactions](#transactions)). Colours in `Shadow` follow the
+[colour rules](#colours). The headless backend rejects a shadow with a
+negative or non-finite blur or offset, an opacity outside 0 to 1, a
+negative or non-finite radius, and each prop on a kind it does not apply
+to.
+
+### Shape
+
+`WidgetKind::Shape` draws a vector path. It has no native child content,
+takes no focus, and has accessibility role `Image` when it has an
+`AccessibilityLabel`; without one it is decoration and is not exposed.
+
+| Prop | Rules |
+|------|-------|
+| `Path(ShapePath)` | `ShapePath { view_box, commands, fill_rule }`. The commands (`MoveTo`, `LineTo`, `QuadTo`, `CubicTo`, `Close`) are in view-box coordinates; the view box is scaled to the widget's frame on each axis independently. The view box is positive and finite, the first command is `MoveTo`, and every coordinate is finite (`ShapePath::validate`). `fill_rule` is `NonZero` (default) or `EvenOdd`. Sent in `Create`'s props, and again whenever it changes. |
+| `Fill(Option<ColorValue>)` | The fill colour, or no fill. Default: none. |
+| `Stroke(Option<Stroke>)` | `Stroke { color, width, cap, join }`: `width` in logical points (> 0, finite), not scaled by the view box. `cap` is `Butt`, `Round` or `Square`; `join` is `Miter`, `Round` or `Bevel`. Default: none. |
+| `Opacity`, `PointerEvents`, `Cursor`, `Hidden`, the accessibility props | As for Surface. |
+
+The fill is drawn first, then the stroke, centred on the path. Content is
+clipped to the frame. Mapping: AppKit a `CAShapeLayer`; GTK a custom widget
+drawing with `GskPathBuilder` (or cairo); Win32 Direct2D path geometry.
+
+*If unsupported* (`shapes: false`): still create an empty native view for
+every `Shape`, so the `SetFrame`, `SetProp` and `Destroy` for its id stay
+valid. This is the rule for unknown kinds.
+
+## Transactions
+
+`Capabilities::transactions`.
+
+`Mutation::Transaction { duration_ms, curve }` makes the changes that
+follow it in the same batch animate from their current values to the new
+ones over `duration_ms` along `curve` (`Linear`, `EaseIn`, `EaseOut`,
+`EaseInOut`):
+
+* **Scope.** A transaction is positional. It lasts from its position to the
+  end of the batch, or to the next `Transaction`, which replaces it. There
+  is no closing mutation. The next batch starts without one.
+* **What animates.** `SetFrame` of a widget that already had a frame
+  before this batch; and the animatable props `Opacity`, `Background`,
+  `BorderColor`, `BorderWidth`, `CornerRadius`, `CornerRadii`, `Shadow`,
+  `Fill` and `Stroke`. Everything else in the transaction (a `Create`, its
+  first `SetFrame`, `Text`, `Hidden`, a `Destroy`) applies at once. A
+  widget created in the batch appears at its frame without moving.
+* **Interruption.** A change to a value that is still animating starts a
+  new animation from the value currently on screen. A `Destroy` removes the
+  widget at once, animation or not.
+* **Geometry.** The core's layout already holds the final frames, and
+  events see final state: a frame mid-animation is presentation only. Hit
+  testing may use either the final or the on-screen frame.
+* **Mapping.** AppKit `NSAnimationContext` with
+  `allowsImplicitAnimation` (frames through the animator proxy, layer
+  properties through `CATransaction` with the matching
+  `CAMediaTimingFunction`); GTK and Win32 interpolate on a frame clock
+  (`gtk_widget_add_tick_callback`; a timer or `DCompositionAnimation`).
+* **Reduced motion.** The core never sends `Transaction` while the
+  environment reports `reduce_motion` or for a duration of 0. A backend
+  does not need to check the setting itself.
+
+*If unsupported* (`transactions: false`): ignore `Transaction` and apply
+every change at once.
+
+`HeadlessUi::animations()` records each change applied inside a
+transaction, with its previous and new frame or its new prop value, as the
+reference for what animates.
+
+## Environment
+
+`Capabilities::environment`.
+
+`Event::EnvironmentChanged(Environment { reduce_motion, increase_contrast,
+accent, text_scale })` reports the user's platform settings:
+
+* `reduce_motion` — AppKit `accessibilityDisplayShouldReduceMotion`, GTK
+  `gtk-enable-animations` off, Win32 `SPI_GETCLIENTAREAANIMATION` off.
+* `increase_contrast` — AppKit `accessibilityDisplayShouldIncreaseContrast`,
+  GTK the high-contrast theme, Win32 `SPI_GETHIGHCONTRAST`.
+* `accent` — the user's accent colour where the platform has one.
+* `text_scale` — the text-size preference as a multiple of the default
+  (1.0); reported only for now.
+
+Send it once after `init`'s batch is applied if any value differs from
+`Environment::default()`, and again whenever one changes. It carries the
+whole environment. It is app-wide and has no window. The core ignores a
+report equal to its current environment. Apps read it with
+`use_environment()`, which is reactive.
+
+*If unsupported*: send nothing; the core assumes the defaults.
+
+## Phase C capabilities
+
+| Capability | Covers |
+|------------|--------|
+| `menu_bar` | `SetMenuBar`, `SetMenuItemState`, `MenuAction` from the bar, menu shortcuts. |
+| `context_menus` | `Prop::ContextMenu`, `ContextMenuRequested`, `ShowContextMenu`. |
+| `alerts` | `ShowAlert`, `AlertCompleted`. |
+| `sheets` | `DialogPresentation::Sheet` for alerts and file dialogs. |
+| `file_dialog_multiple`, `file_dialog_directories` | The new `FileDialogOptions` fields and `FileDialogFinished`. |
+| `pointer_events` | `Prop::PointerEvents`, `Event::Pointer`, capture. |
+| `cursors` | `Prop::Cursor`. |
+| `surface_shadow`, `surface_opacity`, `surface_corner_radii` | The Surface props of the same names. |
+| `shapes` | `WidgetKind::Shape` and its props. |
+| `transactions` | `Mutation::Transaction`. |
+| `environment` | `Event::EnvironmentChanged`. |
+
+The headless reference claims `menu_bar`, `context_menus`, `alerts`,
+`file_dialog_multiple`, `file_dialog_directories`, `pointer_events`,
+`transactions` and `environment`. It validates `sheets`, `cursors`,
+`shapes` and the Surface props but does not claim them, because it draws
+nothing.
+
+The new events wrap a struct (`FileDialogFinished(FileDialogResult)`,
+`Pointer(PointerEvent)`, `EnvironmentChanged(Environment)`) instead of
+being struct variants, so fields can be added to them without breaking a
+backend's patterns (see [Protocol evolution](#protocol-evolution-and-capabilities)).
