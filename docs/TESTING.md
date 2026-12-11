@@ -278,7 +278,7 @@ default).
 
 | Job | Runs on | Blocking | What it does |
 |---|---|---|---|
-| `check (os)` | macOS, Ubuntu, Windows | yes | fmt, clippy (`-D warnings`), rustdoc (`-D warnings`), build, `cargo test --workspace` (test kit included), headless smoke of every Rust and TypeScript example; on Linux also the smoke runner's self-test; on macOS also check, clippy and rustdoc for the iOS backend |
+| `check (os)` | macOS, Ubuntu, Windows | yes | fmt, clippy (`-D warnings`), rustdoc (`-D warnings`), build, `cargo test --workspace` (test kit included), headless smoke of every Rust and TypeScript example; on Linux also the self-tests of the smoke runner and of the rustdoc exception script; on macOS also check, clippy and rustdoc for the iOS backend |
 | `native smoke (os)` | macOS, Ubuntu (Xvfb), Windows | macOS and Windows | every Rust example on the native backend, quit by `ALUMINIUM_SMOKE_MS` and required to stay up that long, reusing the binaries `check` built |
 | `msrv` | Ubuntu | yes | `cargo check` at the `rust-version` in `Cargo.toml`, for the workspace and for the Win32 and AppKit backends on their targets |
 | `cargo deny` | Ubuntu | yes | advisories, licenses, bans and sources per `deny.toml`; known advisories are ignored there one by one, each with a reason and an owner |
@@ -289,10 +289,17 @@ Exceptions in blocking checks, and what removes each:
 
 | Exception | Removed when |
 |---|---|
-| `rustdoc aluminium-macos` tolerates exactly one warning, the unresolved link to `MacosBackend::run` (any other warning in the crate fails; `.github/scripts/rustdoc-known.sh`) | WS-4 fixes the link in `crates/aluminium-macos/src/lib.rs`: drop `--exclude aluminium-macos` and the extra step |
-| `rustdoc aluminium-core` tolerates exactly one warning at one place, the redundant explicit link target at `crates/aluminium-core/src/layout.rs:7:25` (the same lint anywhere else fails) | its owner drops the explicit target from the `PlatformMetrics` link: drop `--exclude aluminium-core` and the extra step |
-| `rustdoc aluminium-windows` (Windows) tolerates exactly one warning, the private `[module docs](self)` link on `Win32TestDriver` (any other warning in the crate fails) | WS-5 fixes the link in `crates/aluminium-windows/src/win32/driver.rs`: drop the Windows-only `--exclude aluminium-windows` and the extra step |
+| `rustdoc aluminium-macos` (every OS) tolerates exactly one warning at one place, the unresolved link to `MacosBackend::run` at `crates/aluminium-macos/src/lib.rs:11:20`. It runs on the AppKit backend on macOS and on the non-macOS stub on Linux and Windows, so a broken link in the stub fails too | WS-4 fixes the link in `crates/aluminium-macos/src/lib.rs`: drop `--exclude aluminium-macos` and the extra step |
+| `rustdoc aluminium-core` (every OS) tolerates exactly one warning at one place, the redundant explicit link target at `crates/aluminium-core/src/layout.rs:7:25` | its owner drops the explicit target from the `PlatformMetrics` link: drop `--exclude aluminium-core` and the extra step |
+| `rustdoc aluminium-windows` (Windows) tolerates exactly one warning at one place, the private `[module docs](self)` link on `Win32TestDriver` at `crates/aluminium-windows/src/win32/driver.rs:43:63` | WS-5 fixes the link in `crates/aluminium-windows/src/win32/driver.rs`: drop the Windows-only `--exclude aluminium-windows` and the extra step |
 | `deny.toml` ignores RUSTSEC-2026-0649, -0650 and -0659 (serde_json 1.0.151 via oxc) | WS-8 updates serde_json to 1.0.157 or later: delete the three entries |
+
+Each rustdoc exception runs `.github/scripts/rustdoc-known.sh` with the
+warning's first line and its exact `<path>:<line>:<column>`; the location
+is required. The step fails on any other warning, on the same warning
+anywhere else, and on the known one reported more than once, counting a
+copy that cargo prints only as "(1 duplicate)" in its summary. Its
+self-test, `.github/scripts/test-rustdoc-known.sh`, runs on Linux.
 
 Non-blocking steps and jobs, and what unblocks each:
 

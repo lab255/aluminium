@@ -75,9 +75,10 @@ jobs:
       # aluminium-mobile is documented against its real target below. Three
       # crates have one known rustdoc warning each, in files other
       # workstreams own, so each is checked by its own step below:
-      # aluminium-core (everywhere), aluminium-macos (WS-4, on macOS) and,
-      # on Windows, aluminium-windows (WS-5). Elsewhere aluminium-windows is
-      # a stub and is documented here.
+      # aluminium-core and aluminium-macos (WS-4) on every OS (off macOS,
+      # aluminium-macos is its stub), and aluminium-windows (WS-5) on
+      # Windows. Elsewhere aluminium-windows is a stub and is documented
+      # here.
       - name: rustdoc (warnings denied)
         if: ${{ !cancelled() }}
         env:
@@ -87,10 +88,11 @@ jobs:
           --exclude aluminium-mobile --exclude aluminium-macos --exclude aluminium-core
           ${{ runner.os == 'Windows' && '--exclude aluminium-windows' || '' }}
 
-      # Blocking, with exactly one exception each: any other rustdoc warning
-      # in the crate fails. When the owner fixes the warning, the script
-      # prints a notice; then fold the crate back into the step above.
-      # Pinned to its place: the same lint anywhere else in the crate fails.
+      # Blocking, with exactly one exception each, pinned to its file and
+      # position: any other rustdoc warning in the crate fails, and so do
+      # the same warning anywhere else and the known one reported twice.
+      # When the owner fixes the warning, the script prints a notice; then
+      # fold the crate back into the step above.
       - name: rustdoc aluminium-core (warnings denied except one known link)
         if: ${{ !cancelled() }}
         shell: bash
@@ -98,19 +100,21 @@ jobs:
           .github/scripts/rustdoc-known.sh aluminium-core
           'warning: redundant explicit link target at crates/aluminium-core/src/layout.rs:7:25'
 
+      # The same doc comment, so the same warning, on the AppKit backend
+      # (macOS) and on the stub (Linux, Windows).
       - name: rustdoc aluminium-macos (warnings denied except one known link)
-        if: ${{ !cancelled() && runner.os == 'macOS' }}
+        if: ${{ !cancelled() }}
         shell: bash
         run: >-
           .github/scripts/rustdoc-known.sh aluminium-macos
-          'warning: unresolved link to `MacosBackend::run`'
+          'warning: unresolved link to `MacosBackend::run` at crates/aluminium-macos/src/lib.rs:11:20'
 
       - name: rustdoc aluminium-windows (warnings denied except one known link)
         if: ${{ !cancelled() && runner.os == 'Windows' }}
         shell: bash
         run: >-
           .github/scripts/rustdoc-known.sh aluminium-windows
-          'warning: public documentation for `Win32TestDriver` links to private item `self`'
+          'warning: public documentation for `Win32TestDriver` links to private item `self` at crates/aluminium-windows/src/win32/driver.rs:43:63'
 
       - name: Build
         if: ${{ !cancelled() }}
@@ -131,6 +135,11 @@ jobs:
         if: ${{ !cancelled() && runner.os == 'Linux' }}
         shell: bash
         run: .github/scripts/test-run-examples.sh
+
+      - name: rustdoc exception self-test
+        if: ${{ !cancelled() && runner.os == 'Linux' }}
+        shell: bash
+        run: .github/scripts/test-rustdoc-known.sh
 
       # Every example on the headless backend: full startup with the
       # protocol contract validated on every batch, no display needed.
