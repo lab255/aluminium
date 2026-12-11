@@ -7,10 +7,13 @@
 #   run-examples.sh native   <bin-dir>   The platform backend, closed by the
 #                                        ALUMINIUM_SMOKE_MS self-quit hook.
 #
-# In native mode an example must also stay up at least ALUMINIUM_SMOKE_MS,
-# measured from launch to exit with bash's `time`: exiting with status 0
-# sooner means the backend returned before its event loop ran the
-# self-quit timer, which is a failure, not a pass.
+# In native mode an example must also acknowledge the self-quit timer: when
+# it fires, the core prints ALUMINIUM_SMOKE_ELAPSED_MS=<n>, the milliseconds
+# from arming the timer to the tick, measured in the process. A run without
+# that line (the backend returned before its event loop ran the timer), or
+# with n below ALUMINIUM_SMOKE_MS, fails. The runner's own clock plays no
+# part, so however the runner is scheduled, it cannot pass an early exit or
+# fail a full one.
 #
 # Examples are discovered from examples/*-rs, so new ones are covered
 # automatically. Run from the repository root (examples load assets relative
@@ -54,9 +57,8 @@ for dir in examples/*-rs; do
   fi
   echo "::group::$mode $name"
   # Watchdog: kill a hung example. It polls, but only to bound a hang; it
-  # plays no part in timing. It starts before the example and reads its pid
-  # from a file, so forking it does not delay the timing below (under load
-  # that fork took 460 ms, which a 600 ms example then failed by).
+  # plays no part in judging the run. It starts before the example and
+  # reads its pid from a file.
   rm -f "$work_dir/timeout" "$work_dir/pid"
   (
     until [[ -s "$work_dir/pid" ]]; do sleep 0.05; done
@@ -72,30 +74,30 @@ for dir in examples/*-rs; do
     done
   ) &
   dog=$!
-  "$exe" &
+  "$exe" >"$work_dir/out" 2>&1 &
   pid=$!
   echo "$pid" > "$work_dir/pid"
-  # The example's runtime: bash's `time` around `wait`, which returns the
-  # moment the example exits (no polling). Between the launch and `time`
-  # there is only the builtin `echo` above, so it can only under-count, and
-  # by next to nothing; it never over-counts, so an early exit cannot pass.
-  TIMEFORMAT=%3R
-  { time wait "$pid"; } 2>"$work_dir/time"
+  wait "$pid"
   code=$?
   wait "$dog" 2>/dev/null
-  # The last line is time's report, "1.452" (or "1,452"): milliseconds.
-  digits=$(tail -n 1 "$work_dir/time" | tr -cd '0-9')
-  elapsed_ms=$((10#${digits:-0}))
+  cat "$work_dir/out"
+  # The last acknowledgment line, if any (CR-tolerant for Windows).
+  ack=$(tr -d '\r' <"$work_dir/out" | grep -E '^ALUMINIUM_SMOKE_ELAPSED_MS=[0-9]+$' | tail -n 1)
+  ack_ms=${ack#ALUMINIUM_SMOKE_ELAPSED_MS=}
+  detail=""
   if [[ -e "$work_dir/timeout" ]]; then
     status="timeout after ${timeout_s}s"
   elif (( code != 0 )); then
     status="exit $code"
-  elif (( elapsed_ms < min_ms )); then
-    status="exited after ${elapsed_ms}ms, before the ${min_ms}ms ALUMINIUM_SMOKE_MS timer could fire"
+  elif [[ $mode == native && -z $ack ]]; then
+    status="exited without acknowledging the ${min_ms}ms ALUMINIUM_SMOKE_MS timer (no ALUMINIUM_SMOKE_ELAPSED_MS line): the backend returned before its event loop ran the timer"
+  elif [[ $mode == native ]] && (( 10#$ack_ms < min_ms )); then
+    status="acknowledged the timer after ${ack_ms}ms, before the ${min_ms}ms ALUMINIUM_SMOKE_MS minimum"
   else
     status=ok
+    [[ $mode == native ]] && detail=" (acknowledged ${ack_ms}ms)"
   fi
-  echo "$name: $status (${elapsed_ms}ms)"
+  echo "$name: $status$detail"
   echo "::endgroup::"
   if [[ "$status" != ok ]]; then
     echo "::error::$mode smoke: $name: $status"

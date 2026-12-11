@@ -119,6 +119,8 @@ struct CoreInner {
     /// The timer armed by `ALUMINIUM_SMOKE_MS`, whose tick closes every
     /// window.
     smoke_timer: Option<u64>,
+    /// When the smoke timer was armed, for the tick's acknowledgment line.
+    smoke_armed_at: Option<std::time::Instant>,
     /// The `Hidden` value last sent for each widget (absent means visible).
     hidden_applied: HashMap<WidgetId, bool>,
     /// `LineLimit` and `Truncation` of labels, keyed by taffy node, which
@@ -220,6 +222,7 @@ impl UiCore {
                 quitting: false,
                 capabilities: Capabilities::default(),
                 smoke_timer: None,
+                smoke_armed_at: None,
                 hidden_applied: HashMap::new(),
                 text_policies: HashMap::new(),
                 pending_focus: Vec::new(),
@@ -387,6 +390,13 @@ pub(crate) fn current_metrics() -> Option<Rc<dyn PlatformMetrics>> {
 /// so a native run exits cleanly through `Quit`. Used by CI smoke jobs.
 pub const SMOKE_ENV: &str = "ALUMINIUM_SMOKE_MS";
 
+/// When the smoke timer fires, the core writes one line to stderr,
+/// `ALUMINIUM_SMOKE_ELAPSED_MS=<n>`: the whole milliseconds from arming the
+/// timer (during `init`) to the tick that closes every window. It
+/// acknowledges that the backend's event loop really ran the timer, and for
+/// how long, measured in the process; CI's smoke runner requires it.
+pub const SMOKE_ELAPSED: &str = "ALUMINIUM_SMOKE_ELAPSED_MS";
+
 /// Largest delay [`SMOKE_ENV`] accepts: Win32's `USER_TIMER_MAXIMUM`
 /// (about 24.8 days), the smallest timer limit of the native backends. A
 /// larger value would not fit the native timer, so it is rejected rather than
@@ -413,6 +423,7 @@ impl UiCore {
         let id = inner.next_timer;
         inner.next_timer += 1;
         inner.smoke_timer = Some(id);
+        inner.smoke_armed_at = Some(std::time::Instant::now());
         inner.mutations.push(Mutation::StartTimer { id, ms });
     }
 }

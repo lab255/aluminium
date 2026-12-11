@@ -378,6 +378,9 @@ impl UiCore {
         let open: Vec<WindowId> = {
             let mut inner = self.inner.borrow_mut();
             inner.smoke_timer = None;
+            if let Some(armed) = inner.smoke_armed_at.take() {
+                eprintln!("{}={}", super::SMOKE_ELAPSED, armed.elapsed().as_millis());
+            }
             inner.mutations.push(Mutation::StopTimer { id: timer });
             inner
                 .windows

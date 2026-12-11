@@ -47,11 +47,14 @@ ALUMINIUM_SMOKE_MS=500 cargo run -p counter-rs
 ```
 
 Each run is killed after `SMOKE_TIMEOUT` seconds (60 by default), so a
-hung event loop fails quickly. In native mode an example must also stay up
-for at least `ALUMINIUM_SMOKE_MS` (1500 by default), measured from launch
-to exit with bash's `time` (never by polling). A successful exit before
-that means the backend returned before its event loop ran the timer, and
-it fails. `.github/scripts/test-run-examples.sh` tests the
+hung event loop fails quickly. In native mode an example must also
+acknowledge the timer. When it fires, the core writes
+`ALUMINIUM_SMOKE_ELAPSED_MS=<n>` to stderr: the milliseconds from arming
+the timer (during `init`) to the tick, measured in the process. A run
+without that line (the backend returned before its event loop ran the
+timer), or with `n` below `ALUMINIUM_SMOKE_MS` (1500 by default), fails.
+The runner never uses its own clock for this, so however it is scheduled,
+it cannot pass an early exit or fail a full one. `.github/scripts/test-run-examples.sh` tests the
 runner itself against stub examples; CI runs it on Linux.
 
 Only the test kit:
