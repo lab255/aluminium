@@ -17,7 +17,9 @@ mod appkit;
 mod measure;
 
 #[cfg(target_os = "macos")]
-pub use appkit::MacosBackend;
+pub use appkit::{MacosBackend, MacosTestDriver};
+#[cfg(target_os = "macos")]
+pub use measure::MacTextMeasurer;
 
 #[cfg(not(target_os = "macos"))]
 mod stub {

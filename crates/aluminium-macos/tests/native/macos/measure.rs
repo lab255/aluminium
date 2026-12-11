@@ -1,0 +1,198 @@
+//! The AppKit text measurer against AppKit's own controls.
+
+use aluminium_core::{FontFamily, TextMeasurer, TextStyle};
+use aluminium_macos::MacTextMeasurer;
+
+use objc2::MainThreadMarker;
+use objc2_app_kit::{NSFont, NSFontWeightBold, NSFontWeightRegular, NSLineBreakMode, NSTextField};
+use objc2_foundation::{NSPoint, NSRect, NSSize, NSString};
+
+pub const TESTS: &[(&str, fn())] = &[
+    (
+        "measure::a_three_word_wrapping_label_at_width_one_is_its_longest_word",
+        a_three_word_wrapping_label_at_width_one_is_its_longest_word,
+    ),
+    (
+        "measure::wrapping_breaks_where_appkit_breaks",
+        wrapping_breaks_where_appkit_breaks,
+    ),
+    (
+        "measure::measured_sizes_match_label_cells",
+        measured_sizes_match_label_cells,
+    ),
+];
+
+fn style(size: f32, bold: bool, family: FontFamily) -> TextStyle {
+    TextStyle { size, bold, family }
+}
+
+/// The core's min-content probe: a wrapping label measured at width 1. The
+/// result must be at least as wide as its longest word, not one character
+/// per line.
+fn a_three_word_wrapping_label_at_width_one_is_its_longest_word() {
+    let measurer = MacTextMeasurer::new();
+    let style = TextStyle::default();
+    let text = "Wrap these words";
+    let longest = ["Wrap", "these", "words"]
+        .iter()
+        .map(|word| measurer.measure(word, &style, None).width)
+        .fold(0.0f32, f32::max);
+    let line = measurer.measure("Wrap", &style, None).height;
+
+    let size = measurer.measure(text, &style, Some(1.0));
+    assert!(
+        size.width >= longest,
+        "measured {size:?} at width 1; the longest word is {longest} wide"
+    );
+    // One word per line, not one character per line.
+    assert!(
+        size.height <= 3.0 * line + 1.0,
+        "measured {size:?} at width 1; three lines are {} tall",
+        3.0 * line
+    );
+}
+
+fn label(text: &str, style: &TextStyle) -> objc2::rc::Retained<NSTextField> {
+    let mtm = MainThreadMarker::new().expect("main thread");
+    let label = NSTextField::labelWithString(&NSString::from_str(text), mtm);
+    // SAFETY: plain CGFloat constants exported by AppKit.
+    let weight = if style.bold {
+        unsafe { NSFontWeightBold }
+    } else {
+        unsafe { NSFontWeightRegular }
+    };
+    let size = f64::from(style.size);
+    let font = match style.family {
+        FontFamily::Mono => NSFont::monospacedSystemFontOfSize_weight(size, weight),
+        _ => NSFont::systemFontOfSize_weight(size, weight),
+    };
+    label.setFont(Some(&font));
+    label
+}
+
+/// The horizontal padding a label cell adds around its text (2pt line
+/// fragment padding per side). The core adds the same amount to every label
+/// (`layout::chrome_insets`) and asks the measurer to wrap at the frame
+/// width minus it.
+const LABEL_INSET: f32 = 4.0;
+
+/// What the measurer reports, plus the core's label inset, is what a label
+/// cell needs: unwrapped, the label's `fittingSize` (and at least its
+/// fractional `cellSize`, so nothing clips); wrapped into a frame of width
+/// `w`, the height `cellSizeForBounds:` reports at `w`, within that width.
+fn measured_sizes_match_label_cells() {
+    let measurer = MacTextMeasurer::new();
+    let mut wrapped_comparisons = 0;
+    for style in [
+        style(13.0, false, FontFamily::System),
+        style(13.0, true, FontFamily::System),
+        style(20.0, false, FontFamily::System),
+        style(11.0, false, FontFamily::Mono),
+    ] {
+        for text in [
+            "Hello",
+            "Save changes?",
+            "The quick brown fox jumps over the lazy dog",
+            "Settings could not be saved because the disk is full.",
+        ] {
+            let what = format!(
+                "{text:?} at {}pt bold={} {:?}",
+                style.size, style.bold, style.family
+            );
+            let field = label(text, &style);
+            let cell = field.cell().expect("cell");
+            let measured = measurer.measure(text, &style, None);
+            let fitting = field.fittingSize();
+            let cell_size = cell.cellSize();
+            assert!(
+                ((measured.width + LABEL_INSET) as f64 - fitting.width).abs() <= 1.0,
+                "{what}: measured {measured:?} + {LABEL_INSET} vs fittingSize {fitting:?}"
+            );
+            assert!(
+                (measured.width + LABEL_INSET) as f64 >= cell_size.width,
+                "{what}: measured {measured:?} + {LABEL_INSET} would clip cellSize {cell_size:?}"
+            );
+            assert_eq!(measured.height as f64, fitting.height, "{what}: height");
+
+            field.setLineBreakMode(NSLineBreakMode::ByWordWrapping);
+            for fraction in [0.75, 0.5, 0.35] {
+                let frame_width = ((measured.width + LABEL_INSET) * fraction).round();
+                let wrapped = measurer.measure(text, &style, Some(frame_width - LABEL_INSET));
+                if wrapped.width + LABEL_INSET > frame_width {
+                    // Narrower than the longest word: the measurer widens to
+                    // it, and the core gives the label that width instead.
+                    continue;
+                }
+                let bounds = NSRect::new(
+                    NSPoint::new(0.0, 0.0),
+                    NSSize::new(f64::from(frame_width), 1.0e6),
+                );
+                let cell_wrapped = cell.cellSizeForBounds(bounds);
+                assert_eq!(
+                    wrapped.height as f64, cell_wrapped.height,
+                    "{what} in a {frame_width}pt frame: measured {wrapped:?}, cell {cell_wrapped:?}"
+                );
+                assert!(
+                    cell_wrapped.width <= f64::from(frame_width),
+                    "{what}: the cell wrapped wider than its {frame_width}pt frame"
+                );
+                wrapped_comparisons += 1;
+            }
+        }
+    }
+    assert!(
+        wrapped_comparisons >= 24,
+        "only {wrapped_comparisons} wrapped cases compared"
+    );
+}
+
+/// Wrapped measurements break where AppKit's text system breaks: Thai at
+/// its dictionary word boundaries, text at explicit zero-width spaces,
+/// Chinese and Japanese between characters (keeping punctuation with its
+/// neighbour), and a long word nowhere.
+///
+/// Each case is measured just wider than its widest word, where AppKit
+/// wraps it word by word without splitting any. The measurer must not
+/// widen beyond that width (its longest-word floor must not join words
+/// that AppKit can break apart), and the label cell must need exactly the
+/// measured height in the frame the core then gives it.
+fn wrapping_breaks_where_appkit_breaks() {
+    let measurer = MacTextMeasurer::new();
+    let style = TextStyle::default();
+    let cases: [(&str, &[&str]); 4] = [
+        ("ภาษาไทยภาษาไทย", &["ภาษา", "ไทย"]),
+        ("one\u{200b}two\u{200b}three", &["one", "two", "three"]),
+        ("日本語テキスト、です。", &["ト、", "す。"]),
+        ("Wrap these words", &["Wrap", "these", "words"]),
+    ];
+    for (text, words) in cases {
+        let widest = words
+            .iter()
+            .map(|word| measurer.measure(word, &style, None).width)
+            .fold(0.0f32, f32::max);
+        let width = widest + 1.0;
+        let measured = measurer.measure(text, &style, Some(width));
+        assert!(
+            measured.width <= width,
+            "{text:?} at width {width}: measured {measured:?}, wider than AppKit needs"
+        );
+        let field = label(text, &style);
+        field.setLineBreakMode(NSLineBreakMode::ByWordWrapping);
+        let cell = field.cell().expect("cell");
+        let frame_width = f64::from(width + LABEL_INSET);
+        let bounds = NSRect::new(NSPoint::new(0.0, 0.0), NSSize::new(frame_width, 1.0e6));
+        let needed = cell.cellSizeForBounds(bounds);
+        assert_eq!(
+            measured.height as f64, needed.height,
+            "{text:?} at width {width}: measured {measured:?}, the label cell needs {needed:?} \
+             in a {frame_width}pt frame"
+        );
+    }
+
+    // A word with no break opportunity is never split: at width 1 it is
+    // its own width, on one line.
+    let word = "Supercalifragilisticexpialidocious";
+    let natural = measurer.measure(word, &style, None);
+    let measured = measurer.measure(word, &style, Some(1.0));
+    assert_eq!(measured, natural, "{word:?} at width 1");
+}

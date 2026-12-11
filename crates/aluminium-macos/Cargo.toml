@@ -15,3 +15,15 @@ objc2 = { workspace = true }
 objc2-foundation = { workspace = true }
 objc2-app-kit = { workspace = true }
 block2 = { workspace = true }
+
+[target.'cfg(target_os = "macos")'.dev-dependencies]
+objc2 = { workspace = true }
+objc2-foundation = { workspace = true }
+objc2-app-kit = { workspace = true }
+
+# AppKit must run on the process main thread, which libtest's worker threads
+# are not, so the native tests bring their own runner.
+[[test]]
+name = "native"
+path = "tests/native/main.rs"
+harness = false
