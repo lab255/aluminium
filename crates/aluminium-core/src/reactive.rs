@@ -394,17 +394,34 @@ pub fn create_scope<R>(f: impl FnOnce() -> R) -> (Scope, R) {
 /// a second value of the same type in the same scope replaces the first.
 /// Outside any scope there is nowhere to store the value, so it is dropped.
 pub fn provide_context<T: 'static>(value: T) {
-    with_rt(|rt| {
+    let id = TypeId::of::<T>();
+    let value: Rc<dyn Any> = Rc::new(value);
+    // Whatever is retired (a replaced value, or the new one when there is
+    // no scope) is dropped only after the runtime borrow is released: its
+    // destructor may itself read or write signals.
+    let retired = with_rt(|rt| {
         let Some(state) = rt.current_scope.and_then(|s| rt.scopes.get_mut(s)) else {
-            return;
+            return Some(value);
         };
-        let id = TypeId::of::<T>();
-        let value: Rc<dyn Any> = Rc::new(value);
         match state.contexts.iter_mut().find(|(t, _)| *t == id) {
-            Some(slot) => slot.1 = value,
-            None => state.contexts.push((id, value)),
+            Some(slot) => Some(std::mem::replace(&mut slot.1, value)),
+            None => {
+                state.contexts.push((id, value));
+                None
+            }
         }
     });
+    drop(retired);
+}
+
+/// Whether the current scope itself (not an ancestor) provides a `T`.
+pub(crate) fn provides_context_here<T: 'static>() -> bool {
+    with_rt(|rt| {
+        let id = TypeId::of::<T>();
+        rt.current_scope
+            .and_then(|s| rt.scopes.get(s))
+            .is_some_and(|state| state.contexts.iter().any(|(t, _)| *t == id))
+    })
 }
 
 /// The nearest value of type `T` provided with [`provide_context`] in the
@@ -490,18 +507,27 @@ pub fn dispose_scope(scope: Scope) {
     });
 
     // Phase 3: remove the subtree's state. Tolerates entries a re-entrant
-    // cleanup may already have disposed.
+    // cleanup may already have disposed. Removed values (context values,
+    // signal values, effect closures and what they capture) are collected
+    // and dropped after the runtime borrow is released, because a
+    // destructor may itself read or write signals.
+    let mut retired: Vec<Box<dyn Any>> = Vec::new();
     with_rt(|rt| {
         for key in order {
-            let Some(state) = rt.scopes.remove(key) else {
+            let Some(mut state) = rt.scopes.remove(key) else {
                 continue;
             };
-            for ekey in state.effects {
+            retired.push(Box::new(std::mem::take(&mut state.contexts)));
+            for ekey in std::mem::take(&mut state.effects) {
                 remove_effect_subscriptions(rt, ekey);
-                rt.effects.remove(ekey);
+                if let Some(effect) = rt.effects.remove(ekey) {
+                    retired.push(Box::new(effect.f));
+                }
             }
-            for skey in state.signals {
-                rt.signals.remove(skey);
+            for skey in std::mem::take(&mut state.signals) {
+                if let Some(signal) = rt.signals.remove(skey) {
+                    retired.push(Box::new(signal.value));
+                }
             }
             if let Some(parent) = state.parent {
                 if let Some(pstate) = rt.scopes.get_mut(parent) {
@@ -513,6 +539,7 @@ pub fn dispose_scope(scope: Scope) {
             rt.current_scope = None;
         }
     });
+    drop(retired);
 }
 
 fn track(key: SignalKey) {
@@ -1011,5 +1038,45 @@ mod tests {
         assert_eq!(Rc::strong_count(&probe), 2);
         dispose_scope(scope);
         assert_eq!(Rc::strong_count(&probe), 1, "context value leaked");
+    }
+
+    /// A context value whose destructor writes to a live signal: dropping it
+    /// must not happen while the runtime is borrowed.
+    struct WritesOnDrop(Signal<u32>);
+    impl Drop for WritesOnDrop {
+        fn drop(&mut self) {
+            self.0.update(|n| *n += 1);
+        }
+    }
+
+    #[test]
+    fn replacing_a_context_drops_the_old_value_outside_the_runtime() {
+        let drops = signal(0_u32);
+        let (scope, ()) = create_scope(|| {
+            provide_context(WritesOnDrop(drops));
+            provide_context(WritesOnDrop(drops));
+        });
+        assert_eq!(drops.get(), 1, "the replaced value was dropped");
+        dispose_scope(scope);
+        assert_eq!(drops.get(), 2);
+        // With no scope the value is dropped straight away, also safely.
+        provide_context(WritesOnDrop(drops));
+        assert_eq!(drops.get(), 3);
+    }
+
+    #[test]
+    fn disposing_drops_contexts_signals_and_effects_outside_the_runtime() {
+        let drops = signal(0_u32);
+        let (scope, ()) = create_scope(|| {
+            provide_context(WritesOnDrop(drops));
+            let _held = signal(WritesOnDrop(drops));
+            let captured = WritesOnDrop(drops);
+            effect(move || {
+                let _ = &captured;
+            });
+        });
+        assert_eq!(drops.get(), 0);
+        dispose_scope(scope);
+        assert_eq!(drops.get(), 3, "context, signal value and effect closure");
     }
 }
