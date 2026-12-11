@@ -1,0 +1,32 @@
+//! Native GTK tests: real widgets on a real (usually virtual) display,
+//! driven through `GtkTestDriver`.
+//!
+//! GTK is single-threaded and must stay on the thread that initialized it,
+//! so this file has its own harness (`harness = false`): every case runs in
+//! turn on the main thread.
+//!
+//! Display: an existing `DISPLAY` or `WAYLAND_DISPLAY` is used as is.
+//! Otherwise the harness starts a private `Xvfb` when one is installed (the
+//! GitHub Ubuntu runners have it), so a plain `cargo test` exercises the
+//! backend. With no display at all the suite is skipped, unless
+//! `ALUMINIUM_GTK_REQUIRE_DISPLAY=1`, which turns that into a failure.
+//!
+//! Filter cases with a substring argument: `cargo test -p aluminium-gtk
+//! --test native -- radio`.
+
+#[cfg(target_os = "linux")]
+#[path = "native/apps.rs"]
+mod apps;
+#[cfg(target_os = "linux")]
+#[path = "native/cases.rs"]
+mod cases;
+#[cfg(target_os = "linux")]
+#[path = "native/harness.rs"]
+mod harness;
+
+fn main() {
+    #[cfg(target_os = "linux")]
+    std::process::exit(harness::run(cases::ALL));
+    #[cfg(not(target_os = "linux"))]
+    println!("native GTK tests run on Linux only");
+}

@@ -1,0 +1,792 @@
+//! The native test cases.
+
+use crate::apps;
+use crate::harness::Case;
+use aluminium_core::headless::HeadlessUi;
+use aluminium_core::inspect::{BackendTestDriver, NativeAction, WidgetSnapshot};
+use aluminium_core::{
+    AluError, App, Appearance, Event, HeuristicMeasurer, WidgetId, WidgetKind, WindowId,
+};
+use aluminium_gtk::{GtkBackend, GtkTestDriver, CHECK_FRAMES_ENV};
+use gtk4::prelude::*;
+use std::time::Duration;
+
+pub const ALL: &[Case] = &[
+    (
+        "gallery_allocations_equal_frames",
+        gallery_allocations_equal_frames,
+    ),
+    (
+        "allocations_follow_a_window_resize",
+        allocations_follow_a_window_resize,
+    ),
+    ("text_fits_the_measured_frame", text_fits_the_measured_frame),
+    (
+        "fonts_are_absolute_pixels_at_the_measured_size",
+        fonts_are_absolute_pixels_at_the_measured_size,
+    ),
+    (
+        "fonts_ignore_the_text_scaling_dpi",
+        fonts_ignore_the_text_scaling_dpi,
+    ),
+    (
+        "clickable_surface_produces_clicked",
+        clickable_surface_produces_clicked,
+    ),
+    (
+        "surface_border_does_not_shift_children",
+        surface_border_does_not_shift_children,
+    ),
+    (
+        "window_appearance_is_reported_at_startup",
+        window_appearance_is_reported_at_startup,
+    ),
+    (
+        "window_appearance_follows_the_system",
+        window_appearance_follows_the_system,
+    ),
+    (
+        "window_appearance_follows_a_dark_theme",
+        window_appearance_follows_a_dark_theme,
+    ),
+    (
+        "window_appearance_override_applies_app_wide",
+        window_appearance_override_applies_app_wide,
+    ),
+    (
+        "scripted_form_snapshots_equal_headless",
+        scripted_form_snapshots_equal_headless,
+    ),
+    (
+        "scripted_form_state_equals_headless_with_pango",
+        scripted_form_state_equals_headless_with_pango,
+    ),
+    ("number_input_contract", number_input_contract),
+    (
+        "radio_rows_follow_the_contract_pitch",
+        radio_rows_follow_the_contract_pitch,
+    ),
+    (
+        "switch_is_centred_at_natural_size",
+        switch_is_centred_at_natural_size,
+    ),
+    (
+        "slider_is_centred_at_natural_height",
+        slider_is_centred_at_natural_height,
+    ),
+    (
+        "secure_input_is_a_password_entry",
+        secure_input_is_a_password_entry,
+    ),
+    (
+        "file_dialog_completes_exactly_once",
+        file_dialog_completes_exactly_once,
+    ),
+    ("smoke_hook_quits", smoke_hook_quits),
+    (
+        "report_frames_below_gtk_minimums",
+        report_frames_below_gtk_minimums,
+    ),
+    (
+        "invalid_application_id_is_a_setup_error",
+        invalid_application_id_is_a_setup_error,
+    ),
+    // Last: runs a real `GtkApplication` main loop in this process.
+    (
+        "backend_run_gallery_with_frame_check",
+        backend_run_gallery_with_frame_check,
+    ),
+];
+
+/// Upper bound for one settle; `pump` returns as soon as GTK is idle.
+const SETTLE: Duration = Duration::from_millis(1500);
+
+fn boot(app: App) -> GtkTestDriver {
+    let mut driver = GtkTestDriver::new(app).expect("GTK test driver");
+    driver.pump(SETTLE);
+    driver
+}
+
+fn find_text(driver: &GtkTestDriver, text: &str) -> WidgetId {
+    driver
+        .widgets()
+        .into_iter()
+        .find(|(id, _)| driver.snapshot(*id).and_then(|s| s.text).as_deref() == Some(text))
+        .unwrap_or_else(|| panic!("no widget with text {text:?}"))
+        .0
+}
+
+fn all_of(driver: &GtkTestDriver, kind: WidgetKind) -> Vec<WidgetId> {
+    driver
+        .widgets()
+        .into_iter()
+        .filter(|(_, k)| *k == kind)
+        .map(|(id, _)| id)
+        .collect()
+}
+
+fn only(driver: &GtkTestDriver, kind: WidgetKind) -> WidgetId {
+    let ids = all_of(driver, kind);
+    assert_eq!(ids.len(), 1, "expected exactly one {kind:?}");
+    ids[0]
+}
+
+/// Every widget is mapped and allocated exactly its last frame.
+fn assert_allocations_exact(driver: &GtkTestDriver) -> usize {
+    let widgets = driver.widgets();
+    for (id, kind) in &widgets {
+        let frame = driver
+            .frame(*id)
+            .unwrap_or_else(|| panic!("{id} {kind:?} has no frame"));
+        let allocation = driver
+            .allocation(*id)
+            .unwrap_or_else(|| panic!("{id} {kind:?} is not mapped"));
+        assert_eq!(
+            allocation, frame,
+            "{id} {kind:?}: allocation differs from frame"
+        );
+    }
+    assert_eq!(driver.allocation_mismatches(), Vec::new());
+    widgets.len()
+}
+
+const ALL_KINDS: [WidgetKind; 16] = [
+    WidgetKind::Label,
+    WidgetKind::Button,
+    WidgetKind::TextInput,
+    WidgetKind::Checkbox,
+    WidgetKind::Slider,
+    WidgetKind::Scroll,
+    WidgetKind::TextArea,
+    WidgetKind::Image,
+    WidgetKind::ProgressBar,
+    WidgetKind::Select,
+    WidgetKind::Switch,
+    WidgetKind::RadioGroup,
+    WidgetKind::NumberInput,
+    WidgetKind::Divider,
+    WidgetKind::Surface,
+    WidgetKind::SecureInput,
+];
+
+fn gallery_allocations_equal_frames() {
+    let driver = boot(apps::gallery());
+    for kind in ALL_KINDS {
+        assert!(!all_of(&driver, kind).is_empty(), "gallery has no {kind:?}");
+    }
+    let checked = assert_allocations_exact(&driver);
+    println!("    {checked} widgets, every allocation equals its frame");
+}
+
+fn allocations_follow_a_window_resize() {
+    let mut driver = boot(apps::gallery());
+    let window = driver.window(WindowId(1)).expect("window");
+    let before = driver
+        .frame(only(&driver, WidgetKind::Scroll))
+        .expect("frame");
+    driver.clear_events();
+    window.set_default_size(600, 700);
+    driver.pump(SETTLE);
+    let resized = driver
+        .events()
+        .into_iter()
+        .rev()
+        .find_map(|e| match e {
+            Event::WindowResized { width, height, .. } => Some((width, height)),
+            _ => None,
+        })
+        .expect("WindowResized after a resize");
+    assert_ne!(
+        driver.frame(only(&driver, WidgetKind::Scroll)),
+        Some(before),
+        "the core relaid out for {resized:?}"
+    );
+    assert_allocations_exact(&driver);
+}
+
+/// Measurement matches rendering: no single-line label or button is
+/// ellipsized in the frame the core sized for it, and wrapped labels fit
+/// their frame's height.
+fn text_fits_the_measured_frame() {
+    let driver = boot(apps::gallery());
+    let mut checked = 0;
+    for (id, kind) in driver.widgets() {
+        let widget = driver.native_widget(id).expect("widget");
+        let label = match kind {
+            WidgetKind::Label => widget.downcast::<gtk4::Label>().expect("GtkLabel"),
+            WidgetKind::Button => widget
+                .downcast::<gtk4::Button>()
+                .expect("GtkButton")
+                .child()
+                .and_then(|c| c.downcast::<gtk4::Label>().ok())
+                .expect("button label"),
+            _ => continue,
+        };
+        let layout = label.layout();
+        assert!(
+            !layout.is_ellipsized(),
+            "{id} {kind:?} {:?} is ellipsized in frame {:?}",
+            label.text(),
+            driver.frame(id)
+        );
+        if label.wraps() {
+            let (_, height) = layout.pixel_size();
+            let frame = driver.frame(id).expect("frame");
+            assert!(
+                height as f32 <= frame.height,
+                "{id} wrapped text is {height}px tall in a {}px frame",
+                frame.height
+            );
+        }
+        checked += 1;
+    }
+    assert!(checked > 10);
+    println!("    {checked} labels and buttons fit their frames");
+}
+
+fn fonts_are_absolute_pixels_at_the_measured_size() {
+    let driver = boot(apps::fonts());
+    for (text, pixels) in [
+        ("Default size", 13.0),
+        ("Explicit 13", 13.0),
+        ("Title 22", 22.0),
+        ("Bold 13", 13.0),
+        ("Mono 13", 13.0),
+        ("Button default", 13.0),
+        ("Checkbox 15", 15.0),
+    ] {
+        let id = find_text(&driver, text);
+        assert_eq!(driver.font_pixels(id), Some(pixels), "{text:?}");
+    }
+    let radio = only(&driver, WidgetKind::RadioGroup);
+    assert_eq!(driver.font_pixels(radio), Some(13.0), "radio rows");
+    // A select's font is CSS (`GtkDropDown` has no attribute API), in the
+    // same absolute pixels.
+    let select = only(&driver, WidgetKind::Select);
+    assert_eq!(driver.font_pixels(select), Some(13.0), "select");
+    // The family follows the prop: the monospace label is drawn in a
+    // different face from the system one.
+    let face = |text: &str| {
+        let label = driver
+            .native_widget(find_text(&driver, text))
+            .and_then(|w| w.downcast::<gtk4::Label>().ok())
+            .expect("label");
+        let run = label.layout().iter().run_readonly().expect("run");
+        run.item()
+            .analysis()
+            .font()
+            .describe()
+            .family()
+            .map(|f| f.to_string())
+    };
+    assert_ne!(face("Mono 13"), face("Explicit 13"), "monospace family");
+}
+
+/// Sizes are absolute: a 125% text-scaling setting (Xft DPI 120) does not
+/// change them, whether applied as attributes or as CSS. The core scales
+/// text itself when it wants to (a later environment event).
+fn fonts_ignore_the_text_scaling_dpi() {
+    let settings = gtk4::Settings::default().expect("settings");
+    let original = settings.gtk_xft_dpi();
+    settings.set_gtk_xft_dpi(120 * 1024);
+    let driver = boot(apps::fonts());
+    let label = driver.font_pixels(find_text(&driver, "Default size"));
+    let select = driver.font_pixels(only(&driver, WidgetKind::Select));
+    drop(driver);
+    settings.set_gtk_xft_dpi(original);
+    assert_eq!(label, Some(13.0), "label");
+    assert_eq!(select, Some(13.0), "select");
+}
+
+fn clickable_surface_produces_clicked() {
+    let mut driver = boot(apps::surface());
+    assert!(driver.capabilities().surface_pointer);
+    let surface = only(&driver, WidgetKind::Surface);
+    driver.clear_events();
+    driver.perform(surface, NativeAction::Click);
+    driver.pump(SETTLE);
+    assert_eq!(driver.events(), vec![Event::Clicked { id: surface }]);
+    find_text(&driver, "clicks 1");
+
+    driver.clear_events();
+    driver.perform(surface, NativeAction::Hover(true));
+    driver.pump(SETTLE);
+    assert_eq!(
+        driver.events(),
+        vec![Event::HoverChanged {
+            id: surface,
+            hovered: true
+        }]
+    );
+    find_text(&driver, "hovered true");
+    driver.perform(surface, NativeAction::Hover(false));
+    driver.pump(SETTLE);
+    find_text(&driver, "hovered false");
+}
+
+fn surface_border_does_not_shift_children() {
+    let driver = boot(apps::surface());
+    let surface = only(&driver, WidgetKind::Surface);
+    let label = find_text(&driver, "clicks 0");
+    let root = driver
+        .window(WindowId(1))
+        .and_then(|w| w.child())
+        .expect("root canvas");
+    let bounds = |id| {
+        driver
+            .native_widget(id)
+            .and_then(|w| w.compute_bounds(&root))
+            .expect("bounds")
+    };
+    let (outer, inner) = (bounds(surface), bounds(label));
+    let frame = driver.frame(label).expect("label frame");
+    // The 4px border is painted inside the surface's bounds; the child
+    // sits at its frame (the 10px padding), not 14px in.
+    assert_eq!(inner.x() - outer.x(), frame.x);
+    assert_eq!(inner.y() - outer.y(), frame.y);
+    assert_eq!(frame.x, 10.0);
+    assert_allocations_exact(&driver);
+}
+
+fn appearance_reports(driver: &GtkTestDriver) -> Vec<(WindowId, Appearance)> {
+    driver
+        .events()
+        .into_iter()
+        .filter_map(|e| match e {
+            Event::WindowAppearanceChanged { window, appearance } => Some((window, appearance)),
+            _ => None,
+        })
+        .collect()
+}
+
+fn window_appearance_is_reported_at_startup() {
+    let driver = boot(apps::plain());
+    let caps = driver.capabilities();
+    assert!(caps.window_appearance_reports);
+    // One appearance for the whole process: no per-window override.
+    assert!(!caps.window_appearance_override);
+    let reports = appearance_reports(&driver);
+    assert_eq!(reports.len(), 1, "{reports:?}");
+    assert_eq!(reports[0].0, WindowId(1));
+}
+
+fn window_appearance_follows_the_system() {
+    let mut driver = boot(apps::plain());
+    driver.clear_events();
+    driver.simulate_system_appearance(Some(Appearance::Dark));
+    driver.pump(SETTLE);
+    assert_eq!(
+        appearance_reports(&driver),
+        vec![(WindowId(1), Appearance::Dark)]
+    );
+    assert!(driver.renders_dark());
+    driver.clear_events();
+    driver.simulate_system_appearance(Some(Appearance::Dark));
+    assert_eq!(appearance_reports(&driver), vec![], "no repeat report");
+    driver.simulate_system_appearance(Some(Appearance::Light));
+    assert_eq!(
+        appearance_reports(&driver),
+        vec![(WindowId(1), Appearance::Light)]
+    );
+    assert!(!driver.renders_dark());
+}
+
+fn window_appearance_follows_a_dark_theme() {
+    let settings = gtk4::Settings::default().expect("settings");
+    let original = settings.gtk_theme_name();
+    let mut driver = boot(apps::plain());
+    // No portal preference, so the theme decides.
+    driver.simulate_system_appearance(None);
+    driver.clear_events();
+    settings.set_gtk_theme_name(Some("Adwaita-dark"));
+    driver.pump(SETTLE);
+    let reports = appearance_reports(&driver);
+    settings.set_gtk_theme_name(original.as_deref());
+    driver.pump(SETTLE);
+    assert_eq!(reports, vec![(WindowId(1), Appearance::Dark)]);
+    assert_eq!(
+        appearance_reports(&driver).last(),
+        Some(&(WindowId(1), Appearance::Light)),
+        "back to light with the light theme"
+    );
+}
+
+fn window_appearance_override_applies_app_wide() {
+    let mut driver = boot(apps::dark_window());
+    assert_eq!(
+        appearance_reports(&driver),
+        vec![(WindowId(1), Appearance::Dark)]
+    );
+    assert!(driver.renders_dark());
+    // The override wins over the system preference.
+    driver.clear_events();
+    driver.simulate_system_appearance(Some(Appearance::Light));
+    assert_eq!(appearance_reports(&driver), vec![]);
+    assert!(driver.renders_dark());
+}
+
+/// One step of the scripted form, for both backends.
+struct Step {
+    kind: WidgetKind,
+    /// For kinds with more than one instance (the form has one button).
+    text: Option<&'static str>,
+    action: NativeAction,
+}
+
+fn script() -> Vec<Step> {
+    let step = |kind, action| Step {
+        kind,
+        text: None,
+        action,
+    };
+    vec![
+        step(WidgetKind::TextInput, NativeAction::SetText("Ada".into())),
+        step(WidgetKind::TextInput, NativeAction::Submit),
+        step(
+            WidgetKind::SecureInput,
+            NativeAction::SetText("hunter2".into()),
+        ),
+        step(WidgetKind::Checkbox, NativeAction::Toggle),
+        Step {
+            kind: WidgetKind::Button,
+            text: Some("Submit"),
+            action: NativeAction::Click,
+        },
+        step(WidgetKind::Slider, NativeAction::SetValue(70.0)),
+        step(WidgetKind::Select, NativeAction::Select(2)),
+        step(WidgetKind::RadioGroup, NativeAction::Select(0)),
+        step(WidgetKind::Switch, NativeAction::Toggle),
+        step(WidgetKind::NumberInput, NativeAction::Step(true)),
+        step(WidgetKind::NumberInput, NativeAction::SetValue(7.25)),
+        step(WidgetKind::NumberInput, NativeAction::SetValue(42.0)),
+        step(WidgetKind::TextArea, NativeAction::SetText("a note".into())),
+    ]
+}
+
+fn headless_target(headless: &HeadlessUi, step: &Step) -> WidgetId {
+    match step.text {
+        Some(text) => headless.find_by_text(text).expect("headless widget"),
+        None => headless.only(step.kind),
+    }
+}
+
+fn perform_headless(headless: &mut HeadlessUi, id: WidgetId, action: &NativeAction) {
+    match action {
+        NativeAction::SetText(text) => headless.type_text(id, text),
+        NativeAction::Submit => headless.submit(id),
+        NativeAction::Click => headless.click_id(id),
+        NativeAction::Toggle => match headless.widget(id).kind {
+            WidgetKind::Switch => headless.flip(id),
+            _ => {
+                let label = headless.widget(id).text.clone();
+                headless.toggle(&label)
+            }
+        },
+        NativeAction::SetValue(value) => match headless.widget(id).kind {
+            WidgetKind::NumberInput => headless.commit_number(id, *value),
+            _ => headless.set_slider(id, *value),
+        },
+        NativeAction::Step(up) => headless.spin(id, *up),
+        NativeAction::Select(index) => headless.select(id, *index),
+        other => panic!("no headless equivalent for {other:?}"),
+    }
+}
+
+/// Compare every widget's native snapshot with the headless widget.
+fn assert_matches_headless(
+    driver: &GtkTestDriver,
+    headless: &HeadlessUi,
+    frames: bool,
+    when: &str,
+) {
+    let ids: Vec<WidgetId> = driver.widgets().into_iter().map(|(id, _)| id).collect();
+    let mut headless_ids: Vec<WidgetId> = headless.widgets.keys().copied().collect();
+    headless_ids.sort();
+    assert_eq!(ids, headless_ids, "{when}: same widgets");
+    for id in ids {
+        let native: WidgetSnapshot = driver.snapshot(id).expect("snapshot");
+        let fake = headless.widget(id);
+        let context = format!("{when}: {id} {:?}", fake.kind);
+        assert_eq!(native.kind, fake.kind, "{context}");
+        if frames {
+            assert_eq!(native.frame, fake.frame, "{context}: frame");
+        }
+        assert_eq!(native.enabled, fake.enabled, "{context}: enabled");
+        match fake.kind {
+            WidgetKind::Label
+            | WidgetKind::Button
+            | WidgetKind::Checkbox
+            | WidgetKind::TextInput
+            | WidgetKind::SecureInput
+            | WidgetKind::TextArea => {
+                assert_eq!(
+                    native.text.as_deref(),
+                    Some(fake.text.as_str()),
+                    "{context}: text"
+                )
+            }
+            _ => {}
+        }
+        match fake.kind {
+            WidgetKind::Checkbox | WidgetKind::Switch => {
+                assert_eq!(native.checked, Some(fake.checked), "{context}: checked")
+            }
+            WidgetKind::Slider | WidgetKind::NumberInput | WidgetKind::ProgressBar => {
+                let value = native.value.expect("value");
+                assert!(
+                    (value - fake.value).abs() < 1e-9,
+                    "{context}: value {value} != {}",
+                    fake.value
+                );
+            }
+            WidgetKind::Select | WidgetKind::RadioGroup => {
+                assert_eq!(native.selected, Some(fake.selected), "{context}: selected")
+            }
+            _ => {}
+        }
+    }
+}
+
+fn run_script(mut driver: GtkTestDriver, frames: bool) {
+    driver.pump(SETTLE);
+    let mut headless = HeadlessUi::new(apps::form());
+    assert_matches_headless(&driver, &headless, frames, "initial");
+    for (index, step) in script().into_iter().enumerate() {
+        let id = headless_target(&headless, &step);
+        let when = format!("step {index} {:?} {:?}", step.kind, step.action);
+        driver.perform(id, step.action.clone());
+        driver.pump(SETTLE);
+        perform_headless(&mut headless, id, &step.action);
+        assert_matches_headless(&driver, &headless, frames, &when);
+        assert_allocations_exact(&driver);
+    }
+    // The script reached every echo label.
+    find_text(&driver, "Hello, Ada");
+    find_text(&driver, "Submitted 2 times");
+    find_text(&driver, "fruit 2 size 0 qty 10 notify true notes 6");
+}
+
+/// With the headless heuristic measurer, the GTK backend must produce the
+/// same native tree as headless, frames included.
+fn scripted_form_snapshots_equal_headless() {
+    let driver = GtkTestDriver::with_measurer(apps::form(), HeuristicMeasurer).expect("driver");
+    run_script(driver, true);
+}
+
+/// With Pango measuring, frames differ from the heuristic, but every piece
+/// of widget state still matches.
+fn scripted_form_state_equals_headless_with_pango() {
+    let driver = GtkTestDriver::new(apps::form()).expect("driver");
+    run_script(driver, false);
+}
+
+fn number_input_contract() {
+    let mut driver = boot(apps::form());
+    let id = only(&driver, WidgetKind::NumberInput);
+    let spin = driver
+        .native_widget(id)
+        .and_then(|w| w.downcast::<gtk4::SpinButton>().ok())
+        .expect("GtkSpinButton");
+    assert_eq!(spin.text(), "2");
+    assert_eq!(spin.digits(), 1, "digits follow the 0.5 step");
+    assert_eq!(spin.update_policy(), gtk4::SpinButtonUpdatePolicy::Always);
+
+    driver.clear_events();
+    driver.perform(id, NativeAction::Step(true));
+    driver.pump(SETTLE);
+    assert_eq!(
+        driver.events(),
+        vec![Event::ValueChanged { id, value: 2.5 }]
+    );
+    assert_eq!(spin.text(), "2.5");
+
+    // Unparseable text reverts silently.
+    driver.clear_events();
+    spin.set_text("abc");
+    spin.update();
+    driver.pump(SETTLE);
+    assert_eq!(driver.events(), vec![]);
+    assert_eq!(spin.text(), "2.5");
+
+    // Out of range clamps and commits.
+    spin.set_text("42");
+    spin.update();
+    driver.pump(SETTLE);
+    assert_eq!(
+        driver.events(),
+        vec![Event::ValueChanged { id, value: 10.0 }]
+    );
+    assert_eq!(spin.text(), "10");
+
+    // A decimal comma parses.
+    driver.clear_events();
+    spin.set_text("3,5");
+    spin.update();
+    driver.pump(SETTLE);
+    assert_eq!(
+        driver.events(),
+        vec![Event::ValueChanged { id, value: 3.5 }]
+    );
+    assert_eq!(spin.text(), "3.5");
+}
+
+fn radio_rows_follow_the_contract_pitch() {
+    let driver = boot(apps::form());
+    let id = only(&driver, WidgetKind::RadioGroup);
+    let frame = driver.frame(id).expect("frame");
+    let canvas = driver.native_widget(id).expect("canvas");
+    let rows: Vec<gtk4::Widget> =
+        std::iter::successors(canvas.first_child(), |w| w.next_sibling()).collect();
+    assert_eq!(rows.len(), 3);
+    // The core sized the frame as 3 lines and 2 gaps.
+    let gap = aluminium_core::layout::RADIO_ROW_GAP;
+    let line = (frame.height - 2.0 * gap) / 3.0;
+    for (index, row) in rows.iter().enumerate() {
+        #[allow(deprecated)]
+        let allocation = row.allocation();
+        let (_, natural_h, _, _) = row.measure(gtk4::Orientation::Vertical, -1);
+        let (_, natural_w, _, _) = row.measure(gtk4::Orientation::Horizontal, -1);
+        let top = index as f32 * (line + gap) + ((line - natural_h as f32) / 2.0).round();
+        assert_eq!(allocation.x(), 0, "row {index} is left-aligned");
+        assert_eq!(allocation.y() as f32, top, "row {index} pitch");
+        assert_eq!(allocation.height(), natural_h, "row {index} natural height");
+        assert_eq!(allocation.width(), natural_w, "row {index} natural width");
+    }
+}
+
+fn switch_is_centred_at_natural_size() {
+    let driver = boot(apps::form());
+    let id = only(&driver, WidgetKind::Switch);
+    let frame = driver.frame(id).expect("frame");
+    let wrapper = driver.native_widget(id).expect("wrapper");
+    let switch = wrapper.first_child().expect("switch");
+    assert!(switch.is::<gtk4::Switch>());
+    let (_, w, _, _) = switch.measure(gtk4::Orientation::Horizontal, -1);
+    let (_, h, _, _) = switch.measure(gtk4::Orientation::Vertical, -1);
+    #[allow(deprecated)]
+    let allocation = switch.allocation();
+    assert_eq!((allocation.width(), allocation.height()), (w, h));
+    assert_eq!(
+        allocation.x() as f32,
+        ((frame.width - w as f32) / 2.0).round()
+    );
+    assert_eq!(
+        allocation.y() as f32,
+        ((frame.height - h as f32) / 2.0).round()
+    );
+}
+
+/// A slider keeps the frame's width and its own natural height, centred,
+/// so the theme's padding never collapses the trough.
+fn slider_is_centred_at_natural_height() {
+    let driver = boot(apps::form());
+    let id = only(&driver, WidgetKind::Slider);
+    let frame = driver.frame(id).expect("frame");
+    let wrapper = driver.native_widget(id).expect("wrapper");
+    let scale = wrapper.first_child().expect("scale");
+    assert!(scale.is::<gtk4::Scale>());
+    let (_, h, _, _) = scale.measure(gtk4::Orientation::Vertical, frame.width as i32);
+    #[allow(deprecated)]
+    let allocation = scale.allocation();
+    assert_eq!(allocation.x(), 0);
+    assert_eq!(allocation.width() as f32, frame.width);
+    assert_eq!(allocation.height(), h);
+    assert_eq!(
+        allocation.y() as f32,
+        ((frame.height - h as f32) / 2.0).round()
+    );
+}
+
+fn secure_input_is_a_password_entry() {
+    let driver = boot(apps::form());
+    let id = only(&driver, WidgetKind::SecureInput);
+    let widget = driver.native_widget(id).expect("widget");
+    let entry = widget
+        .downcast::<gtk4::PasswordEntry>()
+        .expect("GtkPasswordEntry");
+    assert_eq!(entry.placeholder_text().as_deref(), Some("Password"));
+}
+
+fn file_dialog_completes_exactly_once() {
+    let mut driver = boot(apps::file_dialog());
+    assert!(driver.capabilities().file_dialogs);
+    let button = find_text(&driver, "Open…");
+    driver.clear_events();
+    driver.perform(button, NativeAction::Click);
+    driver.pump(SETTLE);
+    assert_eq!(driver.open_file_dialogs(), 1, "a native panel is open");
+    driver.cancel_file_dialogs();
+    driver.pump(SETTLE);
+    let completions: Vec<Event> = driver
+        .events()
+        .into_iter()
+        .filter(|e| matches!(e, Event::FileDialogCompleted { .. }))
+        .collect();
+    assert_eq!(
+        completions,
+        vec![Event::FileDialogCompleted { id: 1, path: None }]
+    );
+    assert_eq!(driver.open_file_dialogs(), 0);
+    find_text(&driver, "result cancelled");
+}
+
+fn smoke_hook_quits() {
+    std::env::set_var("ALUMINIUM_SMOKE_MS", "200");
+    let mut driver = GtkTestDriver::new(apps::plain()).expect("driver");
+    std::env::remove_var("ALUMINIUM_SMOKE_MS");
+    assert!(driver.capabilities().timers);
+    for _ in 0..20 {
+        driver.pump(Duration::from_millis(100));
+        if driver.is_quit() {
+            break;
+        }
+    }
+    assert!(
+        driver.is_quit(),
+        "the smoke tick closed the window and quit"
+    );
+    assert!(driver
+        .events()
+        .iter()
+        .any(|e| matches!(e, Event::Tick { .. })));
+}
+
+fn invalid_application_id_is_a_setup_error() {
+    let result = apps::plain().run_with(GtkBackend::new().application_id("not a valid id"));
+    assert!(matches!(result, Err(AluError::Setup(_))), "{result:?}");
+}
+
+/// The real backend path: `GtkApplication`, the smoke hook, and the
+/// per-frame allocation check, which fails the run on any mismatch.
+fn backend_run_gallery_with_frame_check() {
+    std::env::set_var("ALUMINIUM_SMOKE_MS", "1500");
+    std::env::set_var(CHECK_FRAMES_ENV, "1");
+    let result =
+        apps::gallery().run_with(GtkBackend::new().application_id("dev.aluminium.NativeTests"));
+    std::env::remove_var("ALUMINIUM_SMOKE_MS");
+    std::env::remove_var(CHECK_FRAMES_ENV);
+    assert!(result.is_ok(), "{result:?}");
+}
+
+/// Not an assertion: lists the gallery widgets whose core frame is smaller
+/// than GTK's minimum for the control, which the canvas clips. The core's
+/// intrinsic sizes are AppKit constants until `PlatformMetrics` (WS-2
+/// Phase A, implemented for GTK in WS-6 Phase B) replaces them.
+fn report_frames_below_gtk_minimums() {
+    let driver = boot(apps::gallery());
+    let mut below = 0;
+    for (id, kind) in driver.widgets() {
+        let widget = driver.native_widget(id).expect("widget");
+        let frame = driver.frame(id).expect("frame");
+        let (min_w, nat_w, _, _) = widget.measure(gtk4::Orientation::Horizontal, -1);
+        let (min_h, nat_h, _, _) = widget.measure(gtk4::Orientation::Vertical, frame.width as i32);
+        if (min_w as f32) > frame.width || (min_h as f32) > frame.height {
+            below += 1;
+            println!(
+                "    {id} {kind:?}: frame {}x{}, GTK minimum {min_w}x{min_h}, natural {nat_w}x{nat_h}",
+                frame.width, frame.height
+            );
+        }
+    }
+    println!("    {below} widgets have frames below their GTK minimum");
+}

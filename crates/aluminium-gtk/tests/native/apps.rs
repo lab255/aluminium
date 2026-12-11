@@ -1,0 +1,338 @@
+//! Apps the native tests drive.
+
+use aluminium_core::prelude::*;
+
+/// The gallery's committed test image.
+pub fn gradient_path() -> String {
+    format!(
+        "{}/../../examples/gallery-rs/assets/gradient.png",
+        env!("CARGO_MANIFEST_DIR")
+    )
+}
+
+const LONG_TEXT: &str = "Labels can opt into word wrap with .wrap(): this \
+paragraph re-flows to fit whatever width the layout gives it, and the row of \
+sections below reflows around it.";
+
+/// Every widget kind, nested the way the gallery (`examples/gallery-rs`)
+/// nests them: rows inside a scroll view, a surface with children, images
+/// in each fit, wrapping and aligned labels, and every control.
+pub fn gallery() -> App {
+    App::new().window(
+        Window::new("Gallery", || {
+            let clicks = signal(0u32);
+            let level = signal(35.0f64);
+            let agreed = signal(false);
+            let name = signal(String::new());
+            let notes = signal(String::new());
+            let busy = signal(true);
+            let fruit = signal(1usize);
+            let advanced = signal(true);
+            let shirt = signal(0usize);
+            let qty = signal(1.5f64);
+            let password = signal(String::new());
+            let hovered = signal(false);
+            Column::new()
+                .padding(16.0)
+                .gap(12.0)
+                .child(
+                    Row::new()
+                        .gap(8.0)
+                        .align(Align::Center)
+                        .child(Text::new("Aluminium gallery").font_size(22.0).bold())
+                        .child(Spacer::new())
+                        .child(Text::new("760 × 560").color(Rgba::rgb(130, 130, 130))),
+                )
+                .child(
+                    Scroll::new(
+                        Column::new()
+                            .gap(20.0)
+                            .padding((0.0, 8.0))
+                            .child(
+                                Row::new()
+                                    .gap(20.0)
+                                    .align(Align::Start)
+                                    .child(
+                                        Column::new()
+                                            .gap(8.0)
+                                            .grow()
+                                            .child(Text::new("Text").font_size(17.0).bold())
+                                            .child(Text::new("Plain label"))
+                                            .child(
+                                                Text::new("Colored").color(Rgba::rgb(0, 122, 255)),
+                                            )
+                                            .child(Text::new(LONG_TEXT).wrap())
+                                            .child(
+                                                Text::new("Centered").align_text(TextAlign::Center),
+                                            )
+                                            .child(
+                                                Text::new("Monospace 0123")
+                                                    .font_family(FontFamily::Mono),
+                                            ),
+                                    )
+                                    .child(
+                                        Column::new()
+                                            .gap(8.0)
+                                            .grow()
+                                            .child(
+                                                Row::new()
+                                                    .gap(8.0)
+                                                    .align(Align::Center)
+                                                    .child(Button::new("Click me").on_click(
+                                                        move || clicks.update(|c| *c += 1),
+                                                    ))
+                                                    .child(Text::dynamic(move || {
+                                                        format!("{} clicks", clicks.get())
+                                                    })),
+                                            )
+                                            .child(
+                                                Checkbox::new("I have read the fine print")
+                                                    .bind(agreed),
+                                            )
+                                            .child(
+                                                Button::new("Continue")
+                                                    .enabled(move || agreed.get()),
+                                            )
+                                            .child(Slider::new(0.0, 100.0).bind(level)),
+                                    )
+                                    .child(
+                                        Column::new()
+                                            .gap(8.0)
+                                            .grow()
+                                            .child(
+                                                TextInput::new()
+                                                    .placeholder("Type your name…")
+                                                    .bind(name),
+                                            )
+                                            .child(TextArea::new().bind(notes)),
+                                    ),
+                            )
+                            .child(
+                                Row::new()
+                                    .gap(20.0)
+                                    .align(Align::Start)
+                                    .child(
+                                        Column::new()
+                                            .gap(8.0)
+                                            .grow()
+                                            .child(
+                                                ProgressBar::new()
+                                                    .value(move || level.get() / 100.0),
+                                            )
+                                            .child(
+                                                ProgressBar::new()
+                                                    .indeterminate(move || busy.get()),
+                                            )
+                                            .child(
+                                                Select::new([
+                                                    "Apple",
+                                                    "Banana",
+                                                    "Cherry",
+                                                    "Dragonfruit",
+                                                ])
+                                                .bind(fruit),
+                                            )
+                                            .child(Divider::new())
+                                            .child(
+                                                Row::new()
+                                                    .gap(8.0)
+                                                    .align(Align::Center)
+                                                    .child(Switch::new().bind(advanced))
+                                                    .child(Text::new("Advanced options")),
+                                            )
+                                            .child(
+                                                RadioGroup::new(["Small", "Medium", "Large"])
+                                                    .bind(shirt),
+                                            )
+                                            .child(NumberInput::new(0.0, 10.0).step(0.5).bind(qty)),
+                                    )
+                                    .child(Divider::new())
+                                    .child(
+                                        Row::new()
+                                            .gap(8.0)
+                                            .child(
+                                                Image::new(gradient_path())
+                                                    .fit(ImageFit::Contain)
+                                                    .width(80.0)
+                                                    .height(60.0),
+                                            )
+                                            .child(
+                                                Image::new(gradient_path())
+                                                    .fit(ImageFit::Cover)
+                                                    .width(80.0)
+                                                    .height(60.0),
+                                            )
+                                            .child(
+                                                Image::new(gradient_path())
+                                                    .fit(ImageFit::Stretch)
+                                                    .width(80.0)
+                                                    .height(60.0),
+                                            ),
+                                    ),
+                            )
+                            .child(
+                                Surface::new()
+                                    .material(Some(Material::Glass))
+                                    .background(Rgba::new(0, 122, 255, 45))
+                                    .border_color(Rgba::new(0, 0, 0, 90))
+                                    .border_width(1.0)
+                                    .corner_radius(14.0)
+                                    .padding(14.0)
+                                    .gap(8.0)
+                                    .on_hover(move |value| hovered.set(value))
+                                    .on_click(move || clicks.update(|c| *c += 1))
+                                    .child(Text::new("Glass & appearance").font_size(15.0).bold())
+                                    .child(
+                                        SecureInput::new()
+                                            .placeholder("Secure input")
+                                            .bind(password),
+                                    ),
+                            ),
+                    )
+                    .grow(),
+                )
+                .into()
+        })
+        .size(760.0, 560.0)
+        .min_size(320.0, 400.0),
+    )
+}
+
+/// The scripted form: one of every input, each echoed by a label.
+pub fn form() -> App {
+    App::new().window(
+        Window::new("Form", || {
+            let name = signal(String::new());
+            let password = signal(String::new());
+            let agreed = signal(false);
+            let submits = signal(0u32);
+            let level = signal(25.0f64);
+            let fruit = signal(0usize);
+            let size = signal(1usize);
+            let notify = signal(false);
+            let qty = signal(2.0f64);
+            let notes = signal(String::new());
+            Column::new()
+                .padding(12.0)
+                .gap(8.0)
+                .child(Text::new("Sign up").font_size(17.0).bold())
+                .child(
+                    TextInput::new()
+                        .placeholder("Name")
+                        .bind(name)
+                        .on_submit(move || submits.update(|s| *s += 1)),
+                )
+                .child(SecureInput::new().placeholder("Password").bind(password))
+                .child(Text::dynamic(move || format!("Hello, {}", name.get())))
+                .child(Text::dynamic(move || {
+                    format!("{} characters", password.get().len())
+                }))
+                .child(Checkbox::new("I agree").bind(agreed))
+                .child(
+                    Button::new("Submit")
+                        .enabled(move || agreed.get())
+                        .on_click(move || submits.update(|s| *s += 1)),
+                )
+                .child(Text::dynamic(move || {
+                    format!("Submitted {} times", submits.get())
+                }))
+                .child(Slider::new(0.0, 100.0).bind(level))
+                .child(Text::dynamic(move || format!("Level {:.0}", level.get())))
+                .child(Select::new(["Apple", "Banana", "Cherry"]).bind(fruit))
+                .child(RadioGroup::new(["Small", "Medium", "Large"]).bind(size))
+                .child(Switch::new().bind(notify))
+                .child(NumberInput::new(0.0, 10.0).step(0.5).bind(qty))
+                .child(TextArea::new().bind(notes))
+                .child(Text::dynamic(move || {
+                    format!(
+                        "fruit {} size {} qty {} notify {} notes {}",
+                        fruit.get(),
+                        size.get(),
+                        qty.get(),
+                        notify.get(),
+                        notes.get().len()
+                    )
+                }))
+                .into()
+        })
+        .size(480.0, 760.0),
+    )
+}
+
+/// Labels and text controls at known font sizes.
+pub fn fonts() -> App {
+    App::new().window(Window::new("Fonts", || {
+        Column::new()
+            .padding(8.0)
+            .gap(4.0)
+            .child(Text::new("Default size"))
+            .child(Text::new("Explicit 13").font_size(13.0))
+            .child(Text::new("Title 22").font_size(22.0))
+            .child(Text::new("Bold 13").bold())
+            .child(Text::new("Mono 13").font_family(FontFamily::Mono))
+            .child(Button::new("Button default"))
+            .child(Checkbox::new("Checkbox 15").font_size(15.0))
+            .child(RadioGroup::new(["Radio default", "Second"]))
+            .child(Select::new(["Select default", "Other"]))
+            .into()
+    }))
+}
+
+/// A clickable, hoverable surface with a border and a child.
+pub fn surface() -> App {
+    App::new().window(Window::new("Surface", || {
+        let clicks = signal(0u32);
+        let hovered = signal(false);
+        Column::new()
+            .padding(20.0)
+            .child(
+                Surface::new()
+                    .background(Rgba::new(0, 0, 0, 30))
+                    .border_color(Rgba::rgb(200, 0, 0))
+                    .border_width(4.0)
+                    .corner_radius(8.0)
+                    .padding(10.0)
+                    .on_click(move || clicks.update(|c| *c += 1))
+                    .on_hover(move |h| hovered.set(h))
+                    .child(Text::dynamic(move || format!("clicks {}", clicks.get())))
+                    .child(Text::dynamic(move || format!("hovered {}", hovered.get()))),
+            )
+            .into()
+    }))
+}
+
+/// A window with a fixed appearance override.
+pub fn dark_window() -> App {
+    App::new()
+        .window(Window::new("Dark", || Text::new("dark").into()).appearance(WindowAppearance::Dark))
+}
+
+/// One plain window.
+pub fn plain() -> App {
+    App::new().window(Window::new("Plain", || {
+        Column::new().padding(8.0).child(Text::new("plain")).into()
+    }))
+}
+
+/// A button that opens a file panel and shows the result.
+pub fn file_dialog() -> App {
+    App::new().window(Window::new("Files", || {
+        let result = signal(String::from("none"));
+        Column::new()
+            .padding(8.0)
+            .gap(8.0)
+            .child(Button::new("Open…").on_click(move || {
+                open_file_dialog(
+                    FileDialogOptions::new("Pick a picture").allowed_extensions([".png", "jpg"]),
+                    move |path| {
+                        result.set(match path {
+                            Some(path) => path.display().to_string(),
+                            None => "cancelled".into(),
+                        })
+                    },
+                )
+            }))
+            .child(Text::dynamic(move || format!("result {}", result.get())))
+            .into()
+    }))
+}
