@@ -64,18 +64,24 @@ impl SkippedWidgets {
 mod tests {
     use super::*;
     use aluminium_core::protocol::WidgetKind;
-    use aluminium_core::{App, Column, Event, Scroll, Surface, Text, UiCore, Window, WindowId};
+    use aluminium_core::{
+        signal, App, Button, Column, Event, Scroll, Surface, Text, UiCore, Window, WindowId,
+    };
 
     // Mutations come from a real core rather than literals, and patterns
     // use `..`, so new fields on protocol variants cannot break this test.
 
     /// A window holding `Scroll > Surface > Text("deep")` next to an
-    /// unrelated `Text("sibling")`.
+    /// unrelated `Button("sibling")`. Clicking the button changes the deep
+    /// label's text reactively, so the core sends it a `SetProp`.
     fn core() -> UiCore {
         UiCore::new(App::new().window(Window::new("t", || {
+            let bumped = signal(false);
             Column::new()
-                .child(Scroll::new(Surface::new().child(Text::new("deep"))))
-                .child(Text::new("sibling"))
+                .child(Scroll::new(Surface::new().child(Text::dynamic(
+                    move || if bumped.get() { "deeper" } else { "deep" }.to_string(),
+                ))))
+                .child(Button::new("sibling").on_click(move || bumped.set(true)))
                 .into()
         })))
     }
@@ -170,6 +176,23 @@ mod tests {
             .iter()
             .any(|m| matches!(m, Mutation::SetFrame { id, .. } if *id == sibling)));
         assert_eq!(skipped.len(), 3);
+
+        // A reactive update to the skipped label reaches the backend as a
+        // SetProp, which the filter drops.
+        let update = core.handle_event(Event::Clicked { id: sibling });
+        assert!(
+            update
+                .iter()
+                .any(|m| matches!(m, Mutation::SetProp { id, .. } if *id == deep)),
+            "the core sends the hidden label its new text"
+        );
+        for m in &update {
+            if target(m).is_some_and(|id| hidden.contains(&id)) {
+                assert!(!skipped.admit(m), "{m:?} must not reach the native tree");
+            } else {
+                assert!(skipped.admit(m));
+            }
+        }
 
         // Leaf-first destroys forget every skipped id, and only the
         // sibling's destroy reaches the native tree.
