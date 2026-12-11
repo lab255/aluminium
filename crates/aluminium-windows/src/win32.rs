@@ -33,6 +33,8 @@ use aluminium_core::protocol::{
 use aluminium_core::style::DEFAULT_FONT_SIZE;
 use aluminium_core::{AluError, UiCore};
 
+use crate::skipped::SkippedWidgets;
+
 use windows::core::{w, PCWSTR};
 use windows::Win32::Foundation::{
     GetLastError, COLORREF, ERROR_CLASS_ALREADY_EXISTS, GENERIC_READ, HINSTANCE, HWND, LPARAM,
@@ -324,6 +326,9 @@ struct State {
     face: [u16; 32],
     timers: HashMap<u64, HWND>,
     timer_hwnd: HWND,
+    /// Widgets that were not created natively (unknown `NativeParent`);
+    /// mutations addressed to them are dropped in `apply_batch`.
+    skipped: SkippedWidgets,
 }
 
 impl Drop for State {
@@ -414,6 +419,7 @@ pub fn run(core: UiCore) -> Result<(), AluError> {
             face,
             timers: HashMap::new(),
             timer_hwnd: HWND::default(),
+            skipped: SkippedWidgets::default(),
         }),
         suppress: Cell::new(0),
         dispatching: Cell::new(false),
@@ -760,6 +766,9 @@ fn pump(shared: &Rc<Shared>) {
 fn apply_batch(shared: &Rc<Shared>, batch: Vec<Mutation>) -> Result<(), AluError> {
     let mut cancelled_dialogs = Vec::new();
     for mutation in batch {
+        if !shared.state.borrow_mut().skipped.admit(&mutation) {
+            continue;
+        }
         match mutation {
             Mutation::CreateWindow {
                 window,
@@ -1012,8 +1021,12 @@ fn create_widget(
             NativeParent::ScrollContent(s) => st.widgets.get(&s.0).map(|d| (d.hwnd, d.window)),
             NativeParent::SurfaceContent(s) => st.widgets.get(&s.0).map(|d| (d.hwnd, d.window)),
             other => {
-                // No parent HWND to attach to: the widget is not created.
+                // No parent HWND to attach to: the widget is not created,
+                // and every later mutation for it (or for children of its
+                // content area) is dropped by `SkippedWidgets`.
                 aluminium_core::unhandled!("win32", "NativeParent", &other);
+                drop(st);
+                shared.state.borrow_mut().skipped.skip(id);
                 return Ok(());
             }
         }
