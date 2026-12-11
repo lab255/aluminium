@@ -116,7 +116,9 @@ App::new()
 
 `App::theme` accepts a `Theme`, a `Signal<Theme>`, a `Memo<Theme>`, or
 `ThemeSource::computed(|| …)` (evaluated where the theme is read; wrap it
-in a `Memo` to share one evaluation). With a signal,
+in a `Memo` to share one evaluation). Inside a computed theme, `use_theme()`
+is the theme *around* it, so it can derive from it:
+`ThemeSource::computed(|| use_theme().get().with_name("Mine"))`. With a signal,
 `theme.set(Theme::system())` re-themes every window. An app with no theme
 uses `Theme::system()`. If `App::theme` is called more than once, the last
 call wins.
@@ -166,6 +168,12 @@ ThemeScope::new_with(Theme::aluminium(), || {
 })
 ThemeScope::modify_with(|t| t.control_style = ControlStyle::Themed, || toolbar())
 ```
+
+Effects created while building a `_with` child belong to the scope: they
+resolve its theme on every run and are disposed with the part of the tree
+the scope is mounted in, even if the view was built before anything was
+mounted. A scope finds the theme around it (what `modify` edits) where it
+is mounted, so nested scopes follow each other however they are built.
 
 ## Reading the theme
 

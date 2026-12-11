@@ -9,7 +9,7 @@ use crate::protocol::{
     WidgetKind, WindowId,
 };
 use crate::reactive::signal;
-use crate::view::{Button, Column, Divider, Dyn, Image, Row, Surface, Text};
+use crate::view::{list_keyed, Button, Column, Divider, Dyn, Image, Row, Surface, Text};
 use crate::{UiCore, Window};
 
 const RED: Rgba = Rgba::rgb(220, 0, 0);
@@ -774,6 +774,155 @@ fn overridden_setters_never_run_or_subscribe() {
     });
     assert_eq!(set_props(&batch, size), [Prop::FontSize(30.0)]);
     assert_eq!((loser_runs.get(), winner_runs.get()), (0, 2));
+}
+
+fn with_accent(color: Rgba) -> Theme {
+    Theme::aluminium().with_color(ColorToken::Accent, color)
+}
+
+#[test]
+fn a_nested_scope_follows_the_scope_around_it() {
+    let outer = signal(with_accent(RED));
+    let n = signal(0);
+    let (core, init) = core(
+        App::new()
+            .window(Window::new("t", move || {
+                Column::new()
+                    .child(ThemeScope::new(
+                        outer,
+                        ThemeScope::modify_with(
+                            |t| t.control_style = ControlStyle::Themed,
+                            move || {
+                                Column::new()
+                                    .child(Text::new("static").color(ColorToken::Accent))
+                                    .child(Dyn::new(move || {
+                                        Text::new(format!("dyn {}", n.get()))
+                                            .color(ColorToken::Accent)
+                                            .into()
+                                    }))
+                                    .child(list_keyed(
+                                        || vec![1],
+                                        |i| *i,
+                                        |_, i| {
+                                            Text::new(format!("row {i}"))
+                                                .color(ColorToken::Accent)
+                                                .into()
+                                        },
+                                    ))
+                            },
+                        ),
+                    ))
+                    .child(Button::new("blue").on_click(move || outer.set(with_accent(BLUE))))
+                    .child(Button::new("rebuild").on_click(move || n.set(1)))
+                    .into()
+            }))
+            .theme(Theme::system()),
+    );
+    let red = Prop::TextColor(Some(RED.into()));
+    let blue = Prop::TextColor(Some(BLUE.into()));
+    for text in ["static", "dyn 0", "row 1"] {
+        assert!(
+            create_props(&init, created(&init, text)).contains(&red),
+            "{text}"
+        );
+    }
+    let batch = core.handle_event(Event::Clicked {
+        id: created(&init, "blue"),
+    });
+    for text in ["static", "dyn 0", "row 1"] {
+        assert_eq!(
+            set_props(&batch, created(&init, text)),
+            std::slice::from_ref(&blue),
+            "{text}"
+        );
+    }
+    let batch = core.handle_event(Event::Clicked {
+        id: created(&init, "rebuild"),
+    });
+    let rebuilt = batch.iter().find_map(|m| match m {
+        Mutation::SetProp {
+            prop: Prop::Text(t),
+            ..
+        } if t == "dyn 1" => Some(()),
+        Mutation::Create { props, .. } if props.contains(&Prop::Text("dyn 1".into())) => Some(()),
+        _ => None,
+    });
+    assert!(rebuilt.is_some(), "{batch:?}");
+    assert!(
+        !batch
+            .iter()
+            .any(|m| matches!(m, Mutation::SetProp { prop, .. } if *prop == red)),
+        "the rebuilt label keeps the outer scope's blue: {batch:?}"
+    );
+}
+
+#[test]
+fn effects_built_in_a_scope_belong_to_it() {
+    use std::cell::{Cell, RefCell};
+    let tick = signal(0);
+    let seen = Rc::new(RefCell::new(Vec::new()));
+    let runs = Rc::new(Cell::new(0));
+    // Built before anything is mounted, outside any reactive scope.
+    let pane: View = {
+        let (seen, runs) = (seen.clone(), runs.clone());
+        ThemeScope::new_with(Theme::aluminium(), move || {
+            crate::reactive::effect(move || {
+                tick.get();
+                runs.set(runs.get() + 1);
+                seen.borrow_mut().push(use_theme().get().name.to_string());
+            });
+            Text::new("pane")
+        })
+        .into()
+    };
+    let pane = RefCell::new(Some(pane));
+    let core = UiCore::new(
+        App::new()
+            .window(Window::new("pane", move || {
+                pane.borrow_mut().take().expect("built once")
+            }))
+            .window(Window::new("other", || Text::new("other").into()))
+            .theme(Theme::system()),
+    );
+    core.set_measurer(HeuristicMeasurer);
+    core.init();
+    tick.set(1);
+    // Re-runs resolve the theme from the scope the effect belongs to.
+    assert_eq!(*seen.borrow(), ["Aluminium", "Aluminium"]);
+    // ...and it is disposed with the window the scope is mounted in.
+    core.handle_event(Event::WindowCloseRequested { window: WINDOW });
+    let before = runs.get();
+    tick.set(2);
+    assert_eq!(runs.get(), before, "the effect died with its window");
+}
+
+#[test]
+fn a_computed_theme_reads_the_theme_around_it() {
+    let rename =
+        |name: &'static str| ThemeSource::computed(move || use_theme().get().with_name(name));
+    let ui = HeadlessUi::new(
+        App::new()
+            .window(Window::new("t", move || {
+                Column::new()
+                    .child(Text::new(format!("app {}", use_theme().get().name)))
+                    .child(Text::new("app accent").color(ColorToken::Accent))
+                    .child(ThemeScope::new_with(rename("Inner"), || {
+                        Column::new()
+                            .child(Text::new(format!("inner {}", use_theme().get().name)))
+                            .child(Text::new("inner accent").color(ColorToken::Accent))
+                    }))
+                    .into()
+            }))
+            .theme(ThemeSource::computed(|| use_theme().get().with_name("App"))),
+    );
+    assert!(ui.has_text("app App"), "{:?}", ui.texts());
+    assert!(ui.has_text("inner Inner"), "{:?}", ui.texts());
+    // Both derive from the system theme around the app.
+    let accent = Some(SystemColor::Accent.placeholder_rgba());
+    for text in ["app accent", "inner accent"] {
+        let id = ui.find_by_text(text).unwrap();
+        assert_eq!(ui.widget(id).text_color, accent, "{text}");
+    }
 }
 
 // ---------------------------------------------------------------------------
