@@ -46,6 +46,13 @@ cargo build --workspace --bins
 ALUMINIUM_SMOKE_MS=500 cargo run -p counter-rs
 ```
 
+Each run is killed after `SMOKE_TIMEOUT` seconds (60 by default), so a
+hung event loop fails quickly. In native mode an example must also stay up
+for at least `ALUMINIUM_SMOKE_MS` (1500 by default). A successful exit
+before that means the backend returned before its event loop ran the
+timer, and it fails. `.github/scripts/test-run-examples.sh` tests the
+runner itself against stub examples; CI runs it on Linux.
+
 Only the test kit:
 
 ```sh
@@ -271,8 +278,8 @@ default).
 
 | Job | Runs on | Blocking | What it does |
 |---|---|---|---|
-| `check (os)` | macOS, Ubuntu, Windows | yes | fmt, clippy (`-D warnings`), rustdoc (`-D warnings`), build, `cargo test --workspace` (test kit included), headless smoke of every Rust and TypeScript example; on macOS also check, clippy and rustdoc for the iOS backend |
-| `native smoke (os)` | macOS, Ubuntu (Xvfb), Windows | macOS only | every Rust example on the native backend, quit by `ALUMINIUM_SMOKE_MS`, reusing the binaries `check` built |
+| `check (os)` | macOS, Ubuntu, Windows | yes | fmt, clippy (`-D warnings`), rustdoc (`-D warnings`), build, `cargo test --workspace` (test kit included), headless smoke of every Rust and TypeScript example; on Linux also the smoke runner's self-test; on macOS also check, clippy and rustdoc for the iOS backend |
+| `native smoke (os)` | macOS, Ubuntu (Xvfb), Windows | macOS only | every Rust example on the native backend, quit by `ALUMINIUM_SMOKE_MS` and required to stay up that long, reusing the binaries `check` built |
 | `msrv` | Ubuntu | yes | `cargo check` at the `rust-version` in `Cargo.toml`, for the workspace and for the Win32 and AppKit backends on their targets |
 | `cargo deny (…)` | Ubuntu | licenses, bans, sources: yes; advisories: no | `deny.toml` |
 | `typescript (…)` | Ubuntu | yes | `npm ci`, `npm run typecheck` and `npm test` in `packages/aluminium-ts`, then the reactive tests under Bun; every step is skipped while `packages/aluminium-ts/package.json` does not exist |

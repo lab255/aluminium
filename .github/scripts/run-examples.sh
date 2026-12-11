@@ -7,6 +7,10 @@
 #   run-examples.sh native   <bin-dir>   The platform backend, closed by the
 #                                        ALUMINIUM_SMOKE_MS self-quit hook.
 #
+# In native mode an example must also stay up at least ALUMINIUM_SMOKE_MS:
+# exiting with status 0 sooner means the backend returned before its event
+# loop ran the self-quit timer, which is a failure, not a pass.
+#
 # Examples are discovered from examples/*-rs, so new ones are covered
 # automatically. Run from the repository root (examples load assets relative
 # to the working directory). Each run is killed after $SMOKE_TIMEOUT seconds
@@ -18,11 +22,24 @@ mode=${1:?usage: run-examples.sh headless|native <bin-dir>}
 bin_dir=${2:?usage: run-examples.sh headless|native <bin-dir>}
 timeout_s=${SMOKE_TIMEOUT:-60}
 
+# Milliseconds since the epoch: EPOCHREALTIME on bash 5 (Linux, Git Bash on
+# Windows), perl on the bash 3.2 that macOS ships.
+now_ms() {
+  if [[ -n "${EPOCHREALTIME:-}" ]]; then
+    local us=${EPOCHREALTIME/[.,]/}
+    echo $((us / 1000))
+  else
+    perl -MTime::HiRes=time -e 'printf "%d\n", time() * 1000'
+  fi
+}
+
+min_ms=0
 case "$mode" in
   headless) export ALUMINIUM_HEADLESS=1 ;;
   native)
     unset ALUMINIUM_HEADLESS
     export ALUMINIUM_SMOKE_MS=${ALUMINIUM_SMOKE_MS:-1500}
+    min_ms=$ALUMINIUM_SMOKE_MS
     ;;
   *) echo "unknown mode: $mode" >&2; exit 2 ;;
 esac
@@ -41,6 +58,7 @@ for dir in examples/*-rs; do
   fi
   echo "::group::$mode $name"
   start=$SECONDS
+  start_ms=$(now_ms)
   "$exe" &
   pid=$!
   # Watchdog: poll so a fast exit is not delayed by a long sleep.
@@ -54,9 +72,16 @@ for dir in examples/*-rs; do
   else
     wait "$pid"
     code=$?
-    status=$([[ $code -eq 0 ]] && echo ok || echo "exit $code")
+    elapsed_ms=$(( $(now_ms) - start_ms ))
+    if (( code != 0 )); then
+      status="exit $code"
+    elif (( elapsed_ms < min_ms )); then
+      status="exited after ${elapsed_ms}ms, before the ${min_ms}ms ALUMINIUM_SMOKE_MS timer could fire"
+    else
+      status=ok
+    fi
   fi
-  echo "$name: $status ($((SECONDS - start))s)"
+  echo "$name: $status ($(( $(now_ms) - start_ms ))ms)"
   echo "::endgroup::"
   if [[ "$status" != ok ]]; then
     echo "::error::$mode smoke: $name: $status"

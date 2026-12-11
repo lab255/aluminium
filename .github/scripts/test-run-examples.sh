@@ -1,0 +1,70 @@
+#!/usr/bin/env bash
+# Self-test for run-examples.sh: run it against stub "examples" and check
+# that it passes and fails when it should. Unix only (the stubs are shell
+# scripts). CI runs it in the Linux check job.
+#
+#   .github/scripts/test-run-examples.sh
+set -uo pipefail
+
+script="$(cd "$(dirname "$0")" && pwd)/run-examples.sh"
+work=$(mktemp -d "${TMPDIR:-/tmp}/run-examples-test.XXXXXX") && [[ -d $work ]] || {
+  echo "cannot create a temporary directory" >&2
+  exit 1
+}
+trap 'rm -rf "$work"' EXIT
+mkdir -p "$work/examples/alpha-rs" "$work/examples/beta-rs" "$work/bin" || exit 1
+
+# stub <body>: make both example binaries run <body>.
+stub() {
+  for name in alpha-rs beta-rs; do
+    printf '#!/usr/bin/env bash\n%s\n' "$1" > "$work/bin/$name"
+    chmod +x "$work/bin/$name"
+  done
+}
+
+failed=0
+# expect <want: pass|fail> <description> <grep pattern or ""> <command...>
+expect() {
+  local want=$1 what=$2 pattern=$3
+  shift 3
+  local out code
+  out=$(cd "$work" && "$@" 2>&1)
+  code=$?
+  local got=pass
+  (( code != 0 )) && got=fail
+  if [[ $got != "$want" ]] || { [[ -n $pattern ]] && ! grep -q -- "$pattern" <<<"$out"; }; then
+    echo "FAIL: $what (wanted $want${pattern:+ with \"$pattern\"}, got $got)"
+    sed 's/^/    /' <<<"$out"
+    failed=1
+  else
+    echo "ok: $what"
+  fi
+}
+
+export ALUMINIUM_SMOKE_MS=400
+
+# Astra's reproduction: a backend that returns Ok(()) at once, before its
+# event loop could run the smoke timer, used to pass.
+stub 'exit 0'
+expect fail "native: an immediate successful exit is premature" \
+  "before the 400ms ALUMINIUM_SMOKE_MS timer" "$script" native bin
+expect pass "headless: an immediate exit is fine (there is no timer)" \
+  "" "$script" headless bin
+
+stub 'sleep 0.6; exit 0'
+expect pass "native: staying up past the smoke timer passes" \
+  "native smoke: all examples passed" "$script" native bin
+
+stub 'sleep 0.6; exit 3'
+expect fail "native: a non-zero exit fails" "exit 3" "$script" native bin
+
+stub 'sleep 30'
+expect fail "native: a hung event loop is killed" "timeout after 1s" \
+  env SMOKE_TIMEOUT=1 "$script" native bin
+
+stub 'exit 0'
+rm "$work/bin/beta-rs"
+expect fail "headless: a missing binary fails" "beta-rs: missing binary" \
+  "$script" headless bin
+
+exit $failed
