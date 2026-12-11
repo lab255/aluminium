@@ -27,9 +27,9 @@ use objc2::{
 };
 use objc2_app_kit::{
     NSAccessibilityButtonRole, NSApplication, NSAutoresizingMaskOptions, NSBezierPath, NSColor,
-    NSControl, NSEvent, NSEventModifierFlags, NSTextField, NSTextView, NSTrackingArea,
-    NSTrackingAreaOptions, NSView, NSVisualEffectBlendingMode, NSVisualEffectMaterial,
-    NSVisualEffectState, NSVisualEffectView, NSWindow,
+    NSControl, NSEvent, NSEventModifierFlags, NSTextField, NSTextInputClient, NSTextView,
+    NSTrackingArea, NSTrackingAreaOptions, NSView, NSVisualEffectBlendingMode,
+    NSVisualEffectMaterial, NSVisualEffectState, NSVisualEffectView, NSWindow,
 };
 use objc2_foundation::{ns_string, NSClassFromString, NSObjectProtocol, NSRange, NSRect, NSString};
 
@@ -90,6 +90,14 @@ pub(super) fn apply_prop(entry: &mut WidgetEntry, prop: Prop) {
             if value.is_some_and(|m| ns_material(m).is_none()) {
                 return;
             }
+            // Moving the content out of the window mid-composition would
+            // drop the marked range but keep its provisional characters, so
+            // the commit would land after them. Swap once it ends.
+            if composing_inside(&view.content()) {
+                view.ivars().pending_material.set(Some(value));
+                return;
+            }
+            view.ivars().pending_material.set(None);
             view.ivars().material.set(value);
             view.update_visual();
         }
@@ -152,6 +160,9 @@ pub(super) struct SurfaceViewIvars {
     tracking: RefCell<Option<Retained<NSTrackingArea>>>,
     /// The `Material` prop; `None` draws `background` on this view's layer.
     material: Cell<Option<aluminium_core::Material>>,
+    /// A `Material` that arrived while an input method was composing in a
+    /// child, applied when the composition ends.
+    pending_material: Cell<Option<Option<aluminium_core::Material>>>,
     /// The children's parent: in this view, or in the effect view.
     content: Retained<FlippedView>,
     /// The material's effect view, filling this view.
@@ -347,6 +358,7 @@ impl SurfaceView {
             pressed: Cell::new(false),
             tracking: RefCell::new(None),
             material: Cell::new(None),
+            pending_material: Cell::new(None),
             content: FlippedView::new(mtm),
             effect: RefCell::new(None),
             background: RefCell::new(None),
@@ -358,6 +370,17 @@ impl SurfaceView {
     /// The view the surface's children are added to.
     pub(super) fn content(&self) -> Retained<FlippedView> {
         self.ivars().content.clone()
+    }
+
+    /// Apply a `Material` held while a child composed, unless one still is.
+    pub(super) fn apply_pending_material(&self) {
+        if self.ivars().pending_material.get().is_none() || composing_inside(&self.content()) {
+            return;
+        }
+        if let Some(material) = self.ivars().pending_material.take() {
+            self.ivars().material.set(material);
+            self.update_visual();
+        }
     }
 
     /// Rebuild the material's effect view for the `material` ivar and move
@@ -524,15 +547,8 @@ impl Editing {
     /// The edit in progress under `container`, if there is one.
     fn inside(container: &NSView) -> Option<Self> {
         let window = container.window()?;
-        let responder = window.firstResponder()?;
-        let text = responder.downcast::<NSTextView>().ok()?;
-        let view: Retained<NSView> = if text.isFieldEditor() {
-            // SAFETY: a field editor's delegate is the field it edits.
-            let delegate: Option<Retained<AnyObject>> = unsafe { msg_send![&*text, delegate] };
-            delegate?.downcast::<NSView>().ok()?
-        } else {
-            text.clone().into_super().into_super()
-        };
+        let text = window.firstResponder()?.downcast::<NSTextView>().ok()?;
+        let view = focused_view(&text)?;
         if !view.isDescendantOf(container) {
             return None;
         }
@@ -562,4 +578,30 @@ impl Editing {
             }
         }
     }
+}
+
+/// The view a text view edits for: the field, for a field editor (its
+/// delegate), or the text view itself.
+fn focused_view(text: &NSTextView) -> Option<Retained<NSView>> {
+    if text.isFieldEditor() {
+        // SAFETY: a field editor's delegate is the field it edits.
+        let delegate: Option<Retained<AnyObject>> = unsafe { msg_send![text, delegate] };
+        delegate?.downcast::<NSView>().ok()
+    } else {
+        Some(text.retain().into_super().into_super())
+    }
+}
+
+/// Whether an input method is composing in a text widget under `container`.
+fn composing_inside(container: &NSView) -> bool {
+    let Some(responder) = container
+        .window()
+        .and_then(|window| window.firstResponder())
+    else {
+        return false;
+    };
+    let Ok(text) = responder.downcast::<NSTextView>() else {
+        return false;
+    };
+    text.hasMarkedText() && focused_view(&text).is_some_and(|view| view.isDescendantOf(container))
 }

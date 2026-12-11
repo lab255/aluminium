@@ -10,10 +10,12 @@ use objc2::rc::Retained;
 use objc2::runtime::AnyObject;
 use objc2::{msg_send, ClassType};
 use objc2_app_kit::{
-    NSAccessibility, NSControl, NSEvent, NSEventModifierFlags, NSEventType, NSView,
+    NSAccessibility, NSControl, NSEvent, NSEventModifierFlags, NSEventType, NSTextView, NSView,
     NSVisualEffectView, NSWindow,
 };
-use objc2_foundation::{ns_string, NSClassFromString, NSObjectProtocol, NSPoint, NSRect, NSString};
+use objc2_foundation::{
+    ns_string, NSClassFromString, NSObjectProtocol, NSPoint, NSRange, NSRect, NSString,
+};
 
 use super::common::{driver, find_text, make_key, only, SETTLE};
 
@@ -37,6 +39,14 @@ pub const TESTS: &[(&str, fn())] = &[
     (
         "surface::changing_the_material_keeps_an_edit_in_progress",
         changing_the_material_keeps_an_edit_in_progress,
+    ),
+    (
+        "surface::a_material_change_waits_for_a_composition_in_a_text_input",
+        a_material_change_waits_for_a_composition_in_a_text_input,
+    ),
+    (
+        "surface::a_material_change_waits_for_a_composition_in_a_text_area",
+        a_material_change_waits_for_a_composition_in_a_text_area,
     ),
     (
         "surface::a_plain_surface_is_not_a_button",
@@ -310,6 +320,115 @@ fn changing_the_material_keeps_an_edit_in_progress() {
     driver.perform(number, NativeAction::Step(true));
     driver.pump(SETTLE);
     find_text(&driver, "Value: 9");
+}
+
+fn has_marked_text(editor: &NSTextView) -> bool {
+    // SAFETY: `hasMarkedText` is an NSTextInputClient getter.
+    unsafe { msg_send![editor, hasMarkedText] }
+}
+
+/// The user is composing `ni` (to become 日) in a text widget inside a
+/// surface when the surface's material changes. Moving the children into
+/// the effect view then would end the composition but keep its provisional
+/// characters, so the commit would read `ni日`. The swap waits: the
+/// composition survives, the commit replaces it, and the children then
+/// move into the material with the field still focused.
+fn material_change_waits_for_a_composition(kind: WidgetKind) {
+    let mut driver = driver(
+        App::new().window(
+            Window::new("Material", move || {
+                let value = signal(String::new());
+                let input: View = if kind == WidgetKind::TextArea {
+                    TextArea::new().bind(value).into()
+                } else {
+                    TextInput::new().bind(value).into()
+                };
+                Column::new()
+                    .padding(16.0)
+                    .gap(8.0)
+                    .child(Surface::new().padding(8.0).child(input))
+                    .child(Text::dynamic(move || format!("Value: {}", value.get())))
+                    .into()
+            })
+            .size(320.0, 240.0),
+        ),
+    );
+    let window = make_key(&mut driver, WindowId(1));
+    let surface = only(&driver, WidgetKind::Surface);
+    let surface_view = driver.view(surface).expect("surface view");
+    let input = only(&driver, kind);
+    driver.perform(input, NativeAction::Focus);
+    driver.pump(SETTLE);
+    let view = driver.input_view(input).expect("input view");
+    let editor = match view.downcast_ref::<NSControl>() {
+        Some(field) => field
+            .currentEditor()
+            .expect("editing")
+            .downcast::<NSTextView>()
+            .expect("field editor"),
+        None => view.clone().downcast::<NSTextView>().expect("a text view"),
+    };
+    let marked = NSString::from_str("ni");
+    // SAFETY: the editor is an NSTextView, which implements
+    // NSTextInputClient; this is the call an input method makes.
+    unsafe {
+        let _: () = msg_send![
+            &*editor,
+            setMarkedText: &*marked,
+            selectedRange: NSRange::new(2, 0),
+            replacementRange: NSRange::new(isize::MAX as usize, 0)
+        ];
+    }
+    driver.pump(SETTLE);
+    assert!(has_marked_text(&editor), "the input method is composing");
+
+    driver.apply(vec![Mutation::SetProp {
+        id: surface,
+        prop: Prop::Material(Some(Material::Popover)),
+    }]);
+    driver.pump(SETTLE);
+    assert!(
+        has_marked_text(&editor),
+        "{kind:?}: the composition survived the material change"
+    );
+    assert_eq!(editor.string().to_string(), "ni");
+
+    let committed = NSString::from_str("日");
+    // SAFETY: as above.
+    unsafe {
+        let _: () = msg_send![
+            &*editor,
+            insertText: &*committed,
+            replacementRange: NSRange::new(isize::MAX as usize, 0)
+        ];
+    }
+    driver.pump(SETTLE);
+    find_text(&driver, "Value: 日");
+    let text = match view.downcast_ref::<NSControl>() {
+        Some(field) => field.stringValue().to_string(),
+        None => editor.string().to_string(),
+    };
+    assert_eq!(text, "日", "{kind:?}: the commit replaced the composition");
+    assert!(
+        effect_ancestor(&view, &surface_view).is_some(),
+        "{kind:?}: the material applied once the composition ended"
+    );
+    // The editor (the text area, or the field's editor) is still focused.
+    let focused = window
+        .firstResponder()
+        .and_then(|responder| responder.downcast::<NSTextView>().ok());
+    assert!(
+        focused.is_some_and(|focused| std::ptr::eq(&*focused, &*editor)),
+        "{kind:?}: the widget kept focus"
+    );
+}
+
+fn a_material_change_waits_for_a_composition_in_a_text_input() {
+    material_change_waits_for_a_composition(WidgetKind::TextInput);
+}
+
+fn a_material_change_waits_for_a_composition_in_a_text_area() {
+    material_change_waits_for_a_composition(WidgetKind::TextArea);
 }
 
 /// Without a click handler a surface is a plain container: no button role,

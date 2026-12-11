@@ -422,6 +422,25 @@ impl Shared {
         if let Some(Settled::Report(text)) = settled {
             self.dispatch(Event::TextChanged { id, text });
         }
+        self.apply_pending_materials();
+    }
+
+    /// Apply the `Material`s surfaces held while a child composed.
+    fn apply_pending_materials(&self) {
+        let surfaces: Vec<_> = match self.state.try_borrow() {
+            Ok(st) => st
+                .widgets
+                .values()
+                .filter_map(|entry| match &entry.widget {
+                    NativeWidget::Surface(view) => Some(view.clone()),
+                    _ => None,
+                })
+                .collect(),
+            Err(_) => return,
+        };
+        for surface in surfaces {
+            surface.apply_pending_material();
+        }
     }
 }
 
