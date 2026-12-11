@@ -35,8 +35,10 @@
 //! exact origin, but allocates whole logical pixels: a child gets the whole
 //! logical pixels that cover its frame's device pixels ([`alloc_size`]),
 //! and the paint clip is the exact frame, so what is drawn covers exactly
-//! the frame's device pixels. Hit testing follows the allocation, so it can
-//! reach up to one device pixel past a fractional frame's far edge.
+//! the frame's device pixels. A canvas child (a surface, a wrapper) takes
+//! hits only inside its frame; a GTK control's hit area is its whole-pixel
+//! allocation, which can reach up to one device pixel past a fractional
+//! frame's far edge.
 
 use aluminium_core::protocol::Rect;
 use gtk4::gdk;
@@ -59,13 +61,34 @@ pub(crate) struct SurfaceStyle {
 
 type ResizeHandler = std::rc::Rc<dyn Fn(i32, i32)>;
 
+/// The scale `widget`'s surface renders at: fractional where the
+/// compositor scales fractionally (GDK's surface `scale`, 1.25 at 125 %),
+/// else the integer factor. Not `Widget::scale_factor`, which rounds a
+/// fractional scale up (2 at 125 %).
+pub(crate) fn surface_scale(widget: &impl IsA<gtk4::Widget>) -> f32 {
+    let surface = widget.native().and_then(|native| native.surface());
+    if let Some(surface) = surface {
+        if surface.find_property("scale").is_some() {
+            let scale = surface.property::<f64>("scale") as f32;
+            if scale.is_finite() && scale > 0.0 {
+                return scale;
+            }
+        }
+    }
+    widget.scale_factor().max(1) as f32
+}
+
 /// The whole logical pixels GTK allocates for a frame extent at `scale`
 /// device pixels per point: the extent rounded to device pixels (the core
 /// snaps frame edges to them), then the whole logical pixels that cover
 /// it. At scale 1 that is the extent itself; at scale 2 a 10.5-pt extent
 /// gets 11, and the paint clip keeps it to the frame's 21 device pixels.
 pub(crate) fn alloc_size(extent: f32, scale: f32) -> i32 {
-    let scale = scale.max(1.0);
+    let scale = if scale.is_finite() && scale > 0.0 {
+        scale
+    } else {
+        1.0
+    };
     let device = (extent.max(0.0) * scale).round();
     (device / scale - 1e-3).ceil().max(0.0) as i32
 }
@@ -113,6 +136,9 @@ mod imp {
         pub(super) surface: Cell<Option<SurfaceStyle>>,
         pub(super) on_resize: RefCell<Option<ResizeHandler>>,
         pub(super) last_size: Cell<Option<(i32, i32)>>,
+        /// The exact (fractional) frame size this canvas was given by its
+        /// parent canvas, which bounds where it takes hits.
+        pub(super) exact_size: Cell<Option<(f32, f32)>>,
         /// What the `surface.press` action does (a clickable surface).
         pub(super) on_press: RefCell<Option<std::rc::Rc<dyn Fn()>>>,
     }
@@ -261,14 +287,31 @@ mod imp {
                 let _ = widget.measure(gtk4::Orientation::Vertical, -1);
                 let transform =
                     gsk::Transform::new().translate(&graphene::Point::new(frame.x, frame.y));
-                let scale = obj.scale_factor() as f32;
+                let scale = surface_scale(&*obj);
                 widget.allocate(
                     alloc_size(frame.width, scale),
                     alloc_size(frame.height, scale),
                     -1,
                     Some(transform),
                 );
+                // A canvas child takes hits only inside its frame, not in
+                // the rest of its whole-pixel allocation.
+                if let Some(canvas) = widget.downcast_ref::<super::Canvas>() {
+                    canvas
+                        .imp()
+                        .exact_size
+                        .set(Some((frame.width, frame.height)));
+                }
             }
+        }
+
+        fn contains(&self, x: f64, y: f64) -> bool {
+            let obj = self.obj();
+            let (w, h) = self
+                .exact_size
+                .get()
+                .unwrap_or((obj.width() as f32, obj.height() as f32));
+            x >= 0.0 && y >= 0.0 && x < f64::from(w) && y < f64::from(h)
         }
 
         fn snapshot(&self, snapshot: &gtk4::Snapshot) {

@@ -70,7 +70,8 @@ mod hidpi {
 
     /// A 10.5-point extent is 21 device pixels at scale 2: GTK's whole-point
     /// allocation must cover all of them, so the last device pixel of the
-    /// frame still hits the widget.
+    /// frame still hits the widget, and hits stop at the frame, not at the
+    /// allocation's extra device pixel.
     pub fn the_last_device_pixel_of_a_fractional_frame_hits() {
         let mut driver = GtkTestDriver::new(
             App::new().window(
@@ -102,10 +103,12 @@ mod hidpi {
             "{:#?}",
             driver.allocation_mismatches()
         );
-        // The centre of the frame's last device-pixel column.
-        let x = (frame.x + 10.25) as f64;
+        // The centre of the frame's last device-pixel column hits it; the
+        // centre of the first column past the frame (still inside the
+        // whole-point allocation) does not.
         let y = (frame.y + 3.0) as f64;
-        assert_eq!(driver.pick(window, x, y), Some(id));
+        assert_eq!(driver.pick(window, (frame.x + 10.25) as f64, y), Some(id));
+        assert_eq!(driver.pick(window, (frame.x + 10.75) as f64, y), None);
     }
 }
 

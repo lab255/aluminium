@@ -492,6 +492,12 @@ fn update_label_layout(entry: &WidgetEntry) {
         None => EllipsizeMode::None,
     };
     label.set_ellipsize(ellipsize);
+    // GTK centres the whole layout vertically. A label whose line limit
+    // the canvas enforces (no ellipsizing) lays out every line, so centred
+    // in a frame sized for its limit its first lines would sit above the
+    // frame and be clipped away: it starts at the top instead.
+    let clipped = state.wrap && state.line_limit > 0 && ellipsize == EllipsizeMode::None;
+    label.set_yalign(if clipped { 0.0 } else { 0.5 });
     label.set_lines(if state.line_limit == 0 {
         -1
     } else {

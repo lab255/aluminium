@@ -163,6 +163,7 @@ const HIDDEN_KEY: &str = "alu-a11y-hidden";
 
 /// Reading GTK's accessibility tree back from AT-SPI, for the test driver.
 pub(crate) mod atspi {
+    use super::super::canvas::Canvas;
     use super::super::native::Native;
     use super::super::{Shared, State};
     use aluminium_core::protocol::{WidgetId, WidgetKind, WindowId};
@@ -360,7 +361,7 @@ pub(crate) mod atspi {
         // first: the D-Bus calls below run the main loop (GTK answers them
         // from it), and a timer or input handled meanwhile must find the
         // state free.
-        let windows: Vec<(WindowId, String, Vec<Item>)> = {
+        let windows: Vec<(WindowId, String, Canvas, Vec<Item>)> = {
             let state = shared.state.borrow();
             let mut windows: Vec<_> = state
                 .windows
@@ -369,6 +370,7 @@ pub(crate) mod atspi {
                     (
                         *id,
                         w.window.title().map(|t| t.to_string()).unwrap_or_default(),
+                        w.root.clone(),
                         items(&state, &w.root),
                     )
                 })
@@ -376,25 +378,14 @@ pub(crate) mod atspi {
             windows.sort_by_key(|(id, ..)| *id);
             windows
         };
-        let mut used = Vec::new();
+        let canvases: Vec<Canvas> = windows.iter().map(|w| w.2.clone()).collect();
+        let nodes = window_nodes(&bus, &top_levels, &canvases)?;
         let mut out = String::new();
-        for (id, title, items) in windows {
-            // Windows are matched by their accessible name, the title.
-            let node = top_levels
-                .iter()
-                .enumerate()
-                .find(|(i, node)| !used.contains(i) && bus.string_property(node, "Name") == title)
-                .map(|(i, node)| (i, node.clone()))
-                .ok_or_else(|| format!("window {id:?} {title:?} is not in the AT-SPI tree"))?;
-            used.push(node.0);
-            let name = bus.string_property(&node.1, "Name");
+        for ((id, title, _, items), node) in windows.into_iter().zip(nodes) {
+            let (window_node, canvas_node) =
+                node.ok_or_else(|| format!("window {id:?} {title:?} is not in the AT-SPI tree"))?;
+            let name = bus.string_property(&window_node, "Name");
             let _ = writeln!(out, "window {name:?}");
-            // The window's child is its root canvas.
-            let canvas_node = bus
-                .children(&node.1)?
-                .into_iter()
-                .next()
-                .ok_or_else(|| format!("window {title:?} has no content in AT-SPI"))?;
             walk(&bus, &canvas_node, &items, 1, &mut out)?;
         }
         Ok(out)
@@ -491,24 +482,55 @@ pub(crate) mod atspi {
         Err("this process has no application in the AT-SPI registry".into())
     }
 
+    /// The AT-SPI top-level and root-canvas nodes of each window whose root
+    /// canvas is in `canvases`, in that order (`None` for one not found).
+    /// Windows are matched by identity, not by title (two windows may share
+    /// one): each root canvas carries a unique accessible description while
+    /// the top levels are read, removed again afterwards.
+    fn window_nodes(
+        bus: &Bus,
+        top_levels: &[Node],
+        canvases: &[Canvas],
+    ) -> Result<Vec<Option<(Node, Node)>>, String> {
+        use gtk4::accessible::Property;
+        let marker = |i: usize| format!("aluminium-window-{}-{i}", std::process::id());
+        for (i, canvas) in canvases.iter().enumerate() {
+            canvas.update_property(&[Property::Description(&marker(i))]);
+        }
+        let found = (|| {
+            let mut found: Vec<Option<(Node, Node)>> = vec![None; canvases.len()];
+            for top in top_levels {
+                let Some(content) = bus.children(top)?.into_iter().next() else {
+                    continue;
+                };
+                let description = bus.string_property(&content, "Description");
+                if let Some(i) = (0..canvases.len()).find(|&i| description == marker(i)) {
+                    found[i] = Some((top.clone(), content));
+                }
+            }
+            Ok(found)
+        })();
+        for canvas in canvases {
+            canvas.reset_property(gtk4::AccessibleProperty::Description);
+        }
+        found
+    }
+
     /// The AT-SPI node of widget `id` (the node assistive technology sees
     /// as the control), found the way [`dump`] pairs widgets and nodes.
     fn locate(bus: &Bus, shared: &Shared, id: WidgetId) -> Result<Node, String> {
         let app = find_application(bus)?;
         let top_levels = bus.children(&app)?;
-        let windows: Vec<(String, Vec<Item>)> = {
+        let windows: Vec<(Canvas, Vec<Item>)> = {
             let state = shared.state.borrow();
             state
                 .windows
                 .values()
-                .map(|w| {
-                    (
-                        w.window.title().map(|t| t.to_string()).unwrap_or_default(),
-                        items(&state, &w.root),
-                    )
-                })
+                .map(|w| (w.root.clone(), items(&state, &w.root)))
                 .collect()
         };
+        let canvases: Vec<Canvas> = windows.iter().map(|w| w.0.clone()).collect();
+        let nodes = window_nodes(bus, &top_levels, &canvases)?;
         fn search(
             bus: &Bus,
             canvas_node: &Node,
@@ -541,14 +563,8 @@ pub(crate) mod atspi {
             }
             Ok(None)
         }
-        for (title, items) in windows {
-            let Some(window) = top_levels
-                .iter()
-                .find(|node| bus.string_property(node, "Name") == title)
-            else {
-                continue;
-            };
-            let Some(canvas_node) = bus.children(window)?.into_iter().next() else {
+        for ((_, items), node) in windows.into_iter().zip(nodes) {
+            let Some((_, canvas_node)) = node else {
                 continue;
             };
             if let Some(node) = search(bus, &canvas_node, &items, id)? {

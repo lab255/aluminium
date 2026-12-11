@@ -210,6 +210,14 @@ pub struct SessionBus(Child);
 
 impl Drop for SessionBus {
     fn drop(&mut self) {
+        // GDBus raises SIGTERM when the session bus goes away (its default
+        // exit-on-close), which would kill this process as the bus stops:
+        // GDK holds a session-bus connection on Wayland.
+        if let Ok(connection) =
+            gtk4::gio::bus_get_sync(gtk4::gio::BusType::Session, gtk4::gio::Cancellable::NONE)
+        {
+            connection.set_exit_on_close(false);
+        }
         let _ = self.0.kill();
         let _ = self.0.wait();
     }

@@ -65,6 +65,10 @@ pub const CASES: &[Case] = &[
         "indeterminate_and_window_scale_read_back",
         indeterminate_and_window_scale_read_back,
     ),
+    (
+        "accessibility_finds_windows_by_identity_not_title",
+        accessibility_finds_windows_by_identity_not_title,
+    ),
 ];
 
 fn boot(app: App) -> GtkTestDriver {
@@ -516,22 +520,90 @@ fn a11y_values_and_disabled_text_areas_equal_headless() {
     assert!(ours.contains("value=0.250001"), "{ours}");
 }
 
+/// The canvas, rendered as GTK draws it, and its device scale: the
+/// alpha of each device pixel (the canvas paints no background).
+struct Rendered {
+    alpha: Vec<u8>,
+    width: usize,
+    height: usize,
+    scale: f32,
+}
+
+impl Rendered {
+    fn of(canvas: &gtk4::Widget) -> Self {
+        let (w, h) = (canvas.width(), canvas.height());
+        let paintable = gtk4::WidgetPaintable::new(Some(canvas));
+        let snapshot = gtk4::Snapshot::new();
+        paintable.snapshot(&snapshot, f64::from(w), f64::from(h));
+        let node = snapshot.to_node().expect("the canvas draws");
+        let renderer = canvas.native().unwrap().renderer().expect("a renderer");
+        let texture = renderer.render_texture(
+            &node,
+            Some(&gtk4::graphene::Rect::new(0.0, 0.0, w as f32, h as f32)),
+        );
+        let (width, height) = (texture.width() as usize, texture.height() as usize);
+        let stride = width * 4;
+        let mut pixels = vec![0u8; stride * height];
+        texture.download(&mut pixels, stride);
+        // Memory format B8G8R8A8 premultiplied: alpha is byte 3.
+        let alpha = pixels.chunks(4).map(|p| p[3]).collect();
+        Rendered {
+            alpha,
+            width,
+            height,
+            scale: height as f32 / h as f32,
+        }
+    }
+
+    /// Whether anything is drawn in the logical rectangle (clamped).
+    fn inked(&self, x0: f32, y0: f32, x1: f32, y1: f32) -> bool {
+        let px = |v: f32, max: usize| ((v * self.scale).round().max(0.0) as usize).min(max);
+        let (x0, x1) = (px(x0, self.width), px(x1, self.width));
+        let (y0, y1) = (px(y0, self.height), px(y1, self.height));
+        (y0..y1).any(|y| (x0..x1).any(|x| self.alpha[y * self.width + x] > 0))
+    }
+
+    /// Whether anything is drawn outside every one of `frames`.
+    fn inked_outside(&self, frames: &[aluminium_core::Rect]) -> Option<(usize, usize)> {
+        for y in 0..self.height {
+            for x in 0..self.width {
+                if self.alpha[y * self.width + x] == 0 {
+                    continue;
+                }
+                let (lx, ly) = ((x as f32 + 0.5) / self.scale, (y as f32 + 0.5) / self.scale);
+                let inside = frames
+                    .iter()
+                    .any(|f| lx >= f.x && ly >= f.y && lx < f.x + f.width && ly < f.y + f.height);
+                if !inside {
+                    return Some((x, y));
+                }
+            }
+        }
+        None
+    }
+}
+
 /// A wrapping label with a line limit and no truncation (omitted means
-/// `Truncation::None`) is not ellipsized, and draws nothing below its last
-/// allowed line, however tall its frame. Read from what GTK renders.
+/// `Truncation::None`) is not ellipsized, and draws its first lines and
+/// nothing below its last allowed line: at its natural height (the core
+/// sizes it for two lines) and in a frame far taller than that. Nothing
+/// is drawn outside either frame. Read from what GTK renders.
 fn a_line_limit_without_truncation_clips_after_its_last_line() {
-    let long = "one two three four five six seven eight nine ten eleven twelve \
-                thirteen fourteen fifteen sixteen";
+    let long = "First row Second row Third row Fourth row Fifth row Sixth row \
+                Seventh row Eighth row";
     let driver = boot(
         App::new().window(
             Window::new("Labels", move || {
                 Column::new()
                     .padding(10.0)
+                    .gap(12.0)
+                    .align(Align::Start)
+                    .child(Text::new(long).wrap().width(70.0).line_limit(2))
                     .child(
                         Text::new(long)
                             .wrap()
-                            .width(65.0)
-                            .height(280.0)
+                            .width(70.0)
+                            .height(200.0)
                             .line_limit(2),
                     )
                     .into()
@@ -539,55 +611,56 @@ fn a_line_limit_without_truncation_clips_after_its_last_line() {
             .size(200.0, 320.0),
         ),
     );
-    let id = only(&driver, WidgetKind::Label);
-    assert_eq!(driver.truncation(id), Some(Truncation::None));
-    let label: gtk4::Label = driver.native_widget(id).unwrap().downcast().unwrap();
-    assert_eq!(label.ellipsize(), gtk4::pango::EllipsizeMode::None);
-    let layout = label.layout();
-    let lines = layout.line_count();
-    assert!(lines > 2, "the text needs more than two lines ({lines})");
-    let line_height = layout.pixel_size().1 as f32 / lines as f32;
-
-    // Render the label's parent (the window's canvas, which clips its
-    // children) and find the lowest inked row inside the label's frame.
-    let canvas = label.parent().unwrap();
-    let (w, h) = (canvas.width(), canvas.height());
-    let paintable = gtk4::WidgetPaintable::new(Some(&canvas));
-    let snapshot = gtk4::Snapshot::new();
-    paintable.snapshot(&snapshot, f64::from(w), f64::from(h));
-    let node = snapshot.to_node().expect("the canvas draws");
-    let renderer = label.native().unwrap().renderer().expect("a renderer");
-    let texture = renderer.render_texture(
-        &node,
-        Some(&gtk4::graphene::Rect::new(0.0, 0.0, w as f32, h as f32)),
-    );
-    let (tw, th) = (texture.width() as usize, texture.height() as usize);
-    let stride = tw * 4;
-    let mut pixels = vec![0u8; stride * th];
-    texture.download(&mut pixels, stride);
-    let scale = th as f32 / h as f32;
-    let frame = driver.frame(id).unwrap();
-    let inked = |y: usize| {
-        let x0 = (frame.x * scale) as usize;
-        let x1 = (((frame.x + frame.width) * scale) as usize).min(tw);
-        // Memory format B8G8R8A8 premultiplied: alpha is byte 3.
-        (x0..x1).any(|x| pixels[y * stride + x * 4 + 3] > 0)
-    };
-    let top = (frame.y * scale) as usize;
-    let bottom = (((frame.y + frame.height) * scale) as usize).min(th);
-    let last = (top..bottom)
-        .rev()
-        .find(|&y| inked(y))
-        .expect("the label draws");
-    let drawn = (last + 1) as f32 / scale - frame.y;
-    let (_, offset) = label.layout_offsets();
-    assert!(
-        drawn > offset as f32 + line_height,
-        "the second line is drawn ({drawn} px)"
-    );
-    assert!(
-        drawn <= offset as f32 + 2.0 * line_height + 1.0,
-        "{drawn} px drawn: more than two lines of {line_height} px"
+    let ids: Vec<WidgetId> = driver
+        .widgets()
+        .into_iter()
+        .filter(|(_, k)| *k == WidgetKind::Label)
+        .map(|(id, _)| id)
+        .collect();
+    assert_eq!(ids.len(), 2);
+    let canvas = driver.native_widget(ids[0]).unwrap().parent().unwrap();
+    let rendered = Rendered::of(&canvas);
+    let mut frames = Vec::new();
+    for (id, what) in ids.iter().zip(["natural", "oversized"]) {
+        assert_eq!(driver.truncation(*id), Some(Truncation::None), "{what}");
+        let label: gtk4::Label = driver.native_widget(*id).unwrap().downcast().unwrap();
+        assert_eq!(
+            label.ellipsize(),
+            gtk4::pango::EllipsizeMode::None,
+            "{what}"
+        );
+        let layout = label.layout();
+        let lines = layout.line_count();
+        assert!(
+            lines > 2,
+            "{what}: the text needs more than two lines ({lines})"
+        );
+        let line = layout.pixel_size().1 as f32 / lines as f32;
+        let frame = driver.frame(*id).unwrap();
+        frames.push(frame);
+        let (_, offset) = label.layout_offsets();
+        let top = frame.y + offset as f32;
+        let (x0, x1) = (frame.x, frame.x + frame.width);
+        // Each of the first two lines draws (a band in the middle of the
+        // line, clear of its neighbours' ascenders and descenders).
+        for n in 0..2 {
+            let mid = top + (n as f32 + 0.5) * line;
+            assert!(
+                rendered.inked(x0, mid - line / 4.0, x1, mid + line / 4.0),
+                "{what}: line {} is not drawn (frame {frame:?}, layout top {top})",
+                n + 1
+            );
+        }
+        // Nothing below the second line, inside the frame.
+        assert!(
+            !rendered.inked(x0, top + 2.0 * line + 1.0, x1, frame.y + frame.height),
+            "{what}: drawn below the second line (frame {frame:?}, line {line})"
+        );
+    }
+    assert_eq!(
+        rendered.inked_outside(&frames),
+        None,
+        "drawn outside the frames"
     );
 }
 
@@ -649,4 +722,52 @@ fn indeterminate_and_window_scale_read_back() {
     driver.simulate_scale(MAIN, 1.5);
     driver.pump(SETTLE);
     assert_eq!(driver.window_scale(MAIN), 1.5);
+}
+
+/// Two windows with the same title: AT-SPI lookups find each widget in its
+/// own window (distinct nodes; an action presses the right one), and the
+/// tree lists both windows' content.
+fn accessibility_finds_windows_by_identity_not_title() {
+    if !harness::accessibility_bus_available() {
+        return;
+    }
+    let window = |caption: &'static str| {
+        Window::new("Same", move || {
+            Column::new()
+                .padding(12.0)
+                .child(
+                    Surface::new()
+                        .a11y_label(caption)
+                        .on_click(|| {})
+                        .width(50.0)
+                        .height(50.0),
+                )
+                .into()
+        })
+        .size(120.0, 100.0)
+    };
+    let mut driver = boot(App::new().window(window("One")).window(window("Two")));
+    let surfaces: Vec<WidgetId> = driver
+        .widgets()
+        .into_iter()
+        .filter(|(_, k)| *k == WidgetKind::Surface)
+        .map(|(id, _)| id)
+        .collect();
+    assert_eq!(surfaces.len(), 2);
+    let paths: Vec<String> = surfaces
+        .iter()
+        .map(|id| driver.a11y_node_path(*id).expect("AT-SPI node"))
+        .collect();
+    assert_ne!(paths[0], paths[1]);
+    for id in &surfaces {
+        driver.clear_events();
+        assert_eq!(driver.a11y_do_action(*id, 0), Ok(true));
+        driver.pump(SETTLE);
+        assert_eq!(clicks(&driver), [*id]);
+    }
+    let tree = driver.a11y_tree().expect("AT-SPI tree");
+    let one = tree.find("\"One\"").expect("window one's content");
+    let two = tree.find("\"Two\"").expect("window two's content");
+    assert!(one < two, "{tree}");
+    assert_eq!(tree.matches("window \"Same\"").count(), 2, "{tree}");
 }

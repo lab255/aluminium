@@ -552,7 +552,13 @@ impl BackendTestDriver for GtkTestDriver {
         // headless backend's; otherwise the allocation as GTK has it.
         let frame = match (check::allocation(entry), entry.frame) {
             (Some(allocation), Some(frame))
-                if check::allocation_matches(frame, allocation, root.scale_factor() as f32) =>
+                if check::allocation_matches(
+                    frame,
+                    allocation,
+                    root.root()
+                        .and_then(|r| r.downcast::<gtk4::Window>().ok())
+                        .map_or(1.0, |w| check::window_surface_scale(&w)),
+                ) =>
             {
                 frame
             }

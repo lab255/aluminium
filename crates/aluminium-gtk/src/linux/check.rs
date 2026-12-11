@@ -188,8 +188,25 @@ pub(crate) fn allocation_matches(frame: Rect, allocation: Rect, scale: f32) -> b
 /// The frame and allocation of a widget that can be checked (it has a
 /// frame and is mapped), and its scale.
 fn checkable(entry: &WidgetEntry) -> Option<(Rect, Rect, f32)> {
-    let scale = entry.native.root().scale_factor() as f32;
-    Some((entry.frame?, allocation(entry)?, scale))
+    let root = entry.native.root();
+    let window = root.root()?.downcast::<gtk4::Window>().ok()?;
+    Some((
+        entry.frame?,
+        allocation(entry)?,
+        window_surface_scale(&window),
+    ))
+}
+
+/// The scale the window's surface renders at, read here rather than with
+/// the canvas's helper: GDK's fractional surface `scale` where it has one
+/// (the integer `scale_factor` rounds 1.25 up to 2), else the factor.
+pub(crate) fn window_surface_scale(window: &gtk4::Window) -> f32 {
+    window
+        .surface()
+        .filter(|s| s.find_property("scale").is_some())
+        .map(|s| s.property::<f64>("scale") as f32)
+        .filter(|s| s.is_finite() && *s > 0.0)
+        .unwrap_or_else(|| window.scale_factor().max(1) as f32)
 }
 
 /// Every mapped widget whose allocation differs from its frame.
@@ -209,4 +226,42 @@ pub(crate) fn mismatches<'a>(
         .collect();
     found.sort_by_key(|m| m.id);
     found
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::canvas::alloc_size;
+    use super::*;
+
+    fn frame(width: f32) -> Rect {
+        Rect::new(0.0, 0.0, width, 20.0)
+    }
+
+    fn allocated(width: i32) -> Rect {
+        Rect::new(0.0, 0.0, width as f32, 20.0)
+    }
+
+    /// 125 %: an 11.2-pt frame is 14 device pixels. 11 logical pixels
+    /// (13.75 device pixels, what the integer factor 2 gives) leave one
+    /// uncovered; 12 cover it; 13 add a spare logical pixel.
+    #[test]
+    fn fractional_scale_allocations_cover_the_device_pixels() {
+        assert_eq!(alloc_size(11.2, 1.25), 12);
+        assert_eq!(alloc_size(11.2, 2.0), 11);
+        assert!(allocation_matches(frame(11.2), allocated(12), 1.25));
+        assert!(!allocation_matches(frame(11.2), allocated(11), 1.25));
+        assert!(!allocation_matches(frame(11.2), allocated(13), 1.25));
+        // 150 %: 10 pt is 15 device pixels, exactly covered by 10.
+        assert_eq!(alloc_size(10.0, 1.5), 10);
+        assert!(allocation_matches(frame(10.0), allocated(10), 1.5));
+    }
+
+    #[test]
+    fn integer_scales_cover_half_points() {
+        assert_eq!(alloc_size(10.5, 2.0), 11);
+        assert_eq!(alloc_size(10.5, 1.0), 11);
+        assert_eq!(alloc_size(10.0, 1.0), 10);
+        assert!(allocation_matches(frame(10.5), allocated(11), 2.0));
+        assert!(!allocation_matches(frame(10.5), allocated(10), 2.0));
+    }
 }
