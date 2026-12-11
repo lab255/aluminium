@@ -1,0 +1,4 @@
+# Core dumps from a native test that aborted (cargo runs tests from the
+# crate directory).
+/core
+/core.[0-9]*
