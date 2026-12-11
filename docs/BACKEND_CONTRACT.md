@@ -231,7 +231,9 @@ does, Win32 EN_CHANGE does), the backend must guard against it (e.g. a
 A backend that does not map system colours yet resolves them through
 `SystemColor::placeholder_rgba`, a static light-appearance table, and must
 leave `Capabilities::system_colors` false. The headless backend does the
-same, so its `FakeWidget` colour fields always hold concrete `Rgba` values.
+same, so its `FakeWidget` colour fields (`text_color`, `background`,
+`border_color`, `image_tint`) and a `FakeWindow`'s `Solid` background
+always hold the effective concrete `Rgba`.
 
 ## Events
 

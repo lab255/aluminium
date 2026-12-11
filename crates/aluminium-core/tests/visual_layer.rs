@@ -303,3 +303,57 @@ fn file_dialog_request_and_result_round_trip() {
     assert_eq!(*result.borrow(), Some(None));
     assert!(ui.file_dialogs.is_empty());
 }
+
+#[test]
+fn headless_records_effective_text_and_window_background_colours() {
+    use aluminium_core::SystemColor;
+
+    let dark = aluminium_core::signal(false);
+    let mut ui = HeadlessUi::new(
+        App::new()
+            .window(
+                Window::new("solid", move || {
+                    Column::new()
+                        .child(Text::new("fixed").color(Rgba::rgb(9, 8, 7)))
+                        .child(Text::new("plain"))
+                        .child(Button::new("darken").on_click(move || dark.set(true)))
+                        .child(Text::new("dynamic").dynamic_color(move || {
+                            if dark.get() {
+                                Rgba::rgb(255, 255, 255)
+                            } else {
+                                Rgba::rgb(0, 0, 0)
+                            }
+                        }))
+                        .into()
+                })
+                .background(WindowBackground::Solid(SystemColor::Accent.into())),
+            )
+            .window(
+                Window::new("rgba", || Text::new("x").into())
+                    .background(WindowBackground::Solid(Rgba::new(1, 2, 3, 4).into())),
+            ),
+    );
+
+    let colour_of = |ui: &HeadlessUi, text: &str| {
+        ui.widgets
+            .values()
+            .find(|w| w.text == text)
+            .unwrap_or_else(|| panic!("no widget {text:?}"))
+            .text_color
+    };
+    assert_eq!(colour_of(&ui, "fixed"), Some(Rgba::rgb(9, 8, 7)));
+    assert_eq!(colour_of(&ui, "plain"), None, "no colour is the default");
+    assert_eq!(colour_of(&ui, "dynamic"), Some(Rgba::rgb(0, 0, 0)));
+    ui.click("darken");
+    assert_eq!(colour_of(&ui, "dynamic"), Some(Rgba::rgb(255, 255, 255)));
+
+    // System colours are recorded as the colour the backend would paint.
+    assert_eq!(
+        ui.windows[&WindowId(1)].background,
+        WindowBackground::Solid(SystemColor::Accent.placeholder_rgba().into())
+    );
+    assert_eq!(
+        ui.windows[&WindowId(2)].background,
+        WindowBackground::Solid(Rgba::new(1, 2, 3, 4).into())
+    );
+}

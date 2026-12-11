@@ -39,6 +39,8 @@ pub struct FakeWidget {
     pub bold: bool,
     pub wrap: bool,
     pub align: TextAlign,
+    /// Effective text colour; `None` is the platform default.
+    pub text_color: Option<Rgba>,
     pub scroll_content: Option<(f32, f32)>,
     pub source: String,
     pub symbol: Option<String>,
@@ -72,6 +74,8 @@ pub struct FakeWindow {
     pub height: f32,
     pub open: bool,
     pub titlebar_transparent: bool,
+    /// As created, except that a `Solid` colour holds the effective
+    /// `ColorValue::Rgba` (system colours resolved like widget colours).
     pub background: WindowBackground,
     pub movable_by_background: bool,
     pub appearance: WindowAppearance,
@@ -145,7 +149,12 @@ impl HeadlessUi {
                             height,
                             open: true,
                             titlebar_transparent,
-                            background,
+                            background: match background {
+                                WindowBackground::Solid(color) => {
+                                    WindowBackground::Solid(color.placeholder_rgba().into())
+                                }
+                                other => other,
+                            },
                             movable_by_background,
                             appearance,
                             effective_appearance,
@@ -205,6 +214,7 @@ impl HeadlessUi {
                         bold: false,
                         wrap: false,
                         align: TextAlign::Start,
+                        text_color: None,
                         scroll_content: None,
                         source: String::new(),
                         symbol: None,
@@ -585,7 +595,7 @@ fn apply_prop(w: &mut FakeWidget, prop: Prop) {
         Prop::Enabled(e) => w.enabled = e,
         Prop::FontSize(s) => w.font_size = Some(s),
         Prop::Bold(b) => w.bold = b,
-        Prop::TextColor(_) => {}
+        Prop::TextColor(color) => w.text_color = color.map(|c| c.placeholder_rgba()),
         Prop::Wrap(wr) => w.wrap = wr,
         Prop::Align(a) => w.align = a,
         Prop::Source(s) => {
@@ -689,5 +699,23 @@ mod tests {
         assert_eq!(w.background, Some(SystemColor::Accent.placeholder_rgba()));
         assert_eq!(w.border_color, Some(Rgba::rgb(1, 2, 3)));
         assert_eq!(w.image_tint, Some(SystemColor::Label.placeholder_rgba()));
+    }
+
+    #[test]
+    fn text_colour_records_the_effective_colour_and_resets_to_default() {
+        let mut w = surface();
+        assert_eq!(w.text_color, None);
+        apply_prop(&mut w, Prop::TextColor(Some(Rgba::rgb(9, 8, 7).into())));
+        assert_eq!(w.text_color, Some(Rgba::rgb(9, 8, 7)));
+        apply_prop(
+            &mut w,
+            Prop::TextColor(Some(SystemColor::SecondaryLabel.into())),
+        );
+        assert_eq!(
+            w.text_color,
+            Some(SystemColor::SecondaryLabel.placeholder_rgba())
+        );
+        apply_prop(&mut w, Prop::TextColor(None));
+        assert_eq!(w.text_color, None, "None restores the platform default");
     }
 }
