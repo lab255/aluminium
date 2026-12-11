@@ -1099,6 +1099,60 @@ run({ title: 'Second' }, () => Column(Text(() => `second:${ticks.get()}`)));
     assert!(script.errors.is_empty(), "{:?}", script.errors.messages());
 }
 
+/// A script with one timer from module evaluation and one from the root.
+const TWO_TIMERS: &str = r#"
+import { signal, Column, Text, run } from 'aluminium';
+
+const ticks = signal(0);
+setInterval(() => ticks.update((n: number) => n + 1), 10);
+
+run({ title: 'Timers' }, () => {
+  setTimeout(() => ticks.set(-1), 10_000);
+  return Column(Text(() => `ticks:${ticks.get()}`));
+});
+"#;
+
+#[test]
+fn timers_are_released_when_run_with_returns() {
+    // `HeadlessBackend` builds the UI and returns without closing any
+    // window, so only the app's teardown can release the timers.
+    let (script, _) = load("runreturn", TWO_TIMERS);
+    let runtime = script.runtime.clone();
+    script
+        .app
+        .run_with(aluminium_core::headless::HeadlessBackend)
+        .expect("headless run");
+    assert_eq!(runtime.timer_slots(), 0, "host timer slots after run_with");
+    assert_eq!(runtime.timer_callbacks(), 0, "JS callbacks after run_with");
+    assert!(script.errors.is_empty(), "{:?}", script.errors.messages());
+}
+
+#[test]
+fn timers_are_released_when_a_running_app_is_dropped() {
+    let (script, _) = load("dropapp", TWO_TIMERS);
+    let runtime = script.runtime.clone();
+    let mut ui = HeadlessUi::new(script.app);
+    ui.advance_timers(10);
+    assert!(ui.has_text("ticks:1"), "texts: {:?}", ui.texts());
+    assert_eq!(runtime.timer_slots(), 2, "interval + timeout while running");
+    drop(ui);
+    assert_eq!(runtime.timer_slots(), 0, "host timer slots after drop");
+    assert_eq!(runtime.timer_callbacks(), 0, "JS callbacks after drop");
+    assert!(script.errors.is_empty(), "{:?}", script.errors.messages());
+}
+
+#[test]
+fn timers_are_released_when_an_app_is_dropped_unrun() {
+    // Timers created during module evaluation wait for the first window;
+    // an app that never runs must still release them.
+    let (script, _) = load("unrun", TWO_TIMERS);
+    let runtime = script.runtime.clone();
+    assert_eq!(runtime.timer_slots(), 1, "the module's queued interval");
+    drop(script.app);
+    assert_eq!(runtime.timer_slots(), 0);
+    assert_eq!(runtime.timer_callbacks(), 0);
+}
+
 #[test]
 fn a_throwing_root_is_reported_with_its_typescript_line() {
     let source = r#"

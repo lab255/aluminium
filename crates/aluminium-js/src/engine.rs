@@ -242,7 +242,8 @@ pub(crate) struct Engine {
     /// The prelude's `reset()`: drop every callback.
     timer_reset: RefCell<Option<Persistent<Function<'static>>>>,
     /// Windows whose UI was built and whose scope is not yet disposed. When
-    /// the last one closes, the app is over and its timers are torn down.
+    /// the last one closes, the app is over and its timers are torn down
+    /// (as they are when the app is dropped; see [`AppTeardown`]).
     open_windows: Cell<usize>,
 }
 
@@ -601,18 +602,23 @@ pub fn load_app(path: &Path) -> Result<ScriptApp, AluError> {
         )));
     }
     let mut app = App::new();
+    let teardown = Rc::new(AppTeardown(Rc::downgrade(&engine)));
     for call in runs {
         let eng = engine.clone();
         let root = call.root;
-        let window = Window::new(call.title, move || descriptor::build_root(&eng, &root))
-            .size(
-                call.width.unwrap_or(DEFAULT_WIDTH),
-                call.height.unwrap_or(DEFAULT_HEIGHT),
-            )
-            .min_size(
-                call.min_width.unwrap_or(DEFAULT_MIN_WIDTH),
-                call.min_height.unwrap_or(DEFAULT_MIN_HEIGHT),
-            );
+        let teardown = teardown.clone();
+        let window = Window::new(call.title, move || {
+            let _app_alive = &teardown;
+            descriptor::build_root(&eng, &root)
+        })
+        .size(
+            call.width.unwrap_or(DEFAULT_WIDTH),
+            call.height.unwrap_or(DEFAULT_HEIGHT),
+        )
+        .min_size(
+            call.min_width.unwrap_or(DEFAULT_MIN_WIDTH),
+            call.min_height.unwrap_or(DEFAULT_MIN_HEIGHT),
+        );
         app = app.window(window);
     }
     Ok(ScriptApp {
@@ -622,6 +628,21 @@ pub fn load_app(path: &Path) -> Result<ScriptApp, AluError> {
             engine: engine.clone(),
         },
     })
+}
+
+/// Shared by every window builder of one app, so it drops with the app:
+/// when `run_with` returns, or when an app is dropped running or unrun.
+/// Closing the last window is not the only way an app ends (a backend can
+/// return with windows still open), and the engine is pinned for the
+/// thread's life, so this is what releases the timers then.
+struct AppTeardown(Weak<Engine>);
+
+impl Drop for AppTeardown {
+    fn drop(&mut self) {
+        if let Some(engine) = self.0.upgrade() {
+            engine.teardown_timers();
+        }
+    }
 }
 
 /// A core tick for JS timer `id`: free a one-shot timer, then let the
