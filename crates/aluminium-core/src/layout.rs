@@ -262,32 +262,39 @@ pub(crate) fn measure(
             height: known.height.unwrap_or(line_h + insets.height),
         };
     }
-    // Wrapping text never gets narrower than its longest word. The floor is
-    // measured here rather than trusted to the measurer: the contract asks
-    // measurers to honour it, but one that does not (AppKit's passes the
-    // wrap width straight through) would otherwise collapse a wrapping
-    // label in a row to a sliver one character wide and hundreds of points
-    // tall.
-    let floor = ctx
-        .wrap
-        .then(|| ctx.word_floor.get(&ctx.text, &ctx.text_style, measurer));
-    let max_width = floor.and_then(|floor| {
+    // Min-content of wrapped text is its narrowest wrap: the widest word,
+    // NOT the full single-line width (otherwise a wrapping label in a Row
+    // could never wrap) and never narrower (words don't break). The
+    // longest word is measured here rather than trusted to the measurer:
+    // the contract asks measurers to floor a wrap width at it, but one that
+    // does not (AppKit's passes the width straight through) would collapse
+    // the label to a sliver one character wide. The floor only raises the
+    // intrinsic minimum width; every other measurement wraps at the width
+    // actually available, so a fixed or allocated width gets the height its
+    // text really needs there.
+    let min_content =
+        ctx.wrap && known.width.is_none() && available.width == AvailableSpace::MinContent;
+    if min_content {
+        let floor = ctx.word_floor.get(&ctx.text, &ctx.text_style, measurer);
+        let mut text = crate::protocol::Size::from_measure(ctx, Some(floor.max(1.0)), measurer);
+        text.width = text.width.max(floor);
+        return taffy::Size {
+            width: text.width + insets.width,
+            height: known.height.unwrap_or(text.height + insets.height),
+        };
+    }
+    let max_width = if ctx.wrap {
         known
             .width
             .or(match available.width {
                 AvailableSpace::Definite(w) => Some(w),
-                // Min-content of wrapped text is its narrowest wrap (the
-                // widest word), NOT the full single-line width — otherwise a
-                // wrapping label inside a Row can never actually wrap.
-                AvailableSpace::MinContent => Some(0.0),
-                AvailableSpace::MaxContent => None,
+                AvailableSpace::MinContent | AvailableSpace::MaxContent => None,
             })
-            .map(|w| (w - insets.width).max(floor).max(1.0))
-    });
-    let mut text = crate::protocol::Size::from_measure(ctx, max_width, measurer);
-    if let Some(floor) = floor {
-        text.width = text.width.max(floor);
-    }
+            .map(|w| (w - insets.width).max(1.0))
+    } else {
+        None
+    };
+    let text = crate::protocol::Size::from_measure(ctx, max_width, measurer);
     taffy::Size {
         width: known.width.unwrap_or(text.width + insets.width),
         height: known.height.unwrap_or(text.height + insets.height),
@@ -348,7 +355,7 @@ mod tests {
         Appearance, ControlSize, Mutation, Prop, Rect, Rgba, Size, SystemColor, TextMeasurer,
         TextStyle, WidgetKind,
     };
-    use crate::view::{Button, Row, Text, TextInput, View};
+    use crate::view::{Button, Column, Row, Text, TextInput, View};
     use crate::{App, UiCore, Window};
     use std::collections::HashMap;
 
@@ -534,5 +541,49 @@ mod tests {
         };
         assert!(floor.get("aa bbbb c", &bigger, &Counting(&calls)) > first);
         assert_eq!(calls.get(), 6, "a new style re-measures");
+    }
+
+    /// Wraps between any two characters, like AppKit for CJK text: 10pt per
+    /// character, 16pt lines.
+    struct CharWrap;
+    impl TextMeasurer for CharWrap {
+        fn measure(&self, text: &str, _: &TextStyle, max_width: Option<f32>) -> Size {
+            let chars = text.chars().count().max(1) as f32;
+            let per_line = max_width.map_or(chars, |w| (w / 10.0).floor().clamp(1.0, chars));
+            Size::new(per_line * 10.0, (chars / per_line).ceil() * 16.0)
+        }
+    }
+
+    #[test]
+    fn a_fixed_width_wrapping_label_is_measured_at_its_width() {
+        fn view() -> View {
+            Column::new()
+                .child(Text::new("这是一个没有空格的中文段落").wrap().width(44.0))
+                .into()
+        }
+        let widgets = layout(400.0, view, |core| core.set_measurer(CharWrap));
+        let label = frame_of(&widgets, WidgetKind::Label);
+        // 13 characters at a 40pt text width (44 minus the 4pt chrome): four
+        // per line, four lines. Measuring at the longest "word" (the whole
+        // paragraph) would give one 16pt line.
+        assert_eq!((label.width, label.height), (44.0, 64.0));
+    }
+
+    #[test]
+    fn a_wrapping_label_in_a_narrow_row_wraps_at_its_allocated_width() {
+        fn view() -> View {
+            Row::new()
+                .child(Text::new("aaaa bbbb cccc dddd").wrap())
+                .child(Button::new("side").width(300.0).flex_shrink(0.0))
+                .into()
+        }
+        // 340pt window: the button leaves 40pt, less than the label's
+        // minimum (the 40pt longest word plus 4pt chrome), so the label is
+        // 44pt wide, and its height is measured at that width: four
+        // characters per line.
+        let widgets = layout(340.0, view, |core| core.set_measurer(CharWrap));
+        let label = frame_of(&widgets, WidgetKind::Label);
+        assert_eq!(label.width, 44.0, "floored at the longest word");
+        assert_eq!(label.height, 5.0 * 16.0, "19 chars, 4 per line");
     }
 }
