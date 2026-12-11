@@ -1135,6 +1135,40 @@ fn the_last_builder_call_wins_whether_static_or_reactive() {
     assert!(!enabled(&ui, "rs"), "the static override is final");
 }
 
+/// Astra: a rebuild of an unchanged `.enabled(true).enabled(false)` sent
+/// both values again. An element holds one source per prop, so an
+/// unchanged rebuild patches nothing.
+#[test]
+fn an_unchanged_rebuild_after_overridden_setters_emits_nothing() {
+    let tick = signal(0);
+    let core = UiCore::new(App::new().window(Window::new("t", move || {
+        Dyn::new(move || {
+            tick.get();
+            Button::new("Save")
+                .enabled(true)
+                .enabled(false)
+                .font_size(12.0)
+                .font_size(14.0)
+                .into()
+        })
+        .into()
+    })));
+    let init = core.init();
+    let save = find_button(&init, "Save");
+    let props = props_of(&init, save);
+    assert_eq!(
+        props
+            .iter()
+            .filter(|p| matches!(p, Prop::Enabled(_)))
+            .count(),
+        1,
+        "{props:?}"
+    );
+    assert!(props.contains(&Prop::Enabled(false)) && props.contains(&Prop::FontSize(14.0)));
+    tick.set(1);
+    assert_eq!(core.flush(), Vec::new());
+}
+
 /// An overridden reactive prop is dropped before mount: its closure never
 /// runs, so it cannot track signals or flash its value.
 #[test]

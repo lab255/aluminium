@@ -121,7 +121,9 @@ reactive. `.enabled(permitted).enabled(false)` is disabled for good;
 setters only the later one is bound. A reactive setter that is overridden
 never runs. This holds for every setter on this page, including
 `text`/`bind`, `font_size`/`dynamic_font_size` and
-`background`/`dynamic_background`.
+`background`/`dynamic_background`. The one exception is `font_family`:
+repeated calls form a fallback list, and the last family the platform
+supports is shown.
 
 `bind(signal)` is two-way: the widget shows the signal's value and user
 edits write back. It composes with the matching `on_input`/`on_toggle`/

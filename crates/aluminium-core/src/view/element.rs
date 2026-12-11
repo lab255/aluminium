@@ -132,16 +132,21 @@ impl Element {
     // call is static or reactive. `.enabled(signal).enabled(false)` is
     // disabled; `.enabled(false).enabled(signal)` follows the signal.
     //
-    // A static prop replaces every earlier reactive one for the same prop.
-    // Earlier static values stay in the `Create` in call order, so the
-    // backend still applies the last one; a font family it cannot render is
-    // skipped, and the last supported one shows. A reactive prop replaces
-    // every earlier static and reactive one for the same prop. Replaced
+    // Any setter replaces every earlier setter of the same prop, static or
+    // reactive, so the element holds at most one source per prop: a `Create`
+    // carries one value, an unchanged rebuild patches nothing, and replaced
     // reactive props are dropped before mount and never run.
+    //
+    // One exception: static `FontFamily` values form a fallback list. They
+    // stay in call order and the backend shows the last family it supports
+    // (measurement matches; see `mount_element`).
 
     /// Set a static prop, overriding earlier setters of the same prop.
     pub(crate) fn push_static_prop(&mut self, prop: Prop) {
         let kind = discriminant(&prop);
+        if !matches!(prop, Prop::FontFamily(_)) {
+            self.props.retain(|p| discriminant(p) != kind);
+        }
         self.dyn_props.retain(|d| d.kind != kind);
         self.props.push(prop);
     }

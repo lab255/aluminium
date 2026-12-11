@@ -25,7 +25,9 @@
 //! whether each is static or reactive: `.enabled(permitted).enabled(false)`
 //! is disabled even when `permitted` changes, and
 //! `.enabled(false).enabled(permitted)` follows the signal. An overridden
-//! reactive setter is dropped before mount and never runs. Builders apply
+//! reactive setter is dropped before mount and never runs. Repeated
+//! `font_family` calls are the one exception: they form a fallback list,
+//! and the last supported family shows. Builders apply
 //! the rule through `Element::push_static_prop`, `push_dyn_prop`,
 //! `push_dynamic` and `push_reactive`, so a new setter written with them
 //! follows it automatically.
