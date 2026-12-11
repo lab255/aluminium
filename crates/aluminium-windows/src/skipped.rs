@@ -63,78 +63,126 @@ impl SkippedWidgets {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use aluminium_core::protocol::{Prop, Rect, WidgetKind, WindowId};
+    use aluminium_core::protocol::WidgetKind;
+    use aluminium_core::{App, Column, Event, Scroll, Surface, Text, UiCore, Window, WindowId};
 
-    fn create(id: u64, parent: NativeParent) -> Mutation {
-        Mutation::Create {
-            id: WidgetId(id),
-            kind: WidgetKind::Label,
-            parent,
-            props: Vec::new(),
+    // Mutations come from a real core rather than literals, and patterns
+    // use `..`, so new fields on protocol variants cannot break this test.
+
+    /// A window holding `Scroll > Surface > Text("deep")` next to an
+    /// unrelated `Text("sibling")`.
+    fn core() -> UiCore {
+        UiCore::new(App::new().window(Window::new("t", || {
+            Column::new()
+                .child(Scroll::new(Surface::new().child(Text::new("deep"))))
+                .child(Text::new("sibling"))
+                .into()
+        })))
+    }
+
+    fn target(m: &Mutation) -> Option<WidgetId> {
+        match m {
+            Mutation::Create { id, .. }
+            | Mutation::SetProp { id, .. }
+            | Mutation::SetFrame { id, .. }
+            | Mutation::SetScrollContentSize { id, .. }
+            | Mutation::Destroy { id, .. } => Some(*id),
+            _ => None,
         }
     }
 
-    fn frame(id: u64) -> Mutation {
-        Mutation::SetFrame {
-            id: WidgetId(id),
-            frame: Rect {
-                x: 0.0,
-                y: 0.0,
-                width: 10.0,
-                height: 10.0,
-            },
-        }
+    fn created(batch: &[Mutation], kind: WidgetKind) -> WidgetId {
+        batch
+            .iter()
+            .find_map(|m| match m {
+                Mutation::Create { id, kind: k, .. } if *k == kind => Some(*id),
+                _ => None,
+            })
+            .unwrap_or_else(|| panic!("no {kind:?} created"))
+    }
+
+    fn label(batch: &[Mutation], text: &str) -> WidgetId {
+        batch
+            .iter()
+            .find_map(|m| match m {
+                Mutation::Create { id, props, .. }
+                    if props.contains(&aluminium_core::Prop::Text(text.into())) =>
+                {
+                    Some(*id)
+                }
+                _ => None,
+            })
+            .unwrap_or_else(|| panic!("no label {text:?} created"))
     }
 
     #[test]
     fn nothing_is_filtered_until_a_widget_is_skipped() {
+        let core = core();
         let mut skipped = SkippedWidgets::default();
-        for m in [
-            create(1, NativeParent::Window(WindowId(1))),
-            frame(1),
-            Mutation::Destroy { id: WidgetId(1) },
-        ] {
-            assert!(skipped.admit(&m));
-        }
+        let init = core.init();
+        assert!(init.iter().all(|m| skipped.admit(m)));
+        let close = core.handle_event(Event::WindowCloseRequested {
+            window: WindowId(1),
+        });
+        assert!(close.iter().any(|m| matches!(m, Mutation::Destroy { .. })));
+        assert!(close.iter().all(|m| skipped.admit(m)));
     }
 
     #[test]
     fn a_skipped_widget_and_its_content_never_reach_the_native_tree() {
+        let core = core();
+        let init = core.init();
+        let scroll = created(&init, WidgetKind::Scroll);
+        let surface = created(&init, WidgetKind::Surface);
+        let deep = label(&init, "deep");
+        let sibling = label(&init, "sibling");
+        let hidden = [scroll, surface, deep];
+
+        // Replay the batch the way apply_batch does, with the Scroll's
+        // Create standing in for one under an unknown NativeParent:
+        // create_widget records it as skipped.
         let mut skipped = SkippedWidgets::default();
-        // What create_widget does for an unknown NativeParent.
-        skipped.skip(WidgetId(5));
+        let mut native = Vec::new();
+        for m in &init {
+            if !skipped.admit(m) {
+                continue;
+            }
+            if target(m) == Some(scroll) && matches!(m, Mutation::Create { .. }) {
+                skipped.skip(scroll);
+                continue;
+            }
+            native.push(m.clone());
+        }
 
-        // The core's follow-up mutations for the skipped id are dropped
-        // instead of tripping the unknown-widget assertions.
-        assert!(!skipped.admit(&frame(5)));
-        assert!(!skipped.admit(&Mutation::SetProp {
-            id: WidgetId(5),
-            prop: Prop::Enabled(false),
-        }));
-        assert!(!skipped.admit(&Mutation::SetScrollContentSize {
-            id: WidgetId(5),
-            width: 1.0,
-            height: 1.0,
-        }));
-
-        // Children of its content area are skipped transitively, but
-        // unrelated widgets pass through.
-        assert!(!skipped.admit(&create(6, NativeParent::ScrollContent(WidgetId(5)))));
-        assert!(!skipped.admit(&create(7, NativeParent::SurfaceContent(WidgetId(6)))));
-        assert!(!skipped.admit(&frame(7)));
-        assert!(skipped.admit(&create(8, NativeParent::Window(WindowId(1)))));
-        assert!(skipped.admit(&frame(8)));
+        // Nothing addressed to the skipped Scroll, or to the Surface and
+        // label under its content area, reaches the native tree; the
+        // unrelated sibling and the window still do.
+        assert!(native
+            .iter()
+            .all(|m| !target(m).is_some_and(|id| hidden.contains(&id))));
+        assert!(native
+            .iter()
+            .any(|m| matches!(m, Mutation::CreateWindow { .. })));
+        assert!(native
+            .iter()
+            .any(|m| matches!(m, Mutation::Create { id, .. } if *id == sibling)));
+        assert!(native
+            .iter()
+            .any(|m| matches!(m, Mutation::SetFrame { id, .. } if *id == sibling)));
         assert_eq!(skipped.len(), 3);
 
-        // Leaf-first destroys forget each id, and the native tree only sees
-        // the destroy for the widget it actually created.
-        for id in [7, 6, 5] {
-            assert!(!skipped.admit(&Mutation::Destroy { id: WidgetId(id) }));
-        }
-        assert!(skipped.admit(&Mutation::Destroy { id: WidgetId(8) }));
+        // Leaf-first destroys forget every skipped id, and only the
+        // sibling's destroy reaches the native tree.
+        let close = core.handle_event(Event::WindowCloseRequested {
+            window: WindowId(1),
+        });
+        let destroys: Vec<_> = close
+            .iter()
+            .filter(|m| matches!(m, Mutation::Destroy { .. }))
+            .filter(|m| skipped.admit(m))
+            .filter_map(target)
+            .collect();
+        assert_eq!(destroys, vec![sibling]);
         assert_eq!(skipped.len(), 0);
-
-        // Once forgotten, an id is no longer filtered.
-        assert!(skipped.admit(&frame(5)));
     }
 }
