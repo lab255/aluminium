@@ -1,0 +1,379 @@
+//! Keyboard dispatch: the contract's four steps, run by the window for
+//! every key it receives.
+//!
+//! AppKit's own routing differs from the contract in order and in who wins:
+//! a button with a key equivalent can take Return before the focused text
+//! field sees it, menu key equivalents come before the focused control's
+//! editing shortcuts, and a focused button, not the declared default one,
+//! may take Return. So the window resolves each key itself
+//! ([`Shared::handle_key`], called from `AluWindow`'s `sendEvent:` and
+//! `performKeyEquivalent:`) and hands it to AppKit only where a native
+//! control is meant to handle it. Buttons are [`AluButton`]s, which never
+//! answer a key equivalent themselves: steps 3 and 4 click them.
+//!
+//! 1. **Input method.** While the focused text view has marked text, the
+//!    key goes to AppKit (and so to `NSTextInputContext`), and nothing else
+//!    happens.
+//! 2. **The focused widget** of the window. Text entry consumes typing and
+//!    editing keys ([`is_editing_key`], the headless reference's rule), a
+//!    text area Return; a text input's plain Return goes to AppKit, whose
+//!    action reports `Submitted`, and then continues. Plain Space goes to a
+//!    focused button, checkbox or switch, which AppKit clicks or toggles;
+//!    sliders, selects and radio groups get their adjustment keys. A
+//!    focusable surface reports every key as `KeyDown`; plain Space then
+//!    clicks it when it is clickable and still focused.
+//! 3. **Key equivalents**: the first visible, enabled button in document
+//!    order whose `KeyEquivalent` matches exactly.
+//! 4. **Button roles**: plain Return clicks the first visible, enabled
+//!    `Default` button, plain Escape the `Cancel` button.
+//!
+//! A key none of these consume goes to AppKit, which moves focus on Tab,
+//! runs menu key equivalents, and so on.
+//!
+//! One addition to the contract: Return (or keypad Enter) on a focused
+//! clickable surface that nothing above consumed presses it, as Return
+//! presses a focused button in AppKit when Full Keyboard Access is on and
+//! no default button claims it.
+
+use std::rc::Rc;
+
+use aluminium_core::protocol::{ButtonRole, Event, Key, Modifiers, Shortcut, WidgetId, WidgetKind};
+
+use objc2::rc::Retained;
+use objc2::runtime::{AnyObject, Sel};
+use objc2::{define_class, msg_send, ClassType, MainThreadMarker, MainThreadOnly};
+use objc2_app_kit::{
+    NSButton, NSEvent, NSEventModifierFlags, NSResponder, NSTextInputClient, NSTextView, NSView,
+    NSWindow,
+};
+use objc2_foundation::{NSObjectProtocol, NSString};
+
+use super::app::Shared;
+use super::widget::NativeWidget;
+
+define_class!(
+    // SAFETY: NSButton has no subclassing requirements; `AluButton` adds no
+    // ivars and has no `Drop` impl.
+    #[unsafe(super(NSButton, objc2_app_kit::NSControl, NSView, NSResponder, objc2_foundation::NSObject))]
+    #[thread_kind = MainThreadOnly]
+    #[name = "AluminiumButton"]
+    /// A push button that leaves its key equivalent to the window's
+    /// dispatch (see the module docs). Its key equivalent is still set for
+    /// the default button, which AppKit draws with emphasis.
+    pub(super) struct AluButton;
+
+    // SAFETY: `NSObjectProtocol` has no safety requirements.
+    unsafe impl NSObjectProtocol for AluButton {}
+
+    impl AluButton {
+        // SAFETY: overrides NSView's method with the same signature.
+        #[unsafe(method(performKeyEquivalent:))]
+        fn perform_key_equivalent(&self, _event: &NSEvent) -> bool {
+            false
+        }
+    }
+);
+
+impl AluButton {
+    /// A push button with the given target and action, as
+    /// `buttonWithTitle:target:action:` makes one.
+    pub(super) fn new_push(
+        mtm: MainThreadMarker,
+        target: &AnyObject,
+        action: Option<Sel>,
+    ) -> Retained<NSButton> {
+        let _ = mtm;
+        // SAFETY: the class factory of NSButton, sent to the subclass,
+        // returns an instance of the subclass; `aluAction:` is defined on
+        // the target and takes one object argument.
+        let button: Retained<AluButton> = unsafe {
+            msg_send![
+                AluButton::class(),
+                buttonWithTitle: &*NSString::from_str(""),
+                target: Some(target),
+                action: action
+            ]
+        };
+        button.into_super()
+    }
+}
+
+/// The protocol key and modifiers of a key-down event. `None` for a key
+/// the protocol has no name for.
+pub(super) fn key_of(event: &NSEvent) -> Option<(Key, Modifiers)> {
+    let flags = event.modifierFlags();
+    let mut modifiers = Modifiers::NONE;
+    for (flag, modifier) in [
+        (NSEventModifierFlags::Shift, Modifiers::SHIFT),
+        (NSEventModifierFlags::Control, Modifiers::CONTROL),
+        (NSEventModifierFlags::Option, Modifiers::ALT),
+        (NSEventModifierFlags::Command, Modifiers::META),
+    ] {
+        if flags.contains(flag) {
+            modifiers |= modifier;
+        }
+    }
+    let key = match event.keyCode() {
+        36 | 76 => Key::Enter,
+        48 => Key::Tab,
+        49 => Key::Space,
+        53 => Key::Escape,
+        51 => Key::Backspace,
+        117 => Key::Delete,
+        123 => Key::ArrowLeft,
+        124 => Key::ArrowRight,
+        125 => Key::ArrowDown,
+        126 => Key::ArrowUp,
+        115 => Key::Home,
+        119 => Key::End,
+        116 => Key::PageUp,
+        121 => Key::PageDown,
+        122 => Key::F(1),
+        120 => Key::F(2),
+        99 => Key::F(3),
+        118 => Key::F(4),
+        96 => Key::F(5),
+        97 => Key::F(6),
+        98 => Key::F(7),
+        100 => Key::F(8),
+        101 => Key::F(9),
+        109 => Key::F(10),
+        103 => Key::F(11),
+        111 => Key::F(12),
+        105 => Key::F(13),
+        107 => Key::F(14),
+        113 => Key::F(15),
+        106 => Key::F(16),
+        64 => Key::F(17),
+        79 => Key::F(18),
+        80 => Key::F(19),
+        90 => Key::F(20),
+        _ => {
+            // The character without Shift, Option or Control applied,
+            // lower case: Shift is in the modifiers.
+            let chars = event.charactersIgnoringModifiers()?.to_string();
+            let c = chars.chars().next()?;
+            if c.is_control() {
+                return None;
+            }
+            Key::Character(c.to_lowercase().next().unwrap_or(c))
+        }
+    };
+    Some((key, modifiers))
+}
+
+/// Keys a focused text-entry control consumes; the headless reference's
+/// rule (`HeadlessUi::press_key`), for Apple platforms.
+fn is_editing_key(key: Key, modifiers: Modifiers) -> bool {
+    let shift_only = (modifiers | Modifiers::SHIFT) == Modifiers::SHIFT;
+    let primary = Modifiers::PRIMARY;
+    match key {
+        Key::Character(_) if shift_only => true,
+        Key::Character(c) => {
+            let editing = (modifiers == primary || modifiers == (primary | Modifiers::SHIFT))
+                && matches!(c, 'a' | 'c' | 'v' | 'x' | 'z');
+            let emacs = modifiers == Modifiers::CONTROL
+                && matches!(
+                    c,
+                    'a' | 'b' | 'd' | 'e' | 'f' | 'h' | 'k' | 'n' | 'o' | 'p' | 't' | 'v' | 'y'
+                );
+            editing || emacs
+        }
+        Key::Space => shift_only,
+        Key::Backspace
+        | Key::Delete
+        | Key::ArrowLeft
+        | Key::ArrowRight
+        | Key::ArrowUp
+        | Key::ArrowDown
+        | Key::Home
+        | Key::End
+        | Key::PageUp
+        | Key::PageDown => true,
+        _ => false,
+    }
+}
+
+/// Whether the window's first responder is a text view holding marked
+/// text: an input method is composing.
+fn composing(window: &NSWindow) -> bool {
+    window
+        .firstResponder()
+        .and_then(|r| r.downcast::<NSTextView>().ok())
+        .is_some_and(|text| text.hasMarkedText())
+}
+
+/// What the focused widget does with a key (step 2).
+enum Focused {
+    /// AppKit handles the key; dispatch ends.
+    Native,
+    /// AppKit handles the key, then dispatch continues (Return in a text
+    /// input: `Submitted`, then the default button).
+    NativeThen,
+    /// Dispatch continues without AppKit having seen the key.
+    Continue,
+    /// The key was consumed here.
+    Consumed,
+}
+
+impl Shared {
+    /// Resolve a key-down in `window` (see the module docs). `native` hands
+    /// the key to AppKit and says whether AppKit handled it. Returns
+    /// whether the key was handled.
+    pub(super) fn handle_key(
+        self: &Rc<Self>,
+        window: &NSWindow,
+        event: &NSEvent,
+        native: &dyn Fn() -> bool,
+    ) -> bool {
+        if composing(window) {
+            return native();
+        }
+        let Some((key, modifiers)) = key_of(event) else {
+            return native();
+        };
+        let plain = modifiers.is_empty();
+        let focused = self.focused_in(window);
+        let mut handled = false;
+        if let Some(id) = focused {
+            match self.focused_key(id, key, modifiers) {
+                Focused::Native => return native(),
+                Focused::NativeThen => handled = native(),
+                Focused::Consumed => return true,
+                Focused::Continue => {}
+            }
+        }
+        if let Some(button) = self.button_for(window, key, modifiers) {
+            // SAFETY: `performClick:` takes a nullable sender; the button
+            // sends its action, which reports `Clicked`.
+            unsafe { button.performClick(None) };
+            return true;
+        }
+        // Return on a focused clickable surface (see the module docs).
+        if let Some(id) = focused {
+            if key == Key::Enter && plain && self.focused_in(window) == Some(id) {
+                if let Some(surface) = self.surface(id).filter(|s| s.is_clickable()) {
+                    surface.perform_press();
+                    return true;
+                }
+            }
+        }
+        handled || native()
+    }
+
+    /// Step 2 for the focused widget `id`.
+    fn focused_key(self: &Rc<Self>, id: WidgetId, key: Key, modifiers: Modifiers) -> Focused {
+        let plain = modifiers.is_empty();
+        let Some(kind) = self.state.borrow().widgets.get(&id).map(|e| e.kind) else {
+            return Focused::Continue;
+        };
+        let text_entry = matches!(
+            kind,
+            WidgetKind::TextInput
+                | WidgetKind::SecureInput
+                | WidgetKind::TextArea
+                | WidgetKind::NumberInput
+        );
+        if text_entry && is_editing_key(key, modifiers) {
+            return Focused::Native;
+        }
+        match kind {
+            WidgetKind::TextArea if key == Key::Enter => Focused::Native,
+            WidgetKind::TextInput | WidgetKind::SecureInput if key == Key::Enter && plain => {
+                Focused::NativeThen
+            }
+            WidgetKind::Button | WidgetKind::Checkbox | WidgetKind::Switch
+                if key == Key::Space && plain =>
+            {
+                Focused::Native
+            }
+            WidgetKind::Slider | WidgetKind::Select | WidgetKind::RadioGroup
+                if matches!(
+                    key,
+                    Key::ArrowLeft
+                        | Key::ArrowRight
+                        | Key::ArrowUp
+                        | Key::ArrowDown
+                        | Key::Home
+                        | Key::End
+                        | Key::PageUp
+                        | Key::PageDown
+                        | Key::Space
+                ) =>
+            {
+                Focused::Native
+            }
+            WidgetKind::Surface => {
+                let Some(surface) = self.surface(id) else {
+                    return Focused::Continue;
+                };
+                self.dispatch(Event::KeyDown { id, key, modifiers });
+                // The reply ran app code: click only if the surface still
+                // has focus and can take it.
+                let window = surface.window();
+                if surface.is_clickable()
+                    && key == Key::Space
+                    && plain
+                    && window.is_some_and(|w| self.focused_in(&w) == Some(id))
+                {
+                    surface.perform_press();
+                    return Focused::Consumed;
+                }
+                Focused::Continue
+            }
+            _ => Focused::Continue,
+        }
+    }
+
+    fn surface(&self, id: WidgetId) -> Option<Retained<super::surface::SurfaceView>> {
+        match self.state.borrow().widgets.get(&id).map(|e| &e.widget) {
+            Some(NativeWidget::Surface(surface)) => Some(surface.clone()),
+            _ => None,
+        }
+    }
+
+    /// Steps 3 and 4: the button a key equivalent or role picks in
+    /// `window`, if any.
+    fn button_for(
+        &self,
+        window: &NSWindow,
+        key: Key,
+        modifiers: Modifiers,
+    ) -> Option<Retained<NSButton>> {
+        let role = match (key, modifiers.is_empty()) {
+            (Key::Enter, true) => Some(ButtonRole::Default),
+            (Key::Escape, true) => Some(ButtonRole::Cancel),
+            _ => None,
+        };
+        let shortcut = Shortcut::new(key, modifiers);
+        let st = self.state.borrow();
+        let buttons: Vec<(Retained<NSButton>, Option<Shortcut>, ButtonRole)> = self
+            .widgets_in_order(window)
+            .into_iter()
+            .filter_map(|id| {
+                let entry = st.widgets.get(&id)?;
+                let NativeWidget::Button(button) = &entry.widget else {
+                    return None;
+                };
+                (button.isEnabled() && !button.isHiddenOrHasHiddenAncestor())
+                    .then(|| (button.clone(), entry.key_equivalent, entry.button_role))
+            })
+            .collect();
+        drop(st);
+        let by_equivalent = buttons
+            .iter()
+            .find(|(_, equivalent, _)| *equivalent == Some(shortcut));
+        let by_role = || buttons.iter().find(|(_, _, r)| Some(*r) == role);
+        by_equivalent
+            .or_else(by_role)
+            .map(|(button, _, _)| button.clone())
+    }
+}
+
+/// Whether AppKit would deliver this key-down to `performKeyEquivalent:`
+/// first: one with Command held.
+pub(super) fn is_command_key(event: &NSEvent) -> bool {
+    event
+        .modifierFlags()
+        .contains(NSEventModifierFlags::Command)
+}

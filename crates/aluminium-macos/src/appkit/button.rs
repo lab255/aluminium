@@ -1,13 +1,13 @@
 //! Buttons and toggles: `Button`, `Checkbox`, `Switch`.
 
-use aluminium_core::protocol::Prop;
+use aluminium_core::protocol::{ButtonRole, Prop};
 
 use objc2::runtime::{AnyObject, Sel};
-use objc2::MainThreadMarker;
+use objc2::{msg_send, sel, MainThreadMarker};
 use objc2_app_kit::{
     NSButton, NSControlStateValueOff, NSControlStateValueOn, NSSwitch, NSTextAlignment, NSView,
 };
-use objc2_foundation::{ns_string, NSPoint, NSRect, NSString};
+use objc2_foundation::{ns_string, NSObjectProtocol, NSPoint, NSRect, NSString};
 
 use super::widget::{NativeWidget, WidgetEntry};
 
@@ -16,11 +16,7 @@ pub(super) fn create_button(
     target: &AnyObject,
     action: Option<Sel>,
 ) -> NativeWidget {
-    // SAFETY: `aluAction:` is defined on `AluDelegate` (the target), taking
-    // a single object argument.
-    let button = unsafe {
-        NSButton::buttonWithTitle_target_action(ns_string!(""), Some(target), action, mtm)
-    };
+    let button = super::keyboard::AluButton::new_push(mtm, target, action);
     button.setAlignment(NSTextAlignment::Center);
     NativeWidget::Button(button)
 }
@@ -76,6 +72,32 @@ pub(super) fn apply_prop(entry: &mut WidgetEntry, prop: Prop) {
             }
         }
         _ => {}
+    }
+}
+
+/// Show a button's `ButtonRole`. The default button gets the key
+/// equivalent Return, which is how AppKit draws its emphasis; the cancel
+/// button gets Escape. Neither key reaches the button through AppKit
+/// (`AluButton` declines key equivalents): the window's dispatch clicks it.
+/// A destructive button uses `hasDestructiveAction` (macOS 11 and later;
+/// on earlier systems it looks like any other button).
+pub(super) fn apply_role(entry: &WidgetEntry) {
+    let NativeWidget::Button(button) = &entry.widget else {
+        return;
+    };
+    let role = entry.button_role;
+    let equivalent = match role {
+        ButtonRole::Default => "\r",
+        ButtonRole::Cancel => "\u{1b}",
+        _ => "",
+    };
+    button.setKeyEquivalent(&NSString::from_str(equivalent));
+    // `hasDestructiveAction` is macOS 11+; this crate supports earlier
+    // systems, so ask before sending it.
+    if button.respondsToSelector(sel!(setHasDestructiveAction:)) {
+        let destructive = role == ButtonRole::Destructive;
+        // SAFETY: the selector exists (checked above) and takes a BOOL.
+        let _: () = unsafe { msg_send![&**button, setHasDestructiveAction: destructive] };
     }
 }
 

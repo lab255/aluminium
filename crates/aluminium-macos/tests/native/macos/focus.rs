@@ -1,0 +1,518 @@
+//! Focus (`Focus`, `FocusChanged`) and keyboard dispatch, driven through
+//! AppKit's own event delivery: key events go to `-[NSApplication
+//! sendEvent:]`, focus moves with `makeFirstResponder:` as a click does.
+
+use aluminium_core::inspect::{BackendTestDriver, NativeAction};
+use aluminium_core::prelude::*;
+use aluminium_core::protocol::{Mutation, Prop};
+use aluminium_core::{WidgetId, WidgetKind, WindowId};
+use aluminium_macos::MacosTestDriver;
+
+use objc2::rc::Retained;
+use objc2::{msg_send, MainThreadMarker};
+use objc2_app_kit::{
+    NSApplication, NSButton, NSEvent, NSEventModifierFlags, NSEventType, NSTextInputClient,
+    NSTextView, NSView, NSWindow,
+};
+use objc2_foundation::{NSPoint, NSRange, NSString};
+
+use super::common::{driver, find_text, make_key, only, SETTLE};
+
+pub const TESTS: &[(&str, fn())] = &[
+    (
+        "focus::a_focus_request_focuses_the_widget_and_reports_it",
+        a_focus_request_focuses_the_widget_and_reports_it,
+    ),
+    (
+        "focus::the_user_moving_focus_reports_the_loss_then_the_gain",
+        the_user_moving_focus_reports_the_loss_then_the_gain,
+    ),
+    (
+        "focus::a_focus_request_in_the_loss_reply_wins",
+        a_focus_request_in_the_loss_reply_wins,
+    ),
+    (
+        "focus::a_loss_reply_that_disables_the_target_leaves_focus_cleared",
+        a_loss_reply_that_disables_the_target_leaves_focus_cleared,
+    ),
+    (
+        "focus::hiding_or_disabling_the_focused_widget_reports_the_loss",
+        hiding_or_disabling_the_focused_widget_reports_the_loss,
+    ),
+    (
+        "focus::destroying_the_focused_widget_reports_nothing",
+        destroying_the_focused_widget_reports_nothing,
+    ),
+    (
+        "focus::a_window_opens_with_nothing_focused_and_tab_starts_at_the_top",
+        a_window_opens_with_nothing_focused_and_tab_starts_at_the_top,
+    ),
+    (
+        "focus::a_key_equivalent_clicks_its_button",
+        a_key_equivalent_clicks_its_button,
+    ),
+    (
+        "focus::a_focused_text_input_keeps_its_editing_shortcuts",
+        a_focused_text_input_keeps_its_editing_shortcuts,
+    ),
+    (
+        "focus::return_submits_then_clicks_the_default_button",
+        return_submits_then_clicks_the_default_button,
+    ),
+    (
+        "focus::keys_go_to_the_input_method_while_it_composes",
+        keys_go_to_the_input_method_while_it_composes,
+    ),
+    (
+        "focus::escape_clicks_the_cancel_button_and_skips_unusable_ones",
+        escape_clicks_the_cancel_button_and_skips_unusable_ones,
+    ),
+    (
+        "focus::a_focusable_surface_reports_keys_and_space_clicks_it",
+        a_focusable_surface_reports_keys_and_space_clicks_it,
+    ),
+    (
+        "focus::button_roles_are_drawn_natively",
+        button_roles_are_drawn_natively,
+    ),
+];
+
+/// A key-down event for the key window.
+fn key(
+    window: &NSWindow,
+    characters: &str,
+    key_code: u16,
+    flags: NSEventModifierFlags,
+) -> Retained<NSEvent> {
+    NSEvent::keyEventWithType_location_modifierFlags_timestamp_windowNumber_context_characters_charactersIgnoringModifiers_isARepeat_keyCode(
+        NSEventType::KeyDown,
+        NSPoint::new(0.0, 0.0),
+        flags,
+        0.0,
+        window.windowNumber(),
+        None,
+        &NSString::from_str(characters),
+        &NSString::from_str(characters),
+        false,
+        key_code,
+    )
+    .expect("key event")
+}
+
+/// Press a key through `-[NSApplication sendEvent:]`, the path a real key
+/// press takes from the event queue.
+fn press(
+    driver: &mut MacosTestDriver,
+    window: &NSWindow,
+    characters: &str,
+    key_code: u16,
+    flags: NSEventModifierFlags,
+) {
+    let mtm = MainThreadMarker::new().expect("main thread");
+    NSApplication::sharedApplication(mtm).sendEvent(&key(window, characters, key_code, flags));
+    driver.pump(SETTLE);
+}
+
+const PLAIN: NSEventModifierFlags = NSEventModifierFlags::empty();
+
+/// The text of the label starting with `prefix`.
+fn label(driver: &MacosTestDriver, prefix: &str) -> String {
+    driver
+        .widget_ids()
+        .into_iter()
+        .filter_map(|id| driver.snapshot(id).and_then(|s| s.text))
+        .find(|t| t.starts_with(prefix))
+        .unwrap_or_else(|| panic!("no label starting {prefix:?}"))
+}
+
+fn log(driver: &MacosTestDriver) -> String {
+    label(driver, "Log:")
+}
+
+fn focused(driver: &MacosTestDriver) -> Option<WidgetId> {
+    driver
+        .widget_ids()
+        .into_iter()
+        .find(|&id| driver.snapshot(id).is_some_and(|s| s.focused))
+}
+
+/// The text input showing `text`'s view, made first responder as a click
+/// into it would.
+fn click_into(driver: &mut MacosTestDriver, window: &NSWindow, text: &str) -> WidgetId {
+    let id = find_text(driver, text);
+    let view = driver.input_view(id).expect("view");
+    assert!(window.makeFirstResponder(Some(&view)));
+    driver.pump(SETTLE);
+    id
+}
+
+/// Three text inputs, "a", "b" and "c", whose focus changes are logged as
+/// `a+`/`a-`. Their `on_focus(false)` runs `on_blur`.
+fn logged_inputs(on_blur: fn(&str, Signal<bool>, &FocusHandle)) -> App {
+    App::new().window(Window::new("Focus", move || {
+        let log = signal(Vec::<String>::new());
+        let b_enabled = signal(true);
+        let c = FocusHandle::new();
+        let input = |name: &'static str| {
+            let c = c.clone();
+            TextInput::new()
+                .text(move || name.into())
+                .on_focus(move |gained| {
+                    log.update(|l| l.push(format!("{name}{}", if gained { "+" } else { "-" })));
+                    if !gained {
+                        on_blur(name, b_enabled, &c);
+                    }
+                })
+        };
+        Column::new()
+            .child(input("a"))
+            .child(input("b").enabled(b_enabled))
+            .child(input("c").focus_handle(&c))
+            .child(Button::new("Focus c").on_click({
+                let c = c.clone();
+                move || c.focus()
+            }))
+            .child(Text::dynamic(move || {
+                format!("Log:{}", log.get().join(" "))
+            }))
+            .into()
+    }))
+}
+
+/// `Focus` focuses the widget natively once the batch is applied, and the
+/// change is reported.
+fn a_focus_request_focuses_the_widget_and_reports_it() {
+    let mut driver = driver(logged_inputs(|_, _, _| {}));
+    let window = make_key(&mut driver, WindowId(1));
+    driver.perform(find_text(&driver, "Focus c"), NativeAction::Click);
+    driver.pump(SETTLE);
+    assert_eq!(focused(&driver), Some(find_text(&driver, "c")));
+    assert!(window.isKeyWindow());
+    assert_eq!(log(&driver), "Log:c+");
+}
+
+/// Clicking into a field and tabbing report each loss before the gain.
+fn the_user_moving_focus_reports_the_loss_then_the_gain() {
+    let mut driver = driver(logged_inputs(|_, _, _| {}));
+    let window = make_key(&mut driver, WindowId(1));
+    click_into(&mut driver, &window, "a");
+    press(&mut driver, &window, "\t", 48, PLAIN);
+    click_into(&mut driver, &window, "c");
+    assert_eq!(log(&driver), "Log:a+ a- b+ b- c+");
+    assert_eq!(focused(&driver), Some(find_text(&driver, "c")));
+}
+
+/// A `Focus` in the reply to the loss beats the move in progress: the
+/// original target is never reported.
+fn a_focus_request_in_the_loss_reply_wins() {
+    let mut driver = driver(logged_inputs(|name, _, c| {
+        if name == "a" {
+            c.focus();
+        }
+    }));
+    let window = make_key(&mut driver, WindowId(1));
+    click_into(&mut driver, &window, "a");
+    press(&mut driver, &window, "\t", 48, PLAIN);
+    assert_eq!(log(&driver), "Log:a+ a- c+");
+    assert_eq!(focused(&driver), Some(find_text(&driver, "c")));
+}
+
+/// A reply that disables the target leaves nothing focused, natively too,
+/// and reports nothing for the target.
+fn a_loss_reply_that_disables_the_target_leaves_focus_cleared() {
+    let mut driver = driver(logged_inputs(|name, b_enabled, _| {
+        if name == "a" {
+            b_enabled.set(false);
+        }
+    }));
+    let window = make_key(&mut driver, WindowId(1));
+    click_into(&mut driver, &window, "a");
+    press(&mut driver, &window, "\t", 48, PLAIN);
+    assert_eq!(log(&driver), "Log:a+ a-");
+    assert_eq!(focused(&driver), None);
+}
+
+/// A focused widget that is hidden or disabled loses focus, reported.
+fn hiding_or_disabling_the_focused_widget_reports_the_loss() {
+    let mut driver = driver(logged_inputs(|_, _, _| {}));
+    let window = make_key(&mut driver, WindowId(1));
+    let a = click_into(&mut driver, &window, "a");
+    driver.apply(vec![Mutation::SetProp {
+        id: a,
+        prop: Prop::Hidden(true),
+    }]);
+    driver.pump(SETTLE);
+    assert_eq!(log(&driver), "Log:a+ a-");
+    assert_eq!(focused(&driver), None);
+
+    let b = click_into(&mut driver, &window, "b");
+    driver.apply(vec![Mutation::SetProp {
+        id: b,
+        prop: Prop::Enabled(false),
+    }]);
+    driver.pump(SETTLE);
+    assert_eq!(log(&driver), "Log:a+ a- b+ b-");
+    assert_eq!(focused(&driver), None);
+}
+
+/// A destroyed widget's focus loss is not reported, and the next focus
+/// change starts clean.
+fn destroying_the_focused_widget_reports_nothing() {
+    let app = App::new().window(Window::new("Destroy", || {
+        let log = signal(Vec::<String>::new());
+        let shown = signal(true);
+        let logged = move |name: &'static str| {
+            move |gained: bool| {
+                log.update(|l| l.push(format!("{name}{}", if gained { "+" } else { "-" })))
+            }
+        };
+        Column::new()
+            .child(show(
+                move || shown.get(),
+                move || {
+                    TextInput::new()
+                        .text(|| "gone".into())
+                        .on_focus(logged("x"))
+                        .into()
+                },
+            ))
+            .child(
+                TextInput::new()
+                    .text(|| "kept".into())
+                    .on_focus(logged("y")),
+            )
+            .child(Button::new("Remove").on_click(move || shown.set(false)))
+            .child(Text::dynamic(move || {
+                format!("Log:{}", log.get().join(" "))
+            }))
+            .into()
+    }));
+    let mut driver = driver(app);
+    let window = make_key(&mut driver, WindowId(1));
+    click_into(&mut driver, &window, "gone");
+    // Remove it with the field still focused, through the core.
+    let remove = find_text(&driver, "Remove");
+    let button = driver.view(remove).unwrap();
+    // SAFETY: `performClick:` takes a nullable sender.
+    unsafe {
+        button
+            .downcast_ref::<NSButton>()
+            .unwrap()
+            .performClick(None)
+    };
+    driver.pump(SETTLE);
+    assert_eq!(log(&driver), "Log:x+");
+    click_into(&mut driver, &window, "kept");
+    assert_eq!(log(&driver), "Log:x+ y+");
+}
+
+/// Nothing is focused when a window opens, as in the headless reference;
+/// Tab then starts at the first control in document order.
+fn a_window_opens_with_nothing_focused_and_tab_starts_at_the_top() {
+    let mut driver = driver(logged_inputs(|_, _, _| {}));
+    let window = make_key(&mut driver, WindowId(1));
+    assert_eq!(focused(&driver), None);
+    assert_eq!(log(&driver), "Log:");
+    press(&mut driver, &window, "\t", 48, PLAIN);
+    assert_eq!(focused(&driver), Some(find_text(&driver, "a")));
+    assert_eq!(log(&driver), "Log:a+");
+}
+
+/// A dialog-like window: a text input, and Save (Command-S, default),
+/// Cancel (cancel role) and Select All (Command-A) buttons, each counting
+/// clicks into the log.
+fn dialog(save_enabled: bool, cancel_hidden: bool) -> App {
+    App::new().window(Window::new("Dialog", move || {
+        let log = signal(Vec::<String>::new());
+        let push = move |s: &'static str| move || log.update(|l| l.push(s.into()));
+        Column::new()
+            .child(
+                TextInput::new()
+                    .text(|| "field".into())
+                    .on_submit(push("submit")),
+            )
+            // An unusable first match is skipped for a later usable one.
+            .child(
+                Button::new("Hidden cancel")
+                    .role(ButtonRole::Cancel)
+                    .hidden(cancel_hidden)
+                    .on_click(push("hidden-cancel")),
+            )
+            .child(
+                Button::new("Cancel")
+                    .role(ButtonRole::Cancel)
+                    .on_click(push("cancel")),
+            )
+            .child(
+                Button::new("Select all")
+                    .shortcut(Shortcut::primary('a'))
+                    .on_click(push("select-all")),
+            )
+            .child(
+                Button::new("Save")
+                    .role(ButtonRole::Default)
+                    .shortcut(Shortcut::primary('s'))
+                    .enabled(save_enabled)
+                    .on_click(push("save")),
+            )
+            .child(Text::dynamic(move || {
+                format!("Log:{}", log.get().join(" "))
+            }))
+            .into()
+    }))
+}
+
+/// Command-S clicks the button whose key equivalent it is, with or
+/// without a text field focused; plain S in the field is typing.
+fn a_key_equivalent_clicks_its_button() {
+    let mut driver = driver(dialog(true, true));
+    let window = make_key(&mut driver, WindowId(1));
+    press(&mut driver, &window, "s", 1, NSEventModifierFlags::Command);
+    assert_eq!(log(&driver), "Log:save");
+    click_into(&mut driver, &window, "field");
+    press(&mut driver, &window, "s", 1, NSEventModifierFlags::Command);
+    assert_eq!(log(&driver), "Log:save save");
+    press(&mut driver, &window, "s", 1, PLAIN);
+    assert_eq!(log(&driver), "Log:save save", "plain S is typing");
+}
+
+/// The focused text input's editing shortcuts come before key
+/// equivalents: Command-A selects all in the field, and clicks the button
+/// only when no text field has focus.
+fn a_focused_text_input_keeps_its_editing_shortcuts() {
+    let mut driver = driver(dialog(true, true));
+    let window = make_key(&mut driver, WindowId(1));
+    click_into(&mut driver, &window, "field");
+    press(&mut driver, &window, "a", 0, NSEventModifierFlags::Command);
+    assert_eq!(log(&driver), "Log:", "the field took Command-A");
+    window.makeFirstResponder(None);
+    driver.pump(SETTLE);
+    press(&mut driver, &window, "a", 0, NSEventModifierFlags::Command);
+    assert_eq!(log(&driver), "Log:select-all");
+}
+
+/// Return in a text input reports `Submitted`, then clicks the default
+/// button, in that order; a disabled default button is not clicked.
+fn return_submits_then_clicks_the_default_button() {
+    let mut driver = driver(dialog(true, true));
+    let window = make_key(&mut driver, WindowId(1));
+    click_into(&mut driver, &window, "field");
+    press(&mut driver, &window, "\r", 36, PLAIN);
+    assert_eq!(log(&driver), "Log:submit save");
+
+    let mut driver = super::common::driver(dialog(false, true));
+    let window = make_key(&mut driver, WindowId(1));
+    click_into(&mut driver, &window, "field");
+    press(&mut driver, &window, "\r", 36, PLAIN);
+    assert_eq!(log(&driver), "Log:submit");
+}
+
+/// While an input method composes in the focused field, keys belong to it:
+/// Escape and Command-S reach no button.
+fn keys_go_to_the_input_method_while_it_composes() {
+    let mut driver = driver(dialog(true, true));
+    let window = make_key(&mut driver, WindowId(1));
+    click_into(&mut driver, &window, "field");
+    let editor = window
+        .firstResponder()
+        .and_then(|r| r.downcast::<NSTextView>().ok())
+        .expect("the field editor");
+    let marked = NSString::from_str("にほ");
+    // SAFETY: `setMarkedText:selectedRange:replacementRange:` is the
+    // NSTextInputClient method an input method calls.
+    unsafe {
+        let _: () = msg_send![
+            &*editor,
+            setMarkedText: &*marked,
+            selectedRange: NSRange::new(2, 0),
+            replacementRange: NSRange::new(isize::MAX as usize, 0)
+        ];
+    }
+    driver.pump(SETTLE);
+    assert!(editor.hasMarkedText(), "the input method is composing");
+    press(&mut driver, &window, "s", 1, NSEventModifierFlags::Command);
+    press(&mut driver, &window, "\u{1b}", 53, PLAIN);
+    assert!(!log(&driver).contains("save"), "{}", log(&driver));
+    assert!(!log(&driver).contains("cancel"), "{}", log(&driver));
+}
+
+/// Escape clicks the first visible, enabled cancel button in document
+/// order: a hidden one before it is passed over.
+fn escape_clicks_the_cancel_button_and_skips_unusable_ones() {
+    let mut driver = driver(dialog(true, true));
+    let window = make_key(&mut driver, WindowId(1));
+    press(&mut driver, &window, "\u{1b}", 53, PLAIN);
+    assert_eq!(log(&driver), "Log:cancel");
+
+    let mut driver = super::common::driver(dialog(true, false));
+    let window = make_key(&mut driver, WindowId(1));
+    press(&mut driver, &window, "\u{1b}", 53, PLAIN);
+    assert_eq!(log(&driver), "Log:hidden-cancel");
+}
+
+/// A focusable surface reports every key as `KeyDown` (letters lower
+/// case, Shift in the modifiers); plain Space then clicks it. Tab still
+/// moves focus on.
+fn a_focusable_surface_reports_keys_and_space_clicks_it() {
+    let app = App::new().window(Window::new("Keys", || {
+        let log = signal(Vec::<String>::new());
+        Column::new()
+            .child(
+                Surface::new()
+                    .on_click(move || log.update(|l| l.push("click".into())))
+                    .on_key_down(move |key, modifiers| {
+                        log.update(|l| l.push(format!("{key:?}/{}", modifiers.bits())))
+                    })
+                    .child(Text::new("Custom")),
+            )
+            .child(TextInput::new().text(|| "next".into()))
+            .child(Text::dynamic(move || {
+                format!("Log:{}", log.get().join(" "))
+            }))
+            .into()
+    }));
+    let mut driver = driver(app);
+    let window = make_key(&mut driver, WindowId(1));
+    let surface = only(&driver, WidgetKind::Surface);
+    let view: Retained<NSView> = driver.view(surface).unwrap();
+    assert!(window.makeFirstResponder(Some(&view)));
+    driver.pump(SETTLE);
+    assert_eq!(focused(&driver), Some(surface));
+
+    press(&mut driver, &window, "K", 40, NSEventModifierFlags::Shift);
+    press(&mut driver, &window, " ", 49, PLAIN);
+    assert_eq!(log(&driver), "Log:Character('k')/1 Space/0 click");
+
+    press(&mut driver, &window, "\t", 48, PLAIN);
+    assert_eq!(log(&driver), "Log:Character('k')/1 Space/0 click Tab/0");
+    assert_eq!(focused(&driver), Some(find_text(&driver, "next")));
+}
+
+/// The default button carries Return as its key equivalent, which AppKit
+/// draws with emphasis; a destructive one has a destructive action
+/// (macOS 11 and later).
+fn button_roles_are_drawn_natively() {
+    let app = App::new().window(Window::new("Roles", || {
+        Column::new()
+            .child(Button::new("OK").role(ButtonRole::Default))
+            .child(Button::new("Delete").role(ButtonRole::Destructive))
+            .child(Button::new("Close").role(ButtonRole::Cancel))
+            .into()
+    }));
+    let driver = driver(app);
+    let button = |text: &str| {
+        driver
+            .view(find_text(&driver, text))
+            .unwrap()
+            .downcast::<NSButton>()
+            .unwrap()
+    };
+    assert_eq!(button("OK").keyEquivalent().to_string(), "\r");
+    assert_eq!(button("Close").keyEquivalent().to_string(), "\u{1b}");
+    assert_eq!(button("Delete").keyEquivalent().to_string(), "");
+    // SAFETY: `hasDestructiveAction` is a BOOL property (macOS 11+, which
+    // every supported test runner has).
+    let destructive: bool = unsafe { msg_send![&*button("Delete"), hasDestructiveAction] };
+    let ok: bool = unsafe { msg_send![&*button("OK"), hasDestructiveAction] };
+    assert!(destructive && !ok);
+}

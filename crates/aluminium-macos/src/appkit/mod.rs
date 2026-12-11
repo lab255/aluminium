@@ -39,6 +39,7 @@ mod dialog;
 mod driver;
 mod focus;
 mod image;
+mod keyboard;
 mod menu;
 mod range;
 mod surface;

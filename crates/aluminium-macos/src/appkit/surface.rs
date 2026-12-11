@@ -27,9 +27,9 @@ use objc2::{
 };
 use objc2_app_kit::{
     NSAccessibilityGroupRole, NSApplication, NSAutoresizingMaskOptions, NSBezierPath, NSColor,
-    NSControl, NSEvent, NSEventModifierFlags, NSTextField, NSTextInputClient, NSTextView,
-    NSTrackingArea, NSTrackingAreaOptions, NSView, NSVisualEffectBlendingMode,
-    NSVisualEffectMaterial, NSVisualEffectState, NSVisualEffectView, NSWindow,
+    NSControl, NSEvent, NSTextField, NSTextInputClient, NSTextView, NSTrackingArea,
+    NSTrackingAreaOptions, NSView, NSVisualEffectBlendingMode, NSVisualEffectMaterial,
+    NSVisualEffectState, NSVisualEffectView, NSWindow,
 };
 use objc2_foundation::{
     ns_string, NSArray, NSClassFromString, NSObjectProtocol, NSRange, NSRect, NSString,
@@ -107,6 +107,7 @@ pub(super) fn apply_prop(entry: &mut WidgetEntry, prop: Prop) {
             view.update_visual();
         }
         Prop::Clickable(enabled) => view.set_clickable(enabled),
+        Prop::Focusable(enabled) => view.set_focusable(enabled),
         Prop::Hoverable(enabled) => view.set_hoverable(enabled),
         _ => {}
     }
@@ -160,6 +161,8 @@ pub(super) struct SurfaceViewIvars {
     shared: Weak<Shared>,
     id: WidgetId,
     clickable: Cell<bool>,
+    /// `Focusable`: takes first responder and sits in the key-view loop.
+    focusable: Cell<bool>,
     hoverable: Cell<bool>,
     pressed: Cell<bool>,
     tracking: RefCell<Option<Retained<NSTrackingArea>>>,
@@ -204,33 +207,27 @@ define_class!(
             self.refresh_colors();
         }
 
-        // A clickable surface acts as a button: a focusable control that
-        // assistive apps see as a button and that Space and Return press.
+        // A focusable surface takes first responder; the window's keyboard
+        // dispatch reports its keys and presses it when clickable (see
+        // `keyboard.rs`).
 
         // SAFETY: overrides NSResponder's method with the same signature.
         #[unsafe(method(acceptsFirstResponder))]
         fn accepts_first_responder(&self) -> bool {
-            self.ivars().clickable.get()
+            self.ivars().focusable.get()
         }
 
-        /// Tab reaches it when the user has turned on keyboard navigation,
-        /// as it does a button.
+        /// Tab reaches a focusable surface. A clickable one is a button,
+        /// and like a button only when the user has turned on keyboard
+        /// navigation.
         // SAFETY: overrides NSView's method with the same signature.
         #[unsafe(method(canBecomeKeyView))]
         fn can_become_key_view(&self) -> bool {
-            self.ivars().clickable.get()
-                && NSApplication::sharedApplication(self.mtm()).isFullKeyboardAccessEnabled()
-        }
-
-        // SAFETY: overrides NSResponder's method with the same signature.
-        #[unsafe(method(keyDown:))]
-        fn key_down(&self, event: &NSEvent) {
-            if self.ivars().clickable.get() && activates(event) {
-                self.perform_press();
-            } else {
-                // SAFETY: the superclass handles every other key.
-                let _: () = unsafe { msg_send![super(self), keyDown: event] };
-            }
+            let ivars = self.ivars();
+            ivars.focusable.get()
+                && !self.isHiddenOrHasHiddenAncestor()
+                && (!ivars.clickable.get()
+                    || NSApplication::sharedApplication(self.mtm()).isFullKeyboardAccessEnabled())
         }
 
         // Every surface is an element, so its children keep their place
@@ -378,6 +375,7 @@ impl SurfaceView {
             shared,
             id,
             clickable: Cell::new(false),
+            focusable: Cell::new(false),
             hoverable: Cell::new(false),
             pressed: Cell::new(false),
             tracking: RefCell::new(None),
@@ -503,8 +501,20 @@ impl SurfaceView {
 
     fn set_clickable(&self, enabled: bool) {
         self.ivars().clickable.set(enabled);
+    }
+
+    pub(super) fn is_clickable(&self) -> bool {
+        self.ivars().clickable.get()
+    }
+
+    pub(super) fn is_focusable(&self) -> bool {
+        self.ivars().focusable.get()
+    }
+
+    fn set_focusable(&self, enabled: bool) {
+        self.ivars().focusable.set(enabled);
         if !enabled {
-            // No longer a control: give up keyboard focus.
+            // No longer focusable: give up keyboard focus.
             if let Some(window) = self.window() {
                 let focused = window
                     .firstResponder()
@@ -560,20 +570,6 @@ fn fill(parent: &NSView, child: &NSView) {
     child.setAutoresizingMask(
         NSAutoresizingMaskOptions::ViewWidthSizable | NSAutoresizingMaskOptions::ViewHeightSizable,
     );
-}
-
-/// Space, Return and keypad Enter, without Command, Control or Option: the
-/// keys that press a focused button. Auto-repeat presses only once.
-fn activates(event: &NSEvent) -> bool {
-    const SPACE: u16 = 49;
-    const RETURN: u16 = 36;
-    const KEYPAD_ENTER: u16 = 76;
-    let chorded = event.modifierFlags().intersects(
-        NSEventModifierFlags::Command
-            | NSEventModifierFlags::Control
-            | NSEventModifierFlags::Option,
-    );
-    matches!(event.keyCode(), SPACE | RETURN | KEYPAD_ENTER) && !chorded && !event.isARepeat()
 }
 
 /// The text of the labels under `view`, in subview order.

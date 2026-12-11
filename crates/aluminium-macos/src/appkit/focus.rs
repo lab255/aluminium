@@ -1,4 +1,24 @@
-//! Keyboard focus: the key-view loop.
+//! Keyboard focus: the key-view loop, and `Focus` and `FocusChanged`.
+//!
+//! # The focused widget
+//!
+//! The focused widget is the one whose view (or the field editor working
+//! for it) is the first responder of the *focus window*: the key window, or
+//! the last of this app's windows that was key while none is. So exactly
+//! one widget is focused at a time, and focus does not move when the user
+//! switches to another app and back.
+//!
+//! Whatever moves the first responder — a click, Tab, a `Focus` request,
+//! AppKit itself when a view hides — goes through `makeFirstResponder:` of
+//! the window (`AluWindow`), or changes the focus window, and both call
+//! [`Shared::sync_focus`]. That compares the native focus with the last
+//! one reported and reports the difference: the loss first, then, once the
+//! core's reply to it is applied, the gain of whatever has focus *then*.
+//! So a reply that moves focus elsewhere wins, and a reply that disables,
+//! hides or destroys the target leaves focus cleared with nothing reported
+//! for it, as the contract requires. A disabled or hidden widget never
+//! counts as focused: when one keeps first responder, focus is cleared.
+//! While a batch is being applied, the sync waits for the end of it.
 //!
 //! Tab moves through a window's controls in document order, the order of
 //! siblings in the widget tree (see the contract's [Sibling order]). AppKit
@@ -19,10 +39,11 @@
 use std::collections::HashMap;
 use std::rc::Rc;
 
-use aluminium_core::protocol::WidgetId;
+use aluminium_core::protocol::{Event, WidgetId, WidgetKind};
 use objc2::rc::Retained;
-use objc2::Message;
-use objc2_app_kit::NSView;
+use objc2::runtime::AnyObject;
+use objc2::{msg_send, MainThreadOnly, Message};
+use objc2_app_kit::{NSApplication, NSResponder, NSTextView, NSView, NSWindow};
 
 use super::app::Shared;
 use super::widget::{NativeWidget, WidgetEntry};
@@ -82,16 +103,12 @@ impl Shared {
                 .collect::<Vec<_>>()
         };
         for (window, root) in windows {
-            let order = {
+            let order: Vec<Retained<NSView>> = {
                 let st = self.state.borrow();
-                let by_view: HashMap<usize, WidgetId> = st
-                    .widgets
-                    .iter()
-                    .map(|(&id, entry)| (entry.view() as *const NSView as usize, id))
-                    .collect();
-                let mut order = Vec::new();
-                collect(&root, &by_view, &st.widgets, &mut order);
-                order
+                widgets_under(&root, &st.widgets)
+                    .into_iter()
+                    .flat_map(|id| key_views(&st.widgets[&id]))
+                    .collect()
             };
             window.setAutorecalculatesKeyViewLoop(false);
             // SAFETY: `nextKeyView` does not retain its target. Every view
@@ -103,32 +120,289 @@ impl Shared {
                     view.setNextKeyView(Some(&order[(i + 1) % order.len()]));
                 }
                 // From the window itself (nothing focused), Tab starts at
-                // the first control.
+                // the first control. No initial first responder is set: a
+                // window opens with nothing focused, as headless does.
                 root.setNextKeyView(order.first().map(|v| &**v));
             }
-            window.setInitialFirstResponder(order.first().map(|v| &**v));
+            // Without an initial first responder AppKit focuses the first
+            // key view when the window first becomes key. The root view
+            // declines first responder, so the window opens with nothing
+            // focused.
+            window.setInitialFirstResponder(Some(&root));
+        }
+    }
+
+    /// Every widget of `window`, in document order.
+    pub(super) fn widgets_in_order(&self, window: &NSWindow) -> Vec<WidgetId> {
+        let st = self.state.borrow();
+        let Some(root) = st
+            .windows
+            .values()
+            .find(|w| std::ptr::eq(&*w.window, window))
+            .map(|w| w.root.clone())
+        else {
+            return Vec::new();
+        };
+        widgets_under(&root, &st.widgets)
+    }
+
+    /// The window a widget's view is in.
+    pub(super) fn window_of(&self, id: WidgetId) -> Option<Retained<NSWindow>> {
+        self.state.borrow().widgets.get(&id)?.view().window()
+    }
+
+    /// Whether `id` can take focus now: a focusable kind (a surface only
+    /// with `Focusable`), enabled, and neither it nor an ancestor hidden.
+    pub(super) fn can_focus(&self, id: WidgetId) -> bool {
+        let st = self.state.borrow();
+        let Some(entry) = st.widgets.get(&id) else {
+            return false;
+        };
+        let enabled = match &entry.widget {
+            NativeWidget::Surface(surface) => surface.is_focusable(),
+            NativeWidget::TextArea { text, .. } => text.isEditable(),
+            NativeWidget::RadioGroup {
+                enabled, buttons, ..
+            } => *enabled && !buttons.is_empty(),
+            NativeWidget::NumberInput { field, .. } => field.isEnabled(),
+            NativeWidget::Label(_)
+            | NativeWidget::Scroll { .. }
+            | NativeWidget::Image(_)
+            | NativeWidget::ProgressBar(_)
+            | NativeWidget::Divider(_)
+            | NativeWidget::Placeholder(_) => false,
+            _ => entry.control().is_some_and(|c| c.isEnabled()),
+        };
+        enabled && !entry.view().isHiddenOrHasHiddenAncestor()
+    }
+
+    /// The widget a responder belongs to: the widget whose view it is, is
+    /// inside, or (a field editor) is editing for.
+    fn widget_for_responder(&self, responder: &NSResponder) -> Option<WidgetId> {
+        let mut view: Retained<NSView> = match responder.downcast_ref::<NSTextView>() {
+            Some(editor) if editor.isFieldEditor() => {
+                // SAFETY: `delegate` returns the text's delegate or nil.
+                let delegate: Option<Retained<AnyObject>> = unsafe { msg_send![editor, delegate] };
+                delegate?.downcast::<NSView>().ok()?
+            }
+            _ => responder.retain().downcast::<NSView>().ok()?,
+        };
+        let st = self.state.borrow();
+        let by_view: HashMap<usize, WidgetId> = st
+            .widgets
+            .iter()
+            .map(|(&id, entry)| (entry.view() as *const NSView as usize, id))
+            .collect();
+        loop {
+            if let Some(&id) = by_view.get(&(Retained::as_ptr(&view) as usize)) {
+                return Some(id);
+            }
+            // SAFETY: `superview` is a plain property read on the main
+            // thread.
+            view = unsafe { view.superview() }?;
+        }
+    }
+
+    /// The widget that has focus natively in `window`, if any: its first
+    /// responder's widget, when that can take focus.
+    pub(super) fn focused_in(&self, window: &NSWindow) -> Option<WidgetId> {
+        let id = self.widget_for_responder(&*window.firstResponder()?)?;
+        self.can_focus(id).then_some(id)
+    }
+
+    /// The widget that has focus natively (see the module docs). A
+    /// disabled or hidden widget holding first responder loses it here.
+    fn native_focus(self: &Rc<Self>) -> Option<WidgetId> {
+        let window = self.focus_window()?;
+        let responder = window.firstResponder()?;
+        let id = self.widget_for_responder(&responder)?;
+        let kind = self.state.borrow().widgets.get(&id)?.kind;
+        if self.can_focus(id) {
+            return Some(id);
+        }
+        if kind != WidgetKind::Label {
+            // Disabled or hidden while focused: nothing has focus.
+            window.makeFirstResponder(None);
+        }
+        None
+    }
+
+    fn focus_window(&self) -> Option<Retained<NSWindow>> {
+        let st = self.state.borrow();
+        Some(st.windows.get(&st.focus_window?)?.window.clone())
+    }
+
+    /// Report the difference between the native focus and the last one
+    /// reported (see the module docs).
+    pub(super) fn sync_focus(self: &Rc<Self>) {
+        {
+            let mut st = self.state.borrow_mut();
+            if st.applying || st.focus_syncing || st.in_event > 0 {
+                st.focus_dirty = true;
+                return;
+            }
+            st.focus_syncing = true;
+            st.focus_dirty = false;
+        }
+        // Each round reports one change; replies can keep moving focus, so
+        // stop after enough rounds rather than chase an app that never
+        // settles.
+        for _ in 0..16 {
+            let actual = self.native_focus();
+            let reported = self.state.borrow().focused;
+            if actual == reported {
+                break;
+            }
+            let event = match reported {
+                Some(old) => {
+                    self.state.borrow_mut().focused = None;
+                    let requests = self.state.borrow().focus_requests_applied;
+                    self.dispatch(Event::FocusChanged {
+                        id: old,
+                        focused: false,
+                    });
+                    // The reply ran app code. Unless it asked for focus
+                    // itself, a move AppKit made on its own since — to the
+                    // next key view, when the reply disabled or hid the
+                    // target — is not the user's: focus stays cleared.
+                    let asked = self.state.borrow().focus_requests_applied != requests;
+                    if !asked && actual.is_some() {
+                        let now = self.native_focus();
+                        if now.is_some() && now != actual {
+                            if let Some(window) = self.focus_window() {
+                                window.makeFirstResponder(None);
+                            }
+                        }
+                    }
+                    continue;
+                }
+                None => {
+                    let new = actual.expect("differs from None");
+                    self.state.borrow_mut().focused = Some(new);
+                    Event::FocusChanged {
+                        id: new,
+                        focused: true,
+                    }
+                }
+            };
+            self.dispatch(event);
+        }
+        let mut st = self.state.borrow_mut();
+        st.focus_syncing = false;
+        st.focus_dirty = false;
+    }
+
+    /// Apply the batch's last `Focus` request, then report what changed.
+    /// Called once a batch is fully applied.
+    pub(super) fn finish_focus(self: &Rc<Self>) {
+        let request = self.state.borrow_mut().focus_request.take();
+        if let Some(id) = request.filter(|&id| self.can_focus(id)) {
+            let target = {
+                let st = self.state.borrow();
+                st.widgets.get(&id).map(focus_view)
+            };
+            if let (Some(target), Some(window)) = (target, self.window_of(id)) {
+                let window_id = self
+                    .state
+                    .borrow()
+                    .window_by_ptr
+                    .get(&(Retained::as_ptr(&window) as usize))
+                    .copied();
+                if let Some(window_id) = window_id {
+                    self.state.borrow_mut().focus_window = Some(window_id);
+                }
+                if window.isVisible()
+                    && !window.isKeyWindow()
+                    && NSApplication::sharedApplication(window.mtm()).isActive()
+                {
+                    window.makeKeyWindow();
+                }
+                window.makeFirstResponder(Some(&target));
+                self.state.borrow_mut().focus_requests_applied += 1;
+            }
+        }
+        let (dirty, focused) = {
+            let mut st = self.state.borrow_mut();
+            (std::mem::take(&mut st.focus_dirty), st.focused.is_some())
+        };
+        // A focused widget the batch disabled or hid loses focus even when
+        // AppKit left it first responder.
+        if dirty || focused || request.is_some() {
+            self.sync_focus();
+        }
+    }
+
+    /// The window finished handling an event: report the focus changes it
+    /// made (see the module docs).
+    pub(super) fn event_done(self: &Rc<Self>) {
+        let dirty = {
+            let mut st = self.state.borrow_mut();
+            st.in_event -= 1;
+            st.in_event == 0 && st.focus_dirty
+        };
+        if dirty {
+            self.sync_focus();
+        }
+    }
+
+    /// `window` became key: it is now the focus window.
+    pub(super) fn window_became_key(self: &Rc<Self>, window: &NSWindow) {
+        let id = self
+            .state
+            .borrow()
+            .window_by_ptr
+            .get(&(window as *const NSWindow as usize))
+            .copied();
+        if let Some(id) = id {
+            self.state.borrow_mut().focus_window = Some(id);
+            self.sync_focus();
         }
     }
 }
 
-/// Append the key views under `parent`, depth first in subview order.
-fn collect(
-    parent: &NSView,
-    by_view: &HashMap<usize, WidgetId>,
-    widgets: &HashMap<WidgetId, WidgetEntry>,
-    out: &mut Vec<Retained<NSView>>,
-) {
-    for view in parent.subviews().iter() {
-        match by_view.get(&(&*view as *const NSView as usize)) {
-            Some(id) => {
-                let entry = &widgets[id];
-                out.extend(key_views(entry));
-                if let Some(children) = children_view(entry) {
-                    collect(&children, by_view, widgets, out);
+/// The view that takes first responder to focus a widget.
+fn focus_view(entry: &WidgetEntry) -> Retained<NSView> {
+    match &entry.widget {
+        NativeWidget::RadioGroup {
+            buttons, selected, ..
+        } => buttons
+            .get(*selected)
+            .or(buttons.first())
+            .map(|b| b.retain().into_super().into_super())
+            .unwrap_or_else(|| entry.view().retain()),
+        NativeWidget::NumberInput { field, .. } => field.retain().into_super().into_super(),
+        NativeWidget::TextArea { text, .. } => text.retain().into_super().into_super(),
+        _ => entry.view().retain(),
+    }
+}
+
+/// The widgets under `parent`, depth first in subview order: document
+/// order, parents before their content.
+fn widgets_under(parent: &NSView, widgets: &HashMap<WidgetId, WidgetEntry>) -> Vec<WidgetId> {
+    fn walk(
+        parent: &NSView,
+        by_view: &HashMap<usize, WidgetId>,
+        widgets: &HashMap<WidgetId, WidgetEntry>,
+        out: &mut Vec<WidgetId>,
+    ) {
+        for view in parent.subviews().iter() {
+            match by_view.get(&(&*view as *const NSView as usize)) {
+                Some(&id) => {
+                    out.push(id);
+                    if let Some(children) = children_view(&widgets[&id]) {
+                        walk(&children, by_view, widgets, out);
+                    }
                 }
+                // Not a widget: a surface's effect view, say. Look inside.
+                None => walk(&view, by_view, widgets, out),
             }
-            // Not a widget: a surface's effect view, say. Look inside.
-            None => collect(&view, by_view, widgets, out),
         }
     }
+    let by_view: HashMap<usize, WidgetId> = widgets
+        .iter()
+        .map(|(&id, entry)| (entry.view() as *const NSView as usize, id))
+        .collect();
+    let mut out = Vec::new();
+    walk(parent, &by_view, widgets, &mut out);
+    out
 }

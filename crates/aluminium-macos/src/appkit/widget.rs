@@ -6,7 +6,7 @@
 
 use std::rc::Rc;
 
-use aluminium_core::protocol::{NativeParent, Prop, WidgetId, WidgetKind};
+use aluminium_core::protocol::{ButtonRole, NativeParent, Prop, Shortcut, WidgetId, WidgetKind};
 use aluminium_core::style::DEFAULT_FONT_SIZE;
 
 use objc2::rc::Retained;
@@ -105,6 +105,10 @@ pub(super) struct WidgetEntry {
     pub(super) tooltip: Option<String>,
     /// `Prop::AccessibilityHidden`, kept for the same reason.
     pub(super) a11y_hidden: bool,
+    /// A button's `KeyEquivalent` and `ButtonRole`, resolved by the
+    /// window's keyboard dispatch (`keyboard.rs`).
+    pub(super) key_equivalent: Option<Shortcut>,
+    pub(super) button_role: ButtonRole,
 }
 
 impl WidgetEntry {
@@ -237,6 +241,8 @@ impl Shared {
             deferred_text: None,
             tooltip: None,
             a11y_hidden: false,
+            key_equivalent: None,
+            button_role: ButtonRole::Normal,
         };
         // Match the core's measurement font (system font at the default
         // size) even before any FontSize prop arrives.
@@ -366,6 +372,10 @@ impl Shared {
                 violation(format_args!("Destroy for unknown widget {id}"));
                 return;
             };
+            // A destroyed widget's focus loss is not reported.
+            if st.focused == Some(id) {
+                st.focused = None;
+            }
             for source in entry.event_sources() {
                 st.widget_by_ptr
                     .remove(&(source as *const NSView as *const () as usize));
@@ -501,6 +511,11 @@ pub(super) fn apply_prop(entry: &mut WidgetEntry, prop: Prop) {
         // scroll's content) and keeps all native state. Focus leaving a
         // hidden widget is reported after the batch (`Shared::sync_focus`).
         Prop::Hidden(hidden) => entry.view().setHidden(hidden),
+        Prop::KeyEquivalent(shortcut) => entry.key_equivalent = Some(shortcut),
+        Prop::ButtonRole(role) => {
+            entry.button_role = role;
+            button::apply_role(entry);
+        }
         Prop::FontSize(size) => {
             entry.font_size = size;
             update_font(entry);
@@ -543,6 +558,7 @@ pub(super) fn apply_prop(entry: &mut WidgetEntry, prop: Prop) {
         | Prop::CornerRadius(_)
         | Prop::Material(_)
         | Prop::Clickable(_)
+        | Prop::Focusable(_)
         | Prop::Hoverable(_)) => match &entry.widget {
             NativeWidget::Label(_)
             | NativeWidget::TextInput(_)

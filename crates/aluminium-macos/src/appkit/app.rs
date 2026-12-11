@@ -162,6 +162,23 @@ pub(super) struct State {
     /// A widget was created, destroyed or reordered in the current batch,
     /// so the key-view loops are rebuilt after it (`rebuild_key_loops`).
     pub(super) key_loop_dirty: bool,
+    /// The focused widget as last reported to the core (see `focus.rs`).
+    pub(super) focused: Option<WidgetId>,
+    /// The key window, or the last of ours that was key.
+    pub(super) focus_window: Option<WindowId>,
+    /// The current batch's last `Focus` request, applied after it.
+    pub(super) focus_request: Option<WidgetId>,
+    /// `sync_focus` is running; a nested call only marks `focus_dirty`.
+    pub(super) focus_syncing: bool,
+    /// The native focus may have moved since the last sync.
+    pub(super) focus_dirty: bool,
+    /// `Focus` requests applied so far (see `sync_focus`).
+    pub(super) focus_requests_applied: u64,
+    /// How many windows are handling an event (`AluWindow::sendEvent:`).
+    /// Focus changes are reported once the event is done: AppKit moves
+    /// focus in several steps (Tab gives up first responder, then picks
+    /// the next key view), and only where it ends counts.
+    pub(super) in_event: u32,
 }
 
 /// The controller: the core plus all native handles, everything on the main
@@ -220,6 +237,13 @@ impl Shared {
                 cascade_from: None,
                 dispatches: 0,
                 key_loop_dirty: false,
+                focused: None,
+                focus_window: None,
+                focus_request: None,
+                focus_syncing: false,
+                focus_dirty: false,
+                focus_requests_applied: 0,
+                in_event: 0,
             }),
             field_editors: RefCell::new(HashMap::new()),
             materials_held: Cell::new(false),
@@ -276,6 +300,7 @@ impl Shared {
         if std::mem::take(&mut self.state.borrow_mut().key_loop_dirty) {
             self.rebuild_key_loops();
         }
+        self.finish_focus();
         for (window, appearance) in appearances {
             self.report_appearance(window, appearance);
         }
@@ -289,7 +314,24 @@ impl Shared {
             let Some((window, requested)) = shown else {
                 continue; // window closed within its creation batch
             };
+            // AppKit focuses the window's first key view as it first
+            // becomes key. A window opens with nothing focused (unless a
+            // `Focus` request already focused something), so put first
+            // responder back on the window, unreported.
+            let unfocused = window
+                .firstResponder()
+                .is_none_or(|r| std::ptr::eq(Retained::as_ptr(&r).cast(), &*window));
+            self.state.borrow_mut().focus_syncing = true;
             window.makeKeyAndOrderFront(None);
+            if unfocused {
+                window.makeFirstResponder(None);
+            }
+            {
+                let mut st = self.state.borrow_mut();
+                st.focus_syncing = false;
+                st.focus_dirty = false;
+            }
+            self.sync_focus();
             // Contract: report the actual content size if the OS granted a
             // different one (e.g. clamped by the minimum content size).
             let actual = window.contentRectForFrameRect(window.frame()).size;
@@ -495,6 +537,15 @@ impl Shared {
                 .borrow_mut()
                 .pending_file_dialogs
                 .push((id, window, kind, options)),
+            Mutation::Focus { id } => {
+                let mut st = self.state.borrow_mut();
+                if st.widgets.contains_key(&id) {
+                    st.focus_request = Some(id);
+                } else {
+                    drop(st);
+                    violation(format_args!("Focus for unknown widget {id}"));
+                }
+            }
             other => aluminium_core::unhandled!("appkit", "Mutation", &other),
         }
     }
