@@ -234,3 +234,62 @@ fn window_scoped_calls_outside_a_window_return_errors() {
     ui.click("go");
     assert!(ok.get());
 }
+
+/// Effects keep the core's state alive until the thread's locals are
+/// destroyed, so the core must not own the app: an embedder's teardown
+/// lives in the app's builders and must run when the last `UiCore` drops,
+/// while thread locals still work (`alu`'s JS timer teardown aborted the
+/// process when it ran during thread-local destruction).
+#[test]
+fn dropping_the_last_core_drops_its_app_while_effects_live() {
+    struct Teardown(Rc<Cell<bool>>);
+    impl Drop for Teardown {
+        fn drop(&mut self) {
+            self.0.set(true);
+        }
+    }
+    let dropped = Rc::new(Cell::new(false));
+    let teardown = Teardown(dropped.clone());
+    let core = crate::UiCore::new(App::new().window(Window::new("main", move || {
+        let _owned = &teardown;
+        let n = signal(0);
+        Column::new()
+            .child(Dyn::new(move || Text::new(n.get().to_string()).into()))
+            .into()
+    })));
+    core.init();
+    // A clone made while building is the only thing that leaks: through
+    // the effects, not through the app.
+    drop(core);
+    assert!(dropped.get(), "the app outlived its last UiCore");
+}
+
+/// A timer registered while a window builds but owned by a scope outside
+/// that window is app-wide: closing the window leaves it running (`alu`
+/// starts top-level JS timers this way).
+#[test]
+fn a_timer_owned_by_an_outside_scope_outlives_the_window_it_started_in() {
+    use crate::reactive::{create_scope, run_in_scope};
+    let ticks = Rc::new(Cell::new(0));
+    let (app_root, ()) = create_scope(|| ());
+    let app = {
+        let ticks = ticks.clone();
+        App::new()
+            .window(Window::new("first", move || {
+                let ticks = ticks.clone();
+                run_in_scope(app_root, || {
+                    interval(10, move || ticks.set(ticks.get() + 1)).detach();
+                });
+                Text::new("first").into()
+            }))
+            .window(Window::new("second", || Text::new("second").into()))
+    };
+    let mut ui = HeadlessUi::new(app);
+    ui.request_close(WindowId(1));
+    ui.advance_timers(10);
+    assert_eq!(ticks.get(), 1, "the app-wide timer kept running");
+    crate::reactive::dispose_scope(app_root);
+    ui.flush();
+    ui.advance_timers(10);
+    assert_eq!(ticks.get(), 1, "its scope stopped it");
+}

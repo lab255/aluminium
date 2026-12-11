@@ -280,12 +280,15 @@ impl UiCore {
         unmount_children(&self.inner, root);
         dispose_scope(scope);
         let mut inner = self.inner.borrow_mut();
-        // Timers that outlived the window's scope (an interval detached in
-        // a handler, say) stop with it.
+        // Unowned timers registered in this window (an interval started
+        // in a handler, say) stop with it. A timer some scope owns stops
+        // with that scope, which can outlive the window: `alu` starts its
+        // app-wide JS timers under its own root while the first window
+        // builds.
         let mut orphans: Vec<u64> = inner
             .timers
             .iter()
-            .filter(|(_, t)| t.window == Some(window))
+            .filter(|(_, t)| t.window == Some(window) && !t.scoped)
             .map(|(id, _)| *id)
             .collect();
         orphans.sort_unstable();
@@ -411,8 +414,10 @@ fn build_window_in(rc: &Rc<RefCell<CoreInner>>, spec: &Window, root_scope: bool)
     run_in_scope(scope, || {
         let _context =
             BuildContextGuard::enter(rc, window, Some(size_signal), Some(appearance_signal));
-        let app = rc.borrow().app.clone();
-        crate::theme::provide_app_theme(&app);
+        let app = rc.borrow().app.upgrade();
+        if let Some(app) = app {
+            crate::theme::provide_app_theme(&app);
+        }
         let view = builder();
         mount_view(rc, view, root_key);
     });

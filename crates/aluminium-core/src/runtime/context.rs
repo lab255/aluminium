@@ -271,6 +271,7 @@ pub(crate) fn register_timer(
             id,
             super::Timer {
                 window,
+                scoped: crate::reactive::current_scope().is_some(),
                 callback: Rc::new(RefCell::new(f)),
             },
         );

@@ -29,7 +29,7 @@ use slotmap::{new_key_type, SlotMap};
 use std::cell::RefCell;
 use std::collections::HashMap;
 use std::path::PathBuf;
-use std::rc::Rc;
+use std::rc::{Rc, Weak};
 
 new_key_type! {
     struct LKey;
@@ -141,8 +141,11 @@ struct CoreInner {
     /// wants it to show, whether that value was sent, held back during a
     /// composition, or suppressed as an echo of what the input already has.
     wanted_text: HashMap<WidgetId, String>,
-    /// The app this core was made from (for its theme).
-    app: Rc<App>,
+    /// The app this core was made from (for its theme). Weak: effects
+    /// keep this state alive until the thread's locals are destroyed, and
+    /// the app (whose builders own embedders' teardown) must drop with the
+    /// last `UiCore` instead.
+    app: Weak<App>,
     /// The id the next window gets; ids are never reused.
     next_window: u32,
     /// Windows to close when the current batch finishes
@@ -178,6 +181,10 @@ struct TextPolicy {
 /// it was registered, which is current again while it ticks (M8).
 struct Timer {
     window: Option<WindowId>,
+    /// Whether a reactive scope owned the timer when it was registered.
+    /// A scope stops its timers when disposed; a timer with no owner (one
+    /// started in a handler) stops with its window instead.
+    scoped: bool,
     callback: Rc<RefCell<dyn FnMut()>>,
 }
 
@@ -265,7 +272,7 @@ impl UiCore {
                 focus_handles: HashMap::new(),
                 composition: HashMap::new(),
                 wanted_text: HashMap::new(),
-                app: app.clone(),
+                app: Rc::downgrade(&app),
                 next_window: 1,
                 pending_closes: Vec::new(),
                 quit_on_last_window_closed: true,

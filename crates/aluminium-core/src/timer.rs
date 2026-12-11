@@ -27,8 +27,9 @@ impl Drop for IntervalHandle {
 
 /// Run `f` every `ms` milliseconds on the UI thread until the returned
 /// handle, or the reactive scope it was created in, is dropped. A timer
-/// ticks with the window that was current when it was created, and stops
-/// when that window closes.
+/// ticks with the window that was current when it was created. One created
+/// outside any reactive scope (in an event handler, say) also stops when
+/// that window closes.
 ///
 /// # Panics
 ///
