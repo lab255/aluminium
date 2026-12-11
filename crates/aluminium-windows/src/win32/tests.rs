@@ -27,7 +27,9 @@ use windows::Win32::Graphics::Gdi::{
 use windows::Win32::UI::Controls::{EM_GETCUEBANNER, EM_GETSEL, EM_SETSEL};
 use windows::Win32::UI::Input::KeyboardAndMouse::{GetFocus, SetFocus, VK_TAB};
 use windows::Win32::UI::WindowsAndMessaging::{
-    GetParent, GetWindowRect, SendMessageW, WA_ACTIVE, WA_INACTIVE, WM_ACTIVATE, WM_CTLCOLORSTATIC,
+    CreateWindowExW, DestroyWindow, FindWindowW, GetParent, GetWindowRect, PeekMessageW,
+    PostMessageW, SendMessageW, HWND_MESSAGE, MSG, PM_NOREMOVE, PM_REMOVE, WA_ACTIVE, WA_INACTIVE,
+    WINDOW_EX_STYLE, WINDOW_STYLE, WM_ACTIVATE, WM_APP, WM_CLOSE, WM_CTLCOLORSTATIC, WM_QUIT,
 };
 
 /// Long enough for any posted message chain to settle; [`pump`] returns as
@@ -475,6 +477,175 @@ fn a_number_input_commits_exactly_what_it_displays() {
     let shown = driver.snapshot(number).unwrap().text.unwrap();
     let values = values_for(&driver.take_events(), number);
     assert_eq!(values, vec![shown.parse::<f64>().unwrap()], "shown {shown}");
+}
+
+// ---- the host's message queue ---------------------------------------------
+
+/// A message-only window standing in for a host's own UI on this thread.
+struct HostWindow(HWND);
+
+impl HostWindow {
+    fn new() -> Self {
+        // SAFETY: STATIC is a system class; the window is destroyed in Drop.
+        let hwnd = unsafe {
+            CreateWindowExW(
+                WINDOW_EX_STYLE(0),
+                windows::core::w!("STATIC"),
+                windows::core::PCWSTR::null(),
+                WINDOW_STYLE(0),
+                0,
+                0,
+                0,
+                0,
+                Some(HWND_MESSAGE),
+                None,
+                None,
+                None,
+            )
+        }
+        .expect("host window");
+        HostWindow(hwnd)
+    }
+
+    fn post(&self, tag: usize) {
+        // SAFETY: posting to a live window of this thread.
+        unsafe { PostMessageW(Some(self.0), WM_APP + 7, WPARAM(tag), LPARAM(0)) }.expect("post");
+    }
+
+    /// Remove and return the tags of this window's pending `WM_APP + 7`s.
+    fn take_posted(&self) -> Vec<usize> {
+        let mut tags = Vec::new();
+        let mut msg = MSG::default();
+        // SAFETY: msg is valid for writes; filtered to this window and
+        // message.
+        while unsafe { PeekMessageW(&mut msg, Some(self.0), WM_APP + 7, WM_APP + 7, PM_REMOVE) }
+            .as_bool()
+        {
+            tags.push(msg.wParam.0);
+        }
+        tags
+    }
+}
+
+impl Drop for HostWindow {
+    fn drop(&mut self) {
+        // SAFETY: our own live window.
+        unsafe {
+            let _ = DestroyWindow(self.0);
+        }
+    }
+}
+
+fn quit_pending() -> bool {
+    let mut msg = MSG::default();
+    // SAFETY: msg is valid for writes; PM_NOREMOVE leaves the queue as is.
+    unsafe { PeekMessageW(&mut msg, None, WM_QUIT, WM_QUIT, PM_NOREMOVE) }.as_bool()
+}
+
+#[test]
+fn dropping_a_driver_leaves_the_hosts_queued_messages_alone() {
+    let _serial = serial();
+    let host = HostWindow::new();
+    let driver = start(window(|| Column::new().child(Text::new("Guest")).into()));
+    host.post(1);
+    drop(driver);
+    assert_eq!(
+        host.take_posted(),
+        vec![1],
+        "the host's message was drained"
+    );
+}
+
+#[test]
+fn an_app_quitting_under_the_driver_posts_no_quit_into_the_host_queue() {
+    let _serial = serial();
+    let host = HostWindow::new();
+    let mut driver = start(window(|| Column::new().child(Text::new("Guest")).into()));
+    let top = {
+        let st = driver.session().shared.state.borrow();
+        st.windows.values().next().expect("a top-level window").hwnd
+    };
+    // The user closes the last window: the core quits.
+    // SAFETY: a message to this thread's own live window.
+    unsafe {
+        SendMessageW(top, WM_CLOSE, None, None);
+    }
+    driver.pump(SETTLE);
+    assert!(driver.is_stopped());
+    host.post(2);
+    drop(driver);
+    assert!(!quit_pending(), "a stale WM_QUIT was left behind");
+    assert_eq!(host.take_posted(), vec![2]);
+}
+
+#[test]
+fn run_removes_only_its_own_quit_message() {
+    let _serial = serial();
+    let host = HostWindow::new();
+    let host_raw = host.0 .0 as isize;
+    let title = "run-mode quit test";
+    let app = App::new().window(
+        Window::new(title, move || {
+            // Once running: close the window (the core quits, the loop
+            // posts WM_QUIT) and queue a host message behind the close.
+            interval(50, move || {
+                let title = super::util::wide(title);
+                // SAFETY: plain window-manager calls on this thread's
+                // windows.
+                unsafe {
+                    if let Ok(top) = FindWindowW(
+                        super::ALU_WINDOW_CLASS,
+                        windows::core::PCWSTR(title.as_ptr()),
+                    ) {
+                        let _ = PostMessageW(Some(top), WM_CLOSE, WPARAM(0), LPARAM(0));
+                        let _ = PostMessageW(
+                            Some(HWND(host_raw as *mut _)),
+                            WM_APP + 7,
+                            WPARAM(3),
+                            LPARAM(0),
+                        );
+                    }
+                }
+            })
+            .detach();
+            Column::new().child(Text::new("Quitting")).into()
+        })
+        .size(200.0, 100.0),
+    );
+    super::run(aluminium_core::UiCore::new(app)).expect("run");
+    assert!(!quit_pending(), "run() left its WM_QUIT behind");
+    let posted = host.take_posted();
+    assert!(
+        posted.contains(&3),
+        "the host's message was drained: {posted:?}"
+    );
+}
+
+#[test]
+fn pump_returns_by_its_deadline_while_a_slow_timer_keeps_the_queue_busy() {
+    let _serial = serial();
+    // Without the fix this test hangs forever; fail it in bounded time.
+    let (done, finished) = std::sync::mpsc::channel::<()>();
+    std::thread::spawn(move || {
+        if finished
+            .recv_timeout(Duration::from_secs(60))
+            .is_err_and(|e| e == std::sync::mpsc::RecvTimeoutError::Timeout)
+        {
+            eprintln!("pump ran past its deadline for 60 s");
+            std::process::abort();
+        }
+    });
+    let mut driver = start(window(|| {
+        // Every tick takes longer than the interval, so another WM_TIMER is
+        // always ready when the handler returns.
+        interval(10, || std::thread::sleep(Duration::from_millis(25))).detach();
+        Column::new().child(Text::new("Busy")).into()
+    }));
+    let started = std::time::Instant::now();
+    driver.pump(Duration::from_millis(200));
+    let took = started.elapsed();
+    let _ = done.send(());
+    assert!(took < Duration::from_secs(2), "pump(200 ms) took {took:?}");
 }
 
 // ---- panics ----------------------------------------------------------------

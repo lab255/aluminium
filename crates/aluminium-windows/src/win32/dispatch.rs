@@ -8,6 +8,7 @@ use aluminium_core::protocol::{Event, Mutation, WindowId};
 use aluminium_core::AluError;
 
 use super::frames::{apply_frame, apply_scroll_content, flush_frames};
+use super::procs::post_own_quit;
 use super::state::{Shared, WindowData};
 use super::util::{key, wide};
 use super::widgets::{apply_prop, create_widget, destroy_widget, set_text};
@@ -19,9 +20,9 @@ use windows::Win32::Foundation::{HWND, RECT};
 use windows::Win32::Graphics::Gdi::UpdateWindow;
 use windows::Win32::UI::HiDpi::{AdjustWindowRectExForDpi, GetDpiForSystem, GetDpiForWindow};
 use windows::Win32::UI::WindowsAndMessaging::{
-    CreateWindowExW, DestroyWindow, GetClientRect, KillTimer, PostQuitMessage, SetTimer,
-    SetWindowPos, ShowWindow, CW_USEDEFAULT, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOZORDER, SW_SHOW,
-    WINDOW_EX_STYLE, WINDOW_STYLE, WS_CLIPCHILDREN, WS_EX_CONTROLPARENT, WS_OVERLAPPEDWINDOW,
+    CreateWindowExW, DestroyWindow, GetClientRect, KillTimer, SetTimer, SetWindowPos, ShowWindow,
+    CW_USEDEFAULT, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOZORDER, SW_SHOW, WINDOW_EX_STYLE,
+    WINDOW_STYLE, WS_CLIPCHILDREN, WS_EX_CONTROLPARENT, WS_OVERLAPPEDWINDOW,
 };
 
 // ---------------------------------------------------------------------------
@@ -58,8 +59,7 @@ pub(super) fn pump(shared: &Rc<Shared>) {
             Err(err) => {
                 *shared.error.borrow_mut() = Some(err);
                 shared.quit.set(true);
-                // SAFETY: posts WM_QUIT to this thread's message queue.
-                unsafe { PostQuitMessage(0) };
+                post_own_quit(0);
             }
         }
     }
@@ -138,8 +138,7 @@ pub(super) fn apply_batch(shared: &Rc<Shared>, batch: Vec<Mutation>) -> Result<(
                     }
                     shared.state.borrow_mut().timer_hwnd = HWND::default();
                 }
-                // SAFETY: posts WM_QUIT to this thread's message queue.
-                unsafe { PostQuitMessage(0) };
+                post_own_quit(0);
             }
             Mutation::SetWindowAppearance { .. } => {
                 // Win32 has no per-window appearance override in this backend.

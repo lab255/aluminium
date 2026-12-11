@@ -30,9 +30,9 @@ use windows::Win32::UI::Input::KeyboardAndMouse::{
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     GetParent, GetWindowRect, IsWindowVisible, MsgWaitForMultipleObjects, PeekMessageW,
-    PostMessageW, SendMessageW, SetForegroundWindow, BM_CLICK, BM_GETCHECK, CBN_SELCHANGE,
-    CB_GETCURSEL, CB_SETCURSEL, MSG, PM_REMOVE, QS_ALLINPUT, WM_COMMAND, WM_HSCROLL, WM_KEYDOWN,
-    WM_KEYUP, WM_QUIT,
+    PostMessageW, PostQuitMessage, SendMessageW, SetForegroundWindow, BM_CLICK, BM_GETCHECK,
+    CBN_SELCHANGE, CB_GETCURSEL, CB_SETCURSEL, MSG, PM_REMOVE, QS_ALLINPUT, WM_COMMAND, WM_HSCROLL,
+    WM_KEYDOWN, WM_KEYUP, WM_QUIT,
 };
 
 /// How long the queue must stay empty for [`BackendTestDriver::pump`] to
@@ -289,10 +289,20 @@ impl BackendTestDriver for Win32TestDriver {
             // thread, plus thread messages.
             while unsafe { PeekMessageW(&mut msg, None, 0, 0, PM_REMOVE) }.as_bool() {
                 if msg.message == WM_QUIT {
-                    shared.quit.set(true);
-                    break;
+                    // Not ours: a driver session never posts WM_QUIT (see
+                    // `post_own_quit`). Put it back for the host's loop.
+                    // SAFETY: re-posts the host's quit request.
+                    unsafe { PostQuitMessage(msg.wParam.0 as i32) };
+                    return;
                 }
                 process_message(&shared, &msg);
+                absorb_panic(&shared);
+                // A message that keeps the queue busy (a timer handler
+                // slower than its interval) must not hold the caller past
+                // its deadline.
+                if shared.quit.get() || Instant::now() >= deadline {
+                    return;
+                }
             }
             absorb_panic(&shared);
             let now = Instant::now();

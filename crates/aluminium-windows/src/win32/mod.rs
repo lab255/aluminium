@@ -51,7 +51,9 @@ use aluminium_core::{AluError, UiCore};
 use crate::skipped::SkippedWidgets;
 use comctl::VisualStyles;
 use dispatch::{apply_batch, show_created_windows};
-use procs::{group_proc, scroll_proc, surface_proc, take_panic, window_proc};
+use procs::{
+    group_proc, remove_own_quit, scroll_proc, surface_proc, take_panic, window_proc, RunLoopGuard,
+};
 use state::{Shared, State};
 use text::{message_font_face, Win32Measurer};
 
@@ -66,8 +68,8 @@ use windows::Win32::UI::HiDpi::{
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     CreateWindowExW, DestroyWindow, DispatchMessageW, GetAncestor, GetMessageW, IsDialogMessageW,
-    LoadCursorW, PeekMessageW, RegisterClassW, TranslateMessage, GA_ROOT, HWND_MESSAGE, IDC_ARROW,
-    MSG, PM_REMOVE, WINDOW_EX_STYLE, WINDOW_STYLE, WM_USER, WNDCLASSW,
+    LoadCursorW, RegisterClassW, TranslateMessage, GA_ROOT, HWND_MESSAGE, IDC_ARROW, MSG,
+    WINDOW_EX_STYLE, WINDOW_STYLE, WM_USER, WNDCLASSW,
 };
 
 /// Class name for top-level Aluminium windows.
@@ -236,6 +238,10 @@ impl Session {
 
     /// Run the message loop until the core quits or something fails.
     fn run_loop(self) -> Result<(), AluError> {
+        // Declared after `self`'s binding, so it drops first: a WM_QUIT the
+        // backend posted but the loop did not retrieve is removed before
+        // the session tears down.
+        let run_loop = RunLoopGuard::enter();
         let mut msg = MSG::default();
         while !self.shared.quit.get() {
             if let Some(err) = self.shared.error.borrow_mut().take() {
@@ -245,7 +251,10 @@ impl Session {
             // window on this thread.
             let got = unsafe { GetMessageW(&mut msg, None, 0, 0) };
             match got.0 {
-                0 => break, // WM_QUIT
+                0 => {
+                    run_loop.quit_retrieved();
+                    break; // WM_QUIT
+                }
                 -1 => {
                     return Err(AluError::Backend(format!(
                         "GetMessageW failed: {}",
@@ -286,10 +295,9 @@ impl Drop for Session {
                 let _ = DestroyWindow(hwnd);
             }
         }
-        // Leave no posted message (WM_QUIT included) behind on this thread.
-        let mut msg = MSG::default();
-        // SAFETY: msg is valid for writes.
-        while unsafe { PeekMessageW(&mut msg, None, 0, 0, PM_REMOVE) }.as_bool() {}
+        // Remove a WM_QUIT the backend posted, if it is still pending, and
+        // nothing else: the thread's queue may hold the host's messages.
+        remove_own_quit();
         let _ = &self.styles;
     }
 }

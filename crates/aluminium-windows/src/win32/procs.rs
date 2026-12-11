@@ -5,7 +5,7 @@
 //! loop stops, and `run` returns an error.
 
 use std::any::Any;
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::ffi::c_void;
 use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::rc::Rc;
@@ -34,16 +34,16 @@ use windows::Win32::UI::HiDpi::AdjustWindowRectExForDpi;
 use windows::Win32::UI::Input::KeyboardAndMouse::{GetFocus, SetFocus};
 use windows::Win32::UI::WindowsAndMessaging::{
     DefWindowProcW, GetAncestor, GetClientRect, GetNextDlgTabItem, GetScrollInfo,
-    GetWindowLongPtrW, GetWindowRect, IsChild, IsWindow, PostQuitMessage, SendMessageW,
-    SetWindowLongPtrW, SetWindowPos, SystemParametersInfoW, WindowFromPoint, BM_GETCHECK,
-    BN_CLICKED, CBN_SELCHANGE, CB_GETCURSEL, CREATESTRUCTW, EN_CHANGE, EN_KILLFOCUS, GA_ROOT,
-    GWLP_USERDATA, MINMAXINFO, SB_BOTTOM, SB_LINEDOWN, SB_LINEUP, SB_PAGEDOWN, SB_PAGEUP,
-    SB_THUMBPOSITION, SB_THUMBTRACK, SB_TOP, SB_VERT, SCROLLBAR_COMMAND, SCROLLINFO, SIF_TRACKPOS,
-    SIZE_MINIMIZED, SPI_GETWHEELSCROLLLINES, SWP_NOACTIVATE, SWP_NOZORDER,
-    SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS, WA_INACTIVE, WM_ACTIVATE, WM_CLOSE, WM_COMMAND,
-    WM_CTLCOLORBTN, WM_CTLCOLORSTATIC, WM_DPICHANGED, WM_ERASEBKGND, WM_GETMINMAXINFO, WM_HSCROLL,
-    WM_MOUSEWHEEL, WM_NCCREATE, WM_NCDESTROY, WM_NOTIFY, WM_PAINT, WM_SETFOCUS, WM_SIZE, WM_TIMER,
-    WM_VSCROLL,
+    GetWindowLongPtrW, GetWindowRect, IsChild, IsWindow, PeekMessageW, PostQuitMessage,
+    SendMessageW, SetWindowLongPtrW, SetWindowPos, SystemParametersInfoW, WindowFromPoint,
+    BM_GETCHECK, BN_CLICKED, CBN_SELCHANGE, CB_GETCURSEL, CREATESTRUCTW, EN_CHANGE, EN_KILLFOCUS,
+    GA_ROOT, GWLP_USERDATA, MINMAXINFO, MSG, PM_REMOVE, SB_BOTTOM, SB_LINEDOWN, SB_LINEUP,
+    SB_PAGEDOWN, SB_PAGEUP, SB_THUMBPOSITION, SB_THUMBTRACK, SB_TOP, SB_VERT, SCROLLBAR_COMMAND,
+    SCROLLINFO, SIF_TRACKPOS, SIZE_MINIMIZED, SPI_GETWHEELSCROLLLINES, SWP_NOACTIVATE,
+    SWP_NOZORDER, SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS, WA_INACTIVE, WM_ACTIVATE, WM_CLOSE,
+    WM_COMMAND, WM_CTLCOLORBTN, WM_CTLCOLORSTATIC, WM_DPICHANGED, WM_ERASEBKGND, WM_GETMINMAXINFO,
+    WM_HSCROLL, WM_MOUSEWHEEL, WM_NCCREATE, WM_NCDESTROY, WM_NOTIFY, WM_PAINT, WM_QUIT,
+    WM_SETFOCUS, WM_SIZE, WM_TIMER, WM_VSCROLL,
 };
 
 // ---------------------------------------------------------------------------
@@ -77,10 +77,74 @@ fn panic_text(payload: &(dyn Any + Send)) -> String {
         .unwrap_or_else(|| "non-string panic payload".into())
 }
 
+// ---------------------------------------------------------------------------
+// WM_QUIT ownership
+// ---------------------------------------------------------------------------
+
+thread_local! {
+    /// Whether `Session::run_loop` is running on this thread. Only then
+    /// does the backend post `WM_QUIT`: the loop itself stops on
+    /// `Shared::quit`, but `WM_QUIT` also ends any modal loop (window
+    /// move/size, a combobox drop-down) that a stop request arrives in.
+    static RUN_LOOP: Cell<bool> = const { Cell::new(false) };
+    /// A `WM_QUIT` this backend posted that no loop has retrieved yet.
+    static OWN_QUIT: Cell<bool> = const { Cell::new(false) };
+}
+
+/// Ask the running message loop to stop with `WM_QUIT`. Callers set
+/// `Shared::quit` first, which is what loops and the test driver's pump
+/// actually check; outside [`Session::run_loop`](super::Session) (a test
+/// driver, or startup) nothing is posted, so no `WM_QUIT` can leak into a
+/// host's queue.
+pub(super) fn post_own_quit(code: i32) {
+    if RUN_LOOP.with(Cell::get) {
+        // SAFETY: posts WM_QUIT to this thread's message queue.
+        unsafe { PostQuitMessage(code) };
+        OWN_QUIT.with(|q| q.set(true));
+    }
+}
+
+/// Marks this thread's message loop as [`Session::run_loop`](super::Session)
+/// for the guard's lifetime; dropping it removes a `WM_QUIT` the backend
+/// posted and no loop retrieved.
+pub(super) struct RunLoopGuard(());
+
+impl RunLoopGuard {
+    pub(super) fn enter() -> Self {
+        RUN_LOOP.with(|r| r.set(true));
+        RunLoopGuard(())
+    }
+
+    /// The loop retrieved a `WM_QUIT` (ours, or the host's: there is one
+    /// quit flag per thread).
+    pub(super) fn quit_retrieved(&self) {
+        OWN_QUIT.with(|q| q.set(false));
+    }
+}
+
+impl Drop for RunLoopGuard {
+    fn drop(&mut self) {
+        RUN_LOOP.with(|r| r.set(false));
+        remove_own_quit();
+    }
+}
+
+/// Remove the backend's own pending `WM_QUIT`, if any, and nothing else:
+/// the filter is `WM_QUIT..=WM_QUIT`, so a host's queued messages stay.
+pub(super) fn remove_own_quit() {
+    if OWN_QUIT.with(|q| q.replace(false)) {
+        let mut msg = MSG::default();
+        // SAFETY: msg is valid for writes; the range admits WM_QUIT only.
+        unsafe {
+            let _ = PeekMessageW(&mut msg, None, WM_QUIT, WM_QUIT, PM_REMOVE);
+        }
+    }
+}
+
 /// Run a window or subclass procedure body. A panic is caught at this
 /// boundary (unwinding into a Windows frame would abort the process),
-/// recorded for the message loop, and answered with `WM_QUIT` so the loop
-/// stops; the message itself gets `0`.
+/// recorded for the message loop, and the loop is asked to stop
+/// ([`post_own_quit`]); the message itself gets `0`.
 pub(super) fn guarded(body: impl FnOnce() -> LRESULT) -> LRESULT {
     match catch_unwind(AssertUnwindSafe(body)) {
         Ok(result) => result,
@@ -89,8 +153,7 @@ pub(super) fn guarded(body: impl FnOnce() -> LRESULT) -> LRESULT {
             PANIC.with(|p| {
                 p.borrow_mut().get_or_insert(text);
             });
-            // SAFETY: posts WM_QUIT to this thread's message queue.
-            unsafe { PostQuitMessage(1) };
+            post_own_quit(1);
             LRESULT(0)
         }
     }
