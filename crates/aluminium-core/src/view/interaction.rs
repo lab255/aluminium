@@ -157,6 +157,8 @@ macro_rules! control_size_methods {
             /// The control's size class: small, regular (the default) or
             /// large.
             pub fn control_size(mut self, size: ControlSize) -> Self {
+                // Layout sizes the control from the metrics for its size.
+                self.el_mut().style.control_size = size;
                 self.el_mut().push_static_prop(Prop::ControlSize(size));
                 self
             }

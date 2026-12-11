@@ -31,19 +31,52 @@ sets no `.align(...)` its children default to cross-axis **`Stretch`** — a
 `Column` stretches children to its full width unless told otherwise.
 
 Leaf widgets get intrinsic sizes from platform text measurement plus
-per-kind chrome insets, so a `Button::new("OK")` is exactly as big as the
-native button needs to be (a `RadioGroup` measures the same way — widest
+per-kind chrome insets reported by the backend's `PlatformMetrics` (see
+[Platform metrics](#platform-metrics) below), so a `Button::new("OK")` is
+exactly as big as the native button needs to be (a `RadioGroup` measures the same way — widest
 item wide, one row per item tall — and a `Select` is its widest item plus
 chevron chrome, one row tall). Widgets that no text measurement can size
-get fixed defaults when the style leaves their size auto: `TextInput`
-180×24, `Slider` 180×24, `TextArea` 240×96, `ProgressBar` 180×12, `Switch`
-54×24, `NumberInput` 200×24, and `Image` 100×100. The 24pt input heights
-are the natural platform control height at the default 13pt font; a larger
-`font_size` on a `TextInput`/`NumberInput` adds ~1.2pt of height per font
+get default frame sizes, also from `PlatformMetrics`, when the style
+leaves their size auto. With `DefaultMetrics` (the headless backend, and
+any backend that reports nothing) they are: `TextInput` 180×24, `Slider`
+180×24, `TextArea` 240×96, `ProgressBar` 180×12, `Switch` 54×24,
+`NumberInput` 200×24, and `Image` 100×100. The 24pt input heights are the
+natural AppKit control height at its 13pt body font; a `font_size` above
+the body size on a `TextInput`/`NumberInput` adds ~1.2pt of height per font
 point (an approximation of the growing bezel — set an explicit `height`
 when it matters). Images have no intrinsic size at all — the source file's
 dimensions never influence layout — so give an `Image` an explicit
 `width`/`height` unless the 100×100 default is what you want.
+
+A wrapping label's minimum content width is never narrower than its
+longest word, even when the platform measurer would return something
+narrower: the core measures the longest whitespace-delimited word itself
+and uses it as the floor, so a wrapping label in a `Row` cannot collapse.
+The floor only raises that intrinsic minimum. A label with a fixed or
+allocated width is measured at that width, so its height covers every
+wrapped line (a CJK paragraph with no spaces wraps per character).
+
+### Platform metrics
+
+Control chrome and default sizes come from the backend, not from core
+constants. A backend implements `aluminium_core::PlatformMetrics`:
+
+```rust
+pub trait PlatformMetrics {
+    fn control_metrics(&self, kind: WidgetKind, size: ControlSize) -> ControlMetrics;
+    fn body_font(&self) -> TextStyle;
+    fn system_color(&self, color: SystemColor, appearance: Appearance) -> Rgba;
+}
+```
+
+and installs it with `UiCore::set_metrics` before `init`. `ControlMetrics`
+holds the chrome around measured text, the default width and height, and
+how much a text field's default height grows per font point above the body
+size. `body_font()` is the size used for text whose style sets none.
+`DefaultMetrics` holds the original AppKit constants listed above, so a
+backend that reports nothing lays out exactly as before. A control is
+sized from the metrics for its `.control_size(..)` (regular by default);
+`DefaultMetrics` reports the same metrics for every size.
 
 `Divider` is special-cased on its parent stack's axis: 1 pt thick along
 the main axis and stretched across the cross axis, so it is full-width in
@@ -227,6 +260,10 @@ Text::new("Warning")
     .color(Rgba::rgb(200, 60, 40))
     .wrap()                       // allow multi-line word wrap
     .align_text(TextAlign::Center)
+
+Text::new("Settings")
+    .text_style(TextRole::Title2) // size, weight and family from the theme
+    .color(ColorToken::SecondaryLabel)
 ```
 
 ```ts
@@ -241,17 +278,23 @@ Text('Warning')
 * `font_size(f32)` also exists on `Button`, `TextInput`, `TextArea`,
   `Checkbox`, `RadioGroup`, and `NumberInput` — but **not** on `Slider`,
   `Switch`, `ProgressBar`, `Image`, or `Divider` (they render no text) nor
-  on `Select` (the drop-down keeps the platform theme font). The default
-  font size is `13.0` (`aluminium::style::DEFAULT_FONT_SIZE`) on every
-  platform, so text measures and lays out identically everywhere.
-* `bold()`, `color(Rgba)`, `wrap()`, and `align_text(TextAlign)` are
-  `Text`-only. `Rgba` components are `u8`; `Rgba::rgb(r, g, b)` is opaque,
-  `Rgba::new(r, g, b, a)` adds alpha. Skip `.color(...)` to keep the
-  platform's adaptive label color (dark mode just works).
+  on `Select` (the drop-down keeps the platform theme font). Text with no
+  font size measures at the platform body size, `PlatformMetrics::body_font()`
+  (13pt with `DefaultMetrics`, `aluminium::style::DEFAULT_FONT_SIZE`).
+* `bold()`, `color(...)`, `text_style(TextRole)`, `wrap()`, and
+  `align_text(TextAlign)` are `Text`-only. `color` takes any colour: an
+  `Rgba` (components are `u8`; `Rgba::rgb(r, g, b)` is opaque,
+  `Rgba::new(r, g, b, a)` adds alpha), a `SystemColor` the platform
+  resolves, a theme `ColorToken`, or `Color::adaptive(light, dark)`. Token
+  and adaptive colours follow the theme and the window's appearance; see
+  [THEMING.md](THEMING.md). Skip `.color(...)` to keep the platform's
+  adaptive label color (dark mode just works).
 * Without `.wrap()`, text stays on one line and overflow is clipped or
   truncated per platform. `TextAlign` is `Start`/`Center`/`End` only.
-* All text styling is static. For text whose *content* changes, use
-  `Text::dynamic(move || ...)` — see [REACTIVITY.md](REACTIVITY.md).
+* Text styling is static apart from theme-driven values (token colours,
+  text roles), which update when the theme or appearance changes. For text
+  whose *content* changes, use `Text::dynamic(move || ...)` — see
+  [REACTIVITY.md](REACTIVITY.md).
 
 Platform-specific rendering quirks (e.g. Win32 label alignment) live in
 [WIDGETS.md](WIDGETS.md).

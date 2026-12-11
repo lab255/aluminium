@@ -1,8 +1,9 @@
 //! Container builders: stacks, surfaces, spacers and scroll viewports.
 
 use super::{Element, ElementBuilder, ElementKind, View, ViewNode};
-use crate::protocol::{Material, Prop, Rgba};
+use crate::protocol::{Material, Prop};
 use crate::style::{Align, Dim, Edges, Justify, Style};
+use crate::theme::{self, Color};
 use std::rc::Rc;
 
 // ---------------------------------------------------------------------------
@@ -55,24 +56,25 @@ impl Surface {
             el: Element::new(ElementKind::Surface),
         }
     }
-    pub fn background(mut self, v: Rgba) -> Self {
-        self.el.push_static_prop(Prop::Background(v.into()));
+    /// Background colour; any colour `Text::color` accepts. The last
+    /// `background` or `dynamic_background` call wins.
+    pub fn background(mut self, v: impl Into<Color>) -> Self {
+        theme::push_color_prop(&mut self.el, v.into(), Prop::Background);
         self
     }
     #[deprecated(note = "renamed to `dynamic_background`")]
-    pub fn background_dynamic(self, f: impl Fn() -> Rgba + 'static) -> Self {
+    pub fn background_dynamic<C: Into<Color>>(self, f: impl Fn() -> C + 'static) -> Self {
         self.dynamic_background(f)
     }
-    /// A background colour re-evaluated reactively.
-    pub fn dynamic_background(mut self, f: impl Fn() -> Rgba + 'static) -> Self {
-        self.el.push_dyn_prop(
-            Prop::Background(Rgba::new(0, 0, 0, 0).into()),
-            Rc::new(move || Prop::Background(f().into())),
-        );
+    /// Background colour computed reactively; any colour `Text::color`
+    /// accepts. The last `background` or `dynamic_background` call wins.
+    pub fn dynamic_background<C: Into<Color>>(mut self, f: impl Fn() -> C + 'static) -> Self {
+        theme::push_dynamic_color_prop(&mut self.el, f, Prop::Background);
         self
     }
-    pub fn border_color(mut self, v: Rgba) -> Self {
-        self.el.push_static_prop(Prop::BorderColor(v.into()));
+    /// Border colour; any colour `Text::color` accepts. The last call wins.
+    pub fn border_color(mut self, v: impl Into<Color>) -> Self {
+        theme::push_color_prop(&mut self.el, v.into(), Prop::BorderColor);
         self
     }
     pub fn border_width(mut self, v: f32) -> Self {

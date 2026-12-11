@@ -2,7 +2,8 @@
 
 use super::interaction;
 use super::mount::{
-    mount_view, mount_view_at, remove_subtree, spawn_dyn_effect, spawn_keyed_effect, unmount_tail,
+    in_view_scope, mount_view, mount_view_at, remove_subtree, spawn_dyn_effect, spawn_keyed_effect,
+    unmount_tail,
 };
 use super::order::emit_reorders;
 use super::props::set_prop;
@@ -11,7 +12,7 @@ use crate::layout;
 use crate::protocol::Prop;
 use crate::reactive::effect;
 use crate::style::Style;
-use crate::view::{Element, ElementKind, View, ViewNode};
+use crate::view::{Element, ElementKind, ScopedView, View, ViewNode};
 use std::cell::RefCell;
 use std::rc::Rc;
 
@@ -75,6 +76,21 @@ fn try_patch(
             spawn_dyn_effect(rc, key, dv.builder);
             Ok(())
         }
+        ViewNode::Scoped(sv) => {
+            // Patch the child in place, inside the view's scope. If it
+            // cannot be reused, hand it back still bound to that scope so
+            // the fresh mount happens inside it too.
+            let (scope, result) =
+                in_view_scope(sv, |child| try_patch(rc, key, child, parent_is_row));
+            result.map_err(|child| {
+                Box::new(View {
+                    node: ViewNode::Scoped(ScopedView {
+                        build: Box::new(move || *child),
+                        scope: Some(scope),
+                    }),
+                })
+            })
+        }
         ViewNode::Keyed(kv) if role == HostRole::Keyed => {
             // A fresh driver has no key memory; its first plan degrades to
             // the positional pass — the soundest reuse available when the
@@ -130,31 +146,16 @@ fn patch_element(
                 props.push(Prop::Hoverable(true));
             }
         }
-        // Rebind events to the new closures.
-        rc.borrow_mut().handlers.insert(id, handlers);
-        // Prop discriminants supplied by THIS build; dyn-prop effects report
-        // theirs during their first run (which executes synchronously below).
-        let seen: Rc<RefCell<Vec<std::mem::Discriminant<Prop>>>> = Rc::new(RefCell::new(
-            Vec::with_capacity(props.len() + dyn_props.len()),
-        ));
-        for prop in &props {
-            seen.borrow_mut().push(std::mem::discriminant(prop));
-            set_prop(rc, id, prop.clone());
-        }
-        for dyn_prop in &dyn_props {
-            let rc = rc.clone();
-            let dyn_prop = dyn_prop.clone();
-            let mut report = Some(seen.clone());
-            effect(move || {
-                let prop = dyn_prop.eval();
-                if let Some(seen) = report.take() {
-                    seen.borrow_mut().push(std::mem::discriminant(&prop));
-                }
-                set_prop(&rc, id, prop);
-            });
-        }
+        // Decide reuse before touching the widget: the prop kinds this build
+        // supplies, static and reactive (each reactive prop declares its
+        // kind), must cover everything the node already has applied.
+        // Nothing is bound or sent to a widget that is about to be replaced.
+        let seen: Vec<std::mem::Discriminant<Prop>> = props
+            .iter()
+            .map(std::mem::discriminant)
+            .chain(dyn_props.iter().map(|d| d.kind()))
+            .collect();
         let stale = {
-            let seen = seen.borrow();
             let inner = rc.borrow();
             let node = &inner.nodes[key];
             let missing = node
@@ -172,10 +173,7 @@ fn patch_element(
                     && !seen.contains(&std::mem::discriminant(&Prop::Text(String::new()))))
         };
         if stale {
-            // Give the element back for a fresh mount. Props patched so far
-            // are transient (this widget is about to be destroyed), and the
-            // effects created above go inert once the id is unmounted.
-            let handlers = rc.borrow_mut().handlers.remove(&id).unwrap_or_default();
+            // Give the element back, untouched, for a fresh mount.
             props.retain(|p| !matches!(p, Prop::Clickable(_) | Prop::Hoverable(_)));
             if implicit_focusable {
                 props.retain(|p| !matches!(p, Prop::Focusable(_)));
@@ -191,6 +189,16 @@ fn patch_element(
                 min_lines,
                 interaction,
             }));
+        }
+        // Rebind events to the new closures, then patch the props.
+        rc.borrow_mut().handlers.insert(id, handlers);
+        for prop in &props {
+            set_prop(rc, id, prop.clone());
+        }
+        for dyn_prop in &dyn_props {
+            let rc = rc.clone();
+            let dyn_prop = dyn_prop.clone();
+            effect(move || set_prop(&rc, id, dyn_prop.eval()));
         }
     } else {
         // Virtual node: children only; dynamic props/handlers don't apply.
@@ -215,10 +223,11 @@ fn patch_style(
         taffy,
         nodes,
         measurer,
+        metrics,
         layout_dirty,
         ..
     } = &mut *inner;
-    let mut new_style = layout::to_taffy(kind, style);
+    let mut new_style = layout::to_taffy(kind, style, &**metrics);
     if kind == ElementKind::Scroll {
         new_style.scrollbar_width = measurer.scrollbar_inset();
     }

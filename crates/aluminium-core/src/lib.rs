@@ -24,17 +24,20 @@ pub mod error;
 pub mod headless;
 pub mod inspect;
 pub mod layout;
+pub mod metrics;
 pub mod protocol;
 pub mod reactive;
 pub mod responsive;
 pub mod runtime;
 pub mod style;
+pub mod theme;
 mod timer;
 pub mod view;
 
 pub use app::{App, Window, TRANSPARENT_TITLEBAR_INSET};
 pub use backend::Backend;
 pub use error::AluError;
+pub use metrics::{ControlMetrics, DefaultMetrics, PlatformMetrics};
 pub use protocol::{
     AccessibilityRole, Appearance, ButtonRole, ButtonStyle, Capabilities, ColorValue, ControlSize,
     Event, FileDialogKind, FileDialogOptions, FontFamily, HeuristicMeasurer, ImageFit, Key,
@@ -46,6 +49,10 @@ pub use reactive::{batch, effect, memo, on_cleanup, signal, untrack, Memo, Signa
 pub use responsive::{use_breakpoint, use_window_size, Breakpoint};
 pub use runtime::UiCore;
 pub use style::{Align, Dim, Edges, Justify, Style};
+pub use theme::{
+    use_control_style, use_theme, Color, ColorToken, ControlStyle, TextRole, Theme, ThemeHandle,
+    ThemeScope, ThemeSource,
+};
 pub use timer::{interval, IntervalHandle};
 pub use view::{
     list, list_keyed, show, Button, Checkbox, Column, Divider, Dyn, FocusHandle, Image,
@@ -107,6 +114,9 @@ pub mod prelude {
     pub use crate::reactive::{batch, effect, memo, on_cleanup, signal, untrack, Memo, Signal};
     pub use crate::responsive::{use_breakpoint, use_window_size, Breakpoint};
     pub use crate::style::{Align, Dim, Edges, Justify, Style};
+    pub use crate::theme::{
+        use_theme, Color, ColorToken, ControlStyle, TextRole, Theme, ThemeScope, ThemeSource,
+    };
     pub use crate::view::{
         list, list_keyed, show, Button, Checkbox, Column, Divider, Dyn, FocusHandle, Image,
         IntoReactive, NumberInput, ProgressBar, RadioGroup, Row, Scroll, SecureInput, Select,
@@ -114,7 +124,7 @@ pub mod prelude {
     };
     pub use crate::{
         interval, open_file_dialog, save_file_dialog, set_window_appearance, use_appearance,
-        use_appearance_setter, Appearance, FileDialogOptions, FontFamily, Material,
+        use_appearance_setter, Appearance, FileDialogOptions, FontFamily, Material, SystemColor,
         WindowAppearance, WindowBackground, TRANSPARENT_TITLEBAR_INSET,
     };
 }

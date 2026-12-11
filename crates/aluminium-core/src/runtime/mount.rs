@@ -9,9 +9,9 @@ use super::reconcile::{keyed_reconcile, reconcile_children};
 use super::{CoreInner, HostRole, LKey, LNode};
 use crate::layout::{self, MeasureCtx};
 use crate::protocol::{FontFamily, Mutation, NativeParent, Prop, WidgetId, WidgetKind};
-use crate::reactive::{create_scope, dispose_scope, effect, run_in_scope};
+use crate::reactive::{create_scope, dispose_scope, effect, run_in_scope, Scope};
 use crate::style::Style;
-use crate::view::{Element, ElementKind, KeyedDriver, View, ViewNode};
+use crate::view::{Element, ElementKind, KeyedDriver, ScopedView, View, ViewNode};
 use std::cell::RefCell;
 use std::rc::Rc;
 
@@ -77,6 +77,20 @@ pub(super) fn mount_view_at(
             rc.borrow_mut().nodes[host].host_role = HostRole::Keyed;
             spawn_keyed_effect(rc, host, kv.driver);
         }
+        ViewNode::Scoped(sv) => {
+            in_view_scope(sv, |child| mount_view_at(rc, child, parent, at));
+        }
+    }
+}
+
+/// Run `f` on a [`ScopedView`]'s child inside the view's reactive scope:
+/// the one an earlier attempt created, else a new child of the current
+/// scope. The child is built inside the scope. Returns the scope.
+pub(super) fn in_view_scope<R>(sv: ScopedView, f: impl FnOnce(View) -> R) -> (Scope, R) {
+    let ScopedView { build, scope } = sv;
+    match scope.filter(|s| crate::reactive::scope_is_alive(*s)) {
+        Some(scope) => (scope, run_in_scope(scope, || f(build()))),
+        None => create_scope(|| f(build())),
     }
 }
 
@@ -235,7 +249,7 @@ fn mount_element(rc: &Rc<RefCell<CoreInner>>, el: Element, parent: LKey, at: Opt
                         _ => None,
                     })
                     .unwrap_or_default();
-                let mut text_style = style.text_style();
+                let mut text_style = style.text_style(&*inner.metrics);
                 text_style.bold |= reserve_bold;
                 // The backend applies the create props in order and skips
                 // families it does not support (see set_prop), so the font on
@@ -256,6 +270,8 @@ fn mount_element(rc: &Rc<RefCell<CoreInner>>, el: Element, parent: LKey, at: Opt
                     wrap: style.wrap,
                     reserve_bold,
                     min_lines,
+                    word_floor: Default::default(),
+                    control_size: style.control_size,
                 };
                 let taffy_node = inner.nodes[key].taffy;
                 inner
@@ -336,7 +352,7 @@ fn insert_node(
     at: Option<usize>,
 ) -> LKey {
     let mut inner = rc.borrow_mut();
-    let mut taffy_style = layout::to_taffy(kind, style);
+    let mut taffy_style = layout::to_taffy(kind, style, &*inner.metrics);
     if kind == ElementKind::Scroll {
         // Reserve the platform's permanent scrollbar gutter (0 on overlay-
         // scroller platforms) so content never lays out under the bar.
