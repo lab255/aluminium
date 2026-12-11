@@ -48,6 +48,8 @@ mod state;
 mod subclass;
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod tests_interaction;
 mod text;
 mod tooltip;
 mod uia;

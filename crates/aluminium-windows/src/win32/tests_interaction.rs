@@ -1,0 +1,744 @@
+//! Native tests for the WS-1 Phase B vocabulary: sibling order, Hidden,
+//! focus, keyboard dispatch, tooltips, truncation, IME composition,
+//! WindowScaleChanged, surface pointer interaction and the UI Automation
+//! tree. Input goes through the thread's message queue (posted key and
+//! mouse messages, `IsDialogMessageW`), as a user's would.
+
+use aluminium_core::headless::HeadlessUi;
+use aluminium_core::inspect::{BackendTestDriver, NativeAction};
+use aluminium_core::prelude::*;
+use aluminium_core::protocol::{Event, NativeParent, TextEdit, WidgetId, WidgetKind, WindowId};
+
+use super::driver::Win32TestDriver;
+use super::order::native_children;
+use super::tests::{nth, screen_rect, serial, start, window, SETTLE};
+use windows::Win32::System::SystemServices::{SS_ENDELLIPSIS, SS_PATHELLIPSIS};
+
+use windows::Win32::Foundation::{LPARAM, RECT, WPARAM};
+use windows::Win32::UI::Input::KeyboardAndMouse::{
+    GetKeyboardState, SetKeyboardState, VK_CONTROL, VK_ESCAPE, VK_RETURN, VK_SPACE, VK_TAB,
+};
+use windows::Win32::UI::WindowsAndMessaging::{
+    GetWindowLongW, IsWindowVisible, PostMessageW, SendMessageW, GWL_STYLE, WM_DPICHANGED,
+    WM_IME_ENDCOMPOSITION, WM_IME_STARTCOMPOSITION,
+};
+
+/// The widgets directly under window 1, in native z-order (top first).
+fn window_children(driver: &Win32TestDriver) -> Vec<WidgetId> {
+    let st = driver.session().shared.state.borrow();
+    native_children(&st, NativeParent::Window(WindowId(1)))
+}
+
+/// The visible text of each widget in `ids`.
+fn texts(driver: &Win32TestDriver, ids: &[WidgetId]) -> Vec<String> {
+    ids.iter()
+        .map(|id| {
+            driver
+                .snapshot(*id)
+                .and_then(|s| s.text)
+                .unwrap_or_default()
+        })
+        .collect()
+}
+
+fn focus_events(events: &[Event]) -> Vec<(WidgetId, bool)> {
+    events
+        .iter()
+        .filter_map(|e| match e {
+            Event::FocusChanged { id, focused } => Some((*id, *focused)),
+            _ => None,
+        })
+        .collect()
+}
+
+fn button_named(driver: &Win32TestDriver, name: &str) -> WidgetId {
+    driver
+        .widgets()
+        .into_iter()
+        .find(|id| {
+            driver
+                .snapshot(*id)
+                .is_some_and(|s| s.kind == WidgetKind::Button && s.text.as_deref() == Some(name))
+        })
+        .unwrap_or_else(|| panic!("no button {name:?}"))
+}
+
+fn strings(items: &[&str]) -> Vec<String> {
+    items.iter().map(|s| s.to_string()).collect()
+}
+
+// ---- sibling order ---------------------------------------------------------
+
+#[test]
+fn keyed_reorders_and_inserts_keep_native_order_in_document_order() {
+    let _serial = serial();
+    let mut driver = start(window(|| {
+        let items = signal(strings(&["a", "b", "c", "d"]));
+        Column::new()
+            .child(
+                Button::new("shuffle").on_click(move || items.set(strings(&["d", "b", "a", "c"]))),
+            )
+            .child(
+                Button::new("insert")
+                    .on_click(move || items.update(|v| v.insert(2, "x".to_string()))),
+            )
+            .child(list_keyed(
+                move || items.get(),
+                |s: &String| s.clone(),
+                |_, s| Text::new(s.clone()).into(),
+            ))
+            .into()
+    }));
+    let before = window_children(&driver);
+    assert_eq!(
+        texts(&driver, &before),
+        strings(&["shuffle", "insert", "a", "b", "c", "d"])
+    );
+    let id_of = |driver: &Win32TestDriver, text: &str| {
+        let ids = window_children(driver);
+        ids.into_iter()
+            .find(|id| driver.snapshot(*id).and_then(|s| s.text).as_deref() == Some(text))
+            .unwrap()
+    };
+    let a = id_of(&driver, "a");
+
+    driver.perform(button_named(&driver, "shuffle"), NativeAction::Click);
+    driver.pump(SETTLE);
+    let after = window_children(&driver);
+    assert_eq!(
+        texts(&driver, &after),
+        strings(&["shuffle", "insert", "d", "b", "a", "c"]),
+        "native z-order does not follow the keyed reorder"
+    );
+    assert_eq!(id_of(&driver, "a"), a, "a reordered row was recreated");
+
+    driver.perform(button_named(&driver, "insert"), NativeAction::Click);
+    driver.pump(SETTLE);
+    assert_eq!(
+        texts(&driver, &window_children(&driver)),
+        strings(&["shuffle", "insert", "d", "b", "x", "a", "c"]),
+        "a mid-list insert landed out of document order"
+    );
+    assert!(driver.take_error().is_none());
+}
+
+#[test]
+fn tab_visits_reordered_rows_in_document_order() {
+    let _serial = serial();
+    let mut driver = start(window(|| {
+        let items = signal(strings(&["one", "two", "three"]));
+        Column::new()
+            .child(list_keyed(
+                move || items.get(),
+                |s: &String| s.clone(),
+                move |_, s| {
+                    Button::new(s.clone())
+                        .on_click(move || items.update(|v| v.reverse()))
+                        .into()
+                },
+            ))
+            .into()
+    }));
+    // Reverse the rows (a click does not move focus).
+    driver.perform(button_named(&driver, "one"), NativeAction::Click);
+    driver.pump(SETTLE);
+    let first = button_named(&driver, "three");
+    driver.perform(first, NativeAction::Focus);
+    driver.pump(SETTLE);
+    let mut visited = vec![driver.snapshot(first).unwrap().text.unwrap()];
+    for _ in 0..2 {
+        let focused = driver.focused().expect("a focused row");
+        driver.press_key(focused, VK_TAB.0);
+        driver.pump(SETTLE);
+        let now = driver.focused().expect("a focused row");
+        visited.push(driver.snapshot(now).unwrap().text.unwrap());
+    }
+    assert_eq!(visited, strings(&["three", "two", "one"]));
+    assert!(driver.take_error().is_none());
+}
+
+// ---- Hidden ----------------------------------------------------------------
+
+#[test]
+fn hidden_hides_the_control_keeps_its_state_and_reports_lost_focus() {
+    let _serial = serial();
+    let mut driver = start(window(|| {
+        let hidden = signal(false);
+        let text = signal(String::new());
+        Column::new()
+            .child(TextInput::new().bind(text).hidden(move || hidden.get()))
+            .child(Button::new("toggle").on_click(move || hidden.update(|h| *h = !*h)))
+            .into()
+    }));
+    let input = nth(&driver, WidgetKind::TextInput, 0);
+    let toggle = button_named(&driver, "toggle");
+    driver.perform(input, NativeAction::SetText("kept".into()));
+    driver.perform(input, NativeAction::Focus);
+    driver.pump(SETTLE);
+    assert_eq!(focus_events(&driver.take_events()), vec![(input, true)]);
+
+    driver.perform(toggle, NativeAction::Click);
+    driver.pump(SETTLE);
+    let hwnd = driver.hwnd(input).unwrap();
+    // SAFETY: plain query.
+    assert!(!unsafe { IsWindowVisible(hwnd) }.as_bool(), "still visible");
+    assert!(driver.snapshot(input).unwrap().hidden);
+    assert_eq!(
+        focus_events(&driver.take_events()),
+        vec![(input, false)],
+        "hiding the focused input did not report the loss"
+    );
+    assert_eq!(
+        driver.focused(),
+        None,
+        "native focus stayed on the hidden input"
+    );
+
+    driver.perform(toggle, NativeAction::Click);
+    driver.pump(SETTLE);
+    let snap = driver.snapshot(input).unwrap();
+    assert!(!snap.hidden);
+    assert_eq!(
+        snap.text.as_deref(),
+        Some("kept"),
+        "state lost while hidden"
+    );
+    assert!(!snap.focused);
+    assert!(driver.take_error().is_none());
+}
+
+// ---- focus -----------------------------------------------------------------
+
+#[test]
+fn a_focus_request_focuses_the_control_and_reports_it_once() {
+    let _serial = serial();
+    let mut driver = start(window(|| {
+        let handle = FocusHandle::new();
+        let target = handle.clone();
+        Column::new()
+            .child(TextInput::new())
+            .child(TextInput::new().focus_handle(&handle))
+            .child(Button::new("focus").on_click(move || target.focus()))
+            .into()
+    }));
+    let second = nth(&driver, WidgetKind::TextInput, 1);
+    assert_eq!(driver.focused(), None, "a control was focused at startup");
+    driver.perform(button_named(&driver, "focus"), NativeAction::Click);
+    driver.pump(SETTLE);
+    assert_eq!(driver.focused(), Some(second));
+    assert_eq!(focus_events(&driver.take_events()), vec![(second, true)]);
+    assert!(driver.take_error().is_none());
+}
+
+#[test]
+fn a_focus_request_for_a_disabled_control_is_ignored() {
+    let _serial = serial();
+    let mut driver = start(window(|| {
+        let handle = FocusHandle::new();
+        let target = handle.clone();
+        Column::new()
+            .child(TextInput::new().enabled(false).focus_handle(&handle))
+            .child(Button::new("focus").on_click(move || target.focus()))
+            .into()
+    }));
+    driver.perform(button_named(&driver, "focus"), NativeAction::Click);
+    driver.pump(SETTLE);
+    assert_eq!(driver.focused(), None);
+    assert_eq!(focus_events(&driver.take_events()), vec![]);
+    assert!(driver.take_error().is_none());
+}
+
+#[test]
+fn autofocus_focuses_at_startup_and_tells_the_app() {
+    let _serial = serial();
+    let mut driver = start(window(|| {
+        let focused = signal(false);
+        Column::new()
+            .child(TextInput::new())
+            .child(
+                TextInput::new()
+                    .autofocus()
+                    .on_focus(move |f| focused.set(f)),
+            )
+            .child(Text::dynamic(move || format!("focused {}", focused.get())))
+            .into()
+    }));
+    let second = nth(&driver, WidgetKind::TextInput, 1);
+    assert_eq!(driver.focused(), Some(second));
+    let label = nth(&driver, WidgetKind::Label, 0);
+    assert_eq!(
+        driver.snapshot(label).unwrap().text.as_deref(),
+        Some("focused true")
+    );
+    assert!(driver.take_error().is_none());
+}
+
+#[test]
+fn a_reply_that_moves_focus_decides_what_is_reported_next() {
+    let _serial = serial();
+    let mut driver = start(window(|| {
+        let handle = FocusHandle::new();
+        let target = handle.clone();
+        Column::new()
+            .child(TextInput::new().on_focus(move |f| {
+                if f {
+                    target.focus();
+                }
+            }))
+            .child(TextInput::new().focus_handle(&handle))
+            .into()
+    }));
+    let first = nth(&driver, WidgetKind::TextInput, 0);
+    let second = nth(&driver, WidgetKind::TextInput, 1);
+    driver.perform(first, NativeAction::Focus);
+    driver.pump(SETTLE);
+    assert_eq!(driver.focused(), Some(second));
+    assert_eq!(
+        focus_events(&driver.take_events()),
+        vec![(first, true), (first, false), (second, true)]
+    );
+    assert!(driver.take_error().is_none());
+}
+
+#[test]
+fn tab_from_the_window_itself_enters_the_first_control() {
+    let _serial = serial();
+    let mut driver = start(window(|| {
+        Column::new()
+            .child(TextInput::new())
+            .child(TextInput::new())
+            .into()
+    }));
+    let first = nth(&driver, WidgetKind::TextInput, 0);
+    assert_eq!(driver.focused(), None);
+    let top = {
+        let st = driver.session().shared.state.borrow();
+        st.windows[&1].hwnd
+    };
+    // SAFETY: posting to this thread's live window.
+    unsafe {
+        let _ = PostMessageW(
+            Some(top),
+            windows::Win32::UI::WindowsAndMessaging::WM_KEYDOWN,
+            WPARAM(VK_TAB.0 as usize),
+            LPARAM(1),
+        );
+    }
+    driver.pump(SETTLE);
+    assert_eq!(driver.focused(), Some(first));
+    assert_eq!(focus_events(&driver.take_events()), vec![(first, true)]);
+}
+
+// ---- tooltips --------------------------------------------------------------
+
+#[test]
+fn tooltip_text_reads_back_and_follows_the_prop() {
+    let _serial = serial();
+    let mut driver = start(window(|| {
+        let tip = signal("Saves the file".to_string());
+        Column::new()
+            .child(Button::new("Save").tooltip(move || tip.get()))
+            .child(Button::new("next").on_click(move || {
+                tip.update(|t| {
+                    *t = if t.starts_with("Saves") {
+                        "Writes to disk".into()
+                    } else {
+                        String::new()
+                    }
+                })
+            }))
+            .into()
+    }));
+    let save = button_named(&driver, "Save");
+    let next = button_named(&driver, "next");
+    assert_eq!(driver.tooltip(save).as_deref(), Some("Saves the file"));
+    assert_eq!(driver.tooltip(next), None);
+    driver.perform(next, NativeAction::Click);
+    driver.pump(SETTLE);
+    assert_eq!(driver.tooltip(save).as_deref(), Some("Writes to disk"));
+    driver.perform(next, NativeAction::Click);
+    driver.pump(SETTLE);
+    assert_eq!(driver.tooltip(save), None, "an empty tooltip was kept");
+    assert!(driver.take_error().is_none());
+}
+
+// ---- keyboard dispatch -----------------------------------------------------
+
+fn keyboard_form() -> App {
+    window(|| {
+        let log = signal(Vec::<String>::new());
+        let push = move |s: &'static str| move || log.update(|l| l.push(s.to_string()));
+        Column::new()
+            .child(TextInput::new().on_submit(push("submit")))
+            .child(
+                Button::new("OK")
+                    .role(ButtonRole::Default)
+                    .on_click(push("ok")),
+            )
+            .child(
+                Button::new("Cancel")
+                    .role(ButtonRole::Cancel)
+                    .on_click(push("cancel")),
+            )
+            .child(
+                Button::new("Save")
+                    .shortcut(Shortcut::new(Key::Character('s'), Modifiers::CONTROL))
+                    .on_click(push("save")),
+            )
+            .child(Button::new("Other").on_click(push("other")))
+            .child(Text::dynamic(move || log.get().join(",")))
+            .into()
+    })
+}
+
+fn log_text(driver: &Win32TestDriver) -> String {
+    let label = nth(driver, WidgetKind::Label, 0);
+    driver.snapshot(label).unwrap().text.unwrap_or_default()
+}
+
+#[test]
+fn return_submits_a_text_input_then_clicks_the_default_button() {
+    let _serial = serial();
+    let mut driver = start(keyboard_form());
+    let input = nth(&driver, WidgetKind::TextInput, 0);
+    driver.perform(input, NativeAction::Focus);
+    driver.press_key(input, VK_RETURN.0);
+    driver.pump(SETTLE);
+    assert_eq!(log_text(&driver), "submit,ok");
+    let ok = button_named(&driver, "OK");
+    let events = driver.take_events();
+    let submitted = events
+        .iter()
+        .position(|e| *e == Event::Submitted { id: input });
+    let clicked = events.iter().position(|e| *e == Event::Clicked { id: ok });
+    assert!(
+        submitted.is_some() && clicked.is_some() && submitted < clicked,
+        "{events:?}"
+    );
+    assert!(driver.take_error().is_none());
+}
+
+#[test]
+fn escape_clicks_the_cancel_button() {
+    let _serial = serial();
+    let mut driver = start(keyboard_form());
+    let input = nth(&driver, WidgetKind::TextInput, 0);
+    driver.perform(input, NativeAction::Focus);
+    driver.press_key(input, VK_ESCAPE.0);
+    driver.pump(SETTLE);
+    assert_eq!(log_text(&driver), "cancel");
+}
+
+#[test]
+fn return_on_a_focused_push_button_clicks_the_default_button_not_it() {
+    let _serial = serial();
+    let mut driver = start(keyboard_form());
+    let other = button_named(&driver, "Other");
+    driver.perform(other, NativeAction::Focus);
+    driver.press_key(other, VK_RETURN.0);
+    driver.pump(SETTLE);
+    assert_eq!(log_text(&driver), "ok");
+}
+
+#[test]
+fn a_key_equivalent_clicks_its_button() {
+    let _serial = serial();
+    let mut driver = start(keyboard_form());
+    let other = button_named(&driver, "Other");
+    driver.perform(other, NativeAction::Focus);
+    // Control held in this thread's key state, as the keyboard would
+    // leave it while S goes down.
+    let mut keys = [0u8; 256];
+    // SAFETY: the buffer is the documented 256 bytes.
+    unsafe {
+        GetKeyboardState(&mut keys).expect("GetKeyboardState");
+        let saved = keys;
+        keys[VK_CONTROL.0 as usize] = 0x80;
+        SetKeyboardState(&keys).expect("SetKeyboardState");
+        driver.press_key(other, u16::from(b'S'));
+        driver.pump(SETTLE);
+        let _ = SetKeyboardState(&saved);
+    }
+    assert_eq!(log_text(&driver), "save");
+}
+
+// ---- truncation ------------------------------------------------------------
+
+#[test]
+fn truncating_labels_get_the_static_ellipsis_styles() {
+    let _serial = serial();
+    let driver = start(window(|| {
+        Column::new()
+            .width(120.0)
+            .child(Text::new("A label far too long to fit in its box").truncation(Truncation::End))
+            .child(
+                Text::new("C:\\a\\rather\\long\\path\\to\\a\\file.txt")
+                    .truncation(Truncation::Middle),
+            )
+            .child(Text::new("Not truncated"))
+            .into()
+    }));
+    let style = |n: usize| {
+        let hwnd = driver.hwnd(nth(&driver, WidgetKind::Label, n)).unwrap();
+        // SAFETY: plain query.
+        (unsafe { GetWindowLongW(hwnd, GWL_STYLE) }) as u32
+    };
+    assert_ne!(style(0) & SS_ENDELLIPSIS.0, 0);
+    assert_ne!(style(1) & SS_PATHELLIPSIS.0, 0);
+    assert_eq!(style(2) & (SS_ENDELLIPSIS.0 | SS_PATHELLIPSIS.0), 0);
+}
+
+// ---- WindowScaleChanged ----------------------------------------------------
+
+#[test]
+fn a_dpi_change_reports_the_new_window_scale() {
+    let _serial = serial();
+    let mut driver = start(window(|| Column::new().child(Text::new("scale")).into()));
+    let top = {
+        let st = driver.session().shared.state.borrow();
+        st.windows[&1].hwnd
+    };
+    let rect: RECT = screen_rect(top);
+    // SAFETY: WM_DPICHANGED's lParam points at the suggested rectangle,
+    // which outlives the synchronous send (the system sends it too).
+    unsafe {
+        SendMessageW(
+            top,
+            WM_DPICHANGED,
+            Some(WPARAM(144 << 16 | 144)),
+            Some(LPARAM(&rect as *const RECT as isize)),
+        );
+    }
+    driver.pump(SETTLE);
+    let events = driver.take_events();
+    assert!(
+        events.contains(&Event::WindowScaleChanged {
+            window: WindowId(1),
+            scale: 1.5
+        }),
+        "no WindowScaleChanged in {events:?}"
+    );
+    assert!(driver.take_error().is_none());
+}
+
+// ---- IME composition -------------------------------------------------------
+
+#[test]
+fn a_text_write_during_composition_is_held_then_discarded_and_the_commit_stands() {
+    let _serial = serial();
+    let mut driver = start(window(|| {
+        let text = signal(String::new());
+        Column::new()
+            .child(TextInput::new().bind(text))
+            .child(Button::new("write").on_click(move || text.set("from the app".into())))
+            .into()
+    }));
+    let input = nth(&driver, WidgetKind::TextInput, 0);
+    let hwnd = driver.hwnd(input).unwrap();
+    driver.perform(input, NativeAction::Focus);
+    // SAFETY (posts below): posting to a live control of this thread.
+    unsafe {
+        let _ = PostMessageW(Some(hwnd), WM_IME_STARTCOMPOSITION, WPARAM(0), LPARAM(0));
+    }
+    driver.pump(SETTLE);
+    // The core does not know about the composition yet: its write reaches
+    // the backend, which must hold it.
+    driver.perform(button_named(&driver, "write"), NativeAction::Click);
+    driver.pump(SETTLE);
+    assert_eq!(
+        driver.snapshot(input).unwrap().text.as_deref(),
+        Some(""),
+        "a Text was applied while composing"
+    );
+    driver.take_events();
+    driver.perform(input, NativeAction::SetText("か".into()));
+    driver.pump(SETTLE);
+    assert!(
+        driver.take_events().contains(&Event::TextEdited(
+            TextEdit::new(input, "か").composing(true)
+        )),
+        "a provisional edit was not reported as composing"
+    );
+    unsafe {
+        let _ = PostMessageW(Some(hwnd), WM_IME_ENDCOMPOSITION, WPARAM(0), LPARAM(0));
+    }
+    driver.pump(SETTLE);
+    let events = driver.take_events();
+    assert!(
+        events.contains(&Event::TextEdited(
+            TextEdit::new(input, "か").discarded_text(true)
+        )),
+        "the end of the composition was not reported with the discard: {events:?}"
+    );
+    // A bound input keeps the committed text (the user's commit wins).
+    assert_eq!(driver.snapshot(input).unwrap().text.as_deref(), Some("か"));
+    assert!(driver.take_error().is_none());
+}
+
+#[test]
+fn a_text_write_outside_composition_applies_at_once() {
+    let _serial = serial();
+    let mut driver = start(window(|| {
+        let text = signal(String::new());
+        Column::new()
+            .child(TextInput::new().bind(text))
+            .child(Button::new("write").on_click(move || text.set("from the app".into())))
+            .into()
+    }));
+    let input = nth(&driver, WidgetKind::TextInput, 0);
+    driver.perform(button_named(&driver, "write"), NativeAction::Click);
+    driver.pump(SETTLE);
+    assert_eq!(
+        driver.snapshot(input).unwrap().text.as_deref(),
+        Some("from the app")
+    );
+}
+
+// ---- surfaces --------------------------------------------------------------
+
+#[test]
+fn a_clickable_surface_reports_clicks_hover_and_space() {
+    let _serial = serial();
+    let mut driver = start(window(|| {
+        let clicks = signal(0u32);
+        let hovered = signal(false);
+        Column::new()
+            .padding(20.0)
+            .child(
+                Surface::new()
+                    .padding(20.0)
+                    .on_click(move || clicks.update(|n| *n += 1))
+                    .on_hover(move |h| hovered.set(h))
+                    .child(Text::dynamic(move || {
+                        format!("clicks {} hovered {}", clicks.get(), hovered.get())
+                    })),
+            )
+            .into()
+    }));
+    let surface = nth(&driver, WidgetKind::Surface, 0);
+    driver.perform(surface, NativeAction::Click);
+    driver.pump(SETTLE);
+    assert!(driver
+        .take_events()
+        .contains(&Event::Clicked { id: surface }));
+
+    driver.perform(surface, NativeAction::Hover(true));
+    driver.pump(SETTLE);
+    assert!(driver.take_events().contains(&Event::HoverChanged {
+        id: surface,
+        hovered: true
+    }));
+    driver.perform(surface, NativeAction::Hover(false));
+    driver.pump(SETTLE);
+    assert!(driver.take_events().contains(&Event::HoverChanged {
+        id: surface,
+        hovered: false
+    }));
+
+    // A clickable surface is focusable: Space clicks it.
+    driver.perform(surface, NativeAction::Focus);
+    driver.pump(SETTLE);
+    driver.press_key(surface, VK_SPACE.0);
+    driver.pump(SETTLE);
+    let events = driver.take_events();
+    assert!(events.contains(&Event::KeyDown {
+        id: surface,
+        key: Key::Space,
+        modifiers: Modifiers::NONE
+    }));
+    assert!(
+        events.contains(&Event::Clicked { id: surface }),
+        "{events:?}"
+    );
+    let label = nth(&driver, WidgetKind::Label, 0);
+    assert_eq!(
+        driver.snapshot(label).unwrap().text.as_deref(),
+        Some("clicks 2 hovered false")
+    );
+    assert!(driver.take_error().is_none());
+}
+
+// ---- accessibility ---------------------------------------------------------
+
+#[test]
+fn accessibility_props_reach_ui_automation() {
+    let _serial = serial();
+    let mut driver = start(window(|| {
+        let shown = signal(true);
+        Column::new()
+            .child(
+                TextInput::new()
+                    .a11y_label("Email address")
+                    .a11y_help("Where we send receipts")
+                    .test_id("email"),
+            )
+            .child(Text::new("decoration").a11y_hidden(true))
+            .child(
+                Surface::new()
+                    .a11y_role(AccessibilityRole::Image)
+                    .a11y_label("Avatar")
+                    .child(Text::new("AB")),
+            )
+            .child(Switch::new().a11y_label("Dark mode"))
+            .child(Button::new("Toggle").on_click(move || shown.update(|s| *s = !*s)))
+            .child(Text::new("Sometimes").hidden(move || !shown.get()))
+            .into()
+    }));
+    let tree = driver.a11y_tree().expect("UI Automation dump");
+    println!("{tree}");
+    assert!(
+        tree.contains(
+            "text-field \"Email address\" id=\"email\" value=\"\" help=\"Where we send receipts\""
+        ),
+        "{tree}"
+    );
+    assert!(
+        !tree.contains("decoration"),
+        "an a11y-hidden label is exposed:\n{tree}"
+    );
+    assert!(tree.contains("image \"Avatar\""), "{tree}");
+    assert!(tree.contains("switch \"Dark mode\""), "{tree}");
+    assert!(tree.contains("text \"Sometimes\""), "{tree}");
+    driver.perform(button_named(&driver, "Toggle"), NativeAction::Click);
+    driver.pump(SETTLE);
+    let tree = driver.a11y_tree().expect("UI Automation dump");
+    assert!(
+        !tree.contains("Sometimes"),
+        "a hidden label is exposed:\n{tree}"
+    );
+}
+
+/// The gallery example (built on the `aluminium` facade, a dev-dependency),
+/// as its own accessibility snapshot test builds it.
+#[allow(dead_code, unused_imports)]
+#[path = "../../../../examples/gallery-rs/src/main.rs"]
+mod gallery;
+
+/// The one line of the gallery that a running clock changes.
+fn without_clock(tree: &str) -> String {
+    tree.lines()
+        .map(|line| match line.find("1-second clock: ") {
+            Some(i) => format!("{}1-second clock: N\"", &line[..i]),
+            None => line.to_string(),
+        })
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+#[test]
+fn the_gallery_ui_automation_tree_equals_the_headless_a11y_tree() {
+    let _serial = serial();
+    let app =
+        || App::new().window(Window::new("Aluminium Gallery", gallery::ui).size(760.0, 560.0));
+    let headless = HeadlessUi::new(app());
+    let mut driver = Win32TestDriver::new(app()).expect("start the backend");
+    driver.pump(SETTLE);
+    let native = driver.a11y_tree().expect("UI Automation dump");
+    println!("{native}");
+    assert_eq!(
+        without_clock(&native),
+        without_clock(&headless.a11y_tree()),
+        "the gallery's UI Automation tree differs from the headless one"
+    );
+    assert!(driver.take_error().is_none());
+}

@@ -10,6 +10,11 @@ rust-version.workspace = true
 [dependencies]
 aluminium-core = { workspace = true }
 
+[dev-dependencies]
+# The gallery example's source, compiled into the native tests for the
+# UI Automation comparison, imports the facade.
+aluminium = { workspace = true }
+
 [target.'cfg(target_os = "windows")'.dependencies]
 windows = { workspace = true, features = [
     "Win32_Foundation",

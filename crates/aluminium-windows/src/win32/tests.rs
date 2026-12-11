@@ -40,19 +40,19 @@ use windows::Win32::UI::WindowsAndMessaging::{
 
 /// Long enough for any posted message chain to settle; [`pump`] returns as
 /// soon as the queue is idle.
-const SETTLE: Duration = Duration::from_millis(500);
+pub(super) const SETTLE: Duration = Duration::from_millis(500);
 
-fn serial() -> MutexGuard<'static, ()> {
+pub(super) fn serial() -> MutexGuard<'static, ()> {
     static LOCK: Mutex<()> = Mutex::new(());
     // A failed test poisons the lock; the next one can still run.
     LOCK.lock().unwrap_or_else(|e| e.into_inner())
 }
 
-fn window(view: impl Fn() -> View + 'static) -> App {
+pub(super) fn window(view: impl Fn() -> View + 'static) -> App {
     App::new().window(Window::new("Aluminium native test", view).size(420.0, 360.0))
 }
 
-fn start(app: App) -> Win32TestDriver {
+pub(super) fn start(app: App) -> Win32TestDriver {
     let mut driver = Win32TestDriver::new(app).expect("start the Win32 backend");
     driver.pump(SETTLE);
     driver.take_events();
@@ -60,7 +60,7 @@ fn start(app: App) -> Win32TestDriver {
 }
 
 /// The `n`th (0-based, id order) widget of `kind`.
-fn nth(driver: &Win32TestDriver, kind: WidgetKind, n: usize) -> WidgetId {
+pub(super) fn nth(driver: &Win32TestDriver, kind: WidgetKind, n: usize) -> WidgetId {
     driver
         .widgets()
         .into_iter()
@@ -69,7 +69,7 @@ fn nth(driver: &Win32TestDriver, kind: WidgetKind, n: usize) -> WidgetId {
         .unwrap_or_else(|| panic!("no {kind:?} #{n}"))
 }
 
-fn screen_rect(hwnd: HWND) -> RECT {
+pub(super) fn screen_rect(hwnd: HWND) -> RECT {
     let mut rect = RECT::default();
     // SAFETY: rect is valid for writes.
     unsafe { GetWindowRect(hwnd, &mut rect) }.expect("GetWindowRect");
@@ -1751,14 +1751,13 @@ fn differences(id: WidgetId, native: &WidgetSnapshot, headless: &WidgetSnapshot)
 }
 
 /// The headless backend's view of a widget, in [`WidgetSnapshot`] terms
-/// (the fields the Win32 driver reports for that kind). `HeadlessUi` has no
-/// focus model, so the focused widget is the one the script focused last
-/// (`focused`).
-fn headless_snapshot(ui: &HeadlessUi, id: WidgetId, focused: WidgetId) -> WidgetSnapshot {
+/// (the fields the Win32 driver reports for that kind), focus from its
+/// focus model.
+fn headless_snapshot(ui: &HeadlessUi, id: WidgetId) -> WidgetSnapshot {
     let w = ui.widget(id);
     let mut s = WidgetSnapshot::new(w.kind, w.frame);
     s.enabled = w.enabled;
-    s.focused = id == focused;
+    s.focused = ui.focused() == Some(id);
     use WidgetKind as K;
     match w.kind {
         K::Label | K::Button | K::TextInput | K::SecureInput | K::TextArea => {
@@ -1814,6 +1813,7 @@ fn driver_snapshots_for_the_scripted_form_equal_headless() {
     driver.perform(email, NativeAction::SetText("ada@example.com".into()));
     headless.type_text(password, "hunter2");
     driver.perform(password, NativeAction::SetText("hunter2".into()));
+    headless.focus(password);
     headless.submit(password);
     driver.perform(password, NativeAction::Focus);
     driver.perform(password, NativeAction::Submit);
@@ -1833,6 +1833,7 @@ fn driver_snapshots_for_the_scripted_form_equal_headless() {
     headless.commit_number(number, 2.5);
     driver.perform(number, NativeAction::SetValue(2.5));
     driver.pump(SETTLE);
+    headless.focus(number);
     headless.spin(number, true);
     driver.perform(number, NativeAction::Focus);
     driver.perform(number, NativeAction::Step(true));
@@ -1844,9 +1845,9 @@ fn driver_snapshots_for_the_scripted_form_equal_headless() {
     );
     driver.pump(SETTLE);
     assert!(driver.take_error().is_none());
-    // The last widget the script focused; typing into the text area
-    // (EM_REPLACESEL) does not move focus.
-    let focused = number;
+    // Typing into the text area (EM_REPLACESEL) does not move focus, on
+    // either backend.
+    assert_eq!(headless.focused(), Some(number));
 
     let mut headless_ids: Vec<WidgetId> = headless.widgets.keys().copied().collect();
     headless_ids.sort();
@@ -1854,7 +1855,7 @@ fn driver_snapshots_for_the_scripted_form_equal_headless() {
     let mut mismatches = Vec::new();
     for id in headless_ids {
         let native = driver.snapshot(id).expect("native snapshot");
-        let expected = headless_snapshot(&headless, id, focused);
+        let expected = headless_snapshot(&headless, id);
         println!(
             "{id:?} {:?} native {:?} headless {:?}",
             native.kind, native.frame, expected.frame
@@ -1869,4 +1870,11 @@ fn driver_snapshots_for_the_scripted_form_equal_headless() {
     // Spot-check that the script ran (not just that both sides are idle).
     assert!(headless.has_text("submitted 1"));
     assert!(headless.has_text("clicks 1"));
+    // UI Automation sees the same tree, states and focus.
+    let native_tree = driver.a11y_tree().expect("UI Automation dump");
+    assert_eq!(
+        native_tree,
+        headless.a11y_tree(),
+        "the UI Automation tree differs from the headless accessibility tree"
+    );
 }

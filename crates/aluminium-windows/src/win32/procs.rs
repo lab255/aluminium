@@ -11,7 +11,7 @@ use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::rc::Rc;
 use std::sync::OnceLock;
 
-use aluminium_core::protocol::{Event, NativeParent, WidgetId, WidgetKind, WindowId};
+use aluminium_core::protocol::{Event, NativeParent, TextEdit, WidgetId, WidgetKind, WindowId};
 
 use super::core_shim::ScaleChange;
 use super::dispatch::{
@@ -734,7 +734,20 @@ pub(super) fn control_message(
                         // carries LF.
                         text = text.replace("\r\n", "\n");
                     }
-                    dispatch_event(shared, Event::TextChanged { id, text });
+                    // While the input method has marked text, the edit is
+                    // provisional (`subclass.rs` reports the end).
+                    let composing = shared
+                        .state
+                        .borrow()
+                        .widgets
+                        .get(&id.0)
+                        .is_some_and(|w| w.composing);
+                    let event = if composing {
+                        Event::TextEdited(TextEdit::new(id, text).composing(true))
+                    } else {
+                        Event::TextChanged { id, text }
+                    };
+                    dispatch_event(shared, event);
                 }
                 WidgetKind::Select if code == CBN_SELCHANGE => {
                     // Only real user picks land here: CB_SETCURSEL (all
