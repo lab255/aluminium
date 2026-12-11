@@ -181,6 +181,53 @@ struct Rejection {
     _reason: Persistent<Value<'static>>,
 }
 
+/// Unhandled rejections waiting for the end of a microtask drain, in the
+/// order they were recorded.
+///
+/// `Promise.reject(e).catch(f)` records and un-records synchronously, so a
+/// loop of them can leave thousands pending at once; un-recording must not
+/// rescan or shift the whole set. Handled entries become tombstones (found
+/// through `index`) and are compacted away by [`PendingRejections::take`].
+#[derive(Default)]
+struct PendingRejections {
+    slots: Vec<Option<Rejection>>,
+    /// Slot of each live entry, by promise identity.
+    index: HashMap<usize, usize>,
+}
+
+impl PendingRejections {
+    fn push(&mut self, rejection: Rejection) {
+        self.index.insert(rejection.promise, self.slots.len());
+        self.slots.push(Some(rejection));
+    }
+
+    /// Un-record the rejection of `promise`, if it is pending.
+    fn remove(&mut self, promise: usize) -> Option<Rejection> {
+        let slot = self.index.remove(&promise)?;
+        self.slots[slot].take()
+    }
+
+    /// Un-record every pending rejection `matches` accepts. Linear; only
+    /// used once, when the entry module fails.
+    fn remove_where(&mut self, mut matches: impl FnMut(&Rejection) -> bool) -> Vec<Rejection> {
+        let mut removed = Vec::new();
+        for slot in &mut self.slots {
+            if slot.as_ref().is_some_and(&mut matches) {
+                let rejection = slot.take().expect("checked above");
+                self.index.remove(&rejection.promise);
+                removed.push(rejection);
+            }
+        }
+        removed
+    }
+
+    /// Take every live entry, in recording order, leaving the set empty.
+    fn take(&mut self) -> Vec<Rejection> {
+        self.index.clear();
+        self.slots.drain(..).flatten().collect()
+    }
+}
+
 /// A JavaScript timer as the host tracks it.
 enum TimerSlot {
     /// Created during module evaluation, before a UI core exists; started
@@ -226,7 +273,7 @@ pub(crate) struct Engine {
     /// (the tracker fires unhandled-then-handled for e.g.
     /// `Promise.reject(e).catch(f)`), so survivors are only reported after
     /// a microtask drain leaves the job queue empty.
-    rejections: Rc<RefCell<Vec<Rejection>>>,
+    rejections: Rc<RefCell<PendingRejections>>,
     /// Every uncaught error, for the caller's exit status.
     errors: ErrorLog,
     /// Root scope that owns every timer, so a timer's lifetime follows
@@ -262,7 +309,7 @@ impl Engine {
         // the derived promise — so the only way to see them is the host
         // rejection tracker. Record them here; `with_js` reports whatever
         // survives each microtask drain.
-        let rejections: Rc<RefCell<Vec<Rejection>>> = Rc::new(RefCell::new(Vec::new()));
+        let rejections: Rc<RefCell<PendingRejections>> = Rc::default();
         let tracked = rejections.clone();
         runtime.set_host_promise_rejection_tracker(Some(Box::new(
             move |ctx: Ctx<'_>, promise: Value<'_>, reason: Value<'_>, is_handled: bool| {
@@ -270,12 +317,7 @@ impl Engine {
                 if is_handled {
                     // Every pending entry retains its promise, so an entry
                     // with this address *is* this promise.
-                    let removed: Vec<Rejection> = {
-                        let mut pending = tracked.borrow_mut();
-                        let (gone, kept) = pending.drain(..).partition(|r| r.promise == key);
-                        *pending = kept;
-                        gone
-                    };
+                    let removed = tracked.borrow_mut().remove(key);
                     // Release the retained handles outside the borrow.
                     drop(removed);
                 } else {
@@ -424,15 +466,13 @@ impl Engine {
                 let thrown = ctx.catch();
                 let text = thrown_text(&thrown);
                 let identity = thrown.is_object().then(|| value_identity(&thrown));
-                let removed: Vec<Rejection> = {
-                    let mut pending = self.rejections.borrow_mut();
-                    let (gone, kept) = pending.drain(..).partition(|r| match identity {
+                let removed = self
+                    .rejections
+                    .borrow_mut()
+                    .remove_where(|r| match identity {
                         Some(id) => r.reason == Some(id),
                         None => r.text == text,
                     });
-                    *pending = kept;
-                    gone
-                };
                 drop(removed);
                 AluError::Script(text)
             })
@@ -444,7 +484,7 @@ impl Engine {
     /// a later job (or synchronously: the tracker fires unhandled-then-
     /// handled for `Promise.reject(e).catch(f)`).
     fn report_unhandled_rejections(&self) {
-        let survived: Vec<Rejection> = self.rejections.borrow_mut().drain(..).collect();
+        let survived = self.rejections.borrow_mut().take();
         for rejection in survived {
             self.report(
                 "uncaught error in promise (async handler?)",

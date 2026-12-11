@@ -1566,3 +1566,50 @@ run({ title: 'Async root' }, (async () => {
         messages[0]
     );
 }
+
+#[test]
+fn catching_many_pending_rejections_stays_roughly_linear() {
+    // Every `Promise.reject` is recorded as unhandled and every `.catch`
+    // then un-records it, both synchronously. With all of them pending at
+    // once, un-recording must not rescan the whole pending set.
+    let (script, _) = load(
+        "manyrejections",
+        r#"
+import { Column, Button, run } from 'aluminium';
+
+function burst(n: number) {
+  const promises: Promise<never>[] = [];
+  for (let i = 0; i < n; i++) promises.push(Promise.reject(new Error(`r${i}`)));
+  for (const p of promises) p.catch(() => {});
+}
+
+run({ title: 'Rejections' }, () =>
+  Column(
+    Button('small').onClick(() => burst(1000)),
+    Button('large').onClick(() => burst(4000)),
+  ),
+);
+"#,
+    );
+    let mut ui = HeadlessUi::new(script.app);
+    let mut best = |label: &str| {
+        (0..3)
+            .map(|_| {
+                let start = std::time::Instant::now();
+                ui.click(label);
+                start.elapsed()
+            })
+            .min()
+            .expect("three runs")
+    };
+    let small = best("small");
+    let large = best("large");
+    if std::env::var_os("ALU_TIMINGS").is_some() {
+        eprintln!("1k: {small:?}, 4k: {large:?}");
+    }
+    // 4x the work; a linear implementation lands near 4x. The bound is
+    // generous for noisy CI machines, with a floor for very fast ones.
+    let bound = (small * 9).max(std::time::Duration::from_millis(40));
+    assert!(large < bound, "1k: {small:?}, 4k: {large:?}");
+    assert!(script.errors.is_empty(), "{:?}", script.errors.messages());
+}
