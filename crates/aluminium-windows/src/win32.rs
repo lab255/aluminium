@@ -27,8 +27,8 @@ use std::ffi::c_void;
 use std::rc::Rc;
 
 use aluminium_core::protocol::{
-    Event, ImageFit, Mutation, NativeParent, Prop, Rect, Rgba, Size, TextAlign, TextMeasurer,
-    TextStyle, WidgetId, WidgetKind, WindowId,
+    ColorValue, Event, ImageFit, Mutation, NativeParent, Prop, Rect, Rgba, Size, TextAlign,
+    TextMeasurer, TextStyle, WidgetId, WidgetKind, WindowId,
 };
 use aluminium_core::style::DEFAULT_FONT_SIZE;
 use aluminium_core::{AluError, UiCore};
@@ -185,6 +185,22 @@ fn to_px(v: f32, dpi: u32) -> i32 {
 /// Device pixels at `dpi` -> logical points.
 fn to_pt(px: i32, dpi: u32) -> f32 {
     px as f32 * 96.0 / dpi.max(1) as f32
+}
+
+/// Resolve a protocol colour to sRGB.
+///
+/// PLACEHOLDER (WS-5): `ColorValue::System` goes through the core's static
+/// light-appearance table. Replace it with `GetSysColor` and the dark-mode
+/// aware equivalents.
+fn resolve_color(color: ColorValue) -> Rgba {
+    match color {
+        ColorValue::Rgba(rgba) => rgba,
+        ColorValue::System(system) => system.placeholder_rgba(),
+        other => {
+            aluminium_core::unhandled!("win32", "ColorValue", &other);
+            other.placeholder_rgba()
+        }
+    }
 }
 
 fn colorref(c: Rgba) -> COLORREF {
@@ -1470,7 +1486,7 @@ fn apply_prop(shared: &Rc<Shared>, id: WidgetId, prop: Prop) {
         Prop::TextColor(color) => {
             if kind == K::Label {
                 if let Some(w) = shared.state.borrow_mut().widgets.get_mut(&id.0) {
-                    w.color = color;
+                    w.color = color.map(resolve_color);
                 }
                 // The color takes effect in WM_CTLCOLORSTATIC; repaint now.
                 // SAFETY: hwnd is live.
@@ -1631,7 +1647,7 @@ fn apply_prop(shared: &Rc<Shared>, id: WidgetId, prop: Prop) {
         Prop::Background(color) => {
             if let Some(w) = shared.state.borrow_mut().widgets.get_mut(&id.0) {
                 if w.kind == K::Surface {
-                    w.background = Some(color);
+                    w.background = Some(resolve_color(color));
                     unsafe {
                         let _ = InvalidateRect(Some(w.hwnd), None, true);
                     }
@@ -1641,7 +1657,7 @@ fn apply_prop(shared: &Rc<Shared>, id: WidgetId, prop: Prop) {
         Prop::BorderColor(color) => {
             if let Some(w) = shared.state.borrow_mut().widgets.get_mut(&id.0) {
                 if w.kind == K::Surface {
-                    w.border_color = Some(color);
+                    w.border_color = Some(resolve_color(color));
                     unsafe {
                         let _ = InvalidateRect(Some(w.hwnd), None, true);
                     }

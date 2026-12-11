@@ -25,7 +25,7 @@ pub trait Backend {
 /// needs a wildcard arm. That arm calls this macro: in debug builds it prints
 /// one line to stderr the first time each `(backend, category, variant)` is
 /// seen; in release builds it does nothing. Unsupported features must also be
-/// declared through `Capabilities` so apps
+/// declared through [`Capabilities`](crate::protocol::Capabilities) so apps
 /// and tests can see them.
 ///
 /// ```ignore
@@ -47,6 +47,19 @@ macro_rules! unhandled {
 /// debug-build check uses the calling crate's profile.
 #[doc(hidden)]
 pub fn log_unhandled_once(backend: &str, category: &str, value: &dyn std::fmt::Debug) {
+    if let Some(message) = first_unhandled_report(backend, category, value) {
+        eprintln!("{message}");
+    }
+}
+
+/// The report line for the first sighting of a `(backend, category,
+/// variant)`; `None` once it has been reported. The variant is the leading
+/// identifier of the value's `Debug` output, so payloads don't matter.
+fn first_unhandled_report(
+    backend: &str,
+    category: &str,
+    value: &dyn std::fmt::Debug,
+) -> Option<String> {
     use std::collections::HashSet;
     use std::sync::{Mutex, OnceLock};
     static SEEN: OnceLock<Mutex<HashSet<String>>> = OnceLock::new();
@@ -61,9 +74,27 @@ pub fn log_unhandled_once(backend: &str, category: &str, value: &dyn std::fmt::D
         .get_or_init(|| Mutex::new(HashSet::new()))
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner());
-    if seen.insert(key) {
-        eprintln!(
-            "aluminium {backend}: unhandled {category} `{variant}` ignored (reported once per variant)"
+    seen.insert(key).then(|| {
+        format!("aluminium {backend}: unhandled {category} `{variant}` ignored (reported once per variant)")
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::first_unhandled_report;
+    use crate::protocol::{Prop, WidgetId};
+
+    #[test]
+    fn unhandled_reports_each_variant_once_regardless_of_payload() {
+        let first = first_unhandled_report("probe", "Prop", &Prop::Text("a".into()));
+        assert!(first.is_some_and(|m| m.contains("unhandled Prop `Text`")));
+        assert_eq!(
+            first_unhandled_report("probe", "Prop", &Prop::Text("b".into())),
+            None
         );
+        // A different variant, category or backend is reported separately.
+        assert!(first_unhandled_report("probe", "Prop", &Prop::Enabled(true)).is_some());
+        assert!(first_unhandled_report("probe", "WidgetId", &WidgetId(1)).is_some());
+        assert!(first_unhandled_report("other", "Prop", &Prop::Text("a".into())).is_some());
     }
 }

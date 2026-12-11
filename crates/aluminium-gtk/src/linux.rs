@@ -40,8 +40,8 @@
 //!   unique class.
 
 use aluminium_core::protocol::{
-    Event, ImageFit, Mutation, NativeParent, Prop, Rgba, Size, TextAlign, TextMeasurer, TextStyle,
-    WidgetId, WidgetKind, WindowId,
+    ColorValue, Event, ImageFit, Mutation, NativeParent, Prop, Rgba, Size, TextAlign, TextMeasurer,
+    TextStyle, WidgetId, WidgetKind, WindowId,
 };
 use aluminium_core::{AluError, UiCore};
 use gtk4::gio;
@@ -917,6 +917,22 @@ fn create_widget(
     shared.state.borrow_mut().widgets.insert(id, entry);
 }
 
+/// Resolve a protocol colour to sRGB.
+///
+/// PLACEHOLDER (WS-6): `ColorValue::System` goes through the core's static
+/// light-appearance table. Replace it with the theme's named colours so
+/// system colours follow the GTK theme and dark mode.
+fn resolve_color(color: ColorValue) -> Rgba {
+    match color {
+        ColorValue::Rgba(rgba) => rgba,
+        ColorValue::System(system) => system.placeholder_rgba(),
+        other => {
+            aluminium_core::unhandled!("gtk", "ColorValue", &other);
+            other.placeholder_rgba()
+        }
+    }
+}
+
 /// Apply one prop to one widget. Props that don't apply to the widget's kind
 /// are ignored, as the contract requires. Called only while `suppress` is
 /// set, so GTK's programmatic-change signals never reach the core.
@@ -1056,7 +1072,7 @@ fn apply_prop(shared: &Rc<Shared>, id: WidgetId, entry: &mut WidgetEntry, prop: 
             // Contract: TextColor applies to labels only; `None` restores
             // the theme default (font_attrs simply omits the attribute).
             if matches!(entry.native, Native::Label(_)) {
-                entry.font.color = color;
+                entry.font.color = color.map(resolve_color);
                 refresh_font(entry);
             }
         }
@@ -1208,13 +1224,13 @@ fn apply_prop(shared: &Rc<Shared>, id: WidgetId, entry: &mut WidgetEntry, prop: 
         }
         Prop::Background(value) => {
             if let Native::Surface { background, .. } = &mut entry.native {
-                *background = Some(value);
+                *background = Some(resolve_color(value));
                 refresh_surface(&entry.native);
             }
         }
         Prop::BorderColor(value) => {
             if let Native::Surface { border, .. } = &mut entry.native {
-                *border = Some(value);
+                *border = Some(resolve_color(value));
                 refresh_surface(&entry.native);
             }
         }

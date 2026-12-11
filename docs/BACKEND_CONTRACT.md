@@ -129,12 +129,12 @@ debug; ignore in release).
 | `Enabled`       | Button, TextInput, Checkbox, Slider, TextArea, Select, Switch, RadioGroup, NumberInput | |
 | `FontSize`      | Label, Button, Checkbox, TextInput, TextArea, RadioGroup, NumberInput | Logical points. Use the platform's default UI font at that size. |
 | `Bold`          | Label                               | |
-| `TextColor`     | Label                               | `None` restores the platform default (important for dark mode). |
+| `TextColor`     | Label                               | `None` restores the platform default (important for dark mode). A [colour value](#colours). |
 | `Wrap`          | Label                               | Multi-line word wrap within the frame. |
 | `Align`         | Label                               | Horizontal alignment within the frame. |
 | `Source`        | Image                               | File path; see the image rule below. |
 | `Symbol`        | Image                               | SF Symbol name on Apple platforms; unsupported backends render empty. |
-| `ImageTint`     | Image                               | Caller color for a symbol; ignored for path images and currently a no-op outside AppKit. |
+| `ImageTint`     | Image                               | Caller [colour](#colours) for a symbol; ignored for path images and currently a no-op outside AppKit. |
 | `Fit`           | Image                               | See the image rule below. |
 | `Indeterminate` | ProgressBar                         | See the indeterminate rule below. |
 | `Items`         | Select, RadioGroup                  | Must not fire `SelectionChanged`; see the select rules below. |
@@ -215,6 +215,24 @@ If the platform fires its change notification on programmatic sets (GTK
 does, Win32 EN_CHANGE does), the backend must guard against it (e.g. a
 `suppress_events` flag during batch application).
 
+## Colours
+
+`TextColor`, `Background`, `BorderColor`, `ImageTint` and
+`WindowBackground::Solid` carry a `ColorValue`:
+
+* `ColorValue::Rgba` is a concrete 8-bit sRGB colour with alpha. Apply it
+  as is.
+* `ColorValue::System(SystemColor)` names a platform colour (label,
+  secondary label, accent, window background, separator, ...). The backend
+  resolves it, ideally to the platform's own dynamic colour so it follows
+  light/dark appearance, accent colour and increased contrast without the
+  core re-sending anything.
+
+A backend that does not map system colours yet resolves them through
+`SystemColor::placeholder_rgba`, a static light-appearance table, and must
+leave `Capabilities::system_colors` false. The headless backend does the
+same, so its `FakeWidget` colour fields always hold concrete `Rgba` values.
+
 ## Events
 
 * `Clicked` — button activated (mouse or keyboard).
@@ -278,6 +296,29 @@ during layout, so backends must NOT shrink content frames themselves.
 
 Everything — `init`, `handle_event`, mutation application, measurement — on
 the main thread. Backends must not touch `UiCore` from other threads.
+
+## Protocol evolution and capabilities
+
+Every protocol enum and struct (`WidgetKind`, `Prop`, `Mutation`, `Event`,
+`NativeParent`, `ColorValue`, `Capabilities`, ...) is `#[non_exhaustive]`.
+New variants and fields can be added without breaking backends, so every
+backend `match` on a protocol enum needs a wildcard arm. That arm calls
+`aluminium_core::unhandled!(backend, category, &value)`, which prints one
+line per variant in debug builds and nothing in release, and otherwise
+leaves the native tree as it is:
+
+* An unknown `Mutation` or `Prop` is ignored.
+* An unknown `WidgetKind` still gets a native placeholder (an empty view),
+  so the `SetFrame`, `SetProp` and `Destroy` that follow for its id stay
+  valid.
+* An unknown `NativeParent` leaves the widget detached where the platform
+  allows it.
+
+Silently ignoring something is not the same as supporting it. A backend
+declares what it supports with `UiCore::set_capabilities(Capabilities)`
+before `init`; apps and tests read it back with `UiCore::capabilities()`.
+Every capability defaults to `false`, so a backend that declares nothing
+claims nothing.
 
 ## Testing backends
 

@@ -56,17 +56,17 @@ impl Surface {
         }
     }
     pub fn background(mut self, v: Rgba) -> Self {
-        self.el.props.push(Prop::Background(v));
+        self.el.props.push(Prop::Background(v.into()));
         self
     }
     pub fn background_dynamic(mut self, f: impl Fn() -> Rgba + 'static) -> Self {
         self.el
             .dyn_props
-            .push(Rc::new(move || Prop::Background(f())));
+            .push(Rc::new(move || Prop::Background(f().into())));
         self
     }
     pub fn border_color(mut self, v: Rgba) -> Self {
-        self.el.props.push(Prop::BorderColor(v));
+        self.el.props.push(Prop::BorderColor(v.into()));
         self
     }
     pub fn border_width(mut self, v: f32) -> Self {

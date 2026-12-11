@@ -49,13 +49,13 @@ impl Text {
     }
     pub fn color(mut self, color: Rgba) -> Self {
         self.el.style.text_color = Some(color);
-        self.el.props.push(Prop::TextColor(Some(color)));
+        self.el.props.push(Prop::TextColor(Some(color.into())));
         self
     }
     pub fn dynamic_color(mut self, f: impl Fn() -> Rgba + 'static) -> Self {
         self.el
             .dyn_props
-            .push(Rc::new(move || Prop::TextColor(Some(f()))));
+            .push(Rc::new(move || Prop::TextColor(Some(f().into()))));
         self
     }
     pub fn dynamic_font_size(mut self, f: impl Fn() -> f32 + 'static) -> Self {

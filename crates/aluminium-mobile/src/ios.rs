@@ -101,8 +101,8 @@ use std::ptr::NonNull;
 use std::rc::{Rc, Weak};
 
 use aluminium_core::{
-    AluError, App, Backend, Event, ImageFit, Mutation, NativeParent, Prop, Rect, Size, TextAlign,
-    TextMeasurer, TextStyle, UiCore, WidgetId, WidgetKind, WindowId,
+    AluError, App, Backend, ColorValue, Event, ImageFit, Mutation, NativeParent, Prop, Rect, Rgba,
+    Size, TextAlign, TextMeasurer, TextStyle, UiCore, WidgetId, WidgetKind, WindowId,
 };
 use block2::RcBlock;
 use objc2::rc::{Allocated, Retained};
@@ -1104,7 +1104,7 @@ impl Shared {
             NativeWidget::Label(label) => match prop {
                 Prop::Text(text) => label.setText(Some(&NSString::from_str(&text))),
                 Prop::TextColor(color) => {
-                    let ui_color = match color {
+                    let ui_color = match color.map(resolve_color) {
                         Some(c) => UIColor::colorWithRed_green_blue_alpha(
                             c.r as CGFloat / 255.0,
                             c.g as CGFloat / 255.0,
@@ -2049,5 +2049,21 @@ pub fn launch(app: App) -> ! {
         // success.
         Ok(()) => unreachable!("UIApplicationMain returned"),
         Err(err) => panic!("aluminium-mobile failed to launch: {err}"),
+    }
+}
+
+/// Resolve a protocol colour to sRGB.
+///
+/// PLACEHOLDER: `ColorValue::System` goes through the core's static
+/// light-appearance table. A real mapping would use the dynamic `UIColor`s
+/// (`labelColor`, `tintColor`, ...).
+fn resolve_color(color: ColorValue) -> Rgba {
+    match color {
+        ColorValue::Rgba(rgba) => rgba,
+        ColorValue::System(system) => system.placeholder_rgba(),
+        other => {
+            aluminium_core::unhandled!("uikit", "ColorValue", &other);
+            other.placeholder_rgba()
+        }
     }
 }

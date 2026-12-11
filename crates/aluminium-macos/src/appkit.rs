@@ -15,8 +15,8 @@ use std::path::PathBuf;
 use std::rc::{Rc, Weak};
 
 use aluminium_core::protocol::{
-    Event, FileDialogKind, FileDialogOptions, ImageFit, Mutation, NativeParent, Prop, Rect, Rgba,
-    TextAlign, WidgetId, WidgetKind, WindowId,
+    ColorValue, Event, FileDialogKind, FileDialogOptions, ImageFit, Mutation, NativeParent, Prop,
+    Rect, Rgba, TextAlign, WidgetId, WidgetKind, WindowId,
 };
 use aluminium_core::style::DEFAULT_FONT_SIZE;
 use aluminium_core::{AluError, Backend, UiCore};
@@ -652,6 +652,7 @@ impl Shared {
         match background {
             aluminium_core::WindowBackground::Default => {}
             aluminium_core::WindowBackground::Solid(color) => {
+                let color = resolve_color(color);
                 window.setOpaque(color.a == 255);
                 window.setBackgroundColor(Some(&ns_color(color)));
             }
@@ -1577,7 +1578,7 @@ fn apply_prop(entry: &mut WidgetEntry, prop: Prop) {
         }
         Prop::TextColor(color) => {
             if let NativeWidget::Label(field) = &entry.widget {
-                match color {
+                match color.map(resolve_color) {
                     Some(Rgba { r, g, b, a }) => {
                         field.setTextColor(Some(&NSColor::colorWithSRGBRed_green_blue_alpha(
                             f64::from(r) / 255.0,
@@ -1635,7 +1636,7 @@ fn apply_prop(entry: &mut WidgetEntry, prop: Prop) {
         }
         Prop::ImageTint(color) => {
             if let NativeWidget::Image { view, symbol, tint } = &mut entry.widget {
-                *tint = Some(color);
+                *tint = Some(resolve_color(color));
                 update_symbol_image(view, symbol.as_deref(), *tint);
             }
         }
@@ -1784,14 +1785,14 @@ fn apply_prop(entry: &mut WidgetEntry, prop: Prop) {
         }
         Prop::Background(color) => {
             if let NativeWidget::Surface { background, .. } = &mut entry.widget {
-                *background = Some(color);
+                *background = Some(resolve_color(color));
                 update_surface_background(&mut entry.widget);
             }
         }
         Prop::BorderColor(color) => {
             if let NativeWidget::Surface { view, .. } = &entry.widget {
                 if let Some(layer) = backing_layer(view) {
-                    let color = ns_color(color);
+                    let color = ns_color(resolve_color(color));
                     let cg = color.CGColor();
                     let _: () = unsafe { msg_send![&*layer, setBorderColor: &*cg] };
                 }
@@ -1953,6 +1954,23 @@ fn make_material_view(
     });
     effect.setState(NSVisualEffectState::FollowsWindowActiveState);
     effect.into_super()
+}
+
+/// Resolve a protocol colour to sRGB.
+///
+/// PLACEHOLDER (WS-4): `ColorValue::System` goes through the core's static
+/// light-appearance table. Replace it with the dynamic `NSColor`s
+/// (`labelColor`, `controlAccentColor`, ...) so system colours follow
+/// appearance, accent and contrast changes.
+fn resolve_color(color: ColorValue) -> Rgba {
+    match color {
+        ColorValue::Rgba(rgba) => rgba,
+        ColorValue::System(system) => system.placeholder_rgba(),
+        other => {
+            aluminium_core::unhandled!("appkit", "ColorValue", &other);
+            other.placeholder_rgba()
+        }
+    }
 }
 
 fn ns_color(Rgba { r, g, b, a }: Rgba) -> Retained<NSColor> {

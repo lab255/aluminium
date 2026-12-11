@@ -19,8 +19,8 @@
 use crate::app::App;
 use crate::layout::{self, MeasureCtx};
 use crate::protocol::{
-    Appearance, HeuristicMeasurer, Mutation, NativeParent, Prop, Rect, Size, TextMeasurer,
-    WidgetId, WindowId,
+    Appearance, Capabilities, HeuristicMeasurer, Mutation, NativeParent, Prop, Rect, Size,
+    TextMeasurer, WidgetId, WindowId,
 };
 use crate::reactive::{create_scope, run_in_scope, Scope, Signal};
 use crate::style::Style;
@@ -107,6 +107,7 @@ struct CoreInner {
     frames: HashMap<WidgetId, Rect>,
     scroll_content: HashMap<WidgetId, Size>,
     quitting: bool,
+    capabilities: Capabilities,
 }
 
 struct PendingFileDialog {
@@ -158,6 +159,7 @@ impl UiCore {
                 frames: HashMap::new(),
                 scroll_content: HashMap::new(),
                 quitting: false,
+                capabilities: Capabilities::default(),
             })),
             app: Rc::new(app),
         }
@@ -166,6 +168,18 @@ impl UiCore {
     /// Install the backend's text measurer. Call before [`UiCore::init`].
     pub fn set_measurer(&self, measurer: impl TextMeasurer + 'static) {
         self.inner.borrow_mut().measurer = Rc::new(measurer);
+    }
+
+    /// Declare what the backend supports. Call before [`UiCore::init`].
+    /// Until a backend calls this, every capability reads as unsupported.
+    pub fn set_capabilities(&self, capabilities: Capabilities) {
+        self.inner.borrow_mut().capabilities = capabilities;
+    }
+
+    /// The capabilities the backend declared with
+    /// [`UiCore::set_capabilities`].
+    pub fn capabilities(&self) -> Capabilities {
+        self.inner.borrow().capabilities
     }
 
     /// Build all windows and their initial widget trees. Returns the initial

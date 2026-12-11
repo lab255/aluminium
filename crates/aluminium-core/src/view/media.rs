@@ -36,7 +36,7 @@ impl Image {
 
     /// Tint an SF Symbol. Path-backed images ignore this property.
     pub fn tint(mut self, color: Rgba) -> Self {
-        self.el.props.push(Prop::ImageTint(color));
+        self.el.props.push(Prop::ImageTint(color.into()));
         self
     }
 

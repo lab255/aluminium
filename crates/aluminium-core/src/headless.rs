@@ -588,7 +588,9 @@ fn apply_prop(w: &mut FakeWidget, prop: Prop) {
             w.source.clear();
             w.symbol = Some(s);
         }
-        Prop::ImageTint(color) => w.image_tint = Some(color),
+        // Headless resolves system colours through the static placeholder
+        // table, so assertions compare concrete sRGB values.
+        Prop::ImageTint(color) => w.image_tint = Some(color.placeholder_rgba()),
         Prop::Fit(f) => w.fit = f,
         Prop::Indeterminate(i) => w.indeterminate = i,
         // Reference implementation of the Select/RadioGroup clamping
@@ -602,8 +604,8 @@ fn apply_prop(w: &mut FakeWidget, prop: Prop) {
             w.selected = i.min(w.items.len().saturating_sub(1));
         }
         Prop::Step(s) => w.step = s,
-        Prop::Background(v) => w.background = Some(v),
-        Prop::BorderColor(v) => w.border_color = Some(v),
+        Prop::Background(v) => w.background = Some(v.placeholder_rgba()),
+        Prop::BorderColor(v) => w.border_color = Some(v.placeholder_rgba()),
         Prop::BorderWidth(v) => w.border_width = v,
         Prop::CornerRadius(v) => w.corner_radius = v,
         Prop::Material(v) => w.material = v,
@@ -636,5 +638,34 @@ impl Backend for HeadlessBackend {
         };
         ui.apply(batch);
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::protocol::{ColorValue, SystemColor};
+
+    fn surface() -> FakeWidget {
+        let ui = HeadlessUi::new(App::new().window(crate::app::Window::new("t", || {
+            crate::view::Surface::new().into()
+        })));
+        let id = ui.only(WidgetKind::Surface);
+        let mut widgets = ui.widgets;
+        widgets.remove(&id).expect("surface exists")
+    }
+
+    #[test]
+    fn colour_props_resolve_system_colours_through_the_placeholder_table() {
+        let mut w = surface();
+        apply_prop(&mut w, Prop::Background(SystemColor::Accent.into()));
+        apply_prop(
+            &mut w,
+            Prop::BorderColor(ColorValue::Rgba(Rgba::rgb(1, 2, 3))),
+        );
+        apply_prop(&mut w, Prop::ImageTint(SystemColor::Label.into()));
+        assert_eq!(w.background, Some(SystemColor::Accent.placeholder_rgba()));
+        assert_eq!(w.border_color, Some(Rgba::rgb(1, 2, 3)));
+        assert_eq!(w.image_tint, Some(SystemColor::Label.placeholder_rgba()));
     }
 }
