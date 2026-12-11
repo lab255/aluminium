@@ -226,7 +226,9 @@ impl Surface {
             .push_static_prop(Prop::AccessibilityRole(role));
         self
     }
-    /// Let the surface take keyboard focus (Tab stops at it).
+    /// Let the surface take keyboard focus (Tab stops at it). A surface
+    /// with `on_click` is focusable by default; `.focusable(false)` opts it
+    /// out, wherever it appears in the chain.
     pub fn focusable(mut self, focusable: bool) -> Self {
         self.el_mut().push_static_prop(Prop::Focusable(focusable));
         self

@@ -113,9 +113,16 @@ fn patch_element(
     patch_measure_policy(rc, key, reserve_bold, min_lines);
     let widget = rc.borrow().nodes[key].widget;
     if let Some(id) = widget {
+        let mut implicit_focusable = false;
         if kind == ElementKind::Surface {
             if handlers.on_click.is_some() {
                 props.push(Prop::Clickable(true));
+                // See `mount_element`: clickable surfaces are focusable
+                // unless the app opted out.
+                if !props.iter().any(|p| matches!(p, Prop::Focusable(_))) {
+                    props.push(Prop::Focusable(true));
+                    implicit_focusable = true;
+                }
             }
             if handlers.on_hover.is_some() {
                 props.push(Prop::Hoverable(true));
@@ -168,6 +175,9 @@ fn patch_element(
             // effects created above go inert once the id is unmounted.
             let handlers = rc.borrow_mut().handlers.remove(&id).unwrap_or_default();
             props.retain(|p| !matches!(p, Prop::Clickable(_) | Prop::Hoverable(_)));
+            if implicit_focusable {
+                props.retain(|p| !matches!(p, Prop::Focusable(_)));
+            }
             return Err(Box::new(Element {
                 kind,
                 style,

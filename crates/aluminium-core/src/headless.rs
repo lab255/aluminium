@@ -493,6 +493,8 @@ impl HeadlessUi {
                         .remove(&id)
                         .unwrap_or_else(|| panic!("Destroy for unknown widget {id}"));
                     self.remove_child(removed.parent, id);
+                    // A composing input's pre-composition text goes with it.
+                    self.composition_base.remove(&id);
                     if self.focused == Some(id) {
                         // A destroyed widget loses focus silently: there is
                         // no widget left to report it for.
@@ -1109,7 +1111,15 @@ impl HeadlessUi {
                 }
                 WidgetKind::Surface if focusable => {
                     self.event(Event::KeyDown { id, key, modifiers });
-                    if clickable && key == Key::Space && plain && self.widgets.contains_key(&id) {
+                    // The key handler runs app code: activate only if the
+                    // surface still has focus and can take it (it may have
+                    // hidden, disabled or destroyed itself, or moved focus).
+                    if clickable
+                        && key == Key::Space
+                        && plain
+                        && self.focused == Some(id)
+                        && self.can_take_focus(id)
+                    {
                         self.event(Event::Clicked { id });
                         return Some(id);
                     }
@@ -1343,20 +1353,36 @@ impl HeadlessUi {
     }
 }
 
-/// Keys a focused text-entry control consumes: typing (plain or shifted
-/// characters, Space), editing and caret movement, and the primary-modifier
-/// editing shortcuts (select all, copy, paste, cut, undo and redo).
+/// Keys a focused text-entry control consumes:
+/// * typing: plain or shifted characters, and Space;
+/// * caret movement and deletion with **any** modifiers: the arrows, Home,
+///   End, Page Up/Down, Backspace and Delete (Command/Option-arrow on
+///   macOS, Control-arrow elsewhere, word and line deletion, extending the
+///   selection with Shift);
+/// * the primary-modifier editing shortcuts select all, copy, paste, cut,
+///   undo and redo (A, C, V, X, Z with or without Shift, and Y off Apple
+///   platforms);
+/// * on Apple platforms, the Control (Emacs-style) text bindings: A, B, D,
+///   E, F, H, K, N, O, P, T, V and Y.
 fn is_editing_key(key: Key, modifiers: Modifiers) -> bool {
     let shift_only = (modifiers | Modifiers::SHIFT) == Modifiers::SHIFT;
+    let primary = Modifiers::PRIMARY;
+    let apple = cfg!(any(target_os = "macos", target_os = "ios"));
     match key {
         Key::Character(_) if shift_only => true,
         Key::Character(c) => {
-            let primary = Modifiers::PRIMARY;
-            (modifiers == primary || modifiers == (primary | Modifiers::SHIFT))
-                && matches!(c, 'a' | 'c' | 'v' | 'x' | 'z')
+            let editing = (modifiers == primary || modifiers == (primary | Modifiers::SHIFT))
+                && (matches!(c, 'a' | 'c' | 'v' | 'x' | 'z') || (!apple && c == 'y'));
+            let emacs = apple
+                && modifiers == Modifiers::CONTROL
+                && matches!(
+                    c,
+                    'a' | 'b' | 'd' | 'e' | 'f' | 'h' | 'k' | 'n' | 'o' | 'p' | 't' | 'v' | 'y'
+                );
+            editing || emacs
         }
-        Key::Space
-        | Key::Backspace
+        Key::Space => shift_only,
+        Key::Backspace
         | Key::Delete
         | Key::ArrowLeft
         | Key::ArrowRight
@@ -1365,7 +1391,7 @@ fn is_editing_key(key: Key, modifiers: Modifiers) -> bool {
         | Key::Home
         | Key::End
         | Key::PageUp
-        | Key::PageDown => shift_only,
+        | Key::PageDown => true,
         _ => false,
     }
 }
@@ -1504,6 +1530,26 @@ impl Backend for HeadlessBackend {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Astra: destroying a composing input left its pre-composition text in
+    /// `composition_base` for the driver's lifetime.
+    #[test]
+    fn destroying_a_composing_input_forgets_its_composition() {
+        let present = crate::reactive::signal(true);
+        let mut ui = HeadlessUi::new(App::new().window(crate::app::Window::new("t", move || {
+            crate::view::show(
+                move || present.get(),
+                || crate::view::SecureInput::new().into(),
+            )
+        })));
+        let id = ui.only(WidgetKind::SecureInput);
+        ui.compose_text(id, "secret");
+        assert!(ui.composition_base.contains_key(&id));
+        present.set(false);
+        ui.flush();
+        assert!(!ui.widgets.contains_key(&id));
+        assert!(ui.composition_base.is_empty());
+    }
 
     /// Both headless entry points declare the supported subset before
     /// `init` (Astra: both left every capability false).

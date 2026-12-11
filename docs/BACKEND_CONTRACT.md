@@ -341,7 +341,9 @@ its state, and its children in sibling (document) order.
   A `Surface` with `Clickable(true)` and no explicit role is a **button**,
   and must be activatable from the keyboard (plain Space while it has focus;
   see [Keyboard dispatch](#keyboard-dispatch)) and by assistive technology
-  (the accessibility "press" action emits `Clicked`).
+  (the accessibility "press" action emits `Clicked`). The core therefore
+  sends `Focusable(true)` with `Clickable(true)` unless the app opted out with
+  `.focusable(false)`.
 * **Name.** `AccessibilityLabel(s)` sets the accessible name, replacing the
   visible text. Without one, a label's, button's or checkbox's text is its
   name. A placeholder is not a name. An empty string removes the prop's
@@ -420,10 +422,16 @@ consumes it ends dispatch. "Plain" means no modifiers.
 2. **The focused widget of that window.** Focus in another window plays no
    part.
    * Text inputs, secure inputs, text areas and number inputs consume typing
-     and editing keys. These are plain or shifted characters, Space,
-     Backspace, Delete, the arrows, Home, End and Page Up/Down, plus the
-     primary-modifier editing shortcuts A, C, V, X and Z (with or without
-     Shift).
+     and editing keys:
+     * plain or shifted characters, and Space;
+     * caret movement and deletion with any modifiers: the arrows, Home,
+       End, Page Up/Down, Backspace and Delete (Command/Option-arrow on
+       macOS, Control-arrow elsewhere, word and line deletion, Shift to
+       extend the selection);
+     * the primary-modifier editing shortcuts A, C, V, X and Z (with or
+       without Shift), plus Y off Apple platforms;
+     * on Apple platforms, the Control text bindings A, B, D, E, F, H, K, N,
+       O, P, T, V and Y.
    * A text area consumes Return (any modifiers): it inserts a newline.
    * A text input or secure input reports plain Return as `Submitted`. The
      key then **continues** to step 3, so Return in a form field submits it
@@ -432,7 +440,9 @@ consumes it ends dispatch. "Plain" means no modifiers.
      new value for a focused checkbox or switch, and is consumed.
    * A focused `Focusable(true)` surface reports every key as `KeyDown`.
      If the surface is `Clickable(true)` and the key is plain Space, it then
-     emits `Clicked` and the key is consumed. Other keys continue, so window
+     emits `Clicked` and the key is consumed, provided the surface still has
+     focus and can take it once the core's reply to `KeyDown` is applied.
+     (The reply can hide, disable or destroy the surface, or move focus.) Other keys continue, so window
      shortcuts still work while a custom control has focus.
    * Sliders, selects and radio groups consume the arrows, Home, End, Page
      Up/Down and Space for their own adjustment.

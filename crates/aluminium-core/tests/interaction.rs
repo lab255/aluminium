@@ -578,6 +578,59 @@ fn a_focused_text_field_consumes_typing_and_editing_shortcuts() {
     assert_eq!(*log.borrow(), vec!["save"]);
 }
 
+/// Astra: Command-Left (caret to line start) in a focused text field
+/// activated a window shortcut. Caret movement and deletion keys belong to
+/// the text field with any modifiers.
+#[test]
+fn caret_navigation_keys_belong_to_a_focused_text_field() {
+    let log = Rc::new(RefCell::new(Vec::new()));
+    let mut ui = app({
+        let log = log.clone();
+        move || {
+            let mut column = Column::new().child(TextInput::new().autofocus());
+            for (i, (key, modifiers)) in navigation_chords().into_iter().enumerate() {
+                let log = log.clone();
+                column = column.child(
+                    Button::new(format!("action {i}"))
+                        .shortcut(Shortcut::new(key, modifiers))
+                        .on_click(move || log.borrow_mut().push(i)),
+                );
+            }
+            column.into()
+        }
+    });
+    let w = WindowId(1);
+    for (key, modifiers) in navigation_chords() {
+        assert_eq!(
+            ui.press_key(w, key, modifiers),
+            None,
+            "{key:?} {modifiers:?}"
+        );
+    }
+    assert!(log.borrow().is_empty(), "{:?}", log.borrow());
+    // The same chords are shortcuts once no text field has focus.
+    ui.blur();
+    assert_eq!(
+        ui.press_key(w, Key::ArrowLeft, Modifiers::PRIMARY),
+        ui.find_by_text("action 0")
+    );
+}
+
+fn navigation_chords() -> Vec<(Key, Modifiers)> {
+    vec![
+        (Key::ArrowLeft, Modifiers::PRIMARY),
+        (Key::ArrowRight, Modifiers::PRIMARY | Modifiers::SHIFT),
+        (Key::ArrowLeft, Modifiers::ALT),
+        (Key::ArrowUp, Modifiers::PRIMARY),
+        (Key::ArrowRight, Modifiers::CONTROL),
+        (Key::Home, Modifiers::CONTROL),
+        (Key::End, Modifiers::PRIMARY | Modifiers::SHIFT),
+        (Key::Backspace, Modifiers::ALT),
+        (Key::Backspace, Modifiers::PRIMARY),
+        (Key::Delete, Modifiers::CONTROL),
+    ]
+}
+
 /// Astra: a focusable clickable surface is announced as a button but the
 /// keyboard could not activate it.
 #[test]
@@ -625,6 +678,76 @@ fn space_activates_a_focused_clickable_surface_button_or_checkbox() {
     ui.focus(c);
     assert_eq!(ui.press_key(w, Key::Space, Modifiers::NONE), Some(c));
     assert!(ui.widget(c).checked);
+}
+
+/// A clickable surface is announced as a button, so Tab must reach it by
+/// default (Astra: a plain `.on_click` surface could not be focused). The
+/// app can opt out with `.focusable(false)`, wherever it sits in the chain.
+#[test]
+fn a_clickable_surface_is_focusable_by_default_unless_opted_out() {
+    let clicks = signal(0);
+    let mut ui = app(move || {
+        Column::new()
+            .child(
+                Surface::new()
+                    .a11y_label("Edit")
+                    .on_click(move || clicks.update(|n| *n += 1)),
+            )
+            .child(
+                Surface::new()
+                    .focusable(false)
+                    .on_click(|| {})
+                    .a11y_label("Before"),
+            )
+            .child(
+                Surface::new()
+                    .on_click(|| {})
+                    .focusable(false)
+                    .a11y_label("After"),
+            )
+            .into()
+    });
+    let w = WindowId(1);
+    let surfaces = ui.native_children(NativeParent::Window(w));
+    assert_eq!(surfaces.len(), 3);
+    assert!(ui.widget(surfaces[0]).focusable);
+    assert!(!ui.widget(surfaces[1]).focusable);
+    assert!(!ui.widget(surfaces[2]).focusable);
+    ui.tab(w, true);
+    assert_eq!(ui.focused(), Some(surfaces[0]));
+    assert_eq!(
+        ui.press_key(w, Key::Space, Modifiers::NONE),
+        Some(surfaces[0])
+    );
+    assert_eq!(clicks.get(), 1);
+    // The opted-out surfaces are skipped: Tab wraps back to the first.
+    ui.tab(w, true);
+    assert_eq!(ui.focused(), Some(surfaces[0]));
+}
+
+/// Astra: a surface whose Space handler hides it still received `Clicked`.
+/// Activation re-checks that the surface still has focus and can take it.
+#[test]
+fn a_surface_that_hides_itself_on_space_is_not_clicked() {
+    let hidden = signal(false);
+    let clicks = signal(0);
+    let mut ui = app(move || {
+        Surface::new()
+            .hidden(hidden)
+            .autofocus()
+            .on_key_down(move |key, _| {
+                if key == Key::Space {
+                    hidden.set(true);
+                }
+            })
+            .on_click(move || clicks.update(|n| *n += 1))
+            .into()
+    });
+    let id = ui.only(WidgetKind::Surface);
+    assert_eq!(ui.key_down(id, Key::Space, Modifiers::NONE), None);
+    assert!(ui.is_hidden(id));
+    assert_eq!(ui.focused(), None);
+    assert_eq!(clicks.get(), 0);
 }
 
 /// Astra: focus in window A suppressed Return for window B's default button.
@@ -721,7 +844,7 @@ fn accessibility_props_reach_the_backend_and_the_tree_dump() {
         "window \"Test\"\n\
          \x20 slider \"Volume\" id=\"volume\" value=0 help=\"Adjusts the volume\"\n\
          \x20 button \"Favorite\"\n\
-         \x20 button \"Card\"\n\
+         \x20 button \"Card\" focusable\n\
          \x20   text \"inside\"\n"
     );
     label.set("Loudness".into());
