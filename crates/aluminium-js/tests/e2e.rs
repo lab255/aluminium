@@ -1018,25 +1018,76 @@ fn closing_the_last_window_quits_and_stops_timers() {
     let (script, _) = load(
         "close",
         r#"
+import { signal, Column, Text, Button, run } from 'aluminium';
+
+const ticks = signal(0);
+// A 1 MiB buffer captured by the interval callback: teardown must release
+// the callback, not just stop the core timer.
+const ballast = new Uint8Array(1 << 20);
+setInterval(() => ticks.update((n: number) => n + ballast[0] + 1), 10);
+
+run({ title: 'Closable', width: 300, height: 200 }, () =>
+  Column(
+    Text(() => `ticks:${ticks.get()}`),
+    // Outstanding at close: a one-shot that never got to fire.
+    Button('arm').onClick(() => setTimeout(() => ticks.set(-1), 10_000)),
+  ),
+);
+"#,
+    );
+    let runtime = script.runtime.clone();
+    let mut ui = HeadlessUi::new(script.app);
+    ui.advance_timers(10);
+    assert!(ui.has_text("ticks:1"), "texts: {:?}", ui.texts());
+    ui.click("arm");
+    assert_eq!(runtime.timer_slots(), 2, "interval + armed timeout");
+    assert_eq!(runtime.timer_callbacks(), 2);
+
+    ui.request_close(WindowId(1));
+    assert!(ui.is_quit(), "closing the only window quits");
+    assert!(!ui.windows[&WindowId(1)].open);
+    // Teardown empties both registries: no host timer slot and no JS
+    // callback (with whatever it captured) outlives the app.
+    assert_eq!(runtime.timer_slots(), 0, "host timer slots after close");
+    assert_eq!(
+        runtime.timer_callbacks(),
+        0,
+        "JS timer callbacks after close"
+    );
+    // The core ignores events after quitting; a late tick is harmless.
+    ui.advance_timers(100);
+    assert!(script.errors.is_empty(), "{:?}", script.errors.messages());
+}
+
+#[test]
+fn closing_one_of_two_windows_keeps_timers_running() {
+    let (script, _) = load(
+        "closeone",
+        r#"
 import { signal, Column, Text, run } from 'aluminium';
 
 const ticks = signal(0);
 setInterval(() => ticks.update((n: number) => n + 1), 10);
 
-run({ title: 'Closable', width: 300, height: 200 }, () =>
-  Column(Text(() => `ticks:${ticks.get()}`)),
-);
+run({ title: 'First' }, () => Column(Text(() => `first:${ticks.get()}`)));
+run({ title: 'Second' }, () => Column(Text(() => `second:${ticks.get()}`)));
 "#,
     );
+    let runtime = script.runtime.clone();
     let mut ui = HeadlessUi::new(script.app);
-    ui.advance_timers(10);
-    assert!(ui.has_text("ticks:1"), "texts: {:?}", ui.texts());
-
     ui.request_close(WindowId(1));
-    assert!(ui.is_quit(), "closing the only window quits");
-    assert!(!ui.windows[&WindowId(1)].open);
-    // The core ignores events after quitting; a late tick is harmless.
-    ui.advance_timers(100);
+    assert!(!ui.is_quit());
+    assert_eq!(
+        runtime.timer_slots(),
+        1,
+        "timers are app-wide, not per window"
+    );
+    ui.advance_timers(10);
+    assert!(ui.has_text("second:1"), "texts: {:?}", ui.texts());
+    ui.request_close(WindowId(2));
+    assert!(ui.is_quit());
+    assert_eq!(runtime.timer_slots(), 0);
+    assert_eq!(runtime.timer_callbacks(), 0);
     assert!(script.errors.is_empty(), "{:?}", script.errors.messages());
 }
 

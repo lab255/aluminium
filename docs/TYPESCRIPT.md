@@ -223,7 +223,9 @@ these specifics:
   settles; await inside the `run` root or a handler instead.
 * A timer's lifetime follows `setTimeout`/`clearTimeout`, not reactive
   scopes: one created inside a `Dyn` builder keeps running across rebuilds
-  until it fires (one-shot) or is cleared. Timers stop when the app quits.
+  until it fires (one-shot) or is cleared. Closing a window does not touch
+  timers; when the last window closes, every outstanding timer is stopped
+  and its callback (with whatever it captured) is released.
 * `alu run --headless` builds the UI and exits, so timers never fire there.
 
 `async`/`await` and promises work; microtasks queued during an event handler

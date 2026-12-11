@@ -24,6 +24,9 @@ type JsFn = Persistent<Function<'static>>;
 /// Errors are reported (stderr plus the app's error log) and yield an empty
 /// view — a broken root must not poison the runtime.
 pub(crate) fn build_root(engine: &Rc<Engine>, root: &JsFn) -> View {
+    // Runs inside the window's reactive scope, so the scope's disposal
+    // (the window closing) is observed here.
+    engine.track_window();
     // The first moment a UI core exists: start timers that module-level
     // code created.
     engine.start_pending_timers();

@@ -30,5 +30,5 @@ mod engine;
 mod sourcemap;
 mod transpile;
 
-pub use engine::{build_app, load_app, ErrorLog, ScriptApp};
+pub use engine::{build_app, load_app, ErrorLog, ScriptApp, ScriptRuntime};
 pub use transpile::{transpile_path, transpile_source};

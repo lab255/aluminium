@@ -133,6 +133,33 @@ impl ErrorLog {
 pub struct ScriptApp {
     pub app: App,
     pub errors: ErrorLog,
+    /// Introspection into the script's runtime state.
+    pub runtime: ScriptRuntime,
+}
+
+/// A read-only view of a loaded script's runtime state, for embedders and
+/// tests. Cheap to clone.
+#[derive(Clone)]
+pub struct ScriptRuntime {
+    engine: Rc<Engine>,
+}
+
+impl ScriptRuntime {
+    /// Host-side timer slots: timers started on (or queued for) the core.
+    pub fn timer_slots(&self) -> usize {
+        self.engine.timers.borrow().len()
+    }
+
+    /// Timer callbacks the JavaScript side still holds, each with whatever
+    /// its closure captured.
+    pub fn timer_callbacks(&self) -> usize {
+        let count = self.engine.timer_count.borrow().clone();
+        count.map_or(0, |count| {
+            self.engine
+                .call_js::<(), u32>(&count, ())
+                .map_or(0, |n| n as usize)
+        })
+    }
 }
 
 /// An unhandled promise rejection waiting for the end of a microtask drain.
@@ -210,6 +237,13 @@ pub(crate) struct Engine {
     timers: RefCell<BTreeMap<u32, TimerSlot>>,
     /// The prelude's tick dispatcher, `fire(id)`.
     timer_fire: RefCell<Option<Persistent<Function<'static>>>>,
+    /// The prelude's `count()`: how many callbacks it holds.
+    timer_count: RefCell<Option<Persistent<Function<'static>>>>,
+    /// The prelude's `reset()`: drop every callback.
+    timer_reset: RefCell<Option<Persistent<Function<'static>>>>,
+    /// Windows whose UI was built and whose scope is not yet disposed. When
+    /// the last one closes, the app is over and its timers are torn down.
+    open_windows: Cell<usize>,
 }
 
 impl Engine {
@@ -271,6 +305,9 @@ impl Engine {
             timer_root,
             timers: RefCell::new(BTreeMap::new()),
             timer_fire: RefCell::new(None),
+            timer_count: RefCell::new(None),
+            timer_reset: RefCell::new(None),
+            open_windows: Cell::new(0),
         });
 
         // Pin the runtime for the life of the thread/process: `Persistent`
@@ -451,6 +488,39 @@ impl Engine {
         }
     }
 
+    /// Track a window whose UI is being built. Must be called inside the
+    /// window's reactive scope: its disposal (the window closing) counts the
+    /// window back out, and the last one out tears the timers down.
+    pub(crate) fn track_window(self: &Rc<Self>) {
+        self.open_windows.set(self.open_windows.get() + 1);
+        let weak = Rc::downgrade(self);
+        reactive::on_cleanup(move || {
+            let Some(engine) = weak.upgrade() else { return };
+            let open = engine.open_windows.get().saturating_sub(1);
+            engine.open_windows.set(open);
+            if open == 0 {
+                engine.teardown_timers();
+            }
+        });
+    }
+
+    /// App teardown: stop every timer and release every JS callback, with
+    /// whatever its closure captured. The engine itself is pinned for the
+    /// thread's life (see the module docs), so anything left here would
+    /// outlive the app, which matters to embedders that load several.
+    fn teardown_timers(&self) {
+        let ids: Vec<u32> = self.timers.borrow().keys().copied().collect();
+        for id in ids {
+            self.stop_timer(id);
+        }
+        let reset = self.timer_reset.borrow().clone();
+        if let Some(reset) = reset {
+            if let Err(message) = self.call_js::<(), ()>(&reset, ()) {
+                self.report("error while releasing timers", &message);
+            }
+        }
+    }
+
     /// Cancel the JS timer `id` and free its scope. Unknown ids are ignored.
     fn stop_timer(&self, id: u32) {
         // Take the slot out first: disposing runs cleanups, which must not
@@ -548,6 +618,9 @@ pub fn load_app(path: &Path) -> Result<ScriptApp, AluError> {
     Ok(ScriptApp {
         app,
         errors: engine.errors.clone(),
+        runtime: ScriptRuntime {
+            engine: engine.clone(),
+        },
     })
 }
 
@@ -790,9 +863,15 @@ fn install_host_functions<'js>(ctx: &Ctx<'js>, weak: Weak<Engine>) -> rquickjs::
     globals.set(
         "__alu_timer_install",
         Func::from(
-            move |ctx: Ctx<'js>, fire: Function<'js>| -> rquickjs::Result<()> {
+            move |ctx: Ctx<'js>,
+                  fire: Function<'js>,
+                  count: Function<'js>,
+                  reset: Function<'js>|
+                  -> rquickjs::Result<()> {
                 let engine = engine_of(&w, &ctx)?;
                 *engine.timer_fire.borrow_mut() = Some(Persistent::save(&ctx, fire));
+                *engine.timer_count.borrow_mut() = Some(Persistent::save(&ctx, count));
+                *engine.timer_reset.borrow_mut() = Some(Persistent::save(&ctx, reset));
                 Ok(())
             },
         ),

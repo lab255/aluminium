@@ -9,7 +9,9 @@
 //   __alu_map_stack(stack)           rewrite frames to TypeScript positions
 //   __alu_timer_start(id, ms, repeat)
 //   __alu_timer_stop(id)
-//   __alu_timer_install(fire)        fire(id) is called on every tick
+//   __alu_timer_install(fire, count, reset)
+//                                    fire(id) on every tick; count() and
+//                                    reset() for introspection and teardown
 (() => {
   'use strict';
   const g = globalThis;
@@ -272,12 +274,19 @@
     if (pending.delete(n)) timerStop(n);
   }
 
-  timerInstall((id) => {
-    const timer = pending.get(id);
-    if (!timer) return;
-    if (!timer.repeat) pending.delete(id);
-    timer.callback(...timer.args);
-  });
+  timerInstall(
+    // fire(id): a core tick for timer `id`.
+    (id) => {
+      const timer = pending.get(id);
+      if (!timer) return;
+      if (!timer.repeat) pending.delete(id);
+      timer.callback(...timer.args);
+    },
+    // count(): callbacks still held (introspection for embedders and tests).
+    () => pending.size,
+    // reset(): app teardown; release every callback and what it captured.
+    () => pending.clear(),
+  );
 
   const define = (name, value) =>
     Object.defineProperty(g, name, { value, writable: true, configurable: true, enumerable: false });
