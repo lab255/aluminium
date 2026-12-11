@@ -1,5 +1,5 @@
 use crate::reactive::on_cleanup;
-use crate::runtime::{register_timer, TimerRegistration};
+use crate::runtime::{register_timer, TimerError, TimerRegistration};
 use std::rc::Rc;
 
 /// A repeating main-loop timer. Dropping it or its reactive scope cancels it.
@@ -25,9 +25,23 @@ impl Drop for IntervalHandle {
     }
 }
 
+/// Run `f` every `ms` milliseconds on the UI thread until the returned
+/// handle, or the reactive scope it was created in, is dropped. A timer
+/// ticks with the window that was current when it was created, and stops
+/// when that window closes.
+///
+/// # Panics
+///
+/// When `ms` is zero, or outside a window build and outside event handling
+/// (see [`try_interval`]).
 pub fn interval(ms: u64, f: impl FnMut() + 'static) -> IntervalHandle {
-    let registration = Rc::new(register_timer(ms, f));
+    try_interval(ms, f).unwrap_or_else(|e| panic!("{e}"))
+}
+
+/// [`interval`], returning an error instead of panicking.
+pub fn try_interval(ms: u64, f: impl FnMut() + 'static) -> Result<IntervalHandle, TimerError> {
+    let registration = Rc::new(register_timer(ms, f)?);
     let cleanup = registration.clone();
     on_cleanup(move || cleanup.cancel());
-    IntervalHandle { registration }
+    Ok(IntervalHandle { registration })
 }

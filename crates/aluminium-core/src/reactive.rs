@@ -602,6 +602,14 @@ pub fn run_in_scope<R>(scope: Scope, f: impl FnOnce() -> R) -> R {
     f()
 }
 
+/// Run `f` with no current scope: scopes, signals and effects it creates
+/// have no owner (scopes are roots).
+pub(crate) fn without_scope<R>(f: impl FnOnce() -> R) -> R {
+    let prev = with_rt(|rt| rt.current_scope.take());
+    let _restore = RestoreScope::To(prev);
+    f()
+}
+
 /// Dispose a scope: run cleanups, kill and unsubscribe its effects, drop its
 /// signals, and recurse into child scopes.
 ///

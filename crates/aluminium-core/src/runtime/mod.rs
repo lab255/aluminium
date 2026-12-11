@@ -17,14 +17,13 @@
 //! the main thread and apply the returned batch before the next event.
 
 use crate::app::App;
-use crate::layout::{self, MeasureCtx};
+use crate::layout::MeasureCtx;
 use crate::metrics::{DefaultMetrics, PlatformMetrics};
 use crate::protocol::{
     Appearance, Capabilities, HeuristicMeasurer, Mutation, NativeParent, Prop, Rect, Size,
     TextMeasurer, WidgetId, WindowId,
 };
-use crate::reactive::{create_scope, run_in_scope, Scope, Signal};
-use crate::style::Style;
+use crate::reactive::{Scope, Signal};
 use crate::view::{ElementKind, Handlers};
 use slotmap::{new_key_type, SlotMap};
 use std::cell::RefCell;
@@ -89,6 +88,9 @@ struct WindowState {
     open: bool,
     /// Backing scale factor; frame edges snap to multiples of `1 / scale`.
     scale: f32,
+    /// Consulted when the user asks to close the window (see
+    /// `on_close_requested`), with the registration that installed it.
+    close_handler: Option<(u64, Rc<dyn Fn() -> CloseDecision>)>,
 }
 
 struct CoreInner {
@@ -106,7 +108,7 @@ struct CoreInner {
     metrics: Rc<dyn PlatformMetrics>,
     next_widget: u64,
     next_timer: u64,
-    timers: HashMap<u64, Rc<RefCell<dyn FnMut()>>>,
+    timers: HashMap<u64, Timer>,
     next_file_dialog: u64,
     file_dialogs: HashMap<u64, PendingFileDialog>,
     /// Last text value known to be in the native widget (from either
@@ -139,6 +141,17 @@ struct CoreInner {
     /// wants it to show, whether that value was sent, held back during a
     /// composition, or suppressed as an echo of what the input already has.
     wanted_text: HashMap<WidgetId, String>,
+    /// The app this core was made from (for its theme).
+    app: Rc<App>,
+    /// The id the next window gets; ids are never reused.
+    next_window: u32,
+    /// Windows to close when the current batch finishes
+    /// ([`WindowHandle::close`]).
+    pending_closes: Vec<WindowId>,
+    /// Quit when the last open window closes (the default).
+    quit_on_last_window_closed: bool,
+    /// Counter for close-handler registrations.
+    next_close_handler: u64,
     /// See [`PanicPolicy`].
     panic_policy: PanicPolicy,
     /// The message of the panic that stopped the core, until taken.
@@ -161,6 +174,13 @@ struct TextPolicy {
     truncation: crate::protocol::Truncation,
 }
 
+/// A registered timer: its callback, and the window that was current when
+/// it was registered, which is current again while it ticks (M8).
+struct Timer {
+    window: Option<WindowId>,
+    callback: Rc<RefCell<dyn FnMut()>>,
+}
+
 struct PendingFileDialog {
     window: WindowId,
     callback: Box<dyn FnOnce(Option<PathBuf>)>,
@@ -177,17 +197,25 @@ mod panic;
 mod props;
 mod reconcile;
 mod snapping;
+mod windows;
 
 pub use focus::FocusHandle;
 pub use panic::PanicPolicy;
+pub use windows::{
+    on_close_requested, open_window, quit, quit_on_last_window_closed, try_open_window,
+    CloseDecision, OpenWindowError, WindowHandle,
+};
 
+pub use crate::timer::try_interval;
+use context::CURRENT_CORE;
 pub(crate) use context::{
     current_appearance, current_window_appearance_setter, current_window_size, register_timer,
     request_file_dialog, set_current_window_appearance, TimerRegistration,
 };
-use context::{BuildContextGuard, CURRENT_CORE};
+pub use context::{
+    try_open_file_dialog, try_save_file_dialog, try_set_window_appearance, ContextError, TimerError,
+};
 use layout_pass::relayout_if_dirty;
-use mount::mount_view;
 
 /// The platform-agnostic UI engine a backend drives. Cheap to clone.
 #[derive(Clone)]
@@ -198,6 +226,7 @@ pub struct UiCore {
 
 impl UiCore {
     pub fn new(app: App) -> Self {
+        let app = Rc::new(app);
         UiCore {
             inner: Rc::new(RefCell::new(CoreInner {
                 taffy: {
@@ -236,10 +265,15 @@ impl UiCore {
                 focus_handles: HashMap::new(),
                 composition: HashMap::new(),
                 wanted_text: HashMap::new(),
+                app: app.clone(),
+                next_window: 1,
+                pending_closes: Vec::new(),
+                quit_on_last_window_closed: true,
+                next_close_handler: 1,
                 panic_policy: PanicPolicy::default(),
                 panic: None,
             })),
-            app: Rc::new(app),
+            app,
         }
     }
 
@@ -274,82 +308,9 @@ impl UiCore {
     }
 
     fn init_windows(&self) -> Vec<Mutation> {
-        for (i, spec) in self.app.windows.iter().enumerate() {
-            let window = WindowId(i as u32 + 1);
-            let root_style = Style::default();
-            let root_key = {
-                let mut inner = self.inner.borrow_mut();
-                inner.mutations.push(Mutation::CreateWindow {
-                    window,
-                    title: spec.title.clone(),
-                    width: spec.width,
-                    height: spec.height,
-                    min_width: spec.min_width,
-                    min_height: spec.min_height,
-                    titlebar_transparent: spec.titlebar_transparent,
-                    background: spec.background,
-                    movable_by_background: spec.movable_by_background,
-                    appearance: spec.appearance,
-                });
-                let root_taffy_style =
-                    layout::to_taffy(ElementKind::Column, &root_style, &*inner.metrics);
-                let taffy_root = inner
-                    .taffy
-                    .new_leaf(root_taffy_style)
-                    .expect("taffy new_leaf");
-                inner.nodes.insert(LNode {
-                    parent: None,
-                    children: Vec::new(),
-                    taffy: taffy_root,
-                    kind: ElementKind::Column,
-                    widget: None,
-                    native_parent: NativeParent::Window(window),
-                    window,
-                    dyn_scope: None,
-                    host_role: HostRole::None,
-                    relax_min_height: true,
-                    applied_props: Vec::new(),
-                    hidden: false,
-                })
-            };
-            // The window scope owns everything created while building this
-            // window's UI, including the size signal. Register the window
-            // state BEFORE mounting: `Dyn` effects run during the mount and
-            // may look the window up (e.g. `use_breakpoint`).
-            let (scope, (size_signal, appearance_signal)) = create_scope(|| {
-                (
-                    crate::reactive::signal(Size::new(spec.width, spec.height)),
-                    crate::reactive::signal(Appearance::Light),
-                )
-            });
-            {
-                let mut inner = self.inner.borrow_mut();
-                inner.windows.push(WindowState {
-                    id: window,
-                    root: root_key,
-                    size: (spec.width, spec.height),
-                    last_layout_size: None,
-                    size_signal,
-                    appearance_signal,
-                    scope,
-                    open: true,
-                    scale: 1.0,
-                });
-                inner.layout_dirty = true;
-            }
-            let builder = spec.builder.clone();
-            let rc = self.inner.clone();
-            run_in_scope(scope, || {
-                let _context = BuildContextGuard::enter(
-                    &self.inner,
-                    window,
-                    Some(size_signal),
-                    Some(appearance_signal),
-                );
-                crate::theme::provide_app_theme(&self.app);
-                let view = builder();
-                mount_view(&rc, view, root_key);
-            });
+        let app = self.app.clone();
+        for spec in &app.windows {
+            self.build_window(spec);
         }
         if let Some(ms) = smoke_ms_from_env() {
             self.arm_smoke_timer(ms);
@@ -371,6 +332,7 @@ impl UiCore {
 
     /// Relayout if needed and drain pending mutations.
     fn finish(&self) -> Vec<Mutation> {
+        self.close_pending_windows();
         relayout_if_dirty(&self.inner);
         let mut inner = self.inner.borrow_mut();
         // Focus requests go last, after the frames that place their targets.
