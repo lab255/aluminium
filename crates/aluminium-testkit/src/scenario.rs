@@ -303,6 +303,22 @@ impl Scenario {
     }
 }
 
+/// Refuse an action a user could not perform because the widget is
+/// disabled. Native toolkits ignore input to a disabled control, so a
+/// reference target that dispatched it anyway could reach states no real
+/// user can. Only pointer movement still reaches a disabled widget.
+pub(crate) fn refuse_if_disabled(
+    id: WidgetId,
+    enabled: bool,
+    action: &NativeAction,
+) -> Result<(), String> {
+    if enabled || matches!(action, NativeAction::Hover(_)) {
+        Ok(())
+    } else {
+        Err(format!("{id} is disabled, so a user cannot {action:?} it"))
+    }
+}
+
 /// Something a scenario can run against.
 pub trait ScenarioTarget {
     /// The windows and widgets as this target currently sees them.

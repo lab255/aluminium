@@ -94,6 +94,48 @@ fn unknown_locators_and_misapplied_actions_are_errors_not_panics() {
     assert!(error.message.contains("out of range"), "{}", error.message);
 }
 
+/// A native user cannot activate a disabled control, so neither reference
+/// target may: dispatching the click would reach a state no backend can.
+#[test]
+fn reference_targets_refuse_to_act_on_disabled_widgets() {
+    let app = || {
+        App::new().window(Window::new("w", || {
+            let fired = signal(false);
+            Column::new()
+                .child(
+                    Button::new("Locked")
+                        .enabled(|| false)
+                        .on_click(move || fired.set(true)),
+                )
+                .child(Text::dynamic(move || format!("fired={}", fired.get())))
+                .into()
+        }))
+    };
+    let scenario = Scenario::new("disabled", app)
+        .click("Locked")
+        .expect_shown("fired=true");
+    for target in [
+        &mut HeadlessTarget::new(scenario.app()) as &mut dyn aluminium_testkit::ScenarioTarget,
+        &mut RecordingTarget::new(scenario.app()),
+    ] {
+        let error = run(&scenario, target).unwrap_err();
+        assert_eq!(error.step, 0, "{error}");
+        assert!(
+            error
+                .message
+                .contains("is disabled, so a user cannot Click it"),
+            "{}",
+            error.message
+        );
+        assert!(error.tree.contains("\"fired=false\""), "{}", error.tree);
+    }
+
+    // Pointer movement still reaches a disabled widget.
+    let hover = Scenario::new("disabled", app).hover("Locked", true);
+    run(&hover, &mut HeadlessTarget::new(hover.app())).unwrap();
+    run(&hover, &mut RecordingTarget::new(hover.app())).unwrap();
+}
+
 #[test]
 fn expect_absent_fails_when_the_widget_exists() {
     let scenario = Scenario::new("form", form).expect_absent("Agree");

@@ -10,7 +10,7 @@
 //! requires identical trees after every step, so the mirror cannot drift
 //! from the reference.
 
-use crate::scenario::{ScenarioTarget, WindowAction};
+use crate::scenario::{refuse_if_disabled, ScenarioTarget, WindowAction};
 use crate::tree::{state_snapshot, NodeInfo, Tree, WindowInfo};
 use aluminium_core::inspect::NativeAction;
 use aluminium_core::{
@@ -376,6 +376,7 @@ impl ScenarioTarget for RecordingTarget {
     fn perform(&mut self, id: WidgetId, action: &NativeAction) -> Result<(), String> {
         use WidgetKind as K;
         let w = self.widget(id)?;
+        refuse_if_disabled(id, w.enabled, action)?;
         let wrong_kind =
             |w: &MirrorWidget| Err(format!("{action:?} does not apply to a {:?}", w.kind));
         let event = match action {

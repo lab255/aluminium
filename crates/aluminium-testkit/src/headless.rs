@@ -2,7 +2,7 @@
 //! backend. Every batch it applies is checked against the contract (frames
 //! after creates, leaf-first destroys, no unknown ids).
 
-use crate::scenario::{ScenarioTarget, WindowAction};
+use crate::scenario::{refuse_if_disabled, ScenarioTarget, WindowAction};
 use crate::tree::{state_snapshot, NodeInfo, Tree, WindowInfo};
 use aluminium_core::headless::{FakeWidget, HeadlessUi};
 use aluminium_core::inspect::{NativeAction, WidgetSnapshot};
@@ -86,6 +86,7 @@ impl ScenarioTarget for HeadlessTarget {
     fn perform(&mut self, id: WidgetId, action: &NativeAction) -> Result<(), String> {
         use WidgetKind as K;
         let w = self.widget(id)?;
+        refuse_if_disabled(id, w.enabled, action)?;
         match action {
             NativeAction::Click => self.ui.click_id(id),
             NativeAction::SetText(text) => {
