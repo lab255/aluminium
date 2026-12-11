@@ -3,7 +3,7 @@
 use std::cell::RefCell;
 use std::rc::{Rc, Weak};
 
-use aluminium_core::protocol::{Event, Prop, TextAlign, TextEdit, WidgetId};
+use aluminium_core::protocol::{Event, Prop, TextAlign, TextEdit, Truncation, WidgetId};
 
 use objc2::rc::Retained;
 use objc2::runtime::{AnyObject, ProtocolObject, Sel};
@@ -171,12 +171,20 @@ pub(super) fn apply_prop(entry: &mut WidgetEntry, prop: Prop) {
             }
         }
         Prop::Wrap(wrap) => {
+            entry.lines.wrap = wrap;
+            apply_lines(entry);
+        }
+        Prop::LineLimit(limit) => {
+            entry.lines.limit = limit;
+            apply_lines(entry);
+        }
+        Prop::Truncation(truncation) => {
+            entry.lines.truncation = truncation;
+            apply_lines(entry);
+        }
+        Prop::Selectable(selectable) => {
             if let NativeWidget::Label(field) = &entry.widget {
-                field.setLineBreakMode(if wrap {
-                    NSLineBreakMode::ByWordWrapping
-                } else {
-                    NSLineBreakMode::ByClipping
-                });
+                field.setSelectable(selectable);
             }
         }
         Prop::Align(align) => {
@@ -189,6 +197,49 @@ pub(super) fn apply_prop(entry: &mut WidgetEntry, prop: Prop) {
             }
         }
         _ => {}
+    }
+}
+
+/// A label's `Wrap`, `LineLimit` and `Truncation`.
+#[derive(Clone, Copy, Default)]
+pub(super) struct Lines {
+    pub(super) wrap: bool,
+    pub(super) limit: u32,
+    pub(super) truncation: Truncation,
+}
+
+/// Set a label's line-break mode and line count from its [`Lines`]:
+///
+/// * single-line (no `Wrap`): clip, or an ellipsis at the end or in the
+///   middle;
+/// * wrapping: word wrap, at most `limit` lines, and with a truncation the
+///   last visible line ends in an ellipsis (`truncatesLastVisibleLine`).
+///   AppKit cannot cut a wrapped label in the middle, so `Middle` ends it
+///   too.
+pub(super) fn apply_lines(entry: &WidgetEntry) {
+    let NativeWidget::Label(field) = &entry.widget else {
+        return;
+    };
+    let Lines {
+        wrap,
+        limit,
+        truncation,
+    } = entry.lines;
+    let truncates = truncation != Truncation::None;
+    let mode = match (wrap, truncation) {
+        (true, _) => NSLineBreakMode::ByWordWrapping,
+        (false, Truncation::End) => NSLineBreakMode::ByTruncatingTail,
+        (false, Truncation::Middle) => NSLineBreakMode::ByTruncatingMiddle,
+        (false, Truncation::None) => NSLineBreakMode::ByClipping,
+        (false, other) => {
+            aluminium_core::unhandled!("appkit", "Truncation", &other);
+            NSLineBreakMode::ByClipping
+        }
+    };
+    field.setLineBreakMode(mode);
+    field.setMaximumNumberOfLines(limit as isize);
+    if let Some(cell) = field.cell() {
+        cell.setTruncatesLastVisibleLine(wrap && truncates);
     }
 }
 

@@ -21,6 +21,7 @@ mod macos {
     mod measure;
     mod menu;
     mod order;
+    mod props;
     mod surface;
     mod text;
     mod timer;
@@ -39,6 +40,7 @@ mod macos {
         tests.extend_from_slice(menu::TESTS);
         tests.extend_from_slice(measure::TESTS);
         tests.extend_from_slice(order::TESTS);
+        tests.extend_from_slice(props::TESTS);
         tests.extend_from_slice(surface::TESTS);
         tests.extend_from_slice(text::TESTS);
         tests.extend_from_slice(timer::TESTS);

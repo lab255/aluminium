@@ -1,11 +1,12 @@
 //! Buttons and toggles: `Button`, `Checkbox`, `Switch`.
 
-use aluminium_core::protocol::{ButtonRole, Prop};
+use aluminium_core::protocol::{ButtonRole, ButtonStyle, Prop};
 
 use objc2::runtime::{AnyObject, Sel};
-use objc2::{msg_send, sel, MainThreadMarker};
+use objc2::{msg_send, sel, ClassType, MainThreadMarker};
 use objc2_app_kit::{
-    NSButton, NSControlStateValueOff, NSControlStateValueOn, NSSwitch, NSTextAlignment, NSView,
+    NSBezelStyle, NSButton, NSColor, NSControlStateValueOff, NSControlStateValueOn, NSSwitch,
+    NSTextAlignment, NSView,
 };
 use objc2_foundation::{ns_string, NSObjectProtocol, NSPoint, NSRect, NSString};
 
@@ -98,6 +99,48 @@ pub(super) fn apply_role(entry: &WidgetEntry) {
         let destructive = role == ButtonRole::Destructive;
         // SAFETY: the selector exists (checked above) and takes a BOOL.
         let _: () = unsafe { msg_send![&**button, setHasDestructiveAction: destructive] };
+    }
+}
+
+/// Show a button's `ButtonStyle`:
+///
+/// * `Bordered`: the standard push button.
+/// * `Prominent`: a push button filled with the accent colour
+///   (`bezelColor`), as a primary action is drawn.
+/// * `Plain`: borderless.
+/// * `Link`: borderless, its title in the link colour (`contentTintColor`,
+///   macOS 10.14 and later; plain on earlier systems).
+pub(super) fn apply_style(entry: &WidgetEntry, style: ButtonStyle) {
+    let NativeWidget::Button(button) = &entry.widget else {
+        return;
+    };
+    let (bordered, bezel, tint) = match style {
+        ButtonStyle::Bordered => (true, None, None),
+        ButtonStyle::Prominent => (true, Some(accent_color()), None),
+        ButtonStyle::Plain => (false, None, None),
+        ButtonStyle::Link => (false, None, Some(NSColor::linkColor())),
+        other => {
+            aluminium_core::unhandled!("appkit", "ButtonStyle", &other);
+            return;
+        }
+    };
+    button.setBordered(bordered);
+    if bordered {
+        button.setBezelStyle(NSBezelStyle::Push);
+    }
+    button.setBezelColor(bezel.as_deref());
+    if button.respondsToSelector(sel!(setContentTintColor:)) {
+        button.setContentTintColor(tint.as_deref());
+    }
+}
+
+/// The user's accent colour: `controlAccentColor` (macOS 10.14 and
+/// later), else the selected-control colour earlier systems tint with.
+fn accent_color() -> objc2::rc::Retained<NSColor> {
+    if NSColor::class().responds_to(sel!(controlAccentColor)) {
+        NSColor::controlAccentColor()
+    } else {
+        NSColor::selectedControlColor()
     }
 }
 

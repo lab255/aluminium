@@ -6,14 +6,16 @@
 
 use std::rc::Rc;
 
-use aluminium_core::protocol::{ButtonRole, NativeParent, Prop, Shortcut, WidgetId, WidgetKind};
+use aluminium_core::protocol::{
+    ButtonRole, ControlSize, NativeParent, Prop, Shortcut, WidgetId, WidgetKind,
+};
 use aluminium_core::style::DEFAULT_FONT_SIZE;
 
 use objc2::rc::Retained;
 use objc2::runtime::AnyObject;
 use objc2::{sel, Message};
 use objc2_app_kit::{
-    NSBox, NSButton, NSControl, NSPopUpButton, NSProgressIndicator, NSScrollView,
+    NSBox, NSButton, NSControl, NSControlSize, NSPopUpButton, NSProgressIndicator, NSScrollView,
     NSSecureTextField, NSSlider, NSStepper, NSSwitch, NSTextField, NSTextView, NSView,
     NSWindowOrderingMode,
 };
@@ -109,6 +111,11 @@ pub(super) struct WidgetEntry {
     /// window's keyboard dispatch (`keyboard.rs`).
     pub(super) key_equivalent: Option<Shortcut>,
     pub(super) button_role: ButtonRole,
+    /// `ControlSize`, kept so a radio group's rebuilt rows get it too.
+    pub(super) control_size: ControlSize,
+    /// A label's `Wrap`, `LineLimit` and `Truncation`, which together
+    /// decide its line-break mode (`text::apply_lines`).
+    pub(super) lines: text::Lines,
 }
 
 impl WidgetEntry {
@@ -243,6 +250,8 @@ impl Shared {
             a11y_hidden: false,
             key_equivalent: None,
             button_role: ButtonRole::Normal,
+            control_size: ControlSize::Regular,
+            lines: text::Lines::default(),
         };
         // Match the core's measurement font (system font at the default
         // size) even before any FontSize prop arrives.
@@ -516,6 +525,11 @@ pub(super) fn apply_prop(entry: &mut WidgetEntry, prop: Prop) {
             entry.button_role = role;
             button::apply_role(entry);
         }
+        Prop::ButtonStyle(style) => button::apply_style(entry, style),
+        Prop::ControlSize(size) => {
+            entry.control_size = size;
+            apply_control_size(entry);
+        }
         Prop::FontSize(size) => {
             entry.font_size = size;
             update_font(entry);
@@ -537,6 +551,9 @@ pub(super) fn apply_prop(entry: &mut WidgetEntry, prop: Prop) {
             update_font(entry);
         }
         prop @ (Prop::Text(_)
+        | Prop::LineLimit(_)
+        | Prop::Truncation(_)
+        | Prop::Selectable(_)
         | Prop::Placeholder(_)
         | Prop::TextColor(_)
         | Prop::Wrap(_)
@@ -581,6 +598,44 @@ pub(super) fn apply_prop(entry: &mut WidgetEntry, prop: Prop) {
             | NativeWidget::Placeholder(_) => {}
         },
         other => aluminium_core::unhandled!("appkit", "Prop", &other),
+    }
+}
+
+/// The AppKit control size for a protocol one.
+fn ns_control_size(size: ControlSize) -> NSControlSize {
+    match size {
+        ControlSize::Small => NSControlSize::Small,
+        ControlSize::Large => NSControlSize::Large,
+        ControlSize::Regular => NSControlSize::Regular,
+        other => {
+            aluminium_core::unhandled!("appkit", "ControlSize", &other);
+            NSControlSize::Regular
+        }
+    }
+}
+
+/// Apply the entry's `ControlSize` to every control it is made of (a radio
+/// group's rows, a number input's field and stepper). Only the control's
+/// drawing changes: the font stays the one the core measured with, and
+/// frames come from the core (sized by `PlatformMetrics`).
+pub(super) fn apply_control_size(entry: &WidgetEntry) {
+    let size = ns_control_size(entry.control_size);
+    match &entry.widget {
+        NativeWidget::RadioGroup { buttons, .. } => {
+            for button in buttons {
+                button.setControlSize(size);
+            }
+        }
+        NativeWidget::NumberInput { field, stepper, .. } => {
+            field.setControlSize(size);
+            stepper.setControlSize(size);
+        }
+        NativeWidget::Label(_) => {}
+        _ => {
+            if let Some(control) = entry.control() {
+                control.setControlSize(size);
+            }
+        }
     }
 }
 
