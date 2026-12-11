@@ -805,3 +805,56 @@ fn a_commit_beats_a_held_text_write_and_a_cancel_applies_it() {
         "a cancel applies the held write"
     );
 }
+
+/// The wanted text is what the app wants the input to show; after a user
+/// commit beats a held write, that is the committed text, for both the
+/// core-held and the backend-discarded case. (No contract-following
+/// sequence reads the stale value today, since every later held write
+/// refreshes it first; this pins the invariant the cancel path relies on.)
+#[test]
+fn a_commit_over_a_held_write_makes_it_the_wanted_text() {
+    for core_held in [true, false] {
+        let id = NodeId(1);
+        let mut ui = Ui::new();
+        ui.apply(&[
+            Op::CreateNode {
+                id,
+                kind: NodeKind::TextInput,
+            },
+            Op::OpenWindow {
+                window: WindowId(1),
+                options: WindowOptions::new(""),
+                root: id,
+            },
+        ])
+        .unwrap();
+        ui.take_mutations();
+        let w = ui.widget(id).unwrap();
+        if !core_held {
+            // Sent, then held and discarded by the backend.
+            ui.apply(&[Op::SetText {
+                id,
+                text: "late".into(),
+                seq: 0,
+            }])
+            .unwrap();
+        }
+        ui.handle_event(Event::TextEdited(TextEdit::new(w, "k").composing(true)));
+        if core_held {
+            ui.apply(&[Op::SetText {
+                id,
+                text: "late".into(),
+                seq: 1,
+            }])
+            .unwrap();
+        }
+        ui.handle_event(Event::TextEdited(
+            TextEdit::new(w, "か").discarded_text(!core_held),
+        ));
+        assert_eq!(
+            ui.tree.wanted_text.get(&w).map(String::as_str),
+            Some("か"),
+            "core held: {core_held}"
+        );
+    }
+}

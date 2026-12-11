@@ -195,6 +195,68 @@ fn the_ops_ime_matrix() {
     }
 }
 
+/// After a commit beats a held "late", the app writing "late" again is
+/// heard, in the builders and for an ops client. (The emission itself is
+/// decided against the native text; the wanted-text upkeep this guards is
+/// pinned in `tree::tests::a_commit_over_a_held_write_makes_it_the_wanted_text`.)
+#[test]
+fn after_a_commit_beats_a_held_write_the_same_write_again_is_sent() {
+    // Builder: the model leaves "late" and comes back to it.
+    let model = signal(String::from("base"));
+    let core = UiCore::new(App::new().window(Window::new("doc", move || {
+        TextInput::new().text(move || model.get()).into()
+    })));
+    let input = first_created(core.init());
+    core.handle_event(Event::TextEdited(TextEdit::new(input, "k").composing(true)));
+    model.set("late".into());
+    core.flush();
+    assert!(
+        text_writes(&core.handle_event(Event::TextEdited(TextEdit::new(input, "か")))).is_empty()
+    );
+    model.set("other".into());
+    core.flush();
+    model.set("late".into());
+    assert_eq!(text_writes(&core.flush()), ["late"]);
+
+    // Ops client: the same write, answered to the commit's seq.
+    let id = NodeId(1);
+    let mut ui = Ui::new();
+    ui.apply(&[
+        Op::CreateNode {
+            id,
+            kind: NodeKind::TextInput,
+        },
+        Op::Listen {
+            id,
+            events: EventMask::TEXT,
+        },
+        Op::OpenWindow {
+            window: WindowId(1),
+            options: WindowOptions::new(""),
+            root: id,
+        },
+    ])
+    .unwrap();
+    ui.take_mutations();
+    let w = ui.widget(id).unwrap();
+    ui.handle_event(Event::TextEdited(TextEdit::new(w, "k").composing(true)));
+    ui.apply(&[Op::SetText {
+        id,
+        text: "late".into(),
+        seq: 1,
+    }])
+    .unwrap();
+    ui.handle_event(Event::TextEdited(TextEdit::new(w, "か")));
+    assert!(text_writes(&ui.take_mutations()).is_empty());
+    ui.apply(&[Op::SetText {
+        id,
+        text: "late".into(),
+        seq: 2,
+    }])
+    .unwrap();
+    assert_eq!(text_writes(&ui.take_mutations()), ["late"]);
+}
+
 // ---------------------------------------------------------------------
 // Item 2: a provisional echo never replaces the value a cancel restores.
 // ---------------------------------------------------------------------
