@@ -66,6 +66,12 @@ impl WidgetSnapshot {
 /// A user action a test driver performs on a native widget. The backend
 /// performs it through the native control (or the closest native
 /// equivalent), so the events it causes take the same path as a real user's.
+///
+/// Every action targets a widget. Window-level actions are not covered yet:
+/// there is no way to resize a window (to drive `WindowResized` and the
+/// breakpoint and layout tests that depend on it) or to request a close.
+/// WS-7 adds them, either as variants here or as a separate window-action
+/// method on [`BackendTestDriver`].
 #[derive(Clone, PartialEq, Debug)]
 #[non_exhaustive]
 pub enum NativeAction {
