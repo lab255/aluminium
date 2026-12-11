@@ -192,10 +192,11 @@ fn parse_setting_changed(params: &glib::Variant) -> Option<u32> {
     unwrap_u32(params.try_child_value(2)?)
 }
 
-/// A `u32` inside any number of `v` wrappers.
+/// A `u32` inside any number of `v` wrappers. The type is checked before
+/// each unwrap: unwrapping a non-`v` value is a GLib precondition failure.
 fn unwrap_u32(mut value: glib::Variant) -> Option<u32> {
-    while let Some(inner) = value.as_variant() {
-        value = inner;
+    while value.is_type(glib::VariantTy::VARIANT) {
+        value = value.as_variant()?;
     }
     value.get::<u32>()
 }
@@ -211,6 +212,29 @@ mod tests {
         let twice = 2u32.to_variant().to_variant().to_variant();
         assert_eq!(unwrap_u32(twice), Some(2));
         assert_eq!(unwrap_u32("dark".to_variant()), None);
+    }
+
+    /// `g_variant_get_variant` on a non-`v` value is a precondition
+    /// failure: GLib logs a CRITICAL (fatal under `G_DEBUG=fatal-criticals`).
+    #[test]
+    fn unwrapping_raises_no_glib_critical() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        static CRITICALS: AtomicUsize = AtomicUsize::new(0);
+        let handler = glib::log_set_handler(
+            Some("GLib"),
+            glib::LogLevels::LEVEL_CRITICAL,
+            false,
+            false,
+            |_, _, message| {
+                eprintln!("GLib-CRITICAL: {message}");
+                CRITICALS.fetch_add(1, Ordering::SeqCst);
+            },
+        );
+        assert_eq!(unwrap_u32(1u32.to_variant().to_variant()), Some(1));
+        assert_eq!(unwrap_u32(2u32.to_variant()), Some(2));
+        assert_eq!(unwrap_u32("dark".to_variant()), None);
+        glib::log_remove_handler(Some("GLib"), handler);
+        assert_eq!(CRITICALS.load(Ordering::SeqCst), 0);
     }
 
     #[test]
