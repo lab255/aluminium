@@ -595,7 +595,11 @@ fn apply_prop(w: &mut FakeWidget, prop: Prop) {
         Prop::Enabled(e) => w.enabled = e,
         Prop::FontSize(s) => w.font_size = Some(s),
         Prop::Bold(b) => w.bold = b,
-        Prop::TextColor(color) => w.text_color = color.map(|c| c.placeholder_rgba()),
+        // The contract assigns TextColor to labels; other kinds ignore it.
+        Prop::TextColor(color) if w.kind == WidgetKind::Label => {
+            w.text_color = color.map(|c| c.placeholder_rgba());
+        }
+        Prop::TextColor(_) => {}
         Prop::Wrap(wr) => w.wrap = wr,
         Prop::Align(a) => w.align = a,
         Prop::Source(s) => {
@@ -678,13 +682,19 @@ mod tests {
     use super::*;
     use crate::protocol::{ColorValue, SystemColor};
 
-    fn surface() -> FakeWidget {
-        let ui = HeadlessUi::new(App::new().window(crate::app::Window::new("t", || {
-            crate::view::Surface::new().into()
-        })));
-        let id = ui.only(WidgetKind::Surface);
+    fn only_widget(kind: WidgetKind, view: fn() -> crate::view::View) -> FakeWidget {
+        let ui = HeadlessUi::new(App::new().window(crate::app::Window::new("t", view)));
+        let id = ui.only(kind);
         let mut widgets = ui.widgets;
-        widgets.remove(&id).expect("surface exists")
+        widgets.remove(&id).expect("widget exists")
+    }
+
+    fn surface() -> FakeWidget {
+        only_widget(WidgetKind::Surface, || crate::view::Surface::new().into())
+    }
+
+    fn label() -> FakeWidget {
+        only_widget(WidgetKind::Label, || crate::view::Text::new("a").into())
     }
 
     #[test]
@@ -703,7 +713,7 @@ mod tests {
 
     #[test]
     fn text_colour_records_the_effective_colour_and_resets_to_default() {
-        let mut w = surface();
+        let mut w = label();
         assert_eq!(w.text_color, None);
         apply_prop(&mut w, Prop::TextColor(Some(Rgba::rgb(9, 8, 7).into())));
         assert_eq!(w.text_color, Some(Rgba::rgb(9, 8, 7)));
@@ -717,5 +727,10 @@ mod tests {
         );
         apply_prop(&mut w, Prop::TextColor(None));
         assert_eq!(w.text_color, None, "None restores the platform default");
+
+        // TextColor applies to labels only; a surface ignores it.
+        let mut s = surface();
+        apply_prop(&mut s, Prop::TextColor(Some(Rgba::rgb(9, 8, 7).into())));
+        assert_eq!(s.text_color, None);
     }
 }
