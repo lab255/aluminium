@@ -376,6 +376,22 @@ so the two can be compared.
   `Focus` request caused it: `focused: false` for the widget that lost focus,
   then `focused: true` for the one that gained it. A destroyed widget's
   focus loss is not reported.
+* **Reports agree with the final state.** At most one widget is focused at
+  a time. Every `focused: true` is followed by that widget's `focused: false`
+  before another widget's `focused: true`. Never report `focused: true` for
+  a widget that is disabled, hidden or destroyed at the time of the report.
+  The core's reply to a `focused: false` runs app code that can change the
+  move in progress, so apply the reply before completing the move:
+  * If the reply contains `Focus` for another widget, that newer request
+    wins. Focus it; the original target is not focused.
+  * If the reply makes the original target unable to take focus (disabled,
+    hidden or destroyed), leave focus cleared and report nothing for the
+    target.
+  * If the platform has already focused the original target, report it
+    gaining focus, then report it losing focus when the reply's `Focus` or
+    `Enabled(false)` takes it away.
+
+  The headless reference never focuses the original target in these cases.
 * `KeyDown { id, key, modifiers }` is sent for each key pressed while a
   focusable surface has focus (auto-repeat included). Text controls and other
   native controls handle their own keys and do not report them. `Key`

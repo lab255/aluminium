@@ -304,6 +304,75 @@ fn focus_handle_unbinds_on_unmount_and_waits_while_unbound() {
     assert_eq!(ui.focused(), None);
 }
 
+/// Every focus callback the app receives must agree with where focus ends
+/// up. Astra: the old focus's blur handler disabled the target, and the
+/// target still received `on_focus(true)`.
+#[test]
+fn a_blur_handler_that_disables_the_target_keeps_focus_off_it() {
+    let enabled = signal(true);
+    let log = Rc::new(RefCell::new(Vec::new()));
+    let mut ui = app({
+        let log = log.clone();
+        move || {
+            let log = log.clone();
+            Column::new()
+                .child(TextInput::new().autofocus().on_focus(move |focused| {
+                    if !focused {
+                        enabled.set(false);
+                    }
+                }))
+                .child(
+                    Button::new("B")
+                        .enabled(enabled)
+                        .on_focus(move |focused| log.borrow_mut().push(focused)),
+                )
+                .into()
+        }
+    });
+    let b = ui.find_by_text("B").unwrap();
+    ui.focus(b);
+    assert!(log.borrow().is_empty(), "B heard {:?}", log.borrow());
+    assert_eq!(ui.focused(), None);
+    assert!(!ui.widget(b).enabled);
+}
+
+/// Astra: the old focus's blur handler focused C, C heard `true`, then the
+/// outer move overwrote focus with B and C never heard `false`. The newer
+/// request wins and the callbacks are paired.
+#[test]
+fn a_blur_handler_that_redirects_focus_wins_and_callbacks_stay_paired() {
+    let c = FocusHandle::new();
+    let log = Rc::new(RefCell::new(Vec::new()));
+    let mut ui = app({
+        let log = log.clone();
+        let c = c.clone();
+        move || {
+            let (b_log, c_log) = (log.clone(), log.clone());
+            let redirect = c.clone();
+            Column::new()
+                .child(TextInput::new().autofocus().on_focus(move |focused| {
+                    if !focused {
+                        redirect.focus();
+                    }
+                }))
+                .child(
+                    Button::new("B")
+                        .on_focus(move |focused| b_log.borrow_mut().push(("B", focused))),
+                )
+                .child(
+                    Button::new("C")
+                        .focus_handle(&c)
+                        .on_focus(move |focused| c_log.borrow_mut().push(("C", focused))),
+                )
+                .into()
+        }
+    });
+    ui.focus(ui.find_by_text("B").unwrap());
+    assert_eq!(ui.focused(), ui.find_by_text("C"));
+    assert_eq!(*log.borrow(), vec![("C", true)]);
+    assert!(c.is_focused());
+}
+
 #[test]
 fn focus_requests_for_hidden_or_disabled_widgets_are_ignored() {
     let mut ui = app(|| {

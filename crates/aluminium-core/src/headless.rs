@@ -921,15 +921,24 @@ impl HeadlessUi {
         out
     }
 
+    /// Whether `id` can take focus right now: live, visible and focusable.
+    fn can_take_focus(&self, id: WidgetId) -> bool {
+        self.widgets.get(&id).is_some_and(FakeWidget::can_focus) && !self.is_hidden(id)
+    }
+
     /// Move focus to `target` (or clear it), reporting the change. A target
     /// that is hidden or cannot take focus is ignored.
+    ///
+    /// The losing widget's `FocusChanged(false)` runs app code, and the
+    /// reference resolves what it does before completing the move, so the
+    /// reported changes always agree with where focus ends up:
+    /// * if the handler moved focus itself (a `Focus` request in its reply,
+    ///   applied by the nested batch), that newer request wins and the
+    ///   original move stops;
+    /// * if it made the target unable to take focus (disabled, hidden,
+    ///   destroyed), focus stays cleared and the target hears nothing.
     fn move_focus(&mut self, target: Option<WidgetId>) {
-        if let Some(id) = target {
-            if self.is_hidden(id) || !self.widgets[&id].can_focus() {
-                return;
-            }
-        }
-        if self.focused == target {
+        if target.is_some_and(|id| !self.can_take_focus(id)) || self.focused == target {
             return;
         }
         if let Some(old) = self.focused.take() {
@@ -937,9 +946,11 @@ impl HeadlessUi {
                 id: old,
                 focused: false,
             });
+            if self.focused.is_some() {
+                return;
+            }
         }
-        // The blur handler may have changed the tree.
-        if let Some(id) = target.filter(|id| self.widgets.contains_key(id)) {
+        if let Some(id) = target.filter(|id| self.can_take_focus(*id)) {
             self.focused = Some(id);
             self.event(Event::FocusChanged { id, focused: true });
         }
