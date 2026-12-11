@@ -964,7 +964,8 @@ run({ title: 'Style', width: 400, height: 400 }, () =>
     Checkbox('check').fontSize(11),
     Row(Text('padded')).padding([12, 6]),
     Column(Text('min')).minWidth(150).minHeight(50).alignSelf('start'),
-    Column(Text('max')).maxWidth(60).alignSelf('start'),
+    // Wrapping text far wider than the cap: only maxWidth keeps it at 60.
+    Column(Text('max: a label that is much wider than sixty points').wrap()).maxWidth(60).alignSelf('start'),
     Row(Text('a'), Text('b')).gap(25).justify('end'),
   ).align('stretch'),
 );
@@ -1002,9 +1003,16 @@ run({ title: 'Style', width: 400, height: 400 }, () =>
     assert_eq!(padded.frame.x, 12.0, "horizontal padding");
 
     let min = ui.widget(ui.find_by_text("min").expect("min"));
-    let max = ui.widget(ui.find_by_text("max").expect("max"));
+    let max = ui.widget(
+        ui.find_by_text("max: a label that is much wider than sixty points")
+            .expect("max"),
+    );
     assert!(min.frame.y + 50.0 <= max.frame.y, "minHeight reserves 50pt");
-    assert!(max.frame.width <= 60.0, "maxWidth caps the label");
+    assert_eq!(max.frame.width, 60.0, "maxWidth caps the label");
+    assert!(
+        max.frame.height > min.frame.height,
+        "the capped label wraps"
+    );
 
     let a = ui.widget(ui.find_by_text("a").expect("a"));
     let b = ui.widget(ui.find_by_text("b").expect("b"));
