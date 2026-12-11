@@ -9,7 +9,7 @@ use crate::protocol::{
     WindowId,
 };
 use crate::reactive::signal;
-use crate::view::{Button, Column, Dyn, Image, Surface, Text};
+use crate::view::{Button, Column, Divider, Dyn, Image, Row, Surface, Text};
 use crate::{UiCore, Window};
 
 const RED: Rgba = Rgba::rgb(220, 0, 0);
@@ -399,30 +399,54 @@ fn theme_scope_with_its_own_signal_switches_only_its_subtree() {
 
 #[test]
 fn theme_scope_does_not_change_layout() {
+    // A scope adds no layout node: percentage sizes, a divider's stretch and
+    // growth all resolve against the real parent, wrapped or not.
     fn frames(scoped: bool) -> Vec<(f32, f32, f32, f32)> {
         let view = move || -> View {
-            let grow = Text::new("grows").grow();
-            let body: View = if scoped {
-                ThemeScope::new(Theme::aluminium(), grow).into()
-            } else {
-                grow.into()
+            let wrap = |v: View| -> View {
+                if scoped {
+                    ThemeScope::new(Theme::aluminium(), v).into()
+                } else {
+                    v
+                }
             };
             Column::new()
                 .child(Text::new("top"))
-                .child(body)
+                .child(wrap(Text::new("grows").grow().into()))
+                .child(
+                    Row::new()
+                        .width(400.0)
+                        .child(wrap(Text::new("half").width_percent(50.0).into())),
+                )
+                .child(
+                    Row::new()
+                        .height(80.0)
+                        .child(Text::new("left"))
+                        .child(wrap(Divider::new().into())),
+                )
+                .child(wrap(
+                    Dyn::new(|| Text::new("rebuilt").width_percent(25.0).into()).into(),
+                ))
                 .child(Text::new("bottom"))
                 .into()
         };
-        let ui = HeadlessUi::new(App::new().window(Window::new("t", view).size(300.0, 200.0)));
-        ["top", "grows", "bottom"]
+        let ui = HeadlessUi::new(App::new().window(Window::new("t", view).size(400.0, 400.0)));
+        let mut ids: Vec<_> = ["top", "grows", "half", "left", "rebuilt", "bottom"]
             .iter()
-            .map(|t| {
-                let f = ui.widget(ui.find_by_text(t).unwrap()).frame;
+            .map(|t| ui.find_by_text(t).unwrap())
+            .collect();
+        ids.push(ui.only(WidgetKind::Divider));
+        ids.iter()
+            .map(|id| {
+                let f = ui.widget(*id).frame;
                 (f.x, f.y, f.width, f.height)
             })
             .collect()
     }
-    assert_eq!(frames(true), frames(false));
+    let plain = frames(false);
+    assert_eq!(plain[2].2, 200.0, "half of the 400pt row");
+    assert_eq!(plain[6].3, 80.0, "the divider spans the row's height");
+    assert_eq!(frames(true), plain);
 }
 
 #[test]
@@ -497,6 +521,27 @@ fn a_dynamic_colour_tracks_appearance_even_if_it_starts_fixed() {
         appearance: Appearance::Light,
     });
     assert_eq!(set_props(&batch, text), [Prop::TextColor(Some(RED.into()))]);
+}
+
+#[test]
+fn the_last_app_theme_call_wins() {
+    let ui = |first: Theme, second: Theme| {
+        let (_core, init) = core(
+            App::new()
+                .window(Window::new("t", || {
+                    Text::new("label").color(ColorToken::Label).into()
+                }))
+                .theme(first)
+                .theme(second),
+        );
+        create_props(&init, created(&init, "label"))
+    };
+    let system = Prop::TextColor(Some(SystemColor::Label.into()));
+    let aluminium = Prop::TextColor(Some(light(&Theme::aluminium(), ColorToken::Label)));
+    let props = ui(Theme::aluminium(), Theme::system());
+    assert!(props.contains(&system) && !props.contains(&aluminium));
+    let props = ui(Theme::system(), Theme::aluminium());
+    assert!(props.contains(&aluminium) && !props.contains(&system));
 }
 
 // ---------------------------------------------------------------------------

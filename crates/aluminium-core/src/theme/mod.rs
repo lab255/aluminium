@@ -9,13 +9,18 @@
 //! The theme reaches views as reactive context:
 //!
 //! * [`App::theme`](crate::App::theme) sets the app's theme;
-//! * [`ThemeScope`] replaces or modifies it for a subtree;
+//! * [`ThemeScope`] replaces or modifies it for a subtree, without adding a
+//!   layout node;
 //! * [`use_theme`] reads the nearest one while building.
 //!
 //! A builder method that takes a colour accepts `impl Into<Color>`. A
 //! [`ColorToken`] or [`Color::Adaptive`] becomes a reactive prop that
 //! re-resolves when the theme or the window's appearance changes, and
-//! patches the widget with `SetProp` only. See `docs/THEMING.md`.
+//! patches the widget with `SetProp` only.
+//!
+//! Builder props follow one override rule: **the last call wins**, whether
+//! the earlier and later values are static, theme tokens or dynamic
+//! closures. See `docs/THEMING.md`.
 
 mod color;
 mod presets;
@@ -35,9 +40,8 @@ pub use typography::{FontWeight, TextRole, TypeScale, TypeStyle};
 use crate::app::App;
 use crate::metrics::{DefaultMetrics, PlatformMetrics as _};
 use crate::protocol::{Appearance, ColorValue, Prop, TextStyle};
-use crate::reactive::{memo, provide_context, untrack, use_context, Memo, Signal};
-use crate::style::Style;
-use crate::view::{Column, DynView, Element, View, ViewNode};
+use crate::reactive::{provide_context, provides_context_here, use_context, Memo, Signal};
+use crate::view::{Element, KeyedDriver, View, ViewNode};
 use std::borrow::Cow;
 use std::cell::{OnceCell, RefCell};
 use std::rc::Rc;
@@ -109,20 +113,20 @@ enum SourceKind {
 }
 
 impl ThemeSource {
-    /// A theme computed by `f`, which re-runs when the signals it reads
-    /// change. The result is memoised: dependents update only when the
-    /// computed theme actually differs.
+    /// A theme computed by `f` on each read; readers re-run when the
+    /// signals `f` reads change. (Re-running with an unchanged result costs
+    /// no mutations: unchanged props are cut off.) Wrap `f` in a
+    /// [`memo`](crate::memo) and pass the `Memo` to skip recomputation.
     pub fn computed(f: impl Fn() -> Theme + 'static) -> Self {
         ThemeSource(SourceKind::Computed(Rc::new(f)))
     }
 
-    /// Turn the source into a readable handle owned by the current scope.
-    fn into_reader(self) -> ThemeReader {
-        match self.0 {
-            SourceKind::Fixed(theme) => ThemeReader::Fixed(theme),
-            SourceKind::Signal(signal) => ThemeReader::Signal(signal),
-            SourceKind::Memo(memo) => ThemeReader::Memo(memo),
-            SourceKind::Computed(f) => ThemeReader::Memo(memo(move || f())),
+    fn reader(&self) -> ThemeReader {
+        match &self.0 {
+            SourceKind::Fixed(theme) => ThemeReader::Fixed(theme.clone()),
+            SourceKind::Signal(signal) => ThemeReader::Signal(*signal),
+            SourceKind::Memo(memo) => ThemeReader::Memo(*memo),
+            SourceKind::Computed(f) => ThemeReader::Computed(f.clone()),
         }
     }
 }
@@ -145,12 +149,19 @@ impl From<Memo<Theme>> for ThemeSource {
     }
 }
 
-/// A provided theme, read by reference with tracking.
+/// A theme in effect somewhere in the tree, read by reference with
+/// tracking. Owns no reactive state, so it can be created anywhere.
 #[derive(Clone)]
 enum ThemeReader {
     Fixed(Rc<Theme>),
     Signal(Signal<Theme>),
     Memo(Memo<Theme>),
+    Computed(Rc<dyn Fn() -> Theme>),
+    /// The enclosing theme with an edit applied ([`ThemeScope::modify`]).
+    Derived {
+        parent: Rc<ThemeReader>,
+        edit: Rc<dyn Fn(&mut Theme)>,
+    },
 }
 
 impl ThemeReader {
@@ -159,6 +170,12 @@ impl ThemeReader {
             ThemeReader::Fixed(theme) => f(theme),
             ThemeReader::Signal(signal) => signal.with(f),
             ThemeReader::Memo(memo) => memo.with(f),
+            ThemeReader::Computed(compute) => f(&compute()),
+            ThemeReader::Derived { parent, edit } => {
+                let mut theme = parent.with(Theme::clone);
+                edit(&mut theme);
+                f(&theme)
+            }
         }
     }
 }
@@ -167,14 +184,38 @@ impl ThemeReader {
 #[derive(Clone)]
 struct ThemeContext(ThemeReader);
 
-/// Provide `source` as the theme for the current scope and below.
-fn provide_theme(source: ThemeSource) {
-    provide_context(ThemeContext(source.into_reader()));
-}
-
 thread_local! {
     /// The theme used where no app theme or `ThemeScope` is in scope.
     static FALLBACK: Rc<Theme> = Rc::new(Theme::system());
+    /// Themes of the `ThemeScope`s whose props are being evaluated right
+    /// now, innermost last (see [`ScopeState`]).
+    static ACTIVE_SCOPES: RefCell<Vec<ThemeReader>> = const { RefCell::new(Vec::new()) };
+}
+
+/// Makes a scope's theme the nearest one while it is alive.
+struct ActiveScope;
+
+impl ActiveScope {
+    fn enter(reader: ThemeReader) -> Self {
+        ACTIVE_SCOPES.with(|s| s.borrow_mut().push(reader));
+        ActiveScope
+    }
+}
+
+impl Drop for ActiveScope {
+    fn drop(&mut self) {
+        ACTIVE_SCOPES.with(|s| s.borrow_mut().pop());
+    }
+}
+
+/// The nearest theme: the innermost `ThemeScope` being evaluated, else the
+/// nearest provided through reactive context (a scope's `Dyn` or keyed
+/// content, or the app's theme), else the fallback.
+fn nearest_reader() -> ThemeReader {
+    ACTIVE_SCOPES
+        .with(|s| s.borrow().last().cloned())
+        .or_else(|| use_context::<ThemeContext>().map(|ctx| ctx.0))
+        .unwrap_or_else(|| ThemeReader::Fixed(FALLBACK.with(Rc::clone)))
 }
 
 /// The nearest theme while building a view: the innermost [`ThemeScope`],
@@ -186,14 +227,11 @@ thread_local! {
 /// for appearance-dependent colours, and the backend's body font, for the
 /// type scale.
 pub fn use_theme() -> ThemeHandle {
-    let theme = use_context::<ThemeContext>()
-        .map(|ctx| ctx.0)
-        .unwrap_or_else(|| ThemeReader::Fixed(FALLBACK.with(Rc::clone)));
     let platform_body = crate::runtime::current_metrics()
         .map(|m| m.body_font())
         .unwrap_or_else(|| DefaultMetrics.body_font());
     ThemeHandle {
-        theme,
+        theme: nearest_reader(),
         appearance: crate::runtime::current_appearance(),
         platform_body,
     }
@@ -260,7 +298,9 @@ impl ThemeHandle {
 /// A [`ThemeHandle`] looked up on first use. Builders run before they are
 /// mounted (and a [`ThemeScope`]'s child is built before the scope exists),
 /// so a builder cannot look the theme up itself; its reactive props do, on
-/// their first run, which happens at mount inside the right scope.
+/// their first run, which happens at mount: in the right reactive scope,
+/// inside any enclosing `ThemeScope`, and while the window is current, so
+/// its appearance is captured too.
 #[derive(Default)]
 pub(crate) struct LazyTheme(OnceCell<ThemeHandle>);
 
@@ -309,7 +349,8 @@ pub(crate) fn dynamic_color_prop<C: Into<Color>>(
 impl App {
     /// Set the app's theme: a [`Theme`], a `Signal<Theme>` (switch themes
     /// by setting it), a `Memo<Theme>`, or a [`ThemeSource::computed`]
-    /// closure. Without one, the app uses [`Theme::system`].
+    /// closure. Without one, the app uses [`Theme::system`]. If called more
+    /// than once, the last call wins.
     ///
     /// Call this **after** adding the windows: it applies to the windows the
     /// app has when it is called.
@@ -324,8 +365,12 @@ impl App {
             let source = source.clone();
             window.builder = Rc::new(move || {
                 // The builder runs in the window's scope, so the theme is
-                // provided to everything the window builds.
-                provide_theme(source.clone());
+                // provided to everything the window builds. A later
+                // `App::theme` wraps this builder and runs first, so a theme
+                // already provided here is the later one: keep it.
+                if !provides_context_here::<ThemeContext>() {
+                    provide_context(ThemeContext(source.reader()));
+                }
                 build()
             });
         }
@@ -342,18 +387,18 @@ enum ScopeTheme {
 /// roles and the control tier through it, including views rebuilt later by
 /// a `Dyn` inside.
 ///
+/// A `ThemeScope` is not a view of its own and adds nothing to layout: it
+/// returns its child, laid out exactly as it would be without the scope.
+/// (It works by attaching the theme to the child's reactive props and to
+/// the builders of any `Dyn` or keyed list inside it.)
+///
 /// Colours, text roles and other reactive props inside `child` resolve
 /// through the scope's theme even though `child` is built before the scope
 /// exists: they look the theme up when they are mounted. Code that reads the
 /// theme *while building* (calling [`use_theme`] or [`use_control_style`]
 /// directly) sees the theme where it runs, so build such children inside
 /// the scope with [`ThemeScope::new_with`] or [`ThemeScope::modify_with`].
-///
-/// Lays out as a transparent column around its child that copies the
-/// child's flex grow, shrink and basis and its self-alignment, so wrapping
-/// a view does not change how its parent sizes it. A percentage width or
-/// height on the child resolves against that column. (A child built by a
-/// closure is not known in advance, so its column has the default style.)
+/// Effects a child creates while it is built are not inside the scope.
 pub struct ThemeScope {
     theme: ScopeTheme,
     child: ScopeChild,
@@ -419,62 +464,98 @@ impl ThemeScope {
     }
 }
 
+/// One `ThemeScope` once converted to a view: its theme, resolved against
+/// the enclosing theme the first time something inside needs it. Mounting
+/// happens in document order, so that first time is at the scope's mount
+/// position, inside any enclosing scope.
+struct ScopeState {
+    theme: ScopeTheme,
+    reader: OnceCell<ThemeReader>,
+}
+
+impl ScopeState {
+    fn reader(&self) -> ThemeReader {
+        self.reader
+            .get_or_init(|| match &self.theme {
+                ScopeTheme::Replace(source) => source.reader(),
+                ScopeTheme::Modify(edit) => ThemeReader::Derived {
+                    parent: Rc::new(nearest_reader()),
+                    edit: edit.clone(),
+                },
+            })
+            .clone()
+    }
+}
+
 impl From<ThemeScope> for View {
     fn from(scope: ThemeScope) -> View {
-        let style = match &scope.child {
-            ScopeChild::Built(view) => transparent_host_style(view),
-            ScopeChild::Build(_) => Style::default(),
+        let state = Rc::new(ScopeState {
+            theme: scope.theme,
+            reader: OnceCell::new(),
+        });
+        let mut view = match scope.child {
+            ScopeChild::Built(view) => view,
+            ScopeChild::Build(build) => {
+                let _active = ActiveScope::enter(state.reader());
+                build()
+            }
         };
-        let theme = scope.theme;
-        let child = RefCell::new(Some(scope.child));
-        // A `Dyn` host gives the scope what it needs: its builder runs inside
-        // a fresh reactive scope parented where the `ThemeScope` is mounted,
-        // and the child is mounted in that same scope, so the context
-        // provided here is what the child's props see. The builder reads no
-        // signals, so it runs exactly once.
-        let builder = move || {
-            untrack(|| {
-                match &theme {
-                    ScopeTheme::Replace(source) => provide_theme(source.clone()),
-                    ScopeTheme::Modify(f) => {
-                        let parent = use_theme();
-                        let f = f.clone();
-                        provide_theme(ThemeSource::computed(move || {
-                            let mut theme = parent.get();
-                            f(&mut theme);
-                            theme
-                        }));
-                    }
-                }
-                match child.borrow_mut().take() {
-                    Some(ScopeChild::Built(view)) => view,
-                    // Built after the context is provided, inside the scope.
-                    Some(ScopeChild::Build(build)) => build(),
-                    None => Column::new().into(),
-                }
-            })
-        };
-        View {
-            node: ViewNode::Dyn(DynView {
-                builder: Rc::new(builder),
-                style,
-            }),
+        attach_scope(&mut view, &state);
+        view
+    }
+}
+
+/// Make `state`'s theme the nearest one for everything in `view`:
+///
+/// * an element's reactive props evaluate with the scope active;
+/// * a `Dyn` or keyed list provides the scope's theme as reactive context
+///   in the scope its content is built and mounted in, which also covers
+///   everything it builds later.
+///
+/// Static parts of the tree are walked once, here; nothing is added to the
+/// tree.
+fn attach_scope(view: &mut View, state: &Rc<ScopeState>) {
+    match &mut view.node {
+        ViewNode::Element(el) => {
+            for prop in &mut el.dyn_props {
+                let inner = prop.clone();
+                let state = state.clone();
+                *prop = Rc::new(move || {
+                    let _active = ActiveScope::enter(state.reader());
+                    inner()
+                });
+            }
+            for child in &mut el.children {
+                attach_scope(child, state);
+            }
+        }
+        ViewNode::Dyn(dv) => {
+            let inner = dv.builder.clone();
+            let state = state.clone();
+            dv.builder = Rc::new(move || {
+                provide_context(ThemeContext(state.reader()));
+                inner()
+            });
+        }
+        ViewNode::Keyed(kv) => {
+            kv.driver = Rc::new(RefCell::new(ScopedDriver {
+                inner: kv.driver.clone(),
+                state: state.clone(),
+            }));
         }
     }
 }
 
-/// The style for a wrapper that should not change how its parent lays out
-/// `child`.
-fn transparent_host_style(child: &View) -> Style {
-    let mut style = Style::default();
-    let source = match &child.node {
-        ViewNode::Element(el) => &el.style,
-        ViewNode::Dyn(dv) => &dv.style,
-        ViewNode::Keyed(_) => return style,
-    };
-    style.flex_grow = source.flex_grow;
-    style.flex_shrink = source.flex_shrink;
-    style.flex_basis = source.flex_basis;
-    style.align_self = source.align_self;
-    style
+/// A keyed list inside a `ThemeScope`: provides the scope's theme in the
+/// scope its rows are built and mounted in.
+struct ScopedDriver {
+    inner: Rc<RefCell<dyn KeyedDriver>>,
+    state: Rc<ScopeState>,
+}
+
+impl KeyedDriver for ScopedDriver {
+    fn plan(&mut self) -> Vec<(Option<usize>, View)> {
+        provide_context(ThemeContext(self.state.reader()));
+        self.inner.borrow_mut().plan()
+    }
 }
