@@ -1,0 +1,463 @@
+// aluminium/reactive — the JavaScript reactive runtime.
+//
+// Signals, computed values, effects, batching, untracking and ownership
+// scopes, implemented entirely in JavaScript: values keep their object
+// identity (nothing is serialized) and no read crosses into native code.
+// This is the runtime the WS-8 Phase B builders and reconciler will sit on;
+// it is not yet wired into the `aluminium` module that `alu run` serves,
+// whose signals still live on the Rust side (see docs/TYPESCRIPT.md).
+//
+// The algorithm is a push-pull graph with three colours (Reactively/Solid
+// style). A write marks direct observers DIRTY and everything downstream of
+// them CHECK, and queues the effects it reaches. Running the queue pulls:
+// a CHECK node first brings its computed sources up to date and re-runs
+// only if one of them actually changed. That gives glitch-free updates (no
+// effect ever sees a half-updated graph), each computation runs at most
+// once per flush, and equality cutoffs stop propagation early.
+//
+// Plain modern JavaScript with no dependencies, so it runs unchanged on
+// QuickJS, Node and Bun.
+
+const CLEAN = 0;
+const CHECK = 1;
+const DIRTY = 2;
+
+/** Effect runs allowed in one flush before it is declared a loop. */
+const MAX_FLUSH_RUNS = 100000;
+
+/** The owner new computations, scopes and cleanups attach to. */
+let currentOwner = null;
+/** The computation whose reads are currently being tracked. */
+let currentObserver = null;
+let batchDepth = 0;
+let flushing = false;
+/** Effects waiting to run, in the order they were reached. */
+let queue = [];
+
+const defaultEquals = Object.is;
+const neverEquals = () => false;
+
+function equalsOption(options) {
+  if (options && options.equals === false) return neverEquals;
+  if (options && typeof options.equals === 'function') return options.equals;
+  return defaultEquals;
+}
+
+// ---------------------------------------------------------------------------
+// Ownership
+
+/**
+ * A node in the ownership tree. Disposing an owner disposes everything it
+ * owns (child scopes, effects, computed values) and runs its cleanups.
+ */
+class Owner {
+  constructor(parent) {
+    this._parent = null;
+    this._owned = null;
+    this._cleanups = null;
+    this._disposed = false;
+    if (parent && !parent._disposed) {
+      this._parent = parent;
+      (parent._owned || (parent._owned = [])).push(this);
+    }
+  }
+}
+
+/**
+ * Dispose owned children (in creation order, each one depth-first), then run
+ * this owner's cleanups (in registration order), then unlink a computation
+ * from its sources. Every step runs even if an earlier one throws; the
+ * first error is rethrown at the end.
+ */
+function cleanNode(node) {
+  let failed = false;
+  let error;
+  const fail = (e) => {
+    if (!failed) {
+      failed = true;
+      error = e;
+    }
+  };
+  const owned = node._owned;
+  node._owned = null;
+  if (owned) {
+    for (const child of owned) {
+      // Detach first so the child does not search this (dropped) list.
+      child._parent = null;
+      try {
+        dispose(child);
+      } catch (e) {
+        fail(e);
+      }
+    }
+  }
+  const cleanups = node._cleanups;
+  node._cleanups = null;
+  if (cleanups) {
+    for (const cleanup of cleanups) {
+      try {
+        untrack(cleanup);
+      } catch (e) {
+        fail(e);
+      }
+    }
+  }
+  if (node._sources) {
+    for (const source of node._sources) source._observers.delete(node);
+    node._sources.clear();
+  }
+  if (failed) throw error;
+}
+
+function dispose(node) {
+  if (node._disposed) return;
+  node._disposed = true;
+  const parent = node._parent;
+  node._parent = null;
+  if (parent && parent._owned) {
+    const i = parent._owned.indexOf(node);
+    if (i >= 0) parent._owned.splice(i, 1);
+  }
+  try {
+    cleanNode(node);
+  } finally {
+    if (node._observers) {
+      // Dependents keep the last value; they just stop being notified.
+      for (const observer of node._observers) observer._sources.delete(node);
+      node._observers.clear();
+    }
+    node._state = CLEAN;
+  }
+}
+
+/** An explicit ownership scope. See {@link createScope}. */
+class Scope extends Owner {
+  /**
+   * Run `fn` with this scope as the owner of anything it creates, without
+   * tracking its reads.
+   */
+  run(fn) {
+    if (this._disposed) throw new Error('aluminium: Scope.run() on a disposed scope');
+    const prevOwner = currentOwner;
+    const prevObserver = currentObserver;
+    currentOwner = this;
+    currentObserver = null;
+    try {
+      return fn();
+    } finally {
+      currentOwner = prevOwner;
+      currentObserver = prevObserver;
+    }
+  }
+
+  /** Dispose everything created in this scope and run its cleanups. */
+  dispose() {
+    dispose(this);
+  }
+
+  /** True once disposed. */
+  get disposed() {
+    return this._disposed;
+  }
+}
+
+/**
+ * Create a scope owned by the current scope, effect or computed value (or a
+ * root scope at top level). It is disposed with its owner, or explicitly.
+ */
+export function createScope() {
+  return new Scope(currentOwner);
+}
+
+/**
+ * Register `fn` to run when the current owner is disposed — or, inside an
+ * effect or computed value, before it next re-runs. Outside any owner the
+ * cleanup could never run, so it is dropped.
+ */
+export function onCleanup(fn) {
+  if (typeof fn !== 'function') throw new TypeError('onCleanup() expects a function');
+  if (currentOwner && !currentOwner._disposed) {
+    (currentOwner._cleanups || (currentOwner._cleanups = [])).push(fn);
+  }
+}
+
+// ---------------------------------------------------------------------------
+// Graph nodes
+
+function track(source) {
+  const observer = currentObserver;
+  if (observer && !observer._disposed) {
+    observer._sources.add(source);
+    source._observers.add(observer);
+  }
+}
+
+/**
+ * Raise `node` to at least `state`. A node leaving CLEAN queues itself (an
+ * effect) or marks its dependents CHECK (a computed value).
+ */
+function mark(node, state) {
+  if (node._state >= state) return;
+  const wasClean = node._state === CLEAN;
+  node._state = state;
+  if (!wasClean) return;
+  if (node._effect) {
+    queue.push(node);
+  } else {
+    for (const observer of node._observers) mark(observer, CHECK);
+  }
+}
+
+class SignalNode {
+  constructor(value, options) {
+    this._value = value;
+    this._observers = new Set();
+    this._equals = equalsOption(options);
+  }
+
+  /** Read the value; inside an effect or computed value this subscribes it. */
+  get() {
+    track(this);
+    return this._value;
+  }
+
+  /** Read the value without subscribing. */
+  peek() {
+    return this._value;
+  }
+
+  /** Replace the value. Equal values (`Object.is` by default) notify nobody. */
+  set(value) {
+    if (this._equals(this._value, value)) return;
+    this._value = value;
+    for (const observer of this._observers) mark(observer, DIRTY);
+    if (batchDepth === 0) flush();
+  }
+
+  /** Replace the value with `f(current)`; the read is not tracked. */
+  update(f) {
+    this.set(f(this._value));
+  }
+}
+
+class Computation extends Owner {
+  constructor(fn, effect, options) {
+    super(currentOwner);
+    this._fn = fn;
+    this._effect = effect;
+    this._value = undefined;
+    this._threw = false;
+    this._running = false;
+    this._state = DIRTY;
+    this._sources = new Set();
+    this._observers = effect ? null : new Set();
+    this._equals = equalsOption(options);
+  }
+}
+
+/** Bring `node` up to date: re-run it only if a source really changed. */
+function update(node) {
+  if (node._running) {
+    throw new Error('aluminium: cycle detected — a computed value depends on itself');
+  }
+  if (node._state === CHECK) {
+    // Sources in read order: an earlier source may decide whether a later
+    // one is read at all, so stop as soon as a re-run is certain.
+    for (const source of node._sources) {
+      if (source instanceof Computation) {
+        update(source);
+        if (node._state === DIRTY) break;
+      }
+    }
+  }
+  if (node._state === DIRTY) {
+    run(node);
+  } else {
+    node._state = CLEAN;
+  }
+}
+
+function run(node) {
+  let cleanupFailed = false;
+  let cleanupError;
+  try {
+    // Dispose the previous run's children and cleanups, and drop its
+    // dependencies; this run tracks a fresh set.
+    cleanNode(node);
+  } catch (e) {
+    cleanupFailed = true;
+    cleanupError = e;
+  }
+  const prevOwner = currentOwner;
+  const prevObserver = currentObserver;
+  currentOwner = node;
+  currentObserver = node;
+  node._running = true;
+  // CLEAN before the run, not after: a write during the run to something
+  // the run already read marks the node again, so it re-runs instead of
+  // ending up clean but stale.
+  node._state = CLEAN;
+  let value;
+  let threw = false;
+  try {
+    value = node._fn(node._effect ? undefined : node._threw ? undefined : node._value);
+  } catch (e) {
+    threw = true;
+    value = e;
+  } finally {
+    node._running = false;
+    currentOwner = prevOwner;
+    currentObserver = prevObserver;
+  }
+  if (!threw && cleanupFailed) {
+    threw = true;
+    value = cleanupError;
+  }
+
+  if (node._effect) {
+    if (threw) throw value;
+    if (typeof value === 'function') {
+      (node._cleanups || (node._cleanups = [])).push(value);
+    }
+    return;
+  }
+
+  const changed = threw || node._threw || !node._equals(node._value, value);
+  node._value = value;
+  node._threw = threw;
+  if (changed) {
+    for (const observer of node._observers) mark(observer, DIRTY);
+  }
+}
+
+function flush() {
+  if (flushing) return;
+  flushing = true;
+  let runs = 0;
+  let failed = false;
+  let error;
+  try {
+    while (queue.length > 0) {
+      const pending = queue;
+      queue = [];
+      for (let i = 0; i < pending.length; i++) {
+        const node = pending[i];
+        if (node._disposed || node._state === CLEAN) continue;
+        if (++runs > MAX_FLUSH_RUNS) {
+          // Leave nothing stuck in a queued state, or it could never be
+          // queued again.
+          for (const stuck of pending.slice(i).concat(queue)) stuck._state = CLEAN;
+          queue = [];
+          throw new Error(
+            `aluminium: effects did not settle after ${MAX_FLUSH_RUNS} runs — ` +
+              'an effect probably writes a signal it also reads',
+          );
+        }
+        try {
+          update(node);
+        } catch (e) {
+          // One failing effect must not starve the rest of the queue.
+          if (!failed) {
+            failed = true;
+            error = e;
+          }
+        }
+      }
+    }
+  } finally {
+    flushing = false;
+  }
+  if (failed) throw error;
+}
+
+// ---------------------------------------------------------------------------
+// Public API
+
+/**
+ * Create a reactive value. Values are stored as-is, so a signal holding an
+ * object returns that same object on every read. Writing an equal value
+ * (`Object.is`, or `options.equals`) notifies nobody; pass
+ * `{ equals: false }` to notify on every write, for example after mutating
+ * the held object in place.
+ */
+export function signal(initial, options) {
+  return new SignalNode(initial, options);
+}
+
+/**
+ * A derived value. It is lazy (nothing runs until the first read), cached
+ * (re-reads are free until a dependency changes), and has an equality
+ * cutoff (dependents re-run only when the result changes). `fn` receives
+ * the previous value. A throwing `fn` rethrows from every read until a
+ * dependency changes.
+ */
+export function computed(fn, options) {
+  if (typeof fn !== 'function') throw new TypeError('computed() expects a function');
+  const node = new Computation(fn, false, options);
+  return {
+    get() {
+      if (!node._disposed) {
+        update(node);
+        track(node);
+      }
+      if (node._threw) throw node._value;
+      return node._value;
+    },
+    peek() {
+      if (!node._disposed) update(node);
+      if (node._threw) throw node._value;
+      return node._value;
+    },
+  };
+}
+
+/**
+ * Run `fn` now, and again whenever a signal or computed value it read
+ * changes. `fn` may return a cleanup function, which runs before the next
+ * run and on disposal (like `onCleanup`). Effects, scopes and computed
+ * values created inside `fn` belong to that run and are disposed before the
+ * next one. Returns a disposer; the effect is also disposed with its owner.
+ */
+export function effect(fn) {
+  if (typeof fn !== 'function') throw new TypeError('effect() expects a function');
+  const node = new Computation(fn, true);
+  // The first run is batched like a flush, so writes it makes queue
+  // effects (itself included) instead of re-entering it.
+  batch(() => run(node));
+  return () => dispose(node);
+}
+
+/**
+ * Run `fn`, deferring effects until it returns, so several writes cause one
+ * update. Nests; effects run when the outermost batch ends. Returns `fn`'s
+ * result.
+ */
+export function batch(fn) {
+  batchDepth++;
+  let result;
+  try {
+    result = fn();
+  } catch (e) {
+    if (--batchDepth === 0) {
+      try {
+        flush();
+      } catch {
+        // The batch body's error is the one to report.
+      }
+    }
+    throw e;
+  }
+  if (--batchDepth === 0) flush();
+  return result;
+}
+
+/** Run `fn` without subscribing the current effect or computed to its reads. */
+export function untrack(fn) {
+  const prev = currentObserver;
+  currentObserver = null;
+  try {
+    return fn();
+  } finally {
+    currentObserver = prev;
+  }
+}

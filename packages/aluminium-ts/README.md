@@ -1,8 +1,14 @@
 # aluminium-ts
 
-TypeScript API for [Aluminium](../../README.md) apps. The runtime module
-(`index.js`) is embedded into the `alu` binary and served for
-`import ... from 'aluminium'`; `index.d.ts` provides editor types.
+TypeScript API for [Aluminium](../../README.md) apps.
+
+| File | What it is |
+|---|---|
+| `index.js` | The `aluminium` module. Embedded in the `alu` binary and served for `import ... from 'aluminium'`. |
+| `index.d.ts` | Its types: one builder type per widget, so a method a widget ignores is a compile error. |
+| `globals.d.ts` | Types for the runtime globals `alu run` adds: `console` and the timer functions. |
+| `reactive.js`, `reactive.d.ts` | The JavaScript reactive runtime (signals with object identity, computed, effect, batch, untrack, scopes). Not yet wired into `index.js`; see [docs/TYPESCRIPT.md](../../docs/TYPESCRIPT.md). |
+| `test/` | Type-level tests (`types.test.ts`) and the reactive runtime's unit tests. |
 
 ```ts
 import { signal, Column, Text, Button, run } from 'aluminium';
@@ -18,5 +24,19 @@ run({ title: 'Counter', width: 320, height: 220 }, () => {
 
 Run with `alu run app.ts` (native widgets) or `alu run app.ts --headless`
 (build + validate without a display, for CI). For editor support, map the
-module in `tsconfig.json`:
-`"paths": { "aluminium": ["packages/aluminium-ts/index.d.ts"] }`.
+module in `tsconfig.json` and include the globals:
+
+```jsonc
+"paths": { "aluminium": ["packages/aluminium-ts/index.d.ts"] },
+// ...
+"include": ["*.ts", "packages/aluminium-ts/globals.d.ts"]
+```
+
+## Checks
+
+```sh
+npm ci
+npm run typecheck   # tsc on ../../examples and test/types.test.ts
+npm test            # reactive runtime unit tests on Node
+npm run test:bun    # ... and on Bun
+```
