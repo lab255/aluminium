@@ -1,0 +1,112 @@
+//! H10: a panic caught by an embedder must leave this thread's reactive
+//! runtime and build context as they were, so later updates still work.
+
+use crate::headless::HeadlessUi;
+use crate::prelude::*;
+use crate::reactive::call_state;
+use crate::runtime::context::{current_appearance, current_window_size};
+use std::cell::Cell;
+use std::panic::{catch_unwind, AssertUnwindSafe};
+use std::rc::Rc;
+
+/// Nothing the runtime sets around a call is left behind.
+#[track_caller]
+fn assert_clean() {
+    assert_eq!(
+        call_state(),
+        (0, false, false, None),
+        "(batch depth, flushing, observer set, current scope)"
+    );
+    assert!(current_window_size().is_none(), "a window is still current");
+    assert!(
+        current_appearance().is_none(),
+        "an appearance is still current"
+    );
+    assert!(
+        super::super::current_metrics().is_none(),
+        "a core is still current"
+    );
+}
+
+/// Later writes on this thread still run their effects.
+#[track_caller]
+fn assert_effects_run() {
+    let source = signal(0);
+    let seen = Rc::new(Cell::new(-1));
+    {
+        let seen = seen.clone();
+        effect(move || seen.set(source.get()));
+    }
+    source.set(7);
+    assert_eq!(seen.get(), 7, "an effect missed a later write");
+    batch(|| source.set(8));
+    assert_eq!(seen.get(), 8, "an effect missed a later batched write");
+}
+
+fn quietly<R>(f: impl FnOnce() -> R) -> std::thread::Result<R> {
+    catch_unwind(AssertUnwindSafe(f))
+}
+
+fn app() -> App {
+    App::new().window(Window::new("panics", || {
+        let count = signal(0);
+        let broken = signal(false);
+        Column::new()
+            .child(Button::new("handler panics").on_click(|| panic!("handler")))
+            .child(Button::new("break builder").on_click(move || broken.set(true)))
+            .child(Button::new("add").on_click(move || count.update(|n| *n += 1)))
+            .child(Text::dynamic(move || format!("count {}", count.get())))
+            .child(Dyn::new(move || {
+                if broken.get() {
+                    panic!("builder");
+                }
+                Text::new("built").into()
+            }))
+            .into()
+    }))
+}
+
+#[test]
+fn a_caught_handler_effect_or_builder_panic_leaves_later_updates_working() {
+    // A handler.
+    let mut ui = HeadlessUi::new(app());
+    assert!(quietly(|| ui.click("handler panics")).is_err());
+    assert_clean();
+    ui.click("add");
+    assert!(ui.has_text("count 1"), "{:?}", ui.texts());
+    assert_effects_run();
+
+    // An effect, outside any core.
+    let trigger = signal(0);
+    let runs = Rc::new(Cell::new(0));
+    {
+        let runs = runs.clone();
+        effect(move || {
+            runs.set(runs.get() + 1);
+            if trigger.get() == 1 {
+                panic!("effect");
+            }
+        });
+    }
+    assert!(quietly(|| trigger.set(1)).is_err());
+    assert_clean();
+    trigger.set(2);
+    assert_eq!(runs.get(), 3, "the effect that panicked runs again");
+    assert_effects_run();
+
+    // A builder, on a rebuild inside an event...
+    assert!(quietly(|| ui.click("break builder")).is_err());
+    assert_clean();
+    ui.click("add");
+    assert!(ui.has_text("count 2"), "{:?}", ui.texts());
+    assert_effects_run();
+
+    // ...and while a window is first built.
+    let unbuildable = App::new().window(Window::new("panics", || panic!("builder")));
+    assert!(quietly(|| HeadlessUi::new(unbuildable)).is_err());
+    assert_clean();
+    let mut fresh = HeadlessUi::new(app());
+    fresh.click("add");
+    assert!(fresh.has_text("count 1"), "{:?}", fresh.texts());
+    assert_effects_run();
+}

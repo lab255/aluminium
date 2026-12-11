@@ -18,6 +18,44 @@ thread_local! {
     pub(super) static CURRENT_WINDOW_ID: RefCell<Option<WindowId>> = const { RefCell::new(None) };
 }
 
+/// Everything a window's build context sets: the window id, its size and
+/// appearance signals, and the core. Entered while a window's UI is built
+/// (at `init`, when a window opens, and on every `Dyn` rebuild) and
+/// restored when dropped, on unwind too, so a builder that panics cannot
+/// leave a stale window or core current on this thread.
+pub(super) struct BuildContextGuard {
+    size: Option<Signal<Size>>,
+    appearance: Option<Signal<Appearance>>,
+    core: Option<Weak<RefCell<CoreInner>>>,
+    _window: CurrentWindowGuard,
+}
+
+impl BuildContextGuard {
+    pub(super) fn enter(
+        core: &Rc<RefCell<CoreInner>>,
+        window: WindowId,
+        size: Option<Signal<Size>>,
+        appearance: Option<Signal<Appearance>>,
+    ) -> Self {
+        let window_guard = CurrentWindowGuard::enter(Some(window));
+        Self {
+            size: CURRENT_WINDOW.with(|slot| slot.replace(size)),
+            appearance: CURRENT_APPEARANCE.with(|slot| slot.replace(appearance)),
+            core: CURRENT_CORE.with(|slot| slot.replace(Some(Rc::downgrade(core)))),
+            _window: window_guard,
+        }
+    }
+}
+
+impl Drop for BuildContextGuard {
+    fn drop(&mut self) {
+        let (size, appearance, core) = (self.size.take(), self.appearance.take(), self.core.take());
+        let _ = CURRENT_WINDOW.try_with(|slot| *slot.borrow_mut() = size);
+        let _ = CURRENT_APPEARANCE.try_with(|slot| *slot.borrow_mut() = appearance);
+        let _ = CURRENT_CORE.try_with(|slot| *slot.borrow_mut() = core);
+    }
+}
+
 pub(super) struct CurrentCoreGuard(Option<Weak<RefCell<CoreInner>>>);
 impl CurrentCoreGuard {
     pub(super) fn enter(core: &Rc<RefCell<CoreInner>>) -> Self {
@@ -26,7 +64,8 @@ impl CurrentCoreGuard {
 }
 impl Drop for CurrentCoreGuard {
     fn drop(&mut self) {
-        CURRENT_CORE.with(|slot| *slot.borrow_mut() = self.0.take());
+        let previous = self.0.take();
+        let _ = CURRENT_CORE.try_with(|slot| *slot.borrow_mut() = previous);
     }
 }
 
@@ -38,7 +77,8 @@ impl CurrentWindowGuard {
 }
 impl Drop for CurrentWindowGuard {
     fn drop(&mut self) {
-        CURRENT_WINDOW_ID.with(|slot| *slot.borrow_mut() = self.0.take());
+        let previous = self.0.take();
+        let _ = CURRENT_WINDOW_ID.try_with(|slot| *slot.borrow_mut() = previous);
     }
 }
 

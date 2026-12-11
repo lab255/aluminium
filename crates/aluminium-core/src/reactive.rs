@@ -116,10 +116,72 @@ fn with_rt<R>(f: impl FnOnce(&mut Runtime) -> R) -> R {
 
 /// A reactive value. `Copy` handle; the value lives in the thread-local
 /// runtime and is dropped when the owning scope is disposed.
+///
+/// A signal belongs to the thread that created it, so it is neither `Send`
+/// nor `Sync`: moving one to another thread would index that thread's
+/// separate runtime. Use [`UiHandle`](crate::runtime::handle::UiHandle) to
+/// reach the UI thread from elsewhere.
+///
+/// ```compile_fail
+/// fn assert_send<T: Send>(_: T) {}
+/// assert_send(aluminium_core::signal(0));
+/// ```
 pub struct Signal<T> {
     key: SignalKey,
-    _marker: PhantomData<fn() -> T>,
+    _marker: PhantomData<(fn() -> T, NotSend)>,
 }
+
+/// Makes a handle `!Send` and `!Sync` while keeping it `Copy`.
+type NotSend = *const ();
+
+/// Static assertion (H11): signal and memo handles are neither `Send` nor
+/// `Sync`. Each `ambiguous_if_*` call below is ambiguous, and fails to
+/// compile, exactly when the type implements the trait.
+#[allow(dead_code)]
+mod not_send {
+    use super::{Memo, Signal};
+
+    trait AmbiguousIfSend<A> {
+        fn check() {}
+    }
+    impl<T: ?Sized> AmbiguousIfSend<()> for T {}
+    impl<T: ?Sized + Send> AmbiguousIfSend<u8> for T {}
+
+    trait AmbiguousIfSync<A> {
+        fn check() {}
+    }
+    impl<T: ?Sized> AmbiguousIfSync<()> for T {}
+    impl<T: ?Sized + Sync> AmbiguousIfSync<u8> for T {}
+
+    const _: fn() = || {
+        <Signal<i32> as AmbiguousIfSend<_>>::check();
+        <Signal<i32> as AmbiguousIfSync<_>>::check();
+        <Memo<i32> as AmbiguousIfSend<_>>::check();
+        <Memo<i32> as AmbiguousIfSync<_>>::check();
+    };
+}
+
+/// Why a `try_` signal access failed.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+#[non_exhaustive]
+pub enum SignalError {
+    /// The signal's scope was disposed.
+    Disposed,
+    /// The value is borrowed by an enclosing access to the same signal (for
+    /// example, a write from inside its own `with`).
+    Borrowed,
+}
+
+impl fmt::Display for SignalError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(match self {
+            SignalError::Disposed => "signal used after its scope was disposed",
+            SignalError::Borrowed => "signal value is already borrowed",
+        })
+    }
+}
+
+impl std::error::Error for SignalError {}
 
 impl<T> Clone for Signal<T> {
     fn clone(&self) -> Self {
@@ -205,9 +267,41 @@ impl<T: 'static> Signal<T> {
     where
         T: Clone,
     {
-        let value = with_rt(|rt| rt.signals.get(self.key).map(|s| s.value.clone()))?;
-        let borrowed = value.borrow();
-        Some(borrowed.downcast_ref::<T>()?.clone())
+        self.try_with(T::clone).ok()
+    }
+
+    /// Read by reference, subscribing the current effect (if any), or report
+    /// why the signal cannot be read.
+    pub fn try_with<R>(&self, f: impl FnOnce(&T) -> R) -> Result<R, SignalError> {
+        let value = with_rt(|rt| rt.signals.get(self.key).map(|s| s.value.clone()))
+            .ok_or(SignalError::Disposed)?;
+        track(self.key);
+        let borrowed = value.try_borrow().map_err(|_| SignalError::Borrowed)?;
+        Ok(f(borrowed
+            .downcast_ref::<T>()
+            .expect("signal type mismatch (internal error)")))
+    }
+
+    /// Replace the value and notify subscribers, or report why the signal
+    /// cannot be written (it was disposed, or the write would re-enter an
+    /// access to it).
+    pub fn try_set(&self, value: T) -> Result<(), SignalError> {
+        self.try_update(|v| *v = value)
+    }
+
+    /// Mutate the value in place and notify subscribers, or report why the
+    /// signal cannot be written. `f` is not called on failure.
+    pub fn try_update(&self, f: impl FnOnce(&mut T)) -> Result<(), SignalError> {
+        let value = with_rt(|rt| rt.signals.get(self.key).map(|s| s.value.clone()))
+            .ok_or(SignalError::Disposed)?;
+        {
+            let mut borrowed = value.try_borrow_mut().map_err(|_| SignalError::Borrowed)?;
+            f(borrowed
+                .downcast_mut::<T>()
+                .expect("signal type mismatch (internal error)"));
+        }
+        notify(self.key);
+        Ok(())
     }
 
     /// Replace the value and notify subscribers.
@@ -248,6 +342,13 @@ impl<T: 'static> Signal<T> {
 
 /// A derived reactive value with equality cutoff: dependents re-run only when
 /// the computed value actually changes.
+///
+/// Like [`Signal`], a memo belongs to its creating thread:
+///
+/// ```compile_fail
+/// fn assert_send<T: Send>(_: T) {}
+/// assert_send(aluminium_core::memo(|| 0));
+/// ```
 pub struct Memo<T> {
     /// Backing storage; `None` only before the first computation, which
     /// completes inside [`memo`] before the handle is returned.
@@ -280,6 +381,20 @@ impl<T: 'static> Memo<T> {
     pub fn with<R>(&self, f: impl FnOnce(&T) -> R) -> R {
         self.inner
             .with(|opt| f(opt.as_ref().expect("memo read before first computation")))
+    }
+
+    /// Read the value if the memo is still alive (its scope not disposed).
+    pub fn try_get(&self) -> Option<T>
+    where
+        T: Clone,
+    {
+        self.try_with(T::clone).ok()
+    }
+
+    /// Read by reference, or report why the memo cannot be read.
+    pub fn try_with<R>(&self, f: impl FnOnce(&T) -> R) -> Result<R, SignalError> {
+        self.inner
+            .try_with(|opt| f(opt.as_ref().expect("memo read before first computation")))
     }
 }
 
@@ -331,23 +446,42 @@ pub fn effect(f: impl FnMut() + 'static) {
 /// Run `f` without dependency tracking (reads inside don't subscribe).
 pub fn untrack<R>(f: impl FnOnce() -> R) -> R {
     let prev = with_rt(|rt| rt.observer.take());
-    let out = f();
-    with_rt(|rt| rt.observer = prev);
-    out
+    let _restore = Restore(move |rt: &mut Runtime| rt.observer = prev);
+    f()
 }
 
 /// Group multiple writes: subscribers run once, after `f` returns.
 pub fn batch<R>(f: impl FnOnce() -> R) -> R {
     with_rt(|rt| rt.batch_depth += 1);
+    // On unwind the depth still drops, so a caught panic does not leave
+    // every later write deferred forever. Effects queued by the abandoned
+    // batch stay queued and run with the next flush.
+    let restore = Restore(|rt: &mut Runtime| rt.batch_depth = rt.batch_depth.saturating_sub(1));
     let out = f();
-    let should_flush = with_rt(|rt| {
-        rt.batch_depth -= 1;
-        rt.batch_depth == 0 && !rt.flushing
-    });
+    drop(restore);
+    let should_flush = with_rt(|rt| rt.batch_depth == 0 && !rt.flushing);
     if should_flush {
         flush();
     }
     out
+}
+
+/// Runs its closure on the runtime when dropped: on return and on unwind.
+/// The undo half of every piece of state the runtime sets around a call
+/// (batch depth, the flushing flag, the observer, the current scope), so a
+/// panic caught by an embedder leaves the runtime as it was before the call.
+struct Restore<F: FnMut(&mut Runtime)>(F);
+
+impl<F: FnMut(&mut Runtime)> Drop for Restore<F> {
+    fn drop(&mut self) {
+        // A panic raised while the runtime was borrowed has already
+        // released the borrow by the time this runs; never panic again.
+        let _ = RT.try_with(|rt| {
+            if let Ok(mut rt) = rt.try_borrow_mut() {
+                (self.0)(&mut rt);
+            }
+        });
+    }
 }
 
 /// Register a cleanup on the current scope, run when the scope is disposed.
@@ -688,12 +822,11 @@ fn run_effect(key: EffectKey) {
             std::mem::replace(&mut rt.current_scope, owner),
         )
     });
-    guard();
-    drop(guard);
-    with_rt(|rt| {
+    let _restore = Restore(move |rt: &mut Runtime| {
         rt.observer = prev_observer;
         rt.current_scope = prev_scope;
     });
+    guard();
 }
 
 const FLUSH_LIMIT: usize = 100_000;
@@ -703,6 +836,10 @@ fn flush() {
     if already {
         return;
     }
+    // Cleared on unwind too: an effect that panics must not leave the
+    // runtime believing a flush is still running, which would stop every
+    // later write from running its subscribers.
+    let _restore = Restore(|rt: &mut Runtime| rt.flushing = false);
     let mut iterations = 0usize;
     loop {
         // Run the earliest-created pending effect first: parent Dyn views are
@@ -725,8 +862,11 @@ fn flush() {
         iterations += 1;
         if iterations > FLUSH_LIMIT {
             with_rt(|rt| {
-                rt.pending.clear();
-                rt.flushing = false;
+                for (_, ekey) in std::mem::take(&mut rt.pending) {
+                    if let Some(eff) = rt.effects.get_mut(ekey) {
+                        eff.queued = false;
+                    }
+                }
             });
             panic!(
                 "reactive flush exceeded {FLUSH_LIMIT} effect runs — \
@@ -734,12 +874,26 @@ fn flush() {
             );
         }
     }
-    with_rt(|rt| rt.flushing = false);
 }
 
 /// Test/embedding hook: true when nothing is scheduled.
 pub fn is_quiescent() -> bool {
     with_rt(|rt| rt.pending.is_empty() && !rt.flushing)
+}
+
+/// The per-call state of this thread's runtime, for tests that check a
+/// caught panic left nothing behind: (batch depth, flushing, an observer is
+/// set, current scope).
+#[cfg(test)]
+pub(crate) fn call_state() -> (u32, bool, bool, Option<Scope>) {
+    with_rt(|rt| {
+        (
+            rt.batch_depth,
+            rt.flushing,
+            rt.observer.is_some(),
+            rt.current_scope.map(Scope),
+        )
+    })
 }
 
 /// The scope new signals/effects would currently be owned by.
@@ -838,6 +992,35 @@ mod tests {
             assert_eq!(use_context::<&str>(), Some("outer"));
         });
         dispose_scope(outer);
+    }
+
+    #[test]
+    fn try_accessors_report_disposed_and_reentrant_signals() {
+        let (scope, s) = create_scope(|| signal(1));
+        let runs = Rc::new(Cell::new(0));
+        {
+            let runs = runs.clone();
+            effect(move || {
+                let _ = s.try_get();
+                runs.set(runs.get() + 1);
+            });
+        }
+        assert_eq!(s.try_set(2), Ok(()));
+        assert_eq!(runs.get(), 2, "try_set notifies and try_get tracks");
+        assert_eq!(s.try_update(|v| *v += 1), Ok(()));
+        assert_eq!(s.try_with(|v| *v), Ok(3));
+        // A write from inside a read of the same signal is refused rather
+        // than panicking on the RefCell, and leaves the value alone.
+        let inner = s.with(|_| s.try_set(10));
+        assert_eq!(inner, Err(SignalError::Borrowed));
+        assert_eq!(s.get(), 3);
+        let m = memo(move || s.get() * 2);
+        assert_eq!(m.try_get(), Some(6));
+        dispose_scope(scope);
+        assert_eq!(s.try_get(), None);
+        assert_eq!(s.try_set(4), Err(SignalError::Disposed));
+        assert_eq!(s.try_update(|_| unreachable!()), Err(SignalError::Disposed));
+        assert_eq!(s.try_with(|_| ()), Err(SignalError::Disposed));
     }
 
     #[test]

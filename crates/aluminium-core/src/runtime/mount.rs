@@ -1,6 +1,6 @@
 //! Mounting and unmounting: views become logical, taffy and native nodes.
 
-use super::context::{CurrentWindowGuard, CURRENT_APPEARANCE, CURRENT_CORE, CURRENT_WINDOW};
+use super::context::BuildContextGuard;
 use super::focus;
 use super::interaction;
 use super::order::next_widget_after;
@@ -160,20 +160,13 @@ fn spawn_rebuild_effect(
                 win,
             )
         };
-        let prev_window =
-            CURRENT_WINDOW.with(|w| std::mem::replace(&mut *w.borrow_mut(), window_signal));
-        let prev_appearance =
-            CURRENT_APPEARANCE.with(|v| std::mem::replace(&mut *v.borrow_mut(), appearance));
-        let prev_core = CURRENT_CORE.with(|v| v.borrow_mut().replace(Rc::downgrade(&rc)));
-        let _current_window = CurrentWindowGuard::enter(Some(window));
+        let context = BuildContextGuard::enter(&rc, window, window_signal, appearance);
         let build = || create_scope(|| body(&rc, host));
         let (scope, ()) = match owner {
             Some(o) if crate::reactive::scope_is_alive(o) => run_in_scope(o, build),
             _ => build(),
         };
-        CURRENT_WINDOW.with(|w| *w.borrow_mut() = prev_window);
-        CURRENT_APPEARANCE.with(|v| *v.borrow_mut() = prev_appearance);
-        CURRENT_CORE.with(|v| *v.borrow_mut() = prev_core);
+        drop(context);
         if let Some(node) = rc.borrow_mut().nodes.get_mut(host) {
             node.dyn_scope = Some(scope);
         }

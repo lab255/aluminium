@@ -179,7 +179,7 @@ pub(crate) use context::{
     current_appearance, current_window_appearance_setter, current_window_size, register_timer,
     request_file_dialog, set_current_window_appearance, TimerRegistration,
 };
-use context::{CurrentWindowGuard, CURRENT_APPEARANCE, CURRENT_CORE, CURRENT_WINDOW};
+use context::{BuildContextGuard, CURRENT_CORE};
 use layout_pass::relayout_if_dirty;
 use mount::mount_view;
 
@@ -328,16 +328,15 @@ impl UiCore {
             let builder = spec.builder.clone();
             let rc = self.inner.clone();
             run_in_scope(scope, || {
-                let _current_window = CurrentWindowGuard::enter(Some(window));
-                CURRENT_WINDOW.with(|w| *w.borrow_mut() = Some(size_signal));
-                CURRENT_APPEARANCE.with(|w| *w.borrow_mut() = Some(appearance_signal));
-                CURRENT_CORE.with(|w| *w.borrow_mut() = Some(Rc::downgrade(&self.inner)));
+                let _context = BuildContextGuard::enter(
+                    &self.inner,
+                    window,
+                    Some(size_signal),
+                    Some(appearance_signal),
+                );
                 crate::theme::provide_app_theme(&self.app);
                 let view = builder();
                 mount_view(&rc, view, root_key);
-                CURRENT_WINDOW.with(|w| *w.borrow_mut() = None);
-                CURRENT_APPEARANCE.with(|w| *w.borrow_mut() = None);
-                CURRENT_CORE.with(|w| *w.borrow_mut() = None);
             });
         }
         if let Some(ms) = smoke_ms_from_env() {
@@ -427,3 +426,6 @@ impl UiCore {
         inner.mutations.push(Mutation::StartTimer { id, ms });
     }
 }
+
+#[cfg(test)]
+mod tests;
