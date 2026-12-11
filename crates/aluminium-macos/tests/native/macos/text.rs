@@ -26,6 +26,14 @@ pub const TESTS: &[(&str, fn())] = &[
         a_cancelled_composition_applies_the_held_text,
     ),
     (
+        "text::a_cancel_applies_the_held_text_at_once_in_a_focused_text_input",
+        a_cancel_applies_the_held_text_at_once_in_a_focused_text_input,
+    ),
+    (
+        "text::a_cancel_applies_the_held_text_at_once_in_a_focused_text_area",
+        a_cancel_applies_the_held_text_at_once_in_a_focused_text_area,
+    ),
+    (
         "text::a_transforming_field_transforms_the_committed_text",
         a_transforming_field_transforms_the_committed_text,
     ),
@@ -211,6 +219,114 @@ fn a_cancelled_composition_applies_the_held_text() {
         "the held write was applied"
     );
     find_text(&driver, "Value: from server");
+}
+
+/// Compose `marked` in the text view `editor` (a field editor or a text
+/// area's view), which already has focus.
+fn mark(driver: &mut MacosTestDriver, editor: &NSTextView, marked: &str) {
+    let marked_text = NSString::from_str(marked);
+    let length = marked.encode_utf16().count();
+    // SAFETY: as in `compose`.
+    unsafe {
+        let _: () = msg_send![
+            editor,
+            setMarkedText: &*marked_text,
+            selectedRange: NSRange::new(length, 0),
+            replacementRange: NSRange::new(isize::MAX as usize, 0)
+        ];
+    }
+    driver.pump(SETTLE);
+    assert!(has_marked_text(editor), "the input method is composing");
+}
+
+/// Type `text` at the end of `editor`'s text, as a keystroke would.
+fn type_at_end(driver: &mut MacosTestDriver, editor: &NSTextView, text: &str) {
+    let end = editor.string().length();
+    let text = NSString::from_str(text);
+    // SAFETY: as in `compose`.
+    unsafe {
+        let _: () = msg_send![editor, insertText: &*text, replacementRange: NSRange::new(end, 0)];
+    }
+    driver.pump(SETTLE);
+}
+
+/// A window with a text widget bound to a model, the model shown in a
+/// label, and a hoverable surface whose hover writes "from server" to the
+/// model, standing in for data that arrives while the user composes.
+fn held_write_app(area: bool) -> App {
+    App::new().window(
+        Window::new("IME", move || {
+            let value = signal(String::new());
+            let input: View = if area {
+                TextArea::new().bind(value).into()
+            } else {
+                TextInput::new().bind(value).into()
+            };
+            Column::new()
+                .padding(16.0)
+                .gap(8.0)
+                .child(input)
+                .child(Text::dynamic(move || format!("Value: {}", value.get())))
+                .child(
+                    Surface::new()
+                        .on_hover(move |hovered| {
+                            if hovered {
+                                value.set("from server".into());
+                            }
+                        })
+                        .child(Text::new("Server")),
+                )
+                .into()
+        })
+        .size(320.0, 240.0),
+    )
+}
+
+/// The model changes mid-composition, so the write is held; the user
+/// cancels the composition and keeps typing without leaving the field.
+/// The cancel applies the held write right away, and the next keystroke
+/// edits it: nothing is lost.
+fn cancel_applies_the_held_text_at_once(kind: WidgetKind) {
+    let mut driver = driver(held_write_app(kind == WidgetKind::TextArea));
+    make_key(&mut driver, WindowId(1));
+    let input = only(&driver, kind);
+    let surface = only(&driver, WidgetKind::Surface);
+    driver.perform(input, NativeAction::Focus);
+    driver.pump(SETTLE);
+    let view = driver.input_view(input).expect("input view");
+    let editor = match view.downcast_ref::<NSControl>() {
+        Some(field) => field
+            .currentEditor()
+            .expect("editing")
+            .downcast::<NSTextView>()
+            .expect("field editor"),
+        None => view.downcast::<NSTextView>().expect("a text view"),
+    };
+    mark(&mut driver, &editor, "ni");
+
+    driver.perform(surface, NativeAction::Hover(true));
+    driver.pump(SETTLE);
+    find_text(&driver, "Value: from server");
+    assert_eq!(editor.string().to_string(), "ni", "the write was held");
+
+    cancel(&mut driver, &editor);
+    assert_eq!(
+        editor.string().to_string(),
+        "from server",
+        "{kind:?}: the cancel applied the held write while focused"
+    );
+    find_text(&driver, "Value: from server");
+
+    type_at_end(&mut driver, &editor, "x");
+    find_text(&driver, "Value: from serverx");
+}
+
+fn a_cancel_applies_the_held_text_at_once_in_a_focused_text_input() {
+    cancel_applies_the_held_text_at_once(WidgetKind::TextInput);
+}
+
+fn a_cancel_applies_the_held_text_at_once_in_a_focused_text_area() {
+    cancel_applies_the_held_text_at_once(WidgetKind::TextArea);
 }
 
 /// A controlled field that transforms its value (here, upper-cases it)

@@ -1,19 +1,21 @@
 //! Labels and text entry: `Label`, `TextInput`, `SecureInput`, `TextArea`.
 
-use aluminium_core::protocol::{Prop, TextAlign};
+use std::cell::Cell;
+use std::rc::{Rc, Weak};
+
+use aluminium_core::protocol::{Event, Prop, TextAlign, WidgetId};
 
 use objc2::rc::Retained;
 use objc2::runtime::{AnyObject, ProtocolObject, Sel};
-use objc2::{define_class, msg_send, MainThreadMarker, MainThreadOnly};
+use objc2::{define_class, msg_send, DefinedClass, MainThreadMarker, MainThreadOnly};
 use objc2_app_kit::{
     NSAutoresizingMaskOptions, NSColor, NSLineBreakMode, NSScrollView, NSSecureTextField,
     NSSecureTextFieldCell, NSTextAlignment, NSTextField, NSTextFieldCell, NSTextInputClient,
     NSTextView,
 };
-use objc2_foundation::{
-    ns_string, NSNotFound, NSObjectProtocol, NSPoint, NSRect, NSSize, NSString,
-};
+use objc2_foundation::{ns_string, NSObjectProtocol, NSRange, NSRect, NSSize, NSString};
 
+use super::app::Shared;
 use super::color::ns_color;
 use super::delegate::AluDelegate;
 use super::widget::{NativeWidget, WidgetEntry};
@@ -77,7 +79,11 @@ pub(super) fn create_secure_input(
     NativeWidget::SecureInput(field)
 }
 
-pub(super) fn create_text_area(mtm: MainThreadMarker, delegate: &AluDelegate) -> NativeWidget {
+pub(super) fn create_text_area(
+    mtm: MainThreadMarker,
+    shared: Weak<Shared>,
+    delegate: &AluDelegate,
+) -> NativeWidget {
     let scroll = NSScrollView::new(mtm);
     // Bezel to match `NSTextField`, so both text widgets read as
     // editable fields.
@@ -85,10 +91,7 @@ pub(super) fn create_text_area(mtm: MainThreadMarker, delegate: &AluDelegate) ->
     scroll.setHasVerticalScroller(true);
     scroll.setHasHorizontalScroller(false);
     scroll.setAutohidesScrollers(true);
-    let text = NSTextView::initWithFrame(
-        NSTextView::alloc(mtm),
-        NSRect::new(NSPoint::new(0.0, 0.0), NSSize::new(0.0, 0.0)),
-    );
+    let text: Retained<NSTextView> = AluTextView::new(mtm, shared).into_super();
     // The standard document-view recipe: the text view tracks
     // the scroll view's width and grows vertically with its
     // content, which the scroll view then scrolls.
@@ -126,14 +129,8 @@ pub(super) fn apply_prop(entry: &mut WidgetEntry, prop: Prop) {
             // marked text; replacing the string would cancel the
             // composition under the user's fingers. Hold the value until
             // the composition ends.
-            if let Some(editor) = composing_editor(&entry.widget) {
-                // The text around the composition, recorded at the first
-                // held write, tells a cancelled composition from a commit.
-                let base = match entry.deferred_text.take() {
-                    Some(held) => held.base,
-                    None => unmarked_text(&editor),
-                };
-                entry.deferred_text = Some(DeferredText { text, base });
+            if is_composing(&entry.widget) {
+                entry.deferred_text = Some(text);
                 return;
             }
             entry.deferred_text = None;
@@ -195,14 +192,6 @@ pub(super) fn apply_prop(entry: &mut WidgetEntry, prop: Prop) {
     }
 }
 
-/// A programmatic `Text` held while an input method composes.
-pub(super) struct DeferredText {
-    /// The text to write.
-    text: String,
-    /// The widget's text without the marked text, when the write was held.
-    base: String,
-}
-
 /// Whether an input method is composing (holding marked text) in this
 /// text input, secure input or text area.
 pub(super) fn is_composing(widget: &NativeWidget) -> bool {
@@ -228,54 +217,212 @@ fn field_editor(field: &NSTextField) -> Option<Retained<NSTextView>> {
         .and_then(|editor| editor.downcast::<NSTextView>().ok())
 }
 
-/// The editor's text with the marked (uncommitted) text taken out.
-fn unmarked_text(editor: &NSTextView) -> String {
-    let marked = editor.markedRange();
-    let string = editor.string();
-    if marked.location == NSNotFound as usize || marked.length == 0 {
-        return string.to_string();
-    }
-    string
-        .stringByReplacingCharactersInRange_withString(marked, ns_string!(""))
-        .to_string()
-}
-
-/// How a composition with a held `Text` ended (see [`end_composition`]).
+/// How a composition ended, as [`AluTextView`] observes it.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub(super) enum CompositionEnd {
-    /// The user committed text: it wins over the held write, which is
-    /// dropped. The core recorded the held value as the native text, so it
-    /// must be told what the widget really holds now; the app sees an
-    /// ordinary edit and can transform it again.
-    Committed(String),
-    /// The composition was cancelled, leaving the text as it was before:
-    /// the held write has been applied, and the widget and the core agree.
+    /// The input method committed text (`insertText:`, or `unmarkText`
+    /// keeping the marked text as typed), possibly empty.
+    Committed,
+    /// The input method removed the marked text without committing any
+    /// (`setMarkedText:` with an empty string, as Escape does).
     Cancelled,
 }
 
-/// Called when a text widget's edit notification arrives. Once no
-/// composition is in progress, settles a `Text` held during it, if any.
-pub(super) fn end_composition(entry: &mut WidgetEntry) -> Option<CompositionEnd> {
+/// What settling a held `Text` did (see [`settle_composition`]).
+pub(super) enum Settled {
+    /// The user's commit won over the held write, which was dropped. The
+    /// core recorded the held value as the native text, so it must be told
+    /// what the widget holds now; the app sees an ordinary edit.
+    Report(String),
+    /// The held write has been applied; the widget and the core agree.
+    Applied,
+}
+
+/// Once no composition is in progress, settle the `Text` held during it,
+/// if any: a commit drops it, a cancel applies it.
+///
+/// Follow-up (WS-1B, `TextEdit { discarded_text }`): once that protocol is
+/// in, a cancel reports the discarded marked text with `composing: false`
+/// and the core re-sends the text it wants, instead of the backend applying
+/// the held value here. Only this function and `Shared::composition_ended`
+/// change.
+pub(super) fn settle_composition(entry: &mut WidgetEntry, how: CompositionEnd) -> Option<Settled> {
     if is_composing(&entry.widget) {
         return None;
     }
     let held = entry.deferred_text.take()?;
-    let current = match &entry.widget {
-        NativeWidget::TextInput(field) => field.stringValue().to_string(),
-        NativeWidget::SecureInput(field) => field.stringValue().to_string(),
-        NativeWidget::TextArea { text, .. } => text.string().to_string(),
-        _ => return None,
-    };
-    if current != held.base {
-        return Some(CompositionEnd::Committed(current));
+    if how == CompositionEnd::Committed {
+        let current = match &entry.widget {
+            NativeWidget::TextInput(field) => field.stringValue().to_string(),
+            NativeWidget::SecureInput(field) => field.stringValue().to_string(),
+            NativeWidget::TextArea { text, .. } => text.string().to_string(),
+            _ => return None,
+        };
+        return Some(Settled::Report(current));
     }
-    let text = NSString::from_str(&held.text);
+    let text = NSString::from_str(&held);
     match &entry.widget {
-        NativeWidget::TextInput(field) => field.setStringValue(&text),
-        NativeWidget::SecureInput(field) => field.setStringValue(&text),
+        // Write through the field editor while the field is being edited,
+        // so the user keeps typing into the new text.
+        NativeWidget::TextInput(field) => match field_editor(field) {
+            Some(editor) => editor.setString(&text),
+            None => field.setStringValue(&text),
+        },
+        NativeWidget::SecureInput(field) => match field_editor(field) {
+            Some(editor) => editor.setString(&text),
+            None => field.setStringValue(&text),
+        },
         NativeWidget::TextArea { text: view, .. } => view.setString(&text),
         _ => {}
     }
-    Some(CompositionEnd::Cancelled)
+    Some(Settled::Applied)
+}
+
+thread_local! {
+    /// Set while an [`AluTextView`] is ending a composition, so the edit
+    /// notification AppKit posts from inside it leaves the settling to the
+    /// view, which knows how the composition ended.
+    static ENDING: Cell<bool> = const { Cell::new(false) };
+}
+
+/// Whether an [`AluTextView`] is ending a composition right now.
+pub(super) fn ending_composition() -> bool {
+    ENDING.with(Cell::get)
+}
+
+pub(super) struct AluTextViewIvars {
+    shared: Weak<Shared>,
+}
+
+define_class!(
+    // SAFETY: NSTextView has no subclassing requirements beyond calling
+    // super initializers (done in `new`); `AluTextView` has no `Drop` impl.
+    #[unsafe(super = NSTextView)]
+    #[thread_kind = MainThreadOnly]
+    #[name = "AluminiumTextView"]
+    #[ivars = AluTextViewIvars]
+    /// The text view of a text area, and each window's field editor for
+    /// text and number inputs. It observes the input method's calls, so a
+    /// held `Text` is settled the moment the composition ends, committed
+    /// or cancelled, without waiting for the next edit or for focus loss.
+    pub(super) struct AluTextView;
+
+    // SAFETY: `NSObjectProtocol` has no safety requirements.
+    unsafe impl NSObjectProtocol for AluTextView {}
+
+    impl AluTextView {
+        // SAFETY: overrides the NSTextInputClient method with the same
+        // signature.
+        #[unsafe(method(setMarkedText:selectedRange:replacementRange:))]
+        fn set_marked_text(&self, string: &AnyObject, selected: NSRange, replacement: NSRange) {
+            let was_composing = self.hasMarkedText();
+            let ending = was_composing && marked_string_is_empty(string);
+            self.ending(ending, || {
+                // SAFETY: the superclass implementation, same arguments.
+                let _: () = unsafe {
+                    msg_send![super(self), setMarkedText: string, selectedRange: selected, replacementRange: replacement]
+                };
+            });
+            if was_composing && !self.hasMarkedText() {
+                self.composition_ended(CompositionEnd::Cancelled);
+            }
+        }
+
+        // SAFETY: as above.
+        #[unsafe(method(unmarkText))]
+        fn unmark_text(&self) {
+            // Unmarking keeps the marked text as typed: a commit.
+            let was_composing = self.hasMarkedText();
+            self.ending(was_composing, || {
+                // SAFETY: the superclass implementation, no arguments.
+                let _: () = unsafe { msg_send![super(self), unmarkText] };
+            });
+            if was_composing {
+                self.composition_ended(CompositionEnd::Committed);
+            }
+        }
+
+        // SAFETY: as above.
+        #[unsafe(method(insertText:replacementRange:))]
+        fn insert_text(&self, string: &AnyObject, replacement: NSRange) {
+            let was_composing = self.hasMarkedText();
+            self.ending(was_composing, || {
+                // SAFETY: the superclass implementation, same arguments.
+                let _: () = unsafe { msg_send![super(self), insertText: string, replacementRange: replacement] };
+            });
+            if was_composing {
+                self.composition_ended(CompositionEnd::Committed);
+            }
+        }
+    }
+);
+
+impl AluTextView {
+    pub(super) fn new(mtm: MainThreadMarker, shared: Weak<Shared>) -> Retained<Self> {
+        let this = Self::alloc(mtm).set_ivars(AluTextViewIvars { shared });
+        // SAFETY: `NSTextView`'s designated initializer, called on an
+        // allocated instance with initialized ivars.
+        unsafe { msg_send![super(this), initWithFrame: NSRect::ZERO] }
+    }
+
+    /// Run `f` with [`ENDING`] set when `ending`.
+    fn ending(&self, ending: bool, f: impl FnOnce()) {
+        let previous = ENDING.with(|flag| flag.replace(ending || flag.get()));
+        f();
+        ENDING.with(|flag| flag.set(previous));
+    }
+
+    /// Tell the controller that the composition in this view ended. The
+    /// widget is this view (a text area) or, for the field editor, the
+    /// field it edits, which is its delegate.
+    fn composition_ended(&self, how: CompositionEnd) {
+        let Some(shared) = self.ivars().shared.upgrade() else {
+            return;
+        };
+        let mut pointers = vec![self as *const Self as usize];
+        // SAFETY: `delegate` returns the text view's delegate or nil.
+        let delegate: Option<Retained<AnyObject>> = unsafe { msg_send![self, delegate] };
+        if let Some(delegate) = delegate {
+            pointers.push(Retained::as_ptr(&delegate) as usize);
+        }
+        let id = {
+            let Ok(st) = shared.state.try_borrow() else {
+                return;
+            };
+            pointers
+                .iter()
+                .find_map(|pointer| st.widget_by_ptr.get(pointer).copied())
+        };
+        if let Some(id) = id {
+            shared.composition_ended(id, how);
+        }
+    }
+}
+
+/// Whether a marked string (an `NSString` or `NSAttributedString`) is
+/// empty.
+fn marked_string_is_empty(string: &AnyObject) -> bool {
+    // SAFETY: both classes answer `length`.
+    let length: usize = unsafe { msg_send![string, length] };
+    length == 0
+}
+
+impl Shared {
+    /// A composition ended in widget `id`: settle a `Text` held during it
+    /// (see [`settle_composition`]) and run what waited for it.
+    pub(super) fn composition_ended(self: &Rc<Self>, id: WidgetId, how: CompositionEnd) {
+        let settled = {
+            let Ok(mut st) = self.state.try_borrow_mut() else {
+                return;
+            };
+            st.widgets
+                .get_mut(&id)
+                .and_then(|entry| settle_composition(entry, how))
+        };
+        if let Some(Settled::Report(text)) = settled {
+            self.dispatch(Event::TextChanged { id, text });
+        }
+    }
 }
 
 define_class!(

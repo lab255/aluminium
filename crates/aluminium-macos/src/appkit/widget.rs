@@ -97,8 +97,8 @@ pub(super) struct WidgetEntry {
     /// A programmatic `Text` that arrived while an input method was
     /// composing in this text input, secure input or text area. Writing it
     /// then would destroy the composition, so it waits for the composition
-    /// to end (see `text::end_composition`).
-    pub(super) deferred_text: Option<super::text::DeferredText>,
+    /// to end (see `text::settle_composition`).
+    pub(super) deferred_text: Option<String>,
 }
 
 impl WidgetEntry {
@@ -204,7 +204,7 @@ impl Shared {
             WidgetKind::Checkbox => button::create_checkbox(mtm, target, action),
             WidgetKind::Slider => range::create_slider(mtm, target, action),
             WidgetKind::Scroll => container::create_scroll(mtm),
-            WidgetKind::TextArea => text::create_text_area(mtm, &delegate),
+            WidgetKind::TextArea => text::create_text_area(mtm, Rc::downgrade(self), &delegate),
             WidgetKind::Image => image::create_image(mtm),
             WidgetKind::ProgressBar => range::create_progress_bar(mtm),
             WidgetKind::Select => choice::create_select(mtm, target, action),

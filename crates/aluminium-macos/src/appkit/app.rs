@@ -168,6 +168,10 @@ pub(super) struct State {
 pub(super) struct Shared {
     pub(super) core: UiCore,
     pub(super) state: RefCell<State>,
+    /// Each window's field editor for text and number inputs, by window
+    /// pointer (see `AluDelegate::field_editor_for`). Apart from `state`
+    /// because AppKit asks for an editor while `state` may be borrowed.
+    pub(super) field_editors: RefCell<HashMap<usize, Retained<super::text::AluTextView>>>,
 }
 
 impl Shared {
@@ -210,6 +214,7 @@ impl Shared {
                 cascade_from: None,
                 dispatches: 0,
             }),
+            field_editors: RefCell::new(HashMap::new()),
         });
         let delegate = AluDelegate::new(mtm, Rc::downgrade(&shared));
         shared.state.borrow_mut().delegate = Some(delegate.clone());

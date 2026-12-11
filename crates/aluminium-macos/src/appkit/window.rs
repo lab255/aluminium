@@ -202,8 +202,13 @@ impl Shared {
         };
         // Detach first so closing produces no further delegate callbacks.
         entry.window.setDelegate(None);
+        let editor = self
+            .field_editors
+            .borrow_mut()
+            .remove(&(Retained::as_ptr(&entry.window) as usize));
         entry.window.orderOut(None);
         entry.window.close();
+        drop(editor);
         if self.state.borrow().windows.is_empty() {
             self.stop_all_timers();
         }

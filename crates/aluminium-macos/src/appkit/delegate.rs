@@ -2,22 +2,24 @@
 //! window callback and application callback lands here and becomes a
 //! protocol event.
 
-use std::rc::Weak;
+use std::rc::{Rc, Weak};
 
 use aluminium_core::protocol::{Event, WindowId};
 
 use objc2::rc::Retained;
 use objc2::runtime::AnyObject;
-use objc2::{define_class, msg_send, DefinedClass, MainThreadMarker, MainThreadOnly, Message};
+use objc2::{
+    define_class, msg_send, ClassType, DefinedClass, MainThreadMarker, MainThreadOnly, Message,
+};
 use objc2_app_kit::{
     NSApplication, NSApplicationDelegate, NSApplicationTerminateReply, NSControlStateValueOn,
-    NSControlTextEditingDelegate, NSTextDelegate, NSTextFieldDelegate, NSTextViewDelegate, NSView,
-    NSWindow, NSWindowDelegate,
+    NSControlTextEditingDelegate, NSSecureTextField, NSTextDelegate, NSTextField,
+    NSTextFieldDelegate, NSTextView, NSTextViewDelegate, NSView, NSWindow, NSWindowDelegate,
 };
 use objc2_foundation::{NSNotification, NSObject, NSObjectProtocol};
 
 use super::app::Shared;
-use super::text::CompositionEnd;
+use super::text::{AluTextView, CompositionEnd, Settled};
 use super::widget::{NativeWidget, WidgetEntry};
 
 pub(super) struct DelegateIvars {
@@ -43,6 +45,7 @@ define_class!(
     unsafe impl NSObjectProtocol for AluDelegate {}
 
     impl AluDelegate {
+
         // Shared action for every control; dispatched by widget kind.
         // SAFETY: signature matches a standard `-(void)action:(id)sender`.
         #[unsafe(method(aluAction:))]
@@ -246,8 +249,12 @@ define_class!(
                     return;
                 };
                 // The edit reports the field's current text, which also
-                // resynchronizes the core after a deferred `Text`.
-                let _ = super::text::end_composition(entry);
+                // resynchronizes the core after a held `Text` (dropped by
+                // the commit). A text view ending a composition settles it
+                // itself, knowing how it ended.
+                if !super::text::ending_composition() {
+                    let _ = super::text::settle_composition(entry, CompositionEnd::Committed);
+                }
                 let text = match &entry.widget {
                     NativeWidget::TextInput(field) => field.stringValue().to_string(),
                     NativeWidget::SecureInput(field) => field.stringValue().to_string(),
@@ -288,17 +295,18 @@ define_class!(
                 let Some(&id) = st.widget_by_ptr.get(&ptr) else {
                     return;
                 };
-                // Ending the edit ends any composition. If a `Text` waited
-                // for it, a commit drops it and the core is told what the
-                // field holds; a cancel has applied it.
-                match st.widgets.get_mut(&id).and_then(super::text::end_composition) {
-                    Some(CompositionEnd::Committed(text)) => {
-                        drop(st);
-                        shared.dispatch(Event::TextChanged { id, text });
-                        return;
-                    }
-                    Some(CompositionEnd::Cancelled) => return,
-                    None => {}
+                // Ending the edit commits any composition (the field editor
+                // has settled it already; a secure field's own editor has
+                // not). A held `Text` is dropped and the core told what the
+                // field holds.
+                let settled = st
+                    .widgets
+                    .get_mut(&id)
+                    .and_then(|entry| super::text::settle_composition(entry, CompositionEnd::Committed));
+                if let Some(Settled::Report(text)) = settled {
+                    drop(st);
+                    shared.dispatch(Event::TextChanged { id, text });
+                    return;
                 }
                 let Some(WidgetEntry {
                     widget:
@@ -361,7 +369,9 @@ define_class!(
                 let Some(entry) = st.widgets.get_mut(&id) else {
                     return;
                 };
-                let _ = super::text::end_composition(entry);
+                if !super::text::ending_composition() {
+                    let _ = super::text::settle_composition(entry, CompositionEnd::Committed);
+                }
                 let NativeWidget::TextArea { text, .. } = &entry.widget else {
                     return;
                 };
@@ -374,7 +384,7 @@ define_class!(
         }
 
         // Ending a text area's edit ends any composition; settle a `Text`
-        // that waited for it (see `text::end_composition`).
+        // that waited for it (see `text::settle_composition`).
         // SAFETY: the signature matches the protocol method.
         #[unsafe(method(textDidEndEditing:))]
         fn text_did_end_editing(&self, notification: &NSNotification) {
@@ -393,9 +403,13 @@ define_class!(
                 let Some(&id) = st.widget_by_ptr.get(&ptr) else {
                     return;
                 };
-                match st.widgets.get_mut(&id).and_then(super::text::end_composition) {
-                    Some(CompositionEnd::Committed(text)) => Some(Event::TextChanged { id, text }),
-                    Some(CompositionEnd::Cancelled) | None => None,
+                match st
+                    .widgets
+                    .get_mut(&id)
+                    .and_then(|entry| super::text::settle_composition(entry, CompositionEnd::Committed))
+                {
+                    Some(Settled::Report(text)) => Some(Event::TextChanged { id, text }),
+                    Some(Settled::Applied) | None => None,
                 }
             };
             if let Some(event) = resync {
@@ -409,6 +423,20 @@ define_class!(
 
     // SAFETY: `NSWindowDelegate` has no safety requirements.
     unsafe impl NSWindowDelegate for AluDelegate {
+        // Text and number inputs edit in an `AluTextView`, which sees the
+        // input method end a composition (see `text::AluTextView`).
+        // SAFETY: the signature matches the protocol method; the editor is
+        // returned autoreleased.
+        #[unsafe(method(windowWillReturnFieldEditor:toObject:))]
+        fn window_will_return_field_editor(
+            &self,
+            sender: &NSWindow,
+            client: Option<&AnyObject>,
+        ) -> *mut NSTextView {
+            self.field_editor_for(sender, client)
+                .map_or(std::ptr::null_mut(), Retained::autorelease_return)
+        }
+
         // Contract: report the request and let the core decide; never close
         // the window ourselves. When the core answers with `CloseWindow`,
         // the window is already closed by the time the dispatch returns;
@@ -498,6 +526,44 @@ define_class!(
 );
 
 impl AluDelegate {
+    /// The field editor for `client` in `window`: the window's
+    /// [`AluTextView`] for this backend's text and number fields, or `None`
+    /// (AppKit's default) for anything else. A secure field needs AppKit's
+    /// secure editor.
+    ///
+    /// AppKit asks for it from inside calls the backend makes with the
+    /// state borrowed, so this reads only the editors' own map.
+    fn field_editor_for(
+        &self,
+        window: &NSWindow,
+        client: Option<&AnyObject>,
+    ) -> Option<Retained<NSTextView>> {
+        let shared = self.ivars().shared.upgrade()?;
+        let field = client?.downcast_ref::<NSTextField>()?;
+        if field.isKindOfClass(NSSecureTextField::class()) {
+            return None;
+        }
+        // This backend's fields have this object as their delegate.
+        let delegate = field.delegate()?;
+        if !std::ptr::eq(
+            Retained::as_ptr(&delegate).cast::<u8>(),
+            (self as *const Self).cast::<u8>(),
+        ) {
+            return None;
+        }
+        let editor = shared
+            .field_editors
+            .borrow_mut()
+            .entry(window as *const NSWindow as usize)
+            .or_insert_with(|| {
+                let editor = AluTextView::new(self.mtm(), Rc::downgrade(&shared));
+                editor.setFieldEditor(true);
+                editor
+            })
+            .clone();
+        Some(editor.into_super())
+    }
+
     pub(super) fn new(mtm: MainThreadMarker, shared: Weak<Shared>) -> Retained<Self> {
         let this = Self::alloc(mtm).set_ivars(DelegateIvars { shared });
         // SAFETY: `NSObject`'s `init` called on an allocated instance with
