@@ -59,22 +59,6 @@ jobs:
           cargo run -p tictactoe-rs
           cargo run -p crud-rs
 
-      # TEMPORARY (WS-5 PR only; WS-7 owns CI): run the real Win32 backend.
-      # The smoke hook closes every window after ALUMINIUM_SMOKE_MS.
-      - name: "TEMP WS-5: Win32 native smoke — Rust examples"
-        if: runner.os == 'Windows'
-        shell: bash
-        env:
-          ALUMINIUM_SMOKE_MS: "1500"
-        run: |
-          for ex in gallery-rs counter-rs todo-rs calc-rs temperature-rs colors-rs tictactoe-rs crud-rs; do
-            echo "::group::$ex"
-            cargo run -p "$ex"
-            echo "::endgroup::"
-          done
-          # Native tests again, serial and uncaptured, for their printed evidence.
-          cargo test -p aluminium-windows -- --nocapture --test-threads=1
-
       - name: Headless smoke — TypeScript examples
         shell: bash
         run: |
