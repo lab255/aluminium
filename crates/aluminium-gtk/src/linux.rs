@@ -1376,7 +1376,7 @@ fn refresh_font(entry: &WidgetEntry) {
         Native::Button { label, .. } => label.set_attributes(attrs.as_ref()),
         // `Entry::set_attributes` takes a plain reference; an empty list
         // clears previous attributes.
-        Native::Entry(input) => input.set_attributes(&attrs.unwrap_or_else(pango::AttrList::new)),
+        Native::Entry(input) => input.set_attributes(&attrs.unwrap_or_default()),
         Native::Check(check) => {
             if let Some(label) = check_button_label(check) {
                 label.set_attributes(attrs.as_ref());
@@ -1484,9 +1484,7 @@ impl GtkMeasurer {
         // carries the theme's default font settings.
         let probe = gtk4::Label::new(None);
         let context = probe.pango_context();
-        let base = context
-            .font_description()
-            .unwrap_or_else(pango::FontDescription::new);
+        let base = context.font_description().unwrap_or_default();
         let layout = pango::Layout::new(&context);
         layout.set_wrap(pango::WrapMode::WordChar);
         GtkMeasurer {
