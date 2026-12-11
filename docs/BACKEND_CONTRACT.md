@@ -324,8 +324,12 @@ claims nothing.
 
 `cargo test -p aluminium-core` exercises the protocol against the headless
 backend; read `headless.rs` to see batch application done canonically. A
-native backend can be smoke-tested by running any example with a timeout and
-checking it draws and exits cleanly on `Quit`.
+native backend can be smoke-tested with the smoke hook: when
+`ALUMINIUM_SMOKE_MS=<n>` is set, `UiCore::init` also emits a `StartTimer`
+for `n` milliseconds, and that timer's `Tick` closes every window as if the
+user had closed each one, ending in `Quit`. A backend that runs timers and
+handles `Quit` therefore exits cleanly with no further support, for example
+`ALUMINIUM_SMOKE_MS=500 cargo run -p counter-rs`.
 # Visual layer additions
 
 `Surface` and `SecureInput` are appended widget kinds. SecureInput follows the

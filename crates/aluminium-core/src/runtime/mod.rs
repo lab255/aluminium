@@ -108,6 +108,9 @@ struct CoreInner {
     scroll_content: HashMap<WidgetId, Size>,
     quitting: bool,
     capabilities: Capabilities,
+    /// The timer armed by `ALUMINIUM_SMOKE_MS`, whose tick closes every
+    /// window.
+    smoke_timer: Option<u64>,
 }
 
 struct PendingFileDialog {
@@ -160,6 +163,7 @@ impl UiCore {
                 scroll_content: HashMap::new(),
                 quitting: false,
                 capabilities: Capabilities::default(),
+                smoke_timer: None,
             })),
             app: Rc::new(app),
         }
@@ -257,6 +261,9 @@ impl UiCore {
                 CURRENT_CORE.with(|w| *w.borrow_mut() = None);
             });
         }
+        if let Some(ms) = smoke_ms_from_env() {
+            self.arm_smoke_timer(ms);
+        }
         self.finish()
     }
 
@@ -270,5 +277,32 @@ impl UiCore {
             out.push(Mutation::Quit);
         }
         out
+    }
+}
+
+/// Environment variable that turns on the smoke hook: after `init`, the core
+/// arms a timer for this many milliseconds whose tick closes every window,
+/// so a native run exits cleanly through `Quit`. Used by CI smoke jobs.
+pub const SMOKE_ENV: &str = "ALUMINIUM_SMOKE_MS";
+
+fn smoke_ms_from_env() -> Option<u64> {
+    let raw = std::env::var(SMOKE_ENV).ok()?;
+    match raw.trim().parse::<u64>() {
+        Ok(ms) if ms > 0 => Some(ms),
+        _ => {
+            eprintln!("aluminium: ignoring {SMOKE_ENV}={raw:?}; expected a positive number of milliseconds");
+            None
+        }
+    }
+}
+
+impl UiCore {
+    /// Start the smoke-hook timer (see [`SMOKE_ENV`]).
+    fn arm_smoke_timer(&self, ms: u64) {
+        let mut inner = self.inner.borrow_mut();
+        let id = inner.next_timer;
+        inner.next_timer += 1;
+        inner.smoke_timer = Some(id);
+        inner.mutations.push(Mutation::StartTimer { id, ms });
     }
 }

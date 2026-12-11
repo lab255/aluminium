@@ -3,7 +3,7 @@
 use super::context::{CurrentCoreGuard, CurrentWindowGuard};
 use super::mount::unmount_children;
 use super::UiCore;
-use crate::protocol::{Event, Mutation, Size};
+use crate::protocol::{Event, Mutation, Size, WindowId};
 use crate::reactive::{batch, dispose_scope};
 
 impl UiCore {
@@ -83,6 +83,9 @@ impl UiCore {
                 if let Some(signal) = signal {
                     batch(|| signal.set(appearance));
                 }
+            }
+            Event::Tick { id } if self.inner.borrow().smoke_timer == Some(id) => {
+                self.smoke_close_all_windows(id);
             }
             Event::Tick { id } => {
                 let cb = self.inner.borrow().timers.get(&id).cloned();
@@ -212,27 +215,9 @@ impl UiCore {
                 }
             }
             Event::WindowCloseRequested { window } => {
-                let (scope, root) = {
-                    let mut inner = self.inner.borrow_mut();
-                    let Some(w) = inner.windows.iter_mut().find(|w| w.id == window && w.open)
-                    else {
-                        return Vec::new();
-                    };
-                    w.open = false;
-                    (w.scope, w.root)
-                };
-                // Tear down the window's reactive state and widgets.
-                unmount_children(&self.inner, root);
-                dispose_scope(scope);
-                let mut inner = self.inner.borrow_mut();
-                inner
-                    .file_dialogs
-                    .retain(|_, dialog| dialog.window != window);
-                inner.mutations.push(Mutation::CloseWindow { window });
-                if inner.windows.iter().all(|w| !w.open) {
-                    inner.quitting = true;
+                if !self.close_window(window) {
+                    return Vec::new();
                 }
-                drop(inner);
             }
             Event::FileDialogCompleted { id, path } => {
                 let callback = self
@@ -247,5 +232,54 @@ impl UiCore {
             }
         }
         self.finish()
+    }
+}
+
+impl UiCore {
+    /// Close an open window: tear down its widgets and reactive state, emit
+    /// `CloseWindow`, and start quitting when it was the last open window.
+    /// Returns `false` (and does nothing) when the window is unknown or
+    /// already closed.
+    fn close_window(&self, window: WindowId) -> bool {
+        let (scope, root) = {
+            let mut inner = self.inner.borrow_mut();
+            let Some(w) = inner.windows.iter_mut().find(|w| w.id == window && w.open) else {
+                return false;
+            };
+            w.open = false;
+            (w.scope, w.root)
+        };
+        // Tear down the window's reactive state and widgets.
+        unmount_children(&self.inner, root);
+        dispose_scope(scope);
+        let mut inner = self.inner.borrow_mut();
+        inner
+            .file_dialogs
+            .retain(|_, dialog| dialog.window != window);
+        inner.mutations.push(Mutation::CloseWindow { window });
+        if inner.windows.iter().all(|w| !w.open) {
+            inner.quitting = true;
+        }
+        true
+    }
+
+    /// The `ALUMINIUM_SMOKE_MS` tick: stop the smoke timer and close every
+    /// open window, exactly as if the user had closed each one, which ends
+    /// in a clean `Quit`.
+    fn smoke_close_all_windows(&self, timer: u64) {
+        let open: Vec<WindowId> = {
+            let mut inner = self.inner.borrow_mut();
+            inner.smoke_timer = None;
+            inner.mutations.push(Mutation::StopTimer { id: timer });
+            inner
+                .windows
+                .iter()
+                .filter(|w| w.open)
+                .map(|w| w.id)
+                .collect()
+        };
+        for window in open {
+            self.close_window(window);
+        }
     }
 }
