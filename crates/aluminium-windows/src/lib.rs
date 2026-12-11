@@ -3,25 +3,70 @@
 //! This crate implements the [`Backend`] side of the Aluminium protocol
 //! (`docs/BACKEND_CONTRACT.md`) on top of raw Win32:
 //!
-//! * Top-level windows use a registered window class (`WS_OVERLAPPEDWINDOW`);
-//!   widgets are child HWNDs of the classic common controls (`STATIC`,
-//!   `BUTTON`, `EDIT`, `msctls_trackbar32`) positioned by the core's layout.
+//! * Top-level windows use a registered window class (`WS_OVERLAPPEDWINDOW`
+//!   with `WS_CLIPCHILDREN`); widgets are child HWNDs of the common controls
+//!   (`STATIC`, `BUTTON`, `EDIT`, `COMBOBOX`, `msctls_trackbar32`, ...)
+//!   positioned by the core's layout, moved together per batch with
+//!   `BeginDeferWindowPos`.
+//! * Controls use **comctl32 version 6** (visual styles). The backend
+//!   creates and activates its own activation context for the comctl32 v6
+//!   assembly (once per thread, shared by every session on it), so
+//!   applications need no manifest. An application may still embed one
+//!   (see the crate README); the backend then uses that.
+//! * Keyboard navigation follows dialog conventions: the message loop runs
+//!   `IsDialogMessageW`, containers are `WS_EX_CONTROLPARENT`, and a
+//!   window restores its focused control when it is reactivated.
 //! * `Scroll` widgets are child windows of a second registered class with
 //!   `WS_VSCROLL`, scrolling their children via `ScrollWindowEx`.
 //! * The process is per-monitor DPI aware (PER_MONITOR_AWARE_V2); all
 //!   protocol geometry is logical points, converted with `dpi / 96` at the
-//!   window's current DPI and re-converted on `WM_DPICHANGED`.
-//! * Text is measured with `DrawTextW(DT_CALCRECT)` against a 96-dpi
-//!   reference DC, so measured pixels are already logical points.
+//!   window's current DPI and re-converted on `WM_DPICHANGED`. Font sizes
+//!   are points of 1/96 inch, the same unit, so a 13pt font is 13 px tall at
+//!   96 DPI.
+//! * Text is measured with `DrawTextW(DT_CALCRECT)` at the DPI of the most
+//!   recently created or rescaled window and converted back to points. On a
+//!   DPI change the backend re-applies every frame and font at the new DPI,
+//!   but a change that keeps the window's logical size is not re-measured
+//!   or laid out again until the core handles a `WindowScaleChanged` event
+//!   (requested from WS-1/WS-3; see `win32/core_shim.rs`).
+//! * The backend never posts `WM_QUIT`: it always belongs to the host. A
+//!   session stops on its own flag and wakes its loop with a private
+//!   registered message sent to a message-only window it owns. When
+//!   [`Backend::run`] retrieves a `WM_QUIT`, it ends and posts it again with
+//!   the same exit code, so the host's loop still sees it. The backend never
+//!   removes any other message from the thread's queue. Several sessions
+//!   (nested [`Backend::run`]s and test drivers) can share a thread.
+//!   Dropping a `Win32TestDriver` closes its windows through the core, so
+//!   app cleanups run and native resources are freed.
+//! * A panic in an event handler (or anywhere in a window procedure) is
+//!   caught at the procedure boundary and charged to the session owning
+//!   the window: that session stops, and [`Backend::run`] (or the driver's
+//!   `take_error`) returns the error. Another session on the thread is not
+//!   stopped, does not report the panic, and still delivers its events to
+//!   its core. **Limitation:** after a caught panic in any session, other
+//!   sessions on the same thread may stop updating their UI. The core's
+//!   thread-local reactive batch depth is not restored on unwind, so their
+//!   effects can stay deferred. That fix is a core change (WS-3, wave 2).
+//!
+//! Unsupported protocol features are reported through the core's
+//! `Capabilities`; only `timers` is set.
+//!
+//! On Windows, `Win32TestDriver` implements the core's `BackendTestDriver`
+//! for conformance tests.
 //!
 //! The real implementation only compiles on Windows (the `windows` crate is
 //! target-gated); on other platforms [`Backend::run`] returns an error so the
 //! crate still type-checks in cross-platform workspaces.
 
 #[cfg(any(target_os = "windows", test))]
+mod logic;
+#[cfg(any(target_os = "windows", test))]
 mod skipped;
 #[cfg(target_os = "windows")]
 mod win32;
+
+#[cfg(target_os = "windows")]
+pub use win32::driver::Win32TestDriver;
 
 use aluminium_core::{AluError, Backend, UiCore};
 

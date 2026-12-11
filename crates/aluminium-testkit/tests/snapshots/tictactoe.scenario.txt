@@ -1,0 +1,15 @@
+## x-wins
+window 1 "Tic-Tac-Toe" 340x460
+  Label #1 "X wins — top row" [69,16 203x28]
+  Button #2 "X" [54,58 72x72] disabled
+  Button #3 "X" [134,58 72x72] disabled
+  Button #4 "X" [214,58 72x72] disabled
+  Button #5 "O" [54,138 72x72] disabled
+  Button #6 "O" [134,138 72x72] disabled
+  Button #7 "" [214,138 72x72] disabled
+  Button #8 "" [54,218 72x72] disabled
+  Button #9 "" [134,218 72x72] disabled
+  Button #10 "" [214,218 72x72] disabled
+  Button #11 "New round" [124,304 92x27]
+  Label #12 "X 1 · O 0 · draws 0" [96,345 148x19]
+

@@ -22,6 +22,7 @@ pub(crate) enum ViewNode {
     Element(Box<Element>),
     Dyn(DynView),
     Keyed(KeyedView),
+    Scoped(ScopedView),
 }
 
 /// Implements [`ElementBuilder`] for a builder struct with an `el: Element`
@@ -53,6 +54,11 @@ macro_rules! style_methods {
             /// Width as a percentage (0–100) of the parent.
             pub fn width_percent(mut self, p: f32) -> Self {
                 self.el_mut().style.width = Dim::Percent(p);
+                self
+            }
+            /// Height as a percentage (0–100) of the parent.
+            pub fn height_percent(mut self, p: f32) -> Self {
+                self.el_mut().style.height = Dim::Percent(p);
                 self
             }
             pub fn min_width(mut self, w: f32) -> Self {
@@ -101,7 +107,11 @@ macro_rules! style_methods {
             }
             /// Replace the whole style at once.
             pub fn style(mut self, style: Style) -> Self {
+                // The size class is set with `.control_size(..)` and is
+                // not part of the layout style it replaces.
+                let control_size = self.el_mut().style.control_size;
                 self.el_mut().style = style;
+                self.el_mut().style.control_size = control_size;
                 self
             }
         }
@@ -117,9 +127,12 @@ macro_rules! container_methods {
                 self.el.children.push(child.into());
                 self
             }
-            /// Append many child views.
-            pub fn children(mut self, children: impl IntoIterator<Item = View>) -> Self {
-                self.el.children.extend(children);
+            /// Append many child views: anything that converts into a
+            /// [`View`], such as builders or strings.
+            pub fn children(mut self, children: impl IntoIterator<Item = impl Into<View>>) -> Self {
+                self.el
+                    .children
+                    .extend(children.into_iter().map(Into::into));
                 self
             }
             /// Gap between children in logical points.
@@ -158,15 +171,20 @@ mod containers;
 mod dynamic;
 mod element;
 mod inputs;
+mod interaction;
 mod media;
 mod text;
+mod value;
 
+pub use crate::runtime::FocusHandle;
 pub use choice::{Checkbox, RadioGroup, Select, Switch};
 pub use containers::{Column, Row, Scroll, Spacer, Surface};
 pub use dynamic::{list, list_keyed, show, Dyn};
 pub(crate) use element::{
-    DynView, Element, ElementBuilder, ElementKind, Handlers, KeyedDriver, KeyedView,
+    DynView, Element, ElementBuilder, ElementKind, Handlers, Interaction, KeyedDriver, KeyedView,
+    ScopedView,
 };
 pub use inputs::{Button, NumberInput, SecureInput, Slider, TextArea, TextInput};
 pub use media::{Divider, Image, ProgressBar};
 pub use text::Text;
+pub use value::{IntoReactive, Reactive};

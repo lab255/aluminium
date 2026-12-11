@@ -18,6 +18,7 @@
 
 use crate::app::App;
 use crate::layout::{self, MeasureCtx};
+use crate::metrics::{DefaultMetrics, PlatformMetrics};
 use crate::protocol::{
     Appearance, Capabilities, HeuristicMeasurer, Mutation, NativeParent, Prop, Rect, Size,
     TextMeasurer, WidgetId, WindowId,
@@ -52,6 +53,8 @@ enum HostRole {
 /// A node in the logical tree. Every view element gets one; only native
 /// element kinds also own a `WidgetId`.
 struct LNode {
+    /// The logical parent; `None` for a window root.
+    parent: Option<LKey>,
     children: Vec<LKey>,
     taffy: taffy::NodeId,
     kind: ElementKind,
@@ -69,6 +72,8 @@ struct LNode {
     /// Last value applied per prop discriminant, so a reactive re-fire that
     /// recomputes an identical value is a no-op (see [`set_prop`]).
     applied_props: Vec<Prop>,
+    /// `.hidden(..)` is currently true for this node (see `interaction.rs`).
+    hidden: bool,
 }
 
 struct WindowState {
@@ -82,6 +87,8 @@ struct WindowState {
     appearance_signal: Signal<Appearance>,
     scope: Scope,
     open: bool,
+    /// Backing scale factor; frame edges snap to multiples of `1 / scale`.
+    scale: f32,
 }
 
 struct CoreInner {
@@ -96,6 +103,7 @@ struct CoreInner {
     pending_creates: HashMap<WidgetId, usize>,
     layout_dirty: bool,
     measurer: Rc<dyn TextMeasurer>,
+    metrics: Rc<dyn PlatformMetrics>,
     next_widget: u64,
     next_timer: u64,
     timers: HashMap<u64, Rc<RefCell<dyn FnMut()>>>,
@@ -111,6 +119,42 @@ struct CoreInner {
     /// The timer armed by `ALUMINIUM_SMOKE_MS`, whose tick closes every
     /// window.
     smoke_timer: Option<u64>,
+    /// When the smoke timer was armed, for the tick's acknowledgment line.
+    smoke_armed_at: Option<std::time::Instant>,
+    /// The `Hidden` value last sent for each widget (absent means visible).
+    hidden_applied: HashMap<WidgetId, bool>,
+    /// `LineLimit` and `Truncation` of labels, keyed by taffy node, which
+    /// the measure pass applies on top of `layout::measure`.
+    text_policies: HashMap<taffy::NodeId, TextPolicy>,
+    /// Focus requests to append after the batch's layout (`.autofocus()`,
+    /// `FocusHandle::focus`).
+    pending_focus: Vec<WidgetId>,
+    /// The widget with keyboard focus, as last reported by the backend.
+    focused: Option<WidgetId>,
+    /// Focus handles bound to mounted widgets, unbound on unmount.
+    focus_handles: HashMap<WidgetId, FocusHandle>,
+    /// Text inputs whose input method has marked text.
+    composition: HashMap<WidgetId, Composition>,
+    /// The latest programmatic text of each editable input: what the app
+    /// wants it to show, whether that value was sent, held back during a
+    /// composition, or suppressed as an echo of what the input already has.
+    wanted_text: HashMap<WidgetId, String>,
+}
+
+/// IME state of one composing text input, from `TextEdit::composing`.
+#[derive(Default)]
+struct Composition {
+    /// Programmatic text was held back while composing; the edit that ends
+    /// the composition is answered with the wanted text.
+    held: bool,
+}
+
+/// Label text policies that change measurement.
+#[derive(Clone, Copy, PartialEq, Debug, Default)]
+struct TextPolicy {
+    /// `0` means no limit.
+    line_limit: u32,
+    truncation: crate::protocol::Truncation,
 }
 
 struct PendingFileDialog {
@@ -120,10 +164,16 @@ struct PendingFileDialog {
 
 mod context;
 mod events;
+mod focus;
+mod interaction;
 mod layout_pass;
 mod mount;
+mod order;
 mod props;
 mod reconcile;
+mod snapping;
+
+pub use focus::FocusHandle;
 
 pub(crate) use context::{
     current_appearance, current_window_appearance_setter, current_window_size, register_timer,
@@ -144,7 +194,14 @@ impl UiCore {
     pub fn new(app: App) -> Self {
         UiCore {
             inner: Rc::new(RefCell::new(CoreInner {
-                taffy: taffy::TaffyTree::new(),
+                taffy: {
+                    // The layout pass snaps edges to device pixels itself,
+                    // at each window's scale, so taffy must not pre-round
+                    // to whole points.
+                    let mut taffy = taffy::TaffyTree::new();
+                    taffy.disable_rounding();
+                    taffy
+                },
                 nodes: SlotMap::with_key(),
                 widget_lookup: HashMap::new(),
                 handlers: HashMap::new(),
@@ -153,6 +210,7 @@ impl UiCore {
                 pending_creates: HashMap::new(),
                 layout_dirty: false,
                 measurer: Rc::new(HeuristicMeasurer),
+                metrics: Rc::new(DefaultMetrics),
                 next_widget: 1,
                 next_timer: 1,
                 timers: HashMap::new(),
@@ -164,6 +222,14 @@ impl UiCore {
                 quitting: false,
                 capabilities: Capabilities::default(),
                 smoke_timer: None,
+                smoke_armed_at: None,
+                hidden_applied: HashMap::new(),
+                text_policies: HashMap::new(),
+                pending_focus: Vec::new(),
+                focused: None,
+                focus_handles: HashMap::new(),
+                composition: HashMap::new(),
+                wanted_text: HashMap::new(),
             })),
             app: Rc::new(app),
         }
@@ -172,6 +238,13 @@ impl UiCore {
     /// Install the backend's text measurer. Call before [`UiCore::init`].
     pub fn set_measurer(&self, measurer: impl TextMeasurer + 'static) {
         self.inner.borrow_mut().measurer = Rc::new(measurer);
+    }
+
+    /// Install the backend's platform metrics (control sizes, body font,
+    /// system colours). Call before [`UiCore::init`]. Until a backend calls
+    /// this, layout uses [`DefaultMetrics`].
+    pub fn set_metrics(&self, metrics: impl PlatformMetrics + 'static) {
+        self.inner.borrow_mut().metrics = Rc::new(metrics);
     }
 
     /// Declare what the backend supports. Call before [`UiCore::init`].
@@ -206,11 +279,14 @@ impl UiCore {
                     movable_by_background: spec.movable_by_background,
                     appearance: spec.appearance,
                 });
+                let root_taffy_style =
+                    layout::to_taffy(ElementKind::Column, &root_style, &*inner.metrics);
                 let taffy_root = inner
                     .taffy
-                    .new_leaf(layout::to_taffy(ElementKind::Column, &root_style))
+                    .new_leaf(root_taffy_style)
                     .expect("taffy new_leaf");
                 inner.nodes.insert(LNode {
+                    parent: None,
                     children: Vec::new(),
                     taffy: taffy_root,
                     kind: ElementKind::Column,
@@ -221,6 +297,7 @@ impl UiCore {
                     host_role: HostRole::None,
                     relax_min_height: true,
                     applied_props: Vec::new(),
+                    hidden: false,
                 })
             };
             // The window scope owns everything created while building this
@@ -244,6 +321,7 @@ impl UiCore {
                     appearance_signal,
                     scope,
                     open: true,
+                    scale: 1.0,
                 });
                 inner.layout_dirty = true;
             }
@@ -254,6 +332,7 @@ impl UiCore {
                 CURRENT_WINDOW.with(|w| *w.borrow_mut() = Some(size_signal));
                 CURRENT_APPEARANCE.with(|w| *w.borrow_mut() = Some(appearance_signal));
                 CURRENT_CORE.with(|w| *w.borrow_mut() = Some(Rc::downgrade(&self.inner)));
+                crate::theme::provide_app_theme(&self.app);
                 let view = builder();
                 mount_view(&rc, view, root_key);
                 CURRENT_WINDOW.with(|w| *w.borrow_mut() = None);
@@ -267,10 +346,27 @@ impl UiCore {
         self.finish()
     }
 
+    /// Drain the mutations caused by signal writes made outside
+    /// [`UiCore::handle_event`] (from a callback the app owns, or a test),
+    /// after relayout. Returns nothing once the core is quitting.
+    pub fn flush(&self) -> Vec<Mutation> {
+        if self.inner.borrow().quitting {
+            return Vec::new();
+        }
+        self.finish()
+    }
+
     /// Relayout if needed and drain pending mutations.
     fn finish(&self) -> Vec<Mutation> {
         relayout_if_dirty(&self.inner);
         let mut inner = self.inner.borrow_mut();
+        // Focus requests go last, after the frames that place their targets.
+        let focus = std::mem::take(&mut inner.pending_focus);
+        for id in focus {
+            if inner.widget_lookup.contains_key(&id) {
+                inner.mutations.push(Mutation::Focus { id });
+            }
+        }
         let mut out = std::mem::take(&mut inner.mutations);
         inner.pending_creates.clear();
         if inner.quitting {
@@ -280,10 +376,26 @@ impl UiCore {
     }
 }
 
+/// The platform metrics of the core that is building a window or handling
+/// an event on this thread, if any. `None` while that core is mutably
+/// borrowed, which callers treat like "no core".
+pub(crate) fn current_metrics() -> Option<Rc<dyn PlatformMetrics>> {
+    let core = CURRENT_CORE.with(|slot| slot.borrow().clone())?.upgrade()?;
+    let metrics = core.try_borrow().ok()?.metrics.clone();
+    Some(metrics)
+}
+
 /// Environment variable that turns on the smoke hook: after `init`, the core
 /// arms a timer for this many milliseconds whose tick closes every window,
 /// so a native run exits cleanly through `Quit`. Used by CI smoke jobs.
 pub const SMOKE_ENV: &str = "ALUMINIUM_SMOKE_MS";
+
+/// When the smoke timer fires, the core writes one line to stderr,
+/// `ALUMINIUM_SMOKE_ELAPSED_MS=<n>`: the whole milliseconds from arming the
+/// timer (during `init`) to the tick that closes every window. It
+/// acknowledges that the backend's event loop really ran the timer, and for
+/// how long, measured in the process; CI's smoke runner requires it.
+pub const SMOKE_ELAPSED: &str = "ALUMINIUM_SMOKE_ELAPSED_MS";
 
 /// Largest delay [`SMOKE_ENV`] accepts: Win32's `USER_TIMER_MAXIMUM`
 /// (about 24.8 days), the smallest timer limit of the native backends. A
@@ -311,6 +423,7 @@ impl UiCore {
         let id = inner.next_timer;
         inner.next_timer += 1;
         inner.smoke_timer = Some(id);
+        inner.smoke_armed_at = Some(std::time::Instant::now());
         inner.mutations.push(Mutation::StartTimer { id, ms });
     }
 }

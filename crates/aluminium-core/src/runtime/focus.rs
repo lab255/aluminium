@@ -1,0 +1,125 @@
+//! Programmatic focus: [`FocusHandle`].
+
+use super::CoreInner;
+use crate::protocol::WidgetId;
+use std::cell::{Cell, RefCell};
+use std::rc::{Rc, Weak};
+
+/// A handle for moving keyboard focus to a widget from code.
+///
+/// Create one while building, bind it with `.focus_handle(&handle)` on a
+/// focusable widget, and call [`FocusHandle::focus`] from an event handler
+/// (for example, to return focus to a text input after submitting it).
+/// Clones share the same binding.
+///
+/// ```
+/// use aluminium_core::prelude::*;
+///
+/// fn search() -> View {
+///     let field = FocusHandle::new();
+///     Column::new()
+///         .child(TextInput::new().focus_handle(&field))
+///         .child(Button::new("Search").on_click({
+///             let field = field.clone();
+///             move || field.focus()
+///         }))
+///         .into()
+/// }
+/// ```
+#[derive(Clone, Default)]
+pub struct FocusHandle {
+    slot: Rc<FocusSlot>,
+}
+
+#[derive(Default)]
+struct FocusSlot {
+    /// The bound widget and the core that owns it.
+    target: RefCell<Option<(WidgetId, Weak<RefCell<CoreInner>>)>>,
+    /// `focus()` was called while unbound: request focus on binding.
+    pending: Cell<bool>,
+}
+
+impl std::fmt::Debug for FocusHandle {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("FocusHandle")
+            .field("widget", &self.widget())
+            .finish()
+    }
+}
+
+impl FocusHandle {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Request keyboard focus for the bound widget. The request is sent with
+    /// the current mutation batch; the backend reports the change with
+    /// `FocusChanged`. Called before the widget is mounted, the request
+    /// waits for it.
+    pub fn focus(&self) {
+        let target = self.slot.target.borrow().clone();
+        match target.and_then(|(id, core)| Some((id, core.upgrade()?))) {
+            Some((id, core)) => request_focus(&core, id),
+            None => self.slot.pending.set(true),
+        }
+    }
+
+    /// Whether the bound widget has keyboard focus, as last reported by the
+    /// backend. Not reactive: read it in a handler, or use `.on_focus()` to
+    /// track focus in a signal.
+    pub fn is_focused(&self) -> bool {
+        let target = self.slot.target.borrow();
+        match target.as_ref() {
+            Some((id, core)) => core
+                .upgrade()
+                .is_some_and(|core| core.borrow().focused == Some(*id)),
+            None => false,
+        }
+    }
+
+    /// The widget this handle is bound to, if it is mounted.
+    pub fn widget(&self) -> Option<WidgetId> {
+        self.slot.target.borrow().as_ref().map(|(id, _)| *id)
+    }
+
+    fn same(&self, other: &FocusHandle) -> bool {
+        Rc::ptr_eq(&self.slot, &other.slot)
+    }
+}
+
+/// Queue a `Focus` mutation for the end of the current batch.
+pub(super) fn request_focus(core: &Rc<RefCell<CoreInner>>, id: WidgetId) {
+    let mut inner = core.borrow_mut();
+    if !inner.pending_focus.contains(&id) {
+        inner.pending_focus.push(id);
+    }
+}
+
+/// Bind `handle` to the mounted widget `id`, replacing whatever handle the
+/// widget had. A focus request made while unbound is issued now.
+pub(super) fn bind(core: &Rc<RefCell<CoreInner>>, id: WidgetId, handle: Option<FocusHandle>) {
+    let previous = match &handle {
+        Some(h) => core.borrow_mut().focus_handles.insert(id, h.clone()),
+        None => core.borrow_mut().focus_handles.remove(&id),
+    };
+    if let Some(previous) = previous {
+        if handle.as_ref().is_some_and(|h| h.same(&previous)) {
+            return;
+        }
+        unbind(&previous, id);
+    }
+    if let Some(handle) = handle {
+        *handle.slot.target.borrow_mut() = Some((id, Rc::downgrade(core)));
+        if handle.slot.pending.replace(false) {
+            request_focus(core, id);
+        }
+    }
+}
+
+/// Detach `handle` from `id` (the widget is going away or rebinding).
+pub(super) fn unbind(handle: &FocusHandle, id: WidgetId) {
+    let mut target = handle.slot.target.borrow_mut();
+    if target.as_ref().is_some_and(|(bound, _)| *bound == id) {
+        *target = None;
+    }
+}

@@ -11,12 +11,12 @@ via `.into()`, or implicitly when passed to `.child(...)`. Plain strings
 convert too: `From<&str>` and `From<String>` turn a string into a `Text`
 (in TypeScript, bare strings anywhere a child is expected become `Text`).
 
-Only fourteen widget kinds exist natively: **Label, Button, TextInput,
-TextArea, Checkbox, Switch, RadioGroup, Slider, NumberInput, ProgressBar,
-Select, Image, Divider, Scroll**. Everything else — `Column`, `Row`,
-`Spacer`, and the container hosting a `Dyn` subtree — is *virtual*: it
-participates in layout but creates no native widget on any platform.
-Native trees stay flat.
+Only sixteen widget kinds exist natively: **Label, Button, TextInput,
+SecureInput, TextArea, Checkbox, Switch, RadioGroup, Slider, NumberInput,
+ProgressBar, Select, Image, Divider, Scroll, Surface**. Everything else —
+`Column`, `Row`, `Spacer`, and the container hosting a `Dyn` subtree — is
+*virtual*: it participates in layout but creates no native widget on any
+platform. Native trees stay flat.
 
 The headless backend supports every widget and prop; it is what
 `ALUMINIUM_HEADLESS=1` and `alu run --headless` use, and what the test
@@ -90,18 +90,40 @@ headless backend supports all fourteen kinds.
 
 Reactivity is per-method, not per-widget:
 
+* **Static or reactive (`impl IntoReactive<T>`):** `.enabled(...)`,
+  `.hidden(...)`, `.a11y_label(...)`, `.a11y_help(...)`,
+  `.a11y_hidden(...)` and `.tooltip(...)` take a plain value
+  (`.enabled(false)`), a closure (`.enabled(move || !busy.get())`) or a
+  signal or memo (`.hidden(collapsed)`).
 * **Reactive (closure-taking):** `Text::dynamic`, `Button::dynamic`,
   `Image::dynamic`, `Select::dynamic`, `RadioGroup::dynamic`,
-  `.enabled(...)`, `.text(...)`, `.checked(...)`, `.value(...)`,
+  `.dynamic_color(...)`, `.dynamic_font_size(...)`, `.dynamic_bold(...)`,
+  `.dynamic_background(...)`, `.text(...)`, `.checked(...)`, `.value(...)`,
   `.selected(...)`, `.indeterminate(...)`, and every `.bind(...)`. The
   closure re-runs when signals it reads change, and the one native widget
   is patched in place — no rebuild.
 * **Static (applied once at creation):** `font_size`, `bold`, `color`,
-  `wrap`, `align_text`, `placeholder`, `fit`, `range`, `step`, and all
-  layout/style methods.
+  `wrap`, `align_text`, `placeholder`, `fit`, `range`, `step`, `role`,
+  `button_style`, `shortcut`, `control_size`, `line_limit`, `truncation`,
+  `selectable`, `test_id`, `a11y_role`, and all layout/style methods.
 
-`enabled` has no static-bool form on any widget — a constant needs a
-closure: `.enabled(|| false)` (TS: `.enabled(() => false)`).
+**Naming.** A setter that accepts either form has one name and takes
+`impl IntoReactive<T>`. Where a setter takes only a static value, its
+reactive twin is `dynamic_<setter>` (`color` / `dynamic_color`). A builder
+with reactive content is constructed with `Builder::dynamic(f)`. The old
+`Surface::background_dynamic` is deprecated in favour of
+`dynamic_background`.
+
+**Override order: the last call wins.** When several setters set the same
+property, the last call in the chain decides, whether each call is static or
+reactive. `.enabled(permitted).enabled(false)` is disabled for good;
+`.enabled(false).enabled(permitted)` follows the signal; of two reactive
+setters only the later one is bound. A reactive setter that is overridden
+never runs. This holds for every setter on this page, including
+`text`/`bind`, `font_size`/`dynamic_font_size` and
+`background`/`dynamic_background`. The one exception is `font_family`:
+repeated calls form a fallback list, and the last family the platform
+supports is shown.
 
 `bind(signal)` is two-way: the widget shows the signal's value and user
 edits write back. It composes with the matching `on_input`/`on_toggle`/
@@ -114,15 +136,49 @@ For structural change (adding/removing widgets), use `Dyn`/`show`/`list`
 ## Shared chainable methods
 
 All widgets except `Spacer` and `Dyn` have the style methods (`width`,
-`height`, `width_percent`, `min_width`/`min_height`/`max_width`/
-`max_height`, `grow`, `flex_grow`, `flex_shrink`, `padding`, `margin`,
-`align_self`, `style`). All are static. There is no `height_percent`
-method; percent heights need a full `Style` via `.style(...)`. Details in
+`height`, `width_percent`, `height_percent`, `min_width`/`min_height`/
+`max_width`/`max_height`, `grow`, `flex_grow`, `flex_shrink`, `padding`,
+`margin`, `align_self`, `style`). All are static. Details in
 [LAYOUT_AND_STYLE.md](LAYOUT_AND_STYLE.md).
 
-`Column` and `Row` additionally have the container methods: `child`,
-`children`, `gap`, `align` (cross-axis), `justify` (main-axis). `Scroll`
-does **not** — it takes exactly one content view in its constructor.
+`Column`, `Row` and `Surface` additionally have the container methods:
+`child`, `children` (any iterator of things that convert into a `View`:
+builders, strings or views), `gap`, `align` (cross-axis), `justify`
+(main-axis). `Scroll` does **not** — it takes exactly one content view in
+its constructor.
+
+Every builder, virtual containers and `Spacer` included, has
+`.hidden(...)`: a hidden view takes no layout space and its native widgets
+are hidden, **not destroyed**, so they keep their state and come back as the
+same widgets. Use `show(...)` instead when the subtree should really go
+away.
+
+Every native widget builder has the accessibility methods `.a11y_label(s)`
+(the name assistive technology reads, replacing the visible text),
+`.a11y_help(s)` (a longer hint), `.a11y_hidden(b)` (decoration that
+assistive technology skips), `.test_id(s)` (a stable identifier for UI
+tests), and `.tooltip(s)`. Every interactive control needs a name: buttons
+and checkboxes have their text, but sliders, inputs, selects, switches,
+radio groups and number inputs need `.a11y_label(...)`
+(`HeadlessUi::unlabeled_interactive()` lists the ones that lack one).
+
+The focusable widgets (Button, TextInput, SecureInput, TextArea, Checkbox,
+Switch, Slider, Select, RadioGroup, NumberInput, and Surface) have
+`.on_focus(|focused| ...)`, `.autofocus()` and `.focus_handle(&handle)`. A
+`FocusHandle` lets code elsewhere move focus to the widget:
+
+```rust
+let field = FocusHandle::new();
+Column::new()
+    .child(TextInput::new().a11y_label("Search").focus_handle(&field))
+    .child(Button::new("Clear").on_click({
+        let field = field.clone();
+        move || field.focus()
+    }))
+```
+
+Tab order is document order. The controls also have
+`.control_size(ControlSize::Small | Regular | Large)`.
 
 ## Virtual containers
 
@@ -280,10 +336,17 @@ TS: `Button('label')` or `Button(() => label)`.
 | Prop | Reactive? | Notes |
 |---|---|---|
 | `on_click(f)` | — | handler, `Fn()` |
-| `enabled(f)` | yes | closure returning `bool`; no static form |
+| `enabled(v)` | either | `bool`, closure or signal |
 | `font_size(f32)` | no | |
+| `role(ButtonRole)` | no | `Normal`, `Default` (Return activates it), `Cancel` (Escape activates it), `Destructive` |
+| `button_style(ButtonStyle)` | no | `Bordered` (default), `Prominent`, `Plain`, `Link` |
+| `shortcut(Shortcut)` | no | key equivalent, e.g. `Shortcut::primary('s')` (Cmd-S on macOS, Ctrl-S elsewhere) |
 
-Events: `Clicked` → `on_click`.
+Events: `Clicked` → `on_click`, also sent for Space while the button has
+focus, for the button's shortcut and, for `Default`/`Cancel` roles,
+Return/Escape. A focused text field takes typing keys first, so a
+plain-letter shortcut only fires while nothing that types has focus; Return
+in a text input submits it and then activates the default button.
 
 ```rust
 Button::new("Reset")
@@ -316,7 +379,7 @@ TextInput::new()   // no arguments; single-line
 | `placeholder(str)` | no | |
 | `on_input(f)` | — | `Fn(String)`, full new value after every edit. TS: `onInput` |
 | `on_submit(f)` | — | Enter pressed. TS: `onSubmit` |
-| `enabled(f)` | yes | |
+| `enabled(v)` | either | `bool`, closure or signal |
 | `font_size(f32)` | no | |
 
 Events: `TextChanged { text }` → `on_input`; `Submitted` → `on_submit`.
@@ -356,7 +419,7 @@ TextArea::new()   // no arguments; multi-line
 | `bind(Signal<String>)` | yes | two-way |
 | `text(f)` | yes | one-way `Fn() -> String`; pair with `on_input`. TS: `text(() => string)` — not `value` as on TextInput |
 | `on_input(f)` | — | `Fn(String)`, full new value after every edit. TS: `onInput` |
-| `enabled(f)` | yes | disables editing only — see quirks |
+| `enabled(v)` | either | `bool`, closure or signal; disables editing only — see quirks |
 | `font_size(f32)` | no | |
 
 Events: `TextChanged { text }` → `on_input`. There is **no `Submitted`
@@ -406,7 +469,7 @@ Checkbox::new(label: impl Into<String>)   // built-in label; no dynamic variant
 | `bind(Signal<bool>)` | yes | two-way |
 | `checked(f)` | yes | `Fn() -> bool` |
 | `on_toggle(f)` | — | `Fn(bool)`, new state. TS: `onToggle` |
-| `enabled(f)` | yes | |
+| `enabled(v)` | either | `bool`, closure or signal |
 | `font_size(f32)` | no | |
 
 Events: `Toggled { value }` → `on_toggle`. Programmatic check state never
@@ -441,7 +504,7 @@ TS: `Switch()`.
 | `bind(Signal<bool>)` | yes | two-way |
 | `checked(f)` | yes | `Fn() -> bool` |
 | `on_toggle(f)` | — | `Fn(bool)`, new state. TS: `onToggle` |
-| `enabled(f)` | yes | |
+| `enabled(v)` | either | `bool`, closure or signal |
 
 Events: `Toggled { value }` → `on_toggle`. As with `Checkbox`,
 programmatic check state never echoes an event.
@@ -488,7 +551,7 @@ Slider::new(min: f64, max: f64)   // horizontal, continuous; note f64
 | `bind(Signal<f64>)` | yes | two-way |
 | `value(f)` | yes | `Fn() -> f64`. TS: `value(() => number)` |
 | `on_change(f)` | — | `Fn(f64)`, fires continuously during drag. TS: `onChange` |
-| `enabled(f)` | yes | |
+| `enabled(v)` | either | `bool`, closure or signal |
 
 No `font_size` — a slider renders no text. Values are `f64`, unlike the
 `f32` used for all layout lengths.
@@ -527,7 +590,7 @@ TS: `NumberInput(min, max)`.
 | `bind(Signal<f64>)` | yes | two-way |
 | `value(f)` | yes | `Fn() -> f64`. TS: `value(() => number)` |
 | `on_change(f)` | — | `Fn(f64)`, the committed value, already clamped. TS: `onChange` |
-| `enabled(f)` | yes | |
+| `enabled(v)` | either | `bool`, closure or signal |
 | `font_size(f32)` | no | |
 
 Events: `ValueChanged { value }` → `on_change`, for **committed** changes
@@ -631,7 +694,7 @@ TS: one overloaded factory — `Select(['A', 'B'])` or `Select(() => items)`.
 | `bind(Signal<usize>)` | yes | two-way selected index |
 | `selected(f)` | yes | one-way `Fn() -> usize`; pair with `on_select`. TS: `selected(() => number)` |
 | `on_select(f)` | — | `Fn(usize)`, the picked index. TS: `onSelect` |
-| `enabled(f)` | yes | |
+| `enabled(v)` | either | `bool`, closure or signal |
 
 No `font_size` — the drop-down renders in the platform theme font.
 Unconstrained, a select is text-measured: its width is the widest item
@@ -695,7 +758,7 @@ TS: one overloaded factory — `RadioGroup(['A', 'B'])` or
 | `bind(Signal<usize>)` | yes | two-way selected index |
 | `selected(f)` | yes | one-way `Fn() -> usize`; pair with `on_select`. TS: `selected(() => number)` |
 | `on_select(f)` | — | `Fn(usize)`, the picked index. TS: `onSelect` |
-| `enabled(f)` | yes | enables/disables the whole group |
+| `enabled(v)` | either | `bool`, closure or signal; enables/disables the whole group |
 | `font_size(f32)` | no | |
 
 A vertical stack of mutually exclusive radio buttons that is **one logical
@@ -875,8 +938,8 @@ ignore anything else:
 
 | Kind | Props |
 |---|---|
-| Label | `Text`, `FontSize`, `Bold`, `TextColor`, `Align`, `Wrap` |
-| Button | `Text`, `FontSize`, `Enabled` |
+| Label | `Text`, `FontSize`, `Bold`, `TextColor`, `Align`, `Wrap`, `LineLimit`, `Truncation`, `Selectable` |
+| Button | `Text`, `FontSize`, `Enabled`, `ButtonRole`, `ButtonStyle`, `KeyEquivalent`, `ControlSize` |
 | TextInput | `Text`, `Placeholder`, `FontSize`, `Enabled` |
 | TextArea | `Text`, `FontSize`, `Enabled` |
 | Checkbox | `Text`, `Checked`, `FontSize`, `Enabled` |
@@ -886,12 +949,20 @@ ignore anything else:
 | NumberInput | `Value`, `Range`, `Step`, `Enabled`, `FontSize` |
 | ProgressBar | `Value`, `Range`, `Indeterminate` |
 | Select | `Items`, `Selected`, `Enabled` |
-| Image | `Source` or `Symbol`, optional `ImageTint`, `Fit` |
+| Image | `Source` or `Symbol`, optional `ImageTint`, `Fit`, `AccessibilityRole` |
 | Divider | none |
 | Scroll | none |
+| Surface | `Background`, `BorderColor`, `BorderWidth`, `CornerRadius`, `Material`, `Clickable`, `Hoverable`, `Focusable`, `AccessibilityRole` |
+| SecureInput | as TextInput, plus `FontFamily` |
 
-`Bold`/`TextColor`/`Wrap`/`Align` are Label-only, matching the builder API
-(`Text` is the only builder exposing them).
+Every kind also takes `Hidden`, `Tooltip`, `AccessibilityLabel`,
+`AccessibilityHelp`, `AccessibilityHidden` and `AccessibilityIdentifier`,
+and the controls (TextInput, SecureInput, Checkbox, Slider, Select, Switch,
+RadioGroup, NumberInput, as well as Button) take `ControlSize`.
+
+`Bold`/`TextColor`/`Wrap`/`Align`/`LineLimit`/`Truncation`/`Selectable` are
+Label-only, matching the builder API (`Text` is the only builder exposing
+them).
 
 ## iOS-specific notes
 
@@ -923,4 +994,15 @@ an explicit System fallback outside macOS). It also supports dynamic color,
 font-size, and bold setters that patch in place without rebuilding focus.
 Use `reserve_bold()` with `dynamic_bold(...)` when weight changes must not
 change intrinsic width, and `min_lines(n)` to keep a dynamic text slot at least
-`n` line boxes tall.
+`n` line boxes tall. `line_limit(n)` caps a wrapping label at `n` lines (the
+layout measures no more), `truncation(Truncation::End | Middle)` cuts text
+that does not fit with an ellipsis and lets the label shrink in a row, and
+`selectable(true)` lets the user select and copy the text.
+
+A `Surface` can stand in for a control: `.a11y_role(AccessibilityRole::...)`
+gives it the role assistive technology reports (a clickable surface with no
+role is a button), `.focusable(true)` puts it in the Tab order, and
+`.on_key_down(|key, modifiers| ...)` receives keys while it has focus. A
+surface with `on_click` (assistive technology announces it as a button) or
+`on_key_down` is focusable by default; opt out with `.focusable(false)`,
+which wins wherever it appears in the chain. While focused it is clicked by Space, like a button. `Image` also takes `.a11y_role(...)`.

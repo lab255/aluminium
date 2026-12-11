@@ -1,0 +1,30 @@
+## minimum 300x360
+window 1 "Todos" 300x360
+  Label #1 "Todos" [16,16 268x34]
+  TextInput #2 "" [16,64 213x24]
+  Button #3 "Add" [237,62 47x27] disabled
+  Label #4 "Nothing to do yet — type above and press Enter." [16,101 268x38]
+  Scroll #5 [16,151 268x0]
+  Label #6 "0 left · 0 done" [16,167 118x19]
+  Button #7 "Clear completed" [150,163 138x27] disabled
+
+## default 380x520
+window 1 "Todos" 380x520
+  Label #1 "Todos" [16,16 348x34]
+  TextInput #2 "" [16,64 293x24]
+  Button #3 "Add" [317,62 47x27] disabled
+  Label #4 "Nothing to do yet — type above and press Enter." [16,101 348x38]
+  Scroll #5 [16,151 348x0]
+  Label #6 "0 left · 0 done" [16,167 118x19]
+  Button #7 "Clear completed" [226,163 138x27] disabled
+
+## large 1280x900
+window 1 "Todos" 1280x900
+  Label #1 "Todos" [16,16 1248x34]
+  TextInput #2 "" [16,64 1193x24]
+  Button #3 "Add" [1217,62 47x27] disabled
+  Label #4 "Nothing to do yet — type above and press Enter." [16,101 1248x19]
+  Scroll #5 [16,132 1248x0]
+  Label #6 "0 left · 0 done" [16,148 118x19]
+  Button #7 "Clear completed" [1126,144 138x27] disabled
+

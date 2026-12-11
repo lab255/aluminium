@@ -3,7 +3,7 @@
 use super::context::{CurrentCoreGuard, CurrentWindowGuard};
 use super::mount::unmount_children;
 use super::UiCore;
-use crate::protocol::{Event, Mutation, Size, WindowId};
+use crate::protocol::{Event, Mutation, Prop, Size, TextEdit, WidgetId, WindowId};
 use crate::reactive::{batch, dispose_scope};
 
 impl UiCore {
@@ -12,6 +12,11 @@ impl UiCore {
         if self.inner.borrow().quitting {
             return Vec::new();
         }
+        // The legacy text event is a committed edit.
+        let event = match event {
+            Event::TextChanged { id, text } => Event::TextEdited(TextEdit::new(id, text)),
+            other => other,
+        };
         let _current_core = CurrentCoreGuard::enter(&self.inner);
         let event_window = match &event {
             Event::Clicked { id }
@@ -20,7 +25,10 @@ impl UiCore {
             | Event::Submitted { id }
             | Event::Toggled { id, .. }
             | Event::ValueChanged { id, .. }
-            | Event::SelectionChanged { id, .. } => {
+            | Event::SelectionChanged { id, .. }
+            | Event::TextEdited(TextEdit { id, .. })
+            | Event::FocusChanged { id, .. }
+            | Event::KeyDown { id, .. } => {
                 let inner = self.inner.borrow();
                 inner
                     .widget_lookup
@@ -29,6 +37,7 @@ impl UiCore {
             }
             Event::WindowAppearanceChanged { window, .. }
             | Event::WindowResized { window, .. }
+            | Event::WindowScaleChanged { window, .. }
             | Event::WindowCloseRequested { window } => Some(*window),
             Event::FileDialogCompleted { id, .. } => self
                 .inner
@@ -98,15 +107,42 @@ impl UiCore {
                     batch(|| (cb.borrow_mut())());
                 }
             }
-            Event::TextChanged { id, text } => {
-                {
+            // Composing or not, an edit updates the native text the core
+            // knows and reaches the handlers: `on_input` and `bind` see
+            // provisional IME text too. While composing, programmatic text
+            // for the input is held back (props.rs), so a transforming
+            // handler cannot break the composition. The edit that ends the
+            // composition is answered with the text the app still wants
+            // when a write was held back on either side: by the core, or by
+            // the backend (`discarded_text`) for a write the core sent
+            // before it learnt the input was composing.
+            Event::TextEdited(TextEdit {
+                id,
+                text,
+                composing,
+                discarded_text,
+                ..
+            }) => {
+                let (live, held_by_core) = {
                     // Record only for live widgets — events for destroyed
                     // ids must not grow the map.
                     let mut inner = self.inner.borrow_mut();
-                    if !inner.widget_lookup.contains_key(&id) {
-                        return self.finish();
+                    let live = inner.widget_lookup.contains_key(&id);
+                    let mut held_by_core = false;
+                    if live {
+                        inner.native_text.insert(id, text.clone());
+                        if composing {
+                            inner.composition.entry(id).or_default();
+                        } else if let Some(composition) = inner.composition.remove(&id) {
+                            held_by_core = composition.held;
+                        }
                     }
-                    inner.native_text.insert(id, text.clone());
+                    (live, held_by_core)
+                };
+                // `finish` borrows the core, so the borrow above must end
+                // before returning through it.
+                if !live {
+                    return self.finish();
                 }
                 let (writeback, handler) = {
                     let inner = self.inner.borrow();
@@ -124,6 +160,9 @@ impl UiCore {
                         h(text);
                     }
                 });
+                if !composing && (held_by_core || discarded_text) {
+                    self.resend_wanted_text(id);
+                }
             }
             Event::Submitted { id } => {
                 let handler = self
@@ -224,6 +263,51 @@ impl UiCore {
                     return Vec::new();
                 }
             }
+            Event::FocusChanged { id, focused } => {
+                let handler = {
+                    let mut inner = self.inner.borrow_mut();
+                    if !inner.widget_lookup.contains_key(&id) {
+                        drop(inner);
+                        return self.finish();
+                    }
+                    if focused {
+                        inner.focused = Some(id);
+                    } else if inner.focused == Some(id) {
+                        inner.focused = None;
+                    }
+                    inner.handlers.get(&id).and_then(|h| h.on_focus.clone())
+                };
+                if let Some(h) = handler {
+                    batch(|| h(focused));
+                }
+            }
+            Event::KeyDown { id, key, modifiers } => {
+                let handler = self
+                    .inner
+                    .borrow()
+                    .handlers
+                    .get(&id)
+                    .and_then(|h| h.on_key_down.clone());
+                if let Some(h) = handler {
+                    batch(|| h(key, modifiers));
+                }
+            }
+            Event::WindowScaleChanged { window, scale } => {
+                if !(scale.is_finite() && scale > 0.0) {
+                    return Vec::new();
+                }
+                let mut inner = self.inner.borrow_mut();
+                let Some(w) = inner.windows.iter_mut().find(|w| w.id == window && w.open) else {
+                    return Vec::new();
+                };
+                if w.scale == scale {
+                    return Vec::new();
+                }
+                w.scale = scale;
+                inner.layout_dirty = true;
+            }
+            // Normalized to `TextEdited` above.
+            Event::TextChanged { .. } => {}
             Event::FileDialogCompleted { id, path } => {
                 let callback = self
                     .inner
@@ -241,6 +325,25 @@ impl UiCore {
 }
 
 impl UiCore {
+    /// After a composition ends with a write held back (by the core or the
+    /// backend): send the text the app wants the input to show, unless the
+    /// input already shows it. A write made by the commit's own handlers
+    /// has already updated both sides, so it is never repeated.
+    fn resend_wanted_text(&self, id: WidgetId) {
+        let mut inner = self.inner.borrow_mut();
+        let Some(wanted) = inner.wanted_text.get(&id).cloned() else {
+            return;
+        };
+        if inner.native_text.get(&id) == Some(&wanted) {
+            return;
+        }
+        inner.native_text.insert(id, wanted.clone());
+        inner.mutations.push(Mutation::SetProp {
+            id,
+            prop: Prop::Text(wanted),
+        });
+    }
+
     /// Close an open window: tear down its widgets and reactive state, emit
     /// `CloseWindow`, and start quitting when it was the last open window.
     /// Returns `false` (and does nothing) when the window is unknown or
@@ -275,6 +378,9 @@ impl UiCore {
         let open: Vec<WindowId> = {
             let mut inner = self.inner.borrow_mut();
             inner.smoke_timer = None;
+            if let Some(armed) = inner.smoke_armed_at.take() {
+                eprintln!("{}={}", super::SMOKE_ELAPSED, armed.elapsed().as_millis());
+            }
             inner.mutations.push(Mutation::StopTimer { id: timer });
             inner
                 .windows

@@ -1,9 +1,9 @@
 //! Text labels.
 
 use super::{Element, ElementBuilder, ElementKind, View, ViewNode};
-use crate::protocol::{FontFamily, Prop, Rgba, TextAlign};
+use crate::protocol::{FontFamily, Prop, TextAlign};
 use crate::style::{Align, Dim, Edges, Style};
-use std::rc::Rc;
+use crate::theme::{self, Color};
 
 // ---------------------------------------------------------------------------
 // Leaf widgets
@@ -16,25 +16,30 @@ pub struct Text {
 impl Text {
     pub fn new(text: impl Into<String>) -> Self {
         let mut el = Element::new(ElementKind::Label);
-        el.props.push(Prop::Text(text.into()));
+        el.push_static_prop(Prop::Text(text.into()));
         Self { el }
     }
 
     /// Text that re-renders when the signals read inside `f` change.
     pub fn dynamic(f: impl Fn() -> String + 'static) -> Self {
         let mut el = Element::new(ElementKind::Label);
-        el.dyn_props.push(Rc::new(move || Prop::Text(f())));
+        el.push_dynamic(Prop::Text, f);
         Self { el }
     }
 
+    /// Font size in logical points. Like every text setter, the last call
+    /// wins: it overrides an earlier `font_size`, `dynamic_font_size` or
+    /// `text_style`, and is overridden by a later one.
     pub fn font_size(mut self, size: f32) -> Self {
         self.el.style.font_size = Some(size);
-        self.el.props.push(Prop::FontSize(size));
+        self.el.push_static_prop(Prop::FontSize(size));
         self
     }
+    /// Bold weight. Overrides an earlier `dynamic_bold` or `text_style`
+    /// weight; a later one overrides it.
     pub fn bold(mut self) -> Self {
         self.el.style.bold = true;
-        self.el.props.push(Prop::Bold(true));
+        self.el.push_static_prop(Prop::Bold(true));
         self
     }
     /// Reserve the bold text footprint while leaving rendered weight reactive.
@@ -47,39 +52,50 @@ impl Text {
         self.el.min_lines = lines;
         self
     }
-    pub fn color(mut self, color: Rgba) -> Self {
-        self.el.style.text_color = Some(color);
-        self.el.props.push(Prop::TextColor(Some(color.into())));
+    /// Text colour: an `Rgba`, a `SystemColor`, a theme `ColorToken` or an
+    /// adaptive pair. Tokens and adaptive colours follow the theme and the
+    /// window's appearance. The last `color` or `dynamic_color` call wins.
+    pub fn color(mut self, color: impl Into<Color>) -> Self {
+        let color = color.into();
+        self.el.style.text_color = match color {
+            Color::Rgba(rgba) => Some(rgba),
+            _ => None,
+        };
+        theme::push_color_prop(&mut self.el, color, |c| Prop::TextColor(Some(c)));
         self
     }
-    pub fn dynamic_color(mut self, f: impl Fn() -> Rgba + 'static) -> Self {
-        self.el
-            .dyn_props
-            .push(Rc::new(move || Prop::TextColor(Some(f().into()))));
+    /// Text colour computed reactively; any colour `color` accepts. The last
+    /// `color` or `dynamic_color` call wins.
+    pub fn dynamic_color<C: Into<Color>>(mut self, f: impl Fn() -> C + 'static) -> Self {
+        theme::push_dynamic_color_prop(&mut self.el, f, |c| Prop::TextColor(Some(c)));
         self
     }
+    /// Font size computed reactively. The last font-size setter wins.
     pub fn dynamic_font_size(mut self, f: impl Fn() -> f32 + 'static) -> Self {
-        self.el.dyn_props.push(Rc::new(move || Prop::FontSize(f())));
+        self.el.push_dynamic(Prop::FontSize, f);
         self
     }
+    /// Weight computed reactively. The last weight setter wins.
     pub fn dynamic_bold(mut self, f: impl Fn() -> bool + 'static) -> Self {
-        self.el.dyn_props.push(Rc::new(move || Prop::Bold(f())));
+        self.el.push_dynamic(Prop::Bold, f);
         self
     }
+    /// Font family. Overrides an earlier `text_style` family; a later one
+    /// overrides it.
     pub fn font_family(mut self, v: FontFamily) -> Self {
         self.el.style.font_family = v;
-        self.el.props.push(Prop::FontFamily(v));
+        self.el.push_static_prop(Prop::FontFamily(v));
         self
     }
     /// Allow wrapping onto multiple lines within the available width.
     pub fn wrap(mut self) -> Self {
         self.el.style.wrap = true;
-        self.el.props.push(Prop::Wrap(true));
+        self.el.push_static_prop(Prop::Wrap(true));
         self
     }
     pub fn align_text(mut self, align: TextAlign) -> Self {
         self.el.style.text_align = align;
-        self.el.props.push(Prop::Align(align));
+        self.el.push_static_prop(Prop::Align(align));
         self
     }
 }

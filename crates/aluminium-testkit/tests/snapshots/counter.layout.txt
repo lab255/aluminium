@@ -1,0 +1,21 @@
+## minimum 200x150
+window 1 "Counter" 200x150
+  Label #1 "Count: 0" [29,20 143x40]
+  Button #2 "−1" [56,72 40x27]
+  Button #3 "+1" [104,72 40x27]
+  Button #4 "Reset" [69,111 62x27] disabled
+
+## default 320x220
+window 1 "Counter" 320x220
+  Label #1 "Count: 0" [89,20 143x40]
+  Button #2 "−1" [116,72 40x27]
+  Button #3 "+1" [164,72 40x27]
+  Button #4 "Reset" [129,111 62x27] disabled
+
+## large 1280x900
+window 1 "Counter" 1280x900
+  Label #1 "Count: 0" [569,20 143x40]
+  Button #2 "−1" [596,72 40x27]
+  Button #3 "+1" [644,72 40x27]
+  Button #4 "Reset" [609,111 62x27] disabled
+

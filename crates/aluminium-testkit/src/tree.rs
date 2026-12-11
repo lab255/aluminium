@@ -1,0 +1,267 @@
+//! A backend-neutral view of a native widget tree, and its text rendering.
+//!
+//! Every scenario target (headless, recorder, native driver) describes what
+//! it sees as a [`Tree`]: the windows, and per widget its id, native parent,
+//! document position and a [`WidgetSnapshot`] of its state. Locators resolve
+//! against it, expectations read it, and [`Tree::render`] turns it into the
+//! text used by snapshot files, so two targets that agree produce identical
+//! text.
+
+use aluminium_core::inspect::WidgetSnapshot;
+use aluminium_core::{NativeParent, Rect, WidgetId, WidgetKind, WindowId};
+use std::collections::HashMap;
+use std::fmt::Write as _;
+
+/// A window as a target sees it.
+#[derive(Clone, PartialEq, Debug)]
+pub struct WindowInfo {
+    pub id: WindowId,
+    pub title: String,
+    pub width: f32,
+    pub height: f32,
+    pub open: bool,
+    /// Whether this state was read back from the window itself. A native
+    /// driver that cannot read a window back leaves it `false`; the
+    /// rendering then says so, and a snapshot that includes it fails.
+    pub verified: bool,
+}
+
+/// A native widget as a target sees it.
+#[derive(Clone, PartialEq, Debug)]
+pub struct NodeInfo {
+    pub id: WidgetId,
+    pub parent: NativeParent,
+    /// Position in the native tree: a pre-order walk of each window in id
+    /// order, with siblings in native order (which the contract requires to
+    /// be document order). The rendering and locators use it. See
+    /// [`document_positions`].
+    pub order: u64,
+    /// Placeholder text, used only to locate inputs.
+    pub placeholder: String,
+    /// The widget's state; `None` when a native driver has no widget for an
+    /// id the reference tree contains.
+    pub state: Option<WidgetSnapshot>,
+}
+
+/// Windows and widgets as one target sees them.
+#[derive(Clone, PartialEq, Debug, Default)]
+pub struct Tree {
+    pub windows: Vec<WindowInfo>,
+    pub nodes: Vec<NodeInfo>,
+    /// Inconsistencies the target found that no locator would reveal, such
+    /// as a widget the app destroyed that the backend still has. The runner
+    /// fails the scenario at the first step after which any exist.
+    pub problems: Vec<String>,
+}
+
+impl Tree {
+    /// The node with this id.
+    pub fn node(&self, id: WidgetId) -> Option<&NodeInfo> {
+        self.nodes.iter().find(|n| n.id == id)
+    }
+
+    /// Nodes in document order.
+    pub fn in_order(&self) -> Vec<&NodeInfo> {
+        let mut nodes: Vec<&NodeInfo> = self.nodes.iter().collect();
+        nodes.sort_by_key(|n| n.order);
+        nodes
+    }
+
+    /// Render as indented text: each window, then its widgets nested under
+    /// their native parents in document order. The format is stable and
+    /// meant for snapshot files and failure messages.
+    pub fn render(&self) -> String {
+        let mut out = String::new();
+        let mut windows = self.windows.clone();
+        windows.sort_by_key(|w| w.id);
+        let nodes = self.in_order();
+        for w in &windows {
+            if !w.verified {
+                let _ = writeln!(out, "window {} <state not read back>", w.id.0);
+                self.render_children(&mut out, &nodes, NativeParent::Window(w.id), 1);
+                continue;
+            }
+            let _ = writeln!(
+                out,
+                "window {} {:?} {}x{}{}",
+                w.id.0,
+                w.title,
+                num(w.width),
+                num(w.height),
+                if w.open { "" } else { " closed" }
+            );
+            self.render_children(&mut out, &nodes, NativeParent::Window(w.id), 1);
+        }
+        // Widgets whose parent chain does not reach a known window would be
+        // a contract violation; show them rather than hide them.
+        let reachable = self.reachable(&windows);
+        for n in nodes.iter().filter(|n| !reachable.contains(&n.id)) {
+            let _ = writeln!(out, "orphan {}", line(n));
+        }
+        for problem in &self.problems {
+            let _ = writeln!(out, "problem: {problem}");
+        }
+        out
+    }
+
+    fn render_children(
+        &self,
+        out: &mut String,
+        nodes: &[&NodeInfo],
+        parent: NativeParent,
+        depth: usize,
+    ) {
+        for n in nodes.iter().filter(|n| n.parent == parent) {
+            let _ = writeln!(out, "{}{}", "  ".repeat(depth), line(n));
+            for child_parent in [
+                NativeParent::ScrollContent(n.id),
+                NativeParent::SurfaceContent(n.id),
+            ] {
+                self.render_children(out, nodes, child_parent, depth + 1);
+            }
+        }
+    }
+
+    fn reachable(&self, windows: &[WindowInfo]) -> Vec<WidgetId> {
+        let mut found = Vec::new();
+        let mut frontier: Vec<NativeParent> =
+            windows.iter().map(|w| NativeParent::Window(w.id)).collect();
+        while let Some(parent) = frontier.pop() {
+            for n in self.nodes.iter().filter(|n| n.parent == parent) {
+                found.push(n.id);
+                frontier.push(NativeParent::ScrollContent(n.id));
+                frontier.push(NativeParent::SurfaceContent(n.id));
+            }
+        }
+        found
+    }
+}
+
+/// One widget's line: kind, id, quoted text, frame, then kind-specific
+/// state.
+fn line(n: &NodeInfo) -> String {
+    let Some(s) = &n.state else {
+        return format!("<missing native widget> {}", n.id);
+    };
+    let mut out = format!("{:?} {}", s.kind, n.id);
+    if let Some(text) = &s.text {
+        let _ = write!(out, " {text:?}");
+    }
+    let _ = write!(out, " {}", frame(s.frame));
+    if !s.enabled {
+        out.push_str(" disabled");
+    }
+    if let Some(checked) = s.checked {
+        out.push_str(if checked { " checked" } else { " unchecked" });
+    }
+    if let Some(value) = s.value {
+        let _ = write!(out, " value={}", num64(value));
+    }
+    if let Some(selected) = s.selected {
+        let _ = write!(out, " selected={selected}");
+    }
+    if s.hidden {
+        out.push_str(" hidden");
+    }
+    if s.focused {
+        out.push_str(" focused");
+    }
+    out
+}
+
+/// `[x,y wxh]` with integral values printed without a fraction.
+pub fn frame(r: Rect) -> String {
+    format!(
+        "[{},{} {}x{}]",
+        num(r.x),
+        num(r.y),
+        num(r.width),
+        num(r.height)
+    )
+}
+
+fn num(v: f32) -> String {
+    if v.fract() == 0.0 && v.abs() < 1e7 {
+        format!("{}", v as i64)
+    } else {
+        format!("{v}")
+    }
+}
+
+fn num64(v: f64) -> String {
+    if v.fract() == 0.0 && v.abs() < 1e15 {
+        format!("{}", v as i64)
+    } else {
+        format!("{v}")
+    }
+}
+
+/// The widget state a native driver would report, built from the fields a
+/// headless model tracks. Only the fields that apply to `kind` are set, the
+/// same rule [`WidgetSnapshot`] documents for drivers.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn state_snapshot(
+    kind: WidgetKind,
+    frame: Rect,
+    text: &str,
+    enabled: bool,
+    checked: bool,
+    value: f64,
+    selected: usize,
+    item_count: usize,
+) -> WidgetSnapshot {
+    let mut s = WidgetSnapshot::new(kind, frame);
+    s.enabled = enabled;
+    match kind {
+        WidgetKind::Label
+        | WidgetKind::Button
+        | WidgetKind::Checkbox
+        | WidgetKind::TextInput
+        | WidgetKind::SecureInput
+        | WidgetKind::TextArea => s.text = Some(text.to_string()),
+        _ => {}
+    }
+    if matches!(kind, WidgetKind::Checkbox | WidgetKind::Switch) {
+        s.checked = Some(checked);
+    }
+    if matches!(
+        kind,
+        WidgetKind::Slider | WidgetKind::ProgressBar | WidgetKind::NumberInput
+    ) {
+        s.value = Some(value);
+    }
+    if matches!(kind, WidgetKind::Select | WidgetKind::RadioGroup) && item_count > 0 {
+        s.selected = Some(selected);
+    }
+    s
+}
+
+/// Each widget's [`NodeInfo::order`]: its index in a pre-order walk of the
+/// native tree, visiting `windows` in id order and each parent's
+/// `children` in native order. A scroll's or surface's content follows the
+/// widget itself. Widgets the walk never reaches get `u64::MAX`; that is a
+/// contract violation, and [`Tree::render`] lists them as orphans.
+pub fn document_positions(
+    windows: impl IntoIterator<Item = WindowId>,
+    children: impl Fn(NativeParent) -> Vec<WidgetId>,
+) -> HashMap<WidgetId, u64> {
+    fn walk(
+        parent: NativeParent,
+        children: &dyn Fn(NativeParent) -> Vec<WidgetId>,
+        out: &mut HashMap<WidgetId, u64>,
+    ) {
+        for id in children(parent) {
+            let next = out.len() as u64;
+            out.insert(id, next);
+            walk(NativeParent::ScrollContent(id), children, out);
+            walk(NativeParent::SurfaceContent(id), children, out);
+        }
+    }
+    let mut windows: Vec<WindowId> = windows.into_iter().collect();
+    windows.sort();
+    let mut out = HashMap::new();
+    for window in windows {
+        walk(NativeParent::Window(window), &children, &mut out);
+    }
+    out
+}

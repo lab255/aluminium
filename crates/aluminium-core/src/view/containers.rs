@@ -1,8 +1,9 @@
 //! Container builders: stacks, surfaces, spacers and scroll viewports.
 
 use super::{Element, ElementBuilder, ElementKind, View, ViewNode};
-use crate::protocol::{Material, Prop, Rgba};
+use crate::protocol::{Material, Prop};
 use crate::style::{Align, Dim, Edges, Justify, Style};
+use crate::theme::{self, Color};
 use std::rc::Rc;
 
 // ---------------------------------------------------------------------------
@@ -55,30 +56,37 @@ impl Surface {
             el: Element::new(ElementKind::Surface),
         }
     }
-    pub fn background(mut self, v: Rgba) -> Self {
-        self.el.props.push(Prop::Background(v.into()));
+    /// Background colour; any colour `Text::color` accepts. The last
+    /// `background` or `dynamic_background` call wins.
+    pub fn background(mut self, v: impl Into<Color>) -> Self {
+        theme::push_color_prop(&mut self.el, v.into(), Prop::Background);
         self
     }
-    pub fn background_dynamic(mut self, f: impl Fn() -> Rgba + 'static) -> Self {
-        self.el
-            .dyn_props
-            .push(Rc::new(move || Prop::Background(f().into())));
+    #[deprecated(note = "renamed to `dynamic_background`")]
+    pub fn background_dynamic<C: Into<Color>>(self, f: impl Fn() -> C + 'static) -> Self {
+        self.dynamic_background(f)
+    }
+    /// Background colour computed reactively; any colour `Text::color`
+    /// accepts. The last `background` or `dynamic_background` call wins.
+    pub fn dynamic_background<C: Into<Color>>(mut self, f: impl Fn() -> C + 'static) -> Self {
+        theme::push_dynamic_color_prop(&mut self.el, f, Prop::Background);
         self
     }
-    pub fn border_color(mut self, v: Rgba) -> Self {
-        self.el.props.push(Prop::BorderColor(v.into()));
+    /// Border colour; any colour `Text::color` accepts. The last call wins.
+    pub fn border_color(mut self, v: impl Into<Color>) -> Self {
+        theme::push_color_prop(&mut self.el, v.into(), Prop::BorderColor);
         self
     }
     pub fn border_width(mut self, v: f32) -> Self {
-        self.el.props.push(Prop::BorderWidth(v));
+        self.el.push_static_prop(Prop::BorderWidth(v));
         self
     }
     pub fn corner_radius(mut self, v: f32) -> Self {
-        self.el.props.push(Prop::CornerRadius(v));
+        self.el.push_static_prop(Prop::CornerRadius(v));
         self
     }
     pub fn material(mut self, v: Option<Material>) -> Self {
-        self.el.props.push(Prop::Material(v));
+        self.el.push_static_prop(Prop::Material(v));
         self
     }
     pub fn on_click(mut self, f: impl Fn() + 'static) -> Self {

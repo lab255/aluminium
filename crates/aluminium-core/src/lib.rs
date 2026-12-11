@@ -24,32 +24,40 @@ pub mod error;
 pub mod headless;
 pub mod inspect;
 pub mod layout;
+pub mod metrics;
 pub mod protocol;
 pub mod reactive;
 pub mod responsive;
 pub mod runtime;
 pub mod style;
+pub mod theme;
 mod timer;
 pub mod view;
 
 pub use app::{App, Window, TRANSPARENT_TITLEBAR_INSET};
 pub use backend::Backend;
 pub use error::AluError;
+pub use metrics::{ControlMetrics, DefaultMetrics, PlatformMetrics};
 pub use protocol::{
-    Appearance, Capabilities, ColorValue, ControlSize, Event, FileDialogKind, FileDialogOptions,
-    FontFamily, HeuristicMeasurer, ImageFit, Material, Mutation, NativeParent, Prop, Rect, Rgba,
-    Size, SystemColor, TextAlign, TextMeasurer, TextStyle, WidgetId, WidgetKind, WindowAppearance,
-    WindowBackground, WindowId,
+    AccessibilityRole, Appearance, ButtonRole, ButtonStyle, Capabilities, ColorValue, ControlSize,
+    Event, FileDialogKind, FileDialogOptions, FontFamily, HeuristicMeasurer, ImageFit, Key,
+    Material, Modifiers, Mutation, NativeParent, Prop, Rect, Rgba, Shortcut, Size, SystemColor,
+    TextAlign, TextEdit, TextMeasurer, TextStyle, Truncation, WidgetId, WidgetKind,
+    WindowAppearance, WindowBackground, WindowId,
 };
 pub use reactive::{batch, effect, memo, on_cleanup, signal, untrack, Memo, Signal};
 pub use responsive::{use_breakpoint, use_window_size, Breakpoint};
 pub use runtime::UiCore;
 pub use style::{Align, Dim, Edges, Justify, Style};
+pub use theme::{
+    use_control_style, use_theme, Color, ColorToken, ControlStyle, TextRole, Theme, ThemeHandle,
+    ThemeScope, ThemeSource,
+};
 pub use timer::{interval, IntervalHandle};
 pub use view::{
-    list, list_keyed, show, Button, Checkbox, Column, Divider, Dyn, Image, NumberInput,
-    ProgressBar, RadioGroup, Row, Scroll, SecureInput, Select, Slider, Spacer, Surface, Switch,
-    Text, TextArea, TextInput, View,
+    list, list_keyed, show, Button, Checkbox, Column, Divider, Dyn, FocusHandle, Image,
+    IntoReactive, NumberInput, ProgressBar, RadioGroup, Reactive, Row, Scroll, SecureInput, Select,
+    Slider, Spacer, Surface, Switch, Text, TextArea, TextInput, View,
 };
 
 /// Reactively read the effective light/dark appearance of the current window.
@@ -99,18 +107,24 @@ pub fn save_file_dialog(
 /// Everything an app typically needs.
 pub mod prelude {
     pub use crate::app::{App, Window};
-    pub use crate::protocol::{ImageFit, Rgba, TextAlign};
+    pub use crate::protocol::{
+        AccessibilityRole, ButtonRole, ButtonStyle, ControlSize, ImageFit, Key, Modifiers, Rgba,
+        Shortcut, TextAlign, Truncation,
+    };
     pub use crate::reactive::{batch, effect, memo, on_cleanup, signal, untrack, Memo, Signal};
     pub use crate::responsive::{use_breakpoint, use_window_size, Breakpoint};
     pub use crate::style::{Align, Dim, Edges, Justify, Style};
+    pub use crate::theme::{
+        use_theme, Color, ColorToken, ControlStyle, TextRole, Theme, ThemeScope, ThemeSource,
+    };
     pub use crate::view::{
-        list, list_keyed, show, Button, Checkbox, Column, Divider, Dyn, Image, NumberInput,
-        ProgressBar, RadioGroup, Row, Scroll, SecureInput, Select, Slider, Spacer, Surface, Switch,
-        Text, TextArea, TextInput, View,
+        list, list_keyed, show, Button, Checkbox, Column, Divider, Dyn, FocusHandle, Image,
+        IntoReactive, NumberInput, ProgressBar, RadioGroup, Row, Scroll, SecureInput, Select,
+        Slider, Spacer, Surface, Switch, Text, TextArea, TextInput, View,
     };
     pub use crate::{
         interval, open_file_dialog, save_file_dialog, set_window_appearance, use_appearance,
-        use_appearance_setter, Appearance, FileDialogOptions, FontFamily, Material,
+        use_appearance_setter, Appearance, FileDialogOptions, FontFamily, Material, SystemColor,
         WindowAppearance, WindowBackground, TRANSPARENT_TITLEBAR_INSET,
     };
 }

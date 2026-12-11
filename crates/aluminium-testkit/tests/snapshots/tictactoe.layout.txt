@@ -1,0 +1,45 @@
+## minimum 300x420
+window 1 "Tic-Tac-Toe" 300x420
+  Label #1 "X to move" [92,16 116x28]
+  Button #2 "" [34,58 72x72]
+  Button #3 "" [114,58 72x72]
+  Button #4 "" [194,58 72x72]
+  Button #5 "" [34,138 72x72]
+  Button #6 "" [114,138 72x72]
+  Button #7 "" [194,138 72x72]
+  Button #8 "" [34,218 72x72]
+  Button #9 "" [114,218 72x72]
+  Button #10 "" [194,218 72x72]
+  Button #11 "New round" [104,304 92x27]
+  Label #12 "X 0 · O 0 · draws 0" [76,345 148x19]
+
+## default 340x460
+window 1 "Tic-Tac-Toe" 340x460
+  Label #1 "X to move" [112,16 116x28]
+  Button #2 "" [54,58 72x72]
+  Button #3 "" [134,58 72x72]
+  Button #4 "" [214,58 72x72]
+  Button #5 "" [54,138 72x72]
+  Button #6 "" [134,138 72x72]
+  Button #7 "" [214,138 72x72]
+  Button #8 "" [54,218 72x72]
+  Button #9 "" [134,218 72x72]
+  Button #10 "" [214,218 72x72]
+  Button #11 "New round" [124,304 92x27]
+  Label #12 "X 0 · O 0 · draws 0" [96,345 148x19]
+
+## large 1280x900
+window 1 "Tic-Tac-Toe" 1280x900
+  Label #1 "X to move" [582,16 116x28]
+  Button #2 "" [524,58 72x72]
+  Button #3 "" [604,58 72x72]
+  Button #4 "" [684,58 72x72]
+  Button #5 "" [524,138 72x72]
+  Button #6 "" [604,138 72x72]
+  Button #7 "" [684,138 72x72]
+  Button #8 "" [524,218 72x72]
+  Button #9 "" [604,218 72x72]
+  Button #10 "" [684,218 72x72]
+  Button #11 "New round" [594,304 92x27]
+  Label #12 "X 0 · O 0 · draws 0" [566,345 148x19]
+

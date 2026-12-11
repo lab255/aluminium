@@ -1,0 +1,209 @@
+//! Helpers shared by the native tests.
+
+use std::time::Duration;
+
+use aluminium_core::headless::{FakeWidget, HeadlessUi};
+use aluminium_core::inspect::{BackendTestDriver, WidgetSnapshot};
+use aluminium_core::{App, WidgetId, WidgetKind, WindowId};
+use aluminium_macos::MacosTestDriver;
+use objc2::msg_send;
+use objc2::rc::Retained;
+use objc2::runtime::AnyObject;
+use objc2::MainThreadMarker;
+use objc2_app_kit::{
+    NSAppearance, NSAppearanceCustomization, NSApplication, NSBitmapImageRep, NSColor,
+    NSColorSpace, NSGraphicsContext, NSView, NSWindow,
+};
+use objc2_foundation::NSString;
+
+/// How long a test lets the loop settle after an action.
+pub const SETTLE: Duration = Duration::from_millis(200);
+
+/// Build a driver for `app` with the AppKit measurer and settle the loop.
+pub fn driver(app: App) -> MacosTestDriver {
+    let mut driver = MacosTestDriver::new(app).expect("driver");
+    driver.pump(SETTLE);
+    driver
+}
+
+/// Activate the app and make `window` key, as a user clicking it would.
+/// Key equivalents and nil-targeted menu actions go to the key window, which
+/// only an active app has.
+pub fn make_key(driver: &mut MacosTestDriver, window: WindowId) -> Retained<NSWindow> {
+    let mtm = MainThreadMarker::new().expect("main thread");
+    let app = NSApplication::sharedApplication(mtm);
+    #[allow(deprecated)]
+    app.activateIgnoringOtherApps(true);
+    let native = driver.window(window).expect("window");
+    native.makeKeyAndOrderFront(None);
+    driver.pump(SETTLE);
+    assert!(native.isKeyWindow(), "window {window:?} did not become key");
+    native
+}
+
+/// The widget whose native snapshot has this text.
+pub fn find_text(driver: &MacosTestDriver, text: &str) -> WidgetId {
+    driver
+        .widget_ids()
+        .into_iter()
+        .find(|&id| driver.snapshot(id).and_then(|s| s.text).as_deref() == Some(text))
+        .unwrap_or_else(|| panic!("no native widget with text {text:?}"))
+}
+
+/// The only native widget of `kind`.
+pub fn only(driver: &MacosTestDriver, kind: WidgetKind) -> WidgetId {
+    let ids: Vec<WidgetId> = driver
+        .widget_ids()
+        .into_iter()
+        .filter(|&id| driver.snapshot(id).is_some_and(|s| s.kind == kind))
+        .collect();
+    assert_eq!(ids.len(), 1, "expected exactly one native {kind:?}");
+    ids[0]
+}
+
+/// The headless counterpart of a native snapshot: the same fields, read
+/// from the headless backend's fake widget with the meaning the AppKit
+/// driver gives them per kind.
+pub fn headless_snapshot(widget: &FakeWidget) -> WidgetSnapshot {
+    let mut snapshot = WidgetSnapshot::new(widget.kind, widget.frame);
+    snapshot.enabled = widget.enabled;
+    match widget.kind {
+        WidgetKind::Label
+        | WidgetKind::Button
+        | WidgetKind::TextInput
+        | WidgetKind::SecureInput
+        | WidgetKind::TextArea => snapshot.text = Some(widget.text.clone()),
+        WidgetKind::Checkbox => {
+            snapshot.text = Some(widget.text.clone());
+            snapshot.checked = Some(widget.checked);
+        }
+        WidgetKind::Switch => snapshot.checked = Some(widget.checked),
+        WidgetKind::Slider | WidgetKind::ProgressBar | WidgetKind::NumberInput => {
+            snapshot.value = Some(widget.value)
+        }
+        WidgetKind::Select | WidgetKind::RadioGroup => snapshot.selected = Some(widget.selected),
+        _ => {}
+    }
+    snapshot
+}
+
+/// Assert that every widget's native snapshot matches the headless one:
+/// frames within 0.5pt, and text, checked, value, selection and enabled
+/// state equal. `step` names the scripted step for failure messages.
+///
+/// A `Switch` is the one exception to frame equality: AppKit keeps an
+/// `NSSwitch` at its natural size, centred in the core's frame (see the
+/// contract's widget table), so its native frame must be the switch's
+/// fitting size, inside the headless frame and centred in it.
+pub fn assert_matches_headless(driver: &MacosTestDriver, headless: &HeadlessUi, step: &str) {
+    let mut native_ids = driver.widget_ids();
+    let mut headless_ids: Vec<WidgetId> = headless.widgets.keys().copied().collect();
+    native_ids.sort();
+    headless_ids.sort();
+    assert_eq!(native_ids, headless_ids, "{step}: widget ids differ");
+    for id in native_ids {
+        let native = driver.snapshot(id).expect("native snapshot");
+        let expected = headless_snapshot(headless.widget(id));
+        assert_eq!(native.kind, expected.kind, "{step}: kind of {id}");
+        let (n, e) = (native.frame, expected.frame);
+        if native.kind == WidgetKind::Switch {
+            let fitting = driver.view(id).expect("switch view").fittingSize();
+            assert!(
+                (f64::from(n.width) - fitting.width).abs() <= 0.5
+                    && (f64::from(n.height) - fitting.height).abs() <= 0.5,
+                "{step}: switch {id} native frame {n:?} is not its fitting size {fitting:?}"
+            );
+            assert!(
+                n.width <= e.width + 0.5 && n.height <= e.height + 0.5,
+                "{step}: switch {id} native frame {n:?} overflows {e:?}"
+            );
+            let centre = |x: f32, w: f32| x + w / 2.0;
+            assert!(
+                (centre(n.x, n.width) - centre(e.x, e.width)).abs() <= 0.5
+                    && (centre(n.y, n.height) - centre(e.y, e.height)).abs() <= 0.5,
+                "{step}: switch {id} native frame {n:?} not centred in {e:?}"
+            );
+        } else {
+            let close = |a: f32, b: f32| (a - b).abs() <= 0.5;
+            assert!(
+                close(n.x, e.x)
+                    && close(n.y, e.y)
+                    && close(n.width, e.width)
+                    && close(n.height, e.height),
+                "{step}: frame of {:?} {id}: native {n:?}, headless {e:?}",
+                native.kind
+            );
+        }
+        assert_eq!(
+            native.text, expected.text,
+            "{step}: text of {:?} {id}",
+            native.kind
+        );
+        assert_eq!(native.checked, expected.checked, "{step}: checked of {id}");
+        assert_eq!(
+            native.value, expected.value,
+            "{step}: value of {:?} {id}",
+            native.kind
+        );
+        assert_eq!(
+            native.selected, expected.selected,
+            "{step}: selection of {id}"
+        );
+        assert_eq!(
+            native.enabled, expected.enabled,
+            "{step}: enabled of {:?} {id}",
+            native.kind
+        );
+    }
+}
+
+/// Render `view`'s layer tree the way Core Animation does, into a bitmap
+/// the size of the view. Unlike `cacheDisplayInRect:`, which redraws the
+/// view, this shows what the layers actually hold.
+pub fn render_layer(view: &NSView) -> Retained<NSBitmapImageRep> {
+    let rep = view
+        .bitmapImageRepForCachingDisplayInRect(view.bounds())
+        .expect("a bitmap for the view");
+    let context = NSGraphicsContext::graphicsContextWithBitmapImageRep(&rep).expect("a context");
+    let layer: Retained<AnyObject> =
+        // SAFETY: `layer` returns the backing CALayer of a layer-backed view.
+        unsafe { msg_send![view, layer] };
+    let cg = context.CGContext();
+    // SAFETY: `renderInContext:` takes a CGContextRef.
+    let _: () = unsafe { msg_send![&*layer, renderInContext: &*cg] };
+    context.flushGraphics();
+    rep
+}
+
+/// The most opaque pixel of a rendering, in sRGB.
+pub fn densest_pixel(rep: &NSBitmapImageRep) -> Retained<NSColor> {
+    let mut best: Option<Retained<NSColor>> = None;
+    for y in 0..rep.pixelsHigh() {
+        for x in 0..rep.pixelsWide() {
+            let Some(color) = rep.colorAtX_y(x, y) else {
+                continue;
+            };
+            if best
+                .as_ref()
+                .is_none_or(|b| color.alphaComponent() > b.alphaComponent())
+            {
+                best = Some(color);
+            }
+        }
+    }
+    let best = best.expect("a non-empty rendering");
+    best.colorUsingColorSpace(&NSColorSpace::sRGBColorSpace())
+        .expect("an sRGB colour")
+}
+
+/// Average of the red, green and blue components, 0 to 1.
+pub fn brightness(color: &NSColor) -> f64 {
+    (color.redComponent() + color.greenComponent() + color.blueComponent()) / 3.0
+}
+
+/// Force a window's appearance by name, as the user's setting would.
+pub fn force_appearance(window: &NSWindow, name: &str) {
+    let appearance = NSAppearance::appearanceNamed(&NSString::from_str(name));
+    assert!(appearance.is_some(), "no appearance named {name}");
+    window.setAppearance(appearance.as_deref());
+}

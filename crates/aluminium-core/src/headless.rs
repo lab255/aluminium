@@ -12,13 +12,16 @@
 use crate::app::App;
 use crate::backend::Backend;
 use crate::error::AluError;
+use crate::inspect::WidgetSnapshot;
 use crate::protocol::{
-    Appearance, Event, FileDialogKind, FileDialogOptions, FontFamily, HeuristicMeasurer, ImageFit,
-    Material, Mutation, NativeParent, Prop, Rect, Rgba, TextAlign, WidgetId, WidgetKind,
-    WindowAppearance, WindowBackground, WindowId,
+    AccessibilityRole, Appearance, ButtonRole, ButtonStyle, Capabilities, ControlSize, Event,
+    FileDialogKind, FileDialogOptions, FontFamily, HeuristicMeasurer, ImageFit, Key, Material,
+    Modifiers, Mutation, NativeParent, Prop, Rect, Rgba, Shortcut, TextAlign, TextEdit, Truncation,
+    WidgetId, WidgetKind, WindowAppearance, WindowBackground, WindowId,
 };
 use crate::runtime::UiCore;
 use std::collections::HashMap;
+use std::fmt::Write as _;
 use std::path::PathBuf;
 
 /// In-memory stand-in for a native widget.
@@ -56,8 +59,143 @@ pub struct FakeWidget {
     pub corner_radius: f32,
     pub material: Option<Material>,
     pub font_family: FontFamily,
+    /// `Prop::Clickable` (a surface with a click handler).
+    pub clickable: bool,
+    /// `Prop::Hidden` as applied to this widget. A widget is also hidden
+    /// when a native ancestor is; see [`HeadlessUi::is_hidden`].
+    pub hidden: bool,
+    pub a11y_label: Option<String>,
+    pub a11y_help: Option<String>,
+    /// `Prop::AccessibilityRole`; `None` keeps the kind's implicit role.
+    pub a11y_role: Option<AccessibilityRole>,
+    pub a11y_hidden: bool,
+    pub a11y_identifier: Option<String>,
+    pub focusable: bool,
+    pub key_equivalent: Option<Shortcut>,
+    pub button_role: ButtonRole,
+    pub button_style: ButtonStyle,
+    pub control_size: ControlSize,
+    pub tooltip: Option<String>,
+    /// `0` means no limit.
+    pub line_limit: u32,
+    pub truncation: Truncation,
+    pub selectable: bool,
+    /// The user is composing with an input method (marked text exists).
+    pub composing: bool,
+    /// The latest programmatic `Text` that arrived while composing (the
+    /// marked-text guard). It is discarded when the composition ends, and
+    /// the ending edit reports `discarded_text`, so the core answers with
+    /// the text it wants.
+    pub deferred_text: Option<String>,
     /// Creation order, for stable iteration in assertions.
     pub order: u64,
+}
+
+impl FakeWidget {
+    fn new(kind: WidgetKind, parent: NativeParent, order: u64) -> Self {
+        FakeWidget {
+            kind,
+            parent,
+            frame: Rect::default(),
+            has_frame: false,
+            text: String::new(),
+            placeholder: String::new(),
+            checked: false,
+            value: 0.0,
+            min: 0.0,
+            max: 1.0,
+            enabled: true,
+            font_size: None,
+            bold: false,
+            wrap: false,
+            align: TextAlign::Start,
+            text_color: None,
+            scroll_content: None,
+            source: String::new(),
+            symbol: None,
+            image_tint: None,
+            fit: ImageFit::Contain,
+            indeterminate: false,
+            items: Vec::new(),
+            selected: 0,
+            step: 1.0,
+            background: None,
+            border_color: None,
+            border_width: 0.0,
+            corner_radius: 0.0,
+            material: None,
+            font_family: FontFamily::System,
+            clickable: false,
+            hidden: false,
+            a11y_label: None,
+            a11y_help: None,
+            a11y_role: None,
+            a11y_hidden: false,
+            a11y_identifier: None,
+            focusable: false,
+            key_equivalent: None,
+            button_role: ButtonRole::Normal,
+            button_style: ButtonStyle::Bordered,
+            control_size: ControlSize::Regular,
+            tooltip: None,
+            line_limit: 0,
+            truncation: Truncation::None,
+            selectable: false,
+            composing: false,
+            deferred_text: None,
+            order,
+        }
+    }
+
+    /// The accessibility role: the explicit `AccessibilityRole` of a surface
+    /// or image, else the kind's implicit role. A clickable surface with no explicit role is a button.
+    pub fn role(&self) -> AccessibilityRole {
+        match self.a11y_role {
+            Some(role) if matches!(self.kind, WidgetKind::Surface | WidgetKind::Image) => role,
+            _ if self.kind == WidgetKind::Surface && self.clickable => AccessibilityRole::Button,
+            _ => self.kind.accessibility_role(),
+        }
+    }
+
+    /// The accessible name: the `AccessibilityLabel`, else the visible text
+    /// of a label, button or checkbox.
+    pub fn accessible_name(&self) -> Option<&str> {
+        match &self.a11y_label {
+            Some(label) => Some(label),
+            None if matches!(
+                self.kind,
+                WidgetKind::Label | WidgetKind::Button | WidgetKind::Checkbox
+            ) && !self.text.is_empty() =>
+            {
+                Some(&self.text)
+            }
+            None => None,
+        }
+    }
+
+    /// Whether the user operates this widget: an interactive role, or a
+    /// clickable or focusable surface.
+    pub fn is_interactive(&self) -> bool {
+        self.role().is_interactive() || self.clickable || self.focusable
+    }
+
+    /// Whether this widget can take keyboard focus (ignoring visibility).
+    fn can_focus(&self) -> bool {
+        match self.kind {
+            WidgetKind::Surface => self.focusable,
+            WidgetKind::Button
+            | WidgetKind::TextInput
+            | WidgetKind::SecureInput
+            | WidgetKind::TextArea
+            | WidgetKind::Checkbox
+            | WidgetKind::Slider
+            | WidgetKind::Select
+            | WidgetKind::Switch
+            | WidgetKind::RadioGroup
+            | WidgetKind::NumberInput => self.enabled,
+            _ => false,
+        }
+    }
 }
 
 #[derive(Clone, PartialEq, Eq, Debug)]
@@ -80,6 +218,8 @@ pub struct FakeWindow {
     pub movable_by_background: bool,
     pub appearance: WindowAppearance,
     pub effective_appearance: Appearance,
+    /// Backing scale factor, as last reported with `WindowScaleChanged`.
+    pub scale: f32,
 }
 
 /// Test driver: owns a [`UiCore`] plus the fake native tree.
@@ -92,13 +232,58 @@ pub struct HeadlessUi {
     timers: HashMap<u64, (u64, u64)>,
     pub file_dialogs: HashMap<u64, PendingFileDialog>,
     system_appearance: Appearance,
+    /// Native children of each parent, in native sibling order.
+    children: HashMap<NativeParent, Vec<WidgetId>>,
+    /// The widget with keyboard focus.
+    focused: Option<WidgetId>,
+    /// Each composing input's text before its composition began, restored
+    /// by [`HeadlessUi::cancel_composition`].
+    composition_base: HashMap<WidgetId, String>,
+}
+
+/// What the headless reference implements: the behaviour it models and
+/// validates (document order, visibility, focus and keyboard, accessibility,
+/// IME composition, scale, appearance reports and overrides, timers, file
+/// dialogs, surface pointer events). Purely visual features (rendering
+/// materials, corner clipping, alpha blending, symbol images, tints,
+/// dynamic system colours, window chrome, button styles, control sizes,
+/// tooltips, label truncation, selectable text) are recorded on each
+/// [`FakeWidget`] for assertions but not claimed, since nothing is drawn.
+pub fn headless_capabilities() -> Capabilities {
+    Capabilities {
+        window_appearance_reports: true,
+        window_appearance_override: true,
+        surface_pointer: true,
+        file_dialogs: true,
+        timers: true,
+        sibling_order: true,
+        hidden: true,
+        accessibility: true,
+        focus: true,
+        key_events: true,
+        key_equivalents: true,
+        button_roles: true,
+        ime_composition: true,
+        window_scale: true,
+        ..Capabilities::default()
+    }
 }
 
 impl HeadlessUi {
     pub fn new(app: App) -> Self {
         let core = UiCore::new(app);
         core.set_measurer(HeuristicMeasurer);
-        let mut ui = HeadlessUi {
+        let mut ui = HeadlessUi::with_core(core);
+        let batch = ui.core.init();
+        ui.apply(batch);
+        ui
+    }
+
+    /// Wrap a core that has not been initialised yet, declaring
+    /// [`headless_capabilities`] on it.
+    fn with_core(core: UiCore) -> Self {
+        core.set_capabilities(headless_capabilities());
+        HeadlessUi {
             core,
             widgets: HashMap::new(),
             windows: HashMap::new(),
@@ -107,16 +292,59 @@ impl HeadlessUi {
             timers: HashMap::new(),
             file_dialogs: HashMap::new(),
             system_appearance: Appearance::Light,
+            children: HashMap::new(),
+            focused: None,
+            composition_base: HashMap::new(),
+        }
+    }
+
+    /// Insert `id` into `parent`'s native children before `before`.
+    fn insert_child(&mut self, parent: NativeParent, id: WidgetId, before: Option<WidgetId>) {
+        let siblings = self.children.entry(parent).or_default();
+        let index = match before {
+            None => siblings.len(),
+            Some(b) => siblings.iter().position(|s| *s == b).unwrap_or_else(|| {
+                panic!("{id} placed before {b}, which is not a sibling in {parent:?}")
+            }),
         };
-        let batch = ui.core.init();
-        ui.apply(batch);
-        ui
+        siblings.insert(index, id);
+    }
+
+    fn remove_child(&mut self, parent: NativeParent, id: WidgetId) {
+        if let Some(siblings) = self.children.get_mut(&parent) {
+            siblings.retain(|s| *s != id);
+            if siblings.is_empty() {
+                self.children.remove(&parent);
+            }
+        }
+    }
+
+    /// Contract: native sibling order equals document order, for every
+    /// native parent, after every batch.
+    fn assert_document_order(&self) {
+        let expected: HashMap<NativeParent, Vec<WidgetId>> =
+            self.core.document_order().into_iter().collect();
+        for (parent, order) in &expected {
+            let actual = self.children.get(parent).map(Vec::as_slice).unwrap_or(&[]);
+            assert_eq!(
+                actual,
+                order.as_slice(),
+                "native sibling order in {parent:?} differs from document order"
+            );
+        }
+        for (parent, actual) in &self.children {
+            assert!(
+                expected.contains_key(parent),
+                "native children {actual:?} in {parent:?} are not in the document"
+            );
+        }
     }
 
     /// Apply a mutation batch, validating protocol invariants.
     fn apply(&mut self, batch: Vec<Mutation>) {
         let mut created: Vec<WidgetId> = Vec::new();
         let mut appearance_reports = Vec::new();
+        let mut focus_requests = Vec::new();
         for m in batch {
             match m {
                 Mutation::CreateWindow {
@@ -158,6 +386,7 @@ impl HeadlessUi {
                             movable_by_background,
                             appearance,
                             effective_appearance,
+                            scale: 1.0,
                         },
                     );
                     appearance_reports.push((window, effective_appearance));
@@ -173,6 +402,7 @@ impl HeadlessUi {
                     kind,
                     parent,
                     props,
+                    before,
                 } => {
                     assert!(!self.widgets.contains_key(&id), "widget {id} created twice");
                     match parent {
@@ -198,45 +428,30 @@ impl HeadlessUi {
                         other => unreferenced_variant("NativeParent", &other),
                     }
                     self.order += 1;
-                    let mut w = FakeWidget {
-                        kind,
-                        parent,
-                        frame: Rect::default(),
-                        has_frame: false,
-                        text: String::new(),
-                        placeholder: String::new(),
-                        checked: false,
-                        value: 0.0,
-                        min: 0.0,
-                        max: 1.0,
-                        enabled: true,
-                        font_size: None,
-                        bold: false,
-                        wrap: false,
-                        align: TextAlign::Start,
-                        text_color: None,
-                        scroll_content: None,
-                        source: String::new(),
-                        symbol: None,
-                        image_tint: None,
-                        fit: ImageFit::Contain,
-                        indeterminate: false,
-                        items: Vec::new(),
-                        selected: 0,
-                        step: 1.0,
-                        background: None,
-                        border_color: None,
-                        border_width: 0.0,
-                        corner_radius: 0.0,
-                        material: None,
-                        font_family: FontFamily::System,
-                        order: self.order,
-                    };
+                    let mut w = FakeWidget::new(kind, parent, self.order);
                     for p in props {
                         apply_prop(&mut w, p);
                     }
                     self.widgets.insert(id, w);
+                    self.insert_child(parent, id, before);
                     created.push(id);
+                }
+                Mutation::Reorder { id, before } => {
+                    let parent = self
+                        .widgets
+                        .get(&id)
+                        .unwrap_or_else(|| panic!("Reorder for unknown widget {id}"))
+                        .parent;
+                    assert_ne!(Some(id), before, "{id} reordered before itself");
+                    self.remove_child(parent, id);
+                    self.insert_child(parent, id, before);
+                }
+                Mutation::Focus { id } => {
+                    assert!(
+                        self.widgets.contains_key(&id),
+                        "Focus for unknown widget {id}"
+                    );
+                    focus_requests.push(id);
                 }
                 Mutation::SetProp { id, prop } => {
                     let w = self
@@ -273,10 +488,18 @@ impl HeadlessUi {
                         inside.is_empty(),
                         "Destroy {id} while children {inside:?} still exist"
                     );
-                    assert!(
-                        self.widgets.remove(&id).is_some(),
-                        "Destroy for unknown widget {id}"
-                    );
+                    let removed = self
+                        .widgets
+                        .remove(&id)
+                        .unwrap_or_else(|| panic!("Destroy for unknown widget {id}"));
+                    self.remove_child(removed.parent, id);
+                    // A composing input's pre-composition text goes with it.
+                    self.composition_base.remove(&id);
+                    if self.focused == Some(id) {
+                        // A destroyed widget loses focus silently: there is
+                        // no widget left to report it for.
+                        self.focused = None;
+                    }
                 }
                 Mutation::CloseWindow { window } => {
                     self.windows
@@ -336,6 +559,22 @@ impl HeadlessUi {
                 );
             }
         }
+        self.assert_document_order();
+        // A focused widget that became hidden or disabled loses focus.
+        if let Some(id) = self.focused {
+            if self.is_hidden(id) || !self.widgets[&id].can_focus() {
+                self.focused = None;
+                self.event(Event::FocusChanged { id, focused: false });
+            }
+        }
+        // Focus requests take effect after the full batch; one for a widget
+        // that cannot take focus (hidden, disabled, not focusable) is
+        // ignored.
+        for id in focus_requests {
+            if self.widgets.contains_key(&id) {
+                self.move_focus(Some(id));
+            }
+        }
         // A native backend may observe the effective appearance synchronously
         // while applying this mutation. Report only after the full batch.
         for (window, appearance) in appearance_reports {
@@ -346,9 +585,27 @@ impl HeadlessUi {
         }
     }
 
+    /// Apply the mutations caused by signal writes made outside an event
+    /// (see [`UiCore::flush`]).
+    pub fn flush(&mut self) {
+        let batch = self.core.flush();
+        self.apply(batch);
+    }
+
     fn event(&mut self, event: Event) {
         let batch = self.core.handle_event(event);
         self.apply(batch);
+    }
+
+    /// Deliver a raw backend event, unchecked, and return how many mutations
+    /// it caused. Unlike the typed helpers this does not assert that the
+    /// target is live, so it can model a backend that reports an event for a
+    /// widget whose `Destroy` it has not processed yet.
+    pub fn deliver(&mut self, event: Event) -> usize {
+        let batch = self.core.handle_event(event);
+        let count = batch.len();
+        self.apply(batch);
+        count
     }
 
     /// Complete a pending native file-dialog request in a headless test.
@@ -433,10 +690,78 @@ impl HeadlessUi {
             w.kind
         );
         w.text = text.to_string();
-        self.event(Event::TextChanged {
-            id,
-            text: text.to_string(),
-        });
+        w.composing = false;
+        let discarded = w.deferred_text.take().is_some();
+        self.composition_base.remove(&id);
+        if discarded {
+            self.event(Event::TextEdited(
+                TextEdit::new(id, text).discarded_text(true),
+            ));
+        } else {
+            self.event(Event::TextChanged {
+                id,
+                text: text.to_string(),
+            });
+        }
+    }
+
+    /// Simulate an input method updating its marked (provisional) text:
+    /// the input's text becomes `text` and the core receives a `TextEdited`
+    /// with `composing: true`. Until the composition ends
+    /// ([`HeadlessUi::commit_text`] or [`HeadlessUi::cancel_composition`]),
+    /// a programmatic `Text` for the input is held, not applied, as the
+    /// contract requires of native backends.
+    pub fn compose_text(&mut self, id: WidgetId, text: &str) {
+        let w = self.text_widget(id);
+        let before = std::mem::replace(&mut w.text, text.to_string());
+        w.composing = true;
+        self.composition_base.entry(id).or_insert(before);
+        self.event(Event::TextEdited(TextEdit::new(id, text).composing(true)));
+    }
+
+    /// Simulate the input method committing its composition as `text`. Any
+    /// `Text` held during the composition is discarded, and the core
+    /// receives a `TextEdited` with `composing: false` (and
+    /// `discarded_text` when a `Text` was discarded); its answer carries the
+    /// text the app wants.
+    pub fn commit_text(&mut self, id: WidgetId, text: &str) {
+        self.end_composition(id, Some(text));
+    }
+
+    /// Simulate the user cancelling the composition (Escape in most input
+    /// methods): the input reverts to its text before the composition
+    /// began, and the core is told exactly as for a commit.
+    pub fn cancel_composition(&mut self, id: WidgetId) {
+        self.end_composition(id, None);
+    }
+
+    fn end_composition(&mut self, id: WidgetId, committed: Option<&str>) {
+        let base = self.composition_base.remove(&id);
+        let w = self.text_widget(id);
+        assert!(w.composing, "no composition in progress on {id}");
+        w.text = match committed {
+            Some(text) => text.to_string(),
+            None => base.unwrap_or_default(),
+        };
+        w.composing = false;
+        let discarded = w.deferred_text.take().is_some();
+        let text = w.text.clone();
+        self.event(Event::TextEdited(
+            TextEdit::new(id, text).discarded_text(discarded),
+        ));
+    }
+
+    fn text_widget(&mut self, id: WidgetId) -> &mut FakeWidget {
+        let w = self.widgets.get_mut(&id).expect("unknown input");
+        assert!(
+            matches!(
+                w.kind,
+                WidgetKind::TextInput | WidgetKind::SecureInput | WidgetKind::TextArea
+            ),
+            "text editing on a {:?}",
+            w.kind
+        );
+        w
     }
 
     pub fn submit(&mut self, id: WidgetId) {
@@ -566,12 +891,523 @@ impl HeadlessUi {
     }
 }
 
+/// Focus, keyboard, visibility, scale and accessibility: queries and
+/// simulated interactions.
+impl HeadlessUi {
+    /// The widget with keyboard focus.
+    pub fn focused(&self) -> Option<WidgetId> {
+        self.focused
+    }
+
+    /// The capabilities this backend declared: [`headless_capabilities`].
+    pub fn capabilities(&self) -> Capabilities {
+        self.core.capabilities()
+    }
+
+    /// Whether a widget is hidden: its own `Hidden`, or a hidden native
+    /// ancestor (a surface or scroll it is parented to).
+    pub fn is_hidden(&self, id: WidgetId) -> bool {
+        let mut current = Some(id);
+        while let Some(id) = current {
+            let Some(w) = self.widgets.get(&id) else {
+                return false;
+            };
+            if w.hidden {
+                return true;
+            }
+            current = match w.parent {
+                NativeParent::ScrollContent(p) | NativeParent::SurfaceContent(p) => Some(p),
+                _ => None,
+            };
+        }
+        false
+    }
+
+    /// The native children of `parent`, in native sibling order.
+    pub fn native_children(&self, parent: NativeParent) -> Vec<WidgetId> {
+        self.children.get(&parent).cloned().unwrap_or_default()
+    }
+
+    /// The window a widget belongs to.
+    pub fn window_of(&self, id: WidgetId) -> WindowId {
+        let mut id = id;
+        loop {
+            match self.widgets[&id].parent {
+                NativeParent::Window(window) => return window,
+                NativeParent::ScrollContent(p) | NativeParent::SurfaceContent(p) => id = p,
+                #[allow(unreachable_patterns)]
+                other => unreferenced_variant("NativeParent", &other),
+            }
+        }
+    }
+
+    /// Every widget of `window` in document order (depth first, parents
+    /// before their content).
+    fn widgets_in_order(&self, window: WindowId) -> Vec<WidgetId> {
+        fn walk(ui: &HeadlessUi, parent: NativeParent, out: &mut Vec<WidgetId>) {
+            for &id in ui.children.get(&parent).map(Vec::as_slice).unwrap_or(&[]) {
+                out.push(id);
+                match ui.widgets[&id].kind {
+                    WidgetKind::Scroll => walk(ui, NativeParent::ScrollContent(id), out),
+                    WidgetKind::Surface => walk(ui, NativeParent::SurfaceContent(id), out),
+                    _ => {}
+                }
+            }
+        }
+        let mut out = Vec::new();
+        walk(self, NativeParent::Window(window), &mut out);
+        out
+    }
+
+    /// Whether `id` can take focus right now: live, visible and focusable.
+    fn can_take_focus(&self, id: WidgetId) -> bool {
+        self.widgets.get(&id).is_some_and(FakeWidget::can_focus) && !self.is_hidden(id)
+    }
+
+    /// Move focus to `target` (or clear it), reporting the change. A target
+    /// that is hidden or cannot take focus is ignored.
+    ///
+    /// The losing widget's `FocusChanged(false)` runs app code, and the
+    /// reference resolves what it does before completing the move, so the
+    /// reported changes always agree with where focus ends up:
+    /// * if the handler moved focus itself (a `Focus` request in its reply,
+    ///   applied by the nested batch), that newer request wins and the
+    ///   original move stops;
+    /// * if it made the target unable to take focus (disabled, hidden,
+    ///   destroyed), focus stays cleared and the target hears nothing.
+    fn move_focus(&mut self, target: Option<WidgetId>) {
+        if target.is_some_and(|id| !self.can_take_focus(id)) || self.focused == target {
+            return;
+        }
+        if let Some(old) = self.focused.take() {
+            self.event(Event::FocusChanged {
+                id: old,
+                focused: false,
+            });
+            if self.focused.is_some() {
+                return;
+            }
+        }
+        if let Some(id) = target.filter(|id| self.can_take_focus(*id)) {
+            self.focused = Some(id);
+            self.event(Event::FocusChanged { id, focused: true });
+        }
+    }
+
+    /// Simulate the user focusing a widget (clicking into it). Ignored for
+    /// a widget that cannot take focus.
+    pub fn focus(&mut self, id: WidgetId) {
+        self.move_focus(Some(id));
+    }
+
+    /// Simulate focus leaving the window's widgets.
+    pub fn blur(&mut self) {
+        self.move_focus(None);
+    }
+
+    /// Simulate Tab (or Shift-Tab when `forward` is false): focus moves to
+    /// the next focusable, visible widget of the focused widget's window in
+    /// native sibling order, wrapping around. This is the reference key-view
+    /// loop: native backends must visit controls in document order.
+    pub fn tab(&mut self, window: WindowId, forward: bool) {
+        let mut order: Vec<WidgetId> = self
+            .widgets_in_order(window)
+            .into_iter()
+            .filter(|id| !self.is_hidden(*id) && self.widgets[id].can_focus())
+            .collect();
+        if order.is_empty() {
+            return;
+        }
+        if !forward {
+            order.reverse();
+        }
+        let next = match self
+            .focused
+            .and_then(|f| order.iter().position(|id| *id == f))
+        {
+            Some(i) => order[(i + 1) % order.len()],
+            None => order[0],
+        };
+        self.move_focus(Some(next));
+    }
+
+    /// Simulate a key press while `id` has focus: [`HeadlessUi::press_key`]
+    /// in `id`'s window, asserting that `id` is the focused widget.
+    pub fn key_down(&mut self, id: WidgetId, key: Key, modifiers: Modifiers) -> Option<WidgetId> {
+        assert_eq!(self.focused, Some(id), "key_down on unfocused widget {id}");
+        let window = self.window_of(id);
+        self.press_key(window, key, modifiers)
+    }
+
+    /// Simulate a key press in `window`, routed the way "Keyboard dispatch"
+    /// in `docs/BACKEND_CONTRACT.md` requires. Returns
+    /// the widget the key activated (clicked or toggled), if any.
+    ///
+    /// 1. **The input method first.** While the focused input has marked
+    ///    text, every key belongs to the input method (Return accepts a
+    ///    candidate, Escape cancels): nothing else happens.
+    /// 2. **The focused widget** of `window` (focus in another window does
+    ///    not count) handles its own keys:
+    ///    * a text area consumes Return; text inputs, secure inputs, text
+    ///      areas and number inputs consume typing and editing keys (plain
+    ///      or shifted characters, Space, Backspace, Delete, arrows, Home,
+    ///      End, Page Up/Down, and the primary-modifier editing shortcuts
+    ///      A, C, V, X and Z);
+    ///    * a text input or secure input reports plain Return as
+    ///      `Submitted` and lets it continue;
+    ///    * plain Space clicks a focused button and toggles a focused
+    ///      checkbox or switch;
+    ///    * a focusable surface reports every key as `KeyDown`, and plain
+    ///      Space then clicks it if it is clickable (a clickable surface is
+    ///      a button to assistive technology, so the keyboard must activate
+    ///      it); other keys continue;
+    ///    * sliders, selects and radio groups consume arrows, Home, End,
+    ///      Page Up/Down and Space.
+    /// 3. **Key equivalents.** A visible, enabled button whose
+    ///    `KeyEquivalent` matches is clicked.
+    /// 4. **Button roles.** Plain Return clicks the default button and
+    ///    plain Escape the cancel button, if visible and enabled.
+    pub fn press_key(
+        &mut self,
+        window: WindowId,
+        key: Key,
+        modifiers: Modifiers,
+    ) -> Option<WidgetId> {
+        let plain = modifiers.is_empty();
+        let focused = self
+            .focused
+            .filter(|id| self.widgets.contains_key(id) && self.window_of(*id) == window);
+        if let Some(id) = focused {
+            let w = &self.widgets[&id];
+            let (kind, clickable, focusable, composing, checked) =
+                (w.kind, w.clickable, w.focusable, w.composing, w.checked);
+            if composing {
+                return None;
+            }
+            let text_entry = matches!(
+                kind,
+                WidgetKind::TextInput
+                    | WidgetKind::SecureInput
+                    | WidgetKind::TextArea
+                    | WidgetKind::NumberInput
+            );
+            if text_entry && is_editing_key(key, modifiers) {
+                return None;
+            }
+            match kind {
+                WidgetKind::TextArea if key == Key::Enter => return None,
+                WidgetKind::TextInput | WidgetKind::SecureInput if key == Key::Enter && plain => {
+                    self.event(Event::Submitted { id });
+                }
+                WidgetKind::Button if key == Key::Space && plain => {
+                    self.event(Event::Clicked { id });
+                    return Some(id);
+                }
+                WidgetKind::Checkbox | WidgetKind::Switch if key == Key::Space && plain => {
+                    let value = !checked;
+                    self.widgets.get_mut(&id).expect("focused widget").checked = value;
+                    self.event(Event::Toggled { id, value });
+                    return Some(id);
+                }
+                WidgetKind::Surface if focusable => {
+                    self.event(Event::KeyDown { id, key, modifiers });
+                    // The key handler runs app code: activate only if the
+                    // surface still has focus and can take it (it may have
+                    // hidden, disabled or destroyed itself, or moved focus).
+                    if clickable
+                        && key == Key::Space
+                        && plain
+                        && self.focused == Some(id)
+                        && self.can_take_focus(id)
+                    {
+                        self.event(Event::Clicked { id });
+                        return Some(id);
+                    }
+                }
+                WidgetKind::Slider | WidgetKind::Select | WidgetKind::RadioGroup
+                    if matches!(
+                        key,
+                        Key::ArrowLeft
+                            | Key::ArrowRight
+                            | Key::ArrowUp
+                            | Key::ArrowDown
+                            | Key::Home
+                            | Key::End
+                            | Key::PageUp
+                            | Key::PageDown
+                            | Key::Space
+                    ) =>
+                {
+                    return None;
+                }
+                _ => {}
+            }
+        }
+        if !self.windows.get(&window).is_some_and(|w| w.open) {
+            return None;
+        }
+        let buttons: Vec<WidgetId> = self
+            .widgets_in_order(window)
+            .into_iter()
+            .filter(|id| {
+                let w = &self.widgets[id];
+                w.kind == WidgetKind::Button && w.enabled && !self.is_hidden(*id)
+            })
+            .collect();
+        let shortcut = Shortcut::new(key, modifiers);
+        let by_equivalent = buttons
+            .iter()
+            .copied()
+            .find(|id| self.widgets[id].key_equivalent == Some(shortcut));
+        let by_role = || {
+            let role = match (key, plain) {
+                (Key::Enter, true) => ButtonRole::Default,
+                (Key::Escape, true) => ButtonRole::Cancel,
+                _ => return None,
+            };
+            buttons
+                .iter()
+                .copied()
+                .find(|id| self.widgets[id].button_role == role)
+        };
+        let hit = by_equivalent.or_else(by_role)?;
+        self.event(Event::Clicked { id: hit });
+        Some(hit)
+    }
+
+    /// Simulate the window moving to a display with a different backing
+    /// scale.
+    pub fn set_scale(&mut self, window: WindowId, scale: f32) {
+        let w = self.windows.get_mut(&window).expect("unknown window");
+        if w.scale == scale {
+            return;
+        }
+        w.scale = scale;
+        self.event(Event::WindowScaleChanged { window, scale });
+    }
+
+    /// The first widget, in creation order, with this test identifier
+    /// (`AccessibilityIdentifier`).
+    pub fn find_by_test_id(&self, test_id: &str) -> Option<WidgetId> {
+        let mut hits: Vec<(&WidgetId, &FakeWidget)> = self
+            .widgets
+            .iter()
+            .filter(|(_, w)| w.a11y_identifier.as_deref() == Some(test_id))
+            .collect();
+        hits.sort_by_key(|(_, w)| w.order);
+        hits.first().map(|(id, _)| **id)
+    }
+
+    /// A widget's state as a [`WidgetSnapshot`], the form native test
+    /// drivers report, so conformance tests can compare the two.
+    pub fn snapshot(&self, id: WidgetId) -> Option<WidgetSnapshot> {
+        let w = self.widgets.get(&id)?;
+        let mut snap = WidgetSnapshot::new(w.kind, w.frame);
+        snap.text = match w.kind {
+            WidgetKind::Label
+            | WidgetKind::Button
+            | WidgetKind::Checkbox
+            | WidgetKind::TextInput
+            | WidgetKind::SecureInput
+            | WidgetKind::TextArea => Some(w.text.clone()),
+            _ => None,
+        };
+        snap.enabled = w.enabled;
+        snap.checked =
+            matches!(w.kind, WidgetKind::Checkbox | WidgetKind::Switch).then_some(w.checked);
+        snap.value = matches!(
+            w.kind,
+            WidgetKind::Slider | WidgetKind::ProgressBar | WidgetKind::NumberInput
+        )
+        .then_some(w.value);
+        snap.selected =
+            matches!(w.kind, WidgetKind::Select | WidgetKind::RadioGroup).then_some(w.selected);
+        snap.hidden = self.is_hidden(id);
+        snap.focused = self.focused == Some(id);
+        snap.a11y_role = Some(w.role().name().to_string());
+        snap.a11y_label = w.accessible_name().map(str::to_string);
+        Some(snap)
+    }
+
+    /// Interactive widgets (see [`FakeWidget::is_interactive`]) that are in
+    /// the accessibility tree but have no accessible name, in document
+    /// order.
+    pub fn unlabeled_interactive(&self) -> Vec<WidgetId> {
+        let mut windows: Vec<WindowId> = self.windows.keys().copied().collect();
+        windows.sort();
+        windows
+            .into_iter()
+            .flat_map(|window| self.widgets_in_order(window))
+            .filter(|id| {
+                let w = &self.widgets[id];
+                self.in_a11y_tree(*id) && w.is_interactive() && w.accessible_name().is_none()
+            })
+            .collect()
+    }
+
+    /// Whether a widget is exposed to assistive technology: neither it nor
+    /// a native ancestor is hidden or `AccessibilityHidden`.
+    fn in_a11y_tree(&self, id: WidgetId) -> bool {
+        let mut current = Some(id);
+        while let Some(id) = current {
+            let w = &self.widgets[&id];
+            if w.hidden || w.a11y_hidden {
+                return false;
+            }
+            current = match w.parent {
+                NativeParent::ScrollContent(p) | NativeParent::SurfaceContent(p) => Some(p),
+                _ => None,
+            };
+        }
+        true
+    }
+
+    /// A stable text dump of the accessibility tree of every open window:
+    /// one line per exposed widget, indented under its native parent, in
+    /// native sibling order. Hidden and `AccessibilityHidden` widgets (and
+    /// their content) are left out.
+    ///
+    /// Each line is the role name, the accessible name in quotes when there
+    /// is one, then the widget's state: `id=` (test identifier), `value=`,
+    /// `checked`, `selected=`, `placeholder=`, `help=`, `disabled`,
+    /// `focusable` (a focusable surface) and `focused`. Native test drivers dump the platform
+    /// tree in the same form for comparison.
+    pub fn a11y_tree(&self) -> String {
+        let mut out = String::new();
+        let mut windows: Vec<(&WindowId, &FakeWindow)> =
+            self.windows.iter().filter(|(_, w)| w.open).collect();
+        windows.sort_by_key(|(id, _)| **id);
+        for (id, window) in windows {
+            let _ = writeln!(out, "window {:?}", window.title);
+            self.a11y_children(NativeParent::Window(*id), 1, &mut out);
+        }
+        out
+    }
+
+    fn a11y_children(&self, parent: NativeParent, depth: usize, out: &mut String) {
+        for &id in self.children.get(&parent).map(Vec::as_slice).unwrap_or(&[]) {
+            let w = &self.widgets[&id];
+            if w.hidden || w.a11y_hidden {
+                continue;
+            }
+            let _ = write!(out, "{}{}", "  ".repeat(depth), w.role().name());
+            if let Some(name) = w.accessible_name() {
+                let _ = write!(out, " {name:?}");
+            }
+            if let Some(test_id) = &w.a11y_identifier {
+                let _ = write!(out, " id={test_id:?}");
+            }
+            match w.kind {
+                WidgetKind::TextInput | WidgetKind::TextArea => {
+                    let _ = write!(out, " value={:?}", w.text);
+                }
+                WidgetKind::SecureInput => {
+                    let _ = write!(out, " value=\"{}\"", "•".repeat(w.text.chars().count()));
+                }
+                WidgetKind::Slider | WidgetKind::NumberInput => {
+                    let _ = write!(out, " value={}", w.value);
+                }
+                WidgetKind::ProgressBar if w.indeterminate => {
+                    let _ = write!(out, " value=indeterminate");
+                }
+                WidgetKind::ProgressBar => {
+                    let _ = write!(out, " value={}", w.value);
+                }
+                WidgetKind::Checkbox | WidgetKind::Switch if w.checked => {
+                    let _ = write!(out, " checked");
+                }
+                WidgetKind::Select | WidgetKind::RadioGroup => {
+                    let item = w.items.get(w.selected).map_or("", String::as_str);
+                    let _ = write!(out, " selected={item:?}");
+                }
+                _ => {}
+            }
+            if !w.placeholder.is_empty()
+                && matches!(w.kind, WidgetKind::TextInput | WidgetKind::SecureInput)
+            {
+                let _ = write!(out, " placeholder={:?}", w.placeholder);
+            }
+            if let Some(help) = &w.a11y_help {
+                let _ = write!(out, " help={help:?}");
+            }
+            if !w.enabled {
+                let _ = write!(out, " disabled");
+            }
+            if w.kind == WidgetKind::Surface && w.focusable {
+                let _ = write!(out, " focusable");
+            }
+            if self.focused == Some(id) {
+                let _ = write!(out, " focused");
+            }
+            out.push('\n');
+            match w.kind {
+                WidgetKind::Scroll => {
+                    self.a11y_children(NativeParent::ScrollContent(id), depth + 1, out)
+                }
+                WidgetKind::Surface => {
+                    self.a11y_children(NativeParent::SurfaceContent(id), depth + 1, out)
+                }
+                _ => {}
+            }
+        }
+    }
+}
+
+/// Keys a focused text-entry control consumes:
+/// * typing: plain or shifted characters, and Space;
+/// * caret movement and deletion with **any** modifiers: the arrows, Home,
+///   End, Page Up/Down, Backspace and Delete (Command/Option-arrow on
+///   macOS, Control-arrow elsewhere, word and line deletion, extending the
+///   selection with Shift);
+/// * the primary-modifier editing shortcuts select all, copy, paste, cut,
+///   undo and redo (A, C, V, X, Z with or without Shift, and Y off Apple
+///   platforms);
+/// * on Apple platforms, the Control (Emacs-style) text bindings: A, B, D,
+///   E, F, H, K, N, O, P, T, V and Y.
+fn is_editing_key(key: Key, modifiers: Modifiers) -> bool {
+    let shift_only = (modifiers | Modifiers::SHIFT) == Modifiers::SHIFT;
+    let primary = Modifiers::PRIMARY;
+    let apple = cfg!(any(target_os = "macos", target_os = "ios"));
+    match key {
+        Key::Character(_) if shift_only => true,
+        Key::Character(c) => {
+            let editing = (modifiers == primary || modifiers == (primary | Modifiers::SHIFT))
+                && (matches!(c, 'a' | 'c' | 'v' | 'x' | 'z') || (!apple && c == 'y'));
+            let emacs = apple
+                && modifiers == Modifiers::CONTROL
+                && matches!(
+                    c,
+                    'a' | 'b' | 'd' | 'e' | 'f' | 'h' | 'k' | 'n' | 'o' | 'p' | 't' | 'v' | 'y'
+                );
+            editing || emacs
+        }
+        Key::Space => shift_only,
+        Key::Backspace
+        | Key::Delete
+        | Key::ArrowLeft
+        | Key::ArrowRight
+        | Key::ArrowUp
+        | Key::ArrowDown
+        | Key::Home
+        | Key::End
+        | Key::PageUp
+        | Key::PageDown => true,
+        _ => false,
+    }
+}
+
 fn apply_prop(w: &mut FakeWidget, prop: Prop) {
     match prop {
+        // The marked-text guard: a programmatic Text never lands while the
+        // user is composing. The core holds such writes itself once it
+        // knows; this covers one sent before the core saw the composition
+        // start. It is discarded when the composition ends.
+        Prop::Text(t) if w.composing => w.deferred_text = Some(t),
         Prop::Text(t) => {
             // Controlled-input contract: equal text must not disturb state.
             // The fake tracks it plainly; native backends guard the caret.
             w.text = t;
+            w.deferred_text = None;
         }
         Prop::Placeholder(p) => w.placeholder = p,
         Prop::Checked(c) => w.checked = c,
@@ -632,12 +1468,34 @@ fn apply_prop(w: &mut FakeWidget, prop: Prop) {
         Prop::CornerRadius(v) => w.corner_radius = v,
         Prop::Material(v) => w.material = v,
         Prop::FontFamily(v) => w.font_family = v,
-        // Native resource hints only; headless interaction helpers dispatch
-        // through the core's registered handlers directly.
-        Prop::Clickable(_) | Prop::Hoverable(_) => {}
+        // Native resource hints; headless interaction helpers dispatch
+        // through the core's registered handlers directly. Clickable is
+        // recorded because it makes a surface interactive for accessibility.
+        Prop::Clickable(v) => w.clickable = v,
+        Prop::Hoverable(_) => {}
+        Prop::AccessibilityLabel(v) => w.a11y_label = non_empty(v),
+        Prop::AccessibilityHelp(v) => w.a11y_help = non_empty(v),
+        Prop::AccessibilityRole(v) => w.a11y_role = Some(v),
+        Prop::AccessibilityHidden(v) => w.a11y_hidden = v,
+        Prop::AccessibilityIdentifier(v) => w.a11y_identifier = non_empty(v),
+        Prop::Hidden(v) => w.hidden = v,
+        Prop::Focusable(v) => w.focusable = v,
+        Prop::KeyEquivalent(v) => w.key_equivalent = Some(v),
+        Prop::ButtonRole(v) => w.button_role = v,
+        Prop::ButtonStyle(v) => w.button_style = v,
+        Prop::ControlSize(v) => w.control_size = v,
+        Prop::Tooltip(v) => w.tooltip = non_empty(v),
+        Prop::LineLimit(v) => w.line_limit = v,
+        Prop::Truncation(v) => w.truncation = v,
+        Prop::Selectable(v) => w.selectable = v,
         #[allow(unreachable_patterns)]
         other => unreferenced_variant("Prop", &other),
     }
+}
+
+/// `None` for an empty string: the props whose empty value removes them.
+fn non_empty(value: String) -> Option<String> {
+    (!value.is_empty()).then_some(value)
 }
 
 /// The headless backend is the protocol's reference implementation: every
@@ -659,19 +1517,11 @@ pub struct HeadlessBackend;
 impl Backend for HeadlessBackend {
     fn run(self, core: UiCore) -> Result<(), AluError> {
         core.set_measurer(HeuristicMeasurer);
-        let batch = core.init();
         // Reuse the validating applier so contract violations fail even in
-        // smoke mode.
-        let mut ui = HeadlessUi {
-            core,
-            widgets: HashMap::new(),
-            windows: HashMap::new(),
-            order: 0,
-            quit: false,
-            timers: HashMap::new(),
-            file_dialogs: HashMap::new(),
-            system_appearance: Appearance::Light,
-        };
+        // smoke mode. Capabilities are declared (by `with_core`) before
+        // `init`, as the contract requires.
+        let mut ui = HeadlessUi::with_core(core);
+        let batch = ui.core.init();
         ui.apply(batch);
         Ok(())
     }
@@ -680,6 +1530,64 @@ impl Backend for HeadlessBackend {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Astra: destroying a composing input left its pre-composition text in
+    /// `composition_base` for the driver's lifetime.
+    #[test]
+    fn destroying_a_composing_input_forgets_its_composition() {
+        let present = crate::reactive::signal(true);
+        let mut ui = HeadlessUi::new(App::new().window(crate::app::Window::new("t", move || {
+            crate::view::show(
+                move || present.get(),
+                || crate::view::SecureInput::new().into(),
+            )
+        })));
+        let id = ui.only(WidgetKind::SecureInput);
+        ui.compose_text(id, "secret");
+        assert!(ui.composition_base.contains_key(&id));
+        present.set(false);
+        ui.flush();
+        assert!(!ui.widgets.contains_key(&id));
+        assert!(ui.composition_base.is_empty());
+    }
+
+    /// Both headless entry points declare the supported subset before
+    /// `init` (Astra: both left every capability false).
+    #[test]
+    fn both_entry_points_declare_the_headless_capabilities() {
+        let app = || {
+            App::new().window(crate::app::Window::new("t", || {
+                crate::view::Text::new("a").into()
+            }))
+        };
+        let ui = HeadlessUi::new(app());
+        assert_eq!(ui.capabilities(), headless_capabilities());
+
+        let core = UiCore::new(app());
+        let observer = core.clone();
+        HeadlessBackend.run(core).expect("headless run");
+        assert_eq!(observer.capabilities(), headless_capabilities());
+
+        let c = headless_capabilities();
+        for (name, claimed) in [
+            ("sibling_order", c.sibling_order),
+            ("hidden", c.hidden),
+            ("accessibility", c.accessibility),
+            ("focus", c.focus),
+            ("key_events", c.key_events),
+            ("key_equivalents", c.key_equivalents),
+            ("button_roles", c.button_roles),
+            ("ime_composition", c.ime_composition),
+            ("window_scale", c.window_scale),
+            ("timers", c.timers),
+            ("file_dialogs", c.file_dialogs),
+            ("window_appearance_reports", c.window_appearance_reports),
+        ] {
+            assert!(claimed, "headless implements {name}");
+        }
+        // Nothing is drawn, so visual features are not claimed.
+        assert!(!c.materials && !c.button_styles && !c.tooltips && !c.system_colors);
+    }
     use crate::protocol::{ColorValue, SystemColor};
 
     fn only_widget(kind: WidgetKind, view: fn() -> crate::view::View) -> FakeWidget {
@@ -695,6 +1603,52 @@ mod tests {
 
     fn label() -> FakeWidget {
         only_widget(WidgetKind::Label, || crate::view::Text::new("a").into())
+    }
+
+    fn two_labels() -> HeadlessUi {
+        HeadlessUi::new(App::new().window(crate::app::Window::new("t", || {
+            crate::view::Column::new()
+                .child(crate::view::Text::new("a"))
+                .child(crate::view::Text::new("b"))
+                .into()
+        })))
+    }
+
+    #[test]
+    #[should_panic(expected = "differs from document order")]
+    fn native_order_that_differs_from_document_order_is_rejected() {
+        let mut ui = two_labels();
+        let a = ui.find_by_text("a").unwrap();
+        // A backend-side move the core never asked for.
+        ui.apply(vec![Mutation::Reorder {
+            id: a,
+            before: None,
+        }]);
+    }
+
+    #[test]
+    #[should_panic(expected = "not a sibling")]
+    fn create_before_a_widget_that_is_not_a_sibling_is_rejected() {
+        let mut ui = two_labels();
+        ui.apply(vec![Mutation::Create {
+            id: WidgetId(99),
+            kind: WidgetKind::Label,
+            parent: NativeParent::Window(WindowId(1)),
+            props: Vec::new(),
+            before: Some(WidgetId(77)),
+        }]);
+    }
+
+    #[test]
+    fn reorder_moves_a_widget_before_its_anchor() {
+        let mut ui = two_labels();
+        let (a, b) = (ui.find_by_text("a").unwrap(), ui.find_by_text("b").unwrap());
+        let parent = NativeParent::Window(WindowId(1));
+        ui.insert_child(parent, WidgetId(50), None);
+        ui.remove_child(parent, WidgetId(50));
+        ui.remove_child(parent, b);
+        ui.insert_child(parent, b, Some(a));
+        assert_eq!(ui.native_children(parent), vec![b, a]);
     }
 
     #[test]

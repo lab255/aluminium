@@ -693,3 +693,958 @@ fn type_errors_in_entry_report_location() {
         "expected file:line in: {err}"
     );
 }
+
+// ---------------------------------------------------------------------------
+// Coverage for the rest of the API: timers, effect/batch, Scroll, spacers,
+// style props, window close and error paths.
+
+/// Write `source` as `<name>.ts` in a fresh scratch dir and load it.
+fn load(name: &str, source: &str) -> (aluminium_js::ScriptApp, PathBuf) {
+    let dir = scratch(name);
+    let path = dir.join(format!("{name}.ts"));
+    fs::write(&path, source).expect("write script");
+    let script = aluminium_js::load_app(&path).expect("load_app");
+    (script, path)
+}
+
+/// 1-based line of the first line of `source` containing `marker`.
+fn line_of(source: &str, marker: &str) -> usize {
+    source
+        .lines()
+        .position(|line| line.contains(marker))
+        .expect("marker present")
+        + 1
+}
+
+#[test]
+fn set_timeout_fires_on_core_timers() {
+    let (script, _) = load(
+        "timeout",
+        r#"
+import { signal, Column, Text, Button, run } from 'aluminium';
+
+const log = signal<string[]>([]);
+const push = (entry: string) => log.update((xs: string[]) => [...xs, entry]);
+
+// Created during module evaluation: starts when the window builds.
+setTimeout(() => push('top-level'), 10);
+// Cleared before it is due: never fires.
+const cancelled = setTimeout(() => push('cancelled'), 5);
+clearTimeout(cancelled);
+
+run({ title: 'Timers', width: 300, height: 200 }, () =>
+  Column(
+    Text(() => log.get().join(',')),
+    Button('later').onClick(() => {
+      // Extra arguments are passed through; 0ms runs after 1ms.
+      setTimeout((a: string, b: number) => push(`${a}${b}`), 0, 'zero', 0);
+      setTimeout(() => push('fifty'), 50);
+    }),
+  ),
+);
+"#,
+    );
+    let mut ui = HeadlessUi::new(script.app);
+    assert!(ui.has_text(""), "texts: {:?}", ui.texts());
+
+    ui.advance_timers(9);
+    assert!(!ui.has_text("top-level"), "fired early: {:?}", ui.texts());
+    ui.advance_timers(1);
+    assert!(ui.has_text("top-level"), "texts: {:?}", ui.texts());
+
+    ui.click("later");
+    ui.advance_timers(1);
+    assert!(ui.has_text("top-level,zero0"), "texts: {:?}", ui.texts());
+    ui.advance_timers(48);
+    assert!(ui.has_text("top-level,zero0"), "texts: {:?}", ui.texts());
+    ui.advance_timers(1);
+    assert!(
+        ui.has_text("top-level,zero0,fifty"),
+        "texts: {:?}",
+        ui.texts()
+    );
+
+    // One-shot timers fire once.
+    ui.advance_timers(1000);
+    assert!(
+        ui.has_text("top-level,zero0,fifty"),
+        "texts: {:?}",
+        ui.texts()
+    );
+    assert!(script.errors.is_empty(), "{:?}", script.errors.messages());
+}
+
+#[test]
+fn set_interval_repeats_until_cleared_and_outlives_dyn_rebuilds() {
+    let (script, _) = load(
+        "interval",
+        r#"
+import { signal, Column, Text, Button, Dyn, run } from 'aluminium';
+
+const ticks = signal(0);
+const epoch = signal(0);
+let id = 0;
+
+run({ title: 'Interval', width: 300, height: 200 }, () =>
+  Column(
+    Text(() => `ticks:${ticks.get()}`),
+    // Created inside a Dyn builder: a rebuild must not cancel it, because
+    // timers follow setInterval/clearInterval, not reactive scopes.
+    Dyn(() => {
+      if (epoch.get() === 0 && id === 0) {
+        id = setInterval(() => {
+          ticks.update((n: number) => n + 1);
+          if (ticks.get() === 3) clearInterval(id);
+        }, 20);
+      }
+      return Text(`epoch:${epoch.get()}`);
+    }),
+    Button('rebuild').onClick(() => epoch.update((n: number) => n + 1)),
+  ),
+);
+"#,
+    );
+    let mut ui = HeadlessUi::new(script.app);
+    ui.advance_timers(20);
+    assert!(ui.has_text("ticks:1"), "texts: {:?}", ui.texts());
+    ui.click("rebuild");
+    assert!(ui.has_text("epoch:1"), "texts: {:?}", ui.texts());
+    ui.advance_timers(20);
+    assert!(
+        ui.has_text("ticks:2"),
+        "survived the rebuild: {:?}",
+        ui.texts()
+    );
+    ui.advance_timers(20);
+    assert!(ui.has_text("ticks:3"), "texts: {:?}", ui.texts());
+    // Cleared from inside its own callback: no more ticks.
+    ui.advance_timers(200);
+    assert!(ui.has_text("ticks:3"), "texts: {:?}", ui.texts());
+    assert!(script.errors.is_empty(), "{:?}", script.errors.messages());
+}
+
+#[test]
+fn effect_reruns_on_change_and_batch_coalesces_writes() {
+    let (script, _) = load(
+        "effectbatch",
+        r#"
+import { signal, effect, batch, Column, Text, Button, run } from 'aluminium';
+
+const a = signal(1);
+const b = signal(10);
+const runs = signal(0);
+const sum = signal(0);
+// A plain counter: `runs.update` would read `runs` inside the effect and
+// subscribe it to its own write.
+let count = 0;
+
+run({ title: 'Effects', width: 300, height: 200 }, () => {
+  effect(() => {
+    sum.set(a.get() + b.get());
+    runs.set(++count);
+  });
+  return Column(
+    Text(() => `sum:${sum.get()} runs:${runs.get()}`),
+    Button('one').onClick(() => a.set(2)),
+    // Handlers are batched by the core anyway; batch() inside an effect-free
+    // timer callback is what proves the JS batch() itself coalesces.
+    Button('both').onClick(() => setTimeout(() => batch(() => { a.set(5); b.set(20); }), 1)),
+    Button('unbatched').onClick(() => setTimeout(() => { a.set(7); b.set(30); }, 1)),
+  );
+});
+"#,
+    );
+    let mut ui = HeadlessUi::new(script.app);
+    assert!(ui.has_text("sum:11 runs:1"), "texts: {:?}", ui.texts());
+    ui.click("one");
+    assert!(ui.has_text("sum:12 runs:2"), "texts: {:?}", ui.texts());
+    ui.click("both");
+    ui.advance_timers(1);
+    assert!(
+        ui.has_text("sum:25 runs:3"),
+        "two writes in one batch must run the effect once: {:?}",
+        ui.texts()
+    );
+    ui.click("unbatched");
+    ui.advance_timers(1);
+    // Timer callbacks are batched by the core too, so even unbatched
+    // writes run the effect once per tick.
+    assert!(ui.has_text("sum:37 runs:4"), "texts: {:?}", ui.texts());
+    assert!(script.errors.is_empty(), "{:?}", script.errors.messages());
+}
+
+#[test]
+fn batch_inside_an_effect_defers_dependents_until_it_returns() {
+    let (script, _) = load(
+        "nestedbatch",
+        r#"
+import { signal, effect, batch, Column, Text, run } from 'aluminium';
+
+const first = signal('a');
+const last = signal('b');
+// Plain array: writing a signal the effect also reads would loop.
+const seen: string[] = [];
+
+run({ title: 'Batch', width: 300, height: 200 }, () => {
+  effect(() => {
+    seen.push(`${first.get()}${last.get()}`);
+  });
+  // A write pair outside any handler or tick: without batch() the effect
+  // would observe the half-updated 'xb'.
+  batch(() => {
+    first.set('x');
+    last.set('y');
+  });
+  return Column(Text(seen.join(' ')));
+});
+"#,
+    );
+    let ui = HeadlessUi::new(script.app);
+    assert!(ui.has_text("ab xy"), "texts: {:?}", ui.texts());
+    assert!(script.errors.is_empty(), "{:?}", script.errors.messages());
+}
+
+#[test]
+fn scroll_wraps_its_content_and_spacers_shape_layout() {
+    let (script, _) = load(
+        "scrollspacer",
+        r#"
+import { Column, Row, Text, Button, Scroll, Spacer, FixedSpacer, run } from 'aluminium';
+
+run({ title: 'Layout', width: 400, height: 300 }, () =>
+  Column(
+    Row(Button('left'), Spacer(), Button('right')),
+    Text('above'),
+    FixedSpacer(30),
+    Text('below'),
+    Scroll(Column(...Array.from({ length: 40 }, (_, i) => Text(`row ${i}`)))),
+  ),
+);
+"#,
+    );
+    let ui = HeadlessUi::new(script.app);
+
+    // Spacer pushes 'right' against the window's right edge.
+    let left = ui.widget(ui.find_by_text("left").expect("left"));
+    let right = ui.widget(ui.find_by_text("right").expect("right"));
+    assert_eq!(left.frame.x, 0.0);
+    assert_eq!(right.frame.x + right.frame.width, 400.0);
+
+    // FixedSpacer opens an exact 30pt gap in the column.
+    let above = ui.widget(ui.find_by_text("above").expect("above"));
+    let below = ui.widget(ui.find_by_text("below").expect("below"));
+    assert_eq!(below.frame.y - (above.frame.y + above.frame.height), 30.0);
+
+    // Scroll grows into the remaining height and its content is taller.
+    let scroll = ui.widget(ui.only(WidgetKind::Scroll));
+    assert_eq!(scroll.frame.y + scroll.frame.height, 300.0);
+    let (_, content_height) = scroll.scroll_content.expect("content size reported");
+    assert!(
+        content_height > scroll.frame.height,
+        "40 rows overflow the viewport: {content_height} vs {}",
+        scroll.frame.height
+    );
+    assert!(ui.has_text("row 39"));
+    assert!(script.errors.is_empty(), "{:?}", script.errors.messages());
+}
+
+#[test]
+fn style_props_reach_the_native_widgets() {
+    let (script, _) = load(
+        "style",
+        r#"
+import { Column, Row, Text, Button, TextInput, Checkbox, run } from 'aluminium';
+
+run({ title: 'Style', width: 400, height: 400 }, () =>
+  Column(
+    Text('styled').fontSize(20).bold().color('#3366cc').wrap().textAlign('center'),
+    Text('plain'),
+    Button('big').fontSize(18).width(120).height(40),
+    TextInput().fontSize(15).margin(10),
+    Checkbox('check').fontSize(11),
+    Row(Text('padded')).padding([12, 6]),
+    Column(Text('min')).minWidth(150).minHeight(50).alignSelf('start'),
+    // Wrapping text far wider than the cap: only maxWidth keeps it at 60.
+    Column(Text('max: a label that is much wider than sixty points').wrap()).maxWidth(60).alignSelf('start'),
+    Row(Text('a'), Text('b')).gap(25).justify('end'),
+  ).align('stretch'),
+);
+"#,
+    );
+    let ui = HeadlessUi::new(script.app);
+
+    let styled = ui.widget(ui.find_by_text("styled").expect("styled"));
+    assert_eq!(styled.font_size, Some(20.0));
+    assert!(styled.bold);
+    assert_eq!(
+        styled.text_color,
+        Some(aluminium_core::Rgba::rgb(0x33, 0x66, 0xcc))
+    );
+    assert!(styled.wrap);
+    assert_eq!(styled.align, aluminium_core::TextAlign::Center);
+
+    let plain = ui.widget(ui.find_by_text("plain").expect("plain"));
+    assert_eq!(plain.font_size, None);
+    assert!(!plain.bold);
+    assert_eq!(plain.text_color, None);
+
+    let big = ui.widget(ui.find_by_text("big").expect("big"));
+    assert_eq!(big.font_size, Some(18.0));
+    assert_eq!((big.frame.width, big.frame.height), (120.0, 40.0));
+
+    let input = ui.widget(ui.only(WidgetKind::TextInput));
+    assert_eq!(input.font_size, Some(15.0));
+    assert_eq!(input.frame.x, 10.0, "margin insets the input");
+
+    let check = ui.widget(ui.only(WidgetKind::Checkbox));
+    assert_eq!(check.font_size, Some(11.0));
+
+    let padded = ui.widget(ui.find_by_text("padded").expect("padded"));
+    assert_eq!(padded.frame.x, 12.0, "horizontal padding");
+
+    let min = ui.widget(ui.find_by_text("min").expect("min"));
+    let max = ui.widget(
+        ui.find_by_text("max: a label that is much wider than sixty points")
+            .expect("max"),
+    );
+    assert!(min.frame.y + 50.0 <= max.frame.y, "minHeight reserves 50pt");
+    assert_eq!(max.frame.width, 60.0, "maxWidth caps the label");
+    assert!(
+        max.frame.height > min.frame.height,
+        "the capped label wraps"
+    );
+
+    let a = ui.widget(ui.find_by_text("a").expect("a"));
+    let b = ui.widget(ui.find_by_text("b").expect("b"));
+    assert_eq!(b.frame.x - (a.frame.x + a.frame.width), 25.0, "gap");
+    assert_eq!(b.frame.x + b.frame.width, 400.0, "justify end");
+    assert!(script.errors.is_empty(), "{:?}", script.errors.messages());
+}
+
+#[test]
+fn closing_the_last_window_quits_and_stops_timers() {
+    let (script, _) = load(
+        "close",
+        r#"
+import { signal, Column, Text, Button, run } from 'aluminium';
+
+const ticks = signal(0);
+// A 1 MiB buffer captured by the interval callback: teardown must release
+// the callback, not just stop the core timer.
+const ballast = new Uint8Array(1 << 20);
+setInterval(() => ticks.update((n: number) => n + ballast[0] + 1), 10);
+
+run({ title: 'Closable', width: 300, height: 200 }, () =>
+  Column(
+    Text(() => `ticks:${ticks.get()}`),
+    // Outstanding at close: a one-shot that never got to fire.
+    Button('arm').onClick(() => setTimeout(() => ticks.set(-1), 10_000)),
+  ),
+);
+"#,
+    );
+    let runtime = script.runtime.clone();
+    let mut ui = HeadlessUi::new(script.app);
+    ui.advance_timers(10);
+    assert!(ui.has_text("ticks:1"), "texts: {:?}", ui.texts());
+    ui.click("arm");
+    assert_eq!(runtime.timer_slots(), 2, "interval + armed timeout");
+    assert_eq!(runtime.timer_callbacks(), 2);
+
+    ui.request_close(WindowId(1));
+    assert!(ui.is_quit(), "closing the only window quits");
+    assert!(!ui.windows[&WindowId(1)].open);
+    // Teardown empties both registries: no host timer slot and no JS
+    // callback (with whatever it captured) outlives the app.
+    assert_eq!(runtime.timer_slots(), 0, "host timer slots after close");
+    assert_eq!(
+        runtime.timer_callbacks(),
+        0,
+        "JS timer callbacks after close"
+    );
+    // The core ignores events after quitting; a late tick is harmless.
+    ui.advance_timers(100);
+    assert!(script.errors.is_empty(), "{:?}", script.errors.messages());
+}
+
+#[test]
+fn closing_one_of_two_windows_keeps_timers_running() {
+    let (script, _) = load(
+        "closeone",
+        r#"
+import { signal, Column, Text, run } from 'aluminium';
+
+const ticks = signal(0);
+setInterval(() => ticks.update((n: number) => n + 1), 10);
+
+run({ title: 'First' }, () => Column(Text(() => `first:${ticks.get()}`)));
+run({ title: 'Second' }, () => Column(Text(() => `second:${ticks.get()}`)));
+"#,
+    );
+    let runtime = script.runtime.clone();
+    let mut ui = HeadlessUi::new(script.app);
+    ui.request_close(WindowId(1));
+    assert!(!ui.is_quit());
+    assert_eq!(
+        runtime.timer_slots(),
+        1,
+        "timers are app-wide, not per window"
+    );
+    ui.advance_timers(10);
+    assert!(ui.has_text("second:1"), "texts: {:?}", ui.texts());
+    ui.request_close(WindowId(2));
+    assert!(ui.is_quit());
+    assert_eq!(runtime.timer_slots(), 0);
+    assert_eq!(runtime.timer_callbacks(), 0);
+    assert!(script.errors.is_empty(), "{:?}", script.errors.messages());
+}
+
+/// A script with one timer from module evaluation and one from the root.
+const TWO_TIMERS: &str = r#"
+import { signal, Column, Text, run } from 'aluminium';
+
+const ticks = signal(0);
+setInterval(() => ticks.update((n: number) => n + 1), 10);
+
+run({ title: 'Timers' }, () => {
+  setTimeout(() => ticks.set(-1), 10_000);
+  return Column(Text(() => `ticks:${ticks.get()}`));
+});
+"#;
+
+#[test]
+fn timers_are_released_when_run_with_returns() {
+    // `HeadlessBackend` builds the UI and returns without closing any
+    // window, so only the app's teardown can release the timers.
+    let (script, _) = load("runreturn", TWO_TIMERS);
+    let runtime = script.runtime.clone();
+    script
+        .app
+        .run_with(aluminium_core::headless::HeadlessBackend)
+        .expect("headless run");
+    assert_eq!(runtime.timer_slots(), 0, "host timer slots after run_with");
+    assert_eq!(runtime.timer_callbacks(), 0, "JS callbacks after run_with");
+    assert!(script.errors.is_empty(), "{:?}", script.errors.messages());
+}
+
+#[test]
+fn timers_are_released_when_a_running_app_is_dropped() {
+    let (script, _) = load("dropapp", TWO_TIMERS);
+    let runtime = script.runtime.clone();
+    let mut ui = HeadlessUi::new(script.app);
+    ui.advance_timers(10);
+    assert!(ui.has_text("ticks:1"), "texts: {:?}", ui.texts());
+    assert_eq!(runtime.timer_slots(), 2, "interval + timeout while running");
+    drop(ui);
+    assert_eq!(runtime.timer_slots(), 0, "host timer slots after drop");
+    assert_eq!(runtime.timer_callbacks(), 0, "JS callbacks after drop");
+    assert!(script.errors.is_empty(), "{:?}", script.errors.messages());
+}
+
+#[test]
+fn timers_are_released_when_an_app_is_dropped_unrun() {
+    // Timers created during module evaluation wait for the first window;
+    // an app that never runs must still release them.
+    let (script, _) = load("unrun", TWO_TIMERS);
+    let runtime = script.runtime.clone();
+    assert_eq!(runtime.timer_slots(), 1, "the module's queued interval");
+    drop(script.app);
+    assert_eq!(runtime.timer_slots(), 0);
+    assert_eq!(runtime.timer_callbacks(), 0);
+}
+
+#[test]
+fn a_throwing_root_is_reported_with_its_typescript_line() {
+    let source = r#"
+import { Column, Text, run } from 'aluminium';
+
+// Type-only declarations are erased, which shifts every generated line
+// below them; the reported line must still be the TypeScript one.
+interface Config {
+  title: string;
+  depth: number;
+}
+type Mode = 'a' | 'b';
+
+run({ title: 'Broken' }, () => {
+  const config: Config = { title: 'x', depth: 1 };
+  const mode: Mode = 'a';
+  if (config.depth > 0 && mode === 'a') {
+    throw new Error('root exploded'); // THROW-HERE
+  }
+  return Column(Text('unreachable'));
+});
+"#;
+    let (script, path) = load("rootthrow", source);
+    let ui = HeadlessUi::new(script.app);
+    assert!(ui.texts().is_empty(), "a broken root renders empty");
+
+    assert_eq!(script.errors.count(), 1, "{:?}", script.errors.messages());
+    let message = &script.errors.messages()[0];
+    assert!(
+        message.starts_with("error while building the UI root: root exploded"),
+        "{message}"
+    );
+    let canonical = path.canonicalize().expect("canonical path");
+    let expected = format!("{}:{}:", canonical.display(), line_of(source, "THROW-HERE"));
+    assert!(
+        message.contains(&expected),
+        "expected the TypeScript location {expected} in:\n{message}"
+    );
+}
+
+#[test]
+fn errors_in_imported_typescript_modules_map_to_their_own_lines() {
+    let dir = scratch("importmap");
+    let helper = r#"
+export interface Shape {
+  kind: 'circle';
+  radius: number;
+}
+
+export function area(shape: Shape): number {
+  if (shape.radius < 0) {
+    throw new RangeError('negative radius'); // HELPER-THROW
+  }
+  return Math.PI * shape.radius ** 2;
+}
+"#;
+    fs::write(dir.join("helper.ts"), helper).expect("write helper.ts");
+    fs::write(
+        dir.join("main.ts"),
+        r#"
+import { Column, Button, run } from 'aluminium';
+import { area } from './helper.ts';
+
+run({ title: 'Import' }, () =>
+  Column(Button('measure').onClick(() => { area({ kind: 'circle', radius: -1 }); })),
+);
+"#,
+    )
+    .expect("write main.ts");
+    let script = aluminium_js::load_app(&dir.join("main.ts")).expect("load_app");
+    let mut ui = HeadlessUi::new(script.app);
+    ui.click("measure");
+
+    assert_eq!(script.errors.count(), 1, "{:?}", script.errors.messages());
+    let message = &script.errors.messages()[0];
+    let helper_path = dir.join("helper.ts").canonicalize().expect("canonical");
+    let expected = format!(
+        "{}:{}:",
+        helper_path.display(),
+        line_of(helper, "HELPER-THROW")
+    );
+    assert!(message.contains("negative radius"), "{message}");
+    assert!(
+        message.contains(&expected),
+        "expected {expected} in:\n{message}"
+    );
+}
+
+#[test]
+fn unknown_view_kinds_and_bad_props_are_reported() {
+    let (script, _) = load(
+        "badviews",
+        r#"
+import { signal, Column, Text, Dyn, Button, run } from 'aluminium';
+
+const broken = signal(false);
+
+run({ title: 'Bad views' }, () =>
+  Column(
+    Text('fine'),
+    Dyn(() => (broken.get() ? ({ kind: 'blink' } as any) : Text('dyn ok'))),
+    Button('break').onClick(() => broken.set(true)),
+    Dyn(() => Text('bad colour').color('#nothex' as any)),
+  ),
+);
+"#,
+    );
+    let mut ui = HeadlessUi::new(script.app);
+    assert!(
+        ui.has_text("fine") && ui.has_text("dyn ok"),
+        "{:?}",
+        ui.texts()
+    );
+    assert_eq!(script.errors.count(), 1, "{:?}", script.errors.messages());
+    assert!(
+        script.errors.messages()[0].contains("invalid color '#nothex'"),
+        "{:?}",
+        script.errors.messages()
+    );
+
+    ui.click("break");
+    assert!(!ui.has_text("dyn ok"), "{:?}", ui.texts());
+    assert_eq!(script.errors.count(), 2, "{:?}", script.errors.messages());
+    assert_eq!(
+        script.errors.messages()[1],
+        "error in Dyn builder: unknown view kind 'blink'"
+    );
+}
+
+#[test]
+fn handler_effect_and_timer_errors_are_reported_and_the_app_keeps_running() {
+    let (script, _) = load(
+        "handlererrors",
+        r#"
+import { signal, effect, Column, Text, Button, TextInput, run } from 'aluminium';
+
+const clicks = signal(0);
+const poisoned = signal(false);
+
+run({ title: 'Errors' }, () => {
+  effect(() => {
+    if (poisoned.get()) throw new Error('effect failed');
+  });
+  return Column(
+    Text(() => `clicks:${clicks.get()}`),
+    Button('count').onClick(() => clicks.update((n: number) => n + 1)),
+    Button('throw').onClick(() => { throw new Error('handler failed'); }),
+    Button('poison').onClick(() => poisoned.set(true)),
+    Button('timer').onClick(() => setTimeout(() => { throw new Error('timer failed'); }, 5)),
+    Button('bad timer').onClick(() => setTimeout('not a function' as any, 5)),
+    TextInput().onInput(() => { throw new Error('input failed'); }),
+  );
+});
+"#,
+    );
+    let mut ui = HeadlessUi::new(script.app);
+    ui.click("throw");
+    ui.click("poison");
+    ui.click("timer");
+    ui.advance_timers(5);
+    ui.click("bad timer");
+    let input = ui.only(WidgetKind::TextInput);
+    ui.type_text(input, "x");
+
+    // The UI still works after every failure.
+    ui.click("count");
+    assert!(ui.has_text("clicks:1"), "texts: {:?}", ui.texts());
+
+    let messages = script.errors.messages();
+    let expect = [
+        "error in onClick handler: handler failed",
+        "uncaught error in effect: effect failed",
+        "uncaught error in timer callback: timer failed",
+        "error in onClick handler: setTimeout: the callback must be a function",
+        "error in onInput handler: input failed",
+    ];
+    assert_eq!(messages.len(), expect.len(), "{messages:#?}");
+    for (message, prefix) in messages.iter().zip(expect) {
+        assert!(
+            message.starts_with(prefix),
+            "{message:?} should start with {prefix:?}"
+        );
+    }
+}
+
+#[test]
+fn misuse_errors_explain_themselves() {
+    let (script, _) = load(
+        "misuse",
+        r#"
+import { signal, Column, Text, Button, Dyn, run } from 'aluminium';
+
+let stale: { get(): number } | undefined;
+const epoch = signal(0);
+
+run({ title: 'Misuse' }, () =>
+  Column(
+    Dyn(() => {
+      epoch.get();
+      if (!stale) stale = signal(1);
+      return Text('dyn');
+    }),
+    Button('rebuild').onClick(() => epoch.update((n: number) => n + 1)),
+    Button('read stale').onClick(() => stale!.get()),
+    Button('bind').onClick(() => (Button('x') as any).bind(signal(''))),
+  ),
+);
+"#,
+    );
+    let mut ui = HeadlessUi::new(script.app);
+    ui.click("rebuild");
+    ui.click("read stale");
+    ui.click("bind");
+    let messages = script.errors.messages();
+    assert_eq!(messages.len(), 2, "{messages:#?}");
+    assert!(
+        messages[0].contains("is no longer alive"),
+        "{}",
+        messages[0]
+    );
+    assert!(
+        messages[1].contains("bind() is not supported on button"),
+        "{}",
+        messages[1]
+    );
+}
+
+#[test]
+fn promise_rejections_during_startup_are_logged() {
+    let (script, _) = load(
+        "startreject",
+        r#"
+import { Column, run } from 'aluminium';
+
+Promise.reject(new Error('module-level rejection'));
+
+run({ title: 'Rejections' }, () => {
+  Promise.resolve().then(() => { throw new Error('root-level rejection'); });
+  return Column();
+});
+"#,
+    );
+    // The module-level rejection is reported while loading...
+    assert_eq!(script.errors.count(), 1, "{:?}", script.errors.messages());
+    // ...and the root's during the initial build.
+    let _ui = HeadlessUi::new(script.app);
+    let messages = script.errors.messages();
+    assert_eq!(messages.len(), 2, "{messages:#?}");
+    assert!(
+        messages[0].contains("module-level rejection"),
+        "{}",
+        messages[0]
+    );
+    assert!(
+        messages[1].contains("root-level rejection"),
+        "{}",
+        messages[1]
+    );
+}
+
+#[test]
+fn a_throwing_module_body_is_reported_once_with_its_typescript_line() {
+    let dir = scratch("modulethrow");
+    let source = r#"
+type Unused = { a: number };
+interface AlsoUnused {
+  b: string;
+}
+throw new Error('module body failed'); // MODULE-THROW
+"#;
+    fs::write(dir.join("app.ts"), source).expect("write");
+    let Err(err) = aluminium_js::load_app(&dir.join("app.ts")) else {
+        panic!("a throwing module body must fail to load");
+    };
+    let message = err.to_string();
+    let path = dir.join("app.ts").canonicalize().expect("canonical");
+    let expected = format!("{}:{}:", path.display(), line_of(source, "MODULE-THROW"));
+    assert!(message.contains("module body failed"), "{message}");
+    assert!(
+        message.contains(&expected),
+        "expected {expected} in:\n{message}"
+    );
+}
+
+#[test]
+fn frames_map_when_the_path_contains_parentheses() {
+    let dir = scratch("parens").join("folder (copy)");
+    fs::create_dir_all(&dir).expect("create dir");
+    let source = r#"
+import { Column, Button, run } from 'aluminium';
+
+interface Unused {
+  a: number;
+}
+
+run({ title: 'Parens' }, () =>
+  Column(Button('boom').onClick(() => { throw new Error('in parens'); })), // THROW-HERE
+);
+"#;
+    fs::write(dir.join("app.ts"), source).expect("write");
+    let script = aluminium_js::load_app(&dir.join("app.ts")).expect("load_app");
+    let mut ui = HeadlessUi::new(script.app);
+    ui.click("boom");
+    let message = &script.errors.messages()[0];
+    let path = dir.join("app.ts").canonicalize().expect("canonical");
+    let expected = format!("{}:{}:", path.display(), line_of(source, "THROW-HERE"));
+    assert!(
+        message.contains(&expected),
+        "expected {expected} in:\n{message}"
+    );
+}
+
+#[test]
+fn two_apps_loaded_from_one_path_keep_their_own_source_maps() {
+    let dir = scratch("samepath");
+    let path = dir.join("app.ts");
+    let first = r#"
+import { Column, Button, run } from 'aluminium';
+run({ title: 'First' }, () =>
+  Column(Button('boom').onClick(() => { throw new Error('first'); })), // FIRST-THROW
+);
+"#;
+    fs::write(&path, first).expect("write first");
+    let first_app = aluminium_js::load_app(&path).expect("load first");
+
+    // The same path, rewritten so the throw sits on a very different line.
+    let second = format!(
+        "{}\nimport {{ Column, Button, run }} from 'aluminium';\ntype T = number;\n\
+         run({{ title: 'Second' }}, () =>\n  Column(Button('boom').onClick(() => {{ throw new Error('second'); }})),\n);\n",
+        "interface Padding { a: number }\n".repeat(30)
+    );
+    fs::write(&path, &second).expect("write second");
+    let second_app = aluminium_js::load_app(&path).expect("load second");
+
+    let canonical = path.canonicalize().expect("canonical");
+    let mut ui = HeadlessUi::new(first_app.app);
+    ui.click("boom");
+    let message = &first_app.errors.messages()[0];
+    let expected = format!("{}:{}:", canonical.display(), line_of(first, "FIRST-THROW"));
+    assert!(
+        message.contains(&expected),
+        "the first app must use its own map ({expected}):\n{message}"
+    );
+
+    let mut ui = HeadlessUi::new(second_app.app);
+    ui.click("boom");
+    let message = &second_app.errors.messages()[0];
+    let expected = format!(
+        "{}:{}:",
+        canonical.display(),
+        line_of(&second, "throw new Error('second')")
+    );
+    assert!(
+        message.contains(&expected),
+        "expected {expected} in:\n{message}"
+    );
+}
+
+#[test]
+fn an_async_handler_can_await_a_timer() {
+    // The pattern docs/TYPESCRIPT.md recommends for awaiting timers.
+    let (script, _) = load(
+        "asynctimer",
+        r#"
+import { signal, Column, Text, Button, run } from 'aluminium';
+
+const status = signal('idle');
+
+run({ title: 'Async timer' }, () =>
+  Column(
+    Text(() => status.get()),
+    Button('Save').onClick(async () => {
+      status.set('saving');
+      await new Promise((resolve) => setTimeout(resolve, 500));
+      status.set('saved');
+    }),
+  ),
+);
+"#,
+    );
+    let mut ui = HeadlessUi::new(script.app);
+    ui.click("Save");
+    assert!(ui.has_text("saving"), "texts: {:?}", ui.texts());
+    ui.advance_timers(499);
+    assert!(ui.has_text("saving"), "texts: {:?}", ui.texts());
+    ui.advance_timers(1);
+    assert!(ui.has_text("saved"), "texts: {:?}", ui.texts());
+    assert!(script.errors.is_empty(), "{:?}", script.errors.messages());
+}
+
+#[test]
+fn an_async_root_is_reported_as_such() {
+    let (script, _) = load(
+        "asyncroot",
+        r#"
+import { Column, Text, run } from 'aluminium';
+
+run({ title: 'Async root' }, (async () => {
+  await new Promise((resolve) => setTimeout(resolve, 10));
+  return Column(Text('never'));
+}) as any);
+"#,
+    );
+    let _ui = HeadlessUi::new(script.app);
+    let messages = script.errors.messages();
+    assert_eq!(messages.len(), 1, "{messages:#?}");
+    assert!(
+        messages[0]
+            .starts_with("error while building the UI root: got a Promise instead of a view"),
+        "{}",
+        messages[0]
+    );
+}
+
+#[test]
+fn catching_thousands_of_pending_rejections_reports_only_the_uncaught_one() {
+    // Every `Promise.reject` is recorded as unhandled and every `.catch`
+    // then un-records it, both synchronously, so all 8,000 are pending at
+    // once. The engine's unit tests check that this stays linear by
+    // counting slot visits; this checks the outcome end to end.
+    let (script, _) = load(
+        "manyrejections",
+        r#"
+import { Column, Button, run } from 'aluminium';
+
+function burst(n: number, uncaught: number) {
+  const promises: Promise<never>[] = [];
+  for (let i = 0; i < n; i++) promises.push(Promise.reject(new Error(`r${i}`)));
+  promises.forEach((p, i) => {
+    if (i !== uncaught) p.catch(() => {});
+  });
+}
+
+run({ title: 'Rejections' }, () => Column(Button('burst').onClick(() => burst(8000, 4321))));
+"#,
+    );
+    let mut ui = HeadlessUi::new(script.app);
+    ui.click("burst");
+    let messages = script.errors.messages();
+    assert_eq!(messages.len(), 1, "{messages:?}");
+    assert!(messages[0].contains("r4321"), "{}", messages[0]);
+    ui.click("burst");
+    assert_eq!(
+        script.errors.count(),
+        2,
+        "the storage is reusable after a drain"
+    );
+}
+
+/// Load a script that is expected to fail, returning the error text.
+fn load_err(name: &str, source: &str) -> String {
+    let dir = scratch(name);
+    let path = dir.join(format!("{name}.ts"));
+    fs::write(&path, source).expect("write script");
+    match aluminium_js::load_app(&path) {
+        Ok(_) => panic!("{name} loaded"),
+        Err(e) => e.to_string(),
+    }
+}
+
+#[test]
+fn timers_are_released_when_the_module_throws() {
+    let err = load_err(
+        "throwtimers",
+        r#"
+const keep = new Uint8Array(1 << 20);
+setInterval(() => keep[0]++, 10);
+setTimeout(() => keep[0]++, 10);
+throw new Error('startup failed');
+"#,
+    );
+    assert!(err.contains("startup failed"), "{err}");
+    assert_eq!(
+        aluminium_js::thread_timer_usage(),
+        (0, 0),
+        "(slots, callbacks)"
+    );
+}
+
+#[test]
+fn timers_are_released_when_the_script_never_calls_run() {
+    let err = load_err(
+        "norun",
+        r#"
+setInterval(() => {}, 10);
+setTimeout(() => {}, 10);
+"#,
+    );
+    assert!(err.contains("never called run"), "{err}");
+    assert_eq!(
+        aluminium_js::thread_timer_usage(),
+        (0, 0),
+        "(slots, callbacks)"
+    );
+}
