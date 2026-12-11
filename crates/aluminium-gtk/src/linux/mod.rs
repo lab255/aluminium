@@ -208,6 +208,14 @@ impl Shared {
                 settings.connect_gtk_xft_hintstyle_notify(refresh.clone()),
                 settings.connect_gtk_xft_rgba_notify(refresh),
             ]);
+            // Button padding is fitted to the theme's borders.
+            let weak = Rc::downgrade(self);
+            handlers.push(settings.connect_gtk_theme_name_notify(move |_| {
+                if let Some(shared) = weak.upgrade() {
+                    shared.css.refresh_theme_rules();
+                    shared.css.flush();
+                }
+            }));
         }
         let weak = Rc::downgrade(self);
         handlers.extend(self.system_appearance.connect_changed(move || {

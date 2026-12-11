@@ -215,6 +215,8 @@ fn build(shared: &Rc<Shared>, id: WidgetId, kind: WidgetKind) -> Native {
             let label = gtk4::Label::new(None);
             label.set_ellipsize(pango::EllipsizeMode::End);
             let button = gtk4::Button::new();
+            // Padding fitted to the core's chrome (`css::button_chrome_rule`).
+            button.add_css_class("alu-button");
             button.set_child(Some(&label));
             let weak = Rc::downgrade(shared);
             button.connect_clicked(move |_| {
