@@ -257,6 +257,7 @@ fn mount_element(rc: &Rc<RefCell<CoreInner>>, el: Element, parent: LKey, at: Opt
                     reserve_bold,
                     min_lines,
                     word_floor: Default::default(),
+                    control_size: style.control_size,
                 };
                 let taffy_node = inner.nodes[key].taffy;
                 inner

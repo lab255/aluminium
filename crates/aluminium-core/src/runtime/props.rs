@@ -17,6 +17,7 @@ fn affects_measure(prop: &Prop) -> bool {
             | Prop::Wrap(_)
             | Prop::Items(_)
             | Prop::FontFamily(_)
+            | Prop::ControlSize(_)
     )
 }
 
@@ -84,6 +85,7 @@ pub(super) fn set_prop(rc: &Rc<RefCell<CoreInner>>, id: WidgetId, prop: Prop) {
                 Prop::FontFamily(f) => ctx.text_style.family = *f,
                 Prop::Wrap(w) => ctx.wrap = *w,
                 Prop::Items(i) => ctx.items = i.clone(),
+                Prop::ControlSize(s) => ctx.control_size = *s,
                 _ => {}
             }
             inner

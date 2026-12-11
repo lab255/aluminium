@@ -74,8 +74,9 @@ holds the chrome around measured text, the default width and height, and
 how much a text field's default height grows per font point above the body
 size. `body_font()` is the size used for text whose style sets none.
 `DefaultMetrics` holds the original AppKit constants listed above, so a
-backend that reports nothing lays out exactly as before. Every control is
-currently sized at `ControlSize::Regular`.
+backend that reports nothing lays out exactly as before. A control is
+sized from the metrics for its `.control_size(..)` (regular by default);
+`DefaultMetrics` reports the same metrics for every size.
 
 `Divider` is special-cased on its parent stack's axis: 1 pt thick along
 the main axis and stretched across the cross axis, so it is full-width in

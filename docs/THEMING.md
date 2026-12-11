@@ -246,6 +246,4 @@ overrides only the size; the role's weight still follows the theme.
 * **System colours for every token.** The protocol's `SystemColor` has no
   variants yet for fills, status colours or text on accent, so the system
   theme uses adaptive pairs for those.
-* **Control sizes.** Layout sizes every control at `ControlSize::Regular`
-  until the protocol carries a per-widget size.
 * **TypeScript.** The TS API has no theming yet.

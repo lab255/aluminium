@@ -6,7 +6,7 @@
 //! *text* modestly).
 
 use crate::metrics::PlatformMetrics;
-use crate::protocol::{FontFamily, Rgba, TextAlign};
+use crate::protocol::{ControlSize, FontFamily, Rgba, TextAlign};
 
 /// The body font size of [`DefaultMetrics`](crate::metrics::DefaultMetrics)
 /// (AppKit's 13pt system font). Layout no longer assumes it: text with no
@@ -116,6 +116,9 @@ pub struct Style {
     pub text_color: Option<Rgba>,
     pub wrap: bool,
     pub text_align: TextAlign,
+    /// The control's size class, set with `.control_size(..)`. Layout sizes
+    /// the control from the platform's metrics for it.
+    pub control_size: ControlSize,
 }
 
 impl Default for Style {
@@ -142,6 +145,7 @@ impl Default for Style {
             text_color: None,
             wrap: false,
             text_align: TextAlign::Start,
+            control_size: ControlSize::Regular,
         }
     }
 }

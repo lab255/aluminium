@@ -25,6 +25,8 @@ pub(crate) struct MeasureCtx {
     pub min_lines: usize,
     /// Cached longest-word width, the floor for wrapped measurement.
     pub word_floor: WordFloor,
+    /// The control's size class; picks its [`ControlMetrics`].
+    pub control_size: ControlSize,
 }
 
 /// The native widget an element kind becomes, if any (`Column`, `Row` and
@@ -51,16 +53,19 @@ fn widget_kind(kind: ElementKind) -> Option<WidgetKind> {
     })
 }
 
-/// The control metrics layout uses for `kind`. Every control is sized at
-/// [`ControlSize::Regular`] until the protocol carries a per-widget size.
-fn control_metrics(kind: WidgetKind, metrics: &dyn PlatformMetrics) -> ControlMetrics {
-    metrics.control_metrics(kind, ControlSize::Regular)
+/// The control metrics layout uses for `kind` at `size`.
+fn control_metrics(
+    kind: WidgetKind,
+    size: ControlSize,
+    metrics: &dyn PlatformMetrics,
+) -> ControlMetrics {
+    metrics.control_metrics(kind, size)
 }
 
 /// The chrome a measured widget adds around its text, from the platform's
-/// metrics.
+/// metrics for its kind and size class.
 pub(crate) fn chrome(ctx: &MeasureCtx, metrics: &dyn PlatformMetrics) -> Size {
-    control_metrics(ctx.kind, metrics).chrome
+    control_metrics(ctx.kind, ctx.control_size, metrics).chrome
 }
 
 /// Vertical gap between a `RadioGroup`'s rows, in logical points. Public so
@@ -99,7 +104,7 @@ fn default_size(
     let Some(kind) = widget_kind(kind) else {
         return (auto(), auto());
     };
-    let m = control_metrics(kind, metrics);
+    let m = control_metrics(kind, style.control_size, metrics);
     let font_size = style.text_style(metrics).size;
     let body_size = metrics.body_font().size;
     (
@@ -460,6 +465,133 @@ mod tests {
         );
         assert_eq!((d.width, d.height), (180.0, 24.0));
         assert_eq!((b.width, b.height), (260.0, 34.0));
+    }
+
+    /// `DefaultMetrics`, but buttons and text fields sized per `ControlSize`.
+    struct SizedMetrics;
+    impl PlatformMetrics for SizedMetrics {
+        fn control_metrics(&self, kind: WidgetKind, size: ControlSize) -> ControlMetrics {
+            let base = DefaultMetrics.control_metrics(kind, size);
+            match (kind, size) {
+                (WidgetKind::Button, ControlSize::Small) => base.with_chrome(12.0, 4.0),
+                (WidgetKind::Button, ControlSize::Large) => base.with_chrome(40.0, 16.0),
+                (WidgetKind::TextInput, ControlSize::Large) => {
+                    base.with_default_size(Some(220.0), Some(32.0))
+                }
+                _ => base,
+            }
+        }
+        fn body_font(&self) -> TextStyle {
+            DefaultMetrics.body_font()
+        }
+        fn system_color(&self, color: SystemColor, appearance: Appearance) -> Rgba {
+            DefaultMetrics.system_color(color, appearance)
+        }
+    }
+
+    #[test]
+    fn control_size_picks_the_platform_metrics_for_that_size() {
+        fn sized(size: ControlSize) -> (Rect, Rect) {
+            let view = move || -> View {
+                // One row each, so neither stretches the other.
+                Column::new()
+                    .child(Row::new().child(Button::new("Save").control_size(size)))
+                    .child(Row::new().child(TextInput::new().control_size(size)))
+                    .into()
+            };
+            let core = UiCore::new(App::new().window(Window::new("t", view).size(600.0, 300.0)));
+            core.set_metrics(SizedMetrics);
+            let batch = core.init();
+            let frame = |kind| {
+                let id = batch
+                    .iter()
+                    .find_map(|m| match m {
+                        Mutation::Create { id, kind: k, .. } if *k == kind => Some(*id),
+                        _ => None,
+                    })
+                    .unwrap();
+                batch
+                    .iter()
+                    .find_map(|m| match m {
+                        Mutation::SetFrame { id: i, frame } if *i == id => Some(*frame),
+                        _ => None,
+                    })
+                    .unwrap()
+            };
+            (frame(WidgetKind::Button), frame(WidgetKind::TextInput))
+        }
+        let (regular_button, regular_field) = sized(ControlSize::Regular);
+        let (small_button, _) = sized(ControlSize::Small);
+        let (large_button, large_field) = sized(ControlSize::Large);
+        assert_eq!(small_button.width - regular_button.width, -12.0);
+        assert_eq!(small_button.height - regular_button.height, -4.0);
+        assert_eq!(large_button.width - regular_button.width, 16.0);
+        assert_eq!(large_button.height - regular_button.height, 8.0);
+        assert_eq!((regular_field.width, regular_field.height), (180.0, 24.0));
+        assert_eq!((large_field.width, large_field.height), (220.0, 32.0));
+    }
+
+    #[test]
+    fn changing_control_size_on_a_rebuild_resizes_in_place() {
+        use crate::reactive::signal;
+        use crate::view::Dyn;
+        let large = signal(false);
+        let core = UiCore::new(App::new().window(Window::new("t", move || {
+            Row::new()
+                .child(Dyn::new(move || {
+                    let size = if large.get() {
+                        ControlSize::Large
+                    } else {
+                        ControlSize::Regular
+                    };
+                    Button::new("Save").control_size(size).into()
+                }))
+                .child(Button::new("go").on_click(move || large.set(true)))
+                .into()
+        })));
+        core.set_metrics(SizedMetrics);
+        let init = core.init();
+        let save = init
+            .iter()
+            .find_map(|m| match m {
+                Mutation::Create { id, props, .. }
+                    if props.contains(&Prop::Text("Save".into())) =>
+                {
+                    Some(*id)
+                }
+                _ => None,
+            })
+            .unwrap();
+        let go = init
+            .iter()
+            .find_map(|m| match m {
+                Mutation::Create { id, props, .. } if props.contains(&Prop::Text("go".into())) => {
+                    Some(*id)
+                }
+                _ => None,
+            })
+            .unwrap();
+        let frame = |batch: &[Mutation]| {
+            batch.iter().rev().find_map(|m| match m {
+                Mutation::SetFrame { id, frame } if *id == save => Some(*frame),
+                _ => None,
+            })
+        };
+        let before = frame(&init).unwrap();
+        let batch = core.handle_event(crate::protocol::Event::Clicked { id: go });
+        assert!(
+            !batch.iter().any(|m| matches!(m, Mutation::Create { .. })),
+            "patched, not recreated"
+        );
+        assert!(batch.contains(&Mutation::SetProp {
+            id: save,
+            prop: Prop::ControlSize(ControlSize::Large)
+        }));
+        let after = frame(&batch).expect("resized");
+        assert_eq!(
+            (after.width - before.width, after.height - before.height),
+            (16.0, 8.0)
+        );
     }
 
     #[test]
