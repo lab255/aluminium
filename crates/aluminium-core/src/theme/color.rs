@@ -110,39 +110,36 @@ impl Color {
 
     /// Resolve against `theme` in `appearance`. Tokens are looked up in the
     /// theme's [`Palette`]; a palette entry may itself be a token (an
-    /// alias). A chain of more than [`MAX_TOKEN_ALIASES`] aliases, which
-    /// includes any cycle, resolves to the token's [`Theme::system`] colour.
+    /// alias). Up to [`MAX_TOKEN_ALIASES`] aliases are followed; a longer
+    /// chain, which includes any cycle, resolves to the requested token's
+    /// [`Theme::system`] colour.
     pub fn resolve(self, theme: &Theme, appearance: Appearance) -> ColorValue {
-        let Color::Token(requested) = self else {
-            return self.resolve_leaf(appearance);
-        };
-        let mut color = self;
-        for _ in 0..=MAX_TOKEN_ALIASES {
-            match color {
-                Color::Token(token) => color = theme.colors.get(token),
-                other => return other.resolve_leaf(appearance),
-            }
-        }
-        super::presets::system_palette()
-            .get(requested)
-            .resolve_leaf(appearance)
+        self.terminal(theme).resolve_leaf(appearance)
     }
 
     /// Whether resolving this colour reads the window's appearance, given
     /// the theme. Used to subscribe to appearance changes only when they can
     /// change the result.
     pub(crate) fn reads_appearance(self, theme: &Theme) -> bool {
-        let mut color = self;
-        for _ in 0..=MAX_TOKEN_ALIASES {
-            match color {
-                Color::Token(token) => color = theme.colors.get(token),
-                Color::Adaptive { .. } => return true,
-                _ => return false,
+        matches!(self.terminal(theme), Color::Adaptive { .. })
+    }
+
+    /// The non-token colour this colour stands for in `theme`, following
+    /// palette aliases (see [`Color::resolve`]).
+    fn terminal(self, theme: &Theme) -> Color {
+        let Color::Token(requested) = self else {
+            return self;
+        };
+        let mut color = theme.colors.get(requested);
+        let mut aliases = 0;
+        while let Color::Token(token) = color {
+            if aliases == MAX_TOKEN_ALIASES {
+                return super::presets::system_palette().get(requested);
             }
+            aliases += 1;
+            color = theme.colors.get(token);
         }
-        // An over-long chain falls back to the system palette, which has
-        // adaptive entries.
-        true
+        color
     }
 
     /// Resolve a colour that is not a token.

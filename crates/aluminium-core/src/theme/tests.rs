@@ -608,6 +608,30 @@ fn colours_resolve_through_aliases_and_fall_back_on_cycles() {
 }
 
 #[test]
+fn exactly_max_token_aliases_resolve() {
+    // A chain of `n` token-to-token aliases starting at ALL[0] and ending in
+    // red.
+    fn chain(n: usize) -> Theme {
+        let mut theme = Theme::aluminium();
+        for i in 0..n {
+            theme.colors.set(ColorToken::ALL[i], ColorToken::ALL[i + 1]);
+        }
+        theme.colors.set(ColorToken::ALL[n], RED);
+        theme
+    }
+    let first = ColorToken::ALL[0];
+    let at_limit = chain(MAX_TOKEN_ALIASES);
+    assert_eq!(at_limit.resolve(first, Appearance::Light), RED.into());
+    assert!(!Color::from(first).reads_appearance(&at_limit));
+    let over = chain(MAX_TOKEN_ALIASES + 1);
+    assert_eq!(
+        over.resolve(first, Appearance::Light),
+        Theme::system().resolve(first, Appearance::Light),
+        "one alias too many falls back to the system colour"
+    );
+}
+
+#[test]
 fn appearance_is_tracked_only_when_it_can_change_the_result() {
     let system = Theme::system();
     assert!(!Color::from(ColorToken::Label).reads_appearance(&system));
