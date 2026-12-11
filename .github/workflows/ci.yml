@@ -6,6 +6,11 @@ name: CI
 #                 reconciler oracle included), headless example smoke
 #   smoke (3 OS)  native example runs with the ALUMINIUM_SMOKE_MS self-quit
 #                 hook, on the binaries `check` built (no second compile)
+#   conformance (3 OS)
+#                 the conformance scenarios on each native backend through
+#                 its test driver, compared with headless after every step,
+#                 against the platform's expected-failure list; on the test
+#                 binary `check` built
 #   msrv          cargo check at the workspace's declared rust-version
 #   deny          cargo deny: advisories, licenses, bans, sources
 #   typescript    tsc type-check and JS reactive tests (Node, Bun) for WS-8
@@ -128,11 +133,41 @@ jobs:
       # On Linux, aluminium-gtk's native suite starts its own Xvfb, and
       # ALUMINIUM_GTK_REQUIRE_DISPLAY makes it fail rather than skip if
       # it cannot.
+      #
+      # The conformance scenarios run here on the headless loopback driver
+      # (every scenario must pass on the reference); the `conformance` job
+      # runs the same binary on the native backend.
       - name: Test
         if: ${{ !cancelled() }}
         env:
           ALUMINIUM_GTK_REQUIRE_DISPLAY: ${{ runner.os == 'Linux' && '1' || '' }}
+          ALUMINIUM_CONFORMANCE: headless
         run: cargo test --workspace --locked
+
+      # The conformance runner is self-contained (scenarios and the
+      # expected-failure lists are compiled in), so the conformance job
+      # runs this binary without compiling.
+      - name: Collect the conformance test binary
+        if: ${{ !cancelled() }}
+        shell: bash
+        run: |
+          exe=$(cargo test -p aluminium-testkit --test conformance --no-run --locked \
+                  --message-format=json \
+                | jq -r 'select(.reason == "compiler-artifact" and .target.name == "conformance"
+                         and .executable != null) | .executable')
+          test -n "$exe"
+          echo "conformance binary: $exe"
+          mkdir -p conformance-bin
+          cp "$exe" "conformance-bin/conformance${{ runner.os == 'Windows' && '.exe' || '' }}"
+
+      - name: Upload the conformance binary
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: conformance-${{ runner.os }}
+          path: conformance-bin/
+          if-no-files-found: error
+          retention-days: 1
 
       # The smoke runner's own tests (stub examples, a few seconds): an
       # immediate successful exit in native mode must fail, as must a
@@ -232,6 +267,47 @@ jobs:
             .github/scripts/run-examples.sh native smoke-bin
           fi
 
+  # Native conformance (WS-7 Phase B): every scenario in
+  # aluminium-testkit/src/conformance.rs on the platform backend, through
+  # its test driver, each in its own process. A scenario listed in
+  # tests/conformance/expected-fail/<platform>.txt must fail; one that
+  # passes fails the job, so each backend PR removes its own entries.
+  # Windows runs in the runner's interactive desktop session; Linux under
+  # Xvfb.
+  conformance:
+    name: native conformance (${{ matrix.os }})
+    needs: check
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-latest, windows-latest, ubuntu-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: conformance-${{ runner.os }}
+          path: conformance-bin
+
+      - name: Install the GTK 4 runtime and Xvfb (Linux)
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends libgtk-4-1 xvfb
+
+      - name: Run the conformance scenarios natively
+        shell: bash
+        env:
+          ALUMINIUM_CONFORMANCE: native
+          GSK_RENDERER: cairo
+        run: |
+          chmod +x conformance-bin/* 2>/dev/null || true
+          if [[ "$RUNNER_OS" == Linux ]]; then
+            xvfb-run --auto-servernum -s "-screen 0 1920x1080x24" conformance-bin/conformance
+          else
+            conformance-bin/conformance
+          fi
+
   msrv:
     name: msrv
     runs-on: ubuntu-latest
@@ -324,7 +400,7 @@ jobs:
   ci-ok:
     name: ci-ok
     if: always()
-    needs: [check, smoke, msrv, deny, typescript]
+    needs: [check, smoke, conformance, msrv, deny, typescript]
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
