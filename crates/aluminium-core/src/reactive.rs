@@ -14,9 +14,14 @@
 //! current when it was created. Disposing a scope disposes everything created
 //! within it, recursively. The widget runtime uses this to tear down reactive
 //! state when a `Dyn` view rebuilds.
+//!
+//! Context: [`provide_context`] stores a value on the current scope and
+//! [`use_context`] finds the nearest one by walking up the scope's parents.
+//! An effect re-runs with its owning scope current, so context lookups (and
+//! anything it creates) inside an effect resolve the same way on every run.
 
 use slotmap::{new_key_type, SlotMap};
-use std::any::Any;
+use std::any::{Any, TypeId};
 use std::cell::RefCell;
 use std::collections::BTreeMap;
 use std::fmt;
@@ -59,6 +64,11 @@ struct EffectState {
     /// Bumped at the start of every run; pairs with
     /// [`SignalState::last_tracked`] so stale stamps never dedup a re-read.
     generation: u64,
+    /// The scope that was current when the effect was created. Every run
+    /// makes it current again, so `use_context` inside the effect resolves
+    /// from where the effect lives rather than from wherever the flush that
+    /// re-runs it happened to start.
+    owner: Option<ScopeKey>,
 }
 
 #[derive(Default)]
@@ -68,6 +78,8 @@ struct ScopeState {
     signals: Vec<SignalKey>,
     effects: Vec<EffectKey>,
     cleanups: Vec<Box<dyn FnOnce()>>,
+    /// Values provided with [`provide_context`], at most one per type.
+    contexts: Vec<(TypeId, Rc<dyn Any>)>,
     /// An in-flight [`dispose_scope`] call owns this scope: its cleanups are
     /// taken and its state will be removed when that call reaches phase 3.
     /// A re-entrant dispose (a cleanup disposing an ancestor or itself) must
@@ -300,6 +312,7 @@ pub fn effect(f: impl FnMut() + 'static) {
             queued: false,
             order,
             generation: 0,
+            owner: rt.current_scope,
         });
         if let Some(scope) = rt.current_scope {
             if let Some(state) = rt.scopes.get_mut(scope) {
@@ -366,19 +379,93 @@ pub fn create_scope<R>(f: impl FnOnce() -> R) -> (Scope, R) {
         rt.current_scope = Some(key);
         key
     });
-    let out = f();
-    with_rt(|rt| {
-        rt.current_scope = rt.scopes.get(key).and_then(|s| s.parent);
+    // Restored on unwind too, so a caught panic inside `f` does not leave
+    // the abandoned scope current (and its context visible to the caller).
+    let _restore = RestoreScope::Parent(key);
+    (Scope(key), f())
+}
+
+/// Puts the current scope back when dropped: on return and on unwind.
+enum RestoreScope {
+    /// The parent of this scope (as `create_scope` leaves it).
+    Parent(ScopeKey),
+    /// Exactly this scope (or none).
+    To(Option<ScopeKey>),
+}
+
+impl Drop for RestoreScope {
+    fn drop(&mut self) {
+        let restore = |rt: &mut Runtime| {
+            rt.current_scope = match *self {
+                RestoreScope::Parent(key) => rt.scopes.get(key).and_then(|s| s.parent),
+                RestoreScope::To(scope) => scope,
+            };
+        };
+        // A panic raised while the runtime was borrowed has already
+        // released the borrow by the time this runs; never panic again.
+        let _ = RT.try_with(|rt| {
+            if let Ok(mut rt) = rt.try_borrow_mut() {
+                restore(&mut rt);
+            }
+        });
+    }
+}
+
+/// Provide `value` to the current scope and everything below it.
+///
+/// [`use_context`] called in this scope or any descendant scope (including
+/// the scopes `Dyn` rebuilds create, and effects owned by them) finds it,
+/// unless a nearer scope provides its own value of the same type. Providing
+/// a second value of the same type in the same scope replaces the first.
+/// Outside any scope there is nowhere to store the value, so it is dropped.
+pub fn provide_context<T: 'static>(value: T) {
+    let id = TypeId::of::<T>();
+    let value: Rc<dyn Any> = Rc::new(value);
+    // Whatever is retired (a replaced value, or the new one when there is
+    // no scope) is dropped only after the runtime borrow is released: its
+    // destructor may itself read or write signals.
+    let retired = with_rt(|rt| {
+        let Some(state) = rt.current_scope.and_then(|s| rt.scopes.get_mut(s)) else {
+            return Some(value);
+        };
+        match state.contexts.iter_mut().find(|(t, _)| *t == id) {
+            Some(slot) => Some(std::mem::replace(&mut slot.1, value)),
+            None => {
+                state.contexts.push((id, value));
+                None
+            }
+        }
     });
-    (Scope(key), out)
+    drop_retired(retired);
+}
+
+/// The nearest value of type `T` provided with [`provide_context`] in the
+/// current scope or one of its ancestors, or `None` if there is none.
+///
+/// Context lookup is not reactive: replacing a context value does not re-run
+/// readers. Provide a [`Signal`] (or a type holding one) for values that
+/// change.
+pub fn use_context<T: Clone + 'static>() -> Option<T> {
+    let found = with_rt(|rt| {
+        let id = TypeId::of::<T>();
+        let mut scope = rt.current_scope;
+        while let Some(key) = scope {
+            let state = rt.scopes.get(key)?;
+            if let Some((_, value)) = state.contexts.iter().find(|(t, _)| *t == id) {
+                return Some(value.clone());
+            }
+            scope = state.parent;
+        }
+        None
+    })?;
+    found.downcast_ref::<T>().cloned()
 }
 
 /// Run `f` with `scope` as the current scope (without creating a new one).
 pub fn run_in_scope<R>(scope: Scope, f: impl FnOnce() -> R) -> R {
     let prev = with_rt(|rt| rt.current_scope.replace(scope.0));
-    let out = f();
-    with_rt(|rt| rt.current_scope = prev);
-    out
+    let _restore = RestoreScope::To(prev);
+    f()
 }
 
 /// Dispose a scope: run cleanups, kill and unsubscribe its effects, drop its
@@ -434,18 +521,27 @@ pub fn dispose_scope(scope: Scope) {
     });
 
     // Phase 3: remove the subtree's state. Tolerates entries a re-entrant
-    // cleanup may already have disposed.
+    // cleanup may already have disposed. Removed values (context values,
+    // signal values, effect closures and what they capture) are collected
+    // and dropped after the runtime borrow is released, because a
+    // destructor may itself read or write signals.
+    let mut retired: Vec<Box<dyn Any>> = Vec::new();
     with_rt(|rt| {
         for key in order {
-            let Some(state) = rt.scopes.remove(key) else {
+            let Some(mut state) = rt.scopes.remove(key) else {
                 continue;
             };
-            for ekey in state.effects {
+            retired.push(Box::new(std::mem::take(&mut state.contexts)));
+            for ekey in std::mem::take(&mut state.effects) {
                 remove_effect_subscriptions(rt, ekey);
-                rt.effects.remove(ekey);
+                if let Some(effect) = rt.effects.remove(ekey) {
+                    retired.push(Box::new(effect.f));
+                }
             }
-            for skey in state.signals {
-                rt.signals.remove(skey);
+            for skey in std::mem::take(&mut state.signals) {
+                if let Some(signal) = rt.signals.remove(skey) {
+                    retired.push(Box::new(signal.value));
+                }
             }
             if let Some(parent) = state.parent {
                 if let Some(pstate) = rt.scopes.get_mut(parent) {
@@ -457,6 +553,16 @@ pub fn dispose_scope(scope: Scope) {
             rt.current_scope = None;
         }
     });
+    drop_retired(retired);
+}
+
+/// Drop values a scope or context no longer holds. Their destructors may
+/// read and write signals, so this runs outside the runtime borrow and,
+/// like cleanups, untracked: a read must not subscribe whichever effect is
+/// disposing (a `Dyn` rebuilding would otherwise depend on, and re-trigger
+/// itself through, a signal its old subtree's destructor touched).
+fn drop_retired<T>(retired: T) {
+    untrack(|| drop(retired));
 }
 
 fn track(key: SignalKey) {
@@ -568,10 +674,26 @@ fn run_effect(key: EffectKey) {
             eff.generation += 1;
         }
     });
-    let prev = with_rt(|rt| rt.observer.replace(key));
+    // Run with the effect's owner as the current scope (see
+    // `EffectState::owner`). An owner that has since been disposed degrades
+    // to "no scope", as `create_scope` does for a dead parent.
+    let (prev_observer, prev_scope) = with_rt(|rt| {
+        let owner = rt
+            .effects
+            .get(key)
+            .and_then(|e| e.owner)
+            .filter(|s| rt.scopes.contains_key(*s));
+        (
+            rt.observer.replace(key),
+            std::mem::replace(&mut rt.current_scope, owner),
+        )
+    });
     guard();
     drop(guard);
-    with_rt(|rt| rt.observer = prev);
+    with_rt(|rt| {
+        rt.observer = prev_observer;
+        rt.current_scope = prev_scope;
+    });
 }
 
 const FLUSH_LIMIT: usize = 100_000;
@@ -634,6 +756,89 @@ pub(crate) fn scope_is_alive(scope: Scope) -> bool {
 mod tests {
     use super::*;
     use std::cell::Cell;
+
+    #[test]
+    fn a_rebuild_does_not_subscribe_to_signals_its_old_values_touch_when_dropped() {
+        struct Bump(Signal<u32>);
+        impl Drop for Bump {
+            fn drop(&mut self) {
+                self.0.set(self.0.get() + 1);
+            }
+        }
+        let counter = signal(0u32);
+        let trigger = signal(0u32);
+        let runs = Rc::new(Cell::new(0));
+        let old: Rc<Cell<Option<Scope>>> = Rc::default();
+        {
+            let (runs, old) = (runs.clone(), old.clone());
+            // A `Dyn`-style rebuild: dispose the last subtree, build anew.
+            effect(move || {
+                trigger.get();
+                runs.set(runs.get() + 1);
+                if let Some(scope) = old.take() {
+                    dispose_scope(scope);
+                }
+                let (scope, ()) = create_scope(|| {
+                    provide_context(Bump(counter));
+                    let _held = signal(Some(Bump(counter)));
+                });
+                old.set(Some(scope));
+            });
+        }
+        trigger.set(1);
+        assert_eq!(runs.get(), 2, "one click, one rebuild");
+        assert_eq!(
+            counter.get(),
+            2,
+            "the context and the signal value dropped once"
+        );
+        // Replacing a context drops the old value untracked too.
+        let (scope, ()) = create_scope(|| ());
+        let replaced = Rc::new(Cell::new(0));
+        {
+            let replaced = replaced.clone();
+            effect(move || {
+                replaced.set(replaced.get() + 1);
+                run_in_scope(scope, || provide_context(Bump(counter)));
+            });
+        }
+        let before = replaced.get();
+        counter.set(100);
+        assert_eq!(
+            replaced.get(),
+            before,
+            "not subscribed to the dropped value's reads"
+        );
+        // Drop what is left while the runtime is alive.
+        dispose_scope(scope);
+        dispose_scope(old.take().unwrap());
+    }
+
+    #[test]
+    fn a_caught_panic_in_a_scope_leaves_the_caller_in_its_own_scope() {
+        use std::panic::{catch_unwind, AssertUnwindSafe};
+        let (outer, ()) = create_scope(|| {
+            provide_context("outer");
+            let caught = catch_unwind(AssertUnwindSafe(|| {
+                create_scope(|| {
+                    provide_context("abandoned");
+                    panic!("builder failed");
+                })
+            }));
+            assert!(caught.is_err());
+            assert_eq!(use_context::<&str>(), Some("outer"));
+            let (inner, ()) = create_scope(|| ());
+            let caught = catch_unwind(AssertUnwindSafe(|| {
+                run_in_scope(inner, || {
+                    provide_context("abandoned");
+                    panic!("builder failed");
+                })
+            }));
+            assert!(caught.is_err());
+            assert_eq!(use_context::<&str>(), Some("outer"));
+        });
+        dispose_scope(outer);
+    }
 
     #[test]
     fn signal_get_set() {
@@ -873,5 +1078,111 @@ mod tests {
         s.set_untracked(9);
         assert_eq!(runs.get(), 1);
         assert_eq!(s.get_untracked(), 9);
+    }
+
+    #[test]
+    fn context_resolves_through_parent_scopes_and_nearest_wins() {
+        let (_, (outer, inner, sibling)) = create_scope(|| {
+            provide_context(1_u32);
+            provide_context("outer");
+            let (_, inner) = create_scope(|| {
+                provide_context(2_u32);
+                create_scope(|| (use_context::<u32>(), use_context::<&str>())).1
+            });
+            let sibling = create_scope(use_context::<u32>).1;
+            (use_context::<u32>(), inner, sibling)
+        });
+        assert_eq!(outer, Some(1));
+        assert_eq!(inner, (Some(2), Some("outer")));
+        assert_eq!(sibling, Some(1), "an override must not leak to siblings");
+        assert_eq!(use_context::<u32>(), None, "no scope, no context");
+        assert_eq!(use_context::<i64>(), None);
+    }
+
+    #[test]
+    fn providing_twice_in_one_scope_replaces() {
+        let (_, seen) = create_scope(|| {
+            provide_context(1_u8);
+            provide_context(5_u8);
+            use_context::<u8>()
+        });
+        assert_eq!(seen, Some(5));
+    }
+
+    #[test]
+    fn effect_reruns_resolve_context_from_their_owner() {
+        let trigger = signal(0);
+        let seen = Rc::new(Cell::new(0_u32));
+        let (scope, _) = create_scope(|| {
+            provide_context(7_u32);
+            let seen = seen.clone();
+            effect(move || {
+                trigger.get();
+                seen.set(use_context::<u32>().unwrap_or(0));
+            });
+        });
+        assert_eq!(seen.get(), 7);
+        seen.set(0);
+        // The write happens with no scope current; the re-run must still see
+        // the context of the scope that owns the effect.
+        trigger.set(1);
+        assert_eq!(seen.get(), 7);
+        // And under an unrelated scope that provides its own value.
+        let (_, ()) = create_scope(|| {
+            provide_context(9_u32);
+            trigger.set(2);
+        });
+        assert_eq!(seen.get(), 7);
+        assert_eq!(current_scope(), None, "the ambient scope is restored");
+        dispose_scope(scope);
+    }
+
+    #[test]
+    fn disposed_scope_drops_its_context() {
+        let (scope, ()) = create_scope(|| provide_context(Rc::new(3_u32)));
+        let probe = run_in_scope(scope, use_context::<Rc<u32>>).unwrap();
+        assert_eq!(Rc::strong_count(&probe), 2);
+        dispose_scope(scope);
+        assert_eq!(Rc::strong_count(&probe), 1, "context value leaked");
+    }
+
+    /// A context value whose destructor writes to a live signal: dropping it
+    /// must not happen while the runtime is borrowed.
+    struct WritesOnDrop(Signal<u32>);
+    impl Drop for WritesOnDrop {
+        fn drop(&mut self) {
+            self.0.update(|n| *n += 1);
+        }
+    }
+
+    #[test]
+    fn replacing_a_context_drops_the_old_value_outside_the_runtime() {
+        let drops = signal(0_u32);
+        let (scope, ()) = create_scope(|| {
+            provide_context(WritesOnDrop(drops));
+            provide_context(WritesOnDrop(drops));
+        });
+        assert_eq!(drops.get(), 1, "the replaced value was dropped");
+        dispose_scope(scope);
+        assert_eq!(drops.get(), 2);
+        // With no scope the value is dropped straight away, also safely.
+        provide_context(WritesOnDrop(drops));
+        assert_eq!(drops.get(), 3);
+    }
+
+    #[test]
+    fn disposing_drops_contexts_signals_and_effects_outside_the_runtime() {
+        let drops = signal(0_u32);
+        let (scope, ()) = create_scope(|| {
+            provide_context(WritesOnDrop(drops));
+            let _held = signal(WritesOnDrop(drops));
+            let captured = WritesOnDrop(drops);
+            effect(move || {
+                let _ = &captured;
+            });
+        });
+        assert_eq!(drops.get(), 0);
+        dispose_scope(scope);
+        assert_eq!(drops.get(), 3, "context, signal value and effect closure");
     }
 }

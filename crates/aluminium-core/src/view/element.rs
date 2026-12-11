@@ -46,6 +46,11 @@ pub(crate) struct DynProp {
 }
 
 impl DynProp {
+    /// The prop this closure was declared to produce.
+    pub(crate) fn kind(&self) -> Discriminant<Prop> {
+        self.kind
+    }
+
     /// Compute the prop's current value (tracked by the calling effect).
     pub(crate) fn eval(&self) -> Prop {
         let prop = (self.f)();
@@ -189,6 +194,21 @@ pub(crate) struct DynView {
     pub builder: Rc<dyn Fn() -> View>,
     /// Style of the virtual container that hosts the rebuilt subtree.
     pub style: Style,
+}
+
+/// A view built at mount inside a reactive scope of its own: `build` runs
+/// with that scope current (so it can provide context) and returns the
+/// child, which is mounted inside it too. The scope is a child of the scope
+/// doing the mounting, so it is disposed with that part of the tree.
+///
+/// It is not a node: no logical node, taffy node or widget. The child takes
+/// its place in its parent, so layout is as if the scope were not there.
+pub(crate) struct ScopedView {
+    pub build: Box<dyn FnOnce() -> View>,
+    /// The scope an earlier mount attempt already built `build` in (the
+    /// reconciler hands the child back for a fresh mount when it cannot
+    /// reuse a node); `None` creates one.
+    pub scope: Option<crate::reactive::Scope>,
 }
 
 pub(crate) struct KeyedView {

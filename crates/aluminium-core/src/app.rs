@@ -78,6 +78,8 @@ impl Window {
 #[derive(Default)]
 pub struct App {
     pub windows: Vec<Window>,
+    /// The app-wide theme, set with `App::theme` (in `theme`).
+    pub(crate) theme: Option<crate::theme::ThemeSource>,
 }
 
 impl App {

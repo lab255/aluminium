@@ -3,6 +3,7 @@
 use super::snapping::{self, Box2};
 use super::{CoreInner, LKey, LNode, TextPolicy};
 use crate::layout::{self, MeasureCtx};
+use crate::metrics::PlatformMetrics;
 use crate::protocol::{Mutation, Prop, Rect, Size, TextMeasurer, Truncation, WidgetId, WidgetKind};
 use crate::style::Style;
 use crate::view::ElementKind;
@@ -19,8 +20,9 @@ fn measure_with_policy(
     ctx: Option<&MeasureCtx>,
     policy: Option<&TextPolicy>,
     measurer: &dyn TextMeasurer,
+    metrics: &dyn PlatformMetrics,
 ) -> taffy::Size<f32> {
-    let mut size = layout::measure(known, available, ctx, measurer);
+    let mut size = layout::measure(known, available, ctx, measurer, metrics);
     let (Some(ctx), Some(policy)) = (ctx, policy) else {
         return size;
     };
@@ -29,7 +31,7 @@ fn measure_with_policy(
     }
     if policy.line_limit > 0 && known.height.is_none() {
         let line = measurer.measure("", &ctx.text_style, None).height;
-        let insets = layout::chrome_insets(ctx.kind).height;
+        let insets = layout::chrome(ctx, metrics).height;
         size.height = size.height.min(policy.line_limit as f32 * line + insets);
     }
     // A truncating single-line label can shrink to nothing: the backend
@@ -39,7 +41,7 @@ fn measure_with_policy(
         && known.width.is_none()
         && available.width == taffy::AvailableSpace::MinContent
     {
-        size.width = layout::chrome_insets(ctx.kind).width;
+        size.width = layout::chrome(ctx, metrics).width;
     }
     size
 }
@@ -59,6 +61,7 @@ pub(super) fn relayout_if_dirty(rc: &Rc<RefCell<CoreInner>>) {
         windows,
         mutations,
         measurer,
+        metrics,
         frames,
         scroll_content,
         layout_dirty,
@@ -69,6 +72,7 @@ pub(super) fn relayout_if_dirty(rc: &Rc<RefCell<CoreInner>>) {
     } = &mut *inner;
     *layout_dirty = false;
     let measurer = measurer.clone();
+    let metrics = metrics.clone();
 
     for window in windows.iter_mut() {
         if !window.open {
@@ -82,7 +86,8 @@ pub(super) fn relayout_if_dirty(rc: &Rc<RefCell<CoreInner>>) {
         // `set_style` would needlessly invalidate the root's taffy cache).
         if window.last_layout_size != Some((w, h)) {
             window.last_layout_size = Some((w, h));
-            let mut root_style = layout::to_taffy(ElementKind::Column, &Style::default());
+            let mut root_style =
+                layout::to_taffy(ElementKind::Column, &Style::default(), &*metrics);
             root_style.size = taffy::Size {
                 width: taffy::prelude::length(w),
                 height: taffy::prelude::length(h),
@@ -112,6 +117,7 @@ pub(super) fn relayout_if_dirty(rc: &Rc<RefCell<CoreInner>>) {
                         ctx.map(|c| &*c),
                         text_policies.get(&node),
                         measurer.as_ref(),
+                        metrics.as_ref(),
                     )
                 },
             )

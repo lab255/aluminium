@@ -1,0 +1,863 @@
+//! Text fields: scrolling cells and input-method composition.
+
+use aluminium_core::inspect::{BackendTestDriver, NativeAction};
+use aluminium_core::prelude::*;
+use aluminium_core::{Mutation, Prop, WidgetId, WidgetKind, WindowId};
+use aluminium_macos::MacosTestDriver;
+
+use objc2::msg_send;
+use objc2::rc::Retained;
+use std::cell::{Cell, RefCell};
+use std::ptr::NonNull;
+use std::rc::Rc;
+
+use block2::RcBlock;
+use objc2::runtime::{AnyClass, AnyObject, Imp, ProtocolObject, Sel};
+use objc2::sel;
+use objc2::MainThreadMarker;
+use objc2_app_kit::{
+    NSApplication, NSControl, NSEvent, NSEventModifierFlags, NSEventType, NSTextView, NSView,
+    NSWindow,
+};
+use objc2_foundation::{NSNotification, NSNotificationCenter, NSPoint, NSRange, NSString};
+
+use super::common::{driver, find_text, make_key, only, SETTLE};
+
+pub const TESTS: &[(&str, fn())] = &[
+    (
+        "text::a_write_inside_a_commit_waits_for_it_in_a_text_input",
+        a_write_inside_a_commit_waits_for_it_in_a_text_input,
+    ),
+    (
+        "text::a_write_inside_a_commit_waits_for_it_in_a_text_area",
+        a_write_inside_a_commit_waits_for_it_in_a_text_area,
+    ),
+    (
+        "text::a_write_from_a_text_change_observer_waits_for_the_commit_in_a_text_input",
+        a_write_from_a_text_change_observer_waits_for_the_commit_in_a_text_input,
+    ),
+    (
+        "text::a_write_from_a_text_change_observer_waits_for_the_commit_in_a_text_area",
+        a_write_from_a_text_change_observer_waits_for_the_commit_in_a_text_area,
+    ),
+    (
+        "text::tab_during_a_composition_commits_it",
+        tab_during_a_composition_commits_it,
+    ),
+    (
+        "text::return_during_a_composition_commits_it",
+        return_during_a_composition_commits_it,
+    ),
+    (
+        "text::clicking_another_field_during_a_composition_commits_it",
+        clicking_another_field_during_a_composition_commits_it,
+    ),
+    (
+        "text::clicking_another_field_during_a_composition_in_a_text_area_commits_it",
+        clicking_another_field_during_a_composition_in_a_text_area_commits_it,
+    ),
+    (
+        "text::deactivating_the_window_during_a_composition_keeps_it_whole",
+        deactivating_the_window_during_a_composition_keeps_it_whole,
+    ),
+    (
+        "text::deactivating_the_window_during_a_composition_in_a_text_area_keeps_it_whole",
+        deactivating_the_window_during_a_composition_in_a_text_area_keeps_it_whole,
+    ),
+    (
+        "text::one_commit_is_one_input_event_in_a_text_input",
+        one_commit_is_one_input_event_in_a_text_input,
+    ),
+    (
+        "text::one_commit_is_one_input_event_in_a_text_area",
+        one_commit_is_one_input_event_in_a_text_area,
+    ),
+    (
+        "text::one_commit_over_a_held_write_is_one_input_event_in_a_text_input",
+        one_commit_over_a_held_write_is_one_input_event_in_a_text_input,
+    ),
+    (
+        "text::one_commit_over_a_held_write_is_one_input_event_in_a_text_area",
+        one_commit_over_a_held_write_is_one_input_event_in_a_text_area,
+    ),
+    (
+        "text::text_field_cells_are_scrollable",
+        text_field_cells_are_scrollable,
+    ),
+    (
+        "text::programmatic_text_waits_for_the_composition_to_end",
+        programmatic_text_waits_for_the_composition_to_end,
+    ),
+    (
+        "text::a_cancelled_composition_applies_the_held_text",
+        a_cancelled_composition_applies_the_held_text,
+    ),
+    (
+        "text::a_cancel_applies_the_held_text_at_once_in_a_focused_text_input",
+        a_cancel_applies_the_held_text_at_once_in_a_focused_text_input,
+    ),
+    (
+        "text::a_cancel_applies_the_held_text_at_once_in_a_focused_text_area",
+        a_cancel_applies_the_held_text_at_once_in_a_focused_text_area,
+    ),
+    (
+        "text::a_transforming_field_transforms_the_committed_text",
+        a_transforming_field_transforms_the_committed_text,
+    ),
+];
+
+fn text_field_cells_are_scrollable() {
+    let driver = driver(App::new().window(Window::new("Fields", || {
+        Column::new()
+            .padding(16.0)
+            .gap(8.0)
+            .child(TextInput::new())
+            .child(SecureInput::new())
+            .child(NumberInput::new(0.0, 10.0))
+            .into()
+    })));
+    for kind in [
+        WidgetKind::TextInput,
+        WidgetKind::SecureInput,
+        WidgetKind::NumberInput,
+    ] {
+        let field = driver.input_view(only(&driver, kind)).expect("field");
+        let field = field.downcast::<NSControl>().expect("a control");
+        let cell = field.cell().expect("field cell");
+        assert!(
+            cell.isScrollable(),
+            "{kind:?} cell must scroll with the caret"
+        );
+        assert!(!cell.wraps(), "{kind:?} cell must not wrap");
+    }
+}
+
+/// The field editor composing for the input `id`, after focusing it.
+fn compose(driver: &mut MacosTestDriver, id: WidgetId, marked: &str) -> Retained<NSTextView> {
+    make_key(driver, WindowId(1));
+    driver.perform(id, NativeAction::Focus);
+    driver.pump(SETTLE);
+    let field = driver.input_view(id).expect("field");
+    let field = field.downcast::<NSControl>().expect("a control");
+    let editor = field.currentEditor().expect("focused field has an editor");
+    let editor = editor.downcast::<NSTextView>().expect("field editor");
+    let marked_text = NSString::from_str(marked);
+    let length = marked.encode_utf16().count();
+    // SAFETY: the field editor implements NSTextInputClient; an NSString
+    // is a valid marked string, and NSNotFound as the replacement location
+    // means "the current selection".
+    unsafe {
+        let _: () = msg_send![
+            &*editor,
+            setMarkedText: &*marked_text,
+            selectedRange: NSRange::new(length, 0),
+            replacementRange: NSRange::new(isize::MAX as usize, 0)
+        ];
+    }
+    driver.pump(SETTLE);
+    assert!(has_marked_text(&editor), "the input method is composing");
+    editor
+}
+
+/// Commit the composition the way an input method does.
+fn commit(driver: &mut MacosTestDriver, editor: &NSTextView, text: &str) {
+    let text = NSString::from_str(text);
+    // SAFETY: as in `compose`.
+    unsafe {
+        let _: () = msg_send![
+            editor,
+            insertText: &*text,
+            replacementRange: NSRange::new(isize::MAX as usize, 0)
+        ];
+    }
+    driver.pump(SETTLE);
+    assert!(!has_marked_text(editor), "the composition ended");
+}
+
+fn has_marked_text(editor: &NSTextView) -> bool {
+    // SAFETY: `hasMarkedText` is an NSTextInputClient getter.
+    unsafe { msg_send![editor, hasMarkedText] }
+}
+
+/// A `Text` that arrives mid-composition must not replace the marked text;
+/// once the user commits, the field keeps what they typed and the core is
+/// told so.
+fn programmatic_text_waits_for_the_composition_to_end() {
+    let mut driver = driver(
+        App::new().window(
+            Window::new("IME", || {
+                let value = signal(String::new());
+                Column::new()
+                    .padding(16.0)
+                    .gap(8.0)
+                    .child(TextInput::new().bind(value))
+                    .child(Text::dynamic(move || format!("Value: {}", value.get())))
+                    .into()
+            })
+            .size(320.0, 120.0),
+        ),
+    );
+    let input = only(&driver, WidgetKind::TextInput);
+    let editor = compose(&mut driver, input, "ni");
+
+    driver.apply(vec![Mutation::SetProp {
+        id: input,
+        prop: Prop::Text("CLOBBER".into()),
+    }]);
+    assert!(
+        has_marked_text(&editor),
+        "the composition survived the write"
+    );
+    assert_eq!(editor.string().to_string(), "ni");
+
+    commit(&mut driver, &editor, "日本");
+    let snapshot = driver.snapshot(input).expect("snapshot");
+    assert_eq!(
+        snapshot.text.as_deref(),
+        Some("日本"),
+        "the user's text wins"
+    );
+    find_text(&driver, "Value: 日本");
+}
+
+/// Cancel the composition the way an input method does when the user
+/// presses Escape: the marked text is removed and nothing is committed.
+fn cancel(driver: &mut MacosTestDriver, editor: &NSTextView) {
+    let empty = NSString::from_str("");
+    // SAFETY: as in `compose`.
+    unsafe {
+        let _: () = msg_send![
+            editor,
+            setMarkedText: &*empty,
+            selectedRange: NSRange::new(0, 0),
+            replacementRange: NSRange::new(isize::MAX as usize, 0)
+        ];
+        let _: () = msg_send![editor, unmarkText];
+    }
+    driver.pump(SETTLE);
+    assert!(!has_marked_text(editor), "the composition ended");
+}
+
+/// The model changes while the user composes (here, a hover handler
+/// stands in for data arriving from a server), so the write is held. The
+/// user then cancels the composition: nothing they typed survives, so the
+/// held write is applied rather than lost, and field and model agree.
+fn a_cancelled_composition_applies_the_held_text() {
+    let mut driver = driver(
+        App::new().window(
+            Window::new("IME", || {
+                let value = signal(String::new());
+                Column::new()
+                    .padding(16.0)
+                    .gap(8.0)
+                    .child(TextInput::new().bind(value))
+                    .child(Text::dynamic(move || format!("Value: {}", value.get())))
+                    .child(
+                        Surface::new()
+                            .on_hover(move |hovered| {
+                                if hovered {
+                                    value.set("from server".into());
+                                }
+                            })
+                            .child(Text::new("Server")),
+                    )
+                    .into()
+            })
+            .size(320.0, 160.0),
+        ),
+    );
+    let input = only(&driver, WidgetKind::TextInput);
+    let surface = only(&driver, WidgetKind::Surface);
+    let editor = compose(&mut driver, input, "ni");
+
+    driver.perform(surface, NativeAction::Hover(true));
+    driver.pump(SETTLE);
+    find_text(&driver, "Value: from server");
+    assert_eq!(editor.string().to_string(), "ni", "the write was held");
+
+    cancel(&mut driver, &editor);
+    let window = make_key(&mut driver, WindowId(1));
+    window.makeFirstResponder(None);
+    driver.pump(SETTLE);
+    let snapshot = driver.snapshot(input).expect("snapshot");
+    assert_eq!(
+        snapshot.text.as_deref(),
+        Some("from server"),
+        "the held write was applied"
+    );
+    find_text(&driver, "Value: from server");
+}
+
+/// Compose `marked` in the text view `editor` (a field editor or a text
+/// area's view), which already has focus.
+fn mark(driver: &mut MacosTestDriver, editor: &NSTextView, marked: &str) {
+    let marked_text = NSString::from_str(marked);
+    let length = marked.encode_utf16().count();
+    // SAFETY: as in `compose`.
+    unsafe {
+        let _: () = msg_send![
+            editor,
+            setMarkedText: &*marked_text,
+            selectedRange: NSRange::new(length, 0),
+            replacementRange: NSRange::new(isize::MAX as usize, 0)
+        ];
+    }
+    driver.pump(SETTLE);
+    assert!(has_marked_text(editor), "the input method is composing");
+}
+
+/// Type `text` at the end of `editor`'s text, as a keystroke would.
+fn type_at_end(driver: &mut MacosTestDriver, editor: &NSTextView, text: &str) {
+    let end = editor.string().length();
+    let text = NSString::from_str(text);
+    // SAFETY: as in `compose`.
+    unsafe {
+        let _: () = msg_send![editor, insertText: &*text, replacementRange: NSRange::new(end, 0)];
+    }
+    driver.pump(SETTLE);
+}
+
+/// A window with a text widget bound to a model, the model shown in a
+/// label, and a hoverable surface whose hover writes "from server" to the
+/// model, standing in for data that arrives while the user composes.
+fn held_write_app(area: bool) -> App {
+    App::new().window(
+        Window::new("IME", move || {
+            let value = signal(String::new());
+            let input: View = if area {
+                TextArea::new().bind(value).into()
+            } else {
+                TextInput::new().bind(value).into()
+            };
+            Column::new()
+                .padding(16.0)
+                .gap(8.0)
+                .child(input)
+                .child(Text::dynamic(move || format!("Value: {}", value.get())))
+                .child(
+                    Surface::new()
+                        .on_hover(move |hovered| {
+                            if hovered {
+                                value.set("from server".into());
+                            }
+                        })
+                        .child(Text::new("Server")),
+                )
+                .into()
+        })
+        .size(320.0, 240.0),
+    )
+}
+
+/// The model changes mid-composition, so the write is held; the user
+/// cancels the composition and keeps typing without leaving the field.
+/// The cancel applies the held write right away, and the next keystroke
+/// edits it: nothing is lost.
+fn cancel_applies_the_held_text_at_once(kind: WidgetKind) {
+    let mut driver = driver(held_write_app(kind == WidgetKind::TextArea));
+    make_key(&mut driver, WindowId(1));
+    let input = only(&driver, kind);
+    let surface = only(&driver, WidgetKind::Surface);
+    driver.perform(input, NativeAction::Focus);
+    driver.pump(SETTLE);
+    let view = driver.input_view(input).expect("input view");
+    let editor = match view.downcast_ref::<NSControl>() {
+        Some(field) => field
+            .currentEditor()
+            .expect("editing")
+            .downcast::<NSTextView>()
+            .expect("field editor"),
+        None => view.downcast::<NSTextView>().expect("a text view"),
+    };
+    mark(&mut driver, &editor, "ni");
+
+    driver.perform(surface, NativeAction::Hover(true));
+    driver.pump(SETTLE);
+    find_text(&driver, "Value: from server");
+    assert_eq!(editor.string().to_string(), "ni", "the write was held");
+
+    cancel(&mut driver, &editor);
+    assert_eq!(
+        editor.string().to_string(),
+        "from server",
+        "{kind:?}: the cancel applied the held write while focused"
+    );
+    find_text(&driver, "Value: from server");
+
+    type_at_end(&mut driver, &editor, "x");
+    find_text(&driver, "Value: from serverx");
+}
+
+fn a_cancel_applies_the_held_text_at_once_in_a_focused_text_input() {
+    cancel_applies_the_held_text_at_once(WidgetKind::TextInput);
+}
+
+fn a_cancel_applies_the_held_text_at_once_in_a_focused_text_area() {
+    cancel_applies_the_held_text_at_once(WidgetKind::TextArea);
+}
+
+/// A controlled field that transforms its value (here, upper-cases it)
+/// answers every edit with a programmatic `Text`. AppKit posts no
+/// `controlTextDidChange:` while text is only marked, so the transform does
+/// not run mid-composition and the marked text stays as typed; the commit
+/// is an ordinary edit, and the transform applies to the committed text.
+/// (A write that does arrive mid-composition is covered by
+/// `programmatic_text_waits_for_the_composition_to_end`.)
+fn a_transforming_field_transforms_the_committed_text() {
+    let mut driver = driver(
+        App::new().window(
+            Window::new("IME", || {
+                let value = signal(String::new());
+                Column::new()
+                    .padding(16.0)
+                    .child(
+                        TextInput::new()
+                            .text(move || value.get().to_uppercase())
+                            .on_input(move |text| value.set(text)),
+                    )
+                    .into()
+            })
+            .size(320.0, 120.0),
+        ),
+    );
+    let input = only(&driver, WidgetKind::TextInput);
+    let editor = compose(&mut driver, input, "ka");
+    assert_eq!(
+        editor.string().to_string(),
+        "ka",
+        "marked text is not upper-cased"
+    );
+
+    commit(&mut driver, &editor, "かa");
+    assert_eq!(
+        driver.snapshot(input).and_then(|s| s.text).as_deref(),
+        Some("かA"),
+        "the transform applies once the composition is committed"
+    );
+}
+
+/// A window with a text widget bound to a model that counts its input
+/// events, the model and the count in labels, a hoverable surface whose
+/// hover writes "SERVER" to the model (data arriving mid-composition), and
+/// another field to move focus to. A second window takes key status away.
+fn composition_app(area: bool) -> App {
+    App::new()
+        .window(
+            Window::new("IME", move || {
+                let value = signal(String::new());
+                let inputs = signal(0);
+                let count = move |_: String| inputs.set(inputs.get() + 1);
+                let input: View = if area {
+                    TextArea::new().bind(value).on_input(count).into()
+                } else {
+                    TextInput::new().bind(value).on_input(count).into()
+                };
+                Column::new()
+                    .padding(16.0)
+                    .gap(8.0)
+                    .child(input)
+                    .child(TextInput::new().text(|| "other".into()))
+                    .child(Text::dynamic(move || format!("Value: {}", value.get())))
+                    .child(Text::dynamic(move || format!("Inputs: {}", inputs.get())))
+                    .child(
+                        Surface::new()
+                            .on_hover(move |hovered| {
+                                if hovered {
+                                    value.set("SERVER".into());
+                                }
+                            })
+                            .child(Text::new("Server")),
+                    )
+                    .into()
+            })
+            .size(320.0, 320.0),
+        )
+        .window(Window::new("Elsewhere", || Text::new("Elsewhere").into()))
+}
+
+/// The editor of a focused text widget: the field editor of a text input,
+/// or the text area's text view.
+fn editor_of(driver: &MacosTestDriver, id: WidgetId) -> Retained<NSTextView> {
+    let view = driver.input_view(id).expect("input view");
+    match view.downcast_ref::<NSControl>() {
+        Some(field) => field
+            .currentEditor()
+            .expect("editing")
+            .downcast::<NSTextView>()
+            .expect("field editor"),
+        None => view.downcast::<NSTextView>().expect("a text view"),
+    }
+}
+
+/// The text a text input or text area holds.
+fn text_of(driver: &MacosTestDriver, id: WidgetId) -> String {
+    let view = driver.input_view(id).expect("input view");
+    match view.downcast_ref::<NSControl>() {
+        Some(field) => field.stringValue().to_string(),
+        None => view
+            .downcast::<NSTextView>()
+            .expect("a text view")
+            .string()
+            .to_string(),
+    }
+}
+
+fn key_down(window: &NSWindow, characters: &str, key_code: u16) -> Retained<NSEvent> {
+    NSEvent::keyEventWithType_location_modifierFlags_timestamp_windowNumber_context_characters_charactersIgnoringModifiers_isARepeat_keyCode(
+        NSEventType::KeyDown,
+        NSPoint::new(0.0, 0.0),
+        NSEventModifierFlags::empty(),
+        0.0,
+        window.windowNumber(),
+        None,
+        &NSString::from_str(characters),
+        &NSString::from_str(characters),
+        false,
+        key_code,
+    )
+    .expect("key event")
+}
+
+/// Click the middle of `view`. The mouse-up is queued before the
+/// mouse-down is sent: a text field tracks the mouse in a loop of its own
+/// until the button goes up.
+fn click(driver: &mut MacosTestDriver, window: &NSWindow, view: &NSView) {
+    let bounds = view.bounds();
+    let at = view.convertPoint_toView(
+        NSPoint::new(bounds.size.width / 2.0, bounds.size.height / 2.0),
+        None,
+    );
+    let event = |kind| {
+        NSEvent::mouseEventWithType_location_modifierFlags_timestamp_windowNumber_context_eventNumber_clickCount_pressure(
+            kind,
+            at,
+            NSEventModifierFlags::empty(),
+            0.0,
+            window.windowNumber(),
+            None,
+            0,
+            1,
+            1.0,
+        )
+        .expect("mouse event")
+    };
+    let mtm = MainThreadMarker::new().expect("main thread");
+    NSApplication::sharedApplication(mtm)
+        .postEvent_atStart(&event(NSEventType::LeftMouseUp), false);
+    window.sendEvent(&event(NSEventType::LeftMouseDown));
+    driver.pump(SETTLE);
+}
+
+#[derive(Clone, Copy, Debug)]
+enum Interruption {
+    Tab,
+    Return,
+    ClickElsewhere,
+    Deactivate,
+}
+
+/// The user composes `ni`; data arrives (the write is held); then the
+/// composition is interrupted. AppKit commits a composition that loses
+/// focus (its `unmarkText` empties the marked text and inserts it again,
+/// nested inside the one call), so the user's `ni` wins, whole: never the
+/// held write with `ni` appended. The model follows the widget, and the
+/// commit is one input event. A composition that keeps focus (the window
+/// merely deactivated) stays in progress until it is committed.
+fn interrupt_a_composition(kind: WidgetKind, how: Interruption) {
+    let mut driver = driver(composition_app(kind == WidgetKind::TextArea));
+    let window = make_key(&mut driver, WindowId(1));
+    let input = only_input(&driver, kind);
+    let surface = only(&driver, WidgetKind::Surface);
+    driver.perform(input, NativeAction::Focus);
+    driver.pump(SETTLE);
+    let editor = editor_of(&driver, input);
+    mark(&mut driver, &editor, "ni");
+    // Marked text is not an edit yet.
+    find_text(&driver, "Inputs: 0");
+    driver.perform(surface, NativeAction::Hover(true));
+    driver.pump(SETTLE);
+    find_text(&driver, "Value: SERVER");
+
+    match how {
+        Interruption::Tab => {
+            window.sendEvent(&key_down(&window, "\t", 48));
+        }
+        Interruption::Return => {
+            window.sendEvent(&key_down(&window, "\r", 36));
+        }
+        Interruption::ClickElsewhere => {
+            let other = driver
+                .input_view(find_text(&driver, "other"))
+                .expect("the other field");
+            click(&mut driver, &window, &other);
+        }
+        Interruption::Deactivate => {
+            make_key(&mut driver, WindowId(2));
+        }
+    }
+    driver.pump(SETTLE);
+    if has_marked_text(&editor) {
+        // Still composing: the user commits it as typed.
+        // SAFETY: as in `compose`.
+        unsafe {
+            let _: () = msg_send![&*editor, unmarkText];
+        }
+        driver.pump(SETTLE);
+    }
+    assert_eq!(
+        text_of(&driver, input),
+        "ni",
+        "{kind:?}, {how:?}: the user's composition won, whole"
+    );
+    find_text(&driver, "Value: ni");
+    find_text(&driver, "Inputs: 1");
+}
+
+/// The only text widget of `kind` that is not the "other" field.
+fn only_input(driver: &MacosTestDriver, kind: WidgetKind) -> WidgetId {
+    let ids: Vec<WidgetId> = driver
+        .widget_ids()
+        .into_iter()
+        .filter(|&id| {
+            driver
+                .snapshot(id)
+                .is_some_and(|s| s.kind == kind && s.text.as_deref() != Some("other"))
+        })
+        .collect();
+    assert_eq!(ids.len(), 1, "expected exactly one {kind:?} under test");
+    ids[0]
+}
+
+fn tab_during_a_composition_commits_it() {
+    interrupt_a_composition(WidgetKind::TextInput, Interruption::Tab);
+}
+
+fn return_during_a_composition_commits_it() {
+    interrupt_a_composition(WidgetKind::TextInput, Interruption::Return);
+}
+
+fn clicking_another_field_during_a_composition_commits_it() {
+    interrupt_a_composition(WidgetKind::TextInput, Interruption::ClickElsewhere);
+}
+
+fn clicking_another_field_during_a_composition_in_a_text_area_commits_it() {
+    interrupt_a_composition(WidgetKind::TextArea, Interruption::ClickElsewhere);
+}
+
+fn deactivating_the_window_during_a_composition_keeps_it_whole() {
+    interrupt_a_composition(WidgetKind::TextInput, Interruption::Deactivate);
+}
+
+fn deactivating_the_window_during_a_composition_in_a_text_area_keeps_it_whole() {
+    interrupt_a_composition(WidgetKind::TextArea, Interruption::Deactivate);
+}
+
+/// Each user edit is one input event: committing `日` over the marked `ni`
+/// (over a held write or not), then typing `x`. Marked text is not an
+/// edit until it is committed.
+fn one_input_event_per_commit(kind: WidgetKind, held: bool) {
+    let mut driver = driver(composition_app(kind == WidgetKind::TextArea));
+    make_key(&mut driver, WindowId(1));
+    let input = only_input(&driver, kind);
+    let surface = only(&driver, WidgetKind::Surface);
+    driver.perform(input, NativeAction::Focus);
+    driver.pump(SETTLE);
+    let editor = editor_of(&driver, input);
+    mark(&mut driver, &editor, "ni");
+    // Marked text is not an edit yet.
+    find_text(&driver, "Inputs: 0");
+    if held {
+        driver.perform(surface, NativeAction::Hover(true));
+        driver.pump(SETTLE);
+        find_text(&driver, "Value: SERVER");
+    }
+    commit(&mut driver, &editor, "日");
+    find_text(&driver, "Value: 日");
+    find_text(&driver, "Inputs: 1");
+    type_at_end(&mut driver, &editor, "x");
+    find_text(&driver, "Value: 日x");
+    find_text(&driver, "Inputs: 2");
+}
+
+fn one_commit_is_one_input_event_in_a_text_input() {
+    one_input_event_per_commit(WidgetKind::TextInput, false);
+}
+
+fn one_commit_is_one_input_event_in_a_text_area() {
+    one_input_event_per_commit(WidgetKind::TextArea, false);
+}
+
+fn one_commit_over_a_held_write_is_one_input_event_in_a_text_input() {
+    one_input_event_per_commit(WidgetKind::TextInput, true);
+}
+
+fn one_commit_over_a_held_write_is_one_input_event_in_a_text_area() {
+    one_input_event_per_commit(WidgetKind::TextArea, true);
+}
+
+/// Where a test injects a model write inside a commit.
+#[derive(Clone, Copy, Debug)]
+enum Inject {
+    /// Right after the `setMarkedText:` that `unmarkText` makes to empty
+    /// the marked text, before it inserts that text again.
+    AfterNestedSetMarkedText,
+    /// From an `NSTextDidChangeNotification` observer on the editor.
+    TextDidChange,
+}
+
+/// A hook run after a text view's `setMarkedText:`.
+type Hook = Box<dyn Fn(&NSTextView)>;
+
+thread_local! {
+    /// Run after each `setMarkedText:` on an `AluminiumTextView` while
+    /// [`after_set_marked_text`] is installed.
+    static AFTER_SET_MARKED: RefCell<Option<Hook>> = const { RefCell::new(None) };
+    static ORIGINAL_SET_MARKED: Cell<Option<Imp>> = const { Cell::new(None) };
+}
+
+type SetMarkedText = unsafe extern "C-unwind" fn(&NSTextView, Sel, &AnyObject, NSRange, NSRange);
+
+unsafe extern "C-unwind" fn set_marked_text_then_hook(
+    this: &NSTextView,
+    cmd: Sel,
+    string: &AnyObject,
+    selected: NSRange,
+    replacement: NSRange,
+) {
+    let original = ORIGINAL_SET_MARKED.get().expect("installed");
+    // SAFETY: `original` is the method's own implementation, which has
+    // this signature.
+    unsafe {
+        let original: SetMarkedText = std::mem::transmute(original);
+        original(this, cmd, string, selected, replacement);
+    }
+    AFTER_SET_MARKED.with(|hook| {
+        if let Some(hook) = hook.borrow().as_ref() {
+            hook(this);
+        }
+    });
+}
+
+/// Run `hook` after every `setMarkedText:selectedRange:replacementRange:`
+/// on the backend's text views (its own override included) until the
+/// returned guard drops.
+fn after_set_marked_text(hook: impl Fn(&NSTextView) + 'static) -> impl Drop {
+    struct Restore(&'static objc2::runtime::Method);
+    impl Drop for Restore {
+        fn drop(&mut self) {
+            AFTER_SET_MARKED.with(|hook| hook.borrow_mut().take());
+            if let Some(original) = ORIGINAL_SET_MARKED.take() {
+                // SAFETY: restores the implementation replaced below.
+                unsafe { self.0.set_implementation(original) };
+            }
+        }
+    }
+    let class = AnyClass::get(c"AluminiumTextView").expect("the backend's text view class");
+    let method = class
+        .instance_method(sel!(setMarkedText:selectedRange:replacementRange:))
+        .expect("the override");
+    AFTER_SET_MARKED.with(|slot| *slot.borrow_mut() = Some(Box::new(hook)));
+    // SAFETY: the replacement has the method's signature and calls the
+    // original implementation first.
+    let original = unsafe {
+        method.set_implementation(std::mem::transmute::<SetMarkedText, Imp>(
+            set_marked_text_then_hook,
+        ))
+    };
+    ORIGINAL_SET_MARKED.set(Some(original));
+    Restore(method)
+}
+
+/// The user composes `ni` at the caret in `ab|cd` and commits it, and the
+/// model is written synchronously from inside the commit (`inject`),
+/// through the app, as a hover does. `unmarkText` empties the marked text
+/// with a nested `setMarkedText:` and then inserts it again; a write
+/// landing in between, or from an observer of the edit, would splice into
+/// it (`SEniRVER`, `SERVERni`, or the commit lost). It waits for the
+/// commit instead, which wins: `abnicd`, in the widget and the model.
+fn write_inside_a_commit(kind: WidgetKind, inject: Inject) {
+    let mut driver = driver(composition_app(kind == WidgetKind::TextArea));
+    let window = make_key(&mut driver, WindowId(1));
+    let input = only_input(&driver, kind);
+    let surface = driver
+        .view(only(&driver, WidgetKind::Surface))
+        .expect("surface view");
+    driver.perform(input, NativeAction::Focus);
+    driver.pump(SETTLE);
+    let editor = editor_of(&driver, input);
+    type_at_end(&mut driver, &editor, "abcd");
+    find_text(&driver, "Value: abcd");
+    editor.setSelectedRange(NSRange::new(2, 0));
+    mark(&mut driver, &editor, "ni");
+
+    let injected = Rc::new(Cell::new(false));
+    let event = key_down(&window, "a", 0);
+    let write = {
+        let injected = injected.clone();
+        move || {
+            if !injected.replace(true) {
+                // SAFETY: a surface view handles `mouseEntered:`; the
+                // event is not read.
+                let _: () = unsafe { msg_send![&*surface, mouseEntered: &*event] };
+            }
+        }
+    };
+    let center = NSNotificationCenter::defaultCenter();
+    let mut token = None;
+    let mut hook = None;
+    match inject {
+        Inject::AfterNestedSetMarkedText => {
+            hook = Some(after_set_marked_text(move |view| {
+                if !has_marked_text(view) {
+                    write();
+                }
+            }));
+        }
+        Inject::TextDidChange => {
+            let block = RcBlock::new(move |_: NonNull<NSNotification>| write());
+            // SAFETY: the block takes the notification, as the method
+            // requires; the observer is removed below.
+            token = Some(unsafe {
+                center.addObserverForName_object_queue_usingBlock(
+                    Some(&NSString::from_str("NSTextDidChangeNotification")),
+                    Some(&editor),
+                    None,
+                    &block,
+                )
+            });
+        }
+    }
+    // SAFETY: as in `compose`.
+    unsafe {
+        let _: () = msg_send![&*editor, unmarkText];
+    }
+    if let Some(token) = token {
+        // SAFETY: `token` is the observer `addObserverForName…` returned.
+        unsafe { center.removeObserver(ProtocolObject::as_ref(&*token)) };
+    }
+    drop(hook);
+    driver.pump(SETTLE);
+    assert!(injected.get(), "{inject:?}: the write was injected");
+    assert_eq!(
+        text_of(&driver, input),
+        "abnicd",
+        "{kind:?}, {inject:?}: the write did not splice into the commit"
+    );
+    find_text(&driver, "Value: abnicd");
+}
+
+fn a_write_inside_a_commit_waits_for_it_in_a_text_input() {
+    write_inside_a_commit(WidgetKind::TextInput, Inject::AfterNestedSetMarkedText);
+}
+
+fn a_write_inside_a_commit_waits_for_it_in_a_text_area() {
+    write_inside_a_commit(WidgetKind::TextArea, Inject::AfterNestedSetMarkedText);
+}
+
+fn a_write_from_a_text_change_observer_waits_for_the_commit_in_a_text_input() {
+    write_inside_a_commit(WidgetKind::TextInput, Inject::TextDidChange);
+}
+
+fn a_write_from_a_text_change_observer_waits_for_the_commit_in_a_text_area() {
+    write_inside_a_commit(WidgetKind::TextArea, Inject::TextDidChange);
+}

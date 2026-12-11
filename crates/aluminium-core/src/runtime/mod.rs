@@ -18,6 +18,7 @@
 
 use crate::app::App;
 use crate::layout::{self, MeasureCtx};
+use crate::metrics::{DefaultMetrics, PlatformMetrics};
 use crate::protocol::{
     Appearance, Capabilities, HeuristicMeasurer, Mutation, NativeParent, Prop, Rect, Size,
     TextMeasurer, WidgetId, WindowId,
@@ -102,6 +103,7 @@ struct CoreInner {
     pending_creates: HashMap<WidgetId, usize>,
     layout_dirty: bool,
     measurer: Rc<dyn TextMeasurer>,
+    metrics: Rc<dyn PlatformMetrics>,
     next_widget: u64,
     next_timer: u64,
     timers: HashMap<u64, Rc<RefCell<dyn FnMut()>>>,
@@ -206,6 +208,7 @@ impl UiCore {
                 pending_creates: HashMap::new(),
                 layout_dirty: false,
                 measurer: Rc::new(HeuristicMeasurer),
+                metrics: Rc::new(DefaultMetrics),
                 next_widget: 1,
                 next_timer: 1,
                 timers: HashMap::new(),
@@ -232,6 +235,13 @@ impl UiCore {
     /// Install the backend's text measurer. Call before [`UiCore::init`].
     pub fn set_measurer(&self, measurer: impl TextMeasurer + 'static) {
         self.inner.borrow_mut().measurer = Rc::new(measurer);
+    }
+
+    /// Install the backend's platform metrics (control sizes, body font,
+    /// system colours). Call before [`UiCore::init`]. Until a backend calls
+    /// this, layout uses [`DefaultMetrics`].
+    pub fn set_metrics(&self, metrics: impl PlatformMetrics + 'static) {
+        self.inner.borrow_mut().metrics = Rc::new(metrics);
     }
 
     /// Declare what the backend supports. Call before [`UiCore::init`].
@@ -266,9 +276,11 @@ impl UiCore {
                     movable_by_background: spec.movable_by_background,
                     appearance: spec.appearance,
                 });
+                let root_taffy_style =
+                    layout::to_taffy(ElementKind::Column, &root_style, &*inner.metrics);
                 let taffy_root = inner
                     .taffy
-                    .new_leaf(layout::to_taffy(ElementKind::Column, &root_style))
+                    .new_leaf(root_taffy_style)
                     .expect("taffy new_leaf");
                 inner.nodes.insert(LNode {
                     parent: None,
@@ -317,6 +329,7 @@ impl UiCore {
                 CURRENT_WINDOW.with(|w| *w.borrow_mut() = Some(size_signal));
                 CURRENT_APPEARANCE.with(|w| *w.borrow_mut() = Some(appearance_signal));
                 CURRENT_CORE.with(|w| *w.borrow_mut() = Some(Rc::downgrade(&self.inner)));
+                crate::theme::provide_app_theme(&self.app);
                 let view = builder();
                 mount_view(&rc, view, root_key);
                 CURRENT_WINDOW.with(|w| *w.borrow_mut() = None);
@@ -358,6 +371,15 @@ impl UiCore {
         }
         out
     }
+}
+
+/// The platform metrics of the core that is building a window or handling
+/// an event on this thread, if any. `None` while that core is mutably
+/// borrowed, which callers treat like "no core".
+pub(crate) fn current_metrics() -> Option<Rc<dyn PlatformMetrics>> {
+    let core = CURRENT_CORE.with(|slot| slot.borrow().clone())?.upgrade()?;
+    let metrics = core.try_borrow().ok()?.metrics.clone();
+    Some(metrics)
 }
 
 /// Environment variable that turns on the smoke hook: after `init`, the core

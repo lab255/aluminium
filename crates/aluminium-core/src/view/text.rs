@@ -1,8 +1,9 @@
 //! Text labels.
 
 use super::{Element, ElementBuilder, ElementKind, View, ViewNode};
-use crate::protocol::{FontFamily, Prop, Rgba, TextAlign};
+use crate::protocol::{FontFamily, Prop, TextAlign};
 use crate::style::{Align, Dim, Edges, Style};
+use crate::theme::{self, Color};
 
 // ---------------------------------------------------------------------------
 // Leaf widgets
@@ -26,11 +27,16 @@ impl Text {
         Self { el }
     }
 
+    /// Font size in logical points. Like every text setter, the last call
+    /// wins: it overrides an earlier `font_size`, `dynamic_font_size` or
+    /// `text_style`, and is overridden by a later one.
     pub fn font_size(mut self, size: f32) -> Self {
         self.el.style.font_size = Some(size);
         self.el.push_static_prop(Prop::FontSize(size));
         self
     }
+    /// Bold weight. Overrides an earlier `dynamic_bold` or `text_style`
+    /// weight; a later one overrides it.
     pub fn bold(mut self) -> Self {
         self.el.style.bold = true;
         self.el.push_static_prop(Prop::Bold(true));
@@ -46,25 +52,36 @@ impl Text {
         self.el.min_lines = lines;
         self
     }
-    pub fn color(mut self, color: Rgba) -> Self {
-        self.el.style.text_color = Some(color);
-        self.el
-            .push_static_prop(Prop::TextColor(Some(color.into())));
+    /// Text colour: an `Rgba`, a `SystemColor`, a theme `ColorToken` or an
+    /// adaptive pair. Tokens and adaptive colours follow the theme and the
+    /// window's appearance. The last `color` or `dynamic_color` call wins.
+    pub fn color(mut self, color: impl Into<Color>) -> Self {
+        let color = color.into();
+        self.el.style.text_color = match color {
+            Color::Rgba(rgba) => Some(rgba),
+            _ => None,
+        };
+        theme::push_color_prop(&mut self.el, color, |c| Prop::TextColor(Some(c)));
         self
     }
-    pub fn dynamic_color(mut self, f: impl Fn() -> Rgba + 'static) -> Self {
-        self.el
-            .push_dynamic(Prop::TextColor, move || Some(f().into()));
+    /// Text colour computed reactively; any colour `color` accepts. The last
+    /// `color` or `dynamic_color` call wins.
+    pub fn dynamic_color<C: Into<Color>>(mut self, f: impl Fn() -> C + 'static) -> Self {
+        theme::push_dynamic_color_prop(&mut self.el, f, |c| Prop::TextColor(Some(c)));
         self
     }
+    /// Font size computed reactively. The last font-size setter wins.
     pub fn dynamic_font_size(mut self, f: impl Fn() -> f32 + 'static) -> Self {
         self.el.push_dynamic(Prop::FontSize, f);
         self
     }
+    /// Weight computed reactively. The last weight setter wins.
     pub fn dynamic_bold(mut self, f: impl Fn() -> bool + 'static) -> Self {
         self.el.push_dynamic(Prop::Bold, f);
         self
     }
+    /// Font family. Overrides an earlier `text_style` family; a later one
+    /// overrides it.
     pub fn font_family(mut self, v: FontFamily) -> Self {
         self.el.style.font_family = v;
         self.el.push_static_prop(Prop::FontFamily(v));
