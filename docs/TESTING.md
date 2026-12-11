@@ -302,10 +302,25 @@ Each `a11y` step compares the accessibility trees (below).
 |---|---|
 | `missing-hook <hook>` | the driver lacks a hook (table below) |
 | `missing-readback <field>` | the driver cannot read a `Field` back |
-| `mismatch <field>,...` | after the step, the platform differs from the reference in these fields |
+| `mismatch <subject>.<field>,...` | after the step, the platform differs from the reference in these fields of these subjects: `#<widget id>` or `window<id>`, as the message prints them (`#4.text`, `window1.size`), so the same field differing on another widget is another failure |
 | `expectation` | an `expect…` step does not hold |
 | `a11y-mismatch` | the accessibility trees differ |
 | `refused` | the driver has the hook but refused to act |
+
+A step's differences take precedence over its own error: when a step both
+leaves the trees different and fails (a missing hook, say), the failure is
+the `mismatch`, so a listed missing hook cannot hide a broken layout at the
+same step. An input step goes to the driver first; if the driver cannot
+deliver it, the shadow does not get it either, so the comparison is not
+thrown off by the undelivered input itself.
+
+Every native driver starts in the Light appearance
+(`simulate_system_appearance(Some(Light))` where the driver has it, and on
+macOS `NSApp.appearance = Aqua` as well), as the headless shadow does, so
+the results do not depend on the desktop's appearance.
+`ALUMINIUM_CONFORMANCE_HOST_APPEARANCE=light|dark` runs every child as if
+the desktop had that appearance (on macOS through the process's argument
+domain), to check that.
 
 Only that failure matches the entry. Failing at another step, with another
 kind, or by a process failure (a crash, a panic, a hang, a driver that
@@ -317,11 +332,17 @@ backend's PR deletes its own entries as it implements the features.
 every OS. In headless mode (the `check` job) the lists do not apply: the
 reference must pass every scenario.
 
-The harness checks itself before every run: a self-test scenario whose
+Each child runs in its own process group (a job object on Windows), which
+is killed when the child ends or times out, and its output is read with a
+deadline, so a process it leaves behind cannot stall the run.
+
+The harness checks itself before every run: self-test scenarios whose
 child fails on purpose in each way (the listed failure, a pass, a crash,
-an earlier step, another cause at the listed step, a panic, a hang) must be
-judged an expected failure only in the listed case
-(`cargo test -p aluminium-testkit --test conformance -- --self-test`).
+an earlier step, another cause at the listed step, a panic, a hang, a
+broken layout at the step of a listed missing hook, the listed field
+differing on another widget, a helper process that outlives the child)
+must be judged an expected failure only in the listed cases, each within
+4.5 s (`cargo test -p aluminium-testkit --test conformance -- --self-test`).
 
 **The examples.** Every example's scenario (`aluminium_testkit::examples`)
 runs natively too. The examples' `interval`s are frozen during the replay
@@ -468,12 +489,12 @@ with 250 ms of slack on each side).
 
 | Job | Runs on | Blocking | What it does |
 |---|---|---|---|
-| `check (os)` | macOS, Ubuntu, Windows | yes | fmt, clippy (`-D warnings`), rustdoc (`-D warnings`), build, `cargo test --workspace` (test kit included; the conformance scenarios on the headless loopback driver), headless smoke of every Rust and TypeScript example; on Linux also the self-tests of the smoke runner and of the rustdoc exception script; on macOS also check, clippy and rustdoc for the iOS backend |
-| `native (os)` | macOS, Windows (the runner's desktop session), Ubuntu (Xvfb, D-Bus session with AT-SPI) | yes | on the binaries `check` built: every Rust example on the native backend, quit by `ALUMINIUM_SMOKE_MS` and required to stay up that long; then every conformance scenario and example scenario on the native backend against `tests/conformance/expected-fail/<platform>.txt` (`ALUMINIUM_CONFORMANCE=native`). Skipped on a draft pull request unless it has the `native` label or changes a backend crate, the test kit, `tests/conformance/` or `.github/` |
+| `check (os)` | macOS, Ubuntu, Windows | yes | fmt, clippy (`-D warnings`), rustdoc (`-D warnings`), build, `cargo test --workspace` (test kit included; the conformance scenarios on the headless loopback driver), headless smoke of every Rust and TypeScript example; on Linux also the self-tests of the smoke runner, of the rustdoc exception script and of `ci-ok.sh` and `native-decision.sh` (`.github/scripts/test-ci-ok.sh`); on macOS also check, clippy and rustdoc for the iOS backend |
+| `native (os)` | macOS, Windows (the runner's desktop session), Ubuntu (Xvfb, D-Bus session with AT-SPI) | yes | on the binaries `check` built: every Rust example on the native backend, quit by `ALUMINIUM_SMOKE_MS` and required to stay up that long; then every conformance scenario and example scenario on the native backend against `tests/conformance/expected-fail/<platform>.txt` (`ALUMINIUM_CONFORMANCE=native`). Skipped on a draft pull request unless it has the `native` label or changes a backend crate, the test kit, `tests/conformance/` or `.github/` (`.github/scripts/native-decision.sh`, on the pull request's state read from the API when `check` runs; after labelling a draft, re-run its CI) |
 | `msrv` | Ubuntu | yes | `cargo check` at the `rust-version` in `Cargo.toml`, for the workspace and for the Win32 and AppKit backends on their targets |
 | `cargo deny` | Ubuntu | yes | advisories, licenses, bans and sources per `deny.toml`; known advisories are ignored there one by one, each with a reason and an owner |
 | `typescript (…)` | Ubuntu | yes | `npm ci`, `npm run typecheck` and `npm test` in `packages/aluminium-ts`, then the reactive tests under Bun; every step is skipped while `packages/aluminium-ts/package.json` does not exist |
-| `ci-ok` | Ubuntu | — | passes only if every blocking job passed; the single check to require in branch protection |
+| `ci-ok` | Ubuntu | — | always runs (`if: always()`, no label or event filter); passes only if every blocking job succeeded, except that `native` may be skipped when `check` succeeded and decided it should not run (`.github/scripts/ci-ok.sh`); the single check to require in branch protection |
 
 Exceptions in blocking checks, and what removes each:
 
@@ -501,10 +522,11 @@ rather than skips if it cannot start Xvfb.
 **Speed and caching.** Each OS does all of its Rust work in one job, with
 one checkout, toolchain install and cache restore. The smoke jobs download
 that job's binaries instead of compiling again. `Swatinem/rust-cache` keys
-the cache per job, OS and `Cargo.lock`, and saves only on a miss. A pull
-request that does not change dependencies restores main's cache and writes
-nothing, so many parallel PRs do not evict each other's caches. Pull
-request runs cancel superseded runs of the same branch.
+the cache per job, OS and `Cargo.lock`, and only `main` saves it; a pull
+request restores main's cache (or the nearest by prefix) and writes
+nothing, so parallel PRs do not evict main's caches. The npm cache works
+the same way (`actions/cache/restore` everywhere, `actions/cache/save` on
+`main` only). Pull request runs cancel superseded runs of the same branch.
 
 **TypeScript (WS-8).** The `typescript` job runs the commands WS-8 Phase A
 specified: `npm ci --prefix packages/aluminium-ts`,

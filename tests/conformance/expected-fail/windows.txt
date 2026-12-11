@@ -2,21 +2,24 @@
 #   <scenario>: step <n> <kind> — <reason>
 # <n> is the failing step's index (from 0, as failure messages print it)
 # and <kind> the failure: missing-hook <hook>, missing-readback <field>,
-# mismatch <field>[,<field>...], expectation, a11y-mismatch or refused.
+# mismatch <subject>.<field>[,...] (the subject #<widget id> or
+# window<id>), expectation, a11y-mismatch or refused.
 # Only that exact failure is accepted; anything else, a pass, or a process
 # failure (crash, panic, hang) fails CI. See tests/conformance/README.md.
 # Remove an entry in the PR that makes the scenario pass.
 #
 # Not yet confirmed on CI: these come from the last Windows run (CI run
 # 48759825858) and the new scenarios' first steps, since CI was unavailable
-# when this list was written. surface-pointer and the example replays have
-# not run natively on Win32 yet and are not listed.
+# when this list was written. surface-pointer is listed from the driver's
+# code (Win32TestDriver::perform has no arm for Hover); the example replays
+# have not run natively on Win32 yet and are not listed.
 
-images: step 0 mismatch frame — the Win32 backend lays out images at 0x0 (WS-5 Phase B)
+images: step 0 mismatch #1.frame,#2.frame — the Win32 backend lays out images at 0x0 (WS-5 Phase B)
 progress: step 0 missing-readback indeterminate — Win32TestDriver cannot read Indeterminate back (WS-5 Phase B)
+surface-pointer: step 0 mismatch #5.text — Win32TestDriver cannot hover (no arm for NativeAction::Hover), so the card never reports it (WS-5 Phase B)
 accessibility-props: step 0 missing-hook a11y_tree — Win32TestDriver has no UIA dump yet (WS-5 Phase B)
-hidden: step 1 mismatch hidden — the Win32 backend ignores Prop::Hidden (WS-5 Phase B)
-focus: step 0 mismatch text — the Win32 backend reports no FocusChanged for Mutation::Focus (WS-5 Phase B)
+hidden: step 1 mismatch #2.hidden,#3.hidden,#4.hidden — the Win32 backend ignores Prop::Hidden (WS-5 Phase B)
+focus: step 0 mismatch #4.text — the Win32 backend reports no FocusChanged for Mutation::Focus (WS-5 Phase B)
 key-down: step 2 missing-hook key_press — Win32TestDriver has no key_press(window, Key, Modifiers) yet (WS-5 Phase B)
 tab-order-after-reorder: step 1 missing-hook a11y_tree — Win32TestDriver has no UIA dump yet (WS-5 Phase B)
 insert-before: step 2 missing-hook a11y_tree — Win32TestDriver has no UIA dump yet (WS-5 Phase B)
@@ -32,7 +35,7 @@ ime-tab: step 1 missing-hook compose_text — Win32TestDriver has no composition
 ime-cancel: step 1 missing-hook compose_text — Win32TestDriver has no composition hooks yet (WS-5 Phase B)
 scale: step 0 missing-hook simulate_scale — Win32TestDriver has no simulate_scale yet (WS-5 Phase B)
 system-appearance: step 1 missing-hook simulate_system_appearance — Win32TestDriver has no simulate_system_appearance yet (WS-5 Phase B)
-window-appearance-override: step 0 mismatch text — the Win32 backend reports no WindowAppearanceChanged for a per-window override (WS-5 Phase B)
+window-appearance-override: step 0 mismatch #1.text — the Win32 backend reports no WindowAppearanceChanged for a per-window override (WS-5 Phase B)
 file-dialog-cancel: step 0 missing-hook respond_to_next_file_dialog — the Win32 dialog is modal, so the response must be armed before the click (WS-5 Phase B)
 file-dialog-choose: step 0 missing-hook respond_to_next_file_dialog — the Win32 dialog is modal, so the response must be armed before the click (WS-5 Phase B)
 gallery-accessibility: step 0 missing-hook a11y_tree — Win32TestDriver has no UIA dump yet (WS-5 Phase B acceptance: the gallery's UIA tree equals headless)

@@ -6,7 +6,8 @@ use crate::scenario::WindowAction;
 use aluminium_core::inspect::{BackendTestDriver, NativeAction, WidgetSnapshot};
 use aluminium_core::{App, HeuristicMeasurer, WidgetId, WindowId};
 use aluminium_macos::MacosTestDriver;
-use objc2_foundation::NSSize;
+use objc2_app_kit::{NSAppearance, NSAppearanceNameAqua, NSApplication};
+use objc2_foundation::{MainThreadMarker, NSSize};
 use std::time::Duration;
 
 impl DriverHooks for MacosTestDriver {}
@@ -18,9 +19,20 @@ pub struct NativeDriver {
 
 /// Start `app` on AppKit with the headless text measurer. Must run on the
 /// process main thread.
+///
+/// Both sides of a comparison start Light, whatever the desktop uses: the
+/// application's appearance is set to Aqua before the backend starts (the
+/// backend reads each view's effective appearance, which inherits it), and
+/// the driver's `simulate_system_appearance` hook, where it has one, is
+/// told Light. The headless shadow starts Light.
 pub fn launch(app: App) -> Result<NativeDriver, String> {
+    let mtm = MainThreadMarker::new().ok_or("AppKit must run on the main thread")?;
+    // SAFETY: a constant of AppKit's.
+    let aqua = NSAppearance::appearanceNamed(unsafe { NSAppearanceNameAqua });
+    NSApplication::sharedApplication(mtm).setAppearance(aqua.as_deref());
     let mut driver =
         MacosTestDriver::with_measurer(app, HeuristicMeasurer).map_err(|e| e.to_string())?;
+    super::start_light!(driver);
     driver.pump(super::STARTUP);
     Ok(NativeDriver { driver })
 }

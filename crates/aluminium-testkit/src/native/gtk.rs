@@ -21,35 +21,34 @@ pub struct NativeDriver {
     /// `respond_to_next_file_dialog(None)` (see
     /// [`NativeDriver::emulate_file_dialog_response`]).
     armed_cancels: usize,
+    /// Whether file panel responses are emulated (the driver has no
+    /// `respond_to_next_file_dialog`).
+    emulating: bool,
 }
 
 /// Start `app` on GTK with the headless text measurer. Needs a display.
 pub fn launch(app: App) -> Result<NativeDriver, String> {
     let mut driver =
         GtkTestDriver::with_measurer(app, HeuristicMeasurer).map_err(|e| e.to_string())?;
+    super::start_light!(driver);
     driver.pump(super::STARTUP);
     Ok(NativeDriver {
         driver,
         armed_cancels: 0,
+        emulating: false,
     })
 }
 
 impl BackendTestDriver for NativeDriver {
     fn pump(&mut self, max: Duration) {
         self.driver.pump(max);
+        self.cancel_opened_panels();
     }
     fn snapshot(&self, id: WidgetId) -> Option<WidgetSnapshot> {
         self.driver.snapshot(id)
     }
     fn perform(&mut self, id: WidgetId, action: NativeAction) {
         self.driver.perform(id, action);
-        if self.armed_cancels > 0 {
-            // GTK's file panel is not modal to the test: let it open, then
-            // press its Cancel.
-            self.armed_cancels -= 1;
-            self.driver.pump(Duration::from_millis(100));
-            self.driver.cancel_file_dialogs();
-        }
     }
 }
 
@@ -67,10 +66,29 @@ impl NativeDriver {
         let real = self.driver.respond_to_next_file_dialog(None).into_hook();
         match real {
             Err(e) if missing_hook_name(&e).is_some() => {
+                self.emulating = true;
                 self.armed_cancels += 1;
                 Some(Ok(()))
             }
             other => Some(other),
+        }
+    }
+
+    /// While emulating: press Cancel on each panel that has opened, using
+    /// up one armed response per panel. GTK's panel is not modal to the
+    /// test, so it is answered once it is open, never by an action that
+    /// opened none. A panel opened with nothing armed is cancelled too, as
+    /// the hook's contract says.
+    fn cancel_opened_panels(&mut self) {
+        if !self.emulating {
+            return;
+        }
+        let open = self.driver.open_file_dialogs();
+        if open > 0 {
+            self.armed_cancels = self.armed_cancels.saturating_sub(open);
+            self.driver.cancel_file_dialogs();
+            // The completions arrive on the next pump.
+            self.driver.pump(Duration::from_millis(50));
         }
     }
 

@@ -14,6 +14,25 @@
 
 pub mod hooks;
 
+/// Tell a freshly started driver the system appearance is Light, through
+/// its `simulate_system_appearance` hook if it has one, so a dark desktop
+/// does not make it disagree with the headless shadow (which starts
+/// Light). Without the hook nothing happens; AppKit is also forced Light
+/// in its `launch`. A macro so that the driver's inherent method is found.
+#[cfg(any(target_os = "macos", target_os = "windows", target_os = "linux"))]
+macro_rules! start_light {
+    ($driver:ident) => {{
+        #[allow(unused_imports)]
+        use $crate::native::hooks::DriverHooks as _;
+        use $crate::native::hooks::HookOutput as _;
+        let _: Result<(), String> = $driver
+            .simulate_system_appearance(Some(aluminium_core::Appearance::Light))
+            .into_hook();
+    }};
+}
+#[cfg(any(target_os = "macos", target_os = "windows", target_os = "linux"))]
+pub(crate) use start_light;
+
 #[cfg(target_os = "linux")]
 mod gtk;
 #[cfg(target_os = "macos")]

@@ -39,6 +39,7 @@ pub struct NativeDriver {
 pub fn launch(app: App) -> Result<NativeDriver, String> {
     let mut driver =
         Win32TestDriver::with_measurer(app, HeuristicMeasurer).map_err(|e| e.to_string())?;
+    super::start_light!(driver);
     driver.pump(super::STARTUP);
     let native = NativeDriver {
         driver,

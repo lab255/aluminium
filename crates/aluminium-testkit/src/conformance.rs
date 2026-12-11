@@ -98,7 +98,7 @@ pub fn expected_failures(platform: &str) -> Result<ExpectedFailures, String> {
 /// where `<n>` is the failing step's index (from 0, as failure messages
 /// print it) and `<kind>` a listable [`FailureKind`] in its text form
 /// (`missing-hook a11y_tree`, `missing-readback tooltip`,
-/// `mismatch frame,text`, `expectation`, `a11y-mismatch`, `refused`). Only
+/// `mismatch #4.frame,#4.text`, `expectation`, `a11y-mismatch`, `refused`). Only
 /// that failure matches the entry: failing at another step or with
 /// another kind is an unlisted failure, and a process failure (a crash, a
 /// panic, a hang, a driver that cannot start) always fails the run. Blank
@@ -1222,21 +1222,29 @@ fn window_appearance_override() -> Scenario {
                 .gap(8.0)
                 .child(Text::dynamic(move || format!("{:?}", appearance())))
                 .child(
-                    Button::new("Dark").on_click(|| set_window_appearance(WindowAppearance::Dark)),
+                    Button::new("Dark")
+                        .test_id("make-dark")
+                        .on_click(|| set_window_appearance(WindowAppearance::Dark)),
                 )
                 .into()
         })
     })
-    .click("Dark")
-    .expect_shown("Dark")
+    // The label shows "Dark" too once the window is dark (or on a dark
+    // desktop), so the button is found by its test id.
+    .click(Locator::test_id("make-dark"))
+    .expect(
+        Locator::nth(WidgetKind::Label, 0),
+        Expect::Text("Dark".into()),
+    )
 }
 
 /// `StartTimer` and `Tick`: an interval started by a click fires twice in
-/// 2.5 s of scenario time. A native backend runs real time and spends up
-/// to the runner's settle budget (250 ms) after the click, so the ticks
-/// land between 1.0 and 1.25 s and between 2.0 and 2.25 s, and the third
-/// would come at 3.0 s at the earliest: at least 250 ms of slack on each
-/// side, which a loaded machine's timer jitter does not use up.
+/// 2.5 s of scenario time, and not again in the 1.5 s (more than a period)
+/// after it is stopped. A native backend runs real time and spends up to
+/// the runner's settle budget (250 ms) after the click, so the ticks land
+/// between 1.0 and 1.25 s and between 2.0 and 2.25 s, and the third would
+/// come at 3.0 s at the earliest: at least 250 ms of slack on each side,
+/// which a loaded machine's timer jitter does not use up.
 fn timers() -> Scenario {
     Scenario::new("timers", || {
         window("Timers", || {
@@ -1262,6 +1270,10 @@ fn timers() -> Scenario {
     .wait(2_500)
     .click("Stop")
     .expect_shown("ticks 2")
+    // A stopped interval stays stopped: without the cancel, ticks would
+    // come at 3.0 and 4.0 s.
+    .wait(1_500)
+    .expect_shown("ticks 2")
 }
 
 /// The `timers` scenario's period: four times the native settle budget.
@@ -1282,6 +1294,7 @@ fn file_dialog_app() -> App {
                     })
                 });
             }))
+            .child(Button::new("Unrelated").on_click(move || result.set("idle".to_string())))
             .child(Text::dynamic(move || format!("result {}", result.get())))
             .into()
     })
@@ -1291,8 +1304,11 @@ fn file_dialog_app() -> App {
 /// the request exactly once, with no path. The response is armed before
 /// the click, because some platforms run the panel modally inside it.
 fn file_dialog_cancel() -> Scenario {
+    // An action that opens no panel does not use the armed response.
     Scenario::new("file-dialog-cancel", file_dialog_app)
         .cancel_next_file_dialog()
+        .click("Unrelated")
+        .expect_shown("result idle")
         .click("Open")
         .expect_shown("result cancelled")
 }
@@ -1354,7 +1370,7 @@ mod tests {
     fn list_format() {
         let list = ExpectedFailures::parse(
             "# c\n\nform: step 3 missing-hook a11y_tree — WS-4 Phase B\n\
-             b: step 0 mismatch frame,text — two fields\n",
+             b: step 0 mismatch #1.frame,#2.text — two fields\n",
         )
         .unwrap();
         assert_eq!(list.entries["form"], {
@@ -1362,7 +1378,10 @@ mod tests {
             e.reason = "WS-4 Phase B".into();
             e
         });
-        assert_eq!(list.entries["b"].kind.to_string(), "mismatch frame,text");
+        assert_eq!(
+            list.entries["b"].kind.to_string(),
+            "mismatch #1.frame,#2.text"
+        );
         for bad in [
             "form",
             "form:",
@@ -1376,7 +1395,9 @@ mod tests {
             "form: step 1 other — x",
             "form: step 1 missing-hook — x",
             "form: step 1 expectation extra — x",
-            "form: step 1 mismatch text,frame — unsorted",
+            "form: step 1 mismatch #2.text,#1.frame — unsorted",
+            "form: step 1 mismatch text — no subject",
+            "form: step 1 mismatch focus-log.text — not an id",
             "a: step 1 expectation — x\na: step 2 expectation — y",
         ] {
             assert!(ExpectedFailures::parse(bad).is_err(), "{bad:?} parsed");
@@ -1388,8 +1409,8 @@ mod tests {
         for text in [
             "missing-hook a11y_tree",
             "missing-readback tooltip",
-            "mismatch frame",
-            "mismatch hidden,text",
+            "mismatch #3.frame",
+            "mismatch #2.hidden,#2.text,window1.size",
             "expectation",
             "a11y-mismatch",
             "refused",

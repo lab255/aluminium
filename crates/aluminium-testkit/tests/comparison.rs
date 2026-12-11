@@ -37,6 +37,8 @@ struct Faults {
     no_readback: bool,
     /// Report every progress bar's value as 0 (as a marquee bar does).
     zero_progress: bool,
+    /// Have no composition hooks.
+    no_compose_hook: bool,
 }
 
 /// A driver with no hooks, for the fallbacks' genuine messages.
@@ -111,6 +113,8 @@ impl TestDriverExt for Faulty {
     fn input(&mut self, input: &Input) -> Result<(), String> {
         if self.faults.no_inputs {
             Err("this driver does not support it".into())
+        } else if let (true, Input::Compose { id, text }) = (self.faults.no_compose_hook, input) {
+            NoHooks.compose_text(*id, text)
         } else {
             self.inner.input(input)
         }
@@ -198,7 +202,7 @@ fn a_lost_event_is_caught_on_the_step_that_lost_it() {
         "{}",
         error.message
     );
-    assert_eq!(error.kind.to_string(), "mismatch text");
+    assert_eq!(error.kind.to_string(), "mismatch #1.text");
 }
 
 #[test]
@@ -215,7 +219,10 @@ fn a_wrong_frame_is_caught() {
         "{}",
         error.message
     );
-    assert_eq!(error.kind.to_string(), "mismatch frame");
+    assert_eq!(
+        error.kind.to_string(),
+        "mismatch #1.frame,#2.frame,#3.frame,#4.frame,#5.frame"
+    );
 }
 
 #[test]
@@ -232,7 +239,7 @@ fn a_wrong_window_size_is_caught() {
         "{}",
         error.message
     );
-    assert_eq!(error.kind.to_string(), "mismatch size");
+    assert_eq!(error.kind.to_string(), "mismatch window1.size");
 }
 
 #[test]
@@ -413,7 +420,7 @@ fn read_back_fields_are_compared() {
     };
     let error = run(&field_scenario(), &mut Faulty::target(fields, faults)).unwrap_err();
     assert_eq!(error.step, 4, "{error}");
-    assert_eq!(error.kind.to_string(), "mismatch tooltip");
+    assert_eq!(error.kind.to_string(), "mismatch #1.tooltip");
     assert!(
         error
             .message
@@ -512,6 +519,42 @@ fn an_indeterminate_progress_bar_value_is_not_compared() {
     let error = run(&resumed, &mut Faulty::target(progress, faults)).unwrap_err();
     assert_eq!(
         (error.step, error.kind.to_string()),
-        (1, "mismatch value".to_string())
+        (1, "mismatch #1.value".to_string())
+    );
+}
+
+fn editor() -> App {
+    App::new().window(Window::new("Editor", || {
+        let text = signal(String::new());
+        Column::new()
+            .child(
+                aluminium_core::TextInput::new()
+                    .placeholder("Here")
+                    .text(move || text.get())
+                    .on_input(move |t| text.set(t)),
+            )
+            .child(Text::dynamic(move || format!("value {:?}", text.get())))
+            .into()
+    }))
+}
+
+/// A driver without the hook for an input does not deliver it, so the
+/// shadow must not get it either: the step fails as the missing hook, not
+/// as the difference the undelivered input would leave.
+#[test]
+fn a_missing_input_hook_leaves_the_shadow_alone() {
+    let scenario = Scenario::new("compose", editor)
+        .focus(Locator::placeholder("Here"))
+        .compose(Locator::placeholder("Here"), "ka");
+    run(&scenario, &mut Faulty::target(editor, Faults::default())).unwrap();
+    let faults = Faults {
+        no_compose_hook: true,
+        ..Faults::default()
+    };
+    let error = run(&scenario, &mut Faulty::target(editor, faults)).unwrap_err();
+    assert_eq!(
+        (error.step, error.kind.to_string()),
+        (1, "missing-hook compose_text".to_string()),
+        "{error}"
     );
 }

@@ -681,7 +681,7 @@ pub struct ScenarioError {
 /// (`tests/conformance/expected-fail/<platform>.txt`; see
 /// [`crate::conformance`]). The text form, [`FailureKind::parse`]'s input,
 /// is the [`Display`](fmt::Display) output: `missing-hook a11y_tree`,
-/// `missing-readback tooltip`, `mismatch frame,text`, `expectation`,
+/// `missing-readback tooltip`, `mismatch #4.frame,#4.text`, `expectation`,
 /// `a11y-mismatch`, `refused` or `other`.
 #[derive(Clone, PartialEq, Eq, Debug)]
 pub enum FailureKind {
@@ -690,8 +690,10 @@ pub enum FailureKind {
     /// The driver cannot read this [`Field`] back.
     MissingReadback(String),
     /// After the step, the platform disagrees with the reference about
-    /// these fields (sorted, without duplicates): the snapshot fields
-    /// (`frame`, `text`, `hidden`, ...), a [`Field`], `title` and `size` of
+    /// these `<subject>.<field>`s (sorted, without duplicates). The subject
+    /// is a widget (`#4`) or a window (`window1`), so a difference in
+    /// another widget is another failure. The field is a snapshot field
+    /// (`frame`, `text`, `hidden`, ...), a [`Field`], `title` or `size` of
     /// a window, `widget` (missing natively), `retired` (destroyed by the
     /// app, still present natively) or `open` (a window's open state).
     Mismatch(Vec<String>),
@@ -743,6 +745,12 @@ impl FailureKind {
                          separated by commas"
                     ));
                 }
+                if let Some(bad) = fields.iter().find(|f| !valid_subject_field(f)) {
+                    return Err(format!(
+                        "{text:?}: {bad:?} must be `<subject>.<field>`, such as `#4.text` \
+                         or `window1.size`"
+                    ));
+                }
                 Ok(FailureKind::Mismatch(fields))
             }
             "expectation" => none(FailureKind::Expectation),
@@ -778,13 +786,14 @@ impl FailureKind {
         FailureKind::of_problems(&message.lines().collect::<Vec<_>>())
     }
 
-    /// Classify comparison problems: `mismatch` with every field they
-    /// name, or `other` if any is not a comparison problem.
+    /// Classify comparison problems: `mismatch` with every
+    /// `<subject>.<field>` they name, or `other` if any is not a comparison
+    /// problem.
     pub fn of_problems(problems: &[&str]) -> FailureKind {
         let mut fields = Vec::new();
         for problem in problems {
-            match crate::driver::problem_field(problem) {
-                Some(field) => fields.push(field.to_string()),
+            match crate::driver::problem_subject(problem) {
+                Some(field) => fields.push(field),
                 None => return FailureKind::Other,
             }
         }
@@ -795,6 +804,17 @@ impl FailureKind {
         fields.dedup();
         FailureKind::Mismatch(fields)
     }
+}
+
+/// `#<digits>.<field>` or `window<digits>.<field>`.
+fn valid_subject_field(text: &str) -> bool {
+    let Some((subject, field)) = text.split_once('.') else {
+        return false;
+    };
+    let digits = |s: &str| !s.is_empty() && s.chars().all(|c| c.is_ascii_digit());
+    let subject_ok = subject.strip_prefix('#').is_some_and(digits)
+        || subject.strip_prefix("window").is_some_and(digits);
+    subject_ok && !field.is_empty() && field.chars().all(|c| c.is_ascii_lowercase() || c == '_')
 }
 
 impl fmt::Display for FailureKind {
@@ -952,11 +972,25 @@ pub fn run(scenario: &Scenario, target: &mut dyn ScenarioTarget) -> Result<Repor
                 }
             }
         };
-        outcome.map_err(|message| {
-            let kind = FailureKind::of_message(&message);
-            fail(target, message, kind)
-        })?;
+        // The comparison is checked even when the step failed: a step
+        // failure (a missing hook, say) must not hide that the platform also
+        // disagrees with the reference, so the mismatch decides the kind.
         let problems = target.tree().problems;
+        if let Err(message) = outcome {
+            return Err(if problems.is_empty() {
+                let kind = FailureKind::of_message(&message);
+                fail(target, message, kind)
+            } else {
+                let kind = FailureKind::of_problems(
+                    &problems.iter().map(String::as_str).collect::<Vec<_>>(),
+                );
+                fail(
+                    target,
+                    format!("{}\nand the step failed: {message}", problems.join("\n")),
+                    kind,
+                )
+            });
+        }
         if !problems.is_empty() {
             let kind =
                 FailureKind::of_problems(&problems.iter().map(String::as_str).collect::<Vec<_>>());

@@ -159,29 +159,46 @@ pub(crate) const REFUSED: &str = "the driver refused: ";
 /// ([`FailureKind::A11yMismatch`](crate::FailureKind)).
 pub(crate) const A11Y_DIFFERS: &str = "the platform accessibility tree differs";
 
-/// The field a comparison problem from [`DriverTarget`] is about, or `None`
-/// if `problem` is not one. Every problem the comparison produces has a
-/// field; the tests pin each shape.
-pub(crate) fn problem_field(problem: &str) -> Option<&str> {
-    if problem.contains(" was destroyed by the app, but the backend still has it") {
-        return Some("retired");
-    }
-    if problem.ends_with(": no native widget") || problem.ends_with(" is missing natively") {
-        return Some("widget");
-    }
-    if problem.starts_with("window ") && problem.contains(" natively, but the app ") {
-        return Some("open");
-    }
-    // "<subject>: <field> is <have> natively, <want> in the reference"
-    let (_, rest) = problem.split_once(": ")?;
-    let (field, rest) = rest.split_once(" is ")?;
-    if !rest.contains(" natively, ") || !rest.ends_with(" in the reference") {
-        return None;
-    }
-    Some(match field {
-        "content size" => "size",
-        field => field,
-    })
+/// What a comparison problem from [`DriverTarget`] is about, as
+/// `<subject>.<field>`: the subject is a widget (`#4`) or a window
+/// (`window1`), the field a snapshot field (`text`, `frame`, ...), a
+/// [`Field`], `title` or `size` of a window, `widget` (missing natively),
+/// `retired` (destroyed by the app, still present natively) or `open`.
+/// `None` if `problem` is not a comparison problem; the tests pin each
+/// shape.
+pub(crate) fn problem_subject(problem: &str) -> Option<String> {
+    let subject = if let Some(rest) = problem.strip_prefix("window ") {
+        let number: String = rest.chars().take_while(char::is_ascii_digit).collect();
+        if number.is_empty() {
+            return None;
+        }
+        format!("window{number}")
+    } else {
+        let id = problem.split([' ', ':']).next()?;
+        if !(id.starts_with('#') && id.len() > 1 && id[1..].chars().all(|c| c.is_ascii_digit())) {
+            return None;
+        }
+        id.to_string()
+    };
+    let field = if problem.contains(" was destroyed by the app, but the backend still has it") {
+        "retired"
+    } else if problem.ends_with(": no native widget") || problem.ends_with(" is missing natively") {
+        "widget"
+    } else if subject.starts_with("window") && problem.contains(" natively, but the app ") {
+        "open"
+    } else {
+        // "<subject>: <field> is <have> natively, <want> in the reference"
+        let (_, rest) = problem.split_once(": ")?;
+        let (field, rest) = rest.split_once(" is ")?;
+        if !rest.contains(" natively, ") || !rest.ends_with(" in the reference") {
+            return None;
+        }
+        match field {
+            "content size" => "size",
+            field => field,
+        }
+    };
+    Some(format!("{subject}.{field}"))
 }
 
 impl<D: TestDriverExt> DriverTarget<D> {
@@ -461,9 +478,13 @@ impl<D: TestDriverExt> ScenarioTarget for DriverTarget<D> {
         self.retire();
     }
 
+    /// The driver first: when it cannot deliver the input (a missing hook,
+    /// a refusal), the shadow does not get it either, so the comparison
+    /// after the step still holds both at the state before it, and a
+    /// difference there is not the missing hook's doing.
     fn input(&mut self, input: &Input) -> Result<(), String> {
-        self.shadow.input(input)?;
         self.driver.input(input).map_err(refused)?;
+        self.shadow.input(input)?;
         self.driver.pump(self.settle);
         self.retire();
         Ok(())

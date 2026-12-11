@@ -31,12 +31,18 @@
 //! outcome or a timeout is a process failure, which no expected-failure
 //! entry can match.
 //!
-//! Before the scenarios, the harness checks itself (`self_test`): it runs a
-//! scenario whose child fails on purpose in each way (the listed failure,
+//! Each child runs in its own process group (a job object on Windows),
+//! killed when the child ends or times out, and its output is read with a
+//! deadline, so a helper process it leaves behind cannot stall the run.
+//!
+//! Before the scenarios, the harness checks itself (`self_test`): it runs
+//! scenarios whose child fails on purpose in each way (the listed failure,
 //! a pass, a crash, an earlier step, another cause at the listed step, a
-//! panic, a hang) against a list that expects exactly one of them, and
-//! requires the verdict to accept only that one. `--self-test` runs only
-//! this check.
+//! panic, a hang, a broken layout at the step of a listed missing hook, a
+//! mismatch on another widget, a helper that outlives the child) against a
+//! list that expects exactly the listed ones, and requires the verdict to
+//! accept only those, each in bounded time. `--self-test` runs only this
+//! check.
 //!
 //! Arguments are substring filters on scenario names; `--list` lists them.
 //! The expected-failure lists are checked for stale names whatever the
@@ -50,10 +56,11 @@ use aluminium_testkit::native::hooks::DriverHooks;
 use aluminium_testkit::{
     run, DriverTarget, HeadlessDriver, Scenario, TestDriverExt, WindowAction, WindowReadback,
 };
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::io::{Read, Write as _};
 use std::panic::{self, AssertUnwindSafe};
-use std::process::{Command, Stdio};
+use std::process::{Child, Command, Stdio};
+use std::sync::mpsc;
 use std::time::{Duration, Instant};
 
 /// A scenario that runs longer than this has hung: its process is killed
@@ -71,7 +78,107 @@ thread_local! {
 }
 
 fn main() {
+    // A self-test helper: a process that outlives its scenario child.
+    if let Some(ms) = std::env::var(HELPER_VAR)
+        .ok()
+        .and_then(|ms| ms.parse().ok())
+    {
+        std::thread::sleep(Duration::from_millis(ms));
+        return;
+    }
     std::process::exit(run_all());
+}
+
+/// How long the parent waits for a finished or killed child's output
+/// pipes to close, before it gives up on them.
+const PIPE_DEADLINE: Duration = Duration::from_secs(5);
+
+/// The child's process group (Unix) or job object (Windows): everything it
+/// starts, so a timeout or the end of the scenario stops helpers too.
+#[cfg(unix)]
+mod group {
+    use std::os::unix::process::CommandExt;
+    use std::process::{Child, Command, Stdio};
+
+    pub fn prepare(command: &mut Command) {
+        command.process_group(0);
+    }
+
+    pub struct Group(u32);
+
+    pub fn attach(child: &Child) -> Group {
+        Group(child.id())
+    }
+
+    impl Group {
+        pub fn kill(&self) {
+            let _ = Command::new("kill")
+                .args(["-KILL", "--", &format!("-{}", self.0)])
+                .stdout(Stdio::null())
+                .stderr(Stdio::null())
+                .status();
+        }
+    }
+}
+
+#[cfg(windows)]
+mod group {
+    use std::os::windows::io::AsRawHandle;
+    use std::process::{Child, Command};
+    use windows::Win32::Foundation::{CloseHandle, HANDLE};
+    use windows::Win32::System::JobObjects::{
+        AssignProcessToJobObject, CreateJobObjectW, TerminateJobObject,
+    };
+
+    pub fn prepare(_: &mut Command) {}
+
+    pub struct Group(Option<HANDLE>);
+
+    pub fn attach(child: &Child) -> Group {
+        // SAFETY: a new, unnamed job object, and the child's live handle.
+        unsafe {
+            let Ok(job) = CreateJobObjectW(None, None) else {
+                return Group(None);
+            };
+            let _ = AssignProcessToJobObject(job, HANDLE(child.as_raw_handle()));
+            Group(Some(job))
+        }
+    }
+
+    impl Group {
+        pub fn kill(&self) {
+            if let Some(job) = self.0 {
+                // SAFETY: the job object this group owns.
+                unsafe {
+                    let _ = TerminateJobObject(job, 1);
+                }
+            }
+        }
+    }
+
+    impl Drop for Group {
+        fn drop(&mut self) {
+            if let Some(job) = self.0.take() {
+                // SAFETY: the job object this group owns, closed once.
+                unsafe {
+                    let _ = CloseHandle(job);
+                }
+            }
+        }
+    }
+}
+
+#[cfg(not(any(unix, windows)))]
+mod group {
+    use std::process::{Child, Command};
+    pub fn prepare(_: &mut Command) {}
+    pub struct Group;
+    pub fn attach(_: &Child) -> Group {
+        Group
+    }
+    impl Group {
+        pub fn kill(&self) {}
+    }
 }
 
 #[derive(Clone, Copy, PartialEq, Debug)]
@@ -131,6 +238,14 @@ fn mode() -> Result<Mode, String> {
 const CHILD_VAR: &str = "ALUMINIUM_CONFORMANCE_CHILD";
 /// Set in a self-test child: how it fails.
 const FAULT_VAR: &str = "ALUMINIUM_CONFORMANCE_FAULT";
+/// Set in a self-test helper: how long it sleeps, in milliseconds.
+const HELPER_VAR: &str = "ALUMINIUM_CONFORMANCE_HELPER_MS";
+/// `light` or `dark`: run every child as if the desktop had that
+/// appearance, through its argument domain, which overrides the user's
+/// settings for that process only (on macOS, `-AppleInterfaceStyle Dark`
+/// or `-NSRequiresAquaSystemAppearance YES`). The results must be the same
+/// either way.
+const HOST_APPEARANCE_VAR: &str = "ALUMINIUM_CONFORMANCE_HOST_APPEARANCE";
 /// The line a child prints before its outcome.
 const OUTCOME: &str = "@@conformance-outcome";
 
@@ -281,6 +396,18 @@ fn spawn(name: &str, mode: Mode, fault: Option<(&str, Duration)>) -> Outcome {
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
+    if cfg!(target_os = "macos") {
+        match std::env::var(HOST_APPEARANCE_VAR).as_deref() {
+            Ok("dark") => {
+                command.args(["-AppleInterfaceStyle", "Dark"]);
+            }
+            Ok("light") => {
+                command.args(["-NSRequiresAquaSystemAppearance", "YES"]);
+            }
+            _ => {}
+        }
+    }
+    group::prepare(&mut command);
     let limit = match fault {
         Some((fault, limit)) => {
             command.env(FAULT_VAR, fault);
@@ -288,19 +415,24 @@ fn spawn(name: &str, mode: Mode, fault: Option<(&str, Duration)>) -> Outcome {
         }
         None => timeout(),
     };
-    let mut child = match command.spawn() {
+    let mut child: Child = match command.spawn() {
         Ok(child) => child,
         Err(e) => return process("could not start".into(), e.to_string()),
     };
-    // Drain both pipes on threads so a chatty child cannot block.
+    let group = group::attach(&child);
+    // Drain both pipes on threads so a chatty child cannot block. A helper
+    // the child started may hold them open, so they are read with a
+    // deadline (below), never joined.
     let read = |pipe: Option<Box<dyn Read + Send>>| {
+        let (tx, rx) = mpsc::channel();
         std::thread::spawn(move || {
             let mut text = String::new();
             if let Some(mut pipe) = pipe {
                 let _ = pipe.read_to_string(&mut text);
             }
-            text
-        })
+            let _ = tx.send(text);
+        });
+        rx
     };
     let stdout = read(
         child
@@ -319,16 +451,27 @@ fn spawn(name: &str, mode: Mode, fault: Option<(&str, Duration)>) -> Outcome {
         match child.try_wait() {
             Ok(Some(status)) => break Some(status),
             Ok(None) if started.elapsed() > limit => {
+                group.kill();
                 let _ = child.kill();
                 let _ = child.wait();
                 break None;
             }
             Ok(None) => std::thread::sleep(Duration::from_millis(20)),
-            Err(e) => return process("lost".into(), e.to_string()),
+            Err(e) => {
+                group.kill();
+                return process("lost".into(), e.to_string());
+            }
         }
     };
-    let stdout = stdout.join().unwrap_or_default();
-    let stderr = stderr.join().unwrap_or_default();
+    // The child is done; nothing it started may outlive it.
+    group.kill();
+    let deadline = Instant::now() + PIPE_DEADLINE;
+    let collect = |rx: mpsc::Receiver<String>| {
+        rx.recv_timeout(deadline.saturating_duration_since(Instant::now()))
+            .unwrap_or_default()
+    };
+    let stdout = collect(stdout);
+    let stderr = collect(stderr);
     let tail = |text: &str| -> String {
         let lines: Vec<&str> = text.lines().collect();
         lines[lines.len().saturating_sub(20)..].join("\n")
@@ -392,7 +535,20 @@ fn child(name: &str) -> i32 {
     // Example replays freeze the examples' free-running clocks (see
     // `aluminium_testkit::examples::freeze_timers`).
     aluminium_testkit::examples::freeze_timers();
-    let fault = std::env::var(FAULT_VAR).ok();
+    let mut fault = std::env::var(FAULT_VAR).ok();
+    // `helper-<fault>`: start a helper that inherits this child's output
+    // and outlives it, then fail as `<fault>`.
+    if let Some(rest) = fault.as_deref().and_then(|f| f.strip_prefix("helper-")) {
+        let rest = rest.to_string();
+        if let Ok(exe) = std::env::current_exe() {
+            let _ = Command::new(exe)
+                .env_clear()
+                .env(HELPER_VAR, "60000")
+                .stdin(Stdio::null())
+                .spawn();
+        }
+        fault = Some(rest);
+    }
     if fault.as_deref() == Some("crash") {
         std::process::exit(42);
     }
@@ -403,6 +559,8 @@ fn child(name: &str) -> i32 {
     }
     let scenario = if name == SELF_TEST {
         Some(self_test_scenario())
+    } else if name == SELF_TEST_WIDGETS {
+        Some(self_test_widgets_scenario())
     } else {
         conformance::scenarios()
             .into_iter()
@@ -488,6 +646,7 @@ fn run_native(_: &Scenario) -> Result<(), Failure> {
 // ---- the self-test --------------------------------------------------------
 
 const SELF_TEST: &str = "self-test";
+const SELF_TEST_WIDGETS: &str = "self-test-widgets";
 
 /// Step 1 is the one the self-test's list expects to fail.
 fn self_test_scenario() -> Scenario {
@@ -501,36 +660,74 @@ fn self_test_scenario() -> Scenario {
     .expect_shown("ready")
 }
 
-/// The list the self-test judges against.
-const SELF_TEST_LIST: &str =
-    "self-test: step 1 missing-hook a11y_tree — the self-test's listed failure\n";
+/// Two labels with the same field: the list expects `#1.text` to differ
+/// at step 0, so `#2.text` differing there is another failure.
+fn self_test_widgets_scenario() -> Scenario {
+    Scenario::new(SELF_TEST_WIDGETS, || {
+        App::new().window(Window::new("Self-test", || {
+            Column::new()
+                .padding(16.0)
+                .child(Text::new("first"))
+                .child(Text::new("second"))
+                .into()
+        }))
+    })
+    .expect(
+        aluminium_testkit::Locator::nth(aluminium_core::WidgetKind::Label, 0),
+        aluminium_testkit::Expect::Enabled(true),
+    )
+}
 
-/// Each fault, and whether the verdict must accept it.
-const SELF_TEST_CASES: [(&str, &str); 7] = [
-    ("listed", "expected failure"),
-    ("pass", "unexpected pass"),
-    ("crash", "failed"),
-    ("earlier", "failed"),
-    ("other-cause", "failed"),
-    ("panic", "failed"),
-    ("hang", "failed"),
+/// The list the self-test judges against.
+const SELF_TEST_LIST: &str = "\
+self-test: step 1 missing-hook a11y_tree — the self-test's listed failure
+self-test-widgets: step 0 mismatch #1.text — the self-test's listed mismatch
+";
+
+/// Each scenario and fault, and the judgement the verdict must give.
+const SELF_TEST_CASES: [(&str, &str, &str); 12] = [
+    (SELF_TEST, "listed", "expected failure"),
+    (SELF_TEST, "pass", "unexpected pass"),
+    (SELF_TEST, "crash", "failed"),
+    (SELF_TEST, "earlier", "failed"),
+    (SELF_TEST, "other-cause", "failed"),
+    (SELF_TEST, "panic", "failed"),
+    (SELF_TEST, "hang", "failed"),
+    // The listed hook is missing, but the layout broke at the same step.
+    (SELF_TEST, "masked", "failed"),
+    // A helper that keeps the child's output open must not hold up the
+    // run, whether the child finishes or hangs.
+    (SELF_TEST, "helper-listed", "expected failure"),
+    (SELF_TEST, "helper-hang", "failed"),
+    (SELF_TEST_WIDGETS, "first-label", "expected failure"),
+    // The same field, on the other widget.
+    (SELF_TEST_WIDGETS, "second-label", "failed"),
 ];
 
-/// Run the self-test scenario's child once per fault and check the verdict
-/// on each.
+/// How long one self-test case may take, the helper cases included: the
+/// hang limit with room to spare, but less than the pipe deadline, so a
+/// helper left alive (holding the pipes until the deadline) fails the case.
+const SELF_TEST_CASE_LIMIT: Duration = Duration::from_millis(4_500);
+
+/// Run each self-test case's child and check the verdict on it.
 fn self_test() -> Result<(), String> {
     let list = ExpectedFailures::parse(SELF_TEST_LIST)?;
-    let names = vec![SELF_TEST.to_string()];
+    let names = vec![SELF_TEST.to_string(), SELF_TEST_WIDGETS.to_string()];
     let mut problems = Vec::new();
-    for (fault, want) in SELF_TEST_CASES {
+    for (scenario, fault, want) in SELF_TEST_CASES {
+        let started = Instant::now();
         let outcome = spawn(
-            SELF_TEST,
+            scenario,
             Mode::Headless,
             Some((fault, Duration::from_millis(1_500))),
         );
+        let took = started.elapsed();
+        if std::env::var_os("ALUMINIUM_CONFORMANCE_SELF_TEST_TIMES").is_some() {
+            eprintln!("self-test {scenario} {fault:?}: {:.2}s", took.as_secs_f32());
+        }
         let verdict = conformance::verdict(
             "self-test",
-            vec![(SELF_TEST.to_string(), outcome)],
+            vec![(scenario.to_string(), outcome)],
             &list,
             &names,
         );
@@ -543,13 +740,20 @@ fn self_test() -> Result<(), String> {
         };
         if have != want {
             problems.push(format!(
-                "self-test {fault:?}: judged {have}, expected {want}\n{verdict}"
+                "self-test {scenario} {fault:?}: judged {have}, expected {want}\n{verdict}"
+            ));
+        }
+        if took > SELF_TEST_CASE_LIMIT {
+            problems.push(format!(
+                "self-test {scenario} {fault:?}: took {:.1}s, more than {}s",
+                took.as_secs_f32(),
+                SELF_TEST_CASE_LIMIT.as_secs()
             ));
         }
     }
     if problems.is_empty() {
         println!(
-            "self-test: the verdict accepts only the listed failure ({} cases)",
+            "self-test: the verdict accepts only the listed failures ({} cases)",
             SELF_TEST_CASES.len()
         );
         Ok(())
@@ -569,6 +773,8 @@ impl DriverHooks for NoHooks {}
 struct FaultyDriver {
     inner: HeadlessDriver,
     fault: String,
+    /// Set once the layout is broken (the `masked` fault).
+    broken: Cell<bool>,
 }
 
 impl BackendTestDriver for FaultyDriver {
@@ -577,8 +783,18 @@ impl BackendTestDriver for FaultyDriver {
     }
     fn snapshot(&self, id: WidgetId) -> Option<WidgetSnapshot> {
         let mut snapshot = self.inner.snapshot(id)?;
-        if self.fault == "earlier" && snapshot.text.as_deref() == Some("ready") {
-            snapshot.text = Some("not ready".into());
+        let text = snapshot.text.clone().unwrap_or_default();
+        let wrong = match self.fault.as_str() {
+            "earlier" => text == "ready",
+            "first-label" => text == "first",
+            "second-label" => text == "second",
+            _ => false,
+        };
+        if wrong {
+            snapshot.text = Some(format!("not {text}"));
+        }
+        if self.broken.get() {
+            snapshot.frame.width = 1.0;
         }
         Some(snapshot)
     }
@@ -602,6 +818,10 @@ impl TestDriverExt for FaultyDriver {
                 .accessibility_dump()?
                 .replace("\"ready\"", "\"steady\"")),
             "panic" => panic!("the self-test's driver panics on purpose"),
+            "masked" => {
+                self.broken.set(true);
+                NoHooks.a11y_tree()
+            }
             _ => NoHooks.a11y_tree(),
         }
     }
@@ -611,6 +831,7 @@ fn run_self_test_child(scenario: &Scenario, fault: &str) -> Result<(), Failure> 
     let driver = FaultyDriver {
         inner: HeadlessDriver::new(scenario.app()),
         fault: fault.to_string(),
+        broken: Cell::new(false),
     };
     let mut target = DriverTarget::new(driver, scenario.app());
     run(scenario, &mut target)

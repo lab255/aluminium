@@ -10,12 +10,15 @@ name: CI
 #                 step, against the platform's expected-failure list; all on
 #                 the binaries `check` built (no second compile). Skipped on
 #                 a draft pull request unless it has the `native` label or
-#                 touches a backend, the test kit or CI (see `check`'s
-#                 "Decide whether the native jobs run").
+#                 touches a backend, the test kit or CI
+#                 (.github/scripts/native-decision.sh). After labelling a
+#                 draft, re-run its CI (or push) to run them.
 #   msrv          cargo check at the workspace's declared rust-version
 #   deny          cargo deny: advisories, licenses, bans, sources
 #   typescript    tsc type-check and JS reactive tests (Node, Bun) for WS-8
-#   ci-ok         one aggregate result: the only check branch protection needs
+#   ci-ok         one aggregate result: the only check branch protection needs.
+#                 Always runs; every job must succeed, except that native may
+#                 be skipped when check decided so (.github/scripts/ci-ok.sh)
 #
 # Runner minutes are the scarce resource (macOS bills ten times Linux,
 # Windows twice, and every job at least a minute), so each OS does all of
@@ -26,21 +29,22 @@ on:
   push:
     branches: [main]
   pull_request:
-    # `labeled` so that adding the `native` label to a draft runs the
-    # native jobs; `ready_for_review` so a draft turning ready does.
-    types: [opened, synchronize, reopened, ready_for_review, labeled]
+    # `ready_for_review` so a draft turning ready runs the native jobs. No
+    # label events: they would start a whole run (or, filtered, leave
+    # ci-ok skipped). The decision reads the labels from the API, so after
+    # adding `native` to a draft, re-run its CI.
+    types: [opened, synchronize, reopened, ready_for_review]
   workflow_dispatch:
 
 permissions:
   contents: read
+  # The native decision reads the pull request's current draft state and
+  # labels.
+  pull-requests: read
 
-# A new push to a pull request cancels its running CI. A `labeled` event
-# for any label but `native` runs no jobs (see `if:` on each), so it gets
-# a group of its own and cancels nothing.
+# A new push to a pull request cancels its running CI.
 concurrency:
-  group: >-
-    ci-${{ github.ref }}${{ github.event.action == 'labeled'
-    && github.event.label.name != 'native' && '-label' || '' }}
+  group: ci-${{ github.ref }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 env:
@@ -54,7 +58,6 @@ env:
 jobs:
   check:
     name: check (${{ matrix.os }})
-    if: github.event.action != 'labeled' || github.event.label.name == 'native'
     outputs:
       native: ${{ steps.native.outputs.run }}
     strategy:
@@ -73,24 +76,29 @@ jobs:
       # The native jobs cost the most (each OS bills at least a minute, and
       # macOS ten times Linux), so a draft pull request skips them unless
       # it asks for them with the `native` label or changes what they test.
-      # Every matrix leg computes the same answer.
+      # The draft state and labels are read now, not from the event, so a
+      # re-run after labelling sees the label; if they cannot be read, the
+      # jobs run. Every matrix leg computes the same answer.
       - name: Decide whether the native jobs run
         id: native
         shell: bash
         env:
           EVENT: ${{ github.event_name }}
-          DRAFT: ${{ github.event.pull_request.draft }}
-          LABELLED: ${{ contains(github.event.pull_request.labels.*.name, 'native') }}
+          PR: ${{ github.event.pull_request.number }}
+          GH_TOKEN: ${{ github.token }}
         run: |
-          run=true
-          if [[ "$EVENT" == pull_request && "$DRAFT" == true && "$LABELLED" != true ]]; then
-            changed=$(git diff --name-only HEAD^1 HEAD)
-            if ! grep -qE '^(crates/aluminium-(macos|windows|gtk|testkit)/|tests/conformance/|\.github/)' <<<"$changed"; then
-              run=false
+          DRAFT=false LABELS=
+          if [[ "$EVENT" == pull_request ]]; then
+            if state=$(gh pr view "$PR" --repo "$GITHUB_REPOSITORY" --json isDraft,labels); then
+              DRAFT=$(jq -r .isDraft <<<"$state")
+              LABELS=$(jq -r '.labels[].name' <<<"$state")
+            else
+              echo "::warning::cannot read the pull request's state; the native jobs run"
             fi
           fi
-          echo "native jobs run: $run"
-          echo "run=$run" >> "$GITHUB_OUTPUT"
+          CHANGED=$(git diff --name-only HEAD^1 HEAD)
+          export EVENT DRAFT LABELS CHANGED
+          .github/scripts/native-decision.sh >> "$GITHUB_OUTPUT"
 
       # at-spi2-core and dbus: the GTK suites check the AT-SPI tree, on a
       # session bus from dbus-run-session.
@@ -233,6 +241,11 @@ jobs:
         shell: bash
         run: .github/scripts/test-rustdoc-known.sh
 
+      - name: ci-ok and native decision self-test
+        if: ${{ !cancelled() && runner.os == 'Linux' }}
+        shell: bash
+        run: .github/scripts/test-ci-ok.sh
+
       # Every example on the headless backend: full startup with the
       # protocol contract validated on every batch, no display needed.
       - name: Headless smoke, Rust examples
@@ -341,7 +354,6 @@ jobs:
 
   msrv:
     name: msrv
-    if: github.event.action != 'labeled' || github.event.label.name == 'native'
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
@@ -382,7 +394,6 @@ jobs:
   # new one fails CI until it is fixed or triaged there.
   deny:
     name: cargo deny
-    if: github.event.action != 'labeled' || github.event.label.name == 'native'
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
@@ -397,7 +408,6 @@ jobs:
   # tree from before WS-8 Phase A, whatever the merge order.
   typescript:
     name: typescript (typecheck, node and bun tests)
-    if: github.event.action != 'labeled' || github.event.label.name == 'native'
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
@@ -411,12 +421,28 @@ jobs:
         if: hashFiles('packages/aluminium-ts/package.json') != ''
         with:
           node-version: 22
-          cache: npm
-          cache-dependency-path: packages/aluminium-ts/package-lock.json
+
+      # npm's download cache, restored everywhere but saved only from main,
+      # like the Rust caches (setup-node's own `cache:` saves on every pull
+      # request whose lock file differs).
+      - name: Restore the npm cache
+        if: hashFiles('packages/aluminium-ts/package.json') != ''
+        uses: actions/cache/restore@v4
+        with:
+          path: ~/.npm
+          key: npm-${{ runner.os }}-${{ hashFiles('packages/aluminium-ts/package-lock.json') }}
+          restore-keys: npm-${{ runner.os }}-
 
       - name: npm ci
         if: hashFiles('packages/aluminium-ts/package.json') != ''
         run: npm ci --prefix packages/aluminium-ts
+
+      - name: Save the npm cache (main only)
+        if: hashFiles('packages/aluminium-ts/package.json') != '' && github.ref == 'refs/heads/main'
+        uses: actions/cache/save@v4
+        with:
+          path: ~/.npm
+          key: npm-${{ runner.os }}-${{ hashFiles('packages/aluminium-ts/package-lock.json') }}
 
       - name: npm run typecheck
         if: hashFiles('packages/aluminium-ts/package.json') != ''
@@ -433,26 +459,22 @@ jobs:
         if: hashFiles('packages/aluminium-ts/package.json') != ''
         run: bun packages/aluminium-ts/test/reactive.test.mjs
 
+  # Always runs, so branch protection never sees it skipped.
   ci-ok:
     name: ci-ok
-    if: always() && (github.event.action != 'labeled' || github.event.label.name == 'native')
+    if: always()
     needs: [check, native, msrv, deny, typescript]
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
+      - uses: actions/checkout@v4
+        with:
+          sparse-checkout: .github/scripts
+
       # Every leg is blocking, native on Linux included (WS-6 Phase A). A
       # leg marked non-blocking (continue-on-error) would report success to
       # `needs`, so any failure or cancellation here is a blocking one.
-      # `skipped` passes: the native job on a draft that does not ask for
-      # it.
       - name: All blocking jobs passed
         env:
-          RESULTS: ${{ join(needs.*.result, ' ') }}
-        run: |
-          echo "results: $RESULTS"
-          for result in $RESULTS; do
-            case "$result" in
-              success|skipped) ;;
-              *) echo "::error::a blocking job finished with '$result'"; exit 1 ;;
-            esac
-          done
+          NEEDS_JSON: ${{ toJSON(needs) }}
+        run: .github/scripts/ci-ok.sh
