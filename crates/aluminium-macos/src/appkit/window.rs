@@ -1,6 +1,6 @@
 //! Windows, the flipped root view, and appearance reporting.
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::rc::{Rc, Weak};
 
 use aluminium_core::protocol::{Event, WindowId};
@@ -257,6 +257,9 @@ pub(super) fn appearance_from(appearance: &NSAppearance) -> aluminium_core::Appe
 
 pub(super) struct FlippedViewIvars {
     root: RefCell<Option<(Weak<Shared>, WindowId)>>,
+    /// `AccessibilityHidden` on the widget this view belongs to: it then
+    /// answers no accessibility children, taking its subtree out.
+    a11y_hidden: Cell<bool>,
 }
 
 define_class!(
@@ -294,6 +297,18 @@ define_class!(
             }
             shared.report_appearance(window, appearance);
         }
+
+        // SAFETY: overrides the NSAccessibility method with the same
+        // signature; returns an autoreleased array or nil.
+        #[unsafe(method_id(accessibilityChildren))]
+        fn accessibility_children(&self) -> Option<Retained<NSArray>> {
+            if self.ivars().a11y_hidden.get() {
+                Some(NSArray::new())
+            } else {
+                // SAFETY: the superclass implementation takes no arguments.
+                unsafe { msg_send![super(self), accessibilityChildren] }
+            }
+        }
     }
 );
 
@@ -301,12 +316,19 @@ impl FlippedView {
     pub(super) fn new(mtm: MainThreadMarker) -> Retained<Self> {
         let this = Self::alloc(mtm).set_ivars(FlippedViewIvars {
             root: RefCell::new(None),
+            a11y_hidden: Cell::new(false),
         });
         // SAFETY: `NSView`'s designated initializer, called on an allocated
         // instance with initialized ivars.
         unsafe {
             msg_send![super(this), initWithFrame: NSRect::new(NSPoint::new(0.0, 0.0), NSSize::new(0.0, 0.0))]
         }
+    }
+
+    /// Take this view's subtree out of the accessibility tree, or put it
+    /// back.
+    pub(super) fn set_a11y_hidden(&self, hidden: bool) {
+        self.ivars().a11y_hidden.set(hidden);
     }
 
     fn new_root(mtm: MainThreadMarker, shared: Weak<Shared>, window: WindowId) -> Retained<Self> {

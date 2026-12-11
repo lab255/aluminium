@@ -159,6 +159,9 @@ pub(super) struct State {
     /// Events delivered to the core so far. The test driver watches it to
     /// tell an idle loop from a busy one.
     pub(super) dispatches: u64,
+    /// A widget was created, destroyed or reordered in the current batch,
+    /// so the key-view loops are rebuilt after it (`rebuild_key_loops`).
+    pub(super) key_loop_dirty: bool,
 }
 
 /// The controller: the core plus all native handles, everything on the main
@@ -216,6 +219,7 @@ impl Shared {
                 frame_autosave: options.frame_autosave,
                 cascade_from: None,
                 dispatches: 0,
+                key_loop_dirty: false,
             }),
             field_editors: RefCell::new(HashMap::new()),
             materials_held: Cell::new(false),
@@ -269,6 +273,9 @@ impl Shared {
         // A removed or blurred composing child releases its parent's
         // held material.
         self.apply_pending_materials();
+        if std::mem::take(&mut self.state.borrow_mut().key_loop_dirty) {
+            self.rebuild_key_loops();
+        }
         for (window, appearance) in appearances {
             self.report_appearance(window, appearance);
         }
@@ -368,8 +375,10 @@ impl Shared {
                 kind,
                 parent,
                 props,
+                before,
                 ..
-            } => self.create_widget(id, kind, parent, props),
+            } => self.create_widget(id, kind, parent, props, before),
+            Mutation::Reorder { id, before } => self.reorder_widget(id, before),
             Mutation::SetProp { id, prop } => {
                 // The entry is taken out of the map while the prop lands: a
                 // re-entrant callback looking the widget up mid-set finds
@@ -385,7 +394,21 @@ impl Shared {
                             {
                                 entry.deferred_text = Some(text);
                             }
-                            prop => apply_prop(&mut entry, prop),
+                            prop => {
+                                // A radio group's rows are rebuilt: new
+                                // key views.
+                                let rebuilds = matches!(
+                                    (&prop, &entry.widget),
+                                    (
+                                        aluminium_core::protocol::Prop::Items(_),
+                                        NativeWidget::RadioGroup { .. }
+                                    )
+                                );
+                                apply_prop(&mut entry, prop);
+                                if rebuilds {
+                                    self.state.borrow_mut().key_loop_dirty = true;
+                                }
+                            }
                         }
                         self.state.borrow_mut().widgets.insert(id, entry);
                     }

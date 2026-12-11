@@ -28,6 +28,7 @@ use std::fmt;
 use aluminium_core::protocol::Rect;
 use objc2_foundation::{NSPoint, NSRect, NSSize};
 
+mod a11y;
 mod app;
 mod button;
 mod choice;
@@ -36,6 +37,7 @@ mod container;
 mod delegate;
 mod dialog;
 mod driver;
+mod focus;
 mod image;
 mod menu;
 mod range;

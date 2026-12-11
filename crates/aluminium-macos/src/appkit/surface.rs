@@ -18,7 +18,7 @@
 use std::cell::{Cell, RefCell};
 use std::rc::Weak;
 
-use aluminium_core::protocol::{Event, Prop, WidgetId};
+use aluminium_core::protocol::{AccessibilityRole, Event, Prop, WidgetId};
 
 use objc2::rc::Retained;
 use objc2::runtime::AnyObject;
@@ -26,12 +26,14 @@ use objc2::{
     define_class, msg_send, sel, AnyThread, DefinedClass, MainThreadMarker, MainThreadOnly, Message,
 };
 use objc2_app_kit::{
-    NSAccessibilityButtonRole, NSApplication, NSAutoresizingMaskOptions, NSBezierPath, NSColor,
+    NSAccessibilityGroupRole, NSApplication, NSAutoresizingMaskOptions, NSBezierPath, NSColor,
     NSControl, NSEvent, NSEventModifierFlags, NSTextField, NSTextInputClient, NSTextView,
     NSTrackingArea, NSTrackingAreaOptions, NSView, NSVisualEffectBlendingMode,
     NSVisualEffectMaterial, NSVisualEffectState, NSVisualEffectView, NSWindow,
 };
-use objc2_foundation::{ns_string, NSClassFromString, NSObjectProtocol, NSRange, NSRect, NSString};
+use objc2_foundation::{
+    ns_string, NSArray, NSClassFromString, NSObjectProtocol, NSRange, NSRect, NSString,
+};
 
 use super::app::Shared;
 use super::color::{ns_color, set_layer_color, LayerColor};
@@ -174,6 +176,11 @@ pub(super) struct SurfaceViewIvars {
     /// can be resolved again when the appearance changes.
     background: RefCell<Option<Retained<NSColor>>>,
     border: RefCell<Option<Retained<NSColor>>>,
+    /// The `AccessibilityRole` prop, overriding group (or button, when
+    /// clickable).
+    explicit_role: Cell<Option<AccessibilityRole>>,
+    /// `AccessibilityHidden`: no element, and no children.
+    a11y_hidden: Cell<bool>,
 }
 
 define_class!(
@@ -226,23 +233,37 @@ define_class!(
             }
         }
 
+        // Every surface is an element, so its children keep their place
+        // under it as they do in the widget tree: a group, a button when
+        // clickable, or the role its `AccessibilityRole` prop names.
+
         // SAFETY: overrides the NSAccessibility method with the same
         // signature.
         #[unsafe(method(isAccessibilityElement))]
         fn is_accessibility_element(&self) -> bool {
-            // SAFETY: the superclass implementation takes no arguments.
-            self.ivars().clickable.get() || unsafe { msg_send![super(self), isAccessibilityElement] }
+            !self.ivars().a11y_hidden.get()
         }
 
         // SAFETY: as above; returns an autoreleased NSString.
         #[unsafe(method_id(accessibilityRole))]
         fn accessibility_role(&self) -> Option<Retained<NSString>> {
-            if self.ivars().clickable.get() {
-                // SAFETY: AppKit's role constant, read on the main thread.
-                Some(unsafe { NSAccessibilityButtonRole }.retain())
+            Some(self.ns_role().0)
+        }
+
+        // SAFETY: as above.
+        #[unsafe(method_id(accessibilitySubrole))]
+        fn accessibility_subrole(&self) -> Option<Retained<NSString>> {
+            self.ns_role().1
+        }
+
+        // SAFETY: as above; returns an autoreleased array or nil.
+        #[unsafe(method_id(accessibilityChildren))]
+        fn accessibility_children(&self) -> Option<Retained<NSArray>> {
+            if self.ivars().a11y_hidden.get() {
+                Some(NSArray::new())
             } else {
                 // SAFETY: the superclass implementation takes no arguments.
-                unsafe { msg_send![super(self), accessibilityRole] }
+                unsafe { msg_send![super(self), accessibilityChildren] }
             }
         }
 
@@ -366,8 +387,36 @@ impl SurfaceView {
             effect: RefCell::new(None),
             background: RefCell::new(None),
             border: RefCell::new(None),
+            explicit_role: Cell::new(None),
+            a11y_hidden: Cell::new(false),
         });
         unsafe { msg_send![super(this), initWithFrame: NSRect::ZERO] }
+    }
+
+    /// The surface's role: the `AccessibilityRole` prop, else button when
+    /// clickable, else group.
+    fn ns_role(&self) -> (Retained<NSString>, Option<Retained<NSString>>) {
+        let role = self
+            .ivars()
+            .explicit_role
+            .get()
+            .unwrap_or(if self.ivars().clickable.get() {
+                AccessibilityRole::Button
+            } else {
+                AccessibilityRole::Group
+            });
+        super::a11y::ns_role(role).unwrap_or_else(|| {
+            // SAFETY: AppKit's role constant, read on the main thread.
+            (unsafe { NSAccessibilityGroupRole }.retain(), None)
+        })
+    }
+
+    pub(super) fn set_explicit_role(&self, role: Option<AccessibilityRole>) {
+        self.ivars().explicit_role.set(role);
+    }
+
+    pub(super) fn set_a11y_hidden(&self, hidden: bool) {
+        self.ivars().a11y_hidden.set(hidden);
     }
 
     /// The view the surface's children are added to.
