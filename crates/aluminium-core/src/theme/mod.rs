@@ -40,13 +40,10 @@ pub use typography::{FontWeight, TextRole, TypeScale, TypeStyle};
 use crate::app::App;
 use crate::metrics::{DefaultMetrics, PlatformMetrics as _};
 use crate::protocol::{Appearance, ColorValue, Prop, Rgba, TextStyle};
-use crate::reactive::{
-    adopt_scope, create_scope, current_scope, parent_scope, provide_context, signal, use_context,
-    Memo, Signal,
-};
-use crate::view::{Element, ElementKind, KeyedDriver, View, ViewNode};
+use crate::reactive::{provide_context, use_context, Memo, Signal};
+use crate::view::{Element, ScopedView, View, ViewNode};
 use std::borrow::Cow;
-use std::cell::{Cell, OnceCell, RefCell};
+use std::cell::{OnceCell, RefCell};
 use std::rc::Rc;
 
 /// A complete set of design tokens. Build one from a preset
@@ -203,12 +200,12 @@ struct ThemeContext(ThemeReader);
 thread_local! {
     /// The theme used where no app theme or `ThemeScope` is in scope.
     static FALLBACK: Rc<Theme> = Rc::new(Theme::system());
-    /// Themes of the `ThemeScope`s whose props are being evaluated right
-    /// now, innermost last (see [`ScopeState`]).
+    /// While a computed theme is evaluated: the theme around it, which is
+    /// the nearest theme inside it (innermost last).
     static ACTIVE_SCOPES: RefCell<Vec<ThemeReader>> = const { RefCell::new(Vec::new()) };
 }
 
-/// Makes a scope's theme the nearest one while it is alive.
+/// Makes a theme the nearest one while it is alive.
 struct ActiveScope;
 
 impl ActiveScope {
@@ -224,9 +221,9 @@ impl Drop for ActiveScope {
     }
 }
 
-/// The nearest theme: the innermost `ThemeScope` being evaluated, else the
-/// nearest provided through reactive context (a scope's `Dyn` or keyed
-/// content, or the app's theme), else the fallback.
+/// The nearest theme: the theme around a computed theme being evaluated,
+/// else the nearest provided through reactive context (a `ThemeScope` or
+/// the app's theme), else the fallback.
 fn nearest_reader() -> ThemeReader {
     ACTIVE_SCOPES
         .with(|s| s.borrow().last().cloned())
@@ -401,25 +398,24 @@ enum ScopeTheme {
 /// roles and the control tier through it, including views rebuilt later by
 /// a `Dyn` inside.
 ///
-/// A `ThemeScope` is not a view of its own and adds nothing to layout: it
-/// returns its child, laid out exactly as it would be without the scope.
-/// (It works by attaching the theme to the child's reactive props and to
-/// the builders of any `Dyn` or keyed list inside it.)
+/// A `ThemeScope` adds nothing to layout: its child is laid out exactly as
+/// it would be without the scope. When the scope is mounted it opens a
+/// reactive scope of its own under the part of the tree mounting it,
+/// provides its theme there, and mounts the child inside it, so everything
+/// the child sets up at mount (reactive props, `Dyn` and keyed rebuilds,
+/// reactive visibility) resolves through the scope's theme and is disposed
+/// with that part of the tree. The scope finds the theme around it (what
+/// [`ThemeScope::modify`] edits) at the same moment, so scopes nest however
+/// they are built.
 ///
 /// Colours, text roles and other reactive props inside `child` resolve
 /// through the scope's theme even though `child` is built before the scope
-/// exists: they look the theme up when they are mounted. Code that reads the
-/// theme *while building* (calling [`use_theme`] or [`use_control_style`]
-/// directly) sees the theme where it runs, so build such children inside
-/// the scope with [`ThemeScope::new_with`] or [`ThemeScope::modify_with`].
-/// Effects created while building those belong to the scope: they resolve
-/// its theme on every run and are disposed with the part of the tree the
-/// scope is mounted in. Effects a pre-built child created are not inside
-/// the scope.
-///
-/// A scope finds the theme around it (for [`ThemeScope::modify`] and
-/// computed themes) where it is mounted, so scopes nest however they are
-/// built.
+/// is mounted. Code that reads the theme *while building* (calling
+/// [`use_theme`] or [`use_control_style`] directly) sees the theme where it
+/// runs, so build such children inside the scope with
+/// [`ThemeScope::new_with`] or [`ThemeScope::modify_with`]: their `build`
+/// runs at mount, inside the scope, and effects it creates belong to the
+/// scope. Effects a pre-built child created are not inside the scope.
 pub struct ThemeScope {
     theme: ScopeTheme,
     child: ScopeChild,
@@ -485,217 +481,44 @@ impl ThemeScope {
     }
 }
 
-/// One `ThemeScope` once converted to a view.
+/// One mounted `ThemeScope`: its theme and the theme around it.
 struct ScopeState {
     theme: ScopeTheme,
-    /// The theme around the scope, recorded where it is mounted (see
-    /// [`ScopeState::mounted`]).
-    around: OnceCell<ThemeReader>,
-    /// For a `_with` scope, until it is mounted: the theme around the code
-    /// that built it, and a signal set at mount so that reads made before
-    /// then re-run against the real surroundings.
-    early: OnceCell<(ThemeReader, Signal<bool>)>,
-    /// The reactive scope a `_with` build ran in, adopted at mount by the
-    /// scope the view is mounted in.
-    build_scope: Cell<Option<crate::reactive::Scope>>,
+    around: ThemeReader,
 }
 
 impl ScopeState {
-    fn new(theme: ScopeTheme) -> Rc<Self> {
-        Rc::new(ScopeState {
-            theme,
-            around: OnceCell::new(),
-            early: OnceCell::new(),
-            build_scope: Cell::new(None),
-        })
-    }
-
-    fn around(&self) -> ThemeReader {
-        if let Some(around) = self.around.get() {
-            return around.clone();
-        }
-        match self.early.get() {
-            Some((early, mounted)) => {
-                mounted.get();
-                early.clone()
-            }
-            None => nearest_reader(),
-        }
-    }
-
     fn with<R>(&self, f: impl FnOnce(&Theme) -> R) -> R {
         match &self.theme {
-            ScopeTheme::Replace(source) => source.reader(|| self.around()).with(f),
+            ScopeTheme::Replace(source) => source.reader(|| self.around.clone()).with(f),
             ScopeTheme::Modify(edit) => {
-                let mut theme = self.around().with(Theme::clone);
+                let mut theme = self.around.with(Theme::clone);
                 edit(&mut theme);
                 f(&theme)
             }
-        }
-    }
-
-    /// Called from inside the scope's subtree as it is mounted, before the
-    /// scope is made current: the nearest theme now is the one around the
-    /// scope, and `owner` is the reactive scope the subtree is mounted in.
-    /// Runs once; later calls (re-runs, rebuilds) do nothing.
-    fn mounted(&self, owner: Option<crate::reactive::Scope>) {
-        if self.around.get().is_some() {
-            return;
-        }
-        let _ = self.around.set(nearest_reader());
-        if let Some(build) = self.build_scope.take() {
-            adopt_scope(build, owner);
-        }
-        if let Some((_, mounted)) = self.early.get() {
-            mounted.set(true);
         }
     }
 }
 
 impl From<ThemeScope> for View {
     fn from(scope: ThemeScope) -> View {
-        let state = ScopeState::new(scope.theme);
-        let mut view = match scope.child {
-            ScopeChild::Built(view) => view,
-            ScopeChild::Build(build) => {
-                // Build in a reactive scope of the scope's own that provides
-                // its theme, so effects created here resolve it on every
-                // run; the scope is adopted where the view is mounted.
-                let early = nearest_reader();
-                let (build_scope, mut view) = create_scope(|| {
-                    let _ = state.early.set((early, signal(false)));
-                    provide_context(ThemeContext(ThemeReader::Scope(state.clone())));
-                    let _active = ActiveScope::enter(ThemeReader::Scope(state.clone()));
-                    build()
-                });
-                state.build_scope.set(Some(build_scope));
-                if !has_mount_hook(&view) {
-                    add_mount_hook(&mut view);
-                }
-                view
-            }
-        };
-        attach_scope(&mut view, &state);
-        view
-    }
-}
-
-/// Whether the runtime treats elements of `kind` as layout-only, without a
-/// native widget (and so never runs their dynamic props).
-fn is_virtual(kind: ElementKind) -> bool {
-    matches!(
-        kind,
-        ElementKind::Column | ElementKind::Row | ElementKind::Spacer
-    )
-}
-
-/// Whether something in `view` runs at mount that [`attach_scope`] can hook:
-/// a dynamic prop on a native element, a `Dyn` or a keyed list.
-fn has_mount_hook(view: &View) -> bool {
-    match &view.node {
-        ViewNode::Element(el) => {
-            (!is_virtual(el.kind) && !el.dyn_props.is_empty())
-                || el.children.iter().any(has_mount_hook)
+        let ThemeScope { theme, child } = scope;
+        View {
+            node: ViewNode::Scoped(ScopedView {
+                // Runs at mount, in the scope's own reactive scope.
+                build: Box::new(move || {
+                    let state = ScopeState {
+                        theme,
+                        around: nearest_reader(),
+                    };
+                    provide_context(ThemeContext(ThemeReader::Scope(Rc::new(state))));
+                    match child {
+                        ScopeChild::Built(view) => view,
+                        ScopeChild::Build(build) => build(),
+                    }
+                }),
+                scope: None,
+            }),
         }
-        ViewNode::Dyn(_) | ViewNode::Keyed(_) => true,
-    }
-}
-
-/// Give a fully static view something that runs at mount: one static prop
-/// of its first native element becomes a reactive prop yielding the same
-/// value, which the runtime merges into the widget's `Create`, so it costs
-/// no mutation. A view with no native element that has a prop is left
-/// alone: its `_with` scope then stays owned by the scope it was built in.
-fn add_mount_hook(view: &mut View) -> bool {
-    let ViewNode::Element(el) = &mut view.node else {
-        return false;
-    };
-    if !is_virtual(el.kind) {
-        let editable = matches!(
-            el.kind,
-            ElementKind::TextInput | ElementKind::TextArea | ElementKind::SecureInput
-        );
-        // Editable text is excluded (the runtime tracks it separately), and
-        // so are font families, a fallback list rather than one value.
-        if let Some(prop) = el
-            .props
-            .iter()
-            .rev()
-            .find(|p| {
-                !(editable && matches!(p, Prop::Text(_))) && !matches!(p, Prop::FontFamily(_))
-            })
-            .cloned()
-        {
-            let value = prop.clone();
-            el.push_dyn_prop(prop, Rc::new(move || value.clone()));
-            return true;
-        }
-    }
-    el.children.iter_mut().any(add_mount_hook)
-}
-
-/// Make `state`'s theme the nearest one for everything in `view`:
-///
-/// * an element's reactive props evaluate with the scope active;
-/// * a `Dyn` or keyed list provides the scope's theme as reactive context
-///   in the scope its content is built and mounted in, which also covers
-///   everything it builds later.
-///
-/// Each of those first runs at mount, where it also tells the scope where
-/// it is mounted ([`ScopeState::mounted`]). Static parts of the tree are
-/// walked once, here; nothing is added to the tree.
-fn attach_scope(view: &mut View, state: &Rc<ScopeState>) {
-    match &mut view.node {
-        ViewNode::Element(el) => {
-            for prop in &mut el.dyn_props {
-                let state = state.clone();
-                prop.wrap(|inner| {
-                    Rc::new(move || {
-                        // A prop effect runs in the scope that mounted it.
-                        state.mounted(current_scope());
-                        let _active = ActiveScope::enter(ThemeReader::Scope(state.clone()));
-                        inner()
-                    })
-                });
-            }
-            for child in &mut el.children {
-                attach_scope(child, state);
-            }
-        }
-        ViewNode::Dyn(dv) => {
-            let inner = dv.builder.clone();
-            let state = state.clone();
-            dv.builder = Rc::new(move || {
-                enter_rebuild(&state);
-                inner()
-            });
-        }
-        ViewNode::Keyed(kv) => {
-            kv.driver = Rc::new(RefCell::new(ScopedDriver {
-                inner: kv.driver.clone(),
-                state: state.clone(),
-            }));
-        }
-    }
-}
-
-/// Start a `Dyn` or keyed rebuild inside `state`'s scope. A rebuild runs in
-/// a fresh reactive scope whose parent is the one the host was mounted in.
-fn enter_rebuild(state: &Rc<ScopeState>) {
-    state.mounted(current_scope().and_then(parent_scope));
-    provide_context(ThemeContext(ThemeReader::Scope(state.clone())));
-}
-
-/// A keyed list inside a `ThemeScope`: provides the scope's theme in the
-/// scope its rows are built and mounted in.
-struct ScopedDriver {
-    inner: Rc<RefCell<dyn KeyedDriver>>,
-    state: Rc<ScopeState>,
-}
-
-impl KeyedDriver for ScopedDriver {
-    fn plan(&mut self) -> Vec<(Option<usize>, View)> {
-        enter_rebuild(&self.state);
-        self.inner.borrow_mut().plan()
     }
 }

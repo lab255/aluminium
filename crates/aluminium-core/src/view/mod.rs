@@ -22,6 +22,7 @@ pub(crate) enum ViewNode {
     Element(Box<Element>),
     Dyn(DynView),
     Keyed(KeyedView),
+    Scoped(ScopedView),
 }
 
 /// Implements [`ElementBuilder`] for a builder struct with an `el: Element`
@@ -181,6 +182,7 @@ pub use containers::{Column, Row, Scroll, Spacer, Surface};
 pub use dynamic::{list, list_keyed, show, Dyn};
 pub(crate) use element::{
     DynView, Element, ElementBuilder, ElementKind, Handlers, Interaction, KeyedDriver, KeyedView,
+    ScopedView,
 };
 pub use inputs::{Button, NumberInput, SecureInput, Slider, TextArea, TextInput};
 pub use media::{Divider, Image, ProgressBar};

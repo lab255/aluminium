@@ -145,9 +145,12 @@ it rebuilds later, and a scope that is itself rebuilt by an outer `Dyn`.
 
 A scope adds no node to the tree: the child is laid out exactly as it
 would be without the scope (percentage sizes, a divider's stretch, flex
-growth and alignment all resolve against the real parent). The scope
-reaches the child's reactive work instead: dynamic props in the subtree
-run inside it, and `Dyn` and keyed rebuilds see its theme as context.
+growth and alignment all resolve against the real parent). When it is
+mounted, the scope opens a reactive scope of its own under the part of the
+tree mounting it, provides its theme there and mounts the child inside it,
+so everything the child sets up at mount (reactive props, `Dyn` and keyed
+rebuilds, reactive `hidden`) resolves through the scope's theme and is
+disposed with that part of the tree.
 
 ### Build-time reads
 
@@ -166,11 +169,12 @@ ThemeScope::new_with(Theme::aluminium(), || {
 ThemeScope::modify_with(|t| t.control_style = ControlStyle::Themed, || toolbar())
 ```
 
-Effects created while building a `_with` child belong to the scope: they
-resolve its theme on every run and are disposed with the part of the tree
-the scope is mounted in, even if the view was built before anything was
-mounted. A scope finds the theme around it (what `modify` edits) where it
-is mounted, so nested scopes follow each other however they are built.
+A `_with` closure runs when the scope is mounted, inside it: effects it
+creates belong to the scope (they resolve its theme on every run and are
+disposed with the part of the tree the scope is mounted in), and inside a
+`Dyn` it runs as part of that `Dyn`'s rebuild. A scope finds the theme
+around it (what `modify` edits) at the same moment, so nested scopes follow
+each other however they are built.
 
 ## Reading the theme
 

@@ -2,7 +2,8 @@
 
 use super::interaction;
 use super::mount::{
-    mount_view, mount_view_at, remove_subtree, spawn_dyn_effect, spawn_keyed_effect, unmount_tail,
+    in_view_scope, mount_view, mount_view_at, remove_subtree, spawn_dyn_effect, spawn_keyed_effect,
+    unmount_tail,
 };
 use super::order::emit_reorders;
 use super::props::set_prop;
@@ -11,7 +12,7 @@ use crate::layout;
 use crate::protocol::Prop;
 use crate::reactive::effect;
 use crate::style::Style;
-use crate::view::{Element, ElementKind, View, ViewNode};
+use crate::view::{Element, ElementKind, ScopedView, View, ViewNode};
 use std::cell::RefCell;
 use std::rc::Rc;
 
@@ -74,6 +75,21 @@ fn try_patch(
             patch_style(rc, key, ElementKind::Column, &dv.style, parent_is_row);
             spawn_dyn_effect(rc, key, dv.builder);
             Ok(())
+        }
+        ViewNode::Scoped(sv) => {
+            // Patch the child in place, inside the view's scope. If it
+            // cannot be reused, hand it back still bound to that scope so
+            // the fresh mount happens inside it too.
+            let (scope, result) =
+                in_view_scope(sv, |child| try_patch(rc, key, child, parent_is_row));
+            result.map_err(|child| {
+                Box::new(View {
+                    node: ViewNode::Scoped(ScopedView {
+                        build: Box::new(move || *child),
+                        scope: Some(scope),
+                    }),
+                })
+            })
         }
         ViewNode::Keyed(kv) if role == HostRole::Keyed => {
             // A fresh driver has no key memory; its first plan degrades to

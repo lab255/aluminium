@@ -728,40 +728,6 @@ pub(crate) fn scope_is_alive(scope: Scope) -> bool {
     with_rt(|rt| rt.scopes.contains_key(scope.0))
 }
 
-/// The scope `scope` is a child of, if any.
-pub(crate) fn parent_scope(scope: Scope) -> Option<Scope> {
-    with_rt(|rt| rt.scopes.get(scope.0).and_then(|s| s.parent).map(Scope))
-}
-
-/// Move `scope` (with everything it owns) under `parent`, or to the top
-/// level, so that it is disposed with its new parent. Does nothing if
-/// `scope` is dead or if `parent` is `scope` itself or one of its
-/// descendants; a dead `parent` means the top level.
-pub(crate) fn adopt_scope(scope: Scope, parent: Option<Scope>) {
-    with_rt(|rt| {
-        if !rt.scopes.contains_key(scope.0) {
-            return;
-        }
-        let parent = parent.map(|p| p.0).filter(|p| rt.scopes.contains_key(*p));
-        let mut ancestor = parent;
-        while let Some(key) = ancestor {
-            if key == scope.0 {
-                return;
-            }
-            ancestor = rt.scopes[key].parent;
-        }
-        if let Some(old) = rt.scopes[scope.0].parent {
-            if let Some(state) = rt.scopes.get_mut(old) {
-                state.children.retain(|c| *c != scope.0);
-            }
-        }
-        rt.scopes[scope.0].parent = parent;
-        if let Some(parent) = parent {
-            rt.scopes[parent].children.push(scope.0);
-        }
-    });
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -822,29 +788,6 @@ mod tests {
         // Drop what is left while the runtime is alive.
         dispose_scope(scope);
         dispose_scope(old.take().unwrap());
-    }
-
-    #[test]
-    fn an_adopted_scope_is_disposed_with_its_new_parent() {
-        let tick = signal(0);
-        let runs = Rc::new(Cell::new(0));
-        let (orphan, ()) = create_scope(|| {
-            let runs = runs.clone();
-            effect(move || {
-                tick.get();
-                runs.set(runs.get() + 1);
-            });
-        });
-        let (home, ()) = create_scope(|| ());
-        adopt_scope(orphan, Some(home));
-        assert_eq!(parent_scope(orphan), Some(home));
-        // Adopting into its own descendant would make a cycle: ignored.
-        adopt_scope(home, Some(orphan));
-        assert_eq!(parent_scope(home), None);
-        dispose_scope(home);
-        assert!(!scope_is_alive(orphan));
-        tick.set(1);
-        assert_eq!(runs.get(), 1);
     }
 
     #[test]

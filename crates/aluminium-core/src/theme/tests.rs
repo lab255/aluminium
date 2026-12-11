@@ -951,6 +951,156 @@ fn a_computed_theme_reads_the_theme_around_it() {
     }
 }
 
+#[test]
+fn a_scope_built_in_a_dyn_rebuilds_once_per_change() {
+    use std::cell::Cell;
+    let n = signal(0);
+    let builds = Rc::new(Cell::new(0));
+    let b = builds.clone();
+    let (core, init) = core(
+        App::new()
+            .window(Window::new("t", move || {
+                let b = b.clone();
+                Column::new()
+                    .child(Dyn::new(move || {
+                        let count = n.get();
+                        let b = b.clone();
+                        ThemeScope::modify_with(
+                            |_| {},
+                            move || {
+                                b.set(b.get() + 1);
+                                Text::new(format!("{} {count}", use_theme().get().name))
+                            },
+                        )
+                        .into()
+                    }))
+                    .child(Button::new("go").on_click(move || n.set(n.get() + 1)))
+                    .into()
+            }))
+            .theme(Theme::aluminium()),
+    );
+    created(&init, "Aluminium 0");
+    let batch = core.handle_event(Event::Clicked {
+        id: created(&init, "go"),
+    });
+    assert_eq!(builds.get(), 2, "one rebuild for one click");
+    assert!(
+        batch.contains(&Mutation::SetProp {
+            id: created(&init, "Aluminium 0"),
+            prop: Prop::Text("Aluminium 1".into()),
+        }),
+        "{batch:?}"
+    );
+}
+
+#[test]
+fn a_nested_scope_builds_against_the_scope_around_it() {
+    let ui = HeadlessUi::new(
+        App::new()
+            .window(Window::new("t", || {
+                ThemeScope::new(
+                    Theme::aluminium().with_name("Outer"),
+                    ThemeScope::modify_with(
+                        |t| t.control_style = ControlStyle::Themed,
+                        || {
+                            let theme = use_theme().get();
+                            Text::new(format!("{} {:?}", theme.name, theme.control_style))
+                        },
+                    ),
+                )
+                .into()
+            }))
+            .theme(Theme::system()),
+    );
+    assert!(ui.has_text("Outer Themed"), "{:?}", ui.texts());
+}
+
+#[test]
+fn a_scopes_effects_die_with_its_window_whatever_its_child() {
+    use std::cell::{Cell, RefCell};
+    for child in ["text input", "empty column"] {
+        let tick = signal(0);
+        let runs = Rc::new(Cell::new(0));
+        let pane: View = {
+            let runs = runs.clone();
+            ThemeScope::new_with(Theme::aluminium(), move || -> View {
+                crate::reactive::effect(move || {
+                    tick.get();
+                    runs.set(runs.get() + 1);
+                });
+                if child == "text input" {
+                    crate::view::TextInput::new().into()
+                } else {
+                    Column::new().into()
+                }
+            })
+            .into()
+        };
+        let pane = RefCell::new(Some(pane));
+        let core = UiCore::new(
+            App::new()
+                .window(Window::new("pane", move || {
+                    pane.borrow_mut().take().unwrap()
+                }))
+                .window(Window::new("other", || Text::new("other").into())),
+        );
+        core.set_measurer(HeuristicMeasurer);
+        core.init();
+        tick.set(1);
+        assert_eq!(runs.get(), 2, "{child}: alive while mounted");
+        core.handle_event(Event::WindowCloseRequested { window: WINDOW });
+        tick.set(2);
+        assert_eq!(runs.get(), 2, "{child}: disposed with its window");
+    }
+}
+
+#[test]
+fn reactive_visibility_inside_a_scope_reads_the_scope_theme() {
+    let ui = HeadlessUi::new(
+        App::new()
+            .window(Window::new("t", || {
+                Column::new()
+                    .child(ThemeScope::new(
+                        Theme::aluminium().with_name("Hide"),
+                        Text::new("inside").hidden(|| use_theme().get().name == "Hide"),
+                    ))
+                    .child(Text::new("outside").hidden(|| use_theme().get().name == "Hide"))
+                    .into()
+            }))
+            .theme(Theme::system()),
+    );
+    assert!(ui.widget(ui.find_by_text("inside").unwrap()).hidden);
+    assert!(!ui.widget(ui.find_by_text("outside").unwrap()).hidden);
+}
+
+#[test]
+fn an_unchanged_rebuild_of_a_scoped_surface_emits_nothing() {
+    let n = signal(0);
+    let (core, init) = core(
+        App::new()
+            .window(Window::new("t", move || {
+                Column::new()
+                    .child(Dyn::new(move || {
+                        n.get();
+                        ThemeScope::new_with(Theme::aluminium(), || {
+                            Surface::new()
+                                .on_click(|| {})
+                                .focusable(false)
+                                .child(Text::new("surface"))
+                        })
+                        .into()
+                    }))
+                    .child(Button::new("go").on_click(move || n.set(n.get() + 1)))
+                    .into()
+            }))
+            .theme(Theme::system()),
+    );
+    let batch = core.handle_event(Event::Clicked {
+        id: created(&init, "go"),
+    });
+    assert_eq!(batch, Vec::new());
+}
+
 // ---------------------------------------------------------------------------
 // Text roles and the platform body font.
 
