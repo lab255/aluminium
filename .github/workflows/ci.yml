@@ -7,7 +7,7 @@ name: CI
 #   smoke (3 OS)  native example runs with the ALUMINIUM_SMOKE_MS self-quit
 #                 hook, on the binaries `check` built (no second compile)
 #   msrv          cargo check at the workspace's declared rust-version
-#   deny          cargo deny: licenses, bans, sources (advisories reported)
+#   deny          cargo deny: advisories, licenses, bans, sources
 #   typescript    tsc type-check and JS reactive tests (Node, Bun) for WS-8
 #   ci-ok         one aggregate result: the only check branch protection needs
 #
@@ -73,21 +73,37 @@ jobs:
         run: cargo clippy --workspace --all-targets --locked -- -D warnings
 
       # aluminium-mobile is documented against its real target below.
-      # aluminium-macos is excluded until its broken intra-doc link
-      # (`MacosBackend::run`, crates/aluminium-macos/src/lib.rs) is fixed by
-      # WS-4; the non-blocking step after this one tracks it.
+      # aluminium-macos is checked separately (next step): it has one known
+      # broken intra-doc link (`MacosBackend::run`, WS-4's file).
       - name: rustdoc (warnings denied)
         if: ${{ !cancelled() }}
         env:
           RUSTDOCFLAGS: -D warnings
         run: cargo doc --workspace --no-deps --locked --exclude aluminium-mobile --exclude aluminium-macos
 
-      - name: rustdoc aluminium-macos (non-blocking until WS-4 fixes its doc link)
+      # Blocking, with exactly one exception: the known unresolved link to
+      # `MacosBackend::run`. Any other rustdoc warning in the crate fails.
+      # When WS-4 fixes the link, fold the crate back into the step above.
+      - name: rustdoc aluminium-macos (warnings denied except one known link)
         if: ${{ !cancelled() && runner.os == 'macOS' }}
-        continue-on-error: true
-        env:
-          RUSTDOCFLAGS: -D warnings
-        run: cargo doc -p aluminium-macos --no-deps --locked
+        shell: bash
+        run: |
+          known='warning: unresolved link to `MacosBackend::run`'
+          out=$(cargo doc -p aluminium-macos --no-deps --locked 2>&1)
+          code=$?
+          echo "$out"
+          (( code == 0 )) || exit "$code"
+          unexpected=$(grep -E '^(warning|error)' <<<"$out" \
+            | grep -vxF "$known" \
+            | grep -vE '^warning: `aluminium-macos` \(lib doc\) generated [0-9]+ warnings?( \(.*\))?$' || true)
+          if [[ -n "$unexpected" ]]; then
+            echo "::error::rustdoc warnings in aluminium-macos beyond the known MacosBackend::run link:"
+            echo "$unexpected"
+            exit 1
+          fi
+          if ! grep -qxF "$known" <<<"$out"; then
+            echo "::notice::the MacosBackend::run link is fixed: drop this exception (docs/TESTING.md)"
+          fi
 
       - name: Build
         if: ${{ !cancelled() }}
@@ -240,26 +256,18 @@ jobs:
           cargo check --target x86_64-pc-windows-msvc -p aluminium-windows --all-targets --locked
           cargo check --target aarch64-apple-darwin -p aluminium-macos --all-targets --locked
 
+  # Advisories, bans, licenses and sources, all blocking. Known advisories
+  # are ignored one by one in deny.toml, each with a reason and an owner; a
+  # new one fails CI until it is fixed or triaged there.
   deny:
-    name: cargo deny (${{ matrix.checks }})
+    name: cargo deny
     runs-on: ubuntu-latest
     timeout-minutes: 10
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - checks: bans licenses sources
-            blocking: true
-          # A newly published advisory must not turn every open PR red at
-          # once; it is reported here and triaged separately.
-          - checks: advisories
-            blocking: false
-    continue-on-error: ${{ !matrix.blocking }}
     steps:
       - uses: actions/checkout@v4
       - uses: EmbarkStudios/cargo-deny-action@v2
         with:
-          command: check ${{ matrix.checks }}
+          command: check
 
   # TypeScript (WS-8): type-check the examples and the package, then run the
   # JS reactive unit tests under Node and Bun. Every step is guarded on

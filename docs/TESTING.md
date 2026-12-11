@@ -281,9 +281,16 @@ default).
 | `check (os)` | macOS, Ubuntu, Windows | yes | fmt, clippy (`-D warnings`), rustdoc (`-D warnings`), build, `cargo test --workspace` (test kit included), headless smoke of every Rust and TypeScript example; on Linux also the smoke runner's self-test; on macOS also check, clippy and rustdoc for the iOS backend |
 | `native smoke (os)` | macOS, Ubuntu (Xvfb), Windows | macOS only | every Rust example on the native backend, quit by `ALUMINIUM_SMOKE_MS` and required to stay up that long, reusing the binaries `check` built |
 | `msrv` | Ubuntu | yes | `cargo check` at the `rust-version` in `Cargo.toml`, for the workspace and for the Win32 and AppKit backends on their targets |
-| `cargo deny (…)` | Ubuntu | licenses, bans, sources: yes; advisories: no | `deny.toml` |
+| `cargo deny` | Ubuntu | yes | advisories, licenses, bans and sources per `deny.toml`; known advisories are ignored there one by one, each with a reason and an owner |
 | `typescript (…)` | Ubuntu | yes | `npm ci`, `npm run typecheck` and `npm test` in `packages/aluminium-ts`, then the reactive tests under Bun; every step is skipped while `packages/aluminium-ts/package.json` does not exist |
 | `ci-ok` | Ubuntu | — | passes only if every blocking job passed; the single check to require in branch protection |
+
+Exceptions in blocking checks, and what removes each:
+
+| Exception | Removed when |
+|---|---|
+| `rustdoc aluminium-macos` tolerates exactly one warning, the unresolved link to `MacosBackend::run` (any other warning in the crate fails) | WS-4 fixes the link in `crates/aluminium-macos/src/lib.rs`: drop `--exclude aluminium-macos` and the extra step |
+| `deny.toml` ignores RUSTSEC-2026-0649, -0650 and -0659 (serde_json 1.0.151 via oxc) | WS-8 updates serde_json to 1.0.157 or later: delete the three entries |
 
 Non-blocking steps and jobs, and what unblocks each:
 
@@ -291,9 +298,7 @@ Non-blocking steps and jobs, and what unblocks each:
 |---|---|
 | `native smoke (ubuntu-latest)` | WS-6 Phase A merges: set `blocking: true` in the matrix |
 | `native smoke (windows-latest)` | WS-5 Phase A merges: same |
-| `rustdoc aluminium-macos` step | WS-4 fixes the `MacosBackend::run` link in `crates/aluminium-macos/src/lib.rs`: drop the `--exclude aluminium-macos` and the extra step |
 | oracle, strict layout | WS-1B's stale-layout fix merges: delete `WAIVE_KNOWN_STALE_LAYOUT` and the code it guards, then this step |
-| `cargo deny (advisories)` | stays non-blocking by design; triage reports separately |
 
 **Speed and caching.** Each OS does all of its Rust work in one job, with
 one checkout, toolchain install and cache restore. The smoke jobs download
