@@ -24,6 +24,7 @@
 //! An app that embeds its own manifest (see the crate README) gets 6.0
 //! from it; activating a second 6.0 context on top is harmless.
 
+use std::cell::RefCell;
 use std::ffi::c_void;
 use std::sync::OnceLock;
 
@@ -146,50 +147,96 @@ impl Comctl32 {
     }
 }
 
-/// An activation context for comctl32 6.0, active on the creating thread
-/// until dropped. Not `Send`: activation is per thread and must be undone
-/// on the same thread, in reverse order.
-pub(super) struct VisualStyles {
+thread_local! {
+    /// This thread's comctl32 6.0 activation, shared by every session on
+    /// the thread.
+    static THREAD_STYLES: RefCell<ThreadStyles> = const {
+        RefCell::new(ThreadStyles {
+            users: 0,
+            context: None,
+        })
+    };
+}
+
+struct ThreadStyles {
+    /// Live [`VisualStyles`] guards on this thread.
+    users: usize,
+    /// The activated context and its cookie, while `users > 0` (unless
+    /// creating or activating it failed).
     context: Option<(HANDLE, usize)>,
+}
+
+/// A use of this thread's comctl32 6.0 activation context. The context is
+/// created and activated once per thread, by the first guard, and
+/// deactivated when the last guard drops — so sessions on one thread may
+/// overlap and end in any order without ever deactivating a cookie that is
+/// not on top of the activation stack (`STATUS_SXS_EARLY_DEACTIVATION`).
+/// Not `Send`: activation belongs to the thread.
+pub(super) struct VisualStyles {
     _not_send: std::marker::PhantomData<*const ()>,
 }
 
 impl VisualStyles {
-    /// Activate comctl32 6.0 on this thread, load comctl32 and register the
-    /// common control classes. Never fails outright: without an activation
-    /// context the backend keeps working with whatever comctl32 the
-    /// process loads (5.x unless the app has a manifest), and
-    /// [`Comctl32::version`] tells.
+    /// Activate comctl32 6.0 on this thread (or join the activation already
+    /// in place), load comctl32 and register the common control classes.
+    /// Never fails for want of a context: without one the backend keeps
+    /// working with whatever comctl32 the process loads (5.x unless the app
+    /// has a manifest), and [`Comctl32::version`] tells.
     pub(super) fn activate() -> Result<Self, String> {
-        let context = create_context().and_then(|handle| {
-            let mut cookie = 0usize;
-            // SAFETY: handle is a live activation context; cookie is valid
-            // for writes.
-            match unsafe { ActivateActCtx(Some(handle), &mut cookie) } {
-                Ok(()) => Some((handle, cookie)),
-                Err(e) => {
-                    eprintln!("aluminium: activating the comctl32 6.0 context failed: {e}");
-                    // SAFETY: handle came from CreateActCtxW and is unused.
-                    unsafe { ReleaseActCtx(handle) };
-                    None
-                }
+        THREAD_STYLES.with(|t| {
+            let mut t = t.borrow_mut();
+            if t.users == 0 {
+                t.context = create_context().and_then(activate_context);
             }
+            t.users += 1;
         });
+        // Constructed before loading, so a failure below still releases
+        // this use.
         let styles = VisualStyles {
-            context,
             _not_send: std::marker::PhantomData,
         };
         load_comctl32()?;
         Ok(styles)
     }
+
+    /// The activation context this thread's sessions share, if any.
+    #[cfg(test)]
+    pub(super) fn thread_context() -> Option<HANDLE> {
+        THREAD_STYLES.with(|t| t.borrow().context.map(|(handle, _)| handle))
+    }
+}
+
+fn activate_context(handle: HANDLE) -> Option<(HANDLE, usize)> {
+    let mut cookie = 0usize;
+    // SAFETY: handle is a live activation context; cookie is valid for
+    // writes.
+    match unsafe { ActivateActCtx(Some(handle), &mut cookie) } {
+        Ok(()) => Some((handle, cookie)),
+        Err(e) => {
+            eprintln!("aluminium: activating the comctl32 6.0 context failed: {e}");
+            // SAFETY: handle came from CreateActCtxW and is unused.
+            unsafe { ReleaseActCtx(handle) };
+            None
+        }
+    }
 }
 
 impl Drop for VisualStyles {
     fn drop(&mut self) {
-        if let Some((handle, cookie)) = self.context.take() {
-            // SAFETY: the cookie came from ActivateActCtx on this thread
-            // (the type is !Send), and contexts are dropped in reverse
-            // activation order by ownership.
+        let last = THREAD_STYLES.with(|t| {
+            let mut t = t.borrow_mut();
+            t.users -= 1;
+            if t.users == 0 {
+                t.context.take()
+            } else {
+                None
+            }
+        });
+        if let Some((handle, cookie)) = last {
+            // SAFETY: the one cookie this thread's guards share, from
+            // ActivateActCtx on this thread (the type is !Send). Contexts
+            // the host activated later must be gone by now (it owns that
+            // stack order).
             unsafe {
                 let _ = DeactivateActCtx(0, cookie);
                 ReleaseActCtx(handle);

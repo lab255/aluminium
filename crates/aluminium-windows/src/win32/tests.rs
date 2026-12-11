@@ -14,15 +14,19 @@ use aluminium_core::layout::RADIO_ROW_GAP;
 use aluminium_core::prelude::*;
 use aluminium_core::protocol::{Event, HeuristicMeasurer, WidgetId, WidgetKind};
 
+use super::comctl::VisualStyles;
 use super::driver::Win32TestDriver;
 use super::text::{create_font, message_font_face, text_metrics};
 use super::widgets::get_font;
 use crate::logic::{to_pt, to_px};
 
-use windows::Win32::Foundation::{COLORREF, HWND, LPARAM, RECT, WPARAM};
+use windows::Win32::Foundation::{COLORREF, HANDLE, HWND, LPARAM, RECT, WPARAM};
 use windows::Win32::Graphics::Gdi::{
     CreateCompatibleDC, DeleteDC, DeleteObject, GetDC, GetObjectW, GetTextColor, MapWindowPoints,
     ReleaseDC, HBRUSH, HGDIOBJ, LOGFONTW,
+};
+use windows::Win32::System::ApplicationInstallationAndServicing::{
+    GetCurrentActCtx, ReleaseActCtx,
 };
 use windows::Win32::System::Threading::{GetCurrentProcess, GetGuiResources, GR_GDIOBJECTS};
 use windows::Win32::UI::Controls::{EM_GETCUEBANNER, EM_GETSEL, EM_SETSEL};
@@ -549,6 +553,81 @@ fn repeated_driver_sessions_do_not_leak_gdi_objects() {
     let after = gdi_objects();
     println!("GDI objects: {before} before, {after} after three sessions");
     assert!(after <= before, "GDI objects grew from {before} to {after}");
+}
+
+// ---- the activation context --------------------------------------------------
+
+/// This thread's active activation context (null when none is active).
+fn current_actctx() -> HANDLE {
+    let mut handle = HANDLE::default();
+    // SAFETY: handle is valid for writes; the reference GetCurrentActCtx
+    // adds is released straight away (only the value is compared).
+    unsafe {
+        GetCurrentActCtx(&mut handle).expect("GetCurrentActCtx");
+        if !handle.is_invalid() && !handle.0.is_null() {
+            ReleaseActCtx(handle);
+        }
+    }
+    handle
+}
+
+/// The cue banner a native EDIT reports.
+fn cue_banner(edit: HWND) -> Option<String> {
+    let mut buf = [0u16; 64];
+    // SAFETY: the buffer outlives the call; its length is passed.
+    let ok = unsafe {
+        SendMessageW(
+            edit,
+            EM_GETCUEBANNER,
+            Some(WPARAM(buf.as_mut_ptr() as usize)),
+            Some(LPARAM(buf.len() as isize)),
+        )
+    };
+    let len = buf.iter().position(|c| *c == 0).unwrap_or(buf.len());
+    (ok.0 != 0).then(|| String::from_utf16_lossy(&buf[..len]))
+}
+
+#[test]
+fn overlapping_sessions_can_end_in_creation_order() {
+    let _serial = serial();
+    let base = current_actctx();
+    let first = start(window(|| Column::new().child(Text::new("First")).into()));
+    let reveal = signal(false);
+    let mut second = start(window(move || {
+        Column::new()
+            .padding(12.0)
+            .child(Button::new("Reveal").on_click(move || reveal.set(true)))
+            .child(show(
+                move || reveal.get(),
+                || TextInput::new().placeholder("Late").into(),
+            ))
+            .into()
+    }));
+    let ours = VisualStyles::thread_context().expect("an activation context");
+    assert_eq!(current_actctx(), ours);
+
+    // Not reverse creation order: the first session ends while the second
+    // is still running.
+    drop(first);
+    assert_eq!(
+        current_actctx(),
+        ours,
+        "the second session lost visual styles"
+    );
+    // The second session still works, and controls it creates now are
+    // comctl32 v6 controls (EM_GETCUEBANNER only exists there).
+    let button = nth(&second, WidgetKind::Button, 0);
+    second.perform(button, NativeAction::Click);
+    second.pump(SETTLE);
+    assert!(second
+        .take_events()
+        .contains(&Event::Clicked { id: button }));
+    let late = second.hwnd(nth(&second, WidgetKind::TextInput, 0)).unwrap();
+    assert_eq!(cue_banner(late).as_deref(), Some("Late"));
+
+    drop(second);
+    assert_eq!(current_actctx(), base, "the activation was not undone");
+    assert!(VisualStyles::thread_context().is_none());
 }
 
 // ---- the host's message queue ---------------------------------------------
