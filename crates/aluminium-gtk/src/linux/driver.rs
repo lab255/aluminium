@@ -138,6 +138,29 @@ impl GtkTestDriver {
         Some(self.shared.state.borrow().widgets.get(&id)?.native.root())
     }
 
+    /// The widget a pointer at `(x, y)` in `window`'s content (the
+    /// coordinate space of top-level `SetFrame`s) would reach, as GTK picks
+    /// it: the innermost Aluminium widget containing the picked native
+    /// widget, or `None` for the window background.
+    pub fn pick(&self, window: WindowId, x: f64, y: f64) -> Option<WidgetId> {
+        let state = self.shared.state.borrow();
+        let root = state.windows.get(&window)?.root.clone();
+        let roots: Vec<(gtk4::Widget, WidgetId)> = state
+            .widgets
+            .iter()
+            .map(|(id, entry)| (entry.native.root(), *id))
+            .collect();
+        drop(state);
+        let mut picked = root.pick(x, y, gtk4::PickFlags::DEFAULT);
+        while let Some(widget) = picked {
+            if let Some((_, id)) = roots.iter().find(|(root, _)| *root == widget) {
+                return Some(*id);
+            }
+            picked = widget.parent();
+        }
+        None
+    }
+
     /// The native window for `id`.
     pub fn window(&self, id: WindowId) -> Option<gtk4::ApplicationWindow> {
         Some(self.shared.state.borrow().windows.get(&id)?.window.clone())

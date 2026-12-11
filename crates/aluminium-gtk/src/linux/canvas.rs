@@ -5,8 +5,9 @@
 //! control the core sized below its theme minimum overflows its frame and
 //! overlaps its neighbours (finding C5). The canvas instead allocates each
 //! child **exactly** the frame the core computed, measured or not, and clips
-//! whatever the child draws outside it. The core owns layout; the canvas
-//! only executes it.
+//! whatever the child draws outside it. Pointer hit testing is clipped the
+//! same way (each child's overflow is hidden), so what takes a click is
+//! what is visible there. The core owns layout; the canvas only executes it.
 //!
 //! The same widget serves every native parent:
 //!
@@ -197,6 +198,11 @@ impl Canvas {
     pub(crate) fn put(&self, child: &impl IsA<gtk4::Widget>, frame: Rect) {
         let child = child.as_ref();
         self.imp().frames.borrow_mut().insert(child.clone(), frame);
+        // GTK picks pointer targets in a child's overflow (a control taller
+        // than its frame) unless the overflow is hidden. The child is
+        // allocated exactly its frame, so this clips hit testing to the
+        // frame, as `snapshot` clips painting.
+        child.set_overflow(gtk4::Overflow::Hidden);
         child.set_parent(self);
         self.queue_allocate();
     }

@@ -89,6 +89,10 @@ pub const ALL: &[Case] = &[
         slider_is_centred_at_natural_height,
     ),
     (
+        "hit_testing_respects_the_frame_clip",
+        hit_testing_respects_the_frame_clip,
+    ),
+    (
         "secure_input_is_a_password_entry",
         secure_input_is_a_password_entry,
     ),
@@ -884,6 +888,33 @@ fn slider_is_centred_at_natural_height() {
     assert_eq!(
         allocation.y() as f32,
         ((frame.height - h as f32) / 2.0).round()
+    );
+}
+
+/// The pointer reaches a widget only inside its frame, as painting does:
+/// the slider's GtkScale is taller than its frame, and the overflow above
+/// and below must not take clicks.
+fn hit_testing_respects_the_frame_clip() {
+    let driver = boot(apps::form());
+    let slider = only(&driver, WidgetKind::Slider);
+    let frame = driver.frame(slider).expect("frame");
+    let x = f64::from(frame.x + frame.width / 2.0);
+    let (top, bottom) = (f64::from(frame.y), f64::from(frame.y + frame.height));
+    let pick = |y| driver.pick(WindowId(1), x, y);
+    assert_eq!(pick((top + bottom) / 2.0), Some(slider), "inside the frame");
+    assert_ne!(pick(top - 2.0), Some(slider), "2px above the frame");
+    assert_ne!(pick(bottom + 2.0), Some(slider), "2px below the frame");
+    // Every widget is reachable at its frame's centre unless a later
+    // sibling or a child covers it.
+    let label = find_text(&driver, "Sign up");
+    let frame = driver.frame(label).expect("frame");
+    assert_eq!(
+        driver.pick(
+            WindowId(1),
+            f64::from(frame.x + frame.width / 2.0),
+            f64::from(frame.y + frame.height / 2.0)
+        ),
+        Some(label)
     );
 }
 
