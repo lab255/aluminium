@@ -848,7 +848,7 @@ pub(super) fn refresh_surface_fill(shared: &Rc<Shared>, id: WidgetId) {
             return;
         };
         let parent_fill =
-            (match parent { NativeParent::SurfaceContent(p) => Some(p), _ => None }).and_then(|p| st.widgets.get(&p.0)?.surface_fill);
+            enclosing_surface(&st, parent).and_then(|p| st.widgets.get(&p.0)?.surface_fill);
         let Some(w) = st.widgets.get_mut(&id.0) else {
             return;
         };
@@ -868,7 +868,7 @@ pub(super) fn refresh_surface_fill(shared: &Rc<Shared>, id: WidgetId) {
             .widgets
             .iter()
             .filter(|(_, c)| {
-                c.kind == WidgetKind::Surface && c.parent == NativeParent::SurfaceContent(id)
+                c.kind == WidgetKind::Surface && enclosing_surface(&st, c.parent) == Some(id)
             })
             .map(|(child, _)| WidgetId(*child))
             .collect();
