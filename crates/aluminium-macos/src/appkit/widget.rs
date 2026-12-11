@@ -239,7 +239,6 @@ impl Shared {
         // `apply_mutation` invariant).
         enum ParentView {
             Flipped(Retained<FlippedView>),
-            Surface(Retained<SurfaceView>),
             Detached,
         }
         let parent_view = {
@@ -270,7 +269,7 @@ impl Shared {
                     Some(WidgetEntry {
                         widget: NativeWidget::Surface(view),
                         ..
-                    }) => ParentView::Surface(view.clone()),
+                    }) => ParentView::Flipped(view.content()),
                     Some(_) => {
                         violation(format_args!(
                             "Create {id} parent {surface_id} not a Surface"
@@ -290,7 +289,6 @@ impl Shared {
         };
         match parent_view {
             ParentView::Flipped(view) => view.addSubview(entry.view()),
-            ParentView::Surface(view) => view.addSubview(entry.view()),
             ParentView::Detached => {}
         }
 

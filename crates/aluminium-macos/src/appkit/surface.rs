@@ -1,5 +1,19 @@
 //! `Surface`: a layer-backed container with background, border, corner
 //! radius, material, and optional click and hover handling.
+//!
+//! The view hierarchy:
+//!
+//! ```text
+//! SurfaceView              clips; background (no material), border, radius
+//! ├── content              FlippedView holding the children
+//! └── or, with a material:
+//!     effect view          NSVisualEffectView or NSGlassEffectView
+//!     └── content          background as a tint, children
+//! ```
+//!
+//! Children live inside the effect view, so the material applies to them as
+//! AppKit intends (vibrancy, glass), and their frames stay relative to the
+//! surface because every level fills its parent.
 
 use std::cell::{Cell, RefCell};
 use std::rc::Weak;
@@ -8,18 +22,21 @@ use aluminium_core::protocol::{Event, Prop, WidgetId};
 
 use objc2::rc::Retained;
 use objc2::runtime::AnyObject;
-use objc2::{define_class, msg_send, AnyThread, DefinedClass, MainThreadMarker, MainThreadOnly};
-use objc2_app_kit::{
-    NSAutoresizingMaskOptions, NSColor, NSEvent, NSTrackingArea, NSTrackingAreaOptions, NSView,
-    NSVisualEffectBlendingMode, NSVisualEffectMaterial, NSVisualEffectState, NSVisualEffectView,
-    NSWindowOrderingMode,
+use objc2::{
+    define_class, msg_send, sel, AnyThread, DefinedClass, MainThreadMarker, MainThreadOnly, Message,
 };
-use objc2_foundation::{ns_string, NSClassFromString, NSObjectProtocol, NSRect};
+use objc2_app_kit::{
+    NSAccessibilityButtonRole, NSApplication, NSAutoresizingMaskOptions, NSBezierPath, NSColor,
+    NSEvent, NSEventModifierFlags, NSTextField, NSTrackingArea, NSTrackingAreaOptions, NSView,
+    NSVisualEffectBlendingMode, NSVisualEffectMaterial, NSVisualEffectState, NSVisualEffectView,
+};
+use objc2_foundation::{ns_string, NSClassFromString, NSObjectProtocol, NSRect, NSString};
 
 use super::app::Shared;
 use super::color::{ns_color, set_layer_color, LayerColor};
 use super::image::backing_layer;
 use super::widget::{NativeWidget, WidgetEntry};
+use super::window::FlippedView;
 
 pub(super) fn create_surface(
     mtm: MainThreadMarker,
@@ -28,6 +45,16 @@ pub(super) fn create_surface(
 ) -> NativeWidget {
     let view = SurfaceView::new(mtm, shared, id);
     view.setWantsLayer(true);
+    if let Some(layer) = backing_layer(&view) {
+        // Clip from the start: children never draw outside the surface,
+        // whether or not a corner radius ever arrives.
+        // SAFETY: `masksToBounds` is a BOOL property.
+        let _: () = unsafe { msg_send![&*layer, setMasksToBounds: true] };
+    }
+    let content = view.content();
+    fill(&view, &content);
+    content.setWantsLayer(true);
+    view.addSubview(&content);
     NativeWidget::Surface(view)
 }
 
@@ -54,7 +81,6 @@ pub(super) fn apply_prop(entry: &mut WidgetEntry, prop: Prop) {
         Prop::CornerRadius(radius) => {
             if let Some(layer) = backing_layer(view) {
                 let _: () = unsafe { msg_send![&*layer, setCornerRadius: f64::from(radius)] };
-                let _: () = unsafe { msg_send![&*layer, setMasksToBounds: true] };
             }
         }
         Prop::Material(value) => {
@@ -125,11 +151,10 @@ pub(super) struct SurfaceViewIvars {
     tracking: RefCell<Option<Retained<NSTrackingArea>>>,
     /// The `Material` prop; `None` draws `background` on this view's layer.
     material: Cell<Option<aluminium_core::Material>>,
-    /// The material's effect view, behind every child.
+    /// The children's parent: in this view, or in the effect view.
+    content: Retained<FlippedView>,
+    /// The material's effect view, filling this view.
     effect: RefCell<Option<Retained<NSView>>>,
-    /// With a material, a view above the effect that carries `background`
-    /// as a tint.
-    tint: RefCell<Option<Retained<NSView>>>,
     /// Background and border colours, kept as `NSColor`s so system colours
     /// can be resolved again when the appearance changes.
     background: RefCell<Option<Retained<NSColor>>>,
@@ -155,6 +180,100 @@ define_class!(
         fn view_did_change_effective_appearance(&self) {
             let _: () = unsafe { msg_send![super(self), viewDidChangeEffectiveAppearance] };
             self.refresh_colors();
+        }
+
+        // A clickable surface acts as a button: a focusable control that
+        // assistive apps see as a button and that Space and Return press.
+
+        // SAFETY: overrides NSResponder's method with the same signature.
+        #[unsafe(method(acceptsFirstResponder))]
+        fn accepts_first_responder(&self) -> bool {
+            self.ivars().clickable.get()
+        }
+
+        /// Tab reaches it when the user has turned on keyboard navigation,
+        /// as it does a button.
+        // SAFETY: overrides NSView's method with the same signature.
+        #[unsafe(method(canBecomeKeyView))]
+        fn can_become_key_view(&self) -> bool {
+            self.ivars().clickable.get()
+                && NSApplication::sharedApplication(self.mtm()).isFullKeyboardAccessEnabled()
+        }
+
+        // SAFETY: overrides NSResponder's method with the same signature.
+        #[unsafe(method(keyDown:))]
+        fn key_down(&self, event: &NSEvent) {
+            if self.ivars().clickable.get() && activates(event) {
+                self.perform_press();
+            } else {
+                // SAFETY: the superclass handles every other key.
+                let _: () = unsafe { msg_send![super(self), keyDown: event] };
+            }
+        }
+
+        // SAFETY: overrides the NSAccessibility method with the same
+        // signature.
+        #[unsafe(method(isAccessibilityElement))]
+        fn is_accessibility_element(&self) -> bool {
+            // SAFETY: the superclass implementation takes no arguments.
+            self.ivars().clickable.get() || unsafe { msg_send![super(self), isAccessibilityElement] }
+        }
+
+        // SAFETY: as above; returns an autoreleased NSString.
+        #[unsafe(method_id(accessibilityRole))]
+        fn accessibility_role(&self) -> Option<Retained<NSString>> {
+            if self.ivars().clickable.get() {
+                // SAFETY: AppKit's role constant, read on the main thread.
+                Some(unsafe { NSAccessibilityButtonRole }.retain())
+            } else {
+                // SAFETY: the superclass implementation takes no arguments.
+                unsafe { msg_send![super(self), accessibilityRole] }
+            }
+        }
+
+        /// A button needs a name; without an explicit one, read out the
+        /// text inside the surface.
+        // SAFETY: as above.
+        #[unsafe(method_id(accessibilityLabel))]
+        fn accessibility_label(&self) -> Option<Retained<NSString>> {
+            // SAFETY: the superclass implementation takes no arguments.
+            let own: Option<Retained<NSString>> = unsafe { msg_send![super(self), accessibilityLabel] };
+            let named = own.as_ref().is_some_and(|label| label.length() > 0);
+            if self.ivars().clickable.get() && !named {
+                let mut texts = Vec::new();
+                collect_texts(&self.content(), &mut texts);
+                (!texts.is_empty()).then(|| NSString::from_str(&texts.join(" ")))
+            } else {
+                own
+            }
+        }
+
+        // SAFETY: as above.
+        #[unsafe(method(accessibilityPerformPress))]
+        fn accessibility_perform_press(&self) -> bool {
+            let clickable = self.ivars().clickable.get();
+            if clickable {
+                self.perform_press();
+            }
+            clickable
+        }
+
+        // SAFETY: overrides NSView's method with the same signature.
+        #[unsafe(method(focusRingMaskBounds))]
+        fn focus_ring_mask_bounds(&self) -> NSRect {
+            self.bounds()
+        }
+
+        /// The focus ring follows the surface's rounded corners.
+        // SAFETY: overrides NSView's method with the same signature.
+        #[unsafe(method(drawFocusRingMask))]
+        fn draw_focus_ring_mask(&self) {
+            let radius: f64 = backing_layer(self)
+                // SAFETY: `cornerRadius` is a CGFloat property.
+                .map(|layer| unsafe { msg_send![&*layer, cornerRadius] })
+                .unwrap_or(0.0);
+            NSBezierPath::bezierPathWithRoundedRect_xRadius_yRadius(self.bounds(), radius, radius)
+                .fill();
         }
 
         #[unsafe(method(updateTrackingAreas))]
@@ -227,58 +346,70 @@ impl SurfaceView {
             pressed: Cell::new(false),
             tracking: RefCell::new(None),
             material: Cell::new(None),
+            content: FlippedView::new(mtm),
             effect: RefCell::new(None),
-            tint: RefCell::new(None),
             background: RefCell::new(None),
             border: RefCell::new(None),
         });
         unsafe { msg_send![super(this), initWithFrame: NSRect::ZERO] }
     }
 
-    /// Rebuild the material's views for the `material` ivar.
+    /// The view the surface's children are added to.
+    pub(super) fn content(&self) -> Retained<FlippedView> {
+        self.ivars().content.clone()
+    }
+
+    /// Rebuild the material's effect view for the `material` ivar and move
+    /// the content into it, or back into this view without a material.
     fn update_visual(&self) {
-        let old_effect = self.ivars().effect.borrow_mut().take();
-        let old_tint = self.ivars().tint.borrow_mut().take();
-        for old in old_effect.iter().chain(&old_tint) {
+        let content = self.content();
+        // Moving the content keeps its children. A focused field inside
+        // loses keyboard focus: AppKit ends editing when a view leaves its
+        // window, even briefly. Material changes are rare enough to accept.
+        content.removeFromSuperview();
+        if let Some(old) = self.ivars().effect.borrow_mut().take() {
             old.removeFromSuperview();
         }
-        if let Some(material) = self.ivars().material.get() {
-            let effect = make_material_view(self.mtm(), material);
-            fill(self, &effect);
-            effect.setWantsLayer(true);
-            // Keep the material behind every Surface child, including when
-            // Material changes after children already exist.
-            self.addSubview_positioned_relativeTo(&effect, NSWindowOrderingMode::Below, None);
-            let tint = NSView::new(self.mtm());
-            fill(self, &tint);
-            tint.setWantsLayer(true);
-            self.addSubview_positioned_relativeTo(
-                &tint,
-                NSWindowOrderingMode::Above,
-                Some(&effect),
-            );
-            *self.ivars().effect.borrow_mut() = Some(effect);
-            *self.ivars().tint.borrow_mut() = Some(tint);
+        match self.ivars().material.get() {
+            Some(material) => {
+                let effect = make_material_view(self.mtm(), material);
+                fill(self, &effect);
+                effect.setWantsLayer(true);
+                self.addSubview(&effect);
+                fill(&effect, &content);
+                if effect.respondsToSelector(sel!(setContentView:)) {
+                    // NSGlassEffectView draws its content view inside the
+                    // glass, and sizes it.
+                    // SAFETY: `contentView` is an NSView property.
+                    let _: () = unsafe { msg_send![&*effect, setContentView: &*content] };
+                } else {
+                    effect.addSubview(&content);
+                }
+                *self.ivars().effect.borrow_mut() = Some(effect);
+            }
+            None => {
+                fill(self, &content);
+                self.addSubview(&content);
+            }
         }
         self.refresh_colors();
     }
 
     /// Resolve the background and border for the current appearance into
     /// the layers: the background on this view's layer, or with a material
-    /// on the tint view above the effect.
+    /// on the content's, as a tint over the effect.
     fn refresh_colors(&self) {
         let background = self.ivars().background.borrow().clone();
         let border = self.ivars().border.borrow().clone();
-        let tint = self.ivars().tint.borrow().clone();
-        let own = if tint.is_some() {
-            None
+        let content = self.content();
+        let tinted = self.ivars().material.get().is_some();
+        let (own, tint) = if tinted {
+            (None, background.as_deref())
         } else {
-            background.as_deref()
+            (background.as_deref(), None)
         };
         set_layer_color(self, self, LayerColor::Background, own);
-        if let Some(tint) = &tint {
-            set_layer_color(tint, self, LayerColor::Background, background.as_deref());
-        }
+        set_layer_color(&content, self, LayerColor::Background, tint);
         // Without a BorderColor prop, keep Core Animation's default.
         if let Some(border) = &border {
             set_layer_color(self, self, LayerColor::Border, Some(border));
@@ -287,6 +418,17 @@ impl SurfaceView {
 
     fn set_clickable(&self, enabled: bool) {
         self.ivars().clickable.set(enabled);
+        if !enabled {
+            // No longer a control: give up keyboard focus.
+            if let Some(window) = self.window() {
+                let focused = window
+                    .firstResponder()
+                    .is_some_and(|r| std::ptr::eq(Retained::as_ptr(&r).cast(), self));
+                if focused {
+                    window.makeFirstResponder(None);
+                }
+            }
+        }
     }
 
     fn set_hoverable(&self, enabled: bool) {
@@ -333,4 +475,33 @@ fn fill(parent: &NSView, child: &NSView) {
     child.setAutoresizingMask(
         NSAutoresizingMaskOptions::ViewWidthSizable | NSAutoresizingMaskOptions::ViewHeightSizable,
     );
+}
+
+/// Space, Return and keypad Enter, without Command, Control or Option: the
+/// keys that press a focused button. Auto-repeat presses only once.
+fn activates(event: &NSEvent) -> bool {
+    const SPACE: u16 = 49;
+    const RETURN: u16 = 36;
+    const KEYPAD_ENTER: u16 = 76;
+    let chorded = event.modifierFlags().intersects(
+        NSEventModifierFlags::Command
+            | NSEventModifierFlags::Control
+            | NSEventModifierFlags::Option,
+    );
+    matches!(event.keyCode(), SPACE | RETURN | KEYPAD_ENTER) && !chorded && !event.isARepeat()
+}
+
+/// The text of the labels under `view`, in subview order.
+fn collect_texts(view: &NSView, texts: &mut Vec<String>) {
+    for child in view.subviews().iter() {
+        if let Some(field) = child.downcast_ref::<NSTextField>() {
+            if !field.isEditable() {
+                let text = field.stringValue().to_string();
+                if !text.is_empty() {
+                    texts.push(text);
+                }
+            }
+        }
+        collect_texts(&child, texts);
+    }
 }

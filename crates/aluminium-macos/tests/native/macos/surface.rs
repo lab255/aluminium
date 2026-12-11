@@ -1,0 +1,203 @@
+//! Surfaces: clipping, children inside the material, and clickable surfaces
+//! as accessible, keyboard-operable buttons.
+
+use aluminium_core::inspect::BackendTestDriver;
+use aluminium_core::prelude::*;
+use aluminium_core::protocol::{Mutation, Prop};
+use aluminium_core::{WidgetKind, WindowId};
+
+use objc2::rc::Retained;
+use objc2::runtime::AnyObject;
+use objc2::{msg_send, ClassType};
+use objc2_app_kit::{
+    NSAccessibility, NSEvent, NSEventModifierFlags, NSEventType, NSView, NSVisualEffectView,
+    NSWindow,
+};
+use objc2_foundation::{ns_string, NSClassFromString, NSObjectProtocol, NSPoint, NSRect, NSString};
+
+use super::common::{driver, find_text, make_key, only, SETTLE};
+
+pub const TESTS: &[(&str, fn())] = &[
+    (
+        "surface::a_surface_clips_from_creation",
+        a_surface_clips_from_creation,
+    ),
+    (
+        "surface::children_live_inside_the_material_view",
+        children_live_inside_the_material_view,
+    ),
+    (
+        "surface::a_clickable_surface_is_a_button_pressed_by_space_and_return",
+        a_clickable_surface_is_a_button_pressed_by_space_and_return,
+    ),
+    (
+        "surface::a_plain_surface_is_not_a_button",
+        a_plain_surface_is_not_a_button,
+    ),
+];
+
+fn plain() -> App {
+    App::new().window(Window::new("Surface", || {
+        Surface::new().child(Text::new("Inside")).into()
+    }))
+}
+
+fn clickable() -> App {
+    App::new().window(Window::new("Surface", || {
+        let clicks = signal(0);
+        Column::new()
+            .child(
+                Surface::new()
+                    .on_click(move || clicks.set(clicks.get() + 1))
+                    .child(Text::new("Press me")),
+            )
+            .child(Text::dynamic(move || format!("Clicks: {}", clicks.get())))
+            .into()
+    }))
+}
+
+/// Children never draw outside the surface, with or without a corner
+/// radius.
+fn a_surface_clips_from_creation() {
+    let driver = driver(plain());
+    let view = driver
+        .view(only(&driver, WidgetKind::Surface))
+        .expect("surface view");
+    let layer: Retained<AnyObject> = unsafe { msg_send![&*view, layer] };
+    let clips: bool = unsafe { msg_send![&*layer, masksToBounds] };
+    assert!(clips, "a new surface does not clip its children");
+}
+
+/// The nearest effect view above `view`, below `surface`.
+fn effect_ancestor(view: &NSView, surface: &NSView) -> Option<Retained<NSView>> {
+    // SAFETY: `superview` is a weak property; the views are alive in the
+    // driver's window for the whole walk.
+    let mut current = unsafe { view.superview() };
+    while let Some(ancestor) = current {
+        if std::ptr::eq(&*ancestor, surface) {
+            return None;
+        }
+        // NSGlassEffectView exists from macOS 26. Its instances can be of a
+        // runtime subclass (key-value observing), so match by kind.
+        let glass = NSClassFromString(ns_string!("NSGlassEffectView"));
+        if ancestor.isKindOfClass(NSVisualEffectView::class())
+            || glass.is_some_and(|glass| ancestor.isKindOfClass(glass))
+        {
+            return Some(ancestor);
+        }
+        // SAFETY: as above.
+        current = unsafe { ancestor.superview() };
+    }
+    panic!("the child is not inside the surface");
+}
+
+/// With a material, the children are inside the effect view, where
+/// vibrancy and glass apply to them, and without one they are not. Their
+/// place within the surface does not move.
+fn children_live_inside_the_material_view() {
+    let mut driver = driver(plain());
+    let surface = only(&driver, WidgetKind::Surface);
+    let surface_view = driver.view(surface).expect("surface view");
+    let label = driver
+        .view(only(&driver, WidgetKind::Label))
+        .expect("label view");
+    let place = |label: &NSView| label.convertRect_toView(label.bounds(), Some(&surface_view));
+    let expected: NSRect = place(&label);
+    for material in [
+        Some(Material::Sidebar),
+        Some(Material::Popover),
+        Some(Material::Glass),
+        None,
+        Some(Material::Popover),
+    ] {
+        driver.apply(vec![Mutation::SetProp {
+            id: surface,
+            prop: Prop::Material(material),
+        }]);
+        driver.pump(SETTLE);
+        let effect = effect_ancestor(&label, &surface_view);
+        assert_eq!(
+            effect.is_some(),
+            material.is_some(),
+            "{material:?}: the child is {} an effect view",
+            if effect.is_some() {
+                "inside"
+            } else {
+                "not inside"
+            },
+        );
+        let actual = place(&label);
+        assert!(
+            (actual.origin.x - expected.origin.x).abs() <= 0.5
+                && (actual.origin.y - expected.origin.y).abs() <= 0.5
+                && (actual.size.width - expected.size.width).abs() <= 0.5
+                && (actual.size.height - expected.size.height).abs() <= 0.5,
+            "{material:?}: the child moved from {expected:?} to {actual:?}"
+        );
+    }
+}
+
+fn key(window: &NSWindow, characters: &str, key_code: u16) -> Retained<NSEvent> {
+    NSEvent::keyEventWithType_location_modifierFlags_timestamp_windowNumber_context_characters_charactersIgnoringModifiers_isARepeat_keyCode(
+        NSEventType::KeyDown,
+        NSPoint::new(0.0, 0.0),
+        NSEventModifierFlags::empty(),
+        0.0,
+        window.windowNumber(),
+        None,
+        &NSString::from_str(characters),
+        &NSString::from_str(characters),
+        false,
+        key_code,
+    )
+    .expect("key event")
+}
+
+/// A clickable surface is a button to assistive apps (role, name from its
+/// text, press action) and to the keyboard: focused, Space and Return press
+/// it, other keys do not.
+fn a_clickable_surface_is_a_button_pressed_by_space_and_return() {
+    let mut driver = driver(clickable());
+    let window = make_key(&mut driver, WindowId(1));
+    let view = driver
+        .view(only(&driver, WidgetKind::Surface))
+        .expect("surface view");
+
+    assert!(view.isAccessibilityElement());
+    assert_eq!(
+        view.accessibilityRole().map(|r| r.to_string()).as_deref(),
+        Some("AXButton")
+    );
+    assert_eq!(
+        view.accessibilityLabel().map(|l| l.to_string()).as_deref(),
+        Some("Press me")
+    );
+    assert!(view.accessibilityPerformPress());
+    driver.pump(SETTLE);
+    find_text(&driver, "Clicks: 1");
+
+    assert!(
+        window.makeFirstResponder(Some(&view)),
+        "the surface takes focus"
+    );
+    for (characters, key_code, clicks) in [(" ", 49, 2), ("\r", 36, 3), ("a", 0, 3)] {
+        window.sendEvent(&key(&window, characters, key_code));
+        driver.pump(SETTLE);
+        find_text(&driver, &format!("Clicks: {clicks}"));
+    }
+}
+
+/// Without a click handler a surface is a plain container: no button role,
+/// no keyboard focus.
+fn a_plain_surface_is_not_a_button() {
+    let driver = driver(plain());
+    let view = driver
+        .view(only(&driver, WidgetKind::Surface))
+        .expect("surface view");
+    assert_ne!(
+        view.accessibilityRole().map(|r| r.to_string()).as_deref(),
+        Some("AXButton")
+    );
+    assert!(!view.acceptsFirstResponder());
+    assert!(!view.accessibilityPerformPress());
+}

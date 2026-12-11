@@ -19,6 +19,7 @@ mod macos {
     mod lifecycle;
     mod measure;
     mod menu;
+    mod surface;
     mod text;
     mod timer;
     mod window;
@@ -34,6 +35,7 @@ mod macos {
         tests.extend_from_slice(conformance::TESTS);
         tests.extend_from_slice(menu::TESTS);
         tests.extend_from_slice(measure::TESTS);
+        tests.extend_from_slice(surface::TESTS);
         tests.extend_from_slice(text::TESTS);
         tests.extend_from_slice(timer::TESTS);
         tests.extend_from_slice(window::TESTS);
