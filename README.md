@@ -90,7 +90,7 @@ exactly the affected subtree.
 # Rust examples, on native widgets
 cargo run -p counter-rs      # the classic
 cargo run -p todo-rs         # inputs, lists, memos, empty states
-cargo run -p gallery-rs      # all fourteen widget kinds — text, inputs, toggles,
+cargo run -p gallery-rs      # all sixteen widget kinds — text, inputs, toggles,
                              # progress, pickers, image fits — + responsive demo
                              # (resize it!)
 cargo run -p calc-rs         # calculator: a state machine behind a button grid
@@ -131,7 +131,7 @@ libgtk-4-dev` (or your distro's equivalent).
 ```
 
 The core owns everything platform-agnostic; backends speak a small protocol
-(~10 mutations, ~8 events) and hold no layout logic at all. Containers are
+(13 mutations, 13 events) and hold no layout logic at all. Containers are
 virtual — only leaf controls and scroll viewports exist natively — so native
 trees stay flat and cheap. The whole UI is testable without a display: the
 headless backend applies the same protocol to an in-memory tree and validates
@@ -150,7 +150,7 @@ the contract's invariants on every batch.
 * [docs/EXAMPLES.md](docs/EXAMPLES.md) — a guided tour of the examples.
 * [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) — the full tour.
 * [docs/BACKEND_CONTRACT.md](docs/BACKEND_CONTRACT.md) — the normative spec a
-  backend implements (a new platform is ~14 widget kinds and an event loop).
+  backend implements (a new platform is 16 widget kinds and an event loop).
 
 ## Platform support
 
@@ -201,7 +201,8 @@ Aluminium is **v0.1** — young, honest about it, and moving:
   exists as a design.
 * Recently landed: images, text areas, progress bars, and selects, then
   switches, radio groups, spin-box number inputs, and dividers — a
-  fourteen-kind catalog, on every backend.
+  fourteen-kind catalog, on every backend. `Surface` and `SecureInput`
+  later brought the catalog to sixteen kinds.
 * Roadmap: more widgets (menus), keyboard focus control, accessibility
   passthrough, packaged app bundles, published crates and an npm package
   for the TS types.
