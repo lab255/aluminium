@@ -3,25 +3,50 @@
 //! This crate implements the [`Backend`] side of the Aluminium protocol
 //! (`docs/BACKEND_CONTRACT.md`) on top of raw Win32:
 //!
-//! * Top-level windows use a registered window class (`WS_OVERLAPPEDWINDOW`);
-//!   widgets are child HWNDs of the classic common controls (`STATIC`,
-//!   `BUTTON`, `EDIT`, `msctls_trackbar32`) positioned by the core's layout.
+//! * Top-level windows use a registered window class (`WS_OVERLAPPEDWINDOW`
+//!   with `WS_CLIPCHILDREN`); widgets are child HWNDs of the common controls
+//!   (`STATIC`, `BUTTON`, `EDIT`, `COMBOBOX`, `msctls_trackbar32`, ...)
+//!   positioned by the core's layout, moved together per batch with
+//!   `BeginDeferWindowPos`.
+//! * Controls use **comctl32 version 6** (visual styles). The backend
+//!   creates and activates its own activation context for the comctl32 v6
+//!   assembly, so applications need no manifest. An application may still
+//!   embed one (see the crate README); the backend then uses that.
+//! * Keyboard navigation follows dialog conventions: the message loop runs
+//!   `IsDialogMessageW`, containers are `WS_EX_CONTROLPARENT`, and a
+//!   window restores its focused control when it is reactivated.
 //! * `Scroll` widgets are child windows of a second registered class with
 //!   `WS_VSCROLL`, scrolling their children via `ScrollWindowEx`.
 //! * The process is per-monitor DPI aware (PER_MONITOR_AWARE_V2); all
 //!   protocol geometry is logical points, converted with `dpi / 96` at the
-//!   window's current DPI and re-converted on `WM_DPICHANGED`.
-//! * Text is measured with `DrawTextW(DT_CALCRECT)` against a 96-dpi
-//!   reference DC, so measured pixels are already logical points.
+//!   window's current DPI and re-converted on `WM_DPICHANGED`. Font sizes
+//!   are points of 1/96 inch, the same unit, so a 13pt font is 13 px tall at
+//!   96 DPI.
+//! * Text is measured with `DrawTextW(DT_CALCRECT)` at the DPI of the most
+//!   recently created or rescaled window and converted back to points.
+//! * A panic in an event handler (or anywhere in a window procedure) is
+//!   caught at the procedure boundary; the loop stops and [`Backend::run`]
+//!   returns an error.
+//!
+//! Unsupported protocol features are reported through the core's
+//! `Capabilities`; only `timers` is set.
+//!
+//! On Windows, `Win32TestDriver` implements the core's `BackendTestDriver`
+//! for conformance tests.
 //!
 //! The real implementation only compiles on Windows (the `windows` crate is
 //! target-gated); on other platforms [`Backend::run`] returns an error so the
 //! crate still type-checks in cross-platform workspaces.
 
 #[cfg(any(target_os = "windows", test))]
+mod logic;
+#[cfg(any(target_os = "windows", test))]
 mod skipped;
 #[cfg(target_os = "windows")]
 mod win32;
+
+#[cfg(target_os = "windows")]
+pub use win32::driver::Win32TestDriver;
 
 use aluminium_core::{AluError, Backend, UiCore};
 

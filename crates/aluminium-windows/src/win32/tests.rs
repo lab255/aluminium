@@ -1,0 +1,672 @@
+//! Native tests: they create real windows and controls and drive them
+//! through [`Win32TestDriver`]. Windows-only (this module is), and run by
+//! `cargo test` on the Windows CI runner.
+//!
+//! Every test holds [`serial`]'s lock: they share the process's focus and
+//! foreground state, and assertions on keyboard focus would race otherwise.
+
+use std::sync::{Mutex, MutexGuard};
+use std::time::Duration;
+
+use aluminium_core::headless::HeadlessUi;
+use aluminium_core::inspect::{BackendTestDriver, NativeAction, WidgetSnapshot};
+use aluminium_core::layout::RADIO_ROW_GAP;
+use aluminium_core::prelude::*;
+use aluminium_core::protocol::{Event, HeuristicMeasurer, WidgetId, WidgetKind};
+
+use super::driver::Win32TestDriver;
+use super::text::{create_font, message_font_face, text_metrics};
+use super::widgets::get_font;
+use crate::logic::{to_pt, to_px};
+
+use windows::Win32::Foundation::{COLORREF, HWND, LPARAM, RECT, WPARAM};
+use windows::Win32::Graphics::Gdi::{
+    CreateCompatibleDC, DeleteDC, DeleteObject, GetDC, GetObjectW, GetTextColor, MapWindowPoints,
+    ReleaseDC, HBRUSH, HGDIOBJ, LOGFONTW,
+};
+use windows::Win32::UI::Controls::{EM_GETCUEBANNER, EM_GETSEL, EM_SETSEL};
+use windows::Win32::UI::Input::KeyboardAndMouse::{GetFocus, SetFocus, VK_TAB};
+use windows::Win32::UI::WindowsAndMessaging::{
+    GetParent, GetWindowRect, SendMessageW, WA_ACTIVE, WA_INACTIVE, WM_ACTIVATE, WM_CTLCOLORSTATIC,
+};
+
+/// Long enough for any posted message chain to settle; [`pump`] returns as
+/// soon as the queue is idle.
+const SETTLE: Duration = Duration::from_millis(500);
+
+fn serial() -> MutexGuard<'static, ()> {
+    static LOCK: Mutex<()> = Mutex::new(());
+    // A failed test poisons the lock; the next one can still run.
+    LOCK.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+fn window(view: impl Fn() -> View + 'static) -> App {
+    App::new().window(Window::new("Aluminium native test", view).size(420.0, 360.0))
+}
+
+fn start(app: App) -> Win32TestDriver {
+    let mut driver = Win32TestDriver::new(app).expect("start the Win32 backend");
+    driver.pump(SETTLE);
+    driver.take_events();
+    driver
+}
+
+/// The `n`th (0-based, id order) widget of `kind`.
+fn nth(driver: &Win32TestDriver, kind: WidgetKind, n: usize) -> WidgetId {
+    driver
+        .widgets()
+        .into_iter()
+        .filter(|id| driver.snapshot(*id).is_some_and(|s| s.kind == kind))
+        .nth(n)
+        .unwrap_or_else(|| panic!("no {kind:?} #{n}"))
+}
+
+fn screen_rect(hwnd: HWND) -> RECT {
+    let mut rect = RECT::default();
+    // SAFETY: rect is valid for writes.
+    unsafe { GetWindowRect(hwnd, &mut rect) }.expect("GetWindowRect");
+    rect
+}
+
+/// `hwnd`'s rectangle in its parent's client coordinates.
+fn rect_in_parent(hwnd: HWND) -> RECT {
+    let rect = screen_rect(hwnd);
+    // SAFETY: plain window-manager queries on live windows.
+    let parent = unsafe { GetParent(hwnd) }.expect("GetParent");
+    let mut corners = [
+        windows::Win32::Foundation::POINT {
+            x: rect.left,
+            y: rect.top,
+        },
+        windows::Win32::Foundation::POINT {
+            x: rect.right,
+            y: rect.bottom,
+        },
+    ];
+    // SAFETY: corners is valid for reads and writes.
+    unsafe { MapWindowPoints(None, Some(parent), &mut corners) };
+    RECT {
+        left: corners[0].x,
+        top: corners[0].y,
+        right: corners[1].x,
+        bottom: corners[1].y,
+    }
+}
+
+// ---- acceptance: visual styles -------------------------------------------
+
+#[test]
+fn comctl32_v6_is_loaded_and_the_cue_banner_reads_back() {
+    let _serial = serial();
+    let driver = start(window(|| {
+        Column::new()
+            .padding(12.0)
+            .child(TextInput::new().placeholder("Search mail"))
+            .into()
+    }));
+    let (major, minor) = driver.comctl32_version().expect("DllGetVersion");
+    println!("comctl32 version {major}.{minor}");
+    assert!(major >= 6, "comctl32 {major}.{minor} is not v6");
+
+    // EM_SETCUEBANNER/EM_GETCUEBANNER only exist in comctl32 v6's EDIT.
+    let input = driver.hwnd(nth(&driver, WidgetKind::TextInput, 0)).unwrap();
+    let mut buf = [0u16; 64];
+    // SAFETY: the buffer outlives the call; its length is passed.
+    let ok = unsafe {
+        SendMessageW(
+            input,
+            EM_GETCUEBANNER,
+            Some(WPARAM(buf.as_mut_ptr() as usize)),
+            Some(LPARAM(buf.len() as isize)),
+        )
+    };
+    assert_ne!(ok.0, 0, "EM_GETCUEBANNER failed");
+    let len = buf.iter().position(|c| *c == 0).unwrap_or(buf.len());
+    assert_eq!(String::from_utf16_lossy(&buf[..len]), "Search mail");
+}
+
+// ---- acceptance: surface routing (C2) --------------------------------------
+
+#[test]
+fn a_button_inside_a_surface_reports_clicked() {
+    let _serial = serial();
+    let clicks = signal(0u32);
+    let mut driver = start(window(move || {
+        Column::new()
+            .padding(12.0)
+            .child(
+                Surface::new()
+                    .background(Rgba::rgb(230, 236, 245))
+                    .padding(8.0)
+                    .child(Button::new("Inside").on_click(move || clicks.update(|n| *n += 1))),
+            )
+            .child(Text::dynamic(move || format!("clicks {}", clicks.get())))
+            .into()
+    }));
+    let button = nth(&driver, WidgetKind::Button, 0);
+    let surface = nth(&driver, WidgetKind::Surface, 0);
+    // The button's native parent is the surface's window, so its
+    // WM_COMMAND goes to surface_proc.
+    // SAFETY: plain window-manager query.
+    let parent = unsafe { GetParent(driver.hwnd(button).unwrap()) }.unwrap();
+    assert_eq!(parent, driver.hwnd(surface).unwrap());
+
+    driver.perform(button, NativeAction::Click); // BM_CLICK
+    driver.pump(SETTLE);
+    let events = driver.take_events();
+    assert!(
+        events.contains(&Event::Clicked { id: button }),
+        "no Clicked in {events:?}"
+    );
+    assert_eq!(clicks.get(), 1);
+    let label = nth(&driver, WidgetKind::Label, 0);
+    assert_eq!(
+        driver.snapshot(label).unwrap().text.as_deref(),
+        Some("clicks 1")
+    );
+    assert!(driver.take_error().is_none());
+}
+
+#[test]
+fn a_label_inside_a_surface_gets_its_colour_and_the_surface_brush() {
+    let _serial = serial();
+    let driver = start(window(|| {
+        Column::new()
+            .padding(12.0)
+            .child(
+                Surface::new()
+                    .background(Rgba::rgb(20, 40, 60))
+                    .padding(8.0)
+                    .child(Text::new("On dark").color(Rgba::rgb(250, 200, 100))),
+            )
+            .into()
+    }));
+    let label = driver.hwnd(nth(&driver, WidgetKind::Label, 0)).unwrap();
+    let surface_id = nth(&driver, WidgetKind::Surface, 0);
+    let surface = driver.hwnd(surface_id).unwrap();
+    let brush = driver.session().shared.state.borrow().widgets[&surface_id.0].surface_brush;
+    assert!(!brush.0.is_null(), "an opaque surface owns a brush");
+    // SAFETY: the DC is released below; the label and surface are live.
+    unsafe {
+        let hdc = GetDC(Some(label));
+        let result = SendMessageW(
+            surface,
+            WM_CTLCOLORSTATIC,
+            Some(WPARAM(hdc.0 as usize)),
+            Some(LPARAM(label.0 as isize)),
+        );
+        let color = GetTextColor(hdc);
+        ReleaseDC(Some(label), hdc);
+        assert_eq!(HBRUSH(result.0 as *mut _), brush);
+        assert_eq!(color, COLORREF(250 | 200 << 8 | 100 << 16));
+    }
+}
+
+// ---- acceptance: SecureInput (C3) ------------------------------------------
+
+#[test]
+fn secure_input_reports_text_changed_and_submitted() {
+    let _serial = serial();
+    let password = signal(String::new());
+    let submits = signal(0u32);
+    let mut driver = start(window(move || {
+        Column::new()
+            .padding(12.0)
+            .child(
+                SecureInput::new()
+                    .placeholder("Password")
+                    .bind(password)
+                    .on_submit(move || submits.update(|n| *n += 1)),
+            )
+            .into()
+    }));
+    let input = nth(&driver, WidgetKind::SecureInput, 0);
+
+    driver.perform(input, NativeAction::SetText("hunter2".into()));
+    driver.pump(SETTLE);
+    let events = driver.take_events();
+    assert!(
+        events.contains(&Event::TextChanged {
+            id: input,
+            text: "hunter2".into()
+        }),
+        "no TextChanged in {events:?}"
+    );
+    assert_eq!(password.get(), "hunter2");
+
+    driver.perform(input, NativeAction::Focus);
+    driver.perform(input, NativeAction::Submit); // posted VK_RETURN
+    driver.pump(SETTLE);
+    let events = driver.take_events();
+    assert!(
+        events.contains(&Event::Submitted { id: input }),
+        "no Submitted in {events:?}"
+    );
+    assert_eq!(submits.get(), 1);
+    // Enter is consumed by the field: no newline, no beep character.
+    assert_eq!(password.get(), "hunter2");
+}
+
+// ---- acceptance: keyboard --------------------------------------------------
+
+#[test]
+fn tab_moves_focus_to_the_next_control() {
+    let _serial = serial();
+    let mut driver = start(window(|| {
+        Column::new()
+            .padding(12.0)
+            .gap(8.0)
+            .child(TextInput::new().placeholder("First"))
+            .child(
+                Surface::new()
+                    .padding(4.0)
+                    .child(TextInput::new().placeholder("Second (in a surface)")),
+            )
+            .child(Button::new("Third"))
+            .into()
+    }));
+    let first = nth(&driver, WidgetKind::TextInput, 0);
+    let second = nth(&driver, WidgetKind::TextInput, 1);
+    let third = nth(&driver, WidgetKind::Button, 0);
+
+    driver.perform(first, NativeAction::Focus);
+    assert_eq!(driver.focused(), Some(first));
+    // Tab into a WS_EX_CONTROLPARENT surface reaches the control inside.
+    driver.press_key(first, VK_TAB.0);
+    driver.pump(SETTLE);
+    assert_eq!(driver.focused(), Some(second));
+    driver.press_key(second, VK_TAB.0);
+    driver.pump(SETTLE);
+    assert_eq!(driver.focused(), Some(third));
+    assert!(driver.take_error().is_none());
+}
+
+#[test]
+fn focus_is_restored_when_the_window_is_reactivated() {
+    let _serial = serial();
+    let driver = start(window(|| {
+        Column::new()
+            .padding(12.0)
+            .gap(8.0)
+            .child(TextInput::new())
+            .child(TextInput::new())
+            .into()
+    }));
+    let second = nth(&driver, WidgetKind::TextInput, 1);
+    let top = {
+        let st = driver.session().shared.state.borrow();
+        st.windows.values().next().expect("a top-level window").hwnd
+    };
+    // SAFETY: messages to this thread's own live windows.
+    unsafe {
+        let _ = SetFocus(Some(driver.hwnd(second).unwrap()));
+        SendMessageW(top, WM_ACTIVATE, Some(WPARAM(WA_INACTIVE as usize)), None);
+        // Deactivation leaves no focus in the window.
+        let _ = SetFocus(None);
+        assert!(GetFocus().0.is_null());
+        SendMessageW(top, WM_ACTIVATE, Some(WPARAM(WA_ACTIVE as usize)), None);
+    }
+    assert_eq!(driver.focused(), Some(second));
+}
+
+// ---- acceptance: font units (C6) -------------------------------------------
+
+#[test]
+fn a_13pt_font_at_144_dpi_is_20_pixels_high() {
+    let _serial = serial();
+    let face = message_font_face();
+    let font = create_font(&face, 13.0, false, 144);
+    assert!(!font.0.is_null());
+    let mut logfont = LOGFONTW::default();
+    // SAFETY: logfont is valid for writes of its size; the font and DC are
+    // deleted below.
+    unsafe {
+        let n = GetObjectW(
+            HGDIOBJ(font.0),
+            std::mem::size_of::<LOGFONTW>() as i32,
+            Some(&mut logfont as *mut LOGFONTW as *mut _),
+        );
+        assert!(n > 0, "GetObjectW failed");
+        // Negative = character (em) height in pixels.
+        assert_eq!(logfont.lfHeight, -20);
+        let hdc = CreateCompatibleDC(None);
+        let metrics = text_metrics(hdc, font).expect("GetTextMetricsW");
+        let em = metrics.tmHeight - metrics.tmInternalLeading;
+        let _ = DeleteDC(hdc);
+        let _ = DeleteObject(HGDIOBJ(font.0));
+        println!(
+            "13pt @ 144 dpi: lfHeight {} em {em} tmHeight {}",
+            logfont.lfHeight, metrics.tmHeight
+        );
+        assert!((19..=21).contains(&em), "em height {em} is not 20 ± 1");
+    }
+}
+
+// ---- contract fixes --------------------------------------------------------
+
+#[test]
+fn radio_rows_sit_on_a_fixed_pitch_top_aligned() {
+    let _serial = serial();
+    let driver = start(window(|| {
+        Column::new()
+            .padding(12.0)
+            // Much taller than three rows: the rows must not spread out.
+            .child(RadioGroup::new(["One", "Two", "Three"]).height(200.0))
+            .into()
+    }));
+    let group = nth(&driver, WidgetKind::RadioGroup, 0);
+    let shared = driver.session().shared.clone();
+    let (rows, dpi, size) = {
+        let st = shared.state.borrow();
+        let w = &st.widgets[&group.0];
+        (
+            w.radio.as_ref().unwrap().buttons.clone(),
+            st.windows[&w.window.0].dpi,
+            w.font_size,
+        )
+    };
+    let (_, line_px) = get_font(&shared, size, false, dpi).expect("font");
+    let row_h_pt = to_pt(line_px, dpi);
+    assert_eq!(rows.len(), 3);
+    let rects: Vec<RECT> = rows.iter().map(|r| rect_in_parent(*r)).collect();
+    for (i, rect) in rects.iter().enumerate() {
+        let slot_top = to_px(i as f32 * (row_h_pt + RADIO_ROW_GAP), dpi);
+        let h = rect.bottom - rect.top;
+        assert!(
+            h <= to_px(row_h_pt, dpi) + 1,
+            "row {i} is {h}px, taller than a line"
+        );
+        let offset = rect.top - slot_top;
+        assert!(
+            (0..=1 + (to_px(row_h_pt, dpi) - h).max(0) / 2).contains(&offset),
+            "row {i} top {} is not at its slot {slot_top} (rects {rects:?})",
+            rect.top
+        );
+    }
+    let frame = driver.snapshot(group).unwrap().frame;
+    assert!(frame.height >= 199.0);
+    let last = rects.last().unwrap();
+    assert!(
+        to_pt(last.bottom, dpi) < frame.height / 2.0,
+        "rows are spread over the frame: {rects:?}"
+    );
+}
+
+#[test]
+fn programmatic_text_keeps_the_caret() {
+    let _serial = serial();
+    let text = signal(String::new());
+    let mut driver = start(window(move || {
+        Column::new()
+            .padding(12.0)
+            .gap(8.0)
+            .child(TextInput::new().bind(text))
+            .child(Button::new("Upper").on_click(move || text.set(text.get().to_uppercase())))
+            .into()
+    }));
+    let input = nth(&driver, WidgetKind::TextInput, 0);
+    let button = nth(&driver, WidgetKind::Button, 0);
+    driver.perform(input, NativeAction::SetText("hello world".into()));
+    driver.pump(SETTLE);
+    let edit = driver.hwnd(input).unwrap();
+    // SAFETY: plain messages to a live EDIT.
+    unsafe {
+        SendMessageW(edit, EM_SETSEL, Some(WPARAM(2)), Some(LPARAM(5)));
+    }
+    driver.perform(button, NativeAction::Click);
+    driver.pump(SETTLE);
+    assert_eq!(
+        driver.snapshot(input).unwrap().text.as_deref(),
+        Some("HELLO WORLD")
+    );
+    let (mut start, mut end) = (0u32, 0u32);
+    // SAFETY: EM_GETSEL writes two DWORDs through the pointers.
+    unsafe {
+        SendMessageW(
+            edit,
+            EM_GETSEL,
+            Some(WPARAM(&mut start as *mut u32 as usize)),
+            Some(LPARAM(&mut end as *mut u32 as isize)),
+        );
+    }
+    assert_eq!((start, end), (2, 5));
+}
+
+// ---- panics ----------------------------------------------------------------
+
+#[test]
+fn a_panic_in_an_event_handler_stops_the_loop_with_an_error() {
+    let _serial = serial();
+    let mut driver = start(window(|| {
+        Column::new()
+            .padding(12.0)
+            .child(Button::new("Boom").on_click(|| panic!("handler exploded")))
+            .into()
+    }));
+    let button = nth(&driver, WidgetKind::Button, 0);
+    driver.perform(button, NativeAction::Click);
+    driver.pump(SETTLE);
+    assert!(driver.is_stopped());
+    let error = driver.take_error().expect("an error");
+    let text = error.to_string();
+    assert!(text.contains("handler exploded"), "{text}");
+}
+
+// ---- acceptance: driver snapshots equal headless ---------------------------
+
+fn form() -> App {
+    App::new().window(
+        Window::new("Form", || {
+            let email = signal(String::new());
+            let password = signal(String::new());
+            let submitted = signal(0u32);
+            let remember = signal(false);
+            let clicks = signal(0u32);
+            let plan = signal(0usize);
+            let size = signal(1usize);
+            let volume = signal(0.25f64);
+            let quantity = signal(0.0f64);
+            let notify = signal(true);
+            let notes = signal(String::new());
+            Column::new()
+                .padding(16.0)
+                .gap(8.0)
+                .child(Text::new("Sign in").bold())
+                .child(TextInput::new().placeholder("Email").bind(email))
+                .child(
+                    SecureInput::new()
+                        .placeholder("Password")
+                        .bind(password)
+                        .on_submit(move || submitted.update(|n| *n += 1)),
+                )
+                .child(Text::dynamic(move || {
+                    format!("submitted {}", submitted.get())
+                }))
+                .child(Checkbox::new("Remember me").bind(remember))
+                .child(
+                    Surface::new()
+                        .background(Rgba::rgb(230, 236, 245))
+                        .border_width(1.0)
+                        .padding(8.0)
+                        .child(
+                            Row::new()
+                                .gap(8.0)
+                                .child(
+                                    Button::new("Continue")
+                                        .on_click(move || clicks.update(|n| *n += 1)),
+                                )
+                                .child(Text::dynamic(move || format!("clicks {}", clicks.get())))
+                                .child(Switch::new().bind(notify)),
+                        ),
+                )
+                .child(Select::new(["Free", "Pro", "Team"]).bind(plan))
+                .child(RadioGroup::new(["Small", "Medium", "Large"]).bind(size))
+                .child(Slider::new(0.0, 1.0).bind(volume))
+                .child(NumberInput::new(0.0, 10.0).step(0.1).bind(quantity))
+                .child(ProgressBar::new().value(move || volume.get()))
+                .child(Divider::new())
+                .child(TextArea::new().bind(notes).height(60.0))
+                .into()
+        })
+        .size(480.0, 720.0),
+    )
+}
+
+fn assert_matches(id: WidgetId, native: &WidgetSnapshot, headless: &WidgetSnapshot) {
+    const FRAME_TOLERANCE: f32 = 0.5 + 1e-3;
+    assert_eq!(native.kind, headless.kind, "{id:?} kind");
+    let (n, h) = (native.frame, headless.frame);
+    for (what, a, b) in [
+        ("x", n.x, h.x),
+        ("y", n.y, h.y),
+        ("width", n.width, h.width),
+        ("height", n.height, h.height),
+    ] {
+        assert!(
+            (a - b).abs() <= FRAME_TOLERANCE,
+            "{id:?} {:?} frame {what}: native {a} vs headless {b} ({n:?} vs {h:?})",
+            native.kind
+        );
+    }
+    assert_eq!(native.text, headless.text, "{id:?} {:?} text", native.kind);
+    assert_eq!(
+        native.checked, headless.checked,
+        "{id:?} {:?} checked",
+        native.kind
+    );
+    assert_eq!(
+        native.selected, headless.selected,
+        "{id:?} {:?} selected",
+        native.kind
+    );
+    assert_eq!(
+        native.enabled, headless.enabled,
+        "{id:?} {:?} enabled",
+        native.kind
+    );
+    match (native.value, headless.value) {
+        (Some(a), Some(b)) => {
+            // Trackbars and progress bars hold integer ticks.
+            let tolerance = match native.kind {
+                WidgetKind::Slider => 1.0 / super::SLIDER_TICKS,
+                WidgetKind::ProgressBar => 1.0 / super::PROGRESS_TICKS,
+                _ => 1e-9,
+            };
+            assert!(
+                (a - b).abs() <= tolerance,
+                "{id:?} {:?} value: native {a} vs headless {b}",
+                native.kind
+            );
+        }
+        (a, b) => assert_eq!(a, b, "{id:?} {:?} value", native.kind),
+    }
+}
+
+/// The headless backend's view of a widget, in [`WidgetSnapshot`] terms
+/// (the fields the Win32 driver reports for that kind).
+fn headless_snapshot(ui: &HeadlessUi, id: WidgetId) -> WidgetSnapshot {
+    let w = ui.widget(id);
+    let mut s = WidgetSnapshot::new(w.kind, w.frame);
+    s.enabled = w.enabled;
+    use WidgetKind as K;
+    match w.kind {
+        K::Label | K::Button | K::TextInput | K::SecureInput | K::TextArea => {
+            s.text = Some(w.text.clone());
+        }
+        K::Checkbox => {
+            s.text = Some(w.text.clone());
+            s.checked = Some(w.checked);
+        }
+        K::Switch => s.checked = Some(w.checked),
+        K::Slider | K::ProgressBar => s.value = Some(w.value),
+        K::NumberInput => {
+            s.value = Some(w.value);
+            s.text = Some(crate::logic::format_number(w.value, w.step));
+        }
+        K::Select | K::RadioGroup => s.selected = Some(w.selected),
+        _ => {}
+    }
+    s
+}
+
+#[test]
+fn driver_snapshots_for_the_scripted_form_equal_headless() {
+    let _serial = serial();
+    let mut headless = HeadlessUi::new(form());
+    let mut driver =
+        Win32TestDriver::with_measurer(form(), HeuristicMeasurer).expect("start the backend");
+    driver.pump(SETTLE);
+
+    let find = |kind: WidgetKind, n: usize| -> WidgetId {
+        let mut ids: Vec<WidgetId> = headless
+            .widgets
+            .iter()
+            .filter(|(_, w)| w.kind == kind)
+            .map(|(id, _)| *id)
+            .collect();
+        ids.sort();
+        ids[n]
+    };
+    let email = find(WidgetKind::TextInput, 0);
+    let password = find(WidgetKind::SecureInput, 0);
+    let remember = find(WidgetKind::Checkbox, 0);
+    let button = find(WidgetKind::Button, 0);
+    let switch = find(WidgetKind::Switch, 0);
+    let select = find(WidgetKind::Select, 0);
+    let radio = find(WidgetKind::RadioGroup, 0);
+    let slider = find(WidgetKind::Slider, 0);
+    let number = find(WidgetKind::NumberInput, 0);
+    let notes = find(WidgetKind::TextArea, 0);
+
+    // The same script on both backends.
+    headless.type_text(email, "ada@example.com");
+    driver.perform(email, NativeAction::SetText("ada@example.com".into()));
+    headless.type_text(password, "hunter2");
+    driver.perform(password, NativeAction::SetText("hunter2".into()));
+    headless.submit(password);
+    driver.perform(password, NativeAction::Focus);
+    driver.perform(password, NativeAction::Submit);
+    driver.pump(SETTLE);
+    headless.toggle("Remember me");
+    driver.perform(remember, NativeAction::Toggle);
+    headless.click_id(button);
+    driver.perform(button, NativeAction::Click);
+    headless.flip(switch);
+    driver.perform(switch, NativeAction::Toggle);
+    headless.select(select, 2);
+    driver.perform(select, NativeAction::Select(2));
+    headless.select(radio, 0);
+    driver.perform(radio, NativeAction::Select(0));
+    headless.set_slider(slider, 0.5);
+    driver.perform(slider, NativeAction::SetValue(0.5));
+    headless.commit_number(number, 2.5);
+    driver.perform(number, NativeAction::SetValue(2.5));
+    driver.pump(SETTLE);
+    headless.spin(number, true);
+    driver.perform(number, NativeAction::Focus);
+    driver.perform(number, NativeAction::Step(true));
+    driver.pump(SETTLE);
+    headless.type_text(notes, "first line\nsecond line");
+    driver.perform(
+        notes,
+        NativeAction::SetText("first line\nsecond line".into()),
+    );
+    driver.pump(SETTLE);
+    assert!(driver.take_error().is_none());
+
+    let mut headless_ids: Vec<WidgetId> = headless.widgets.keys().copied().collect();
+    headless_ids.sort();
+    assert_eq!(driver.widgets(), headless_ids, "the same widget tree");
+    for id in headless_ids {
+        let native = driver.snapshot(id).expect("native snapshot");
+        let expected = headless_snapshot(&headless, id);
+        println!(
+            "{id:?} {:?} native {:?} headless {:?}",
+            native.kind, native.frame, expected.frame
+        );
+        assert_matches(id, &native, &expected);
+    }
+    // Spot-check that the script ran (not just that both sides are idle).
+    assert!(headless.has_text("submitted 1"));
+    assert!(headless.has_text("clicks 1"));
+}
