@@ -134,6 +134,8 @@ impl HeadlessUi {
                         WindowAppearance::Dark => Appearance::Dark,
                         WindowAppearance::Light => Appearance::Light,
                         WindowAppearance::System => self.system_appearance,
+                        #[allow(unreachable_patterns)]
+                        other => unreferenced_variant("WindowAppearance", &other),
                     };
                     self.windows.insert(
                         window,
@@ -183,6 +185,8 @@ impl HeadlessUi {
                             });
                             assert_eq!(sw.kind, WidgetKind::Surface);
                         }
+                        #[allow(unreachable_patterns)]
+                        other => unreferenced_variant("NativeParent", &other),
                     }
                     self.order += 1;
                     let mut w = FakeWidget {
@@ -278,6 +282,8 @@ impl HeadlessUi {
                         WindowAppearance::Dark => Appearance::Dark,
                         WindowAppearance::Light => Appearance::Light,
                         WindowAppearance::System => self.system_appearance,
+                        #[allow(unreachable_patterns)]
+                        other => unreferenced_variant("WindowAppearance", &other),
                     };
                     let fake = self.windows.get_mut(&window).expect("unknown window");
                     fake.appearance = appearance;
@@ -307,6 +313,8 @@ impl HeadlessUi {
                         },
                     );
                 }
+                #[allow(unreachable_patterns)]
+                other => unreferenced_variant("Mutation", &other),
             }
         }
         // Contract: every Create is followed by a SetFrame in the same batch.
@@ -613,7 +621,21 @@ fn apply_prop(w: &mut FakeWidget, prop: Prop) {
         // Native resource hints only; headless interaction helpers dispatch
         // through the core's registered handlers directly.
         Prop::Clickable(_) | Prop::Hoverable(_) => {}
+        #[allow(unreachable_patterns)]
+        other => unreferenced_variant("Prop", &other),
     }
+}
+
+/// The headless backend is the protocol's reference implementation: every
+/// variant needs reference behaviour here before anything emits it. The
+/// wildcard arms that call this are unreachable today; they keep core
+/// compiling when a variant is added, and fail loudly in any test that
+/// emits the variant before headless handles it.
+fn unreferenced_variant(category: &str, value: &dyn std::fmt::Debug) -> ! {
+    panic!(
+        "headless backend has no reference behaviour for {category} {value:?}; \
+         add it to headless.rs before emitting this variant"
+    )
 }
 
 /// Backend that builds the UI and immediately quits. For smoke-testing app
