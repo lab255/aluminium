@@ -139,6 +139,10 @@ struct CoreInner {
     /// wants it to show, whether that value was sent, held back during a
     /// composition, or suppressed as an echo of what the input already has.
     wanted_text: HashMap<WidgetId, String>,
+    /// See [`PanicPolicy`].
+    panic_policy: PanicPolicy,
+    /// The message of the panic that stopped the core, until taken.
+    panic: Option<String>,
 }
 
 /// IME state of one composing text input, from `TextEdit::composing`.
@@ -169,11 +173,13 @@ mod interaction;
 mod layout_pass;
 mod mount;
 mod order;
+mod panic;
 mod props;
 mod reconcile;
 mod snapping;
 
 pub use focus::FocusHandle;
+pub use panic::PanicPolicy;
 
 pub(crate) use context::{
     current_appearance, current_window_appearance_setter, current_window_size, register_timer,
@@ -230,6 +236,8 @@ impl UiCore {
                 focus_handles: HashMap::new(),
                 composition: HashMap::new(),
                 wanted_text: HashMap::new(),
+                panic_policy: PanicPolicy::default(),
+                panic: None,
             })),
             app: Rc::new(app),
         }
@@ -262,6 +270,10 @@ impl UiCore {
     /// Build all windows and their initial widget trees. Returns the initial
     /// mutation batch (window creations, widget creations, first layout).
     pub fn init(&self) -> Vec<Mutation> {
+        self.contain(|| self.init_windows())
+    }
+
+    fn init_windows(&self) -> Vec<Mutation> {
         for (i, spec) in self.app.windows.iter().enumerate() {
             let window = WindowId(i as u32 + 1);
             let root_style = Style::default();
@@ -349,10 +361,12 @@ impl UiCore {
     /// [`UiCore::handle_event`] (from a callback the app owns, or a test),
     /// after relayout. Returns nothing once the core is quitting.
     pub fn flush(&self) -> Vec<Mutation> {
-        if self.inner.borrow().quitting {
-            return Vec::new();
-        }
-        self.finish()
+        self.contain(|| {
+            if self.inner.borrow().quitting {
+                return Vec::new();
+            }
+            self.finish()
+        })
     }
 
     /// Relayout if needed and drain pending mutations.

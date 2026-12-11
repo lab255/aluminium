@@ -110,3 +110,55 @@ fn a_caught_handler_effect_or_builder_panic_leaves_later_updates_working() {
     assert!(fresh.has_text("count 1"), "{:?}", fresh.texts());
     assert_effects_run();
 }
+
+/// The `Create` in `batch` of the widget showing `text`.
+pub(super) fn widget_with_text(batch: &[crate::protocol::Mutation], text: &str) -> crate::WidgetId {
+    batch
+        .iter()
+        .find_map(|m| match m {
+            crate::protocol::Mutation::Create { id, props, .. }
+                if props.contains(&crate::Prop::Text(text.into())) =>
+            {
+                Some(*id)
+            }
+            _ => None,
+        })
+        .unwrap_or_else(|| panic!("no widget {text:?} in {batch:?}"))
+}
+
+#[test]
+fn under_the_quit_policy_a_panic_becomes_a_quit_batch_and_its_message() {
+    use crate::protocol::{Event, Mutation};
+    use crate::runtime::{PanicPolicy, UiCore};
+    let core = UiCore::new(app());
+    core.set_panic_policy(PanicPolicy::Quit);
+    let init = core.init();
+    let boom = widget_with_text(&init, "handler panics");
+    let add = widget_with_text(&init, "add");
+    assert_eq!(core.take_panic(), None);
+    assert_eq!(
+        core.handle_event(Event::Clicked { id: boom }),
+        vec![Mutation::Quit]
+    );
+    assert_eq!(core.take_panic().as_deref(), Some("handler"));
+    assert_eq!(core.take_panic(), None, "taken once");
+    assert_clean();
+    // The core is stopped; the thread is not.
+    assert!(core.handle_event(Event::Clicked { id: add }).is_empty());
+    assert!(core.flush().is_empty());
+    assert_effects_run();
+
+    // A builder that panics while the window is first built.
+    let core = UiCore::new(App::new().window(Window::new("x", || panic!("init"))));
+    core.set_panic_policy(PanicPolicy::Quit);
+    assert_eq!(core.init(), vec![Mutation::Quit]);
+    assert_eq!(core.take_panic().as_deref(), Some("init"));
+    assert_clean();
+
+    // The default policy unwinds.
+    let core = UiCore::new(app());
+    let init = core.init();
+    let boom = widget_with_text(&init, "handler panics");
+    assert!(quietly(|| core.handle_event(Event::Clicked { id: boom })).is_err());
+    assert_eq!(core.take_panic(), None);
+}
