@@ -86,6 +86,14 @@ pub const ALL: &[Case] = &[
     ),
     ("smoke_hook_quits", smoke_hook_quits),
     (
+        "file_dialog_is_cancelled_when_its_window_closes",
+        file_dialog_is_cancelled_when_its_window_closes,
+    ),
+    (
+        "file_dialog_is_cancelled_when_the_driver_drops",
+        file_dialog_is_cancelled_when_the_driver_drops,
+    ),
+    (
         "dropping_the_driver_closes_windows_through_the_core",
         dropping_the_driver_closes_windows_through_the_core,
     ),
@@ -783,6 +791,64 @@ fn dropping_the_driver_closes_windows_through_the_core() {
     drop(driver);
     park_pointer();
     assert_eq!(cleanups.get(), 1, "the window's on_cleanup ran once");
+}
+
+/// The title [`apps::file_dialog`] gives its panel.
+const PANEL_TITLE: &str = "Pick a picture";
+
+/// File panels GTK is showing (its own chooser: there is no portal here).
+fn visible_panels() -> usize {
+    gtk4::Window::list_toplevels()
+        .into_iter()
+        .filter_map(|w| w.downcast::<gtk4::Window>().ok())
+        .filter(|w| w.is_visible() && w.title().as_deref() == Some(PANEL_TITLE))
+        .count()
+}
+
+fn file_dialog_completions(driver: &GtkTestDriver) -> Vec<Event> {
+    driver
+        .events()
+        .into_iter()
+        .filter(|e| matches!(e, Event::FileDialogCompleted { .. }))
+        .collect()
+}
+
+/// Closing a window cancels its pending panel: the panel leaves the
+/// screen and its request completes exactly once, with no path.
+fn file_dialog_is_cancelled_when_its_window_closes() {
+    let mut driver = boot(apps::file_dialog_two_windows());
+    let button = find_text(&driver, "Open…");
+    driver.perform(button, NativeAction::Click);
+    driver.pump(SETTLE);
+    assert_eq!(driver.open_file_dialogs(), 1);
+    assert_eq!(visible_panels(), 1, "the panel is on screen");
+    driver.clear_events();
+    driver.request_close(WindowId(1));
+    driver.pump(SETTLE);
+    assert!(driver.window(WindowId(1)).is_none(), "window 1 closed");
+    assert!(driver.window(WindowId(2)).is_some(), "window 2 stays");
+    assert_eq!(visible_panels(), 0, "the panel left with its window");
+    assert_eq!(driver.open_file_dialogs(), 0);
+    assert_eq!(
+        file_dialog_completions(&driver),
+        vec![Event::FileDialogCompleted { id: 1, path: None }]
+    );
+}
+
+/// Dropping the driver takes an open panel down with its window.
+fn file_dialog_is_cancelled_when_the_driver_drops() {
+    let mut driver = boot(apps::file_dialog());
+    let button = find_text(&driver, "Open…");
+    driver.perform(button, NativeAction::Click);
+    driver.pump(SETTLE);
+    assert_eq!(visible_panels(), 1, "the panel is on screen");
+    drop(driver);
+    let context = gtk4::glib::MainContext::default();
+    let start = std::time::Instant::now();
+    while start.elapsed() < Duration::from_millis(500) {
+        context.iteration(false);
+    }
+    assert_eq!(visible_panels(), 0, "no panel outlives the driver");
 }
 
 fn smoke_hook_quits() {

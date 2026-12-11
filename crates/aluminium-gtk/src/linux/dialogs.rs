@@ -7,6 +7,13 @@ use gtk4::gio;
 use gtk4::prelude::*;
 use std::rc::Rc;
 
+/// A panel on screen: the window it belongs to and the handle that takes
+/// it down.
+pub(super) struct PendingDialog {
+    pub window: WindowId,
+    pub cancellable: gio::Cancellable,
+}
+
 /// A `ShowFileDialog` waiting for its batch to finish applying.
 pub(super) struct DialogRequest {
     pub id: u64,
@@ -68,18 +75,21 @@ pub(super) fn present(shared: &Rc<Shared>, request: DialogRequest) {
     }
 
     let cancellable = gio::Cancellable::new();
-    shared
-        .state
-        .borrow_mut()
-        .dialogs
-        .insert(id, cancellable.clone());
+    shared.state.borrow_mut().dialogs.insert(
+        id,
+        PendingDialog {
+            window,
+            cancellable: cancellable.clone(),
+        },
+    );
     let weak = Rc::downgrade(shared);
     let complete = move |result: Result<gio::File, gtk4::glib::Error>| {
         let Some(shared) = weak.upgrade() else {
             return;
         };
         if shared.state.borrow_mut().dialogs.remove(&id).is_none() {
-            // Already completed (the backend shut down meanwhile).
+            // Already completed: its window closed, or the backend shut
+            // down, and the panel was cancelled and completed then.
             return;
         }
         let path = result.ok().and_then(|file| file.path());
@@ -101,4 +111,31 @@ pub(super) fn present(shared: &Rc<Shared>, request: DialogRequest) {
             dispatch(shared, Event::FileDialogCompleted { id, path: None });
         }
     }
+}
+
+/// Take down the panels belonging to `window` (closing) and return their
+/// ids. Each still owes the core its single completion: the caller sends
+/// `FileDialogCompleted { path: None }` once the batch is applied. GTK's
+/// own completion for a cancelled panel arrives later and is ignored,
+/// because the entry is gone.
+pub(super) fn cancel_for_window(shared: &Shared, window: WindowId) -> Vec<u64> {
+    let cancelled: Vec<(u64, gio::Cancellable)> = {
+        let mut state = shared.state.borrow_mut();
+        let ids: Vec<u64> = state
+            .dialogs
+            .iter()
+            .filter(|(_, dialog)| dialog.window == window)
+            .map(|(id, _)| *id)
+            .collect();
+        ids.into_iter()
+            .filter_map(|id| Some((id, state.dialogs.remove(&id)?.cancellable)))
+            .collect()
+    };
+    let mut ids = Vec::with_capacity(cancelled.len());
+    for (id, cancellable) in cancelled {
+        cancellable.cancel();
+        ids.push(id);
+    }
+    ids.sort_unstable();
+    ids
 }

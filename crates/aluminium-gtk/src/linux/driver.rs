@@ -170,7 +170,7 @@ impl GtkTestDriver {
             .borrow()
             .dialogs
             .values()
-            .cloned()
+            .map(|dialog| dialog.cancellable.clone())
             .collect();
         for cancellable in dialogs {
             cancellable.cancel();
@@ -430,7 +430,7 @@ impl Drop for GtkTestDriver {
             let dialogs: Vec<gio::Cancellable> = state
                 .dialogs
                 .drain()
-                .map(|(_, cancellable)| cancellable)
+                .map(|(_, dialog)| dialog.cancellable)
                 .collect();
             (widgets, windows, dialogs)
         };

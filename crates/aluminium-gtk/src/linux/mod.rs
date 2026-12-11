@@ -105,7 +105,7 @@ pub(crate) struct State {
     widgets: HashMap<WidgetId, WidgetEntry>,
     timers: HashMap<u64, glib::SourceId>,
     /// File panels on screen, by request id.
-    dialogs: HashMap<u64, gio::Cancellable>,
+    dialogs: HashMap<u64, dialogs::PendingDialog>,
 }
 
 pub(crate) struct WindowEntry {
@@ -312,6 +312,8 @@ pub(crate) fn dispatch(shared: &Rc<Shared>, event: Event) {
 struct AfterBatch {
     to_show: Vec<gtk4::ApplicationWindow>,
     dialogs: Vec<dialogs::DialogRequest>,
+    /// Panels taken down with their window, still owed a completion.
+    cancelled_dialogs: Vec<u64>,
     quit: bool,
 }
 
@@ -327,6 +329,10 @@ pub(crate) fn apply(shared: &Rc<Shared>, batch: Vec<Mutation>) {
     shared.css.flush();
     shared.suppress.set(false);
 
+    // Exactly one completion per request, even when its window closed.
+    for id in after.cancelled_dialogs {
+        dispatch(shared, Event::FileDialogCompleted { id, path: None });
+    }
     if after.quit {
         quit(shared);
         return;
@@ -423,6 +429,10 @@ fn apply_mutation(shared: &Rc<Shared>, mutation: Mutation, after: &mut AfterBatc
                 Some(entry) => entry.window.destroy(),
                 None => debug_assert!(false, "CloseWindow for unknown {window:?}"),
             }
+            // Its modal panels go with it (GTK would leave them on screen).
+            after
+                .cancelled_dialogs
+                .extend(dialogs::cancel_for_window(shared, window));
             if shared.state.borrow().windows.is_empty() {
                 stop_timers(shared);
             }
@@ -491,18 +501,21 @@ fn stop_timers(shared: &Shared) {
     }
 }
 
-/// Exit the loop: stop timers, abandon file panels, release the hold.
-fn quit(shared: &Shared) {
+/// Exit the loop: stop timers, take down file panels, release the hold.
+fn quit(shared: &Rc<Shared>) {
     stop_timers(shared);
-    let dialogs: Vec<gio::Cancellable> = shared
+    // Normally empty: closing each window already took its panels down.
+    let mut leftover: Vec<(u64, gio::Cancellable)> = shared
         .state
         .borrow_mut()
         .dialogs
         .drain()
-        .map(|(_, cancellable)| cancellable)
+        .map(|(id, dialog)| (id, dialog.cancellable))
         .collect();
-    for cancellable in dialogs {
+    leftover.sort_by_key(|(id, _)| *id);
+    for (id, cancellable) in leftover {
         cancellable.cancel();
+        dispatch(shared, Event::FileDialogCompleted { id, path: None });
     }
     shared.quit.set(true);
     // Only `Quit` may end the loop; dropping the guard keeps the use count

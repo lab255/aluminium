@@ -318,7 +318,19 @@ pub fn plain() -> App {
 
 /// A button that opens a file panel and shows the result.
 pub fn file_dialog() -> App {
-    App::new().window(Window::new("Files", || {
+    App::new().window(file_dialog_window())
+}
+
+/// [`file_dialog`]'s window, then a second, plain window that keeps the app
+/// running when the first closes.
+pub fn file_dialog_two_windows() -> App {
+    App::new()
+        .window(file_dialog_window())
+        .window(Window::new("Other", || Text::new("other").into()))
+}
+
+fn file_dialog_window() -> Window {
+    Window::new("Files", || {
         let result = signal(String::from("none"));
         Column::new()
             .padding(8.0)
@@ -336,7 +348,7 @@ pub fn file_dialog() -> App {
             }))
             .child(Text::dynamic(move || format!("result {}", result.get())))
             .into()
-    }))
+    })
 }
 
 /// A hoverable surface filling a large window, so it sits under Xvfb's
