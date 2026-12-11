@@ -94,6 +94,7 @@ dependencies = [
 name = "aluminium-windows"
 version = "0.1.0"
 dependencies = [
+ "aluminium",
  "aluminium-core",
  "windows",
 ]
