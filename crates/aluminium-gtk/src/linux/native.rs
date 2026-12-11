@@ -450,16 +450,6 @@ fn connect_editable(shared: &Rc<Shared>, id: WidgetId, editable: &impl IsA<gtk4:
     });
 }
 
-/// A spin button that follows the number-input contract (finding M3):
-///
-/// * arrow clicks and arrow keys step by `Step` and clamp, with one
-///   `value-changed` per change (GTK's own behaviour);
-/// * typed text commits on Enter or focus loss: text that parses (a decimal
-///   point or comma) is clamped to the range (`UpdatePolicy::Always`), and
-///   text that does not parse reverts to the last committed value without
-///   emitting (the `input` handler answers with the current value, which
-///   GTK treats as no change);
-/// * values display as plain decimals without trailing zeros.
 /// Apply a new frame to an entry's native internals. The root itself has
 /// already been moved by its canvas.
 pub(super) fn frame_changed(shared: &Shared, entry: &WidgetEntry, frame: Rect) {
