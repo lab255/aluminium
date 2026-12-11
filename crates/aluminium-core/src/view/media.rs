@@ -36,7 +36,8 @@ impl Image {
     }
 
     /// Tint an SF Symbol. Path-backed images ignore this property.
-    /// Tint an SF Symbol; any colour `Text::color` accepts.
+    /// Tint an SF Symbol; any colour `Text::color` accepts. The last call
+    /// wins.
     pub fn tint(mut self, color: impl Into<Color>) -> Self {
         theme::push_color_prop(&mut self.el, color.into(), Prop::ImageTint);
         self

@@ -39,11 +39,12 @@ pub use typography::{FontWeight, TextRole, TypeScale, TypeStyle};
 
 use crate::app::App;
 use crate::metrics::{DefaultMetrics, PlatformMetrics as _};
-use crate::protocol::{Appearance, ColorValue, Prop, TextStyle};
-use crate::reactive::{provide_context, provides_context_here, use_context, Memo, Signal};
+use crate::protocol::{Appearance, ColorValue, Prop, Rgba, TextStyle};
+use crate::reactive::{provide_context, provides_context_here, untrack, use_context, Memo, Signal};
 use crate::view::{Element, KeyedDriver, View, ViewNode};
 use std::borrow::Cow;
-use std::cell::{OnceCell, RefCell};
+use std::cell::{Cell, OnceCell, RefCell};
+use std::mem::{discriminant, Discriminant};
 use std::rc::Rc;
 
 /// A complete set of design tokens. Build one from a preset
@@ -310,26 +311,81 @@ impl LazyTheme {
     }
 }
 
+/// Make `el` forget every earlier setter of `kind`'s prop in favour of
+/// `with`, so the last call wins (see the module docs).
+///
+/// Earlier static values need no change: static props reach the backend
+/// first (in call order, so a backend can still skip an unsupported value
+/// and keep the one before it). Earlier reactive ones cannot be inspected
+/// without running them, so each is wrapped: on its first run it
+/// learns which prop it sets and, if that is `kind`, yields `with`'s value
+/// (read untracked) from then on, so its own dependencies can no longer
+/// bring the old value back.
+fn supersede(el: &mut Element, kind: Discriminant<Prop>, with: Rc<dyn Fn() -> Prop>) {
+    for old in &mut el.dyn_props {
+        let inner = old.clone();
+        let with = with.clone();
+        let masked = Cell::new(None::<bool>);
+        *old = Rc::new(move || match masked.get() {
+            Some(false) => inner(),
+            Some(true) => untrack(|| with()),
+            None => {
+                let prop = inner();
+                let hit = discriminant(&prop) == kind;
+                masked.set(Some(hit));
+                if hit {
+                    untrack(|| with())
+                } else {
+                    prop
+                }
+            }
+        });
+    }
+}
+
+/// Push a static prop that overrides every earlier setter of the same prop,
+/// static or reactive.
+pub(crate) fn push_static_prop(el: &mut Element, prop: Prop) {
+    if !el.dyn_props.is_empty() {
+        let value = prop.clone();
+        supersede(el, discriminant(&prop), Rc::new(move || value.clone()));
+    }
+    el.props.push(prop);
+}
+
+/// Push a reactive prop that overrides every earlier setter of the same
+/// prop. `kind` is a sample of the prop it produces.
+pub(crate) fn push_dyn_prop(el: &mut Element, kind: Prop, f: Rc<dyn Fn() -> Prop>) {
+    supersede(el, discriminant(&kind), f.clone());
+    el.dyn_props.push(f);
+}
+
 /// Push a colour prop onto `el`: static when the colour needs no theme
 /// (`Rgba`, `System`), else reactive through the theme and appearance.
+/// Either way it overrides earlier setters of the same prop.
 pub(crate) fn push_color_prop(el: &mut Element, color: Color, make: fn(ColorValue) -> Prop) {
     match color.as_static() {
-        Some(value) => el.props.push(make(value)),
+        Some(value) => push_static_prop(el, make(value)),
         None => {
             let theme = LazyTheme::default();
-            el.dyn_props
-                .push(Rc::new(move || make(theme.get().resolve(color))));
+            push_dyn_prop(
+                el,
+                make(SAMPLE),
+                Rc::new(move || make(theme.get().resolve(color))),
+            );
         }
     }
 }
 
-/// A reactive colour prop whose colour is computed by `f`.
-pub(crate) fn dynamic_color_prop<C: Into<Color>>(
+/// Push a reactive colour prop whose colour is computed by `f`; it
+/// overrides earlier setters of the same prop.
+pub(crate) fn push_dynamic_color_prop<C: Into<Color>>(
+    el: &mut Element,
     f: impl Fn() -> C + 'static,
     make: fn(ColorValue) -> Prop,
-) -> Rc<dyn Fn() -> Prop> {
+) {
     let theme = LazyTheme::default();
-    Rc::new(move || {
+    let prop = Rc::new(move || {
         // Look the theme up on the first run whatever `f` returns: that run
         // happens at mount, where the window and scope are known. A later
         // first lookup (when `f` first returns a token) would run during an
@@ -340,8 +396,12 @@ pub(crate) fn dynamic_color_prop<C: Into<Color>>(
             Some(value) => value,
             None => theme.resolve(color),
         })
-    })
+    });
+    push_dyn_prop(el, make(SAMPLE), prop);
 }
+
+/// Any colour, to learn which prop a colour setter produces.
+const SAMPLE: ColorValue = ColorValue::Rgba(Rgba::rgb(0, 0, 0));
 
 // ---------------------------------------------------------------------------
 // App and subtree themes

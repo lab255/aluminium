@@ -5,8 +5,8 @@ use super::*;
 use crate::headless::HeadlessUi;
 use crate::metrics::{ControlMetrics, DefaultMetrics, PlatformMetrics};
 use crate::protocol::{
-    ControlSize, Event, HeuristicMeasurer, Mutation, Rgba, SystemColor, WidgetId, WidgetKind,
-    WindowId,
+    ControlSize, Event, FontFamily, HeuristicMeasurer, Mutation, Rgba, SystemColor, WidgetId,
+    WidgetKind, WindowId,
 };
 use crate::reactive::signal;
 use crate::view::{Button, Column, Divider, Dyn, Image, Row, Surface, Text};
@@ -545,6 +545,161 @@ fn the_last_app_theme_call_wins() {
 }
 
 // ---------------------------------------------------------------------------
+// One override order for builder setters: the last call wins.
+
+/// The value the backend ends up with for `kind`'s prop: the last one in
+/// the create props, as the backend applies them in order.
+fn effective(props: &[Prop], kind: &Prop) -> Prop {
+    props
+        .iter()
+        .rev()
+        .find(|p| std::mem::discriminant(*p) == std::mem::discriminant(kind))
+        .cloned()
+        .unwrap_or_else(|| panic!("no {kind:?} in {props:?}"))
+}
+
+#[test]
+fn builder_setters_follow_one_order_the_last_call_wins() {
+    let theme = signal(Theme::aluminium());
+    let size = signal(40.0);
+    let (core, init) = core(
+        App::new()
+            .window(Window::new("t", move || {
+                Column::new()
+                    .child(
+                        Text::new("token then rgba")
+                            .color(ColorToken::Accent)
+                            .color(RED),
+                    )
+                    .child(
+                        Text::new("rgba then token")
+                            .color(RED)
+                            .color(ColorToken::Accent),
+                    )
+                    .child(
+                        Text::new("dynamic then rgba")
+                            .dynamic_color(|| ColorToken::Accent)
+                            .color(RED),
+                    )
+                    .child(
+                        Text::new("rgba then dynamic")
+                            .color(RED)
+                            .dynamic_color(|| ColorToken::Accent),
+                    )
+                    .child(
+                        Text::new("role then size")
+                            .text_style(TextRole::Title1)
+                            .font_size(30.0)
+                            .font_family(FontFamily::Mono),
+                    )
+                    .child(
+                        Text::new("size then role")
+                            .font_size(9.0)
+                            .bold()
+                            .text_style(TextRole::Body),
+                    )
+                    .child(
+                        Text::new("role then dynamic size")
+                            .text_style(TextRole::Title1)
+                            .dynamic_font_size(move || size.get()),
+                    )
+                    .child(
+                        Surface::new()
+                            .background_dynamic(|| ColorToken::Accent)
+                            .background(BLUE),
+                    )
+                    .child(Button::new("theme").on_click(move || theme.set(Theme::system())))
+                    .child(Button::new("size").on_click(move || size.set(50.0)))
+                    .into()
+            }))
+            .theme(theme),
+    );
+    let accent = light(&Theme::aluminium(), ColorToken::Accent);
+    let color = Prop::TextColor(None);
+    let font = Prop::FontSize(0.0);
+    let props = |text| create_props(&init, created(&init, text));
+    assert_eq!(
+        effective(&props("token then rgba"), &color),
+        Prop::TextColor(Some(RED.into()))
+    );
+    assert_eq!(
+        effective(&props("rgba then token"), &color),
+        Prop::TextColor(Some(accent))
+    );
+    assert_eq!(
+        effective(&props("dynamic then rgba"), &color),
+        Prop::TextColor(Some(RED.into()))
+    );
+    assert_eq!(
+        effective(&props("rgba then dynamic"), &color),
+        Prop::TextColor(Some(accent))
+    );
+    let role = props("role then size");
+    assert_eq!(effective(&role, &font), Prop::FontSize(30.0));
+    assert_eq!(
+        effective(&role, &Prop::FontFamily(FontFamily::System)),
+        Prop::FontFamily(FontFamily::Mono)
+    );
+    assert_eq!(
+        effective(&role, &Prop::Bold(false)),
+        Prop::Bold(true),
+        "Title1's weight"
+    );
+    let body = props("size then role");
+    assert_eq!(effective(&body, &font), Prop::FontSize(14.0));
+    assert_eq!(effective(&body, &Prop::Bold(false)), Prop::Bold(false));
+    assert_eq!(
+        effective(&props("role then dynamic size"), &font),
+        Prop::FontSize(40.0)
+    );
+    let surface = created_kind(&init, WidgetKind::Surface);
+    assert_eq!(
+        effective(
+            &create_props(&init, surface),
+            &Prop::Background(BLUE.into())
+        ),
+        Prop::Background(BLUE.into())
+    );
+
+    // A theme switch re-runs the earlier, overridden setters; they must not
+    // bring their values back.
+    let batch = core.handle_event(Event::Clicked {
+        id: created(&init, "theme"),
+    });
+    for text in ["token then rgba", "dynamic then rgba"] {
+        assert_eq!(set_props(&batch, created(&init, text)), [], "{text}");
+    }
+    // The role's weight was not overridden, so only it follows the switch.
+    for text in ["role then size", "role then dynamic size"] {
+        assert_eq!(
+            set_props(&batch, created(&init, text)),
+            [Prop::Bold(false)],
+            "{text}"
+        );
+    }
+    assert_eq!(set_props(&batch, surface), []);
+    let accent = Prop::TextColor(Some(SystemColor::Accent.into()));
+    assert_eq!(
+        set_props(&batch, created(&init, "rgba then token")),
+        std::slice::from_ref(&accent)
+    );
+    assert_eq!(
+        set_props(&batch, created(&init, "rgba then dynamic")),
+        [accent]
+    );
+    // The role, not the earlier 9pt, follows the switch.
+    assert!(!set_props(&batch, created(&init, "size then role")).contains(&Prop::FontSize(9.0)));
+
+    let batch = core.handle_event(Event::Clicked {
+        id: created(&init, "size"),
+    });
+    assert_eq!(
+        set_props(&batch, created(&init, "role then dynamic size")),
+        [Prop::FontSize(50.0)]
+    );
+}
+
+// ---------------------------------------------------------------------------
 // Text roles and the platform body font.
 
 struct BodyMetrics(f32);
@@ -596,14 +751,6 @@ fn text_roles_come_from_the_theme_and_the_platform_body_font() {
     // A fixed scale ignores the platform body.
     let props = role_props(Theme::aluminium(), Some(26.0), title);
     assert!(props.contains(&Prop::FontSize(20.0)));
-    // Font settings made before the role are kept.
-    let props = role_props(Theme::aluminium(), None, || {
-        Text::new("Title")
-            .font_size(9.0)
-            .text_style(TextRole::Title1)
-    });
-    assert!(props.contains(&Prop::FontSize(9.0)));
-    assert!(!props.contains(&Prop::FontSize(24.0)));
 }
 
 #[test]

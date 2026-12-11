@@ -1,6 +1,6 @@
 //! The theme's type scale: named text roles and their fonts.
 
-use super::LazyTheme;
+use super::{push_dyn_prop, LazyTheme};
 use crate::protocol::{FontFamily, Prop, TextStyle};
 use crate::view::{ElementBuilder, Text};
 use std::rc::Rc;
@@ -164,35 +164,32 @@ impl Text {
     /// weight and family. The font is reactive, so switching to a theme with
     /// a different type scale re-measures and re-lays out the label.
     ///
-    /// Font settings made *before* this call (`font_size`, `bold`, a
-    /// non-system `font_family`) are kept and override the role. Settings
-    /// made after it are overridden by the role, so call this first.
+    /// Like every text setter, the last call wins: a later `font_size`,
+    /// `bold`, `font_family` (or their dynamic forms) overrides the role's
+    /// value, and the role overrides earlier ones.
     ///
     /// Named `text_style` rather than `style` because every builder's
     /// `style` already replaces its whole layout [`Style`](crate::Style).
     pub fn text_style(mut self, role: TextRole) -> Self {
         let el = self.el_mut();
-        let keep_size = el.style.font_size.is_some();
-        let keep_bold = el.style.bold;
-        let keep_family = el.style.font_family != FontFamily::System;
         let theme = Rc::new(LazyTheme::default());
-        if !keep_size {
-            let theme = theme.clone();
-            el.dyn_props.push(Rc::new(move || {
-                Prop::FontSize(theme.get().type_style(role).size)
-            }));
-        }
-        if !keep_bold {
-            let theme = theme.clone();
-            el.dyn_props.push(Rc::new(move || {
-                Prop::Bold(theme.get().type_style(role).weight.is_bold())
-            }));
-        }
-        if !keep_family {
-            el.dyn_props.push(Rc::new(move || {
-                Prop::FontFamily(theme.get().type_style(role).family)
-            }));
-        }
+        let size = theme.clone();
+        push_dyn_prop(
+            el,
+            Prop::FontSize(0.0),
+            Rc::new(move || Prop::FontSize(size.get().type_style(role).size)),
+        );
+        let weight = theme.clone();
+        push_dyn_prop(
+            el,
+            Prop::Bold(false),
+            Rc::new(move || Prop::Bold(weight.get().type_style(role).weight.is_bold())),
+        );
+        push_dyn_prop(
+            el,
+            Prop::FontFamily(FontFamily::System),
+            Rc::new(move || Prop::FontFamily(theme.get().type_style(role).family)),
+        );
         self
     }
 }

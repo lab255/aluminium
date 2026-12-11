@@ -56,19 +56,19 @@ impl Surface {
             el: Element::new(ElementKind::Surface),
         }
     }
-    /// Background colour; any colour `Text::color` accepts.
+    /// Background colour; any colour `Text::color` accepts. The last
+    /// `background` or `background_dynamic` call wins.
     pub fn background(mut self, v: impl Into<Color>) -> Self {
         theme::push_color_prop(&mut self.el, v.into(), Prop::Background);
         self
     }
-    /// Background colour computed reactively.
+    /// Background colour computed reactively. The last `background` or
+    /// `background_dynamic` call wins.
     pub fn background_dynamic<C: Into<Color>>(mut self, f: impl Fn() -> C + 'static) -> Self {
-        self.el
-            .dyn_props
-            .push(theme::dynamic_color_prop(f, Prop::Background));
+        theme::push_dynamic_color_prop(&mut self.el, f, Prop::Background);
         self
     }
-    /// Border colour; any colour `Text::color` accepts.
+    /// Border colour; any colour `Text::color` accepts. The last call wins.
     pub fn border_color(mut self, v: impl Into<Color>) -> Self {
         theme::push_color_prop(&mut self.el, v.into(), Prop::BorderColor);
         self
