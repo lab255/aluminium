@@ -13,11 +13,13 @@
 //!   `ALUMINIUM_BLESS=1`.
 //! * [`examples`]: every Rust example compiled in, with a scenario for each
 //!   ([`examples::scenario`]).
+//! * [`oracle`]: the reconciler property test.
 
 pub mod driver;
 pub mod examples;
 pub mod golden;
 pub mod headless;
+pub mod oracle;
 pub mod recorder;
 pub mod scenario;
 pub mod tree;

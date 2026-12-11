@@ -10,3 +10,6 @@ publish = false
 
 [dependencies]
 aluminium-core = { workspace = true }
+# Only the `std` feature: no fork/timeout/regex machinery is needed, which
+# keeps the dependency tree (and CI build time) small.
+proptest = { version = "1", default-features = false, features = ["std"] }
