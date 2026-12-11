@@ -30,6 +30,7 @@ use objc2_foundation::{NSPoint, NSRect, NSSize};
 
 mod a11y;
 mod app;
+mod ax_dump;
 mod button;
 mod choice;
 mod color;

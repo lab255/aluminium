@@ -63,6 +63,7 @@ dependencies = [
 name = "aluminium-macos"
 version = "0.1.0"
 dependencies = [
+ "aluminium",
  "aluminium-core",
  "block2",
  "objc2",

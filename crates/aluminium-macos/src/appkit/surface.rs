@@ -241,6 +241,12 @@ define_class!(
             !self.ivars().a11y_hidden.get()
         }
 
+        // SAFETY: as above.
+        #[unsafe(method(isAccessibilityEnabled))]
+        fn is_accessibility_enabled(&self) -> bool {
+            true
+        }
+
         // SAFETY: as above; returns an autoreleased NSString.
         #[unsafe(method_id(accessibilityRole))]
         fn accessibility_role(&self) -> Option<Retained<NSString>> {

@@ -156,6 +156,13 @@ impl MacosTestDriver {
         self.shared.metrics.as_ref().map(|m| m.len())
     }
 
+    /// The accessibility tree of every window as AppKit reports it to
+    /// assistive apps, in the form of `HeadlessUi::a11y_tree()` so the two
+    /// can be compared. See `ax_dump.rs` for how it is read.
+    pub fn a11y_tree(&self) -> String {
+        self.shared.a11y_tree()
+    }
+
     /// The native window for a window id.
     pub fn window(&self, id: WindowId) -> Option<Retained<NSWindow>> {
         let st = self.shared.state.borrow();

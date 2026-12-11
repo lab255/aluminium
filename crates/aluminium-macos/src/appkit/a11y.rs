@@ -24,6 +24,8 @@
 use aluminium_core::protocol::{AccessibilityRole, Prop, WidgetKind};
 
 use objc2::rc::Retained;
+use objc2::runtime::AnyObject;
+use objc2::{msg_send, Message};
 use objc2_app_kit::{
     NSAccessibility, NSAccessibilityButtonRole, NSAccessibilityCheckBoxRole,
     NSAccessibilityGroupRole, NSAccessibilityHeadingRole, NSAccessibilityImageRole,
@@ -32,7 +34,7 @@ use objc2_app_kit::{
     NSAccessibilityRadioGroupRole, NSAccessibilityRole, NSAccessibilityScrollAreaRole,
     NSAccessibilitySecureTextFieldSubrole, NSAccessibilitySliderRole, NSAccessibilitySplitterRole,
     NSAccessibilityStaticTextRole, NSAccessibilitySubrole, NSAccessibilitySwitchSubrole,
-    NSAccessibilityTextAreaRole, NSAccessibilityTextFieldRole, NSView,
+    NSAccessibilityTextAreaRole, NSAccessibilityTextFieldRole, NSControl, NSView,
 };
 use objc2_foundation::NSString;
 
@@ -141,8 +143,27 @@ fn tooltip_views(widget: &NativeWidget) -> Vec<&NSView> {
 
 /// Set up a new widget's accessibility element (see the module docs).
 pub(super) fn configure(entry: &WidgetEntry) {
+    // Views that are not controls report themselves disabled unless told
+    // otherwise; the ones that are elements here are enabled (a text area,
+    // radio group and number input follow `Enabled`, see
+    // `widget::apply_enabled`).
+    match &entry.widget {
+        NativeWidget::Scroll { .. }
+        | NativeWidget::ProgressBar(_)
+        | NativeWidget::Divider(_)
+        | NativeWidget::Image(_)
+        | NativeWidget::TextArea { .. }
+        | NativeWidget::RadioGroup { .. }
+        | NativeWidget::NumberInput { .. } => element(&entry.widget).setAccessibilityEnabled(true),
+        _ => {}
+    }
     // SAFETY: the role constants are immutable NSStrings.
     match &entry.widget {
+        // NSSwitch reports itself as a plain button.
+        NativeWidget::Switch(switch) => {
+            switch.setAccessibilityRole(Some(unsafe { NSAccessibilityCheckBoxRole }));
+            switch.setAccessibilitySubrole(Some(unsafe { NSAccessibilitySwitchSubrole }));
+        }
         NativeWidget::TextArea { scroll, .. } => scroll.setAccessibilityElement(false),
         NativeWidget::RadioGroup { container, .. } => {
             container.setAccessibilityElement(true);
@@ -172,9 +193,51 @@ pub(super) fn refresh_inner(entry: &WidgetEntry) {
         view.setToolTip(tooltip.as_deref());
     }
     if let NativeWidget::RadioGroup { buttons, .. } = &entry.widget {
+        // A radio button is exposed through its cell; marking the button
+        // view itself an element would add a second, role-less element.
         for button in buttons {
-            button.setAccessibilityElement(!entry.a11y_hidden);
+            button.setAccessibilityElement(false);
+            if let Some(cell) = button.cell() {
+                cell.setAccessibilityElement(!entry.a11y_hidden);
+            }
         }
+    }
+}
+
+/// Where an accessibility attribute must be set: the element view, and
+/// its cell when it has one. AppKit exposes most controls through their
+/// cell (`NSButtonCell`, `NSSliderCell`, `NSTextFieldCell`...), and the
+/// control's own setters do not reach it.
+fn targets(view: &NSView) -> Vec<Retained<AnyObject>> {
+    let mut targets: Vec<Retained<AnyObject>> = vec![view.retain().into()];
+    if let Some(control) = view.downcast_ref::<NSControl>() {
+        if let Some(cell) = control.cell() {
+            targets.push(cell.into());
+        }
+    }
+    targets
+}
+
+/// Set an accessibility attribute through the informal NSAccessibility
+/// setters every view and cell implements.
+trait AxSet {
+    fn set_label(&self, value: Option<&NSString>);
+    fn set_help(&self, value: Option<&NSString>);
+    fn set_identifier(&self, value: Option<&NSString>);
+}
+
+impl AxSet for AnyObject {
+    fn set_label(&self, value: Option<&NSString>) {
+        // SAFETY: an NSAccessibility setter taking a nullable NSString.
+        let _: () = unsafe { msg_send![self, setAccessibilityLabel: value] };
+    }
+    fn set_help(&self, value: Option<&NSString>) {
+        // SAFETY: as above.
+        let _: () = unsafe { msg_send![self, setAccessibilityHelp: value] };
+    }
+    fn set_identifier(&self, value: Option<&NSString>) {
+        // SAFETY: as above.
+        let _: () = unsafe { msg_send![self, setAccessibilityIdentifier: value] };
     }
 }
 
@@ -187,10 +250,23 @@ fn optional(text: &str) -> Option<Retained<NSString>> {
 pub(super) fn apply_prop(entry: &mut WidgetEntry, prop: &Prop) -> bool {
     let view = element(&entry.widget);
     match prop {
-        Prop::AccessibilityLabel(label) => view.setAccessibilityLabel(optional(label).as_deref()),
-        Prop::AccessibilityHelp(help) => view.setAccessibilityHelp(optional(help).as_deref()),
+        Prop::AccessibilityLabel(label) => {
+            let label = optional(label);
+            for target in targets(view) {
+                target.set_label(label.as_deref());
+            }
+        }
+        Prop::AccessibilityHelp(help) => {
+            let help = optional(help);
+            for target in targets(view) {
+                target.set_help(help.as_deref());
+            }
+        }
         Prop::AccessibilityIdentifier(id) => {
-            view.setAccessibilityIdentifier(optional(id).as_deref())
+            let id = optional(id);
+            for target in targets(view) {
+                target.set_identifier(id.as_deref());
+            }
         }
         Prop::AccessibilityRole(role) => {
             if !matches!(entry.kind, WidgetKind::Surface | WidgetKind::Image) {

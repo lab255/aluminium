@@ -15,9 +15,9 @@ use objc2::rc::Retained;
 use objc2::runtime::AnyObject;
 use objc2::{sel, Message};
 use objc2_app_kit::{
-    NSBox, NSButton, NSControl, NSControlSize, NSPopUpButton, NSProgressIndicator, NSScrollView,
-    NSSecureTextField, NSSlider, NSStepper, NSSwitch, NSTextField, NSTextView, NSView,
-    NSWindowOrderingMode,
+    NSAccessibility, NSBox, NSButton, NSControl, NSControlSize, NSPopUpButton, NSProgressIndicator,
+    NSScrollView, NSSecureTextField, NSSlider, NSStepper, NSSwitch, NSTextField, NSTextView,
+    NSView, NSWindowOrderingMode,
 };
 use objc2_foundation::NSArray;
 
@@ -643,10 +643,14 @@ fn apply_enabled(entry: &mut WidgetEntry, enabled: bool) {
     match &mut entry.widget {
         // A text view is not a control: enabling maps to editability,
         // and the text stays selectable/copyable either way.
-        NativeWidget::TextArea { text, .. } => text.setEditable(enabled),
+        NativeWidget::TextArea { text, .. } => {
+            text.setEditable(enabled);
+            text.setAccessibilityEnabled(enabled);
+        }
         // Composites forward to every interactive half; the stored
         // flag carries the state onto rows a later `Items` creates.
         NativeWidget::RadioGroup {
+            container,
             buttons,
             enabled: stored,
             ..
@@ -655,10 +659,17 @@ fn apply_enabled(entry: &mut WidgetEntry, enabled: bool) {
             for button in buttons.iter() {
                 button.setEnabled(enabled);
             }
+            container.setAccessibilityEnabled(enabled);
         }
-        NativeWidget::NumberInput { field, stepper, .. } => {
+        NativeWidget::NumberInput {
+            container,
+            field,
+            stepper,
+            ..
+        } => {
             field.setEnabled(enabled);
             stepper.setEnabled(enabled);
+            container.setAccessibilityEnabled(enabled);
         }
         _ => {
             if let Some(control) = entry.control() {
