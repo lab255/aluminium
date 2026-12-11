@@ -53,12 +53,14 @@ for dir in examples/*-rs; do
     continue
   fi
   echo "::group::$mode $name"
-  "$exe" &
-  pid=$!
   # Watchdog: kill a hung example. It polls, but only to bound a hang; it
-  # plays no part in timing.
-  rm -f "$work_dir/timeout"
+  # plays no part in timing. It starts before the example and reads its pid
+  # from a file, so forking it does not delay the timing below (under load
+  # that fork took 460 ms, which a 600 ms example then failed by).
+  rm -f "$work_dir/timeout" "$work_dir/pid"
   (
+    until [[ -s "$work_dir/pid" ]]; do sleep 0.05; done
+    pid=$(<"$work_dir/pid")
     deadline=$((SECONDS + timeout_s))
     while kill -0 "$pid" 2>/dev/null; do
       if (( SECONDS >= deadline )); then
@@ -70,10 +72,13 @@ for dir in examples/*-rs; do
     done
   ) &
   dog=$!
+  "$exe" &
+  pid=$!
+  echo "$pid" > "$work_dir/pid"
   # The example's runtime: bash's `time` around `wait`, which returns the
-  # moment the example exits (no polling). Timing starts just after the
-  # launch, so it can only under-count (by the moment it takes to start
-  # the watchdog), never over-count: an early exit cannot pass.
+  # moment the example exits (no polling). Between the launch and `time`
+  # there is only the builtin `echo` above, so it can only under-count, and
+  # by next to nothing; it never over-counts, so an early exit cannot pass.
   TIMEFORMAT=%3R
   { time wait "$pid"; } 2>"$work_dir/time"
   code=$?
