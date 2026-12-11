@@ -8,8 +8,8 @@
 //! normative behavior this crate implements.
 //!
 //! The crate compiles on every platform: on non-macOS targets the backend is
-//! a stub whose [`MacosBackend::run`] returns an error, so the umbrella crate
-//! can depend on it unconditionally.
+//! a stub whose [`Backend::run`](aluminium_core::Backend::run) returns an
+//! error, so the umbrella crate can depend on it unconditionally.
 
 #[cfg(target_os = "macos")]
 mod appkit;

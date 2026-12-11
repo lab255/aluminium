@@ -72,11 +72,10 @@ jobs:
       - name: clippy
         run: cargo clippy --workspace --all-targets --locked -- -D warnings
 
-      # aluminium-mobile is documented against its real target below. Three
+      # aluminium-mobile is documented against its real target below. Two
       # crates have one known rustdoc warning each, in files other
       # workstreams own, so each is checked by its own step below:
-      # aluminium-core and aluminium-macos (WS-4) on every OS (off macOS,
-      # aluminium-macos is its stub), and aluminium-windows (WS-5) on
+      # aluminium-core on every OS, and aluminium-windows (WS-5) on
       # Windows. Elsewhere aluminium-windows is a stub and is documented
       # here.
       - name: rustdoc (warnings denied)
@@ -85,7 +84,7 @@ jobs:
           RUSTDOCFLAGS: -D warnings
         run: >-
           cargo doc --workspace --no-deps --locked
-          --exclude aluminium-mobile --exclude aluminium-macos --exclude aluminium-core
+          --exclude aluminium-mobile --exclude aluminium-core
           ${{ runner.os == 'Windows' && '--exclude aluminium-windows' || '' }}
 
       # Blocking, with exactly one exception each, pinned to its file and
@@ -99,15 +98,6 @@ jobs:
         run: >-
           .github/scripts/rustdoc-known.sh aluminium-core
           'warning: redundant explicit link target at crates/aluminium-core/src/layout.rs:7:25'
-
-      # The same doc comment, so the same warning, on the AppKit backend
-      # (macOS) and on the stub (Linux, Windows).
-      - name: rustdoc aluminium-macos (warnings denied except one known link)
-        if: ${{ !cancelled() }}
-        shell: bash
-        run: >-
-          .github/scripts/rustdoc-known.sh aluminium-macos
-          'warning: unresolved link to `MacosBackend::run` at crates/aluminium-macos/src/lib.rs:11:20'
 
       - name: rustdoc aluminium-windows (warnings denied except one known link)
         if: ${{ !cancelled() && runner.os == 'Windows' }}
