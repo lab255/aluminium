@@ -7,8 +7,10 @@ use aluminium_macos::MacosTestDriver;
 
 use objc2::msg_send;
 use objc2::rc::Retained;
+use objc2::MainThreadMarker;
 use objc2_app_kit::{
-    NSControl, NSEvent, NSEventModifierFlags, NSEventType, NSTextView, NSView, NSWindow,
+    NSApplication, NSControl, NSEvent, NSEventModifierFlags, NSEventType, NSTextView, NSView,
+    NSWindow,
 };
 use objc2_foundation::{NSPoint, NSRange, NSString};
 
@@ -493,15 +495,17 @@ fn key_down(window: &NSWindow, characters: &str, key_code: u16) -> Retained<NSEv
     .expect("key event")
 }
 
-/// Click the middle of `view`.
+/// Click the middle of `view`. The mouse-up is queued before the
+/// mouse-down is sent: a text field tracks the mouse in a loop of its own
+/// until the button goes up.
 fn click(driver: &mut MacosTestDriver, window: &NSWindow, view: &NSView) {
     let bounds = view.bounds();
     let at = view.convertPoint_toView(
         NSPoint::new(bounds.size.width / 2.0, bounds.size.height / 2.0),
         None,
     );
-    for kind in [NSEventType::LeftMouseDown, NSEventType::LeftMouseUp] {
-        let event = NSEvent::mouseEventWithType_location_modifierFlags_timestamp_windowNumber_context_eventNumber_clickCount_pressure(
+    let event = |kind| {
+        NSEvent::mouseEventWithType_location_modifierFlags_timestamp_windowNumber_context_eventNumber_clickCount_pressure(
             kind,
             at,
             NSEventModifierFlags::empty(),
@@ -512,9 +516,12 @@ fn click(driver: &mut MacosTestDriver, window: &NSWindow, view: &NSView) {
             1,
             1.0,
         )
-        .expect("mouse event");
-        window.sendEvent(&event);
-    }
+        .expect("mouse event")
+    };
+    let mtm = MainThreadMarker::new().expect("main thread");
+    NSApplication::sharedApplication(mtm)
+        .postEvent_atStart(&event(NSEventType::LeftMouseUp), false);
+    window.sendEvent(&event(NSEventType::LeftMouseDown));
     driver.pump(SETTLE);
 }
 
