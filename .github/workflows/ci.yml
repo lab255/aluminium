@@ -72,6 +72,8 @@ jobs:
             cargo run -p "$ex"
             echo "::endgroup::"
           done
+          # Native tests again, serial and uncaptured, for their printed evidence.
+          cargo test -p aluminium-windows -- --nocapture --test-threads=1
 
       - name: Headless smoke — TypeScript examples
         shell: bash
