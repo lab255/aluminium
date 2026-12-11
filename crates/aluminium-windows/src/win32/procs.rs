@@ -1,40 +1,100 @@
 //! Window procedures for the registered classes and the notification
-//! routing they share.
+//! routing they share. Every procedure runs inside [`guarded`], so a panic
+//! (in the backend or in an app's event handler, which runs inside
+//! `UiCore::handle_event`) never unwinds into Windows: it is recorded, the
+//! loop stops, and `run` returns an error.
 
+use std::any::Any;
+use std::cell::RefCell;
 use std::ffi::c_void;
+use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::rc::Rc;
 
-use aluminium_core::protocol::{Event, Rgba, WidgetId, WidgetKind, WindowId};
+use aluminium_core::protocol::{Event, NativeParent, WidgetId, WidgetKind, WindowId};
 
-use super::dispatch::dispatch_event;
-use super::frames::{apply_frame, scroll_to, snapshot_scroll};
-use super::state::Shared;
+use super::dispatch::{dispatch_event, WINDOW_EX_STYLE_TOP_LEVEL, WINDOW_STYLE_TOP_LEVEL};
+use super::frames::{apply_frame, flush_frames, scroll_to, snapshot_scroll};
+use super::state::{Shared, State};
 use super::util::{
-    colorref, hiword_l, hiword_w, key, loword_l, loword_w, signed_x, signed_y, to_pt, to_px,
-    wheel_delta,
+    colorref, hiword_l, hiword_w, key, loword_l, loword_w, signed_x, signed_y, wheel_delta,
 };
-use super::widgets::{apply_font, commit_number_edit, get_window_text, spin_number};
-use super::{SLIDER_TICKS, TBM_GETPOS, WHEEL_LINES};
+use super::widgets::{
+    apply_font, check_radio_rows, commit_number_edit, get_window_text, spin_number, window_face,
+};
+use super::{DEFAULT_WHEEL_LINES, SLIDER_TICKS, TBM_GETPOS};
+use crate::logic::{to_pt, to_px};
 
 use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
 use windows::Win32::Graphics::Gdi::{
-    BeginPaint, CreateSolidBrush, DeleteObject, EndPaint, FillRect, FrameRect, GetStockObject,
-    GetSysColorBrush, SetBkMode, SetTextColor, COLOR_BTNFACE, HDC, NULL_BRUSH, PAINTSTRUCT,
-    TRANSPARENT,
+    BeginPaint, CreateSolidBrush, DeleteObject, EndPaint, FillRect, FrameRect, GetSysColorBrush,
+    SetBkMode, SetTextColor, COLOR_BTNFACE, HBRUSH, HDC, PAINTSTRUCT, TRANSPARENT,
 };
-use windows::Win32::UI::Controls::{BST_CHECKED, BST_UNCHECKED, NMHDR, NMUPDOWN, UDN_DELTAPOS};
+use windows::Win32::UI::Controls::{NMHDR, NMUPDOWN, UDN_DELTAPOS};
 use windows::Win32::UI::HiDpi::AdjustWindowRectExForDpi;
+use windows::Win32::UI::Input::KeyboardAndMouse::{GetFocus, SetFocus};
 use windows::Win32::UI::WindowsAndMessaging::{
-    DefWindowProcW, GetAncestor, GetClientRect, GetScrollInfo, GetWindowLongPtrW, GetWindowRect,
-    SendMessageW, SetWindowLongPtrW, SetWindowPos, WindowFromPoint, BM_GETCHECK, BM_SETCHECK,
+    DefWindowProcW, GetAncestor, GetClientRect, GetNextDlgTabItem, GetScrollInfo,
+    GetWindowLongPtrW, GetWindowRect, IsChild, IsWindow, PostQuitMessage, SendMessageW,
+    SetWindowLongPtrW, SetWindowPos, SystemParametersInfoW, WindowFromPoint, BM_GETCHECK,
     BN_CLICKED, CBN_SELCHANGE, CB_GETCURSEL, CREATESTRUCTW, EN_CHANGE, EN_KILLFOCUS, GA_ROOT,
     GWLP_USERDATA, MINMAXINFO, SB_BOTTOM, SB_LINEDOWN, SB_LINEUP, SB_PAGEDOWN, SB_PAGEUP,
     SB_THUMBPOSITION, SB_THUMBTRACK, SB_TOP, SB_VERT, SCROLLBAR_COMMAND, SCROLLINFO, SIF_TRACKPOS,
-    SIZE_MINIMIZED, SWP_NOACTIVATE, SWP_NOZORDER, WHEEL_DELTA, WINDOW_EX_STYLE, WM_CLOSE,
-    WM_COMMAND, WM_CTLCOLORSTATIC, WM_DPICHANGED, WM_GETMINMAXINFO, WM_HSCROLL, WM_MOUSEWHEEL,
-    WM_NCCREATE, WM_NCDESTROY, WM_NOTIFY, WM_PAINT, WM_SIZE, WM_TIMER, WM_VSCROLL,
-    WS_OVERLAPPEDWINDOW,
+    SIZE_MINIMIZED, SPI_GETWHEELSCROLLLINES, SWP_NOACTIVATE, SWP_NOZORDER,
+    SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS, WA_INACTIVE, WM_ACTIVATE, WM_CLOSE, WM_COMMAND,
+    WM_CTLCOLORBTN, WM_CTLCOLORSTATIC, WM_DPICHANGED, WM_ERASEBKGND, WM_GETMINMAXINFO, WM_HSCROLL,
+    WM_MOUSEWHEEL, WM_NCCREATE, WM_NCDESTROY, WM_NOTIFY, WM_PAINT, WM_SETFOCUS, WM_SIZE, WM_TIMER,
+    WM_VSCROLL,
 };
+
+// ---------------------------------------------------------------------------
+// Panic containment
+// ---------------------------------------------------------------------------
+
+thread_local! {
+    /// The first panic caught in a window procedure on this thread, until
+    /// the message loop takes it.
+    static PANIC: RefCell<Option<String>> = const { RefCell::new(None) };
+}
+
+/// Take the panic caught since the last call, if any.
+pub(super) fn take_panic() -> Option<String> {
+    PANIC.with(|p| p.borrow_mut().take())
+}
+
+/// Whether a caught panic is waiting for the loop. Procedures then skip
+/// everything but the default handling (and the `Rc` bookkeeping in
+/// `handle_lifecycle`), since the core and the backend state may be
+/// half-way through an update.
+pub(super) fn panicked() -> bool {
+    PANIC.with(|p| p.borrow().is_some())
+}
+
+fn panic_text(payload: &(dyn Any + Send)) -> String {
+    payload
+        .downcast_ref::<&str>()
+        .map(|s| (*s).to_string())
+        .or_else(|| payload.downcast_ref::<String>().cloned())
+        .unwrap_or_else(|| "non-string panic payload".into())
+}
+
+/// Run a window or subclass procedure body. A panic is caught at this
+/// boundary (unwinding into a Windows frame would abort the process),
+/// recorded for the message loop, and answered with `WM_QUIT` so the loop
+/// stops; the message itself gets `0`.
+pub(super) fn guarded(body: impl FnOnce() -> LRESULT) -> LRESULT {
+    match catch_unwind(AssertUnwindSafe(body)) {
+        Ok(result) => result,
+        Err(payload) => {
+            let text = panic_text(payload.as_ref());
+            PANIC.with(|p| {
+                p.borrow_mut().get_or_insert(text);
+            });
+            // SAFETY: posts WM_QUIT to this thread's message queue.
+            unsafe { PostQuitMessage(1) };
+            LRESULT(0)
+        }
+    }
+}
 
 // ---------------------------------------------------------------------------
 // Window procedures
@@ -83,6 +143,45 @@ pub(super) unsafe fn handle_lifecycle(hwnd: HWND, msg: u32, lparam: LPARAM) {
     }
 }
 
+/// A message handler for one of the registered classes. `None` falls
+/// through to `DefWindowProcW`.
+type Handler = fn(&Rc<Shared>, HWND, u32, WPARAM, LPARAM) -> Option<LRESULT>;
+
+/// The body shared by every registered class: `Rc` bookkeeping on
+/// creation and destruction, then `handler`, then the default procedure.
+///
+/// # Safety
+/// `hwnd` must belong to a class whose `GWLP_USERDATA` follows the
+/// `handle_lifecycle` protocol.
+unsafe fn class_proc(
+    hwnd: HWND,
+    msg: u32,
+    wparam: WPARAM,
+    lparam: LPARAM,
+    handler: Handler,
+) -> LRESULT {
+    if msg == WM_NCCREATE || msg == WM_NCDESTROY {
+        // SAFETY: forwarded from the caller.
+        unsafe { handle_lifecycle(hwnd, msg, lparam) };
+        // SAFETY: standard forwarding.
+        return unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) };
+    }
+    if panicked() {
+        // SAFETY: standard forwarding.
+        return unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) };
+    }
+    // SAFETY: forwarded from the caller.
+    let Some(shared) = (unsafe { shared_from(hwnd) }) else {
+        // SAFETY: standard forwarding.
+        return unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) };
+    };
+    match handler(&shared, hwnd, msg, wparam, lparam) {
+        Some(result) => result,
+        // SAFETY: standard forwarding.
+        None => unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) },
+    }
+}
+
 /// Window procedure for top-level Aluminium windows.
 pub(super) unsafe extern "system" fn window_proc(
     hwnd: HWND,
@@ -90,23 +189,8 @@ pub(super) unsafe extern "system" fn window_proc(
     wparam: WPARAM,
     lparam: LPARAM,
 ) -> LRESULT {
-    if msg == WM_NCCREATE || msg == WM_NCDESTROY {
-        // SAFETY: hwnd belongs to our class (this proc is only registered
-        // for it).
-        unsafe { handle_lifecycle(hwnd, msg, lparam) };
-        // SAFETY: standard forwarding.
-        return unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) };
-    }
-    // SAFETY: hwnd belongs to our class.
-    let Some(shared) = (unsafe { shared_from(hwnd) }) else {
-        // SAFETY: standard forwarding.
-        return unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) };
-    };
-    match handle_top_level(&shared, hwnd, msg, wparam, lparam) {
-        Some(result) => result,
-        // SAFETY: standard forwarding.
-        None => unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) },
-    }
+    // SAFETY: this proc is only registered for the top-level class.
+    guarded(|| unsafe { class_proc(hwnd, msg, wparam, lparam, handle_top_level) })
 }
 
 /// Window procedure for `Scroll` container windows.
@@ -116,22 +200,8 @@ pub(super) unsafe extern "system" fn scroll_proc(
     wparam: WPARAM,
     lparam: LPARAM,
 ) -> LRESULT {
-    if msg == WM_NCCREATE || msg == WM_NCDESTROY {
-        // SAFETY: hwnd belongs to our class.
-        unsafe { handle_lifecycle(hwnd, msg, lparam) };
-        // SAFETY: standard forwarding.
-        return unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) };
-    }
-    // SAFETY: hwnd belongs to our class.
-    let Some(shared) = (unsafe { shared_from(hwnd) }) else {
-        // SAFETY: standard forwarding.
-        return unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) };
-    };
-    match handle_scroll_message(&shared, hwnd, msg, wparam, lparam) {
-        Some(result) => result,
-        // SAFETY: standard forwarding.
-        None => unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) },
-    }
+    // SAFETY: this proc is only registered for the scroll class.
+    guarded(|| unsafe { class_proc(hwnd, msg, wparam, lparam, handle_scroll_message) })
 }
 
 /// Window procedure for `RadioGroup` container windows.
@@ -141,87 +211,119 @@ pub(super) unsafe extern "system" fn group_proc(
     wparam: WPARAM,
     lparam: LPARAM,
 ) -> LRESULT {
-    if msg == WM_NCCREATE || msg == WM_NCDESTROY {
-        // SAFETY: hwnd belongs to our class.
-        unsafe { handle_lifecycle(hwnd, msg, lparam) };
-        // SAFETY: standard forwarding.
-        return unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) };
-    }
-    // SAFETY: hwnd belongs to our class.
-    let Some(shared) = (unsafe { shared_from(hwnd) }) else {
-        // SAFETY: standard forwarding.
-        return unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) };
-    };
-    match handle_group_message(&shared, hwnd, msg, wparam, lparam) {
-        Some(result) => result,
-        // SAFETY: standard forwarding.
-        None => unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) },
-    }
+    // SAFETY: this proc is only registered for the group class.
+    guarded(|| unsafe { class_proc(hwnd, msg, wparam, lparam, handle_group_message) })
 }
 
-/// Layerless GDI fallback for Surface: solid fill plus a simple inset border.
+/// Window procedure for `Surface` containers.
 pub(super) unsafe extern "system" fn surface_proc(
     hwnd: HWND,
     msg: u32,
-    _wparam: WPARAM,
+    wparam: WPARAM,
     lparam: LPARAM,
 ) -> LRESULT {
-    if msg == WM_NCCREATE || msg == WM_NCDESTROY {
-        unsafe { handle_lifecycle(hwnd, msg, lparam) };
-        return unsafe { DefWindowProcW(hwnd, msg, _wparam, lparam) };
-    }
-    let Some(shared) = (unsafe { shared_from(hwnd) }) else {
-        return unsafe { DefWindowProcW(hwnd, msg, _wparam, lparam) };
-    };
-    if msg == WM_CTLCOLORSTATIC {
-        let hdc = HDC(_wparam.0 as *mut c_void);
-        unsafe {
-            SetBkMode(hdc, TRANSPARENT);
+    // SAFETY: this proc is only registered for the surface class.
+    guarded(|| unsafe { class_proc(hwnd, msg, wparam, lparam, handle_surface_message) })
+}
+
+/// The brush a container paints behind its controls: the nearest enclosing
+/// Surface's (`hwnd` itself included), else the window face. Every control
+/// inside a Surface, however deep in scrolls and radio groups, then sits on
+/// the colour the Surface paints.
+fn background_brush(st: &State, hwnd: HWND) -> HBRUSH {
+    let mut id = st.widget_ids.get(&key(hwnd)).copied();
+    while let Some(w) = id.and_then(|id| st.widgets.get(&id.0)) {
+        if w.kind == WidgetKind::Surface && !w.surface_brush.0.is_null() {
+            return w.surface_brush;
         }
-        let brush = unsafe { GetStockObject(NULL_BRUSH) };
-        return LRESULT(brush.0 as isize);
+        id = match w.parent {
+            NativeParent::SurfaceContent(p) | NativeParent::ScrollContent(p) => Some(p),
+            _ => None,
+        };
     }
-    if msg != WM_PAINT {
-        return unsafe { DefWindowProcW(hwnd, msg, _wparam, lparam) };
+    // SAFETY: system brushes are owned by the OS and never deleted.
+    unsafe { GetSysColorBrush(COLOR_BTNFACE) }
+}
+
+/// Fill a container's client area with its background brush on
+/// `WM_ERASEBKGND` (the class brush would always be the window face).
+fn erase_with_background(shared: &Rc<Shared>, hwnd: HWND, wparam: WPARAM) -> Option<LRESULT> {
+    let brush = background_brush(&shared.state.borrow(), hwnd);
+    let hdc = HDC(wparam.0 as *mut c_void);
+    let mut rect = RECT::default();
+    // SAFETY: hdc is the DC this WM_ERASEBKGND hands over; hwnd is live.
+    unsafe {
+        let _ = GetClientRect(hwnd, &mut rect);
+        FillRect(hdc, &rect, brush);
     }
-    let visual = {
+    Some(LRESULT(1))
+}
+
+/// Surface messages: painting, plus the notifications of the controls
+/// inside it. Controls notify their *immediate* parent, so without the
+/// `control_message` fallthrough a button, checkbox, select, slider or text
+/// input inside a Surface would never report anything.
+pub(super) fn handle_surface_message(
+    shared: &Rc<Shared>,
+    hwnd: HWND,
+    msg: u32,
+    wparam: WPARAM,
+    lparam: LPARAM,
+) -> Option<LRESULT> {
+    match msg {
+        // WM_PAINT fills the whole client area, so erasing first would only
+        // paint it twice (flicker).
+        WM_ERASEBKGND => Some(LRESULT(1)),
+        WM_PAINT => {
+            paint_surface(shared, hwnd);
+            Some(LRESULT(0))
+        }
+        _ => control_message(shared, hwnd, msg, wparam, lparam),
+    }
+}
+
+/// GDI fallback for Surface: a solid fill plus an inset border. Corner
+/// radius and materials are not drawn (`Capabilities` says so).
+fn paint_surface(shared: &Rc<Shared>, hwnd: HWND) {
+    let (fill, border, width, dpi) = {
         let st = shared.state.borrow();
         st.widget_ids
             .get(&key(hwnd))
             .and_then(|id| st.widgets.get(&id.0))
-            .map(|w| (w.background, w.border_color, w.border_width))
+            .map(|w| {
+                let dpi = st.windows.get(&w.window.0).map_or(96, |d| d.dpi);
+                (w.surface_fill, w.border_color, w.border_width, dpi)
+            })
+            .unwrap_or((None, None, 0.0, 96))
     };
     let mut paint = PAINTSTRUCT::default();
-    let hdc = unsafe { BeginPaint(hwnd, &mut paint) };
-    let mut rect = RECT::default();
-    let _ = unsafe { GetClientRect(hwnd, &mut rect) };
-    let (background, border, width) = visual.unwrap_or((None, None, 0.0));
-    let bg = unsafe { CreateSolidBrush(colorref(background.unwrap_or(Rgba::rgb(240, 240, 240)))) };
+    // SAFETY: hwnd is live and this is its WM_PAINT; every GDI object
+    // created here is deleted here.
     unsafe {
+        let hdc = BeginPaint(hwnd, &mut paint);
+        let mut rect = RECT::default();
+        let _ = GetClientRect(hwnd, &mut rect);
+        let bg = CreateSolidBrush(colorref(fill.unwrap_or_else(window_face)));
         FillRect(hdc, &rect, bg);
         let _ = DeleteObject(bg.into());
-    }
-    if width > 0.0 {
-        let brush =
-            unsafe { CreateSolidBrush(colorref(border.unwrap_or(Rgba::rgb(128, 128, 128)))) };
-        for _ in 0..width.round().max(1.0) as i32 {
-            unsafe {
+        if width > 0.0 {
+            let brush = CreateSolidBrush(colorref(
+                border.unwrap_or(aluminium_core::protocol::Rgba::rgb(128, 128, 128)),
+            ));
+            for _ in 0..to_px(width, dpi).max(1) {
                 FrameRect(hdc, &rect, brush);
+                rect.left += 1;
+                rect.top += 1;
+                rect.right -= 1;
+                rect.bottom -= 1;
             }
-            rect.left += 1;
-            rect.top += 1;
-            rect.right -= 1;
-            rect.bottom -= 1;
-        }
-        unsafe {
             let _ = DeleteObject(brush.into());
         }
+        let _ = EndPaint(hwnd, &paint);
     }
-    let _ = unsafe { EndPaint(hwnd, &paint) };
-    LRESULT(0)
 }
 
-/// Radio-group container messages: row clicks and row text colors. Rows are
+/// Radio-group container messages: row clicks and row backgrounds. Rows are
 /// internal to the group (never in `widget_ids`), so nothing here goes
 /// through `control_message`.
 pub(super) fn handle_group_message(
@@ -246,31 +348,21 @@ pub(super) fn handle_group_message(
                 (id, index, r.buttons.clone())
             };
             // Owner-managed selection: reflect the pick explicitly, then
-            // report it. BM_SETCHECK raises no BN_CLICKED, so no echo.
-            // SAFETY: rows are live.
-            unsafe {
-                for (i, button) in buttons.iter().enumerate() {
-                    let check = if i == index {
-                        BST_CHECKED
-                    } else {
-                        BST_UNCHECKED
-                    };
-                    SendMessageW(*button, BM_SETCHECK, Some(WPARAM(check.0 as usize)), None);
-                }
-            }
+            // report it.
+            check_radio_rows(&buttons, index);
             dispatch_event(shared, Event::SelectionChanged { id, index });
             Some(LRESULT(0))
         }
-        WM_CTLCOLORSTATIC => {
-            // Radio rows draw their label over the container's button-face
-            // background.
+        WM_ERASEBKGND => erase_with_background(shared, hwnd, wparam),
+        WM_CTLCOLORSTATIC | WM_CTLCOLORBTN => {
+            // Radio rows draw their label over the container's background.
             let hdc = HDC(wparam.0 as *mut c_void);
-            // SAFETY: hdc is the row's paint DC for this message; the
-            // returned system brush is owned by the OS (never deleted).
+            let brush = background_brush(&shared.state.borrow(), hwnd);
+            // SAFETY: hdc is the row's paint DC for this message.
             unsafe {
                 SetBkMode(hdc, TRANSPARENT);
-                Some(LRESULT(GetSysColorBrush(COLOR_BTNFACE).0 as isize))
             }
+            Some(LRESULT(brush.0 as isize))
         }
         _ => None,
     }
@@ -311,6 +403,8 @@ pub(super) fn handle_top_level(
             );
             Some(LRESULT(0))
         }
+        WM_ACTIVATE => on_activate(shared, hwnd, wparam),
+        WM_SETFOCUS => on_set_focus(shared, hwnd),
         WM_GETMINMAXINFO => on_minmax(shared, hwnd, lparam),
         WM_DPICHANGED => on_dpi_changed(shared, hwnd, wparam, lparam),
         WM_MOUSEWHEEL => on_top_level_wheel(shared, wparam, lparam),
@@ -321,8 +415,65 @@ pub(super) fn handle_top_level(
             }
             Some(LRESULT(0))
         }
-        _ => control_message(shared, msg, wparam, lparam),
+        _ => control_message(shared, hwnd, msg, wparam, lparam),
     }
+}
+
+/// Whether `child` is a live descendant of `window`.
+fn is_live_child(window: HWND, child: HWND) -> bool {
+    // SAFETY: plain window-manager queries.
+    !child.0.is_null()
+        && unsafe { IsWindow(Some(child)) }.as_bool()
+        && unsafe { IsChild(window, child) }.as_bool()
+}
+
+/// Remember the focused control when the window is deactivated, and give
+/// it focus back on reactivation (what dialogs do; the default procedure
+/// would focus the window itself and lose the user's place).
+fn on_activate(shared: &Rc<Shared>, hwnd: HWND, wparam: WPARAM) -> Option<LRESULT> {
+    let id = shared.state.borrow().window_ids.get(&key(hwnd)).copied()?;
+    if loword_w(wparam) == WA_INACTIVE {
+        // SAFETY: plain query.
+        let focus = unsafe { GetFocus() };
+        if is_live_child(hwnd, focus) {
+            if let Some(w) = shared.state.borrow_mut().windows.get_mut(&id.0) {
+                w.last_focus = focus;
+            }
+        }
+        return None;
+    }
+    let saved = shared
+        .state
+        .borrow()
+        .windows
+        .get(&id.0)
+        .map(|w| w.last_focus)?;
+    if is_live_child(hwnd, saved) {
+        // SAFETY: saved is a live child of this thread's window.
+        unsafe {
+            let _ = SetFocus(Some(saved));
+        }
+        return Some(LRESULT(0));
+    }
+    None
+}
+
+/// The window itself received focus (activation with nothing to restore):
+/// pass it to the first control in tab order, as a dialog does.
+fn on_set_focus(shared: &Rc<Shared>, hwnd: HWND) -> Option<LRESULT> {
+    if !shared.state.borrow().window_ids.contains_key(&key(hwnd)) {
+        return None; // the message-only timer window
+    }
+    // SAFETY: plain window-manager query on a live window.
+    if let Ok(first) = unsafe { GetNextDlgTabItem(hwnd, None, false) } {
+        if is_live_child(hwnd, first) {
+            // SAFETY: first is a live child of this thread's window.
+            unsafe {
+                let _ = SetFocus(Some(first));
+            }
+        }
+    }
+    Some(LRESULT(0))
 }
 
 /// Scroll-container messages. `None` falls through to `DefWindowProcW`
@@ -371,19 +522,22 @@ pub(super) fn handle_scroll_message(
             scroll_to(shared, id, target);
             Some(LRESULT(0))
         }
+        WM_ERASEBKGND => erase_with_background(shared, hwnd, wparam),
         // WM_MOUSEWHEEL deliberately falls through: focus-routed wheel
         // messages must bubble to the top-level window, where
         // `on_top_level_wheel` does the full under-cursor, innermost-first
         // routing. Handling it here would scroll a container the cursor is
         // not over.
-        _ => control_message(shared, msg, wparam, lparam),
+        _ => control_message(shared, hwnd, msg, wparam, lparam),
     }
 }
 
-/// Notifications from child controls; shared by the top-level and scroll
-/// procs since controls notify their *immediate* parent.
+/// Notifications from child controls, shared by every container proc
+/// (top-level, scroll, surface) since controls notify their *immediate*
+/// parent, `parent`.
 pub(super) fn control_message(
     shared: &Rc<Shared>,
+    parent: HWND,
     msg: u32,
     wparam: WPARAM,
     lparam: LPARAM,
@@ -409,7 +563,7 @@ pub(super) fn control_message(
                     // (A Switch is the same control minus the label.)
                     // SAFETY: control is live.
                     let checked = unsafe { SendMessageW(control, BM_GETCHECK, None, None) }.0
-                        == BST_CHECKED.0 as isize;
+                        == windows::Win32::UI::Controls::BST_CHECKED.0 as isize;
                     dispatch_event(shared, Event::Toggled { id, value: checked });
                 }
                 WidgetKind::NumberInput if code == EN_KILLFOCUS => {
@@ -420,7 +574,7 @@ pub(super) fn control_message(
                 // The suppress guard skips programmatic echoes
                 // (SetWindowTextW during batch application fires EN_CHANGE
                 // synchronously).
-                WidgetKind::TextInput | WidgetKind::TextArea
+                WidgetKind::TextInput | WidgetKind::SecureInput | WidgetKind::TextArea
                     if code == EN_CHANGE && shared.suppress.get() == 0 =>
                 {
                     let mut text = get_window_text(control);
@@ -502,23 +656,30 @@ pub(super) fn control_message(
             dispatch_event(shared, Event::ValueChanged { id, value });
             Some(LRESULT(0))
         }
-        WM_CTLCOLORSTATIC => {
+        // Labels, checkboxes, dividers and images ask for their text colour
+        // and background with WM_CTLCOLORSTATIC, push buttons with
+        // WM_CTLCOLORBTN. The background is the parent's (a Surface's fill
+        // inside a Surface); the text colour is the label's `TextColor`.
+        WM_CTLCOLORSTATIC | WM_CTLCOLORBTN => {
             let hdc = HDC(wparam.0 as *mut c_void);
             let control = HWND(lparam.0 as *mut c_void);
-            let color = {
+            let (color, brush) = {
                 let st = shared.state.borrow();
                 let id = st.widget_ids.get(&key(control)).copied()?;
-                st.widgets.get(&id.0)?.color
+                let color = st.widgets.get(&id.0)?.color;
+                (color, background_brush(&st, parent))
             };
             // SAFETY: hdc is the control's paint DC for this message; the
-            // returned system brush is owned by the OS (never deleted).
+            // returned brush stays alive while the control paints (system
+            // brush, or the parent surface's, deleted only after its
+            // children are gone).
             unsafe {
                 SetBkMode(hdc, TRANSPARENT);
                 if let Some(c) = color {
                     SetTextColor(hdc, colorref(c));
                 }
-                Some(LRESULT(GetSysColorBrush(COLOR_BTNFACE).0 as isize))
             }
+            Some(LRESULT(brush.0 as isize))
         }
         _ => None,
     }
@@ -545,9 +706,9 @@ pub(super) fn on_minmax(shared: &Rc<Shared>, hwnd: HWND, lparam: LPARAM) -> Opti
     unsafe {
         let _ = AdjustWindowRectExForDpi(
             &mut rect,
-            WS_OVERLAPPEDWINDOW,
+            WINDOW_STYLE_TOP_LEVEL,
             false,
-            WINDOW_EX_STYLE(0),
+            WINDOW_EX_STYLE_TOP_LEVEL,
             dpi,
         );
     }
@@ -603,6 +764,8 @@ pub(super) fn on_dpi_changed(
             );
         }
     }
+    // Text measured from here on uses the new DPI.
+    shared.measure_dpi.set(new_dpi);
     refresh_window_widgets(shared, id);
     Some(LRESULT(0))
 }
@@ -626,9 +789,12 @@ pub(super) fn refresh_window_widgets(shared: &Rc<Shared>, window: WindowId) {
                 None => continue,
             }
         };
-        apply_frame(shared, id, frame); // also refreshes scroll metrics
+        apply_frame(shared, id, frame);
         apply_font(shared, id);
     }
+    // Move everything in one deferred pass (also refreshes scroll metrics
+    // and images).
+    flush_frames(shared);
 }
 
 /// Wheel messages reach the focused window; when the cursor is over a scroll
@@ -674,20 +840,51 @@ pub(super) fn on_top_level_wheel(
     // other, so area orders them by depth.
     hits.sort_by_key(|&(_, area)| area);
     let delta = wheel_delta(wparam);
+    let lines = wheel_scroll_lines();
     for (raw_id, _) in hits {
         let id = WidgetId(raw_id);
-        let Some((offset, line, _viewport, max_off)) = snapshot_scroll(shared, id) else {
+        let Some((offset, line, viewport, max_off)) = snapshot_scroll(shared, id) else {
             continue;
         };
         if max_off <= 0 {
             continue; // nothing to scroll here; try the enclosing scroll
         }
-        scroll_to(
-            shared,
-            id,
-            offset - delta * WHEEL_LINES * line / WHEEL_DELTA as i32,
-        );
+        // "One screen at a time" is reported as u32::MAX lines.
+        let (lines, line) = match lines {
+            u32::MAX => (1, viewport),
+            n => (n, line),
+        };
+        // Small high-resolution deltas accumulate until they add up to a
+        // pixel, rather than being dropped by integer division.
+        let change = shared
+            .state
+            .borrow_mut()
+            .widgets
+            .get_mut(&raw_id)
+            .and_then(|w| w.scroll.as_mut())
+            .map_or(0, |sc| sc.wheel.offset_change(delta, lines, line));
+        scroll_to(shared, id, offset + change);
         return Some(LRESULT(0));
     }
     None
+}
+
+/// Lines to scroll per wheel notch: the user's setting
+/// (`SPI_GETWHEELSCROLLLINES`), or `u32::MAX` for a page at a time.
+fn wheel_scroll_lines() -> u32 {
+    let mut lines = DEFAULT_WHEEL_LINES;
+    // SAFETY: SPI_GETWHEELSCROLLLINES writes one UINT through the pointer.
+    let ok = unsafe {
+        SystemParametersInfoW(
+            SPI_GETWHEELSCROLLLINES,
+            0,
+            Some(&mut lines as *mut u32 as *mut c_void),
+            SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS(0),
+        )
+    };
+    if ok.is_ok() {
+        lines
+    } else {
+        DEFAULT_WHEEL_LINES
+    }
 }

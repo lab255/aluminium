@@ -7,11 +7,12 @@ use std::rc::Rc;
 use aluminium_core::protocol::{Event, Mutation, WindowId};
 use aluminium_core::AluError;
 
-use super::frames::{apply_frame, apply_scroll_content};
+use super::frames::{apply_frame, apply_scroll_content, flush_frames};
 use super::state::{Shared, WindowData};
-use super::util::{key, to_pt, to_px, wide};
+use super::util::{key, wide};
 use super::widgets::{apply_prop, create_widget, destroy_widget, set_text};
 use super::ALU_WINDOW_CLASS;
+use crate::logic::{timer_interval, to_pt, to_px};
 
 use windows::core::PCWSTR;
 use windows::Win32::Foundation::{HWND, RECT};
@@ -20,7 +21,7 @@ use windows::Win32::UI::HiDpi::{AdjustWindowRectExForDpi, GetDpiForSystem, GetDp
 use windows::Win32::UI::WindowsAndMessaging::{
     CreateWindowExW, DestroyWindow, GetClientRect, KillTimer, PostQuitMessage, SetTimer,
     SetWindowPos, ShowWindow, CW_USEDEFAULT, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOZORDER, SW_SHOW,
-    WINDOW_EX_STYLE, WS_OVERLAPPEDWINDOW,
+    WINDOW_EX_STYLE, WINDOW_STYLE, WS_CLIPCHILDREN, WS_EX_CONTROLPARENT, WS_OVERLAPPEDWINDOW,
 };
 
 // ---------------------------------------------------------------------------
@@ -48,6 +49,9 @@ pub(super) fn pump(shared: &Rc<Shared>) {
     while !shared.quit.get() {
         let next = shared.pending.borrow_mut().pop_front();
         let Some(event) = next else { break };
+        if let Some(log) = shared.event_log.borrow_mut().as_mut() {
+            log.push(event.clone());
+        }
         let batch = shared.core.handle_event(event);
         match apply_batch(shared, batch) {
             Ok(()) => show_created_windows(shared),
@@ -64,6 +68,15 @@ pub(super) fn pump(shared: &Rc<Shared>) {
     }
     shared.dispatching.set(false);
 }
+
+/// Top-level window style. `WS_CLIPCHILDREN` keeps the window's own
+/// background erase from painting over its controls (the main source of
+/// resize flicker).
+pub(super) const WINDOW_STYLE_TOP_LEVEL: WINDOW_STYLE =
+    WINDOW_STYLE(WS_OVERLAPPEDWINDOW.0 | WS_CLIPCHILDREN.0);
+/// Top-level extended style. `WS_EX_CONTROLPARENT` lets the dialog manager
+/// (`IsDialogMessageW` in the message loop) treat the window as a dialog.
+pub(super) const WINDOW_EX_STYLE_TOP_LEVEL: WINDOW_EX_STYLE = WS_EX_CONTROLPARENT;
 
 // ---------------------------------------------------------------------------
 // Batch application
@@ -136,8 +149,11 @@ pub(super) fn apply_batch(shared: &Rc<Shared>, batch: Vec<Mutation>) -> Result<(
                 let hwnd = shared.state.borrow().timer_hwnd;
                 if !hwnd.0.is_null() {
                     // SAFETY: hwnd is live and WM_TIMER is handled on this
-                    // same UI thread. A zero interval uses USER_TIMER_MINIMUM.
-                    let native = unsafe { SetTimer(Some(hwnd), id as usize, ms as u32, None) };
+                    // same UI thread. A zero interval uses
+                    // USER_TIMER_MINIMUM; intervals beyond USER_TIMER_MAXIMUM
+                    // saturate rather than wrap (`timer_interval`).
+                    let native =
+                        unsafe { SetTimer(Some(hwnd), id as usize, timer_interval(ms), None) };
                     if native != 0 {
                         shared.state.borrow_mut().timers.insert(id, hwnd);
                     }
@@ -154,6 +170,7 @@ pub(super) fn apply_batch(shared: &Rc<Shared>, batch: Vec<Mutation>) -> Result<(
             other => aluminium_core::unhandled!("win32", "Mutation", &other),
         }
     }
+    flush_frames(shared);
     for id in cancelled_dialogs {
         dispatch_event(shared, Event::FileDialogCompleted { id, path: None });
     }
@@ -184,9 +201,9 @@ pub(super) fn create_window(
     unsafe {
         let _ = AdjustWindowRectExForDpi(
             &mut rect,
-            WS_OVERLAPPEDWINDOW,
+            WINDOW_STYLE_TOP_LEVEL,
             false,
-            WINDOW_EX_STYLE(0),
+            WINDOW_EX_STYLE_TOP_LEVEL,
             sys_dpi,
         );
     }
@@ -197,10 +214,10 @@ pub(super) fn create_window(
     // we abort the run right after, so nothing dangles.
     let created = unsafe {
         CreateWindowExW(
-            WINDOW_EX_STYLE(0),
+            WINDOW_EX_STYLE_TOP_LEVEL,
             ALU_WINDOW_CLASS,
             PCWSTR(title_w.as_ptr()),
-            WS_OVERLAPPEDWINDOW,
+            WINDOW_STYLE_TOP_LEVEL,
             CW_USEDEFAULT,
             CW_USEDEFAULT,
             rect.right - rect.left,
@@ -232,9 +249,9 @@ pub(super) fn create_window(
         unsafe {
             let _ = AdjustWindowRectExForDpi(
                 &mut r,
-                WS_OVERLAPPEDWINDOW,
+                WINDOW_STYLE_TOP_LEVEL,
                 false,
-                WINDOW_EX_STYLE(0),
+                WINDOW_EX_STYLE_TOP_LEVEL,
                 dpi,
             );
             let _ = SetWindowPos(
@@ -258,10 +275,13 @@ pub(super) fn create_window(
                 min_width,
                 min_height,
                 dpi,
+                last_focus: HWND::default(),
             },
         );
         st.window_ids.insert(key(hwnd), id);
     }
+    // Measure at the DPI this window will draw at.
+    shared.measure_dpi.set(dpi);
     shared.pending_show.borrow_mut().push(id);
     Ok(())
 }

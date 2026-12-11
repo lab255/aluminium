@@ -3,6 +3,7 @@
 
 use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, VecDeque};
+use std::rc::Rc;
 
 use aluminium_core::protocol::{
     Event, ImageFit, NativeParent, Rect, Rgba, Size, TextAlign, WidgetId, WidgetKind, WindowId,
@@ -12,8 +13,11 @@ use aluminium_core::{AluError, UiCore};
 use crate::skipped::SkippedWidgets;
 
 use windows::Win32::Foundation::{HINSTANCE, HWND};
-use windows::Win32::Graphics::Gdi::{DeleteObject, HBITMAP, HFONT};
+use windows::Win32::Graphics::Gdi::{DeleteObject, HBITMAP, HBRUSH, HFONT};
 use windows::Win32::Graphics::Imaging::IWICImagingFactory;
+
+use super::images::CachedImage;
+use crate::logic::WheelAccumulator;
 
 // ---------------------------------------------------------------------------
 // Controller state
@@ -27,6 +31,9 @@ pub(super) struct WindowData {
     pub(super) min_height: f32,
     /// The window's current DPI (updated on WM_DPICHANGED).
     pub(super) dpi: u32,
+    /// The descendant that had keyboard focus when the window was last
+    /// deactivated; focus returns to it on reactivation.
+    pub(super) last_focus: HWND,
 }
 
 /// Extra bookkeeping for `Scroll` widgets.
@@ -35,6 +42,8 @@ pub(super) struct ScrollData {
     pub(super) offset_px: i32,
     /// Scrollable content extent, logical points.
     pub(super) content: Size,
+    /// Sub-pixel wheel scrolling carried between wheel messages.
+    pub(super) wheel: WheelAccumulator,
 }
 
 /// Extra bookkeeping for `Image` widgets.
@@ -96,10 +105,21 @@ pub(super) struct WidgetData {
     pub(super) image: Option<ImageData>,
     pub(super) radio: Option<RadioData>,
     pub(super) number: Option<NumberData>,
+    /// A Surface's applied background, as given (alpha included).
     pub(super) background: Option<Rgba>,
+    /// A Surface's opaque paint colour (its background composited over its
+    /// parent's) and a brush of it, which also paints the backgrounds of
+    /// the controls inside it (`WM_CTLCOLOR*`). The brush is owned; null
+    /// while the surface paints the default window colour.
+    pub(super) surface_fill: Option<Rgba>,
+    pub(super) surface_brush: HBRUSH,
     pub(super) border_color: Option<Rgba>,
     pub(super) border_width: f32,
 }
+
+/// Fonts keyed by (size in points as `f32` bits, bold, dpi), each with its
+/// line height (`tmHeight`) in pixels.
+pub(super) type FontCache = HashMap<(u32, bool, u32), (HFONT, i32)>;
 
 /// Mutable maps behind the shared controller.
 pub(super) struct State {
@@ -109,8 +129,9 @@ pub(super) struct State {
     pub(super) widgets: HashMap<u64, WidgetData>,
     /// HWND -> WidgetId reverse lookup.
     pub(super) widget_ids: HashMap<isize, WidgetId>,
-    /// Control fonts cached by (size bits, bold, dpi).
-    pub(super) fonts: HashMap<(u32, bool, u32), HFONT>,
+    /// Control fonts cached by (size bits, bold, dpi), each with its line
+    /// height (`tmHeight`) in pixels.
+    pub(super) fonts: FontCache,
     /// UI font face name (NUL-terminated, from NONCLIENTMETRICSW).
     pub(super) face: [u16; 32],
     pub(super) timers: HashMap<u64, HWND>,
@@ -118,11 +139,15 @@ pub(super) struct State {
     /// Widgets that were not created natively (unknown `NativeParent`);
     /// mutations addressed to them are dropped in `apply_batch`.
     pub(super) skipped: SkippedWidgets,
+    /// Widgets whose frame changed in the batch being applied. Their native
+    /// windows move together in one `BeginDeferWindowPos` pass per parent
+    /// when the batch ends (`frames::flush_frames`).
+    pub(super) pending_frames: Vec<WidgetId>,
 }
 
 impl Drop for State {
     fn drop(&mut self) {
-        for font in self.fonts.values() {
+        for (font, _) in self.fonts.values() {
             if !font.0.is_null() {
                 // SAFETY: cache-owned fonts; any control that used them is
                 // already destroyed by the time the state drops.
@@ -136,8 +161,8 @@ impl Drop for State {
 
 /// State shared between `run` and the window procedures.
 ///
-/// `run` owns one strong `Rc`; each top-level window and `Scroll` or
-/// `RadioGroup` container stashes another in `GWLP_USERDATA`, and each
+/// `run` owns one strong `Rc`; each top-level window and `Scroll`,
+/// `RadioGroup` or `Surface` container stashes another in `GWLP_USERDATA`, and each
 /// single-line `EDIT` subclass holds one in its `dwRefData`. Everything
 /// runs on the one UI thread.
 pub(super) struct Shared {
@@ -161,4 +186,13 @@ pub(super) struct Shared {
     /// WIC factory for `Image` decoding, created on first use (COM is
     /// initialized then too — nothing else here needs it).
     pub(super) wic: RefCell<Option<IWICImagingFactory>>,
+    /// Decoded images by path, shared by every `Image` showing that file
+    /// and reused when a frame changes size (`images.rs`).
+    pub(super) images: RefCell<HashMap<String, CachedImage>>,
+    /// The DPI the text measurer measures at, shared with it: the DPI of the
+    /// most recently created or rescaled window.
+    pub(super) measure_dpi: Rc<Cell<u32>>,
+    /// When `Some`, every event delivered to the core is recorded here (the
+    /// test driver reads it).
+    pub(super) event_log: RefCell<Option<Vec<Event>>>,
 }

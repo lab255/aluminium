@@ -1,0 +1,304 @@
+//! Common Controls version 6 ("visual styles") without an application
+//! manifest.
+//!
+//! Windows loads the classic comctl32 5.x unless the code creating a
+//! control runs under an activation context that asks for 6.0. Apps
+//! usually get one from a manifest embedded at build time; this library
+//! makes its own instead, so an app needs no build script:
+//!
+//! 1. Create an activation context from the comctl32 6.0 manifest that
+//!    ships inside `shell32.dll` (resource 124). If that fails, write the
+//!    same dependency to a manifest file in the temp directory and use it.
+//! 2. Activate it on the UI thread for as long as the backend runs. Window
+//!    classes such as `Button` and `Edit` are then redirected to their 6.0
+//!    versions at `CreateWindowExW`.
+//! 3. Load `comctl32.dll` under that context, which yields the 6.0 module,
+//!    and resolve every comctl32 function the backend calls from it at run
+//!    time.
+//!
+//! Step 3 matters: a static import would load comctl32 5.x at process
+//! start, and the backend's `SetWindowSubclass` calls would then go to a
+//! different subclassing implementation from the one 6.0 controls (the
+//! up-down buddy, for one) use internally.
+//!
+//! An app that embeds its own manifest (see the crate README) gets 6.0
+//! from it; activating a second 6.0 context on top is harmless.
+
+use std::ffi::c_void;
+use std::sync::OnceLock;
+
+use windows::core::{s, w, BOOL, HRESULT, PCWSTR};
+use windows::Win32::Foundation::{HANDLE, HMODULE, HWND, LPARAM, LRESULT, WPARAM};
+use windows::Win32::System::ApplicationInstallationAndServicing::{
+    ActivateActCtx, CreateActCtxW, DeactivateActCtx, ReleaseActCtx, ACTCTXW,
+};
+use windows::Win32::System::LibraryLoader::{GetProcAddress, LoadLibraryW};
+use windows::Win32::System::SystemInformation::GetSystemDirectoryW;
+use windows::Win32::UI::Controls::{
+    ICC_BAR_CLASSES, ICC_PROGRESS_CLASS, ICC_STANDARD_CLASSES, ICC_UPDOWN_CLASS,
+    INITCOMMONCONTROLSEX,
+};
+use windows::Win32::UI::Shell::{DLLVERSIONINFO, SUBCLASSPROC};
+
+/// `ACTCTX_FLAG_ASSEMBLY_DIRECTORY_VALID` (WinBase.h).
+const ACTCTX_FLAG_ASSEMBLY_DIRECTORY_VALID: u32 = 0x4;
+/// `ACTCTX_FLAG_RESOURCE_NAME_VALID` (WinBase.h).
+const ACTCTX_FLAG_RESOURCE_NAME_VALID: u32 = 0x8;
+/// The comctl32 6.0 manifest resource inside `shell32.dll`.
+const SHELL32_COMCTL6_MANIFEST: usize = 124;
+
+/// The fallback manifest: a dependency on Common Controls 6.0.
+const COMCTL6_MANIFEST: &str = r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<assembly xmlns="urn:schemas-microsoft-com:asm.v1" manifestVersion="1.0">
+  <dependency>
+    <dependentAssembly>
+      <assemblyIdentity type="win32" name="Microsoft.Windows.Common-Controls"
+        version="6.0.0.0" processorArchitecture="*"
+        publicKeyToken="6595b64144ccf1df" language="*"/>
+    </dependentAssembly>
+  </dependency>
+</assembly>
+"#;
+
+type InitCommonControlsExFn = unsafe extern "system" fn(*const INITCOMMONCONTROLSEX) -> BOOL;
+type SetWindowSubclassFn = unsafe extern "system" fn(HWND, SUBCLASSPROC, usize, usize) -> BOOL;
+type RemoveWindowSubclassFn = unsafe extern "system" fn(HWND, SUBCLASSPROC, usize) -> BOOL;
+type DefSubclassProcFn = unsafe extern "system" fn(HWND, u32, WPARAM, LPARAM) -> LRESULT;
+type DllGetVersionFn = unsafe extern "system" fn(*mut DLLVERSIONINFO) -> HRESULT;
+
+/// The comctl32 functions the backend calls, resolved from the module that
+/// loaded under the 6.0 activation context.
+pub(super) struct Comctl32 {
+    set_window_subclass: SetWindowSubclassFn,
+    remove_window_subclass: RemoveWindowSubclassFn,
+    def_subclass_proc: DefSubclassProcFn,
+    dll_get_version: Option<DllGetVersionFn>,
+}
+
+static COMCTL32: OnceLock<Comctl32> = OnceLock::new();
+
+/// The resolved comctl32 functions. Panics if called before
+/// [`VisualStyles::activate`] has loaded the module, which every entry
+/// point does before creating a window.
+pub(super) fn comctl32() -> &'static Comctl32 {
+    COMCTL32
+        .get()
+        .expect("comctl32 is loaded by VisualStyles::activate before any window exists")
+}
+
+impl Comctl32 {
+    /// `SetWindowSubclass`.
+    ///
+    /// # Safety
+    /// `hwnd` must be a live window on this thread; `proc_` must stay
+    /// valid for as long as it is installed.
+    pub(super) unsafe fn set_window_subclass(
+        &self,
+        hwnd: HWND,
+        proc_: SUBCLASSPROC,
+        id: usize,
+        data: usize,
+    ) -> bool {
+        // SAFETY: forwarded to the caller.
+        unsafe { (self.set_window_subclass)(hwnd, proc_, id, data) }.as_bool()
+    }
+
+    /// `RemoveWindowSubclass`.
+    ///
+    /// # Safety
+    /// As [`Comctl32::set_window_subclass`].
+    pub(super) unsafe fn remove_window_subclass(
+        &self,
+        hwnd: HWND,
+        proc_: SUBCLASSPROC,
+        id: usize,
+    ) -> bool {
+        // SAFETY: forwarded to the caller.
+        unsafe { (self.remove_window_subclass)(hwnd, proc_, id) }.as_bool()
+    }
+
+    /// `DefSubclassProc`.
+    ///
+    /// # Safety
+    /// Call only from inside a subclass procedure, with its arguments.
+    pub(super) unsafe fn def_subclass_proc(
+        &self,
+        hwnd: HWND,
+        msg: u32,
+        wparam: WPARAM,
+        lparam: LPARAM,
+    ) -> LRESULT {
+        // SAFETY: forwarded to the caller.
+        unsafe { (self.def_subclass_proc)(hwnd, msg, wparam, lparam) }
+    }
+
+    /// The loaded comctl32's `(major, minor)` version from `DllGetVersion`.
+    pub(super) fn version(&self) -> Option<(u32, u32)> {
+        let get = self.dll_get_version?;
+        let mut info = DLLVERSIONINFO {
+            cbSize: std::mem::size_of::<DLLVERSIONINFO>() as u32,
+            ..Default::default()
+        };
+        // SAFETY: info is valid for writes and its cbSize is set.
+        unsafe { get(&mut info) }
+            .is_ok()
+            .then_some((info.dwMajorVersion, info.dwMinorVersion))
+    }
+}
+
+/// An activation context for comctl32 6.0, active on the creating thread
+/// until dropped. Not `Send`: activation is per thread and must be undone
+/// on the same thread, in reverse order.
+pub(super) struct VisualStyles {
+    context: Option<(HANDLE, usize)>,
+    _not_send: std::marker::PhantomData<*const ()>,
+}
+
+impl VisualStyles {
+    /// Activate comctl32 6.0 on this thread, load comctl32 and register the
+    /// common control classes. Never fails outright: without an activation
+    /// context the backend keeps working with whatever comctl32 the
+    /// process loads (5.x unless the app has a manifest), and
+    /// [`Comctl32::version`] tells.
+    pub(super) fn activate() -> Result<Self, String> {
+        let context = create_context().and_then(|handle| {
+            let mut cookie = 0usize;
+            // SAFETY: handle is a live activation context; cookie is valid
+            // for writes.
+            match unsafe { ActivateActCtx(Some(handle), &mut cookie) } {
+                Ok(()) => Some((handle, cookie)),
+                Err(e) => {
+                    eprintln!("aluminium: activating the comctl32 6.0 context failed: {e}");
+                    // SAFETY: handle came from CreateActCtxW and is unused.
+                    unsafe { ReleaseActCtx(handle) };
+                    None
+                }
+            }
+        });
+        let styles = VisualStyles {
+            context,
+            _not_send: std::marker::PhantomData,
+        };
+        load_comctl32()?;
+        Ok(styles)
+    }
+}
+
+impl Drop for VisualStyles {
+    fn drop(&mut self) {
+        if let Some((handle, cookie)) = self.context.take() {
+            // SAFETY: the cookie came from ActivateActCtx on this thread
+            // (the type is !Send), and contexts are dropped in reverse
+            // activation order by ownership.
+            unsafe {
+                let _ = DeactivateActCtx(0, cookie);
+                ReleaseActCtx(handle);
+            }
+        }
+    }
+}
+
+/// Create the comctl32 6.0 activation context: from `shell32.dll`'s
+/// manifest resource first, else from a manifest file in the temp dir.
+fn create_context() -> Option<HANDLE> {
+    let mut system_dir = [0u16; 260];
+    // SAFETY: the buffer is valid for writes of its length.
+    let len = unsafe { GetSystemDirectoryW(Some(&mut system_dir)) } as usize;
+    if len > 0 && len < system_dir.len() {
+        let source = w!("shell32.dll");
+        let ctx = ACTCTXW {
+            cbSize: std::mem::size_of::<ACTCTXW>() as u32,
+            dwFlags: ACTCTX_FLAG_RESOURCE_NAME_VALID | ACTCTX_FLAG_ASSEMBLY_DIRECTORY_VALID,
+            lpSource: source,
+            lpAssemblyDirectory: PCWSTR(system_dir.as_ptr()),
+            // MAKEINTRESOURCEW(124).
+            lpResourceName: PCWSTR(SHELL32_COMCTL6_MANIFEST as *const u16),
+            ..Default::default()
+        };
+        // SAFETY: every pointer in ctx outlives the call.
+        if let Ok(handle) = unsafe { CreateActCtxW(&ctx) } {
+            return Some(handle);
+        }
+    }
+
+    let path = std::env::temp_dir().join("aluminium-comctl32-v6.manifest");
+    let up_to_date = std::fs::read_to_string(&path).is_ok_and(|s| s == COMCTL6_MANIFEST);
+    if !up_to_date {
+        if let Err(e) = std::fs::write(&path, COMCTL6_MANIFEST) {
+            eprintln!("aluminium: writing the comctl32 6.0 manifest failed: {e}");
+            return None;
+        }
+    }
+    let path_w: Vec<u16> = path
+        .as_os_str()
+        .to_string_lossy()
+        .encode_utf16()
+        .chain(std::iter::once(0))
+        .collect();
+    let ctx = ACTCTXW {
+        cbSize: std::mem::size_of::<ACTCTXW>() as u32,
+        lpSource: PCWSTR(path_w.as_ptr()),
+        ..Default::default()
+    };
+    // SAFETY: path_w outlives the call.
+    match unsafe { CreateActCtxW(&ctx) } {
+        Ok(handle) => Some(handle),
+        Err(e) => {
+            eprintln!("aluminium: creating the comctl32 6.0 activation context failed: {e}");
+            None
+        }
+    }
+}
+
+/// Load comctl32 under the current activation context, resolve its
+/// functions once per process, and register the control classes.
+fn load_comctl32() -> Result<(), String> {
+    // SAFETY: plain library load; the module stays loaded for the process.
+    let module = unsafe { LoadLibraryW(w!("comctl32.dll")) }
+        .map_err(|e| format!("loading comctl32.dll failed: {e}"))?;
+    if COMCTL32.get().is_none() {
+        let table = resolve(module)?;
+        let _ = COMCTL32.set(table);
+    }
+    let init: InitCommonControlsExFn = proc_address(module, s!("InitCommonControlsEx"))?;
+    let icc = INITCOMMONCONTROLSEX {
+        dwSize: std::mem::size_of::<INITCOMMONCONTROLSEX>() as u32,
+        dwICC: ICC_BAR_CLASSES | ICC_PROGRESS_CLASS | ICC_STANDARD_CLASSES | ICC_UPDOWN_CLASS,
+    };
+    // SAFETY: icc is fully initialized and outlives the call. On failure
+    // the control classes still register on first use; real problems
+    // surface at control creation, which is checked.
+    unsafe {
+        let _ = init(&icc);
+    }
+    Ok(())
+}
+
+fn resolve(module: HMODULE) -> Result<Comctl32, String> {
+    Ok(Comctl32 {
+        set_window_subclass: proc_address(module, s!("SetWindowSubclass"))?,
+        remove_window_subclass: proc_address(module, s!("RemoveWindowSubclass"))?,
+        def_subclass_proc: proc_address(module, s!("DefSubclassProc"))?,
+        dll_get_version: proc_address(module, s!("DllGetVersion")).ok(),
+    })
+}
+
+/// Resolve an export as a function pointer of type `F`.
+fn proc_address<F: Copy>(module: HMODULE, name: windows::core::PCSTR) -> Result<F, String> {
+    assert_eq!(
+        std::mem::size_of::<F>(),
+        std::mem::size_of::<*const c_void>()
+    );
+    // SAFETY: name is a NUL-terminated literal; module is loaded.
+    let address = unsafe { GetProcAddress(module, name) };
+    match address {
+        // SAFETY: F is a function-pointer type of the export's documented
+        // signature (the size is asserted above).
+        Some(f) => Ok(unsafe { std::mem::transmute_copy::<_, F>(&f) }),
+        None => Err(format!(
+            "comctl32.dll has no export {}",
+            // SAFETY: name is a NUL-terminated literal.
+            unsafe { name.to_string() }.unwrap_or_default()
+        )),
+    }
+}

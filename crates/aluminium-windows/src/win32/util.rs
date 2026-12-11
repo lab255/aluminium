@@ -53,16 +53,6 @@ pub(super) fn wheel_delta(w: WPARAM) -> i32 {
     ((w.0 >> 16) & 0xFFFF) as u16 as i16 as i32
 }
 
-/// Logical points -> device pixels at `dpi`.
-pub(super) fn to_px(v: f32, dpi: u32) -> i32 {
-    (v * dpi as f32 / 96.0).round() as i32
-}
-
-/// Device pixels at `dpi` -> logical points.
-pub(super) fn to_pt(px: i32, dpi: u32) -> f32 {
-    px as f32 * 96.0 / dpi.max(1) as f32
-}
-
 /// Resolve a protocol colour to sRGB.
 ///
 /// PLACEHOLDER (WS-5): `ColorValue::System` goes through the core's static

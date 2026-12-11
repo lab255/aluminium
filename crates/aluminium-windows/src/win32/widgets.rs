@@ -3,44 +3,53 @@
 use std::ffi::c_void;
 use std::rc::Rc;
 
+use aluminium_core::layout::RADIO_ROW_GAP;
 use aluminium_core::protocol::{
-    Event, ImageFit, NativeParent, Prop, Rect, Size, TextAlign, WidgetId, WidgetKind,
+    Event, ImageFit, NativeParent, Prop, Rect, Rgba, Size, TextAlign, WidgetId, WidgetKind,
 };
 use aluminium_core::style::DEFAULT_FONT_SIZE;
 use aluminium_core::AluError;
 
+use super::comctl::comctl32;
 use super::dispatch::dispatch_event;
-use super::images::refresh_image;
+use super::images::{prune_image_cache, refresh_image};
 use super::state::{ImageData, NumberData, RadioData, ScrollData, Shared, WidgetData};
 use super::subclass::{edit_proc, number_edit_proc};
-use super::text::create_font;
-use super::util::{key, resolve_color, static_style_bits, to_px, wide};
+use super::text::{create_font, text_metrics};
+use super::util::{colorref, key, resolve_color, static_style_bits, wide};
 use super::{
     ALU_ES_PASSWORD, ALU_GROUP_CLASS, ALU_SCROLL_CLASS, ALU_SURFACE_CLASS, PROGRESS_TICKS,
     SLIDER_TICKS, UPDOWN_RANGE,
 };
+use crate::logic::{
+    clamp_selection, format_number, radio_row_rects, to_pt, to_px, WheelAccumulator,
+};
 
 use windows::core::PCWSTR;
-use windows::Win32::Foundation::{HWND, LPARAM, WPARAM};
-use windows::Win32::Graphics::Gdi::{DeleteObject, InvalidateRect, HBITMAP, HFONT};
+use windows::Win32::Foundation::{HWND, LPARAM, SIZE, WPARAM};
+use windows::Win32::Graphics::Gdi::{
+    CreateCompatibleDC, CreateSolidBrush, DeleteDC, DeleteObject, GetSysColor, InvalidateRect,
+    RedrawWindow, COLOR_BTNFACE, HBITMAP, HBRUSH, HFONT, RDW_ALLCHILDREN, RDW_ERASE,
+    RDW_INVALIDATE,
+};
 use windows::Win32::System::SystemServices::{
     SS_BITMAP, SS_ETCHEDHORZ, SS_ETCHEDVERT, SS_TYPEMASK,
 };
 use windows::Win32::UI::Controls::{
-    BST_CHECKED, BST_UNCHECKED, EM_GETMODIFY, EM_SETCUEBANNER, EM_SETMODIFY, PBM_SETMARQUEE,
-    PBM_SETPOS, PBM_SETRANGE32, PBS_MARQUEE, PROGRESS_CLASSW, TBM_SETPOS, TBM_SETRANGEMAX,
-    TBM_SETRANGEMIN, TBS_HORZ, TRACKBAR_CLASSW, UDM_SETBUDDY, UDM_SETPOS32, UDM_SETRANGE32,
-    UDS_ALIGNRIGHT, UDS_ARROWKEYS, UPDOWN_CLASSW, WC_BUTTON, WC_COMBOBOX, WC_EDIT, WC_STATIC,
+    BCM_GETIDEALSIZE, BST_CHECKED, BST_UNCHECKED, EM_GETMODIFY, EM_GETSEL, EM_SETCUEBANNER,
+    EM_SETMODIFY, EM_SETSEL, PBM_SETMARQUEE, PBM_SETPOS, PBM_SETRANGE32, PBS_MARQUEE,
+    PROGRESS_CLASSW, TBM_SETPOS, TBM_SETRANGEMAX, TBM_SETRANGEMIN, TBS_HORZ, TRACKBAR_CLASSW,
+    UDM_SETBUDDY, UDM_SETPOS32, UDM_SETRANGE32, UDS_ALIGNRIGHT, UDS_ARROWKEYS, UPDOWN_CLASSW,
+    WC_BUTTON, WC_COMBOBOX, WC_EDIT, WC_STATIC,
 };
 use windows::Win32::UI::Input::KeyboardAndMouse::EnableWindow;
-use windows::Win32::UI::Shell::SetWindowSubclass;
 use windows::Win32::UI::WindowsAndMessaging::{
     CreateWindowExW, DestroyWindow, GetWindowLongPtrW, GetWindowTextLengthW, GetWindowTextW,
-    MoveWindow, SendMessageW, SetWindowLongPtrW, SetWindowTextW, BM_SETCHECK, BS_AUTOCHECKBOX,
+    SendMessageW, SetWindowLongPtrW, SetWindowPos, SetWindowTextW, BM_SETCHECK, BS_AUTOCHECKBOX,
     BS_PUSHBUTTON, BS_RADIOBUTTON, CBS_DROPDOWNLIST, CB_ADDSTRING, CB_GETCOUNT, CB_GETCURSEL,
     CB_RESETCONTENT, CB_SETCURSEL, ES_AUTOHSCROLL, ES_AUTOVSCROLL, ES_MULTILINE, ES_WANTRETURN,
-    GWL_STYLE, WINDOW_EX_STYLE, WINDOW_STYLE, WM_SETFONT, WS_BORDER, WS_CHILD, WS_CLIPCHILDREN,
-    WS_TABSTOP, WS_VISIBLE, WS_VSCROLL,
+    GWL_STYLE, SWP_NOACTIVATE, SWP_NOZORDER, WINDOW_EX_STYLE, WINDOW_STYLE, WM_SETFONT, WS_BORDER,
+    WS_CHILD, WS_CLIPCHILDREN, WS_EX_CONTROLPARENT, WS_GROUP, WS_TABSTOP, WS_VISIBLE, WS_VSCROLL,
 };
 
 pub(super) fn create_widget(
@@ -153,20 +162,24 @@ pub(super) fn create_widget(
     // Scroll and radio-group containers use our own classes and need the
     // shared state pointer (same WM_NCCREATE/WM_NCDESTROY protocol as
     // top-level windows).
-    let create_params = if matches!(
+    let container = matches!(
         kind,
         WidgetKind::Scroll | WidgetKind::RadioGroup | WidgetKind::Surface
-    ) {
-        Some(Rc::into_raw(shared.clone()) as *const c_void)
+    );
+    let create_params = container.then(|| Rc::into_raw(shared.clone()) as *const c_void);
+    // Containers are control parents, so the dialog manager's Tab and
+    // arrow-key navigation descends into them.
+    let ex_style = if container {
+        WS_EX_CONTROLPARENT
     } else {
-        None
+        WINDOW_EX_STYLE(0)
     };
     // SAFETY: class names are registered or stock control classes;
     // parent_hwnd is live. The frame arrives via SetFrame in the same batch,
     // so the control starts at 0,0 with zero size.
     let created = unsafe {
         CreateWindowExW(
-            WINDOW_EX_STYLE(0),
+            ex_style,
             class,
             PCWSTR::null(),
             style,
@@ -213,6 +226,7 @@ pub(super) fn create_widget(
                 scroll: (kind == WidgetKind::Scroll).then(|| ScrollData {
                     offset_px: 0,
                     content: Size::default(),
+                    wheel: WheelAccumulator::default(),
                 }),
                 image: (kind == WidgetKind::Image).then(|| ImageData {
                     source: String::new(),
@@ -231,6 +245,8 @@ pub(super) fn create_widget(
                     step: 1.0,
                 }),
                 background: None,
+                surface_fill: None,
+                surface_brush: HBRUSH::default(),
                 border_color: None,
                 border_width: 0.0,
             },
@@ -266,7 +282,7 @@ pub(super) fn create_widget(
                 );
             }
         }
-        WidgetKind::TextInput => {
+        WidgetKind::TextInput | WidgetKind::SecureInput => {
             // Subclass to catch Enter (VK_RETURN -> Event::Submitted).
             // TextArea deliberately keeps the stock proc: it has no
             // Submitted event, and Enter must insert a newline instead
@@ -274,9 +290,10 @@ pub(super) fn create_widget(
             let raw = Rc::into_raw(shared.clone());
             // SAFETY: edit_proc is 'static; `raw` stays valid until the
             // subclass releases it in WM_NCDESTROY.
-            let installed =
-                unsafe { SetWindowSubclass(hwnd, Some(edit_proc), id.0 as usize, raw as usize) };
-            if !installed.as_bool() {
+            let installed = unsafe {
+                comctl32().set_window_subclass(hwnd, Some(edit_proc), id.0 as usize, raw as usize)
+            };
+            if !installed {
                 // Subclass not installed: Enter-submit is unavailable but the
                 // control still works. Reclaim the reference.
                 // SAFETY: `raw` came from Rc::into_raw above and was not
@@ -340,9 +357,14 @@ pub(super) fn create_widget(
             // SAFETY: number_edit_proc is 'static; `raw` stays valid until
             // the subclass releases it in WM_NCDESTROY.
             let installed = unsafe {
-                SetWindowSubclass(hwnd, Some(number_edit_proc), id.0 as usize, raw as usize)
+                comctl32().set_window_subclass(
+                    hwnd,
+                    Some(number_edit_proc),
+                    id.0 as usize,
+                    raw as usize,
+                )
             };
-            if !installed.as_bool() {
+            if !installed {
                 // Enter-commit unavailable; focus-loss commits still work.
                 // SAFETY: `raw` came from Rc::into_raw above and was not
                 // handed to the subclass.
@@ -359,6 +381,10 @@ pub(super) fn create_widget(
         // Whatever Value/Range did (or did not) arrive, the EDIT starts
         // out showing the committed value.
         update_number_display(shared, id);
+    }
+    if kind == WidgetKind::Surface {
+        // A surface without a background shows its parent surface's.
+        refresh_surface_fill(shared, id);
     }
     apply_font(shared, id);
     Ok(())
@@ -387,13 +413,13 @@ pub(super) fn apply_prop(shared: &Rc<Shared>, id: WidgetId, prop: Prop) {
             // Controlled-input rule: writing a value the control already
             // holds must not move the caret — skip entirely (guard).
             K::TextInput | K::SecureInput if get_window_text(hwnd) != text => {
-                set_text(shared, hwnd, &text)
+                set_edit_text(shared, hwnd, &text)
             }
             // Same controlled-input rule; multi-line EDITs store CRLF line
             // breaks while the protocol carries LF, so compare and write in
             // the control's own convention.
             K::TextArea if get_window_text(hwnd).replace("\r\n", "\n") != text => {
-                set_text(
+                set_edit_text(
                     shared,
                     hwnd,
                     &text.replace("\r\n", "\n").replace('\n', "\r\n"),
@@ -580,6 +606,7 @@ pub(super) fn apply_prop(shared: &Rc<Shared>, id: WidgetId, prop: Prop) {
                 };
                 if changed {
                     refresh_image(shared, id, true);
+                    prune_image_cache(shared);
                 }
             }
         }
@@ -601,6 +628,7 @@ pub(super) fn apply_prop(shared: &Rc<Shared>, id: WidgetId, prop: Prop) {
                 };
                 if changed {
                     refresh_image(shared, id, true);
+                    prune_image_cache(shared);
                 }
             }
         }
@@ -673,18 +701,7 @@ pub(super) fn apply_prop(shared: &Rc<Shared>, id: WidgetId, prop: Prop) {
                     r.selected = sel;
                     (sel, r.buttons.clone())
                 };
-                // SAFETY: rows are live; BM_SETCHECK raises no BN_CLICKED,
-                // so the core never sees an echo.
-                unsafe {
-                    for (i, button) in picked.1.iter().enumerate() {
-                        let check = if i == picked.0 {
-                            BST_CHECKED
-                        } else {
-                            BST_UNCHECKED
-                        };
-                        SendMessageW(*button, BM_SETCHECK, Some(WPARAM(check.0 as usize)), None);
-                    }
-                }
+                check_radio_rows(&picked.1, picked.0);
             }
             _ => {}
         },
@@ -702,13 +719,11 @@ pub(super) fn apply_prop(shared: &Rc<Shared>, id: WidgetId, prop: Prop) {
             }
         }
         Prop::Background(color) => {
-            if let Some(w) = shared.state.borrow_mut().widgets.get_mut(&id.0) {
-                if w.kind == K::Surface {
+            if kind == K::Surface {
+                if let Some(w) = shared.state.borrow_mut().widgets.get_mut(&id.0) {
                     w.background = Some(resolve_color(color));
-                    unsafe {
-                        let _ = InvalidateRect(Some(w.hwnd), None, true);
-                    }
                 }
+                refresh_surface_fill(shared, id);
             }
         }
         Prop::BorderColor(color) => {
@@ -759,6 +774,123 @@ pub(super) fn set_text(shared: &Shared, hwnd: HWND, text: &str) {
     shared.suppress.set(shared.suppress.get() - 1);
 }
 
+/// Programmatic text set on an EDIT that keeps the caret and selection
+/// where they were (clamped to the new text), instead of the stock
+/// `WM_SETTEXT` behaviour of moving the caret to the start. A controlled
+/// input that transforms what is typed (upper-casing, say) then keeps the
+/// caret in place.
+pub(super) fn set_edit_text(shared: &Shared, hwnd: HWND, text: &str) {
+    let (mut start, mut end) = (0u32, 0u32);
+    // SAFETY: hwnd is a live EDIT; EM_GETSEL writes two DWORDs through the
+    // pointers, which outlive the call. Raises no notifications.
+    unsafe {
+        SendMessageW(
+            hwnd,
+            EM_GETSEL,
+            Some(WPARAM(&mut start as *mut u32 as usize)),
+            Some(LPARAM(&mut end as *mut u32 as isize)),
+        );
+    }
+    set_text(shared, hwnd, text);
+    // SAFETY: plain query on a live control.
+    let len = unsafe { GetWindowTextLengthW(hwnd) }.max(0) as u32;
+    let (start, end) = clamp_selection(start, end, len);
+    // SAFETY: EM_SETSEL raises no EN_CHANGE.
+    unsafe {
+        SendMessageW(
+            hwnd,
+            EM_SETSEL,
+            Some(WPARAM(start as usize)),
+            Some(LPARAM(end as isize)),
+        );
+    }
+}
+
+/// The system's window-face colour, which top-level windows and containers
+/// paint behind controls.
+pub(super) fn window_face() -> Rgba {
+    // SAFETY: plain query.
+    let c = unsafe { GetSysColor(COLOR_BTNFACE) };
+    Rgba::rgb(
+        (c & 0xFF) as u8,
+        ((c >> 8) & 0xFF) as u8,
+        ((c >> 16) & 0xFF) as u8,
+    )
+}
+
+/// `top` composited over an opaque `under`.
+fn composite(top: Rgba, under: Rgba) -> Rgba {
+    let a = u32::from(top.a);
+    let mix = |t: u8, u: u8| ((u32::from(t) * a + u32::from(u) * (255 - a) + 127) / 255) as u8;
+    Rgba::rgb(
+        mix(top.r, under.r),
+        mix(top.g, under.g),
+        mix(top.b, under.b),
+    )
+}
+
+/// Recompute a Surface's opaque paint colour and brush, then its child
+/// surfaces' (which composite over it), and repaint the surface with the
+/// controls inside it, whose backgrounds come from the brush.
+///
+/// GDI child windows cannot blend with what is behind them, so a
+/// translucent background is composited over the parent's colour once,
+/// here: a 5% black tint paints as a slightly darker window face rather
+/// than opaque black. Real alpha (over images or other content) is not
+/// supported, and `Capabilities::surface_alpha` stays false.
+pub(super) fn refresh_surface_fill(shared: &Rc<Shared>, id: WidgetId) {
+    let (hwnd, old_brush, children) = {
+        let mut st = shared.state.borrow_mut();
+        let Some(parent) = st.widgets.get(&id.0).map(|w| w.parent) else {
+            return;
+        };
+        let parent_fill = match parent {
+            NativeParent::SurfaceContent(p) => st.widgets.get(&p.0).and_then(|p| p.surface_fill),
+            _ => None,
+        };
+        let Some(w) = st.widgets.get_mut(&id.0) else {
+            return;
+        };
+        let fill = match w.background {
+            Some(bg) => Some(composite(bg, parent_fill.unwrap_or_else(window_face))),
+            None => parent_fill,
+        };
+        let brush = match fill {
+            // SAFETY: plain GDI object creation; owned by the widget.
+            Some(c) => unsafe { CreateSolidBrush(colorref(c)) },
+            None => HBRUSH::default(),
+        };
+        w.surface_fill = fill;
+        let old_brush = std::mem::replace(&mut w.surface_brush, brush);
+        let hwnd = w.hwnd;
+        let children: Vec<WidgetId> = st
+            .widgets
+            .iter()
+            .filter(|(_, c)| {
+                c.kind == WidgetKind::Surface && c.parent == NativeParent::SurfaceContent(id)
+            })
+            .map(|(child, _)| WidgetId(*child))
+            .collect();
+        (hwnd, old_brush, children)
+    };
+    // SAFETY: hwnd is live; the old brush is no longer handed out once the
+    // new one is stored, and nothing paints between here and the redraw.
+    unsafe {
+        if !old_brush.0.is_null() {
+            let _ = DeleteObject(old_brush.into());
+        }
+        let _ = RedrawWindow(
+            Some(hwnd),
+            None,
+            None,
+            RDW_INVALIDATE | RDW_ERASE | RDW_ALLCHILDREN,
+        );
+    }
+    for child in children {
+        refresh_surface_fill(shared, child);
+    }
+}
+
 /// Read a control's current text.
 pub(super) fn get_window_text(hwnd: HWND) -> String {
     // SAFETY: hwnd is a live control owned by this backend.
@@ -789,9 +921,15 @@ pub(super) fn apply_font(shared: &Rc<Shared>, id: WidgetId) {
         }
         (targets, w.font_size, w.bold, dpi)
     };
-    let Some(font) = get_font(shared, size, bold, dpi) else {
+    let Some((font, _)) = get_font(shared, size, bold, dpi) else {
         return; // font creation failed; the control keeps the system font
     };
+    let radio = shared
+        .state
+        .borrow()
+        .widgets
+        .get(&id.0)
+        .is_some_and(|w| w.radio.is_some());
     for hwnd in targets {
         // SAFETY: hwnd and font are live; lParam 1 = redraw.
         unsafe {
@@ -803,21 +941,40 @@ pub(super) fn apply_font(shared: &Rc<Shared>, id: WidgetId) {
             );
         }
     }
+    if radio {
+        // Row heights and natural sizes follow the font.
+        layout_radio_rows(shared, id);
+    }
 }
 
-/// Cached control font for (size, bold) at `dpi`.
-pub(super) fn get_font(shared: &Rc<Shared>, size: f32, bold: bool, dpi: u32) -> Option<HFONT> {
+/// Cached control font for (size, bold) at `dpi`, with its line height
+/// (`tmHeight`) in pixels.
+pub(super) fn get_font(
+    shared: &Rc<Shared>,
+    size: f32,
+    bold: bool,
+    dpi: u32,
+) -> Option<(HFONT, i32)> {
     let mut st = shared.state.borrow_mut();
     let cache_key = (size.to_bits(), bold, dpi);
-    if let Some(font) = st.fonts.get(&cache_key) {
-        return Some(*font);
+    if let Some(entry) = st.fonts.get(&cache_key) {
+        return Some(*entry);
     }
     let font = create_font(&st.face, size, bold, dpi);
     if font.0.is_null() {
         return None;
     }
-    st.fonts.insert(cache_key, font);
-    Some(font)
+    // SAFETY: a temporary memory DC, deleted below.
+    let hdc = unsafe { CreateCompatibleDC(None) };
+    let line_px = text_metrics(hdc, font)
+        .map(|tm| tm.tmHeight)
+        .unwrap_or_else(|| to_px(size * 1.4, dpi));
+    // SAFETY: hdc came from CreateCompatibleDC; the font is not selected.
+    unsafe {
+        let _ = DeleteDC(hdc);
+    }
+    st.fonts.insert(cache_key, (font, line_px));
+    Some((font, line_px))
 }
 
 /// Re-derive a label's STATIC style bits after Wrap/Align changes.
@@ -989,16 +1146,19 @@ pub(super) fn apply_radio_items(shared: &Rc<Shared>, id: WidgetId, items: Vec<St
     for (i, item) in items.iter().enumerate() {
         // Same '&' mnemonic escaping as Button/Checkbox text.
         let text_w = wide(&item.replace('&', "&&"));
-        // Owner-managed BS_RADIOBUTTON (not AUTO): WS_GROUP tab-order
-        // grouping is unreliable with interleaved siblings, so `group_proc`
-        // sets the check states itself. SAFETY: stock BUTTON class;
-        // group_hwnd is live; text_w outlives the call.
+        // Owner-managed BS_RADIOBUTTON (not AUTO): `group_proc` sets the
+        // check states itself, so a pick is reported before anything
+        // changes. The first row starts the dialog-manager group (the
+        // container bounds it); `check_radio_rows` makes the checked row
+        // the tab stop. SAFETY: stock BUTTON class; group_hwnd is live;
+        // text_w outlives the call.
+        let group = if i == 0 { WS_GROUP } else { WINDOW_STYLE(0) };
         let created = unsafe {
             CreateWindowExW(
                 WINDOW_EX_STYLE(0),
                 WC_BUTTON,
                 PCWSTR(text_w.as_ptr()),
-                WS_CHILD | WS_VISIBLE | WS_TABSTOP | WINDOW_STYLE(BS_RADIOBUTTON as u32),
+                WS_CHILD | WS_VISIBLE | group | WINDOW_STYLE(BS_RADIOBUTTON as u32),
                 0,
                 0,
                 0,
@@ -1012,19 +1172,14 @@ pub(super) fn apply_radio_items(shared: &Rc<Shared>, id: WidgetId, items: Vec<St
         let Ok(button) = created else {
             continue; // a missing row degrades the group but breaks nothing
         };
-        let check = if i == selected {
-            BST_CHECKED
-        } else {
-            BST_UNCHECKED
-        };
-        // SAFETY: button is live; BM_SETCHECK/EnableWindow raise no
-        // core-visible events.
+        // SAFETY: button is live; EnableWindow raises no core-visible
+        // events.
         unsafe {
-            SendMessageW(button, BM_SETCHECK, Some(WPARAM(check.0 as usize)), None);
             let _ = EnableWindow(button, enabled);
         }
         buttons.push(button);
     }
+    check_radio_rows(&buttons, selected);
     if let Some(r) = shared
         .state
         .borrow_mut()
@@ -1034,16 +1189,20 @@ pub(super) fn apply_radio_items(shared: &Rc<Shared>, id: WidgetId, items: Vec<St
     {
         r.buttons = buttons;
     }
-    layout_radio_rows(shared, id);
+    // The font first: row natural sizes depend on it (`apply_font` lays
+    // the rows out again afterwards).
     apply_font(shared, id);
 }
 
-/// Position a radio group's rows inside its frame: pitch = height / n with
-/// the remainder spread by integer division (mechanical, per the contract —
-/// the backend holds no layout logic). Row coordinates are relative to the
-/// group container, so scroll offsets never apply.
+/// Position a radio group's rows inside its frame, per the contract's row
+/// placement: row `i` starts at `i × (row_h + RADIO_ROW_GAP)`, where
+/// `row_h` is the text-line height of the group's font at the window's DPI;
+/// each row control has its natural size (`BCM_GETIDEALSIZE`), is
+/// left-aligned and centred in its row; slack in a taller frame stays at
+/// the bottom. Row coordinates are relative to the group container, so
+/// scroll offsets never apply.
 pub(super) fn layout_radio_rows(shared: &Rc<Shared>, id: WidgetId) {
-    let (buttons, frame, dpi) = {
+    let (buttons, frame, dpi, size, bold) = {
         let st = shared.state.borrow();
         let Some(w) = st.widgets.get(&id.0) else {
             return;
@@ -1052,21 +1211,65 @@ pub(super) fn layout_radio_rows(shared: &Rc<Shared>, id: WidgetId) {
             return;
         };
         let dpi = st.windows.get(&w.window.0).map(|d| d.dpi).unwrap_or(96);
-        (r.buttons.clone(), w.frame, dpi)
+        (r.buttons.clone(), w.frame, dpi, w.font_size, w.bold)
     };
-    let n = buttons.len() as i32;
-    if n == 0 {
+    if buttons.is_empty() {
         return;
     }
-    let width = to_px(frame.width, dpi);
-    let height = to_px(frame.height, dpi);
-    for (i, button) in buttons.iter().enumerate() {
-        let i = i as i32;
-        let y0 = height * i / n;
-        let y1 = height * (i + 1) / n;
+    let row_h_pt = get_font(shared, size, bold, dpi)
+        .map(|(_, line_px)| to_pt(line_px, dpi))
+        .unwrap_or_else(|| (size * 1.4).ceil());
+    let frame_w = to_px(frame.width, dpi);
+    let row_h_px = to_px(row_h_pt, dpi);
+    let natural: Vec<(i32, i32)> = buttons
+        .iter()
+        .map(|button| {
+            let mut ideal = SIZE::default();
+            // SAFETY: button is live; BCM_GETIDEALSIZE writes a SIZE through
+            // the pointer, which outlives the call.
+            let ok = unsafe {
+                SendMessageW(
+                    *button,
+                    BCM_GETIDEALSIZE,
+                    None,
+                    Some(LPARAM(&mut ideal as *mut SIZE as isize)),
+                )
+            }
+            .0 != 0;
+            if ok && ideal.cx > 0 && ideal.cy > 0 {
+                (ideal.cx, ideal.cy)
+            } else {
+                (frame_w, row_h_px)
+            }
+        })
+        .collect();
+    let rects = radio_row_rects(&natural, row_h_pt, RADIO_ROW_GAP, frame_w, dpi);
+    for (button, (x, y, w, h)) in buttons.iter().zip(rects) {
         // SAFETY: button is a live child of the group container.
         unsafe {
-            let _ = MoveWindow(*button, 0, y0, width, y1 - y0, true);
+            let _ = SetWindowPos(*button, None, x, y, w, h, SWP_NOZORDER | SWP_NOACTIVATE);
+        }
+    }
+}
+
+/// Check row `selected` of a radio group and uncheck the rest. Only the
+/// checked row is a tab stop (the first row starts the group), so Tab
+/// enters the group at its selection and the arrow keys move within it, as
+/// in a dialog. BM_SETCHECK raises no BN_CLICKED, so the core never sees an
+/// echo.
+pub(super) fn check_radio_rows(buttons: &[HWND], selected: usize) {
+    for (i, button) in buttons.iter().enumerate() {
+        let on = i == selected;
+        let check = if on { BST_CHECKED } else { BST_UNCHECKED };
+        // SAFETY: rows are live; neither call raises a notification.
+        unsafe {
+            SendMessageW(*button, BM_SETCHECK, Some(WPARAM(check.0 as usize)), None);
+            let style = GetWindowLongPtrW(*button, GWL_STYLE);
+            let tab = WS_TABSTOP.0 as isize;
+            let with_tab = if on { style | tab } else { style & !tab };
+            if with_tab != style {
+                SetWindowLongPtrW(*button, GWL_STYLE, with_tab);
+            }
         }
     }
 }
@@ -1110,17 +1313,17 @@ pub(super) fn clamp_range(value: f64, min: f64, max: f64) -> f64 {
 
 /// Push a NumberInput's committed value into its EDIT. The write is
 /// EN_CHANGE-suppressed and skipped when the text already matches (caret
-/// safety, same guard as the controlled-input rule). Rust's `f64` Display
-/// is shortest-round-trip, so the text stays trailing-zero-free.
+/// safety, same guard as the controlled-input rule). The text is rounded to
+/// the step's precision and has no trailing zeros (`format_number`).
 pub(super) fn update_number_display(shared: &Rc<Shared>, id: WidgetId) {
-    let (hwnd, value) = {
+    let (hwnd, value, step) = {
         let st = shared.state.borrow();
         match st.widgets.get(&id.0) {
-            Some(w) => (w.hwnd, w.value),
+            Some(w) => (w.hwnd, w.value, w.number.as_ref().map_or(1.0, |n| n.step)),
             None => return,
         }
     };
-    let text = format!("{value}");
+    let text = format_number(value, step);
     if get_window_text(hwnd) != text {
         set_text(shared, hwnd, &text);
     }
@@ -1196,7 +1399,7 @@ pub(super) fn spin_number(shared: &Rc<Shared>, id: WidgetId, delta: i32) {
 }
 
 pub(super) fn destroy_widget(shared: &Rc<Shared>, id: WidgetId) {
-    let (hwnd, image_bitmap, updown) = {
+    let (hwnd, image_bitmap, updown, brush) = {
         let mut st = shared.state.borrow_mut();
         match st.widgets.remove(&id.0) {
             Some(w) => {
@@ -1205,7 +1408,12 @@ pub(super) fn destroy_widget(shared: &Rc<Shared>, id: WidgetId) {
                 if let Some(u) = updown {
                     st.widget_ids.remove(&key(u));
                 }
-                (w.hwnd, w.image.map(|img| img.hbitmap), updown)
+                (
+                    w.hwnd,
+                    w.image.map(|img| img.hbitmap),
+                    updown,
+                    w.surface_brush,
+                )
             }
             None => {
                 debug_assert!(false, "Destroy for unknown widget {id}");
@@ -1230,5 +1438,13 @@ pub(super) fn destroy_widget(shared: &Rc<Shared>, id: WidgetId) {
                 let _ = DeleteObject(hbitmap.into());
             }
         }
+        // A surface's brush, once its children (destroyed first) and the
+        // surface itself no longer paint with it.
+        if !brush.0.is_null() {
+            let _ = DeleteObject(brush.into());
+        }
+    }
+    if image_bitmap.is_some() {
+        prune_image_cache(shared);
     }
 }

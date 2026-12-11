@@ -2,11 +2,13 @@
 
 use std::ffi::c_void;
 use std::rc::Rc;
+use std::time::SystemTime;
 
 use aluminium_core::protocol::{ImageFit, WidgetId};
 
 use super::state::Shared;
-use super::util::{to_px, wide};
+use super::util::wide;
+use crate::logic::to_px;
 
 use windows::core::PCWSTR;
 use windows::Win32::Foundation::{GENERIC_READ, LPARAM, WPARAM};
@@ -15,9 +17,9 @@ use windows::Win32::Graphics::Gdi::{
     COLOR_BTNFACE, DIB_RGB_COLORS, HBITMAP,
 };
 use windows::Win32::Graphics::Imaging::{
-    CLSID_WICImagingFactory, GUID_WICPixelFormat32bppPBGRA, IWICImagingFactory,
-    WICBitmapDitherTypeNone, WICBitmapInterpolationModeFant, WICBitmapPaletteTypeCustom,
-    WICDecodeMetadataCacheOnDemand, WICRect,
+    CLSID_WICImagingFactory, GUID_WICPixelFormat32bppPBGRA, IWICBitmap, IWICImagingFactory,
+    WICBitmapCacheOnLoad, WICBitmapDitherTypeNone, WICBitmapInterpolationModeFant,
+    WICBitmapPaletteTypeCustom, WICDecodeMetadataCacheOnDemand, WICRect,
 };
 use windows::Win32::System::Com::{
     CoCreateInstance, CoInitializeEx, CLSCTX_INPROC_SERVER, COINIT_APARTMENTTHREADED,
@@ -27,6 +29,68 @@ use windows::Win32::UI::WindowsAndMessaging::{SendMessageW, IMAGE_BITMAP, STM_SE
 // ---------------------------------------------------------------------------
 // Images
 // ---------------------------------------------------------------------------
+
+/// A decoded image, kept so a frame-size change re-scales from memory
+/// instead of reading and decoding the file again.
+pub(super) struct CachedImage {
+    bitmap: IWICBitmap,
+    /// The file's modification time and length when it was decoded; a
+    /// mismatch means the file changed and is decoded again.
+    stamp: Option<(SystemTime, u64)>,
+}
+
+fn file_stamp(path: &str) -> Option<(SystemTime, u64)> {
+    let meta = std::fs::metadata(path).ok()?;
+    Some((meta.modified().ok()?, meta.len()))
+}
+
+/// The decoded first frame of `source`, from the cache when the file is
+/// unchanged.
+fn decoded(
+    shared: &Rc<Shared>,
+    factory: &IWICImagingFactory,
+    source: &str,
+) -> windows::core::Result<IWICBitmap> {
+    let stamp = file_stamp(source);
+    if let Some(cached) = shared.images.borrow().get(source) {
+        if cached.stamp.is_some() && cached.stamp == stamp {
+            return Ok(cached.bitmap.clone());
+        }
+    }
+    let path_w = wide(source);
+    // SAFETY: path_w is NUL-terminated and outlives the call; all WIC
+    // objects are reference-counted COM pointers used on this thread.
+    let bitmap = unsafe {
+        let decoder = factory.CreateDecoderFromFilename(
+            PCWSTR(path_w.as_ptr()),
+            None,
+            GENERIC_READ,
+            WICDecodeMetadataCacheOnDemand,
+        )?;
+        let frame = decoder.GetFrame(0)?;
+        // Decode now, into memory owned by the bitmap (the decoder and file
+        // handle are released when this scope ends).
+        factory.CreateBitmapFromSource(&frame, WICBitmapCacheOnLoad)?
+    };
+    shared.images.borrow_mut().insert(
+        source.to_string(),
+        CachedImage {
+            bitmap: bitmap.clone(),
+            stamp,
+        },
+    );
+    Ok(bitmap)
+}
+
+/// Drop decoded images no live `Image` widget shows any more.
+pub(super) fn prune_image_cache(shared: &Rc<Shared>) {
+    let st = shared.state.borrow();
+    shared.images.borrow_mut().retain(|path, _| {
+        st.widgets
+            .values()
+            .any(|w| w.image.as_ref().is_some_and(|img| &img.source == path))
+    });
+}
 
 /// The shared WIC factory, created on first use. COM is initialized here
 /// too; S_FALSE / RPC_E_CHANGED_MODE both leave it usable, and any real
@@ -76,7 +140,7 @@ pub(super) fn refresh_image(shared: &Rc<Shared>, id: WidgetId, force: bool) {
     };
     let hbitmap = if !source.is_empty() && w_px > 0 && h_px > 0 {
         wic_factory(shared)
-            .and_then(|factory| render_image_pixels(&factory, &source, fit, w_px, h_px))
+            .and_then(|factory| render_image_pixels(shared, &factory, &source, fit, w_px, h_px))
             .and_then(|pixels| create_frame_dib(w_px, h_px, &pixels))
             .unwrap_or_default()
     } else {
@@ -117,6 +181,7 @@ pub(super) fn refresh_image(shared: &Rc<Shared>, id: WidgetId, force: bool) {
 /// composed over the button-face window background, which fills both the
 /// Contain letterbox bars and any source alpha.
 pub(super) fn render_image_pixels(
+    shared: &Rc<Shared>,
     factory: &IWICImagingFactory,
     source: &str,
     fit: ImageFit,
@@ -124,17 +189,10 @@ pub(super) fn render_image_pixels(
     h_px: i32,
 ) -> Option<Vec<u8>> {
     let attempt = || -> windows::core::Result<Vec<u8>> {
-        let path_w = wide(source);
-        // SAFETY: path_w is NUL-terminated and outlives the call; all WIC
-        // objects are reference-counted COM pointers used on this thread.
+        let frame = decoded(shared, factory, source)?;
+        // SAFETY: all WIC objects are reference-counted COM pointers used
+        // on this thread.
         unsafe {
-            let decoder = factory.CreateDecoderFromFilename(
-                PCWSTR(path_w.as_ptr()),
-                None,
-                GENERIC_READ,
-                WICDecodeMetadataCacheOnDemand,
-            )?;
-            let frame = decoder.GetFrame(0)?;
             let (mut iw, mut ih) = (0u32, 0u32);
             frame.GetSize(&mut iw, &mut ih)?;
             let (iw, ih) = (iw.max(1) as f64, ih.max(1) as f64);

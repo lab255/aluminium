@@ -1,18 +1,22 @@
 //! Fonts and text measurement.
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use std::ffi::c_void;
+use std::rc::Rc;
 
 use aluminium_core::protocol::{Size, TextMeasurer, TextStyle};
 use aluminium_core::AluError;
+
+use super::state::FontCache;
+use crate::logic::{font_height_px, to_pt};
 
 use windows::core::PCWSTR;
 use windows::Win32::Foundation::RECT;
 use windows::Win32::Graphics::Gdi::{
     CreateCompatibleDC, CreateFontW, DeleteDC, DeleteObject, DrawTextW, GetTextMetricsW,
     SelectObject, CLEARTYPE_QUALITY, CLIP_DEFAULT_PRECIS, DEFAULT_CHARSET, DEFAULT_PITCH,
-    DT_CALCRECT, DT_NOPREFIX, DT_WORDBREAK, FF_DONTCARE, FW_BOLD, FW_NORMAL, HDC, HFONT,
+    DT_CALCRECT, DT_NOPREFIX, DT_WORDBREAK, FF_DONTCARE, FW_BOLD, FW_NORMAL, HDC, HFONT, HGDIOBJ,
     OUT_DEFAULT_PRECIS, TEXTMETRICW,
 };
 use windows::Win32::UI::HiDpi::GetSystemMetricsForDpi;
@@ -50,10 +54,14 @@ pub(super) fn message_font_face() -> [u16; 32] {
     }
 }
 
-/// Create a GDI font of the UI face at `size_pt` points for `dpi`.
+/// Create a GDI font of the UI face at `size_pt` logical points for `dpi`.
+///
+/// Font sizes are in the same logical units as geometry (contract), so the
+/// pixel height is `size × dpi / 96`, exactly like a frame: 13 pt at
+/// 144 DPI is a 20 px em. (The typographic `size × dpi / 72` would draw
+/// text a third larger than the frame the core measured it into.)
 pub(super) fn create_font(face: &[u16; 32], size_pt: f32, bold: bool, dpi: u32) -> HFONT {
-    // Negative lfHeight selects by character (em) height: -pt * dpi / 72.
-    let height = -((size_pt * dpi as f32 / 72.0).round() as i32);
+    let height = font_height_px(size_pt, dpi);
     let weight = if bold {
         FW_BOLD.0 as i32
     } else {
@@ -80,21 +88,48 @@ pub(super) fn create_font(face: &[u16; 32], size_pt: f32, bold: bool, dpi: u32) 
     }
 }
 
+/// A font's metrics, read by selecting it into `hdc` (and restoring the
+/// previous font, so `font` stays deletable).
+pub(super) fn text_metrics(hdc: HDC, font: HFONT) -> Option<TEXTMETRICW> {
+    if font.0.is_null() {
+        return None;
+    }
+    let mut tm = TEXTMETRICW::default();
+    // SAFETY: hdc is a live DC; the previous object is restored.
+    let ok = unsafe {
+        let prev = SelectObject(hdc, HGDIOBJ::from(font));
+        let ok = GetTextMetricsW(hdc, &mut tm);
+        SelectObject(hdc, prev);
+        ok
+    };
+    ok.as_bool().then_some(tm)
+}
+
 // ---------------------------------------------------------------------------
 // Text measurement
 // ---------------------------------------------------------------------------
 
-/// Measures text with `DrawTextW(DT_CALCRECT)` against a memory DC. Fonts
-/// are created at 96 dpi, so measured pixels are logical points directly.
+/// Measures text with `DrawTextW(DT_CALCRECT)` against a memory DC, with the
+/// font created at the DPI the text will be drawn at, then converts the
+/// result to logical points. GDI hinting does not scale linearly, so text
+/// measured at 96 DPI and scaled up can be narrower than the same text drawn
+/// at 144 DPI; measuring at the drawing DPI keeps layout and rendering in
+/// step off 100%.
+///
+/// The DPI comes from the backend (`Shared::measure_dpi`): the DPI of the
+/// most recently created or rescaled window. Measurement has no window
+/// argument, so with several windows on monitors of different DPIs the
+/// others measure at that DPI too.
 pub(super) struct Win32Measurer {
     hdc: HDC,
     face: [u16; 32],
-    /// (size bits, bold) -> (font, line height in points).
-    fonts: RefCell<HashMap<(u32, bool), (HFONT, f32)>>,
+    dpi: Rc<Cell<u32>>,
+    /// (size bits, bold, dpi) -> (font, line height in pixels).
+    fonts: RefCell<FontCache>,
 }
 
 impl Win32Measurer {
-    pub(super) fn new(face: [u16; 32]) -> Result<Self, AluError> {
+    pub(super) fn new(face: [u16; 32], dpi: Rc<Cell<u32>>) -> Result<Self, AluError> {
         // SAFETY: None = a memory DC compatible with the screen.
         let hdc = unsafe { CreateCompatibleDC(None) };
         if hdc.0.is_null() {
@@ -103,46 +138,33 @@ impl Win32Measurer {
         Ok(Self {
             hdc,
             face,
+            dpi,
             fonts: RefCell::new(HashMap::new()),
         })
     }
 
-    /// Cached (font, line height) for a text style, at the 96-dpi reference.
-    pub(super) fn font(&self, style: &TextStyle) -> (HFONT, f32) {
+    /// Cached (font, line height in pixels) for a text style at `dpi`.
+    fn font(&self, style: &TextStyle, dpi: u32) -> (HFONT, i32) {
         // TODO: select a tabular-figure face for MonoDigits. Omitting family
         // from this cache/path deliberately falls back to the System face.
-        let cache_key = (style.size.to_bits(), style.bold);
+        let cache_key = (style.size.to_bits(), style.bold, dpi);
         if let Some(entry) = self.fonts.borrow().get(&cache_key) {
             return *entry;
         }
-        let font = create_font(&self.face, style.size, style.bold, 96);
-        let mut tm = TEXTMETRICW::default();
-        // SAFETY: hdc is a live memory DC; the previous font is restored so
-        // the cached font is never left selected (it must stay deletable).
-        let line_h = unsafe {
-            let prev = if font.0.is_null() {
-                None
-            } else {
-                Some(SelectObject(self.hdc, font.into()))
-            };
-            let ok = GetTextMetricsW(self.hdc, &mut tm);
-            if let Some(prev) = prev {
-                SelectObject(self.hdc, prev);
-            }
-            if ok.as_bool() {
-                tm.tmHeight as f32
-            } else {
-                (style.size * 1.4).ceil()
-            }
-        };
-        self.fonts.borrow_mut().insert(cache_key, (font, line_h));
-        (font, line_h)
+        let font = create_font(&self.face, style.size, style.bold, dpi);
+        let line_px = text_metrics(self.hdc, font)
+            .map(|tm| tm.tmHeight)
+            .unwrap_or_else(|| (style.size * 1.4 * dpi as f32 / 96.0).ceil() as i32);
+        self.fonts.borrow_mut().insert(cache_key, (font, line_px));
+        (font, line_px)
     }
 }
 
 impl TextMeasurer for Win32Measurer {
     fn measure(&self, text: &str, style: &TextStyle, max_width: Option<f32>) -> Size {
-        let (font, line_h) = self.font(style);
+        let dpi = self.dpi.get().max(1);
+        let (font, line_px) = self.font(style, dpi);
+        let line_h = to_pt(line_px, dpi);
         if text.is_empty() {
             return Size::new(0.0, line_h);
         }
@@ -150,7 +172,8 @@ impl TextMeasurer for Win32Measurer {
         let mut rect = RECT {
             left: 0,
             top: 0,
-            right: max_width.map_or(0, |w| w.ceil() as i32),
+            // Floor, so wrapped text never measures wider than allowed.
+            right: max_width.map_or(0, |w| (w * dpi as f32 / 96.0).floor() as i32),
             bottom: 0,
         };
         let format = if max_width.is_some() {
@@ -176,8 +199,8 @@ impl TextMeasurer for Win32Measurer {
             return Size::new(0.0, line_h);
         }
         Size::new(
-            (rect.right - rect.left) as f32,
-            ((rect.bottom - rect.top) as f32).max(line_h),
+            to_pt(rect.right - rect.left, dpi),
+            to_pt((rect.bottom - rect.top).max(line_px), dpi),
         )
     }
 
@@ -185,10 +208,10 @@ impl TextMeasurer for Win32Measurer {
         // Classic Win32 scrollbars live in the scroll window's non-client
         // area and steal client width. The core reserves this gutter during
         // layout (taffy `scrollbar_width`), so frames arrive pre-shrunk and
-        // the backend must not compensate again. 96-dpi metrics are logical
-        // points directly, matching the measurer's 96-dpi reference.
+        // the backend must not compensate again.
+        let dpi = self.dpi.get().max(1);
         // SAFETY: plain metric query, no pointers involved.
-        unsafe { GetSystemMetricsForDpi(SM_CXVSCROLL, 96) as f32 }
+        to_pt(unsafe { GetSystemMetricsForDpi(SM_CXVSCROLL, dpi) }, dpi)
     }
 }
 

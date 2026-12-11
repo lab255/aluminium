@@ -7,95 +7,171 @@ use aluminium_core::protocol::{NativeParent, Rect, Size, WidgetId, WidgetKind};
 
 use super::images::refresh_image;
 use super::state::Shared;
-use super::util::to_px;
 use super::widgets::{layout_radio_rows, update_divider_style};
 use super::{COMBO_LIST_PT, SCROLL_LINE_PT};
+use crate::logic::to_px;
 
-use windows::Win32::Foundation::WPARAM;
+use windows::Win32::Foundation::{HWND, WPARAM};
 use windows::Win32::UI::Controls::{SetScrollInfo, UDM_SETBUDDY};
 use windows::Win32::UI::WindowsAndMessaging::{
-    MoveWindow, ScrollWindowEx, SendMessageW, SB_VERT, SCROLLINFO, SIF_PAGE, SIF_POS, SIF_RANGE,
+    BeginDeferWindowPos, DeferWindowPos, EndDeferWindowPos, ScrollWindowEx, SendMessageW,
+    SetWindowPos, SB_VERT, SCROLLINFO, SIF_PAGE, SIF_POS, SIF_RANGE, SWP_NOACTIVATE, SWP_NOZORDER,
     SW_ERASE, SW_INVALIDATE, SW_SCROLLCHILDREN,
 };
 
-/// Position + size a widget (logical points -> pixels at its window's DPI).
+/// Record a widget's frame (logical points). The native window moves when
+/// the batch ends, in [`flush_frames`], together with every other frame the
+/// batch changed.
 pub(super) fn apply_frame(shared: &Rc<Shared>, id: WidgetId, frame: Rect) {
-    let (hwnd, kind, dpi, scroll_offset_px) = {
-        let mut st = shared.state.borrow_mut();
-        let Some(w) = st.widgets.get_mut(&id.0) else {
-            debug_assert!(false, "SetFrame for unknown widget {id}");
-            return;
-        };
-        w.frame = frame;
-        let (hwnd, kind, window, parent) = (w.hwnd, w.kind, w.window, w.parent);
-        let dpi = st.windows.get(&window.0).map(|d| d.dpi).unwrap_or(96);
-        // Frames inside a scroll are relative to the (unscrolled) content
-        // origin; subtract the parent's current scroll offset.
-        let scroll_offset_px = match parent {
-            NativeParent::Window(_) => 0,
-            NativeParent::SurfaceContent(_) => 0,
-            NativeParent::ScrollContent(s) => st
-                .widgets
-                .get(&s.0)
-                .and_then(|p| p.scroll.as_ref())
-                .map(|sc| sc.offset_px)
-                .unwrap_or(0),
-            other => {
-                aluminium_core::unhandled!("win32", "NativeParent", &other);
-                0
-            }
-        };
-        (hwnd, kind, dpi, scroll_offset_px)
+    let mut st = shared.state.borrow_mut();
+    let Some(w) = st.widgets.get_mut(&id.0) else {
+        debug_assert!(false, "SetFrame for unknown widget {id}");
+        return;
     };
-    // A combobox's window height must include room for the dropped-down
-    // list; the closed control keeps its own font-derived height regardless
-    // of what MoveWindow asks for.
-    let height = if kind == WidgetKind::Select {
-        frame.height + COMBO_LIST_PT
-    } else {
-        frame.height
+    w.frame = frame;
+    if !st.pending_frames.contains(&id) {
+        st.pending_frames.push(id);
+    }
+}
+
+/// One pending native move, in device pixels relative to the parent HWND's
+/// client area.
+struct Move {
+    id: WidgetId,
+    hwnd: HWND,
+    parent: HWND,
+    rect: (i32, i32, i32, i32),
+}
+
+/// Move every widget whose frame changed since the last flush. Siblings
+/// move in one `BeginDeferWindowPos`/`EndDeferWindowPos` pass per parent
+/// window, so a relayout repaints once instead of once per control, and
+/// then each moved widget gets its kind-specific follow-up (scroll metrics,
+/// image re-render, radio rows, divider orientation, up-down buddy).
+pub(super) fn flush_frames(shared: &Rc<Shared>) {
+    let ids = std::mem::take(&mut shared.state.borrow_mut().pending_frames);
+    if ids.is_empty() {
+        return;
+    }
+    let moves: Vec<Move> = {
+        let st = shared.state.borrow();
+        ids.iter()
+            .filter_map(|&id| {
+                let w = st.widgets.get(&id.0)?;
+                let dpi = st.windows.get(&w.window.0).map(|d| d.dpi).unwrap_or(96);
+                // Frames inside a scroll are relative to the (unscrolled)
+                // content origin; subtract the parent's current offset.
+                let (parent, scroll_offset_px) = match w.parent {
+                    NativeParent::Window(win) => (st.windows.get(&win.0)?.hwnd, 0),
+                    NativeParent::SurfaceContent(s) => (st.widgets.get(&s.0)?.hwnd, 0),
+                    NativeParent::ScrollContent(s) => {
+                        let p = st.widgets.get(&s.0)?;
+                        (p.hwnd, p.scroll.as_ref().map_or(0, |sc| sc.offset_px))
+                    }
+                    other => {
+                        aluminium_core::unhandled!("win32", "NativeParent", &other);
+                        return None;
+                    }
+                };
+                // A combobox's window height must include room for the
+                // dropped-down list; the closed control keeps its own
+                // font-derived height regardless of what it is given.
+                let height = if w.kind == WidgetKind::Select {
+                    w.frame.height + COMBO_LIST_PT
+                } else {
+                    w.frame.height
+                };
+                Some(Move {
+                    id,
+                    hwnd: w.hwnd,
+                    parent,
+                    rect: (
+                        to_px(w.frame.x, dpi),
+                        to_px(w.frame.y, dpi) - scroll_offset_px,
+                        to_px(w.frame.width, dpi),
+                        to_px(height, dpi),
+                    ),
+                })
+            })
+            .collect()
     };
-    // SAFETY: hwnd is live; repaint for crisp live-resize updates.
+
+    let mut parents: Vec<HWND> = Vec::new();
+    for m in &moves {
+        if !parents.contains(&m.parent) {
+            parents.push(m.parent);
+        }
+    }
+    for parent in parents {
+        let group: Vec<&Move> = moves.iter().filter(|m| m.parent == parent).collect();
+        defer_moves(&group);
+    }
+    for m in &moves {
+        after_move(shared, m.id, m.hwnd);
+    }
+}
+
+/// Move one parent's children in a single deferred pass, falling back to
+/// individual `SetWindowPos` calls if the pass cannot be built.
+fn defer_moves(group: &[&Move]) {
+    let flags = SWP_NOZORDER | SWP_NOACTIVATE;
+    // SAFETY: every HWND is a live child of the same parent, owned by this
+    // backend; a failed DeferWindowPos frees the structure, after which the
+    // remaining moves are applied one by one.
     unsafe {
-        let _ = MoveWindow(
-            hwnd,
-            to_px(frame.x, dpi),
-            to_px(frame.y, dpi) - scroll_offset_px,
-            to_px(frame.width, dpi),
-            to_px(height, dpi),
-            true,
-        );
-    }
-    if kind == WidgetKind::Scroll {
-        update_scroll_metrics(shared, id);
-    }
-    if kind == WidgetKind::Image {
-        // Re-render only when the frame's pixel size actually changed (a
-        // pure move keeps the bitmap).
-        refresh_image(shared, id, false);
-    }
-    if kind == WidgetKind::RadioGroup {
-        layout_radio_rows(shared, id);
-    }
-    if kind == WidgetKind::Divider {
-        update_divider_style(shared, id);
-    }
-    if kind == WidgetKind::NumberInput {
-        // Re-attach the buddy: UDM_SETBUDDY re-tiles the up-down into the
-        // (just moved) EDIT's right edge; a plain MoveWindow of the EDIT
-        // leaves the up-down behind.
-        let updown = shared
-            .state
-            .borrow()
-            .widgets
-            .get(&id.0)
-            .and_then(|w| w.number.as_ref().map(|n| n.updown));
-        if let Some(updown) = updown {
-            // SAFETY: both HWNDs are live; raises no notifications.
-            unsafe {
-                SendMessageW(updown, UDM_SETBUDDY, Some(WPARAM(hwnd.0 as usize)), None);
+        if let Ok(mut hdwp) = BeginDeferWindowPos(group.len() as i32) {
+            let mut done = 0;
+            for m in group {
+                let (x, y, w, h) = m.rect;
+                match DeferWindowPos(hdwp, m.hwnd, None, x, y, w, h, flags) {
+                    Ok(next) => {
+                        hdwp = next;
+                        done += 1;
+                    }
+                    Err(_) => break,
+                }
+            }
+            if done == group.len() && EndDeferWindowPos(hdwp).is_ok() {
+                return;
             }
         }
+        for m in group {
+            let (x, y, w, h) = m.rect;
+            let _ = SetWindowPos(m.hwnd, None, x, y, w, h, flags);
+        }
+    }
+}
+
+/// Kind-specific work after a widget's native window moved.
+fn after_move(shared: &Rc<Shared>, id: WidgetId, hwnd: HWND) {
+    let Some(kind) = shared.state.borrow().widgets.get(&id.0).map(|w| w.kind) else {
+        return;
+    };
+    match kind {
+        WidgetKind::Scroll => update_scroll_metrics(shared, id),
+        // Re-render only when the frame's pixel size actually changed (a
+        // pure move keeps the bitmap).
+        WidgetKind::Image => refresh_image(shared, id, false),
+        WidgetKind::RadioGroup => layout_radio_rows(shared, id),
+        WidgetKind::Divider => update_divider_style(shared, id),
+        WidgetKind::NumberInput => {
+            // Re-attach the buddy: UDM_SETBUDDY re-tiles the up-down into
+            // the (just moved) EDIT's right edge; moving the EDIT alone
+            // leaves the up-down behind.
+            let updown = shared
+                .state
+                .borrow()
+                .widgets
+                .get(&id.0)
+                .and_then(|w| w.number.as_ref().map(|n| n.updown));
+            if let Some(updown) = updown {
+                // SAFETY: both HWNDs are live; raises no notifications.
+                unsafe {
+                    SendMessageW(updown, UDM_SETBUDDY, Some(WPARAM(hwnd.0 as usize)), None);
+                }
+            }
+        }
+        _ => {}
     }
 }
 
