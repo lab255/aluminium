@@ -10,6 +10,7 @@ publish = false
 
 [dependencies]
 aluminium-core = { workspace = true }
-# Only the `std` feature: no fork/timeout/regex machinery is needed, which
-# keeps the dependency tree (and CI build time) small.
-proptest = { version = "1", default-features = false, features = ["std"] }
+# No fork/timeout machinery, which keeps the dependency tree (and CI build
+# time) small. `handle-panics` silences the panic message of every shrinking
+# step; the final report still carries it.
+proptest = { version = "1", default-features = false, features = ["std", "handle-panics"] }
