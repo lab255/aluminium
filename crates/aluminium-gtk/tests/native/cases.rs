@@ -11,7 +11,7 @@ use aluminium_gtk::{GtkBackend, GtkTestDriver, CHECK_FRAMES_ENV};
 use gtk4::prelude::*;
 use std::cell::Cell;
 use std::rc::Rc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 pub const ALL: &[Case] = &[
     (
@@ -157,6 +157,25 @@ fn boot(app: App) -> GtkTestDriver {
     driver
 }
 
+/// Pump in short slices until `done` holds or `max` passes; whether it
+/// held. For notifications that arrive after an unknown number of main
+/// loop turns (a resize goes through the display server), where one
+/// fixed settle can return before they do.
+fn pump_until(
+    driver: &mut GtkTestDriver,
+    max: Duration,
+    mut done: impl FnMut(&GtkTestDriver) -> bool,
+) -> bool {
+    let start = Instant::now();
+    while !done(driver) {
+        if start.elapsed() >= max {
+            return false;
+        }
+        driver.pump(Duration::from_millis(20));
+    }
+    true
+}
+
 fn find_text(driver: &GtkTestDriver, text: &str) -> WidgetId {
     driver
         .widgets()
@@ -259,21 +278,21 @@ fn allocations_follow_a_window_resize() {
         .expect("frame");
     driver.clear_events();
     window.set_default_size(600, 700);
-    driver.pump(SETTLE);
-    let resized = driver
-        .events()
-        .into_iter()
-        .rev()
-        .find_map(|e| match e {
+    let last_resize = |driver: &GtkTestDriver| {
+        driver.events().into_iter().rev().find_map(|e| match e {
             Event::WindowResized { width, height, .. } => Some((width, height)),
             _ => None,
         })
-        .expect("WindowResized after a resize");
-    assert_ne!(
-        driver.frame(only(&driver, WidgetKind::Scroll)),
-        Some(before),
-        "the core relaid out for {resized:?}"
-    );
+    };
+    // The resize round-trips through the X server: wait for its
+    // notification, and for the relayout it causes, then let GTK settle.
+    let relaid = pump_until(&mut driver, Duration::from_secs(10), |driver| {
+        last_resize(driver).is_some()
+            && driver.frame(only(driver, WidgetKind::Scroll)) != Some(before)
+    });
+    let resized = last_resize(&driver).expect("WindowResized after a resize");
+    assert!(relaid, "the core relaid out for {resized:?}");
+    driver.pump(SETTLE);
     assert_allocations_exact(&driver);
 }
 
