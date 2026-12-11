@@ -1,0 +1,212 @@
+# Testing Aluminium
+
+This is how Aluminium is tested: what runs where, how to run it locally, and
+how to extend it. The plan behind it is section 3.5 of
+[`docs/design/DESIGN_REVIEW.md`](design/DESIGN_REVIEW.md).
+
+## The test pyramid
+
+| Tier | What it checks | Where it lives | Status |
+|---|---|---|---|
+| 0. Headless | Runtime logic and contract invariants | `aluminium-core` unit tests, `HeadlessUi` | exists |
+| 0+. Headless, extended | Golden mutation streams per example, layout snapshots, scenarios, the reconciler oracle | `crates/aluminium-testkit` | **this document** |
+| 1. Native conformance | The same scenarios against each real backend through its `BackendTestDriver`, compared with headless | `aluminium-testkit` (`DriverTarget`) plus a driver per backend | runner exists; drivers arrive with WS-4/5/6 Phase A, comparison in WS-7 Phase B |
+| 2. Accessibility snapshots | Platform accessibility tree compared with the headless tree | — | WS-7 Phase B |
+| 3. Visual snapshots | Window captures against per-OS baselines | — | WS-7 Phase C |
+
+Native smoke runs (every example started on the real backend and closed by
+its own timer) sit between tiers 0 and 1. They prove that a backend starts,
+lays out, runs timers and quits; they assert nothing about widgets.
+
+## Running the tests
+
+The gate every workstream runs before claiming done:
+
+```sh
+cargo fmt --all --check
+cargo clippy --workspace --all-targets -- -D warnings
+cargo test --workspace
+.github/scripts/run-examples.sh headless target/debug   # after cargo build --workspace --bins
+```
+
+Lint the other platforms' backends from a Mac:
+
+```sh
+DOCS_RS=1 cargo clippy --target x86_64-unknown-linux-gnu --workspace \
+  --exclude aluminium-js --exclude alu --all-targets -- -D warnings
+cargo clippy --target x86_64-pc-windows-msvc -p aluminium-windows --all-targets -- -D warnings
+```
+
+Run the native smoke test on your own machine (this needs a display):
+
+```sh
+cargo build --workspace --bins
+.github/scripts/run-examples.sh native target/debug
+# or one example:
+ALUMINIUM_SMOKE_MS=500 cargo run -p counter-rs
+```
+
+Only the test kit:
+
+```sh
+cargo test -p aluminium-testkit
+```
+
+## The test kit (`crates/aluminium-testkit`)
+
+### Scenarios
+
+A `Scenario` is an app constructor and a list of steps. Steps act on widgets
+(`click`, `type_text`, `submit`, `toggle`, `set_value`, `spin`, `select`,
+`hover`), on windows (`resize`, `request_close`), on time (`wait`), and
+assert (`expect`, `expect_text`, `expect_shown`, `expect_absent`,
+`snapshot`). Widgets are found with a `Locator`: by visible text, by
+placeholder, as the n-th widget of a kind, or by id.
+
+```rust
+use aluminium_testkit::{run, HeadlessTarget, Locator, Scenario};
+use aluminium_core::WidgetKind;
+
+let scenario = Scenario::new("counter", my_app)
+    .click("+1")
+    .expect_text(Locator::nth(WidgetKind::Label, 0), "Count: 1")
+    .resize(400.0, 300.0)
+    .snapshot("after-resize");
+let report = run(&scenario, &mut HeadlessTarget::new(scenario.app()))?;
+```
+
+`run` executes a scenario against any `ScenarioTarget` and stops at the
+first failing step. The error names the step and includes the rendered tree
+at that moment. There are three targets:
+
+| Target | Drives | Use |
+|---|---|---|
+| `HeadlessTarget` | the core's `HeadlessUi` | the reference; every batch is checked against the contract |
+| `RecordingTarget` | a `UiCore` directly, with its own validating mirror | records the exact mutation and event stream for golden files |
+| `DriverTarget<D>` | a native backend's `BackendTestDriver` | native conformance; a headless shadow in lockstep supplies structure and resolves locators |
+
+A test requires `HeadlessTarget` and `RecordingTarget` to produce identical
+trees after every step of every example scenario, so the recorder's mirror
+cannot drift from the reference.
+
+### Examples, golden files and layout snapshots
+
+`build.rs` compiles each `examples/*-rs/src/main.rs` into the kit. It
+redirects the example's `aluminium::` imports to a shim whose `run()`
+captures the `App`, so `Example::app()` returns exactly the app the
+example's own `main` builds. Examples are discovered from the directory, so
+a new example is picked up automatically. Its tests then fail until it has
+a scenario (`src/examples/scenarios.rs`) and blessed golden files.
+
+For every example, `tests/examples.rs` checks three golden files in
+`crates/aluminium-testkit/tests/snapshots/`:
+
+| File | Content |
+|---|---|
+| `<example>.mutations.txt` | The full event and mutation stream: init, then the example's scenario. Every mutation is printed in `Debug` form, so nothing the core emits is left out. |
+| `<example>.scenario.txt` | The rendered tree at each `snapshot` step of the scenario. |
+| `<example>.layout.txt` | The rendered tree at the window's minimum size, its default size, and 1280×900. |
+
+When a change alters output on purpose, re-bless and review the diff:
+
+```sh
+ALUMINIUM_BLESS=1 cargo test -p aluminium-testkit
+git diff crates/aluminium-testkit/tests/snapshots
+```
+
+A golden diff is part of code review. A change to the core that moves
+frames or adds props shows up here line by line.
+
+### The reconciler oracle
+
+`tests/oracle.rs` is a property test (proptest). Each case is a random view
+tree with nested containers, scrolls, surfaces, `Dyn`s and keyed lists,
+followed by up to six random changes. A change is one of three kinds:
+rebuild the whole tree, re-run a keyed list, or re-run a nested `Dyn`.
+Each change goes through the real event path (a hidden button) and the
+reconciler. After every change, the headless tree must equal the tree that
+mounting the updated view from scratch produces, compared structurally and
+field by field. Contract violations (for example, a parent destroyed
+before its children) fail the case inside `HeadlessUi`. proptest then
+shrinks the case to a minimal counterexample.
+
+| Variable | Default | Meaning |
+|---|---|---|
+| `ALUMINIUM_ORACLE_CASES` | 1000 | number of cases |
+| `ALUMINIUM_ORACLE_SEED` | fixed | RNG seed; CI is reproducible, set another to explore |
+| `ALUMINIUM_ORACLE_STRICT_LAYOUT` | off | fail on layout-only differences too (below) |
+
+1,000 cases take about 4 seconds in a debug build.
+
+Siblings are compared in geometric order, not creation order. Native
+sibling order does not follow document order yet (design review H7).
+Tighten this once `Create` carries an insert position.
+
+### Known issues
+
+**Stale layout after a removal.** `remove_subtree`
+(`crates/aluminium-core/src/runtime/mount.rs`) removes a child's taffy node
+without marking its parent dirty. taffy 0.12's `TaffyTree::remove` does not
+mark it either. Every ancestor therefore keeps its cached layout, and
+shrinking a `list` leaves the old space behind. The oracle found this. The
+fix belongs to the core: mark the removed node's taffy parent dirty.
+
+Until the fix lands:
+
+* The oracle counts steps that differ *only* in layout (frames and scroll
+  extents) instead of failing on them. It still compares structure and
+  every prop strictly, and prints the count.
+* CI runs the oracle with `ALUMINIUM_ORACLE_STRICT_LAYOUT=1` as a
+  non-blocking step, so the bug stays visible.
+* `tests/known_issues.rs` pins the bug as an ignored test with the correct
+  expectation:
+  `cargo test -p aluminium-testkit --test known_issues -- --ignored`.
+
+When the fix lands, the strict step turns green. Then remove the
+allowance, the `#[ignore]` and this entry, and re-bless any goldens whose
+frames change.
+
+### Writing a native test driver
+
+A backend implements `aluminium_core::inspect::BackendTestDriver`: `pump`
+the native loop, `snapshot` a widget's native state by id, and `perform` a
+`NativeAction` through the native control so events take the real path. It
+also implements the test kit's `WindowTestDriver` for resizing and closing
+windows. That trait is a local shim until the core trait gains a window
+method. `HeadlessDriver` in `src/driver.rs` is the minimal loopback
+implementation, and `tests/examples.rs` runs every example scenario through
+it.
+
+## CI (`.github/workflows/ci.yml`)
+
+| Job | Runs on | Blocking | What it does |
+|---|---|---|---|
+| `check (os)` | macOS, Ubuntu, Windows | yes | fmt, clippy (`-D warnings`), rustdoc (`-D warnings`), build, `cargo test --workspace` (test kit included), headless smoke of every Rust and TypeScript example; on macOS also check, clippy and rustdoc for the iOS backend |
+| `native smoke (os)` | macOS, Ubuntu (Xvfb), Windows | macOS only | every Rust example on the native backend, quit by `ALUMINIUM_SMOKE_MS`, reusing the binaries `check` built |
+| `msrv` | Ubuntu | yes | `cargo check` at the `rust-version` in `Cargo.toml`, for the workspace and for the Win32 and AppKit backends on their targets |
+| `cargo deny (…)` | Ubuntu | licenses, bans, sources: yes; advisories: no | `deny.toml` |
+| `typescript typecheck` | Ubuntu | yes, once wired | runs `npm run typecheck` when a `package.json` with that script exists at the root or in `packages/aluminium-ts`; a no-op before that |
+| `ci-ok` | Ubuntu | — | passes only if every blocking job passed; the single check to require in branch protection |
+
+Non-blocking steps and jobs, and what unblocks each:
+
+| Item | Becomes blocking when |
+|---|---|
+| `native smoke (ubuntu-latest)` | WS-6 Phase A merges: set `blocking: true` in the matrix |
+| `native smoke (windows-latest)` | WS-5 Phase A merges: same |
+| `rustdoc aluminium-macos` step | WS-4 fixes the `MacosBackend::run` link in `crates/aluminium-macos/src/lib.rs`: drop the `--exclude aluminium-macos` and the extra step |
+| oracle, strict layout | the stale-layout bug above is fixed |
+| `cargo deny (advisories)` | stays non-blocking by design; triage reports separately |
+
+**Speed and caching.** Each OS does all of its Rust work in one job, with
+one checkout, toolchain install and cache restore. The smoke jobs download
+that job's binaries instead of compiling again. `Swatinem/rust-cache` keys
+the cache per job, OS and `Cargo.lock`, and saves only on a miss. A pull
+request that does not change dependencies restores main's cache and writes
+nothing, so many parallel PRs do not evict each other's caches. Pull
+request runs cancel superseded runs of the same branch.
+
+**Wiring the TypeScript type-check (WS-8).** Add a `typecheck` script to
+`package.json` at the repository root or in `packages/aluminium-ts`. The
+`typescript typecheck` job finds and runs it with no workflow change. To
+point the job at another directory, set `TYPECHECK_DIR` in the job's `env`.
