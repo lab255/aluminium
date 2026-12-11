@@ -1716,6 +1716,12 @@ fn differences(id: WidgetId, native: &WidgetSnapshot, headless: &WidgetSnapshot)
             native.selected, headless.selected
         ));
     }
+    if native.focused != headless.focused {
+        out.push(format!(
+            "{id:?} {kind:?} focused: native {} vs expected {}",
+            native.focused, headless.focused
+        ));
+    }
     if native.enabled != headless.enabled {
         out.push(format!(
             "{id:?} {kind:?} enabled: native {} vs headless {}",
@@ -1742,11 +1748,14 @@ fn differences(id: WidgetId, native: &WidgetSnapshot, headless: &WidgetSnapshot)
 }
 
 /// The headless backend's view of a widget, in [`WidgetSnapshot`] terms
-/// (the fields the Win32 driver reports for that kind).
-fn headless_snapshot(ui: &HeadlessUi, id: WidgetId) -> WidgetSnapshot {
+/// (the fields the Win32 driver reports for that kind). `HeadlessUi` has no
+/// focus model, so the focused widget is the one the script focused last
+/// (`focused`).
+fn headless_snapshot(ui: &HeadlessUi, id: WidgetId, focused: WidgetId) -> WidgetSnapshot {
     let w = ui.widget(id);
     let mut s = WidgetSnapshot::new(w.kind, w.frame);
     s.enabled = w.enabled;
+    s.focused = id == focused;
     use WidgetKind as K;
     match w.kind {
         K::Label | K::Button | K::TextInput | K::SecureInput | K::TextArea => {
@@ -1832,6 +1841,9 @@ fn driver_snapshots_for_the_scripted_form_equal_headless() {
     );
     driver.pump(SETTLE);
     assert!(driver.take_error().is_none());
+    // The last widget the script focused; typing into the text area
+    // (EM_REPLACESEL) does not move focus.
+    let focused = number;
 
     let mut headless_ids: Vec<WidgetId> = headless.widgets.keys().copied().collect();
     headless_ids.sort();
@@ -1839,7 +1851,7 @@ fn driver_snapshots_for_the_scripted_form_equal_headless() {
     let mut mismatches = Vec::new();
     for id in headless_ids {
         let native = driver.snapshot(id).expect("native snapshot");
-        let expected = headless_snapshot(&headless, id);
+        let expected = headless_snapshot(&headless, id, focused);
         println!(
             "{id:?} {:?} native {:?} headless {:?}",
             native.kind, native.frame, expected.frame

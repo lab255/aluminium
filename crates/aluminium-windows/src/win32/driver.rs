@@ -501,7 +501,8 @@ impl BackendTestDriver for Win32TestDriver {
             }
             (NativeAction::Select(index), K::RadioGroup) => {
                 if let Some(row) = rows.get(index) {
-                    // SAFETY: row is a live radio button.
+                    activate_root(*row); // as for Click: see there
+                                         // SAFETY: row is a live radio button.
                     unsafe {
                         SendMessageW(*row, BM_CLICK, None, None);
                     }
