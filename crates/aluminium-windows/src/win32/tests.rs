@@ -1263,8 +1263,7 @@ fn a_panic_in_one_driver_does_not_stop_another() {
     assert!(a.is_stopped(), "A did not stop");
     let error = a.take_error().expect("A's panic was lost").to_string();
     assert!(error.contains("handler exploded in A"), "{error}");
-    // B's procedures still deliver events to its core. (Typing, not a
-    // click: BM_CLICK depends on which window is active.)
+    // B's procedures still deliver events to its core.
     let input = nth(&b, WidgetKind::TextInput, 0);
     b.perform(input, NativeAction::SetText("still alive".into()));
     b.pump(SETTLE);

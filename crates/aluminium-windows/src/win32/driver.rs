@@ -26,13 +26,14 @@ use windows::Win32::UI::Controls::{
     BST_CHECKED, EM_REPLACESEL, EM_SETMODIFY, EM_SETSEL, PBM_GETPOS, TBM_SETPOS, TB_THUMBPOSITION,
 };
 use windows::Win32::UI::Input::KeyboardAndMouse::{
-    GetFocus, IsWindowEnabled, SetFocus, VIRTUAL_KEY, VK_DOWN, VK_RETURN, VK_UP,
+    GetActiveWindow, GetFocus, IsWindowEnabled, SetActiveWindow, SetFocus, VIRTUAL_KEY, VK_DOWN,
+    VK_RETURN, VK_UP,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
-    GetParent, GetWindowRect, IsWindowVisible, MsgWaitForMultipleObjects, PeekMessageW,
-    PostMessageW, PostQuitMessage, SendMessageW, SetForegroundWindow, BM_CLICK, BM_GETCHECK,
-    CBN_SELCHANGE, CB_GETCURSEL, CB_SETCURSEL, MSG, PM_REMOVE, QS_ALLINPUT, WM_COMMAND, WM_HSCROLL,
-    WM_KEYDOWN, WM_KEYUP, WM_QUIT,
+    GetAncestor, GetParent, GetWindowRect, IsWindowVisible, MsgWaitForMultipleObjects,
+    PeekMessageW, PostMessageW, PostQuitMessage, SendMessageW, SetForegroundWindow, BM_CLICK,
+    BM_GETCHECK, CBN_SELCHANGE, CB_GETCURSEL, CB_SETCURSEL, GA_ROOT, MSG, PM_REMOVE, QS_ALLINPUT,
+    WM_COMMAND, WM_HSCROLL, WM_KEYDOWN, WM_KEYUP, WM_QUIT,
 };
 
 /// How long the queue must stay empty for [`BackendTestDriver::pump`] to
@@ -279,6 +280,17 @@ fn post_key(hwnd: HWND, key: VIRTUAL_KEY) {
     }
 }
 
+/// Make the top-level window holding `hwnd` this thread's active window.
+fn activate_root(hwnd: HWND) {
+    // SAFETY: plain window-manager calls on a live window of this thread.
+    unsafe {
+        let root = GetAncestor(hwnd, GA_ROOT);
+        if !root.0.is_null() && GetActiveWindow() != root {
+            let _ = SetActiveWindow(root);
+        }
+    }
+}
+
 impl BackendTestDriver for Win32TestDriver {
     fn pump(&mut self, max: Duration) {
         let shared = self.session.shared.clone();
@@ -415,6 +427,11 @@ impl BackendTestDriver for Win32TestDriver {
             (NativeAction::Click, K::Button)
             | (NativeAction::Toggle, K::Checkbox | K::Switch)
             | (NativeAction::Click, K::Checkbox | K::Switch) => {
+                // A user's click activates the window first
+                // (WM_MOUSEACTIVATE); BM_CLICK does not, and is lost in an
+                // inactive dialog-style window (one created later is
+                // active).
+                activate_root(hwnd);
                 // SAFETY: BM_CLICK synthesizes a press and release on a
                 // live button, which notifies its parent with BN_CLICKED.
                 unsafe {
