@@ -21,12 +21,20 @@ mod apps;
 #[path = "native/cases.rs"]
 mod cases;
 #[cfg(target_os = "linux")]
+#[path = "native/conformance.rs"]
+mod conformance;
+#[cfg(target_os = "linux")]
 #[path = "native/harness.rs"]
 mod harness;
+#[cfg(target_os = "linux")]
+#[path = "native/vocabulary.rs"]
+mod vocabulary;
 
 fn main() {
     #[cfg(target_os = "linux")]
-    std::process::exit(harness::run(cases::ALL));
+    std::process::exit(harness::run(
+        &[cases::ALL, vocabulary::CASES, conformance::CASES].concat(),
+    ));
     #[cfg(not(target_os = "linux"))]
     println!("native GTK tests run on Linux only");
 }
