@@ -1,0 +1,285 @@
+//! Accessibility props, exposed to UI Automation through dynamic
+//! annotation (`IAccPropServices`).
+//!
+//! Common controls already have UI Automation providers (through the
+//! MSAA proxy): a button's name is its text, an edit is an `Edit`, and so
+//! on. The props override what the proxy reports, per HWND, without a
+//! custom provider:
+//!
+//! * `AccessibilityLabel` → the name (`PROPID_ACC_NAME`). Without one, a
+//!   widget whose kind has no visible name of its own (anything but a
+//!   label, button or checkbox) is annotated with an **empty** name, so the
+//!   proxy's label heuristic (the text of the preceding static control)
+//!   does not invent one: the contract says only a label's, button's or
+//!   checkbox's text is a name.
+//! * `AccessibilityHelp` → UIA `HelpText` (`PROPID_ACC_HELP`).
+//! * `AccessibilityIdentifier` → UIA `AutomationId` (UIA property
+//!   annotation, Windows 8 and later).
+//! * `AccessibilityHidden` → removed from UI Automation's control and
+//!   content views (`IsControlElement` and `IsContentElement` false).
+//! * `AccessibilityRole` on a surface or image, a clickable surface's
+//!   implicit button role, a plain surface's group role and a divider's
+//!   separator role → the MSAA role (`PROPID_ACC_ROLE`), which the proxy
+//!   maps to a UIA control type. So do a radio group's container
+//!   (grouping), a scroll container (pane) and a number input's `EDIT`
+//!   (spin button); the number input's up-down is left out of UI
+//!   Automation's control view, so the pair reads as one spin button.
+//! * A `Switch` (a text-less checkbox here) is annotated with the
+//!   localized control type "toggle switch", as Windows' own toggle
+//!   switches report (English only: there is no system string to borrow).
+//!
+//! Annotation needs COM; the backend initializes it (apartment-threaded)
+//! on first use, as it does for WIC.
+
+use std::rc::Rc;
+
+use aluminium_core::protocol::{AccessibilityRole, Prop, WidgetId, WidgetKind};
+
+use super::state::{A11yData, Shared};
+
+use windows::core::{GUID, PCWSTR};
+use windows::Win32::Foundation::HWND;
+use windows::Win32::System::Com::{
+    CoCreateInstance, CoInitializeEx, CLSCTX_INPROC_SERVER, COINIT_APARTMENTTHREADED,
+};
+use windows::Win32::System::Variant::VARIANT;
+use windows::Win32::UI::Accessibility::{
+    AutomationId_Property_GUID, CLSID_AccPropServices, IAccPropServices,
+    IsContentElement_Property_GUID, IsControlElement_Property_GUID,
+    LocalizedControlType_Property_GUID, PROPID_ACC_HELP, PROPID_ACC_NAME, PROPID_ACC_ROLE,
+};
+use windows::Win32::UI::WindowsAndMessaging::{CHILDID_SELF, OBJID_CLIENT};
+
+/// MSAA role numbers (oleacc.h), for the roles a widget can be annotated
+/// with.
+fn msaa_role(role: AccessibilityRole) -> i32 {
+    match role {
+        AccessibilityRole::Group | AccessibilityRole::RadioGroup => 20, // ROLE_SYSTEM_GROUPING
+        AccessibilityRole::Text | AccessibilityRole::Heading => 41,     // ROLE_SYSTEM_STATICTEXT
+        AccessibilityRole::Button => 43,                                // ROLE_SYSTEM_PUSHBUTTON
+        AccessibilityRole::Link => 30,                                  // ROLE_SYSTEM_LINK
+        AccessibilityRole::Checkbox | AccessibilityRole::Switch => 44,  // ROLE_SYSTEM_CHECKBUTTON
+        AccessibilityRole::Slider => 51,                                // ROLE_SYSTEM_SLIDER
+        AccessibilityRole::ProgressIndicator => 48,                     // ROLE_SYSTEM_PROGRESSBAR
+        AccessibilityRole::PopUpButton => 46,                           // ROLE_SYSTEM_COMBOBOX
+        AccessibilityRole::TextField
+        | AccessibilityRole::SecureTextField
+        | AccessibilityRole::TextArea => 42, // ROLE_SYSTEM_TEXT
+        AccessibilityRole::SpinButton => 52,                            // ROLE_SYSTEM_SPINBUTTON
+        AccessibilityRole::Image => 40,                                 // ROLE_SYSTEM_GRAPHIC
+        AccessibilityRole::ScrollArea => 16,                            // ROLE_SYSTEM_PANE
+        AccessibilityRole::Separator => 21,                             // ROLE_SYSTEM_SEPARATOR
+        AccessibilityRole::List => 33,                                  // ROLE_SYSTEM_LIST
+        AccessibilityRole::ListItem => 34,                              // ROLE_SYSTEM_LISTITEM
+        other => {
+            aluminium_core::unhandled!("win32", "AccessibilityRole", &other);
+            20
+        }
+    }
+}
+
+/// The annotation service, created on first use.
+fn services(shared: &Shared) -> Option<IAccPropServices> {
+    if let Some(s) = shared.acc_props.borrow().as_ref() {
+        return Some(s.clone());
+    }
+    // SAFETY: on the one UI thread; a second initialization is a no-op.
+    unsafe {
+        let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
+    }
+    // SAFETY: standard in-process activation of a system COM class.
+    let created: windows::core::Result<IAccPropServices> =
+        unsafe { CoCreateInstance(&CLSID_AccPropServices, None, CLSCTX_INPROC_SERVER) };
+    let services = created.ok()?;
+    *shared.acc_props.borrow_mut() = Some(services.clone());
+    Some(services)
+}
+
+/// Apply one accessibility prop to widget `id`.
+pub(super) fn apply(shared: &Rc<Shared>, id: WidgetId, prop: Prop) {
+    {
+        let mut st = shared.state.borrow_mut();
+        let Some(w) = st.widgets.get_mut(&id.0) else {
+            return;
+        };
+        let a = &mut w.a11y;
+        match prop {
+            Prop::AccessibilityLabel(s) => a.label = s,
+            Prop::AccessibilityHelp(s) => a.help = s,
+            Prop::AccessibilityIdentifier(s) => a.identifier = s,
+            Prop::AccessibilityHidden(h) => a.hidden = h,
+            // Other kinds keep their implicit role (contract).
+            Prop::AccessibilityRole(r) => {
+                if matches!(w.kind, WidgetKind::Surface | WidgetKind::Image) {
+                    a.role = Some(r);
+                }
+            }
+            _ => return,
+        }
+    }
+    refresh(shared, id);
+}
+
+/// The role to annotate, if the widget's own provider would report the
+/// wrong one.
+fn annotated_role(kind: WidgetKind, a: &A11yData, clickable: bool) -> Option<AccessibilityRole> {
+    match kind {
+        WidgetKind::Surface => Some(a.role.unwrap_or(if clickable {
+            AccessibilityRole::Button
+        } else {
+            AccessibilityRole::Group
+        })),
+        WidgetKind::Image => a.role,
+        WidgetKind::Divider => Some(AccessibilityRole::Separator),
+        WidgetKind::RadioGroup => Some(AccessibilityRole::RadioGroup),
+        WidgetKind::Scroll => Some(AccessibilityRole::ScrollArea),
+        WidgetKind::NumberInput => Some(AccessibilityRole::SpinButton),
+        _ => None,
+    }
+}
+
+/// Re-annotate widget `id` from its stored props (also after `Clickable`
+/// changes, which decides a surface's implicit role).
+pub(super) fn refresh(shared: &Rc<Shared>, id: WidgetId) {
+    let (hwnd, kind, a, clickable, updown) = {
+        let st = shared.state.borrow();
+        let Some(w) = st.widgets.get(&id.0) else {
+            return;
+        };
+        (
+            w.hwnd,
+            w.kind,
+            w.a11y.clone(),
+            w.clickable,
+            w.number.as_ref().map(|n| n.updown),
+        )
+    };
+    let defaults = A11yData::default();
+    let role = annotated_role(kind, &a, clickable);
+    if a == defaults && role.is_none() && names_itself(kind) {
+        return; // nothing to override, and no service needed
+    }
+    let Some(services) = services(shared) else {
+        return;
+    };
+    let name = if !a.label.is_empty() {
+        Some(a.label.as_str())
+    } else if names_itself(kind) {
+        None
+    } else {
+        Some("")
+    };
+    set_str(&services, hwnd, PROPID_ACC_NAME, name);
+    set_str(&services, hwnd, PROPID_ACC_HELP, non_empty(&a.help));
+    set_str(
+        &services,
+        hwnd,
+        AutomationId_Property_GUID,
+        non_empty(&a.identifier),
+    );
+    match role {
+        Some(role) => set(
+            &services,
+            hwnd,
+            PROPID_ACC_ROLE,
+            VARIANT::from(msaa_role(role)),
+        ),
+        None => clear(&services, hwnd, PROPID_ACC_ROLE),
+    }
+    for prop in [
+        IsControlElement_Property_GUID,
+        IsContentElement_Property_GUID,
+    ] {
+        if a.hidden {
+            set(&services, hwnd, prop, VARIANT::from(false));
+        } else {
+            clear(&services, hwnd, prop);
+        }
+        if let Some(updown) = updown.filter(|u| !u.0.is_null()) {
+            set(&services, updown, prop, VARIANT::from(false));
+        }
+    }
+    if kind == WidgetKind::Switch {
+        set_str(
+            &services,
+            hwnd,
+            LocalizedControlType_Property_GUID,
+            Some(SWITCH_CONTROL_TYPE),
+        );
+    }
+}
+
+/// The localized control type a `Switch` reports (see the module docs).
+pub(super) const SWITCH_CONTROL_TYPE: &str = "toggle switch";
+
+/// Whether a widget of `kind` has a visible name its provider reports
+/// (its own text), per the contract.
+fn names_itself(kind: WidgetKind) -> bool {
+    matches!(
+        kind,
+        WidgetKind::Label | WidgetKind::Button | WidgetKind::Checkbox
+    )
+}
+
+fn non_empty(s: &str) -> Option<&str> {
+    (!s.is_empty()).then_some(s)
+}
+
+fn set_str(services: &IAccPropServices, hwnd: HWND, prop: GUID, value: Option<&str>) {
+    match value {
+        Some(value) => {
+            let wide: Vec<u16> = value.encode_utf16().chain(std::iter::once(0)).collect();
+            // SAFETY: hwnd is a live window of this thread; the string
+            // outlives the call (the service copies it).
+            unsafe {
+                let _ = services.SetHwndPropStr(
+                    hwnd,
+                    OBJID_CLIENT.0 as u32,
+                    CHILDID_SELF,
+                    prop,
+                    PCWSTR(wide.as_ptr()),
+                );
+            }
+        }
+        None => clear(services, hwnd, prop),
+    }
+}
+
+fn set(services: &IAccPropServices, hwnd: HWND, prop: GUID, value: VARIANT) {
+    // SAFETY: hwnd is a live window of this thread; the variant outlives
+    // the call.
+    unsafe {
+        let _ = services.SetHwndProp(hwnd, OBJID_CLIENT.0 as u32, CHILDID_SELF, prop, &value);
+    }
+}
+
+fn clear(services: &IAccPropServices, hwnd: HWND, prop: GUID) {
+    // SAFETY: hwnd is a live window of this thread.
+    unsafe {
+        let _ = services.ClearHwndProps(hwnd, OBJID_CLIENT.0 as u32, CHILDID_SELF, &[prop]);
+    }
+}
+
+/// Drop every annotation of a widget's window before it is destroyed.
+pub(super) fn forget(shared: &Rc<Shared>, hwnd: HWND) {
+    let Some(services) = shared.acc_props.borrow().clone() else {
+        return;
+    };
+    // SAFETY: hwnd is still live (called before DestroyWindow).
+    unsafe {
+        let _ = services.ClearHwndProps(
+            hwnd,
+            OBJID_CLIENT.0 as u32,
+            CHILDID_SELF,
+            &[
+                PROPID_ACC_NAME,
+                PROPID_ACC_HELP,
+                PROPID_ACC_ROLE,
+                AutomationId_Property_GUID,
+                IsControlElement_Property_GUID,
+                IsContentElement_Property_GUID,
+                LocalizedControlType_Property_GUID,
+            ],
+        );
+    }
+}

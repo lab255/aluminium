@@ -24,16 +24,18 @@ use windows::Win32::Foundation::{HWND, LPARAM, POINT, RECT, WAIT_TIMEOUT, WPARAM
 use windows::Win32::Graphics::Gdi::MapWindowPoints;
 use windows::Win32::UI::Controls::{
     BST_CHECKED, EM_REPLACESEL, EM_SETMODIFY, EM_SETSEL, PBM_GETPOS, TBM_SETPOS, TB_THUMBPOSITION,
+    WM_MOUSELEAVE,
 };
 use windows::Win32::UI::Input::KeyboardAndMouse::{
     GetActiveWindow, GetFocus, IsWindowEnabled, SetActiveWindow, SetFocus, VIRTUAL_KEY, VK_DOWN,
     VK_RETURN, VK_UP,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
-    GetAncestor, GetParent, GetWindowRect, IsWindowVisible, MsgWaitForMultipleObjects,
-    PeekMessageW, PostMessageW, PostQuitMessage, SendMessageW, SetForegroundWindow, BM_CLICK,
-    BM_GETCHECK, CBN_SELCHANGE, CB_GETCURSEL, CB_SETCURSEL, GA_ROOT, MSG, PM_REMOVE, QS_ALLINPUT,
-    WM_COMMAND, WM_HSCROLL, WM_KEYDOWN, WM_KEYUP, WM_QUIT,
+    GetAncestor, GetClientRect, GetParent, GetWindowRect, IsWindowVisible,
+    MsgWaitForMultipleObjects, PeekMessageW, PostMessageW, PostQuitMessage, SendMessageW,
+    SetCursorPos, SetForegroundWindow, BM_CLICK, BM_GETCHECK, CBN_SELCHANGE, CB_GETCURSEL,
+    CB_SETCURSEL, GA_ROOT, MSG, PM_REMOVE, QS_ALLINPUT, WM_COMMAND, WM_HSCROLL, WM_KEYDOWN,
+    WM_KEYUP, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEMOVE, WM_QUIT,
 };
 
 /// How long the queue must stay empty for [`BackendTestDriver::pump`] to
@@ -171,6 +173,22 @@ impl Win32TestDriver {
         }
     }
 
+    /// A UI Automation dump of every open window, in the form of
+    /// `HeadlessUi::a11y_tree`, for comparison with it. The tree, its
+    /// order and almost every field come from UI Automation's control
+    /// view; see the backend's `uia` module for the exceptions.
+    pub fn a11y_tree(&self) -> Result<String, AluError> {
+        let value_of = |id: WidgetId| self.snapshot(id).and_then(|s| s.value);
+        super::uia::dump(&self.session.shared, &value_of)
+            .map_err(|e| AluError::Backend(format!("UI Automation dump failed: {e}")))
+    }
+
+    /// The tooltip text the widget's window has, read back from the
+    /// window's tooltip control (`TTM_GETTEXTW`); `None` without one.
+    pub fn tooltip(&self, id: WidgetId) -> Option<String> {
+        super::tooltip::tooltip_text(&self.session.shared, id)
+    }
+
     pub(super) fn hwnd(&self, id: WidgetId) -> Option<HWND> {
         self.session
             .shared
@@ -285,6 +303,11 @@ fn post_key(hwnd: HWND, key: VIRTUAL_KEY) {
             LPARAM(0xC000_0001u32 as isize),
         );
     }
+}
+
+/// A mouse message's packed client coordinates.
+fn mouse_lparam(x: i32, y: i32) -> LPARAM {
+    LPARAM(((y as u16 as isize) << 16) | x as u16 as isize)
 }
 
 /// Make the top-level window holding `hwnd` this thread's active window.
@@ -512,6 +535,53 @@ impl BackendTestDriver for Win32TestDriver {
                                          // SAFETY: row is a live radio button.
                     unsafe {
                         SendMessageW(*row, BM_CLICK, None, None);
+                    }
+                }
+            }
+            (NativeAction::Click, K::Surface) => {
+                // A press and release at the surface's centre, through the
+                // queue as the mouse would deliver them.
+                activate_root(hwnd);
+                let mut rect = RECT::default();
+                // SAFETY: rect is valid for writes; posting to a live
+                // window of this thread.
+                unsafe {
+                    let _ = GetClientRect(hwnd, &mut rect);
+                    let at = mouse_lparam(rect.right / 2, rect.bottom / 2);
+                    let _ = PostMessageW(
+                        Some(hwnd),
+                        WM_LBUTTONDOWN,
+                        WPARAM(0x0001), /* MK_LBUTTON */
+                        at,
+                    );
+                    let _ = PostMessageW(Some(hwnd), WM_LBUTTONUP, WPARAM(0), at);
+                }
+            }
+            (NativeAction::Hover(inside), K::Surface) => {
+                // Move the real cursor (into the surface's centre, or well
+                // outside its window), then post the message the move
+                // produces, in case the desktop delivers no input (a
+                // locked or headless session).
+                let Some(rect) = screen_rect(hwnd) else {
+                    return;
+                };
+                let root = screen_rect(unsafe { GetAncestor(hwnd, GA_ROOT) }).unwrap_or(rect);
+                let (x, y) = if inside {
+                    ((rect.left + rect.right) / 2, (rect.top + rect.bottom) / 2)
+                } else {
+                    (root.left - 40, root.top - 40)
+                };
+                // SAFETY: plain cursor call; posting to a live window.
+                unsafe {
+                    let _ = SetCursorPos(x, y);
+                    if inside {
+                        let client = mouse_lparam(
+                            (rect.right - rect.left) / 2,
+                            (rect.bottom - rect.top) / 2,
+                        );
+                        let _ = PostMessageW(Some(hwnd), WM_MOUSEMOVE, WPARAM(0), client);
+                    } else {
+                        let _ = PostMessageW(Some(hwnd), WM_MOUSELEAVE, WPARAM(0), LPARAM(0));
                     }
                 }
             }

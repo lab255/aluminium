@@ -36,7 +36,7 @@ use windows::Win32::System::ApplicationInstallationAndServicing::{
 use windows::Win32::System::LibraryLoader::{GetProcAddress, LoadLibraryW};
 use windows::Win32::System::SystemInformation::GetSystemDirectoryW;
 use windows::Win32::UI::Controls::{
-    ICC_BAR_CLASSES, ICC_PROGRESS_CLASS, ICC_STANDARD_CLASSES, ICC_UPDOWN_CLASS,
+    ICC_BAR_CLASSES, ICC_PROGRESS_CLASS, ICC_STANDARD_CLASSES, ICC_TAB_CLASSES, ICC_UPDOWN_CLASS,
     INITCOMMONCONTROLSEX,
 };
 use windows::Win32::UI::Shell::{DLLVERSIONINFO, SUBCLASSPROC};
@@ -310,7 +310,11 @@ fn load_comctl32() -> Result<(), String> {
     let init: InitCommonControlsExFn = proc_address(module, s!("InitCommonControlsEx"))?;
     let icc = INITCOMMONCONTROLSEX {
         dwSize: std::mem::size_of::<INITCOMMONCONTROLSEX>() as u32,
-        dwICC: ICC_BAR_CLASSES | ICC_PROGRESS_CLASS | ICC_STANDARD_CLASSES | ICC_UPDOWN_CLASS,
+        dwICC: ICC_BAR_CLASSES
+            | ICC_PROGRESS_CLASS
+            | ICC_STANDARD_CLASSES
+            | ICC_UPDOWN_CLASS
+            | ICC_TAB_CLASSES, // tooltips
     };
     // SAFETY: icc is fully initialized and outlives the call. On failure
     // the control classes still register on first use; real problems

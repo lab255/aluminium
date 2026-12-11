@@ -19,6 +19,7 @@ use super::dispatch::{
     WINDOW_STYLE_TOP_LEVEL,
 };
 use super::frames::{apply_frame, flush_frames, scroll_to, snapshot_scroll};
+use super::pointer;
 use super::state::{Shared, State};
 use super::util::{
     colorref, hiword_l, hiword_w, key, loword_l, loword_w, signed_x, signed_y, wheel_delta,
@@ -31,24 +32,25 @@ use crate::logic::{to_pt, to_px};
 
 use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
 use windows::Win32::Graphics::Gdi::{
-    BeginPaint, CreateSolidBrush, DeleteObject, EndPaint, FillRect, FrameRect, GetSysColorBrush,
-    InvalidateRect, SetBkMode, SetTextColor, COLOR_BTNFACE, HBRUSH, HDC, PAINTSTRUCT, TRANSPARENT,
+    BeginPaint, CreateSolidBrush, DeleteObject, DrawFocusRect, EndPaint, FillRect, FrameRect,
+    GetSysColorBrush, InvalidateRect, SetBkMode, SetTextColor, COLOR_BTNFACE, HBRUSH, HDC,
+    PAINTSTRUCT, TRANSPARENT,
 };
 use windows::Win32::UI::Controls::{NMHDR, NMUPDOWN, UDN_DELTAPOS};
 use windows::Win32::UI::HiDpi::AdjustWindowRectExForDpi;
 use windows::Win32::UI::Input::KeyboardAndMouse::{GetFocus, SetFocus};
 use windows::Win32::UI::WindowsAndMessaging::{
-    DefWindowProcW, GetAncestor, GetClientRect, GetNextDlgTabItem, GetScrollInfo,
-    GetWindowLongPtrW, GetWindowRect, IsChild, IsWindow, PostMessageW, RegisterWindowMessageW,
-    SendMessageW, SetWindowLongPtrW, SetWindowPos, SystemParametersInfoW, WindowFromPoint,
-    BM_GETCHECK, BN_CLICKED, CBN_SELCHANGE, CB_GETCURSEL, CREATESTRUCTW, EN_CHANGE, EN_KILLFOCUS,
-    GA_ROOT, GWLP_USERDATA, MINMAXINFO, SB_BOTTOM, SB_LINEDOWN, SB_LINEUP, SB_PAGEDOWN, SB_PAGEUP,
-    SB_THUMBPOSITION, SB_THUMBTRACK, SB_TOP, SB_VERT, SCROLLBAR_COMMAND, SCROLLINFO, SIF_TRACKPOS,
-    SIZE_MINIMIZED, SPI_GETWHEELSCROLLLINES, SWP_NOACTIVATE, SWP_NOZORDER,
-    SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS, WA_INACTIVE, WM_ACTIVATE, WM_CLOSE, WM_COMMAND,
-    WM_CTLCOLORBTN, WM_CTLCOLORSTATIC, WM_DPICHANGED, WM_ERASEBKGND, WM_GETMINMAXINFO, WM_HSCROLL,
-    WM_MOUSEWHEEL, WM_NCCREATE, WM_NCDESTROY, WM_NOTIFY, WM_NULL, WM_PAINT, WM_SETFOCUS, WM_SIZE,
-    WM_TIMER, WM_VSCROLL,
+    DefWindowProcW, GetAncestor, GetClientRect, GetScrollInfo, GetWindowLongPtrW, GetWindowRect,
+    IsChild, IsWindow, PostMessageW, RegisterWindowMessageW, SendMessageW, SetWindowLongPtrW,
+    SetWindowPos, SystemParametersInfoW, WindowFromPoint, BM_GETCHECK, BN_CLICKED, CBN_SELCHANGE,
+    CB_GETCURSEL, CREATESTRUCTW, EN_CHANGE, EN_KILLFOCUS, GA_ROOT, GWLP_USERDATA, MINMAXINFO,
+    SB_BOTTOM, SB_LINEDOWN, SB_LINEUP, SB_PAGEDOWN, SB_PAGEUP, SB_THUMBPOSITION, SB_THUMBTRACK,
+    SB_TOP, SB_VERT, SCROLLBAR_COMMAND, SCROLLINFO, SIF_TRACKPOS, SIZE_MINIMIZED,
+    SPI_GETWHEELSCROLLLINES, SWP_NOACTIVATE, SWP_NOZORDER, SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS,
+    WA_INACTIVE, WM_ACTIVATE, WM_CLOSE, WM_COMMAND, WM_CTLCOLORBTN, WM_CTLCOLORSTATIC,
+    WM_DPICHANGED, WM_ERASEBKGND, WM_GETMINMAXINFO, WM_HSCROLL, WM_KILLFOCUS, WM_MOUSEWHEEL,
+    WM_NCCREATE, WM_NCDESTROY, WM_NOTIFY, WM_NULL, WM_PAINT, WM_SETFOCUS, WM_SIZE, WM_TIMER,
+    WM_VSCROLL,
 };
 
 // ---------------------------------------------------------------------------
@@ -338,7 +340,18 @@ pub(super) fn handle_surface_message(
     wparam: WPARAM,
     lparam: LPARAM,
 ) -> Option<LRESULT> {
+    if let Some(result) = pointer::surface_message(shared, hwnd, msg, wparam, lparam) {
+        return Some(result);
+    }
     match msg {
+        // The focus ring of a focusable surface.
+        WM_SETFOCUS | WM_KILLFOCUS => {
+            // SAFETY: hwnd is live.
+            unsafe {
+                let _ = InvalidateRect(Some(hwnd), None, false);
+            }
+            None
+        }
         // WM_PAINT fills the whole client area, so erasing first would only
         // paint it twice (flicker).
         WM_ERASEBKGND => Some(LRESULT(1)),
@@ -459,6 +472,10 @@ fn paint_surface(shared: &Rc<Shared>, hwnd: HWND) {
                 rect.bottom -= 1;
             }
             let _ = DeleteObject(brush.into());
+        }
+        if GetFocus() == hwnd {
+            // The platform focus ring, inside the border.
+            let _ = DrawFocusRect(hdc, &rect);
         }
         let _ = EndPaint(hwnd, &paint);
     }
@@ -599,20 +616,13 @@ fn on_activate(shared: &Rc<Shared>, hwnd: HWND, wparam: WPARAM) -> Option<LRESUL
     None
 }
 
-/// The window itself received focus (activation with nothing to restore):
-/// pass it to the first control in tab order, as a dialog does.
+/// The window itself received focus (activation with nothing to restore).
+/// Focus stays on the window: no control is focused until the user tabs in
+/// or the app asks (`Focus`), as in the headless reference and AppKit.
+/// Tab from the window focuses the first control (`keyboard.rs`).
 fn on_set_focus(shared: &Rc<Shared>, hwnd: HWND) -> Option<LRESULT> {
     if !shared.state.borrow().window_ids.contains_key(&key(hwnd)) {
         return None; // the message-only timer window
-    }
-    // SAFETY: plain window-manager query on a live window.
-    if let Ok(first) = unsafe { GetNextDlgTabItem(hwnd, None, false) } {
-        if is_live_child(hwnd, first) {
-            // SAFETY: first is a live child of this thread's window.
-            unsafe {
-                let _ = SetFocus(Some(first));
-            }
-        }
     }
     Some(LRESULT(0))
 }
@@ -891,6 +901,16 @@ pub(super) fn on_dpi_changed(
     // SetWindowPos below synchronously delivers WM_SIZE, whose
     // WindowResized runs the core's layout, which measures text.
     shared.measure_dpi.set(new_dpi);
+    // Tell the core the new backing scale before the resize lays the window
+    // out, so frames snap to the new pixel grid (queued behind the batch
+    // being applied, if any).
+    dispatch_event(
+        shared,
+        Event::WindowScaleChanged {
+            window: id,
+            scale: new_dpi as f32 / 96.0,
+        },
+    );
     if lparam.0 != 0 {
         // SAFETY: for WM_DPICHANGED, lparam points at the suggested new
         // window rectangle.

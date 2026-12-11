@@ -1,0 +1,260 @@
+//! Keyboard dispatch in the message loop: the contract's order for a key
+//! pressed in a window (input method, focused widget, key equivalents,
+//! button roles), applied to the real `WM_KEYDOWN`/`WM_SYSKEYDOWN`
+//! messages before the dialog manager sees them.
+//!
+//! * While the IME owns the key (`VK_PROCESSKEY`), nothing here runs.
+//! * The focused control handles its own keys as usual (the message goes
+//!   on to `IsDialogMessageW` and the control). Which keys it keeps is
+//!   decided by `logic::focused_key`, which mirrors the reference.
+//! * A focusable surface reports every key as `KeyDown`; plain Space then
+//!   clicks it if it is clickable and still focused.
+//! * A key the focused widget passes on activates the first visible,
+//!   enabled button whose `KeyEquivalent` matches, else plain Return the
+//!   window's `Default` button and plain Escape its `Cancel` button. A
+//!   text input's Return reaches the `EDIT` first (it submits), then the
+//!   default button, in that order.
+//! * Plain Return that nothing takes is dropped: the dialog manager would
+//!   otherwise click the focused push button, which the contract forbids.
+
+use std::rc::Rc;
+
+use aluminium_core::protocol::{
+    ButtonRole, Event, Key, Modifiers, NativeParent, WidgetKind, WindowId,
+};
+
+use super::dispatch::dispatch_event;
+use super::focus::{can_take_focus, focus_owner};
+use super::order::native_children;
+use super::state::{Shared, State};
+use crate::logic::{activated_button, focused_key, key_from_vk, FocusedKey, KeyButton};
+
+use windows::Win32::Foundation::HWND;
+use windows::Win32::UI::Input::KeyboardAndMouse::{
+    GetFocus, GetKeyState, IsWindowEnabled, MapVirtualKeyW, SetFocus, MAPVK_VK_TO_CHAR, VK_CONTROL,
+    VK_LWIN, VK_MENU, VK_PROCESSKEY, VK_RWIN, VK_SHIFT, VK_TAB,
+};
+use windows::Win32::UI::WindowsAndMessaging::{
+    GetNextDlgTabItem, IsWindowVisible, MSG, WM_KEYDOWN, WM_SYSKEYDOWN,
+};
+
+/// What the loop does with a key message after [`before_dispatch`].
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(super) enum KeyRoute {
+    /// Not a key this module handles: process it as usual.
+    Normal,
+    /// Handled here: do not process it further.
+    Consumed,
+    /// Process it as usual, then call [`after_dispatch`] with this key.
+    ThenButtons(Key, Modifiers),
+}
+
+/// The modifier keys held now, from the thread's key state (which is that
+/// of the message being processed).
+fn modifiers_now() -> Modifiers {
+    // SAFETY: plain queries of this thread's key state.
+    let down = |vk: u16| unsafe { GetKeyState(i32::from(vk)) } < 0;
+    let mut m = Modifiers::NONE;
+    if down(VK_SHIFT.0) {
+        m |= Modifiers::SHIFT;
+    }
+    if down(VK_CONTROL.0) {
+        m |= Modifiers::CONTROL;
+    }
+    if down(VK_MENU.0) {
+        m |= Modifiers::ALT;
+    }
+    if down(VK_LWIN.0) || down(VK_RWIN.0) {
+        m |= Modifiers::META;
+    }
+    m
+}
+
+/// The protocol key of a key message.
+fn message_key(msg: &MSG) -> Option<Key> {
+    let vk = msg.wParam.0 as u16;
+    // SAFETY: pure keyboard-layout query.
+    let mapped = unsafe { MapVirtualKeyW(u32::from(vk), MAPVK_VK_TO_CHAR) };
+    // Bit 31 marks a dead key; its character is still the key's.
+    let mapped = char::from_u32(mapped & 0x7FFF_FFFF).filter(|c| *c != '\0');
+    key_from_vk(vk, mapped)
+}
+
+/// Route a key message of window `root` before the dialog manager.
+pub(super) fn before_dispatch(shared: &Rc<Shared>, root: HWND, msg: &MSG) -> KeyRoute {
+    if msg.message != WM_KEYDOWN && msg.message != WM_SYSKEYDOWN {
+        return KeyRoute::Normal;
+    }
+    if msg.wParam.0 as u16 == VK_PROCESSKEY.0 {
+        return KeyRoute::Normal; // the input method has it
+    }
+    let Some(key) = message_key(msg) else {
+        return KeyRoute::Normal;
+    };
+    let modifiers = modifiers_now();
+    let focused = {
+        let Ok(st) = shared.state.try_borrow() else {
+            return KeyRoute::Normal;
+        };
+        // SAFETY: plain query.
+        let focus = unsafe { GetFocus() };
+        focus_owner(&st, focus)
+            .filter(|id| {
+                st.widgets
+                    .get(&id.0)
+                    .is_some_and(|w| root_matches(&st, w.window, root))
+            })
+            .and_then(|id| {
+                st.widgets
+                    .get(&id.0)
+                    .map(|w| (id, w.kind, w.focusable, w.clickable))
+            })
+    };
+    match focused {
+        Some((id, WidgetKind::Surface, true, clickable)) => {
+            dispatch_event(shared, Event::KeyDown { id, key, modifiers });
+            // The KeyDown handler ran app code: activate only if the surface
+            // still has focus and can take it.
+            let still = shared.reported_focus.get() == Some(id)
+                && shared
+                    .state
+                    .try_borrow()
+                    .is_ok_and(|st| can_take_focus(&st, id));
+            if clickable && key == Key::Space && modifiers.is_empty() && still {
+                dispatch_event(shared, Event::Clicked { id });
+                return KeyRoute::Consumed;
+            }
+            buttons_or_normal(shared, root, key, modifiers)
+        }
+        Some((_, kind, _, _)) => match focused_key(kind, key, modifiers) {
+            FocusedKey::Consumed => KeyRoute::Normal,
+            FocusedKey::ThenContinue => KeyRoute::ThenButtons(key, modifiers),
+            FocusedKey::Continue => buttons_or_normal(shared, root, key, modifiers),
+        },
+        None => buttons_or_normal(shared, root, key, modifiers),
+    }
+}
+
+/// Steps 3 and 4 for a key nothing focused consumed: click the matching
+/// button, or let the message go on (dropping a plain Return nothing took).
+fn buttons_or_normal(shared: &Rc<Shared>, root: HWND, key: Key, modifiers: Modifiers) -> KeyRoute {
+    if click_matching_button(shared, root, key, modifiers) {
+        return KeyRoute::Consumed;
+    }
+    if key == Key::Enter && modifiers.is_empty() {
+        KeyRoute::Consumed
+    } else {
+        KeyRoute::Normal
+    }
+}
+
+/// After a `ThenButtons` key was processed by the focused control.
+pub(super) fn after_dispatch(shared: &Rc<Shared>, root: HWND, key: Key, modifiers: Modifiers) {
+    click_matching_button(shared, root, key, modifiers);
+}
+
+fn root_matches(st: &State, window: WindowId, root: HWND) -> bool {
+    st.windows.get(&window.0).is_some_and(|w| w.hwnd == root)
+}
+
+/// Click the button `key` activates in window `root`, if any.
+fn click_matching_button(shared: &Rc<Shared>, root: HWND, key: Key, modifiers: Modifiers) -> bool {
+    let hit = {
+        let Ok(st) = shared.state.try_borrow() else {
+            return false;
+        };
+        let Some(window) = st
+            .windows
+            .iter()
+            .find(|(_, w)| w.hwnd == root)
+            .map(|(id, _)| WindowId(*id))
+        else {
+            return false;
+        };
+        let buttons = buttons_in_order(&st, NativeParent::Window(window));
+        activated_button(&buttons, key, modifiers)
+    };
+    match hit {
+        Some(id) => {
+            dispatch_event(shared, Event::Clicked { id });
+            true
+        }
+        None => false,
+    }
+}
+
+/// The visible, enabled push buttons under `parent`, in document order
+/// (the native sibling order, which equals it), depth first.
+fn buttons_in_order(st: &State, parent: NativeParent) -> Vec<KeyButton> {
+    let mut out = Vec::new();
+    for id in native_children(st, parent) {
+        let Some(w) = st.widgets.get(&id.0) else {
+            continue;
+        };
+        // SAFETY: plain queries on live windows of this thread.
+        let visible = unsafe { IsWindowVisible(w.hwnd) }.as_bool();
+        if !visible {
+            continue; // nothing inside a hidden widget counts either
+        }
+        match w.kind {
+            WidgetKind::Button => {
+                // SAFETY: as above.
+                if unsafe { IsWindowEnabled(w.hwnd) }.as_bool() {
+                    out.push(KeyButton {
+                        id,
+                        equivalent: w.key_equivalent,
+                        role: w.button_role,
+                    });
+                }
+            }
+            WidgetKind::Scroll => out.extend(buttons_in_order(st, NativeParent::ScrollContent(id))),
+            WidgetKind::Surface => {
+                out.extend(buttons_in_order(st, NativeParent::SurfaceContent(id)))
+            }
+            _ => {}
+        }
+    }
+    out
+}
+
+/// Whether `role` makes a push button the window's default (drawn with
+/// `BS_DEFPUSHBUTTON`).
+pub(super) fn is_default(role: ButtonRole) -> bool {
+    role == ButtonRole::Default
+}
+
+/// Tab or Shift+Tab while the top-level window itself has focus (no
+/// control focused): focus the first (last) control in tab order. The
+/// dialog manager does not start from the dialog window. Returns whether
+/// the key was handled.
+pub(super) fn tab_from_window(root: HWND, msg: &MSG) -> bool {
+    if msg.message != WM_KEYDOWN || msg.wParam.0 as u16 != VK_TAB.0 {
+        return false;
+    }
+    // SAFETY: plain query.
+    if unsafe { GetFocus() } != root {
+        return false;
+    }
+    let modifiers = modifiers_now();
+    if !(modifiers.is_empty() || modifiers == Modifiers::SHIFT) {
+        return false;
+    }
+    let backward = modifiers == Modifiers::SHIFT;
+    // SAFETY: root is a live top-level window of this thread; the
+    // dialog-manager walk only reads window state.
+    unsafe {
+        let Ok(first) = GetNextDlgTabItem(root, None, false) else {
+            return false;
+        };
+        let target = if backward {
+            GetNextDlgTabItem(root, Some(first), true).unwrap_or(first)
+        } else {
+            first
+        };
+        if target.0.is_null() || target == root {
+            return false;
+        }
+        let _ = SetFocus(Some(target));
+    }
+    true
+}

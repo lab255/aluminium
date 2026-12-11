@@ -6,7 +6,8 @@ use std::collections::{HashMap, VecDeque};
 use std::rc::Rc;
 
 use aluminium_core::protocol::{
-    Event, ImageFit, NativeParent, Rect, Rgba, Size, TextAlign, WidgetId, WidgetKind, WindowId,
+    AccessibilityRole, ButtonRole, Event, ImageFit, NativeParent, Rect, Rgba, Shortcut, Size,
+    TextAlign, Truncation, WidgetId, WidgetKind, WindowId,
 };
 use aluminium_core::{AluError, UiCore};
 
@@ -15,6 +16,7 @@ use crate::skipped::SkippedWidgets;
 use windows::Win32::Foundation::{HINSTANCE, HWND};
 use windows::Win32::Graphics::Gdi::{DeleteObject, HBITMAP, HBRUSH, HFONT};
 use windows::Win32::Graphics::Imaging::IWICImagingFactory;
+use windows::Win32::UI::Accessibility::IAccPropServices;
 
 use super::images::CachedImage;
 use crate::logic::WheelAccumulator;
@@ -34,6 +36,9 @@ pub(super) struct WindowData {
     /// The descendant that had keyboard focus when the window was last
     /// deactivated; focus returns to it on reactivation.
     pub(super) last_focus: HWND,
+    /// The window's tooltip control (`tooltip.rs`), created on first use;
+    /// null until then.
+    pub(super) tooltip: HWND,
 }
 
 /// Extra bookkeeping for `Scroll` widgets.
@@ -118,6 +123,40 @@ pub(super) struct WidgetData {
     pub(super) surface_px: (i32, i32),
     pub(super) border_color: Option<Rgba>,
     pub(super) border_width: f32,
+    /// The last `Hidden` applied.
+    pub(super) hidden: bool,
+    /// The tooltip text; empty when the widget has none.
+    pub(super) tooltip: String,
+    /// A Button's `ButtonRole` and `KeyEquivalent`.
+    pub(super) button_role: ButtonRole,
+    pub(super) key_equivalent: Option<Shortcut>,
+    /// A Label's text policy.
+    pub(super) truncation: Truncation,
+    pub(super) line_limit: u32,
+    /// A Surface's interaction props.
+    pub(super) focusable: bool,
+    pub(super) clickable: bool,
+    pub(super) hoverable: bool,
+    /// The pointer is over a hoverable surface (`HoverChanged` sent).
+    pub(super) hovered: bool,
+    /// A clickable surface saw the button go down and has the capture.
+    pub(super) pressed: bool,
+    /// The accessibility props as applied (`a11y.rs`).
+    pub(super) a11y: A11yData,
+    /// A text input's IME state: the input method has marked text, and a
+    /// programmatic `Text` that arrived meanwhile (held, never applied).
+    pub(super) composing: bool,
+    pub(super) held_text: Option<String>,
+}
+
+/// The accessibility props of one widget, as applied.
+#[derive(Clone, Default, Debug, PartialEq)]
+pub(super) struct A11yData {
+    pub(super) label: String,
+    pub(super) help: String,
+    pub(super) identifier: String,
+    pub(super) hidden: bool,
+    pub(super) role: Option<AccessibilityRole>,
 }
 
 /// Fonts keyed by (size in points as `f32` bits, bold, dpi), each with its
@@ -207,4 +246,15 @@ pub(super) struct Shared {
     /// When `Some`, every event delivered to the core is recorded here (the
     /// test driver reads it).
     pub(super) event_log: RefCell<Option<Vec<Event>>>,
+    /// The batch's last `Focus` request, applied once the batch is done
+    /// (`focus.rs`).
+    pub(super) focus_request: Cell<Option<WidgetId>>,
+    /// The widget last reported focused with `FocusChanged` (`focus.rs`).
+    pub(super) reported_focus: Cell<Option<WidgetId>>,
+    /// The size of the font the core measures text with when a widget sets
+    /// none: the installed metrics' body font. Widgets start with it.
+    pub(super) body_size: f32,
+    /// The accessibility annotation service, created on first use
+    /// (`a11y.rs`).
+    pub(super) acc_props: RefCell<Option<IAccPropServices>>,
 }

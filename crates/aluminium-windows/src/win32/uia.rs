@@ -1,0 +1,348 @@
+//! A UI Automation dump of a session's windows, in the form of
+//! `HeadlessUi::a11y_tree` (`Win32TestDriver::a11y_tree`).
+//!
+//! The tree is walked with UI Automation's **control view** walker from
+//! each top-level window, so what is left out (hidden windows,
+//! `AccessibilityHidden` elements, a number input's up-down) and the
+//! sibling order are UI Automation's. Elements that are not widgets (the
+//! title bar, scroll bars, a combo box's list, radio rows) are skipped
+//! with their content. Each line is read from UI Automation:
+//!
+//! * the role from the control type, with the platform's own tie-breakers
+//!   where several roles share one: an `Edit` is a secure text field when
+//!   `IsPassword`, a text area when its window is `ES_MULTILINE`; a
+//!   check box is a switch when its localized control type says so; a
+//!   group holding radio buttons is a radio group;
+//! * the name, automation id and help text from those properties;
+//! * a text input's or select's value from the Value pattern, a check
+//!   box's state from the Toggle pattern, a radio group's selection from
+//!   its rows' SelectionItem pattern, `disabled` from `IsEnabled`, and
+//!   `focused` from `HasKeyboardFocus` (or focus inside the element);
+//! * what UI Automation does not expose in a comparable form is read from
+//!   the control: a secure input's length (`WM_GETTEXTLENGTH`), a
+//!   placeholder (`EM_GETCUEBANNER`), slider, progress and number values in
+//!   protocol units (the driver's snapshot readback), an indeterminate
+//!   progress bar (`PBS_MARQUEE`) and a surface's tab stop (`WS_TABSTOP`).
+
+use std::fmt::Write as _;
+
+use aluminium_core::protocol::{AccessibilityRole, WidgetId, WidgetKind};
+
+use super::a11y::SWITCH_CONTROL_TYPE;
+use super::state::Shared;
+use super::util::key;
+
+use windows::Win32::Foundation::{HWND, LPARAM, WPARAM};
+use windows::Win32::System::Com::{
+    CoCreateInstance, CoInitializeEx, CLSCTX_INPROC_SERVER, COINIT_APARTMENTTHREADED,
+};
+use windows::Win32::UI::Accessibility::{
+    CUIAutomation, IUIAutomation, IUIAutomationElement, IUIAutomationSelectionItemPattern,
+    IUIAutomationTogglePattern, IUIAutomationTreeWalker, IUIAutomationValuePattern, ToggleState_On,
+    UIA_SelectionItemPatternId, UIA_TogglePatternId, UIA_ValuePatternId,
+};
+use windows::Win32::UI::Controls::EM_GETCUEBANNER;
+use windows::Win32::UI::Input::KeyboardAndMouse::GetFocus;
+use windows::Win32::UI::WindowsAndMessaging::{
+    GetWindowLongW, GetWindowTextLengthW, IsChild, SendMessageW, GWL_STYLE, WS_TABSTOP,
+};
+
+/// UIA control type ids (UIAutomationClient.h).
+mod control_type {
+    pub const BUTTON: i32 = 50000;
+    pub const CHECK_BOX: i32 = 50002;
+    pub const COMBO_BOX: i32 = 50003;
+    pub const EDIT: i32 = 50004;
+    pub const HYPERLINK: i32 = 50005;
+    pub const IMAGE: i32 = 50006;
+    pub const LIST_ITEM: i32 = 50007;
+    pub const LIST: i32 = 50008;
+    pub const PROGRESS_BAR: i32 = 50012;
+    pub const RADIO_BUTTON: i32 = 50013;
+    pub const SLIDER: i32 = 50015;
+    pub const SPINNER: i32 = 50016;
+    pub const TEXT: i32 = 50020;
+    pub const GROUP: i32 = 50026;
+    pub const PANE: i32 = 50033;
+    pub const SEPARATOR: i32 = 50038;
+}
+
+const ES_MULTILINE: i32 = 0x0004;
+const PBS_MARQUEE: i32 = 0x0008;
+
+/// Reads a widget's value in protocol units (slider, progress bar, number
+/// input), from the native control.
+pub(super) type ValueOf<'a> = &'a dyn Fn(WidgetId) -> Option<f64>;
+
+/// Dump every open window of `shared` (see the module docs).
+pub(super) fn dump(shared: &Shared, value_of: ValueOf<'_>) -> windows::core::Result<String> {
+    // SAFETY: on the UI thread; a repeated initialization is a no-op.
+    unsafe {
+        let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
+    }
+    // SAFETY: standard in-process activation of a system COM class.
+    let automation: IUIAutomation =
+        unsafe { CoCreateInstance(&CUIAutomation, None, CLSCTX_INPROC_SERVER) }?;
+    // SAFETY: plain COM call.
+    let walker = unsafe { automation.ControlViewWalker() }?;
+    let windows: Vec<HWND> = {
+        let st = shared.state.borrow();
+        let mut ids: Vec<&u32> = st.windows.keys().collect();
+        ids.sort();
+        ids.into_iter().map(|id| st.windows[id].hwnd).collect()
+    };
+    let dumper = Dumper {
+        shared,
+        walker,
+        value_of,
+    };
+    let mut out = String::new();
+    for hwnd in windows {
+        // SAFETY: hwnd is a live top-level window of this thread.
+        let element = unsafe { automation.ElementFromHandle(hwnd) }?;
+        // SAFETY: plain COM property read.
+        let title = unsafe { element.CurrentName() }?.to_string();
+        let _ = writeln!(out, "window {title:?}");
+        dumper.children(&element, 1, &mut out)?;
+    }
+    Ok(out)
+}
+
+struct Dumper<'a> {
+    shared: &'a Shared,
+    walker: IUIAutomationTreeWalker,
+    value_of: ValueOf<'a>,
+}
+
+impl Dumper<'_> {
+    fn children(
+        &self,
+        parent: &IUIAutomationElement,
+        depth: usize,
+        out: &mut String,
+    ) -> windows::core::Result<()> {
+        // SAFETY: plain COM navigation; a missing child is an error/null.
+        let mut child = unsafe { self.walker.GetFirstChildElement(parent) }.ok();
+        while let Some(element) = child {
+            if let Some((id, kind, hwnd)) = self.widget(&element) {
+                self.line(&element, id, kind, hwnd, depth, out)?;
+                self.children(&element, depth + 1, out)?;
+            }
+            // SAFETY: as above.
+            child = unsafe { self.walker.GetNextSiblingElement(&element) }.ok();
+        }
+        Ok(())
+    }
+
+    /// The widget `element` is the main window of, if any.
+    fn widget(&self, element: &IUIAutomationElement) -> Option<(WidgetId, WidgetKind, HWND)> {
+        // SAFETY: plain COM property read.
+        let hwnd = unsafe { element.CurrentNativeWindowHandle() }.ok()?;
+        if hwnd.0.is_null() {
+            return None;
+        }
+        let st = self.shared.state.borrow();
+        let id = *st.widget_ids.get(&key(hwnd))?;
+        let w = st.widgets.get(&id.0)?;
+        // A number input's up-down maps to the widget too; only the EDIT
+        // stands for it.
+        (w.hwnd == hwnd).then_some((id, w.kind, hwnd))
+    }
+
+    fn line(
+        &self,
+        element: &IUIAutomationElement,
+        id: WidgetId,
+        kind: WidgetKind,
+        hwnd: HWND,
+        depth: usize,
+        out: &mut String,
+    ) -> windows::core::Result<()> {
+        // SAFETY (all blocks below): COM property and pattern reads on a
+        // live element, and plain queries on its live window.
+        let control_type = unsafe { element.CurrentControlType() }?.0;
+        let style = unsafe { GetWindowLongW(hwnd, GWL_STYLE) };
+        let role = self.role(element, control_type, style)?;
+        let _ = write!(out, "{}", "  ".repeat(depth));
+        match role {
+            Some(role) => {
+                let _ = write!(out, "{}", role.name());
+            }
+            None => {
+                let _ = write!(out, "uia-control-type-{control_type}");
+            }
+        }
+        let name = unsafe { element.CurrentName() }?.to_string();
+        if !name.is_empty() {
+            let _ = write!(out, " {name:?}");
+        }
+        let automation_id = unsafe { element.CurrentAutomationId() }?.to_string();
+        if !automation_id.is_empty() {
+            let _ = write!(out, " id={automation_id:?}");
+        }
+        let number = |v: f64| (v * 1e9).round() / 1e9;
+        match role {
+            Some(AccessibilityRole::TextField | AccessibilityRole::TextArea) => {
+                let value = value_pattern(element).unwrap_or_default();
+                let _ = write!(out, " value={:?}", value.replace("\r\n", "\n"));
+            }
+            Some(AccessibilityRole::SecureTextField) => {
+                let len = unsafe { GetWindowTextLengthW(hwnd) }.max(0) as usize;
+                let _ = write!(out, " value=\"{}\"", "•".repeat(len));
+            }
+            Some(AccessibilityRole::Slider | AccessibilityRole::SpinButton) => {
+                if let Some(v) = (self.value_of)(id) {
+                    let _ = write!(out, " value={}", number(v));
+                }
+            }
+            Some(AccessibilityRole::ProgressIndicator) if style & PBS_MARQUEE != 0 => {
+                let _ = write!(out, " value=indeterminate");
+            }
+            Some(AccessibilityRole::ProgressIndicator) => {
+                if let Some(v) = (self.value_of)(id) {
+                    let _ = write!(out, " value={}", number(v));
+                }
+            }
+            Some(AccessibilityRole::Checkbox | AccessibilityRole::Switch) => {
+                let on = unsafe {
+                    element.GetCurrentPatternAs::<IUIAutomationTogglePattern>(UIA_TogglePatternId)
+                }
+                .and_then(|p| unsafe { p.CurrentToggleState() })
+                .is_ok_and(|s| s == ToggleState_On);
+                if on {
+                    let _ = write!(out, " checked");
+                }
+            }
+            Some(AccessibilityRole::PopUpButton) => {
+                let value = value_pattern(element).unwrap_or_default();
+                let _ = write!(out, " selected={value:?}");
+            }
+            Some(AccessibilityRole::RadioGroup) => {
+                let value = self.selected_row(element).unwrap_or_default();
+                let _ = write!(out, " selected={value:?}");
+            }
+            _ => {}
+        }
+        if matches!(kind, WidgetKind::TextInput | WidgetKind::SecureInput) {
+            if let Some(placeholder) = cue_banner(hwnd).filter(|p| !p.is_empty()) {
+                let _ = write!(out, " placeholder={placeholder:?}");
+            }
+        }
+        let help = unsafe { element.CurrentHelpText() }?.to_string();
+        if !help.is_empty() {
+            let _ = write!(out, " help={help:?}");
+        }
+        if !unsafe { element.CurrentIsEnabled() }?.as_bool() {
+            let _ = write!(out, " disabled");
+        }
+        if kind == WidgetKind::Surface && style & WS_TABSTOP.0 as i32 != 0 {
+            let _ = write!(out, " focusable");
+        }
+        let focus = unsafe { GetFocus() };
+        let focused = unsafe { element.CurrentHasKeyboardFocus() }?.as_bool()
+            || (!focus.0.is_null() && unsafe { IsChild(hwnd, focus) }.as_bool());
+        if focused {
+            let _ = write!(out, " focused");
+        }
+        out.push('\n');
+        Ok(())
+    }
+
+    fn role(
+        &self,
+        element: &IUIAutomationElement,
+        ty: i32,
+        style: i32,
+    ) -> windows::core::Result<Option<AccessibilityRole>> {
+        use control_type as ct;
+        use AccessibilityRole as R;
+        // SAFETY (all blocks below): COM property reads on a live element.
+        Ok(Some(match ty {
+            ct::TEXT => R::Text,
+            ct::BUTTON => R::Button,
+            ct::CHECK_BOX => {
+                let localized = unsafe { element.CurrentLocalizedControlType() }?.to_string();
+                if localized == SWITCH_CONTROL_TYPE {
+                    R::Switch
+                } else {
+                    R::Checkbox
+                }
+            }
+            ct::EDIT if unsafe { element.CurrentIsPassword() }?.as_bool() => R::SecureTextField,
+            ct::EDIT if style & ES_MULTILINE != 0 => R::TextArea,
+            ct::EDIT => R::TextField,
+            ct::SPINNER => R::SpinButton,
+            ct::SLIDER => R::Slider,
+            ct::PROGRESS_BAR => R::ProgressIndicator,
+            ct::COMBO_BOX => R::PopUpButton,
+            ct::IMAGE => R::Image,
+            ct::PANE => R::ScrollArea,
+            ct::GROUP if self.has_radio_rows(element) => R::RadioGroup,
+            ct::GROUP => R::Group,
+            ct::SEPARATOR => R::Separator,
+            ct::HYPERLINK => R::Link,
+            ct::LIST => R::List,
+            ct::LIST_ITEM => R::ListItem,
+            _ => return Ok(None),
+        }))
+    }
+
+    fn rows(&self, group: &IUIAutomationElement) -> Vec<IUIAutomationElement> {
+        let mut rows = Vec::new();
+        // SAFETY: plain COM navigation and property reads.
+        let mut child = unsafe { self.walker.GetFirstChildElement(group) }.ok();
+        while let Some(element) = child {
+            if unsafe { element.CurrentControlType() }
+                .is_ok_and(|t| t.0 == control_type::RADIO_BUTTON)
+            {
+                rows.push(element.clone());
+            }
+            child = unsafe { self.walker.GetNextSiblingElement(&element) }.ok();
+        }
+        rows
+    }
+
+    fn has_radio_rows(&self, group: &IUIAutomationElement) -> bool {
+        !self.rows(group).is_empty()
+    }
+
+    fn selected_row(&self, group: &IUIAutomationElement) -> Option<String> {
+        self.rows(group).into_iter().find_map(|row| {
+            // SAFETY: COM pattern and property reads on a live element.
+            let selected = unsafe {
+                row.GetCurrentPatternAs::<IUIAutomationSelectionItemPattern>(
+                    UIA_SelectionItemPatternId,
+                )
+            }
+            .and_then(|p| unsafe { p.CurrentIsSelected() })
+            .is_ok_and(|b| b.as_bool());
+            selected
+                .then(|| unsafe { row.CurrentName() }.ok().map(|n| n.to_string()))
+                .flatten()
+        })
+    }
+}
+
+fn value_pattern(element: &IUIAutomationElement) -> Option<String> {
+    // SAFETY: COM pattern and property reads on a live element.
+    unsafe {
+        let pattern: IUIAutomationValuePattern =
+            element.GetCurrentPatternAs(UIA_ValuePatternId).ok()?;
+        pattern.CurrentValue().ok().map(|v| v.to_string())
+    }
+}
+
+fn cue_banner(edit: HWND) -> Option<String> {
+    let mut buf = [0u16; 256];
+    // SAFETY: the buffer outlives the call; its length is passed.
+    let ok = unsafe {
+        SendMessageW(
+            edit,
+            EM_GETCUEBANNER,
+            Some(WPARAM(buf.as_mut_ptr() as usize)),
+            Some(LPARAM(buf.len() as isize)),
+        )
+    };
+    let len = buf.iter().position(|c| *c == 0).unwrap_or(buf.len());
+    (ok.0 != 0).then(|| String::from_utf16_lossy(&buf[..len]))
+}

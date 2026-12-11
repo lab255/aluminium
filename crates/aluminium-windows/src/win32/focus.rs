@@ -1,0 +1,211 @@
+//! Keyboard focus: `Mutation::Focus` requests and `Event::FocusChanged`
+//! reports.
+//!
+//! **Reports.** Rather than hooking every control's `WM_SETFOCUS` and
+//! `WM_KILLFOCUS` (composites focus inner windows, and comctl32 controls
+//! differ in what they notify), the backend compares the window manager's
+//! focus (`GetFocus`) with the widget it last reported, whenever the core
+//! is idle: after every message the loop delivers and after every batch.
+//! A difference becomes **one** event at a time, losing focus first, and
+//! the comparison runs again after the core's reply is applied, so a reply
+//! that moves focus elsewhere, or disables, hides or destroys the widget
+//! that was about to gain it, decides what is reported next (the
+//! contract's "reports agree with the final state").
+//!
+//! * The focused widget is the nearest widget window at or above the focus
+//!   window: a radio group's row counts as the group, a control inside a
+//!   surface as that control.
+//! * Focus on a top-level window itself, with no control focused, is no
+//!   widget.
+//! * When the thread has no focus, or it is in a window that is not this
+//!   session's (another app, another session on the thread), nothing
+//!   changes: deactivating a window keeps its widget's focus, as AppKit's
+//!   first responder does, and `WM_ACTIVATE` puts native focus back on it.
+//! * A focused widget that becomes disabled or hidden loses focus (Windows
+//!   leaves native focus on it): the loss is reported and native focus moves
+//!   to the top-level window, from where Tab enters the controls again.
+//! * A destroyed widget's loss is not reported.
+//!
+//! **Requests.** `Focus { id }` is applied after its batch: the widget's
+//! window is activated and the control focused, unless it is hidden,
+//! disabled or not focusable. The report follows from the comparison above.
+
+use std::rc::Rc;
+
+use aluminium_core::protocol::{Event, WidgetId, WidgetKind};
+
+use super::state::{Shared, State};
+use super::util::key;
+
+use windows::Win32::Foundation::HWND;
+use windows::Win32::UI::Input::KeyboardAndMouse::{
+    GetActiveWindow, GetFocus, IsWindowEnabled, SetActiveWindow, SetFocus,
+};
+use windows::Win32::UI::WindowsAndMessaging::{GetAncestor, GetParent, IsWindowVisible, GA_ROOT};
+
+/// Whether a widget of `kind` takes keyboard focus at all (when enabled
+/// and visible). A surface does only with `Focusable(true)`.
+pub(super) fn focusable_kind(kind: WidgetKind, focusable_surface: bool) -> bool {
+    match kind {
+        WidgetKind::Surface => focusable_surface,
+        WidgetKind::Button
+        | WidgetKind::TextInput
+        | WidgetKind::SecureInput
+        | WidgetKind::TextArea
+        | WidgetKind::Checkbox
+        | WidgetKind::Slider
+        | WidgetKind::Select
+        | WidgetKind::Switch
+        | WidgetKind::RadioGroup
+        | WidgetKind::NumberInput => true,
+        _ => false,
+    }
+}
+
+/// Whether widget `id` can hold focus right now: it exists, is a focusable
+/// kind, and its window is enabled and visible (an ancestor's `Hidden`
+/// counts: `IsWindowVisible` checks the whole parent chain).
+pub(super) fn can_take_focus(st: &State, id: WidgetId) -> bool {
+    let Some(w) = st.widgets.get(&id.0) else {
+        return false;
+    };
+    // SAFETY: plain queries on a live window of this thread.
+    focusable_kind(w.kind, w.focusable)
+        && unsafe { IsWindowEnabled(w.hwnd) }.as_bool()
+        && unsafe { IsWindowVisible(w.hwnd) }.as_bool()
+}
+
+/// The widget that owns native focus window `hwnd`: the nearest widget
+/// window at or above it. `None` for a top-level window or anything that is
+/// not this session's.
+pub(super) fn focus_owner(st: &State, mut hwnd: HWND) -> Option<WidgetId> {
+    while !hwnd.0.is_null() {
+        if let Some(id) = st.widget_ids.get(&key(hwnd)) {
+            return Some(*id);
+        }
+        if st.window_ids.contains_key(&key(hwnd)) {
+            return None;
+        }
+        // SAFETY: plain window-manager query.
+        hwnd = unsafe { GetParent(hwnd) }.unwrap_or_default();
+    }
+    None
+}
+
+/// Where native focus is, in widget terms: `Some(widget or None)` when the
+/// focus window is in one of this session's windows, `None` when native
+/// focus tells nothing about them (no focus on the thread, or another
+/// app's or session's window has it).
+fn native_focus(st: &State) -> Option<Option<WidgetId>> {
+    // SAFETY: plain query.
+    let focus = unsafe { GetFocus() };
+    if focus.0.is_null() {
+        return None;
+    }
+    // SAFETY: plain window-manager query.
+    let root = unsafe { GetAncestor(focus, GA_ROOT) };
+    st.window_ids
+        .contains_key(&key(root))
+        .then(|| focus_owner(st, focus))
+}
+
+/// The next focus report, if the reported focus and the native focus
+/// differ; updates `Shared::reported_focus` as if the event were already
+/// delivered. Call only while the core is idle, and deliver the event
+/// before calling again: each report runs app code that may move focus.
+pub(super) fn next_focus_event(shared: &Rc<Shared>) -> Option<Event> {
+    let (event, clear_native) = {
+        let st = shared.state.try_borrow().ok()?;
+        let mut reported = shared.reported_focus.get();
+        if reported.is_some_and(|id| !st.widgets.contains_key(&id.0)) {
+            // Destroyed: its loss is not reported.
+            reported = None;
+            shared.reported_focus.set(None);
+        }
+        let target = native_focus(&st).unwrap_or(reported);
+        // A widget that cannot hold focus (disabled, hidden) does not have
+        // it, whatever the window manager says.
+        let usable = target.filter(|id| can_take_focus(&st, *id));
+        let stuck = target.is_some() && usable.is_none();
+        if usable == reported {
+            return None;
+        }
+        match reported {
+            Some(old) => {
+                shared.reported_focus.set(None);
+                let clear = stuck.then(|| root_of(&st, old)).flatten();
+                (
+                    Event::FocusChanged {
+                        id: old,
+                        focused: false,
+                    },
+                    clear,
+                )
+            }
+            None => {
+                let id = usable?;
+                shared.reported_focus.set(Some(id));
+                (Event::FocusChanged { id, focused: true }, None)
+            }
+        }
+    };
+    if let Some(root) = clear_native {
+        // Native focus would stay on the disabled or hidden control; park
+        // it on the top-level window (no widget), where Tab starts over.
+        // SAFETY: root is a live top-level window of this thread.
+        unsafe {
+            let _ = SetFocus(Some(root));
+        }
+    }
+    Some(event)
+}
+
+/// The top-level window holding widget `id`.
+fn root_of(st: &State, id: WidgetId) -> Option<HWND> {
+    let w = st.widgets.get(&id.0)?;
+    st.windows.get(&w.window.0).map(|d| d.hwnd)
+}
+
+/// Record a `Focus { id }` request; the last one in a batch wins and is
+/// applied by [`apply_focus_request`] once the batch is done.
+pub(super) fn request_focus(shared: &Shared, id: WidgetId) {
+    shared.focus_request.set(Some(id));
+}
+
+/// Apply the batch's focus request, if any: activate the widget's window
+/// and focus its control, unless it cannot take focus (then the request is
+/// ignored, as the contract says).
+pub(super) fn apply_focus_request(shared: &Rc<Shared>) {
+    let Some(id) = shared.focus_request.take() else {
+        return;
+    };
+    let (hwnd, root) = {
+        let st = shared.state.borrow();
+        if !can_take_focus(&st, id) {
+            return;
+        }
+        let Some(w) = st.widgets.get(&id.0) else {
+            return;
+        };
+        let Some(root) = st.windows.get(&w.window.0).map(|d| d.hwnd) else {
+            return;
+        };
+        let hwnd = match w.radio.as_ref() {
+            // A radio group takes focus on its checked row (the dialog
+            // manager's tab stop for the group).
+            Some(r) => r.buttons.get(r.selected).copied().unwrap_or(w.hwnd),
+            None => w.hwnd,
+        };
+        (hwnd, root)
+    };
+    // SAFETY: live windows of this thread. Activating the window first
+    // makes it the key window, as the contract asks; SetFocus then raises
+    // the focus messages synchronously (their events are queued while the
+    // batch applies, and delivered afterwards).
+    unsafe {
+        if GetActiveWindow() != root {
+            let _ = SetActiveWindow(root);
+        }
+        let _ = SetFocus(Some(hwnd));
+    }
+}

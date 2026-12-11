@@ -8,7 +8,9 @@ use aluminium_core::protocol::{Event, Mutation, WindowId};
 use aluminium_core::AluError;
 
 use super::core_shim::ScaleChange;
+use super::focus::{apply_focus_request, next_focus_event, request_focus};
 use super::frames::{apply_frame, apply_scroll_content, flush_frames};
+use super::order::place;
 use super::procs::wake_loop;
 use super::state::{Shared, WindowData};
 use super::util::{key, wide};
@@ -66,7 +68,8 @@ impl Drop for Dispatching<'_> {
 
 /// Drain the pending event queue, one `handle_event` + batch at a time,
 /// then the measurement invalidations of windows rescaled meanwhile
-/// (`Shared::pending_scale`), until both are empty.
+/// (`Shared::pending_scale`), then focus reports (`focus.rs`), until there
+/// is nothing left.
 pub(super) fn pump(shared: &Rc<Shared>) {
     if shared.dispatching.get() {
         return;
@@ -83,10 +86,21 @@ pub(super) fn pump(shared: &Rc<Shared>) {
             }
             None => {
                 let rescaled = shared.pending_scale.borrow_mut().pop_front();
-                let Some(window) = rescaled else { break };
-                match shared.core.invalidate_measurements(window) {
-                    Some(batch) => batch,
-                    None => continue,
+                if let Some(window) = rescaled {
+                    match shared.core.invalidate_measurements(window) {
+                        Some(batch) => batch,
+                        None => continue,
+                    }
+                } else {
+                    // Idle: report a focus change, one at a time (the reply
+                    // decides what is reported next).
+                    let Some(event) = next_focus_event(shared) else {
+                        break;
+                    };
+                    if let Some(log) = shared.event_log.borrow_mut().as_mut() {
+                        log.push(event.clone());
+                    }
+                    shared.core.handle_event(event)
                 }
             }
         };
@@ -146,8 +160,10 @@ pub(super) fn apply_batch(shared: &Rc<Shared>, batch: Vec<Mutation>) -> Result<(
                 kind,
                 parent,
                 props,
-                ..
-            } => create_widget(shared, id, kind, parent, props)?,
+                before,
+            } => create_widget(shared, id, kind, parent, props, before)?,
+            Mutation::Reorder { id, before } => place(shared, id, before),
+            Mutation::Focus { id } => request_focus(shared, id),
             Mutation::SetProp { id, prop } => apply_prop(shared, id, prop),
             Mutation::SetFrame { id, frame } => apply_frame(shared, id, frame),
             Mutation::SetScrollContentSize { id, width, height } => {
@@ -203,6 +219,7 @@ pub(super) fn apply_batch(shared: &Rc<Shared>, batch: Vec<Mutation>) -> Result<(
         }
     }
     flush_frames(shared);
+    apply_focus_request(shared);
     for id in cancelled_dialogs {
         dispatch_event(shared, Event::FileDialogCompleted { id, path: None });
     }
@@ -308,12 +325,24 @@ pub(super) fn create_window(
                 min_height,
                 dpi,
                 last_focus: HWND::default(),
+                tooltip: HWND::default(),
             },
         );
         st.window_ids.insert(key(hwnd), id);
     }
     // Measure at the DPI this window will draw at.
     shared.measure_dpi.set(dpi);
+    if dpi != 96 {
+        // Contract: report a backing scale other than 1.0 after creation
+        // (queued; the batch creating the window is still applying).
+        dispatch_event(
+            shared,
+            Event::WindowScaleChanged {
+                window: id,
+                scale: dpi as f32 / 96.0,
+            },
+        );
+    }
     shared.pending_show.borrow_mut().push(id);
     Ok(())
 }

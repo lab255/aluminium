@@ -3,6 +3,8 @@
 //! None of this touches the `windows` crate, so it compiles and is unit
 //! tested on every host, not only on Windows.
 
+use aluminium_core::protocol::{ButtonRole, Key, Modifiers, Shortcut, WidgetId, WidgetKind};
+
 /// `USER_TIMER_MAXIMUM` from WinUser.h: the longest interval `SetTimer`
 /// accepts, in milliseconds.
 pub(crate) const USER_TIMER_MAXIMUM: u32 = 0x7FFF_FFFF;
@@ -163,6 +165,171 @@ pub(crate) fn radio_row_rects(
             (0, top + offset, w.min(frame_width_px).max(0), h)
         })
         .collect()
+}
+
+// ---------------------------------------------------------------------------
+// Keyboard dispatch
+// ---------------------------------------------------------------------------
+
+// Exercised on macOS only by the reference comparison, which runs off Apple
+// platforms (Apple editing keys differ).
+#[cfg_attr(not(target_os = "windows"), allow(dead_code))]
+/// What the focused widget does with a key (step 2 of the contract's
+/// keyboard dispatch). Off Apple platforms only: the primary modifier is
+/// Control and there are no Control text bindings.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(crate) enum FocusedKey {
+    /// The control handles the key; nothing else happens.
+    Consumed,
+    /// The control acts on it (a text input submits on Return, a number
+    /// input commits), then dispatch goes on to key equivalents and
+    /// button roles.
+    ThenContinue,
+    /// The control ignores it; dispatch goes on.
+    Continue,
+}
+
+// Exercised on macOS only by the reference comparison, which runs off Apple
+// platforms (Apple editing keys differ).
+#[cfg_attr(not(target_os = "windows"), allow(dead_code))]
+/// How the focused widget of `kind` treats `key` with `modifiers`, per the
+/// contract's keyboard dispatch (and `HeadlessUi::press_key`). Focusable
+/// surfaces are handled separately: they report every key.
+pub(crate) fn focused_key(kind: WidgetKind, key: Key, modifiers: Modifiers) -> FocusedKey {
+    use FocusedKey::*;
+    let plain = modifiers.is_empty();
+    let text_entry = matches!(
+        kind,
+        WidgetKind::TextInput
+            | WidgetKind::SecureInput
+            | WidgetKind::TextArea
+            | WidgetKind::NumberInput
+    );
+    if text_entry && is_editing_key(key, modifiers) {
+        return Consumed;
+    }
+    match kind {
+        WidgetKind::TextArea if key == Key::Enter => Consumed,
+        WidgetKind::TextInput | WidgetKind::SecureInput if key == Key::Enter && plain => {
+            ThenContinue
+        }
+        // The EDIT commits its typed value on Return; the reference has no
+        // event for that, and dispatch continues.
+        WidgetKind::NumberInput if key == Key::Enter && plain => ThenContinue,
+        WidgetKind::Button | WidgetKind::Checkbox | WidgetKind::Switch
+            if key == Key::Space && plain =>
+        {
+            Consumed
+        }
+        WidgetKind::Slider | WidgetKind::Select | WidgetKind::RadioGroup
+            if matches!(
+                key,
+                Key::ArrowLeft
+                    | Key::ArrowRight
+                    | Key::ArrowUp
+                    | Key::ArrowDown
+                    | Key::Home
+                    | Key::End
+                    | Key::PageUp
+                    | Key::PageDown
+                    | Key::Space
+            ) =>
+        {
+            Consumed
+        }
+        _ => Continue,
+    }
+}
+
+// Exercised on macOS only by the reference comparison, which runs off Apple
+// platforms (Apple editing keys differ).
+#[cfg_attr(not(target_os = "windows"), allow(dead_code))]
+/// Keys a focused text-entry control consumes, off Apple platforms: plain
+/// or shifted characters and Space; caret movement and deletion with any
+/// modifiers; Control+A, C, V, X, Z and Y, with or without Shift.
+fn is_editing_key(key: Key, modifiers: Modifiers) -> bool {
+    let shift_only = (modifiers | Modifiers::SHIFT) == Modifiers::SHIFT;
+    match key {
+        Key::Character(_) if shift_only => true,
+        Key::Character(c) => {
+            let primary = Modifiers::CONTROL;
+            (modifiers == primary || modifiers == (primary | Modifiers::SHIFT))
+                && matches!(c, 'a' | 'c' | 'v' | 'x' | 'z' | 'y')
+        }
+        Key::Space => shift_only,
+        Key::Backspace
+        | Key::Delete
+        | Key::ArrowLeft
+        | Key::ArrowRight
+        | Key::ArrowUp
+        | Key::ArrowDown
+        | Key::Home
+        | Key::End
+        | Key::PageUp
+        | Key::PageDown => true,
+        _ => false,
+    }
+}
+
+/// A push button as keyboard dispatch sees it: visible and enabled ones
+/// only, in document order.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(crate) struct KeyButton {
+    pub(crate) id: WidgetId,
+    pub(crate) equivalent: Option<Shortcut>,
+    pub(crate) role: ButtonRole,
+}
+
+/// The button a key activates after the focused widget passed on it
+/// (steps 3 and 4): the first button whose key equivalent matches exactly,
+/// else, for plain Return or Escape, the first `Default` or `Cancel`
+/// button.
+pub(crate) fn activated_button(
+    buttons: &[KeyButton],
+    key: Key,
+    modifiers: Modifiers,
+) -> Option<WidgetId> {
+    let shortcut = Shortcut::new(key, modifiers);
+    if let Some(b) = buttons.iter().find(|b| b.equivalent == Some(shortcut)) {
+        return Some(b.id);
+    }
+    let role = match (key, modifiers.is_empty()) {
+        (Key::Enter, true) => ButtonRole::Default,
+        (Key::Escape, true) => ButtonRole::Cancel,
+        _ => return None,
+    };
+    buttons.iter().find(|b| b.role == role).map(|b| b.id)
+}
+
+/// The protocol key for a Win32 virtual-key code. `mapped` is the
+/// unshifted character the keyboard layout gives the key
+/// (`MapVirtualKeyW(vk, MAPVK_VK_TO_CHAR)`), used for keys that are not
+/// letters, digits or named keys. Letters are lower case, per the protocol.
+pub(crate) fn key_from_vk(vk: u16, mapped: Option<char>) -> Option<Key> {
+    Some(match vk {
+        0x0D => Key::Enter,
+        0x09 => Key::Tab,
+        0x20 => Key::Space,
+        0x1B => Key::Escape,
+        0x08 => Key::Backspace,
+        0x2E => Key::Delete,
+        0x25 => Key::ArrowLeft,
+        0x27 => Key::ArrowRight,
+        0x26 => Key::ArrowUp,
+        0x28 => Key::ArrowDown,
+        0x24 => Key::Home,
+        0x23 => Key::End,
+        0x21 => Key::PageUp,
+        0x22 => Key::PageDown,
+        0x70..=0x87 => Key::F((vk - 0x70 + 1) as u8),
+        0x41..=0x5A => Key::Character(char::from(vk as u8).to_ascii_lowercase()),
+        0x30..=0x39 => Key::Character(char::from(vk as u8)),
+        // Modifier keys themselves, and keys with no character.
+        _ => {
+            let c = mapped.filter(|c| !c.is_control() && *c != ' ')?;
+            Key::Character(c.to_lowercase().next().unwrap_or(c))
+        }
+    })
 }
 
 /// `NumberInput` cases shared by the reference-backend comparisons here and
@@ -359,5 +526,174 @@ mod tests {
         assert_eq!(to_px(10.0, 144), 15);
         assert_eq!(to_pt(15, 144), 10.0);
         assert_eq!(to_pt(15, 0), 1440.0); // dpi 0 is treated as 1
+    }
+
+    #[test]
+    fn virtual_keys_map_to_protocol_keys() {
+        assert_eq!(key_from_vk(0x41, Some('a')), Some(Key::Character('a')));
+        assert_eq!(key_from_vk(0x53, None), Some(Key::Character('s')));
+        assert_eq!(key_from_vk(0x37, Some('7')), Some(Key::Character('7')));
+        assert_eq!(key_from_vk(0x0D, None), Some(Key::Enter));
+        assert_eq!(key_from_vk(0x1B, None), Some(Key::Escape));
+        assert_eq!(key_from_vk(0x20, Some(' ')), Some(Key::Space));
+        assert_eq!(key_from_vk(0x74, None), Some(Key::F(5)));
+        assert_eq!(key_from_vk(0x87, None), Some(Key::F(24)));
+        assert_eq!(key_from_vk(0x22, None), Some(Key::PageDown));
+        // OEM keys take the layout's unshifted character, lower-cased.
+        assert_eq!(key_from_vk(0xBC, Some(',')), Some(Key::Character(',')));
+        assert_eq!(key_from_vk(0xDE, Some('Ä')), Some(Key::Character('ä')));
+        // Shift, Control and keys with no character are no protocol key.
+        assert_eq!(key_from_vk(0x10, None), None);
+        assert_eq!(key_from_vk(0x11, None), None);
+    }
+
+    #[test]
+    fn key_equivalents_beat_button_roles_and_roles_need_a_plain_key() {
+        let b = |id: u64, equivalent: Option<Shortcut>, role: ButtonRole| KeyButton {
+            id: WidgetId(id),
+            equivalent,
+            role,
+        };
+        let buttons = [
+            b(1, None, ButtonRole::Cancel),
+            b(
+                2,
+                Some(Shortcut::new(Key::Enter, Modifiers::NONE)),
+                ButtonRole::Normal,
+            ),
+            b(3, None, ButtonRole::Default),
+            b(
+                4,
+                Some(Shortcut::new(Key::Character('s'), Modifiers::CONTROL)),
+                ButtonRole::Normal,
+            ),
+            b(5, None, ButtonRole::Default),
+        ];
+        assert_eq!(
+            activated_button(&buttons, Key::Enter, Modifiers::NONE),
+            Some(WidgetId(2))
+        );
+        assert_eq!(
+            activated_button(&buttons[2..], Key::Enter, Modifiers::NONE),
+            Some(WidgetId(3))
+        );
+        assert_eq!(
+            activated_button(&buttons, Key::Escape, Modifiers::NONE),
+            Some(WidgetId(1))
+        );
+        assert_eq!(
+            activated_button(&buttons, Key::Escape, Modifiers::SHIFT),
+            None
+        );
+        assert_eq!(
+            activated_button(&buttons[2..], Key::Enter, Modifiers::CONTROL),
+            None
+        );
+        assert_eq!(
+            activated_button(&buttons, Key::Character('s'), Modifiers::CONTROL),
+            Some(WidgetId(4))
+        );
+        assert_eq!(
+            activated_button(&buttons, Key::Character('s'), Modifiers::NONE),
+            None
+        );
+    }
+
+    /// `focused_key` against the reference dispatch (`HeadlessUi::press_key`)
+    /// for every focusable native kind and a matrix of keys and modifiers:
+    /// a key the focused widget passes on reaches a button whose key
+    /// equivalent is that key; a key it consumes does not. The reference
+    /// follows Apple rules on Apple hosts, so this runs elsewhere (Linux
+    /// and Windows CI).
+    #[cfg(not(any(target_os = "macos", target_os = "ios")))]
+    #[test]
+    fn focused_key_matches_the_reference_dispatch() {
+        use aluminium_core::headless::HeadlessUi;
+        use aluminium_core::prelude::*;
+
+        let kinds = [
+            WidgetKind::TextInput,
+            WidgetKind::SecureInput,
+            WidgetKind::TextArea,
+            WidgetKind::NumberInput,
+            WidgetKind::Button,
+            WidgetKind::Checkbox,
+            WidgetKind::Switch,
+            WidgetKind::Slider,
+            WidgetKind::Select,
+            WidgetKind::RadioGroup,
+        ];
+        let mut keys: Vec<Key> = "acvxzys1,".chars().map(Key::Character).collect();
+        keys.extend([
+            Key::Space,
+            Key::Enter,
+            Key::Escape,
+            Key::Backspace,
+            Key::Delete,
+            Key::ArrowLeft,
+            Key::ArrowUp,
+            Key::Home,
+            Key::End,
+            Key::PageUp,
+            Key::F(5),
+        ]);
+        let mods = [
+            Modifiers::NONE,
+            Modifiers::SHIFT,
+            Modifiers::CONTROL,
+            Modifiers::CONTROL | Modifiers::SHIFT,
+            Modifiers::ALT,
+            Modifiers::META,
+        ];
+        let mut mismatches = Vec::new();
+        for kind in kinds {
+            for &key in &keys {
+                for &modifiers in &mods {
+                    let shortcut = Shortcut::new(key, modifiers);
+                    let app = App::new().window(Window::new("keys", move || {
+                        let focused: View = match kind {
+                            WidgetKind::TextInput => TextInput::new().into(),
+                            WidgetKind::SecureInput => SecureInput::new().into(),
+                            WidgetKind::TextArea => TextArea::new().into(),
+                            WidgetKind::NumberInput => NumberInput::new(0.0, 10.0).into(),
+                            WidgetKind::Button => Button::new("focused").into(),
+                            WidgetKind::Checkbox => Checkbox::new("check").into(),
+                            WidgetKind::Switch => Switch::new().into(),
+                            WidgetKind::Slider => Slider::new(0.0, 1.0).into(),
+                            WidgetKind::Select => Select::new(["a", "b"]).into(),
+                            _ => RadioGroup::new(["a", "b"]).into(),
+                        };
+                        Column::new()
+                            .child(focused)
+                            .child(Button::new("target").shortcut(shortcut))
+                            .into()
+                    }));
+                    let mut ui = HeadlessUi::new(app);
+                    let mut ids: Vec<_> = ui.widgets.keys().copied().collect();
+                    ids.sort();
+                    let focused = ids
+                        .iter()
+                        .copied()
+                        .find(|id| ui.widget(*id).kind == kind)
+                        .expect("the focused widget");
+                    let target = ids
+                        .iter()
+                        .copied()
+                        .find(|id| ui.widget(*id).kind == WidgetKind::Button && *id != focused)
+                        .expect("the target button");
+                    ui.focus(focused);
+                    let reached = ui.key_down(focused, key, modifiers) == Some(target);
+                    let ours = focused_key(kind, key, modifiers) != FocusedKey::Consumed;
+                    if reached != ours {
+                        mismatches.push(format!(
+                            "{kind:?} {key:?} {modifiers:?}: reference {}, ours {}",
+                            if reached { "passes on" } else { "consumes" },
+                            if ours { "passes on" } else { "consumes" },
+                        ));
+                    }
+                }
+            }
+        }
+        assert!(mismatches.is_empty(), "{}", mismatches.join("\n"));
     }
 }
