@@ -179,6 +179,12 @@ pub(super) struct State {
     /// focus in several steps (Tab gives up first responder, then picks
     /// the next key view), and only where it ends counts.
     pub(super) in_event: u32,
+    /// Each window's backing scale as last reported (`WindowScaleChanged`);
+    /// a window starts at 1.0, which needs no report.
+    pub(super) scales: HashMap<WindowId, f32>,
+    /// A window's backing scale may have changed while a batch was being
+    /// applied; checked after it.
+    pub(super) scale_dirty: bool,
 }
 
 /// The controller: the core plus all native handles, everything on the main
@@ -244,6 +250,8 @@ impl Shared {
                 focus_dirty: false,
                 focus_requests_applied: 0,
                 in_event: 0,
+                scales: HashMap::new(),
+                scale_dirty: false,
             }),
             field_editors: RefCell::new(HashMap::new()),
             materials_held: Cell::new(false),
@@ -304,6 +312,7 @@ impl Shared {
         for (window, appearance) in appearances {
             self.report_appearance(window, appearance);
         }
+        let shown_any = !pending.is_empty();
         for id in pending {
             let shown = {
                 let st = self.state.borrow();
@@ -343,6 +352,9 @@ impl Shared {
                     height: h,
                 });
             }
+        }
+        if shown_any || std::mem::take(&mut self.state.borrow_mut().scale_dirty) {
+            self.report_scales();
         }
         let mut quit = quit;
         for (id, window, kind, options) in dialogs {

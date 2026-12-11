@@ -126,6 +126,24 @@ impl MacosTestDriver {
         st.widgets.get(&id).map(|entry| input_view(entry).retain())
     }
 
+    /// The backing scale last reported for a window with
+    /// `WindowScaleChanged` (1.0 until one is).
+    pub fn reported_scale(&self, id: WindowId) -> f32 {
+        let st = self.shared.state.borrow();
+        st.scales.get(&id).copied().unwrap_or(1.0)
+    }
+
+    /// Report `scale` for a window with `WindowScaleChanged`, as if its
+    /// backing scale had changed to it, and record it as reported. A test
+    /// on a display of one scale uses it to stand in for a move to another
+    /// display; the next real backing-properties change reports the true
+    /// scale again.
+    pub fn simulate_scale_report(&mut self, window: WindowId, scale: f32) {
+        self.shared.state.borrow_mut().scales.insert(window, scale);
+        self.shared
+            .dispatch(aluminium_core::Event::WindowScaleChanged { window, scale });
+    }
+
     /// The native window for a window id.
     pub fn window(&self, id: WindowId) -> Option<Retained<NSWindow>> {
         let st = self.shared.state.borrow();

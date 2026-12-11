@@ -47,6 +47,40 @@ impl Shared {
         }
     }
 
+    /// Report every window whose backing scale differs from the one last
+    /// reported (1.0 for a new window): after a window is shown, and when
+    /// AppKit says a window's backing properties changed (another display,
+    /// another resolution).
+    pub(super) fn report_scales(self: &Rc<Self>) {
+        if self.state.borrow().applying {
+            self.state.borrow_mut().scale_dirty = true;
+            return;
+        }
+        let windows = self
+            .state
+            .borrow()
+            .windows
+            .iter()
+            .map(|(&id, entry)| (id, entry.window.clone()))
+            .collect::<Vec<_>>();
+        for (window, native) in windows {
+            let scale = native.backingScaleFactor() as f32;
+            let changed = {
+                let mut st = self.state.borrow_mut();
+                if !st.windows.contains_key(&window) {
+                    continue; // closed by an earlier report's reply
+                }
+                let last = st.scales.entry(window).or_insert(1.0);
+                let changed = *last != scale;
+                *last = scale;
+                changed
+            };
+            if changed {
+                self.dispatch(Event::WindowScaleChanged { window, scale });
+            }
+        }
+    }
+
     pub(super) fn report_all_appearances(self: &Rc<Self>) {
         let roots = self
             .state
@@ -189,6 +223,7 @@ impl Shared {
                 st.focus_window = None;
             }
             st.appearances.remove(&id);
+            st.scales.remove(&id);
             st.pending_appearances.remove(&id);
             if st.windows.is_empty() {
                 st.cascade_from = None;
@@ -299,6 +334,19 @@ define_class!(
                 return;
             }
             shared.report_appearance(window, appearance);
+        }
+
+        /// The window's content view hears when the window moves to a
+        /// display with another scale.
+        #[unsafe(method(viewDidChangeBackingProperties))]
+        fn view_did_change_backing_properties(&self) {
+            let _: () = unsafe { msg_send![super(self), viewDidChangeBackingProperties] };
+            let Some((weak, _)) = self.ivars().root.borrow().as_ref().cloned() else {
+                return;
+            };
+            if let Some(shared) = weak.upgrade() {
+                shared.report_scales();
+            }
         }
 
         // SAFETY: overrides the NSAccessibility method with the same
