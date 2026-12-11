@@ -1,6 +1,6 @@
 //! Labels and text entry: `Label`, `TextInput`, `SecureInput`, `TextArea`.
 
-use std::cell::Cell;
+use std::cell::RefCell;
 use std::rc::{Rc, Weak};
 
 use aluminium_core::protocol::{Event, Prop, TextAlign, WidgetId};
@@ -278,16 +278,56 @@ pub(super) fn settle_composition(entry: &mut WidgetEntry, how: CompositionEnd) -
     Some(Settled::Applied)
 }
 
-thread_local! {
-    /// Set while an [`AluTextView`] is ending a composition, so the edit
-    /// notification AppKit posts from inside it leaves the settling to the
-    /// view, which knows how the composition ended.
-    static ENDING: Cell<bool> = const { Cell::new(false) };
+/// What the outermost input-method call on an [`AluTextView`] was.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum InputKind {
+    Insert,
+    SetMarked,
+    Unmark,
 }
 
-/// Whether an [`AluTextView`] is ending a composition right now.
-pub(super) fn ending_composition() -> bool {
-    ENDING.with(Cell::get)
+/// An input-method call in progress on an [`AluTextView`]. AppKit nests
+/// them (`unmarkText` empties the marked text with `setMarkedText:` and
+/// then inserts it), so only the outermost call settles a composition,
+/// once, from its net effect, and the edit notifications posted inside it
+/// become at most one `TextChanged`.
+struct InputCall {
+    depth: u32,
+    view: *const AluTextView,
+    kind: InputKind,
+    was_composing: bool,
+    /// The widget the view edits, found when the call began: ending the
+    /// edit inside the call detaches a field editor from its field.
+    widget: Option<WidgetId>,
+    /// An edit notification for `widget` arrived during the call.
+    edited: bool,
+}
+
+thread_local! {
+    static CALL: RefCell<Option<InputCall>> = const { RefCell::new(None) };
+}
+
+/// For the delegate's edit notification for widget `id`: inside an
+/// input-method call on it, record the edit, which the call reports when
+/// it returns, and return true.
+pub(super) fn defer_edit(id: WidgetId) -> bool {
+    CALL.with(|call| match call.borrow_mut().as_mut() {
+        Some(call) if call.widget == Some(id) => {
+            call.edited = true;
+            true
+        }
+        _ => false,
+    })
+}
+
+/// Whether an input-method call on widget `id` is in progress; it settles
+/// any composition itself when it returns.
+pub(super) fn in_input_call(id: WidgetId) -> bool {
+    CALL.with(|call| {
+        call.borrow()
+            .as_ref()
+            .is_some_and(|call| call.widget == Some(id))
+    })
 }
 
 pub(super) struct AluTextViewIvars {
@@ -315,44 +355,30 @@ define_class!(
         // signature.
         #[unsafe(method(setMarkedText:selectedRange:replacementRange:))]
         fn set_marked_text(&self, string: &AnyObject, selected: NSRange, replacement: NSRange) {
-            let was_composing = self.hasMarkedText();
-            let ending = was_composing && marked_string_is_empty(string);
-            self.ending(ending, || {
+            self.input_call(InputKind::SetMarked, || {
                 // SAFETY: the superclass implementation, same arguments.
                 let _: () = unsafe {
                     msg_send![super(self), setMarkedText: string, selectedRange: selected, replacementRange: replacement]
                 };
             });
-            if was_composing && !self.hasMarkedText() {
-                self.composition_ended(CompositionEnd::Cancelled);
-            }
         }
 
         // SAFETY: as above.
         #[unsafe(method(unmarkText))]
         fn unmark_text(&self) {
-            // Unmarking keeps the marked text as typed: a commit.
-            let was_composing = self.hasMarkedText();
-            self.ending(was_composing, || {
+            self.input_call(InputKind::Unmark, || {
                 // SAFETY: the superclass implementation, no arguments.
                 let _: () = unsafe { msg_send![super(self), unmarkText] };
             });
-            if was_composing {
-                self.composition_ended(CompositionEnd::Committed);
-            }
         }
 
         // SAFETY: as above.
         #[unsafe(method(insertText:replacementRange:))]
         fn insert_text(&self, string: &AnyObject, replacement: NSRange) {
-            let was_composing = self.hasMarkedText();
-            self.ending(was_composing, || {
+            self.input_call(InputKind::Insert, || {
                 // SAFETY: the superclass implementation, same arguments.
                 let _: () = unsafe { msg_send![super(self), insertText: string, replacementRange: replacement] };
             });
-            if was_composing {
-                self.composition_ended(CompositionEnd::Committed);
-            }
         }
     }
 );
@@ -365,64 +391,114 @@ impl AluTextView {
         unsafe { msg_send![super(this), initWithFrame: NSRect::ZERO] }
     }
 
-    /// Run `f` with [`ENDING`] set when `ending`.
-    fn ending(&self, ending: bool, f: impl FnOnce()) {
-        let previous = ENDING.with(|flag| flag.replace(ending || flag.get()));
+    /// Run the input-method call `f`. The outermost call records the
+    /// widget and whether a composition was in progress, and when it
+    /// returns settles the composition if it ended (a `setMarkedText:` that
+    /// leaves no marked text cancels; `insertText:` and `unmarkText`
+    /// commit) and reports the edit, once.
+    fn input_call(&self, kind: InputKind, f: impl FnOnce()) {
+        let me: *const Self = self;
+        let nested = CALL.with(|call| match call.borrow_mut().as_mut() {
+            Some(call) if call.view == me => {
+                call.depth += 1;
+                true
+            }
+            _ => false,
+        });
+        if nested {
+            f();
+            CALL.with(|call| {
+                if let Some(call) = call.borrow_mut().as_mut() {
+                    call.depth -= 1;
+                }
+            });
+            return;
+        }
+        let outer = InputCall {
+            depth: 1,
+            view: me,
+            kind,
+            was_composing: self.hasMarkedText(),
+            widget: self.widget(),
+            edited: false,
+        };
+        // A call on another view (another window's editor) runs inside
+        // this one only through app code; keep its record apart.
+        let enclosing = CALL.with(|call| call.borrow_mut().replace(outer));
         f();
-        ENDING.with(|flag| flag.set(previous));
-    }
-
-    /// Tell the controller that the composition in this view ended. The
-    /// widget is this view (a text area) or, for the field editor, the
-    /// field it edits, which is its delegate.
-    fn composition_ended(&self, how: CompositionEnd) {
-        let Some(shared) = self.ivars().shared.upgrade() else {
+        let Some(call) = CALL.with(|call| std::mem::replace(&mut *call.borrow_mut(), enclosing))
+        else {
             return;
         };
+        let (Some(id), Some(shared)) = (call.widget, self.ivars().shared.upgrade()) else {
+            return;
+        };
+        let ended = call.was_composing && !self.hasMarkedText();
+        let how = ended.then_some(match call.kind {
+            InputKind::SetMarked => CompositionEnd::Cancelled,
+            InputKind::Insert | InputKind::Unmark => CompositionEnd::Committed,
+        });
+        shared.input_call_ended(id, how, call.edited);
+    }
+
+    /// The widget this view edits: itself (a text area) or, for the field
+    /// editor, the field it is editing, which is its delegate.
+    fn widget(&self) -> Option<WidgetId> {
+        let shared = self.ivars().shared.upgrade()?;
         let mut pointers = vec![self as *const Self as usize];
         // SAFETY: `delegate` returns the text view's delegate or nil.
         let delegate: Option<Retained<AnyObject>> = unsafe { msg_send![self, delegate] };
         if let Some(delegate) = delegate {
             pointers.push(Retained::as_ptr(&delegate) as usize);
         }
-        let id = {
-            let Ok(st) = shared.state.try_borrow() else {
-                return;
-            };
-            pointers
-                .iter()
-                .find_map(|pointer| st.widget_by_ptr.get(pointer).copied())
-        };
-        if let Some(id) = id {
-            shared.composition_ended(id, how);
-        }
+        let st = shared.state.try_borrow().ok()?;
+        pointers
+            .iter()
+            .find_map(|pointer| st.widget_by_ptr.get(pointer).copied())
     }
 }
 
-/// Whether a marked string (an `NSString` or `NSAttributedString`) is
-/// empty.
-fn marked_string_is_empty(string: &AnyObject) -> bool {
-    // SAFETY: both classes answer `length`.
-    let length: usize = unsafe { msg_send![string, length] };
-    length == 0
-}
-
 impl Shared {
-    /// A composition ended in widget `id`: settle a `Text` held during it
-    /// (see [`settle_composition`]) and run what waited for it.
-    pub(super) fn composition_ended(self: &Rc<Self>, id: WidgetId, how: CompositionEnd) {
-        let settled = {
+    /// An input-method call on text widget `id` returned. When it ended a
+    /// composition (`how`), settle a `Text` held during it (see
+    /// [`settle_composition`]) and apply what waited for it. Report the
+    /// edit once: not at all when the held write was applied (the core
+    /// wrote that text), otherwise when the call edited the text or a
+    /// commit dropped a held write.
+    pub(super) fn input_call_ended(
+        self: &Rc<Self>,
+        id: WidgetId,
+        how: Option<CompositionEnd>,
+        edited: bool,
+    ) {
+        let event = {
             let Ok(mut st) = self.state.try_borrow_mut() else {
                 return;
             };
-            st.widgets
-                .get_mut(&id)
-                .and_then(|entry| settle_composition(entry, how))
+            if st.applying {
+                return;
+            }
+            let Some(entry) = st.widgets.get_mut(&id) else {
+                return;
+            };
+            let settled = how.and_then(|how| settle_composition(entry, how));
+            let text = match &entry.widget {
+                NativeWidget::TextInput(field) => Some(field.stringValue().to_string()),
+                NativeWidget::TextArea { text, .. } => Some(text.string().to_string()),
+                _ => None,
+            };
+            match settled {
+                Some(Settled::Applied) => None,
+                Some(Settled::Report(_)) => text,
+                None => text.filter(|_| edited),
+            }
         };
-        if let Some(Settled::Report(text)) = settled {
+        if let Some(text) = event {
             self.dispatch(Event::TextChanged { id, text });
         }
-        self.apply_pending_materials();
+        if how.is_some() {
+            self.apply_pending_materials();
+        }
     }
 
     /// Apply the `Material`s surfaces held while a child composed.

@@ -248,13 +248,14 @@ define_class!(
                 let Some(entry) = st.widgets.get_mut(&id) else {
                     return;
                 };
-                // The edit reports the field's current text, which also
-                // resynchronizes the core after a held `Text` (dropped by
-                // the commit). A text view ending a composition settles it
-                // itself, knowing how it ended.
-                if !super::text::ending_composition() {
-                    let _ = super::text::settle_composition(entry, CompositionEnd::Committed);
+                // Inside an input-method call the call reports the edit,
+                // once, when it returns. Otherwise the edit reports the
+                // field's current text, which also resynchronizes the core
+                // after a held `Text` (dropped by the commit).
+                if super::text::defer_edit(id) {
+                    return;
                 }
+                let _ = super::text::settle_composition(entry, CompositionEnd::Committed);
                 let text = match &entry.widget {
                     NativeWidget::TextInput(field) => field.stringValue().to_string(),
                     NativeWidget::SecureInput(field) => field.stringValue().to_string(),
@@ -299,10 +300,14 @@ define_class!(
                 // has settled it already; a secure field's own editor has
                 // not). A held `Text` is dropped and the core told what the
                 // field holds.
-                let settled = st
-                    .widgets
-                    .get_mut(&id)
-                    .and_then(|entry| super::text::settle_composition(entry, CompositionEnd::Committed));
+                // Inside an input-method call, the call settles it.
+                let settled = if super::text::in_input_call(id) {
+                    None
+                } else {
+                    st.widgets
+                        .get_mut(&id)
+                        .and_then(|entry| super::text::settle_composition(entry, CompositionEnd::Committed))
+                };
                 if let Some(Settled::Report(text)) = settled {
                     drop(st);
                     shared.dispatch(Event::TextChanged { id, text });
@@ -369,9 +374,10 @@ define_class!(
                 let Some(entry) = st.widgets.get_mut(&id) else {
                     return;
                 };
-                if !super::text::ending_composition() {
-                    let _ = super::text::settle_composition(entry, CompositionEnd::Committed);
+                if super::text::defer_edit(id) {
+                    return;
                 }
+                let _ = super::text::settle_composition(entry, CompositionEnd::Committed);
                 let NativeWidget::TextArea { text, .. } = &entry.widget else {
                     return;
                 };
@@ -403,6 +409,9 @@ define_class!(
                 let Some(&id) = st.widget_by_ptr.get(&ptr) else {
                     return;
                 };
+                if super::text::in_input_call(id) {
+                    return;
+                }
                 match st
                     .widgets
                     .get_mut(&id)
