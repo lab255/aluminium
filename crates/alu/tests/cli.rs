@@ -238,3 +238,40 @@ fn build_still_prints_javascript() {
     assert!(js.contains("const n = 1;"), "{js}");
     assert!(!js.contains(": number"), "{js}");
 }
+
+/// Regression: an unrelated *handled* rejection must not erase a genuine
+/// unhandled one. QuickJS frees the first promise after the tracker records
+/// it and reuses the address for the second, so keying pending rejections by
+/// a raw address let the second promise's "handled" notification remove the
+/// first's entry, and the run exited 0. Repeated so the reuse is exercised.
+#[test]
+fn a_handled_rejection_never_erases_an_unhandled_one() {
+    let path = script(
+        "tworejections",
+        r#"
+import { Column, run } from 'aluminium';
+Promise.reject('unhandled');
+Promise.reject('handled').catch(() => {});
+run({ title: 'Two rejections' }, () => Column());
+"#,
+    );
+    for attempt in 1..=50 {
+        let out = run_headless(&path);
+        let stderr = text(&out.stderr);
+        assert_eq!(
+            out.status.code(),
+            Some(1),
+            "attempt {attempt}: the unhandled rejection was lost; stderr: {stderr}"
+        );
+        assert!(
+            stderr.contains("uncaught error in promise (async handler?): exception: unhandled"),
+            "attempt {attempt}: stderr: {stderr}"
+        );
+        assert!(!stderr.contains("handled'"), "attempt {attempt}: {stderr}");
+        assert_eq!(
+            stderr.matches("uncaught error in promise").count(),
+            1,
+            "attempt {attempt}: only the unhandled one is reported: {stderr}"
+        );
+    }
+}

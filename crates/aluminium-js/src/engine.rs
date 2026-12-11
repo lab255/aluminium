@@ -136,12 +136,22 @@ pub struct ScriptApp {
 }
 
 /// An unhandled promise rejection waiting for the end of a microtask drain.
+///
+/// The promise and the reason are *retained* until the entry is reported or
+/// discarded. Entries are matched by heap address, and an address is only an
+/// identity while its object is alive: once QuickJS frees a promise, the next
+/// allocation can reuse the address, and a later "handled" notification for
+/// an unrelated promise would erase this entry.
 struct Rejection {
     promise: usize,
     /// Identity of the reason when it is an object, to match it against the
     /// exception the entry module failed with.
     reason: Option<usize>,
     text: String,
+    /// Keeps `promise` alive, so its address stays unique.
+    _promise: Persistent<Value<'static>>,
+    /// Keeps the reason alive, so its address stays unique.
+    _reason: Persistent<Value<'static>>,
 }
 
 /// A JavaScript timer as the host tracks it.
@@ -220,17 +230,28 @@ impl Engine {
         let rejections: Rc<RefCell<Vec<Rejection>>> = Rc::new(RefCell::new(Vec::new()));
         let tracked = rejections.clone();
         runtime.set_host_promise_rejection_tracker(Some(Box::new(
-            move |_ctx: Ctx<'_>, promise: Value<'_>, reason: Value<'_>, is_handled: bool| {
+            move |ctx: Ctx<'_>, promise: Value<'_>, reason: Value<'_>, is_handled: bool| {
                 let key = value_identity(&promise);
-                let mut pending = tracked.borrow_mut();
                 if is_handled {
-                    pending.retain(|r| r.promise != key);
+                    // Every pending entry retains its promise, so an entry
+                    // with this address *is* this promise.
+                    let removed: Vec<Rejection> = {
+                        let mut pending = tracked.borrow_mut();
+                        let (gone, kept) = pending.drain(..).partition(|r| r.promise == key);
+                        *pending = kept;
+                        gone
+                    };
+                    // Release the retained handles outside the borrow.
+                    drop(removed);
                 } else {
-                    pending.push(Rejection {
+                    let rejection = Rejection {
                         promise: key,
                         reason: reason.is_object().then(|| value_identity(&reason)),
                         text: thrown_text(&reason),
-                    });
+                        _promise: Persistent::save(&ctx, promise),
+                        _reason: Persistent::save(&ctx, reason),
+                    };
+                    tracked.borrow_mut().push(rejection);
                 }
             },
         )));
@@ -365,10 +386,16 @@ impl Engine {
                 let thrown = ctx.catch();
                 let text = thrown_text(&thrown);
                 let identity = thrown.is_object().then(|| value_identity(&thrown));
-                self.rejections.borrow_mut().retain(|r| match identity {
-                    Some(id) => r.reason != Some(id),
-                    None => r.text != text,
-                });
+                let removed: Vec<Rejection> = {
+                    let mut pending = self.rejections.borrow_mut();
+                    let (gone, kept) = pending.drain(..).partition(|r| match identity {
+                        Some(id) => r.reason == Some(id),
+                        None => r.text == text,
+                    });
+                    *pending = kept;
+                    gone
+                };
+                drop(removed);
                 AluError::Script(text)
             })
         })
@@ -584,7 +611,8 @@ fn thrown_text(value: &Value<'_>) -> String {
     }
 }
 
-/// Identity of a JS heap value, for keying tracker entries by promise.
+/// Identity of a JS heap value, for keying tracker entries by promise. Only
+/// meaningful while the value is alive (see [`Rejection`]).
 fn value_identity(value: &Value<'_>) -> usize {
     // SAFETY: reading the pointer half of the tagged union is always
     // defined; promises are heap objects, so this is their address.
