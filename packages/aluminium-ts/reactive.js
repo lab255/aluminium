@@ -330,6 +330,25 @@ function run(node) {
   }
 }
 
+/**
+ * Update `node`, first bringing its stale owner computations up to date,
+ * outermost first. An owner re-run disposes the children of its previous
+ * run, so a child queued by the same write is skipped instead of re-running
+ * against data its owner is about to remove (a `Show` hiding a row whose
+ * data was just deleted). This makes the result independent of the order
+ * in which writes reached the queue.
+ */
+function runTop(node) {
+  const chain = [node];
+  for (let owner = node._parent; owner; owner = owner._parent) {
+    if (owner instanceof Computation && owner._state !== CLEAN) chain.push(owner);
+  }
+  for (let i = chain.length - 1; i >= 0; i--) {
+    const current = chain[i];
+    if (!current._disposed && !current._running && current._state !== CLEAN) update(current);
+  }
+}
+
 function flush() {
   if (flushing) return;
   flushing = true;
@@ -354,7 +373,7 @@ function flush() {
           );
         }
         try {
-          update(node);
+          runTop(node);
         } catch (e) {
           // One failing effect must not starve the rest of the queue.
           if (!failed) {

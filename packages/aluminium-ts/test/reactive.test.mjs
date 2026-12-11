@@ -502,4 +502,62 @@ test('a computed owned by a disposed scope keeps its last value', () => {
   assert.equal(c.get(), 2, 'no longer updates');
 });
 
+// ---------------------------------------------------------------------------
+// Regressions from review
+
+// A parent effect owns a child that reads data the parent guards. When one
+// batch both deletes the data and hides the child, the parent must run
+// first and dispose the child, whatever order the writes came in, so the
+// child never re-runs against deleted data (`Show`/list reconcilers rely
+// on this).
+for (const order of ['data first', 'guard first']) {
+  test(`owners re-run before their descendants (${order})`, () => {
+    const shown = signal(true);
+    const row = signal({ label: 'a' });
+    const labels = [];
+    let childRuns = 0;
+    effect(() => {
+      if (!shown.get()) return;
+      effect(() => {
+        childRuns++;
+        labels.push(row.get().label); // throws if row is null
+      });
+    });
+    assert.deepEqual(labels, ['a']);
+    batch(() => {
+      if (order === 'data first') {
+        row.set(null);
+        shown.set(false);
+      } else {
+        shown.set(false);
+        row.set(null);
+      }
+    });
+    assert.equal(childRuns, 1, 'the doomed child never re-ran');
+    // The parent can bring a fresh child back once the data is valid again.
+    batch(() => {
+      row.set({ label: 'b' });
+      shown.set(true);
+    });
+    assert.deepEqual(labels, ['a', 'b']);
+  });
+}
+
+test('a grandchild waits for a stale grandparent too', () => {
+  const gate = signal(true);
+  const data = signal({ v: 1 });
+  const seen = [];
+  effect(() => {
+    if (!gate.get()) return;
+    effect(() => {
+      effect(() => seen.push(data.get().v));
+    });
+  });
+  batch(() => {
+    data.set(null);
+    gate.set(false);
+  });
+  assert.deepEqual(seen, [1]);
+});
+
 await run();
