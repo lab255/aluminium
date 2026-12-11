@@ -458,6 +458,47 @@ fn build_time_reads_see_the_scope_when_built_inside_it() {
     }
 }
 
+#[test]
+fn a_dynamic_colour_tracks_appearance_even_if_it_starts_fixed() {
+    let adaptive = signal(false);
+    let (core, init) = core(App::new().window(Window::new("t", move || {
+        let pick = move || -> Color {
+            if adaptive.get() {
+                Color::adaptive(RED, BLUE)
+            } else {
+                RED.into()
+            }
+        };
+        Column::new()
+            .child(Text::new("text").dynamic_color(pick))
+            .child(Surface::new().background_dynamic(pick))
+            .child(Button::new("go").on_click(move || adaptive.set(true)))
+            .into()
+    })));
+    let text = created(&init, "text");
+    let surface = created_kind(&init, WidgetKind::Surface);
+    let batch = core.handle_event(Event::WindowAppearanceChanged {
+        window: WINDOW,
+        appearance: Appearance::Dark,
+    });
+    assert_eq!(batch, Vec::new(), "a fixed colour ignores the flip");
+    // The switch runs during an event, outside any window: the appearance
+    // must have been captured at mount.
+    let batch = core.handle_event(Event::Clicked {
+        id: created(&init, "go"),
+    });
+    assert_eq!(
+        set_props(&batch, text),
+        [Prop::TextColor(Some(BLUE.into()))]
+    );
+    assert_eq!(set_props(&batch, surface), [Prop::Background(BLUE.into())]);
+    let batch = core.handle_event(Event::WindowAppearanceChanged {
+        window: WINDOW,
+        appearance: Appearance::Light,
+    });
+    assert_eq!(set_props(&batch, text), [Prop::TextColor(Some(RED.into()))]);
+}
+
 // ---------------------------------------------------------------------------
 // Text roles and the platform body font.
 

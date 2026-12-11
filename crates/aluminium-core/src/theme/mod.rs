@@ -290,10 +290,15 @@ pub(crate) fn dynamic_color_prop<C: Into<Color>>(
 ) -> Rc<dyn Fn() -> Prop> {
     let theme = LazyTheme::default();
     Rc::new(move || {
+        // Look the theme up on the first run whatever `f` returns: that run
+        // happens at mount, where the window and scope are known. A later
+        // first lookup (when `f` first returns a token) would run during an
+        // event and capture neither.
+        let theme = theme.get();
         let color = f().into();
         make(match color.as_static() {
             Some(value) => value,
-            None => theme.get().resolve(color),
+            None => theme.resolve(color),
         })
     })
 }
