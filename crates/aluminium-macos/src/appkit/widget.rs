@@ -96,10 +96,9 @@ pub(super) struct WidgetEntry {
     pub(super) family: aluminium_core::FontFamily,
     /// A programmatic `Text` that arrived while an input method was
     /// composing in this text input, secure input or text area. Writing it
-    /// then would destroy the composition, so it waits; when the
-    /// composition ends it is dropped and the core is told the text the
-    /// user actually committed (see `text::end_composition`).
-    pub(super) deferred_text: Option<String>,
+    /// then would destroy the composition, so it waits for the composition
+    /// to end (see `text::end_composition`).
+    pub(super) deferred_text: Option<super::text::DeferredText>,
 }
 
 impl WidgetEntry {

@@ -10,7 +10,9 @@ use objc2_app_kit::{
     NSSecureTextFieldCell, NSTextAlignment, NSTextField, NSTextFieldCell, NSTextInputClient,
     NSTextView,
 };
-use objc2_foundation::{ns_string, NSObjectProtocol, NSPoint, NSRect, NSSize, NSString};
+use objc2_foundation::{
+    ns_string, NSNotFound, NSObjectProtocol, NSPoint, NSRect, NSSize, NSString,
+};
 
 use super::color::ns_color;
 use super::delegate::AluDelegate;
@@ -124,8 +126,14 @@ pub(super) fn apply_prop(entry: &mut WidgetEntry, prop: Prop) {
             // marked text; replacing the string would cancel the
             // composition under the user's fingers. Hold the value until
             // the composition ends.
-            if is_composing(&entry.widget) {
-                entry.deferred_text = Some(text);
+            if let Some(editor) = composing_editor(&entry.widget) {
+                // The text around the composition, recorded at the first
+                // held write, tells a cancelled composition from a commit.
+                let base = match entry.deferred_text.take() {
+                    Some(held) => held.base,
+                    None => unmarked_text(&editor),
+                };
+                entry.deferred_text = Some(DeferredText { text, base });
                 return;
             }
             entry.deferred_text = None;
@@ -187,44 +195,87 @@ pub(super) fn apply_prop(entry: &mut WidgetEntry, prop: Prop) {
     }
 }
 
+/// A programmatic `Text` held while an input method composes.
+pub(super) struct DeferredText {
+    /// The text to write.
+    text: String,
+    /// The widget's text without the marked text, when the write was held.
+    base: String,
+}
+
 /// Whether an input method is composing (holding marked text) in this
 /// text input, secure input or text area.
 pub(super) fn is_composing(widget: &NativeWidget) -> bool {
-    match widget {
-        NativeWidget::TextInput(field) => field_is_composing(field),
-        NativeWidget::SecureInput(field) => field_is_composing(field),
-        NativeWidget::TextArea { text, .. } => text.hasMarkedText(),
-        _ => false,
-    }
+    composing_editor(widget).is_some()
 }
 
-/// A field composes in the window's field editor, which only exists while
-/// the field is being edited.
-fn field_is_composing(field: &NSTextField) -> bool {
+/// The text view holding marked text for this widget, if an input method
+/// is composing in it. A field composes in the window's field editor, which
+/// only exists while the field is being edited.
+fn composing_editor(widget: &NativeWidget) -> Option<Retained<NSTextView>> {
+    let editor = match widget {
+        NativeWidget::TextInput(field) => field_editor(field),
+        NativeWidget::SecureInput(field) => field_editor(field),
+        NativeWidget::TextArea { text, .. } => Some(text.clone()),
+        _ => None,
+    };
+    editor.filter(|editor| editor.hasMarkedText())
+}
+
+fn field_editor(field: &NSTextField) -> Option<Retained<NSTextView>> {
     field
         .currentEditor()
         .and_then(|editor| editor.downcast::<NSTextView>().ok())
-        .is_some_and(|editor| editor.hasMarkedText())
 }
 
-/// Called when a text widget's edit notification arrives with no
-/// composition in progress. Drops any `Text` deferred during the
-/// composition and returns the text the core must be told, if one was
-/// deferred: the core recorded the deferred value as the native text, so it
-/// has to hear what the field really holds now. The user's committed text
-/// wins over a value computed before the commit; the app sees it as an
-/// ordinary edit and can transform it again.
-pub(super) fn end_composition(entry: &mut WidgetEntry) -> Option<String> {
+/// The editor's text with the marked (uncommitted) text taken out.
+fn unmarked_text(editor: &NSTextView) -> String {
+    let marked = editor.markedRange();
+    let string = editor.string();
+    if marked.location == NSNotFound as usize || marked.length == 0 {
+        return string.to_string();
+    }
+    string
+        .stringByReplacingCharactersInRange_withString(marked, ns_string!(""))
+        .to_string()
+}
+
+/// How a composition with a held `Text` ended (see [`end_composition`]).
+pub(super) enum CompositionEnd {
+    /// The user committed text: it wins over the held write, which is
+    /// dropped. The core recorded the held value as the native text, so it
+    /// must be told what the widget really holds now; the app sees an
+    /// ordinary edit and can transform it again.
+    Committed(String),
+    /// The composition was cancelled, leaving the text as it was before:
+    /// the held write has been applied, and the widget and the core agree.
+    Cancelled,
+}
+
+/// Called when a text widget's edit notification arrives. Once no
+/// composition is in progress, settles a `Text` held during it, if any.
+pub(super) fn end_composition(entry: &mut WidgetEntry) -> Option<CompositionEnd> {
     if is_composing(&entry.widget) {
         return None;
     }
-    entry.deferred_text.take()?;
-    match &entry.widget {
-        NativeWidget::TextInput(field) => Some(field.stringValue().to_string()),
-        NativeWidget::SecureInput(field) => Some(field.stringValue().to_string()),
-        NativeWidget::TextArea { text, .. } => Some(text.string().to_string()),
-        _ => None,
+    let held = entry.deferred_text.take()?;
+    let current = match &entry.widget {
+        NativeWidget::TextInput(field) => field.stringValue().to_string(),
+        NativeWidget::SecureInput(field) => field.stringValue().to_string(),
+        NativeWidget::TextArea { text, .. } => text.string().to_string(),
+        _ => return None,
+    };
+    if current != held.base {
+        return Some(CompositionEnd::Committed(current));
     }
+    let text = NSString::from_str(&held.text);
+    match &entry.widget {
+        NativeWidget::TextInput(field) => field.setStringValue(&text),
+        NativeWidget::SecureInput(field) => field.setStringValue(&text),
+        NativeWidget::TextArea { text: view, .. } => view.setString(&text),
+        _ => {}
+    }
+    Some(CompositionEnd::Cancelled)
 }
 
 define_class!(

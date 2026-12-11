@@ -22,6 +22,10 @@ pub const TESTS: &[(&str, fn())] = &[
         programmatic_text_waits_for_the_composition_to_end,
     ),
     (
+        "text::a_cancelled_composition_applies_the_held_text",
+        a_cancelled_composition_applies_the_held_text,
+    ),
+    (
         "text::a_transforming_field_transforms_the_committed_text",
         a_transforming_field_transforms_the_committed_text,
     ),
@@ -139,6 +143,74 @@ fn programmatic_text_waits_for_the_composition_to_end() {
         "the user's text wins"
     );
     find_text(&driver, "Value: 日本");
+}
+
+/// Cancel the composition the way an input method does when the user
+/// presses Escape: the marked text is removed and nothing is committed.
+fn cancel(driver: &mut MacosTestDriver, editor: &NSTextView) {
+    let empty = NSString::from_str("");
+    // SAFETY: as in `compose`.
+    unsafe {
+        let _: () = msg_send![
+            editor,
+            setMarkedText: &*empty,
+            selectedRange: NSRange::new(0, 0),
+            replacementRange: NSRange::new(isize::MAX as usize, 0)
+        ];
+        let _: () = msg_send![editor, unmarkText];
+    }
+    driver.pump(SETTLE);
+    assert!(!has_marked_text(editor), "the composition ended");
+}
+
+/// The model changes while the user composes (here, a hover handler
+/// stands in for data arriving from a server), so the write is held. The
+/// user then cancels the composition: nothing they typed survives, so the
+/// held write is applied rather than lost, and field and model agree.
+fn a_cancelled_composition_applies_the_held_text() {
+    let mut driver = driver(
+        App::new().window(
+            Window::new("IME", || {
+                let value = signal(String::new());
+                Column::new()
+                    .padding(16.0)
+                    .gap(8.0)
+                    .child(TextInput::new().bind(value))
+                    .child(Text::dynamic(move || format!("Value: {}", value.get())))
+                    .child(
+                        Surface::new()
+                            .on_hover(move |hovered| {
+                                if hovered {
+                                    value.set("from server".into());
+                                }
+                            })
+                            .child(Text::new("Server")),
+                    )
+                    .into()
+            })
+            .size(320.0, 160.0),
+        ),
+    );
+    let input = only(&driver, WidgetKind::TextInput);
+    let surface = only(&driver, WidgetKind::Surface);
+    let editor = compose(&mut driver, input, "ni");
+
+    driver.perform(surface, NativeAction::Hover(true));
+    driver.pump(SETTLE);
+    find_text(&driver, "Value: from server");
+    assert_eq!(editor.string().to_string(), "ni", "the write was held");
+
+    cancel(&mut driver, &editor);
+    let window = make_key(&mut driver, WindowId(1));
+    window.makeFirstResponder(None);
+    driver.pump(SETTLE);
+    let snapshot = driver.snapshot(input).expect("snapshot");
+    assert_eq!(
+        snapshot.text.as_deref(),
+        Some("from server"),
+        "the held write was applied"
+    );
+    find_text(&driver, "Value: from server");
 }
 
 /// A controlled field that transforms its value (here, upper-cases it)

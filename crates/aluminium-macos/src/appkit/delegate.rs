@@ -17,6 +17,7 @@ use objc2_app_kit::{
 use objc2_foundation::{NSNotification, NSObject, NSObjectProtocol};
 
 use super::app::Shared;
+use super::text::CompositionEnd;
 use super::widget::{NativeWidget, WidgetEntry};
 
 pub(super) struct DelegateIvars {
@@ -287,13 +288,17 @@ define_class!(
                 let Some(&id) = st.widget_by_ptr.get(&ptr) else {
                     return;
                 };
-                // Ending the edit commits any composition. A `Text` that
-                // waited for it is dropped and the core told what the field
-                // holds.
-                if let Some(text) = st.widgets.get_mut(&id).and_then(super::text::end_composition) {
-                    drop(st);
-                    shared.dispatch(Event::TextChanged { id, text });
-                    return;
+                // Ending the edit ends any composition. If a `Text` waited
+                // for it, a commit drops it and the core is told what the
+                // field holds; a cancel has applied it.
+                match st.widgets.get_mut(&id).and_then(super::text::end_composition) {
+                    Some(CompositionEnd::Committed(text)) => {
+                        drop(st);
+                        shared.dispatch(Event::TextChanged { id, text });
+                        return;
+                    }
+                    Some(CompositionEnd::Cancelled) => return,
+                    None => {}
                 }
                 let Some(WidgetEntry {
                     widget:
@@ -368,8 +373,8 @@ define_class!(
             shared.dispatch(event);
         }
 
-        // Ending a text area's edit commits any composition; resynchronize
-        // the core if a `Text` waited for it.
+        // Ending a text area's edit ends any composition; settle a `Text`
+        // that waited for it (see `text::end_composition`).
         // SAFETY: the signature matches the protocol method.
         #[unsafe(method(textDidEndEditing:))]
         fn text_did_end_editing(&self, notification: &NSNotification) {
@@ -388,10 +393,10 @@ define_class!(
                 let Some(&id) = st.widget_by_ptr.get(&ptr) else {
                     return;
                 };
-                st.widgets
-                    .get_mut(&id)
-                    .and_then(super::text::end_composition)
-                    .map(|text| Event::TextChanged { id, text })
+                match st.widgets.get_mut(&id).and_then(super::text::end_composition) {
+                    Some(CompositionEnd::Committed(text)) => Some(Event::TextChanged { id, text }),
+                    Some(CompositionEnd::Cancelled) | None => None,
+                }
             };
             if let Some(event) = resync {
                 shared.dispatch(event);
