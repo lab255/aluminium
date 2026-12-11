@@ -14,6 +14,7 @@
 mod macos {
     mod common;
     mod conformance;
+    mod lifecycle;
     mod measure;
     mod menu;
     mod text;
@@ -30,6 +31,8 @@ mod macos {
         tests.extend_from_slice(measure::TESTS);
         tests.extend_from_slice(text::TESTS);
         tests.extend_from_slice(timer::TESTS);
+        // Last: it runs the real event loop to completion.
+        tests.extend_from_slice(lifecycle::TESTS);
         tests
     }
 

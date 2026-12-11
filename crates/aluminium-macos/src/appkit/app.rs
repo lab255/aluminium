@@ -30,6 +30,12 @@ use crate::measure::MacTextMeasurer;
 /// Owns nothing until [`Backend::run`] is called; `run` takes over the main
 /// thread, builds the UI through the core's mutation protocol, and drives
 /// `NSApplication`'s event loop until the core emits [`Mutation::Quit`].
+///
+/// Quitting from the app (Cmd+Q, or closing the last window) returns from
+/// `run`. When the system terminates the app instead (logout, restart, the
+/// Dock's Quit), the core still closes every window and quits first, but
+/// then AppKit ends the process, as it does for every Mac app, and `run`
+/// does not return. Do shutdown work in close handlers, not after `run`.
 pub struct MacosBackend {
     _private: (),
 }

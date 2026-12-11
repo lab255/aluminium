@@ -454,16 +454,16 @@ define_class!(
 
     // SAFETY: `NSApplicationDelegate` has no safety requirements.
     unsafe impl NSApplicationDelegate for AluDelegate {
-        // Dock "Quit", logout, and quit Apple events arrive as
+        // Dock "Quit", logout, restart, and quit Apple events arrive as
         // `terminate:` rather than the menu item's `aluQuit:`. Route them
-        // through the core exactly like Cmd-Q. AppKit is never allowed to
-        // proceed with its own termination while the controller is alive —
-        // `TerminateNow` would `exit()` the process inside this callback
-        // and `Backend::run` would never return (contract step 5). When
-        // the core answers with `Quit`, applying that batch already
-        // stopped the event loop, so we cancel AppKit's termination and
-        // let `-[NSApplication run]` unwind normally; the process then
-        // exits through `main` moments later, so quit gestures still work.
+        // through the core exactly like Cmd-Q: it closes every window and,
+        // with the last one gone, quits. Then answer `TerminateNow`, and
+        // AppKit finishes terminating the process. Answering
+        // `TerminateCancel` would tell logout and restart that the app
+        // refused to quit, cancelling them. The cost is that `Backend::run`
+        // does not return in this case: AppKit exits the process, as for
+        // every Mac app. Only a window the core kept open is a real
+        // refusal, and only that answers `TerminateCancel`.
         // SAFETY: the signature matches the protocol method.
         #[unsafe(method(applicationShouldTerminate:))]
         fn application_should_terminate(
@@ -475,12 +475,19 @@ define_class!(
                 // nothing is left to shut down in order.
                 return NSApplicationTerminateReply::TerminateNow;
             };
-            let mut ids: Vec<WindowId> = shared.state.borrow().windows.keys().copied().collect();
-            ids.sort();
-            for window in ids {
-                shared.dispatch(Event::WindowCloseRequested { window });
+            if !shared.state.borrow().quit {
+                let mut ids: Vec<WindowId> =
+                    shared.state.borrow().windows.keys().copied().collect();
+                ids.sort();
+                for window in ids {
+                    shared.dispatch(Event::WindowCloseRequested { window });
+                }
             }
-            NSApplicationTerminateReply::TerminateCancel
+            if shared.state.borrow().quit {
+                NSApplicationTerminateReply::TerminateNow
+            } else {
+                NSApplicationTerminateReply::TerminateCancel
+            }
         }
     }
 );
