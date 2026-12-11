@@ -28,8 +28,11 @@ fn check_snapshot(name: &str, actual: &str) {
         std::fs::write(&path, actual).expect("write snapshot");
         return;
     }
-    let expected =
-        std::fs::read_to_string(&path).unwrap_or_else(|e| panic!("read {}: {e}", path.display()));
+    let expected = std::fs::read_to_string(&path)
+        .unwrap_or_else(|e| panic!("read {}: {e}", path.display()))
+        // A Windows checkout with `core.autocrlf` turns the snapshot's
+        // newlines into CRLF; the tree itself always uses LF.
+        .replace("\r\n", "\n");
     assert_eq!(
         actual, expected,
         "accessibility tree differs from {name}; rerun with ALUMINIUM_BLESS=1 to update it"
