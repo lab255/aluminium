@@ -1,0 +1,83 @@
+//! Native AppKit tests.
+//!
+//! AppKit objects may only be used on the process main thread, and libtest
+//! runs tests on worker threads, so this target sets `harness = false` and
+//! runs its tests one after another from `main`. Each test builds a real
+//! window through [`aluminium_macos::MacosTestDriver`] and reads native state
+//! back from AppKit.
+//!
+//! `cargo test -p aluminium-macos --test native [FILTER...]` runs the tests
+//! whose names contain any filter; `--list` lists them. On other platforms
+//! the target is empty.
+
+#[cfg(target_os = "macos")]
+mod macos {
+    mod common;
+    mod conformance;
+
+    use std::panic::{catch_unwind, AssertUnwindSafe};
+
+    type Test = (&'static str, fn());
+
+    fn tests() -> Vec<Test> {
+        let mut tests = Vec::new();
+        tests.extend_from_slice(conformance::TESTS);
+        tests
+    }
+
+    pub fn run() -> i32 {
+        // The smoke hook would close the windows under the tests' feet; the
+        // tests that want it set it themselves.
+        std::env::remove_var("ALUMINIUM_SMOKE_MS");
+
+        let args: Vec<String> = std::env::args().skip(1).collect();
+        let tests = tests();
+        if args.iter().any(|a| a == "--list") {
+            for (name, _) in &tests {
+                println!("{name}: test");
+            }
+            return 0;
+        }
+        let filters: Vec<&str> = args
+            .iter()
+            .filter(|a| !a.starts_with('-'))
+            .map(String::as_str)
+            .collect();
+        let selected: Vec<&Test> = tests
+            .iter()
+            .filter(|(name, _)| filters.is_empty() || filters.iter().any(|f| name.contains(f)))
+            .collect();
+
+        println!("\nrunning {} native tests", selected.len());
+        let mut failed = Vec::new();
+        for (name, test) in &selected {
+            match catch_unwind(AssertUnwindSafe(test)) {
+                Ok(()) => println!("test {name} ... ok"),
+                Err(_) => {
+                    println!("test {name} ... FAILED");
+                    failed.push(*name);
+                }
+            }
+        }
+        let passed = selected.len() - failed.len();
+        if failed.is_empty() {
+            println!("\ntest result: ok. {passed} passed; 0 failed\n");
+            0
+        } else {
+            println!("\nfailures:");
+            for name in &failed {
+                println!("    {name}");
+            }
+            println!(
+                "\ntest result: FAILED. {passed} passed; {} failed\n",
+                failed.len()
+            );
+            1
+        }
+    }
+}
+
+fn main() {
+    #[cfg(target_os = "macos")]
+    std::process::exit(macos::run());
+}

@@ -1,0 +1,124 @@
+//! Helpers shared by the native tests.
+
+use std::time::Duration;
+
+use aluminium_core::headless::{FakeWidget, HeadlessUi};
+use aluminium_core::inspect::{BackendTestDriver, WidgetSnapshot};
+use aluminium_core::{App, WidgetId, WidgetKind};
+use aluminium_macos::MacosTestDriver;
+
+/// How long a test lets the loop settle after an action.
+pub const SETTLE: Duration = Duration::from_millis(200);
+
+/// Build a driver for `app` with the AppKit measurer and settle the loop.
+pub fn driver(app: App) -> MacosTestDriver {
+    let mut driver = MacosTestDriver::new(app).expect("driver");
+    driver.pump(SETTLE);
+    driver
+}
+
+/// The widget whose native snapshot has this text.
+pub fn find_text(driver: &MacosTestDriver, text: &str) -> WidgetId {
+    driver
+        .widget_ids()
+        .into_iter()
+        .find(|&id| driver.snapshot(id).and_then(|s| s.text).as_deref() == Some(text))
+        .unwrap_or_else(|| panic!("no native widget with text {text:?}"))
+}
+
+/// The only native widget of `kind`.
+pub fn only(driver: &MacosTestDriver, kind: WidgetKind) -> WidgetId {
+    let ids: Vec<WidgetId> = driver
+        .widget_ids()
+        .into_iter()
+        .filter(|&id| driver.snapshot(id).is_some_and(|s| s.kind == kind))
+        .collect();
+    assert_eq!(ids.len(), 1, "expected exactly one native {kind:?}");
+    ids[0]
+}
+
+/// The headless counterpart of a native snapshot: the same fields, read
+/// from the headless backend's fake widget with the meaning the AppKit
+/// driver gives them per kind.
+pub fn headless_snapshot(widget: &FakeWidget) -> WidgetSnapshot {
+    let mut snapshot = WidgetSnapshot::new(widget.kind, widget.frame);
+    snapshot.enabled = widget.enabled;
+    match widget.kind {
+        WidgetKind::Label
+        | WidgetKind::Button
+        | WidgetKind::TextInput
+        | WidgetKind::SecureInput
+        | WidgetKind::TextArea => snapshot.text = Some(widget.text.clone()),
+        WidgetKind::Checkbox => {
+            snapshot.text = Some(widget.text.clone());
+            snapshot.checked = Some(widget.checked);
+        }
+        WidgetKind::Switch => snapshot.checked = Some(widget.checked),
+        WidgetKind::Slider | WidgetKind::ProgressBar | WidgetKind::NumberInput => {
+            snapshot.value = Some(widget.value)
+        }
+        WidgetKind::Select | WidgetKind::RadioGroup => snapshot.selected = Some(widget.selected),
+        _ => {}
+    }
+    snapshot
+}
+
+/// Assert that every widget's native snapshot matches the headless one:
+/// frames within 0.5pt, and text, checked, value, selection and enabled
+/// state equal. `step` names the scripted step for failure messages.
+///
+/// A `Switch` is the one exception to frame equality: AppKit keeps an
+/// `NSSwitch` at its natural size, centred in the core's frame (see the
+/// contract's widget table), so its native frame must lie centred within
+/// the headless frame instead.
+pub fn assert_matches_headless(driver: &MacosTestDriver, headless: &HeadlessUi, step: &str) {
+    let mut native_ids = driver.widget_ids();
+    let mut headless_ids: Vec<WidgetId> = headless.widgets.keys().copied().collect();
+    native_ids.sort();
+    headless_ids.sort();
+    assert_eq!(native_ids, headless_ids, "{step}: widget ids differ");
+    for id in native_ids {
+        let native = driver.snapshot(id).expect("native snapshot");
+        let expected = headless_snapshot(headless.widget(id));
+        assert_eq!(native.kind, expected.kind, "{step}: kind of {id}");
+        let (n, e) = (native.frame, expected.frame);
+        if native.kind == WidgetKind::Switch {
+            let centre = |x: f32, w: f32| x + w / 2.0;
+            assert!(
+                (centre(n.x, n.width) - centre(e.x, e.width)).abs() <= 0.5
+                    && (centre(n.y, n.height) - centre(e.y, e.height)).abs() <= 0.5,
+                "{step}: switch {id} native frame {n:?} not centred in {e:?}"
+            );
+        } else {
+            let close = |a: f32, b: f32| (a - b).abs() <= 0.5;
+            assert!(
+                close(n.x, e.x)
+                    && close(n.y, e.y)
+                    && close(n.width, e.width)
+                    && close(n.height, e.height),
+                "{step}: frame of {:?} {id}: native {n:?}, headless {e:?}",
+                native.kind
+            );
+        }
+        assert_eq!(
+            native.text, expected.text,
+            "{step}: text of {:?} {id}",
+            native.kind
+        );
+        assert_eq!(native.checked, expected.checked, "{step}: checked of {id}");
+        assert_eq!(
+            native.value, expected.value,
+            "{step}: value of {:?} {id}",
+            native.kind
+        );
+        assert_eq!(
+            native.selected, expected.selected,
+            "{step}: selection of {id}"
+        );
+        assert_eq!(
+            native.enabled, expected.enabled,
+            "{step}: enabled of {:?} {id}",
+            native.kind
+        );
+    }
+}

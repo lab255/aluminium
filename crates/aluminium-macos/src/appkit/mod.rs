@@ -35,6 +35,7 @@ mod color;
 mod container;
 mod delegate;
 mod dialog;
+mod driver;
 mod image;
 mod menu;
 mod range;
@@ -44,6 +45,7 @@ mod widget;
 mod window;
 
 pub use app::MacosBackend;
+pub use driver::MacosTestDriver;
 
 /// Stand-in for an unbounded extent. Large enough for any real document,
 /// small enough to stay numerically safe as a `CGFloat`.

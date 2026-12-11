@@ -5,7 +5,8 @@ use std::collections::HashMap;
 use std::rc::Rc;
 
 use aluminium_core::protocol::{
-    Event, FileDialogKind, FileDialogOptions, Mutation, WidgetId, WindowId,
+    Capabilities, Event, FileDialogKind, FileDialogOptions, Mutation, TextMeasurer, WidgetId,
+    WindowId,
 };
 use aluminium_core::{AluError, Backend, UiCore};
 
@@ -54,44 +55,7 @@ impl Backend for MacosBackend {
             ));
         };
 
-        let app = NSApplication::sharedApplication(mtm);
-        app.setActivationPolicy(NSApplicationActivationPolicy::Regular);
-
-        core.set_measurer(MacTextMeasurer::new());
-
-        let shared = Rc::new(Shared {
-            core,
-            state: RefCell::new(State {
-                mtm,
-                delegate: None,
-                windows: HashMap::new(),
-                window_by_ptr: HashMap::new(),
-                widgets: HashMap::new(),
-                widget_by_ptr: HashMap::new(),
-                pending_show: Vec::new(),
-                applying: false,
-                quit: false,
-                stopped: false,
-                timers: HashMap::new(),
-                timer_by_ptr: HashMap::new(),
-                appearances: HashMap::new(),
-                pending_appearances: HashMap::new(),
-                pending_file_dialogs: Vec::new(),
-            }),
-        });
-        let delegate = AluDelegate::new(mtm, Rc::downgrade(&shared));
-        shared.state.borrow_mut().delegate = Some(delegate.clone());
-        // Route `terminate:` (Dock Quit, logout, quit Apple events) through
-        // `applicationShouldTerminate:` so the core stays in charge. The
-        // application delegate property is weak; `State.delegate` owns it.
-        app.setDelegate(Some(ProtocolObject::from_ref(&*delegate)));
-
-        install_main_menu(mtm, &app, &delegate);
-
-        let batch = shared.core.init();
-        shared.apply(batch);
-
-        shared.report_all_appearances();
+        let shared = Shared::launch(mtm, core, MacTextMeasurer::new());
 
         if shared.state.borrow().quit {
             return Ok(());
@@ -99,10 +63,28 @@ impl Backend for MacosBackend {
 
         // Required when launching unbundled (e.g. `cargo run`) so the window
         // comes to the front.
+        let app = NSApplication::sharedApplication(mtm);
         app.activate();
         app.run();
         Ok(())
     }
+}
+
+/// What this backend supports beyond the base protocol.
+pub(super) fn capabilities() -> Capabilities {
+    let mut capabilities = Capabilities::default();
+    capabilities.window_appearance_reports = true;
+    capabilities.window_appearance_override = true;
+    capabilities.window_chrome = true;
+    capabilities.materials = true;
+    capabilities.surface_corner_radius = true;
+    capabilities.surface_alpha = true;
+    capabilities.surface_pointer = true;
+    capabilities.file_dialogs = true;
+    capabilities.symbol_images = true;
+    capabilities.image_tint = true;
+    capabilities.timers = true;
+    capabilities
 }
 
 /// Mutable backend state behind the [`Shared`] controller.
@@ -132,6 +114,9 @@ pub(super) struct State {
     pub(super) appearances: HashMap<WindowId, aluminium_core::Appearance>,
     pub(super) pending_appearances: HashMap<WindowId, aluminium_core::Appearance>,
     pub(super) pending_file_dialogs: Vec<(u64, WindowId, FileDialogKind, FileDialogOptions)>,
+    /// Events delivered to the core so far. The test driver watches it to
+    /// tell an idle loop from a busy one.
+    pub(super) dispatches: u64,
 }
 
 /// The controller: the core plus all native handles, everything on the main
@@ -144,6 +129,58 @@ pub(super) struct Shared {
 }
 
 impl Shared {
+    /// Set up `NSApplication`, the controller, its delegate and the main
+    /// menu, then build the UI: apply the core's initial batch, show the
+    /// windows and report their appearance. Shared by [`Backend::run`] and
+    /// the test driver; the caller runs the event loop.
+    pub(super) fn launch(
+        mtm: MainThreadMarker,
+        core: UiCore,
+        measurer: impl TextMeasurer + 'static,
+    ) -> Rc<Self> {
+        let app = NSApplication::sharedApplication(mtm);
+        app.setActivationPolicy(NSApplicationActivationPolicy::Regular);
+
+        core.set_measurer(measurer);
+        core.set_capabilities(capabilities());
+
+        let shared = Rc::new(Shared {
+            core,
+            state: RefCell::new(State {
+                mtm,
+                delegate: None,
+                windows: HashMap::new(),
+                window_by_ptr: HashMap::new(),
+                widgets: HashMap::new(),
+                widget_by_ptr: HashMap::new(),
+                pending_show: Vec::new(),
+                applying: false,
+                quit: false,
+                stopped: false,
+                timers: HashMap::new(),
+                timer_by_ptr: HashMap::new(),
+                appearances: HashMap::new(),
+                pending_appearances: HashMap::new(),
+                pending_file_dialogs: Vec::new(),
+                dispatches: 0,
+            }),
+        });
+        let delegate = AluDelegate::new(mtm, Rc::downgrade(&shared));
+        shared.state.borrow_mut().delegate = Some(delegate.clone());
+        // Route `terminate:` (Dock Quit, logout, quit Apple events) through
+        // `applicationShouldTerminate:` so the core stays in charge. The
+        // application delegate property is weak; `State.delegate` owns it.
+        app.setDelegate(Some(ProtocolObject::from_ref(&*delegate)));
+
+        install_main_menu(mtm, &app, &delegate);
+
+        let batch = shared.core.init();
+        shared.apply(batch);
+
+        shared.report_all_appearances();
+        shared
+    }
+
     /// Translate one user interaction into a core event and apply the
     /// resulting batch. Never re-entered: AppKit delivers callbacks one at a
     /// time on the main thread, and `applying` filters programmatic echoes.
@@ -151,6 +188,7 @@ impl Shared {
         if self.state.borrow().applying {
             return;
         }
+        self.state.borrow_mut().dispatches += 1;
         let batch = self.core.handle_event(event);
         self.apply(batch);
     }

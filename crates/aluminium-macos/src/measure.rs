@@ -70,7 +70,7 @@ const RESULT_CACHE_CAP: usize = 4096;
 /// attributes:context:`. Fonts and measurement results are cached so
 /// measurement during layout stays allocation-light and repeat measures are
 /// hash lookups.
-pub(crate) struct MacTextMeasurer {
+pub struct MacTextMeasurer {
     fonts: RefCell<HashMap<FontKey, Retained<NSFont>>>,
     results: RefCell<HashMap<MeasureKey, Size>>,
     /// Empty text measures as (0, line-height); memoized per font so the
@@ -79,7 +79,8 @@ pub(crate) struct MacTextMeasurer {
 }
 
 impl MacTextMeasurer {
-    pub(crate) fn new() -> Self {
+    /// A measurer with empty caches.
+    pub fn new() -> Self {
         Self {
             fonts: RefCell::new(HashMap::new()),
             results: RefCell::new(HashMap::new()),
@@ -102,6 +103,12 @@ impl MacTextMeasurer {
         let key: &NSString = unsafe { NSFontAttributeName };
         let font_obj: &AnyObject = &font;
         NSDictionary::from_slices(&[key], &[font_obj])
+    }
+}
+
+impl Default for MacTextMeasurer {
+    fn default() -> Self {
+        Self::new()
     }
 }
 

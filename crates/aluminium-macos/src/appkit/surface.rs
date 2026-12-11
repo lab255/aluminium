@@ -336,7 +336,20 @@ impl SurfaceView {
         }
     }
 
-    fn dispatch_hover(&self, hovered: bool) {
+    /// Activate a clickable surface: deliver `Clicked`, as a completed
+    /// mouse click inside the bounds does.
+    pub(super) fn perform_press(&self) {
+        if !self.ivars().clickable.get() {
+            return;
+        }
+        if let Some(shared) = self.ivars().shared.upgrade() {
+            shared.dispatch(Event::Clicked {
+                id: self.ivars().id,
+            });
+        }
+    }
+
+    pub(super) fn dispatch_hover(&self, hovered: bool) {
         if self.ivars().hoverable.get() {
             if let Some(shared) = self.ivars().shared.upgrade() {
                 shared.dispatch(Event::HoverChanged {
