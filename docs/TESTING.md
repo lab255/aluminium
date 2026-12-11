@@ -160,6 +160,18 @@ shrinks the case to a minimal counterexample.
 
 1,000 cases take about 4 seconds in a debug build.
 
+**Checking that the oracle catches a real bug.** Inject the design
+review's example bug into `remove_subtree`
+(`crates/aluminium-core/src/runtime/mount.rs`): push the node's
+`Mutation::Destroy` *before* the loop that removes its children. Then run
+`cargo test -p aluminium-testkit --test oracle`. The oracle fails in under a
+second and shrinks the failure to the minimal case: a root `Scroll(Label)`
+replaced by a `Label`, rejected with "Destroy #2 while children
+[WidgetId(3)] still exist". Revert the injection afterwards.
+`tests/runner.rs` (`a_parent_destroyed_before_its_children_is_caught`)
+keeps the detection path under test in CI, by applying the same bug to a
+real core batch.
+
 Siblings are compared in geometric order, not creation order. Native
 sibling order does not follow document order yet (design review H7).
 Tighten this once `Create` carries an insert position.
@@ -207,7 +219,7 @@ it.
 | `native smoke (os)` | macOS, Ubuntu (Xvfb), Windows | macOS only | every Rust example on the native backend, quit by `ALUMINIUM_SMOKE_MS`, reusing the binaries `check` built |
 | `msrv` | Ubuntu | yes | `cargo check` at the `rust-version` in `Cargo.toml`, for the workspace and for the Win32 and AppKit backends on their targets |
 | `cargo deny (…)` | Ubuntu | licenses, bans, sources: yes; advisories: no | `deny.toml` |
-| `typescript typecheck` | Ubuntu | yes, once wired | runs `npm run typecheck` when a `package.json` with that script exists at the root or in `packages/aluminium-ts`; a no-op before that |
+| `typescript (…)` | Ubuntu | yes | `npm ci`, `npm run typecheck` and `npm test` in `packages/aluminium-ts`, then the reactive tests under Bun; every step is skipped while `packages/aluminium-ts/package.json` does not exist |
 | `ci-ok` | Ubuntu | — | passes only if every blocking job passed; the single check to require in branch protection |
 
 Non-blocking steps and jobs, and what unblocks each:
@@ -228,7 +240,10 @@ request that does not change dependencies restores main's cache and writes
 nothing, so many parallel PRs do not evict each other's caches. Pull
 request runs cancel superseded runs of the same branch.
 
-**Wiring the TypeScript type-check (WS-8).** Add a `typecheck` script to
-`package.json` at the repository root or in `packages/aluminium-ts`. The
-`typescript typecheck` job finds and runs it with no workflow change. To
-point the job at another directory, set `TYPECHECK_DIR` in the job's `env`.
+**TypeScript (WS-8).** The `typescript` job runs the commands WS-8 Phase A
+specified: `npm ci --prefix packages/aluminium-ts`,
+`npm run typecheck --prefix packages/aluminium-ts`,
+`npm test --prefix packages/aluminium-ts`, and
+`bun packages/aluminium-ts/test/reactive.test.mjs`. Each step is guarded on
+`packages/aluminium-ts/package.json` existing, so the job is a no-op before
+WS-8 Phase A merges.

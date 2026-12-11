@@ -197,3 +197,53 @@ fn frame(id: u64) -> Mutation {
         frame: Rect::new(0.0, 0.0, 10.0, 10.0),
     }
 }
+
+// ---- the injected-bug check, at the stream level ---------------------------
+
+/// The design review's acceptance bug, "a parent `Destroy` before its
+/// children", injected into a real core batch: tearing down a `Scroll`
+/// that holds a label. The unmodified batch applies cleanly; with the
+/// destroys reordered parent-first, the contract check rejects it. (The same
+/// bug injected into the core's `remove_subtree` makes the reconciler
+/// oracle fail with this minimal case; see docs/TESTING.md.)
+#[test]
+fn a_parent_destroyed_before_its_children_is_caught() {
+    use aluminium_core::{Event, HeuristicMeasurer, UiCore};
+    let app = || {
+        App::new().window(Window::new("w", || {
+            let scrolled = signal(true);
+            Column::new()
+                .child(Button::new("swap").on_click(move || scrolled.set(false)))
+                .child(Dyn::new(move || {
+                    if scrolled.get() {
+                        Scroll::new(Text::new("inside")).into()
+                    } else {
+                        Text::new("inside").into()
+                    }
+                }))
+                .into()
+        }))
+    };
+    let teardown = |reorder: bool| {
+        let core = UiCore::new(app());
+        core.set_measurer(HeuristicMeasurer);
+        let mut mirror = Mirror::default();
+        mirror.apply(&core.init());
+        let mut batch = core.handle_event(Event::Clicked { id: WidgetId(1) });
+        let destroys: Vec<usize> = batch
+            .iter()
+            .enumerate()
+            .filter(|(_, m)| matches!(m, Mutation::Destroy { .. }))
+            .map(|(i, _)| i)
+            .collect();
+        assert_eq!(destroys.len(), 2, "label then scroll: {batch:?}");
+        if reorder {
+            batch.swap(destroys[0], destroys[1]);
+        }
+        mirror.apply(&batch);
+    };
+    teardown(false);
+    let caught = std::panic::catch_unwind(|| teardown(true)).unwrap_err();
+    let message = caught.downcast_ref::<String>().cloned().unwrap_or_default();
+    assert!(message.contains("while children"), "{message}");
+}
