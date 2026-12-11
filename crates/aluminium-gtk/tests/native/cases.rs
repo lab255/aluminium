@@ -85,6 +85,10 @@ pub const ALL: &[Case] = &[
     ),
     ("number_input_contract", number_input_contract),
     (
+        "number_inputs_commit_and_step_like_the_reference_backend",
+        number_inputs_commit_and_step_like_the_reference_backend,
+    ),
+    (
         "number_input_displays_exactly_what_it_commits",
         number_input_displays_exactly_what_it_commits,
     ),
@@ -645,7 +649,7 @@ fn script() -> Vec<Step> {
         step(WidgetKind::RadioGroup, NativeAction::Select(0)),
         step(WidgetKind::Switch, NativeAction::Toggle),
         step(WidgetKind::NumberInput, NativeAction::Step(true)),
-        step(WidgetKind::NumberInput, NativeAction::SetValue(7.5)),
+        step(WidgetKind::NumberInput, NativeAction::SetValue(7.25)),
         step(WidgetKind::NumberInput, NativeAction::SetValue(42.0)),
         step(WidgetKind::TextArea, NativeAction::SetText("a note".into())),
     ]
@@ -869,14 +873,14 @@ fn spin_button(driver: &GtkTestDriver, id: WidgetId) -> gtk4::SpinButton {
         .expect("GtkSpinButton")
 }
 
-/// A number input shows its value to the step's precision, commits exactly
-/// what it shows, and a commit with no edit changes nothing.
+/// A number input commits a typed value exactly (never moved onto the
+/// step grid), shows exactly the value it holds, and a commit with no edit
+/// changes nothing.
 fn number_input_displays_exactly_what_it_commits() {
     let mut driver = boot(apps::precise_numbers());
     let inputs = all_of(&driver, WidgetKind::NumberInput);
     let (fine, coarse) = (inputs[0], inputs[1]);
     let spin = spin_button(&driver, fine);
-    assert_eq!(spin.digits(), 7, "digits follow the 1e-7 step");
 
     // Typed and committed (Enter or focus-out).
     driver.clear_events();
@@ -897,9 +901,9 @@ fn number_input_displays_exactly_what_it_commits() {
     spin.update();
     driver.pump(SETTLE);
     assert_eq!(driver.events(), vec![], "a re-commit is not a change");
-    assert_eq!(spin.value(), 0.1234567);
+    assert_eq!(driver.snapshot(fine).and_then(|s| s.value), Some(0.1234567));
 
-    // More decimals than the step: it commits what it then shows.
+    // More decimals than the step: kept exactly, and shown.
     spin.set_text("0.123456789");
     spin.update();
     driver.pump(SETTLE);
@@ -907,12 +911,12 @@ fn number_input_displays_exactly_what_it_commits() {
         driver.events(),
         vec![Event::ValueChanged {
             id: fine,
-            value: 0.1234568
+            value: 0.123456789
         }]
     );
-    assert_eq!(spin.text(), "0.1234568");
+    assert_eq!(spin.text(), "0.123456789");
 
-    // The driver types to the same precision.
+    // The driver types the same way.
     driver.clear_events();
     driver.perform(fine, NativeAction::SetValue(0.7654321));
     driver.pump(SETTLE);
@@ -925,15 +929,99 @@ fn number_input_displays_exactly_what_it_commits() {
     );
     assert_eq!(spin.text(), "0.7654321");
 
-    // A value the app set with more decimals than the step shows keeps
-    // them through a commit with no edit.
+    // A value the app set with more decimals than the step is shown in
+    // full and survives a commit with no edit.
     let coarse_spin = spin_button(&driver, coarse);
-    assert_eq!(coarse_spin.text(), "0.12");
+    assert_eq!(coarse_spin.text(), "0.123456789");
     driver.clear_events();
     coarse_spin.update();
     driver.pump(SETTLE);
     assert_eq!(driver.events(), vec![]);
-    assert_eq!(coarse_spin.value(), 0.123456789);
+    assert_eq!(
+        driver.snapshot(coarse).and_then(|s| s.value),
+        Some(0.123456789)
+    );
+}
+
+fn number_values(driver: &GtkTestDriver, id: WidgetId) -> Vec<f64> {
+    driver
+        .events()
+        .into_iter()
+        .filter_map(|e| match e {
+            Event::ValueChanged { id: changed, value } if changed == id => Some(value),
+            _ => None,
+        })
+        .collect()
+}
+
+/// Every [`apps::NUMBER_CASES`] row typed into a real number input and
+/// stepped with the arrows, against `HeadlessUi` doing the same. Commits
+/// are identical: clamped, never moved onto the step grid. Steps move by
+/// the step and differ from the reference at most by the binary noise it
+/// keeps. The field always shows exactly the stored value.
+fn number_inputs_commit_and_step_like_the_reference_backend() {
+    let mut driver = boot(apps::number_cases());
+    let mut headless = HeadlessUi::new(apps::number_cases());
+    let ids = all_of(&driver, WidgetKind::NumberInput);
+    let close = |ours: f64, reference: f64| {
+        ours == reference || (ours - reference).abs() <= 1e-12 * reference.abs().max(1.0)
+    };
+    for (n, &(typed, min, max, step)) in apps::NUMBER_CASES.iter().enumerate() {
+        let id = ids[n];
+        let case = format!("typed {typed} into [{min}, {max}] step {step}");
+        let shown = |driver: &GtkTestDriver| spin_button(driver, id).text().to_string();
+        let held =
+            |driver: &GtkTestDriver| driver.snapshot(id).and_then(|s| s.value).expect("value");
+        let before = held(&driver);
+        driver.clear_events();
+        driver.perform(id, NativeAction::SetValue(typed));
+        driver.pump(SETTLE);
+        headless.commit_number(id, typed);
+        let reference = headless.widget(id).value;
+        assert_eq!(held(&driver), reference, "{case}");
+        assert_eq!(
+            shown(&driver).parse::<f64>(),
+            Ok(reference),
+            "{case}: shown {:?}",
+            shown(&driver)
+        );
+        let expected = if reference == before {
+            vec![]
+        } else {
+            vec![reference]
+        };
+        assert_eq!(number_values(&driver, id), expected, "{case}");
+
+        for up in [true, true, false, false, false] {
+            let before = held(&driver);
+            driver.clear_events();
+            driver.perform(id, NativeAction::Step(up));
+            driver.pump(SETTLE);
+            headless.spin(id, up);
+            let reference = headless.widget(id).value;
+            let now = held(&driver);
+            let direction = if up { "up" } else { "down" };
+            assert!(
+                close(now, reference),
+                "{case}: step {direction} from {before}: {now} vs reference {reference}"
+            );
+            assert_eq!(
+                shown(&driver).parse::<f64>(),
+                Ok(now),
+                "{case}: shows its value"
+            );
+            let expected = if now == before { vec![] } else { vec![now] };
+            assert_eq!(
+                number_values(&driver, id),
+                expected,
+                "{case}: step {direction}"
+            );
+            if now != reference {
+                // Continue from the de-noised value.
+                headless.commit_number(id, now);
+            }
+        }
+    }
 }
 
 fn radio_rows_follow_the_contract_pitch() {

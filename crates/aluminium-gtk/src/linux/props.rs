@@ -82,7 +82,7 @@ pub(super) fn apply(shared: &Rc<Shared>, id: WidgetId, entry: &mut WidgetEntry, 
             Native::Scale { scale, .. } => scale.set_value(value),
             // GTK clamps to the adjustment's range, matching the headless
             // reference.
-            Native::Spin(spin) => spin.set_value(value),
+            Native::Spin(field) => field.set_value(value),
             Native::Progress {
                 bar,
                 value: last,
@@ -121,7 +121,7 @@ pub(super) fn apply(shared: &Rc<Shared>, id: WidgetId, entry: &mut WidgetEntry, 
                 }
             }
             // Re-clamps the current value into the new range, silently.
-            Native::Spin(spin) => spin.set_range(min, max),
+            Native::Spin(field) => field.set_range(min, max),
             _ => {}
         },
         Prop::Enabled(enabled) => match &entry.native {
@@ -310,13 +310,10 @@ pub(super) fn apply(shared: &Rc<Shared>, id: WidgetId, entry: &mut WidgetEntry, 
             _ => {}
         },
         Prop::Step(step) => {
-            if let Native::Spin(spin) = &entry.native {
-                // Arrow clicks and arrow keys move one step; Page keys ten.
-                spin.set_increments(step, step * 10.0);
-                spin.set_climb_rate(step);
-                // Digits follow the step (0.5 → 1, 0.25 → 2), so GTK sizes
-                // the field for the values the arrows can reach.
-                spin.set_digits(step_digits(step));
+            if let Native::Spin(field) = &entry.native {
+                // Arrows and arrow keys move one step, Page keys ten; the
+                // step also sizes the field (see `number`).
+                field.set_step(step);
             }
         }
         Prop::Background(value) => update_surface(entry, |style| {
@@ -485,7 +482,7 @@ pub(super) fn refresh_font(shared: &Shared, entry: &mut WidgetEntry) {
         }
         Native::Entry(input) => set_text_attributes(input, &attrs),
         Native::Password(input) => set_text_attributes(input, &attrs),
-        Native::Spin(spin) => set_text_attributes(spin, &attrs),
+        Native::Spin(field) => set_text_attributes(field.widget(), &attrs),
         Native::TextArea {
             view, font_class, ..
         } => set_font_class(shared, view, font_class, &entry.font),
@@ -537,12 +534,13 @@ fn fraction(min: f64, max: f64, value: f64) -> f64 {
     ((value - min) / span).clamp(0.0, 1.0)
 }
 
-/// Most decimals a number input displays: GtkSpinButton treats values
-/// closer than 1e-10 as equal, so finer steps could not be committed.
+/// Most decimals a step sizes the field for (GtkSpinButton treats values
+/// closer than 1e-10 as equal).
 pub(super) const MAX_DIGITS: u32 = 10;
 
-/// The decimals needed to show every multiple of `step` exactly (0.5 → 1,
-/// 0.25 → 2, 1 → 0, 1e-7 → 7), capped at [`MAX_DIGITS`].
+/// The decimals needed to show every multiple of `step` (0.5 → 1, 0.25 →
+/// 2, 1 → 0, 1e-7 → 7), capped at [`MAX_DIGITS`]. Only a width hint for
+/// GTK: the display itself shows each value exactly ([`format_number`]).
 pub(super) fn step_digits(step: f64) -> u32 {
     let step = step.abs();
     if step == 0.0 || !step.is_finite() {
@@ -559,32 +557,49 @@ pub(super) fn step_digits(step: f64) -> u32 {
         .unwrap_or(MAX_DIGITS)
 }
 
-/// A number-input value as a plain decimal with at most `digits` decimals
-/// and no trailing zeros (`5`, `2.5`, `0.3` rather than
-/// `0.30000000000000004`).
-pub(super) fn format_number(value: f64, digits: u32) -> String {
-    let text = format!("{value:.prec$}", prec = digits as usize);
-    let text = if text.contains('.') {
-        text.trim_end_matches('0').trim_end_matches('.')
-    } else {
-        &text
-    };
-    match text {
-        "-0" | "" => "0".to_owned(),
-        other => other.to_owned(),
+/// A number-input value as the contract displays it: a plain decimal
+/// without trailing zeros (`5`, `2.5`). This is `f64`'s shortest round-trip
+/// `Display` (never exponent form), so the text parses back to exactly the
+/// stored value: what is shown is what a commit keeps. Negative zero shows
+/// as `0`.
+pub(super) fn format_number(value: f64) -> String {
+    if value == 0.0 {
+        return "0".to_owned();
     }
+    value.to_string()
 }
 
-/// `value` rounded to `digits` decimals: what [`format_number`] shows, so a
-/// typed value commits as displayed. Values too large for the scaling to
-/// be exact are returned as they are.
-pub(super) fn round_to(value: f64, digits: u32) -> f64 {
-    let scale = 10f64.powi(digits as i32);
-    let scaled = value * scale;
-    if scaled.abs() >= 2f64.powi(52) {
-        return value;
+/// Decimal places in `x`'s shortest round-trip representation (`1` → 0,
+/// `0.25` → 2, `1e-10` → 10).
+fn decimals(x: f64) -> usize {
+    if !x.is_finite() {
+        return 0;
     }
-    scaled.round() / scale
+    x.abs()
+        .to_string()
+        .split_once('.')
+        .map_or(0, |(_, fraction)| fraction.len())
+}
+
+/// The value an arrow or key step moves a number input to: `value ± step`
+/// (`delta` steps), clamped to the range, without the binary noise of the
+/// sum. It is rounded to the most decimals either operand has, which is
+/// exactly the decimal sum (0.2 + 0.1 gives 0.3, not 0.30000000000000004),
+/// and never moves a value onto the step grid (0.25 + 1 is 1.25). The same
+/// rule as the Win32 backend; the reference backend keeps the noise.
+pub(super) fn step_number(value: f64, step: f64, delta: i32, min: f64, max: f64) -> f64 {
+    let raw = value + f64::from(delta) * step;
+    let digits = decimals(value).max(decimals(step));
+    let denoised = if raw.is_finite() {
+        format!("{raw:.digits$}").parse().unwrap_or(raw)
+    } else {
+        raw
+    };
+    if max > min {
+        denoised.max(min).min(max)
+    } else {
+        min
+    }
 }
 
 /// Parse typed number-input text. Accepts a decimal point or, when there is
@@ -617,24 +632,26 @@ mod tests {
     }
 
     #[test]
-    fn numbers_display_without_trailing_zeros() {
-        assert_eq!(format_number(5.0, 0), "5");
-        assert_eq!(format_number(50.0, 0), "50");
-        assert_eq!(format_number(5.0, 2), "5");
-        assert_eq!(format_number(2.5, 1), "2.5");
-        assert_eq!(format_number(0.1 + 0.2, 1), "0.3");
-        assert_eq!(format_number(-0.0, 1), "0");
-        assert_eq!(format_number(-1.25, 2), "-1.25");
-        assert_eq!(format_number(0.1234567, 7), "0.1234567");
-        assert_eq!(format_number(0.123456789, 2), "0.12");
+    fn numbers_display_exactly_without_trailing_zeros() {
+        assert_eq!(format_number(5.0), "5");
+        assert_eq!(format_number(2.5), "2.5");
+        assert_eq!(format_number(-0.0), "0");
+        assert_eq!(format_number(-1.25), "-1.25");
+        assert_eq!(format_number(0.1234567), "0.1234567");
+        assert_eq!(format_number(0.000_000_000_5), "0.0000000005");
+        assert_eq!(format_number(1_000_000_000.25), "1000000000.25");
+        for value in [0.1 + 0.2, 2.555, 1e-10, 123456.789] {
+            assert_eq!(format_number(value).parse::<f64>(), Ok(value));
+        }
     }
 
     #[test]
-    fn typed_values_round_to_what_is_shown() {
-        assert_eq!(round_to(0.123456789, 7), 0.1234568);
-        assert_eq!(round_to(0.1234567, 7), 0.1234567);
-        assert_eq!(round_to(2.25, 1), 2.3);
-        assert_eq!(round_to(1e300, 7), 1e300);
+    fn steps_move_by_the_step_without_binary_noise() {
+        assert_eq!(step_number(0.2, 0.1, 1, 0.0, 10.0), 0.3);
+        assert_eq!(step_number(0.25, 1.0, 1, 0.0, 10.0), 1.25);
+        assert_eq!(step_number(0.75, 1.0, 1, 0.25, 0.75), 0.75);
+        assert_eq!(step_number(7.25, 0.5, -1, 0.0, 10.0), 6.75);
+        assert_eq!(step_number(0.000_000_000_5, 1e-10, 1, 0.0, 1.0), 6e-10);
     }
 
     #[test]

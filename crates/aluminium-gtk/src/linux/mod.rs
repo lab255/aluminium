@@ -34,6 +34,7 @@ mod driver;
 mod font;
 mod measure;
 mod native;
+mod number;
 mod props;
 
 pub use check::{AllocationMismatch, CHECK_FRAMES_ENV};

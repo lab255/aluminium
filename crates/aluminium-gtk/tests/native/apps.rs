@@ -434,3 +434,40 @@ pub fn disabled_controls() -> App {
         .size(400.0, 700.0),
     )
 }
+
+/// A typed value, then a number input's range and step.
+pub type NumberCase = (f64, f64, f64, f64);
+
+/// The number-input parity table (shared with WS-5A's Win32 test, plus
+/// the step-0.5 and step-1e-7 cases).
+pub const NUMBER_CASES: [NumberCase; 12] = [
+    (0.25, 0.25, 0.75, 1.0),
+    (0.75, 0.25, 0.75, 1.0),
+    (0.5, 0.25, 0.75, 1.0),
+    (1_000_000_000.25, 0.0, 2e9, 1.0),
+    (0.2, 0.0, 10.0, 0.1),
+    (0.000_000_000_5, 0.0, 1.0, 0.000_000_000_1),
+    (2.555, 0.0, 10.0, 0.01),
+    (7.25, 0.0, 10.0, 0.5),
+    (0.1234567, 0.0, 1.0, 0.0000001),
+    (-3.0, -5.0, 5.0, 2.5),
+    (12.0, 0.0, 10.0, 1.0),
+    (-1.0, 0.0, 10.0, 0.5),
+];
+
+/// One number input per [`NUMBER_CASES`] row.
+pub fn number_cases() -> App {
+    App::new().window(
+        Window::new("Number cases", || {
+            Column::new()
+                .gap(4.0)
+                .children(
+                    NUMBER_CASES.iter().map(|&(_, min, max, step)| {
+                        View::from(NumberInput::new(min, max).step(step))
+                    }),
+                )
+                .into()
+        })
+        .size(400.0, 700.0),
+    )
+}

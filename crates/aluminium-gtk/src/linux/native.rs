@@ -3,6 +3,7 @@
 
 use super::canvas::Canvas;
 use super::font::FontState;
+use super::number::NumberField;
 use super::{dispatch, props, Shared, WidgetEntry};
 use aluminium_core::layout::RADIO_ROW_GAP;
 use aluminium_core::protocol::{Event, NativeParent, Prop, Rect, WidgetId, WidgetKind};
@@ -85,7 +86,7 @@ pub(crate) enum Native {
         /// One grouped check button (with its own label) per item.
         rows: Vec<(gtk4::CheckButton, gtk4::Label)>,
     },
-    Spin(gtk4::SpinButton),
+    Spin(NumberField),
     Separator(gtk4::Separator),
     Surface {
         canvas: Canvas,
@@ -114,7 +115,7 @@ impl Native {
             Native::Select { drop_down, .. } => drop_down.clone().upcast(),
             Native::Switch { wrapper, .. } => wrapper.clone().upcast(),
             Native::Radio { canvas, .. } => canvas.clone().upcast(),
-            Native::Spin(w) => w.clone().upcast(),
+            Native::Spin(field) => field.widget().clone().upcast(),
             Native::Separator(w) => w.clone().upcast(),
             Native::Surface { canvas, .. } => canvas.clone().upcast(),
             Native::Placeholder(canvas) => canvas.clone().upcast(),
@@ -400,7 +401,14 @@ fn build(shared: &Rc<Shared>, id: WidgetId, kind: WidgetKind) -> Native {
             anchor: gtk4::CheckButton::new(),
             rows: Vec::new(),
         },
-        WidgetKind::NumberInput => Native::Spin(build_spin(shared, id)),
+        WidgetKind::NumberInput => {
+            let weak = Rc::downgrade(shared);
+            Native::Spin(NumberField::new(move |value| {
+                if let Some(shared) = weak.upgrade() {
+                    dispatch(&shared, Event::ValueChanged { id, value });
+                }
+            }))
+        }
         // The orientation is provisional: every `SetFrame` re-infers it
         // from the frame's aspect, per contract.
         WidgetKind::Divider => {
@@ -452,48 +460,6 @@ fn connect_editable(shared: &Rc<Shared>, id: WidgetId, editable: &impl IsA<gtk4:
 ///   emitting (the `input` handler answers with the current value, which
 ///   GTK treats as no change);
 /// * values display as plain decimals without trailing zeros.
-fn build_spin(shared: &Rc<Shared>, id: WidgetId) -> gtk4::SpinButton {
-    // Placeholder range and step; the contract sends `Range` (and the
-    // builder always sends `Step`) at create time.
-    let spin = gtk4::SpinButton::with_range(0.0, 1.0, 1.0);
-    spin.set_update_policy(gtk4::SpinButtonUpdatePolicy::Always);
-    spin.set_numeric(false);
-    spin.connect_input(|spin| {
-        let (value, digits) = (spin.value(), spin.digits());
-        let text = spin.text();
-        // An unedited display commits the value it shows, exactly: the
-        // display may round a value the app set more precisely.
-        if text == props::format_number(value, digits) {
-            return Some(Ok(value));
-        }
-        // A typed value commits as it will be displayed. Unparseable text
-        // reverts.
-        Some(Ok(props::parse_number(&text)
-            .map(|typed| props::round_to(typed, digits))
-            .unwrap_or(value)))
-    });
-    spin.connect_output(|spin| {
-        let text = props::format_number(spin.value(), spin.digits());
-        if spin.text() != text {
-            spin.set_text(&text);
-        }
-        glib::Propagation::Stop
-    });
-    let weak = Rc::downgrade(shared);
-    spin.connect_value_changed(move |spin| {
-        if let Some(shared) = weak.upgrade() {
-            dispatch(
-                &shared,
-                Event::ValueChanged {
-                    id,
-                    value: spin.value(),
-                },
-            );
-        }
-    });
-    spin
-}
-
 /// Apply a new frame to an entry's native internals. The root itself has
 /// already been moved by its canvas.
 pub(super) fn frame_changed(shared: &Shared, entry: &WidgetEntry, frame: Rect) {

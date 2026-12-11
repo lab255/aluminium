@@ -270,9 +270,9 @@ impl BackendTestDriver for GtkTestDriver {
                 snapshot.enabled = view.is_editable();
             }
             Native::Scale { scale, .. } => snapshot.value = Some(scale.value()),
-            Native::Spin(spin) => {
-                snapshot.value = Some(spin.value());
-                snapshot.text = Some(spin.text().into());
+            Native::Spin(field) => {
+                snapshot.value = Some(field.value());
+                snapshot.text = Some(field.widget().text().into());
             }
             Native::Progress { bar, min, max, .. } => {
                 snapshot.value = Some(min + bar.fraction() * (max - min));
@@ -348,9 +348,8 @@ impl BackendTestDriver for GtkTestDriver {
             }
             (NativeAction::SetValue(value), NativeHandles::Scale(scale)) => scale.set_value(value),
             (NativeAction::SetValue(value), NativeHandles::Spin(spin)) => {
-                // Typed in full and committed, as Enter would; the input
-                // rounds it to what it displays.
-                spin.set_text(&props::format_number(value, props::MAX_DIGITS));
+                // Typed and committed, as Enter would.
+                spin.set_text(&props::format_number(value));
                 spin.update();
             }
             (NativeAction::Step(up), NativeHandles::Spin(spin)) => spin.spin(
@@ -434,7 +433,7 @@ impl NativeHandles {
             Native::Check { check, .. } => Self::Check(check.clone()),
             Native::Switch { switch, .. } => Self::Switch(switch.clone()),
             Native::Scale { scale, .. } => Self::Scale(scale.clone()),
-            Native::Spin(spin) => Self::Spin(spin.clone()),
+            Native::Spin(field) => Self::Spin(field.widget().clone()),
             Native::Select { drop_down, .. } => Self::Select(drop_down.clone()),
             Native::Radio { rows, .. } => {
                 Self::Radio(rows.iter().map(|(row, _)| row.clone()).collect())
