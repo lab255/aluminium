@@ -14,9 +14,14 @@
 //! current when it was created. Disposing a scope disposes everything created
 //! within it, recursively. The widget runtime uses this to tear down reactive
 //! state when a `Dyn` view rebuilds.
+//!
+//! Context: [`provide_context`] stores a value on the current scope and
+//! [`use_context`] finds the nearest one by walking up the scope's parents.
+//! An effect re-runs with its owning scope current, so context lookups (and
+//! anything it creates) inside an effect resolve the same way on every run.
 
 use slotmap::{new_key_type, SlotMap};
-use std::any::Any;
+use std::any::{Any, TypeId};
 use std::cell::RefCell;
 use std::collections::BTreeMap;
 use std::fmt;
@@ -59,6 +64,11 @@ struct EffectState {
     /// Bumped at the start of every run; pairs with
     /// [`SignalState::last_tracked`] so stale stamps never dedup a re-read.
     generation: u64,
+    /// The scope that was current when the effect was created. Every run
+    /// makes it current again, so `use_context` inside the effect resolves
+    /// from where the effect lives rather than from wherever the flush that
+    /// re-runs it happened to start.
+    owner: Option<ScopeKey>,
 }
 
 #[derive(Default)]
@@ -68,6 +78,8 @@ struct ScopeState {
     signals: Vec<SignalKey>,
     effects: Vec<EffectKey>,
     cleanups: Vec<Box<dyn FnOnce()>>,
+    /// Values provided with [`provide_context`], at most one per type.
+    contexts: Vec<(TypeId, Rc<dyn Any>)>,
     /// An in-flight [`dispose_scope`] call owns this scope: its cleanups are
     /// taken and its state will be removed when that call reaches phase 3.
     /// A re-entrant dispose (a cleanup disposing an ancestor or itself) must
@@ -300,6 +312,7 @@ pub fn effect(f: impl FnMut() + 'static) {
             queued: false,
             order,
             generation: 0,
+            owner: rt.current_scope,
         });
         if let Some(scope) = rt.current_scope {
             if let Some(state) = rt.scopes.get_mut(scope) {
@@ -371,6 +384,49 @@ pub fn create_scope<R>(f: impl FnOnce() -> R) -> (Scope, R) {
         rt.current_scope = rt.scopes.get(key).and_then(|s| s.parent);
     });
     (Scope(key), out)
+}
+
+/// Provide `value` to the current scope and everything below it.
+///
+/// [`use_context`] called in this scope or any descendant scope (including
+/// the scopes `Dyn` rebuilds create, and effects owned by them) finds it,
+/// unless a nearer scope provides its own value of the same type. Providing
+/// a second value of the same type in the same scope replaces the first.
+/// Outside any scope there is nowhere to store the value, so it is dropped.
+pub fn provide_context<T: 'static>(value: T) {
+    with_rt(|rt| {
+        let Some(state) = rt.current_scope.and_then(|s| rt.scopes.get_mut(s)) else {
+            return;
+        };
+        let id = TypeId::of::<T>();
+        let value: Rc<dyn Any> = Rc::new(value);
+        match state.contexts.iter_mut().find(|(t, _)| *t == id) {
+            Some(slot) => slot.1 = value,
+            None => state.contexts.push((id, value)),
+        }
+    });
+}
+
+/// The nearest value of type `T` provided with [`provide_context`] in the
+/// current scope or one of its ancestors, or `None` if there is none.
+///
+/// Context lookup is not reactive: replacing a context value does not re-run
+/// readers. Provide a [`Signal`] (or a type holding one) for values that
+/// change.
+pub fn use_context<T: Clone + 'static>() -> Option<T> {
+    let found = with_rt(|rt| {
+        let id = TypeId::of::<T>();
+        let mut scope = rt.current_scope;
+        while let Some(key) = scope {
+            let state = rt.scopes.get(key)?;
+            if let Some((_, value)) = state.contexts.iter().find(|(t, _)| *t == id) {
+                return Some(value.clone());
+            }
+            scope = state.parent;
+        }
+        None
+    })?;
+    found.downcast_ref::<T>().cloned()
 }
 
 /// Run `f` with `scope` as the current scope (without creating a new one).
@@ -568,10 +624,26 @@ fn run_effect(key: EffectKey) {
             eff.generation += 1;
         }
     });
-    let prev = with_rt(|rt| rt.observer.replace(key));
+    // Run with the effect's owner as the current scope (see
+    // `EffectState::owner`). An owner that has since been disposed degrades
+    // to "no scope", as `create_scope` does for a dead parent.
+    let (prev_observer, prev_scope) = with_rt(|rt| {
+        let owner = rt
+            .effects
+            .get(key)
+            .and_then(|e| e.owner)
+            .filter(|s| rt.scopes.contains_key(*s));
+        (
+            rt.observer.replace(key),
+            std::mem::replace(&mut rt.current_scope, owner),
+        )
+    });
     guard();
     drop(guard);
-    with_rt(|rt| rt.observer = prev);
+    with_rt(|rt| {
+        rt.observer = prev_observer;
+        rt.current_scope = prev_scope;
+    });
 }
 
 const FLUSH_LIMIT: usize = 100_000;
@@ -873,5 +945,71 @@ mod tests {
         s.set_untracked(9);
         assert_eq!(runs.get(), 1);
         assert_eq!(s.get_untracked(), 9);
+    }
+
+    #[test]
+    fn context_resolves_through_parent_scopes_and_nearest_wins() {
+        let (_, (outer, inner, sibling)) = create_scope(|| {
+            provide_context(1_u32);
+            provide_context("outer");
+            let (_, inner) = create_scope(|| {
+                provide_context(2_u32);
+                create_scope(|| (use_context::<u32>(), use_context::<&str>())).1
+            });
+            let sibling = create_scope(use_context::<u32>).1;
+            (use_context::<u32>(), inner, sibling)
+        });
+        assert_eq!(outer, Some(1));
+        assert_eq!(inner, (Some(2), Some("outer")));
+        assert_eq!(sibling, Some(1), "an override must not leak to siblings");
+        assert_eq!(use_context::<u32>(), None, "no scope, no context");
+        assert_eq!(use_context::<i64>(), None);
+    }
+
+    #[test]
+    fn providing_twice_in_one_scope_replaces() {
+        let (_, seen) = create_scope(|| {
+            provide_context(1_u8);
+            provide_context(5_u8);
+            use_context::<u8>()
+        });
+        assert_eq!(seen, Some(5));
+    }
+
+    #[test]
+    fn effect_reruns_resolve_context_from_their_owner() {
+        let trigger = signal(0);
+        let seen = Rc::new(Cell::new(0_u32));
+        let (scope, _) = create_scope(|| {
+            provide_context(7_u32);
+            let seen = seen.clone();
+            effect(move || {
+                trigger.get();
+                seen.set(use_context::<u32>().unwrap_or(0));
+            });
+        });
+        assert_eq!(seen.get(), 7);
+        seen.set(0);
+        // The write happens with no scope current; the re-run must still see
+        // the context of the scope that owns the effect.
+        trigger.set(1);
+        assert_eq!(seen.get(), 7);
+        // And under an unrelated scope that provides its own value.
+        let (_, ()) = create_scope(|| {
+            provide_context(9_u32);
+            trigger.set(2);
+        });
+        assert_eq!(seen.get(), 7);
+        assert_eq!(current_scope(), None, "the ambient scope is restored");
+        dispose_scope(scope);
+    }
+
+    #[test]
+    fn disposed_scope_drops_its_context() {
+        let (scope, ()) = create_scope(|| provide_context(Rc::new(3_u32)));
+        let probe = run_in_scope(scope, use_context::<Rc<u32>>).unwrap();
+        assert_eq!(Rc::strong_count(&probe), 2);
+        dispose_scope(scope);
+        assert_eq!(Rc::strong_count(&probe), 1, "context value leaked");
     }
 }
