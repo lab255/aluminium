@@ -46,6 +46,11 @@ pub(crate) struct DynProp {
 }
 
 impl DynProp {
+    /// The prop this closure was declared to produce.
+    pub(crate) fn kind(&self) -> Discriminant<Prop> {
+        self.kind
+    }
+
     /// Compute the prop's current value (tracked by the calling effect).
     pub(crate) fn eval(&self) -> Prop {
         let prop = (self.f)();

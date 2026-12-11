@@ -1159,6 +1159,76 @@ fn a_computed_theme_follows_the_window_appearance() {
     }
 }
 
+#[test]
+fn a_fallback_remount_binds_each_reactive_prop_once() {
+    use std::cell::Cell;
+    let swap = signal(false);
+    let text = signal("a");
+    let runs = Rc::new(Cell::new(0));
+    let r = runs.clone();
+    let (core, init) = core(App::new().window(Window::new("t", move || {
+        let r = r.clone();
+        Column::new()
+            .child(Dyn::new(move || {
+                if swap.get() {
+                    let r = r.clone();
+                    ThemeScope::new(
+                        Theme::aluminium(),
+                        ThemeScope::modify(
+                            |_| {},
+                            Text::dynamic(move || {
+                                r.set(r.get() + 1);
+                                text.get().to_string()
+                            }),
+                        ),
+                    )
+                    .into()
+                } else {
+                    Text::new("old").bold().into()
+                }
+            }))
+            .child(Button::new("swap").on_click(move || swap.set(true)))
+            .child(Button::new("text").on_click(move || text.set("b")))
+            .into()
+    })));
+    let old = created(&init, "old");
+    let batch = core.handle_event(Event::Clicked {
+        id: created(&init, "swap"),
+    });
+    assert_eq!(runs.get(), 1, "bound once");
+    assert!(
+        !batch
+            .iter()
+            .any(|m| matches!(m, Mutation::SetProp { id, .. } if *id == old)),
+        "nothing sent to the widget being replaced: {batch:?}"
+    );
+    let new = created(&batch, "a");
+    assert_ne!(new, old, "a bold label cannot be reused");
+    let batch = core.handle_event(Event::Clicked {
+        id: created(&init, "text"),
+    });
+    assert_eq!(runs.get(), 2, "one run per change");
+    let texts: Vec<_> = batch
+        .iter()
+        .filter(|m| {
+            matches!(
+                m,
+                Mutation::SetProp {
+                    prop: Prop::Text(_),
+                    ..
+                }
+            )
+        })
+        .collect();
+    assert_eq!(
+        texts,
+        [&Mutation::SetProp {
+            id: new,
+            prop: Prop::Text("b".into())
+        }]
+    );
+}
+
 // ---------------------------------------------------------------------------
 // Text roles and the platform body font.
 
