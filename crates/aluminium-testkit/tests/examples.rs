@@ -23,16 +23,18 @@ fn for_each_example(check: impl Fn(&Example) -> Result<(), String>) {
     assert!(failures.is_empty(), "{}", failures.join("\n\n"));
 }
 
-/// The design review's eight examples, each with a hand-written scenario.
-/// Any other example is picked up automatically with the default scenario;
-/// it only needs its golden files blessed (see docs/TESTING.md).
-const REVIEWED_EXAMPLES: [&str; 8] = [
+/// Examples with a hand-written scenario: the design review's eight, plus
+/// WS-2A's `theme-rs`. Any other example is picked up automatically with
+/// the default scenario; it only needs its golden files blessed (see
+/// docs/TESTING.md).
+const REVIEWED_EXAMPLES: [&str; 9] = [
     "calc-rs",
     "colors-rs",
     "counter-rs",
     "crud-rs",
     "gallery-rs",
     "temperature-rs",
+    "theme-rs",
     "tictactoe-rs",
     "todo-rs",
 ];

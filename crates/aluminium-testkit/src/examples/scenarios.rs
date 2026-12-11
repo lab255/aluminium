@@ -111,6 +111,20 @@ pub fn bespoke_scenario(example: Example) -> Option<Scenario> {
             .snapshot("x-wins")
             .click("New round")
             .expect_text(button(0), ""),
+        // Theme 0 is the app theme picker, 1 the appearance picker. The
+        // accent swatch describes its resolved colour: the rose accent is
+        // #D6336C in light and #FF78A0 in dark.
+        "theme-rs" => s
+            .snapshot("aluminium")
+            .select(Locator::nth(K::Select, 0), 2)
+            .expect_shown("#D6336C")
+            .snapshot("rose")
+            .select(Locator::nth(K::Select, 1), 2)
+            .expect_shown("#FF78A0")
+            .snapshot("rose-dark")
+            .select(Locator::nth(K::Select, 0), 0)
+            .expect_absent("#FF78A0")
+            .snapshot("system-dark"),
         "todo-rs" => s
             .type_text(Locator::placeholder("What needs doing?"), "Buy milk")
             .submit(Locator::placeholder("What needs doing?"))
