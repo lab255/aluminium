@@ -2,7 +2,7 @@
 
 use super::check::{self, AllocationMismatch, FrameCheck};
 use super::native::{self, Native};
-use super::{dispatch, props, stop_timers, sync_appearance, Shared, WidgetEntry};
+use super::{dispatch, props, stop_timers, sync_appearance, xtest, Shared, WidgetEntry};
 use aluminium_core::inspect::{BackendTestDriver, NativeAction, WidgetSnapshot};
 use aluminium_core::protocol::{
     Appearance, Capabilities, Event, Rect, Size, TextMeasurer, TextStyle, WidgetId, WidgetKind,
@@ -319,18 +319,11 @@ impl BackendTestDriver for GtkTestDriver {
                     click: Some(click), ..
                 },
             ) => {
-                // A primary-button press and release at the centre, through
-                // the gesture's own signals so the same handler runs as for
-                // real input. A gesture that ignores the primary button
-                // ignores this click too.
-                let button = click.button();
-                if button == 0 || button == gtk4::gdk::BUTTON_PRIMARY {
-                    let (x, y) = (
-                        f64::from(root.width()) / 2.0,
-                        f64::from(root.height()) / 2.0,
-                    );
-                    click.emit_by_name::<()>("pressed", &[&1i32, &x, &y]);
-                    click.emit_by_name::<()>("released", &[&1i32, &x, &y]);
+                // A real primary-button click at the centre, delivered by
+                // GTK; emulated only where the display takes no injected
+                // input.
+                if !click_with_real_input(&root) {
+                    click_by_signals(&click, &root);
                 }
             }
             (NativeAction::SetText(text), NativeHandles::Entry(input)) => input.set_text(&text),
@@ -386,6 +379,84 @@ impl BackendTestDriver for GtkTestDriver {
             }
             (action, _) => panic!("{action:?} is not supported on widget {id}"),
         }
+    }
+}
+
+/// Click the primary button at the centre of `widget` with real X input
+/// (XTEST), so GTK picks the target and runs every controller in its
+/// propagation phases as for a user's click; `false` when the display is
+/// not X11 or has no XTEST.
+fn click_with_real_input(widget: &gtk4::Widget) -> bool {
+    let display = widget.display();
+    if display.type_().name() != "GdkX11Display" {
+        return false;
+    }
+    let Some(pointer) = xtest::Pointer::open(&display.name()) else {
+        return false;
+    };
+    let Some(device) = display.default_seat().and_then(|seat| seat.pointer()) else {
+        return false;
+    };
+    let native = widget.native().expect("a clicked widget is in a window");
+    let surface = native.surface().expect("a clicked widget is realized");
+    let centre =
+        gtk4::graphene::Point::new(widget.width() as f32 / 2.0, widget.height() as f32 / 2.0);
+    let point = widget
+        .compute_point(&native, &centre)
+        .expect("the widget is inside its window");
+    let (dx, dy) = native.surface_transform();
+    let target = (f64::from(point.x()) + dx, f64::from(point.y()) + dy);
+    let scale = f64::from(surface.scale_factor());
+    let device_px = |logical: f64| (logical * scale).round() as i32;
+    // Without a window manager a toplevel sits at the root origin; any
+    // other placement is corrected by asking GDK where the pointer is.
+    pointer.move_to(device_px(target.0), device_px(target.1));
+    let mut on_target = false;
+    for _ in 0..4 {
+        let Some((x, y, _)) = surface.device_position(&device) else {
+            break;
+        };
+        let (ex, ey) = (target.0 - x, target.1 - y);
+        if ex.abs() < 1.0 && ey.abs() < 1.0 {
+            on_target = true;
+            break;
+        }
+        pointer.move_by(device_px(ex), device_px(ey));
+    }
+    assert!(
+        on_target,
+        "cannot move the pointer to {target:?} in the clicked widget's window"
+    );
+    pointer.button(1, true);
+    pointer.button(1, false);
+    // A round trip on GDK's own connection: the server sent every event
+    // the click generated before this reply, so after it they are all
+    // queued, and dispatching what is pending delivers them.
+    display.sync();
+    let context = glib::MainContext::default();
+    while context.pending() {
+        context.iteration(false);
+    }
+    true
+}
+
+/// Where input cannot be injected (Wayland), emulate GTK's delivery of a
+/// primary click as far as signals can: a gesture GTK would not run (its
+/// propagation phase is `None`, it takes another button, or its widget is
+/// insensitive or unmapped) gets nothing.
+fn click_by_signals(click: &gtk4::GestureClick, widget: &gtk4::Widget) {
+    let button = click.button();
+    let delivered = click.propagation_phase() != gtk4::PropagationPhase::None
+        && (button == 0 || button == gtk4::gdk::BUTTON_PRIMARY)
+        && widget.is_sensitive()
+        && widget.is_mapped();
+    if delivered {
+        let (x, y) = (
+            f64::from(widget.width()) / 2.0,
+            f64::from(widget.height()) / 2.0,
+        );
+        click.emit_by_name::<()>("pressed", &[&1i32, &x, &y]);
+        click.emit_by_name::<()>("released", &[&1i32, &x, &y]);
     }
 }
 

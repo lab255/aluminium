@@ -40,6 +40,10 @@ pub const ALL: &[Case] = &[
         clickable_surface_produces_clicked,
     ),
     (
+        "driver_click_goes_through_gtk_event_delivery",
+        driver_click_goes_through_gtk_event_delivery,
+    ),
+    (
         "every_primary_click_on_a_surface_is_clicked",
         every_primary_click_on_a_surface_is_clicked,
     ),
@@ -411,15 +415,29 @@ fn fonts_ignore_the_text_scaling_dpi() {
 }
 
 fn clickable_surface_produces_clicked() {
+    park_pointer();
     let mut driver = boot(apps::surface());
     assert!(driver.capabilities().surface_pointer);
     let surface = only(&driver, WidgetKind::Surface);
     driver.clear_events();
     driver.perform(surface, NativeAction::Click);
     driver.pump(SETTLE);
-    assert_eq!(driver.events(), vec![Event::Clicked { id: surface }]);
+    // The driver clicks with the real pointer, which enters the surface
+    // on its way.
+    let (hovers, others) = split_hovers(driver.events());
+    assert_eq!(others, vec![Event::Clicked { id: surface }]);
+    assert_eq!(
+        hovers,
+        vec![Event::HoverChanged {
+            id: surface,
+            hovered: true
+        }],
+        "the click moved the real pointer over the surface"
+    );
     find_text(&driver, "clicks 1");
 
+    park_pointer();
+    driver.pump(SETTLE);
     driver.clear_events();
     driver.perform(surface, NativeAction::Hover(true));
     driver.pump(SETTLE);
@@ -454,25 +472,78 @@ fn every_primary_click_on_a_surface_is_clicked() {
         gtk4::gdk::BUTTON_PRIMARY,
         "the primary button, and only it"
     );
+    let presses = Rc::new(std::cell::RefCell::new(Vec::new()));
+    let seen = presses.clone();
+    gesture.connect_pressed(move |_, n, _, _| seen.borrow_mut().push(n));
+    park_pointer();
+    driver.pump(SETTLE);
     driver.clear_events();
-    // A double click as GTK delivers it.
-    let (x, y) = (
-        f64::from(widget.width()) / 2.0,
-        f64::from(widget.height()) / 2.0,
-    );
-    for presses in [1i32, 2] {
-        gesture.emit_by_name::<()>("pressed", &[&presses, &x, &y]);
-        gesture.emit_by_name::<()>("released", &[&presses, &x, &y]);
-    }
+    // Two driver clicks in quick succession: GTK delivers them as a double
+    // click, presses 1 and 2 of one sequence.
+    driver.perform(surface, NativeAction::Click);
+    driver.perform(surface, NativeAction::Click);
     driver.pump(SETTLE);
     assert_eq!(
-        driver.events(),
+        *presses.borrow(),
+        vec![1, 2],
+        "a double click, as GTK counts"
+    );
+    let (_, others) = split_hovers(driver.events());
+    assert_eq!(
+        others,
         vec![
             Event::Clicked { id: surface },
             Event::Clicked { id: surface }
         ]
     );
     find_text(&driver, "clicks 2");
+    park_pointer();
+}
+
+/// A driver click is delivered by GTK, not by emitting the gesture's
+/// signals: a gesture GTK would not run (propagation phase `None`) gets
+/// nothing, and one in the capture phase runs as in the bubble phase.
+fn driver_click_goes_through_gtk_event_delivery() {
+    park_pointer();
+    let mut driver = boot(apps::surface());
+    let surface = only(&driver, WidgetKind::Surface);
+    let gesture = driver
+        .native_widget(surface)
+        .expect("surface")
+        .observe_controllers()
+        .into_iter()
+        .filter_map(|c| c.ok()?.downcast::<gtk4::GestureClick>().ok())
+        .next()
+        .expect("a GestureClick on the surface");
+    let clicks = |driver: &GtkTestDriver| {
+        driver
+            .events()
+            .into_iter()
+            .filter(|e| matches!(e, Event::Clicked { .. }))
+            .count()
+    };
+    for (phase, expected) in [
+        (gtk4::PropagationPhase::None, 0),
+        (gtk4::PropagationPhase::Capture, 1),
+        (gtk4::PropagationPhase::Bubble, 1),
+    ] {
+        gesture.set_propagation_phase(phase);
+        driver.clear_events();
+        driver.perform(surface, NativeAction::Click);
+        driver.pump(SETTLE);
+        assert_eq!(clicks(&driver), expected, "{phase:?}");
+        // Past the double-click time, so each click starts a sequence.
+        park_pointer();
+        driver.pump(Duration::from_millis(600));
+    }
+    find_text(&driver, "clicks 2");
+}
+
+/// Hover changes, and the other events in order.
+fn split_hovers(events: Vec<Event>) -> (Vec<Event>, Vec<Event>) {
+    events
+        .into_iter()
+        .partition(|e| matches!(e, Event::HoverChanged { .. }))
 }
 
 fn surface_border_does_not_shift_children() {

@@ -36,6 +36,7 @@ mod measure;
 mod native;
 mod number;
 mod props;
+mod xtest;
 
 pub use check::{AllocationMismatch, CHECK_FRAMES_ENV};
 pub use driver::GtkTestDriver;

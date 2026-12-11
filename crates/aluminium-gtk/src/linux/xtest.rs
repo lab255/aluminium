@@ -1,0 +1,192 @@
+//! Real pointer input for the test driver on X11, so a driver click is
+//! delivered by GTK itself, as a user's is: picked at the pointer, run
+//! through the capture, target and bubble phases, and subject to grabs,
+//! sensitivity and each controller's propagation phase.
+//!
+//! The input comes from the X server's XTEST extension. libX11 is opened at
+//! run time, so the backend links neither X11 nor libXtst (which is often
+//! not installed): the one XTEST request needed, FakeInput, is written
+//! with libX11's own request buffer (`_XGetRequest`).
+
+use std::ffi::{c_char, c_int, c_uint, c_ulong, c_void, CStr, CString};
+
+extern "C" {
+    fn dlopen(filename: *const c_char, flags: c_int) -> *mut c_void;
+    fn dlsym(handle: *mut c_void, symbol: *const c_char) -> *mut c_void;
+}
+
+const RTLD_NOW: c_int = 2;
+/// `X_XTestFakeInput`, the XTEST minor opcode.
+const FAKE_INPUT: u8 = 2;
+/// Core event types, as FakeInput takes them.
+const BUTTON_PRESS: u8 = 4;
+const BUTTON_RELEASE: u8 = 5;
+/// `sz_xXTestFakeInputReq`: the request header and one core event.
+const FAKE_INPUT_LEN: usize = 36;
+
+type XDisplay = c_void;
+
+type OpenDisplay = unsafe extern "C" fn(*const c_char) -> *mut XDisplay;
+type CloseDisplay = unsafe extern "C" fn(*mut XDisplay) -> c_int;
+type DefaultRootWindow = unsafe extern "C" fn(*mut XDisplay) -> c_ulong;
+type QueryExtension =
+    unsafe extern "C" fn(*mut XDisplay, *const c_char, *mut c_int, *mut c_int, *mut c_int) -> c_int;
+type WarpPointer = unsafe extern "C" fn(
+    *mut XDisplay,
+    c_ulong,
+    c_ulong,
+    c_int,
+    c_int,
+    c_uint,
+    c_uint,
+    c_int,
+    c_int,
+) -> c_int;
+type Sync = unsafe extern "C" fn(*mut XDisplay, c_int) -> c_int;
+type GetRequest = unsafe extern "C" fn(*mut XDisplay, u8, usize) -> *mut u8;
+
+/// The libX11 entry points used.
+struct Xlib {
+    open_display: OpenDisplay,
+    close_display: CloseDisplay,
+    default_root_window: DefaultRootWindow,
+    query_extension: QueryExtension,
+    warp_pointer: WarpPointer,
+    sync: Sync,
+    get_request: GetRequest,
+}
+
+/// The function `name` in `lib`, as the function pointer type `F`.
+///
+/// # Safety
+/// `F` must be the symbol's real signature.
+unsafe fn symbol<F: Copy>(lib: *mut c_void, name: &CStr) -> Option<F> {
+    assert_eq!(size_of::<F>(), size_of::<*mut c_void>());
+    // SAFETY: a valid handle and a NUL-terminated name.
+    let ptr = unsafe { dlsym(lib, name.as_ptr()) };
+    // SAFETY: a non-null symbol of type `F`, per the caller.
+    (!ptr.is_null()).then(|| unsafe { std::mem::transmute_copy::<*mut c_void, F>(&ptr) })
+}
+
+impl Xlib {
+    fn load() -> Option<Self> {
+        // SAFETY: each symbol is read as its documented libX11 signature.
+        unsafe {
+            let lib = dlopen(c"libX11.so.6".as_ptr(), RTLD_NOW);
+            if lib.is_null() {
+                return None;
+            }
+            Some(Self {
+                open_display: symbol(lib, c"XOpenDisplay")?,
+                close_display: symbol(lib, c"XCloseDisplay")?,
+                default_root_window: symbol(lib, c"XDefaultRootWindow")?,
+                query_extension: symbol(lib, c"XQueryExtension")?,
+                warp_pointer: symbol(lib, c"XWarpPointer")?,
+                sync: symbol(lib, c"XSync")?,
+                get_request: symbol(lib, c"_XGetRequest")?,
+            })
+        }
+    }
+}
+
+/// A private connection to an X server with XTEST, driving its pointer.
+/// Used from one thread only (the GTK thread), so Xlib's display lock is
+/// never contended.
+pub(super) struct Pointer {
+    xlib: Xlib,
+    display: *mut XDisplay,
+    root: c_ulong,
+    xtest: u8,
+}
+
+impl Pointer {
+    /// Connect to the X display named `name` (as GDK reports it); `None`
+    /// without libX11, a connection, or XTEST.
+    pub(super) fn open(name: &str) -> Option<Self> {
+        let xlib = Xlib::load()?;
+        let name = CString::new(name).ok()?;
+        // SAFETY: calls into libX11 with a valid display for its lifetime.
+        unsafe {
+            let display = (xlib.open_display)(name.as_ptr());
+            if display.is_null() {
+                return None;
+            }
+            let (mut opcode, mut event, mut error) = (0, 0, 0);
+            let found = (xlib.query_extension)(
+                display,
+                c"XTEST".as_ptr(),
+                &mut opcode,
+                &mut event,
+                &mut error,
+            );
+            let Ok(xtest) = u8::try_from(opcode) else {
+                (xlib.close_display)(display);
+                return None;
+            };
+            if found == 0 {
+                (xlib.close_display)(display);
+                return None;
+            }
+            let root = (xlib.default_root_window)(display);
+            Some(Self {
+                xlib,
+                display,
+                root,
+                xtest,
+            })
+        }
+    }
+
+    /// Move the pointer to `(x, y)` on the root window, in device pixels.
+    pub(super) fn move_to(&self, x: i32, y: i32) {
+        // SAFETY: a valid display; `root` belongs to it.
+        unsafe {
+            (self.xlib.warp_pointer)(self.display, 0, self.root, 0, 0, 0, 0, x, y);
+            (self.xlib.sync)(self.display, 0);
+        }
+    }
+
+    /// Move the pointer by `(dx, dy)` device pixels.
+    pub(super) fn move_by(&self, dx: i32, dy: i32) {
+        // SAFETY: a valid display; `None` windows make the warp relative.
+        unsafe {
+            (self.xlib.warp_pointer)(self.display, 0, 0, 0, 0, 0, 0, dx, dy);
+            (self.xlib.sync)(self.display, 0);
+        }
+    }
+
+    /// Press or release `button`, as the device would, and wait until the
+    /// server has processed it.
+    pub(super) fn button(&self, button: u8, pressed: bool) {
+        // SAFETY: `_XGetRequest` reserves FAKE_INPUT_LEN bytes in the
+        // display's buffer and fills in the 4-byte header (major opcode,
+        // length); the rest is written here before the next Xlib call.
+        unsafe {
+            let req = (self.xlib.get_request)(self.display, self.xtest, FAKE_INPUT_LEN);
+            if req.is_null() {
+                return;
+            }
+            let req = std::slice::from_raw_parts_mut(req, FAKE_INPUT_LEN);
+            req[4..].fill(0);
+            req[1] = FAKE_INPUT;
+            req[4] = if pressed {
+                BUTTON_PRESS
+            } else {
+                BUTTON_RELEASE
+            };
+            req[5] = button;
+            // time 0: no delay; root, coordinates and device unused for a
+            // core button event.
+            (self.xlib.sync)(self.display, 0);
+        }
+    }
+}
+
+impl Drop for Pointer {
+    fn drop(&mut self) {
+        // SAFETY: the display was opened by `open` and is closed once.
+        unsafe {
+            (self.xlib.close_display)(self.display);
+        }
+    }
+}
