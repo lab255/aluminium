@@ -1,7 +1,8 @@
 //! The backend entry point and the controller that applies mutation batches.
 
 use std::cell::{Cell, RefCell};
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
+use std::path::PathBuf;
 use std::rc::Rc;
 
 use aluminium_core::protocol::{
@@ -149,8 +150,27 @@ pub(super) fn capabilities() -> Capabilities {
     capabilities.image_tint = true;
     capabilities.system_colors = true;
     capabilities.timers = true;
+    capabilities.sibling_order = true;
+    capabilities.hidden = true;
+    capabilities.accessibility = true;
+    capabilities.focus = true;
+    capabilities.key_events = true;
+    capabilities.key_equivalents = true;
+    capabilities.button_roles = true;
+    capabilities.button_styles = true;
+    capabilities.control_sizes = true;
+    capabilities.tooltips = true;
+    capabilities.text_truncation = true;
+    capabilities.selectable_text = true;
+    capabilities.window_scale = true;
+    // Not `ime_composition`: AppKit sends no text-change notification
+    // for marked text, so edits are never reported with `composing`
+    // (a held write and `discarded_text` do work; see `text.rs`).
     capabilities
 }
+
+/// A `ShowFileDialog`: request id, window, kind and options.
+pub(super) type FileDialogRequest = (u64, WindowId, FileDialogKind, FileDialogOptions);
 
 /// Mutable backend state behind the [`Shared`] controller.
 pub(super) struct State {
@@ -178,7 +198,11 @@ pub(super) struct State {
     pub(super) timer_by_ptr: HashMap<usize, u64>,
     pub(super) appearances: HashMap<WindowId, aluminium_core::Appearance>,
     pub(super) pending_appearances: HashMap<WindowId, aluminium_core::Appearance>,
-    pub(super) pending_file_dialogs: Vec<(u64, WindowId, FileDialogKind, FileDialogOptions)>,
+    pub(super) pending_file_dialogs: Vec<FileDialogRequest>,
+    /// The test driver's armed answers to the next file panels, in order
+    /// (`None` outside the driver): `None` cancels, `Some(paths)` chooses.
+    /// See `MacosTestDriver::respond_to_next_file_dialog`.
+    pub(super) file_dialog_responses: Option<VecDeque<Option<Vec<PathBuf>>>>,
     /// How many file panels' modal loops are running (see
     /// `stop_event_loop`).
     pub(super) modal_depth: u32,
@@ -280,6 +304,7 @@ impl Shared {
                 appearances: HashMap::new(),
                 pending_appearances: HashMap::new(),
                 pending_file_dialogs: Vec::new(),
+                file_dialog_responses: None,
                 modal_depth: 0,
                 frame_autosave: options.frame_autosave,
                 cascade_from: None,
@@ -402,27 +427,34 @@ impl Shared {
         if shown_any || std::mem::take(&mut self.state.borrow_mut().scale_dirty) {
             self.report_scales();
         }
-        let mut quit = quit;
+        let quit = quit || self.run_file_dialogs(dialogs);
+        if quit {
+            self.stop_all_timers();
+            self.stop_event_loop(mtm);
+        }
+    }
+
+    /// Run each file panel modally in turn and report its result. Returns
+    /// whether the core quit meanwhile.
+    fn run_file_dialogs(self: &Rc<Self>, dialogs: Vec<FileDialogRequest>) -> bool {
         for (id, window, kind, options) in dialogs {
             // The panel runs a nested modal loop; timers and events keep
             // reaching the core meanwhile, and may quit it.
             self.state.borrow_mut().modal_depth += 1;
             let path = self.show_file_dialog(window, kind, options);
             self.state.borrow_mut().modal_depth -= 1;
-            quit = self.state.borrow().quit;
-            if quit {
+            if self.state.borrow().quit {
                 // The quit ended the panel's loop. The core has closed the
                 // panel's window and dropped its callback; stop the outer
                 // loop too.
-                break;
+                return true;
             }
             self.dispatch(Event::FileDialogCompleted { id, path });
-            quit = self.state.borrow().quit;
+            if self.state.borrow().quit {
+                return true;
+            }
         }
-        if quit {
-            self.stop_all_timers();
-            self.stop_event_loop(mtm);
-        }
+        false
     }
 
     /// Apply one mutation.
