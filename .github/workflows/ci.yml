@@ -1,20 +1,44 @@
 name: CI
 
+# Layout (docs/TESTING.md has the full picture):
+#
+#   check (3 OS)  fmt, clippy, rustdoc, build, tests (golden snapshots and the
+#                 reconciler oracle included), headless example smoke
+#   smoke (3 OS)  native example runs with the ALUMINIUM_SMOKE_MS self-quit
+#                 hook, on the binaries `check` built (no second compile)
+#   msrv          cargo check at the workspace's declared rust-version
+#   deny          cargo deny: licenses, bans, sources (advisories reported)
+#   typescript    the TypeScript type-check slot (WS-8 supplies the script)
+#   ci-ok         one aggregate result: the only check branch protection needs
+#
+# Runner time on Windows and Ubuntu is the scarce resource, so each OS does
+# all of its Rust work in one job (one checkout, one toolchain, one cache
+# restore) and the smoke jobs reuse its binaries.
+
 on:
   push:
     branches: [main]
   pull_request:
+  workflow_dispatch:
 
-env:
-  CARGO_TERM_COLOR: always
+permissions:
+  contents: read
 
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
+env:
+  CARGO_TERM_COLOR: always
+  CARGO_INCREMENTAL: 0
+  # Line tables keep panic backtraces readable while shrinking target/ and
+  # the cache.
+  CARGO_PROFILE_DEV_DEBUG: line-tables-only
+  RUST_BACKTRACE: 1
+
 jobs:
-  test:
-    name: build & test (${{ matrix.os }})
+  check:
+    name: check (${{ matrix.os }})
     strategy:
       fail-fast: false
       matrix:
@@ -28,78 +52,262 @@ jobs:
         if: runner.os == 'Linux'
         run: |
           sudo apt-get update
-          sudo apt-get install -y build-essential pkg-config libgtk-4-dev
-
-      - uses: dtolnay/rust-toolchain@stable
-        with:
-          components: clippy
-
-      - uses: Swatinem/rust-cache@v2
-
-      - name: Build
-        run: cargo build --workspace
-
-      - name: Test
-        run: cargo test --workspace
-
-      # Build every example against the headless backend: full app startup —
-      # window, widget tree, first layout — with the protocol contract
-      # validated on every mutation batch, no display needed.
-      - name: Headless smoke — Rust examples
-        shell: bash
-        env:
-          ALUMINIUM_HEADLESS: "1"
-        run: |
-          cargo run -p counter-rs
-          cargo run -p todo-rs
-          cargo run -p gallery-rs
-          cargo run -p calc-rs
-          cargo run -p temperature-rs
-          cargo run -p colors-rs
-          cargo run -p tictactoe-rs
-          cargo run -p crud-rs
-
-      - name: Headless smoke — TypeScript examples
-        shell: bash
-        run: |
-          cargo run -p alu -- run examples/counter.ts --headless
-          cargo run -p alu -- run examples/todo.ts --headless
-          cargo run -p alu -- run examples/calc.ts --headless
-          cargo run -p alu -- run examples/temperature.ts --headless
-          cargo run -p alu -- run examples/colors.ts --headless
-          cargo run -p alu -- run examples/tictactoe.ts --headless
-          cargo run -p alu -- run examples/crud.ts --headless
-
-      # The iOS backend is cfg-gated to target_os = "ios", so host builds
-      # compile an empty crate; it must be checked against the real target.
-      # check/clippy do not link — no iOS SDK signing setup is required.
-      - name: iOS backend — check & clippy (aarch64-apple-ios)
-        if: runner.os == 'macOS'
-        run: |
-          rustup target add aarch64-apple-ios
-          cargo check --target aarch64-apple-ios -p aluminium-mobile
-          cargo clippy --target aarch64-apple-ios -p aluminium-mobile -- -D warnings
-
-  lint:
-    name: fmt & clippy
-    runs-on: ubuntu-latest
-    timeout-minutes: 30
-    steps:
-      - uses: actions/checkout@v4
-
-      - name: Install GTK 4 (Linux)
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y build-essential pkg-config libgtk-4-dev
+          sudo apt-get install -y --no-install-recommends libgtk-4-dev
 
       - uses: dtolnay/rust-toolchain@stable
         with:
           components: rustfmt, clippy
+          targets: ${{ runner.os == 'macOS' && 'aarch64-apple-ios' || '' }}
 
+      # Keyed per job and OS. A run whose Cargo.lock matches the cached key
+      # (every pull request that does not change dependencies) restores
+      # main's cache and saves nothing, so parallel PRs do not churn it.
       - uses: Swatinem/rust-cache@v2
 
       - name: rustfmt
         run: cargo fmt --all --check
 
+      # Each OS lints its own native backend; the other backends compile as
+      # stubs there.
       - name: clippy
-        run: cargo clippy --workspace --all-targets -- -D warnings
+        run: cargo clippy --workspace --all-targets --locked -- -D warnings
+
+      # aluminium-mobile is documented against its real target below.
+      # aluminium-macos is excluded until its broken intra-doc link
+      # (`MacosBackend::run`, crates/aluminium-macos/src/lib.rs) is fixed by
+      # WS-4; the non-blocking step after this one tracks it.
+      - name: rustdoc (warnings denied)
+        if: ${{ !cancelled() }}
+        env:
+          RUSTDOCFLAGS: -D warnings
+        run: cargo doc --workspace --no-deps --locked --exclude aluminium-mobile --exclude aluminium-macos
+
+      - name: rustdoc aluminium-macos (non-blocking until WS-4 fixes its doc link)
+        if: ${{ !cancelled() && runner.os == 'macOS' }}
+        continue-on-error: true
+        env:
+          RUSTDOCFLAGS: -D warnings
+        run: cargo doc -p aluminium-macos --no-deps --locked
+
+      - name: Build
+        if: ${{ !cancelled() }}
+        run: cargo build --workspace --bins --locked
+
+      # Includes aluminium-testkit: golden mutation streams and layout
+      # snapshots for every example, the scenario runners, and the
+      # reconciler oracle (1,000 cases; its time is in the log line
+      # "finished in ..." for tests/oracle.rs).
+      - name: Test
+        if: ${{ !cancelled() }}
+        run: cargo test --workspace --locked
+
+      # The oracle with layout compared strictly. Non-blocking while the
+      # known stale-layout core bug is open (docs/TESTING.md); it turns
+      # green by itself once the core marks parents dirty on removal.
+      - name: Reconciler oracle, strict layout (known core bug, non-blocking)
+        if: ${{ !cancelled() && runner.os == 'Linux' }}
+        continue-on-error: true
+        env:
+          ALUMINIUM_ORACLE_STRICT_LAYOUT: "1"
+        run: cargo test -p aluminium-testkit --test oracle --locked -- --nocapture
+
+      # Every example on the headless backend: full startup with the
+      # protocol contract validated on every batch, no display needed.
+      - name: Headless smoke, Rust examples
+        if: ${{ !cancelled() }}
+        shell: bash
+        run: .github/scripts/run-examples.sh headless target/debug
+
+      - name: Headless smoke, TypeScript examples
+        if: ${{ !cancelled() }}
+        shell: bash
+        run: |
+          for example in examples/*.ts; do
+            echo "alu run $example --headless"
+            target/debug/alu run "$example" --headless
+          done
+
+      # The iOS backend is cfg-gated to target_os = "ios", so host builds
+      # compile an empty crate; it must be checked against the real target.
+      # check/clippy/doc do not link, so no iOS SDK signing is needed.
+      - name: iOS backend, check, clippy and rustdoc (aarch64-apple-ios)
+        if: ${{ !cancelled() && runner.os == 'macOS' }}
+        env:
+          RUSTDOCFLAGS: -D warnings
+        run: |
+          cargo check --target aarch64-apple-ios -p aluminium-mobile --locked
+          cargo clippy --target aarch64-apple-ios -p aluminium-mobile --locked -- -D warnings
+          cargo doc --target aarch64-apple-ios -p aluminium-mobile --no-deps --locked
+
+      - name: Upload example binaries for the native smoke job
+        uses: actions/upload-artifact@v4
+        with:
+          name: examples-${{ runner.os }}
+          path: |
+            target/debug/*-rs
+            target/debug/*-rs.exe
+          if-no-files-found: error
+          retention-days: 1
+
+  smoke:
+    name: native smoke (${{ matrix.os }})
+    needs: check
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: macos-latest
+            blocking: true
+          # Non-blocking until WS-6 Phase A (GTK) and WS-5 Phase A (Win32)
+          # merge; then flip `blocking` to true.
+          - os: ubuntu-latest
+            blocking: false
+          - os: windows-latest
+            blocking: false
+    runs-on: ${{ matrix.os }}
+    continue-on-error: ${{ !matrix.blocking }}
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/download-artifact@v4
+        with:
+          name: examples-${{ runner.os }}
+          path: smoke-bin
+
+      - name: Install the GTK 4 runtime and Xvfb (Linux)
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends libgtk-4-1 xvfb
+
+      - name: Run every example natively until its smoke timer quits it
+        shell: bash
+        env:
+          ALUMINIUM_SMOKE_MS: "1500"
+          # Software rendering and no accessibility bus under Xvfb.
+          GSK_RENDERER: cairo
+          NO_AT_BRIDGE: "1"
+        run: |
+          chmod +x smoke-bin/* 2>/dev/null || true
+          if [[ "$RUNNER_OS" == Linux ]]; then
+            xvfb-run --auto-servernum .github/scripts/run-examples.sh native smoke-bin
+          else
+            .github/scripts/run-examples.sh native smoke-bin
+          fi
+
+  msrv:
+    name: msrv
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+
+      # Always the version Cargo.toml declares, so the job cannot drift
+      # from the manifest.
+      - name: Read rust-version from Cargo.toml
+        id: msrv
+        run: |
+          version=$(sed -n 's/^rust-version = "\(.*\)"/\1/p' Cargo.toml | head -n1)
+          test -n "$version"
+          echo "Declared MSRV: $version"
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: ${{ steps.msrv.outputs.version }}
+          targets: x86_64-pc-windows-msvc,aarch64-apple-darwin
+
+      - uses: Swatinem/rust-cache@v2
+
+      # `check` does not link, so GTK need not be installed: DOCS_RS makes
+      # the gtk-rs build scripts skip pkg-config. The Win32 and AppKit
+      # backends are checked against their own targets as well.
+      - name: cargo check at the MSRV
+        env:
+          DOCS_RS: "1"
+        run: |
+          cargo check --workspace --all-targets --locked
+          cargo check --target x86_64-pc-windows-msvc -p aluminium-windows --all-targets --locked
+          cargo check --target aarch64-apple-darwin -p aluminium-macos --all-targets --locked
+
+  deny:
+    name: cargo deny (${{ matrix.checks }})
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - checks: bans licenses sources
+            blocking: true
+          # A newly published advisory must not turn every open PR red at
+          # once; it is reported here and triaged separately.
+          - checks: advisories
+            blocking: false
+    continue-on-error: ${{ !matrix.blocking }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: EmbarkStudios/cargo-deny-action@v2
+        with:
+          command: check ${{ matrix.checks }}
+
+  # The TypeScript type-check slot. WS-8 Phase A delivers an
+  # `npm run typecheck` script; this job runs it as soon as a package.json
+  # with a `typecheck` script exists at the repository root or in
+  # packages/aluminium-ts, and is a no-op until then. To wire it explicitly,
+  # set TYPECHECK_DIR below.
+  typescript:
+    name: typescript typecheck
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    env:
+      TYPECHECK_DIR: ""
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Find the typecheck script
+        id: find
+        run: |
+          for dir in ${TYPECHECK_DIR:-. packages/aluminium-ts}; do
+            if [[ -f "$dir/package.json" ]] &&
+               node -e 'process.exit(require(process.argv[1]).scripts?.typecheck ? 0 : 1)' "$PWD/$dir/package.json"; then
+              echo "dir=$dir" >> "$GITHUB_OUTPUT"
+              echo "Found a typecheck script in $dir/package.json"
+              exit 0
+            fi
+          done
+          echo "::notice::No npm typecheck script yet; WS-8 Phase A supplies it. Skipping."
+
+      - uses: actions/setup-node@v4
+        if: steps.find.outputs.dir != ''
+        with:
+          node-version: 22
+
+      - name: npm run typecheck
+        if: steps.find.outputs.dir != ''
+        working-directory: ${{ steps.find.outputs.dir }}
+        run: |
+          if [[ -f package-lock.json ]]; then npm ci; else npm install --no-audit --no-fund; fi
+          npm run typecheck
+
+  ci-ok:
+    name: ci-ok
+    if: always()
+    needs: [check, smoke, msrv, deny, typescript]
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      # Non-blocking legs (continue-on-error) report success to `needs`, so
+      # any failure or cancellation here is a blocking one.
+      - name: All blocking jobs passed
+        env:
+          RESULTS: ${{ join(needs.*.result, ' ') }}
+        run: |
+          echo "results: $RESULTS"
+          for result in $RESULTS; do
+            case "$result" in
+              success|skipped) ;;
+              *) echo "::error::a blocking job finished with '$result'"; exit 1 ;;
+            esac
+          done
