@@ -411,7 +411,7 @@ pub fn provide_context<T: 'static>(value: T) {
             }
         }
     });
-    drop(retired);
+    drop_retired(retired);
 }
 
 /// Whether the current scope itself (not an ancestor) provides a `T`.
@@ -539,7 +539,16 @@ pub fn dispose_scope(scope: Scope) {
             rt.current_scope = None;
         }
     });
-    drop(retired);
+    drop_retired(retired);
+}
+
+/// Drop values a scope or context no longer holds. Their destructors may
+/// read and write signals, so this runs outside the runtime borrow and,
+/// like cleanups, untracked: a read must not subscribe whichever effect is
+/// disposing (a `Dyn` rebuilding would otherwise depend on, and re-trigger
+/// itself through, a signal its old subtree's destructor touched).
+fn drop_retired<T>(retired: T) {
+    untrack(|| drop(retired));
 }
 
 fn track(key: SignalKey) {
@@ -733,6 +742,63 @@ pub(crate) fn scope_is_alive(scope: Scope) -> bool {
 mod tests {
     use super::*;
     use std::cell::Cell;
+
+    #[test]
+    fn a_rebuild_does_not_subscribe_to_signals_its_old_values_touch_when_dropped() {
+        struct Bump(Signal<u32>);
+        impl Drop for Bump {
+            fn drop(&mut self) {
+                self.0.set(self.0.get() + 1);
+            }
+        }
+        let counter = signal(0u32);
+        let trigger = signal(0u32);
+        let runs = Rc::new(Cell::new(0));
+        let old: Rc<Cell<Option<Scope>>> = Rc::default();
+        {
+            let (runs, old) = (runs.clone(), old.clone());
+            // A `Dyn`-style rebuild: dispose the last subtree, build anew.
+            effect(move || {
+                trigger.get();
+                runs.set(runs.get() + 1);
+                if let Some(scope) = old.take() {
+                    dispose_scope(scope);
+                }
+                let (scope, ()) = create_scope(|| {
+                    provide_context(Bump(counter));
+                    let _held = signal(Some(Bump(counter)));
+                });
+                old.set(Some(scope));
+            });
+        }
+        trigger.set(1);
+        assert_eq!(runs.get(), 2, "one click, one rebuild");
+        assert_eq!(
+            counter.get(),
+            2,
+            "the context and the signal value dropped once"
+        );
+        // Replacing a context drops the old value untracked too.
+        let (scope, ()) = create_scope(|| ());
+        let replaced = Rc::new(Cell::new(0));
+        {
+            let replaced = replaced.clone();
+            effect(move || {
+                replaced.set(replaced.get() + 1);
+                run_in_scope(scope, || provide_context(Bump(counter)));
+            });
+        }
+        let before = replaced.get();
+        counter.set(100);
+        assert_eq!(
+            replaced.get(),
+            before,
+            "not subscribed to the dropped value's reads"
+        );
+        // Drop what is left while the runtime is alive.
+        dispose_scope(scope);
+        dispose_scope(old.take().unwrap());
+    }
 
     #[test]
     fn signal_get_set() {
