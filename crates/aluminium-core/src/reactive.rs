@@ -262,12 +262,15 @@ impl<T: 'static> Signal<T> {
             .expect("signal type mismatch (internal error)"))
     }
 
-    /// Read the value if the signal is still alive (its scope not disposed).
+    /// Read the value if the signal is still alive (its scope not disposed)
+    /// and not being written. Does not subscribe the current effect, so it
+    /// doubles as a liveness check anywhere; use [`Signal::try_with`] for a
+    /// tracked read.
     pub fn try_get(&self) -> Option<T>
     where
         T: Clone,
     {
-        self.try_with(T::clone).ok()
+        untrack(|| self.try_with(T::clone)).ok()
     }
 
     /// Read by reference, subscribing the current effect (if any), or report
@@ -383,12 +386,13 @@ impl<T: 'static> Memo<T> {
             .with(|opt| f(opt.as_ref().expect("memo read before first computation")))
     }
 
-    /// Read the value if the memo is still alive (its scope not disposed).
+    /// Read the value if the memo is still alive (its scope not disposed),
+    /// without subscribing, like [`Signal::try_get`].
     pub fn try_get(&self) -> Option<T>
     where
         T: Clone,
     {
-        self.try_with(T::clone).ok()
+        untrack(|| self.try_with(T::clone)).ok()
     }
 
     /// Read by reference, or report why the memo cannot be read.
@@ -1009,12 +1013,12 @@ mod tests {
         {
             let runs = runs.clone();
             effect(move || {
-                let _ = s.try_get();
+                let _ = s.try_with(|_| ());
                 runs.set(runs.get() + 1);
             });
         }
         assert_eq!(s.try_set(2), Ok(()));
-        assert_eq!(runs.get(), 2, "try_set notifies and try_get tracks");
+        assert_eq!(runs.get(), 2, "try_set notifies and try_with tracks");
         assert_eq!(s.try_update(|v| *v += 1), Ok(()));
         assert_eq!(s.try_with(|v| *v), Ok(3));
         // A write from inside a read of the same signal is refused rather
@@ -1029,6 +1033,28 @@ mod tests {
         assert_eq!(s.try_set(4), Err(SignalError::Disposed));
         assert_eq!(s.try_update(|_| unreachable!()), Err(SignalError::Disposed));
         assert_eq!(s.try_with(|_| ()), Err(SignalError::Disposed));
+    }
+
+    /// `try_get` keeps its original, untracked meaning: `aluminium-js`
+    /// checks a signal is alive with it inside an effect that then writes
+    /// the signal, which would loop forever if the check subscribed.
+    #[test]
+    fn try_get_does_not_subscribe() {
+        let s = signal(0);
+        let m = memo(move || s.get());
+        let runs = Rc::new(Cell::new(0));
+        {
+            let runs = runs.clone();
+            effect(move || {
+                if s.try_get().is_some() && m.try_get().is_some() {
+                    s.set(runs.get());
+                }
+                runs.set(runs.get() + 1);
+            });
+        }
+        assert_eq!(runs.get(), 1);
+        s.set(5);
+        assert_eq!(runs.get(), 1, "neither try_get subscribed the effect");
     }
 
     #[test]
