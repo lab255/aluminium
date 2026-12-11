@@ -14,13 +14,13 @@ use super::order::native_children;
 use super::tests::{nth, screen_rect, serial, start, window, SETTLE};
 use windows::Win32::System::SystemServices::{SS_ENDELLIPSIS, SS_PATHELLIPSIS};
 
-use windows::Win32::Foundation::{LPARAM, RECT, WPARAM};
+use windows::Win32::Foundation::{HWND, LPARAM, RECT, WPARAM};
 use windows::Win32::UI::Input::KeyboardAndMouse::{
     GetKeyboardState, SetKeyboardState, VK_CONTROL, VK_ESCAPE, VK_RETURN, VK_SPACE, VK_TAB,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     GetWindowLongW, IsWindowVisible, PostMessageW, SendMessageW, GWL_STYLE, WM_DPICHANGED,
-    WM_IME_ENDCOMPOSITION, WM_IME_STARTCOMPOSITION,
+    WM_IME_ENDCOMPOSITION, WM_IME_STARTCOMPOSITION, WM_KEYDOWN, WM_KEYUP,
 };
 
 /// The widgets directly under window 1, in native z-order (top first).
@@ -167,18 +167,22 @@ fn hidden_hides_the_control_keeps_its_state_and_reports_lost_focus() {
         let text = signal(String::new());
         Column::new()
             .child(TextInput::new().bind(text).hidden(move || hidden.get()))
-            .child(Button::new("toggle").on_click(move || hidden.update(|h| *h = !*h)))
+            .child(
+                Button::new("toggle")
+                    .shortcut(Shortcut::new(Key::Character('h'), Modifiers::CONTROL))
+                    .on_click(move || hidden.update(|h| *h = !*h)),
+            )
             .into()
     }));
     let input = nth(&driver, WidgetKind::TextInput, 0);
-    let toggle = button_named(&driver, "toggle");
     driver.perform(input, NativeAction::SetText("kept".into()));
     driver.perform(input, NativeAction::Focus);
     driver.pump(SETTLE);
     assert_eq!(focus_events(&driver.take_events()), vec![(input, true)]);
 
-    driver.perform(toggle, NativeAction::Click);
-    driver.pump(SETTLE);
+    // The button's key equivalent toggles, so no click moves focus to the
+    // button (clicking a Win32 push button focuses it, as the mouse does).
+    press_with_control(&mut driver, input, b'H');
     let hwnd = driver.hwnd(input).unwrap();
     // SAFETY: plain query.
     assert!(!unsafe { IsWindowVisible(hwnd) }.as_bool(), "still visible");
@@ -194,8 +198,9 @@ fn hidden_hides_the_control_keeps_its_state_and_reports_lost_focus() {
         "native focus stayed on the hidden input"
     );
 
-    driver.perform(toggle, NativeAction::Click);
-    driver.pump(SETTLE);
+    let top = driver.session().shared.state.borrow().windows[&1].hwnd;
+    // Focus is on the window itself now: the shortcut still works there.
+    press_with_control_on(&mut driver, top, b'H');
     let snap = driver.snapshot(input).unwrap();
     assert!(!snap.hidden);
     assert_eq!(
@@ -241,10 +246,13 @@ fn a_focus_request_for_a_disabled_control_is_ignored() {
             .child(Button::new("focus").on_click(move || target.focus()))
             .into()
     }));
-    driver.perform(button_named(&driver, "focus"), NativeAction::Click);
+    let button = button_named(&driver, "focus");
+    // The click focuses the button (Win32 push buttons take focus when
+    // clicked); the request for the disabled input changes nothing.
+    driver.perform(button, NativeAction::Click);
     driver.pump(SETTLE);
-    assert_eq!(driver.focused(), None);
-    assert_eq!(focus_events(&driver.take_events()), vec![]);
+    assert_eq!(driver.focused(), Some(button));
+    assert_eq!(focus_events(&driver.take_events()), vec![(button, true)]);
     assert!(driver.take_error().is_none());
 }
 
@@ -391,6 +399,35 @@ fn keyboard_form() -> App {
     })
 }
 
+/// Press Control+`key` on `id`'s control: Control is held in this
+/// thread's key state, as the keyboard leaves it while the key goes down.
+fn press_with_control(driver: &mut Win32TestDriver, id: WidgetId, key: u8) {
+    let hwnd = driver.hwnd(id).expect("a native control");
+    press_with_control_on(driver, hwnd, key);
+}
+
+/// [`press_with_control`] for any window of the session.
+fn press_with_control_on(driver: &mut Win32TestDriver, hwnd: HWND, key: u8) {
+    let mut keys = [0u8; 256];
+    // SAFETY: the buffer is the documented 256 bytes; posting to a live
+    // window of this thread.
+    unsafe {
+        GetKeyboardState(&mut keys).expect("GetKeyboardState");
+        let saved = keys;
+        keys[VK_CONTROL.0 as usize] = 0x80;
+        SetKeyboardState(&keys).expect("SetKeyboardState");
+        let _ = PostMessageW(Some(hwnd), WM_KEYDOWN, WPARAM(usize::from(key)), LPARAM(1));
+        let _ = PostMessageW(
+            Some(hwnd),
+            WM_KEYUP,
+            WPARAM(usize::from(key)),
+            LPARAM(0xC000_0001u32 as isize),
+        );
+        driver.pump(SETTLE);
+        let _ = SetKeyboardState(&saved);
+    }
+}
+
 fn log_text(driver: &Win32TestDriver) -> String {
     let label = nth(driver, WidgetKind::Label, 0);
     driver.snapshot(label).unwrap().text.unwrap_or_default()
@@ -446,19 +483,7 @@ fn a_key_equivalent_clicks_its_button() {
     let mut driver = start(keyboard_form());
     let other = button_named(&driver, "Other");
     driver.perform(other, NativeAction::Focus);
-    // Control held in this thread's key state, as the keyboard would
-    // leave it while S goes down.
-    let mut keys = [0u8; 256];
-    // SAFETY: the buffer is the documented 256 bytes.
-    unsafe {
-        GetKeyboardState(&mut keys).expect("GetKeyboardState");
-        let saved = keys;
-        keys[VK_CONTROL.0 as usize] = 0x80;
-        SetKeyboardState(&keys).expect("SetKeyboardState");
-        driver.press_key(other, u16::from(b'S'));
-        driver.pump(SETTLE);
-        let _ = SetKeyboardState(&saved);
-    }
+    press_with_control(&mut driver, other, b'S');
     assert_eq!(log_text(&driver), "save");
 }
 
@@ -731,7 +756,13 @@ fn the_gallery_ui_automation_tree_equals_the_headless_a11y_tree() {
     let app =
         || App::new().window(Window::new("Aluminium Gallery", gallery::ui).size(760.0, 560.0));
     let headless = HeadlessUi::new(app());
-    let mut driver = Win32TestDriver::new(app()).expect("start the backend");
+    // The gallery loads its image relative to the workspace root, where the
+    // example runs from.
+    let cwd = std::env::current_dir().expect("the working directory");
+    std::env::set_current_dir(concat!(env!("CARGO_MANIFEST_DIR"), "/../..")).expect("cd");
+    let started = Win32TestDriver::new(app());
+    std::env::set_current_dir(cwd).expect("cd back");
+    let mut driver = started.expect("start the backend");
     driver.pump(SETTLE);
     let native = driver.a11y_tree().expect("UI Automation dump");
     println!("{native}");

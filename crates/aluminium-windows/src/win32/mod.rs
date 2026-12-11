@@ -25,6 +25,7 @@
 //! * `focus` and `keyboard` — focus requests and reports, and keyboard
 //!   dispatch (focused widget, key equivalents, button roles).
 //! * `pointer` — click, hover and focus on surfaces.
+//! * `appearance` — light/dark, high contrast, system colours, Mica.
 //! * `tooltip` and `a11y` — tooltips and accessibility annotations;
 //!   `uia` dumps the UI Automation tree for the test driver.
 //! * `util` — unit and string conversions.
@@ -33,6 +34,7 @@
 //! here, at the owning top-level window's current DPI (`dpi / 96`).
 
 mod a11y;
+mod appearance;
 mod comctl;
 mod core_shim;
 mod dispatch;
@@ -48,6 +50,8 @@ mod state;
 mod subclass;
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod tests_appearance;
 #[cfg(test)]
 mod tests_interaction;
 mod text;
@@ -71,12 +75,15 @@ use dispatch::{apply_batch, pump, show_created_windows, Dispatching};
 use procs::{group_proc, scroll_proc, surface_proc, take_panic, window_proc};
 use state::{Shared, State};
 use text::{message_font_face, Win32Measurer};
+use util::colorref;
 
 use windows::core::{w, PCWSTR};
 use windows::Win32::Foundation::{
     GetLastError, ERROR_CLASS_ALREADY_EXISTS, HINSTANCE, HWND, LPARAM, LRESULT, WPARAM,
 };
-use windows::Win32::Graphics::Gdi::{DeleteObject, COLOR_BTNFACE, HBRUSH, HGDIOBJ};
+use windows::Win32::Graphics::Gdi::{
+    CreateSolidBrush, DeleteObject, COLOR_BTNFACE, HBRUSH, HGDIOBJ,
+};
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::UI::HiDpi::{
     GetDpiForSystem, SetProcessDpiAwarenessContext, DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2,
@@ -149,6 +156,9 @@ fn capabilities() -> Capabilities {
     c.ime_composition = true;
     c.window_scale = true;
     c.surface_pointer = true;
+    c.window_appearance_reports = true;
+    c.window_appearance_override = true;
+    c.system_colors = true;
     c.timers = true;
     c
 }
@@ -213,6 +223,9 @@ impl Session {
                 timer_hwnd: HWND::default(),
                 skipped: SkippedWidgets::default(),
                 pending_frames: Vec::new(),
+                // SAFETY: plain GDI object creation; owned by the state.
+                dark_face_brush: unsafe { CreateSolidBrush(colorref(appearance::DARK_FACE)) },
+                dark_control_brush: unsafe { CreateSolidBrush(colorref(appearance::DARK_CONTROL)) },
             }),
             suppress: Cell::new(0),
             dispatching: Cell::new(false),
@@ -230,6 +243,7 @@ impl Session {
             reported_focus: Cell::new(None),
             body_size,
             acc_props: RefCell::new(None),
+            system_override: Cell::new(None),
         });
         let session = Session { shared, styles };
 

@@ -4,8 +4,9 @@ use std::ffi::c_void;
 use std::rc::Rc;
 use std::time::SystemTime;
 
-use aluminium_core::protocol::{ImageFit, WidgetId};
+use aluminium_core::protocol::{ImageFit, Rgba, WidgetId};
 
+use super::appearance::Palette;
 use super::state::Shared;
 use super::util::wide;
 use crate::logic::to_px;
@@ -13,8 +14,7 @@ use crate::logic::to_px;
 use windows::core::PCWSTR;
 use windows::Win32::Foundation::{GENERIC_READ, LPARAM, WPARAM};
 use windows::Win32::Graphics::Gdi::{
-    CreateDIBSection, DeleteObject, GetSysColor, BITMAPINFO, BITMAPINFOHEADER, BI_RGB,
-    COLOR_BTNFACE, DIB_RGB_COLORS, HBITMAP,
+    CreateDIBSection, DeleteObject, BITMAPINFO, BITMAPINFOHEADER, BI_RGB, DIB_RGB_COLORS, HBITMAP,
 };
 use windows::Win32::Graphics::Imaging::{
     CLSID_WICImagingFactory, GUID_WICPixelFormat32bppPBGRA, IWICBitmap, IWICImagingFactory,
@@ -123,7 +123,7 @@ pub(super) fn wic_factory(shared: &Rc<Shared>) -> Option<IWICImagingFactory> {
 /// unchanged pixel size (Source/Fit changes); SetFrame passes `false` so
 /// pure moves keep the bitmap. A source that fails to load renders empty.
 pub(super) fn refresh_image(shared: &Rc<Shared>, id: WidgetId, force: bool) {
-    let (hwnd, source, fit, w_px, h_px) = {
+    let (hwnd, source, fit, w_px, h_px, bg) = {
         let st = shared.state.borrow();
         let Some(w) = st.widgets.get(&id.0) else {
             return;
@@ -136,11 +136,12 @@ pub(super) fn refresh_image(shared: &Rc<Shared>, id: WidgetId, force: bool) {
         if !force && (w_px, h_px) == img.size_px {
             return;
         }
-        (w.hwnd, img.source.clone(), img.fit, w_px, h_px)
+        let bg = Palette::of(&st, w.window).face();
+        (w.hwnd, img.source.clone(), img.fit, w_px, h_px, bg)
     };
     let hbitmap = if !source.is_empty() && w_px > 0 && h_px > 0 {
         wic_factory(shared)
-            .and_then(|factory| render_image_pixels(shared, &factory, &source, fit, w_px, h_px))
+            .and_then(|factory| render_image_pixels(shared, &factory, &source, fit, w_px, h_px, bg))
             .and_then(|pixels| create_frame_dib(w_px, h_px, &pixels))
             .unwrap_or_default()
     } else {
@@ -178,7 +179,7 @@ pub(super) fn refresh_image(shared: &Rc<Shared>, id: WidgetId, force: bool) {
 
 /// Decode `source` and produce a top-down 32bpp PBGRA buffer of exactly
 /// `w_px` x `h_px`: scaled per `fit` (Cover is clipped to the frame) and
-/// composed over the button-face window background, which fills both the
+/// composed over `bg` (the window colour), which fills both the
 /// Contain letterbox bars and any source alpha.
 pub(super) fn render_image_pixels(
     shared: &Rc<Shared>,
@@ -187,6 +188,7 @@ pub(super) fn render_image_pixels(
     fit: ImageFit,
     w_px: i32,
     h_px: i32,
+    bg: Rgba,
 ) -> Option<Vec<u8>> {
     let attempt = || -> windows::core::Result<Vec<u8>> {
         let frame = decoded(shared, factory, source)?;
@@ -257,10 +259,7 @@ pub(super) fn render_image_pixels(
 
             // Compose over the window background (DIB byte order B,G,R,A;
             // COLORREF is 0x00bbggrr with red in the low byte).
-            let bg = GetSysColor(COLOR_BTNFACE);
-            let bg_b = (bg >> 16) & 0xFF;
-            let bg_g = (bg >> 8) & 0xFF;
-            let bg_r = bg & 0xFF;
+            let (bg_r, bg_g, bg_b) = (u32::from(bg.r), u32::from(bg.g), u32::from(bg.b));
             let mut out =
                 [bg_b as u8, bg_g as u8, bg_r as u8, 255].repeat(w_px as usize * h_px as usize);
             for row in 0..ch as usize {

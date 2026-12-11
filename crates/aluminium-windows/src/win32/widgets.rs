@@ -11,6 +11,7 @@ use aluminium_core::protocol::{
 use aluminium_core::AluError;
 
 use super::a11y;
+use super::appearance::{resolve, theme_subtree, Palette};
 use super::comctl::comctl32;
 use super::dispatch::dispatch_event;
 use super::images::{prune_image_cache, refresh_image};
@@ -23,7 +24,7 @@ use super::state::{
 use super::subclass::{edit_proc, number_edit_proc, text_area_proc};
 use super::text::{create_font, text_metrics};
 use super::tooltip::{remove_tooltip, set_tooltip};
-use super::util::{colorref, key, resolve_color, static_style_bits, wide};
+use super::util::{colorref, key, static_style_bits, wide};
 use super::{
     ALU_ES_PASSWORD, ALU_GROUP_CLASS, ALU_SCROLL_CLASS, ALU_SURFACE_CLASS, PROGRESS_TICKS,
     SLIDER_TICKS, UPDOWN_RANGE,
@@ -36,9 +37,8 @@ use crate::logic::{
 use windows::core::PCWSTR;
 use windows::Win32::Foundation::{HWND, LPARAM, RECT, SIZE, WPARAM};
 use windows::Win32::Graphics::Gdi::{
-    CreateCompatibleDC, CreateSolidBrush, DeleteDC, DeleteObject, GetSysColor, InvalidateRect,
-    RedrawWindow, COLOR_BTNFACE, HBITMAP, HBRUSH, HFONT, RDW_ALLCHILDREN, RDW_ERASE,
-    RDW_INVALIDATE,
+    CreateCompatibleDC, CreateSolidBrush, DeleteDC, DeleteObject, InvalidateRect, RedrawWindow,
+    HBITMAP, HBRUSH, HFONT, RDW_ALLCHILDREN, RDW_ERASE, RDW_INVALIDATE,
 };
 use windows::Win32::System::SystemServices::{
     SS_BITMAP, SS_ETCHEDHORZ, SS_ETCHEDVERT, SS_TYPEMASK,
@@ -268,6 +268,9 @@ pub(super) fn create_widget(
                 surface_px: (0, 0),
                 border_color: None,
                 border_width: 0.0,
+                color_value: None,
+                background_value: None,
+                border_value: None,
                 hidden: false,
                 tooltip: String::new(),
                 button_role: ButtonRole::Normal,
@@ -431,6 +434,7 @@ pub(super) fn create_widget(
     apply_font(shared, id);
     // Annotations the kind needs even without accessibility props.
     a11y::refresh(shared, id);
+    theme_for_window(shared, id);
     Ok(())
 }
 
@@ -448,7 +452,11 @@ pub(super) fn apply_prop(shared: &Rc<Shared>, id: WidgetId, prop: Prop) {
     use WidgetKind as K;
     match prop {
         Prop::Text(text) => match kind {
-            K::Label => set_text(shared, hwnd, &text),
+            K::Label => {
+                set_text(shared, hwnd, &text);
+                // The accessible name of a label with '&' (`a11y.rs`).
+                a11y::refresh(shared, id);
+            }
             // BUTTON-class controls always treat '&' as a mnemonic prefix
             // (there is no SS_NOPREFIX equivalent), so double it to render
             // literally; the measurer uses DT_NOPREFIX on the unescaped
@@ -616,9 +624,13 @@ pub(super) fn apply_prop(shared: &Rc<Shared>, id: WidgetId, prop: Prop) {
         }
         Prop::TextColor(color) => {
             if kind == K::Label {
-                if let Some(w) = shared.state.borrow_mut().widgets.get_mut(&id.0) {
-                    w.color = color.map(resolve_color);
+                let mut st = shared.state.borrow_mut();
+                let palette = st.widgets.get(&id.0).map(|w| Palette::of(&st, w.window));
+                if let (Some(w), Some(palette)) = (st.widgets.get_mut(&id.0), palette) {
+                    w.color_value = color;
+                    w.color = color.map(|c| resolve(c, palette));
                 }
+                drop(st);
                 // The color takes effect in WM_CTLCOLORSTATIC; repaint now.
                 // SAFETY: hwnd is live.
                 unsafe {
@@ -773,16 +785,23 @@ pub(super) fn apply_prop(shared: &Rc<Shared>, id: WidgetId, prop: Prop) {
         }
         Prop::Background(color) => {
             if kind == K::Surface {
-                if let Some(w) = shared.state.borrow_mut().widgets.get_mut(&id.0) {
-                    w.background = Some(resolve_color(color));
+                let mut st = shared.state.borrow_mut();
+                let palette = st.widgets.get(&id.0).map(|w| Palette::of(&st, w.window));
+                if let (Some(w), Some(palette)) = (st.widgets.get_mut(&id.0), palette) {
+                    w.background_value = Some(color);
+                    w.background = Some(resolve(color, palette));
                 }
+                drop(st);
                 refresh_surface_fill(shared, id);
             }
         }
         Prop::BorderColor(color) => {
-            if let Some(w) = shared.state.borrow_mut().widgets.get_mut(&id.0) {
+            let mut st = shared.state.borrow_mut();
+            let palette = st.widgets.get(&id.0).map(|w| Palette::of(&st, w.window));
+            if let (Some(w), Some(palette)) = (st.widgets.get_mut(&id.0), palette) {
                 if w.kind == K::Surface {
-                    w.border_color = Some(resolve_color(color));
+                    w.border_value = Some(color);
+                    w.border_color = Some(resolve(color, palette));
                     unsafe {
                         let _ = InvalidateRect(Some(w.hwnd), None, true);
                     }
@@ -951,20 +970,8 @@ pub(super) fn set_edit_text(shared: &Shared, hwnd: HWND, text: &str) {
     }
 }
 
-/// The system's window-face colour, which top-level windows and containers
-/// paint behind controls.
-pub(super) fn window_face() -> Rgba {
-    // SAFETY: plain query.
-    let c = unsafe { GetSysColor(COLOR_BTNFACE) };
-    Rgba::rgb(
-        (c & 0xFF) as u8,
-        ((c >> 8) & 0xFF) as u8,
-        ((c >> 16) & 0xFF) as u8,
-    )
-}
-
 /// `top` composited over an opaque `under`.
-fn composite(top: Rgba, under: Rgba) -> Rgba {
+pub(super) fn composite(top: Rgba, under: Rgba) -> Rgba {
     let a = u32::from(top.a);
     let mix = |t: u8, u: u8| ((u32::from(t) * a + u32::from(u) * (255 - a) + 127) / 255) as u8;
     Rgba::rgb(
@@ -986,16 +993,17 @@ fn composite(top: Rgba, under: Rgba) -> Rgba {
 pub(super) fn refresh_surface_fill(shared: &Rc<Shared>, id: WidgetId) {
     let (hwnd, old_brush, children) = {
         let mut st = shared.state.borrow_mut();
-        let Some(parent) = st.widgets.get(&id.0).map(|w| w.parent) else {
+        let Some((parent, window)) = st.widgets.get(&id.0).map(|w| (w.parent, w.window)) else {
             return;
         };
+        let face = Palette::of(&st, window).face();
         let parent_fill =
             enclosing_surface(&st, parent).and_then(|p| st.widgets.get(&p.0)?.surface_fill);
         let Some(w) = st.widgets.get_mut(&id.0) else {
             return;
         };
         let fill = match w.background {
-            Some(bg) => Some(composite(bg, parent_fill.unwrap_or_else(window_face))),
+            Some(bg) => Some(composite(bg, parent_fill.unwrap_or(face))),
             None => parent_fill,
         };
         let brush = match fill {
@@ -1038,7 +1046,7 @@ pub(super) fn refresh_surface_fill(shared: &Rc<Shared>, id: WidgetId) {
 /// looking through `Scroll` viewports (which paint their parent's
 /// background, see `procs::background_brush`), so fills inherit across
 /// them.
-fn enclosing_surface(st: &State, mut parent: NativeParent) -> Option<WidgetId> {
+pub(super) fn enclosing_surface(st: &State, mut parent: NativeParent) -> Option<WidgetId> {
     loop {
         match parent {
             NativeParent::SurfaceContent(surface) => return Some(surface),
@@ -1400,6 +1408,29 @@ pub(super) fn apply_radio_items(shared: &Rc<Shared>, id: WidgetId, items: Vec<St
     // The font first: row natural sizes depend on it (`apply_font` lays
     // the rows out again afterwards).
     apply_font(shared, id);
+    theme_for_window(shared, id);
+}
+
+/// Give a widget's windows (radio rows and up-down included) the control
+/// themes of its window's appearance (`appearance.rs`).
+fn theme_for_window(shared: &Shared, id: WidgetId) {
+    let (hwnd, updown, dark) = {
+        let st = shared.state.borrow();
+        let Some(w) = st.widgets.get(&id.0) else {
+            return;
+        };
+        (
+            w.hwnd,
+            w.number.as_ref().map(|n| n.updown),
+            Palette::of(&st, w.window).is_dark(),
+        )
+    };
+    if dark {
+        theme_subtree(hwnd, true);
+        if let Some(updown) = updown {
+            theme_subtree(updown, true);
+        }
+    }
 }
 
 /// Position a radio group's rows inside its frame, per the contract's row

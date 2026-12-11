@@ -11,9 +11,12 @@
 use std::time::{Duration, Instant};
 
 use aluminium_core::inspect::{BackendTestDriver, NativeAction, WidgetSnapshot};
-use aluminium_core::protocol::{Event, NativeParent, Rect, TextMeasurer, WidgetId, WidgetKind};
+use aluminium_core::protocol::{
+    Appearance, Event, NativeParent, Rect, TextMeasurer, WidgetId, WidgetKind,
+};
 use aluminium_core::{AluError, App, UiCore};
 
+use super::appearance::IMMERSIVE_COLOR_SET;
 use super::comctl::comctl32;
 use super::util::{key, wide};
 use super::widgets::get_window_text;
@@ -35,7 +38,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
     MsgWaitForMultipleObjects, PeekMessageW, PostMessageW, PostQuitMessage, SendMessageW,
     SetCursorPos, SetForegroundWindow, BM_CLICK, BM_GETCHECK, CBN_SELCHANGE, CB_GETCURSEL,
     CB_SETCURSEL, GA_ROOT, MSG, PM_REMOVE, QS_ALLINPUT, WM_COMMAND, WM_HSCROLL, WM_KEYDOWN,
-    WM_KEYUP, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEMOVE, WM_QUIT,
+    WM_KEYUP, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEMOVE, WM_QUIT, WM_SETTINGCHANGE,
 };
 
 /// How long the queue must stay empty for [`BackendTestDriver::pump`] to
@@ -181,6 +184,35 @@ impl Win32TestDriver {
         let value_of = |id: WidgetId| self.snapshot(id).and_then(|s| s.value);
         super::uia::dump(&self.session.shared, &value_of)
             .map_err(|e| AluError::Backend(format!("UI Automation dump failed: {e}")))
+    }
+
+    /// Stand in for the system's light/dark app mode (`None` reads the
+    /// real setting again), then deliver the change notification Windows
+    /// broadcasts when the user switches it: `WM_SETTINGCHANGE` for
+    /// `"ImmersiveColorSet"`, posted to every top-level window. Call
+    /// [`BackendTestDriver::pump`] to deliver it.
+    pub fn set_system_appearance(&mut self, appearance: Option<Appearance>) {
+        let shared = &self.session.shared;
+        shared.system_override.set(appearance);
+        let windows: Vec<HWND> = shared
+            .state
+            .borrow()
+            .windows
+            .values()
+            .map(|w| w.hwnd)
+            .collect();
+        for hwnd in windows {
+            // SAFETY: posting to a live window of this thread; the string
+            // is static.
+            unsafe {
+                let _ = PostMessageW(
+                    Some(hwnd),
+                    WM_SETTINGCHANGE,
+                    WPARAM(0),
+                    LPARAM(IMMERSIVE_COLOR_SET.as_ptr() as isize),
+                );
+            }
+        }
     }
 
     /// The tooltip text the widget's window has, read back from the

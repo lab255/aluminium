@@ -13,6 +13,9 @@ use std::sync::OnceLock;
 
 use aluminium_core::protocol::{Event, NativeParent, TextEdit, WidgetId, WidgetKind, WindowId};
 
+use super::appearance::{
+    dark_control_colorref, default_text, on_setting_change, Palette, DARK_TEXT,
+};
 use super::core_shim::ScaleChange;
 use super::dispatch::{
     apply_batch, dispatch_event, pump, Dispatching, WINDOW_EX_STYLE_TOP_LEVEL,
@@ -25,7 +28,7 @@ use super::util::{
     colorref, hiword_l, hiword_w, key, loword_l, loword_w, signed_x, signed_y, wheel_delta,
 };
 use super::widgets::{
-    apply_font, check_radio_rows, commit_number_edit, get_window_text, spin_number, window_face,
+    apply_font, check_radio_rows, commit_number_edit, get_window_text, spin_number,
 };
 use super::{DEFAULT_WHEEL_LINES, SLIDER_TICKS, TBM_GETPOS};
 use crate::logic::{to_pt, to_px};
@@ -33,8 +36,8 @@ use crate::logic::{to_pt, to_px};
 use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
 use windows::Win32::Graphics::Gdi::{
     BeginPaint, CreateSolidBrush, DeleteObject, DrawFocusRect, EndPaint, FillRect, FrameRect,
-    GetSysColorBrush, InvalidateRect, SetBkMode, SetTextColor, COLOR_BTNFACE, HBRUSH, HDC,
-    PAINTSTRUCT, TRANSPARENT,
+    GetSysColorBrush, InvalidateRect, SetBkColor, SetBkMode, SetTextColor, COLOR_BTNFACE, HBRUSH,
+    HDC, PAINTSTRUCT, TRANSPARENT,
 };
 use windows::Win32::UI::Controls::{NMHDR, NMUPDOWN, UDN_DELTAPOS};
 use windows::Win32::UI::HiDpi::AdjustWindowRectExForDpi;
@@ -47,10 +50,10 @@ use windows::Win32::UI::WindowsAndMessaging::{
     SB_BOTTOM, SB_LINEDOWN, SB_LINEUP, SB_PAGEDOWN, SB_PAGEUP, SB_THUMBPOSITION, SB_THUMBTRACK,
     SB_TOP, SB_VERT, SCROLLBAR_COMMAND, SCROLLINFO, SIF_TRACKPOS, SIZE_MINIMIZED,
     SPI_GETWHEELSCROLLLINES, SWP_NOACTIVATE, SWP_NOZORDER, SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS,
-    WA_INACTIVE, WM_ACTIVATE, WM_CLOSE, WM_COMMAND, WM_CTLCOLORBTN, WM_CTLCOLORSTATIC,
-    WM_DPICHANGED, WM_ERASEBKGND, WM_GETMINMAXINFO, WM_HSCROLL, WM_KILLFOCUS, WM_MOUSEWHEEL,
-    WM_NCCREATE, WM_NCDESTROY, WM_NOTIFY, WM_NULL, WM_PAINT, WM_SETFOCUS, WM_SIZE, WM_TIMER,
-    WM_VSCROLL,
+    WA_INACTIVE, WM_ACTIVATE, WM_CLOSE, WM_COMMAND, WM_CTLCOLORBTN, WM_CTLCOLOREDIT,
+    WM_CTLCOLORLISTBOX, WM_CTLCOLORSTATIC, WM_DPICHANGED, WM_ERASEBKGND, WM_GETMINMAXINFO,
+    WM_HSCROLL, WM_KILLFOCUS, WM_MOUSEWHEEL, WM_NCCREATE, WM_NCDESTROY, WM_NOTIFY, WM_NULL,
+    WM_PAINT, WM_SETFOCUS, WM_SETTINGCHANGE, WM_SIZE, WM_TIMER, WM_VSCROLL,
 };
 
 // ---------------------------------------------------------------------------
@@ -297,7 +300,8 @@ pub(super) unsafe extern "system" fn surface_proc(
 }
 
 /// The brush a container paints behind its controls: the nearest enclosing
-/// Surface's (`hwnd` itself included), else the window face. Every control
+/// Surface's (`hwnd` itself included), else the window colour of its
+/// top-level window's appearance. Every control
 /// inside a Surface, however deep in scrolls and radio groups, then sits on
 /// the colour the Surface paints.
 fn background_brush(st: &State, hwnd: HWND) -> HBRUSH {
@@ -311,8 +315,20 @@ fn background_brush(st: &State, hwnd: HWND) -> HBRUSH {
             _ => None,
         };
     }
+    if palette_at(st, hwnd).is_dark() {
+        return st.dark_face_brush;
+    }
     // SAFETY: system brushes are owned by the OS and never deleted.
     unsafe { GetSysColorBrush(COLOR_BTNFACE) }
+}
+
+/// The palette of the top-level window holding `hwnd` (or being it).
+fn palette_at(st: &State, hwnd: HWND) -> Palette {
+    // SAFETY: plain window-manager query.
+    let root = unsafe { GetAncestor(hwnd, GA_ROOT) };
+    st.window_ids
+        .get(&key(root))
+        .map_or(Palette::Light, |w| Palette::of(st, *w))
 }
 
 /// Fill a container's client area with its background brush on
@@ -439,16 +455,17 @@ fn invalidate_border_strips(shared: &Rc<Shared>, hwnd: HWND, width: i32, height:
 /// GDI fallback for Surface: a solid fill plus an inset border. Corner
 /// radius and materials are not drawn (`Capabilities` says so).
 fn paint_surface(shared: &Rc<Shared>, hwnd: HWND) {
-    let (fill, border, width, dpi) = {
+    let (fill, border, width, dpi, face) = {
         let st = shared.state.borrow();
+        let face = palette_at(&st, hwnd).face();
         st.widget_ids
             .get(&key(hwnd))
             .and_then(|id| st.widgets.get(&id.0))
             .map(|w| {
                 let dpi = st.windows.get(&w.window.0).map_or(96, |d| d.dpi);
-                (w.surface_fill, w.border_color, w.border_width, dpi)
+                (w.surface_fill, w.border_color, w.border_width, dpi, face)
             })
-            .unwrap_or((None, None, 0.0, 96))
+            .unwrap_or((None, None, 0.0, 96, face))
     };
     let mut paint = PAINTSTRUCT::default();
     // SAFETY: hwnd is live and this is its WM_PAINT; every GDI object
@@ -457,7 +474,7 @@ fn paint_surface(shared: &Rc<Shared>, hwnd: HWND) {
         let hdc = BeginPaint(hwnd, &mut paint);
         let mut rect = RECT::default();
         let _ = GetClientRect(hwnd, &mut rect);
-        let bg = CreateSolidBrush(colorref(fill.unwrap_or_else(window_face)));
+        let bg = CreateSolidBrush(colorref(fill.unwrap_or(face)));
         FillRect(hdc, &rect, bg);
         let _ = DeleteObject(bg.into());
         if width > 0.0 {
@@ -515,10 +532,19 @@ pub(super) fn handle_group_message(
         WM_CTLCOLORSTATIC | WM_CTLCOLORBTN => {
             // Radio rows draw their label over the container's background.
             let hdc = HDC(wparam.0 as *mut c_void);
-            let brush = background_brush(&shared.state.borrow(), hwnd);
+            let (brush, text) = {
+                let st = shared.state.borrow();
+                (
+                    background_brush(&st, hwnd),
+                    default_text(palette_at(&st, hwnd)),
+                )
+            };
             // SAFETY: hdc is the row's paint DC for this message.
             unsafe {
                 SetBkMode(hdc, TRANSPARENT);
+                if let Some(c) = text {
+                    SetTextColor(hdc, colorref(c));
+                }
             }
             Some(LRESULT(brush.0 as isize))
         }
@@ -535,6 +561,11 @@ pub(super) fn handle_top_level(
     lparam: LPARAM,
 ) -> Option<LRESULT> {
     match msg {
+        WM_ERASEBKGND => erase_with_background(shared, hwnd, wparam),
+        WM_SETTINGCHANGE => {
+            on_setting_change(shared, hwnd, wparam.0 as u32, lparam);
+            None
+        }
         WM_CLOSE => {
             let id = shared.state.borrow().window_ids.get(&key(hwnd)).copied()?;
             // The core decides whether the window actually closes; do NOT
@@ -830,7 +861,8 @@ pub(super) fn control_message(
             let (color, brush) = {
                 let st = shared.state.borrow();
                 let id = st.widget_ids.get(&key(control)).copied()?;
-                let color = st.widgets.get(&id.0)?.color;
+                let w = st.widgets.get(&id.0)?;
+                let color = w.color.or_else(|| default_text(Palette::of(&st, w.window)));
                 (color, background_brush(&st, parent))
             };
             // SAFETY: hdc is the control's paint DC for this message; the
@@ -842,6 +874,25 @@ pub(super) fn control_message(
                 if let Some(c) = color {
                     SetTextColor(hdc, colorref(c));
                 }
+            }
+            Some(LRESULT(brush.0 as isize))
+        }
+        // Edits (and a combo box's list) in a dark window: light text on the
+        // dark control colour. Otherwise the system's.
+        WM_CTLCOLOREDIT | WM_CTLCOLORLISTBOX => {
+            let hdc = HDC(wparam.0 as *mut c_void);
+            let brush = {
+                let st = shared.state.borrow();
+                if !palette_at(&st, parent).is_dark() {
+                    return None;
+                }
+                st.dark_control_brush
+            };
+            // SAFETY: hdc is the control's paint DC for this message; the
+            // brush lives as long as the session's state.
+            unsafe {
+                SetTextColor(hdc, colorref(DARK_TEXT));
+                SetBkColor(hdc, dark_control_colorref());
             }
             Some(LRESULT(brush.0 as isize))
         }

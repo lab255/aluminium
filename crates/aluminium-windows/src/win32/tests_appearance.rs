@@ -1,0 +1,220 @@
+//! Native tests for appearance: reports, overrides, dark painting and
+//! system colours. The system's app mode is stood in for by the driver
+//! (`set_system_appearance`), which delivers the `WM_SETTINGCHANGE`
+//! Windows broadcasts through the thread's message queue.
+
+use aluminium_core::inspect::{BackendTestDriver, NativeAction};
+use aluminium_core::prelude::*;
+use aluminium_core::protocol::{Event, WidgetKind, WindowId};
+
+use super::appearance::{high_contrast, system_rgba, Palette, DARK_CONTROL, DARK_FACE, DARK_TEXT};
+use super::driver::Win32TestDriver;
+use super::tests::{nth, serial, start, SETTLE};
+use super::widgets::composite;
+
+use windows::Win32::Foundation::{COLORREF, HWND, LPARAM, WPARAM};
+use windows::Win32::Graphics::Gdi::{
+    GetDC, GetObjectW, GetTextColor, ReleaseDC, HBRUSH, HDC, LOGBRUSH,
+};
+use windows::Win32::UI::WindowsAndMessaging::{
+    GetParent, SendMessageW, WM_CTLCOLOREDIT, WM_CTLCOLORSTATIC,
+};
+
+fn cref(c: Rgba) -> COLORREF {
+    COLORREF(u32::from(c.r) | u32::from(c.g) << 8 | u32::from(c.b) << 16)
+}
+
+fn appearance_events(events: &[Event]) -> Vec<Appearance> {
+    events
+        .iter()
+        .filter_map(|e| match e {
+            Event::WindowAppearanceChanged {
+                window: WindowId(1),
+                appearance,
+            } => Some(*appearance),
+            _ => None,
+        })
+        .collect()
+}
+
+/// What a control's parent answers to its `WM_CTLCOLOR*` paint question:
+/// the background brush's colour and the text colour it sets.
+fn ctl_colors(control: HWND, message: u32) -> (COLORREF, COLORREF) {
+    // SAFETY: the DC is released below; the control and its parent are
+    // live windows of this thread; the brush is read, not kept.
+    unsafe {
+        let parent = GetParent(control).expect("a parent");
+        let hdc: HDC = GetDC(Some(control));
+        let result = SendMessageW(
+            parent,
+            message,
+            Some(WPARAM(hdc.0 as usize)),
+            Some(LPARAM(control.0 as isize)),
+        );
+        let text = GetTextColor(hdc);
+        ReleaseDC(Some(control), hdc);
+        let mut logbrush = LOGBRUSH::default();
+        let got = GetObjectW(
+            HBRUSH(result.0 as *mut _).into(),
+            std::mem::size_of::<LOGBRUSH>() as i32,
+            Some(&mut logbrush as *mut _ as *mut _),
+        );
+        assert_ne!(got, 0, "the parent returned no brush");
+        (logbrush.lbColor, text)
+    }
+}
+
+fn appearance_app(window: Window) -> App {
+    App::new().window(window.size(360.0, 240.0))
+}
+
+fn appearance_view() -> View {
+    let appearance = use_appearance();
+    Column::new()
+        .padding(12.0)
+        .child(Text::dynamic(move || format!("{:?}", appearance())))
+        .child(Text::new("system label").color(SystemColor::Label))
+        .child(TextInput::new())
+        .child(Button::new("Dark").on_click(|| set_window_appearance(WindowAppearance::Dark)))
+        .child(Button::new("System").on_click(|| set_window_appearance(WindowAppearance::System)))
+        .into()
+}
+
+#[test]
+fn the_system_theme_override_reports_window_appearance_changed() {
+    let _serial = serial();
+    if high_contrast() {
+        eprintln!("high contrast is on: appearance follows the contrast theme");
+        return;
+    }
+    let mut driver =
+        Win32TestDriver::new(appearance_app(Window::new("appearance", appearance_view)))
+            .expect("start the backend");
+    driver.pump(SETTLE);
+    let first = appearance_events(&driver.take_events());
+    assert_eq!(first.len(), 1, "one report at creation: {first:?}");
+
+    driver.set_system_appearance(Some(Appearance::Dark));
+    driver.pump(SETTLE);
+    let mut events = appearance_events(&driver.take_events());
+    if first[0] == Appearance::Dark {
+        // Already dark: no change to report.
+        assert_eq!(events, vec![]);
+        driver.set_system_appearance(Some(Appearance::Light));
+        driver.pump(SETTLE);
+        events = appearance_events(&driver.take_events());
+        assert_eq!(events, vec![Appearance::Light]);
+        driver.set_system_appearance(Some(Appearance::Dark));
+        driver.pump(SETTLE);
+        events = appearance_events(&driver.take_events());
+    }
+    assert_eq!(events, vec![Appearance::Dark]);
+    let label = nth(&driver, WidgetKind::Label, 0);
+    assert_eq!(
+        driver.snapshot(label).unwrap().text.as_deref(),
+        Some("Dark")
+    );
+
+    // Dark painting: the window colour behind labels, light text, and the
+    // dark control colour in edits.
+    let label_hwnd = driver.hwnd(label).unwrap();
+    assert_eq!(
+        ctl_colors(label_hwnd, WM_CTLCOLORSTATIC),
+        (cref(DARK_FACE), cref(DARK_TEXT))
+    );
+    let edit = driver.hwnd(nth(&driver, WidgetKind::TextInput, 0)).unwrap();
+    assert_eq!(
+        ctl_colors(edit, WM_CTLCOLOREDIT),
+        (cref(DARK_CONTROL), cref(DARK_TEXT))
+    );
+    // The system label colour followed the appearance.
+    let system_label = driver.hwnd(nth(&driver, WidgetKind::Label, 1)).unwrap();
+    assert_eq!(
+        ctl_colors(system_label, WM_CTLCOLORSTATIC).1,
+        cref(system_rgba(SystemColor::Label, Palette::Dark))
+    );
+
+    // Back to light: reported once, painted light.
+    driver.set_system_appearance(Some(Appearance::Light));
+    driver.pump(SETTLE);
+    assert_eq!(
+        appearance_events(&driver.take_events()),
+        vec![Appearance::Light]
+    );
+    let light_face = Palette::Light.face();
+    assert_eq!(
+        ctl_colors(label_hwnd, WM_CTLCOLORSTATIC).0,
+        cref(light_face)
+    );
+    assert_eq!(
+        ctl_colors(system_label, WM_CTLCOLORSTATIC).1,
+        cref(composite(
+            system_rgba(SystemColor::Label, Palette::Light),
+            light_face
+        ))
+    );
+    // A repeated notification with no change reports nothing.
+    driver.set_system_appearance(Some(Appearance::Light));
+    driver.pump(SETTLE);
+    assert_eq!(appearance_events(&driver.take_events()), vec![]);
+    assert!(driver.take_error().is_none());
+}
+
+#[test]
+fn set_window_appearance_overrides_the_system_until_reset() {
+    let _serial = serial();
+    if high_contrast() {
+        eprintln!("high contrast is on: overrides do not apply");
+        return;
+    }
+    let mut driver = start(appearance_app(Window::new("override", appearance_view)));
+    driver.set_system_appearance(Some(Appearance::Light));
+    driver.pump(SETTLE);
+    driver.take_events();
+
+    let dark = nth(&driver, WidgetKind::Button, 0);
+    driver.perform(dark, NativeAction::Click);
+    driver.pump(SETTLE);
+    assert_eq!(
+        appearance_events(&driver.take_events()),
+        vec![Appearance::Dark]
+    );
+    // The override wins over a system change.
+    driver.set_system_appearance(Some(Appearance::Light));
+    driver.pump(SETTLE);
+    assert_eq!(appearance_events(&driver.take_events()), vec![]);
+
+    // Reset to System: back to the (light) system appearance.
+    let system = nth(&driver, WidgetKind::Button, 1);
+    driver.perform(system, NativeAction::Click);
+    driver.pump(SETTLE);
+    assert_eq!(
+        appearance_events(&driver.take_events()),
+        vec![Appearance::Light]
+    );
+    assert!(driver.take_error().is_none());
+}
+
+#[test]
+fn a_window_created_dark_reports_and_paints_dark() {
+    let _serial = serial();
+    if high_contrast() {
+        eprintln!("high contrast is on: overrides do not apply");
+        return;
+    }
+    let mut driver = Win32TestDriver::new(appearance_app(
+        Window::new("dark", appearance_view).appearance(WindowAppearance::Dark),
+    ))
+    .expect("start the backend");
+    driver.pump(SETTLE);
+    assert_eq!(
+        appearance_events(&driver.take_events()),
+        vec![Appearance::Dark]
+    );
+    let label = driver.hwnd(nth(&driver, WidgetKind::Label, 0)).unwrap();
+    assert_eq!(
+        ctl_colors(label, WM_CTLCOLORSTATIC),
+        (cref(DARK_FACE), cref(DARK_TEXT))
+    );
+    assert!(driver.take_error().is_none());
+}

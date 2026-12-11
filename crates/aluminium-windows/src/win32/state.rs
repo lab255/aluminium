@@ -6,8 +6,8 @@ use std::collections::{HashMap, VecDeque};
 use std::rc::Rc;
 
 use aluminium_core::protocol::{
-    AccessibilityRole, ButtonRole, Event, ImageFit, NativeParent, Rect, Rgba, Shortcut, Size,
-    TextAlign, Truncation, WidgetId, WidgetKind, WindowId,
+    AccessibilityRole, Appearance, ButtonRole, ColorValue, Event, ImageFit, NativeParent, Rect,
+    Rgba, Shortcut, Size, TextAlign, Truncation, WidgetId, WidgetKind, WindowAppearance, WindowId,
 };
 use aluminium_core::{AluError, UiCore};
 
@@ -18,6 +18,7 @@ use windows::Win32::Graphics::Gdi::{DeleteObject, HBITMAP, HBRUSH, HFONT};
 use windows::Win32::Graphics::Imaging::IWICImagingFactory;
 use windows::Win32::UI::Accessibility::IAccPropServices;
 
+use super::appearance::Palette;
 use super::images::CachedImage;
 use crate::logic::WheelAccumulator;
 
@@ -39,6 +40,12 @@ pub(super) struct WindowData {
     /// The window's tooltip control (`tooltip.rs`), created on first use;
     /// null until then.
     pub(super) tooltip: HWND,
+    /// The requested appearance (`CreateWindow`, then `SetWindowAppearance`).
+    pub(super) appearance: WindowAppearance,
+    /// The effective appearance last reported; `None` before the first.
+    pub(super) reported_appearance: Option<Appearance>,
+    /// How the window paints (`appearance.rs`).
+    pub(super) palette: Palette,
 }
 
 /// Extra bookkeeping for `Scroll` widgets.
@@ -123,6 +130,12 @@ pub(super) struct WidgetData {
     pub(super) surface_px: (i32, i32),
     pub(super) border_color: Option<Rgba>,
     pub(super) border_width: f32,
+    /// `TextColor`, `Background` and `BorderColor` as given, re-resolved
+    /// when the window's appearance changes (`color`, `background` and
+    /// `border_color` hold the resolved values).
+    pub(super) color_value: Option<ColorValue>,
+    pub(super) background_value: Option<ColorValue>,
+    pub(super) border_value: Option<ColorValue>,
     /// The last `Hidden` applied.
     pub(super) hidden: bool,
     /// The tooltip text; empty when the widget has none.
@@ -185,10 +198,23 @@ pub(super) struct State {
     /// windows move together in one `BeginDeferWindowPos` pass per parent
     /// when the batch ends (`frames::flush_frames`).
     pub(super) pending_frames: Vec<WidgetId>,
+    /// Owned brushes of the dark window and control colours
+    /// (`appearance.rs`).
+    pub(super) dark_face_brush: HBRUSH,
+    pub(super) dark_control_brush: HBRUSH,
 }
 
 impl Drop for State {
     fn drop(&mut self) {
+        for brush in [self.dark_face_brush, self.dark_control_brush] {
+            if !brush.0.is_null() {
+                // SAFETY: owned brushes; every window that painted with
+                // them is gone.
+                unsafe {
+                    let _ = DeleteObject(brush.into());
+                }
+            }
+        }
         for (font, _) in self.fonts.values() {
             if !font.0.is_null() {
                 // SAFETY: cache-owned fonts; any control that used them is
@@ -257,4 +283,7 @@ pub(super) struct Shared {
     /// The accessibility annotation service, created on first use
     /// (`a11y.rs`).
     pub(super) acc_props: RefCell<Option<IAccPropServices>>,
+    /// The system appearance the test driver stands in for the setting
+    /// (`appearance.rs`); `None` reads the system's.
+    pub(super) system_override: Cell<Option<Appearance>>,
 }

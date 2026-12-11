@@ -129,7 +129,7 @@ fn annotated_role(kind: WidgetKind, a: &A11yData, clickable: bool) -> Option<Acc
         } else {
             AccessibilityRole::Group
         })),
-        WidgetKind::Image => a.role,
+        WidgetKind::Image => Some(a.role.unwrap_or(AccessibilityRole::Image)),
         WidgetKind::Divider => Some(AccessibilityRole::Separator),
         WidgetKind::RadioGroup => Some(AccessibilityRole::RadioGroup),
         WidgetKind::Scroll => Some(AccessibilityRole::ScrollArea),
@@ -156,21 +156,35 @@ pub(super) fn refresh(shared: &Rc<Shared>, id: WidgetId) {
     };
     let defaults = A11yData::default();
     let role = annotated_role(kind, &a, clickable);
-    if a == defaults && role.is_none() && names_itself(kind) {
-        return; // nothing to override, and no service needed
+    // The MSAA proxy treats '&' in a static's text as a mnemonic prefix
+    // and drops it from the name, though the label (SS_NOPREFIX) shows it:
+    // such a label is named with its text explicitly.
+    let label_text = (kind == WidgetKind::Label && a.label.is_empty())
+        .then(|| super::widgets::get_window_text(hwnd))
+        .filter(|t| t.contains('&'));
+    if a == defaults && role.is_none() && names_itself(kind) && label_text.is_none() {
+        // Nothing to override; drop a name annotated for an earlier text.
+        if let Some(services) = shared.acc_props.borrow().clone() {
+            clear(&services, hwnd, PROPID_ACC_NAME);
+        }
+        return;
     }
     let Some(services) = services(shared) else {
         return;
     };
     let name = if !a.label.is_empty() {
         Some(a.label.as_str())
+    } else if let Some(text) = label_text.as_deref() {
+        Some(text)
     } else if names_itself(kind) {
         None
     } else {
         Some("")
     };
     set_str(&services, hwnd, PROPID_ACC_NAME, name);
-    set_str(&services, hwnd, PROPID_ACC_HELP, non_empty(&a.help));
+    // Always annotated: without help, an edit would report its cue banner
+    // as its help text.
+    set_str(&services, hwnd, PROPID_ACC_HELP, Some(&a.help));
     set_str(
         &services,
         hwnd,

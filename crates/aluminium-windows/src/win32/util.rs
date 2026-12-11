@@ -1,7 +1,7 @@
 //! Small conversion helpers: UTF-16 strings, message-parameter words,
 //! logical points <-> device pixels, and colours.
 
-use aluminium_core::protocol::{ColorValue, Rgba, TextAlign, Truncation};
+use aluminium_core::protocol::{Rgba, TextAlign, Truncation};
 
 use windows::Win32::Foundation::{COLORREF, HWND, LPARAM, WPARAM};
 use windows::Win32::System::SystemServices::{
@@ -51,22 +51,6 @@ pub(super) fn signed_y(l: LPARAM) -> i32 {
 /// Signed wheel delta from a `WM_MOUSEWHEEL` WPARAM.
 pub(super) fn wheel_delta(w: WPARAM) -> i32 {
     ((w.0 >> 16) & 0xFFFF) as u16 as i16 as i32
-}
-
-/// Resolve a protocol colour to sRGB.
-///
-/// PLACEHOLDER (WS-5): `ColorValue::System` goes through the core's static
-/// light-appearance table. Replace it with `GetSysColor` and the dark-mode
-/// aware equivalents.
-pub(super) fn resolve_color(color: ColorValue) -> Rgba {
-    match color {
-        ColorValue::Rgba(rgba) => rgba,
-        ColorValue::System(system) => system.placeholder_rgba(),
-        other => {
-            aluminium_core::unhandled!("win32", "ColorValue", &other);
-            other.placeholder_rgba()
-        }
-    }
 }
 
 pub(super) fn colorref(c: Rgba) -> COLORREF {
