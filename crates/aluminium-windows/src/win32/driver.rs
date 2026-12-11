@@ -301,8 +301,8 @@ impl BackendTestDriver for Win32TestDriver {
             // thread, plus thread messages.
             while unsafe { PeekMessageW(&mut msg, None, 0, 0, PM_REMOVE) }.as_bool() {
                 if msg.message == WM_QUIT {
-                    // Not ours: a driver session never posts WM_QUIT (see
-                    // `post_own_quit`). Put it back, with its exit code,
+                    // Always the host's: the backend never posts WM_QUIT
+                    // (see `wake_loop`). Put it back, with its exit code,
                     // for the host's loop.
                     // SAFETY: re-posts the host's quit request.
                     unsafe { PostQuitMessage(msg.wParam.0 as i32) };

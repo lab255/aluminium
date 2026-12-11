@@ -24,19 +24,29 @@
 //!   are points of 1/96 inch, the same unit, so a 13pt font is 13 px tall at
 //!   96 DPI.
 //! * Text is measured with `DrawTextW(DT_CALCRECT)` at the DPI of the most
-//!   recently created or rescaled window and converted back to points.
-//! * Several sessions (a [`Backend::run`] and test drivers) can share a
-//!   thread. A session posts `WM_QUIT` only while its own message loop
-//!   ([`Backend::run`]) is the innermost one, tagged with the session's id
-//!   as the exit code, and removes it if no loop retrieved it; it never
-//!   removes any other message from the thread's queue. A `WM_QUIT` the
-//!   loop did not post (the host's) ends it too and is posted again with
-//!   its exit code. Dropping a `Win32TestDriver` closes its windows through
-//!   the core, so app cleanups run and native resources are freed.
+//!   recently created or rescaled window and converted back to points. On a
+//!   DPI change the backend re-applies every frame and font at the new DPI,
+//!   but a change that keeps the window's logical size is not re-measured
+//!   or laid out again until the core handles a `WindowScaleChanged` event
+//!   (requested from WS-1/WS-3; see `win32/core_shim.rs`).
+//! * The backend never posts `WM_QUIT`: it always belongs to the host. A
+//!   session stops on its own flag and wakes its loop with a private
+//!   registered message sent to a message-only window it owns. When
+//!   [`Backend::run`] retrieves a `WM_QUIT`, it ends and posts it again with
+//!   the same exit code, so the host's loop still sees it. The backend never
+//!   removes any other message from the thread's queue. Several sessions
+//!   (nested [`Backend::run`]s and test drivers) can share a thread.
+//!   Dropping a `Win32TestDriver` closes its windows through the core, so
+//!   app cleanups run and native resources are freed.
 //! * A panic in an event handler (or anywhere in a window procedure) is
 //!   caught at the procedure boundary and charged to the session owning
-//!   the window; that session stops and [`Backend::run`] (or the driver's
-//!   `take_error`) returns an error. Other sessions carry on.
+//!   the window: that session stops, and [`Backend::run`] (or the driver's
+//!   `take_error`) returns the error. Another session on the thread is not
+//!   stopped, does not report the panic, and still delivers its events to
+//!   its core. **Limitation:** after a caught panic in any session, other
+//!   sessions on the same thread may stop updating their UI. The core's
+//!   thread-local reactive batch depth is not restored on unwind, so their
+//!   effects can stay deferred. That fix is a core change (WS-3, wave 2).
 //!
 //! Unsupported protocol features are reported through the core's
 //! `Capabilities`; only `timers` is set.

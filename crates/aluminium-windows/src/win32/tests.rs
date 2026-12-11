@@ -1139,8 +1139,8 @@ fn run_removes_only_its_own_quit_message() {
     let title = "run-mode quit test";
     let app = App::new().window(
         Window::new(title, move || {
-            // Once running: close the window (the core quits, the loop
-            // posts WM_QUIT) and queue a host message behind the close.
+            // Once running: close the window (the core quits; the backend
+            // posts no WM_QUIT) and queue a host message behind the close.
             interval(50, move || {
                 let title = super::util::wide(title);
                 // SAFETY: plain window-manager calls on this thread's
@@ -1310,6 +1310,222 @@ fn run_ends_on_a_hosts_quit_and_hands_it_back_with_its_exit_code() {
     let found = unsafe { PeekMessageW(&mut msg, None, WM_QUIT, WM_QUIT, PM_REMOVE) }.as_bool();
     assert!(found, "run() swallowed the host's WM_QUIT");
     assert_eq!(msg.wParam.0, 42, "the host's exit code changed");
+}
+
+/// Remove the thread's pending `WM_QUIT` and return its exit code.
+fn take_quit() -> Option<usize> {
+    let mut msg = MSG::default();
+    // SAFETY: msg is valid for writes; the range admits WM_QUIT only.
+    unsafe { PeekMessageW(&mut msg, None, WM_QUIT, WM_QUIT, PM_REMOVE) }
+        .as_bool()
+        .then_some(msg.wParam.0)
+}
+
+/// Abort the test binary if the returned sender is not dropped within
+/// `secs`: a regression that keeps `run()` alive must fail in bounded time.
+fn watchdog(secs: u64) -> std::sync::mpsc::Sender<()> {
+    let (done, finished) = std::sync::mpsc::channel::<()>();
+    std::thread::spawn(move || {
+        if finished
+            .recv_timeout(Duration::from_secs(secs))
+            .is_err_and(|e| e == std::sync::mpsc::RecvTimeoutError::Timeout)
+        {
+            eprintln!("run() did not return within {secs} s");
+            std::process::abort();
+        }
+    });
+    done
+}
+
+/// `SendMessageW(WM_CLOSE)` to the Aluminium window titled `title`.
+fn close_window_titled_now(title: &str) {
+    let title = super::util::wide(title);
+    // SAFETY: plain window-manager calls on this thread's windows.
+    unsafe {
+        if let Ok(top) = FindWindowW(
+            super::ALU_WINDOW_CLASS,
+            windows::core::PCWSTR(title.as_ptr()),
+        ) {
+            SendMessageW(top, WM_CLOSE, None, None);
+        }
+    }
+}
+
+#[test]
+fn a_hosts_quit_survives_the_last_window_closing_right_after_it() {
+    let _serial = serial();
+    let _watchdog = watchdog(60);
+    let title = "host quit, then close";
+    let app = App::new().window(
+        Window::new(title, move || {
+            // A host callback: quit, then synchronously close Aluminium's
+            // last window (its core quits too).
+            interval(30, move || {
+                // SAFETY: posts WM_QUIT to this thread's queue.
+                unsafe { PostQuitMessage(42) };
+                close_window_titled_now(title);
+            })
+            .detach();
+            Column::new().child(Text::new("Running")).into()
+        })
+        .size(200.0, 100.0),
+    );
+    super::run(aluminium_core::UiCore::new(app)).expect("run");
+    assert_eq!(take_quit(), Some(42), "the host's WM_QUIT was lost");
+}
+
+#[test]
+fn a_hosts_quit_with_any_exit_code_is_handed_back_untouched() {
+    let _serial = serial();
+    let _watchdog = watchdog(60);
+    // 0x41000001 was the backend's own quit tag for session 1.
+    for code in [0x4100_0001_i32, 0, -1] {
+        let app = App::new().window(
+            Window::new("host quit code", move || {
+                interval(30, move || {
+                    // SAFETY: posts WM_QUIT to this thread's queue.
+                    unsafe { PostQuitMessage(code) };
+                })
+                .detach();
+                Column::new().child(Text::new("Running")).into()
+            })
+            .size(200.0, 100.0),
+        );
+        super::run(aluminium_core::UiCore::new(app)).expect("run");
+        assert_eq!(
+            take_quit().map(|wparam| wparam as u32 as i32),
+            Some(code),
+            "the host's WM_QUIT with code {code:#x} was not handed back"
+        );
+    }
+}
+
+/// An app whose window ticks every 30 ms. On each tick, `on_tick` gets the
+/// tick number.
+fn ticking_app(title: &'static str, on_tick: impl Fn(u32) + 'static) -> App {
+    use std::cell::Cell;
+    use std::rc::Rc;
+    let on_tick = Rc::new(on_tick);
+    App::new().window(
+        Window::new(title, move || {
+            let on_tick = on_tick.clone();
+            let ticks = Rc::new(Cell::new(0u32));
+            interval(30, move || {
+                ticks.set(ticks.get() + 1);
+                on_tick(ticks.get());
+            })
+            .detach();
+            Column::new().child(Text::new(title)).into()
+        })
+        .size(200.0, 100.0),
+    )
+}
+
+#[test]
+fn a_nested_run_ending_does_not_end_the_outer_run() {
+    let _serial = serial();
+    use std::cell::Cell;
+    use std::rc::Rc;
+    let _watchdog = watchdog(60);
+    let outer_ticks = Rc::new(Cell::new(0u32));
+    let inner_ticks = Rc::new(Cell::new(0u32));
+    let app = {
+        let (outer_ticks, inner_ticks) = (outer_ticks.clone(), inner_ticks.clone());
+        ticking_app("outer run", move |tick| {
+            outer_ticks.set(tick);
+            if tick == 1 {
+                // A modal app run from an event handler; it closes its own
+                // window on its third tick.
+                let inner_ticks = inner_ticks.clone();
+                let inner = ticking_app("inner run", move |tick| {
+                    inner_ticks.set(tick);
+                    if tick == 3 {
+                        close_window_titled("inner run");
+                    }
+                });
+                super::run(aluminium_core::UiCore::new(inner)).expect("inner run");
+            }
+            if tick == 5 {
+                close_window_titled("outer run");
+            }
+        })
+    };
+    super::run(aluminium_core::UiCore::new(app)).expect("outer run");
+    assert_eq!(inner_ticks.get(), 3, "the inner run ended early");
+    assert!(
+        outer_ticks.get() >= 5,
+        "the inner run's end stopped the outer run after {} ticks",
+        outer_ticks.get()
+    );
+    assert_eq!(take_quit(), None, "a WM_QUIT was left behind");
+}
+
+#[test]
+fn a_hosts_quit_ends_nested_runs_and_reaches_the_host() {
+    let _serial = serial();
+    use std::cell::Cell;
+    use std::rc::Rc;
+    let _watchdog = watchdog(60);
+    let inner_returned = Rc::new(Cell::new(false));
+    let app = {
+        let inner_returned = inner_returned.clone();
+        ticking_app("outer run, host quit", move |tick| {
+            if tick == 1 {
+                let inner = ticking_app("inner run, host quit", |tick| {
+                    if tick == 2 {
+                        // SAFETY: posts WM_QUIT to this thread's queue.
+                        unsafe { PostQuitMessage(42) };
+                    }
+                });
+                super::run(aluminium_core::UiCore::new(inner)).expect("inner run");
+                inner_returned.set(true);
+            }
+        })
+    };
+    super::run(aluminium_core::UiCore::new(app)).expect("outer run");
+    assert!(inner_returned.get(), "the inner run did not return");
+    assert_eq!(
+        take_quit(),
+        Some(42),
+        "the host's WM_QUIT did not come out of both runs"
+    );
+}
+
+#[test]
+fn a_hosts_quit_reaches_the_host_with_two_sessions_on_the_thread() {
+    let _serial = serial();
+    use std::cell::Cell;
+    use std::rc::Rc;
+    let _watchdog = watchdog(60);
+    // Session A: a driver whose only window the running app closes.
+    let mut a = start(window(|| Column::new().child(Text::new("A")).into()));
+    let a_top = {
+        let st = a.session().shared.state.borrow();
+        st.windows.values().next().expect("A's window").hwnd.0 as isize
+    };
+    // Session B: run(). Tick 1 closes A's last window, tick 3 is the
+    // host's quit.
+    let ticks = Rc::new(Cell::new(0u32));
+    let app = {
+        let ticks = ticks.clone();
+        ticking_app("two sessions, host quit", move |tick| {
+            ticks.set(tick);
+            match tick {
+                // SAFETY: a message to this thread's own window.
+                1 => unsafe {
+                    SendMessageW(HWND(a_top as *mut _), WM_CLOSE, None, None);
+                },
+                // SAFETY: posts WM_QUIT to this thread's queue.
+                3 => unsafe { PostQuitMessage(42) },
+                _ => {}
+            }
+        })
+    };
+    super::run(aluminium_core::UiCore::new(app)).expect("run");
+    assert!(a.is_stopped(), "A's window was not closed");
+    assert!(ticks.get() >= 3, "A's quit ended B's run()");
+    assert_eq!(take_quit(), Some(42), "the host's WM_QUIT was lost");
+    assert!(a.take_error().is_none());
 }
 
 #[test]
