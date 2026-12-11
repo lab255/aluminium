@@ -1,0 +1,194 @@
+// Type-level tests: this file is only compiled (`npm run typecheck`), never
+// run. Lines after `// @ts-expect-error` must be rejected by the compiler.
+
+import {
+  signal,
+  computed,
+  Column,
+  Row,
+  Text,
+  Button,
+  TextInput,
+  TextArea,
+  Checkbox,
+  Switch,
+  Slider,
+  NumberInput,
+  Select,
+  RadioGroup,
+  Image,
+  ProgressBar,
+  Divider,
+  Scroll,
+  Spacer,
+  FixedSpacer,
+  Dyn,
+  Show,
+  List,
+  run,
+} from 'aluminium';
+import type { Child, View } from 'aluminium';
+import * as reactive from '../reactive.js';
+
+const text = signal('');
+const flag = signal(false);
+const num = signal(0);
+
+// ---------------------------------------------------------------------------
+// The acceptance case: a method the widget ignores does not compile.
+
+// @ts-expect-error — buttons have no placeholder.
+Button('x').placeholder('y');
+
+// ---------------------------------------------------------------------------
+// Every builder accepts what its widget honours.
+
+const views: View[] = [
+  Column('a', Text('b')).padding(8).gap(4).align('center').justify('space-between'),
+  Row().margin([4, 2]).grow().alignSelf('stretch').minWidth(10).maxHeight(20),
+  Text(() => text.get()).fontSize(14).bold().color('#336699').wrap().textAlign('end'),
+  Button(() => 'go').fontSize(12).enabled(() => flag.get()).onClick(() => {}).width(80),
+  TextInput().placeholder('name').value(() => text.get()).bind(text).onInput((t: string) => t)
+    .onSubmit(() => {}).fontSize(13).enabled(() => true),
+  TextArea().text(() => text.get()).bind(text).onInput(() => {}).fontSize(13).height(60),
+  Checkbox('on').checked(() => flag.get()).bind(flag).onToggle((v: boolean) => v).fontSize(12),
+  Switch().checked(() => flag.get()).bind(flag).onToggle(() => {}).enabled(() => true),
+  Slider(0, 10).value(() => num.get()).bind(num).onChange((v: number) => v),
+  NumberInput(0, 10).step(0.5).value(() => num.get()).bind(num).onChange(() => {}).fontSize(12),
+  Select(['a', 'b']).selected(() => num.get()).bind(num).onSelect((i: number) => i),
+  RadioGroup(() => ['a']).selected(() => 0).bind(num).onSelect(() => {}).fontSize(12),
+  Image('icon.png').fit('cover').width(32).height(32),
+  ProgressBar().range(0, 100).value(() => 50).indeterminate(() => false),
+  Divider().margin(4),
+  Scroll(Column()).grow(),
+  Spacer(),
+  FixedSpacer(8),
+  Dyn(() => 'child').grow(),
+  Show(() => true, () => Text('shown')).padding(2),
+  List(() => [1, 2], (n: number, i: number) => Text(`${n}:${i}`)).minHeight(10),
+];
+const children: Child[] = [...views, 'bare string'];
+run({ title: 'types', width: 100 }, () => Column(...children));
+
+// ---------------------------------------------------------------------------
+// Methods a widget ignores are rejected.
+
+// @ts-expect-error — text labels are not clickable.
+Text('x').onClick(() => {});
+// @ts-expect-error — only Text honours bold().
+Button('x').bold();
+// @ts-expect-error — only Text honours color().
+TextInput().color('#000000');
+// @ts-expect-error — gap() is for stacks.
+Button('x').gap(4);
+// @ts-expect-error — align() is for stacks.
+Scroll(Column()).align('center');
+// @ts-expect-error — justify() is for stacks.
+Dyn(() => 'x').justify('center');
+// @ts-expect-error — spacers have no builder methods.
+Spacer().padding(4);
+// @ts-expect-error — spacers have no builder methods.
+FixedSpacer(4).grow();
+// @ts-expect-error — sliders have no font.
+Slider(0, 1).fontSize(12);
+// @ts-expect-error — selects have no font.
+Select([]).fontSize(12);
+// @ts-expect-error — switches have no font.
+Switch().fontSize(12);
+// @ts-expect-error — text areas have no placeholder.
+TextArea().placeholder('x');
+// @ts-expect-error — text areas use text(), not value().
+TextArea().value(() => '');
+// @ts-expect-error — buttons cannot be bound.
+Button('x').bind(text);
+// @ts-expect-error — images cannot be disabled.
+Image('x').enabled(() => false);
+// @ts-expect-error — progress bars are not interactive.
+ProgressBar().onChange(() => {});
+// @ts-expect-error — dividers have no value.
+Divider().value(() => 1);
+// @ts-expect-error — range() is ProgressBar's.
+Slider(0, 1).range(0, 2);
+// @ts-expect-error — step() is NumberInput's.
+Slider(0, 1).step(1);
+// @ts-expect-error — fit() is Image's.
+Text('x').fit('cover');
+// @ts-expect-error — indeterminate() is ProgressBar's.
+Slider(0, 1).indeterminate(() => true);
+// @ts-expect-error — checked() is for checkboxes and switches.
+Button('x').checked(() => true);
+// @ts-expect-error — selected() is for selects and radio groups.
+Checkbox('x').selected(() => 0);
+// @ts-expect-error — onSubmit is TextInput's.
+TextArea().onSubmit(() => {});
+
+// ---------------------------------------------------------------------------
+// Argument types are checked per widget.
+
+// @ts-expect-error — a TextInput binds a string signal.
+TextInput().bind(num);
+// @ts-expect-error — a Checkbox binds a boolean signal.
+Checkbox('x').bind(text);
+// @ts-expect-error — a Slider binds a number signal.
+Slider(0, 1).bind(flag);
+// @ts-expect-error — a Select binds the selected index.
+Select([]).bind(text);
+// @ts-expect-error — a read-only computed cannot be bound.
+TextInput().bind(computed(() => ''));
+// @ts-expect-error — a Slider value is a number closure.
+Slider(0, 1).value(() => 'x');
+// @ts-expect-error — dynamic props are closures, not values.
+Button('x').enabled(true);
+// @ts-expect-error — colours are '#rrggbb' strings.
+Text('x').color('red');
+// @ts-expect-error — not an alignment.
+Column().align('middle');
+// @ts-expect-error — padding is a number or [h, v].
+Column().padding([1, 2, 3, 4]);
+// @ts-expect-error — onToggle receives a boolean.
+Checkbox('x').onToggle((v: string) => v);
+// @ts-expect-error — a number is not a view.
+Column(42);
+// @ts-expect-error — run requires a title.
+run({ width: 100 }, () => Column());
+
+// ---------------------------------------------------------------------------
+// Runtime globals (globals.d.ts).
+
+const timeout: number = setTimeout((a: number, b: string) => console.log(a, b), 10, 1, 'x');
+clearTimeout(timeout);
+const interval = setInterval(() => {}, 100);
+clearInterval(interval);
+console.error('%s', 'formatted');
+// @ts-expect-error — extra timer arguments must match the callback.
+setTimeout((a: number) => a, 10, 'not a number');
+// @ts-expect-error — string callbacks (eval) are not supported.
+setTimeout('alert(1)', 10);
+
+// ---------------------------------------------------------------------------
+// The JS reactive runtime (reactive.d.ts).
+
+const obj = { n: 1 };
+const held: reactive.Signal<{ n: number }> = reactive.signal(obj);
+const sameObject: { n: number } = held.get();
+const doubled: reactive.ReadonlySignal<number> = reactive.computed((prev?: number) => (prev ?? 0) + held.get().n);
+const stop: () => void = reactive.effect(() => {
+  doubled.get();
+  return () => {};
+});
+stop();
+const batched: string = reactive.batch(() => 'result');
+const untracked: number = reactive.untrack(() => doubled.peek());
+const scope = reactive.createScope();
+scope.run(() => reactive.onCleanup(() => {}));
+scope.dispose();
+const disposed: boolean = scope.disposed;
+reactive.signal(0, { equals: false });
+reactive.signal('a', { equals: (a: string, b: string) => a.length === b.length });
+void [sameObject, batched, untracked, disposed];
+// @ts-expect-error — computed values are read-only.
+doubled.set(1);
+// @ts-expect-error — the signal holds objects of this shape.
+held.set({ n: 'one' });
+// @ts-expect-error — an effect returns nothing or a cleanup function.
+reactive.effect(() => 42);

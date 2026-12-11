@@ -79,9 +79,12 @@ pub fn list<T: Clone + 'static>(
 
 /// One view per item of a reactive list, **keyed**: across re-runs, a row
 /// whose key is unchanged keeps its subtree — native widgets, focus, input
-/// state — through filters, insertions, removals, and reorders. Reordering
-/// is expressed purely through layout (rows receive new frames); no native
-/// re-parenting happens.
+/// state — through filters, insertions, removals, and reorders. A reorder
+/// moves only the rows outside the longest run that kept its order: each
+/// moved row's native widgets get a `Mutation::Reorder` (no `Create` or
+/// `Destroy`), so native sibling order — and with it Tab order and the
+/// accessibility tree — follows the list, and rows whose position changed
+/// get new frames. Widgets are never re-parented.
 ///
 /// `key` must produce a value that is unique per item and stable across
 /// runs. Duplicate keys are tolerated (they pair up in order; surplus rows

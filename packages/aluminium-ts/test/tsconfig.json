@@ -1,0 +1,20 @@
+{
+  // Type-level tests for index.d.ts, globals.d.ts and reactive.d.ts, run by
+  // `npm run typecheck`. Each `// @ts-expect-error` line must fail to
+  // compile — if a declaration loosens and the line starts compiling, tsc
+  // reports the unused directive and the check fails.
+  "compilerOptions": {
+    "target": "ES2022",
+    "module": "ESNext",
+    "moduleResolution": "bundler",
+    "strict": true,
+    "noEmit": true,
+    "noUnusedLocals": false,
+    "lib": ["ES2022"],
+    "types": [],
+    "paths": {
+      "aluminium": ["../index.d.ts"]
+    }
+  },
+  "include": ["*.test.ts", "../globals.d.ts"]
+}

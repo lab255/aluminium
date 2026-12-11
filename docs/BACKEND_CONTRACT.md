@@ -41,7 +41,18 @@ fn run(self, core: UiCore) -> Result<(), AluError>
     top-left corner.
   * `NativeParent::ScrollContent(id)` — relative to the scrollable content's
     top-left corner, unaffected by the current scroll position.
-* Frames are pre-rounded to whole points by the core.
+  * `NativeParent::SurfaceContent(id)` — relative to the surface's bounds.
+* Frames are snapped to **device pixels** by the core, at the window's
+  backing scale factor (see [Scale and pixel snapping](#scale-and-pixel-snapping)).
+  Apply them as given: do not round them again.
+* **Font sizes are in the same logical units as geometry.** A `FontSize`
+  of 13 is 13 logical units tall, exactly like a 13-unit frame, on every
+  platform. Backends convert: AppKit uses the value as points unchanged;
+  Win32 creates the font at `size × dpi / 96` pixels (the same factor as
+  geometry, *not* `dpi / 72`); GTK sets an **absolute** size of `size`
+  pixels (`pango::FontDescription::set_absolute_size(size × PANGO_SCALE)`),
+  not a point size. The measurer must measure with the identical font, so
+  layout and rendering agree.
 * `CreateWindow.width/height` is the desired **content-area** size (excluding
   title bar / frame). If the OS grants a different size, send
   `Event::WindowResized` with the actual content size after showing.
@@ -83,8 +94,18 @@ Positioning model per platform:
 * **Win32** — widgets are child HWNDs of the top-level window, positioned
   with `MoveWindow`/`SetWindowPos`.
 
-Z-order/overlap between siblings is unspecified; the core's layouts don't
-overlap widgets.
+**Sibling order.** Native sibling order always equals **document order**:
+the order of widgets in a depth-first walk of the view tree, restricted to
+one native parent. `Create` carries `before: Option<WidgetId>`, an existing
+sibling in the same native parent that the new widget goes immediately in
+front of (`None` appends it), and `Reorder { id, before }` moves an existing
+widget the same way. Keyboard focus order (the key-view loop on AppKit, Tab
+order on Win32, focus chain on GTK) and the accessibility tree's child order
+follow sibling order, so they follow document order too. Z-order between
+siblings follows it as well, later siblings above earlier ones, though the
+core's layouts do not overlap widgets. `UiCore::document_order()` returns the
+expected order per native parent, and the headless backend asserts after
+every batch that its tracked sibling order equals it.
 
 ## Mutations
 
@@ -101,9 +122,14 @@ debug; ignore in release).
   `path: None`. AppKit uses app-modal (`runModal`) `NSOpenPanel`/`NSSavePanel`
   dialogs and uses `window` only as a liveness check. Unsupported backends
   carry explicit TODOs and synthesize the single completion with `None`.
-* `Create { id, kind, parent, props }` — create the native control, attach to
-  the given parent, apply all props. The same batch always contains a
-  `SetFrame` for `id` afterward. Siblings arrive in document order.
+* `Create { id, kind, parent, props, before }` — create the native control,
+  attach it to the given parent immediately before the sibling `before`
+  (last when `None`), and apply all props. The same batch always contains a
+  `SetFrame` for `id` afterward. See [sibling order](#widget-kinds--native-controls).
+* `Reorder { id, before }` — move an existing widget within its native
+  parent to sit immediately before `before` (last when `None`). Nothing else
+  about the widget changes: not its state, its frame or its focus. The core
+  emits it when a keyed list reorders, moving as few widgets as it can.
 * `SetProp { id, prop }` — apply one property. Ignore props that don't apply
   to the widget's kind. See [Props](#props).
 * `SetFrame { id, frame }` — position + size the widget.
@@ -115,6 +141,11 @@ debug; ignore in release).
   destroys leaf-first: by the time a `Scroll` is destroyed, everything
   parented to its content area is already gone.
 * `CloseWindow` — close/hide the window. Do **not** exit the loop.
+* `Focus { id }` — after the batch is fully applied, give `id` keyboard
+  focus and make its window key. Ignore a request for a widget that is
+  hidden, disabled, or cannot take focus. The core puts focus requests at
+  the end of a batch, after the frames. Report the resulting change with
+  `FocusChanged`.
 * `Quit` — exit the loop after this batch.
 
 ## Props
@@ -140,6 +171,17 @@ debug; ignore in release).
 | `Items`         | Select, RadioGroup                  | Must not fire `SelectionChanged`; see the select rules below. |
 | `Selected`      | Select, RadioGroup                  | Must not fire `SelectionChanged`; see the select rules below. |
 | `Step`          | NumberInput                         | Arrow-click increment; `1.0` when never applied. Must not fire `ValueChanged`. |
+| `Hidden`        | every kind                          | See the visibility rule below. |
+| `Tooltip`       | every kind                          | Pointer-hover help text; an empty string removes it. |
+| `AccessibilityLabel`, `AccessibilityHelp`, `AccessibilityHidden`, `AccessibilityIdentifier` | every kind | See [Accessibility](#accessibility). |
+| `AccessibilityRole` | Surface, Image                  | See [Accessibility](#accessibility). |
+| `Focusable`     | Surface                             | See [Focus and keyboard](#focus-and-keyboard). |
+| `KeyEquivalent`, `ButtonRole` | Button                | See [Focus and keyboard](#focus-and-keyboard). |
+| `ButtonStyle`   | Button                              | `Bordered` (default), `Prominent` (accent-filled primary action), `Plain` (borderless), `Link` (hyperlink-styled). AppKit bezel style and tint; GTK CSS classes (`suggested-action`, `flat`, `link`); themed component variant on Win32. |
+| `ControlSize`   | Button, TextInput, SecureInput, Checkbox, Slider, Select, Switch, RadioGroup, NumberInput | `Small`, `Regular` (default), `Large`. AppKit `NSControlSize`; GTK CSS classes; may be a no-op on Win32. Intrinsic sizes per control size come from the platform metrics (WS-2), not from the backend resizing frames. |
+| `LineLimit`     | Label                               | At most this many lines (`0`: no limit). The core measures at most that many lines; draw at most that many, truncating the last according to `Truncation`. |
+| `Truncation`    | Label                               | `None` (clip), `End` or `Middle` ellipsis when the text does not fit its frame. The core measures a truncating single-line label's minimum width as zero, so it can shrink in a row. |
+| `Selectable`    | Label                               | The user can select and copy the text (AppKit `selectable`, GTK `selectable`, Win32 a read-only edit or equivalent). |
 
 **Controlled-input rule (TextInput.Text, TextArea.Text):** programmatic
 `SetProp(Text)` must not move the caret or clear the selection when the new
@@ -206,6 +248,19 @@ show the platform's indeterminate/marquee/pulse animation and **ignore**
 `Value` (still record it). When it flips back to `false`, show the most
 recently applied `Value` again.
 
+**Visibility rule (`Hidden`):** `Hidden(true)` hides the native widget and
+everything parented to it (a surface's or scroll's content) **without
+destroying anything**: native state, text, selection and scroll position
+survive, and `Hidden(false)` shows the same widget again. A hidden widget
+cannot take focus; if it had focus, move focus away (reporting
+`FocusChanged`). Layout is the core's job: a hidden view takes no space, and
+the core sends no `SetFrame` for widgets inside a hidden subtree (one
+created hidden still gets the `SetFrame` every `Create` has). The core also
+hides views that have no native widget (a `Column`, say) by sending
+`Hidden(true)` to the native widgets they contain; widgets inside a hidden
+surface or scroll get no prop of their own, because their native parent
+already hides them.
+
 **Props that must not echo events:** applying `Checked`, `Value`, `Text`,
 `Items`, `Selected`, `Range`, or `Step` programmatically must never emit
 `Toggled`/`ValueChanged`/`TextChanged`/`SelectionChanged` back to the core.
@@ -251,6 +306,12 @@ always hold the effective concrete `Rgba`.
 * `SelectionChanged { index }` — the **user** picked an option in a select
   or radio group. Never emitted for `Items`/`Selected` prop applications or
   the clamping they cause.
+* `TextEdited(TextEdit { id, text, composing, discarded_text })` — the IME-aware form of
+  `TextChanged`; see [Text input and IME composition](#text-input-and-ime-composition).
+* `FocusChanged { id, focused }` and `KeyDown { id, key, modifiers }` — see
+  [Focus and keyboard](#focus-and-keyboard).
+* `WindowScaleChanged { window, scale }` — see
+  [Scale and pixel snapping](#scale-and-pixel-snapping).
 * `WindowResized { width, height }` — content-area size changed, logical
   points. Send on every live-resize tick; the core diffs and relayouts.
 * `WindowCloseRequested` — the user clicked close. Do **not** close the
@@ -262,6 +323,253 @@ always hold the effective concrete `Rgba`.
 
 Every event → `handle_event` → apply returned batch, synchronously, on the
 main thread.
+
+## Accessibility
+
+Every widget is exposed to the platform accessibility tree (NSAccessibility,
+UI Automation, AT-SPI through GTK's `GtkAccessible`) with a role, a name and
+its state, and its children in sibling (document) order.
+
+* **Role.** Each kind has an implicit role, `WidgetKind::accessibility_role()`:
+  Label → text, Button → button, TextInput → text field, SecureInput →
+  secure text field, TextArea → text area, Checkbox → checkbox, Switch →
+  switch, Slider → slider, Select → pop-up button, RadioGroup → radio group,
+  NumberInput → spin button, ProgressBar → progress indicator, Image →
+  image, Scroll → scroll area, Divider → separator, Surface → group.
+  `AccessibilityRole(role)` overrides it on a `Surface` or `Image` (other
+  kinds ignore it), so a composite control is exposed as the control it is.
+  A `Surface` with `Clickable(true)` and no explicit role is a **button**,
+  and must be activatable from the keyboard (plain Space while it has focus;
+  see [Keyboard dispatch](#keyboard-dispatch)) and by assistive technology
+  (the accessibility "press" action emits `Clicked`). The core therefore
+  sends `Focusable(true)` with `Clickable(true)` (and for a surface with a
+  key handler) unless the app opted out with `.focusable(false)`, in either
+  order.
+* **Name.** `AccessibilityLabel(s)` sets the accessible name, replacing the
+  visible text. Without one, a label's, button's or checkbox's text is its
+  name. A placeholder is not a name. An empty string removes the prop's
+  value.
+* `AccessibilityHelp(s)` is the longer description (VoiceOver hint, UIA
+  `HelpText`, AT-SPI description).
+* `AccessibilityHidden(true)` removes the widget and its content from the
+  accessibility tree while leaving it on screen.
+* `AccessibilityIdentifier(s)` is a stable identifier for UI tests
+  (`accessibilityIdentifier`, UIA `AutomationId`, the GTK widget name). It is
+  never read aloud.
+
+`HeadlessUi::a11y_tree()` is the reference dump: one line per exposed
+widget, indented under its native parent, in sibling order, giving the role
+name (`AccessibilityRole::name()`), the quoted accessible name and the
+widget's state. Native test drivers dump the platform tree in the same form
+so the two can be compared.
+
+## Focus and keyboard
+
+* **Focusable widgets.** The interactive controls (Button, TextInput,
+  SecureInput, TextArea, Checkbox, Switch, Slider, Select, RadioGroup,
+  NumberInput) take keyboard focus when enabled and visible, as the platform
+  allows. A `Surface` takes focus only with `Focusable(true)`; it then sits in
+  the key-view loop and draws the platform focus ring.
+* **Focus order** is sibling (document) order: Tab moves to the next
+  focusable widget in a depth-first walk of the native tree, Shift-Tab to the
+  previous. AppKit must rebuild the key-view loop from sibling order; Win32
+  uses `WS_TABSTOP` and `IsDialogMessage` (or equivalent) over z-order; GTK
+  follows child order.
+* `Focus { id }` requests focus (see [Mutations](#mutations)).
+  `FocusChanged { id, focused }` reports every change, whether the user or a
+  `Focus` request caused it: `focused: false` for the widget that lost focus,
+  then `focused: true` for the one that gained it. A destroyed widget's
+  focus loss is not reported.
+* **Reports agree with the final state.** At most one widget is focused at
+  a time. Every `focused: true` is followed by that widget's `focused: false`
+  before another widget's `focused: true`. Never report `focused: true` for
+  a widget that is disabled, hidden or destroyed at the time of the report.
+  The core's reply to a `focused: false` runs app code that can change the
+  move in progress, so apply the reply before completing the move:
+  * If the reply contains `Focus` for another widget, that newer request
+    wins. Focus it; the original target is not focused.
+  * If the reply makes the original target unable to take focus (disabled,
+    hidden or destroyed), leave focus cleared and report nothing for the
+    target.
+  * If the platform has already focused the original target, report it
+    gaining focus, then report it losing focus when the reply's `Focus` or
+    `Enabled(false)` takes it away.
+
+  The headless reference never focuses the original target in these cases.
+* `KeyDown { id, key, modifiers }` is sent for each key pressed while a
+  focusable surface has focus (auto-repeat included). Text controls and other
+  native controls handle their own keys and do not report them. `Key`
+  letters are lower case; Shift is in `modifiers`.
+* `KeyEquivalent(shortcut)` on a button and `ButtonRole` (Default, Cancel)
+  are resolved by [keyboard dispatch](#keyboard-dispatch). Modifiers are the
+  physical flags; `Modifiers::PRIMARY` is resolved at compile time to Command
+  on Apple platforms and Control elsewhere. Backends draw the default button
+  with the platform's emphasis (AppKit key equivalent `\r`, Win32
+  `BS_DEFPUSHBUTTON`, GTK `suggested-action` plus `set_default_widget`).
+  `Destructive` uses the platform's destructive style where one exists
+  (`hasDestructiveAction`, GTK `destructive-action`) and does not change
+  keyboard behaviour.
+
+### Keyboard dispatch
+
+A key pressed in a window is resolved in this order. The first step that
+consumes it ends dispatch. "Plain" means no modifiers.
+
+1. **Input method.** While the window's focused input has marked text, the
+   input method receives every key: Return accepts a candidate, Escape
+   cancels the conversion, and nothing below happens. (GTK:
+   `gtk_im_context_filter_keypress` returning true; AppKit: the key went to
+   `NSTextInputContext`; Win32: the IME consumed it, `VK_PROCESSKEY`.)
+2. **The focused widget of that window.** Focus in another window plays no
+   part.
+   * Text inputs, secure inputs, text areas and number inputs consume typing
+     and editing keys:
+     * plain or shifted characters, and Space;
+     * caret movement and deletion with any modifiers: the arrows, Home,
+       End, Page Up/Down, Backspace and Delete (Command/Option-arrow on
+       macOS, Control-arrow elsewhere, word and line deletion, Shift to
+       extend the selection);
+     * the primary-modifier editing shortcuts A, C, V, X and Z (with or
+       without Shift), plus Y off Apple platforms;
+     * on Apple platforms, the Control text bindings A, B, D, E, F, H, K, N,
+       O, P, T, V and Y.
+   * A text area consumes Return (any modifiers): it inserts a newline.
+   * A text input or secure input reports plain Return as `Submitted`. The
+     key then **continues** to step 3, so Return in a form field submits it
+     and activates the default button, in that order.
+   * Plain Space emits `Clicked` for a focused button, or `Toggled` with the
+     new value for a focused checkbox or switch, and is consumed.
+   * A focused `Focusable(true)` surface reports every key as `KeyDown`.
+     If the surface is `Clickable(true)` and the key is plain Space, it then
+     emits `Clicked` and the key is consumed, provided the surface still has
+     focus and can take it once the core's reply to `KeyDown` is applied.
+     (The reply can hide, disable or destroy the surface, or move focus.) Other keys continue, so window
+     shortcuts still work while a custom control has focus.
+   * Sliders, selects and radio groups consume the arrows, Home, End, Page
+     Up/Down and Space for their own adjustment.
+3. **Key equivalents.** The first visible, enabled button in document order
+   whose `KeyEquivalent` matches the key and modifiers exactly emits
+   `Clicked`.
+4. **Button roles.** Plain Return clicks the window's first visible, enabled
+   `Default` button, and plain Escape its `Cancel` button. A focused push
+   button does not take Return: on Win32 the backend keeps the declared
+   default button as the dialog default instead of moving `BS_DEFPUSHBUTTON`
+   to the focused button.
+
+`HeadlessUi::press_key(window, key, modifiers)` is the reference for this
+order, and `key_down(id, …)` runs it with `id` focused. `HeadlessUi::tab`
+is the reference key-view loop.
+
+## Text input and IME composition
+
+`Event::TextEdited(TextEdit { id, text, composing, discarded_text })`
+reports every user edit of a text input, secure input or text area. `text`
+is the widget's full native text, including any marked (uncommitted)
+input-method text, and `composing` is true while marked text exists. Build
+it with `TextEdit::new(id, text).composing(flag).discarded_text(flag)`; the
+struct is `#[non_exhaustive]` so fields (a sequence number, say) can be
+added without breaking backends. The legacy `TextChanged { id, text }` is
+still accepted and means `composing: false, discarded_text: false`.
+
+**A backend must not apply a programmatic `Text` while the input method has
+marked text.** Replacing the text mid-composition would cancel or corrupt the
+user's input (a Japanese or Chinese conversion in progress, a dead-key
+accent).
+
+**Ownership.** The core owns the text the app *wants* the input to show:
+the latest value of its `Text` prop, whether that value was sent, held back,
+or not sent because the input already showed it. The backend owns only the
+native text and the marked-text state. A held `Text` is never applied later
+by the backend; the core decides what the input shows once composition ends.
+
+1. **While composing**, send `TextEdited` with `composing: true` for each
+   change. The core keeps passing the provisional text to the handlers but
+   sends no `Text` for that widget.
+2. **The marked-text guard.** A `Text` can still arrive while marked text
+   exists, because the core sent it before it received the first
+   `composing: true` edit. Hold it (the latest replaces an earlier one); do
+   not apply it.
+3. **When composition ends**, whether committed or cancelled, discard any held
+   `Text` and send one `TextEdited` with `composing: false` and the input's
+   text after the end: the committed text, or, after a cancel, whatever the
+   input method restored. Set `discarded_text: true` if you discarded a held
+   `Text`.
+4. **The core's reply.** If a write was held back on either side (by the core
+   in step 1, or by the backend as `discarded_text` reports) and the wanted
+   text differs from the input's text after the commit handlers ran, the reply
+   contains `Text(wanted)`. Apply it as usual. A one-way input therefore ends
+   up showing the app's latest value. A bound input keeps the committed text,
+   because the binding wrote it into the model and made it the wanted text. A
+   write made by the commit's own handlers is sent normally and supersedes
+   anything held.
+5. **Nothing discarded**: when the end of a composition reports nothing
+   discarded and the core held nothing, the committed text stands, exactly as
+   after typing. This happens when an earlier `Text` was applied and the user
+   then composed on top of it. Do not set `discarded_text` in that case.
+
+A backend that cannot observe composition sends `composing: false` (or
+`TextChanged`), never holds a `Text`, and leaves
+`Capabilities::ime_composition` false. `HeadlessUi::compose_text`,
+`commit_text` and `cancel_composition` are the reference.
+
+## Scale and pixel snapping
+
+The core lays out in unrounded logical units, then snaps every frame
+**edge** to the window's device-pixel grid, `round(edge × scale) / scale`;
+the width is the difference of the snapped edges (likewise vertically).
+Edges are snapped in window coordinates, so a widget inside a surface lands
+on the same grid as one directly in the window. At scale 1 this is rounding
+to whole points.
+
+Each edge is snapped from its own unrounded window position, except where
+it is an edge shared with another box. Layout computes such an edge
+separately for each side, in `f32`, through different sums (a leading
+margin, end or centre justification, wrapped and reversed lines, a gap
+cancelled by a negative margin, absolute insets), so the two values can
+differ in the last bits and fall on opposite sides of a rounding tie. The
+core finds contacts locally and snaps each one once:
+
+* **Siblings.** Within one parent, one child's far edge and another child's
+  near edge on the same axis are one edge when they are within ε of each
+  other and the two children overlap on the other axis (they sit side by
+  side, in whatever order layout placed them).
+* **Parent and child.** A child's edge within ε of its parent's content-box
+  edge (inside padding and border) is that edge. Without padding or border
+  the content-box edge is the parent's own edge, so an edge shared across
+  levels lines up too.
+* A shared edge takes the parent's snapped edge when it is one, otherwise
+  the snapped position of its lowest unrounded value. A box of no size on an
+  axis has a single edge there.
+* After snapping, `far ≥ near`: a zero-size box stays zero, never negative.
+* Hidden widgets (and hidden virtual containers) are never on screen and
+  share no edges.
+
+ε is `max(10⁻³ pt, 4 × f32::EPSILON × |edge|)`. Two computations of one
+edge differ by a few `f32` units in the last place: under 10⁻³ pt for
+coordinates up to about 4096 pt, and proportionally beyond. Nothing
+intentional is that small: 10⁻³ pt is 0.003 device pixels at scale 3, so
+treating such a gap as contact changes nothing visible, while a real gap
+(0.37 pt, say) stays a gap.
+Edges each within ε of the next are one edge, so a run of boxes each
+thinner than ε collapses: 1,500 boxes of 0.0008 pt end up zero wide in
+total rather than 1.2 pt.
+
+Widgets that touch in the layout therefore touch exactly on screen, with no
+gaps or overlaps. A widget's device edges depend only on its own, its
+parent's and the touching siblings' unrounded edges, never on unrelated
+widgets, so a widget whose layout did not change keeps its device pixels
+when an unrelated one changes. A scroll view's content size is computed the
+same way: content that ends on the viewport's edge is exactly the
+viewport's size, so an empty scroll view never reports a phantom overflow.
+
+The backend reports each window's backing scale factor (device pixels per
+logical point) with `WindowScaleChanged { window, scale }`: after creating
+the window when its scale is not 1.0, and whenever it changes (moving to a
+display with another scale, a resolution or text-scale change). The core
+answers with the frames that moved. A scale that is not finite and positive
+is ignored. Frames must be applied exactly as sent; Win32 converts with the
+window's DPI (`value × dpi / 96`), which lands on whole pixels for frames
+snapped at `dpi / 96`.
 
 ## Text measurement
 
@@ -315,14 +623,15 @@ added to them without breaking backends:
 
 * enums: `Mutation`, `Event`, `Prop`, `WidgetKind`, `NativeParent`,
   `ColorValue`, `SystemColor`, `WindowBackground`, `WindowAppearance`,
-  `Appearance`, `Material`, `ImageFit`, `FontFamily`, `FileDialogKind` and
-  `ControlSize`;
-* structs: `Capabilities` and `FileDialogOptions` (and, on the app side,
-  `Style` and `Window`).
+  `Appearance`, `Material`, `ImageFit`, `FontFamily`, `FileDialogKind`,
+  `ControlSize`, `ButtonStyle`, `ButtonRole`, `Truncation`,
+  `AccessibilityRole` and `Key`;
+* structs: `Capabilities`, `FileDialogOptions` and `TextEdit` (and, on the
+  app side, `Style` and `Window`).
 
 The plain value types `WidgetId`, `WindowId`, `Rect`, `Size`, `Rgba`,
-`TextAlign` and `TextStyle` are not `#[non_exhaustive]`. Changing them is a
-breaking change.
+`TextAlign`, `TextStyle`, `Modifiers` and `Shortcut` are not
+`#[non_exhaustive]`. Changing them is a breaking change.
 
 Individual enum variants are not `#[non_exhaustive]` either. If a field is
 added to a struct variant, a pattern that lists every field without `..`
@@ -352,12 +661,23 @@ Silently ignoring something is not the same as supporting it. A backend
 declares what it supports with `UiCore::set_capabilities(Capabilities)`
 before `init`; apps and tests read it back with `UiCore::capabilities()`.
 Every capability defaults to `false`, so a backend that declares nothing
-claims nothing.
+claims nothing. The interaction vocabulary has one capability per feature:
+`sibling_order`, `hidden`, `accessibility`, `focus`, `key_events`,
+`key_equivalents`, `button_roles`, `button_styles`, `control_sizes`,
+`tooltips`, `text_truncation`, `selectable_text`, `ime_composition` and
+`window_scale`.
 
 ## Testing backends
 
 `cargo test -p aluminium-core` exercises the protocol against the headless
-backend; read `headless.rs` to see batch application done canonically. A
+backend; read `headless.rs` to see batch application done canonically. The
+headless backend declares `headless_capabilities()`: everything it models
+and validates (`sibling_order`, `hidden`, `accessibility`, `focus`,
+`key_events`, `key_equivalents`, `button_roles`, `ime_composition`,
+`window_scale`, appearance reports and overrides, `timers`, `file_dialogs`,
+`surface_pointer`), but none of the purely visual features, because it draws
+nothing. A conformance runner can therefore use a native backend's declared
+capabilities to choose which reference scenarios apply. A
 native backend can be smoke-tested with the smoke hook: when
 `ALUMINIUM_SMOKE_MS=<n>` is set (`n` from 1 to 2147483647, Win32's
 `USER_TIMER_MAXIMUM`; other values are ignored with a warning),

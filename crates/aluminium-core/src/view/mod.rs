@@ -55,6 +55,11 @@ macro_rules! style_methods {
                 self.el_mut().style.width = Dim::Percent(p);
                 self
             }
+            /// Height as a percentage (0–100) of the parent.
+            pub fn height_percent(mut self, p: f32) -> Self {
+                self.el_mut().style.height = Dim::Percent(p);
+                self
+            }
             pub fn min_width(mut self, w: f32) -> Self {
                 self.el_mut().style.min_width = Dim::Px(w);
                 self
@@ -117,9 +122,12 @@ macro_rules! container_methods {
                 self.el.children.push(child.into());
                 self
             }
-            /// Append many child views.
-            pub fn children(mut self, children: impl IntoIterator<Item = View>) -> Self {
-                self.el.children.extend(children);
+            /// Append many child views: anything that converts into a
+            /// [`View`], such as builders or strings.
+            pub fn children(mut self, children: impl IntoIterator<Item = impl Into<View>>) -> Self {
+                self.el
+                    .children
+                    .extend(children.into_iter().map(Into::into));
                 self
             }
             /// Gap between children in logical points.
@@ -158,15 +166,19 @@ mod containers;
 mod dynamic;
 mod element;
 mod inputs;
+mod interaction;
 mod media;
 mod text;
+mod value;
 
+pub use crate::runtime::FocusHandle;
 pub use choice::{Checkbox, RadioGroup, Select, Switch};
 pub use containers::{Column, Row, Scroll, Spacer, Surface};
 pub use dynamic::{list, list_keyed, show, Dyn};
 pub(crate) use element::{
-    DynView, Element, ElementBuilder, ElementKind, Handlers, KeyedDriver, KeyedView,
+    DynView, Element, ElementBuilder, ElementKind, Handlers, Interaction, KeyedDriver, KeyedView,
 };
 pub use inputs::{Button, NumberInput, SecureInput, Slider, TextArea, TextInput};
 pub use media::{Divider, Image, ProgressBar};
 pub use text::Text;
+pub use value::{IntoReactive, Reactive};

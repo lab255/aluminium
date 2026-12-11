@@ -131,7 +131,7 @@ libgtk-4-dev` (or your distro's equivalent).
 ```
 
 The core owns everything platform-agnostic; backends speak a small protocol
-(13 mutations, 13 events) and hold no layout logic at all. Containers are
+(15 mutations, 17 events) and hold no layout logic at all. Containers are
 virtual — only leaf controls and scroll viewports exist natively — so native
 trees stay flat and cheap. The whole UI is testable without a display: the
 headless backend applies the same protocol to an in-memory tree and validates
