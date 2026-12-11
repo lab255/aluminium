@@ -56,6 +56,10 @@ pub const ALL: &[Case] = &[
         window_appearance_override_applies_app_wide,
     ),
     (
+        "window_appearance_reports_stay_coherent_after_a_reactive_override",
+        window_appearance_reports_stay_coherent_after_a_reactive_override,
+    ),
+    (
         "scripted_form_snapshots_equal_headless",
         scripted_form_snapshots_equal_headless,
     ),
@@ -460,6 +464,29 @@ fn window_appearance_override_applies_app_wide() {
     driver.simulate_system_appearance(Some(Appearance::Light));
     assert_eq!(appearance_reports(&driver), vec![]);
     assert!(driver.renders_dark());
+}
+
+/// A report handler that changes the effective appearance (an override set
+/// in response to a report) must not leave any window with a stale report.
+fn window_appearance_reports_stay_coherent_after_a_reactive_override() {
+    let mut driver = boot(apps::reactive_override());
+    find_text(&driver, "window 2 Light");
+    driver.simulate_system_appearance(Some(Appearance::Dark));
+    driver.pump(SETTLE);
+    // Every report since startup: a window's last one is what it shows.
+    let reports = appearance_reports(&driver);
+    let last = |window| {
+        reports
+            .iter()
+            .filter(|(w, _)| *w == window)
+            .map(|(_, a)| *a)
+            .next_back()
+    };
+    // Window 1's override wins app-wide; every window ends on it.
+    assert!(!driver.renders_dark(), "GTK renders light");
+    assert_eq!(last(WindowId(1)), Some(Appearance::Light), "{reports:?}");
+    assert_eq!(last(WindowId(2)), Some(Appearance::Light), "{reports:?}");
+    find_text(&driver, "window 2 Light");
 }
 
 /// One step of the scripted form, for both backends.

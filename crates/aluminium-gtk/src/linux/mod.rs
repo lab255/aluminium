@@ -78,6 +78,9 @@ pub(crate) struct Shared {
     system_appearance: appearance::SystemAppearance,
     /// Orders appearance overrides: the most recent one wins.
     override_seq: Cell<u64>,
+    /// True while [`sync_appearance`] is delivering reports; a nested call
+    /// (from a report's own batch) leaves the work to the running loop.
+    syncing_appearance: Cell<bool>,
     quit: Cell<bool>,
     /// Every event delivered to the core, when the test driver asks.
     event_log: RefCell<Option<Vec<Event>>>,
@@ -183,6 +186,7 @@ impl Shared {
             layout_measurer,
             system_appearance: appearance::SystemAppearance::new(),
             override_seq: Cell::new(0),
+            syncing_appearance: Cell::new(false),
             quit: Cell::new(false),
             event_log: RefCell::new(None),
             frame_check,
@@ -601,46 +605,26 @@ fn create_window(
     window
 }
 
+/// Most reports one [`sync_appearance`] delivers per window: a bound for
+/// apps whose report handlers keep flipping the override.
+const APPEARANCE_ROUNDS_PER_WINDOW: usize = 8;
+
 /// Render the effective appearance and report it to every window whose
 /// last report differs: on creation, on system changes, on overrides.
+///
+/// A report's handler may itself change the effective appearance (an
+/// override set in response), so reports go out one window at a time and
+/// the effective appearance is recomputed before each: no window is left
+/// with a report that a later override made stale.
 fn sync_appearance(shared: &Rc<Shared>) {
-    let (effective, reports) = {
-        let mut state = shared.state.borrow_mut();
-        if state.windows.is_empty() {
-            return;
-        }
-        let requested = state
-            .windows
-            .values()
-            .filter(|w| w.appearance != WindowAppearance::System)
-            .max_by_key(|w| w.override_seq)
-            .map(|w| w.appearance);
-        let wanted = match requested {
-            Some(WindowAppearance::Dark) => Appearance::Dark,
-            Some(WindowAppearance::Light) => Appearance::Light,
-            _ => shared.system_appearance.system(),
+    if shared.syncing_appearance.replace(true) {
+        return;
+    }
+    let windows = shared.state.borrow().windows.len();
+    for _ in 0..windows.max(1) * APPEARANCE_ROUNDS_PER_WINDOW {
+        let Some((window, effective)) = next_appearance_report(shared) else {
+            break;
         };
-        // A dark-only theme renders dark whatever was asked for; report
-        // what is on screen.
-        let effective = if shared.system_appearance.theme_is_dark_only() {
-            Appearance::Dark
-        } else {
-            wanted
-        };
-        let mut reports: Vec<WindowId> = state
-            .windows
-            .iter_mut()
-            .filter(|(_, w)| w.reported != Some(effective))
-            .map(|(id, w)| {
-                w.reported = Some(effective);
-                *id
-            })
-            .collect();
-        reports.sort();
-        (effective, reports)
-    };
-    shared.system_appearance.render(effective);
-    for window in reports {
         dispatch(
             shared,
             Event::WindowAppearanceChanged {
@@ -649,4 +633,47 @@ fn sync_appearance(shared: &Rc<Shared>) {
             },
         );
     }
+    shared.syncing_appearance.set(false);
+}
+
+/// Render the current effective appearance and pick the first window whose
+/// last report differs from it, marking it reported.
+fn next_appearance_report(shared: &Shared) -> Option<(WindowId, Appearance)> {
+    let effective = effective_appearance(shared)?;
+    shared.system_appearance.render(effective);
+    let mut state = shared.state.borrow_mut();
+    let (window, entry) = state
+        .windows
+        .iter_mut()
+        .filter(|(_, w)| w.reported != Some(effective))
+        .min_by_key(|(id, _)| **id)?;
+    entry.reported = Some(effective);
+    Some((*window, effective))
+}
+
+/// The appearance every window renders: the most recent override among open
+/// windows, else the system's; `None` with no windows.
+fn effective_appearance(shared: &Shared) -> Option<Appearance> {
+    let state = shared.state.borrow();
+    if state.windows.is_empty() {
+        return None;
+    }
+    let requested = state
+        .windows
+        .values()
+        .filter(|w| w.appearance != WindowAppearance::System)
+        .max_by_key(|w| w.override_seq)
+        .map(|w| w.appearance);
+    let wanted = match requested {
+        Some(WindowAppearance::Dark) => Appearance::Dark,
+        Some(WindowAppearance::Light) => Appearance::Light,
+        _ => shared.system_appearance.system(),
+    };
+    // A dark-only theme renders dark whatever was asked for; report what
+    // is on screen.
+    Some(if shared.system_appearance.theme_is_dark_only() {
+        Appearance::Dark
+    } else {
+        wanted
+    })
 }

@@ -1,6 +1,7 @@
 //! Apps the native tests drive.
 
 use aluminium_core::prelude::*;
+use aluminium_core::{use_appearance, use_appearance_setter, Appearance};
 use std::cell::Cell;
 use std::rc::Rc;
 
@@ -373,4 +374,24 @@ pub fn hover_cleanup(cleanups: Rc<Cell<u32>>) -> App {
         })
         .size(1000.0, 700.0),
     )
+}
+
+/// Two windows. Window 1 answers a dark system with a light override from
+/// an effect; window 2 shows the appearance it was told.
+pub fn reactive_override() -> App {
+    App::new()
+        .window(Window::new("Overrides", || {
+            let appearance = use_appearance();
+            let set = use_appearance_setter();
+            effect(move || {
+                if appearance() == Appearance::Dark {
+                    set(WindowAppearance::Light);
+                }
+            });
+            Text::new("window 1").into()
+        }))
+        .window(Window::new("Follows", || {
+            let appearance = use_appearance();
+            Text::dynamic(move || format!("window 2 {:?}", appearance())).into()
+        }))
 }
