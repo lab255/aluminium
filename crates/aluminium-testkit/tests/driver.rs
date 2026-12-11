@@ -1,0 +1,178 @@
+//! The generic driver runner: disposal and window state are read back from
+//! the driver, and the driver and its shadow share one clock.
+
+use aluminium_core::inspect::{BackendTestDriver, NativeAction, WidgetSnapshot};
+use aluminium_core::prelude::*;
+use aluminium_core::{WidgetId, WidgetKind, WindowId};
+use aluminium_testkit::{
+    run, DriverTarget, Expect, HeadlessDriver, HeadlessTarget, Locator, Scenario, TestDriverExt,
+    WindowAction, WindowReadback,
+};
+use std::time::Duration;
+
+/// Wraps the loopback driver, optionally misbehaving.
+struct Faulty {
+    inner: HeadlessDriver,
+    /// Ignore close requests: the native window and its widgets live on.
+    ignore_close: bool,
+    /// Report every window as unverifiable.
+    no_window_readback: bool,
+}
+
+impl Faulty {
+    fn new(app: App) -> Self {
+        Faulty {
+            inner: HeadlessDriver::new(app),
+            ignore_close: false,
+            no_window_readback: false,
+        }
+    }
+}
+
+impl BackendTestDriver for Faulty {
+    fn pump(&mut self, max: Duration) {
+        self.inner.pump(max);
+    }
+    fn snapshot(&self, id: WidgetId) -> Option<WidgetSnapshot> {
+        self.inner.snapshot(id)
+    }
+    fn perform(&mut self, id: WidgetId, action: NativeAction) {
+        self.inner.perform(id, action);
+    }
+}
+
+impl TestDriverExt for Faulty {
+    fn perform_window(&mut self, window: WindowId, action: &WindowAction) {
+        if !(self.ignore_close && *action == WindowAction::RequestClose) {
+            self.inner.perform_window(window, action);
+        }
+    }
+    fn window(&self, window: WindowId) -> WindowReadback {
+        if self.no_window_readback {
+            WindowReadback::Unverifiable
+        } else {
+            self.inner.window(window)
+        }
+    }
+    fn advance(&mut self, ms: u64) {
+        self.inner.advance(ms);
+    }
+}
+
+fn labelled() -> App {
+    App::new().window(Window::new("w", || Text::new("still here").into()).size(480.0, 360.0))
+}
+
+fn close_scenario() -> Scenario {
+    Scenario::new("close", labelled)
+        .request_close()
+        .expect_absent("still here")
+        .snapshot("closed")
+}
+
+#[test]
+fn an_honest_driver_passes_the_close_scenario() {
+    let scenario = close_scenario();
+    let mut driver = DriverTarget::new(Faulty::new(scenario.app()), scenario.app());
+    let via_driver = run(&scenario, &mut driver).unwrap();
+    let via_headless = run(&scenario, &mut HeadlessTarget::new(scenario.app())).unwrap();
+    assert_eq!(via_driver, via_headless);
+    assert!(via_driver.snapshots[0].1.contains("480x360 closed"));
+    assert_eq!(driver.retired().len(), 1);
+}
+
+/// Astra's reproduction: a backend that ignores the close request used to
+/// pass, because the runner took window state and the set of live ids from
+/// the shadow.
+#[test]
+fn a_backend_that_ignores_close_fails_the_close_scenario() {
+    let scenario = close_scenario();
+    let mut faulty = Faulty::new(scenario.app());
+    faulty.ignore_close = true;
+    let mut driver = DriverTarget::new(faulty, scenario.app());
+    let error = run(&scenario, &mut driver).unwrap_err();
+    assert_eq!(error.step, 0, "{error}");
+    assert!(
+        error
+            .message
+            .contains("window 1 is open natively, but the app closed it"),
+        "{}",
+        error.message
+    );
+    assert!(
+        error
+            .message
+            .contains("#1 was destroyed by the app, but the backend still has it: Label"),
+        "{}",
+        error.message
+    );
+    // The driver itself still reports the widget and the open window.
+    assert!(driver.driver.snapshot(WidgetId(1)).is_some());
+}
+
+#[test]
+fn a_snapshot_fails_when_the_driver_cannot_read_windows_back() {
+    let scenario = Scenario::new("unverifiable", labelled)
+        .expect_text(Locator::nth(WidgetKind::Label, 0), "still here")
+        .snapshot("initial");
+    let mut faulty = Faulty::new(scenario.app());
+    faulty.no_window_readback = true;
+    let error = run(&scenario, &mut DriverTarget::new(faulty, scenario.app())).unwrap_err();
+    assert_eq!(error.step, 1, "{error}");
+    assert!(
+        error
+            .message
+            .contains("cannot read window 1 back from the native window"),
+        "{}",
+        error.message
+    );
+    assert!(error.tree.contains("window 1 <state not read back>"));
+}
+
+/// A 50 ms timer that replaces a label with a button. With the public
+/// default `settle` (50 ms), a click used to advance the loopback driver's
+/// clock through the timer while the shadow kept the label, leaving a
+/// `<missing native widget>` in the tree.
+#[test]
+fn the_driver_and_its_shadow_share_one_clock() {
+    let app = || {
+        App::new().window(Window::new("t", || {
+            let ready = signal(false);
+            let clicks = signal(0);
+            let mut fired = false;
+            interval(50, move || {
+                if !fired {
+                    fired = true;
+                    ready.set(true);
+                }
+            })
+            .detach();
+            Column::new()
+                .child(Button::new("poke").on_click(move || clicks.update(|c| *c += 1)))
+                .child(Dyn::new(move || {
+                    if ready.get() {
+                        Button::new("ready").into()
+                    } else {
+                        Text::new("waiting").into()
+                    }
+                }))
+                .into()
+        }))
+    };
+    let scenario = Scenario::new("timer", app)
+        .click("poke")
+        .expect_text(Locator::nth(WidgetKind::Label, 0), "waiting")
+        .snapshot("before")
+        .wait(50)
+        .expect("ready", Expect::Enabled(true))
+        .snapshot("after");
+    let mut driver = DriverTarget::new(HeadlessDriver::new(scenario.app()), scenario.app());
+    assert_eq!(driver.settle, Duration::from_millis(50));
+    let via_driver = run(&scenario, &mut driver).unwrap();
+    let via_headless = run(&scenario, &mut HeadlessTarget::new(scenario.app())).unwrap();
+    assert_eq!(via_driver, via_headless);
+    for (_, tree) in &via_driver.snapshots {
+        assert!(!tree.contains("<missing native widget>"), "{tree}");
+    }
+    assert!(via_driver.snapshots[1].1.contains("Button #3 \"ready\""));
+}
