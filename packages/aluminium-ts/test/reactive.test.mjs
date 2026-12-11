@@ -560,6 +560,52 @@ test('a grandchild waits for a stale grandparent too', () => {
   assert.deepEqual(seen, [1]);
 });
 
+// The same guarantee when the owner is a lazy computed value and the child
+// sits below intermediate scopes or effects: nothing queues the computed,
+// so the child must find it through its owner chain.
+for (const between of ['a scope', 'a scope and an effect']) {
+  for (const order of ['data first', 'guard first']) {
+    test(`a stale computed owner re-runs before a child below ${between} (${order})`, () => {
+      const shown = signal(true);
+      const row = signal({ label: 'a' });
+      const labels = [];
+      let childRuns = 0;
+      const view = computed(() => {
+        if (!shown.get()) return null;
+        const scope = createScope();
+        scope.run(() => {
+          const child = () =>
+            effect(() => {
+              childRuns++;
+              labels.push(row.get().label); // throws if row is null
+            });
+          if (between === 'a scope') child();
+          else effect(child);
+        });
+        return scope;
+      });
+      assert.ok(view.get());
+      batch(() => {
+        if (order === 'data first') {
+          row.set(null);
+          shown.set(false);
+        } else {
+          shown.set(false);
+          row.set(null);
+        }
+      });
+      assert.equal(childRuns, 1, 'the doomed child never re-ran');
+      assert.equal(view.peek(), null);
+      batch(() => {
+        row.set({ label: 'b' });
+        shown.set(true);
+      });
+      assert.ok(view.get());
+      assert.deepEqual(labels, ['a', 'b']);
+    });
+  }
+}
+
 test('an effect whose first run throws is disposed before the error propagates', () => {
   const s = signal(0);
   let runs = 0;

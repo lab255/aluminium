@@ -39,6 +39,13 @@ let flushing = false;
  */
 let queue = [];
 let queueSeq = 0;
+/**
+ * Advanced whenever a computation that owns children leaves CLEAN, which
+ * is the only way an owner chain that was clean can become stale. A
+ * computation whose `_chainCleanAt` equals it is known to be CLEAN together
+ * with every computation above it, so owner walks can stop there.
+ */
+let staleEpoch = 0;
 
 function before(a, b) {
   return a._depth !== b._depth ? a._depth < b._depth : a._queueSeq < b._queueSeq;
@@ -96,12 +103,18 @@ class Owner {
     this._parent = null;
     /** Distance from the root owner; owners always run before deeper nodes. */
     this._depth = 0;
+    /**
+     * The nearest computation (effect or computed value) above this node,
+     * skipping plain scopes: the owners whose re-run would dispose it.
+     */
+    this._ownerComputation = null;
     this._owned = null;
     this._cleanups = null;
     this._disposed = false;
     if (parent && !parent._disposed) {
       this._parent = parent;
       this._depth = parent._depth + 1;
+      this._ownerComputation = parent instanceof Computation ? parent : parent._ownerComputation;
       (parent._owned || (parent._owned = [])).push(this);
     }
   }
@@ -269,6 +282,7 @@ function mark(node, state) {
   const wasClean = node._state === CLEAN;
   node._state = state;
   if (!wasClean) return;
+  if (node._owned !== null && node._owned.length > 0) staleEpoch++;
   if (node._effect) {
     enqueue(node);
   } else {
@@ -314,6 +328,8 @@ class Computation extends Owner {
     this._fn = fn;
     this._effect = effect;
     this._queueSeq = 0;
+    /** See {@link staleEpoch}. */
+    this._chainCleanAt = -1;
     this._value = undefined;
     /** True once `_value` holds a successful result, so `equals` may compare. */
     this._hasValue = false;
@@ -420,22 +436,30 @@ function run(node) {
  * outermost first. An owner re-run disposes the children of its previous
  * run, so a child queued by the same write is skipped instead of re-running
  * against data its owner is about to remove (a `Show` hiding a row whose
- * data was just deleted). Together with the depth-ordered queue this makes
- * the result independent of the order in which writes reached the queue.
+ * data was just deleted). This makes the result independent of the order
+ * in which writes reached the queue.
  *
- * Queued effect owners are shallower, so the heap has already run them;
- * only lazy computed owners can still be stale here. The walk therefore
- * stops at the first owner that is not a stale computation, which keeps it
- * O(1) for ordinary trees instead of O(depth) per effect.
+ * The walk follows `_ownerComputation`, so plain scopes cost nothing, and
+ * reaches every computation above `node` — including a lazy computed owner
+ * behind intermediate scopes and effects, which nothing else would bring
+ * up to date first. It stops at an owner already known to head a clean
+ * chain (see {@link staleEpoch}) and records the clean outer part of what
+ * it walked, so walks from many queued nodes under the same owners stay
+ * linear overall.
  */
 function runTop(node) {
   const chain = [node];
   for (
-    let owner = node._parent;
-    owner instanceof Computation && owner._state !== CLEAN;
-    owner = owner._parent
+    let owner = node._ownerComputation;
+    owner !== null && owner._chainCleanAt !== staleEpoch;
+    owner = owner._ownerComputation
   ) {
     chain.push(owner);
+  }
+  // The outermost owners that are clean form a clean chain up to the root
+  // (or up to an owner already recorded as one).
+  for (let i = chain.length - 1; i > 0 && chain[i]._state === CLEAN; i--) {
+    chain[i]._chainCleanAt = staleEpoch;
   }
   for (let i = chain.length - 1; i >= 0; i--) {
     const current = chain[i];
