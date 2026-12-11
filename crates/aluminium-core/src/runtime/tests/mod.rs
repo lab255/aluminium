@@ -2,3 +2,4 @@
 //! per-call state, the build context) or a core driven directly.
 
 mod panic_safety;
+mod select;

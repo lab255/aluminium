@@ -106,14 +106,36 @@ pub(super) fn set_prop(rc: &Rc<RefCell<CoreInner>>, id: WidgetId, prop: Prop) {
         inner.layout_dirty = true;
     }
 
+    // A backend clamps a selection to the items it has when the selection
+    // arrives, and keeps (or clamps again) when the items change. So new
+    // items are always followed by the selection the app wants, exactly as
+    // in a fresh `Create`, where `Selected` comes after `Items`: otherwise a
+    // patched widget would keep a selection clamped to its old items while
+    // a fresh mount of the same view clamps to the new ones.
+    let reselect = match (&prop, kind) {
+        (Prop::Items(_), ElementKind::Select | ElementKind::RadioGroup) => inner.nodes[key]
+            .applied_props
+            .iter()
+            .find(|p| matches!(p, Prop::Selected(_)))
+            .cloned(),
+        _ => None,
+    };
+
     // Merge into a pending Create for the same widget if one is in flight
     // (initial mount): backends then see a single fully-specified Create.
     if let Some(&idx) = inner.pending_creates.get(&id) {
         if let Mutation::Create { props, .. } = &mut inner.mutations[idx] {
             props.retain(|p| std::mem::discriminant(p) != std::mem::discriminant(&prop));
             props.push(prop);
+            if let Some(selected) = reselect {
+                props.retain(|p| !matches!(p, Prop::Selected(_)));
+                props.push(selected);
+            }
             return;
         }
     }
     inner.mutations.push(Mutation::SetProp { id, prop });
+    if let Some(selected) = reselect {
+        inner.mutations.push(Mutation::SetProp { id, prop: selected });
+    }
 }
