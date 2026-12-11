@@ -12,12 +12,12 @@
 use crate::app::App;
 use crate::backend::Backend;
 use crate::error::AluError;
-use crate::inspect::WidgetSnapshot;
+use crate::inspect::{NativeAction, WidgetSnapshot};
 use crate::protocol::{
     AccessibilityRole, Appearance, ButtonRole, ButtonStyle, Capabilities, ControlSize, Event,
     FileDialogKind, FileDialogOptions, FontFamily, HeuristicMeasurer, ImageFit, Key, Material,
-    Modifiers, Mutation, NativeParent, Prop, Rect, Rgba, Shortcut, TextAlign, TextEdit, Truncation,
-    WidgetId, WidgetKind, WindowAppearance, WindowBackground, WindowId,
+    Modifiers, Mutation, NativeParent, Prop, Rect, Rgba, Shortcut, TextAlign, TextEdit,
+    TextMeasurer, Truncation, WidgetId, WidgetKind, WindowAppearance, WindowBackground, WindowId,
 };
 use crate::runtime::UiCore;
 use std::collections::HashMap;
@@ -270,9 +270,20 @@ pub fn headless_capabilities() -> Capabilities {
 }
 
 impl HeadlessUi {
+    /// Build and initialise `app` with the [`HeuristicMeasurer`], the
+    /// deterministic measurer every headless test uses by default.
     pub fn new(app: App) -> Self {
+        Self::with_measurer(app, HeuristicMeasurer)
+    }
+
+    /// Build and initialise `app`, laying it out with `measurer` instead of
+    /// the [`HeuristicMeasurer`]. A native test driver passes its
+    /// platform's real measurer here, so the headless reference computes
+    /// the frames the native backend should show and the two can be
+    /// compared exactly.
+    pub fn with_measurer(app: App, measurer: impl TextMeasurer + 'static) -> Self {
         let core = UiCore::new(app);
-        core.set_measurer(HeuristicMeasurer);
+        core.set_measurer(measurer);
         let mut ui = HeadlessUi::with_core(core);
         let batch = ui.core.init();
         ui.apply(batch);
@@ -1173,6 +1184,90 @@ impl HeadlessUi {
         let hit = by_equivalent.or_else(by_role)?;
         self.event(Event::Clicked { id: hit });
         Some(hit)
+    }
+
+    /// Perform a [`NativeAction`] on a widget as a user would, with the
+    /// same rules as a native [`BackendTestDriver`](crate::inspect::BackendTestDriver):
+    ///
+    /// * an action on a disabled widget does nothing (moving the pointer
+    ///   over it with `Hover` still counts), nor does one that does not
+    ///   apply to the widget's kind;
+    /// * `Focus` moves keyboard focus through the headless focus model
+    ///   ([`HeadlessUi::focus`]): the widget that loses focus hears
+    ///   `FocusChanged(false)` first, and a widget that cannot take focus
+    ///   (hidden, disabled, not focusable) is refused;
+    /// * no other action moves focus, so a script that needs a widget
+    ///   focused (to type into it, or before `Submit` or `Step`) focuses
+    ///   it explicitly, on both backends.
+    ///
+    /// Read the expected native state back with [`HeadlessUi::snapshot`],
+    /// which includes focus, so a conformance test never has to work out
+    /// which widget should be focused by hand. Returns why nothing
+    /// happened, if nothing did.
+    pub fn perform(&mut self, id: WidgetId, action: &NativeAction) -> Result<(), String> {
+        use WidgetKind as K;
+        let w = self
+            .widgets
+            .get(&id)
+            .ok_or_else(|| format!("no widget {id}"))?;
+        let (kind, enabled, items) = (w.kind, w.enabled, w.items.len());
+        if !enabled && !matches!(action, NativeAction::Hover(_)) {
+            return Err(format!("{id} is disabled, so a user cannot {action:?} it"));
+        }
+        let expect = |kinds: &[WidgetKind]| {
+            if kinds.contains(&kind) {
+                Ok(())
+            } else {
+                Err(format!("{action:?} does not apply to a {kind:?}"))
+            }
+        };
+        match action {
+            NativeAction::Click => {
+                expect(&[K::Button, K::Surface])?;
+                self.click_id(id);
+            }
+            NativeAction::SetText(text) => {
+                expect(&[K::TextInput, K::SecureInput, K::TextArea])?;
+                self.type_text(id, text);
+            }
+            NativeAction::Submit => {
+                expect(&[K::TextInput, K::SecureInput])?;
+                self.submit(id);
+            }
+            NativeAction::Toggle => {
+                expect(&[K::Checkbox, K::Switch])?;
+                let w = self.widgets.get_mut(&id).expect("live widget");
+                w.checked = !w.checked;
+                let value = w.checked;
+                self.event(Event::Toggled { id, value });
+            }
+            NativeAction::SetValue(value) => match kind {
+                K::Slider => self.set_slider(id, *value),
+                K::NumberInput => self.commit_number(id, *value),
+                _ => return expect(&[K::Slider, K::NumberInput]),
+            },
+            NativeAction::Step(up) => {
+                expect(&[K::NumberInput])?;
+                self.spin(id, *up);
+            }
+            NativeAction::Select(index) => {
+                expect(&[K::Select, K::RadioGroup])?;
+                if *index >= items {
+                    return Err(format!("index {index} out of range ({items} items)"));
+                }
+                self.select(id, *index);
+            }
+            NativeAction::Hover(inside) => self.hover(id, *inside),
+            NativeAction::Focus => {
+                if !self.can_take_focus(id) {
+                    return Err(format!("{id} cannot take keyboard focus"));
+                }
+                self.focus(id);
+            }
+            #[allow(unreachable_patterns)]
+            other => return Err(format!("headless does not perform {other:?}")),
+        }
+        Ok(())
     }
 
     /// Simulate the window moving to a display with a different backing
