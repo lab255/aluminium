@@ -14,7 +14,7 @@
 use crate::scenario::{refuse_if_disabled, ScenarioTarget, WindowAction};
 use crate::tree::{document_positions, state_snapshot, NodeInfo, Tree, WindowInfo};
 use aluminium_core::headless::headless_capabilities;
-use aluminium_core::inspect::NativeAction;
+use aluminium_core::inspect::{NativeAction, WidgetSnapshot};
 use aluminium_core::{
     App, Appearance, Event, HeuristicMeasurer, Mutation, NativeParent, Prop, Rect, UiCore,
     WidgetId, WidgetKind, WindowAppearance, WindowId,
@@ -38,6 +38,31 @@ pub struct MirrorWidget {
     pub enabled: bool,
     pub items: Vec<String>,
     pub selected: usize,
+    /// `Prop::Hidden` as applied to this widget (see [`Mirror::is_hidden`]).
+    pub hidden: bool,
+    /// `Prop::Focusable`, which makes a surface keyboard-focusable.
+    pub focusable: bool,
+}
+
+impl MirrorWidget {
+    /// Whether this widget can take keyboard focus, ignoring visibility:
+    /// the same rule as the headless reference.
+    fn can_focus(&self) -> bool {
+        match self.kind {
+            WidgetKind::Surface => self.focusable,
+            WidgetKind::Button
+            | WidgetKind::TextInput
+            | WidgetKind::SecureInput
+            | WidgetKind::TextArea
+            | WidgetKind::Checkbox
+            | WidgetKind::Slider
+            | WidgetKind::Select
+            | WidgetKind::Switch
+            | WidgetKind::RadioGroup
+            | WidgetKind::NumberInput => self.enabled,
+            _ => false,
+        }
+    }
 }
 
 #[derive(Clone, Debug)]
@@ -60,6 +85,11 @@ pub struct Mirror {
     pub quit: bool,
     /// Native children of each parent, in native sibling order.
     pub children: HashMap<NativeParent, Vec<WidgetId>>,
+    /// The widget with keyboard focus.
+    pub focused: Option<WidgetId>,
+    /// `Focus` requests from the last batch, applied after it by
+    /// [`RecordingTarget`].
+    focus_requests: Vec<WidgetId>,
 }
 
 impl Mirror {
@@ -126,6 +156,8 @@ impl Mirror {
                         enabled: true,
                         items: Vec::new(),
                         selected: 0,
+                        hidden: false,
+                        focusable: false,
                     };
                     for prop in props {
                         apply_prop(&mut w, prop);
@@ -141,6 +173,7 @@ impl Mirror {
                 }
                 Mutation::Focus { id } => {
                     self.widget_mut(*id, "Focus");
+                    self.focus_requests.push(*id);
                 }
                 Mutation::SetProp { id, prop } => apply_prop(self.widget_mut(*id, "SetProp"), prop),
                 Mutation::SetFrame { id, frame } => {
@@ -172,6 +205,11 @@ impl Mirror {
                     let gone =
                         gone.unwrap_or_else(|| panic!("contract: Destroy for unknown widget {id}"));
                     self.remove_child(gone.parent, *id);
+                    if self.focused == Some(*id) {
+                        // A destroyed widget loses focus silently: there is
+                        // no widget left to report it for.
+                        self.focused = None;
+                    }
                 }
                 Mutation::CloseWindow { window } => self.window_mut(*window).open = false,
                 Mutation::Quit => {
@@ -215,6 +253,34 @@ impl Mirror {
             }
         }
         reports
+    }
+
+    /// The `Focus` requests of the batch just applied, in order.
+    pub fn take_focus_requests(&mut self) -> Vec<WidgetId> {
+        std::mem::take(&mut self.focus_requests)
+    }
+
+    /// Whether `id` or a native ancestor (scroll or surface) is hidden.
+    pub fn is_hidden(&self, id: WidgetId) -> bool {
+        let mut current = Some(id);
+        while let Some(id) = current {
+            let Some(w) = self.widgets.get(&id) else {
+                return false;
+            };
+            if w.hidden {
+                return true;
+            }
+            current = match w.parent {
+                NativeParent::ScrollContent(p) | NativeParent::SurfaceContent(p) => Some(p),
+                _ => None,
+            };
+        }
+        false
+    }
+
+    /// Whether `id` can take focus right now: live, visible and focusable.
+    pub fn can_take_focus(&self, id: WidgetId) -> bool {
+        self.widgets.get(&id).is_some_and(MirrorWidget::can_focus) && !self.is_hidden(id)
     }
 
     /// Insert `id` into `parent`'s native children before `before`, which
@@ -293,6 +359,22 @@ impl Mirror {
             .unwrap_or_else(|| panic!("contract: mutation for unknown window {id:?}"))
     }
 
+    /// Widget `id`'s state in driver terms, including keyboard focus.
+    fn snapshot(&self, id: WidgetId, w: &MirrorWidget) -> WidgetSnapshot {
+        let mut snapshot = state_snapshot(
+            w.kind,
+            w.frame.unwrap_or_default(),
+            &w.text,
+            w.enabled,
+            w.checked,
+            w.value,
+            w.selected,
+            w.items.len(),
+        );
+        snapshot.focused = self.focused == Some(id);
+        snapshot
+    }
+
     /// The tree in backend-neutral terms.
     pub fn tree(&self) -> Tree {
         let positions = document_positions(self.windows.keys().copied(), |parent| {
@@ -319,16 +401,7 @@ impl Mirror {
                     parent: w.parent,
                     order: positions.get(id).copied().unwrap_or(u64::MAX),
                     placeholder: w.placeholder.clone(),
-                    state: Some(state_snapshot(
-                        w.kind,
-                        w.frame.unwrap_or_default(),
-                        &w.text,
-                        w.enabled,
-                        w.checked,
-                        w.value,
-                        w.selected,
-                        w.items.len(),
-                    )),
+                    state: Some(self.snapshot(*id, w)),
                 })
                 .collect(),
             problems: Vec::new(),
@@ -366,6 +439,8 @@ fn apply_prop(w: &mut MirrorWidget, prop: &Prop) {
         }
         Prop::Selected(i) => w.selected = (*i).min(w.items.len().saturating_sub(1)),
         Prop::Step(s) => w.step = *s,
+        Prop::Hidden(h) => w.hidden = *h,
+        Prop::Focusable(f) => w.focusable = *f,
         // Recorded in the mutation log; not observed by scenarios.
         _ => {}
     }
@@ -406,10 +481,52 @@ impl RecordingTarget {
             let _ = writeln!(self.log, "{m:?}");
         }
         let reports = self.mirror.apply(&batch);
+        let focus_requests = self.mirror.take_focus_requests();
         self.mirror
             .assert_document_order(self.core.document_order());
+        // Focus, with the headless reference's semantics. A focused widget
+        // that became hidden or disabled loses focus.
+        if let Some(id) = self.mirror.focused {
+            if !self.mirror.can_take_focus(id) {
+                self.mirror.focused = None;
+                self.event(Event::FocusChanged { id, focused: false });
+            }
+        }
+        // Requests take effect after the full batch; one for a widget that
+        // cannot take focus (gone, hidden, disabled, not focusable) is
+        // ignored.
+        for id in focus_requests {
+            if self.mirror.widgets.contains_key(&id) {
+                self.move_focus(Some(id));
+            }
+        }
         for (window, appearance) in reports {
             self.event(Event::WindowAppearanceChanged { window, appearance });
+        }
+    }
+
+    /// Move focus to `target` (or clear it), as the headless reference
+    /// does: the old owner hears `FocusChanged(false)` first. If its handler
+    /// moved focus itself, that newer move wins; if it made the target
+    /// unable to take focus, focus stays cleared and the target hears
+    /// nothing.
+    fn move_focus(&mut self, target: Option<WidgetId>) {
+        if target.is_some_and(|id| !self.mirror.can_take_focus(id)) || self.mirror.focused == target
+        {
+            return;
+        }
+        if let Some(old) = self.mirror.focused.take() {
+            self.event(Event::FocusChanged {
+                id: old,
+                focused: false,
+            });
+            if self.mirror.focused.is_some() {
+                return;
+            }
+        }
+        if let Some(id) = target.filter(|id| self.mirror.can_take_focus(*id)) {
+            self.mirror.focused = Some(id);
+            self.event(Event::FocusChanged { id, focused: true });
         }
     }
 

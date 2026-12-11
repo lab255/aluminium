@@ -163,6 +163,9 @@ fn line(n: &NodeInfo) -> String {
     if s.hidden {
         out.push_str(" hidden");
     }
+    if s.focused {
+        out.push_str(" focused");
+    }
     out
 }
 

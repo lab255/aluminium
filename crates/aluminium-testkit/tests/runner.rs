@@ -227,6 +227,131 @@ fn both_reference_targets_keep_native_siblings_in_document_order() {
     assert_eq!(texts, ["inserted", "after", "z", "y", "x"], "{tree}");
 }
 
+/// Astra's case: an autofocused input whose `on_focus` updates a label.
+/// Both reference targets apply the `Focus` request after the batch and
+/// deliver `FocusChanged`, so the label reads `focus=true` and the input is
+/// shown focused on both.
+#[test]
+fn both_reference_targets_deliver_autofocus() {
+    let app = || {
+        App::new().window(Window::new("w", || {
+            let has_focus = signal(false);
+            Column::new()
+                .child(
+                    TextInput::new()
+                        .placeholder("name")
+                        .autofocus()
+                        .on_focus(move |focused| has_focus.set(focused)),
+                )
+                .child(Text::dynamic(move || format!("focus={}", has_focus.get())))
+                .into()
+        }))
+    };
+    let scenario = Scenario::new("autofocus", app)
+        .expect_shown("focus=true")
+        .snapshot("focused");
+    let mut recorder = RecordingTarget::new(scenario.app());
+    let recorded = run(&scenario, &mut recorder).unwrap_or_else(|e| panic!("{e}"));
+    let headless = run(&scenario, &mut HeadlessTarget::new(scenario.app())).unwrap();
+    assert_eq!(recorded, headless);
+    assert!(recorder.log().contains("Focus {"), "{}", recorder.log());
+    let tree = &recorded.snapshots[0].1;
+    assert!(
+        tree.lines()
+            .any(|l| l.trim_start().starts_with("TextInput") && l.ends_with(" focused")),
+        "{tree}"
+    );
+}
+
+/// A `Focus` request for a widget that cannot take focus (here a disabled
+/// input) is ignored on both reference targets, as the headless reference
+/// specifies.
+#[test]
+fn both_reference_targets_ignore_focus_for_a_disabled_widget() {
+    let app = || {
+        App::new().window(Window::new("w", || {
+            let has_focus = signal(false);
+            Column::new()
+                .child(
+                    TextInput::new()
+                        .autofocus()
+                        .enabled(|| false)
+                        .on_focus(move |focused| has_focus.set(focused)),
+                )
+                .child(Text::dynamic(move || format!("focus={}", has_focus.get())))
+                .into()
+        }))
+    };
+    let scenario = Scenario::new("disabled autofocus", app)
+        .expect_shown("focus=false")
+        .snapshot("unfocused");
+    let recorded =
+        run(&scenario, &mut RecordingTarget::new(scenario.app())).unwrap_or_else(|e| panic!("{e}"));
+    let headless = run(&scenario, &mut HeadlessTarget::new(scenario.app())).unwrap();
+    assert_eq!(recorded, headless);
+    assert!(
+        !recorded.snapshots[0].1.contains(" focused"),
+        "{recorded:?}"
+    );
+}
+
+/// Focus moves from one input to another through a `FocusHandle`. The old
+/// owner hears `FocusChanged(false)` before the new one hears `true`, on
+/// both reference targets, and only the new owner is shown focused.
+#[test]
+fn both_reference_targets_move_focus_blur_first() {
+    let app = || {
+        App::new().window(Window::new("w", || {
+            let log = signal(String::new());
+            let second = FocusHandle::new();
+            let note = move |name: &'static str| {
+                move |focused: bool| {
+                    log.update(|l| {
+                        l.push_str(&format!("{name}{} ", if focused { '+' } else { '-' }))
+                    })
+                }
+            };
+            Column::new()
+                .child(
+                    TextInput::new()
+                        .placeholder("a")
+                        .autofocus()
+                        .on_focus(note("a")),
+                )
+                .child(
+                    TextInput::new()
+                        .placeholder("b")
+                        .focus_handle(&second)
+                        .on_focus(note("b")),
+                )
+                .child(Button::new("Next").on_click(move || second.focus()))
+                .child(Text::dynamic(move || {
+                    format!("log: {}", log.get().trim_end())
+                }))
+                .into()
+        }))
+    };
+    let scenario = Scenario::new("move focus", app)
+        .expect_shown("log: a+")
+        .click("Next")
+        .expect_shown("log: a+ a- b+")
+        .snapshot("moved");
+    let recorded =
+        run(&scenario, &mut RecordingTarget::new(scenario.app())).unwrap_or_else(|e| panic!("{e}"));
+    let headless = run(&scenario, &mut HeadlessTarget::new(scenario.app())).unwrap();
+    assert_eq!(recorded, headless);
+    let focused: Vec<&str> = recorded.snapshots[0]
+        .1
+        .lines()
+        .filter(|l| l.ends_with(" focused"))
+        .collect();
+    assert_eq!(focused.len(), 1, "{focused:?}");
+    assert!(
+        focused[0].trim_start().starts_with("TextInput #2"),
+        "{focused:?}"
+    );
+}
+
 fn init_batch(view: fn() -> View) -> Vec<Mutation> {
     let core = UiCore::new(App::new().window(Window::new("w", view)));
     core.set_measurer(HeuristicMeasurer);

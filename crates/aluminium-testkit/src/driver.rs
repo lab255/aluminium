@@ -31,7 +31,7 @@
 //! stays put. A real backend spends wall-clock time settling, so a timer
 //! in a conformance scenario should be longer than `settle`.
 
-use crate::headless::{snapshot_of, HeadlessTarget};
+use crate::headless::{snapshot_in, HeadlessTarget};
 use crate::scenario::{ScenarioTarget, WindowAction};
 use crate::tree::{Tree, WindowInfo};
 use aluminium_core::headless::HeadlessUi;
@@ -236,7 +236,7 @@ impl BackendTestDriver for HeadlessDriver {
     fn pump(&mut self, _max: Duration) {}
 
     fn snapshot(&self, id: WidgetId) -> Option<WidgetSnapshot> {
-        self.target.ui.widgets.get(&id).map(snapshot_of)
+        snapshot_in(&self.target.ui, id)
     }
 
     fn perform(&mut self, id: WidgetId, action: NativeAction) {

@@ -28,7 +28,16 @@ impl HeadlessTarget {
     }
 }
 
-/// A [`FakeWidget`]'s state in driver terms.
+/// Widget `id`'s state in driver terms, including whether it has keyboard
+/// focus.
+pub fn snapshot_in(ui: &HeadlessUi, id: WidgetId) -> Option<WidgetSnapshot> {
+    let mut snapshot = snapshot_of(ui.widgets.get(&id)?);
+    snapshot.focused = ui.focused() == Some(id);
+    Some(snapshot)
+}
+
+/// A [`FakeWidget`]'s state in driver terms, without focus (which is the
+/// window's, not the widget's; see [`snapshot_in`]).
 pub fn snapshot_of(w: &FakeWidget) -> WidgetSnapshot {
     state_snapshot(
         w.kind,
@@ -68,7 +77,7 @@ pub fn tree_of(ui: &HeadlessUi) -> Tree {
                 parent: w.parent,
                 order: positions.get(id).copied().unwrap_or(u64::MAX),
                 placeholder: w.placeholder.clone(),
-                state: Some(snapshot_of(w)),
+                state: snapshot_in(ui, *id),
             })
             .collect(),
         problems: Vec::new(),

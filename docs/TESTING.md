@@ -97,7 +97,12 @@ A test requires `HeadlessTarget` and `RecordingTarget` to produce identical
 trees after every step of every example scenario, so the recorder's mirror
 cannot drift from the reference. The recorder declares the same
 capabilities as `HeadlessUi` and, like it, checks native sibling order
-against the core's document order after every batch.
+against the core's document order after every batch, and applies `Focus`
+requests after the batch with the same rules (the old owner hears
+`FocusChanged(false)` first; a widget that is gone, hidden, disabled or not
+focusable is skipped). Each widget's state includes whether it has focus,
+so the trees differ if focus does, and snapshots mark the focused widget
+`focused`.
 
 ### Examples, golden files and layout snapshots
 
