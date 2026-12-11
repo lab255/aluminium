@@ -110,7 +110,7 @@ let theme = signal(Theme::aluminium());
 
 App::new()
     .window(Window::new("Main", move || ui(theme)))
-    .theme(theme)          // after the windows
+    .theme(theme)          // before or after the windows
     .run()
 ```
 
@@ -120,12 +120,9 @@ in a `Memo` to share one evaluation). Inside a computed theme, `use_theme()`
 is the theme *around* it, so it can derive from it:
 `ThemeSource::computed(|| use_theme().get().with_name("Mine"))`. With a signal,
 `theme.set(Theme::system())` re-themes every window. An app with no theme
-uses `Theme::system()`. If `App::theme` is called more than once, the last
-call wins.
-
-**Call `App::theme` after adding the windows**: for now it applies to the
-windows the app has at that point (a debug assertion catches calling it on
-an app with none).
+uses `Theme::system()`. The theme belongs to the app, so every window
+reads it whether it was added before or after `.theme(..)`; if `App::theme`
+is called more than once, the last call wins.
 
 ## Theming a subtree
 

@@ -41,8 +41,8 @@ use crate::app::App;
 use crate::metrics::{DefaultMetrics, PlatformMetrics as _};
 use crate::protocol::{Appearance, ColorValue, Prop, Rgba, TextStyle};
 use crate::reactive::{
-    adopt_scope, create_scope, current_scope, parent_scope, provide_context, provides_context_here,
-    signal, use_context, Memo, Signal,
+    adopt_scope, create_scope, current_scope, parent_scope, provide_context, signal, use_context,
+    Memo, Signal,
 };
 use crate::view::{Element, ElementKind, KeyedDriver, View, ViewNode};
 use std::borrow::Cow;
@@ -374,33 +374,21 @@ const SAMPLE: ColorValue = ColorValue::Rgba(Rgba::rgb(0, 0, 0));
 impl App {
     /// Set the app's theme: a [`Theme`], a `Signal<Theme>` (switch themes
     /// by setting it), a `Memo<Theme>`, or a [`ThemeSource::computed`]
-    /// closure. Without one, the app uses [`Theme::system`]. If called more
-    /// than once, the last call wins.
-    ///
-    /// Call this **after** adding the windows: it applies to the windows the
-    /// app has when it is called.
+    /// closure. Every window reads it, whether it was added before or after
+    /// this call. Without one, the app uses [`Theme::system`]. If called
+    /// more than once, the last call wins.
     pub fn theme(mut self, theme: impl Into<ThemeSource>) -> Self {
-        debug_assert!(
-            !self.windows.is_empty(),
-            "App::theme applies to the windows added so far; call it after App::window"
-        );
-        let source = theme.into();
-        for window in &mut self.windows {
-            let build = window.builder.clone();
-            let source = source.clone();
-            window.builder = Rc::new(move || {
-                // The builder runs in the window's scope, so the theme is
-                // provided to everything the window builds. A later
-                // `App::theme` wraps this builder and runs first, so a theme
-                // already provided here is the later one: keep it.
-                if !provides_context_here::<ThemeContext>() {
-                    let reader = source.reader(nearest_reader);
-                    provide_context(ThemeContext(reader));
-                }
-                build()
-            });
-        }
+        self.theme = Some(theme.into());
         self
+    }
+}
+
+/// Provide the app's theme, if it has one, in the scope of the window about
+/// to be built (called by the runtime for each window).
+pub(crate) fn provide_app_theme(app: &App) {
+    if let Some(source) = &app.theme {
+        let reader = source.reader(nearest_reader);
+        provide_context(ThemeContext(reader));
     }
 }
 

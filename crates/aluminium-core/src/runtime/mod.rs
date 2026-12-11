@@ -329,6 +329,7 @@ impl UiCore {
                 CURRENT_WINDOW.with(|w| *w.borrow_mut() = Some(size_signal));
                 CURRENT_APPEARANCE.with(|w| *w.borrow_mut() = Some(appearance_signal));
                 CURRENT_CORE.with(|w| *w.borrow_mut() = Some(Rc::downgrade(&self.inner)));
+                crate::theme::provide_app_theme(&self.app);
                 let view = builder();
                 mount_view(&rc, view, root_key);
                 CURRENT_WINDOW.with(|w| *w.borrow_mut() = None);

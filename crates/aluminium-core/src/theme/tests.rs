@@ -525,23 +525,49 @@ fn a_dynamic_colour_tracks_appearance_even_if_it_starts_fixed() {
 
 #[test]
 fn the_last_app_theme_call_wins() {
-    let ui = |first: Theme, second: Theme| {
-        let (_core, init) = core(
-            App::new()
-                .window(Window::new("t", || {
-                    Text::new("label").color(ColorToken::Label).into()
-                }))
-                .theme(first)
-                .theme(second),
-        );
-        create_props(&init, created(&init, "label"))
+    let label = |name: &'static str| {
+        Window::new(name, move || {
+            Text::new(name).color(ColorToken::Label).into()
+        })
+    };
+    let colour = |app: App, name: &str| {
+        let (_core, init) = core(app);
+        let props = create_props(&init, created(&init, name));
+        props
+            .into_iter()
+            .find(|p| matches!(p, Prop::TextColor(_)))
+            .expect("a text colour")
     };
     let system = Prop::TextColor(Some(SystemColor::Label.into()));
     let aluminium = Prop::TextColor(Some(light(&Theme::aluminium(), ColorToken::Label)));
-    let props = ui(Theme::aluminium(), Theme::system());
-    assert!(props.contains(&system) && !props.contains(&aluminium));
-    let props = ui(Theme::system(), Theme::aluminium());
-    assert!(props.contains(&aluminium) && !props.contains(&system));
+    // After the window, twice: the last call wins.
+    let app = || {
+        App::new()
+            .window(label("a"))
+            .theme(Theme::aluminium())
+            .theme(Theme::system())
+    };
+    assert_eq!(colour(app(), "a"), system);
+    let app = || {
+        App::new()
+            .window(label("a"))
+            .theme(Theme::system())
+            .theme(Theme::aluminium())
+    };
+    assert_eq!(colour(app(), "a"), aluminium);
+    // Before the window: the order relative to `.window()` does not matter.
+    let app = || App::new().theme(Theme::aluminium()).window(label("a"));
+    assert_eq!(colour(app(), "a"), aluminium);
+    // Windows added before and after a call both read the last theme.
+    let app = || {
+        App::new()
+            .theme(Theme::system())
+            .window(label("a"))
+            .theme(Theme::aluminium())
+            .window(label("b"))
+    };
+    assert_eq!(colour(app(), "a"), aluminium);
+    assert_eq!(colour(app(), "b"), aluminium);
 }
 
 // ---------------------------------------------------------------------------

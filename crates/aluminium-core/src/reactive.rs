@@ -414,16 +414,6 @@ pub fn provide_context<T: 'static>(value: T) {
     drop_retired(retired);
 }
 
-/// Whether the current scope itself (not an ancestor) provides a `T`.
-pub(crate) fn provides_context_here<T: 'static>() -> bool {
-    with_rt(|rt| {
-        let id = TypeId::of::<T>();
-        rt.current_scope
-            .and_then(|s| rt.scopes.get(s))
-            .is_some_and(|state| state.contexts.iter().any(|(t, _)| *t == id))
-    })
-}
-
 /// The nearest value of type `T` provided with [`provide_context`] in the
 /// current scope or one of its ancestors, or `None` if there is none.
 ///
