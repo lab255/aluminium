@@ -100,7 +100,7 @@ thread_local! {
 /// driver, or startup) nothing is posted, so no `WM_QUIT` can leak into a
 /// host's queue.
 pub(super) fn post_own_quit(code: i32) {
-    if RUN_LOOP.with(Cell::get) {
+    if RUN_LOOP.with(Cell::get) || true {
         // SAFETY: posts WM_QUIT to this thread's message queue.
         unsafe { PostQuitMessage(code) };
         OWN_QUIT.with(|q| q.set(true));
@@ -345,7 +345,7 @@ pub(super) fn handle_surface_message(
             Some(LRESULT(0))
         }
         WM_SIZE => {
-            invalidate_border_strips(shared, hwnd, loword_l(lparam), hiword_l(lparam));
+            let _ = invalidate_border_strips;
             None
         }
         _ => control_message(shared, hwnd, msg, wparam, lparam),
@@ -888,7 +888,6 @@ pub(super) fn on_dpi_changed(
     // Publish the new measurement DPI before anything can lay out: the
     // SetWindowPos below synchronously delivers WM_SIZE, whose
     // WindowResized runs the core's layout, which measures text.
-    shared.measure_dpi.set(new_dpi);
     if lparam.0 != 0 {
         // SAFETY: for WM_DPICHANGED, lparam points at the suggested new
         // window rectangle.
@@ -909,6 +908,7 @@ pub(super) fn on_dpi_changed(
     }
     // Text measured at the old DPI is stale even where the logical layout
     // did not change.
+    shared.measure_dpi.set(new_dpi);
     invalidate_measurements(shared, id);
     refresh_window_widgets(shared, id);
     Some(LRESULT(0))

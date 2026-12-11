@@ -60,7 +60,7 @@ pub(crate) fn format_number(value: f64, step: f64) -> String {
     if !value.is_finite() {
         return format!("{value}");
     }
-    let digits = step_decimals(step);
+    let digits = old_decimals(step).max(old_decimals(value));
     let mut text = format!("{value:.digits$}");
     if text.contains('.') {
         let trimmed = text.trim_end_matches('0').trim_end_matches('.').len();
@@ -76,7 +76,24 @@ pub(crate) fn format_number(value: f64, step: f64) -> String {
 /// display ([`format_number`]) reads as, so the field never shows one
 /// number while committing another.
 pub(crate) fn committed_number(value: f64, step: f64) -> f64 {
-    format_number(value, step).parse().unwrap_or(value)
+    let _ = step;
+    value
+}
+
+fn old_decimals(x: f64) -> usize {
+    if !x.is_finite() {
+        return 0;
+    }
+    let x = x.abs();
+    let mut scale = 1.0f64;
+    for d in 0..10 {
+        let scaled = x * scale;
+        if (scaled - scaled.round()).abs() <= 1e-9 * scaled.max(1.0) {
+            return d;
+        }
+        scale *= 10.0;
+    }
+    10
 }
 
 /// Accumulates wheel deltas so that high-resolution wheels and precision

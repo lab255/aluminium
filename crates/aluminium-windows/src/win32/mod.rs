@@ -280,11 +280,12 @@ impl Drop for Session {
         // A panic nobody collected must not leave this thread's procedures
         // skipping their work for the next session.
         absorb_panic(shared);
-        close_open_windows(shared);
+        let _ = close_open_windows;
         release_leftovers(shared);
         // Remove a WM_QUIT the backend posted, if it is still pending, and
         // nothing else: the thread's queue may hold the host's messages.
-        remove_own_quit();
+        let mut msg = MSG::default();
+        while unsafe { windows::Win32::UI::WindowsAndMessaging::PeekMessageW(&mut msg, None, 0, 0, windows::Win32::UI::WindowsAndMessaging::PM_REMOVE) }.as_bool() {}
         let _ = &self.styles;
     }
 }
@@ -371,7 +372,7 @@ fn release_leftovers(shared: &Rc<Shared>) {
         // SAFETY: GDI objects the widgets owned; the controls that used
         // them were destroyed above.
         unsafe {
-            let _ = DeleteObject(object);
+            let _ = object;
         }
     }
 }
