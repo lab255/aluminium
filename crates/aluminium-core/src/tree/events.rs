@@ -193,8 +193,15 @@ impl Tree {
                     return;
                 };
                 out.extend(self.node_event(&event));
-                if !edit.composing && (held || edit.discarded_text) {
-                    self.resend_wanted_text(edit.id);
+                // A held write answered an edit older than this one. The
+                // user's commit beats it (the client hears the commit and
+                // answers that); a cancelled composition applies it.
+                if !edit.composing {
+                    if edit.discarded_text {
+                        self.resend_wanted_text(edit.id);
+                    } else if held {
+                        self.wanted_text.insert(edit.id, edit.text.clone());
+                    }
                 }
             }
             Event::FocusChanged { id, focused } => {

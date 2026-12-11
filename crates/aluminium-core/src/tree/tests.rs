@@ -718,3 +718,92 @@ fn random_op_batches_never_panic() {
         );
     }
 }
+
+/// The coordinator's IME rule, for ops clients: a write that arrives during
+/// a composition is held; the user's commit beats it, a cancelled
+/// composition applies it.
+#[test]
+fn a_commit_beats_a_held_text_write_and_a_cancel_applies_it() {
+    let input = NodeId(2);
+    let setup = || {
+        let mut ui = Ui::new();
+        ui.apply(&[
+            Op::CreateNode {
+                id: ROOT,
+                kind: NodeKind::Column,
+            },
+            Op::CreateNode {
+                id: input,
+                kind: NodeKind::TextInput,
+            },
+            Op::Listen {
+                id: input,
+                events: EventMask::TEXT,
+            },
+            Op::InsertChild {
+                parent: ROOT,
+                child: input,
+                before: None,
+            },
+            Op::OpenWindow {
+                window: W,
+                options: WindowOptions::new("t"),
+                root: ROOT,
+            },
+        ])
+        .unwrap();
+        ui.take_mutations();
+        let widget = ui.widget(input).unwrap();
+        // Composing "k"; the client answers that edit with a write, which
+        // must wait for the composition.
+        ui.handle_event(Event::TextEdited(
+            TextEdit::new(widget, "k").composing(true),
+        ));
+        ui.apply(&[Op::SetText {
+            id: input,
+            text: "held".into(),
+            seq: 1,
+        }])
+        .unwrap();
+        assert!(
+            ui.take_mutations().is_empty(),
+            "held during the composition"
+        );
+        (ui, widget)
+    };
+
+    let (mut ui, widget) = setup();
+    let events = ui.handle_event(Event::TextEdited(TextEdit::new(widget, "か")));
+    assert!(matches!(events[..], [AppEvent::Node { seq: 2, .. }]));
+    assert!(
+        ui.take_mutations().is_empty(),
+        "the commit wins over the held write"
+    );
+    // The client answers the commit; that write applies.
+    ui.apply(&[Op::SetText {
+        id: input,
+        text: "カ".into(),
+        seq: 2,
+    }])
+    .unwrap();
+    assert_eq!(
+        ui.take_mutations(),
+        [Mutation::SetProp {
+            id: widget,
+            prop: text("カ")
+        }]
+    );
+
+    let (mut ui, widget) = setup();
+    ui.handle_event(Event::TextEdited(
+        TextEdit::new(widget, "").discarded_text(true),
+    ));
+    assert_eq!(
+        ui.take_mutations(),
+        [Mutation::SetProp {
+            id: widget,
+            prop: text("held")
+        }],
+        "a cancel applies the held write"
+    );
+}
