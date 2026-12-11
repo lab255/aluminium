@@ -82,13 +82,9 @@ pub(super) enum NativeWidget {
     /// Stand-in for a widget kind this backend does not implement: an empty
     /// view, so frames, props and destroy for its id stay valid.
     Placeholder(Retained<NSView>),
-    Surface {
-        view: Retained<SurfaceView>,
-        effect: Option<Retained<NSView>>,
-        tint: Option<Retained<NSView>>,
-        background: Option<aluminium_core::Rgba>,
-        material: Option<aluminium_core::Material>,
-    },
+    /// Background, border, material and pointer state live on the view
+    /// (see [`SurfaceView`]), which re-resolves its colours per appearance.
+    Surface(Retained<SurfaceView>),
 }
 
 pub(super) struct WidgetEntry {
@@ -122,7 +118,7 @@ impl WidgetEntry {
             NativeWidget::RadioGroup { container, .. }
             | NativeWidget::NumberInput { container, .. } => container,
             NativeWidget::Divider(separator) => separator,
-            NativeWidget::Surface { view, .. } => view,
+            NativeWidget::Surface(view) => view,
             NativeWidget::Placeholder(view) => view,
         }
     }
@@ -145,7 +141,7 @@ impl WidgetEntry {
             | NativeWidget::RadioGroup { .. }
             | NativeWidget::NumberInput { .. }
             | NativeWidget::Divider(_) => None,
-            NativeWidget::Surface { .. } | NativeWidget::Placeholder(_) => None,
+            NativeWidget::Surface(_) | NativeWidget::Placeholder(_) => None,
         }
     }
 
@@ -172,7 +168,7 @@ impl WidgetEntry {
             | NativeWidget::Image(_)
             | NativeWidget::ProgressBar(_)
             | NativeWidget::Divider(_) => Vec::new(),
-            NativeWidget::Surface { .. } => Vec::new(),
+            NativeWidget::Surface(_) => Vec::new(),
             _ => self
                 .control()
                 .map(|control| control.as_ref())
@@ -272,7 +268,7 @@ impl Shared {
                 },
                 NativeParent::SurfaceContent(surface_id) => match st.widgets.get(&surface_id) {
                     Some(WidgetEntry {
-                        widget: NativeWidget::Surface { view, .. },
+                        widget: NativeWidget::Surface(view),
                         ..
                     }) => ParentView::Surface(view.clone()),
                     Some(_) => {
@@ -348,7 +344,7 @@ impl Shared {
             NativeWidget::SecureInput(field) => unsafe { field.setDelegate(None) },
             NativeWidget::NumberInput { field, .. } => unsafe { field.setDelegate(None) },
             NativeWidget::TextArea { text, .. } => text.setDelegate(None),
-            NativeWidget::Surface { view, .. } => view.clear_tracking_area(),
+            NativeWidget::Surface(view) => view.clear_tracking_area(),
             _ => {}
         }
         entry.view().removeFromSuperview();
@@ -465,7 +461,7 @@ pub(super) fn apply_prop(entry: &mut WidgetEntry, prop: Prop) {
             | NativeWidget::ProgressBar(_)
             | NativeWidget::NumberInput { .. } => range::apply_prop(entry, prop),
             NativeWidget::Image(_) => image::apply_prop(entry, prop),
-            NativeWidget::Surface { .. } => surface::apply_prop(entry, prop),
+            NativeWidget::Surface(_) => surface::apply_prop(entry, prop),
             // No family-specific prop applies to these.
             NativeWidget::Scroll { .. }
             | NativeWidget::Divider(_)

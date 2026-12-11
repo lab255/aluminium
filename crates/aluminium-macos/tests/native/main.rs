@@ -13,6 +13,7 @@
 #[cfg(target_os = "macos")]
 mod macos {
     mod appearance;
+    mod colors;
     mod common;
     mod conformance;
     mod lifecycle;
@@ -29,6 +30,7 @@ mod macos {
     fn tests() -> Vec<Test> {
         let mut tests = Vec::new();
         tests.extend_from_slice(appearance::TESTS);
+        tests.extend_from_slice(colors::TESTS);
         tests.extend_from_slice(conformance::TESTS);
         tests.extend_from_slice(menu::TESTS);
         tests.extend_from_slice(measure::TESTS);

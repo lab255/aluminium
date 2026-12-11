@@ -389,7 +389,7 @@ impl BackendTestDriver for MacosTestDriver {
             | NativeWidget::Image { .. }
             | NativeWidget::Divider(_)
             | NativeWidget::Placeholder(_)
-            | NativeWidget::Surface { .. } => {}
+            | NativeWidget::Surface(_) => {}
         }
         Some(snapshot)
     }
@@ -418,7 +418,7 @@ impl BackendTestDriver for MacosTestDriver {
                     Target::Stepper(stepper.clone(), field.retain().into_super().into_super())
                 }
                 NativeWidget::RadioGroup { buttons, .. } => Target::Radio(buttons.clone()),
-                NativeWidget::Surface { view, .. } => Target::Surface(view.clone()),
+                NativeWidget::Surface(view) => Target::Surface(view.clone()),
                 _ => match entry.control() {
                     Some(control) => Target::Control(control.retain()),
                     None => Target::Other(entry.view().retain()),

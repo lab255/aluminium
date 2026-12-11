@@ -114,6 +114,7 @@ pub(super) fn capabilities() -> Capabilities {
     capabilities.file_dialogs = true;
     capabilities.symbol_images = true;
     capabilities.image_tint = true;
+    capabilities.system_colors = true;
     capabilities.timers = true;
     capabilities
 }

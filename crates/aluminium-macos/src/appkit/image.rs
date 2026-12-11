@@ -10,7 +10,7 @@ use objc2::{define_class, msg_send, AnyThread, DefinedClass, MainThreadMarker, M
 use objc2_app_kit::{NSColor, NSColorSpace, NSImage, NSImageSymbolConfiguration, NSView};
 use objc2_foundation::{ns_string, NSObjectProtocol, NSRect, NSString};
 
-use super::color::{ns_color, resolve_color, with_appearance_of};
+use super::color::{ns_color, with_appearance_of};
 use super::widget::{NativeWidget, WidgetEntry};
 
 pub(super) fn create_image(mtm: MainThreadMarker) -> NativeWidget {
@@ -161,7 +161,7 @@ impl ImageView {
         };
         with_appearance_of(self, || {
             let dynamic = match tint {
-                Some(color) => ns_color(resolve_color(color)),
+                Some(color) => ns_color(color),
                 None => NSColor::secondaryLabelColor(),
             };
             // Resolve the colour now, under this view's appearance. A

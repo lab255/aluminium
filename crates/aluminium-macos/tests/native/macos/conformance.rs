@@ -173,6 +173,7 @@ fn backend_declares_its_capabilities() {
     assert!(capabilities.surface_alpha);
     assert!(capabilities.surface_pointer);
     assert!(capabilities.file_dialogs);
+    assert!(capabilities.system_colors);
     assert!(capabilities.symbol_images);
     assert!(capabilities.image_tint);
 }

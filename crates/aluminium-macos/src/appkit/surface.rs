@@ -10,13 +10,14 @@ use objc2::rc::Retained;
 use objc2::runtime::AnyObject;
 use objc2::{define_class, msg_send, AnyThread, DefinedClass, MainThreadMarker, MainThreadOnly};
 use objc2_app_kit::{
-    NSAutoresizingMaskOptions, NSEvent, NSTrackingArea, NSTrackingAreaOptions, NSView,
+    NSAutoresizingMaskOptions, NSColor, NSEvent, NSTrackingArea, NSTrackingAreaOptions, NSView,
     NSVisualEffectBlendingMode, NSVisualEffectMaterial, NSVisualEffectState, NSVisualEffectView,
+    NSWindowOrderingMode,
 };
 use objc2_foundation::{ns_string, NSClassFromString, NSObjectProtocol, NSRect};
 
 use super::app::Shared;
-use super::color::{ns_color, resolve_color};
+use super::color::{ns_color, set_layer_color, LayerColor};
 use super::image::backing_layer;
 use super::widget::{NativeWidget, WidgetEntry};
 
@@ -27,47 +28,33 @@ pub(super) fn create_surface(
 ) -> NativeWidget {
     let view = SurfaceView::new(mtm, shared, id);
     view.setWantsLayer(true);
-    NativeWidget::Surface {
-        view,
-        effect: None,
-        tint: None,
-        background: None,
-        material: None,
-    }
+    NativeWidget::Surface(view)
 }
 
 /// Apply a surface prop: background, border, corner radius, material, and
 /// the click and hover capabilities. Other props do not apply.
 pub(super) fn apply_prop(entry: &mut WidgetEntry, prop: Prop) {
+    let NativeWidget::Surface(view) = &entry.widget else {
+        return;
+    };
     match prop {
         Prop::Background(color) => {
-            if let NativeWidget::Surface { background, .. } = &mut entry.widget {
-                *background = Some(resolve_color(color));
-                update_surface_background(&mut entry.widget);
-            }
+            *view.ivars().background.borrow_mut() = Some(ns_color(color));
+            view.refresh_colors();
         }
         Prop::BorderColor(color) => {
-            if let NativeWidget::Surface { view, .. } = &entry.widget {
-                if let Some(layer) = backing_layer(view) {
-                    let color = ns_color(resolve_color(color));
-                    let cg = color.CGColor();
-                    let _: () = unsafe { msg_send![&*layer, setBorderColor: &*cg] };
-                }
-            }
+            *view.ivars().border.borrow_mut() = Some(ns_color(color));
+            view.refresh_colors();
         }
         Prop::BorderWidth(width) => {
-            if let NativeWidget::Surface { view, .. } = &entry.widget {
-                if let Some(layer) = backing_layer(view) {
-                    let _: () = unsafe { msg_send![&*layer, setBorderWidth: f64::from(width)] };
-                }
+            if let Some(layer) = backing_layer(view) {
+                let _: () = unsafe { msg_send![&*layer, setBorderWidth: f64::from(width)] };
             }
         }
         Prop::CornerRadius(radius) => {
-            if let NativeWidget::Surface { view, .. } = &entry.widget {
-                if let Some(layer) = backing_layer(view) {
-                    let _: () = unsafe { msg_send![&*layer, setCornerRadius: f64::from(radius)] };
-                    let _: () = unsafe { msg_send![&*layer, setMasksToBounds: true] };
-                }
+            if let Some(layer) = backing_layer(view) {
+                let _: () = unsafe { msg_send![&*layer, setCornerRadius: f64::from(radius)] };
+                let _: () = unsafe { msg_send![&*layer, setMasksToBounds: true] };
             }
         }
         Prop::Material(value) => {
@@ -76,107 +63,12 @@ pub(super) fn apply_prop(entry: &mut WidgetEntry, prop: Prop) {
             if value.is_some_and(|m| ns_material(m).is_none()) {
                 return;
             }
-            if let NativeWidget::Surface { material, .. } = &mut entry.widget {
-                *material = value;
-                update_surface_visual(&mut entry.widget);
-            }
+            view.ivars().material.set(value);
+            view.update_visual();
         }
-        Prop::Clickable(enabled) => {
-            if let NativeWidget::Surface { view, .. } = &entry.widget {
-                view.set_clickable(enabled);
-            }
-        }
-        Prop::Hoverable(enabled) => {
-            if let NativeWidget::Surface { view, .. } = &entry.widget {
-                view.set_hoverable(enabled);
-            }
-        }
+        Prop::Clickable(enabled) => view.set_clickable(enabled),
+        Prop::Hoverable(enabled) => view.set_hoverable(enabled),
         _ => {}
-    }
-}
-
-fn update_surface_visual(widget: &mut NativeWidget) {
-    let NativeWidget::Surface {
-        view,
-        effect,
-        tint,
-        background: _,
-        material,
-    } = widget
-    else {
-        return;
-    };
-    if let Some(old) = effect.take() {
-        old.removeFromSuperview();
-    }
-    if let Some(old) = tint.take() {
-        old.removeFromSuperview();
-    }
-    // The backing layer's color is reset by update_surface_background below,
-    // which both paths reach; CALayer's setter takes a CGColor, so clearing it
-    // with an Obj-C nil object here trips objc2's encoding check.
-    let Some(material) = *material else {
-        update_surface_background(widget);
-        return;
-    };
-    let native = make_material_view(view.mtm(), material);
-    native.setFrame(view.bounds());
-    native.setAutoresizingMask(
-        NSAutoresizingMaskOptions::ViewWidthSizable | NSAutoresizingMaskOptions::ViewHeightSizable,
-    );
-    native.setWantsLayer(true);
-    // Keep the material behind every Surface child, including when Material
-    // changes dynamically after children already exist.
-    let _: () = unsafe {
-        msg_send![&**view, addSubview: &*native, positioned: -1isize, relativeTo: Option::<&NSView>::None]
-    };
-    *effect = Some(native);
-    update_surface_background(widget);
-}
-
-fn update_surface_background(widget: &mut NativeWidget) {
-    let NativeWidget::Surface {
-        view,
-        effect,
-        tint,
-        background,
-        material,
-    } = widget
-    else {
-        return;
-    };
-    if let Some(layer) = backing_layer(view) {
-        let color = material
-            .is_none()
-            .then(|| background.map(ns_color))
-            .flatten();
-        let cg = color.as_ref().map(|color| color.CGColor());
-        let _: () = unsafe { msg_send![&*layer, setBackgroundColor: cg.as_deref()] };
-    }
-    if material.is_none() {
-        if let Some(old) = tint.take() {
-            old.removeFromSuperview();
-        }
-        return;
-    }
-    let overlay = tint.get_or_insert_with(|| {
-        let overlay = NSView::new(view.mtm());
-        overlay.setFrame(view.bounds());
-        overlay.setAutoresizingMask(
-            NSAutoresizingMaskOptions::ViewWidthSizable
-                | NSAutoresizingMaskOptions::ViewHeightSizable,
-        );
-        overlay.setWantsLayer(true);
-        let relative = effect.as_deref();
-        let _: () = unsafe {
-            msg_send![&**view, addSubview: &*overlay, positioned: 1isize, relativeTo: relative]
-        };
-        overlay
-    });
-    if let Some(layer) = backing_layer(overlay) {
-        let color = background.map(ns_color);
-        let cg = color.as_ref().map(|color| color.CGColor());
-        let _: () = unsafe { msg_send![&*layer, setBackgroundColor: cg.as_deref()] };
     }
 }
 
@@ -231,6 +123,17 @@ pub(super) struct SurfaceViewIvars {
     hoverable: Cell<bool>,
     pressed: Cell<bool>,
     tracking: RefCell<Option<Retained<NSTrackingArea>>>,
+    /// The `Material` prop; `None` draws `background` on this view's layer.
+    material: Cell<Option<aluminium_core::Material>>,
+    /// The material's effect view, behind every child.
+    effect: RefCell<Option<Retained<NSView>>>,
+    /// With a material, a view above the effect that carries `background`
+    /// as a tint.
+    tint: RefCell<Option<Retained<NSView>>>,
+    /// Background and border colours, kept as `NSColor`s so system colours
+    /// can be resolved again when the appearance changes.
+    background: RefCell<Option<Retained<NSColor>>>,
+    border: RefCell<Option<Retained<NSColor>>>,
 }
 
 define_class!(
@@ -245,6 +148,14 @@ define_class!(
     impl SurfaceView {
         #[unsafe(method(isFlipped))]
         fn is_flipped(&self) -> bool { true }
+
+        /// Layers keep the static colours they were given; resolve the
+        /// background and border again for the new appearance.
+        #[unsafe(method(viewDidChangeEffectiveAppearance))]
+        fn view_did_change_effective_appearance(&self) {
+            let _: () = unsafe { msg_send![super(self), viewDidChangeEffectiveAppearance] };
+            self.refresh_colors();
+        }
 
         #[unsafe(method(updateTrackingAreas))]
         fn update_tracking_areas(&self) {
@@ -315,8 +226,63 @@ impl SurfaceView {
             hoverable: Cell::new(false),
             pressed: Cell::new(false),
             tracking: RefCell::new(None),
+            material: Cell::new(None),
+            effect: RefCell::new(None),
+            tint: RefCell::new(None),
+            background: RefCell::new(None),
+            border: RefCell::new(None),
         });
         unsafe { msg_send![super(this), initWithFrame: NSRect::ZERO] }
+    }
+
+    /// Rebuild the material's views for the `material` ivar.
+    fn update_visual(&self) {
+        let old_effect = self.ivars().effect.borrow_mut().take();
+        let old_tint = self.ivars().tint.borrow_mut().take();
+        for old in old_effect.iter().chain(&old_tint) {
+            old.removeFromSuperview();
+        }
+        if let Some(material) = self.ivars().material.get() {
+            let effect = make_material_view(self.mtm(), material);
+            fill(self, &effect);
+            effect.setWantsLayer(true);
+            // Keep the material behind every Surface child, including when
+            // Material changes after children already exist.
+            self.addSubview_positioned_relativeTo(&effect, NSWindowOrderingMode::Below, None);
+            let tint = NSView::new(self.mtm());
+            fill(self, &tint);
+            tint.setWantsLayer(true);
+            self.addSubview_positioned_relativeTo(
+                &tint,
+                NSWindowOrderingMode::Above,
+                Some(&effect),
+            );
+            *self.ivars().effect.borrow_mut() = Some(effect);
+            *self.ivars().tint.borrow_mut() = Some(tint);
+        }
+        self.refresh_colors();
+    }
+
+    /// Resolve the background and border for the current appearance into
+    /// the layers: the background on this view's layer, or with a material
+    /// on the tint view above the effect.
+    fn refresh_colors(&self) {
+        let background = self.ivars().background.borrow().clone();
+        let border = self.ivars().border.borrow().clone();
+        let tint = self.ivars().tint.borrow().clone();
+        let own = if tint.is_some() {
+            None
+        } else {
+            background.as_deref()
+        };
+        set_layer_color(self, self, LayerColor::Background, own);
+        if let Some(tint) = &tint {
+            set_layer_color(tint, self, LayerColor::Background, background.as_deref());
+        }
+        // Without a BorderColor prop, keep Core Animation's default.
+        if let Some(border) = &border {
+            set_layer_color(self, self, LayerColor::Border, Some(border));
+        }
     }
 
     fn set_clickable(&self, enabled: bool) {
@@ -359,4 +325,12 @@ impl SurfaceView {
             }
         }
     }
+}
+
+/// Size `child` to `parent`'s bounds and keep it so.
+fn fill(parent: &NSView, child: &NSView) {
+    child.setFrame(parent.bounds());
+    child.setAutoresizingMask(
+        NSAutoresizingMaskOptions::ViewWidthSizable | NSAutoresizingMaskOptions::ViewHeightSizable,
+    );
 }

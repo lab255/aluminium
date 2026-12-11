@@ -1,6 +1,6 @@
 //! Labels and text entry: `Label`, `TextInput`, `SecureInput`, `TextArea`.
 
-use aluminium_core::protocol::{Prop, Rgba, TextAlign};
+use aluminium_core::protocol::{Prop, TextAlign};
 
 use objc2::rc::Retained;
 use objc2::runtime::{AnyObject, ProtocolObject, Sel};
@@ -12,7 +12,7 @@ use objc2_app_kit::{
 };
 use objc2_foundation::{ns_string, NSObjectProtocol, NSPoint, NSRect, NSSize, NSString};
 
-use super::color::resolve_color;
+use super::color::ns_color;
 use super::delegate::AluDelegate;
 use super::widget::{NativeWidget, WidgetEntry};
 use super::UNBOUNDED;
@@ -158,18 +158,11 @@ pub(super) fn apply_prop(entry: &mut WidgetEntry, prop: Prop) {
         },
         Prop::TextColor(color) => {
             if let NativeWidget::Label(field) = &entry.widget {
-                match color.map(resolve_color) {
-                    Some(Rgba { r, g, b, a }) => {
-                        field.setTextColor(Some(&NSColor::colorWithSRGBRed_green_blue_alpha(
-                            f64::from(r) / 255.0,
-                            f64::from(g) / 255.0,
-                            f64::from(b) / 255.0,
-                            f64::from(a) / 255.0,
-                        )));
-                    }
-                    // `None` restores the adaptive default (dark-mode aware).
-                    None => field.setTextColor(Some(&NSColor::labelColor())),
-                }
+                // `None` restores the default label colour. Both it and
+                // system colours are dynamic: the field redraws them for
+                // its appearance.
+                let color = color.map_or_else(NSColor::labelColor, ns_color);
+                field.setTextColor(Some(&color));
             }
         }
         Prop::Wrap(wrap) => {

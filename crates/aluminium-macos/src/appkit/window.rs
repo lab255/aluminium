@@ -10,12 +10,13 @@ use objc2::runtime::ProtocolObject;
 use objc2::{define_class, msg_send, DefinedClass, MainThreadMarker, MainThreadOnly};
 use objc2_app_kit::{
     NSAppearance, NSAppearanceCustomization, NSAppearanceNameAqua, NSAppearanceNameDarkAqua,
-    NSBackingStoreType, NSColor, NSView, NSWindow, NSWindowStyleMask, NSWindowTitleVisibility,
+    NSBackingStoreType, NSColor, NSColorSpace, NSView, NSWindow, NSWindowStyleMask,
+    NSWindowTitleVisibility,
 };
 use objc2_foundation::{NSArray, NSObjectProtocol, NSPoint, NSRect, NSSize, NSString};
 
 use super::app::Shared;
-use super::color::{ns_color, resolve_color};
+use super::color::ns_color;
 use super::violation;
 
 pub(super) struct WindowEntry {
@@ -115,9 +116,15 @@ impl Shared {
         match background {
             aluminium_core::WindowBackground::Default => {}
             aluminium_core::WindowBackground::Solid(color) => {
-                let color = resolve_color(color);
-                window.setOpaque(color.a == 255);
-                window.setBackgroundColor(Some(&ns_color(color)));
+                // A window takes a dynamic colour and redraws it per
+                // appearance. Whether it is opaque comes from its alpha,
+                // which no system colour varies by appearance.
+                let color = ns_color(color);
+                let opaque = color
+                    .colorUsingColorSpace(&NSColorSpace::sRGBColorSpace())
+                    .is_none_or(|c| c.alphaComponent() >= 1.0);
+                window.setOpaque(opaque);
+                window.setBackgroundColor(Some(&color));
             }
             aluminium_core::WindowBackground::Glass => {
                 window.setOpaque(false);

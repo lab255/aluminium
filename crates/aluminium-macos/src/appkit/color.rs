@@ -2,37 +2,98 @@
 
 use std::cell::Cell;
 
-use aluminium_core::protocol::{ColorValue, Rgba};
+use aluminium_core::protocol::{ColorValue, Rgba, SystemColor};
 use block2::StackBlock;
 use objc2::rc::Retained;
-use objc2::sel;
+use objc2::{msg_send, sel};
 use objc2_app_kit::{NSAppearance, NSAppearanceCustomization, NSColor, NSView};
 use objc2_foundation::NSObjectProtocol;
 
-/// Resolve a protocol colour to sRGB.
-///
-/// PLACEHOLDER (WS-4): `ColorValue::System` goes through the core's static
-/// light-appearance table. Replace it with the dynamic `NSColor`s
-/// (`labelColor`, `controlAccentColor`, ...) so system colours follow
-/// appearance, accent and contrast changes.
-pub(super) fn resolve_color(color: ColorValue) -> Rgba {
+use super::image::backing_layer;
+
+/// The `NSColor` for a protocol colour. System colours are AppKit's own
+/// dynamic colours, which follow the appearance, accent colour and contrast
+/// settings of whatever draws them. Controls that take an `NSColor` resolve
+/// them per draw; for a layer, which takes a static `CGColor`, see
+/// [`cg_color`].
+pub(super) fn ns_color(color: ColorValue) -> Retained<NSColor> {
     match color {
-        ColorValue::Rgba(rgba) => rgba,
-        ColorValue::System(system) => system.placeholder_rgba(),
+        ColorValue::Rgba(rgba) => srgb(rgba),
+        ColorValue::System(system) => system_color(system),
         other => {
             aluminium_core::unhandled!("appkit", "ColorValue", &other);
-            other.placeholder_rgba()
+            srgb(other.placeholder_rgba())
         }
     }
 }
 
-pub(super) fn ns_color(Rgba { r, g, b, a }: Rgba) -> Retained<NSColor> {
+fn system_color(color: SystemColor) -> Retained<NSColor> {
+    match color {
+        SystemColor::Label => NSColor::labelColor(),
+        SystemColor::SecondaryLabel => NSColor::secondaryLabelColor(),
+        SystemColor::TertiaryLabel => NSColor::tertiaryLabelColor(),
+        SystemColor::PlaceholderText => NSColor::placeholderTextColor(),
+        SystemColor::Link => NSColor::linkColor(),
+        SystemColor::Accent => NSColor::controlAccentColor(),
+        SystemColor::WindowBackground => NSColor::windowBackgroundColor(),
+        SystemColor::ControlBackground => NSColor::controlBackgroundColor(),
+        SystemColor::Separator => NSColor::separatorColor(),
+        SystemColor::SelectedContentBackground => NSColor::selectedContentBackgroundColor(),
+        other => {
+            aluminium_core::unhandled!("appkit", "SystemColor", &other);
+            srgb(other.placeholder_rgba())
+        }
+    }
+}
+
+/// A static colour from sRGB components.
+pub(super) fn srgb(Rgba { r, g, b, a }: Rgba) -> Retained<NSColor> {
     NSColor::colorWithSRGBRed_green_blue_alpha(
         f64::from(r) / 255.0,
         f64::from(g) / 255.0,
         f64::from(b) / 255.0,
         f64::from(a) / 255.0,
     )
+}
+
+/// A colour property of a view's backing layer.
+#[derive(Clone, Copy)]
+pub(super) enum LayerColor {
+    Background,
+    Border,
+}
+
+/// Set a colour property of `view`'s backing layer to `color` resolved for
+/// `appearance_of`'s effective appearance; `None` clears it. A layer keeps
+/// the static `CGColor` it is given, so redo this when the appearance
+/// changes (`viewDidChangeEffectiveAppearance`).
+///
+/// Pass the view whose appearance changed as `appearance_of`: while its
+/// `viewDidChangeEffectiveAppearance` runs, its subviews may still report
+/// the old appearance.
+pub(super) fn set_layer_color(
+    view: &NSView,
+    appearance_of: &NSView,
+    property: LayerColor,
+    color: Option<&NSColor>,
+) {
+    let Some(layer) = backing_layer(view) else {
+        return;
+    };
+    with_appearance_of(appearance_of, || {
+        let cg = color.map(|color| color.CGColor());
+        // SAFETY: both CALayer properties take a `CGColorRef` (or NULL).
+        unsafe {
+            match property {
+                LayerColor::Background => {
+                    let _: () = msg_send![&*layer, setBackgroundColor: cg.as_deref()];
+                }
+                LayerColor::Border => {
+                    let _: () = msg_send![&*layer, setBorderColor: cg.as_deref()];
+                }
+            }
+        }
+    });
 }
 
 /// Run `f` with `view`'s effective appearance as the current drawing
