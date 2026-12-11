@@ -623,7 +623,14 @@ claims nothing. The interaction vocabulary has one capability per feature:
 ## Testing backends
 
 `cargo test -p aluminium-core` exercises the protocol against the headless
-backend; read `headless.rs` to see batch application done canonically. A
+backend; read `headless.rs` to see batch application done canonically. The
+headless backend declares `headless_capabilities()`: everything it models
+and validates (`sibling_order`, `hidden`, `accessibility`, `focus`,
+`key_events`, `key_equivalents`, `button_roles`, `ime_composition`,
+`window_scale`, appearance reports and overrides, `timers`, `file_dialogs`,
+`surface_pointer`), but none of the purely visual features, because it draws
+nothing. A conformance runner can therefore use a native backend's declared
+capabilities to choose which reference scenarios apply. A
 native backend can be smoke-tested with the smoke hook: when
 `ALUMINIUM_SMOKE_MS=<n>` is set (`n` from 1 to 2147483647, Win32's
 `USER_TIMER_MAXIMUM`; other values are ignored with a warning),

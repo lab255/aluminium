@@ -14,10 +14,10 @@ use crate::backend::Backend;
 use crate::error::AluError;
 use crate::inspect::WidgetSnapshot;
 use crate::protocol::{
-    AccessibilityRole, Appearance, ButtonRole, ButtonStyle, ControlSize, Event, FileDialogKind,
-    FileDialogOptions, FontFamily, HeuristicMeasurer, ImageFit, Key, Material, Modifiers, Mutation,
-    NativeParent, Prop, Rect, Rgba, Shortcut, TextAlign, TextEdit, Truncation, WidgetId,
-    WidgetKind, WindowAppearance, WindowBackground, WindowId,
+    AccessibilityRole, Appearance, ButtonRole, ButtonStyle, Capabilities, ControlSize, Event,
+    FileDialogKind, FileDialogOptions, FontFamily, HeuristicMeasurer, ImageFit, Key, Material,
+    Modifiers, Mutation, NativeParent, Prop, Rect, Rgba, Shortcut, TextAlign, TextEdit, Truncation,
+    WidgetId, WidgetKind, WindowAppearance, WindowBackground, WindowId,
 };
 use crate::runtime::UiCore;
 use std::collections::HashMap;
@@ -241,6 +241,33 @@ pub struct HeadlessUi {
     composition_base: HashMap<WidgetId, String>,
 }
 
+/// What the headless reference implements: the behaviour it models and
+/// validates (document order, visibility, focus and keyboard, accessibility,
+/// IME composition, scale, appearance reports and overrides, timers, file
+/// dialogs, surface pointer events). Purely visual features (rendering
+/// materials, corner clipping, alpha blending, symbol images, tints,
+/// dynamic system colours, window chrome, button styles, control sizes,
+/// tooltips, label truncation, selectable text) are recorded on each
+/// [`FakeWidget`] for assertions but not claimed, since nothing is drawn.
+pub fn headless_capabilities() -> Capabilities {
+    let mut c = Capabilities::default();
+    c.window_appearance_reports = true;
+    c.window_appearance_override = true;
+    c.surface_pointer = true;
+    c.file_dialogs = true;
+    c.timers = true;
+    c.sibling_order = true;
+    c.hidden = true;
+    c.accessibility = true;
+    c.focus = true;
+    c.key_events = true;
+    c.key_equivalents = true;
+    c.button_roles = true;
+    c.ime_composition = true;
+    c.window_scale = true;
+    c
+}
+
 impl HeadlessUi {
     pub fn new(app: App) -> Self {
         let core = UiCore::new(app);
@@ -251,7 +278,10 @@ impl HeadlessUi {
         ui
     }
 
+    /// Wrap a core that has not been initialised yet, declaring
+    /// [`headless_capabilities`] on it.
     fn with_core(core: UiCore) -> Self {
+        core.set_capabilities(headless_capabilities());
         HeadlessUi {
             core,
             widgets: HashMap::new(),
@@ -866,6 +896,11 @@ impl HeadlessUi {
         self.focused
     }
 
+    /// The capabilities this backend declared: [`headless_capabilities`].
+    pub fn capabilities(&self) -> Capabilities {
+        self.core.capabilities()
+    }
+
     /// Whether a widget is hidden: its own `Hidden`, or a hidden native
     /// ancestor (a surface or scroll it is parented to).
     pub fn is_hidden(&self, id: WidgetId) -> bool {
@@ -1455,10 +1490,11 @@ pub struct HeadlessBackend;
 impl Backend for HeadlessBackend {
     fn run(self, core: UiCore) -> Result<(), AluError> {
         core.set_measurer(HeuristicMeasurer);
-        let batch = core.init();
         // Reuse the validating applier so contract violations fail even in
-        // smoke mode.
+        // smoke mode. Capabilities are declared (by `with_core`) before
+        // `init`, as the contract requires.
         let mut ui = HeadlessUi::with_core(core);
+        let batch = ui.core.init();
         ui.apply(batch);
         Ok(())
     }
@@ -1467,6 +1503,44 @@ impl Backend for HeadlessBackend {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Both headless entry points declare the supported subset before
+    /// `init` (Astra: both left every capability false).
+    #[test]
+    fn both_entry_points_declare_the_headless_capabilities() {
+        let app = || {
+            App::new().window(crate::app::Window::new("t", || {
+                crate::view::Text::new("a").into()
+            }))
+        };
+        let ui = HeadlessUi::new(app());
+        assert_eq!(ui.capabilities(), headless_capabilities());
+
+        let core = UiCore::new(app());
+        let observer = core.clone();
+        HeadlessBackend.run(core).expect("headless run");
+        assert_eq!(observer.capabilities(), headless_capabilities());
+
+        let c = headless_capabilities();
+        for (name, claimed) in [
+            ("sibling_order", c.sibling_order),
+            ("hidden", c.hidden),
+            ("accessibility", c.accessibility),
+            ("focus", c.focus),
+            ("key_events", c.key_events),
+            ("key_equivalents", c.key_equivalents),
+            ("button_roles", c.button_roles),
+            ("ime_composition", c.ime_composition),
+            ("window_scale", c.window_scale),
+            ("timers", c.timers),
+            ("file_dialogs", c.file_dialogs),
+            ("window_appearance_reports", c.window_appearance_reports),
+        ] {
+            assert!(claimed, "headless implements {name}");
+        }
+        // Nothing is drawn, so visual features are not claimed.
+        assert!(!c.materials && !c.button_styles && !c.tooltips && !c.system_colors);
+    }
     use crate::protocol::{ColorValue, SystemColor};
 
     fn only_widget(kind: WidgetKind, view: fn() -> crate::view::View) -> FakeWidget {
