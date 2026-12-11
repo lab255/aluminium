@@ -5,6 +5,20 @@
 mod common;
 use common::*;
 
+/// Two windows whose scopes reset their appearance override on cleanup,
+/// which needs the window being closed to be the current window.
+fn windows_with_cleanup() -> HeadlessUi {
+    let content = || {
+        on_cleanup(|| set_window_appearance(WindowAppearance::System));
+        Text::new("a").into()
+    };
+    HeadlessUi::new(
+        App::new()
+            .window(Window::new("one", content).appearance(WindowAppearance::Dark))
+            .window(Window::new("two", content)),
+    )
+}
+
 fn two_windows() -> HeadlessUi {
     HeadlessUi::new(
         App::new()
@@ -41,6 +55,17 @@ fn smoke_timer_closes_every_window_and_quits() {
     assert!(ui.is_quit());
     assert!(ui.windows.values().all(|w| !w.open));
     assert!(ui.widgets.is_empty(), "every widget is destroyed");
+
+    // Cleanup that targets its own window runs with that window current,
+    // exactly as when the user closes it.
+    let mut ui = windows_with_cleanup();
+    ui.request_close(WindowId(1));
+    assert_eq!(ui.windows[&WindowId(1)].appearance, WindowAppearance::System);
+    let mut ui = windows_with_cleanup();
+    ui.advance_timers(500);
+    assert!(ui.is_quit());
+    assert!(ui.windows.values().all(|w| !w.open));
+    assert_eq!(ui.windows[&WindowId(1)].appearance, WindowAppearance::System);
 
     // An unparseable value is ignored rather than arming anything.
     std::env::set_var(aluminium_core::runtime::SMOKE_ENV, "soon");

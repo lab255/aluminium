@@ -78,7 +78,10 @@ impl UiCore {
                     .borrow()
                     .windows
                     .iter()
-                    .find(|w| w.id == window)
+                    // A window's scope is disposed when it closes, so a report
+                    // that arrives afterwards (for example, after an
+                    // `on_cleanup` reset the override) must be ignored.
+                    .find(|w| w.id == window && w.open)
                     .map(|w| w.appearance_signal);
                 if let Some(signal) = signal {
                     batch(|| signal.set(appearance));
@@ -279,6 +282,9 @@ impl UiCore {
                 .collect()
         };
         for window in open {
+            // Tick carries no window, so cleanups that call window-scoped
+            // setters (set_window_appearance, ...) need the window entered.
+            let _current = CurrentWindowGuard::enter(Some(window));
             self.close_window(window);
         }
     }
