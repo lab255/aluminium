@@ -3,7 +3,7 @@
 //! changes, compared strictly with a fresh mount after every change.
 
 use aluminium_core::headless::HeadlessUi;
-use aluminium_core::WidgetId;
+use aluminium_core::{NativeParent, WidgetId};
 use aluminium_testkit::oracle::{
     self, check_case, live_mounts, CaseOptions, Change, Model, Node, OracleConfig, Placement,
     STEP_LABEL,
@@ -135,4 +135,29 @@ fn a_layout_regression_fails_the_oracle() {
     let report = check_case(&initial, &changes, faulty).unwrap_err();
     assert!(report.contains("in layout only"), "{report}");
     assert!(report.contains("x: 1.0"), "{report}");
+}
+
+/// Siblings are compared in native order. The fault swaps the contents
+/// (and frames) of the first two native children of the window, so the
+/// widgets are geometrically where a fresh mount puts them, but in the
+/// wrong native order. Ordering siblings by geometry, as the oracle did
+/// before the protocol had an insert position, does not see this.
+#[test]
+fn a_sibling_order_regression_fails_the_oracle() {
+    fn swap_first_two(ui: &mut HeadlessUi, _: &HashMap<WidgetId, Placement>) {
+        let window = *ui.windows.keys().min().expect("a window");
+        let children = ui.native_children(NativeParent::Window(window));
+        let (a, b) = (children[0], children[1]);
+        let first = ui.widgets.remove(&a).expect("first child");
+        let second = ui.widgets.insert(b, first).expect("second child");
+        ui.widgets.insert(a, second);
+    }
+    let initial = model(row(vec![label("a"), label("b")]));
+    let changes = [Change::Root(row(vec![label("a"), label("b"), label("c")]))];
+    check_case(&initial, &changes, CaseOptions::default()).unwrap();
+    let faulty = CaseOptions {
+        perturb: Some(swap_first_two),
+    };
+    let report = check_case(&initial, &changes, faulty).unwrap_err();
+    assert!(!report.contains("in layout only"), "{report}");
 }

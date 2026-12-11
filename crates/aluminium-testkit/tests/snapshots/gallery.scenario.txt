@@ -36,6 +36,7 @@ window 1 "Aluminium Gallery" 760x560
     Label #34 "Form controls" [0,489 316x21]
     Label #35 "Advanced options" [0,523 125x19]
     Switch #36 [262,520 54x24] checked
+    Label #55 "Advanced mode is on." [0,554 316x19]
     Divider #37 [0,583 316x1]
     RadioGroup #38 [0,594 316x73] selected=2
     Label #39 "Size: Large" [0,677 316x19]
@@ -54,7 +55,6 @@ window 1 "Aluminium Gallery" 760x560
       Label #52 "Effective appearance: Light" [14,43 700x19]
       Label #53 "1-second clock: 0" [14,70 700x19]
       SecureInput #54 "" [14,97 180x24]
-    Label #55 "Advanced mode is on." [0,554 316x19]
 
 ## stacked
 window 1 "Aluminium Gallery" 480x700

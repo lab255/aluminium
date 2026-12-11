@@ -2,13 +2,14 @@
 //!
 //! Every scenario target (headless, recorder, native driver) describes what
 //! it sees as a [`Tree`]: the windows, and per widget its id, native parent,
-//! creation order and a [`WidgetSnapshot`] of its state. Locators resolve
+//! document position and a [`WidgetSnapshot`] of its state. Locators resolve
 //! against it, expectations read it, and [`Tree::render`] turns it into the
 //! text used by snapshot files, so two targets that agree produce identical
 //! text.
 
 use aluminium_core::inspect::WidgetSnapshot;
 use aluminium_core::{NativeParent, Rect, WidgetId, WidgetKind, WindowId};
+use std::collections::HashMap;
 use std::fmt::Write as _;
 
 /// A window as a target sees it.
@@ -30,8 +31,10 @@ pub struct WindowInfo {
 pub struct NodeInfo {
     pub id: WidgetId,
     pub parent: NativeParent,
-    /// Creation order. Native sibling order is creation order today (the
-    /// protocol has no insert position yet), so the rendering uses it.
+    /// Position in the native tree: a pre-order walk of each window in id
+    /// order, with siblings in native order (which the contract requires to
+    /// be document order). The rendering and locators use it. See
+    /// [`document_positions`].
     pub order: u64,
     /// Placeholder text, used only to locate inputs.
     pub placeholder: String,
@@ -57,7 +60,7 @@ impl Tree {
         self.nodes.iter().find(|n| n.id == id)
     }
 
-    /// Nodes sorted by creation order.
+    /// Nodes in document order.
     pub fn in_order(&self) -> Vec<&NodeInfo> {
         let mut nodes: Vec<&NodeInfo> = self.nodes.iter().collect();
         nodes.sort_by_key(|n| n.order);
@@ -65,7 +68,7 @@ impl Tree {
     }
 
     /// Render as indented text: each window, then its widgets nested under
-    /// their native parents in creation order. The format is stable and
+    /// their native parents in document order. The format is stable and
     /// meant for snapshot files and failure messages.
     pub fn render(&self) -> String {
         let mut out = String::new();
@@ -228,4 +231,34 @@ pub(crate) fn state_snapshot(
         s.selected = Some(selected);
     }
     s
+}
+
+/// Each widget's [`NodeInfo::order`]: its index in a pre-order walk of the
+/// native tree, visiting `windows` in id order and each parent's
+/// `children` in native order. A scroll's or surface's content follows the
+/// widget itself. Widgets the walk never reaches get `u64::MAX`; that is a
+/// contract violation, and [`Tree::render`] lists them as orphans.
+pub fn document_positions(
+    windows: impl IntoIterator<Item = WindowId>,
+    children: impl Fn(NativeParent) -> Vec<WidgetId>,
+) -> HashMap<WidgetId, u64> {
+    fn walk(
+        parent: NativeParent,
+        children: &dyn Fn(NativeParent) -> Vec<WidgetId>,
+        out: &mut HashMap<WidgetId, u64>,
+    ) {
+        for id in children(parent) {
+            let next = out.len() as u64;
+            out.insert(id, next);
+            walk(NativeParent::ScrollContent(id), children, out);
+            walk(NativeParent::SurfaceContent(id), children, out);
+        }
+    }
+    let mut windows: Vec<WindowId> = windows.into_iter().collect();
+    windows.sort();
+    let mut out = HashMap::new();
+    for window in windows {
+        walk(NativeParent::Window(window), &children, &mut out);
+    }
+    out
 }

@@ -179,6 +179,54 @@ fn waiting_fires_due_timers_on_both_headless_targets() {
 // edits here.
 
 /// The core's first batch for an app that shows `view` in one window.
+/// WS-1B's `Create { before }` and `Mutation::Reorder` place native
+/// siblings in document order. Both reference targets follow them: the
+/// recorder's mirror models both (and checks its order against the core's
+/// document order after every batch), and snapshots list siblings in
+/// native order, not creation order.
+#[test]
+fn both_reference_targets_keep_native_siblings_in_document_order() {
+    let app = || {
+        App::new().window(Window::new("w", || {
+            let shown = signal(false);
+            let items = signal(vec!["x", "y", "z"]);
+            Column::new()
+                .child(Button::new("Insert").on_click(move || shown.set(true)))
+                .child(Button::new("Reverse").on_click(move || items.update(|v| v.reverse())))
+                .child(show(move || shown.get(), || Text::new("inserted").into()))
+                .child(Text::new("after"))
+                .child(list_keyed(
+                    move || items.get(),
+                    |item| *item,
+                    |_, item| Text::new(*item).into(),
+                ))
+                .into()
+        }))
+    };
+    let scenario = Scenario::new("order", app)
+        .click("Insert")
+        .click("Reverse")
+        .snapshot("reordered");
+    let mut recorder = RecordingTarget::new(scenario.app());
+    let recorded = run(&scenario, &mut recorder).unwrap();
+    let headless = run(&scenario, &mut HeadlessTarget::new(scenario.app())).unwrap();
+    assert_eq!(recorded, headless);
+    assert!(
+        recorder.log().contains("before: Some("),
+        "{}",
+        recorder.log()
+    );
+    assert!(recorder.log().contains("Reorder {"), "{}", recorder.log());
+
+    let tree = &recorded.snapshots[0].1;
+    let texts: Vec<&str> = tree
+        .lines()
+        .filter_map(|line| line.split('"').nth(1))
+        .filter(|text| ["inserted", "after", "x", "y", "z"].contains(text))
+        .collect();
+    assert_eq!(texts, ["inserted", "after", "z", "y", "x"], "{tree}");
+}
+
 fn init_batch(view: fn() -> View) -> Vec<Mutation> {
     let core = UiCore::new(App::new().window(Window::new("w", view)));
     core.set_measurer(HeuristicMeasurer);

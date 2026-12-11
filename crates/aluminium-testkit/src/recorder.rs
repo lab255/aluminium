@@ -2,16 +2,18 @@
 //!
 //! [`HeadlessUi`](aluminium_core::headless::HeadlessUi) applies batches
 //! internally and does not expose them, so the recorder drives a
-//! [`UiCore`] itself. It applies every batch to its own [`Mirror`] (which
-//! checks the same contract invariants as `HeadlessUi`, plus "`Quit` ends
-//! its batch"), synthesizes events with the same rules as `HeadlessUi`'s
+//! [`UiCore`] itself, declaring the same capabilities. It applies every
+//! batch to its own [`Mirror`] (which checks the same contract invariants
+//! as `HeadlessUi`, including native sibling order against the core's
+//! document order, plus "`Quit` ends its batch"), synthesizes events with the same rules as `HeadlessUi`'s
 //! interaction helpers, and keeps a text log of every event and batch for
 //! golden files. A test runs each example scenario on both targets and
 //! requires identical trees after every step, so the mirror cannot drift
 //! from the reference.
 
 use crate::scenario::{refuse_if_disabled, ScenarioTarget, WindowAction};
-use crate::tree::{state_snapshot, NodeInfo, Tree, WindowInfo};
+use crate::tree::{document_positions, state_snapshot, NodeInfo, Tree, WindowInfo};
+use aluminium_core::headless::headless_capabilities;
 use aluminium_core::inspect::NativeAction;
 use aluminium_core::{
     App, Appearance, Event, HeuristicMeasurer, Mutation, NativeParent, Prop, Rect, UiCore,
@@ -25,7 +27,6 @@ use std::fmt::Write as _;
 pub struct MirrorWidget {
     pub kind: WidgetKind,
     pub parent: NativeParent,
-    pub order: u64,
     pub frame: Option<Rect>,
     pub text: String,
     pub placeholder: String,
@@ -57,7 +58,8 @@ pub struct Mirror {
     /// Timer id → (period, elapsed) in milliseconds.
     pub timers: BTreeMap<u64, (u64, u64)>,
     pub quit: bool,
-    order: u64,
+    /// Native children of each parent, in native sibling order.
+    pub children: HashMap<NativeParent, Vec<WidgetId>>,
 }
 
 impl Mirror {
@@ -102,18 +104,17 @@ impl Mirror {
                     kind,
                     parent,
                     props,
-                    ..
+                    before,
                 } => {
                     assert!(
                         !self.widgets.contains_key(id),
                         "contract: widget {id} created twice"
                     );
                     self.check_parent(*id, *parent);
-                    self.order += 1;
+                    self.insert_child(*parent, *id, *before);
                     let mut w = MirrorWidget {
                         kind: *kind,
                         parent: *parent,
-                        order: self.order,
                         frame: None,
                         text: String::new(),
                         placeholder: String::new(),
@@ -131,6 +132,15 @@ impl Mirror {
                     }
                     self.widgets.insert(*id, w);
                     created.push(*id);
+                }
+                Mutation::Reorder { id, before } => {
+                    let parent = self.widget_mut(*id, "Reorder").parent;
+                    assert_ne!(Some(*id), *before, "contract: {id} reordered before itself");
+                    self.remove_child(parent, *id);
+                    self.insert_child(parent, *id, *before);
+                }
+                Mutation::Focus { id } => {
+                    self.widget_mut(*id, "Focus");
                 }
                 Mutation::SetProp { id, prop } => apply_prop(self.widget_mut(*id, "SetProp"), prop),
                 Mutation::SetFrame { id, frame } => {
@@ -158,10 +168,10 @@ impl Mirror {
                         inside.is_empty(),
                         "contract: Destroy {id} while children {inside:?} still exist"
                     );
-                    assert!(
-                        self.widgets.remove(id).is_some(),
-                        "contract: Destroy for unknown widget {id}"
-                    );
+                    let gone = self.widgets.remove(id);
+                    let gone =
+                        gone.unwrap_or_else(|| panic!("contract: Destroy for unknown widget {id}"));
+                    self.remove_child(gone.parent, *id);
                 }
                 Mutation::CloseWindow { window } => self.window_mut(*window).open = false,
                 Mutation::Quit => {
@@ -207,6 +217,48 @@ impl Mirror {
         reports
     }
 
+    /// Insert `id` into `parent`'s native children before `before`, which
+    /// must be an existing sibling, or last.
+    fn insert_child(&mut self, parent: NativeParent, id: WidgetId, before: Option<WidgetId>) {
+        let siblings = self.children.entry(parent).or_default();
+        let index = match before {
+            None => siblings.len(),
+            Some(b) => siblings.iter().position(|s| *s == b).unwrap_or_else(|| {
+                panic!("contract: {id} placed before {b}, which is not a sibling in {parent:?}")
+            }),
+        };
+        siblings.insert(index, id);
+    }
+
+    fn remove_child(&mut self, parent: NativeParent, id: WidgetId) {
+        if let Some(siblings) = self.children.get_mut(&parent) {
+            siblings.retain(|s| *s != id);
+            if siblings.is_empty() {
+                self.children.remove(&parent);
+            }
+        }
+    }
+
+    /// Contract: native sibling order equals the core's document order, for
+    /// every native parent, after every batch.
+    pub fn assert_document_order(&self, document: Vec<(NativeParent, Vec<WidgetId>)>) {
+        let expected: HashMap<NativeParent, Vec<WidgetId>> = document.into_iter().collect();
+        for (parent, order) in &expected {
+            let actual = self.children.get(parent).map(Vec::as_slice).unwrap_or(&[]);
+            assert_eq!(
+                actual,
+                order.as_slice(),
+                "contract: native sibling order in {parent:?} differs from document order"
+            );
+        }
+        for (parent, actual) in &self.children {
+            assert!(
+                expected.contains_key(parent),
+                "contract: native children {actual:?} in {parent:?} are not in the document"
+            );
+        }
+    }
+
     fn check_parent(&self, id: WidgetId, parent: NativeParent) {
         let container = |p: WidgetId, kind: WidgetKind| {
             let w = self
@@ -243,6 +295,9 @@ impl Mirror {
 
     /// The tree in backend-neutral terms.
     pub fn tree(&self) -> Tree {
+        let positions = document_positions(self.windows.keys().copied(), |parent| {
+            self.children.get(&parent).cloned().unwrap_or_default()
+        });
         Tree {
             windows: self
                 .windows
@@ -262,7 +317,7 @@ impl Mirror {
                 .map(|(id, w)| NodeInfo {
                     id: *id,
                     parent: w.parent,
-                    order: w.order,
+                    order: positions.get(id).copied().unwrap_or(u64::MAX),
                     placeholder: w.placeholder.clone(),
                     state: Some(state_snapshot(
                         w.kind,
@@ -327,6 +382,7 @@ impl RecordingTarget {
     pub fn new(app: App) -> Self {
         let core = UiCore::new(app);
         core.set_measurer(HeuristicMeasurer);
+        core.set_capabilities(headless_capabilities());
         let mut target = RecordingTarget {
             core,
             mirror: Mirror::default(),
@@ -350,6 +406,8 @@ impl RecordingTarget {
             let _ = writeln!(self.log, "{m:?}");
         }
         let reports = self.mirror.apply(&batch);
+        self.mirror
+            .assert_document_order(self.core.document_order());
         for (window, appearance) in reports {
             self.event(Event::WindowAppearanceChanged { window, appearance });
         }

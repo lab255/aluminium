@@ -3,7 +3,7 @@
 //! after creates, leaf-first destroys, no unknown ids).
 
 use crate::scenario::{refuse_if_disabled, ScenarioTarget, WindowAction};
-use crate::tree::{state_snapshot, NodeInfo, Tree, WindowInfo};
+use crate::tree::{document_positions, state_snapshot, NodeInfo, Tree, WindowInfo};
 use aluminium_core::headless::{FakeWidget, HeadlessUi};
 use aluminium_core::inspect::{NativeAction, WidgetSnapshot};
 use aluminium_core::{App, WidgetId, WidgetKind, WindowId};
@@ -44,6 +44,9 @@ pub fn snapshot_of(w: &FakeWidget) -> WidgetSnapshot {
 
 /// The headless tree in backend-neutral terms.
 pub fn tree_of(ui: &HeadlessUi) -> Tree {
+    let positions = document_positions(ui.windows.keys().copied(), |parent| {
+        ui.native_children(parent)
+    });
     Tree {
         windows: ui
             .windows
@@ -63,7 +66,7 @@ pub fn tree_of(ui: &HeadlessUi) -> Tree {
             .map(|(id, w)| NodeInfo {
                 id: *id,
                 parent: w.parent,
-                order: w.order,
+                order: positions.get(id).copied().unwrap_or(u64::MAX),
                 placeholder: w.placeholder.clone(),
                 state: Some(snapshot_of(w)),
             })

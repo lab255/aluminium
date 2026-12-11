@@ -38,9 +38,6 @@ window 1 "Contacts" 560x420
 window 1 "Contacts" 1280x900
   Label #1 "Filter:" [16,19 57x19]
   TextInput #2 "" [81,16 1183x24]
-  Button #13 "Create" [16,203 70x27] disabled
-  Button #14 "Update" [94,203 70x27] disabled
-  Button #15 "Delete" [172,203 70x27] disabled
   Scroll #16 [16,52 1012x139]
     Button #17 "   Hans, Emil" [0,4 1012x27]
     Button #18 "   Mustermann, Max" [0,31 1012x27]
@@ -51,4 +48,7 @@ window 1 "Contacts" 1280x900
   TextInput #23 "" [1044,77 180x24]
   Label #24 "Surname" [1044,107 220x19]
   TextInput #25 "" [1044,132 180x24]
+  Button #13 "Create" [16,203 70x27] disabled
+  Button #14 "Update" [94,203 70x27] disabled
+  Button #15 "Delete" [172,203 70x27] disabled
 

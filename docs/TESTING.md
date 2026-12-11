@@ -95,7 +95,9 @@ at that moment. There are three targets:
 
 A test requires `HeadlessTarget` and `RecordingTarget` to produce identical
 trees after every step of every example scenario, so the recorder's mirror
-cannot drift from the reference.
+cannot drift from the reference. The recorder declares the same
+capabilities as `HeadlessUi` and, like it, checks native sibling order
+against the core's document order after every batch.
 
 ### Examples, golden files and layout snapshots
 
@@ -113,7 +115,7 @@ For every example, `tests/examples.rs` checks three golden files in
 | File | Content |
 |---|---|
 | `<example>.mutations.txt` | The full event and mutation stream: init, then the example's scenario. Every mutation is printed in `Debug` form, so nothing the core emits is left out. |
-| `<example>.scenario.txt` | The rendered tree at each `snapshot` step of the scenario. |
+| `<example>.scenario.txt` | The rendered tree at each `snapshot` step of the scenario. Widgets are nested under their native parents, siblings in native order. |
 | `<example>.layout.txt` | The rendered tree at the window's minimum size, its default size, and 1280×900. |
 
 When a change alters output on purpose, re-bless and review the diff:
@@ -199,9 +201,10 @@ the incremental tree after every step. `tests/oracle.rs` shifts every frame
 a step updates one point to the right, on a case that removes nothing,
 and requires the oracle to fail.
 
-Siblings are compared in geometric order, not creation order. Native
-sibling order does not follow document order yet (design review H7).
-Tighten this once `Create` carries an insert position.
+Siblings are compared in native order. The contract requires native
+sibling order to equal document order (`Create { before }` and
+`Mutation::Reorder`), and `HeadlessUi` checks that after every batch, so a
+reconcile that puts the right widgets in the wrong order fails.
 
 ### Known issues
 

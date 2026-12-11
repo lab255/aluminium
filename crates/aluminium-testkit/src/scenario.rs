@@ -41,7 +41,7 @@ pub enum Locator {
     Text(String),
     /// The earliest-created input whose placeholder equals this.
     Placeholder(String),
-    /// The `index`-th widget of `kind`, counting in creation order from 0.
+    /// The `index`-th widget of `kind`, counting in document order from 0.
     Nth(WidgetKind, usize),
     /// A widget id. Ids are allocated deterministically, so the same app
     /// has the same ids on every target.

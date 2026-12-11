@@ -17,16 +17,12 @@
 //! After every change, the headless tree (validated against the contract on
 //! every batch) is compared with a fresh [`HeadlessUi`] mounted from the
 //! updated model. The comparison is structural, because widget ids differ
-//! between the two: per native parent, children are matched by frame and
-//! then by content, and every field the headless backend records must be
-//! equal. Siblings are ordered by geometry rather than creation order
-//! because native sibling order does not follow document order yet (design
-//! review H7); tighten this once `Create` carries an insert position.
+//! between the two: per native parent, children are compared in native
+//! sibling order (which the contract requires to be document order, and
+//! `HeadlessUi` checks after every batch), and every field the headless
+//! backend records must be equal.
 //!
-//! The comparison is strict: structure, every prop and every frame. Until
-//! WS-1B's fix to `remove_subtree` is on the branch (the core did not mark
-//! a removed child's taffy parent dirty, so shrinking a `list` left stale
-//! layout), the default seed fails on that bug; see docs/TESTING.md.
+//! The comparison is strict: native order, every prop and every frame.
 
 use aluminium_core::headless::{FakeWidget, HeadlessUi};
 use aluminium_core::prelude::*;
@@ -660,13 +656,12 @@ fn compare(incremental: &HeadlessUi, fresh: &HeadlessUi) -> Option<String> {
     ))
 }
 
-/// The headless tree in a form that ignores widget ids and creation order.
+/// The headless tree in a form that ignores widget ids.
 pub fn canonical(ui: &HeadlessUi) -> String {
     render_canonical(ui, true)
 }
 
-/// [`canonical`] without frames and scroll extents, siblings ordered by
-/// content alone.
+/// [`canonical`] without frames and scroll extents.
 pub fn canonical_without_layout(ui: &HeadlessUi) -> String {
     render_canonical(ui, false)
 }
@@ -694,37 +689,12 @@ fn push_indented(out: &mut String, block: &str, depth: usize) {
     }
 }
 
-/// Each child of `parent` rendered with its own subtree, sorted by
-/// position and then by content.
+/// Each child of `parent`, in native order, rendered with its own subtree.
 fn subtrees(ui: &HeadlessUi, parent: NativeParent, layout: bool) -> Vec<String> {
-    let mut children: Vec<(&WidgetId, &FakeWidget)> = ui
-        .widgets
-        .iter()
-        .filter(|(_, w)| w.parent == parent)
-        .collect();
-    children.sort_by(|a, b| {
-        let (fa, fb) = (a.1.frame, b.1.frame);
-        fa.y.total_cmp(&fb.y).then(fa.x.total_cmp(&fb.x))
-    });
-    let mut rendered: Vec<((f32, f32), String)> = children
+    ui.native_children(parent)
         .into_iter()
-        .map(|(id, w)| {
-            let block = block(ui, *id, w, layout);
-            let position = if layout {
-                (w.frame.y, w.frame.x)
-            } else {
-                (0.0, 0.0)
-            };
-            (position, block)
-        })
-        .collect();
-    rendered.sort_by(|a, b| {
-        a.0 .0
-            .total_cmp(&b.0 .0)
-            .then(a.0 .1.total_cmp(&b.0 .1))
-            .then_with(|| a.1.cmp(&b.1))
-    });
-    rendered.into_iter().map(|(_, block)| block).collect()
+        .map(|id| block(ui, id, &ui.widgets[&id], layout))
+        .collect()
 }
 
 /// One widget and its nested subtrees.
