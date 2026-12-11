@@ -146,6 +146,9 @@ pub(super) struct State {
     pub(super) appearances: HashMap<WindowId, aluminium_core::Appearance>,
     pub(super) pending_appearances: HashMap<WindowId, aluminium_core::Appearance>,
     pub(super) pending_file_dialogs: Vec<(u64, WindowId, FileDialogKind, FileDialogOptions)>,
+    /// How many file panels' modal loops are running (see
+    /// `stop_event_loop`).
+    pub(super) modal_depth: u32,
     /// See [`LaunchOptions::frame_autosave`].
     pub(super) frame_autosave: bool,
     /// Where the next new window's top-left corner goes, so additional
@@ -202,6 +205,7 @@ impl Shared {
                 appearances: HashMap::new(),
                 pending_appearances: HashMap::new(),
                 pending_file_dialogs: Vec::new(),
+                modal_depth: 0,
                 frame_autosave: options.frame_autosave,
                 cascade_from: None,
                 dispatches: 0,
@@ -279,9 +283,22 @@ impl Shared {
                 });
             }
         }
+        let mut quit = quit;
         for (id, window, kind, options) in dialogs {
+            // The panel runs a nested modal loop; timers and events keep
+            // reaching the core meanwhile, and may quit it.
+            self.state.borrow_mut().modal_depth += 1;
             let path = self.show_file_dialog(window, kind, options);
+            self.state.borrow_mut().modal_depth -= 1;
+            quit = self.state.borrow().quit;
+            if quit {
+                // The quit ended the panel's loop. The core has closed the
+                // panel's window and dropped its callback; stop the outer
+                // loop too.
+                break;
+            }
             self.dispatch(Event::FileDialogCompleted { id, path });
+            quit = self.state.borrow().quit;
         }
         if quit {
             self.stop_all_timers();
@@ -499,13 +516,17 @@ impl Shared {
 
     /// Exit `NSApplication::run` cleanly: `stop:` takes effect only after an
     /// event is processed, so post a no-op event to wake the loop.
+    /// Stop the innermost running loop. Inside a file panel's modal loop
+    /// that is the panel's: `stopped` stays unset, and `apply` stops the
+    /// outer loop once the panel returns. Latching it here would swallow
+    /// that second stop and leave `run` idling with no windows.
     fn stop_event_loop(self: &Rc<Self>, mtm: MainThreadMarker) {
         {
             let mut st = self.state.borrow_mut();
             if st.stopped {
                 return;
             }
-            st.stopped = true;
+            st.stopped = st.modal_depth == 0;
         }
         let app = NSApplication::sharedApplication(mtm);
         app.stop(None);

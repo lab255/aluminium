@@ -45,6 +45,11 @@ mod macos {
     }
 
     pub fn run() -> i32 {
+        // A scenario that must own the whole process (it runs
+        // `-[NSApplication run]`); a test spawns this binary to run it.
+        if let Ok(name) = std::env::var(lifecycle::SCENARIO_VAR) {
+            return lifecycle::run_scenario(&name);
+        }
         // The smoke hook would close the windows under the tests' feet; the
         // tests that want it set it themselves.
         std::env::remove_var("ALUMINIUM_SMOKE_MS");

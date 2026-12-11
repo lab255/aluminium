@@ -8,16 +8,26 @@ use aluminium_core::prelude::*;
 use aluminium_core::WindowId;
 use aluminium_macos::MacosBackend;
 
+use block2::StackBlock;
 use objc2::msg_send;
 use objc2::rc::Retained;
 use objc2::runtime::AnyObject;
 use objc2::MainThreadMarker;
-use objc2_app_kit::{NSApplication, NSApplicationTerminateReply};
+use objc2_app_kit::{NSApplication, NSApplicationTerminateReply, NSButton, NSView};
+use objc2_foundation::NSTimer;
 
 use super::common::driver;
 use super::window::SavedFrames;
 
+/// Set to a scenario name, this binary runs that scenario instead of the
+/// tests and exits with its status.
+pub const SCENARIO_VAR: &str = "ALUMINIUM_NATIVE_SCENARIO";
+
 pub const TESTS: &[(&str, fn())] = &[
+    (
+        "lifecycle::quitting_with_an_open_file_panel_ends_the_run_loop",
+        quitting_with_an_open_file_panel_ends_the_run_loop,
+    ),
     (
         "lifecycle::the_gallery_runs_natively_and_exits_through_its_smoke_hook",
         the_gallery_runs_natively_and_exits_through_its_smoke_hook,
@@ -99,4 +109,110 @@ fn the_gallery_runs_natively_and_exits_through_its_smoke_hook() {
         std::thread::sleep(Duration::from_millis(100));
     };
     assert!(status.success(), "the gallery exited with {status}");
+}
+
+/// Run this test binary as a child process in `scenario`, with `env`, and
+/// return its exit status, or `None` if it was still running after
+/// `limit` (it is killed then).
+fn run_scenario_process(
+    scenario: &str,
+    env: &[(&str, &str)],
+    limit: Duration,
+) -> Option<std::process::ExitStatus> {
+    let mut command = Command::new(std::env::current_exe().expect("the test binary"));
+    command.env(SCENARIO_VAR, scenario);
+    for (key, value) in env {
+        command.env(key, value);
+    }
+    let mut child = command.spawn().expect("the scenario process starts");
+    let deadline = Instant::now() + limit;
+    loop {
+        if let Some(status) = child.try_wait().expect("wait for the scenario") {
+            return Some(status);
+        }
+        if Instant::now() > deadline {
+            let _ = child.kill();
+            let _ = child.wait();
+            return None;
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    }
+}
+
+/// The smoke timer closes the last window while a file panel opened from a
+/// button is still running its modal loop. Stopping the app ends the
+/// panel's loop; the outer `-[NSApplication run]` must then stop too, so
+/// `run` returns and the process exits instead of idling with no windows.
+fn quitting_with_an_open_file_panel_ends_the_run_loop() {
+    let status = run_scenario_process(
+        "modal-quit",
+        &[("ALUMINIUM_SMOKE_MS", "1500")],
+        Duration::from_secs(20),
+    );
+    let status = status.expect("the app was still running 20 s after its last window closed");
+    assert!(status.success(), "the app exited with {status}");
+}
+
+/// Run the scenario `name` in this process; the exit status is the result.
+pub fn run_scenario(name: &str) -> i32 {
+    match name {
+        "modal-quit" => modal_quit(),
+        other => {
+            eprintln!("unknown scenario {other:?}");
+            2
+        }
+    }
+}
+
+/// A window whose button opens a file panel. A native timer presses the
+/// button once `-[NSApplication run]` is going; `ALUMINIUM_SMOKE_MS` (set
+/// by the parent test) then closes the window under the open panel.
+fn modal_quit() -> i32 {
+    let app = App::new().window(Window::new("Modal", || {
+        Button::new("Open…")
+            .on_click(|| aluminium_core::open_file_dialog(Default::default(), |_| {}))
+            .into()
+    }));
+    let press = StackBlock::new(|_timer: std::ptr::NonNull<NSTimer>| {
+        let mtm = MainThreadMarker::new().expect("main thread");
+        for window in NSApplication::sharedApplication(mtm).windows().iter() {
+            if let Some(button) = window.contentView().and_then(|view| find_button(&view)) {
+                PRESSED.set(true);
+                // SAFETY: a plain push button; its action goes to the backend.
+                unsafe { button.performClick(None) };
+                return;
+            }
+        }
+    })
+    .copy();
+    // SAFETY: the block takes the timer, as the API requires.
+    let _timer =
+        unsafe { NSTimer::scheduledTimerWithTimeInterval_repeats_block(0.3, false, &press) };
+    match app.run_with(MacosBackend::new()) {
+        Ok(()) if !PRESSED.get() => {
+            eprintln!("the button was never pressed, so no panel opened");
+            3
+        }
+        Ok(()) => 0,
+        Err(error) => {
+            eprintln!("run failed: {error}");
+            1
+        }
+    }
+}
+
+thread_local! {
+    static PRESSED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+fn find_button(view: &NSView) -> Option<Retained<NSButton>> {
+    for child in view.subviews().iter() {
+        if let Ok(button) = child.clone().downcast::<NSButton>() {
+            return Some(button);
+        }
+        if let Some(button) = find_button(&child) {
+            return Some(button);
+        }
+    }
+    None
 }
