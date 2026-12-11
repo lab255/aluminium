@@ -40,7 +40,14 @@ use windows::Win32::UI::WindowsAndMessaging::{
 /// consider the loop idle.
 const IDLE: Duration = Duration::from_millis(25);
 
-/// Drives the Win32 backend for tests: see the [module docs](self).
+/// Drives the Win32 backend for tests.
+///
+/// It runs the real backend (visual styles, window classes, the message
+/// loop with `IsDialogMessageW`) on the calling thread, but pumps the loop
+/// in slices instead of blocking. Native state is read back from the
+/// controls themselves, not from the backend's bookkeeping, and actions go
+/// through the controls (`BM_CLICK`, `EM_REPLACESEL`, posted key messages),
+/// so the events they raise take the same path a user's would.
 ///
 /// Like the backend itself it is single-threaded: create, use and drop it
 /// on one thread.

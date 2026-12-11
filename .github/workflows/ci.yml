@@ -72,13 +72,11 @@ jobs:
       - name: clippy
         run: cargo clippy --workspace --all-targets --locked -- -D warnings
 
-      # aluminium-mobile is documented against its real target below. Three
+      # aluminium-mobile is documented against its real target below. Two
       # crates have one known rustdoc warning each, in files other
       # workstreams own, so each is checked by its own step below:
       # aluminium-core and aluminium-macos (WS-4) on every OS (off macOS,
-      # aluminium-macos is its stub), and aluminium-windows (WS-5) on
-      # Windows. Elsewhere aluminium-windows is a stub and is documented
-      # here.
+      # aluminium-macos is its stub).
       - name: rustdoc (warnings denied)
         if: ${{ !cancelled() }}
         env:
@@ -86,7 +84,6 @@ jobs:
         run: >-
           cargo doc --workspace --no-deps --locked
           --exclude aluminium-mobile --exclude aluminium-macos --exclude aluminium-core
-          ${{ runner.os == 'Windows' && '--exclude aluminium-windows' || '' }}
 
       # Blocking, with exactly one exception each, pinned to its file and
       # position: any other rustdoc warning in the crate fails, and so do
@@ -108,13 +105,6 @@ jobs:
         run: >-
           .github/scripts/rustdoc-known.sh aluminium-macos
           'warning: unresolved link to `MacosBackend::run` at crates/aluminium-macos/src/lib.rs:11:20'
-
-      - name: rustdoc aluminium-windows (warnings denied except one known link)
-        if: ${{ !cancelled() && runner.os == 'Windows' }}
-        shell: bash
-        run: >-
-          .github/scripts/rustdoc-known.sh aluminium-windows
-          'warning: public documentation for `Win32TestDriver` links to private item `self` at crates/aluminium-windows/src/win32/driver.rs:43:63'
 
       - name: Build
         if: ${{ !cancelled() }}
