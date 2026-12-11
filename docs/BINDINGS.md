@@ -34,6 +34,12 @@ the backend sees one `Create` per widget with no follow-up `SetProp`s.
 Window ids are the binding's too: `WindowId`s it opens with `Op::OpenWindow`.
 Builder windows skip ids a client has used.
 
+A binding touches only what it created. An op naming a node at or above
+`NodeId::RESERVED` (removing it, setting its props, inserting it or into it,
+listening on it) fails with `OpError::ReservedId`, and `CloseWindow` on a
+window the binding did not open fails with `OpError::WindowNotOwned`, like
+any failing op (below).
+
 ## Ops
 
 | Op | Effect |
@@ -85,10 +91,27 @@ binding answers  → SetText { text: "AB", seq: 2 }   applied
 
 A `SetText` whose `seq` is older than the node's latest edit is dropped, so a
 slow binding can never overwrite text the user typed after the edit it is
-answering. Writing what the input already shows sends nothing. During an IME
-composition the write is held and applied when the composition ends; a user
-commit beats a held write, a cancelled composition applies it. Use `SetProp`
+answering. Writing what the input already shows sends nothing. Use `SetProp`
 with `Prop::Text` only for inputs the user cannot be typing in.
+
+During an IME composition (`TextChanged { composing: true }`) a write that
+differs from what the input shows is held, and how the composition ends
+decides it:
+
+* **Committed**: the user's text wins. The commit arrives as an ordinary
+  `TextChanged { composing: false }` and the held write is dropped; answer
+  it like any edit.
+* **Cancelled**: the held write is applied, and the text the input method
+  restored is **not** reported, so the binding's value stands. With nothing
+  held, the restored text arrives as an ordinary edit.
+
+## Controlled checkboxes, sliders and selects
+
+The tree records the user's `Toggled`, `ValueChanged` and `SelectionChanged`
+as the widget's current value, so a binding that refuses a change by writing
+the old value back (`SetProp { Checked(false) }` after a `Toggled(true)`) is
+heard: the write reaches the widget. Writing the value the user just chose
+sends nothing.
 
 ## Connecting
 
@@ -142,10 +165,20 @@ std::thread::spawn(move || {
 `post_ops(Vec<Op>)` queues a batch; `run_on_ui(closure)` queues a closure
 that runs on the UI thread, batched like an event handler, where it may use
 signals and every builder API. Both fail with `UiClosed` once the core has
-quit or been dropped.
+quit or been dropped. Closing is atomic with posting: a post either lands
+before the close (and is dropped with the queue) or is refused.
+
+When the app quits, or the last `UiCore` clone drops (a clone's drop does
+nothing), the core tears down once, in order: every open window's reactive
+scope is disposed (cleanups run with their window current), app-level state
+is shut down, local tasks are dropped, then deferred drops are released
+outside any borrow of the core.
 
 Queued work runs when the core drains its queue: in `UiCore::wake()` and
-`UiCore::flush()`, in posting order. A backend makes that prompt by
+`UiCore::flush()`, in posting order. One drain runs at most 64 queued items
+(posted batches, closures, task polls) so the event loop keeps turning under
+a flood; if work remains it calls the waker again, and the next wake carries
+on. `UiCore::has_posted_work()` reports whether anything is waiting. A backend makes that prompt by
 installing a waker:
 
 ```rust
@@ -179,8 +212,10 @@ Enum variants are encoded as their index in declaration order and struct
 fields in declaration order, so **order is the protocol**: variants are only
 appended; renaming is free, reordering or removing needs a new
 `PROTOCOL_VERSION`. `decode` rejects other versions (`WireError::Version`),
-trailing bytes and malformed input, and never panics. A test pins the bytes
-of a sample of every message family.
+trailing bytes and malformed input, and never panics. Tests pin the bytes
+of a sample of every message family and the tag of every variant of every
+enum, so a reorder fails the build. CI should build and test with
+`--features wire`.
 
 ## Checklist for a binding
 
@@ -189,6 +224,7 @@ of a sample of every message family.
 * `Listen` for exactly the events you handle; nothing else crosses.
 * Answer text edits with `SetText` carrying the edit's `seq`.
 * Treat `CloseRequested` as a question; answer with `CloseWindow` or nothing.
+* Touch only your own nodes and windows (`ReservedId`, `WindowNotOwned`).
 * Handle `Rejected` (log it: it is a bug in the binding).
 * From another thread, use only `UiHandle`; install a waker in the backend.
 * Pin your encoder to `PROTOCOL_VERSION` if you speak the wire format.

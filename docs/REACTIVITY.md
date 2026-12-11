@@ -519,12 +519,17 @@ for the queue, the waker a backend installs, and ops clients.
 ## Panics
 
 A panic in app code (a handler, effect, builder, timer callback or cleanup)
-unwinds out of the `UiCore` entry point that called it. The reactive runtime
-restores its own state on the way out (batch depth, the running observer and
-scope, the flush flag, the current window and core), so an embedder that
-catches the panic finds the runtime working: later writes update the UI as
-usual. Backends choose `PanicPolicy::Quit` instead, which catches the panic,
-ends the batch with `Quit`, and keeps the message for `UiCore::take_panic`.
+is contained by default (`PanicPolicy::Quit`): the `UiCore` entry point that
+called it catches the panic, ends the batch with `Quit`, and keeps the
+message for `UiCore::take_panic`. A native event loop is never unwound
+through, which on most platforms would abort.
+
+The reactive runtime restores its own state as the panic leaves app code
+(batch depth, the running observer and scope, the flush flag, the current
+window and core). An embedder or test harness that would rather catch the
+panic itself opts in with `core.set_panic_policy(PanicPolicy::Unwind)`; the
+panic then unwinds out of the entry point, and later writes update the UI as
+usual. `HeadlessUi` selects `Unwind`, so a test's panic fails the test.
 
 ## Where to next
 
