@@ -151,6 +151,8 @@ the contract's invariants on every batch.
 * [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) — the full tour.
 * [docs/BACKEND_CONTRACT.md](docs/BACKEND_CONTRACT.md) — the normative spec a
   backend implements (a new platform is 16 widget kinds and an event loop).
+* [docs/MIGRATING.md](docs/MIGRATING.md) — source changes needed when
+  upgrading across breaking releases.
 
 ## Platform support
 

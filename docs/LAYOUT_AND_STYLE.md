@@ -195,16 +195,18 @@ inside a `Text` label's frame (see below).
 ## The Style struct
 
 Every style method writes one field of a `Style`. You can also build one
-directly — the only way to reach fields without a builder method, such as
-percent heights or `flex_basis`:
+yourself — the only way to reach fields without a builder method, such as
+percent heights or `flex_basis`. `Style` is `#[non_exhaustive]` so fields can
+be added without breaking apps, which means a struct literal (even with
+`..Style::default()`) does not compile outside the crate; start from the
+default and assign fields instead:
 
 ```rust
 use aluminium::style::{Dim, Style};
 
-Column::new().style(Style {
-    height: Dim::Percent(50.0),
-    ..Style::default()
-})
+let mut style = Style::default();
+style.height = Dim::Percent(50.0);
+Column::new().style(style)
 ```
 
 `Dim` is `Auto` (default), `Px(f32)`, or `Percent(f32)` (0–100).
