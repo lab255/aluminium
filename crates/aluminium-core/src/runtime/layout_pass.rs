@@ -11,16 +11,63 @@ use std::collections::HashMap;
 use std::rc::Rc;
 
 /// Snap a window-space coordinate to the nearest device pixel at `scale`
-/// (device pixels per logical point).
-///
-/// Frames snap their *edges*, not their origin and size separately, so two
-/// widgets that touch in the layout still touch on screen, and every edge
-/// lands on a device pixel. At scale 1 this is rounding to whole points.
+/// (device pixels per logical point). At scale 1 this is rounding to whole
+/// points.
 fn snap(value: f32, scale: f32) -> f32 {
     if scale == 1.0 {
         value.round()
     } else {
         (value * scale).round() / scale
+    }
+}
+
+/// Snaps the window-space edges of one layout pass, one axis per instance.
+///
+/// Frames snap their *edges*, not their origin and size separately, so every
+/// edge lands on a device pixel. Two widgets that touch in the layout must
+/// also touch on screen, but their shared edge is reached by different `f32`
+/// sums (`(origin + a.x) + a.width` for one, `origin + b.x` for the other),
+/// which can differ in the last bit and land on opposite sides of a rounding
+/// tie. So each edge is snapped once: the first raw value seen within
+/// [`EdgeSnapper::TOLERANCE`] device pixels of an earlier one reuses that
+/// edge's snapped position, making neighbours bit-identical.
+struct EdgeSnapper {
+    scale: f32,
+    /// Bucket (device pixels / tolerance, floored) → (raw device position,
+    /// snapped logical position).
+    seen: HashMap<i64, Vec<(f32, f32)>>,
+}
+
+impl EdgeSnapper {
+    /// Raw edges closer than this many device pixels are the same edge.
+    const TOLERANCE: f32 = 0.01;
+
+    fn new(scale: f32) -> Self {
+        Self {
+            scale,
+            seen: HashMap::new(),
+        }
+    }
+
+    fn snap(&mut self, value: f32) -> f32 {
+        let device = value * self.scale;
+        if !device.is_finite() {
+            return snap(value, self.scale);
+        }
+        let bucket = (device / Self::TOLERANCE).floor() as i64;
+        for b in bucket - 1..=bucket + 1 {
+            if let Some(edges) = self.seen.get(&b) {
+                if let Some(&(_, snapped)) = edges
+                    .iter()
+                    .find(|(raw, _)| (raw - device).abs() <= Self::TOLERANCE)
+                {
+                    return snapped;
+                }
+            }
+        }
+        let snapped = snap(value, self.scale);
+        self.seen.entry(bucket).or_default().push((device, snapped));
+        snapped
     }
 }
 
@@ -138,7 +185,8 @@ pub(super) fn relayout_if_dirty(rc: &Rc<RefCell<CoreInner>>) {
             mutations,
             hidden_applied,
             pending_creates,
-            scale: window.scale,
+            x_edges: EdgeSnapper::new(window.scale),
+            y_edges: EdgeSnapper::new(window.scale),
         };
         emitter.emit(
             root,
@@ -202,7 +250,8 @@ struct FrameEmitter<'a> {
     mutations: &'a mut Vec<Mutation>,
     hidden_applied: &'a mut HashMap<WidgetId, bool>,
     pending_creates: &'a HashMap<WidgetId, usize>,
-    scale: f32,
+    x_edges: EdgeSnapper,
+    y_edges: EdgeSnapper,
 }
 
 /// Where a node's taffy location is measured from.
@@ -234,9 +283,8 @@ impl FrameEmitter<'_> {
         let layout = *self.taffy.layout(node.taffy).expect("taffy layout");
         let abs_x = origin.x + layout.location.x;
         let abs_y = origin.y + layout.location.y;
-        let scale = self.scale;
-        let left = snap(abs_x, scale);
-        let top = snap(abs_y, scale);
+        let left = self.x_edges.snap(abs_x);
+        let top = self.y_edges.snap(abs_y);
         let subtree_hidden = visibility.subtree_hidden || node.hidden;
 
         if let Some(id) = node.widget {
@@ -244,8 +292,8 @@ impl FrameEmitter<'_> {
             // A hidden widget keeps its last frame; one created hidden still
             // gets the frame every `Create` must be followed by.
             if !subtree_hidden || !self.frames.contains_key(&id) {
-                let right = snap(abs_x + layout.size.width, scale);
-                let bottom = snap(abs_y + layout.size.height, scale);
+                let right = self.x_edges.snap(abs_x + layout.size.width);
+                let bottom = self.y_edges.snap(abs_y + layout.size.height);
                 let frame = Rect::new(
                     left - origin.native_x,
                     top - origin.native_y,
@@ -259,14 +307,12 @@ impl FrameEmitter<'_> {
             }
             if node.kind == ElementKind::Scroll && !subtree_hidden {
                 let content = Size::new(
-                    snap(
-                        abs_x + layout.content_size.width.max(layout.size.width),
-                        scale,
-                    ) - left,
-                    snap(
-                        abs_y + layout.content_size.height.max(layout.size.height),
-                        scale,
-                    ) - top,
+                    self.x_edges
+                        .snap(abs_x + layout.content_size.width.max(layout.size.width))
+                        - left,
+                    self.y_edges
+                        .snap(abs_y + layout.content_size.height.max(layout.size.height))
+                        - top,
                 );
                 if self.scroll_content.get(&id) != Some(&content) {
                     self.scroll_content.insert(id, content);

@@ -436,8 +436,10 @@ The core lays out in unrounded logical units, then snaps every frame
 `round(x × scale) / scale`, the right edge `round((x + width) × scale) /
 scale`, and the width is their difference (likewise vertically). Edges are
 snapped in window coordinates, so a widget inside a surface lands on the
-same grid as one directly in the window, and two widgets that touch in the
-layout share an edge exactly on screen, with no gaps or overlaps. At scale 1
+same grid as one directly in the window. Each edge is snapped once: two
+widgets that touch in the layout get bit-identical window-space values for
+their shared edge (raw edges within 1/100 of a device pixel are the same
+edge), so they touch exactly on screen, with no gaps or overlaps. At scale 1
 this is rounding to whole points. Scroll content sizes are snapped the same
 way.
 
