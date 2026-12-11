@@ -11,6 +11,10 @@ use super::common::{assert_matches_headless, find_text, only, SETTLE};
 
 pub const TESTS: &[(&str, fn())] = &[
     (
+        "conformance::actions_on_disabled_controls_do_nothing",
+        actions_on_disabled_controls_do_nothing,
+    ),
+    (
         "conformance::driver_snapshots_match_headless_for_a_scripted_form",
         driver_snapshots_match_headless_for_a_scripted_form,
     ),
@@ -176,4 +180,78 @@ fn backend_declares_its_capabilities() {
     assert!(capabilities.system_colors);
     assert!(capabilities.symbol_images);
     assert!(capabilities.image_tint);
+}
+
+/// A user cannot operate a disabled control, so neither can a script: the
+/// driver's actions on disabled controls change nothing, natively or in the
+/// model, including the paths that set a native value and send the action
+/// directly (slider, select, number input and its stepper).
+fn actions_on_disabled_controls_do_nothing() {
+    let mut driver = super::common::driver(App::new().window(Window::new("Disabled", || {
+        let slider = signal(0.0);
+        let number = signal(3.0);
+        let choice = signal(0usize);
+        let radio = signal(0usize);
+        let clicks = signal(0);
+        let text = signal(String::from("before"));
+        let checked = signal(false);
+        Column::new()
+            .padding(16.0)
+            .gap(8.0)
+            .child(Slider::new(0.0, 10.0).bind(slider).enabled(|| false))
+            .child(NumberInput::new(0.0, 10.0).bind(number).enabled(|| false))
+            .child(Select::new(["A", "B", "C"]).bind(choice).enabled(|| false))
+            .child(RadioGroup::new(["X", "Y"]).bind(radio).enabled(|| false))
+            .child(
+                Button::new("Press")
+                    .on_click(move || clicks.set(clicks.get() + 1))
+                    .enabled(|| false),
+            )
+            .child(TextInput::new().bind(text).enabled(|| false))
+            .child(Checkbox::new("Check").bind(checked).enabled(|| false))
+            .child(Text::dynamic(move || {
+                format!(
+                    "{} {} {} {} {} {} {}",
+                    slider.get(),
+                    number.get(),
+                    choice.get(),
+                    radio.get(),
+                    clicks.get(),
+                    text.get(),
+                    checked.get()
+                )
+            }))
+            .into()
+    })));
+    let model = "0 3 0 0 0 before false";
+    find_text(&driver, model);
+    let actions = [
+        (WidgetKind::Slider, NativeAction::SetValue(8.0)),
+        (WidgetKind::NumberInput, NativeAction::SetValue(7.0)),
+        (WidgetKind::NumberInput, NativeAction::Step(true)),
+        (WidgetKind::Select, NativeAction::Select(2)),
+        (WidgetKind::RadioGroup, NativeAction::Select(1)),
+        (WidgetKind::Button, NativeAction::Click),
+        (WidgetKind::TextInput, NativeAction::SetText("after".into())),
+        (WidgetKind::Checkbox, NativeAction::Toggle),
+    ];
+    for (kind, action) in actions {
+        let id = only(&driver, kind);
+        let before = driver.snapshot(id).expect("snapshot");
+        assert!(!before.enabled, "{kind:?} is disabled");
+        driver.perform(id, action.clone());
+        driver.pump(SETTLE);
+        let after = driver.snapshot(id).expect("snapshot");
+        assert_eq!(
+            (&after.value, &after.selected, &after.text, &after.checked),
+            (
+                &before.value,
+                &before.selected,
+                &before.text,
+                &before.checked
+            ),
+            "{action:?} changed the disabled {kind:?}"
+        );
+        find_text(&driver, model);
+    }
 }

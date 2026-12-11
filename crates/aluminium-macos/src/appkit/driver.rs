@@ -35,7 +35,8 @@ thread_local! {
 /// `-[NSApplication run]`: [`BackendTestDriver::pump`] runs the event loop in
 /// slices instead. Snapshots read the native controls back, and actions go
 /// through the controls' own target/action and text-editing paths, so the
-/// events they cause take the same route as a user's.
+/// events they cause take the same route as a user's. An action on a
+/// disabled control does nothing, as it would for a user.
 ///
 /// Dropping the driver closes its windows.
 ///
@@ -413,7 +414,13 @@ impl BackendTestDriver for MacosTestDriver {
         Some(snapshot)
     }
 
+    /// Actions on a disabled control do nothing, as for a user: several
+    /// paths below set a native value and send the action themselves, which
+    /// AppKit's enabled check would not stop.
     fn perform(&mut self, id: WidgetId, action: NativeAction) {
+        if self.snapshot(id).is_some_and(|snapshot| !snapshot.enabled) {
+            return;
+        }
         // Clone the handles out: every action below can re-enter the
         // delegate, which borrows the state.
         enum Target {
