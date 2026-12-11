@@ -12,6 +12,7 @@
 //!    returned [`Flow::Skip`] (the event changed nothing).
 
 use super::context::{CurrentCoreGuard, CurrentWindowGuard};
+use super::layout_pass::invalidate_measurements;
 use super::mount::unmount_children;
 use super::UiCore;
 use crate::protocol::{
@@ -311,7 +312,11 @@ impl UiCore {
             return Flow::Skip;
         }
         w.scale = scale;
-        inner.layout_dirty = true;
+        // Text measures differently at another scale (hinting, a font
+        // chosen for the new DPI), so the window's intrinsic sizes are
+        // measured again even though its logical size has not changed.
+        let root = w.root;
+        invalidate_measurements(&mut inner, root);
         Flow::Finish
     }
 

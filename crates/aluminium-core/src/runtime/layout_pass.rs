@@ -151,6 +151,29 @@ pub(super) fn relayout_if_dirty(rc: &Rc<RefCell<CoreInner>>) {
     }
 }
 
+/// Forget every intrinsic measurement cached for the subtree at `key`
+/// (taffy's per-node caches and the longest-word floor), so the next
+/// layout measures its text again, and mark the layout dirty.
+pub(super) fn invalidate_measurements(inner: &mut CoreInner, key: LKey) {
+    let mut stack = vec![key];
+    while let Some(key) = stack.pop() {
+        let Some(node) = inner.nodes.get(key) else {
+            continue;
+        };
+        stack.extend(node.children.iter().copied());
+        let taffy_node = node.taffy;
+        if let Some(ctx) = inner.taffy.get_node_context_mut(taffy_node) {
+            ctx.word_floor = Default::default();
+            // Marking a node dirty also dirties its ancestors.
+            inner
+                .taffy
+                .mark_dirty(taffy_node)
+                .expect("taffy mark_dirty");
+        }
+    }
+    inner.layout_dirty = true;
+}
+
 /// Returns whether the subtree at `key` contains a `Scroll`, and relaxes the
 /// implicit min-content minimum height (auto → 0) on every `Column`/`Row`
 /// ancestor of one. Only `auto` minimums are touched — an explicit

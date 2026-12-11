@@ -136,6 +136,8 @@ pub(super) fn set_prop(rc: &Rc<RefCell<CoreInner>>, id: WidgetId, prop: Prop) {
     }
     inner.mutations.push(Mutation::SetProp { id, prop });
     if let Some(selected) = reselect {
-        inner.mutations.push(Mutation::SetProp { id, prop: selected });
+        inner
+            .mutations
+            .push(Mutation::SetProp { id, prop: selected });
     }
 }
