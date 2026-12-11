@@ -159,7 +159,7 @@ the contract's invariants on every batch.
 | macOS    | AppKit (`aluminium-macos`) | Native widgets |
 | Linux    | GTK 4 (`aluminium-gtk`)    | Native widgets — compile-checked in CI (not yet executed); manual QA pending |
 | Windows  | Win32 (`aluminium-windows`)| Native widgets — compile-checked in CI (not yet executed); manual QA pending |
-| iOS      | UIKit (`aluminium-mobile`) | Code-complete scaffold — compile-checked in CI for `aarch64-apple-ios`; never run on a device |
+| iOS      | UIKit (`aluminium-mobile`) | Frozen scaffold — compile-checked in CI for `aarch64-apple-ios`; never run on a device; visual layer and timers not implemented |
 | Android  | `android.widget` via JNI   | Design stage |
 | Any      | Headless (in core)         | Tests and CI smoke runs |
 
@@ -196,9 +196,11 @@ Aluminium is **v0.1** — young, honest about it, and moving:
 * The Windows and GTK backends are compile-checked in CI but not yet executed
   there — CI's runtime suite exercises the headless backend only. Treat them
   as beta until they've had real manual QA (that's what `gallery-rs` is for).
-* iOS is a code-complete scaffold, compile-checked in CI for
-  `aarch64-apple-ios`; it has never run on a device or simulator. Android
-  exists as a design.
+* iOS is a scaffold, compile-checked in CI for `aarch64-apple-ios`; it has
+  never run on a device or simulator. It is frozen against new protocol
+  work: `Surface` and `SecureInput` render as empty placeholder views, and
+  timers and window appearance overrides are no-ops. Android exists as a
+  design.
 * Recently landed: images, text areas, progress bars, and selects, then
   switches, radio groups, spin-box number inputs, and dividers — a
   fourteen-kind catalog, on every backend. `Surface` and `SecureInput`

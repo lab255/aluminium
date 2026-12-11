@@ -330,6 +330,7 @@ for `n` milliseconds, and that timer's `Tick` closes every window as if the
 user had closed each one, ending in `Quit`. A backend that runs timers and
 handles `Quit` therefore exits cleanly with no further support, for example
 `ALUMINIUM_SMOKE_MS=500 cargo run -p counter-rs`.
+
 # Visual layer additions
 
 `Surface` and `SecureInput` are appended widget kinds. SecureInput follows the
