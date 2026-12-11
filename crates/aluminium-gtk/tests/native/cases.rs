@@ -56,6 +56,10 @@ pub const ALL: &[Case] = &[
         window_appearance_follows_a_dark_theme,
     ),
     (
+        "window_appearance_follows_the_gtk_color_scheme",
+        window_appearance_follows_the_gtk_color_scheme,
+    ),
+    (
         "window_appearance_override_applies_app_wide",
         window_appearance_override_applies_app_wide,
     ),
@@ -505,6 +509,47 @@ fn window_appearance_follows_a_dark_theme() {
         Some(&(WindowId(1), Appearance::Light)),
         "back to light with the light theme"
     );
+}
+
+/// GTK 4.20's own colour-scheme setting.
+const COLOR_SCHEME: &str = "gtk-interface-color-scheme";
+
+fn set_color_scheme(settings: &gtk4::Settings, nick: &str) {
+    let current = settings.property_value(COLOR_SCHEME);
+    let class = gtk4::glib::EnumClass::with_type(current.type_()).expect("enum");
+    let value = class.to_value_by_nick(nick).expect(nick);
+    settings.set_property_from_value(COLOR_SCHEME, &value);
+}
+
+/// Without a portal, GTK 4.20+ carries the desktop's colour scheme in
+/// `gtk-interface-color-scheme`; a change there is a system change.
+fn window_appearance_follows_the_gtk_color_scheme() {
+    let settings = gtk4::Settings::default().expect("settings");
+    if settings.find_property(COLOR_SCHEME).is_none() {
+        println!(
+            "    GTK {}.{} has no {COLOR_SCHEME} (GTK 4.20+): nothing to check",
+            gtk4::major_version(),
+            gtk4::minor_version()
+        );
+        return;
+    }
+    let original = settings.property_value(COLOR_SCHEME);
+    let mut driver = boot(apps::plain());
+    // No portal preference.
+    driver.simulate_system_appearance(None);
+    driver.clear_events();
+    set_color_scheme(&settings, "dark");
+    driver.pump(SETTLE);
+    let dark = appearance_reports(&driver);
+    let rendered_dark = driver.renders_dark();
+    set_color_scheme(&settings, "light");
+    driver.pump(SETTLE);
+    let light = appearance_reports(&driver);
+    drop(driver);
+    settings.set_property_from_value(COLOR_SCHEME, &original);
+    assert_eq!(dark, vec![(WindowId(1), Appearance::Dark)]);
+    assert!(rendered_dark, "renders dark");
+    assert_eq!(light.last(), Some(&(WindowId(1), Appearance::Light)));
 }
 
 fn window_appearance_override_applies_app_wide() {

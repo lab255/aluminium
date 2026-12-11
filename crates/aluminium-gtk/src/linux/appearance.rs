@@ -5,8 +5,10 @@
 //! XDG settings portal (`org.freedesktop.appearance color-scheme`: 1 is
 //! prefer-dark, 2 prefer-light, 0 no preference) and follows its
 //! `SettingChanged` signal. Without a portal, or with no preference, it
-//! falls back to the GTK theme name (a `-dark` theme) and to the
-//! `gtk-application-prefer-dark-theme` value from the user's `settings.ini`.
+//! uses GTK 4.20's own `gtk-interface-color-scheme` setting when GTK has
+//! it and it says dark or light, then falls back to the GTK theme name (a
+//! `-dark` theme) and to the `gtk-application-prefer-dark-theme` value from
+//! the user's `settings.ini`. Changes to any of these are followed.
 //!
 //! **Rendering it.** The effective appearance is written to
 //! `gtk-application-prefer-dark-theme`, so the theme's dark variant follows
@@ -33,6 +35,8 @@ const PORTAL_PATH: &str = "/org/freedesktop/portal/desktop";
 const PORTAL_SETTINGS: &str = "org.freedesktop.portal.Settings";
 const APPEARANCE_NAMESPACE: &str = "org.freedesktop.appearance";
 const COLOR_SCHEME_KEY: &str = "color-scheme";
+/// GTK 4.20's colour-scheme setting (an enum: default, dark, light).
+const INTERFACE_COLOR_SCHEME: &str = "gtk-interface-color-scheme";
 
 /// How long startup may wait for the portal's answer.
 const PORTAL_TIMEOUT_MS: i32 = 1000;
@@ -72,10 +76,27 @@ impl SystemAppearance {
             Some(2) => return Appearance::Light,
             _ => {}
         }
+        if let Some(appearance) = self.interface_color_scheme() {
+            return appearance;
+        }
         if self.theme_is_dark_only() || self.initial_prefer_dark {
             Appearance::Dark
         } else {
             Appearance::Light
+        }
+    }
+
+    /// `gtk-interface-color-scheme` when GTK has it (4.20+) and it states a
+    /// preference.
+    fn interface_color_scheme(&self) -> Option<Appearance> {
+        let settings = self.settings.as_ref()?;
+        settings.find_property(INTERFACE_COLOR_SCHEME)?;
+        let value = settings.property_value(INTERFACE_COLOR_SCHEME);
+        let (_, scheme) = glib::EnumValue::from_value(&value)?;
+        match scheme.nick() {
+            "dark" => Some(Appearance::Dark),
+            "light" => Some(Appearance::Light),
+            _ => None,
         }
     }
 
@@ -106,18 +127,26 @@ impl SystemAppearance {
     }
 
     /// Call `on_change` whenever the system preference may have changed.
-    /// Returns the `GtkSettings` handler, which outlives this backend
-    /// instance unless the caller disconnects it (the portal subscription
+    /// Returns the `GtkSettings` handlers, which outlive this backend
+    /// instance unless the caller disconnects them (the portal subscription
     /// ends with the proxy).
     pub(crate) fn connect_changed(
         &self,
         on_change: impl Fn() + 'static,
-    ) -> Option<glib::SignalHandlerId> {
+    ) -> Vec<glib::SignalHandlerId> {
         let on_change = Rc::new(on_change);
-        let handler = self.settings.as_ref().map(|settings| {
+        let mut handlers = Vec::new();
+        if let Some(settings) = &self.settings {
             let callback = on_change.clone();
-            settings.connect_gtk_theme_name_notify(move |_| callback())
-        });
+            handlers.push(settings.connect_gtk_theme_name_notify(move |_| callback()));
+            if settings.find_property(INTERFACE_COLOR_SCHEME).is_some() {
+                let callback = on_change.clone();
+                handlers.push(
+                    settings
+                        .connect_notify_local(Some(INTERFACE_COLOR_SCHEME), move |_, _| callback()),
+                );
+            }
+        }
         if let Some(portal) = self.portal.borrow().as_ref() {
             let scheme = self.portal_scheme.clone();
             let callback = on_change;
@@ -133,7 +162,7 @@ impl SystemAppearance {
                 None
             });
         }
-        handler
+        handlers
     }
 
     /// Act as if the portal had reported `scheme` (the test driver's way to
