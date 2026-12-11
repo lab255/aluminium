@@ -52,6 +52,14 @@ fn to_view<'js>(engine: &Rc<Engine>, ctx: &Ctx<'js>, value: Value<'js>) -> Resul
         let text = s.to_string().map_err(|e| e.to_string())?;
         return Ok(Text::new(text).into());
     }
+    if value.is_promise() {
+        return Err(
+            "got a Promise instead of a view — the run root, Dyn builders and other view \
+             functions must return their view synchronously (not be async); await inside \
+             an event handler instead"
+                .into(),
+        );
+    }
     let Some(obj) = value.into_object() else {
         return Err(
             "a view must be a builder (Column, Text, …) or a string — got something else".into(),

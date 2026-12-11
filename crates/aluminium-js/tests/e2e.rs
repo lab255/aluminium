@@ -1456,3 +1456,59 @@ run({ title: 'First' }, () =>
         "expected {expected} in:\n{message}"
     );
 }
+
+#[test]
+fn an_async_handler_can_await_a_timer() {
+    // The pattern docs/TYPESCRIPT.md recommends for awaiting timers.
+    let (script, _) = load(
+        "asynctimer",
+        r#"
+import { signal, Column, Text, Button, run } from 'aluminium';
+
+const status = signal('idle');
+
+run({ title: 'Async timer' }, () =>
+  Column(
+    Text(() => status.get()),
+    Button('Save').onClick(async () => {
+      status.set('saving');
+      await new Promise((resolve) => setTimeout(resolve, 500));
+      status.set('saved');
+    }),
+  ),
+);
+"#,
+    );
+    let mut ui = HeadlessUi::new(script.app);
+    ui.click("Save");
+    assert!(ui.has_text("saving"), "texts: {:?}", ui.texts());
+    ui.advance_timers(499);
+    assert!(ui.has_text("saving"), "texts: {:?}", ui.texts());
+    ui.advance_timers(1);
+    assert!(ui.has_text("saved"), "texts: {:?}", ui.texts());
+    assert!(script.errors.is_empty(), "{:?}", script.errors.messages());
+}
+
+#[test]
+fn an_async_root_is_reported_as_such() {
+    let (script, _) = load(
+        "asyncroot",
+        r#"
+import { Column, Text, run } from 'aluminium';
+
+run({ title: 'Async root' }, (async () => {
+  await new Promise((resolve) => setTimeout(resolve, 10));
+  return Column(Text('never'));
+}) as any);
+"#,
+    );
+    let _ui = HeadlessUi::new(script.app);
+    let messages = script.errors.messages();
+    assert_eq!(messages.len(), 1, "{messages:#?}");
+    assert!(
+        messages[0]
+            .starts_with("error while building the UI root: got a Promise instead of a view"),
+        "{}",
+        messages[0]
+    );
+}

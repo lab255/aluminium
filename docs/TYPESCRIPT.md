@@ -220,7 +220,17 @@ these specifics:
   `TypeError`; there is no `eval` form.
 * Timers created while the module evaluates (top-level code) start when the
   first window opens. A top-level `await` on a timer therefore never
-  settles; await inside the `run` root or a handler instead.
+  settles. Await in an `async` event handler instead — the `run` root and
+  `Dyn` builders must return their view synchronously, so they cannot be
+  `async`:
+
+  ```ts
+  Button('Save').onClick(async () => {
+    status.set('saving…');
+    await new Promise((resolve) => setTimeout(resolve, 500));
+    status.set('saved');
+  });
+  ```
 * A timer's lifetime follows `setTimeout`/`clearTimeout`, not reactive
   scopes: one created inside a `Dyn` builder keeps running across rebuilds
   until it fires (one-shot) or is cleared. Closing a window does not touch
