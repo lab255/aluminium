@@ -783,4 +783,39 @@ test('effects still run in creation order within one depth', () => {
   assert.deepEqual(order, ['a', 'b', 'c']);
 });
 
+test('disposing a deeply nested ownership tree does not overflow the stack', () => {
+  // Recursive disposal overflowed the call stack a few thousand owners
+  // deep. Each level owns an effect and then the next scope, and has a
+  // cleanup of its own. Children go in creation order, each subtree before
+  // its owner's cleanups: every effect outermost-first, then every scope's
+  // cleanup innermost-first.
+  const depth = 20_000;
+  const s = signal(0);
+  const order = [];
+  const root = createScope();
+  let scope = root;
+  for (let i = 0; i < depth; i++) {
+    scope = scope.run(() => {
+      effect(() => {
+        s.get();
+        onCleanup(() => order.push(`effect${i}`));
+      });
+      onCleanup(() => order.push(`scope${i}`));
+      return createScope();
+    });
+  }
+  root.dispose();
+  assert.equal(order.length, depth * 2);
+  assert.deepEqual(order.slice(0, 2), ['effect0', 'effect1']);
+  assert.deepEqual(order.slice(depth - 1, depth + 2), [
+    `effect${depth - 1}`,
+    `scope${depth - 1}`,
+    `scope${depth - 2}`,
+  ]);
+  assert.equal(order.at(-1), 'scope0');
+  order.length = 0;
+  s.set(1);
+  assert.deepEqual(order, [], 'every effect was disposed');
+});
+
 await run();

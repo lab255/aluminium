@@ -112,6 +112,9 @@ class Owner {
  * this owner's cleanups (in registration order), then unlink a computation
  * from its sources. Every step runs even if an earlier one throws; the
  * first error is rethrown at the end.
+ *
+ * The subtree is walked with an explicit stack rather than by recursion, so
+ * a deeply nested ownership tree cannot overflow the call stack.
  */
 function cleanNode(node) {
   let failed = false;
@@ -122,19 +125,36 @@ function cleanNode(node) {
       error = e;
     }
   };
-  const owned = node._owned;
-  node._owned = null;
-  if (owned) {
-    for (const child of owned) {
+  // Each frame is an owner whose children are being disposed; `next` is
+  // the index of the next child in its (detached) `owned` list.
+  const stack = [{ node, owned: takeOwned(node), next: 0 }];
+  while (stack.length > 0) {
+    const frame = stack[stack.length - 1];
+    if (frame.owned && frame.next < frame.owned.length) {
+      const child = frame.owned[frame.next++];
       // Detach first so the child does not search this (dropped) list.
       child._parent = null;
-      try {
-        dispose(child);
-      } catch (e) {
-        fail(e);
-      }
+      // A cleanup that ran earlier may have disposed it already.
+      if (child._disposed) continue;
+      child._disposed = true;
+      stack.push({ node: child, owned: takeOwned(child), next: 0 });
+      continue;
     }
+    stack.pop();
+    finishNode(frame.node, fail);
+    if (frame.node !== node) unlinkDisposed(frame.node);
   }
+  if (failed) throw error;
+}
+
+function takeOwned(node) {
+  const owned = node._owned;
+  node._owned = null;
+  return owned;
+}
+
+/** Run `node`'s cleanups and unlink it from its sources. */
+function finishNode(node, fail) {
   const cleanups = node._cleanups;
   node._cleanups = null;
   if (cleanups) {
@@ -150,7 +170,16 @@ function cleanNode(node) {
     for (const source of node._sources) source._observers.delete(node);
     node._sources.clear();
   }
-  if (failed) throw error;
+}
+
+/** The last step of disposing `node`: stop notifying its dependents. */
+function unlinkDisposed(node) {
+  if (node._observers) {
+    // Dependents keep the last value; they just stop being notified.
+    for (const observer of node._observers) observer._sources.delete(node);
+    node._observers.clear();
+  }
+  node._state = CLEAN;
 }
 
 function dispose(node) {
@@ -165,12 +194,7 @@ function dispose(node) {
   try {
     cleanNode(node);
   } finally {
-    if (node._observers) {
-      // Dependents keep the last value; they just stop being notified.
-      for (const observer of node._observers) observer._sources.delete(node);
-      node._observers.clear();
-    }
-    node._state = CLEAN;
+    unlinkDisposed(node);
   }
 }
 
