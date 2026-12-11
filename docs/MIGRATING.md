@@ -41,20 +41,31 @@ Reading and assigning public fields still works: `style.height = …`,
 ### Colours are `ColorValue`
 
 `WindowBackground::Solid` and the colour props (`TextColor`, `Background`,
-`BorderColor`, `ImageTint`) now hold a `ColorValue`. A `ColorValue` is either
-a concrete `Rgba` or a named platform `SystemColor` that follows light and
-dark mode. Passing an `Rgba` directly is a type mismatch, error E0308.
-Convert it with `.into()`, or use a system colour:
+`BorderColor`, `ImageTint`) now hold a `ColorValue`: either a concrete `Rgba`
+or a named platform `SystemColor` such as `Label` or `WindowBackground`.
+Passing an `Rgba` directly is a type mismatch (error E0308); convert it with
+`.into()`:
 
 ```rust
 // Before
-Window::new("App", content).background(WindowBackground::Solid(rgba))
+let window = Window::new("App", content).background(WindowBackground::Solid(rgba));
 
 // After
-Window::new("App", content).background(WindowBackground::Solid(rgba.into()))
-Window::new("App", content)
-    .background(WindowBackground::Solid(SystemColor::WindowBackground.into()))
+let window = Window::new("App", content).background(WindowBackground::Solid(rgba.into()));
 ```
+
+Or name a system colour instead:
+
+```rust
+let window = Window::new("App", content)
+    .background(WindowBackground::Solid(SystemColor::WindowBackground.into()));
+```
+
+System colours do not follow light and dark mode yet. Every backend
+currently resolves them through a static light-appearance table
+(`SystemColor::placeholder_rgba`), so for now they are fixed sRGB values.
+Mapping them to the platforms' dynamic colours is planned; a backend
+that does so declares `Capabilities::system_colors`.
 
 View builders that take a colour, such as `Text::color` and
 `Surface::background`, still accept `Rgba`.
