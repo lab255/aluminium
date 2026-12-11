@@ -328,7 +328,7 @@ prints one line per variant in debug builds and nothing in release, and
 otherwise leaves the native tree as it is:
 
 * An unknown `Mutation` or `Prop` is ignored, and an unknown value inside a
-  known prop (an `ImageFit`, `Material` or `WindowAppearance`, say) skips
+  known prop (an `ImageFit`, `Material`, `FontFamily` or `WindowAppearance`, say) skips
   the setter, keeping the current native state rather than guessing.
 * An unknown `WidgetKind` still gets a native placeholder (an empty view),
   so the `SetFrame`, `SetProp` and `Destroy` that follow for its id stay

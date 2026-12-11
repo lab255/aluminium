@@ -1829,6 +1829,13 @@ fn apply_prop(entry: &mut WidgetEntry, prop: Prop) {
             }
         }
         Prop::FontFamily(family) => {
+            // An unknown family keeps the current font rather than
+            // falling back to the system font.
+            use aluminium_core::FontFamily as F;
+            if !matches!(family, F::System | F::Mono | F::MonoDigits) {
+                aluminium_core::unhandled!("appkit", "FontFamily", &family);
+                return;
+            }
             entry.family = family;
             update_font(entry);
         }
