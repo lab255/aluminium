@@ -68,6 +68,8 @@ impl UiCore {
                     .borrow()
                     .windows
                     .iter()
+                    // Closed windows' scopes (and signals) are disposed.
+                    .filter(|w| w.open)
                     .map(|w| w.appearance_signal)
                     .collect();
                 batch(|| signals.into_iter().for_each(|signal| signal.set(value)));

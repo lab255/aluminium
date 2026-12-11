@@ -357,3 +357,35 @@ fn headless_records_effective_text_and_window_background_colours() {
         WindowBackground::Solid(Rgba::new(1, 2, 3, 4).into())
     );
 }
+
+#[test]
+fn legacy_appearance_broadcast_skips_closed_windows() {
+    let first = signal(Appearance::Light);
+    let second = signal(Appearance::Light);
+    let core = UiCore::new(
+        App::new()
+            .window(Window::new("first", move || {
+                let appearance = use_appearance();
+                effect(move || first.set(appearance()));
+                Text::new("first").into()
+            }))
+            .window(Window::new("second", move || {
+                let appearance = use_appearance();
+                effect(move || second.set(appearance()));
+                Text::new("second").into()
+            })),
+    );
+    let _ = core.init();
+    let closed = core.handle_event(Event::WindowCloseRequested {
+        window: WindowId(1),
+    });
+    assert!(closed
+        .iter()
+        .any(|m| matches!(m, Mutation::CloseWindow { window } if *window == WindowId(1))));
+
+    // The process-wide event must not write the closed window's disposed
+    // appearance signal; the surviving window still updates.
+    let _ = core.handle_event(Event::AppearanceChanged(Appearance::Dark));
+    assert_eq!(second.get(), Appearance::Dark);
+    assert_eq!(first.get(), Appearance::Light, "closed window is untouched");
+}
