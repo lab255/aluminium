@@ -72,23 +72,32 @@ jobs:
       - name: clippy
         run: cargo clippy --workspace --all-targets --locked -- -D warnings
 
-      # aluminium-mobile is documented against its real target below. Two
-      # native backends have one known rustdoc warning each, in files their
-      # workstreams own, so each is checked on its own OS by the next steps:
-      # aluminium-macos (WS-4) and, on Windows, aluminium-windows (WS-5).
-      # Elsewhere aluminium-windows is a stub and is documented here.
+      # aluminium-mobile is documented against its real target below. Three
+      # crates have one known rustdoc warning each, in files other
+      # workstreams own, so each is checked by its own step below:
+      # aluminium-core (everywhere), aluminium-macos (WS-4, on macOS) and,
+      # on Windows, aluminium-windows (WS-5). Elsewhere aluminium-windows is
+      # a stub and is documented here.
       - name: rustdoc (warnings denied)
         if: ${{ !cancelled() }}
         env:
           RUSTDOCFLAGS: -D warnings
         run: >-
           cargo doc --workspace --no-deps --locked
-          --exclude aluminium-mobile --exclude aluminium-macos
+          --exclude aluminium-mobile --exclude aluminium-macos --exclude aluminium-core
           ${{ runner.os == 'Windows' && '--exclude aluminium-windows' || '' }}
 
       # Blocking, with exactly one exception each: any other rustdoc warning
       # in the crate fails. When the owner fixes the warning, the script
       # prints a notice; then fold the crate back into the step above.
+      # Pinned to its place: the same lint anywhere else in the crate fails.
+      - name: rustdoc aluminium-core (warnings denied except one known link)
+        if: ${{ !cancelled() }}
+        shell: bash
+        run: >-
+          .github/scripts/rustdoc-known.sh aluminium-core
+          'warning: redundant explicit link target at crates/aluminium-core/src/layout.rs:7:25'
+
       - name: rustdoc aluminium-macos (warnings denied except one known link)
         if: ${{ !cancelled() && runner.os == 'macOS' }}
         shell: bash
