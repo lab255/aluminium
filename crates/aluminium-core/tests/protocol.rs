@@ -56,13 +56,18 @@ fn control_size_defaults_to_regular() {
 fn capabilities_default_to_unsupported_and_round_trip() {
     let core = UiCore::new(App::new().window(Window::new("t", || Column::new().into())));
     assert_eq!(core.capabilities(), Capabilities::default());
-    assert!(!core.capabilities().window_appearance);
+    assert!(!core.capabilities().window_appearance_reports);
+    assert!(!core.capabilities().window_appearance_override);
     assert!(!core.capabilities().timers);
 
     let mut declared = Capabilities::default();
     declared.timers = true;
     declared.file_dialogs = true;
+    // Reporting and overriding appearance are declared separately.
+    declared.window_appearance_reports = true;
     core.set_capabilities(declared);
     assert_eq!(core.capabilities(), declared);
     assert!(core.capabilities().timers && !core.capabilities().materials);
+    assert!(core.capabilities().window_appearance_reports);
+    assert!(!core.capabilities().window_appearance_override);
 }

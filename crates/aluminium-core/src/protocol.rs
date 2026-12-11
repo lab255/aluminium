@@ -322,8 +322,14 @@ pub enum ControlSize {
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
 #[non_exhaustive]
 pub struct Capabilities {
-    /// Reports `WindowAppearanceChanged` and honours `SetWindowAppearance`.
-    pub window_appearance: bool,
+    /// Reports each window's effective light/dark appearance with
+    /// `WindowAppearanceChanged` (on creation and whenever it changes).
+    pub window_appearance_reports: bool,
+    /// Honours `SetWindowAppearance` and `CreateWindow`'s `appearance`,
+    /// forcing a window light or dark. Independent of reporting: a platform
+    /// may follow the system appearance without allowing a per-window
+    /// override, or the reverse.
+    pub window_appearance_override: bool,
     /// Honours `CreateWindow`'s transparent titlebar, `WindowBackground` and
     /// background dragging.
     pub window_chrome: bool,
