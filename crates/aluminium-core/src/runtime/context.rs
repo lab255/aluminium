@@ -219,6 +219,16 @@ pub(crate) struct TimerRegistration {
     active: Rc<std::cell::Cell<bool>>,
 }
 impl TimerRegistration {
+    /// A registration for no timer, for [`interval`](crate::interval)
+    /// called after the app quit.
+    pub(crate) fn inert() -> Self {
+        TimerRegistration {
+            id: 0,
+            core: Weak::new(),
+            active: Rc::new(std::cell::Cell::new(false)),
+        }
+    }
+
     pub fn cancel(&self) {
         if !self.active.replace(false) {
             return;
@@ -244,6 +254,9 @@ pub enum TimerError {
     NoCore,
     /// The duration was zero.
     ZeroDuration,
+    /// The app is quitting or has quit (a timer started from a cleanup
+    /// during teardown, say).
+    Quitting,
 }
 
 impl std::fmt::Display for TimerError {
@@ -253,6 +266,7 @@ impl std::fmt::Display for TimerError {
                 "interval() must be called while building a view or handling an event"
             }
             TimerError::ZeroDuration => "interval duration must be non-zero",
+            TimerError::Quitting => "the app is quitting",
         })
     }
 }
@@ -272,6 +286,9 @@ pub(crate) fn register_timer(
     let strong = core.upgrade().ok_or(TimerError::NoCore)?;
     let id = {
         let mut inner = strong.borrow_mut();
+        if !inner.running() {
+            return Err(TimerError::Quitting);
+        }
         let id = inner.tree.alloc_timer();
         let window = CURRENT_WINDOW_ID.with(|slot| *slot.borrow());
         inner.timers.insert(
@@ -303,8 +320,14 @@ pub fn ui_handle() -> Option<super::UiHandle> {
 /// Register a local task with the core current on this thread.
 pub(super) fn spawn_task(future: super::handle::LocalTask) -> Option<()> {
     let core = CURRENT_CORE.with(|slot| slot.borrow().clone())?.upgrade()?;
-    super::client::spawn_task(&core, future);
-    Some(())
+    match super::client::spawn_task(&core, future) {
+        Ok(()) => Some(()),
+        Err(refused) => {
+            // Dropped outside every borrow of the core.
+            drop(refused);
+            None
+        }
+    }
 }
 
 /// [`use_window_size`](crate::use_window_size), returning

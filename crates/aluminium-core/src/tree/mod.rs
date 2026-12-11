@@ -61,7 +61,7 @@ use crate::style::Style;
 use crate::view::ElementKind;
 use std::fmt;
 
-pub(crate) use store::Tree;
+pub(crate) use store::{TextOutcome, Tree};
 
 /// The version of the op and event vocabulary, and of its wire encoding.
 /// Bumped whenever a change would make an older client misread a batch.
@@ -417,6 +417,8 @@ pub enum OpError {
     DuplicateTimer(u64),
     /// The window belongs to the Rust builders, not to the ops client.
     WindowNotOwned(WindowId),
+    /// The app is quitting or has quit; the batch was not applied.
+    Quitting,
 }
 
 impl fmt::Display for OpError {
@@ -438,6 +440,7 @@ impl fmt::Display for OpError {
             OpError::ZeroDuration => f.write_str("timer duration must be non-zero"),
             OpError::DuplicateTimer(id) => write!(f, "timer {id} is already running"),
             OpError::WindowNotOwned(w) => write!(f, "window {w:?} belongs to the builders"),
+            OpError::Quitting => f.write_str("the app is quitting or has quit"),
         }
     }
 }

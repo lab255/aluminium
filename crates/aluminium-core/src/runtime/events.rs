@@ -12,6 +12,7 @@
 //!    returned [`Flow::Skip`] (the event changed nothing).
 
 use super::context::{CurrentCoreGuard, CurrentWindowGuard};
+use super::tree::TextOutcome;
 use super::UiCore;
 use crate::protocol::{
     Appearance, Event, Key, Modifiers, Mutation, Size, TextEdit, WidgetId, WindowId,
@@ -41,7 +42,7 @@ impl UiCore {
     }
 
     fn dispatch(&self, event: Event) -> Vec<Mutation> {
-        if self.inner.borrow().quitting {
+        if !self.inner.borrow().running() {
             return self.quit_batch();
         }
         // The legacy text event is a committed edit.
@@ -222,34 +223,26 @@ impl UiCore {
     fn text_edited(&self, edit: TextEdit) -> Flow {
         // Recorded only for live widgets — events for destroyed ids must
         // not grow the maps.
-        let Some(held_by_core) = self.inner.borrow_mut().tree.text_edited(&edit) else {
+        let Some(outcome) = self.inner.borrow_mut().tree.text_edited(&edit) else {
             return Flow::Finish;
         };
-        let TextEdit {
-            id,
-            text,
-            composing,
-            discarded_text,
-            cancelled,
-            ..
-        } = edit;
-        let held = held_by_core || discarded_text;
-        // A cancel over a held write is not a user edit: the restored text
-        // must not reach bindings (it would overwrite the app's write); the
-        // input gets the write instead.
-        if !composing && cancelled && held {
+        let id = edit.id;
+        if outcome == TextOutcome::CancelledOverHeld {
+            // Not a user edit: handlers hear nothing. A binding gets the
+            // wanted text back (the composition's provisional edits wrote
+            // into its model), and the input gets it too.
+            let wanted = self.inner.borrow().tree.wanted_text.get(&id).cloned();
+            if let Some(wanted) = wanted {
+                let _ = self.call_bound(id, |h| (h.input_writeback.clone(), None), wanted);
+            }
             self.inner.borrow_mut().tree.resend_wanted_text(id);
             return Flow::Finish;
         }
-        let _ = self.call_bound(
+        self.call_bound(
             id,
             |h| (h.input_writeback.clone(), h.on_input.clone()),
-            text,
-        );
-        if !composing && held {
-            self.inner.borrow_mut().tree.resend_wanted_text(id);
-        }
-        Flow::Finish
+            edit.text,
+        )
     }
 
     fn appearance_changed(&self, value: Appearance) -> Flow {

@@ -24,10 +24,18 @@ pub(super) struct QueueOwner {
 
 impl Drop for QueueOwner {
     fn drop(&mut self) {
-        // The last clone of the core: nothing can drain the queue again.
-        self.shared.close();
+        // The last clone of the core: tear it down (a no-op after quit).
+        // Panics inside are contained and recorded; a drop never unwinds.
         if let Some(inner) = self.inner.upgrade() {
-            super::teardown(&inner);
+            if let Some(payload) = super::teardown(&inner) {
+                if let Ok(mut core) = inner.try_borrow_mut() {
+                    core.panic.get_or_insert(super::panic::message(&*payload));
+                }
+            }
+        }
+        // Normally already closed by the teardown.
+        for message in self.shared.close() {
+            let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| drop(message)));
         }
     }
 }
@@ -44,8 +52,16 @@ impl UiCore {
     /// posting work. It must arrange for [`UiCore::wake`] to run on the UI
     /// thread soon (post a no-op event to the platform's loop, say), and
     /// must not call into the core itself.
+    ///
+    /// If work is already waiting (posted before the waker was installed,
+    /// or left over from a drain that spent its budget), the new waker is
+    /// called at once.
     pub fn set_waker(&self, waker: impl Fn() + Send + Sync + 'static) {
-        self.inner.borrow().shared.set_waker(Some(Arc::new(waker)));
+        let shared = self.inner.borrow().shared.clone();
+        shared.set_waker(Some(Arc::new(waker)));
+        if shared.has_pending() {
+            shared.rewake();
+        }
     }
 
     /// Whether work posted through a [`UiHandle`] is waiting for
@@ -64,15 +80,23 @@ impl UiCore {
     /// Apply ops from a client on the UI thread. Mutations come out of the
     /// next [`UiCore::flush`] (or event). On error, the failing op and
     /// those after it are not applied.
+    ///
+    /// # Errors
+    ///
+    /// The first op's error, or [`OpError::Quitting`] for the whole batch
+    /// once the app is quitting or has quit.
     pub fn apply_ops(&self, ops: &[Op]) -> Result<(), OpError> {
         let mut inner = self.inner.borrow_mut();
+        if !inner.running() {
+            return Err(OpError::Quitting);
+        }
         for op in ops {
             let closes = matches!(op, Op::CloseWindow { .. });
             inner.tree.apply_client_op(op.clone())?;
             // Each close that leaves no window open ends the app (under the
             // policy), wherever it falls in the batch.
             if closes && inner.tree.windows.is_empty() && inner.quit_on_last_window_closed {
-                inner.quitting = true;
+                inner.request_quit();
             }
         }
         Ok(())
@@ -113,7 +137,7 @@ impl UiCore {
     pub(super) fn drain_queue(&self) {
         let _current_core = CurrentCoreGuard::enter(&self.inner);
         for _ in 0..DRAIN_BUDGET {
-            if self.inner.borrow().quitting {
+            if !self.inner.borrow().running() {
                 return;
             }
             let Some(message) = self.inner.borrow().shared.pop() else {
@@ -184,8 +208,18 @@ impl UiCore {
 }
 
 /// Register a local task with the current core and queue its first poll.
-pub(super) fn spawn_task(core: &Rc<RefCell<super::CoreInner>>, future: super::handle::LocalTask) {
-    let mut inner = core.borrow_mut();
+/// Refused (the future is dropped, by the caller) once the core is no
+/// longer running.
+pub(super) fn spawn_task(
+    core: &Rc<RefCell<super::CoreInner>>,
+    future: super::handle::LocalTask,
+) -> Result<(), super::handle::LocalTask> {
+    let Ok(mut inner) = core.try_borrow_mut() else {
+        return Err(future);
+    };
+    if !inner.running() {
+        return Err(future);
+    }
     let id = inner.next_task;
     inner.next_task += 1;
     let slot = TaskSlot::new(id, future, &inner.shared);
@@ -194,4 +228,5 @@ pub(super) fn spawn_task(core: &Rc<RefCell<super::CoreInner>>, future: super::ha
     drop(inner);
     // Outside the borrow: this calls the backend's waker.
     first_poll.wake();
+    Ok(())
 }

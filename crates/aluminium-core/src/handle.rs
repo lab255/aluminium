@@ -113,16 +113,22 @@ impl Shared {
         self.queue().closed
     }
 
-    /// Refuse later posts and drop what is queued (outside the lock: a
-    /// dropped closure may own anything).
-    pub(crate) fn close(&self) {
-        let dropped = {
+    /// Refuse later posts; what is queued stays until [`Shared::close`].
+    pub(crate) fn refuse_posts(&self) {
+        self.queue().closed = true;
+    }
+
+    /// Refuse later posts and hand back what is queued, for the caller to
+    /// drop outside the lock and outside any borrow of the core: a dropped
+    /// closure or future may run any code.
+    pub(crate) fn close(&self) -> VecDeque<Message> {
+        let queued = {
             let mut queue = self.queue();
             queue.closed = true;
             std::mem::take(&mut queue.items)
         };
-        drop(dropped);
         self.set_waker(None);
+        queued
     }
 }
 
@@ -240,22 +246,26 @@ impl TaskSlot {
 ///
 /// The task belongs to the core current on this thread (call it while
 /// building or handling an event, or from [`UiHandle::run_on_ui`]) and is
-/// dropped unfinished if that core is dropped.
+/// dropped unfinished when that core quits or its last clone is dropped.
 ///
 /// # Errors
 ///
-/// [`SpawnError`] when no core is current on this thread.
+/// [`SpawnError`] when no core is current on this thread, or that core is
+/// quitting or has quit (from a cleanup or destructor during teardown,
+/// say). The future is dropped unpolled.
 pub fn spawn_local(future: impl Future<Output = ()> + 'static) -> Result<(), SpawnError> {
     super::context::spawn_task(Box::pin(future)).ok_or(SpawnError)
 }
 
-/// [`spawn_local`] was called with no core current on this thread.
+/// [`spawn_local`] found no running core current on this thread.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub struct SpawnError;
 
 impl fmt::Display for SpawnError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str("spawn_local called outside a window build or event handler")
+        f.write_str(
+            "spawn_local called outside a window build or event handler, or after the app quit",
+        )
     }
 }
 

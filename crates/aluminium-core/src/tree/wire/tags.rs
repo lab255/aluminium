@@ -76,6 +76,7 @@ fn index_op_error(value: &OpError) -> u8 {
         OpError::ZeroDuration => 9,
         OpError::DuplicateTimer(..) => 10,
         OpError::WindowNotOwned(..) => 11,
+        OpError::Quitting => 12,
     }
 }
 
@@ -543,8 +544,9 @@ fn every_variant_encodes_as_its_declaration_index() {
         OpError::ZeroDuration,
         OpError::DuplicateTimer(0),
         OpError::WindowNotOwned(WindowId(1)),
+        OpError::Quitting,
     ];
-    assert_eq!(samples.len(), 12, "one sample per variant of OpError");
+    assert_eq!(samples.len(), 13, "one sample per variant of OpError");
     for (i, value) in samples.iter().enumerate() {
         assert_eq!(
             index_op_error(value) as usize,

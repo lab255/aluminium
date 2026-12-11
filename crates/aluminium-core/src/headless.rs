@@ -728,8 +728,9 @@ impl HeadlessUi {
     /// Simulate the input method committing its composition as `text`. Any
     /// `Text` held during the composition is discarded, and the core
     /// receives a `TextEdited` with `composing: false` (and
-    /// `discarded_text` when a `Text` was discarded); its answer carries the
-    /// text the app wants.
+    /// `discarded_text` when a `Text` was discarded). The commit beats any
+    /// held write, so the input keeps `text` unless the commit's own
+    /// handlers write something else.
     pub fn commit_text(&mut self, id: WidgetId, text: &str) {
         self.end_composition(id, Some(text));
     }

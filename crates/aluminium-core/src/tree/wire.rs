@@ -318,6 +318,66 @@ mod style {
             control_size: w.control_size,
         })
     }
+
+    /// The mirror's enums are wire tags too: each variant encodes as its
+    /// index in declaration order. Exhaustive over the public types, so a
+    /// new variant does not compile until it is listed here.
+    #[cfg(test)]
+    mod pins {
+        use super::*;
+
+        fn index_dim(d: Dim) -> u8 {
+            match d {
+                Dim::Auto => 0,
+                Dim::Px(_) => 1,
+                Dim::Percent(_) => 2,
+            }
+        }
+
+        fn index_align(a: Align) -> u8 {
+            match a {
+                Align::Start => 0,
+                Align::Center => 1,
+                Align::End => 2,
+                Align::Stretch => 3,
+            }
+        }
+
+        fn index_justify(j: Justify) -> u8 {
+            match j {
+                Justify::Start => 0,
+                Justify::Center => 1,
+                Justify::End => 2,
+                Justify::SpaceBetween => 3,
+                Justify::SpaceAround => 4,
+                Justify::SpaceEvenly => 5,
+            }
+        }
+
+        fn tag<T: Serialize>(value: &T) -> u8 {
+            postcard::to_allocvec(value).unwrap()[0]
+        }
+
+        #[test]
+        fn every_style_variant_encodes_as_its_declaration_index() {
+            for d in [Dim::Auto, Dim::Px(1.0), Dim::Percent(1.0)] {
+                assert_eq!(tag(&dim(d)), index_dim(d), "{d:?}");
+            }
+            for a in [Align::Start, Align::Center, Align::End, Align::Stretch] {
+                assert_eq!(tag(&align(a)), index_align(a), "{a:?}");
+            }
+            for j in [
+                Justify::Start,
+                Justify::Center,
+                Justify::End,
+                Justify::SpaceBetween,
+                Justify::SpaceAround,
+                Justify::SpaceEvenly,
+            ] {
+                assert_eq!(tag(&justify(j)), index_justify(j), "{j:?}");
+            }
+        }
+    }
 }
 
 #[cfg(test)]
@@ -422,6 +482,117 @@ mod tests {
         ];
         for (bytes, want) in cases {
             assert_eq!(hex(&bytes), want);
+        }
+    }
+
+    /// A style with every field off its default, and every enum of the
+    /// mirror in a position: the bytes pin the field order and each tag.
+    fn full_style() -> Style {
+        Style {
+            width: Dim::Px(10.0),
+            height: Dim::Percent(50.0),
+            min_width: Dim::Auto,
+            min_height: Dim::Px(1.0),
+            max_width: Dim::Percent(100.0),
+            max_height: Dim::Px(2.0),
+            flex_grow: 1.0,
+            flex_shrink: 0.0,
+            flex_basis: Dim::Percent(25.0),
+            padding: Edges {
+                left: 1.0,
+                top: 2.0,
+                right: 3.0,
+                bottom: 4.0,
+            },
+            margin: Edges {
+                left: 5.0,
+                top: 6.0,
+                right: 7.0,
+                bottom: 8.0,
+            },
+            gap: 9.0,
+            align_items: Some(Align::Stretch),
+            justify_content: Some(Justify::SpaceEvenly),
+            align_self: Some(Align::Center),
+            font_size: Some(13.0),
+            bold: true,
+            font_family: FontFamily::Mono,
+            text_color: Some(Rgba::rgb(255, 0, 128)),
+            wrap: true,
+            text_align: TextAlign::Center,
+            control_size: crate::protocol::ControlSize::Small,
+        }
+    }
+
+    #[test]
+    fn style_golden_bytes() {
+        // version; width Px(10); height Percent(50); min_width Auto;
+        // min_height Px(1); max_width Percent(100); max_height Px(2);
+        // grow 1, shrink 0, basis Percent(25); padding 1-4; margin 5-8;
+        // gap 9; Some(Stretch 3), Some(SpaceEvenly 5), Some(Center 1);
+        // Some(13.0); bold; Mono (1); Some(ff0080ff); wrap; Center;
+        // Small.
+        assert_eq!(
+            hex(&encode(&full_style()).unwrap()),
+            "010100002041020000484200010000803f020000c84201000000400000803f\
+             00000000020000c8410000803f0000004000004040000080400000a0400000\
+             c0400000e04000000041000010410103010501010100005041010101ff0080\
+             ff010100"
+        );
+        let justified = |j| Style {
+            justify_content: Some(j),
+            ..Style::default()
+        };
+        let tags: Vec<String> = [
+            Justify::Start,
+            Justify::Center,
+            Justify::End,
+            Justify::SpaceBetween,
+            Justify::SpaceAround,
+            Justify::SpaceEvenly,
+        ]
+        .into_iter()
+        .map(|j| hex(&encode(&justified(j)).unwrap()))
+        .collect();
+        // Default style; `justify_content` is `Some` (01) and its tag.
+        let want: Vec<String> = (0..6)
+            .map(|tag| {
+                format!(
+                    "01000000000000000000000000803f00000000000000000000000000000000\
+                     0000000000000000000000000000000000000000000001{tag:02x}0000000000000001"
+                )
+            })
+            .collect();
+        assert_eq!(tags, want);
+    }
+
+    /// The format is unreleased, so `TextEdit::cancelled` did not bump
+    /// [`PROTOCOL_VERSION`]; a `TextEdited` encoded before it (or cut short
+    /// anywhere) must be an error, never a panic or a wrong value.
+    #[test]
+    fn an_older_shaped_or_truncated_text_edit_is_an_error() {
+        // Version 1, Event::TextEdited (13), widget 5, "hello", composing
+        // false, discarded_text false: no `cancelled`.
+        let older = [
+            0x01, 0x0d, 0x04, 0x05, b'h', b'e', b'l', b'l', b'o', 0x00, 0x00,
+        ];
+        assert!(matches!(
+            decode::<Event>(&older),
+            Err(WireError::Malformed(_))
+        ));
+        let edit = Event::TextEdited(
+            TextEdit::new(WidgetId(5), "hello")
+                .composing(true)
+                .cancelled(true),
+        );
+        let bytes = encode(&edit).unwrap();
+        assert_eq!(decode::<Event>(&bytes), Ok(edit));
+        for len in 0..bytes.len() {
+            assert!(
+                decode::<Event>(&bytes[..len]).is_err(),
+                "{len} of {} bytes decoded",
+                bytes.len()
+            );
         }
     }
 

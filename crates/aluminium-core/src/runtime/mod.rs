@@ -87,11 +87,8 @@ struct CoreInner {
     timers: HashMap<u64, Timer>,
     next_file_dialog: u64,
     file_dialogs: HashMap<u64, PendingFileDialog>,
-    quitting: bool,
-    /// Set once a batch has ended with `Quit`; later calls return nothing.
-    quit_sent: bool,
-    /// The core has been torn down (see `teardown`); it runs once.
-    torn_down: bool,
+    /// Running, quitting, or ended; see [`Lifecycle`].
+    lifecycle: Lifecycle,
     capabilities: Capabilities,
     /// The timer armed by `ALUMINIUM_SMOKE_MS`, whose tick closes every
     /// window.
@@ -153,6 +150,37 @@ impl CoreInner {
     }
 }
 
+/// Where a core is in its life. Every state but `Running` is terminal:
+/// new work is refused (`open_window`, `spawn_local`, `apply_ops`, posts
+/// through a `UiHandle`, timers) and every `WindowHandle` reports closed.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum Lifecycle {
+    Running,
+    /// The app asked to quit (`quit()`, or the last window closed under
+    /// the policy); the batch in progress ends with `Quit`, then the core
+    /// tears down.
+    Quitting,
+    /// Teardown has begun: `Quit` was sent, a panic was contained, or the
+    /// last `UiCore` clone dropped. Later calls return nothing.
+    Ended,
+}
+
+impl CoreInner {
+    /// Whether the core still accepts new work.
+    fn running(&self) -> bool {
+        self.lifecycle == Lifecycle::Running
+    }
+
+    /// Ask to quit when the current batch ends. Posts are refused from now
+    /// on; what is queued is dropped at teardown.
+    fn request_quit(&mut self) {
+        if self.lifecycle == Lifecycle::Running {
+            self.lifecycle = Lifecycle::Quitting;
+            self.shared.refuse_posts();
+        }
+    }
+}
+
 /// A registered timer: its callback, and the window that was current when
 /// it was registered, which is current again while it ticks (M8).
 struct Timer {
@@ -197,6 +225,8 @@ pub use context::{
     try_open_file_dialog, try_save_file_dialog, try_set_window_appearance, try_use_appearance,
     try_use_appearance_setter, try_use_window_size, ui_handle, ContextError, TimerError,
 };
+use std::any::Any;
+use std::panic::{catch_unwind, AssertUnwindSafe};
 
 type AppEventSink = Rc<RefCell<dyn FnMut(Vec<AppEvent>)>>;
 
@@ -224,9 +254,7 @@ impl UiCore {
             timers: HashMap::new(),
             next_file_dialog: 1,
             file_dialogs: HashMap::new(),
-            quitting: false,
-            quit_sent: false,
-            torn_down: false,
+            lifecycle: Lifecycle::Running,
             capabilities: Capabilities::default(),
             smoke_timer: None,
             smoke_armed_at: None,
@@ -313,7 +341,7 @@ impl UiCore {
     /// [`UiCore::wake`].
     pub fn flush(&self) -> Vec<Mutation> {
         self.contain(|| {
-            if self.inner.borrow().quitting {
+            if !self.inner.borrow().running() {
                 return self.quit_batch();
             }
             self.drain_queue();
@@ -325,7 +353,7 @@ impl UiCore {
     /// quitting began outside a call, as [`UiCore::apply_ops`] can, and
     /// nothing once `Quit` was sent.
     fn quit_batch(&self) -> Vec<Mutation> {
-        if self.inner.borrow().quit_sent {
+        if self.inner.borrow().lifecycle == Lifecycle::Ended {
             return Vec::new();
         }
         self.finish()
@@ -336,15 +364,13 @@ impl UiCore {
         self.close_pending_windows();
         let mut inner = self.inner.borrow_mut();
         let mut out = inner.tree.finish();
-        let just_quit = inner.quitting && !inner.quit_sent;
-        if inner.quitting {
+        let quitting = inner.lifecycle == Lifecycle::Quitting;
+        if quitting {
             out.push(Mutation::Quit);
-            inner.quit_sent = true;
-            inner.shared.close();
         }
         drop(inner);
         self.deliver_app_events();
-        if just_quit {
+        if quitting {
             self.dispose_after_quit();
         }
         out
@@ -357,7 +383,19 @@ impl UiCore {
     /// it; the backend is stopping, so mutations the teardown causes are
     /// dropped.
     fn dispose_after_quit(&self) {
-        teardown(&self.inner);
+        let panicked = teardown(&self.inner);
+        self.drop_pending_mutations();
+        if let Some(payload) = panicked {
+            if self.inner.borrow().panic_policy == PanicPolicy::Unwind {
+                std::panic::resume_unwind(payload);
+            }
+            let message = panic::message(&*payload);
+            self.inner.borrow_mut().panic.get_or_insert(message);
+        }
+    }
+
+    /// The backend is stopping: nothing the teardown caused is sent.
+    fn drop_pending_mutations(&self) {
         let mut inner = self.inner.borrow_mut();
         inner.tree.mutations.clear();
         inner.tree.pending_creates.clear();
@@ -365,46 +403,72 @@ impl UiCore {
     }
 }
 
-/// Tear the core down, once: at quit, or when the last [`UiCore`] clone
-/// drops (never on a clone). The order is fixed, and each step runs
-/// outside any `CoreInner` borrow, since each may run arbitrary code:
+/// Tear the core down, once: at quit, after a contained panic, or when the
+/// last [`UiCore`] clone drops (never on a clone). The core is `Ended`
+/// from the first step, so nothing the teardown runs can add work. The
+/// order is fixed:
 ///
-/// 1. dispose every open window's reactive scope (running its cleanups);
+/// 1. dispose every open window's reactive scope, running its cleanups
+///    with that window current;
 /// 2. shut down app-level state (`shutdown_app_state`);
-/// 3. cancel the local tasks (drop their futures);
+/// 3. cancel the local tasks (drop their futures) and drop the closures
+///    still queued by `UiHandle`s;
 /// 4. release deferred drops.
-fn teardown(inner: &Rc<RefCell<CoreInner>>) {
-    let scopes: Vec<(WindowId, Scope)> = {
+///
+/// Every step runs outside any `CoreInner` borrow, and each window's
+/// cleanups and each dropped task or closure under its own `catch_unwind`,
+/// so one panic cannot skip the rest. Returns the first panic's payload.
+fn teardown(inner: &Rc<RefCell<CoreInner>>) -> Option<Box<dyn Any + Send>> {
+    let (scopes, shared) = {
         let Ok(mut core) = inner.try_borrow_mut() else {
-            return;
+            return None;
         };
-        if core.torn_down {
-            return;
+        if core.lifecycle == Lifecycle::Ended {
+            return None;
         }
-        core.torn_down = true;
-        core.windows
+        core.lifecycle = Lifecycle::Ended;
+        let scopes: Vec<(WindowId, Scope)> = core
+            .windows
             .iter_mut()
             .filter(|w| w.open)
             .map(|w| {
                 w.open = false;
                 (w.id, w.scope)
             })
-            .collect()
+            .collect();
+        (scopes, core.shared.clone())
     };
-    // Cleanups run as when the user closes a window: this core and that
-    // window current, so window-scoped setters keep working.
+    let queued = shared.close();
+    let mut first: Option<Box<dyn Any + Send>> = None;
+    let mut guarded = |f: &mut dyn FnMut()| {
+        if let Err(payload) = catch_unwind(AssertUnwindSafe(f)) {
+            first.get_or_insert(payload);
+        }
+    };
+    // Teardown code sees this core as current, so what it calls is refused
+    // as "ended" rather than "no core".
     let _core = context::CurrentCoreGuard::enter(inner);
     for (window, scope) in scopes {
+        // Cleanups run as when the user closes a window, so window-scoped
+        // setters keep working.
         let _window = context::CurrentWindowGuard::enter(Some(window));
-        dispose_scope(scope);
+        guarded(&mut || dispose_scope(scope));
     }
-    shutdown_app_state(inner);
+    guarded(&mut || shutdown_app_state(inner));
     let tasks = inner
         .try_borrow_mut()
         .map(|mut core| std::mem::take(&mut core.tasks))
         .unwrap_or_default();
-    drop(tasks);
-    release_deferred_drops(inner);
+    for task in tasks.into_values() {
+        let mut task = Some(task);
+        guarded(&mut || drop(task.take()));
+    }
+    for message in queued {
+        let mut message = Some(message);
+        guarded(&mut || drop(message.take()));
+    }
+    guarded(&mut || release_deferred_drops(inner));
+    first
 }
 
 /// Teardown step 2: app-level state that outlives any one window. The

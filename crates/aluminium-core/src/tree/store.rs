@@ -82,6 +82,19 @@ pub(crate) struct Composition {
     pub held: bool,
 }
 
+/// What a user's text edit means for the app, after the core applied the
+/// IME rules (see [`Tree::text_edited`]).
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(crate) enum TextOutcome {
+    /// An ordinary user edit: deliver it to bindings, handlers or the
+    /// client.
+    Edit,
+    /// A cancelled composition over a held write: not a user edit. The
+    /// input must get the wanted text back (and a binding the model value
+    /// it held before the composition's provisional edits).
+    CancelledOverHeld,
+}
+
 /// Label text policies that change measurement.
 #[derive(Clone, Copy, PartialEq, Debug, Default)]
 pub(crate) struct TextPolicy {
@@ -588,17 +601,18 @@ impl Tree {
         // native widget already has (it would reset the caret).
         if editable_text {
             if let (Prop::Text(t), Some(id)) = (&prop, widget) {
-                self.wanted_text.insert(id, t.clone());
                 // IME: while the user composes, hold programmatic text
-                // back; the edit that ends the composition re-sends the
-                // wanted text if the input does not show it.
+                // back; the edit that ends the composition decides it.
                 if let Some(composition) = self.composition.get_mut(&id) {
-                    // A binding echoing the provisional text is no write.
+                    // A binding echoing the provisional text is no write,
+                    // and must not replace the value a cancel restores.
                     if self.native_text.get(&id) != Some(t) {
                         composition.held = true;
+                        self.wanted_text.insert(id, t.clone());
                     }
                     return;
                 }
+                self.wanted_text.insert(id, t.clone());
                 if self.native_text.get(&id) == Some(t) {
                     return;
                 }

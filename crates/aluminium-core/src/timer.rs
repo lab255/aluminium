@@ -31,12 +31,22 @@ impl Drop for IntervalHandle {
 /// outside any reactive scope (in an event handler, say) also stops when
 /// that window closes.
 ///
+/// Once the app is quitting or has quit (from a cleanup during teardown,
+/// say) this does nothing and returns a handle for no timer.
+///
 /// # Panics
 ///
 /// When `ms` is zero, or outside a window build and outside event handling
 /// (see [`try_interval`]).
 pub fn interval(ms: u64, f: impl FnMut() + 'static) -> IntervalHandle {
-    try_interval(ms, f).unwrap_or_else(|e| panic!("{e}"))
+    match try_interval(ms, f) {
+        Ok(handle) => handle,
+        // After the app quit (from a cleanup, say) nothing would ever tick.
+        Err(TimerError::Quitting) => IntervalHandle {
+            registration: Rc::new(TimerRegistration::inert()),
+        },
+        Err(e) => panic!("{e}"),
+    }
 }
 
 /// [`interval`], returning an error instead of panicking.

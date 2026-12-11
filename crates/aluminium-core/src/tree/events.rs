@@ -3,7 +3,7 @@
 //! translation into [`AppEvent`]s for the ops client.
 
 use super::layout_pass::invalidate_measurements;
-use super::store::Tree;
+use super::store::{TextOutcome, Tree};
 use super::{AppEvent, EventMask, NodeEventKind, WindowEventKind};
 use crate::protocol::{Event, Mutation, Prop, TextEdit, WidgetId, WindowId};
 
@@ -25,21 +25,37 @@ impl ClientTimerExt for Tree {
 impl Tree {
     /// Record a user's text edit: the native text, the composition state
     /// and the node's edit count. Returns `None` for a widget that is gone,
-    /// otherwise whether programmatic text was held back during the
-    /// composition this edit ends.
-    pub(crate) fn text_edited(&mut self, edit: &TextEdit) -> Option<bool> {
+    /// otherwise what the edit means for the app (see [`TextOutcome`]).
+    ///
+    /// The rule, the same for builders and ops clients: a provisional
+    /// (composing) edit and an edit that ends a composition with nothing
+    /// held are ordinary user edits. When a write was held (by the core,
+    /// or by the backend as `discarded_text` reports), a commit beats it:
+    /// the committed text becomes the wanted text and the held write is
+    /// dropped. A cancel applies it instead, and is no user edit.
+    pub(crate) fn text_edited(&mut self, edit: &TextEdit) -> Option<TextOutcome> {
         let key = *self.widget_lookup.get(&edit.id)?;
         self.nodes[key].text_seq += 1;
         let id = edit.id;
         self.native_text.insert(id, edit.text.clone());
-        Some(if edit.composing {
+        if edit.composing {
             self.composition.entry(id).or_default();
-            false
-        } else {
-            self.composition
-                .remove(&id)
-                .is_some_and(|composition| composition.held)
-        })
+            return Some(TextOutcome::Edit);
+        }
+        let held_by_core = self
+            .composition
+            .remove(&id)
+            .is_some_and(|composition| composition.held);
+        if !(held_by_core || edit.discarded_text) {
+            return Some(TextOutcome::Edit);
+        }
+        if edit.cancelled {
+            // Not a user edit: take back its count.
+            self.uncount_text_edit(id);
+            return Some(TextOutcome::CancelledOverHeld);
+        }
+        self.wanted_text.insert(id, edit.text.clone());
+        Some(TextOutcome::Edit)
     }
 
     /// Take back the count [`Tree::text_edited`] gave an edit the client
@@ -208,28 +224,13 @@ impl Tree {
         let client_window =
             |tree: &Tree, window: WindowId| tree.window(window).is_some_and(|w| w.client);
         match &event {
-            Event::TextEdited(edit) => {
-                let Some(held_by_core) = self.text_edited(edit) else {
-                    return;
-                };
-                let held = held_by_core || edit.discarded_text;
-                if !edit.composing && edit.cancelled && held {
-                    // A cancel over a held write (the core's or one the
-                    // backend discarded) applies it, and is not a user
-                    // edit: the client does not hear the restored text, and
-                    // the edit count stays put.
-                    self.uncount_text_edit(edit.id);
-                    self.resend_wanted_text(edit.id);
-                    return;
-                }
-                out.extend(self.node_event(&event));
-                if !edit.composing && !edit.cancelled && held {
-                    // The user's commit beats any held or stale write: the
-                    // client hears the commit (with a new `seq`) and
-                    // answers that.
-                    self.wanted_text.insert(edit.id, edit.text.clone());
-                }
-            }
+            Event::TextEdited(edit) => match self.text_edited(edit) {
+                None => {}
+                // The client does not hear the restored text; the input
+                // gets the client's write instead.
+                Some(TextOutcome::CancelledOverHeld) => self.resend_wanted_text(edit.id),
+                Some(TextOutcome::Edit) => out.extend(self.node_event(&event)),
+            },
             Event::FocusChanged { id, focused } => {
                 if self.focus_changed(*id, *focused) {
                     out.extend(self.node_event(&event));

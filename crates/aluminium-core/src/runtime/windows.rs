@@ -56,10 +56,13 @@ impl WindowHandle {
 
     /// Whether the window is still open (a close requested with
     /// [`WindowHandle::close`] takes effect when the current batch ends).
+    ///
+    /// Every window reports closed once the app is quitting or has quit.
     pub fn is_open(&self) -> bool {
         self.core.upgrade().is_some_and(|core| {
             let inner = core.borrow();
-            inner.windows.iter().any(|w| w.id == self.id)
+            inner.running()
+                && inner.windows.iter().any(|w| w.id == self.id && w.open)
                 && !inner.pending_closes.contains(&self.id)
         })
     }
@@ -87,7 +90,7 @@ pub enum OpenWindowError {
     /// Called outside a window build and outside event handling, where
     /// there is no core to open the window in. Use [`UiCore::open_window`].
     NoCore,
-    /// The core is quitting.
+    /// The app is quitting or has quit.
     Quitting,
 }
 
@@ -108,12 +111,22 @@ impl std::error::Error for OpenWindowError {}
 /// builder. Its `CreateWindow`, widgets and first layout are part of the
 /// current batch.
 ///
+/// Once the app is quitting or has quit (from a cleanup during teardown,
+/// say) this does nothing and returns a handle that is never open.
+///
 /// # Panics
 ///
 /// Outside a window build and outside event handling (see
 /// [`try_open_window`]).
 pub fn open_window(window: Window) -> WindowHandle {
-    try_open_window(window).unwrap_or_else(|e| panic!("{e}"))
+    match try_open_window(window) {
+        Ok(handle) => handle,
+        Err(OpenWindowError::Quitting) => WindowHandle {
+            id: WindowId(0),
+            core: Weak::new(),
+        },
+        Err(e) => panic!("{e}"),
+    }
 }
 
 /// [`open_window`], returning an error instead of panicking.
@@ -188,7 +201,7 @@ pub fn quit() {
         .with(|slot| slot.borrow().clone())
         .and_then(|c| c.upgrade())
     {
-        core.borrow_mut().quitting = true;
+        core.borrow_mut().request_quit();
     }
 }
 
@@ -211,7 +224,7 @@ impl UiCore {
         core: &Rc<RefCell<CoreInner>>,
         window: &Window,
     ) -> Result<WindowHandle, OpenWindowError> {
-        if core.borrow().quitting {
+        if !core.borrow().running() {
             return Err(OpenWindowError::Quitting);
         }
         let id = build_window_in(core, window, true);
@@ -313,7 +326,7 @@ impl UiCore {
         inner.windows.retain(|w| w.id != window);
         inner.pending_closes.retain(|w| *w != window);
         if inner.tree.windows.is_empty() && inner.quit_on_last_window_closed {
-            inner.quitting = true;
+            inner.request_quit();
         }
         true
     }

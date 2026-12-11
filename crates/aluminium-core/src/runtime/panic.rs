@@ -2,7 +2,17 @@
 
 use super::UiCore;
 use crate::protocol::Mutation;
+use std::any::Any;
 use std::panic::{catch_unwind, AssertUnwindSafe};
+
+/// A panic payload's message.
+pub(super) fn message(payload: &(dyn Any + Send)) -> String {
+    payload
+        .downcast_ref::<String>()
+        .cloned()
+        .or_else(|| payload.downcast_ref::<&str>().map(|s| s.to_string()))
+        .unwrap_or_else(|| "panic with a non-string payload".to_string())
+}
 
 /// What the core's entry points ([`UiCore::init`], [`UiCore::handle_event`],
 /// and [`UiCore::flush`]) do when app code they call (a
@@ -12,11 +22,14 @@ use std::panic::{catch_unwind, AssertUnwindSafe};
 pub enum PanicPolicy {
     /// Let the panic unwind out of the entry point, for tests and embedders
     /// that catch panics themselves. Never choose this under a native
-    /// event loop.
+    /// event loop. A panic in a cleanup during the teardown at quit is
+    /// re-raised once the whole teardown has run; dropping the last
+    /// `UiCore` never unwinds.
     Unwind,
-    /// Catch the panic, record its message for [`UiCore::take_panic`], and
-    /// return the batch `[Quit]` so the backend stops cleanly. The core is
-    /// quitting afterwards and every later call returns an empty batch.
+    /// Catch the panic, record its message for [`UiCore::take_panic`],
+    /// tear the core down as at quit (every window's cleanups run), and
+    /// return the batch `[Quit]` so the backend stops cleanly. The core has
+    /// ended afterwards and every later call returns an empty batch.
     ///
     /// The default: native event callbacks are often `extern "C"` frames,
     /// which a panic must not unwind through.
@@ -31,10 +44,13 @@ impl UiCore {
         self.inner.borrow_mut().panic_policy = policy;
     }
 
-    /// The message of the panic that stopped the core under
-    /// [`PanicPolicy::Quit`], once; `None` if nothing panicked. A backend
-    /// that receives the `[Quit]` batch should report it, for example as
-    /// the error `Backend::run` returns.
+    /// The message of the first panic the core contained, once; `None` if
+    /// nothing panicked. That is a panic in app code under
+    /// [`PanicPolicy::Quit`], or one in a cleanup or destructor during
+    /// teardown, which is always contained (one window's panicking cleanup
+    /// never skips another's, and dropping the last `UiCore` never panics).
+    /// A backend that receives `Quit` should report it, for example as the
+    /// error `Backend::run` returns.
     pub fn take_panic(&self) -> Option<String> {
         self.inner.borrow_mut().panic.take()
     }
@@ -47,21 +63,21 @@ impl UiCore {
         match catch_unwind(AssertUnwindSafe(f)) {
             Ok(batch) => batch,
             Err(payload) => {
-                let message = payload
-                    .downcast_ref::<String>()
-                    .cloned()
-                    .or_else(|| payload.downcast_ref::<&str>().map(|s| s.to_string()))
-                    .unwrap_or_else(|| "panic with a non-string payload".to_string());
+                self.inner
+                    .borrow_mut()
+                    .panic
+                    .get_or_insert(message(&*payload));
+                // The same ordered teardown as at quit; a panic inside it
+                // is contained too (the first one is kept).
+                if let Some(later) = super::teardown(&self.inner) {
+                    self.inner
+                        .borrow_mut()
+                        .panic
+                        .get_or_insert(message(&*later));
+                }
                 // The tree may be half-updated, so nothing pending is sent:
                 // the backend only needs to stop.
-                let mut inner = self.inner.borrow_mut();
-                inner.panic.get_or_insert(message);
-                inner.quitting = true;
-                inner.quit_sent = true;
-                inner.shared.close();
-                inner.tree.mutations.clear();
-                inner.tree.pending_creates.clear();
-                inner.tree.pending_focus.clear();
+                self.drop_pending_mutations();
                 vec![Mutation::Quit]
             }
         }
