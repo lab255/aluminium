@@ -193,6 +193,18 @@ define_class!(
             shared.dispatch(Event::ValueChanged { id, value });
         }
 
+        /// The system's fonts changed (installed fonts, or the
+        /// accessibility display options that scale them): control
+        /// metrics are measured again.
+        #[unsafe(method(aluSystemFontsChanged:))]
+        fn alu_system_fonts_changed(&self, _notification: &NSNotification) {
+            if let Some(shared) = self.ivars().shared.upgrade() {
+                if let Some(metrics) = &shared.metrics {
+                    metrics.clear();
+                }
+            }
+        }
+
         #[unsafe(method(aluTimer:))]
         fn alu_timer(&self, sender: &AnyObject) {
             let Some(shared) = self.ivars().shared.upgrade() else { return };

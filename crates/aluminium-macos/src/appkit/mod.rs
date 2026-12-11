@@ -41,6 +41,7 @@ mod focus;
 mod image;
 mod keyboard;
 mod menu;
+mod metrics;
 mod range;
 mod surface;
 mod text;

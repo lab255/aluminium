@@ -1,0 +1,244 @@
+//! `PlatformMetrics` measured from real AppKit controls.
+//!
+//! Each control's chrome and default height come from the `fittingSize` of
+//! a real control of that kind and control size, set up the way this
+//! backend creates it (system font at the body size): the chrome is the
+//! fitting size minus the measured size of the sample text, the default
+//! height the fitting height. So a `Select` is exactly as wide as AppKit
+//! needs for its widest item, and a small button as tall as AppKit draws
+//! one.
+//!
+//! Probing builds controls, so results are cached per kind and control
+//! size. The cache is cleared when the system's fonts change
+//! (`NSFontSetChangedNotification`), together with the text measurer's.
+//!
+//! Default *widths* (text fields, sliders, progress bars) are this toolkit's
+//! choice, not the platform's: a text field has no natural width. They stay
+//! [`DefaultMetrics`]'s, as do text areas and images.
+
+use std::cell::RefCell;
+use std::rc::Rc;
+
+use aluminium_core::metrics::{ControlMetrics, DefaultMetrics, PlatformMetrics};
+use aluminium_core::protocol::{
+    Appearance, ControlSize, Rgba, SystemColor, TextMeasurer, TextStyle, WidgetKind,
+};
+
+use objc2::{MainThreadMarker, MainThreadOnly};
+use objc2_app_kit::{
+    NSAppearance, NSAppearanceNameAqua, NSAppearanceNameDarkAqua, NSButton, NSColorSpace,
+    NSControl, NSControlSize, NSFont, NSPopUpButton, NSProgressIndicator, NSProgressIndicatorStyle,
+    NSSlider, NSStepper, NSSwitch, NSTextField, NSView,
+};
+use objc2_foundation::{ns_string, NSPoint, NSRect, NSSize, NSString};
+
+use crate::measure::MacTextMeasurer;
+
+/// The text the text-measured controls are probed with.
+const SAMPLE: &str = "Sample";
+
+/// The probed metrics, shared by the core's [`MacMetrics`] and the backend,
+/// which clears them when the system fonts change.
+#[derive(Clone, Default)]
+pub(super) struct MetricsCache(Rc<RefCell<Vec<(WidgetKind, ControlSize, ControlMetrics)>>>);
+
+impl MetricsCache {
+    pub(super) fn clear(&self) {
+        self.0.borrow_mut().clear();
+    }
+
+    /// How many (kind, control size) pairs are measured and cached.
+    pub(super) fn len(&self) -> usize {
+        self.0.borrow().len()
+    }
+}
+
+/// AppKit's [`PlatformMetrics`] (see the module docs).
+pub(super) struct MacMetrics {
+    mtm: MainThreadMarker,
+    cache: MetricsCache,
+    measurer: MacTextMeasurer,
+}
+
+impl MacMetrics {
+    pub(super) fn new(mtm: MainThreadMarker, cache: MetricsCache) -> Self {
+        Self {
+            mtm,
+            cache,
+            measurer: MacTextMeasurer::new(),
+        }
+    }
+
+    fn body_size() -> f32 {
+        NSFont::systemFontSize() as f32
+    }
+
+    fn probe(&self, kind: WidgetKind, size: ControlSize) -> ControlMetrics {
+        let default = DefaultMetrics.control_metrics(kind, size);
+        let mtm = self.mtm;
+        let font = NSFont::systemFontOfSize(NSFont::systemFontSize());
+        let control_size = ns_control_size(size);
+        let text = self.measurer.measure(SAMPLE, &self.body_font(), None);
+        let title = NSString::from_str(SAMPLE);
+        // Chrome around the sample text: what the control adds to it,
+        // rounded up so the text never clips.
+        let chrome = |control: &NSControl| -> (f32, f32) {
+            control.setFont(Some(&font));
+            control.setControlSize(control_size);
+            let fit = control.fittingSize();
+            (
+                (fit.width as f32 - text.width).max(0.0).ceil(),
+                (fit.height as f32 - text.height).max(0.0).ceil(),
+            )
+        };
+        // The fitting height of a fixed-size control.
+        let height = |view: &NSView| -> Option<f32> {
+            let h = view.fittingSize().height as f32;
+            (h > 0.0).then(|| h.ceil())
+        };
+        match kind {
+            WidgetKind::Label => {
+                let label = NSTextField::labelWithString(&title, mtm);
+                let (w, _) = chrome(&label);
+                // A label is one line box tall: no vertical chrome.
+                default.with_chrome(w, 0.0)
+            }
+            WidgetKind::Button => {
+                // SAFETY: a nil target and action are valid.
+                let button =
+                    unsafe { NSButton::buttonWithTitle_target_action(&title, None, None, mtm) };
+                let (w, h) = chrome(&button);
+                default.with_chrome(w, h)
+            }
+            WidgetKind::Checkbox | WidgetKind::RadioGroup => {
+                // SAFETY: a nil target and action are valid.
+                let button = unsafe {
+                    if kind == WidgetKind::Checkbox {
+                        NSButton::checkboxWithTitle_target_action(&title, None, None, mtm)
+                    } else {
+                        NSButton::radioButtonWithTitle_target_action(&title, None, None, mtm)
+                    }
+                };
+                let (w, h) = chrome(&button);
+                default.with_chrome(w, h)
+            }
+            WidgetKind::Select => {
+                let popup = NSPopUpButton::initWithFrame_pullsDown(
+                    NSPopUpButton::alloc(mtm),
+                    NSRect::new(NSPoint::new(0.0, 0.0), NSSize::new(0.0, 0.0)),
+                    false,
+                );
+                popup.addItemWithTitle(&title);
+                let (w, h) = chrome(&popup);
+                default.with_chrome(w, h)
+            }
+            WidgetKind::TextInput | WidgetKind::SecureInput | WidgetKind::NumberInput => {
+                let field = NSTextField::textFieldWithString(ns_string!("0"), mtm);
+                field.setFont(Some(&font));
+                field.setControlSize(control_size);
+                let mut h = height(&field);
+                if kind == WidgetKind::NumberInput {
+                    let stepper = NSStepper::new(mtm);
+                    stepper.setControlSize(control_size);
+                    h = match (h, height(&stepper)) {
+                        (Some(a), Some(b)) => Some(a.max(b)),
+                        (a, b) => a.or(b),
+                    };
+                }
+                default.with_default_size(default.default_width, h.or(default.default_height))
+            }
+            WidgetKind::Slider => {
+                let slider = NSSlider::new(mtm);
+                slider.setControlSize(control_size);
+                default.with_default_size(
+                    default.default_width,
+                    height(&slider).or(default.default_height),
+                )
+            }
+            WidgetKind::ProgressBar => {
+                let bar = NSProgressIndicator::new(mtm);
+                bar.setStyle(NSProgressIndicatorStyle::Bar);
+                bar.setControlSize(control_size);
+                default.with_default_size(
+                    default.default_width,
+                    height(&bar).or(default.default_height),
+                )
+            }
+            WidgetKind::Switch => {
+                let switch = NSSwitch::new(mtm);
+                switch.setControlSize(control_size);
+                let fit = switch.fittingSize();
+                if fit.width > 0.0 && fit.height > 0.0 {
+                    default.with_default_size(
+                        Some((fit.width as f32).ceil()),
+                        Some((fit.height as f32).ceil()),
+                    )
+                } else {
+                    default
+                }
+            }
+            _ => default,
+        }
+    }
+}
+
+fn ns_control_size(size: ControlSize) -> NSControlSize {
+    match size {
+        ControlSize::Small => NSControlSize::Small,
+        ControlSize::Large => NSControlSize::Large,
+        _ => NSControlSize::Regular,
+    }
+}
+
+impl PlatformMetrics for MacMetrics {
+    fn control_metrics(&self, kind: WidgetKind, size: ControlSize) -> ControlMetrics {
+        let cached = self
+            .cache
+            .0
+            .borrow()
+            .iter()
+            .find(|(k, s, _)| *k == kind && *s == size)
+            .map(|(_, _, metrics)| *metrics);
+        if let Some(metrics) = cached {
+            return metrics;
+        }
+        let metrics = self.probe(kind, size);
+        self.cache.0.borrow_mut().push((kind, size, metrics));
+        metrics
+    }
+
+    fn body_font(&self) -> TextStyle {
+        TextStyle {
+            size: Self::body_size(),
+            ..TextStyle::default()
+        }
+    }
+
+    fn system_color(&self, color: SystemColor, appearance: Appearance) -> Rgba {
+        // SAFETY: AppKit's appearance name constants, read on the main
+        // thread.
+        let name = unsafe {
+            match appearance {
+                Appearance::Dark => NSAppearanceNameDarkAqua,
+                _ => NSAppearanceNameAqua,
+            }
+        };
+        let Some(appearance) = NSAppearance::appearanceNamed(name) else {
+            return DefaultMetrics.system_color(color, appearance);
+        };
+        let ns = super::color::ns_color(aluminium_core::protocol::ColorValue::System(color));
+        let resolved = super::color::with_appearance(&appearance, || {
+            ns.colorUsingColorSpace(&NSColorSpace::sRGBColorSpace())
+        });
+        let Some(c) = resolved else {
+            return DefaultMetrics.system_color(color, Appearance::Light);
+        };
+        let byte = |v: f64| (v.clamp(0.0, 1.0) * 255.0).round() as u8;
+        Rgba::new(
+            byte(c.redComponent()),
+            byte(c.greenComponent()),
+            byte(c.blueComponent()),
+            byte(c.alphaComponent()),
+        )
+    }
+}

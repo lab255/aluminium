@@ -15,9 +15,12 @@ use objc2::runtime::ProtocolObject;
 use objc2::{sel, MainThreadMarker, Message};
 use objc2_app_kit::{
     NSApplication, NSApplicationActivationPolicy, NSEvent, NSEventModifierFlags, NSEventType,
+    NSFontSetChangedNotification, NSWorkspace,
+    NSWorkspaceAccessibilityDisplayOptionsDidChangeNotification,
 };
 use objc2_foundation::{
-    NSObjectProtocol, NSPoint, NSRunLoop, NSRunLoopCommonModes, NSSize, NSString, NSTimer,
+    NSNotificationCenter, NSObjectProtocol, NSPoint, NSRunLoop, NSRunLoopCommonModes, NSSize,
+    NSString, NSTimer,
 };
 
 use super::delegate::AluDelegate;
@@ -65,6 +68,7 @@ impl Backend for MacosBackend {
 
         let options = LaunchOptions {
             frame_autosave: true,
+            platform_metrics: true,
         };
         let shared = Shared::launch(mtm, core, MacTextMeasurer::new(), options);
 
@@ -93,12 +97,41 @@ pub(super) fn activate(app: &NSApplication) {
     }
 }
 
+/// Call the delegate's `aluSystemFontsChanged:` when the installed fonts
+/// or the accessibility display options change.
+fn observe_system_fonts(delegate: &AluDelegate) {
+    // SAFETY: the selector is defined on `AluDelegate` and takes the
+    // notification; the notification centres drop the observer when it
+    // deallocates (macOS 10.11 and later), and the names are AppKit's
+    // immutable constants.
+    unsafe {
+        NSNotificationCenter::defaultCenter().addObserver_selector_name_object(
+            delegate,
+            sel!(aluSystemFontsChanged:),
+            Some(NSFontSetChangedNotification),
+            None,
+        );
+        NSWorkspace::sharedWorkspace()
+            .notificationCenter()
+            .addObserver_selector_name_object(
+                delegate,
+                sel!(aluSystemFontsChanged:),
+                Some(NSWorkspaceAccessibilityDisplayOptionsDidChangeNotification),
+                None,
+            );
+    }
+}
+
 /// How [`Shared::launch`] sets the app up.
 pub(super) struct LaunchOptions {
     /// Save and restore each window's frame in the user defaults, under
     /// `aluminium-window-<id>`. The test driver turns it off so one test
     /// run's window positions cannot leak into the next.
     pub(super) frame_autosave: bool,
+    /// Install [`MacMetrics`](super::metrics::MacMetrics), measured from
+    /// real controls. Off only for conformance tests, which compare frames
+    /// with the headless backend's `DefaultMetrics`.
+    pub(super) platform_metrics: bool,
 }
 
 /// What this backend supports beyond the base protocol.
@@ -201,6 +234,10 @@ pub(super) struct Shared {
     /// Whether a surface holds a `Material` until a child's composition
     /// ends (see `Shared::apply_pending_materials`).
     pub(super) materials_held: Cell<bool>,
+    /// The probed control metrics the core reads, when this backend
+    /// installed its own (`LaunchOptions::platform_metrics`); cleared when
+    /// the system fonts change.
+    pub(super) metrics: Option<super::metrics::MetricsCache>,
 }
 
 impl Shared {
@@ -219,6 +256,11 @@ impl Shared {
 
         core.set_measurer(measurer);
         core.set_capabilities(capabilities());
+        let metrics = options.platform_metrics.then(|| {
+            let cache = super::metrics::MetricsCache::default();
+            core.set_metrics(super::metrics::MacMetrics::new(mtm, cache.clone()));
+            cache
+        });
 
         let shared = Rc::new(Shared {
             core,
@@ -255,6 +297,7 @@ impl Shared {
             }),
             field_editors: RefCell::new(HashMap::new()),
             materials_held: Cell::new(false),
+            metrics,
         });
         let delegate = AluDelegate::new(mtm, Rc::downgrade(&shared));
         shared.state.borrow_mut().delegate = Some(delegate.clone());
@@ -264,6 +307,9 @@ impl Shared {
         app.setDelegate(Some(ProtocolObject::from_ref(&*delegate)));
 
         install_main_menu(mtm, &app, &delegate);
+        if shared.metrics.is_some() {
+            observe_system_fonts(&delegate);
+        }
 
         let batch = shared.core.init();
         shared.apply(batch);

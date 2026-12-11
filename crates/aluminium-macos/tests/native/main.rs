@@ -20,6 +20,7 @@ mod macos {
     mod lifecycle;
     mod measure;
     mod menu;
+    mod metrics;
     mod order;
     mod props;
     mod surface;
@@ -39,6 +40,7 @@ mod macos {
         tests.extend_from_slice(focus::TESTS);
         tests.extend_from_slice(menu::TESTS);
         tests.extend_from_slice(measure::TESTS);
+        tests.extend_from_slice(metrics::TESTS);
         tests.extend_from_slice(order::TESTS);
         tests.extend_from_slice(props::TESTS);
         tests.extend_from_slice(surface::TESTS);

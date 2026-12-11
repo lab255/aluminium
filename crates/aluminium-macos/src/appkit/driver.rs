@@ -50,18 +50,19 @@ pub struct MacosTestDriver {
 impl MacosTestDriver {
     /// Build `app` with the AppKit text measurer.
     pub fn new(app: App) -> Result<Self, AluError> {
-        Self::with_measurer(app, MacTextMeasurer::new())
+        Self::launch(app, MacTextMeasurer::new(), false, true)
     }
 
-    /// Build `app` with a custom text measurer. Conformance tests pass the
-    /// headless backend's `HeuristicMeasurer`, so the core computes the same
-    /// frames natively as it does headlessly and snapshots can be compared
-    /// field by field.
+    /// Build `app` with a custom text measurer and the core's
+    /// `DefaultMetrics` instead of the ones measured from AppKit controls.
+    /// Conformance tests pass the headless backend's `HeuristicMeasurer`,
+    /// so the core computes the same frames natively as it does headlessly
+    /// and snapshots can be compared field by field.
     pub fn with_measurer(
         app: App,
         measurer: impl TextMeasurer + 'static,
     ) -> Result<Self, AluError> {
-        Self::launch(app, measurer, false)
+        Self::launch(app, measurer, false, false)
     }
 
     /// Build `app` with window frame autosave on, as
@@ -70,13 +71,14 @@ impl MacosTestDriver {
     /// not move the next test's windows. Frames are saved in this
     /// process's user defaults under `aluminium-window-<id>`.
     pub fn with_frame_autosave(app: App) -> Result<Self, AluError> {
-        Self::launch(app, MacTextMeasurer::new(), true)
+        Self::launch(app, MacTextMeasurer::new(), true, true)
     }
 
     fn launch(
         app: App,
         measurer: impl TextMeasurer + 'static,
         frame_autosave: bool,
+        platform_metrics: bool,
     ) -> Result<Self, AluError> {
         let Some(mtm) = MainThreadMarker::new() else {
             return Err(AluError::Backend(
@@ -86,7 +88,10 @@ impl MacosTestDriver {
         if app.windows.is_empty() {
             return Err(AluError::Setup("App has no windows".into()));
         }
-        let options = LaunchOptions { frame_autosave };
+        let options = LaunchOptions {
+            frame_autosave,
+            platform_metrics,
+        };
         let shared = Shared::launch(mtm, UiCore::new(app), measurer, options);
         if !LAUNCHED.replace(true) {
             NSApplication::sharedApplication(mtm).finishLaunching();
@@ -142,6 +147,13 @@ impl MacosTestDriver {
         self.shared.state.borrow_mut().scales.insert(window, scale);
         self.shared
             .dispatch(aluminium_core::Event::WindowScaleChanged { window, scale });
+    }
+
+    /// How many control kinds and sizes the AppKit platform metrics have
+    /// measured and cached so far; `None` when the driver uses the core's
+    /// default metrics ([`MacosTestDriver::with_measurer`]).
+    pub fn cached_control_metrics(&self) -> Option<usize> {
+        self.shared.metrics.as_ref().map(|m| m.len())
     }
 
     /// The native window for a window id.
