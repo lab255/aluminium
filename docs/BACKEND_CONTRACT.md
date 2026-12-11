@@ -339,7 +339,8 @@ its state, and its children in sibling (document) order.
   `AccessibilityRole(role)` overrides it on a `Surface` or `Image` (other
   kinds ignore it), so a composite control is exposed as the control it is.
   A `Surface` with `Clickable(true)` and no explicit role is a **button**,
-  and must be activatable from the keyboard and by assistive technology
+  and must be activatable from the keyboard (plain Space while it has focus;
+  see [Keyboard dispatch](#keyboard-dispatch)) and by assistive technology
   (the accessibility "press" action emits `Clicked`).
 * **Name.** `AccessibilityLabel(s)` sets the accessible name, replacing the
   visible text. Without one, a label's, button's or checkbox's text is its
@@ -396,23 +397,57 @@ so the two can be compared.
   focusable surface has focus (auto-repeat included). Text controls and other
   native controls handle their own keys and do not report them. `Key`
   letters are lower case; Shift is in `modifiers`.
-* `KeyEquivalent(shortcut)` on a button: while the button's window is key,
-  pressing the shortcut emits `Clicked` for the button, if it is enabled and
-  visible, unless the focused control consumes the key itself (a text field
-  consumes plain character keys and editing shortcuts). Modifiers are the
-  physical flags; `Modifiers::PRIMARY` is resolved at compile time to
-  Command on Apple platforms and Control elsewhere.
-* `ButtonRole`: Return activates the window's `Default` button and Escape
-  its `Cancel` button, if enabled and visible. Only a focused text area
-  consumes Return; in a text input, Return emits `Submitted` and also
-  activates the default button. Backends draw the default
-  button with the platform's emphasis (AppKit key equivalent `\r`, Win32
+* `KeyEquivalent(shortcut)` on a button and `ButtonRole` (Default, Cancel)
+  are resolved by [keyboard dispatch](#keyboard-dispatch). Modifiers are the
+  physical flags; `Modifiers::PRIMARY` is resolved at compile time to Command
+  on Apple platforms and Control elsewhere. Backends draw the default button
+  with the platform's emphasis (AppKit key equivalent `\r`, Win32
   `BS_DEFPUSHBUTTON`, GTK `suggested-action` plus `set_default_widget`).
   `Destructive` uses the platform's destructive style where one exists
   (`hasDestructiveAction`, GTK `destructive-action`) and does not change
   keyboard behaviour.
 
-`HeadlessUi::tab`, `press_key` and `key_down` are the reference behaviour.
+### Keyboard dispatch
+
+A key pressed in a window is resolved in this order. The first step that
+consumes it ends dispatch. "Plain" means no modifiers.
+
+1. **Input method.** While the window's focused input has marked text, the
+   input method receives every key: Return accepts a candidate, Escape
+   cancels the conversion, and nothing below happens. (GTK:
+   `gtk_im_context_filter_keypress` returning true; AppKit: the key went to
+   `NSTextInputContext`; Win32: the IME consumed it, `VK_PROCESSKEY`.)
+2. **The focused widget of that window.** Focus in another window plays no
+   part.
+   * Text inputs, secure inputs, text areas and number inputs consume typing
+     and editing keys. These are plain or shifted characters, Space,
+     Backspace, Delete, the arrows, Home, End and Page Up/Down, plus the
+     primary-modifier editing shortcuts A, C, V, X and Z (with or without
+     Shift).
+   * A text area consumes Return (any modifiers): it inserts a newline.
+   * A text input or secure input reports plain Return as `Submitted`. The
+     key then **continues** to step 3, so Return in a form field submits it
+     and activates the default button, in that order.
+   * Plain Space emits `Clicked` for a focused button, or `Toggled` with the
+     new value for a focused checkbox or switch, and is consumed.
+   * A focused `Focusable(true)` surface reports every key as `KeyDown`.
+     If the surface is `Clickable(true)` and the key is plain Space, it then
+     emits `Clicked` and the key is consumed. Other keys continue, so window
+     shortcuts still work while a custom control has focus.
+   * Sliders, selects and radio groups consume the arrows, Home, End, Page
+     Up/Down and Space for their own adjustment.
+3. **Key equivalents.** The first visible, enabled button in document order
+   whose `KeyEquivalent` matches the key and modifiers exactly emits
+   `Clicked`.
+4. **Button roles.** Plain Return clicks the window's first visible, enabled
+   `Default` button, and plain Escape its `Cancel` button. A focused push
+   button does not take Return: on Win32 the backend keeps the declared
+   default button as the dialog default instead of moving `BS_DEFPUSHBUTTON`
+   to the focused button.
+
+`HeadlessUi::press_key(window, key, modifiers)` is the reference for this
+order, and `key_down(id, …)` runs it with `id` focused. `HeadlessUi::tab`
+is the reference key-view loop.
 
 ## Text input and IME composition
 

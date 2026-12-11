@@ -494,6 +494,157 @@ fn return_and_escape_activate_default_and_cancel_buttons() {
     assert_eq!(*log.borrow(), vec!["ok", "cancel", "save"]);
 }
 
+fn send_form(log: &Rc<RefCell<Vec<&'static str>>>) -> impl Fn() -> View + 'static {
+    let log = log.clone();
+    move || {
+        let (submitted, sent, cancelled, saved) =
+            (log.clone(), log.clone(), log.clone(), log.clone());
+        Column::new()
+            .child(
+                TextInput::new()
+                    .autofocus()
+                    .on_submit(move || submitted.borrow_mut().push("submit")),
+            )
+            .child(
+                Button::new("Send")
+                    .role(ButtonRole::Default)
+                    .on_click(move || sent.borrow_mut().push("send")),
+            )
+            .child(
+                Button::new("Cancel")
+                    .role(ButtonRole::Cancel)
+                    .on_click(move || cancelled.borrow_mut().push("cancel")),
+            )
+            .child(
+                Button::new("Save")
+                    .shortcut(Shortcut::new(Key::Character('s'), Modifiers::NONE))
+                    .on_click(move || saved.borrow_mut().push("save")),
+            )
+            .into()
+    }
+}
+
+/// Astra: the contract promised `Submitted` *and* the default button for
+/// Return in a text input, but the reference only clicked the button.
+#[test]
+fn return_in_a_text_input_submits_then_activates_the_default_button() {
+    let log = Rc::new(RefCell::new(Vec::new()));
+    let mut ui = app(send_form(&log));
+    let send = ui.find_by_text("Send");
+    assert_eq!(ui.press_key(WindowId(1), Key::Enter, Modifiers::NONE), send);
+    assert_eq!(*log.borrow(), vec!["submit", "send"]);
+}
+
+/// Astra: with marked text, Return activated the default button. The input
+/// method consumes every key while composing (Return accepts a candidate,
+/// Escape cancels the conversion).
+#[test]
+fn keys_belong_to_the_input_method_while_composing() {
+    let log = Rc::new(RefCell::new(Vec::new()));
+    let mut ui = app(send_form(&log));
+    let w = WindowId(1);
+    let input = ui.only(WidgetKind::TextInput);
+    ui.compose_text(input, "ni");
+    for key in [Key::Enter, Key::Escape, Key::Character('s')] {
+        assert_eq!(ui.press_key(w, key, Modifiers::NONE), None, "{key:?}");
+    }
+    assert!(log.borrow().is_empty(), "{:?}", log.borrow());
+    ui.commit_text(input, "に");
+    ui.press_key(w, Key::Enter, Modifiers::NONE);
+    ui.press_key(w, Key::Escape, Modifiers::NONE);
+    assert_eq!(*log.borrow(), vec!["submit", "send", "cancel"]);
+}
+
+#[test]
+fn a_focused_text_field_consumes_typing_and_editing_shortcuts() {
+    let log = Rc::new(RefCell::new(Vec::new()));
+    let mut ui = app(send_form(&log));
+    let w = WindowId(1);
+    // A plain-letter equivalent is typing while a text field has focus...
+    assert_eq!(ui.press_key(w, Key::Character('s'), Modifiers::NONE), None);
+    assert_eq!(ui.press_key(w, Key::Character('s'), Modifiers::SHIFT), None);
+    assert_eq!(ui.press_key(w, Key::Space, Modifiers::NONE), None);
+    assert_eq!(
+        ui.press_key(w, Key::Character('c'), Modifiers::PRIMARY),
+        None
+    );
+    assert!(log.borrow().is_empty());
+    // ...and a shortcut once nothing that types has focus.
+    ui.blur();
+    assert_eq!(
+        ui.press_key(w, Key::Character('s'), Modifiers::NONE),
+        ui.find_by_text("Save")
+    );
+    assert_eq!(*log.borrow(), vec!["save"]);
+}
+
+/// Astra: a focusable clickable surface is announced as a button but the
+/// keyboard could not activate it.
+#[test]
+fn space_activates_a_focused_clickable_surface_button_or_checkbox() {
+    let clicks = signal(0);
+    let keys = Rc::new(RefCell::new(Vec::new()));
+    let mut ui = app({
+        let keys = keys.clone();
+        move || {
+            let keys = keys.clone();
+            Column::new()
+                .child(
+                    Surface::new()
+                        .focusable(true)
+                        .autofocus()
+                        .on_key_down(move |key, _| keys.borrow_mut().push(key))
+                        .on_click(move || clicks.update(|n| *n += 1)),
+                )
+                .child(Button::new("B").on_click(move || clicks.update(|n| *n += 10)))
+                .child(Checkbox::new("C"))
+                .into()
+        }
+    });
+    let w = WindowId(1);
+    let surface = ui.only(WidgetKind::Surface);
+    assert_eq!(ui.focused(), Some(surface));
+    assert_eq!(ui.widget(surface).role(), AccessibilityRole::Button);
+    assert_eq!(ui.press_key(w, Key::Space, Modifiers::NONE), Some(surface));
+    assert_eq!(clicks.get(), 1);
+    assert_eq!(
+        *keys.borrow(),
+        vec![Key::Space],
+        "the surface hears the key too"
+    );
+    // Other keys only reach the surface's key handler.
+    assert_eq!(ui.press_key(w, Key::Enter, Modifiers::NONE), None);
+    assert_eq!(clicks.get(), 1);
+
+    let b = ui.find_by_text("B").unwrap();
+    ui.focus(b);
+    assert_eq!(ui.key_down(b, Key::Space, Modifiers::NONE), Some(b));
+    assert_eq!(clicks.get(), 11);
+
+    let c = ui.find_by_text("C").unwrap();
+    ui.focus(c);
+    assert_eq!(ui.press_key(w, Key::Space, Modifiers::NONE), Some(c));
+    assert!(ui.widget(c).checked);
+}
+
+/// Astra: focus in window A suppressed Return for window B's default button.
+#[test]
+fn focus_in_another_window_does_not_affect_key_dispatch() {
+    let mut ui = HeadlessUi::new(
+        App::new()
+            .window(Window::new("A", || TextArea::new().autofocus().into()))
+            .window(Window::new("B", || {
+                Button::new("OK").role(ButtonRole::Default).into()
+            })),
+    );
+    assert_eq!(ui.focused(), Some(ui.only(WidgetKind::TextArea)));
+    assert_eq!(
+        ui.press_key(WindowId(2), Key::Enter, Modifiers::NONE),
+        ui.find_by_text("OK")
+    );
+    assert_eq!(ui.press_key(WindowId(1), Key::Enter, Modifiers::NONE), None);
+}
+
 #[test]
 fn button_variants_reach_the_backend() {
     let core = UiCore::new(App::new().window(Window::new("t", || {

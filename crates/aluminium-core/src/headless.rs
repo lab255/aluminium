@@ -993,30 +993,111 @@ impl HeadlessUi {
         self.move_focus(Some(next));
     }
 
-    /// Simulate a key press while `id` has focus. A focusable surface
-    /// reports it as `KeyDown`; other widgets handle their own keys.
-    pub fn key_down(&mut self, id: WidgetId, key: Key, modifiers: Modifiers) {
+    /// Simulate a key press while `id` has focus: [`HeadlessUi::press_key`]
+    /// in `id`'s window, asserting that `id` is the focused widget.
+    pub fn key_down(&mut self, id: WidgetId, key: Key, modifiers: Modifiers) -> Option<WidgetId> {
         assert_eq!(self.focused, Some(id), "key_down on unfocused widget {id}");
-        let w = &self.widgets[&id];
-        if w.kind == WidgetKind::Surface && w.focusable {
-            self.event(Event::KeyDown { id, key, modifiers });
-        }
+        let window = self.window_of(id);
+        self.press_key(window, key, modifiers)
     }
 
-    /// Simulate a key press in `window` that the focused widget does not
-    /// consume, resolving it the way the contract requires: a visible,
-    /// enabled button whose `KeyEquivalent` matches is clicked; failing
-    /// that, Return clicks the default button and Escape the cancel button.
-    /// Return is consumed by a focused text area and never reaches buttons.
-    /// Returns the button that was clicked.
+    /// Simulate a key press in `window`, routed the way "Keyboard dispatch"
+    /// in `docs/BACKEND_CONTRACT.md` requires. Returns
+    /// the widget the key activated (clicked or toggled), if any.
+    ///
+    /// 1. **The input method first.** While the focused input has marked
+    ///    text, every key belongs to the input method (Return accepts a
+    ///    candidate, Escape cancels): nothing else happens.
+    /// 2. **The focused widget** of `window` (focus in another window does
+    ///    not count) handles its own keys:
+    ///    * a text area consumes Return; text inputs, secure inputs, text
+    ///      areas and number inputs consume typing and editing keys (plain
+    ///      or shifted characters, Space, Backspace, Delete, arrows, Home,
+    ///      End, Page Up/Down, and the primary-modifier editing shortcuts
+    ///      A, C, V, X and Z);
+    ///    * a text input or secure input reports plain Return as
+    ///      `Submitted` and lets it continue;
+    ///    * plain Space clicks a focused button and toggles a focused
+    ///      checkbox or switch;
+    ///    * a focusable surface reports every key as `KeyDown`, and plain
+    ///      Space then clicks it if it is clickable (a clickable surface is
+    ///      a button to assistive technology, so the keyboard must activate
+    ///      it); other keys continue;
+    ///    * sliders, selects and radio groups consume arrows, Home, End,
+    ///      Page Up/Down and Space.
+    /// 3. **Key equivalents.** A visible, enabled button whose
+    ///    `KeyEquivalent` matches is clicked.
+    /// 4. **Button roles.** Plain Return clicks the default button and
+    ///    plain Escape the cancel button, if visible and enabled.
     pub fn press_key(
         &mut self,
         window: WindowId,
         key: Key,
         modifiers: Modifiers,
     ) -> Option<WidgetId> {
-        let focused_kind = self.focused.map(|id| self.widgets[&id].kind);
-        if key == Key::Enter && focused_kind == Some(WidgetKind::TextArea) {
+        let plain = modifiers.is_empty();
+        let focused = self
+            .focused
+            .filter(|id| self.widgets.contains_key(id) && self.window_of(*id) == window);
+        if let Some(id) = focused {
+            let w = &self.widgets[&id];
+            let (kind, clickable, focusable, composing, checked) =
+                (w.kind, w.clickable, w.focusable, w.composing, w.checked);
+            if composing {
+                return None;
+            }
+            let text_entry = matches!(
+                kind,
+                WidgetKind::TextInput
+                    | WidgetKind::SecureInput
+                    | WidgetKind::TextArea
+                    | WidgetKind::NumberInput
+            );
+            if text_entry && is_editing_key(key, modifiers) {
+                return None;
+            }
+            match kind {
+                WidgetKind::TextArea if key == Key::Enter => return None,
+                WidgetKind::TextInput | WidgetKind::SecureInput if key == Key::Enter && plain => {
+                    self.event(Event::Submitted { id });
+                }
+                WidgetKind::Button if key == Key::Space && plain => {
+                    self.event(Event::Clicked { id });
+                    return Some(id);
+                }
+                WidgetKind::Checkbox | WidgetKind::Switch if key == Key::Space && plain => {
+                    let value = !checked;
+                    self.widgets.get_mut(&id).expect("focused widget").checked = value;
+                    self.event(Event::Toggled { id, value });
+                    return Some(id);
+                }
+                WidgetKind::Surface if focusable => {
+                    self.event(Event::KeyDown { id, key, modifiers });
+                    if clickable && key == Key::Space && plain && self.widgets.contains_key(&id) {
+                        self.event(Event::Clicked { id });
+                        return Some(id);
+                    }
+                }
+                WidgetKind::Slider | WidgetKind::Select | WidgetKind::RadioGroup
+                    if matches!(
+                        key,
+                        Key::ArrowLeft
+                            | Key::ArrowRight
+                            | Key::ArrowUp
+                            | Key::ArrowDown
+                            | Key::Home
+                            | Key::End
+                            | Key::PageUp
+                            | Key::PageDown
+                            | Key::Space
+                    ) =>
+                {
+                    return None;
+                }
+                _ => {}
+            }
+        }
+        if !self.windows.get(&window).is_some_and(|w| w.open) {
             return None;
         }
         let buttons: Vec<WidgetId> = self
@@ -1033,7 +1114,7 @@ impl HeadlessUi {
             .copied()
             .find(|id| self.widgets[id].key_equivalent == Some(shortcut));
         let by_role = || {
-            let role = match (key, modifiers.is_empty()) {
+            let role = match (key, plain) {
                 (Key::Enter, true) => ButtonRole::Default,
                 (Key::Escape, true) => ButtonRole::Cancel,
                 _ => return None,
@@ -1223,6 +1304,33 @@ impl HeadlessUi {
                 _ => {}
             }
         }
+    }
+}
+
+/// Keys a focused text-entry control consumes: typing (plain or shifted
+/// characters, Space), editing and caret movement, and the primary-modifier
+/// editing shortcuts (select all, copy, paste, cut, undo and redo).
+fn is_editing_key(key: Key, modifiers: Modifiers) -> bool {
+    let shift_only = (modifiers | Modifiers::SHIFT) == Modifiers::SHIFT;
+    match key {
+        Key::Character(_) if shift_only => true,
+        Key::Character(c) => {
+            let primary = Modifiers::PRIMARY;
+            (modifiers == primary || modifiers == (primary | Modifiers::SHIFT))
+                && matches!(c, 'a' | 'c' | 'v' | 'x' | 'z')
+        }
+        Key::Space
+        | Key::Backspace
+        | Key::Delete
+        | Key::ArrowLeft
+        | Key::ArrowRight
+        | Key::ArrowUp
+        | Key::ArrowDown
+        | Key::Home
+        | Key::End
+        | Key::PageUp
+        | Key::PageDown => shift_only,
+        _ => false,
     }
 }
 

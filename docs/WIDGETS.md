@@ -331,8 +331,11 @@ TS: `Button('label')` or `Button(() => label)`.
 | `button_style(ButtonStyle)` | no | `Bordered` (default), `Prominent`, `Plain`, `Link` |
 | `shortcut(Shortcut)` | no | key equivalent, e.g. `Shortcut::primary('s')` (Cmd-S on macOS, Ctrl-S elsewhere) |
 
-Events: `Clicked` → `on_click`, also sent for the button's shortcut and,
-for `Default`/`Cancel` roles, Return/Escape.
+Events: `Clicked` → `on_click`, also sent for Space while the button has
+focus, for the button's shortcut and, for `Default`/`Cancel` roles,
+Return/Escape. A focused text field takes typing keys first, so a
+plain-letter shortcut only fires while nothing that types has focus; Return
+in a text input submits it and then activates the default button.
 
 ```rust
 Button::new("Reset")
@@ -989,4 +992,5 @@ A `Surface` can stand in for a control: `.a11y_role(AccessibilityRole::...)`
 gives it the role assistive technology reports (a clickable surface with no
 role is a button), `.focusable(true)` puts it in the Tab order, and
 `.on_key_down(|key, modifiers| ...)` receives keys while it has focus (and
-makes it focusable). `Image` also takes `.a11y_role(...)`.
+makes it focusable). A focused, focusable surface with `on_click` is also
+clicked by Space, like a button. `Image` also takes `.a11y_role(...)`.
