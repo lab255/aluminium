@@ -820,8 +820,11 @@ fn apply_batch(shared: &Rc<Shared>, batch: Vec<Mutation>) -> Result<(), AluError
                 let hwnd = shared.state.borrow().timer_hwnd;
                 if !hwnd.0.is_null() {
                     // SAFETY: hwnd is live and WM_TIMER is handled on this
-                    // same UI thread. A zero interval uses USER_TIMER_MINIMUM.
-                    let native = unsafe { SetTimer(Some(hwnd), id as usize, ms as u32, None) };
+                    // same UI thread. A zero interval uses USER_TIMER_MINIMUM;
+                    // SetTimer clamps anything above USER_TIMER_MAXIMUM, so
+                    // saturate instead of truncating (2^32 ms must not become 0).
+                    let ms = u32::try_from(ms).unwrap_or(u32::MAX);
+                    let native = unsafe { SetTimer(Some(hwnd), id as usize, ms, None) };
                     if native != 0 {
                         shared.state.borrow_mut().timers.insert(id, hwnd);
                     }

@@ -60,19 +60,44 @@ fn smoke_timer_closes_every_window_and_quits() {
     // exactly as when the user closes it.
     let mut ui = windows_with_cleanup();
     ui.request_close(WindowId(1));
-    assert_eq!(ui.windows[&WindowId(1)].appearance, WindowAppearance::System);
+    assert_eq!(
+        ui.windows[&WindowId(1)].appearance,
+        WindowAppearance::System
+    );
     let mut ui = windows_with_cleanup();
     ui.advance_timers(500);
     assert!(ui.is_quit());
     assert!(ui.windows.values().all(|w| !w.open));
-    assert_eq!(ui.windows[&WindowId(1)].appearance, WindowAppearance::System);
+    assert_eq!(
+        ui.windows[&WindowId(1)].appearance,
+        WindowAppearance::System
+    );
 
-    // An unparseable value is ignored rather than arming anything.
-    std::env::set_var(aluminium_core::runtime::SMOKE_ENV, "soon");
-    let core = UiCore::new(App::new().window(Window::new("t", || Text::new("a").into())));
-    assert!(!core
-        .init()
-        .iter()
-        .any(|m| matches!(m, Mutation::StartTimer { .. })));
+    // Unparseable, zero and out-of-range values are ignored rather than
+    // arming anything. 4294967296 is 2^32: a u32 cast would make it a zero
+    // interval on Win32, so it must not reach a backend.
+    let armed = |value: &str| {
+        std::env::set_var(aluminium_core::runtime::SMOKE_ENV, value);
+        let core = UiCore::new(App::new().window(Window::new("t", || Text::new("a").into())));
+        core.init().into_iter().find_map(|m| match m {
+            Mutation::StartTimer { ms, .. } => Some(ms),
+            _ => None,
+        })
+    };
+    for rejected in [
+        "soon",
+        "0",
+        "-5",
+        "2147483648",
+        "4294967296",
+        "18446744073709551616",
+    ] {
+        assert_eq!(armed(rejected), None, "{rejected} must not arm a timer");
+    }
+    assert_eq!(
+        armed(" 2147483647 "),
+        Some(aluminium_core::runtime::SMOKE_MAX_MS)
+    );
+    assert_eq!(armed("1"), Some(1));
     std::env::remove_var(aluminium_core::runtime::SMOKE_ENV);
 }

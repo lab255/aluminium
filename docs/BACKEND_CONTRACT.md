@@ -325,8 +325,9 @@ claims nothing.
 `cargo test -p aluminium-core` exercises the protocol against the headless
 backend; read `headless.rs` to see batch application done canonically. A
 native backend can be smoke-tested with the smoke hook: when
-`ALUMINIUM_SMOKE_MS=<n>` is set, `UiCore::init` also emits a `StartTimer`
-for `n` milliseconds, and that timer's `Tick` closes every window as if the
+`ALUMINIUM_SMOKE_MS=<n>` is set (`n` from 1 to 2147483647, Win32's
+`USER_TIMER_MAXIMUM`; other values are ignored with a warning),
+`UiCore::init` also emits a `StartTimer` for `n` milliseconds, and that timer's `Tick` closes every window as if the
 user had closed each one, ending in `Quit`. A backend that runs timers and
 handles `Quit` therefore exits cleanly with no further support, for example
 `ALUMINIUM_SMOKE_MS=500 cargo run -p counter-rs`.

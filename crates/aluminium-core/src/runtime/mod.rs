@@ -285,12 +285,20 @@ impl UiCore {
 /// so a native run exits cleanly through `Quit`. Used by CI smoke jobs.
 pub const SMOKE_ENV: &str = "ALUMINIUM_SMOKE_MS";
 
+/// Largest delay [`SMOKE_ENV`] accepts: Win32's `USER_TIMER_MAXIMUM`
+/// (about 24.8 days), the smallest timer limit of the native backends. A
+/// larger value would not fit the native timer, so it is rejected rather than
+/// truncated into a much shorter (or zero) interval.
+pub const SMOKE_MAX_MS: u64 = 0x7FFF_FFFF;
+
 fn smoke_ms_from_env() -> Option<u64> {
     let raw = std::env::var(SMOKE_ENV).ok()?;
     match raw.trim().parse::<u64>() {
-        Ok(ms) if ms > 0 => Some(ms),
+        Ok(ms) if (1..=SMOKE_MAX_MS).contains(&ms) => Some(ms),
         _ => {
-            eprintln!("aluminium: ignoring {SMOKE_ENV}={raw:?}; expected a positive number of milliseconds");
+            eprintln!(
+                "aluminium: ignoring {SMOKE_ENV}={raw:?}; expected milliseconds from 1 to {SMOKE_MAX_MS}"
+            );
             None
         }
     }
