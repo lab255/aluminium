@@ -727,22 +727,26 @@ test('a computed that briefly refers to itself recovers when the condition clear
   assert.deepEqual(seen, [1, 'cycle', 1, 5]);
 });
 
-/** Best-of-three wall time of `fn(n)`, in milliseconds. */
-function timed(fn, n) {
+/** Collect garbage where the runtime allows it (Bun; Node with --expose-gc). */
+const collectGarbage = globalThis.Bun ? () => globalThis.Bun.gc(true) : (globalThis.gc ?? (() => {}));
+
+/**
+ * Best of five samples of `measure(n)`, which returns the milliseconds its
+ * measured section took. Garbage is collected before each sample, so a
+ * sample does not pay for what the earlier tests left behind.
+ */
+function bestOf(measure, n) {
   let best = Infinity;
-  for (let i = 0; i < 3; i++) {
-    const start = performance.now();
-    fn(n);
-    best = Math.min(best, performance.now() - start);
-  }
+  for (let i = 0; i < 5; i++) best = Math.min(best, measure(n, collectGarbage));
   return best;
 }
 
 test('owner-first flushing stays roughly linear in nesting depth', () => {
   // `n` nested scopes, each holding an effect that reads `s`: one write
   // queues all `n` effects, each `i` owners deep. Walking every effect's
-  // ancestor chain made this quadratic.
-  const scenario = (n) => {
+  // ancestor chain made this quadratic. Only the writes are timed: building
+  // and disposing the tree is allocation-heavy and adds GC noise.
+  const writes = (n, beforeTiming = () => {}) => {
     const s = signal(0);
     const root = createScope();
     let scope = root;
@@ -756,17 +760,23 @@ test('owner-first flushing stays roughly linear in nesting depth', () => {
         return createScope();
       });
     }
+    beforeTiming();
+    const start = performance.now();
     for (let k = 1; k <= 5; k++) s.set(k);
+    const elapsed = performance.now() - start;
     assert.equal(runs, n * 6);
     root.dispose();
+    return elapsed;
   };
-  scenario(500); // warm up the JIT
-  const small = timed(scenario, 1000);
-  const large = timed(scenario, 4000);
-  // Linear predicts 4x; quadratic predicts 16x. Generous bound for noisy
-  // CI machines, with a floor so tiny timings cannot fail it.
+  writes(500); // warm up the JIT
+  const small = bestOf(writes, 1000);
+  const large = bestOf(writes, 4000);
+  // Linear predicts 4x (the queue is a heap, so a little more), though
+  // cache effects push Bun to ~9x at worst; quadratic predicts 16x and
+  // measured 17-30x. Generous bound, with a floor so tiny timings cannot
+  // fail it.
   if (process.env.ALU_TIMINGS) console.log(`    1k: ${small.toFixed(1)}ms, 4k: ${large.toFixed(1)}ms`);
-  assert.ok(large < Math.max(small * 9, 25), `1k: ${small.toFixed(1)}ms, 4k: ${large.toFixed(1)}ms`);
+  assert.ok(large < Math.max(small * 12, 40), `1k: ${small.toFixed(1)}ms, 4k: ${large.toFixed(1)}ms`);
 });
 
 test('effects still run in creation order within one depth', () => {
