@@ -7,11 +7,12 @@ use std::collections::HashMap;
 use aluminium_core::protocol::{FontFamily, Size, TextMeasurer, TextStyle};
 use objc2::rc::Retained;
 use objc2::runtime::AnyObject;
+use objc2::AnyThread;
 use objc2_app_kit::{
-    NSFont, NSFontAttributeName, NSFontWeightBold, NSFontWeightRegular, NSStringDrawingOptions,
-    NSStringNSExtendedStringDrawing,
+    NSAttributedStringAppKitAdditions, NSFont, NSFontAttributeName, NSFontWeightBold,
+    NSFontWeightRegular, NSStringDrawingOptions, NSStringNSExtendedStringDrawing,
 };
-use objc2_foundation::{NSDictionary, NSSize, NSString};
+use objc2_foundation::{NSAttributedString, NSDictionary, NSNotFound, NSRange, NSSize, NSString};
 
 /// Width constraint used when the text may not wrap. Large enough for any
 /// real label, small enough to stay numerically safe as a `CGFloat`.
@@ -171,6 +172,7 @@ impl MacTextMeasurer {
         }
         let attrs = self.attrs(style);
         let width = unbreakable_runs(text)
+            .iter()
             .map(|run| bounding_size(run, &attrs, None).width)
             .fold(0.0f32, f32::max);
         self.with_entry(text, style, |entry| entry.longest_run = Some(width));
@@ -252,46 +254,46 @@ fn font_key(style: &TextStyle) -> FontKey {
     (style.size.to_bits(), style.bold, style.family)
 }
 
-/// The runs of `text` that AppKit's word wrapping keeps on one line:
-/// whitespace-separated words, except that each Han, kana or full-width
-/// character is a run of its own, since Chinese and Japanese break between
-/// characters. Hyphens are not treated as break opportunities, which can
-/// only make the floor wider than AppKit needs, never narrower.
-fn unbreakable_runs(text: &str) -> impl Iterator<Item = &str> {
-    let mut runs = Vec::new();
-    let mut start = None;
-    for (i, c) in text.char_indices() {
-        if c.is_whitespace() || breaks_around(c) {
-            if let Some(s) = start.take() {
-                runs.push(&text[s..i]);
-            }
-            if breaks_around(c) {
-                runs.push(&text[i..i + c.len_utf8()]);
-            }
-        } else if start.is_none() {
-            start = Some(i);
+/// The runs of `text` that AppKit's word wrapping keeps on one line, found
+/// with the text system's own line breaking
+/// (`-[NSAttributedString lineBreakBeforeIndex:withinRange:]`): Unicode
+/// line-break rules, dictionary-based word boundaries for Thai and similar
+/// scripts, explicit zero-width spaces, per-character breaks in Chinese and
+/// Japanese except where punctuation must stay with its neighbour, and
+/// breaks after hyphens. Trailing whitespace hangs past the line's end, and
+/// a zero-width space has no width, so both are trimmed from each run.
+fn unbreakable_runs(text: &str) -> Vec<String> {
+    let ns = NSString::from_str(text);
+    let attributed = NSAttributedString::initWithString(NSAttributedString::alloc(), &ns);
+    let length = ns.length();
+    let whole = NSRange::new(0, length);
+    // Walk the break opportunities from the end: each answer is where a
+    // line would start if the character before `end` did not fit.
+    let mut starts = Vec::new();
+    let mut end = length;
+    while end > 0 {
+        let start = attributed.lineBreakBeforeIndex_withinRange(end, whole);
+        if start == NSNotFound as usize || start == 0 || start >= end {
+            break;
         }
+        starts.push(start);
+        end = start;
     }
-    if let Some(s) = start {
-        runs.push(&text[s..]);
-    }
-    runs.into_iter()
-}
-
-/// Characters a line may break before and after: CJK ideographs, kana, CJK
-/// symbols and punctuation, and full-width forms. (Hangul is not here:
-/// Korean wraps at spaces.)
-fn breaks_around(c: char) -> bool {
-    matches!(
-        u32::from(c),
-        0x2E80..=0x2FFF   // CJK radicals, Kangxi radicals
-        | 0x3000..=0x30FF // CJK symbols and punctuation, hiragana, katakana
-        | 0x3400..=0x4DBF // CJK extension A
-        | 0x4E00..=0x9FFF // CJK unified ideographs
-        | 0xF900..=0xFAFF // CJK compatibility ideographs
-        | 0xFF00..=0xFFEF // half-width and full-width forms
-        | 0x20000..=0x3FFFF // CJK extensions B and later
-    )
+    starts.push(0);
+    starts.reverse();
+    starts.push(length);
+    starts
+        .windows(2)
+        .map(|pair| {
+            ns.substringWithRange(NSRange::new(pair[0], pair[1] - pair[0]))
+                .to_string()
+        })
+        .map(|run| {
+            run.trim_end_matches(|c: char| c.is_whitespace() || c == '\u{200b}')
+                .to_owned()
+        })
+        .filter(|run| !run.is_empty())
+        .collect()
 }
 
 /// Measure `text` with the given attributes, wrapping to `max_width` when
@@ -471,29 +473,38 @@ mod tests {
     }
 
     #[test]
-    fn unbreakable_runs_are_words_and_single_cjk_characters() {
-        let runs: Vec<&str> =
-            unbreakable_runs("  well-known  words\tand 日本語テキスト, ok ").collect();
-        assert_eq!(
-            runs,
-            [
-                "well-known",
-                "words",
-                "and",
-                "日",
-                "本",
-                "語",
-                "テ",
-                "キ",
-                "ス",
-                "ト",
-                ",",
-                "ok"
-            ]
-        );
-        assert_eq!(
-            unbreakable_runs("한국어 문장").collect::<Vec<_>>(),
-            ["한국어", "문장"]
-        );
+    fn unbreakable_runs_follow_appkit_line_breaking() {
+        let cases: [(&str, &[&str]); 6] = [
+            // Spaces and tabs separate words; AppKit also breaks after a
+            // hyphen. Chinese and Japanese break between characters, but a
+            // comma stays with the character before it.
+            (
+                "  well-known  words\tand 日本語テキスト, ok ",
+                &[
+                    "well-", "known", "words", "and", "日", "本", "語", "テ", "キ", "ス", "ト,",
+                    "ok",
+                ],
+            ),
+            // Korean wraps at spaces.
+            ("한국어 문장", &["한국어", "문장"]),
+            // Thai has no spaces between words; the text system finds the
+            // word boundaries.
+            ("ภาษาไทยภาษาไทย", &["ภาษา", "ไทย", "ภาษา", "ไทย"]),
+            // Explicit zero-width break opportunities.
+            ("one\u{200b}two\u{200b}three", &["one", "two", "three"]),
+            // No line starts with an ideographic comma or full stop.
+            (
+                "日本語テキスト、です。",
+                &["日", "本", "語", "テ", "キ", "ス", "ト、", "で", "す。"],
+            ),
+            // A long word has no break opportunity at all.
+            (
+                "Supercalifragilisticexpialidocious",
+                &["Supercalifragilisticexpialidocious"],
+            ),
+        ];
+        for (text, expected) in cases {
+            assert_eq!(unbreakable_runs(text), expected, "{text:?}");
+        }
     }
 }

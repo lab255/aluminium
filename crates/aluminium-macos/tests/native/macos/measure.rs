@@ -13,6 +13,10 @@ pub const TESTS: &[(&str, fn())] = &[
         a_three_word_wrapping_label_at_width_one_is_its_longest_word,
     ),
     (
+        "measure::wrapping_breaks_where_appkit_breaks",
+        wrapping_breaks_where_appkit_breaks,
+    ),
+    (
         "measure::measured_sizes_match_label_cells",
         measured_sizes_match_label_cells,
     ),
@@ -140,4 +144,55 @@ fn measured_sizes_match_label_cells() {
         wrapped_comparisons >= 24,
         "only {wrapped_comparisons} wrapped cases compared"
     );
+}
+
+/// Wrapped measurements break where AppKit's text system breaks: Thai at
+/// its dictionary word boundaries, text at explicit zero-width spaces,
+/// Chinese and Japanese between characters (keeping punctuation with its
+/// neighbour), and a long word nowhere.
+///
+/// Each case is measured just wider than its widest word, where AppKit
+/// wraps it word by word without splitting any. The measurer must not
+/// widen beyond that width (its longest-word floor must not join words
+/// that AppKit can break apart), and the label cell must need exactly the
+/// measured height in the frame the core then gives it.
+fn wrapping_breaks_where_appkit_breaks() {
+    let measurer = MacTextMeasurer::new();
+    let style = TextStyle::default();
+    let cases: [(&str, &[&str]); 4] = [
+        ("ภาษาไทยภาษาไทย", &["ภาษา", "ไทย"]),
+        ("one\u{200b}two\u{200b}three", &["one", "two", "three"]),
+        ("日本語テキスト、です。", &["ト、", "す。"]),
+        ("Wrap these words", &["Wrap", "these", "words"]),
+    ];
+    for (text, words) in cases {
+        let widest = words
+            .iter()
+            .map(|word| measurer.measure(word, &style, None).width)
+            .fold(0.0f32, f32::max);
+        let width = widest + 1.0;
+        let measured = measurer.measure(text, &style, Some(width));
+        assert!(
+            measured.width <= width,
+            "{text:?} at width {width}: measured {measured:?}, wider than AppKit needs"
+        );
+        let field = label(text, &style);
+        field.setLineBreakMode(NSLineBreakMode::ByWordWrapping);
+        let cell = field.cell().expect("cell");
+        let frame_width = f64::from(width + LABEL_INSET);
+        let bounds = NSRect::new(NSPoint::new(0.0, 0.0), NSSize::new(frame_width, 1.0e6));
+        let needed = cell.cellSizeForBounds(bounds);
+        assert_eq!(
+            measured.height as f64, needed.height,
+            "{text:?} at width {width}: measured {measured:?}, the label cell needs {needed:?} \
+             in a {frame_width}pt frame"
+        );
+    }
+
+    // A word with no break opportunity is never split: at width 1 it is
+    // its own width, on one line.
+    let word = "Supercalifragilisticexpialidocious";
+    let natural = measurer.measure(word, &style, None);
+    let measured = measurer.measure(word, &style, Some(1.0));
+    assert_eq!(measured, natural, "{word:?} at width 1");
 }
