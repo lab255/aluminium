@@ -1,0 +1,55 @@
+window "Aluminium Gallery"
+  text "Aluminium gallery"
+  text "400 × 560 pt · Compact"
+  text "Resize the window: sections sit side by side when there is room and stack vertically below 600 pt."
+  scroll-area
+    text "Text"
+    text "Plain label"
+    text "Larger and bold"
+    text "Colored"
+    text "Labels can opt into word wrap with .wrap(): this paragraph re-flows to fit whatever width the layout gives it, and the row of sections below reflows around it. Native text, native wrapping — the core only computes the frame."
+    text "Centered within its box"
+    text "Controls"
+    button "Click me"
+    text "0 clicks"
+    checkbox "I have read the fine print"
+    button "Continue" disabled
+    text "Level: 35 %"
+    slider "Level" value=35
+    text "Input"
+    text-field "Name" value="" placeholder="Type your name…"
+    text "Hello, stranger."
+    text "Enter pressed 0 time(s)"
+    button "Clear" disabled
+    text "Text area"
+    text-area "Notes" value=""
+    text "0 chars · 1 line(s)"
+    text "Progress"
+    text "Progress: 40 %"
+    slider "Progress" value=0.4
+    progress "Progress bar" value=0.4
+    checkbox "Indeterminate"
+    text "Select"
+    pop-up-button "Fruit" selected="Apple"
+    text "Picked: Apple"
+    text "Form controls"
+    text "Advanced options"
+    switch "Advanced options"
+    separator
+    radio-group "Size" selected="Small"
+    text "Size: Small"
+    separator
+    text "Quantity: 1"
+    spin-button "Quantity" value=1
+    text "Image"
+    image "Gradient, Contain"
+    text "Contain"
+    image "Gradient, Cover"
+    text "Cover"
+    image "Gradient, Stretch"
+    text "Stretch"
+    group
+      text "Glass & appearance"
+      text "Effective appearance: Light"
+      text "1-second clock: 0"
+      secure-text-field "Password" value="" placeholder="Secure input"

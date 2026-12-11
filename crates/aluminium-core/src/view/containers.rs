@@ -56,29 +56,35 @@ impl Surface {
         }
     }
     pub fn background(mut self, v: Rgba) -> Self {
-        self.el.props.push(Prop::Background(v.into()));
+        self.el.push_static_prop(Prop::Background(v.into()));
         self
     }
-    pub fn background_dynamic(mut self, f: impl Fn() -> Rgba + 'static) -> Self {
-        self.el
-            .dyn_props
-            .push(Rc::new(move || Prop::Background(f().into())));
+    #[deprecated(note = "renamed to `dynamic_background`")]
+    pub fn background_dynamic(self, f: impl Fn() -> Rgba + 'static) -> Self {
+        self.dynamic_background(f)
+    }
+    /// A background colour re-evaluated reactively.
+    pub fn dynamic_background(mut self, f: impl Fn() -> Rgba + 'static) -> Self {
+        self.el.push_dyn_prop(
+            Prop::Background(Rgba::new(0, 0, 0, 0).into()),
+            Rc::new(move || Prop::Background(f().into())),
+        );
         self
     }
     pub fn border_color(mut self, v: Rgba) -> Self {
-        self.el.props.push(Prop::BorderColor(v.into()));
+        self.el.push_static_prop(Prop::BorderColor(v.into()));
         self
     }
     pub fn border_width(mut self, v: f32) -> Self {
-        self.el.props.push(Prop::BorderWidth(v));
+        self.el.push_static_prop(Prop::BorderWidth(v));
         self
     }
     pub fn corner_radius(mut self, v: f32) -> Self {
-        self.el.props.push(Prop::CornerRadius(v));
+        self.el.push_static_prop(Prop::CornerRadius(v));
         self
     }
     pub fn material(mut self, v: Option<Material>) -> Self {
-        self.el.props.push(Prop::Material(v));
+        self.el.push_static_prop(Prop::Material(v));
         self
     }
     pub fn on_click(mut self, f: impl Fn() + 'static) -> Self {

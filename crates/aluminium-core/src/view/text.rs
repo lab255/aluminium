@@ -3,7 +3,6 @@
 use super::{Element, ElementBuilder, ElementKind, View, ViewNode};
 use crate::protocol::{FontFamily, Prop, Rgba, TextAlign};
 use crate::style::{Align, Dim, Edges, Style};
-use std::rc::Rc;
 
 // ---------------------------------------------------------------------------
 // Leaf widgets
@@ -16,25 +15,25 @@ pub struct Text {
 impl Text {
     pub fn new(text: impl Into<String>) -> Self {
         let mut el = Element::new(ElementKind::Label);
-        el.props.push(Prop::Text(text.into()));
+        el.push_static_prop(Prop::Text(text.into()));
         Self { el }
     }
 
     /// Text that re-renders when the signals read inside `f` change.
     pub fn dynamic(f: impl Fn() -> String + 'static) -> Self {
         let mut el = Element::new(ElementKind::Label);
-        el.dyn_props.push(Rc::new(move || Prop::Text(f())));
+        el.push_dynamic(Prop::Text, f);
         Self { el }
     }
 
     pub fn font_size(mut self, size: f32) -> Self {
         self.el.style.font_size = Some(size);
-        self.el.props.push(Prop::FontSize(size));
+        self.el.push_static_prop(Prop::FontSize(size));
         self
     }
     pub fn bold(mut self) -> Self {
         self.el.style.bold = true;
-        self.el.props.push(Prop::Bold(true));
+        self.el.push_static_prop(Prop::Bold(true));
         self
     }
     /// Reserve the bold text footprint while leaving rendered weight reactive.
@@ -49,37 +48,37 @@ impl Text {
     }
     pub fn color(mut self, color: Rgba) -> Self {
         self.el.style.text_color = Some(color);
-        self.el.props.push(Prop::TextColor(Some(color.into())));
+        self.el
+            .push_static_prop(Prop::TextColor(Some(color.into())));
         self
     }
     pub fn dynamic_color(mut self, f: impl Fn() -> Rgba + 'static) -> Self {
         self.el
-            .dyn_props
-            .push(Rc::new(move || Prop::TextColor(Some(f().into()))));
+            .push_dynamic(Prop::TextColor, move || Some(f().into()));
         self
     }
     pub fn dynamic_font_size(mut self, f: impl Fn() -> f32 + 'static) -> Self {
-        self.el.dyn_props.push(Rc::new(move || Prop::FontSize(f())));
+        self.el.push_dynamic(Prop::FontSize, f);
         self
     }
     pub fn dynamic_bold(mut self, f: impl Fn() -> bool + 'static) -> Self {
-        self.el.dyn_props.push(Rc::new(move || Prop::Bold(f())));
+        self.el.push_dynamic(Prop::Bold, f);
         self
     }
     pub fn font_family(mut self, v: FontFamily) -> Self {
         self.el.style.font_family = v;
-        self.el.props.push(Prop::FontFamily(v));
+        self.el.push_static_prop(Prop::FontFamily(v));
         self
     }
     /// Allow wrapping onto multiple lines within the available width.
     pub fn wrap(mut self) -> Self {
         self.el.style.wrap = true;
-        self.el.props.push(Prop::Wrap(true));
+        self.el.push_static_prop(Prop::Wrap(true));
         self
     }
     pub fn align_text(mut self, align: TextAlign) -> Self {
         self.el.style.text_align = align;
-        self.el.props.push(Prop::Align(align));
+        self.el.push_static_prop(Prop::Align(align));
         self
     }
 }

@@ -303,8 +303,9 @@ impl From<SystemColor> for ColorValue {
     }
 }
 
-/// The size class of a control. Defined for WS-1 Phase B; nothing emits it
-/// yet.
+/// The size class of a control, carried by [`Prop::ControlSize`]. Native
+/// backends map it to the platform's control sizes (`NSControlSize` on
+/// AppKit, CSS classes on GTK); the themed tier picks metrics by it.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug, Default)]
 #[non_exhaustive]
 pub enum ControlSize {
@@ -312,6 +313,335 @@ pub enum ControlSize {
     #[default]
     Regular,
     Large,
+}
+
+/// The visual style of a push button. Native backends map it to the
+/// platform's own button styles; the themed tier maps it to a component
+/// variant.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug, Default)]
+#[non_exhaustive]
+pub enum ButtonStyle {
+    /// The platform's standard bordered push button.
+    #[default]
+    Bordered,
+    /// An accent-filled button for the primary action.
+    Prominent,
+    /// A borderless button that shows only its label.
+    Plain,
+    /// A borderless button styled as a hyperlink.
+    Link,
+}
+
+/// What a push button does in its window's keyboard model.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug, Default)]
+#[non_exhaustive]
+pub enum ButtonRole {
+    /// An ordinary button.
+    #[default]
+    Normal,
+    /// The window's default button: Return activates it (unless the focused
+    /// control consumes Return itself, as a text area does), and native
+    /// backends draw it with the platform's default-button emphasis.
+    Default,
+    /// The window's cancel button: Escape activates it.
+    Cancel,
+    /// A button whose action destroys data. Backends that have a
+    /// destructive style use it; it does not change keyboard behaviour.
+    Destructive,
+}
+
+/// Where a single-line label that does not fit its frame is cut, with an
+/// ellipsis.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug, Default)]
+#[non_exhaustive]
+pub enum Truncation {
+    /// Do not truncate: text that does not fit is clipped.
+    #[default]
+    None,
+    /// Keep the start of the text and end with an ellipsis.
+    End,
+    /// Keep the start and the end and put the ellipsis in the middle.
+    Middle,
+}
+
+/// The role a widget plays in the platform accessibility tree.
+///
+/// Every [`WidgetKind`] has an implicit role
+/// ([`WidgetKind::accessibility_role`]). [`Prop::AccessibilityRole`] sets the
+/// role of a `Surface` or `Image` explicitly, so a composite control built
+/// from surfaces (a themed button, say) is exposed as the control it is.
+/// Backends map each role to the closest platform role (`NSAccessibility`
+/// roles on AppKit, UI Automation control types on Win32, `GtkAccessibleRole`
+/// on GTK).
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+#[non_exhaustive]
+pub enum AccessibilityRole {
+    /// A container that groups its children and has no semantics of its own.
+    Group,
+    /// Static text.
+    Text,
+    /// A section heading.
+    Heading,
+    Button,
+    Link,
+    Checkbox,
+    Switch,
+    RadioGroup,
+    Slider,
+    ProgressIndicator,
+    /// A pop-up menu button: the closed face of a drop-down list.
+    PopUpButton,
+    TextField,
+    SecureTextField,
+    TextArea,
+    /// A numeric field with increment and decrement arrows.
+    SpinButton,
+    Image,
+    ScrollArea,
+    Separator,
+    List,
+    ListItem,
+}
+
+impl AccessibilityRole {
+    /// A stable lower-case name, used by text dumps of the accessibility
+    /// tree such as [`HeadlessUi::a11y_tree`](crate::headless::HeadlessUi::a11y_tree).
+    pub const fn name(self) -> &'static str {
+        match self {
+            AccessibilityRole::Group => "group",
+            AccessibilityRole::Text => "text",
+            AccessibilityRole::Heading => "heading",
+            AccessibilityRole::Button => "button",
+            AccessibilityRole::Link => "link",
+            AccessibilityRole::Checkbox => "checkbox",
+            AccessibilityRole::Switch => "switch",
+            AccessibilityRole::RadioGroup => "radio-group",
+            AccessibilityRole::Slider => "slider",
+            AccessibilityRole::ProgressIndicator => "progress",
+            AccessibilityRole::PopUpButton => "pop-up-button",
+            AccessibilityRole::TextField => "text-field",
+            AccessibilityRole::SecureTextField => "secure-text-field",
+            AccessibilityRole::TextArea => "text-area",
+            AccessibilityRole::SpinButton => "spin-button",
+            AccessibilityRole::Image => "image",
+            AccessibilityRole::ScrollArea => "scroll-area",
+            AccessibilityRole::Separator => "separator",
+            AccessibilityRole::List => "list",
+            AccessibilityRole::ListItem => "list-item",
+        }
+    }
+
+    /// Whether a widget with this role is one the user operates. Such a
+    /// widget needs an accessible name: visible text or an
+    /// [`Prop::AccessibilityLabel`].
+    pub const fn is_interactive(self) -> bool {
+        matches!(
+            self,
+            AccessibilityRole::Button
+                | AccessibilityRole::Link
+                | AccessibilityRole::Checkbox
+                | AccessibilityRole::Switch
+                | AccessibilityRole::RadioGroup
+                | AccessibilityRole::Slider
+                | AccessibilityRole::PopUpButton
+                | AccessibilityRole::TextField
+                | AccessibilityRole::SecureTextField
+                | AccessibilityRole::TextArea
+                | AccessibilityRole::SpinButton
+        )
+    }
+}
+
+impl WidgetKind {
+    /// The accessibility role a widget of this kind has when no
+    /// [`Prop::AccessibilityRole`] overrides it.
+    pub const fn accessibility_role(self) -> AccessibilityRole {
+        match self {
+            WidgetKind::Label => AccessibilityRole::Text,
+            WidgetKind::Button => AccessibilityRole::Button,
+            WidgetKind::TextInput => AccessibilityRole::TextField,
+            WidgetKind::Checkbox => AccessibilityRole::Checkbox,
+            WidgetKind::Slider => AccessibilityRole::Slider,
+            WidgetKind::Scroll => AccessibilityRole::ScrollArea,
+            WidgetKind::TextArea => AccessibilityRole::TextArea,
+            WidgetKind::Image => AccessibilityRole::Image,
+            WidgetKind::ProgressBar => AccessibilityRole::ProgressIndicator,
+            WidgetKind::Select => AccessibilityRole::PopUpButton,
+            WidgetKind::Switch => AccessibilityRole::Switch,
+            WidgetKind::RadioGroup => AccessibilityRole::RadioGroup,
+            WidgetKind::NumberInput => AccessibilityRole::SpinButton,
+            WidgetKind::Divider => AccessibilityRole::Separator,
+            WidgetKind::Surface => AccessibilityRole::Group,
+            WidgetKind::SecureInput => AccessibilityRole::SecureTextField,
+        }
+    }
+}
+
+/// A key, as reported by [`Event::KeyDown`] and named by a [`Shortcut`].
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+#[non_exhaustive]
+pub enum Key {
+    /// A key that produces a character. Letters are reported lower-case
+    /// whatever the Shift and Caps Lock state (Shift is in the
+    /// [`Modifiers`]); the space bar is [`Key::Space`], never
+    /// `Character(' ')`.
+    Character(char),
+    Enter,
+    Tab,
+    Space,
+    Escape,
+    Backspace,
+    /// Forward delete.
+    Delete,
+    ArrowLeft,
+    ArrowRight,
+    ArrowUp,
+    ArrowDown,
+    Home,
+    End,
+    PageUp,
+    PageDown,
+    /// A function key, `F(1)` to `F(24)`.
+    F(u8),
+}
+
+/// A set of keyboard modifiers.
+///
+/// Combine flags with `|`: `Modifiers::SHIFT | Modifiers::PRIMARY`.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug, Default)]
+pub struct Modifiers(u8);
+
+impl Modifiers {
+    /// No modifiers.
+    pub const NONE: Modifiers = Modifiers(0);
+    pub const SHIFT: Modifiers = Modifiers(1);
+    pub const CONTROL: Modifiers = Modifiers(1 << 1);
+    /// Option on macOS, Alt elsewhere.
+    pub const ALT: Modifiers = Modifiers(1 << 2);
+    /// Command on macOS, the Windows or Super key elsewhere.
+    pub const META: Modifiers = Modifiers(1 << 3);
+    /// The platform's primary shortcut modifier: [`Modifiers::META`]
+    /// (Command) on Apple platforms, [`Modifiers::CONTROL`] elsewhere.
+    /// Resolved at compile time, so events and shortcuts only ever carry the
+    /// four physical flags.
+    pub const PRIMARY: Modifiers = if cfg!(any(target_os = "macos", target_os = "ios")) {
+        Modifiers::META
+    } else {
+        Modifiers::CONTROL
+    };
+
+    /// Whether every flag in `other` is set in `self`.
+    pub const fn contains(self, other: Modifiers) -> bool {
+        self.0 & other.0 == other.0
+    }
+
+    pub const fn is_empty(self) -> bool {
+        self.0 == 0
+    }
+
+    /// The raw bits (shift 1, control 2, alt 4, meta 8).
+    pub const fn bits(self) -> u8 {
+        self.0
+    }
+
+    /// Modifiers from raw bits; unknown bits are dropped.
+    pub const fn from_bits(bits: u8) -> Modifiers {
+        Modifiers(bits & 0b1111)
+    }
+}
+
+impl std::ops::BitOr for Modifiers {
+    type Output = Modifiers;
+    fn bitor(self, rhs: Modifiers) -> Modifiers {
+        Modifiers(self.0 | rhs.0)
+    }
+}
+
+impl std::ops::BitOrAssign for Modifiers {
+    fn bitor_assign(&mut self, rhs: Modifiers) {
+        self.0 |= rhs.0;
+    }
+}
+
+/// A keyboard shortcut: a key plus the modifiers held with it. Build one
+/// with [`Shortcut::new`] or [`Shortcut::primary`]; the struct is
+/// `#[non_exhaustive]` (§3.4) so fields can be added without breaking
+/// backends or bindings, which therefore cannot use a struct literal:
+///
+/// ```compile_fail
+/// use aluminium_core::{Key, Modifiers, Shortcut};
+/// let _ = Shortcut { key: Key::Enter, modifiers: Modifiers::NONE };
+/// ```
+///
+/// ```
+/// use aluminium_core::{Key, Modifiers, Shortcut};
+/// let save = Shortcut::new(Key::Character('s'), Modifiers::PRIMARY);
+/// assert_eq!(save, Shortcut::primary('s'));
+/// assert_eq!((save.key, save.modifiers), (Key::Character('s'), Modifiers::PRIMARY));
+/// ```
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+#[non_exhaustive]
+pub struct Shortcut {
+    pub key: Key,
+    pub modifiers: Modifiers,
+}
+
+impl Shortcut {
+    pub const fn new(key: Key, modifiers: Modifiers) -> Self {
+        Self { key, modifiers }
+    }
+
+    /// The character key `c` with the platform's primary modifier
+    /// (Command-`c` on macOS, Control-`c` elsewhere).
+    pub const fn primary(c: char) -> Self {
+        Self::new(Key::Character(c), Modifiers::PRIMARY)
+    }
+}
+
+/// One user edit of a text input, text area or secure input, reported by
+/// [`Event::TextEdited`]. Build one with [`TextEdit::new`]; new fields
+/// (such as a sequence number) may be added without breaking backends.
+#[derive(Clone, PartialEq, Eq, Debug)]
+#[non_exhaustive]
+pub struct TextEdit {
+    pub id: WidgetId,
+    /// The widget's full native text after the edit, including any marked
+    /// (uncommitted) IME text.
+    pub text: String,
+    /// The input method has marked text: the user is still composing, and
+    /// `text` contains provisional characters.
+    pub composing: bool,
+    /// Set on the edit that ends a composition (`composing: false`) when the
+    /// backend received a `Text` for this widget while it had marked text
+    /// and discarded it. The core answers with the text it wants the input
+    /// to show, so a write the core sent before it learnt about the
+    /// composition is not lost.
+    pub discarded_text: bool,
+}
+
+impl TextEdit {
+    /// A committed edit (`composing: false`).
+    pub fn new(id: WidgetId, text: impl Into<String>) -> Self {
+        Self {
+            id,
+            text: text.into(),
+            composing: false,
+            discarded_text: false,
+        }
+    }
+
+    /// Set whether the input method is composing.
+    pub fn composing(mut self, composing: bool) -> Self {
+        self.composing = composing;
+        self
+    }
+
+    /// Set whether the backend discarded a `Text` it held during the
+    /// composition this edit ends (see [`TextEdit::discarded_text`]).
+    pub fn discarded_text(mut self, discarded: bool) -> Self {
+        self.discarded_text = discarded;
+        self
+    }
 }
 
 /// What a backend supports beyond the base protocol. A backend declares it
@@ -354,6 +684,41 @@ pub struct Capabilities {
     pub system_colors: bool,
     /// Runs `StartTimer` timers.
     pub timers: bool,
+    /// Places native siblings in document order: honours `Create`'s
+    /// `before` and `Mutation::Reorder`.
+    pub sibling_order: bool,
+    /// Hides widgets on `Prop::Hidden` (layout space is the core's job).
+    pub hidden: bool,
+    /// Exposes the accessibility props (`AccessibilityLabel`, `Help`,
+    /// `Role`, `Hidden` and `Identifier`) to the platform accessibility
+    /// tree.
+    pub accessibility: bool,
+    /// Honours `Mutation::Focus` and reports `Event::FocusChanged`.
+    pub focus: bool,
+    /// Makes surfaces with `Prop::Focusable` keyboard-focusable and reports
+    /// `Event::KeyDown` for them.
+    pub key_events: bool,
+    /// Activates buttons through `Prop::KeyEquivalent`.
+    pub key_equivalents: bool,
+    /// Honours `Prop::ButtonRole`: Return activates the default button,
+    /// Escape the cancel button.
+    pub button_roles: bool,
+    /// Renders `Prop::ButtonStyle`.
+    pub button_styles: bool,
+    /// Renders `Prop::ControlSize`.
+    pub control_sizes: bool,
+    /// Shows `Prop::Tooltip`.
+    pub tooltips: bool,
+    /// Renders `Prop::LineLimit` and `Prop::Truncation` on labels.
+    pub text_truncation: bool,
+    /// Makes labels with `Prop::Selectable` selectable and copyable.
+    pub selectable_text: bool,
+    /// Reports IME composition through `TextEdit::composing`, holds a
+    /// programmatic `Text` that arrives while marked text exists, and reports
+    /// discarding it through `TextEdit::discarded_text`.
+    pub ime_composition: bool,
+    /// Reports each window's backing scale with `Event::WindowScaleChanged`.
+    pub window_scale: bool,
 }
 
 /// A settable property of a native widget.
@@ -374,6 +739,17 @@ pub struct Capabilities {
 /// * `RadioGroup`: `Items`, `Selected`, `Enabled`, `FontSize`
 /// * `NumberInput`: `Value`, `Range`, `Step`, `Enabled`, `FontSize`
 /// * `Divider`: none
+/// * `Surface`: `Background`, `BorderColor`, `BorderWidth`, `CornerRadius`,
+///   `Material`, `Clickable`, `Hoverable`, `Focusable`, `AccessibilityRole`
+/// * `SecureInput`: as `TextInput`, plus `FontFamily`
+///
+/// Every kind also takes `Hidden`, `Tooltip`, `AccessibilityLabel`,
+/// `AccessibilityHelp`, `AccessibilityHidden` and `AccessibilityIdentifier`.
+/// `Image` takes `AccessibilityRole`; `Label` takes `LineLimit`,
+/// `Truncation` and `Selectable`; `Button` takes `ButtonRole`, `ButtonStyle`
+/// and `KeyEquivalent`; the controls (`Button`, `TextInput`, `SecureInput`,
+/// `Checkbox`, `Slider`, `Select`, `Switch`, `RadioGroup`, `NumberInput`)
+/// take `ControlSize`.
 ///
 /// Backends must ignore props that don't apply to a widget's kind.
 #[derive(Clone, PartialEq, Debug)]
@@ -392,7 +768,9 @@ pub enum Prop {
         max: f64,
     },
     Enabled(bool),
-    /// Font size in logical points.
+    /// Font size in logical units: the same units as frames, on every
+    /// platform (Win32 converts with `dpi / 96`, GTK sets an absolute pixel
+    /// size; see the contract's font-units rule).
     FontSize(f32),
     Bold(bool),
     /// `None` restores the platform default text color.
@@ -435,10 +813,54 @@ pub enum Prop {
     /// Backend-internal interaction capability. Emitted only when a Surface
     /// has a hover handler, so native tracking resources are created lazily.
     Hoverable(bool),
+    /// The accessible name, replacing the visible text for assistive
+    /// technology. An empty string removes it.
+    AccessibilityLabel(String),
+    /// A longer description of what the widget does (a VoiceOver hint, a
+    /// UI Automation help text). An empty string removes it.
+    AccessibilityHelp(String),
+    /// The accessibility role of a `Surface` or `Image`; other kinds keep
+    /// their implicit role ([`WidgetKind::accessibility_role`]).
+    AccessibilityRole(AccessibilityRole),
+    /// Remove the widget (and, for a `Surface` or `Scroll`, its descendants)
+    /// from the accessibility tree. It stays visible.
+    AccessibilityHidden(bool),
+    /// A stable identifier for UI tests (`accessibilityIdentifier`,
+    /// `AutomationId`, the GTK widget name). Never read aloud.
+    AccessibilityIdentifier(String),
+    /// Hide the widget, and everything parented to it, without destroying
+    /// it. The core gives hidden widgets no layout space and sends no
+    /// `SetFrame` while they are hidden; the backend keeps the native
+    /// widget and its state, and must not let it take focus.
+    Hidden(bool),
+    /// A `Surface` can take keyboard focus and receives `KeyDown` events.
+    Focusable(bool),
+    /// A key equivalent that activates the button (emitting `Clicked`) while
+    /// its window is key, unless the focused control consumes the key.
+    KeyEquivalent(Shortcut),
+    /// The button's role in its window's keyboard model.
+    ButtonRole(ButtonRole),
+    /// The button's visual style.
+    ButtonStyle(ButtonStyle),
+    /// The control's size class.
+    ControlSize(ControlSize),
+    /// Help text shown when the pointer rests on the widget. An empty string
+    /// removes the tooltip.
+    Tooltip(String),
+    /// The most lines a label shows; `0` means no limit. The core measures
+    /// at most this many lines; a backend draws at most this many and
+    /// truncates the last according to `Truncation`.
+    LineLimit(u32),
+    /// Where a label that does not fit its frame is cut. A truncating label
+    /// can shrink below its text width, so the core measures its minimum
+    /// width as zero.
+    Truncation(Truncation),
+    /// The user can select and copy a label's text.
+    Selectable(bool),
 }
 
 /// Where a native widget is attached and what its frames are relative to.
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 #[non_exhaustive]
 pub enum NativeParent {
     /// Direct child of the window's content area. Frames are relative to the
@@ -511,13 +933,19 @@ pub enum Mutation {
         title: String,
     },
     /// Create a native widget. Always followed in the same batch by a
-    /// `SetFrame` for the same id. Children are created after their scroll
-    /// parents; siblings are created in document order.
+    /// `SetFrame` for the same id. Children are created after their native
+    /// parents.
+    ///
+    /// The new widget goes immediately before the existing sibling `before`
+    /// in its parent, or last when `before` is `None`, so native sibling
+    /// order always equals document order.
     Create {
         id: WidgetId,
         kind: WidgetKind,
         parent: NativeParent,
         props: Vec<Prop>,
+        /// An existing widget with the same native parent.
+        before: Option<WidgetId>,
     },
     SetProp {
         id: WidgetId,
@@ -562,6 +990,21 @@ pub enum Mutation {
         kind: FileDialogKind,
         options: FileDialogOptions,
     },
+    /// Move an existing widget within its native parent so that it sits
+    /// immediately before the sibling `before`, or last when `before` is
+    /// `None`. The widget keeps its identity and state; frames are
+    /// unaffected.
+    Reorder {
+        id: WidgetId,
+        before: Option<WidgetId>,
+    },
+    /// Give the widget keyboard focus, after the current batch is fully
+    /// applied. A request for a hidden, disabled or unfocusable widget is
+    /// ignored. The backend reports the resulting change with
+    /// `FocusChanged`.
+    Focus {
+        id: WidgetId,
+    },
 }
 
 /// A notification from the backend to the core.
@@ -587,7 +1030,9 @@ pub enum Event {
     Clicked {
         id: WidgetId,
     },
-    /// Every user edit to a text input, after the fact.
+    /// Every user edit to a text input, after the fact. Equivalent to
+    /// [`Event::TextEdited`] with `composing: false`; backends that report
+    /// IME composition send `TextEdited` instead.
     TextChanged {
         id: WidgetId,
         text: String,
@@ -630,12 +1075,37 @@ pub enum Event {
         id: u64,
         path: Option<PathBuf>,
     },
+    /// Every user edit to a text input, with its IME composition state. See
+    /// "Text input and IME composition" in `docs/BACKEND_CONTRACT.md` for who
+    /// owns a `Text` held during composition.
+    TextEdited(TextEdit),
+    /// A widget gained (`focused: true`) or lost keyboard focus. Sent for
+    /// user focus changes and for those caused by `Mutation::Focus`.
+    FocusChanged {
+        id: WidgetId,
+        focused: bool,
+    },
+    /// A key was pressed while a focusable `Surface` had focus. Text
+    /// controls handle their own keys and do not report them.
+    KeyDown {
+        id: WidgetId,
+        key: Key,
+        modifiers: Modifiers,
+    },
+    /// The window's backing scale factor (device pixels per logical point)
+    /// is now `scale`. Sent after the window is created when the scale is not
+    /// 1.0, and whenever it changes (moving to another display, changing the
+    /// display's resolution). The core snaps frame edges to this grid.
+    WindowScaleChanged {
+        window: WindowId,
+        scale: f32,
+    },
 }
 
 /// Font parameters that affect text measurement.
 #[derive(Clone, PartialEq, Debug)]
 pub struct TextStyle {
-    /// Size in logical points.
+    /// Size in logical units, the same units as geometry.
     pub size: f32,
     pub bold: bool,
     pub family: FontFamily,
