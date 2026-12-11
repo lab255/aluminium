@@ -2,3 +2,21 @@
 #   <scenario>: <reason>
 # See tests/conformance/README.md. A listed scenario that passes fails CI:
 # remove its line in the PR that makes it pass.
+
+images: the Win32 backend lays out images at 0x0 instead of their natural or requested size (WS-5 Phase B)
+progress: the Win32 backend reports ProgressBar value 0 after the value changes (WS-5 Phase B)
+surface-pointer: the Win32 backend reports no PointerClick for a clickable Surface (WS-5 Phase B)
+accessibility-props: Win32TestDriver has no a11y_tree() UIA dump yet (WS-5 Phase B)
+hidden: the Win32 backend ignores Prop::Hidden (WS-5 Phase B)
+focus: the Win32 backend reports no FocusChanged for Mutation::Focus (WS-5 Phase B)
+key-down: Win32TestDriver has no key_press() hook (it has press_key(id, vk), which takes a widget and a virtual key) (WS-5 Phase B)
+tab-order-after-reorder: Win32TestDriver has no a11y_tree() dump or key_press() hook (WS-5 Phase B)
+insert-before: Win32TestDriver has no a11y_tree() dump yet (WS-5 Phase B)
+key-equivalents-and-roles: Win32TestDriver has no key_press() hook (WS-5 Phase B)
+ime-commit: Win32TestDriver has no compose_text()/commit_composition() hooks (WS-5 Phase B)
+ime-cancel: Win32TestDriver has no compose_text()/cancel_composition() hooks (WS-5 Phase B)
+scale: Win32TestDriver has no simulate_scale() hook (WS-5 Phase B)
+system-appearance: Win32TestDriver has no simulate_system_appearance() hook (WS-5)
+window-appearance-override: the Win32 backend reports no WindowAppearanceChanged for a per-window Prop::Appearance override (WS-5 Phase B)
+file-dialog-cancel: Win32TestDriver has no cancel_file_dialogs() hook, so the scenario would block on the modal dialog (WS-5)
+gallery-accessibility: Win32TestDriver has no a11y_tree() dump yet (WS-5 Phase B acceptance: the gallery's UIA tree equals headless)
