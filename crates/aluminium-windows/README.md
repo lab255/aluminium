@@ -16,6 +16,11 @@ Windows ships as resource 124 of `shell32.dll`, or, failing that, from a
 small manifest file it writes to `%TEMP%`), activates it on the UI thread,
 and loads comctl32 through it. Every control the backend creates then uses
 visual styles, and `Win32TestDriver::comctl32_version` reports `(6, x)`.
+The activation is per thread and shared: several backend sessions on one
+thread (test drivers, say) use the same activation, which is undone when
+the last of them ends, in whatever order they end. A host that activates
+contexts of its own on that thread must deactivate them before the
+backend's last session ends.
 
 ### Optional: embed a manifest in your app
 

@@ -133,9 +133,9 @@ fn capabilities() -> Capabilities {
 /// drives it to completion; the test driver pumps it in slices.
 struct Session {
     pub(super) shared: Rc<Shared>,
-    /// Dropped after `shared` (fields drop in declaration order) and after
-    /// `Drop::drop` has destroyed every window, so no control outlives the
-    /// activation context it was created under.
+    /// This session's use of the thread's comctl32 v6 activation. Dropped
+    /// after `Drop::drop` has destroyed every window, so no control
+    /// outlives the activation it was created under.
     styles: VisualStyles,
 }
 

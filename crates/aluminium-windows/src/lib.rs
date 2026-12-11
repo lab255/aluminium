@@ -10,8 +10,9 @@
 //!   `BeginDeferWindowPos`.
 //! * Controls use **comctl32 version 6** (visual styles). The backend
 //!   creates and activates its own activation context for the comctl32 v6
-//!   assembly, so applications need no manifest. An application may still
-//!   embed one (see the crate README); the backend then uses that.
+//!   assembly (once per thread, shared by every session on it), so
+//!   applications need no manifest. An application may still embed one
+//!   (see the crate README); the backend then uses that.
 //! * Keyboard navigation follows dialog conventions: the message loop runs
 //!   `IsDialogMessageW`, containers are `WS_EX_CONTROLPARENT`, and a
 //!   window restores its focused control when it is reactivated.
@@ -24,6 +25,11 @@
 //!   96 DPI.
 //! * Text is measured with `DrawTextW(DT_CALCRECT)` at the DPI of the most
 //!   recently created or rescaled window and converted back to points.
+//! * The backend posts `WM_QUIT` only from its own message loop
+//!   ([`Backend::run`]) and removes it if no loop retrieved it; it never
+//!   removes any other message from the thread's queue. Dropping a
+//!   `Win32TestDriver` closes its windows through the core, so app cleanups
+//!   run and native resources are freed.
 //! * A panic in an event handler (or anywhere in a window procedure) is
 //!   caught at the procedure boundary; the loop stops and [`Backend::run`]
 //!   returns an error.
