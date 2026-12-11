@@ -1,0 +1,25 @@
+{
+  "name": "aluminium",
+  "version": "0.1.0",
+  "private": true,
+  "description": "TypeScript API for Aluminium apps: types for the module `alu run` embeds, and the JS reactive runtime",
+  "license": "MIT",
+  "type": "module",
+  "types": "./index.d.ts",
+  "files": [
+    "index.js",
+    "index.d.ts",
+    "globals.d.ts",
+    "reactive.js",
+    "reactive.d.ts"
+  ],
+  "scripts": {
+    "typecheck": "tsc -p ../../examples/tsconfig.json && tsc -p test/tsconfig.json",
+    "test": "node test/reactive.test.mjs",
+    "test:node": "node test/reactive.test.mjs",
+    "test:bun": "bun test/reactive.test.mjs"
+  },
+  "devDependencies": {
+    "typescript": "7.0.2"
+  }
+}
