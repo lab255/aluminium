@@ -1,4 +1,4 @@
-//! The widget runtime: instantiates [`View`] trees into live widgets, wires
+//! The widget runtime: instantiates [`View`](crate::view::View) trees into live widgets, wires
 //! reactivity to protocol mutations, runs layout, and dispatches events.
 //!
 //! Backends drive a [`UiCore`]:
