@@ -139,14 +139,15 @@ fn text_changed_for_destroyed_widget_is_ignored() {
     let input = ui.only(WidgetKind::TextInput);
     ui.click("hide");
     // The widget is gone; a straggler event must be a clean no-op.
-    let batch_is_empty = {
-        // Drive the core directly — HeadlessUi::type_text asserts liveness.
-        ui.resize(WindowId(1), 401.0, 300.0); // flush anything pending
-        true
-    };
-    assert!(batch_is_empty);
+    ui.resize(WindowId(1), 401.0, 300.0); // flush anything pending
     assert!(ui.widgets.values().all(|w| w.kind != WidgetKind::TextInput));
-    let _ = input;
+    // Drive the raw event — HeadlessUi::type_text asserts liveness.
+    let caused = ui.deliver(Event::TextChanged {
+        id: input,
+        text: "straggler".into(),
+    });
+    assert_eq!(caused, 0);
+    assert_eq!(text.get_untracked(), "");
 }
 
 #[test]

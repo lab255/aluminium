@@ -1,5 +1,6 @@
 //! Prop application with the unchanged-value cutoff and echo suppression.
 
+use super::interaction::update_text_policy;
 use super::CoreInner;
 use crate::protocol::{Mutation, Prop, WidgetId};
 use crate::view::ElementKind;
@@ -36,6 +37,14 @@ pub(super) fn set_prop(rc: &Rc<RefCell<CoreInner>>, id: WidgetId, prop: Prop) {
     // widget already has (it would reset the caret).
     if editable_text {
         if let Prop::Text(t) = &prop {
+            inner.wanted_text.insert(id, t.clone());
+            // IME: while the user composes, hold programmatic text back;
+            // the edit that ends the composition re-sends the wanted text
+            // if the input does not show it (events.rs).
+            if let Some(composition) = inner.composition.get_mut(&id) {
+                composition.held = true;
+                return;
+            }
             if inner.native_text.get(&id) == Some(t) {
                 return;
             }
@@ -83,6 +92,16 @@ pub(super) fn set_prop(rc: &Rc<RefCell<CoreInner>>, id: WidgetId, prop: Prop) {
                 .expect("taffy mark_dirty");
             inner.layout_dirty = true;
         }
+    }
+
+    // Line limits and truncation change a label's measured size.
+    if update_text_policy(&mut inner, key, &prop) {
+        let taffy_node = inner.nodes[key].taffy;
+        inner
+            .taffy
+            .mark_dirty(taffy_node)
+            .expect("taffy mark_dirty");
+        inner.layout_dirty = true;
     }
 
     // Merge into a pending Create for the same widget if one is in flight

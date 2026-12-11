@@ -3,7 +3,6 @@
 use super::{Element, ElementBuilder, ElementKind, View, ViewNode};
 use crate::protocol::{ImageFit, Prop, Rgba};
 use crate::style::{Align, Dim, Edges, Style};
-use std::rc::Rc;
 
 /// Image loaded from a file path or requested from the platform's symbol
 /// library. Images have no intrinsic size in layout — give them an explicit
@@ -15,14 +14,14 @@ pub struct Image {
 impl Image {
     pub fn new(source: impl Into<String>) -> Self {
         let mut el = Element::new(ElementKind::Image);
-        el.props.push(Prop::Source(source.into()));
+        el.push_static_prop(Prop::Source(source.into()));
         Self { el }
     }
 
     /// An image whose source path re-renders reactively.
     pub fn dynamic(f: impl Fn() -> String + 'static) -> Self {
         let mut el = Element::new(ElementKind::Image);
-        el.dyn_props.push(Rc::new(move || Prop::Source(f())));
+        el.push_dynamic(Prop::Source, f);
         Self { el }
     }
 
@@ -30,19 +29,19 @@ impl Image {
     /// empty image while preserving its layout frame.
     pub fn symbol(name: impl Into<String>) -> Self {
         let mut el = Element::new(ElementKind::Image);
-        el.props.push(Prop::Symbol(name.into()));
+        el.push_static_prop(Prop::Symbol(name.into()));
         Self { el }
     }
 
     /// Tint an SF Symbol. Path-backed images ignore this property.
     pub fn tint(mut self, color: Rgba) -> Self {
-        self.el.props.push(Prop::ImageTint(color.into()));
+        self.el.push_static_prop(Prop::ImageTint(color.into()));
         self
     }
 
     /// How the image scales into its frame (default: `Contain`).
     pub fn fit(mut self, fit: ImageFit) -> Self {
-        self.el.props.push(Prop::Fit(fit));
+        self.el.push_static_prop(Prop::Fit(fit));
         self
     }
 }
@@ -59,27 +58,25 @@ impl ProgressBar {
     #[allow(clippy::new_without_default)]
     pub fn new() -> Self {
         let mut el = Element::new(ElementKind::ProgressBar);
-        el.props.push(Prop::Range { min: 0.0, max: 1.0 });
+        el.push_static_prop(Prop::Range { min: 0.0, max: 1.0 });
         Self { el }
     }
 
     /// Change the value range (static; the default is 0..=1).
     pub fn range(mut self, min: f64, max: f64) -> Self {
         self.el.props.retain(|p| !matches!(p, Prop::Range { .. }));
-        self.el.props.push(Prop::Range { min, max });
+        self.el.push_static_prop(Prop::Range { min, max });
         self
     }
     /// Reactive progress value, in the bar's range.
     pub fn value(mut self, f: impl Fn() -> f64 + 'static) -> Self {
-        self.el.dyn_props.push(Rc::new(move || Prop::Value(f())));
+        self.el.push_dynamic(Prop::Value, f);
         self
     }
     /// Reactively switch the platform's indeterminate animation on or off.
     /// While indeterminate, the value is ignored.
     pub fn indeterminate(mut self, f: impl Fn() -> bool + 'static) -> Self {
-        self.el
-            .dyn_props
-            .push(Rc::new(move || Prop::Indeterminate(f())));
+        self.el.push_dynamic(Prop::Indeterminate, f);
         self
     }
 }
