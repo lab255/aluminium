@@ -30,6 +30,7 @@ use crate::tree::{frame, NodeInfo, Tree};
 use aluminium_core::inspect::{NativeAction, WidgetSnapshot};
 use aluminium_core::{App, Appearance, Key, Modifiers, Rect, WidgetId, WidgetKind, WindowId};
 use std::fmt;
+use std::path::PathBuf;
 use std::rc::Rc;
 
 /// Finds one widget in a target's tree.
@@ -149,7 +150,8 @@ impl Expect {
     /// Check against `id` in `tree`, whose state must be present.
     fn check_in(&self, tree: &Tree, id: WidgetId) -> Result<(), String> {
         let state = tree.node(id).and_then(|n| n.state.clone());
-        let state = state.ok_or_else(|| format!("{id} has no native widget"))?;
+        let state =
+            state.ok_or_else(|| format!("expected {self:?}, but {id} has no native widget"))?;
         if let Expect::Hidden(want) = self {
             let hidden = tree.effectively_hidden(id);
             return if hidden == *want {
@@ -224,8 +226,21 @@ pub enum Step {
     Scale { window: WindowId, scale: f32 },
     /// Change the system light/dark appearance.
     SystemAppearance(Appearance),
-    /// Dismiss every open file panel, as the user pressing Cancel would.
-    CancelFileDialogs,
+    /// Arm the response to the next file panel: `None` cancels it,
+    /// `Some(paths)` chooses those paths. Each step arms one response, used
+    /// in order by the panels that open later. Arm before the action that
+    /// opens the panel: some platforms run the panel modally inside that
+    /// action, so no later step could answer it.
+    RespondToNextFileDialog(Option<Vec<PathBuf>>),
+    /// Read a property back that the tree does not carry, and require
+    /// `value` (`None`: the property does not apply to the widget). A
+    /// native target also requires the platform's value to equal the
+    /// reference's.
+    ExpectField {
+        target: Locator,
+        field: Field,
+        value: Option<String>,
+    },
     /// Capture the accessibility tree under `name` (see [`crate::a11y`]).
     /// A native target compares the platform tree with the headless one and
     /// fails on any difference.
@@ -253,7 +268,15 @@ impl fmt::Display for Step {
             Step::CancelComposition { target } => write!(f, "cancel composition in {target}"),
             Step::Scale { window, scale } => write!(f, "scale window {} to {scale}", window.0),
             Step::SystemAppearance(appearance) => write!(f, "system appearance {appearance:?}"),
-            Step::CancelFileDialogs => write!(f, "cancel file dialogs"),
+            Step::RespondToNextFileDialog(None) => write!(f, "cancel the next file dialog"),
+            Step::RespondToNextFileDialog(Some(paths)) => {
+                write!(f, "choose {paths:?} in the next file dialog")
+            }
+            Step::ExpectField {
+                target,
+                field,
+                value,
+            } => write!(f, "expect {target} {field} {value:?}"),
             Step::A11y { name } => write!(f, "accessibility tree {name:?}"),
         }
     }
@@ -434,8 +457,29 @@ impl Scenario {
         self.step(Step::SystemAppearance(appearance))
     }
 
-    pub fn cancel_file_dialogs(self) -> Self {
-        self.step(Step::CancelFileDialogs)
+    /// Cancel the next file panel (see [`Step::RespondToNextFileDialog`]).
+    pub fn cancel_next_file_dialog(self) -> Self {
+        self.step(Step::RespondToNextFileDialog(None))
+    }
+
+    /// Choose `paths` in the next file panel.
+    pub fn choose_in_next_file_dialog(self, paths: Vec<PathBuf>) -> Self {
+        self.step(Step::RespondToNextFileDialog(Some(paths)))
+    }
+
+    /// Require `field` of `target` to read back as `value` (see
+    /// [`Step::ExpectField`]).
+    pub fn expect_field(
+        self,
+        target: impl Into<Locator>,
+        field: Field,
+        value: Option<&str>,
+    ) -> Self {
+        self.step(Step::ExpectField {
+            target: target.into(),
+            field,
+            value: value.map(str::to_string),
+        })
     }
 
     /// Capture (headless) or compare (native) the accessibility tree.
@@ -472,7 +516,7 @@ pub enum Input {
         scale: f32,
     },
     SystemAppearance(Appearance),
-    CancelFileDialogs,
+    RespondToNextFileDialog(Option<Vec<PathBuf>>),
 }
 
 impl Input {
@@ -484,8 +528,61 @@ impl Input {
             Input::CancelComposition { .. } => "IME composition",
             Input::Scale { .. } => "backing scale changes",
             Input::SystemAppearance(_) => "system appearance changes",
-            Input::CancelFileDialogs => "dismissing file panels",
+            Input::RespondToNextFileDialog(_) => "answering file panels",
         }
+    }
+}
+
+/// A widget property read back by [`Step::ExpectField`], beyond what
+/// the tree's [`WidgetSnapshot`] carries. The name is also the driver
+/// hook that reads it (see [`crate::native::hooks`]) and the
+/// `missing-readback` name in an expected-failure entry.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+#[non_exhaustive]
+pub enum Field {
+    /// Any kind: the tooltip text.
+    Tooltip,
+    /// `Label`: whether its text can be selected and copied.
+    Selectable,
+    /// `Label`: the line limit, 0 for none.
+    LineLimit,
+    /// `Label`: `None`, `End` or `Middle`.
+    Truncation,
+    /// The controls: `Small`, `Regular` or `Large`.
+    ControlSize,
+    /// `Button`: `Bordered`, `Prominent`, `Plain` or `Link`.
+    ButtonStyle,
+    /// `ProgressBar`: whether it shows the indeterminate animation.
+    Indeterminate,
+}
+
+impl Field {
+    pub const ALL: [Field; 7] = [
+        Field::Tooltip,
+        Field::Selectable,
+        Field::LineLimit,
+        Field::Truncation,
+        Field::ControlSize,
+        Field::ButtonStyle,
+        Field::Indeterminate,
+    ];
+
+    pub fn name(self) -> &'static str {
+        match self {
+            Field::Tooltip => "tooltip",
+            Field::Selectable => "selectable",
+            Field::LineLimit => "line_limit",
+            Field::Truncation => "truncation",
+            Field::ControlSize => "control_size",
+            Field::ButtonStyle => "button_style",
+            Field::Indeterminate => "indeterminate",
+        }
+    }
+}
+
+impl fmt::Display for Field {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(self.name())
     }
 }
 
@@ -534,6 +631,13 @@ pub trait ScenarioTarget {
         Err("this target cannot dump its accessibility tree".to_string())
     }
 
+    /// Read `field` of `id` back: `Ok(None)` when it does not apply to the
+    /// widget's kind. The default refuses.
+    fn read_field(&self, id: WidgetId, field: Field) -> Result<Option<String>, String> {
+        let _ = id;
+        Err(format!("this target cannot read {field} back"))
+    }
+
     /// Called once before the first step, with all of them. A target that
     /// cannot run some step safely refuses here, failing the scenario
     /// before it starts. The default accepts.
@@ -567,16 +671,152 @@ pub struct ScenarioError {
     /// The failing step, as text.
     pub description: String,
     pub message: String,
+    /// What made it fail, as an expected-failure entry names it.
+    pub kind: FailureKind,
     /// The rendered tree when the step failed.
     pub tree: String,
+}
+
+/// What made a step fail, in the terms of an expected-failure entry
+/// (`tests/conformance/expected-fail/<platform>.txt`; see
+/// [`crate::conformance`]). The text form, [`FailureKind::parse`]'s input,
+/// is the [`Display`](fmt::Display) output: `missing-hook a11y_tree`,
+/// `missing-readback tooltip`, `mismatch frame,text`, `expectation`,
+/// `a11y-mismatch`, `refused` or `other`.
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub enum FailureKind {
+    /// The driver lacks this hook (see [`crate::native::hooks`]).
+    MissingHook(String),
+    /// The driver cannot read this [`Field`] back.
+    MissingReadback(String),
+    /// After the step, the platform disagrees with the reference about
+    /// these fields (sorted, without duplicates): the snapshot fields
+    /// (`frame`, `text`, `hidden`, ...), a [`Field`], `title` and `size` of
+    /// a window, `widget` (missing natively), `retired` (destroyed by the
+    /// app, still present natively) or `open` (a window's open state).
+    Mismatch(Vec<String>),
+    /// An expectation step does not hold.
+    Expectation,
+    /// The platform accessibility tree differs from the reference.
+    A11yMismatch,
+    /// The driver has the hook but refused to act.
+    Refused,
+    /// Anything else: a locator that matches nothing, a step the reference
+    /// itself refuses, a malformed accessibility dump. Never listable.
+    Other,
+}
+
+impl FailureKind {
+    /// Whether an expected-failure entry may name this kind. `other` may
+    /// not: it says nothing specific enough to stay true.
+    pub fn listable(&self) -> bool {
+        !matches!(self, FailureKind::Other)
+    }
+
+    /// Parse the [`Display`](fmt::Display) form.
+    pub fn parse(text: &str) -> Result<Self, String> {
+        let mut words = text.split_whitespace();
+        let head = words.next().unwrap_or_default();
+        let arg = words.next();
+        if words.next().is_some() {
+            return Err(format!("{text:?}: too many words in the failure kind"));
+        }
+        let need = |arg: Option<&str>| {
+            arg.map(str::to_string)
+                .ok_or_else(|| format!("{text:?}: `{head}` needs a name"))
+        };
+        let none = |kind: FailureKind| match arg {
+            None => Ok(kind),
+            Some(_) => Err(format!("{text:?}: `{head}` takes no name")),
+        };
+        match head {
+            "missing-hook" => Ok(FailureKind::MissingHook(need(arg)?)),
+            "missing-readback" => Ok(FailureKind::MissingReadback(need(arg)?)),
+            "mismatch" => {
+                let fields: Vec<String> = need(arg)?.split(',').map(str::to_string).collect();
+                let mut sorted = fields.clone();
+                sorted.sort();
+                sorted.dedup();
+                if sorted != fields || fields.iter().any(String::is_empty) {
+                    return Err(format!(
+                        "{text:?}: list the mismatched fields sorted, once each, \
+                         separated by commas"
+                    ));
+                }
+                Ok(FailureKind::Mismatch(fields))
+            }
+            "expectation" => none(FailureKind::Expectation),
+            "a11y-mismatch" => none(FailureKind::A11yMismatch),
+            "refused" => none(FailureKind::Refused),
+            "other" => none(FailureKind::Other),
+            _ => Err(format!(
+                "{text:?}: unknown failure kind (expected missing-hook, missing-readback, \
+                 mismatch, expectation, a11y-mismatch or refused)"
+            )),
+        }
+    }
+
+    /// Classify a step's error message. The messages come from this crate
+    /// (the hook fallbacks, [`DriverTarget`](crate::DriverTarget) and the
+    /// expectations), and the tests pin each shape.
+    pub fn of_message(message: &str) -> FailureKind {
+        if let Some(name) = crate::native::hooks::missing_hook_name(message) {
+            return FailureKind::MissingHook(name.to_string());
+        }
+        if let Some(field) = crate::native::hooks::missing_readback_field(message) {
+            return FailureKind::MissingReadback(field.to_string());
+        }
+        if message.starts_with(crate::driver::REFUSED) {
+            return FailureKind::Refused;
+        }
+        if message.starts_with(crate::driver::A11Y_DIFFERS) {
+            return FailureKind::A11yMismatch;
+        }
+        if message.starts_with("expected ") {
+            return FailureKind::Expectation;
+        }
+        FailureKind::of_problems(&message.lines().collect::<Vec<_>>())
+    }
+
+    /// Classify comparison problems: `mismatch` with every field they
+    /// name, or `other` if any is not a comparison problem.
+    pub fn of_problems(problems: &[&str]) -> FailureKind {
+        let mut fields = Vec::new();
+        for problem in problems {
+            match crate::driver::problem_field(problem) {
+                Some(field) => fields.push(field.to_string()),
+                None => return FailureKind::Other,
+            }
+        }
+        if fields.is_empty() {
+            return FailureKind::Other;
+        }
+        fields.sort();
+        fields.dedup();
+        FailureKind::Mismatch(fields)
+    }
+}
+
+impl fmt::Display for FailureKind {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            FailureKind::MissingHook(name) => write!(f, "missing-hook {name}"),
+            FailureKind::MissingReadback(field) => write!(f, "missing-readback {field}"),
+            FailureKind::Mismatch(fields) => write!(f, "mismatch {}", fields.join(",")),
+            FailureKind::Expectation => f.write_str("expectation"),
+            FailureKind::A11yMismatch => f.write_str("a11y-mismatch"),
+            FailureKind::Refused => f.write_str("refused"),
+            FailureKind::Other => f.write_str("other"),
+        }
+    }
 }
 
 impl fmt::Display for ScenarioError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         write!(
             f,
-            "scenario {:?}, step {} ({}): {}\ntree:\n{}",
-            self.scenario, self.step, self.description, self.message, self.tree
+            "scenario {:?}, step {} ({}): [{}] {}\ntree:\n{}",
+            self.scenario, self.step, self.description, self.kind, self.message, self.tree
         )
     }
 }
@@ -586,6 +826,9 @@ impl std::error::Error for ScenarioError {}
 /// Run `scenario` against `target`, stopping at the first failing step.
 ///
 /// The target must have been built from `scenario.app()`.
+// A failed run is rare and the error is moved once; boxing it would only
+// make every caller unwrap a box.
+#[allow(clippy::result_large_err)]
 pub fn run(scenario: &Scenario, target: &mut dyn ScenarioTarget) -> Result<Report, ScenarioError> {
     let mut report = Report::default();
     target
@@ -595,18 +838,21 @@ pub fn run(scenario: &Scenario, target: &mut dyn ScenarioTarget) -> Result<Repor
             step: 0,
             description: "preflight".to_string(),
             message,
+            kind: FailureKind::Other,
             tree: target.tree().render(),
         })?;
     for (index, step) in scenario.steps.iter().enumerate() {
         let description = step.to_string();
         target.begin_step(index, &description);
-        let fail = |target: &dyn ScenarioTarget, message: String| ScenarioError {
-            scenario: scenario.name.clone(),
-            step: index,
-            description: description.clone(),
-            message,
-            tree: target.tree().render(),
-        };
+        let fail =
+            |target: &dyn ScenarioTarget, message: String, kind: FailureKind| ScenarioError {
+                scenario: scenario.name.clone(),
+                step: index,
+                description: description.clone(),
+                message,
+                kind,
+                tree: target.tree().render(),
+            };
         let outcome = match step {
             Step::Act {
                 target: locator,
@@ -665,12 +911,30 @@ pub fn run(scenario: &Scenario, target: &mut dyn ScenarioTarget) -> Result<Repor
             Step::SystemAppearance(appearance) => {
                 target.input(&Input::SystemAppearance(*appearance))
             }
-            Step::CancelFileDialogs => target.input(&Input::CancelFileDialogs),
+            Step::RespondToNextFileDialog(response) => {
+                target.input(&Input::RespondToNextFileDialog(response.clone()))
+            }
+            Step::ExpectField {
+                target: locator,
+                field,
+                value,
+            } => locator
+                .resolve(&target.tree())
+                .and_then(|id| target.read_field(id, *field))
+                .and_then(|have| {
+                    if have == *value {
+                        Ok(())
+                    } else {
+                        Err(format!("expected {field} {value:?}, found {have:?}"))
+                    }
+                }),
             Step::A11y { name } => target.a11y().map(|dump| {
                 report.a11y.push((name.clone(), dump));
             }),
             Step::ExpectAbsent { target: locator } => match locator.resolve(&target.tree()) {
-                Ok(id) => Err(format!("{id} matches {locator}")),
+                Ok(id) => Err(format!(
+                    "expected nothing to match {locator}, but {id} matches it"
+                )),
                 Err(_) => Ok(()),
             },
             Step::Snapshot { name } => {
@@ -688,10 +952,15 @@ pub fn run(scenario: &Scenario, target: &mut dyn ScenarioTarget) -> Result<Repor
                 }
             }
         };
-        outcome.map_err(|message| fail(target, message))?;
+        outcome.map_err(|message| {
+            let kind = FailureKind::of_message(&message);
+            fail(target, message, kind)
+        })?;
         let problems = target.tree().problems;
         if !problems.is_empty() {
-            return Err(fail(target, problems.join("\n")));
+            let kind =
+                FailureKind::of_problems(&problems.iter().map(String::as_str).collect::<Vec<_>>());
+            return Err(fail(target, problems.join("\n"), kind));
         }
     }
     Ok(report)

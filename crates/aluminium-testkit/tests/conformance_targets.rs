@@ -6,7 +6,7 @@ use aluminium_core::inspect::NativeAction;
 use aluminium_core::{WidgetId, WindowId};
 use aluminium_testkit::conformance::{self, scenario_names, scenarios, PLATFORMS};
 use aluminium_testkit::{
-    run, DriverTarget, HeadlessDriver, HeadlessTarget, Input, RecordingTarget, Scenario,
+    run, DriverTarget, Field, HeadlessDriver, HeadlessTarget, Input, RecordingTarget, Scenario,
     ScenarioTarget, Step, Tree, WindowAction,
 };
 
@@ -52,6 +52,14 @@ impl<A: ScenarioTarget, B: ScenarioTarget> ScenarioTarget for Lockstep<A, B> {
         self.a.input(input)?;
         self.b.input(input)?;
         self.agree(&format!("{input:?}"))
+    }
+    fn read_field(&self, id: WidgetId, field: Field) -> Result<Option<String>, String> {
+        let (a, b) = (self.a.read_field(id, field)?, self.b.read_field(id, field)?);
+        if a == b {
+            Ok(a)
+        } else {
+            Err(format!("targets disagree on {id} {field}: {a:?} and {b:?}"))
+        }
     }
 }
 

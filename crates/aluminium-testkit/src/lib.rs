@@ -32,12 +32,12 @@ pub mod recorder;
 pub mod scenario;
 pub mod tree;
 
-pub use driver::{DriverTarget, HeadlessDriver, TestDriverExt, WindowReadback};
+pub use driver::{compare_trees, DriverTarget, HeadlessDriver, TestDriverExt, WindowReadback};
 pub use golden::{assert_golden, check_golden};
 pub use headless::HeadlessTarget;
 pub use recorder::{Coverage, RecordingTarget};
 pub use scenario::{
-    run, Expect, Input, Locator, Report, Scenario, ScenarioError, ScenarioTarget, Step,
-    WindowAction, MAIN_WINDOW,
+    run, Expect, FailureKind, Field, Input, Locator, Report, Scenario, ScenarioError,
+    ScenarioTarget, Step, WindowAction, MAIN_WINDOW,
 };
 pub use tree::Tree;

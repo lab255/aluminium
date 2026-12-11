@@ -21,7 +21,7 @@
 //! in `tests/conformance/uncovered.txt`.
 
 use crate::examples::Example;
-use crate::scenario::{Expect, Locator, Scenario};
+use crate::scenario::{Expect, FailureKind, Field, Locator, Scenario, ScenarioError};
 use aluminium_core::prelude::*;
 use aluminium_core::{
     interval, open_file_dialog, set_window_appearance, use_appearance, Appearance,
@@ -86,14 +86,48 @@ pub fn expected_failures(platform: &str) -> Result<ExpectedFailures, String> {
     ExpectedFailures::parse(text).map_err(|e| format!("expected-fail/{platform}.txt: {e}"))
 }
 
-/// Scenarios a platform is known to fail, each with the reason.
+/// Scenarios a platform is known to fail, each with the exact failure and
+/// the reason.
 ///
-/// The file format: one entry per line, `<scenario>: <reason>`. Blank
-/// lines and lines starting with `#` are ignored. A reason is required,
-/// and a scenario may be listed once.
+/// The file format: one entry per line,
+///
+/// ```text
+/// <scenario>: step <n> <kind> — <reason>
+/// ```
+///
+/// where `<n>` is the failing step's index (from 0, as failure messages
+/// print it) and `<kind>` a listable [`FailureKind`] in its text form
+/// (`missing-hook a11y_tree`, `missing-readback tooltip`,
+/// `mismatch frame,text`, `expectation`, `a11y-mismatch`, `refused`). Only
+/// that failure matches the entry: failing at another step or with
+/// another kind is an unlisted failure, and a process failure (a crash, a
+/// panic, a hang, a driver that cannot start) always fails the run. Blank
+/// lines and lines starting with `#` are ignored; a reason is required, and
+/// a scenario may be listed once.
 #[derive(Clone, PartialEq, Eq, Debug, Default)]
 pub struct ExpectedFailures {
-    pub entries: BTreeMap<String, String>,
+    pub entries: BTreeMap<String, ExpectedFailure>,
+}
+
+/// One entry of [`ExpectedFailures`].
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub struct ExpectedFailure {
+    pub step: usize,
+    pub kind: FailureKind,
+    pub reason: String,
+}
+
+impl ExpectedFailure {
+    /// The failure this entry accepts, as `step <n> <kind>`.
+    pub fn failure(&self) -> String {
+        format!("step {} {}", self.step, self.kind)
+    }
+}
+
+impl fmt::Display for ExpectedFailure {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "{} — {}", self.failure(), self.reason)
+    }
 }
 
 impl ExpectedFailures {
@@ -105,20 +139,42 @@ impl ExpectedFailures {
                 continue;
             }
             let fail = |m: &str| format!("line {}: {m}: {line:?}", number + 1);
-            let (name, reason) = line
+            let (name, rest) = line
                 .split_once(':')
-                .ok_or_else(|| fail("expected `<scenario>: <reason>`"))?;
-            let (name, reason) = (name.trim(), reason.trim());
+                .ok_or_else(|| fail("expected `<scenario>: step <n> <kind> — <reason>`"))?;
+            let name = name.trim();
             if name.is_empty() || name.contains(char::is_whitespace) {
                 return Err(fail("the scenario name must be one word"));
             }
+            let (failure, reason) = rest
+                .split_once(" — ")
+                .ok_or_else(|| fail("expected `step <n> <kind> — <reason>` after the name"))?;
+            let reason = reason.trim();
             if reason.is_empty() {
                 return Err(fail("every expected failure needs a reason"));
             }
-            if entries
-                .insert(name.to_string(), reason.to_string())
-                .is_some()
-            {
+            let failure = failure.trim();
+            let rest = failure
+                .strip_prefix("step ")
+                .ok_or_else(|| fail("the failure must start with `step <n>`"))?;
+            let (step, kind) = rest
+                .split_once(' ')
+                .ok_or_else(|| fail("expected `step <n> <kind>`"))?;
+            let step: usize = step
+                .parse()
+                .map_err(|_| fail("the step must be a number"))?;
+            let kind = FailureKind::parse(kind).map_err(|e| fail(&e))?;
+            if !kind.listable() {
+                return Err(fail(&format!(
+                    "`{kind}` cannot be listed: name the specific failure"
+                )));
+            }
+            let entry = ExpectedFailure {
+                step,
+                kind,
+                reason: reason.to_string(),
+            };
+            if entries.insert(name.to_string(), entry).is_some() {
                 return Err(fail("scenario listed twice"));
             }
         }
@@ -139,26 +195,86 @@ impl ExpectedFailures {
 #[derive(Clone, PartialEq, Debug)]
 pub enum Outcome {
     Passed,
-    /// The failure message (a [`ScenarioError`](crate::ScenarioError), a
-    /// driver that could not start, or a panic).
-    Failed(String),
+    Failed(Failure),
+}
+
+/// Why a scenario failed, and the message.
+#[derive(Clone, PartialEq, Debug)]
+pub struct Failure {
+    pub cause: Cause,
+    pub message: String,
+}
+
+impl Failure {
+    /// A step failure, from the runner's error.
+    pub fn of_error(error: &ScenarioError) -> Failure {
+        Failure {
+            cause: Cause::Step {
+                step: error.step,
+                kind: error.kind.clone(),
+            },
+            message: error.to_string(),
+        }
+    }
+
+    /// A process failure: never an expected one.
+    pub fn process(what: impl Into<String>, message: impl Into<String>) -> Failure {
+        Failure {
+            cause: Cause::Process(what.into()),
+            message: message.into(),
+        }
+    }
+
+    /// Whether `entry` lists exactly this failure.
+    pub fn matches(&self, entry: &ExpectedFailure) -> bool {
+        match &self.cause {
+            Cause::Step { step, kind } => {
+                *step == entry.step && *kind == entry.kind && kind.listable()
+            }
+            Cause::Process(_) => false,
+        }
+    }
+}
+
+/// What failed: a step, with its kind, or the scenario's process.
+#[derive(Clone, PartialEq, Debug)]
+pub enum Cause {
+    Step {
+        step: usize,
+        kind: FailureKind,
+    },
+    /// The process crashed, panicked, hung, or could not start the driver.
+    Process(String),
+}
+
+impl fmt::Display for Cause {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Cause::Step { step, kind } => write!(f, "step {step} {kind}"),
+            Cause::Process(what) => write!(f, "process failure: {what}"),
+        }
+    }
 }
 
 /// One scenario's line in the report.
 #[derive(Clone, PartialEq, Debug)]
 pub enum Judgement {
     Passed,
-    /// Failed, and listed with this reason.
+    /// Failed exactly as listed.
     ExpectedFailure {
-        reason: String,
+        entry: ExpectedFailure,
         message: String,
     },
     /// Listed, but passed: the entry must be removed.
     UnexpectedPass {
-        reason: String,
+        entry: ExpectedFailure,
     },
+    /// Failed in a way the list does not accept. `listed` is the entry,
+    /// if the scenario has one (it failed differently).
     Failed {
+        cause: Cause,
         message: String,
+        listed: Option<ExpectedFailure>,
     },
 }
 
@@ -193,18 +309,29 @@ impl fmt::Display for Verdict {
         for (name, judgement) in &self.judgements {
             match judgement {
                 Judgement::Passed => writeln!(f, "conformance {name} ... ok")?,
-                Judgement::ExpectedFailure { reason, message } => {
+                Judgement::ExpectedFailure { entry, message } => {
                     let first = message.lines().next().unwrap_or_default();
-                    writeln!(f, "conformance {name} ... expected failure ({reason})")?;
+                    writeln!(f, "conformance {name} ... expected failure ({entry})")?;
                     writeln!(f, "    {first}")?;
                 }
-                Judgement::UnexpectedPass { reason } => writeln!(
+                Judgement::UnexpectedPass { entry } => writeln!(
                     f,
                     "conformance {name} ... UNEXPECTED PASS: remove it from {file} \
-                     (it was listed as: {reason})"
+                     (it was listed as: {entry})"
                 )?,
-                Judgement::Failed { message } => {
-                    writeln!(f, "conformance {name} ... FAILED")?;
+                Judgement::Failed {
+                    cause,
+                    message,
+                    listed,
+                } => {
+                    writeln!(f, "conformance {name} ... FAILED ({cause})")?;
+                    if let Some(entry) = listed {
+                        writeln!(
+                            f,
+                            "    {file} lists `{}`, but it failed with `{cause}`",
+                            entry.failure()
+                        )?;
+                    }
                     for line in message.lines() {
                         writeln!(f, "    {line}")?;
                     }
@@ -245,11 +372,18 @@ pub fn verdict(
             let listed = list.entries.get(&name).cloned();
             let judgement = match (outcome, listed) {
                 (Outcome::Passed, None) => Judgement::Passed,
-                (Outcome::Passed, Some(reason)) => Judgement::UnexpectedPass { reason },
-                (Outcome::Failed(message), Some(reason)) => {
-                    Judgement::ExpectedFailure { reason, message }
+                (Outcome::Passed, Some(entry)) => Judgement::UnexpectedPass { entry },
+                (Outcome::Failed(failure), Some(entry)) if failure.matches(&entry) => {
+                    Judgement::ExpectedFailure {
+                        entry,
+                        message: failure.message,
+                    }
                 }
-                (Outcome::Failed(message), None) => Judgement::Failed { message },
+                (Outcome::Failed(failure), listed) => Judgement::Failed {
+                    cause: failure.cause,
+                    message: failure.message,
+                    listed,
+                },
             };
             (name, judgement)
         })
@@ -283,16 +417,30 @@ pub fn scenarios() -> Vec<Scenario> {
         tab_order_after_reorder(),
         insert_before(),
         key_equivalents_and_roles(),
-        variants(),
+        button_styles(),
+        control_sizes(),
+        tooltips(),
+        line_limit(),
+        truncation(),
+        selectable(),
         ime_commit(),
+        ime_tab(),
         ime_cancel(),
         scale(),
         system_appearance(),
         window_appearance_override(),
         timers(),
         file_dialog_cancel(),
+        file_dialog_choose(),
         gallery_accessibility(),
     ]
+    .into_iter()
+    .chain(
+        crate::examples::ALL
+            .iter()
+            .map(|e| crate::examples::scenario(*e)),
+    )
+    .collect()
 }
 
 /// Names of [`scenarios`].
@@ -491,8 +639,12 @@ fn images() -> Scenario {
     .a11y("images")
 }
 
-/// A progress bar's `Value` and `Indeterminate`.
+/// `ProgressBar`: `Value`, and `Indeterminate` per the contract's rule.
+/// While indeterminate the bar shows the platform's animation and its
+/// value is not compared (the platform need not report one); a value set
+/// meanwhile is recorded and shown once the bar is determinate again.
 fn progress() -> Scenario {
+    let bar = || Locator::nth(WidgetKind::ProgressBar, 0);
     Scenario::new("progress", || {
         window("Progress", || {
             let busy = signal(false);
@@ -506,17 +658,23 @@ fn progress() -> Scenario {
                         .indeterminate(move || busy.get()),
                 )
                 .child(Button::new("Busy").on_click(move || busy.set(true)))
-                .child(Button::new("Done").on_click(move || {
-                    busy.set(false);
-                    done.set(1.0);
-                }))
+                .child(Button::new("Advance").on_click(move || done.set(0.75)))
+                .child(Button::new("Resume").on_click(move || busy.set(false)))
+                .child(Button::new("Done").on_click(move || done.set(1.0)))
                 .into()
         })
     })
-    .expect(Locator::nth(WidgetKind::ProgressBar, 0), Expect::Value(0.5))
+    .expect_field(bar(), Field::Indeterminate, Some("false"))
+    .expect(bar(), Expect::Value(0.5))
     .click("Busy")
+    .expect_field(bar(), Field::Indeterminate, Some("true"))
+    .click("Advance")
+    .expect_field(bar(), Field::Indeterminate, Some("true"))
+    .click("Resume")
+    .expect_field(bar(), Field::Indeterminate, Some("false"))
+    .expect(bar(), Expect::Value(0.75))
     .click("Done")
-    .expect(Locator::nth(WidgetKind::ProgressBar, 0), Expect::Value(1.0))
+    .expect(bar(), Expect::Value(1.0))
 }
 
 /// Surface painting (`Background`, `BorderColor`, `BorderWidth`,
@@ -555,8 +713,11 @@ fn surface_pointer() -> Scenario {
                 .into()
         })
     })
-    .click(Locator::test_id("card"))
+    // A real click moves the pointer onto the card first, so the card is
+    // hovered while it is clicked.
     .hover(Locator::test_id("card"), true)
+    .expect_shown("clicks 0 hovered true")
+    .click(Locator::test_id("card"))
     .expect_shown("clicks 1 hovered true")
     .hover(Locator::test_id("card"), false)
     .expect_shown("clicks 1 hovered false")
@@ -806,41 +967,151 @@ fn key_equivalents_and_roles() -> Scenario {
     .expect_shown("pressed SCD")
 }
 
-/// Control variants and text options: `ButtonStyle`, `ControlSize`,
-/// `Tooltip`, `LineLimit`, `Truncation` and `Selectable`. The core sizes
-/// controls from `PlatformMetrics`, so frames must still match.
-fn variants() -> Scenario {
-    Scenario::new("variants", || {
-        window("Variants", || {
+/// `ButtonStyle`, read back from each native button.
+fn button_styles() -> Scenario {
+    Scenario::new("button-styles", || {
+        window("Button styles", || {
+            Column::new()
+                .padding(16.0)
+                .gap(8.0)
+                .child(Button::new("Bordered"))
+                .child(Button::new("Plain").button_style(ButtonStyle::Plain))
+                .child(Button::new("Prominent").button_style(ButtonStyle::Prominent))
+                .child(Button::new("Link").button_style(ButtonStyle::Link))
+                .child(Text::new("Not a button"))
+                .into()
+        })
+    })
+    .expect_field("Bordered", Field::ButtonStyle, Some("Bordered"))
+    .expect_field("Plain", Field::ButtonStyle, Some("Plain"))
+    .expect_field("Prominent", Field::ButtonStyle, Some("Prominent"))
+    .expect_field("Link", Field::ButtonStyle, Some("Link"))
+    .expect_field("Not a button", Field::ButtonStyle, None)
+}
+
+/// `ControlSize`, read back from each native control.
+fn control_sizes() -> Scenario {
+    Scenario::new("control-sizes", || {
+        window("Control sizes", || {
+            Column::new()
+                .padding(16.0)
+                .gap(8.0)
+                .child(Button::new("Small").control_size(ControlSize::Small))
+                .child(Checkbox::new("Large").control_size(ControlSize::Large))
+                .child(Button::new("Regular"))
+                .child(Text::new("Not a control"))
+                .into()
+        })
+    })
+    .expect_field("Small", Field::ControlSize, Some("Small"))
+    .expect_field("Large", Field::ControlSize, Some("Large"))
+    .expect_field("Regular", Field::ControlSize, Some("Regular"))
+    .expect_field("Not a control", Field::ControlSize, None)
+}
+
+/// `Tooltip`, read back, including after a reactive change and a removal.
+fn tooltips() -> Scenario {
+    Scenario::new("tooltips", || {
+        window("Tooltips", || {
             let tip = signal("Saves the file".to_string());
             Column::new()
                 .padding(16.0)
                 .gap(8.0)
-                .child(Button::new("Plain").button_style(ButtonStyle::Plain))
-                .child(Button::new("Prominent").button_style(ButtonStyle::Prominent))
-                .child(Button::new("Link").button_style(ButtonStyle::Link))
-                .child(Button::new("Small").control_size(ControlSize::Small))
-                .child(Checkbox::new("Large").control_size(ControlSize::Large))
                 .child(
                     Button::new("Save")
                         .tooltip(move || tip.get())
                         .on_click(move || tip.set("Saved".to_string())),
                 )
-                .child(
-                    Text::new(
-                        "A long description that is limited to one line and truncated \
-                         in the middle so it never grows the window",
-                    )
-                    .wrap()
-                    .line_limit(1)
-                    .truncation(Truncation::Middle),
-                )
-                .child(Text::new("Copy me").selectable(true))
+                .child(Button::new("Clear").on_click(move || tip.set(String::new())))
+                .child(Text::new("No tooltip"))
                 .into()
         })
     })
+    .expect_field("Save", Field::Tooltip, Some("Saves the file"))
+    .expect_field("No tooltip", Field::Tooltip, None)
     .click("Save")
-    .snapshot("variants")
+    .expect_field("Save", Field::Tooltip, Some("Saved"))
+    .click("Clear")
+    .expect_field("Save", Field::Tooltip, None)
+}
+
+/// `LineLimit` on labels, read back.
+fn line_limit() -> Scenario {
+    Scenario::new("line-limit", || {
+        window("Line limit", || {
+            Column::new()
+                .padding(16.0)
+                .gap(8.0)
+                .child(
+                    Text::new(
+                        "A long description that is limited to one line so it never \
+                         grows the window",
+                    )
+                    .test_id("limited")
+                    .wrap()
+                    .line_limit(1),
+                )
+                .child(Text::new("Unlimited").wrap())
+                .into()
+        })
+    })
+    .expect_field(Locator::test_id("limited"), Field::LineLimit, Some("1"))
+    .expect_field("Unlimited", Field::LineLimit, Some("0"))
+}
+
+/// `Truncation` on labels, read back.
+fn truncation() -> Scenario {
+    Scenario::new("truncation", || {
+        window("Truncation", || {
+            Column::new()
+                .padding(16.0)
+                .gap(8.0)
+                .child(
+                    Text::new(
+                        "A long description that is truncated in the middle so it never \
+                         grows the window",
+                    )
+                    .test_id("middle")
+                    .line_limit(1)
+                    .truncation(Truncation::Middle),
+                )
+                .child(Text::new("At the end").truncation(Truncation::End))
+                .child(Text::new("Not truncated"))
+                .into()
+        })
+    })
+    .expect_field(
+        Locator::test_id("middle"),
+        Field::Truncation,
+        Some("Middle"),
+    )
+    .expect_field("At the end", Field::Truncation, Some("End"))
+    .expect_field("Not truncated", Field::Truncation, Some("None"))
+}
+
+/// `Selectable` labels, read back, including after the text changes.
+fn selectable() -> Scenario {
+    Scenario::new("selectable", || {
+        window("Selectable", || {
+            let text = signal("Copy me".to_string());
+            Column::new()
+                .padding(16.0)
+                .gap(8.0)
+                .child(
+                    Text::dynamic(move || text.get())
+                        .test_id("copy")
+                        .selectable(true),
+                )
+                .child(Text::new("Static"))
+                .child(Button::new("Edit").on_click(move || text.set("Copy me too".to_string())))
+                .into()
+        })
+    })
+    .expect_field(Locator::test_id("copy"), Field::Selectable, Some("true"))
+    .expect_field("Static", Field::Selectable, Some("false"))
+    .click("Edit")
+    .expect_text(Locator::test_id("copy"), "Copy me too")
+    .expect_field(Locator::test_id("copy"), Field::Selectable, Some("true"))
 }
 
 fn ime_app() -> App {
@@ -876,6 +1147,20 @@ fn ime_commit() -> Scenario {
         .commit_composition(Locator::placeholder("Compose here"), "draft漢")
         .expect_text(Locator::placeholder("Compose here"), "draft漢")
         .snapshot("committed")
+}
+
+/// The input method has first refusal on every key: Tab while there is
+/// marked text goes to the input method, so focus stays in the input and
+/// the composition continues.
+fn ime_tab() -> Scenario {
+    Scenario::new("ime-tab", ime_app)
+        .focus(Locator::placeholder("Compose here"))
+        .compose(Locator::placeholder("Compose here"), "draftか")
+        .key(Key::Tab)
+        .expect_focused(Locator::placeholder("Compose here"), true)
+        .expect_focused("Reset", false)
+        .commit_composition(Locator::placeholder("Compose here"), "draft漢")
+        .expect_text(Locator::placeholder("Compose here"), "draft漢")
 }
 
 /// Cancelling a composition reverts the input; a programmatic write held
@@ -947,8 +1232,11 @@ fn window_appearance_override() -> Scenario {
 }
 
 /// `StartTimer` and `Tick`: an interval started by a click fires twice in
-/// 600 ms of scenario time. The period is well above the runner's settle
-/// time, so the native count is deterministic.
+/// 2.5 s of scenario time. A native backend runs real time and spends up
+/// to the runner's settle budget (250 ms) after the click, so the ticks
+/// land between 1.0 and 1.25 s and between 2.0 and 2.25 s, and the third
+/// would come at 3.0 s at the earliest: at least 250 ms of slack on each
+/// side, which a loaded machine's timer jitter does not use up.
 fn timers() -> Scenario {
     Scenario::new("timers", || {
         window("Timers", || {
@@ -960,7 +1248,8 @@ fn timers() -> Scenario {
                 .gap(8.0)
                 .child(Text::dynamic(move || format!("ticks {}", ticks.get())))
                 .child(Button::new("Start").on_click(move || {
-                    *handle.borrow_mut() = Some(interval(250, move || ticks.update(|t| *t += 1)));
+                    *handle.borrow_mut() =
+                        Some(interval(TIMER_PERIOD_MS, move || ticks.update(|t| *t += 1)));
                 }))
                 .child(Button::new("Stop").on_click(move || {
                     stop.borrow_mut().take();
@@ -969,37 +1258,53 @@ fn timers() -> Scenario {
         })
     })
     .click("Start")
-    .wait(600)
+    .expect_shown("ticks 0")
+    .wait(2_500)
     .click("Stop")
     .expect_shown("ticks 2")
 }
 
-/// `ShowFileDialog` and `FileDialogCompleted`: dismissing the panel
-/// completes the request exactly once, as cancelled.
-fn file_dialog_cancel() -> Scenario {
-    Scenario::new("file-dialog-cancel", || {
-        window("Files", || {
-            let result = signal(String::from("idle"));
-            Column::new()
-                .padding(16.0)
-                .gap(8.0)
-                .child(Button::new("Open").on_click(move || {
-                    result.set("open".to_string());
-                    open_file_dialog(FileDialogOptions::new("Pick a file"), move |path| {
-                        result.set(match path {
-                            Some(p) => format!("picked {}", p.display()),
-                            None => "cancelled".to_string(),
-                        })
-                    });
-                }))
-                .child(Text::dynamic(move || format!("result {}", result.get())))
-                .into()
-        })
+/// The `timers` scenario's period: four times the native settle budget.
+pub const TIMER_PERIOD_MS: u64 = 1_000;
+
+fn file_dialog_app() -> App {
+    window("Files", || {
+        let result = signal(String::from("idle"));
+        Column::new()
+            .padding(16.0)
+            .gap(8.0)
+            .child(Button::new("Open").on_click(move || {
+                result.set("open".to_string());
+                open_file_dialog(FileDialogOptions::new("Pick a file"), move |path| {
+                    result.set(match path {
+                        Some(p) => format!("picked {}", p.display()),
+                        None => "cancelled".to_string(),
+                    })
+                });
+            }))
+            .child(Text::dynamic(move || format!("result {}", result.get())))
+            .into()
     })
-    .click("Open")
-    .expect_shown("result open")
-    .cancel_file_dialogs()
-    .expect_shown("result cancelled")
+}
+
+/// `ShowFileDialog` and `FileDialogCompleted`: a cancelled panel completes
+/// the request exactly once, with no path. The response is armed before
+/// the click, because some platforms run the panel modally inside it.
+fn file_dialog_cancel() -> Scenario {
+    Scenario::new("file-dialog-cancel", file_dialog_app)
+        .cancel_next_file_dialog()
+        .click("Open")
+        .expect_shown("result cancelled")
+}
+
+/// A panel that chooses a path completes the request with it.
+fn file_dialog_choose() -> Scenario {
+    let path = std::env::temp_dir().join("aluminium-conformance.txt");
+    let shown = format!("result picked {}", path.display());
+    Scenario::new("file-dialog-choose", file_dialog_app)
+        .choose_in_next_file_dialog(vec![path])
+        .click("Open")
+        .expect_shown(&shown)
 }
 
 /// The gallery's accessibility tree equals the headless reference (the
@@ -1027,53 +1332,152 @@ mod tests {
             .all(|n| !n.is_empty() && !n.contains(char::is_whitespace)));
     }
 
+    fn entry(step: usize, kind: &str) -> ExpectedFailure {
+        ExpectedFailure {
+            step,
+            kind: FailureKind::parse(kind).unwrap(),
+            reason: "r".into(),
+        }
+    }
+
+    fn failed(step: usize, kind: &str) -> Outcome {
+        Outcome::Failed(Failure {
+            cause: Cause::Step {
+                step,
+                kind: FailureKind::parse(kind).unwrap(),
+            },
+            message: format!("failed at {step}"),
+        })
+    }
+
     #[test]
     fn list_format() {
-        let list = ExpectedFailures::parse("# c\n\nform: no reason yet\n").unwrap();
-        assert_eq!(list.entries["form"], "no reason yet");
-        for bad in ["form", "form:", "two words: x", "a: x\na: y"] {
+        let list = ExpectedFailures::parse(
+            "# c\n\nform: step 3 missing-hook a11y_tree — WS-4 Phase B\n\
+             b: step 0 mismatch frame,text — two fields\n",
+        )
+        .unwrap();
+        assert_eq!(list.entries["form"], {
+            let mut e = entry(3, "missing-hook a11y_tree");
+            e.reason = "WS-4 Phase B".into();
+            e
+        });
+        assert_eq!(list.entries["b"].kind.to_string(), "mismatch frame,text");
+        for bad in [
+            "form",
+            "form:",
+            "form: no reason yet",
+            "two words: step 1 expectation — x",
+            "form: step 1 expectation —",
+            "form: 1 expectation — x",
+            "form: step one expectation — x",
+            "form: step 1 — x",
+            "form: step 1 crashed — x",
+            "form: step 1 other — x",
+            "form: step 1 missing-hook — x",
+            "form: step 1 expectation extra — x",
+            "form: step 1 mismatch text,frame — unsorted",
+            "a: step 1 expectation — x\na: step 2 expectation — y",
+        ] {
             assert!(ExpectedFailures::parse(bad).is_err(), "{bad:?} parsed");
         }
     }
 
     #[test]
+    fn the_failure_kinds_round_trip() {
+        for text in [
+            "missing-hook a11y_tree",
+            "missing-readback tooltip",
+            "mismatch frame",
+            "mismatch hidden,text",
+            "expectation",
+            "a11y-mismatch",
+            "refused",
+            "other",
+        ] {
+            assert_eq!(FailureKind::parse(text).unwrap().to_string(), text);
+        }
+        assert!(!FailureKind::Other.listable());
+    }
+
+    #[test]
     fn verdict_rules() {
-        let list = ExpectedFailures::parse("b: missing\nc: missing\ngone: renamed\n").unwrap();
-        let names: Vec<String> = ["a", "b", "c", "d"].map(String::from).to_vec();
+        let list = ExpectedFailures {
+            entries: [
+                ("b", entry(1, "missing-hook a11y_tree")),
+                ("c", entry(1, "missing-hook a11y_tree")),
+                ("e", entry(2, "missing-hook a11y_tree")),
+                ("f", entry(2, "missing-hook a11y_tree")),
+                ("g", entry(2, "missing-hook a11y_tree")),
+                ("gone", entry(0, "expectation")),
+            ]
+            .into_iter()
+            .map(|(n, e)| (n.to_string(), e))
+            .collect(),
+        };
+        let names: Vec<String> = ["a", "b", "c", "d", "e", "f", "g"]
+            .map(String::from)
+            .to_vec();
         let v = verdict(
             "macos",
             vec![
                 ("a".into(), Outcome::Passed),
-                ("b".into(), Outcome::Failed("boom".into())),
+                ("b".into(), failed(1, "missing-hook a11y_tree")),
                 ("c".into(), Outcome::Passed),
-                ("d".into(), Outcome::Failed("bang".into())),
+                ("d".into(), failed(0, "expectation")),
+                // Listed, but failed at an earlier step.
+                ("e".into(), failed(1, "missing-hook a11y_tree")),
+                // Listed, but failed differently at the listed step.
+                ("f".into(), failed(2, "a11y-mismatch")),
+                // Listed, but the process crashed.
+                (
+                    "g".into(),
+                    Outcome::Failed(Failure::process("crashed (exit code 42)", "")),
+                ),
             ],
             &list,
             &names,
         );
         assert!(!v.passed());
-        assert_eq!(v.judgements[0].1, Judgement::Passed);
-        assert!(matches!(
-            v.judgements[1].1,
-            Judgement::ExpectedFailure { .. }
-        ));
-        assert!(matches!(
-            v.judgements[2].1,
-            Judgement::UnexpectedPass { .. }
-        ));
-        assert!(matches!(v.judgements[3].1, Judgement::Failed { .. }));
+        let judgement = |name: &str| &v.judgements.iter().find(|(n, _)| n == name).unwrap().1;
+        assert_eq!(*judgement("a"), Judgement::Passed);
+        assert!(matches!(judgement("b"), Judgement::ExpectedFailure { .. }));
+        assert!(matches!(judgement("c"), Judgement::UnexpectedPass { .. }));
+        for name in ["d", "e", "f", "g"] {
+            assert!(
+                matches!(judgement(name), Judgement::Failed { .. }),
+                "{name}: {:?}",
+                judgement(name)
+            );
+        }
         assert_eq!(v.stale_entries, ["gone"]);
         let text = v.to_string();
         assert!(text
             .contains("UNEXPECTED PASS: remove it from tests/conformance/expected-fail/macos.txt"));
         assert!(text.contains("lists \"gone\", which is not a scenario"));
+        assert!(text.contains(
+            "lists `step 2 missing-hook a11y_tree`, but it failed with `step 2 a11y-mismatch`"
+        ));
+        assert!(text.contains("FAILED (process failure: crashed (exit code 42))"));
 
         let ok = verdict(
             "linux",
-            vec![("b".into(), Outcome::Failed("boom".into()))],
-            &ExpectedFailures::parse("b: missing\n").unwrap(),
+            vec![("b".into(), failed(1, "missing-hook a11y_tree"))],
+            &ExpectedFailures {
+                entries: [("b".to_string(), entry(1, "missing-hook a11y_tree"))].into(),
+            },
             &names,
         );
         assert!(ok.passed(), "{ok}");
+    }
+
+    /// Every list's entries name real scenarios with a specific failure.
+    #[test]
+    fn the_checked_in_lists_parse() {
+        let names = scenario_names();
+        for platform in PLATFORMS {
+            let list = expected_failures(platform).unwrap();
+            assert!(list.unknown(&names).is_empty(), "{platform}");
+        }
     }
 }

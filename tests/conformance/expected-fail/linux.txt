@@ -1,18 +1,30 @@
 # Conformance scenarios the linux backend is known to fail, one per line:
-#   <scenario>: <reason>
-# See tests/conformance/README.md. A listed scenario that passes fails CI:
-# remove its line in the PR that makes it pass.
+#   <scenario>: step <n> <kind> — <reason>
+# <n> is the failing step's index (from 0, as failure messages print it)
+# and <kind> the failure: missing-hook <hook>, missing-readback <field>,
+# mismatch <field>[,<field>...], expectation, a11y-mismatch or refused.
+# Only that exact failure is accepted; anything else, a pass, or a process
+# failure (crash, panic, hang) fails CI. See tests/conformance/README.md.
+# Remove an entry in the PR that makes the scenario pass.
 
-images: GtkTestDriver has no a11y_tree() AT-SPI dump yet (WS-6 Phase B)
-surface-pointer: the GTK backend leaves the Surface hovered after a synthetic click; headless reports hovered false (WS-6 Phase B)
-accessibility-props: GtkTestDriver has no a11y_tree() dump yet (WS-6 Phase B)
-hidden: the GTK backend ignores Prop::Hidden (WS-6 Phase B)
-focus: the GTK backend reports no FocusChanged for Mutation::Focus (WS-6 Phase B)
-key-down: the GTK backend does not focus a focusable Surface for Mutation::Focus, and GtkTestDriver has no key_press() hook (WS-6 Phase B)
-tab-order-after-reorder: GtkTestDriver has no a11y_tree() dump or key_press() hook (WS-6 Phase B)
-insert-before: GtkTestDriver has no a11y_tree() dump yet (WS-6 Phase B)
-key-equivalents-and-roles: GtkTestDriver has no key_press() hook (WS-6 Phase B)
-ime-commit: GtkTestDriver has no compose_text()/commit_composition() hooks (WS-6 Phase B)
-ime-cancel: GtkTestDriver has no compose_text()/cancel_composition() hooks (WS-6 Phase B)
-scale: GtkTestDriver has no simulate_scale() hook (WS-6 Phase B)
-gallery-accessibility: GtkTestDriver has no a11y_tree() dump yet (WS-6 Phase B acceptance: the gallery's AT-SPI tree equals headless)
+images: step 2 missing-hook a11y_tree — GtkTestDriver has no AT-SPI dump yet (WS-6 Phase B)
+progress: step 0 missing-readback indeterminate — GtkTestDriver cannot read Indeterminate back (WS-6 Phase B)
+accessibility-props: step 0 missing-hook a11y_tree — GtkTestDriver has no AT-SPI dump yet (WS-6 Phase B)
+hidden: step 1 mismatch hidden — the GTK backend ignores Prop::Hidden (WS-6 Phase B)
+focus: step 0 mismatch text — the GTK backend reports no FocusChanged for Mutation::Focus (WS-6 Phase B)
+key-down: step 1 expectation — the GTK backend does not focus a focusable Surface for Mutation::Focus (WS-6 Phase B)
+tab-order-after-reorder: step 1 missing-hook a11y_tree — GtkTestDriver has no AT-SPI dump yet (WS-6 Phase B)
+insert-before: step 2 missing-hook a11y_tree — GtkTestDriver has no AT-SPI dump yet (WS-6 Phase B)
+key-equivalents-and-roles: step 0 missing-hook key_press — GtkTestDriver has no key_press yet (WS-6 Phase B)
+button-styles: step 0 missing-readback button_style — GtkTestDriver cannot read ButtonStyle back (WS-6 Phase B)
+control-sizes: step 0 missing-readback control_size — GtkTestDriver cannot read ControlSize back (WS-6 Phase B)
+tooltips: step 0 missing-readback tooltip — GtkTestDriver cannot read Tooltip back (WS-6 Phase B)
+line-limit: step 0 missing-readback line_limit — GtkTestDriver cannot read LineLimit back (WS-6 Phase B)
+truncation: step 0 missing-readback truncation — GtkTestDriver cannot read Truncation back (WS-6 Phase B)
+selectable: step 0 missing-readback selectable — GtkTestDriver cannot read Selectable back (WS-6 Phase B)
+ime-commit: step 1 missing-hook compose_text — GtkTestDriver has no composition hooks yet (WS-6 Phase B)
+ime-tab: step 1 missing-hook compose_text — GtkTestDriver has no composition hooks yet (WS-6 Phase B)
+ime-cancel: step 1 missing-hook compose_text — GtkTestDriver has no composition hooks yet (WS-6 Phase B)
+scale: step 0 missing-hook simulate_scale — GtkTestDriver has no simulate_scale yet (WS-6 Phase B)
+file-dialog-choose: step 0 missing-hook respond_to_next_file_dialog — GtkTestDriver can only cancel panels (cancel_file_dialogs); choosing paths needs the hook (WS-6 Phase B)
+gallery-accessibility: step 0 missing-hook a11y_tree — GtkTestDriver has no AT-SPI dump yet (WS-6 Phase B acceptance: the gallery's AT-SPI tree equals headless)

@@ -8,16 +8,26 @@ in [`docs/TESTING.md`](../../docs/TESTING.md#native-conformance).
 
 ## `expected-fail/<platform>.txt`
 
-The scenarios a backend is known to fail, one per line:
+The scenarios a backend is known to fail, one per line, with the exact
+failure:
 
 ```text
-<scenario>: <reason>
+<scenario>: step <n> <kind> — <reason>
 ```
 
-* A listed scenario that fails is reported as an expected failure, with
-  the reason and the first line of its failure.
+`<n>` is the failing step's index, from 0, as the failure message prints
+it; `<kind>` is `missing-hook <hook>`, `missing-readback <field>`,
+`mismatch <field>[,<field>...]`, `expectation`, `a11y-mismatch` or
+`refused` (see `docs/TESTING.md`). The native run prints each failure as
+`failed: step <n> <kind>`, ready to copy.
+
+* A listed scenario that fails at that step with that kind is reported as
+  an expected failure.
+* Any other failure fails CI: another step, another kind, and always a
+  process failure (a crash, a panic, a hang, a driver that cannot start).
 * A listed scenario that **passes fails CI** ("UNEXPECTED PASS"). When your
-  change makes a scenario pass, delete its line in the same PR.
+  change makes a scenario pass, delete its line in the same PR; when it
+  makes it fail later or differently, update the line.
 * An unlisted scenario that fails fails CI.
 * A line naming no scenario fails CI, on every OS.
 

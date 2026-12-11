@@ -20,10 +20,21 @@
 //! | `fn cancel_composition(&mut self, id: WidgetId)` | [`Step::CancelComposition`](crate::Step::CancelComposition) |
 //! | `fn simulate_scale(&mut self, window: WindowId, scale: f32)` | [`Step::Scale`](crate::Step::Scale) |
 //! | `fn simulate_system_appearance(&mut self, appearance: Option<Appearance>)` | [`Step::SystemAppearance`](crate::Step::SystemAppearance) |
-//! | `fn cancel_file_dialogs(&mut self)` | [`Step::CancelFileDialogs`](crate::Step::CancelFileDialogs) |
+//! | `fn respond_to_next_file_dialog(&mut self, response: Option<Vec<PathBuf>>) -> Result<(), String>` | [`Step::RespondToNextFileDialog`](crate::Step::RespondToNextFileDialog): arm one response (`None` cancels), used in order by the next panels; a panel opened with nothing armed is cancelled |
+//! | `fn window_scale(&self, window: WindowId) -> f32` | the scale the backend reported to the core; the shadow lays out at it (fallback: 1.0, not an error) |
+//! | `fn tooltip(&self, id: WidgetId) -> Option<String>` | [`Field::Tooltip`] |
+//! | `fn selectable(&self, id: WidgetId) -> Option<bool>` | [`Field::Selectable`] |
+//! | `fn line_limit(&self, id: WidgetId) -> Option<u32>` | [`Field::LineLimit`] (0: no limit) |
+//! | `fn truncation(&self, id: WidgetId) -> Option<Truncation>` | [`Field::Truncation`] |
+//! | `fn control_size(&self, id: WidgetId) -> Option<ControlSize>` | [`Field::ControlSize`] |
+//! | `fn button_style(&self, id: WidgetId) -> Option<ButtonStyle>` | [`Field::ButtonStyle`] |
+//! | `fn indeterminate(&self, id: WidgetId) -> Option<bool>` | [`Field::Indeterminate`] |
 //!
-//! Each may instead return `Result<(), String>` (`Result<String, String>`
-//! for `a11y_tree`) to report that it could not act. The receiver must be
+//! The readback hooks return `None` when the property does not apply to
+//! the widget's kind, and read the value from the native control, never
+//! from what the backend last applied. Each input hook may instead return
+//! `Result<(), String>` (`Result<String, String>` for `a11y_tree`) to
+//! report that it could not act. The receiver must be
 //! exactly as shown (`&self` or `&mut self`): with another receiver the
 //! fallback may still win. A method that exists but is never used shows
 //! up as its scenarios still failing with the fallback's message
@@ -32,7 +43,11 @@
 //! When the core's `BackendTestDriver` gains these methods (a request to
 //! WS-1), this indirection goes away.
 
-use aluminium_core::{Appearance, Key, Modifiers, WidgetId, WindowId};
+use crate::scenario::Field;
+use aluminium_core::{
+    Appearance, ButtonStyle, ControlSize, Key, Modifiers, Truncation, WidgetId, WindowId,
+};
+use std::path::PathBuf;
 
 /// The fallbacks: each refuses, naming the method the driver lacks.
 pub trait DriverHooks {
@@ -70,13 +85,124 @@ pub trait DriverHooks {
             "simulate_system_appearance(&mut self, Option<Appearance>)",
         ))
     }
-    fn cancel_file_dialogs(&mut self) -> Result<(), String> {
-        Err(missing("cancel_file_dialogs(&mut self)"))
+    fn respond_to_next_file_dialog(
+        &mut self,
+        response: Option<Vec<PathBuf>>,
+    ) -> Result<(), String> {
+        let _ = response;
+        Err(missing(
+            "respond_to_next_file_dialog(&mut self, Option<Vec<PathBuf>>) -> Result<(), String>",
+        ))
+    }
+    /// Not an error: a backend that never reports a scale runs the core at
+    /// 1.0.
+    fn window_scale(&self, window: WindowId) -> f32 {
+        let _ = window;
+        1.0
+    }
+    fn tooltip(&self, id: WidgetId) -> Result<Option<String>, String> {
+        let _ = id;
+        Err(missing_readback(Field::Tooltip))
+    }
+    fn selectable(&self, id: WidgetId) -> Result<Option<bool>, String> {
+        let _ = id;
+        Err(missing_readback(Field::Selectable))
+    }
+    fn line_limit(&self, id: WidgetId) -> Result<Option<u32>, String> {
+        let _ = id;
+        Err(missing_readback(Field::LineLimit))
+    }
+    fn truncation(&self, id: WidgetId) -> Result<Option<Truncation>, String> {
+        let _ = id;
+        Err(missing_readback(Field::Truncation))
+    }
+    fn control_size(&self, id: WidgetId) -> Result<Option<ControlSize>, String> {
+        let _ = id;
+        Err(missing_readback(Field::ControlSize))
+    }
+    fn button_style(&self, id: WidgetId) -> Result<Option<ButtonStyle>, String> {
+        let _ = id;
+        Err(missing_readback(Field::ButtonStyle))
+    }
+    fn indeterminate(&self, id: WidgetId) -> Result<Option<bool>, String> {
+        let _ = id;
+        Err(missing_readback(Field::Indeterminate))
     }
 }
 
+const MISSING_HOOK: &str = "the test driver has no `";
+const MISSING_READBACK: &str = "the test driver cannot read `";
+
 fn missing(signature: &str) -> String {
-    format!("the test driver has no `{signature}` (see aluminium_testkit::native::hooks)")
+    format!("{MISSING_HOOK}{signature}` (see aluminium_testkit::native::hooks)")
+}
+
+/// The error of a driver that cannot read `field` back.
+pub fn missing_readback(field: Field) -> String {
+    format!(
+        "{MISSING_READBACK}{field}` back: it has no `{field}(&self, WidgetId)` \
+         (see aluminium_testkit::native::hooks)"
+    )
+}
+
+/// The hook a fallback's error names (`a11y_tree`, `key_press`, ...).
+pub fn missing_hook_name(message: &str) -> Option<&str> {
+    let rest = message.strip_prefix(MISSING_HOOK)?;
+    let end = rest.find(['(', '`'])?;
+    Some(&rest[..end]).filter(|name| !name.is_empty())
+}
+
+/// The field a [`missing_readback`] error names.
+pub fn missing_readback_field(message: &str) -> Option<&str> {
+    let rest = message.strip_prefix(MISSING_READBACK)?;
+    let end = rest.find('`')?;
+    Some(&rest[..end]).filter(|name| !name.is_empty())
+}
+
+/// The canonical text of a read-back value, as [`Step::ExpectField`]
+/// compares it.
+///
+/// [`Step::ExpectField`]: crate::Step::ExpectField
+pub trait FieldText {
+    fn field_text(&self) -> String;
+}
+
+impl FieldText for String {
+    fn field_text(&self) -> String {
+        self.clone()
+    }
+}
+impl FieldText for bool {
+    fn field_text(&self) -> String {
+        self.to_string()
+    }
+}
+impl FieldText for u32 {
+    fn field_text(&self) -> String {
+        self.to_string()
+    }
+}
+impl FieldText for Truncation {
+    fn field_text(&self) -> String {
+        format!("{self:?}")
+    }
+}
+impl FieldText for ControlSize {
+    fn field_text(&self) -> String {
+        format!("{self:?}")
+    }
+}
+impl FieldText for ButtonStyle {
+    fn field_text(&self) -> String {
+        format!("{self:?}")
+    }
+}
+
+/// A hook's readback, as text.
+pub fn field_text<T: FieldText>(
+    value: Result<Option<T>, String>,
+) -> Result<Option<String>, String> {
+    value.map(|v| v.map(|v| v.field_text()))
 }
 
 /// What a hook may return: nothing (it acted), a value, or a `Result`.
@@ -102,17 +228,37 @@ impl<T> HookOutput<T> for Result<T, String> {
     }
 }
 
+impl<T> HookOutput<Option<T>> for Option<T> {
+    fn into_hook(self) -> Result<Option<T>, String> {
+        Ok(self)
+    }
+}
+
+impl HookOutput<f32> for f32 {
+    fn into_hook(self) -> Result<f32, String> {
+        Ok(self)
+    }
+}
+
 /// The hook-backed half of [`TestDriverExt`](crate::TestDriverExt):
-/// `input` and `accessibility_dump`, calling the hooks on the field
-/// `$inner` of `self`. It must expand where `$inner` has a concrete type,
-/// so that inherent methods are found.
+/// `input`, `accessibility_dump`, `window_scale` and `read_field`, calling
+/// the hooks on the field `$inner` of `self`. It must expand where
+/// `$inner` has a concrete type, so that inherent methods are found.
+///
+/// With `before_input = method`, `input` first offers each input to
+/// `self.method(input) -> Option<Result<(), String>>`, which may handle it
+/// (`Some`) or pass (`None`).
 macro_rules! hooked_methods {
     ($inner:ident) => {
+        $crate::native::hooks::hooked_methods!($inner, before_input = __none);
+    };
+    ($inner:ident, before_input = $before:ident) => {
         fn input(&mut self, input: &$crate::Input) -> Result<(), String> {
             #[allow(unused_imports)]
             use $crate::native::hooks::DriverHooks as _;
             use $crate::native::hooks::HookOutput as _;
             use $crate::Input;
+            $crate::native::hooks::hooked_methods!(@before self, input, $before);
             match input {
                 Input::Key {
                     window,
@@ -131,7 +277,10 @@ macro_rules! hooked_methods {
                     .$inner
                     .simulate_system_appearance(Some(*appearance))
                     .into_hook(),
-                Input::CancelFileDialogs => self.$inner.cancel_file_dialogs().into_hook(),
+                Input::RespondToNextFileDialog(response) => self
+                    .$inner
+                    .respond_to_next_file_dialog(response.clone())
+                    .into_hook(),
             }
         }
 
@@ -140,6 +289,39 @@ macro_rules! hooked_methods {
             use $crate::native::hooks::DriverHooks as _;
             use $crate::native::hooks::HookOutput as _;
             self.$inner.a11y_tree().into_hook()
+        }
+
+        fn window_scale(&self, window: aluminium_core::WindowId) -> f32 {
+            #[allow(unused_imports)]
+            use $crate::native::hooks::DriverHooks as _;
+            use $crate::native::hooks::HookOutput as _;
+            self.$inner.window_scale(window).into_hook().unwrap_or(1.0)
+        }
+
+        fn read_field(
+            &self,
+            id: aluminium_core::WidgetId,
+            field: $crate::Field,
+        ) -> Result<Option<String>, String> {
+            #[allow(unused_imports)]
+            use $crate::native::hooks::DriverHooks as _;
+            use $crate::native::hooks::{field_text, HookOutput as _};
+            use $crate::Field;
+            match field {
+                Field::Tooltip => field_text(self.$inner.tooltip(id).into_hook()),
+                Field::Selectable => field_text(self.$inner.selectable(id).into_hook()),
+                Field::LineLimit => field_text(self.$inner.line_limit(id).into_hook()),
+                Field::Truncation => field_text(self.$inner.truncation(id).into_hook()),
+                Field::ControlSize => field_text(self.$inner.control_size(id).into_hook()),
+                Field::ButtonStyle => field_text(self.$inner.button_style(id).into_hook()),
+                Field::Indeterminate => field_text(self.$inner.indeterminate(id).into_hook()),
+            }
+        }
+    };
+    (@before $self:ident, $input:ident, __none) => {};
+    (@before $self:ident, $input:ident, $before:ident) => {
+        if let Some(result) = $self.$before($input) {
+            return result;
         }
     };
 }
@@ -166,8 +348,20 @@ mod tests {
         pub fn key_press(&mut self, _: WindowId, key: Key, _: Modifiers) {
             self.keys.push(key);
         }
-        pub fn cancel_file_dialogs(&mut self) -> Result<(), String> {
-            Err("no panel is open".into())
+        pub fn respond_to_next_file_dialog(
+            &mut self,
+            _: Option<Vec<PathBuf>>,
+        ) -> Result<(), String> {
+            Err("panels are not supported".into())
+        }
+        pub fn tooltip(&self, _: WidgetId) -> Option<String> {
+            Some("tip".into())
+        }
+        pub fn control_size(&self, _: WidgetId) -> Option<ControlSize> {
+            None
+        }
+        pub fn window_scale(&self, _: WindowId) -> f32 {
+            2.0
         }
     }
     impl DriverHooks for Capable {}
@@ -215,9 +409,18 @@ mod tests {
         assert_eq!(capable.inner.keys, [Key::Enter]);
         assert_eq!(capable.accessibility_dump().unwrap(), "window \"w\"\n");
         assert_eq!(
-            capable.input(&Input::CancelFileDialogs),
-            Err("no panel is open".to_string())
+            capable.input(&Input::RespondToNextFileDialog(None)),
+            Err("panels are not supported".to_string())
         );
+        assert_eq!(capable.window_scale(WindowId(1)), 2.0);
+        let id = aluminium_core::WidgetId(1);
+        assert_eq!(
+            capable.read_field(id, crate::Field::Tooltip),
+            Ok(Some("tip".to_string()))
+        );
+        assert_eq!(capable.read_field(id, crate::Field::ControlSize), Ok(None));
+        let error = capable.read_field(id, crate::Field::LineLimit).unwrap_err();
+        assert_eq!(missing_readback_field(&error), Some("line_limit"));
         // Not implemented: the fallback refuses.
         let scale = Input::Scale {
             window: WindowId(1),
@@ -258,13 +461,46 @@ mod tests {
                 scale: 2.0,
             },
             Input::SystemAppearance(Appearance::Dark),
-            Input::CancelFileDialogs,
+            Input::RespondToNextFileDialog(None),
         ] {
             let error = bare.input(&input).unwrap_err();
-            assert!(
-                error.contains("the test driver has no"),
-                "{input:?}: {error}"
-            );
+            assert!(missing_hook_name(&error).is_some(), "{input:?}: {error}");
         }
+        assert_eq!(bare.window_scale(WindowId(1)), 1.0);
+        for field in crate::Field::ALL {
+            let error = bare
+                .read_field(aluminium_core::WidgetId(1), field)
+                .unwrap_err();
+            assert_eq!(missing_readback_field(&error), Some(field.name()));
+        }
+    }
+
+    #[test]
+    fn the_messages_name_their_hook() {
+        let mut bare = Wrap { inner: Bare };
+        let name = |input: Input| {
+            let error = Wrap { inner: Bare }.input(&input).unwrap_err();
+            missing_hook_name(&error).map(str::to_string)
+        };
+        assert_eq!(
+            missing_hook_name(&bare.accessibility_dump().unwrap_err()),
+            Some("a11y_tree")
+        );
+        let _ = &mut bare;
+        assert_eq!(
+            name(Input::Key {
+                window: WindowId(1),
+                key: Key::Tab,
+                modifiers: Modifiers::NONE,
+            })
+            .as_deref(),
+            Some("key_press")
+        );
+        assert_eq!(
+            name(Input::RespondToNextFileDialog(None)).as_deref(),
+            Some("respond_to_next_file_dialog")
+        );
+        assert_eq!(missing_hook_name("the driver refused: x"), None);
+        assert_eq!(missing_readback_field("expected tooltip"), None);
     }
 }

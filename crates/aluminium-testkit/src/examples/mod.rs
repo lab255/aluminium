@@ -43,10 +43,35 @@ impl Example {
 /// the test kit instead of running a platform backend.
 pub mod shim {
     pub use aluminium_core::*;
-    use std::cell::RefCell;
+    use std::cell::{Cell, RefCell};
 
     thread_local! {
         static CAPTURED: RefCell<Option<App>> = const { RefCell::new(None) };
+        static FROZEN: Cell<bool> = const { Cell::new(false) };
+    }
+
+    /// The period an example's interval gets while timers are frozen:
+    /// about 24.8 days, the most every platform's timer API accepts, so
+    /// it never fires during a run.
+    pub const FROZEN_PERIOD_MS: u64 = 0x7FFF_FFFF;
+
+    /// Freeze every interval the examples start on this thread from now on
+    /// (see [`super::freeze_timers`]).
+    pub(crate) fn freeze() {
+        FROZEN.with(|f| f.set(true));
+    }
+
+    /// The testkit's time hook for the examples: the core's `interval`,
+    /// except that while timers are frozen it never fires. The timer is
+    /// still started (`StartTimer` is still sent), only with a period no
+    /// run reaches.
+    pub fn interval(ms: u64, f: impl FnMut() + 'static) -> IntervalHandle {
+        let ms = if FROZEN.with(Cell::get) {
+            FROZEN_PERIOD_MS
+        } else {
+            ms
+        };
+        aluminium_core::interval(ms, f)
     }
 
     /// Mirrors `aluminium::AppExt`.
@@ -64,6 +89,7 @@ pub mod shim {
 
     /// Mirrors `aluminium::prelude`.
     pub mod prelude {
+        pub use super::interval;
         pub use super::AppExt;
         pub use aluminium_core::prelude::*;
     }
@@ -74,6 +100,20 @@ pub mod shim {
         main().expect("the shim's run() never fails");
         CAPTURED.with(|slot| slot.borrow_mut().take())
     }
+}
+
+/// Freeze the examples' clocks on this thread: every `interval` an
+/// example starts from now on never fires.
+///
+/// Native conformance replays an example on the platform and on a
+/// headless shadow side by side. Native time is wall-clock time and the
+/// shadow's is virtual, so a free-running clock (the gallery's one-second
+/// clock) would tick on one side only and the trees would differ for no
+/// fault of the backend. Freezing the examples' timers makes the replay
+/// deterministic; native timer delivery is covered by the `timers`
+/// conformance scenario, which uses the core's `interval` directly.
+pub fn freeze_timers() {
+    shim::freeze();
 }
 
 mod scenarios;

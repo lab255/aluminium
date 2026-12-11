@@ -2,7 +2,7 @@
 
 use super::hooks::{hooked_methods, DriverHooks};
 use crate::driver::{TestDriverExt, WindowReadback};
-use crate::scenario::WindowAction;
+use crate::scenario::{Input, WindowAction};
 use aluminium_core::inspect::{BackendTestDriver, NativeAction, WidgetSnapshot};
 use aluminium_core::{App, Event, HeuristicMeasurer, WidgetId, WindowId};
 use aluminium_gtk::GtkTestDriver;
@@ -17,6 +17,10 @@ const RESIZE_TIMEOUT: Duration = Duration::from_secs(5);
 /// The GTK driver, with window actions through the `GtkWindow`.
 pub struct NativeDriver {
     pub driver: GtkTestDriver,
+    /// Cancels armed through the emulation of
+    /// `respond_to_next_file_dialog(None)` (see
+    /// [`NativeDriver::emulate_file_dialog_response`]).
+    armed_cancels: usize,
 }
 
 /// Start `app` on GTK with the headless text measurer. Needs a display.
@@ -24,7 +28,10 @@ pub fn launch(app: App) -> Result<NativeDriver, String> {
     let mut driver =
         GtkTestDriver::with_measurer(app, HeuristicMeasurer).map_err(|e| e.to_string())?;
     driver.pump(super::STARTUP);
-    Ok(NativeDriver { driver })
+    Ok(NativeDriver {
+        driver,
+        armed_cancels: 0,
+    })
 }
 
 impl BackendTestDriver for NativeDriver {
@@ -36,10 +43,37 @@ impl BackendTestDriver for NativeDriver {
     }
     fn perform(&mut self, id: WidgetId, action: NativeAction) {
         self.driver.perform(id, action);
+        if self.armed_cancels > 0 {
+            // GTK's file panel is not modal to the test: let it open, then
+            // press its Cancel.
+            self.armed_cancels -= 1;
+            self.driver.pump(Duration::from_millis(100));
+            self.driver.cancel_file_dialogs();
+        }
     }
 }
 
 impl NativeDriver {
+    /// Until `GtkTestDriver` has `respond_to_next_file_dialog` itself, arm
+    /// a cancel with the hook it has: the next action's panel is cancelled
+    /// through `cancel_file_dialogs` once it opens. Choosing paths needs
+    /// the real hook, so `Some(paths)` falls through to it (and fails as a
+    /// missing hook until it exists).
+    fn emulate_file_dialog_response(&mut self, input: &Input) -> Option<Result<(), String>> {
+        use super::hooks::{missing_hook_name, HookOutput as _};
+        let Input::RespondToNextFileDialog(None) = input else {
+            return None;
+        };
+        let real = self.driver.respond_to_next_file_dialog(None).into_hook();
+        match real {
+            Err(e) if missing_hook_name(&e).is_some() => {
+                self.armed_cancels += 1;
+                Some(Ok(()))
+            }
+            other => Some(other),
+        }
+    }
+
     /// The content area of a window: its child, the backend's root.
     fn content_size(window: &gtk4::ApplicationWindow) -> (f32, f32) {
         match window.child() {
@@ -98,5 +132,5 @@ impl TestDriverExt for NativeDriver {
         }
     }
 
-    hooked_methods!(driver);
+    hooked_methods!(driver, before_input = emulate_file_dialog_response);
 }

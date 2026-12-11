@@ -11,8 +11,8 @@
 //! requires identical trees after every step, so the mirror cannot drift
 //! from the reference.
 
-use crate::headless::tab_direction;
-use crate::scenario::{refuse_if_disabled, Input, ScenarioTarget, WindowAction};
+use crate::headless::{field_of, tab_direction, FieldValues};
+use crate::scenario::{refuse_if_disabled, Field, Input, ScenarioTarget, WindowAction};
 use crate::tree::{document_positions, state_snapshot, NodeInfo, Tree, WindowInfo};
 use aluminium_core::headless::headless_capabilities;
 use aluminium_core::inspect::{NativeAction, WidgetSnapshot};
@@ -20,8 +20,10 @@ use aluminium_core::{
     App, Appearance, ButtonRole, Event, HeuristicMeasurer, Key, Modifiers, Mutation, NativeParent,
     Prop, Rect, Shortcut, TextEdit, UiCore, WidgetId, WidgetKind, WindowAppearance, WindowId,
 };
-use std::collections::{BTreeMap, BTreeSet, HashMap};
+use aluminium_core::{ButtonStyle, ControlSize, Truncation};
+use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque};
 use std::fmt::Write as _;
+use std::path::PathBuf;
 
 /// The fields of a native widget that scenarios observe.
 #[derive(Clone, Debug)]
@@ -55,6 +57,13 @@ pub struct MirrorWidget {
     pub deferred_text: Option<String>,
     /// The text from before the composition, restored by a cancel.
     pub composition_base: Option<String>,
+    pub tooltip: Option<String>,
+    pub selectable: bool,
+    pub line_limit: u32,
+    pub truncation: Truncation,
+    pub control_size: ControlSize,
+    pub button_style: ButtonStyle,
+    pub indeterminate: bool,
 }
 
 impl MirrorWidget {
@@ -182,6 +191,13 @@ impl Mirror {
                         composing: false,
                         deferred_text: None,
                         composition_base: None,
+                        tooltip: None,
+                        selectable: false,
+                        line_limit: 0,
+                        truncation: Truncation::default(),
+                        control_size: ControlSize::default(),
+                        button_style: ButtonStyle::default(),
+                        indeterminate: false,
                     };
                     for prop in props {
                         apply_prop(&mut w, prop);
@@ -478,6 +494,13 @@ fn apply_prop(w: &mut MirrorWidget, prop: &Prop) {
         Prop::AccessibilityIdentifier(id) => w.test_id = Some(id.clone()),
         Prop::KeyEquivalent(shortcut) => w.key_equivalent = Some(*shortcut),
         Prop::ButtonRole(role) => w.button_role = *role,
+        Prop::Tooltip(tip) => w.tooltip = Some(tip.clone()).filter(|t| !t.is_empty()),
+        Prop::Selectable(on) => w.selectable = *on,
+        Prop::LineLimit(n) => w.line_limit = *n,
+        Prop::Truncation(t) => w.truncation = *t,
+        Prop::ControlSize(size) => w.control_size = *size,
+        Prop::ButtonStyle(style) => w.button_style = *style,
+        Prop::Indeterminate(on) => w.indeterminate = *on,
         // Recorded in the mutation log; not observed by scenarios.
         _ => {}
     }
@@ -515,6 +538,8 @@ pub struct RecordingTarget {
     coverage: Coverage,
     /// Each window's backing scale, once a step changed it.
     scales: HashMap<WindowId, f32>,
+    /// File panel responses armed and not used yet.
+    armed: VecDeque<Option<Vec<PathBuf>>>,
 }
 
 impl RecordingTarget {
@@ -528,11 +553,34 @@ impl RecordingTarget {
             log: String::new(),
             coverage: Coverage::default(),
             scales: HashMap::new(),
+            armed: VecDeque::new(),
         };
         let batch = target.core.init();
         target.log.push_str("> init\n");
         target.apply(batch);
+        target.answer_file_dialogs();
         target
+    }
+
+    /// Answer every open file panel, oldest first, with the next armed
+    /// response, or cancel it: the headless reference's rule.
+    fn answer_file_dialogs(&mut self) {
+        while let Some(id) = self.mirror.file_dialogs.pop_first() {
+            let path = self
+                .armed
+                .pop_front()
+                .flatten()
+                .and_then(|paths| paths.into_iter().next());
+            self.event(Event::FileDialogCompleted { id, path });
+        }
+    }
+
+    /// Whether the focused widget of `window` has marked text.
+    fn composing_in(&self, window: WindowId) -> bool {
+        self.mirror.focused.is_some_and(|id| {
+            self.mirror.widgets.get(&id).is_some_and(|w| w.composing)
+                && self.window_of(id) == Some(window)
+        })
     }
 
     /// Every event and mutation so far, one per line. Lines starting with
@@ -903,6 +951,7 @@ impl ScenarioTarget for RecordingTarget {
         if let Some(event) = event {
             self.event(event);
         }
+        self.answer_file_dialogs();
         Ok(())
     }
 
@@ -916,9 +965,11 @@ impl ScenarioTarget for RecordingTarget {
                 if !self.mirror.windows.contains_key(window) {
                     return Err(format!("no window {}", window.0));
                 }
+                // The input method has first refusal on every key, Tab
+                // included (see the headless reference).
                 match tab_direction(*key, *modifiers) {
-                    Some(forward) => self.tab(*window, forward),
-                    None => self.press_key(*window, *key, *modifiers),
+                    Some(forward) if !self.composing_in(*window) => self.tab(*window, forward),
+                    _ => self.press_key(*window, *key, *modifiers),
                 }
             }
             Input::Compose { id, text } => {
@@ -960,14 +1011,31 @@ impl ScenarioTarget for RecordingTarget {
                     }
                 }
             }
-            Input::CancelFileDialogs => {
-                let pending = std::mem::take(&mut self.mirror.file_dialogs);
-                for id in pending {
-                    self.event(Event::FileDialogCompleted { id, path: None });
-                }
-            }
+            Input::RespondToNextFileDialog(response) => self.armed.push_back(response.clone()),
         }
+        self.answer_file_dialogs();
         Ok(())
+    }
+
+    fn read_field(&self, id: WidgetId, field: Field) -> Result<Option<String>, String> {
+        let w = self
+            .mirror
+            .widgets
+            .get(&id)
+            .ok_or_else(|| format!("no widget {id}"))?;
+        Ok(field_of(
+            w.kind,
+            field,
+            FieldValues {
+                tooltip: w.tooltip.clone(),
+                selectable: w.selectable,
+                line_limit: w.line_limit,
+                truncation: format!("{:?}", w.truncation),
+                control_size: format!("{:?}", w.control_size),
+                button_style: format!("{:?}", w.button_style),
+                indeterminate: w.indeterminate,
+            },
+        ))
     }
 
     fn window_action(&mut self, window: WindowId, action: &WindowAction) -> Result<(), String> {
@@ -989,6 +1057,7 @@ impl ScenarioTarget for RecordingTarget {
             WindowAction::RequestClose => Event::WindowCloseRequested { window },
         };
         self.event(event);
+        self.answer_file_dialogs();
         Ok(())
     }
 
@@ -1007,6 +1076,7 @@ impl ScenarioTarget for RecordingTarget {
                 self.event(Event::Tick { id });
             }
         }
+        self.answer_file_dialogs();
     }
 
     fn begin_step(&mut self, index: usize, description: &str) {
