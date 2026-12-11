@@ -55,6 +55,17 @@ stub 'sleep 0.6; exit 0'
 expect pass "native: staying up past the smoke timer passes" \
   "native smoke: all examples passed" "$script" native bin
 
+# Astra's second reproduction: an exit at 1.45 s passed a 1.5 s minimum,
+# because the exit was noticed by polling. The runtime is now measured.
+stub 'sleep 1.45; exit 0'
+expect fail "native: an exit at 1.45 s is before a 1500 ms timer" \
+  "before the 1500ms ALUMINIUM_SMOKE_MS timer" \
+  env ALUMINIUM_SMOKE_MS=1500 "$script" native bin
+stub 'sleep 1.6; exit 0'
+expect pass "native: an exit at 1.6 s is after a 1500 ms timer" \
+  "native smoke: all examples passed" \
+  env ALUMINIUM_SMOKE_MS=1500 "$script" native bin
+
 stub 'sleep 0.6; exit 3'
 expect fail "native: a non-zero exit fails" "exit 3" "$script" native bin
 

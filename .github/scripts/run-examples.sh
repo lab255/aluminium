@@ -7,9 +7,10 @@
 #   run-examples.sh native   <bin-dir>   The platform backend, closed by the
 #                                        ALUMINIUM_SMOKE_MS self-quit hook.
 #
-# In native mode an example must also stay up at least ALUMINIUM_SMOKE_MS:
-# exiting with status 0 sooner means the backend returned before its event
-# loop ran the self-quit timer, which is a failure, not a pass.
+# In native mode an example must also stay up at least ALUMINIUM_SMOKE_MS,
+# measured from launch to exit with bash's `time`: exiting with status 0
+# sooner means the backend returned before its event loop ran the
+# self-quit timer, which is a failure, not a pass.
 #
 # Examples are discovered from examples/*-rs, so new ones are covered
 # automatically. Run from the repository root (examples load assets relative
@@ -22,16 +23,11 @@ mode=${1:?usage: run-examples.sh headless|native <bin-dir>}
 bin_dir=${2:?usage: run-examples.sh headless|native <bin-dir>}
 timeout_s=${SMOKE_TIMEOUT:-60}
 
-# Milliseconds since the epoch: EPOCHREALTIME on bash 5 (Linux, Git Bash on
-# Windows), perl on the bash 3.2 that macOS ships.
-now_ms() {
-  if [[ -n "${EPOCHREALTIME:-}" ]]; then
-    local us=${EPOCHREALTIME/[.,]/}
-    echo $((us / 1000))
-  else
-    perl -MTime::HiRes=time -e 'printf "%d\n", time() * 1000'
-  fi
+work_dir=$(mktemp -d "${TMPDIR:-/tmp}/run-examples.XXXXXX") && [[ -d $work_dir ]] || {
+  echo "cannot create a temporary directory" >&2
+  exit 2
 }
+trap 'rm -rf "$work_dir"' EXIT
 
 min_ms=0
 case "$mode" in
@@ -57,31 +53,44 @@ for dir in examples/*-rs; do
     continue
   fi
   echo "::group::$mode $name"
-  start=$SECONDS
-  start_ms=$(now_ms)
   "$exe" &
   pid=$!
-  # Watchdog: poll so a fast exit is not delayed by a long sleep.
-  while kill -0 "$pid" 2>/dev/null && (( SECONDS - start < timeout_s )); do
-    sleep 0.2
-  done
-  if kill -0 "$pid" 2>/dev/null; then
-    kill -9 "$pid" 2>/dev/null
-    wait "$pid" 2>/dev/null
+  # Watchdog: kill a hung example. It polls, but only to bound a hang; it
+  # plays no part in timing.
+  rm -f "$work_dir/timeout"
+  (
+    deadline=$((SECONDS + timeout_s))
+    while kill -0 "$pid" 2>/dev/null; do
+      if (( SECONDS >= deadline )); then
+        : > "$work_dir/timeout"
+        kill -9 "$pid" 2>/dev/null
+        break
+      fi
+      sleep 0.2
+    done
+  ) &
+  dog=$!
+  # The example's runtime: bash's `time` around `wait`, which returns the
+  # moment the example exits (no polling). Timing starts just after the
+  # launch, so it can only under-count (by the moment it takes to start
+  # the watchdog), never over-count: an early exit cannot pass.
+  TIMEFORMAT=%3R
+  { time wait "$pid"; } 2>"$work_dir/time"
+  code=$?
+  wait "$dog" 2>/dev/null
+  # The last line is time's report, "1.452" (or "1,452"): milliseconds.
+  digits=$(tail -n 1 "$work_dir/time" | tr -cd '0-9')
+  elapsed_ms=$((10#${digits:-0}))
+  if [[ -e "$work_dir/timeout" ]]; then
     status="timeout after ${timeout_s}s"
+  elif (( code != 0 )); then
+    status="exit $code"
+  elif (( elapsed_ms < min_ms )); then
+    status="exited after ${elapsed_ms}ms, before the ${min_ms}ms ALUMINIUM_SMOKE_MS timer could fire"
   else
-    wait "$pid"
-    code=$?
-    elapsed_ms=$(( $(now_ms) - start_ms ))
-    if (( code != 0 )); then
-      status="exit $code"
-    elif (( elapsed_ms < min_ms )); then
-      status="exited after ${elapsed_ms}ms, before the ${min_ms}ms ALUMINIUM_SMOKE_MS timer could fire"
-    else
-      status=ok
-    fi
+    status=ok
   fi
-  echo "$name: $status ($(( $(now_ms) - start_ms ))ms)"
+  echo "$name: $status (${elapsed_ms}ms)"
   echo "::endgroup::"
   if [[ "$status" != ok ]]; then
     echo "::error::$mode smoke: $name: $status"
