@@ -33,6 +33,7 @@ fn native_kind(kind: ElementKind) -> Option<WidgetKind> {
         ElementKind::Divider => Some(WidgetKind::Divider),
         ElementKind::Surface => Some(WidgetKind::Surface),
         ElementKind::SecureInput => Some(WidgetKind::SecureInput),
+        ElementKind::Shape => Some(WidgetKind::Shape),
         ElementKind::Column | ElementKind::Row | ElementKind::Spacer => None,
     }
 }

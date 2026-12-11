@@ -139,6 +139,9 @@ struct CoreInner {
     /// wants it to show, whether that value was sent, held back during a
     /// composition, or suppressed as an echo of what the input already has.
     wanted_text: HashMap<WidgetId, String>,
+    /// Menus, alerts, the environment and animation (WS-1 Phase C); the
+    /// logic lives in `view::presentation`.
+    presentation: crate::view::presentation::PresentationState,
 }
 
 /// IME state of one composing text input, from `TextEdit::composing`.
@@ -159,7 +162,8 @@ struct TextPolicy {
 
 struct PendingFileDialog {
     window: WindowId,
-    callback: Box<dyn FnOnce(Option<PathBuf>)>,
+    /// Receives every chosen path (empty when cancelled).
+    callback: Box<dyn FnOnce(Vec<PathBuf>)>,
 }
 
 mod context;
@@ -185,7 +189,7 @@ pub fn __snapping_operations() -> u64 {
 
 pub(crate) use context::{
     current_appearance, current_window_appearance_setter, current_window_size, register_timer,
-    request_file_dialog, set_current_window_appearance, TimerRegistration,
+    request_file_dialog, set_current_window_appearance, with_current_host, TimerRegistration,
 };
 use context::{CurrentWindowGuard, CURRENT_APPEARANCE, CURRENT_CORE, CURRENT_WINDOW};
 use layout_pass::relayout_if_dirty;
@@ -238,6 +242,7 @@ impl UiCore {
                 focus_handles: HashMap::new(),
                 composition: HashMap::new(),
                 wanted_text: HashMap::new(),
+                presentation: Default::default(),
             })),
             app: Rc::new(app),
         }
@@ -270,6 +275,7 @@ impl UiCore {
     /// Build all windows and their initial widget trees. Returns the initial
     /// mutation batch (window creations, widget creations, first layout).
     pub fn init(&self) -> Vec<Mutation> {
+        crate::view::presentation::init_app(&mut *self.inner.borrow_mut());
         for (i, spec) in self.app.windows.iter().enumerate() {
             let window = WindowId(i as u32 + 1);
             let root_style = Style::default();
@@ -347,6 +353,9 @@ impl UiCore {
                 CURRENT_APPEARANCE.with(|w| *w.borrow_mut() = None);
                 CURRENT_CORE.with(|w| *w.borrow_mut() = None);
             });
+        }
+        if let Some(builder) = self.app.menu_bar.clone() {
+            crate::view::presentation::install_menu_bar(context::host_handle(&self.inner), builder);
         }
         if let Some(ms) = smoke_ms_from_env() {
             self.arm_smoke_timer(ms);

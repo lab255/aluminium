@@ -3,9 +3,11 @@
 
 use super::{CoreInner, PendingFileDialog};
 use crate::protocol::{
-    Appearance, FileDialogKind, FileDialogOptions, Mutation, Size, WindowAppearance, WindowId,
+    Appearance, FileDialogKind, FileDialogOptions, Mutation, Size, WidgetId, WindowAppearance,
+    WindowId,
 };
 use crate::reactive::Signal;
+use crate::view::presentation::{HostHandle, PresentationHost, PresentationState};
 use std::cell::RefCell;
 use std::path::PathBuf;
 use std::rc::{Rc, Weak};
@@ -79,10 +81,59 @@ pub(crate) fn set_current_window_appearance(appearance: WindowAppearance) {
     });
 }
 
+/// The presentation layer's view of the core (see `view::presentation`).
+impl PresentationHost for CoreInner {
+    fn presentation(&mut self) -> &mut PresentationState {
+        &mut self.presentation
+    }
+    fn emit(&mut self, mutation: Mutation) {
+        self.mutations.push(mutation);
+    }
+    fn widget_window(&self, id: WidgetId) -> Option<WindowId> {
+        self.widget_lookup
+            .get(&id)
+            .map(|key| self.nodes[*key].window)
+    }
+    fn window_is_open(&self, window: WindowId) -> bool {
+        self.windows.iter().any(|w| w.id == window && w.open)
+    }
+}
+
+/// A handle that runs a closure against this core while it is alive and
+/// not borrowed, for presentation effects that emit mutations later.
+pub(super) fn host_handle(core: &Rc<RefCell<CoreInner>>) -> HostHandle {
+    let weak = Rc::downgrade(core);
+    Rc::new(move |f: &mut dyn FnMut(&mut dyn PresentationHost)| {
+        if let Some(core) = weak.upgrade() {
+            let borrowed = core.try_borrow_mut();
+            debug_assert!(
+                borrowed.is_ok(),
+                "presentation effect ran with the core borrowed"
+            );
+            if let Ok(mut inner) = borrowed {
+                f(&mut *inner);
+            }
+        }
+    })
+}
+
+/// Run `f` with the core building a window or handling an event on this
+/// thread, its current window, and a [`HostHandle`] to it; `None` when
+/// there is no such core.
+pub(crate) fn with_current_host<R>(
+    f: impl FnOnce(&mut dyn PresentationHost, Option<WindowId>, HostHandle) -> R,
+) -> Option<R> {
+    let window = CURRENT_WINDOW_ID.with(|slot| *slot.borrow());
+    let core = CURRENT_CORE.with(|slot| slot.borrow().clone())?.upgrade()?;
+    let handle = host_handle(&core);
+    let mut inner = core.try_borrow_mut().ok()?;
+    Some(f(&mut *inner, window, handle))
+}
+
 pub(crate) fn request_file_dialog(
     kind: FileDialogKind,
     options: FileDialogOptions,
-    callback: impl FnOnce(Option<PathBuf>) + 'static,
+    callback: impl FnOnce(Vec<PathBuf>) + 'static,
 ) {
     let window = CURRENT_WINDOW_ID.with(|slot| {
         slot.borrow().expect(

@@ -4,7 +4,7 @@ use crate::backend::Backend;
 use crate::error::AluError;
 use crate::protocol::{WindowAppearance, WindowBackground};
 use crate::runtime::UiCore;
-use crate::view::View;
+use crate::view::{MenuBar, View};
 
 /// Recommended top padding when extending content beneath a transparent titlebar.
 pub const TRANSPARENT_TITLEBAR_INSET: f32 = 28.0;
@@ -80,6 +80,8 @@ pub struct App {
     pub windows: Vec<Window>,
     /// The app-wide theme, set with `App::theme` (in `theme`).
     pub(crate) theme: Option<crate::theme::ThemeSource>,
+    /// Builds the menu bar, set with [`App::menu_bar`].
+    pub(crate) menu_bar: Option<Rc<dyn Fn() -> MenuBar>>,
 }
 
 impl App {
@@ -89,6 +91,18 @@ impl App {
 
     pub fn window(mut self, window: Window) -> Self {
         self.windows.push(window);
+        self
+    }
+
+    /// The app's menu bar. `build` runs when the app starts, inside an
+    /// effect: when a signal it reads changes, the whole bar is rebuilt.
+    /// Items' `enabled` and `checked` closures update just their item.
+    ///
+    /// Without a menu bar, the backend installs the platform's standard
+    /// one (on macOS: the app, Edit, Window and Help menus; Windows and
+    /// GTK apps have none by default).
+    pub fn menu_bar(mut self, build: impl Fn() -> MenuBar + 'static) -> Self {
+        self.menu_bar = Some(Rc::new(build));
         self
     }
 

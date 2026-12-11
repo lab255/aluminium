@@ -3,8 +3,11 @@
 use super::context::{CurrentCoreGuard, CurrentWindowGuard};
 use super::mount::unmount_children;
 use super::UiCore;
-use crate::protocol::{Event, Mutation, Prop, Size, TextEdit, WidgetId, WindowId};
+use crate::protocol::{
+    Event, FileDialogResult, Mutation, PointerEvent, Prop, Size, TextEdit, WidgetId, WindowId,
+};
 use crate::reactive::{batch, dispose_scope};
+use crate::view::presentation;
 
 impl UiCore {
     /// Process one backend event and return the resulting mutation batch.
@@ -13,8 +16,12 @@ impl UiCore {
             return Vec::new();
         }
         // The legacy text event is a committed edit.
+        // The legacy file-dialog event is a result with at most one path.
         let event = match event {
             Event::TextChanged { id, text } => Event::TextEdited(TextEdit::new(id, text)),
+            Event::FileDialogCompleted { id, path } => {
+                Event::FileDialogFinished(FileDialogResult::new(id, path.into_iter().collect()))
+            }
             other => other,
         };
         let _current_core = CurrentCoreGuard::enter(&self.inner);
@@ -28,7 +35,9 @@ impl UiCore {
             | Event::SelectionChanged { id, .. }
             | Event::TextEdited(TextEdit { id, .. })
             | Event::FocusChanged { id, .. }
-            | Event::KeyDown { id, .. } => {
+            | Event::KeyDown { id, .. }
+            | Event::ContextMenuRequested { id, .. }
+            | Event::Pointer(PointerEvent { id, .. }) => {
                 let inner = self.inner.borrow();
                 inner
                     .widget_lookup
@@ -39,13 +48,20 @@ impl UiCore {
             | Event::WindowResized { window, .. }
             | Event::WindowScaleChanged { window, .. }
             | Event::WindowCloseRequested { window } => Some(*window),
-            Event::FileDialogCompleted { id, .. } => self
+            Event::FileDialogCompleted { id, .. }
+            | Event::FileDialogFinished(FileDialogResult { id, .. }) => self
                 .inner
                 .borrow()
                 .file_dialogs
                 .get(id)
                 .map(|dialog| dialog.window),
-            Event::AppearanceChanged(_) | Event::Tick { .. } => None,
+            Event::MenuAction { item, window } => {
+                presentation::menu_action_window(&mut *self.inner.borrow_mut(), *item, *window)
+            }
+            Event::AlertCompleted { id, .. } => {
+                presentation::alert_window(&mut *self.inner.borrow_mut(), *id)
+            }
+            Event::AppearanceChanged(_) | Event::Tick { .. } | Event::EnvironmentChanged(_) => None,
         };
         let _current_window = CurrentWindowGuard::enter(event_window);
         match event {
@@ -306,9 +322,9 @@ impl UiCore {
                 w.scale = scale;
                 inner.layout_dirty = true;
             }
-            // Normalized to `TextEdited` above.
-            Event::TextChanged { .. } => {}
-            Event::FileDialogCompleted { id, path } => {
+            // Normalized to `TextEdited` and `FileDialogFinished` above.
+            Event::TextChanged { .. } | Event::FileDialogCompleted { .. } => {}
+            Event::FileDialogFinished(FileDialogResult { id, paths, .. }) => {
                 let callback = self
                     .inner
                     .borrow_mut()
@@ -316,7 +332,54 @@ impl UiCore {
                     .remove(&id)
                     .map(|dialog| dialog.callback);
                 if let Some(callback) = callback {
-                    batch(|| callback(path));
+                    batch(|| callback(paths));
+                }
+            }
+            // Menus, alerts, pointer and environment (WS-1 Phase C): the
+            // logic is in `view::presentation`.
+            Event::MenuAction { item, .. } => {
+                let outcome = presentation::menu_action(&mut *self.inner.borrow_mut(), item);
+                match outcome {
+                    presentation::MenuActionOutcome::Run(h) => batch(|| h()),
+                    presentation::MenuActionOutcome::Stale(scope) => dispose_scope(scope),
+                    presentation::MenuActionOutcome::Nothing => {}
+                }
+            }
+            Event::ContextMenuRequested { id, x, y } => {
+                let builder = self
+                    .inner
+                    .borrow()
+                    .handlers
+                    .get(&id)
+                    .and_then(|h| h.context_menu.clone());
+                if let Some(builder) = builder {
+                    let handle = super::context::host_handle(&self.inner);
+                    batch(|| presentation::context_menu_requested(&handle, id, builder, x, y));
+                }
+            }
+            Event::AlertCompleted { id, button } => {
+                let done = presentation::take_alert(&mut *self.inner.borrow_mut(), id, button);
+                if let Some((callback, button)) = done {
+                    batch(|| callback(button));
+                }
+            }
+            Event::Pointer(pointer) => {
+                let handler = self
+                    .inner
+                    .borrow()
+                    .handlers
+                    .get(&pointer.id)
+                    .and_then(|h| h.on_pointer.clone());
+                if let Some(h) = handler {
+                    batch(|| h(pointer));
+                }
+            }
+            Event::EnvironmentChanged(environment) => {
+                let signal = presentation::environment_signal(&mut *self.inner.borrow_mut());
+                if let Some(signal) = signal {
+                    if signal.get_untracked() != environment {
+                        batch(|| signal.set(environment));
+                    }
                 }
             }
         }
@@ -364,9 +427,14 @@ impl UiCore {
         inner
             .file_dialogs
             .retain(|_, dialog| dialog.window != window);
+        let stale_menu = presentation::window_closed(&mut *inner, window);
         inner.mutations.push(Mutation::CloseWindow { window });
         if inner.windows.iter().all(|w| !w.open) {
             inner.quitting = true;
+        }
+        drop(inner);
+        if let Some(scope) = stale_menu {
+            dispose_scope(scope);
         }
         true
     }

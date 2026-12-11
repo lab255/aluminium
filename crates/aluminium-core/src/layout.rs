@@ -49,6 +49,7 @@ fn widget_kind(kind: ElementKind) -> Option<WidgetKind> {
         ElementKind::Divider => WidgetKind::Divider,
         ElementKind::Surface => WidgetKind::Surface,
         ElementKind::SecureInput => WidgetKind::SecureInput,
+        ElementKind::Shape => WidgetKind::Shape,
         ElementKind::Column | ElementKind::Row | ElementKind::Spacer => return None,
     })
 }
