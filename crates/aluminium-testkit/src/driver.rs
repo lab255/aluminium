@@ -20,9 +20,21 @@
 //!   [`WindowReadback::Unverifiable`], and any snapshot that would include
 //!   that window fails instead of passing on the shadow's word.
 //!
+//! ## Comparison
+//!
+//! With [`DriverTarget::compare`] on (the default), every tree the runner
+//! reads is also compared, widget by widget, with the shadow's: kind,
+//! frame, enabled, effective visibility, and the kind's own state (text,
+//! checked, value, selection), plus each verified window's title and size.
+//! Every difference is a problem, so the scenario fails at the first step
+//! after which the backend and the reference disagree. Focus is not
+//! compared here (platforms differ about the first responder of a new
+//! window); scenarios assert it with [`Expect::Focused`](crate::Expect).
+//! [`Step::A11y`] compares the accessibility trees.
+//!
 //! ## Time
 //!
-//! Scenario time passes only in [`Step::Wait`](crate::Step::Wait), and it
+//! Scenario time passes only in [`Step::Wait`], and it
 //! passes equally on both sides: the shadow's virtual clock advances by the
 //! same amount as [`TestDriverExt::advance`] lets pass on the backend.
 //! Actions do not move the clock. After each action the runner pumps the
@@ -31,12 +43,13 @@
 //! stays put. A real backend spends wall-clock time settling, so a timer
 //! in a conformance scenario should be longer than `settle`.
 
+use crate::a11y::{A11yCompare, A11yTree};
 use crate::headless::{snapshot_in, HeadlessTarget};
-use crate::scenario::{ScenarioTarget, WindowAction};
-use crate::tree::{Tree, WindowInfo};
+use crate::scenario::{Input, ScenarioTarget, Step, WindowAction};
+use crate::tree::{frame, Tree, WindowInfo};
 use aluminium_core::headless::HeadlessUi;
 use aluminium_core::inspect::{BackendTestDriver, NativeAction, WidgetSnapshot};
-use aluminium_core::{App, WidgetId, WindowId};
+use aluminium_core::{App, WidgetId, WidgetKind, WindowId};
 use std::collections::BTreeSet;
 use std::time::{Duration, Instant};
 
@@ -84,6 +97,22 @@ pub trait TestDriverExt: BackendTestDriver {
             self.pump(left);
         }
     }
+
+    /// Perform an [`Input`] through the platform's real event delivery,
+    /// then return; the runner pumps afterwards. The default refuses, so a
+    /// scenario that needs an input the driver lacks fails (and is listed
+    /// as an expected failure for that platform) instead of passing
+    /// without it.
+    fn input(&mut self, input: &Input) -> Result<(), String> {
+        Err(format!("this driver does not support {}", input.describe()))
+    }
+
+    /// The platform accessibility tree of every open window, read back
+    /// from the platform (AX, UI Automation, AT-SPI) in the normalized
+    /// format of [`crate::a11y`].
+    fn accessibility_dump(&self) -> Result<String, String> {
+        Err("this driver does not dump the platform accessibility tree".to_string())
+    }
 }
 
 /// Runs scenarios against a native backend through its test driver.
@@ -95,6 +124,8 @@ pub struct DriverTarget<D> {
     /// settles. This is a wall-clock budget, not scenario time (see the
     /// module docs).
     pub settle: Duration,
+    /// Compare every tree read with the shadow's (see the module docs).
+    pub compare: bool,
     /// Ids the shadow has right now.
     live: BTreeSet<WidgetId>,
     /// Ids the shadow has destroyed. The driver must not report them.
@@ -111,6 +142,7 @@ impl<D: TestDriverExt> DriverTarget<D> {
             driver,
             shadow,
             settle: Duration::from_millis(50),
+            compare: true,
             live,
             retired: BTreeSet::new(),
         }
@@ -178,8 +210,139 @@ impl<D: TestDriverExt> DriverTarget<D> {
                 ));
             }
         }
+        if self.compare {
+            let differences = compare_trees(&tree, &self.shadow.tree());
+            tree.problems.extend(differences);
+        }
         tree
     }
+}
+
+/// Every difference between a native tree and the reference tree with the
+/// same structure, as problems. See the module docs for what is compared.
+pub fn compare_trees(native: &Tree, reference: &Tree) -> Vec<String> {
+    let mut out = Vec::new();
+    for want in &reference.windows {
+        let Some(have) = native.windows.iter().find(|w| w.id == want.id) else {
+            out.push(format!("window {} is missing natively", want.id.0));
+            continue;
+        };
+        if !have.verified || !have.open || !want.open {
+            continue;
+        }
+        if have.title != want.title {
+            out.push(format!(
+                "window {}: title is {:?} natively, {:?} in the reference",
+                want.id.0, have.title, want.title
+            ));
+        }
+        if have.width != want.width || have.height != want.height {
+            out.push(format!(
+                "window {}: content size is {}x{} natively, {}x{} in the reference",
+                want.id.0, have.width, have.height, want.width, want.height
+            ));
+        }
+    }
+    for want in reference.in_order() {
+        let id = want.id;
+        let Some(expected) = &want.state else {
+            continue;
+        };
+        let Some(actual) = native.node(id).and_then(|n| n.state.as_ref()) else {
+            out.push(format!("{id} {:?}: no native widget", expected.kind));
+            continue;
+        };
+        let mut differ = |field: &str, have: String, want: String| {
+            out.push(format!(
+                "{id} {:?}: {field} is {have} natively, {want} in the reference",
+                expected.kind
+            ));
+        };
+        if actual.kind != expected.kind {
+            differ(
+                "kind",
+                format!("{:?}", actual.kind),
+                format!("{:?}", expected.kind),
+            );
+            continue;
+        }
+        if actual.frame != expected.frame {
+            differ("frame", frame(actual.frame), frame(expected.frame));
+        }
+        if actual.enabled != expected.enabled {
+            differ(
+                "enabled",
+                actual.enabled.to_string(),
+                expected.enabled.to_string(),
+            );
+        }
+        let (hidden, want_hidden) = (
+            native.effectively_hidden(id),
+            reference.effectively_hidden(id),
+        );
+        if hidden != want_hidden {
+            differ("hidden", hidden.to_string(), want_hidden.to_string());
+        }
+        let kind = expected.kind;
+        if has_text(kind) && actual.text != expected.text {
+            differ(
+                "text",
+                format!("{:?}", actual.text),
+                format!("{:?}", expected.text),
+            );
+        }
+        if matches!(kind, WidgetKind::Checkbox | WidgetKind::Switch)
+            && actual.checked != expected.checked
+        {
+            differ(
+                "checked",
+                format!("{:?}", actual.checked),
+                format!("{:?}", expected.checked),
+            );
+        }
+        if matches!(
+            kind,
+            WidgetKind::Slider | WidgetKind::ProgressBar | WidgetKind::NumberInput
+        ) {
+            let close = match (actual.value, expected.value) {
+                (Some(a), Some(b)) => (a - b).abs() <= 1e-9 * a.abs().max(b.abs()).max(1.0),
+                (a, b) => a == b,
+            };
+            if !close {
+                differ(
+                    "value",
+                    format!("{:?}", actual.value),
+                    format!("{:?}", expected.value),
+                );
+            }
+        }
+        // A select with no items has no selection in the reference;
+        // platforms disagree about what an empty control reports.
+        if matches!(kind, WidgetKind::Select | WidgetKind::RadioGroup)
+            && expected.selected.is_some()
+            && actual.selected != expected.selected
+        {
+            differ(
+                "selected",
+                format!("{:?}", actual.selected),
+                format!("{:?}", expected.selected),
+            );
+        }
+    }
+    out
+}
+
+/// Kinds whose snapshot `text` the reference reports.
+fn has_text(kind: WidgetKind) -> bool {
+    matches!(
+        kind,
+        WidgetKind::Label
+            | WidgetKind::Button
+            | WidgetKind::Checkbox
+            | WidgetKind::TextInput
+            | WidgetKind::SecureInput
+            | WidgetKind::TextArea
+    )
 }
 
 impl<D: TestDriverExt> ScenarioTarget for DriverTarget<D> {
@@ -207,6 +370,48 @@ impl<D: TestDriverExt> ScenarioTarget for DriverTarget<D> {
         self.shadow.wait(ms);
         self.driver.advance(ms);
         self.retire();
+    }
+
+    /// A file panel the driver cannot dismiss would block the scenario
+    /// (AppKit, for one, runs it modally), so a scenario that dismisses
+    /// one first asks the driver to dismiss none: a driver without the
+    /// capability refuses at once instead of hanging later.
+    fn preflight(&mut self, steps: &[Step]) -> Result<(), String> {
+        if steps.iter().any(|s| matches!(s, Step::CancelFileDialogs)) {
+            self.driver.input(&Input::CancelFileDialogs).map_err(|e| {
+                format!("cannot dismiss file panels, so the scenario would block: {e}")
+            })?;
+        }
+        Ok(())
+    }
+
+    fn input(&mut self, input: &Input) -> Result<(), String> {
+        self.shadow.input(input)?;
+        self.driver.input(input)?;
+        self.driver.pump(self.settle);
+        self.retire();
+        Ok(())
+    }
+
+    /// The driver's dump, if it equals the shadow's; otherwise every
+    /// difference.
+    fn a11y(&self) -> Result<String, String> {
+        let native = self.driver.accessibility_dump()?;
+        let native = A11yTree::parse(&native)
+            .map_err(|e| format!("the driver's accessibility dump is malformed: {e}"))?;
+        let reference = A11yTree::parse(&self.shadow.a11y()?)
+            .map_err(|e| format!("the headless accessibility dump is malformed: {e}"))?;
+        let differences = native.diff(&reference, A11yCompare::default());
+        if differences.is_empty() {
+            Ok(native.render())
+        } else {
+            Err(format!(
+                "the platform accessibility tree differs from the reference:\n{}\nplatform:\n{}reference:\n{}",
+                differences.join("\n"),
+                native.render(),
+                reference.render()
+            ))
+        }
     }
 }
 
@@ -273,5 +478,13 @@ impl TestDriverExt for HeadlessDriver {
     /// Advances the virtual timer clock, exactly as the shadow's does.
     fn advance(&mut self, ms: u64) {
         self.target.wait(ms);
+    }
+
+    fn input(&mut self, input: &Input) -> Result<(), String> {
+        self.target.input(input)
+    }
+
+    fn accessibility_dump(&self) -> Result<String, String> {
+        Ok(self.target.ui.a11y_tree())
     }
 }
