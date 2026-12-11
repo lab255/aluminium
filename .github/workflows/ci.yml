@@ -101,15 +101,16 @@ jobs:
         if: ${{ !cancelled() }}
         run: cargo test --workspace --locked
 
-      # The oracle with layout compared strictly. Non-blocking while the
-      # known stale-layout core bug is open (docs/TESTING.md); it turns
-      # green by itself once the core marks parents dirty on removal.
+      # The oracle with nothing waived. The blocking run above waives only
+      # layout differences the known stale-layout core bug explains
+      # (oracle::WAIVE_KNOWN_STALE_LAYOUT; docs/TESTING.md). This step turns
+      # green once WS-1B's fix merges; then delete the waiver and this step.
       - name: Reconciler oracle, strict layout (known core bug, non-blocking)
         if: ${{ !cancelled() && runner.os == 'Linux' }}
         continue-on-error: true
         env:
           ALUMINIUM_ORACLE_STRICT_LAYOUT: "1"
-        run: cargo test -p aluminium-testkit --test oracle --locked -- --nocapture
+        run: cargo test -p aluminium-testkit --test oracle --locked -- --nocapture --exact incremental_updates_match_a_fresh_mount
 
       # Every example on the headless backend: full startup with the
       # protocol contract validated on every batch, no display needed.

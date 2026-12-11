@@ -28,12 +28,17 @@
 //! `remove_subtree` (`aluminium-core/src/runtime/mount.rs`) removes a
 //! child's taffy node without marking the parent dirty, and taffy 0.12's
 //! `remove` does not do it either, so every ancestor keeps its cached
-//! layout: shrinking a `list` leaves the old space behind. Until the core
-//! fixes it, a step whose trees differ *only* in layout (frames and scroll
-//! extents) is counted as [`Outcome::stale_layout_steps`] instead of failing.
-//! Everything else (kinds, structure, every prop) is still compared
-//! strictly. Set `ALUMINIUM_ORACLE_STRICT_LAYOUT=1` to fail on layout too;
-//! CI runs that as a non-blocking step so the bug stays visible.
+//! layout: shrinking a `list` leaves the old space behind. WS-1B is fixing
+//! it. Until then, layout differences that this bug explains are waived
+//! (counted in [`Outcome::stale_layout_steps`]) instead of failing. The
+//! waiver is narrow; see [`WAIVE_KNOWN_STALE_LAYOUT`] for exactly what it
+//! accepts. Everything else fails: structure, every prop, and any layout
+//! difference outside the removal's reach, such as a widget a step moved
+//! to the wrong place with nothing removed inside or before it.
+//!
+//! Set `ALUMINIUM_ORACLE_STRICT_LAYOUT=1` to waive nothing; CI runs that as
+//! a non-blocking step so the bug stays visible. When WS-1B's fix merges,
+//! delete the waiver and the strict mode is the only mode.
 
 use aluminium_core::headless::{FakeWidget, HeadlessUi};
 use aluminium_core::prelude::*;
@@ -586,8 +591,11 @@ fn compare_steps(
         .find_by_text(STEP_LABEL)
         .ok_or("the oracle app has no step button")?;
     let mut model = initial.clone();
+    let mut removal_seen = false;
+    let mut removals = Removals::default();
     for (index, change) in changes.iter().enumerate() {
         let before = placements(&mounts.0[incremental]);
+        removal_seen |= removes(&model, change);
         model.apply(change);
         NEXT.with(|next| *next.borrow_mut() = Some(change.clone()));
         mounts.0[incremental].click_id(step);
@@ -595,19 +603,23 @@ fn compare_steps(
             perturb(&mut mounts.0[incremental], &before);
         }
         let fresh = mounts.mount(&model);
-        let verdict = compare(&mounts.0[incremental], &mounts.0[fresh], options);
+        let ui = &mounts.0[incremental];
+        removal_seen |= before.keys().any(|id| !ui.widgets.contains_key(id));
+        removals.record(ui, &before);
+        let history = History {
+            before: &before,
+            removal_seen,
+            removals: &removals,
+        };
+        let verdict = compare(ui, &mounts.0[fresh], &history, options);
         mounts.close_last();
         match verdict {
             Verdict::Equal => {}
             Verdict::Waived => stale_layout_steps += 1,
-            Verdict::Differs {
-                layout_only,
-                detail,
-            } => {
+            Verdict::Differs { summary, detail } => {
                 return Err(format!(
                     "after change {index} ({change:?}) the incremental tree differs from a \
-                     fresh mount{}\n{detail}",
-                    if layout_only { " in layout only" } else { "" }
+                     fresh mount{summary}\n{detail}"
                 ))
             }
         }
@@ -637,24 +649,235 @@ enum Verdict {
     /// Differs only in layout, and only in ways the known bug explains.
     Waived,
     Differs {
-        layout_only: bool,
+        summary: String,
         detail: String,
     },
 }
 
-fn compare(incremental: &HeadlessUi, fresh: &HeadlessUi, options: CaseOptions) -> Verdict {
+/// What the waiver needs to know about the case so far.
+struct History<'a> {
+    /// The incremental tree's placements before this step.
+    before: &'a HashMap<WidgetId, Placement>,
+    /// Whether any step so far, this one included, removed something: a
+    /// native widget, or (judged from the model) a view node.
+    removal_seen: bool,
+    /// Where native widgets were removed so far.
+    removals: &'a Removals,
+}
+
+/// Where removed space sits, accumulated over a case: every native widget
+/// destroyed so far, and every surviving native ancestor of one. The bug's
+/// stale cache persists until something else dirties it, so a removal can
+/// misplace widgets several steps later.
+#[derive(Default)]
+struct Removals {
+    anchors: Vec<Placement>,
+    ancestors: Vec<WidgetId>,
+}
+
+impl Removals {
+    fn record(&mut self, ui: &HeadlessUi, before: &HashMap<WidgetId, Placement>) {
+        for (id, placement) in before {
+            if ui.widgets.contains_key(id) {
+                continue;
+            }
+            self.anchors.push(*placement);
+            let mut parent = placement.parent;
+            while let NativeParent::ScrollContent(up) | NativeParent::SurfaceContent(up) = parent {
+                let Some(w) = ui.widgets.get(&up) else {
+                    break;
+                };
+                if !self.ancestors.contains(&up) {
+                    self.ancestors.push(up);
+                    self.anchors.push(Placement {
+                        parent: w.parent,
+                        frame: w.frame,
+                        scroll_content: w.scroll_content,
+                    });
+                }
+                parent = w.parent;
+            }
+        }
+    }
+
+    /// Whether `w` (with this id) is a native ancestor of removed space, or
+    /// comes after removed space in its native parent.
+    fn downstream(&self, id: WidgetId, w: &FakeWidget) -> bool {
+        self.ancestors.contains(&id)
+            || self
+                .anchors
+                .iter()
+                .any(|a| a.parent == w.parent && precedes(a.frame, w.frame))
+    }
+}
+
+/// Whether `change` can remove a view node from `model`: it drops a key from
+/// a keyed list, or replaces a subtree with a different one.
+fn removes(model: &Model, change: &Change) -> bool {
+    match change {
+        Change::Root(node) => model.root != *node,
+        Change::Dyn(slot, node) => model.dyns[*slot] != *node,
+        Change::List(slot, items) => model.lists[*slot]
+            .iter()
+            .any(|(key, _)| !items.iter().any(|(k, _)| k == key)),
+    }
+}
+
+fn compare(
+    incremental: &HeadlessUi,
+    fresh: &HeadlessUi,
+    history: &History,
+    options: CaseOptions,
+) -> Verdict {
     let (inc, fr) = (canonical(incremental), canonical(fresh));
     if inc == fr {
         return Verdict::Equal;
     }
-    let layout_only = canonical_without_layout(incremental) == canonical_without_layout(fresh);
-    if layout_only && !options.strict_layout {
-        return Verdict::Waived;
+    let detail = format!("--- incremental\n{inc}--- fresh\n{fr}");
+    if canonical_without_layout(incremental) != canonical_without_layout(fresh) {
+        return Verdict::Differs {
+            summary: String::new(),
+            detail,
+        };
     }
-    Verdict::Differs {
-        layout_only,
-        detail: format!("--- incremental\n{inc}--- fresh\n{fr}"),
+    if !WAIVE_KNOWN_STALE_LAYOUT || options.strict_layout {
+        return Verdict::Differs {
+            summary: " in layout only (strict layout; see the known stale-layout bug in the \
+                      oracle module docs)"
+                .into(),
+            detail,
+        };
     }
+    match unexplained_layout(incremental, fresh, history) {
+        None => Verdict::Waived,
+        Some(reason) => Verdict::Differs {
+            summary: format!(
+                " in layout, in a way the known stale-layout bug does not explain: {reason}"
+            ),
+            detail,
+        },
+    }
+}
+
+/// Waive layout differences that the known stale-layout bug explains (see
+/// the module docs), instead of failing on them. What counts as explained
+/// is documented on `unexplained_layout`: some removal has happened in the
+/// case, and each differing widget is stale (unchanged by the step), a
+/// native ancestor of removed space, or after removed space in its native
+/// parent.
+///
+/// **Delete this switch, `unexplained_layout` and the code they guard
+/// once WS-1B's fix to `remove_subtree` merges.** The oracle then compares
+/// layout strictly, and CI's non-blocking strict step becomes redundant.
+pub const WAIVE_KNOWN_STALE_LAYOUT: bool = true;
+
+/// The first layout difference the known bug cannot explain, if any.
+///
+/// The bug leaves cached layout in place after a removal. A widget whose
+/// layout differs is explained only if some removal has happened in the
+/// case so far, and one of these holds:
+///
+/// * it kept the frame it had before the step (*stale*: its cached layout
+///   was never recomputed);
+/// * it contained a widget destroyed so far in the case (a native ancestor
+///   of the removal, whose content size is stale);
+/// * it comes after, in reading order and in the same native parent, a
+///   widget destroyed so far or such an ancestor (it was placed after space
+///   that was never given back).
+///
+/// Anything else fails: for example, a widget this step moved to the wrong
+/// place with no removal in or before it.
+fn unexplained_layout(
+    incremental: &HeadlessUi,
+    fresh: &HeadlessUi,
+    history: &History,
+) -> Option<String> {
+    if !history.removal_seen {
+        return Some("nothing has been removed in this case".into());
+    }
+    for (id, fresh_id) in pair_up(incremental, fresh) {
+        let (w, f) = (&incremental.widgets[&id], &fresh.widgets[&fresh_id]);
+        if w.frame == f.frame && w.scroll_content == f.scroll_content {
+            continue;
+        }
+        let stale = history
+            .before
+            .get(&id)
+            .is_some_and(|p| p.frame == w.frame && p.scroll_content == w.scroll_content);
+        if !stale && !history.removals.downstream(id, w) {
+            return Some(format!(
+                "this step placed {id} ({:?} {:?}) at {:?} (scroll {:?}), but a fresh mount puts \
+                 it at {:?} (scroll {:?}), and nothing was removed inside it or before it",
+                w.kind, w.text, w.frame, w.scroll_content, f.frame, f.scroll_content
+            ));
+        }
+    }
+    None
+}
+
+/// Whether `a` comes before `b` in reading order.
+fn precedes(a: Rect, b: Rect) -> bool {
+    a.y < b.y || (a.y == b.y && a.x <= b.x)
+}
+
+/// Pair each incremental widget with its fresh counterpart. Only called
+/// when the two trees are equal without layout, so per native parent the
+/// children are the same multiset of subtrees: sort both sides by content,
+/// break ties between identical subtrees by position, and pair in order.
+fn pair_up(incremental: &HeadlessUi, fresh: &HeadlessUi) -> Vec<(WidgetId, WidgetId)> {
+    fn children(ui: &HeadlessUi, parent: NativeParent) -> Vec<WidgetId> {
+        let mut ids: Vec<(String, f32, f32, WidgetId)> = ui
+            .widgets
+            .iter()
+            .filter(|(_, w)| w.parent == parent)
+            .map(|(id, w)| (block(ui, *id, w, false), w.frame.y, w.frame.x, *id))
+            .collect();
+        ids.sort_by(|a, b| {
+            a.0.cmp(&b.0)
+                .then(a.1.total_cmp(&b.1))
+                .then(a.2.total_cmp(&b.2))
+        });
+        ids.into_iter().map(|(.., id)| id).collect()
+    }
+    fn walk(
+        incremental: &HeadlessUi,
+        fresh: &HeadlessUi,
+        parents: (NativeParent, NativeParent),
+        out: &mut Vec<(WidgetId, WidgetId)>,
+    ) {
+        let pairs = children(incremental, parents.0)
+            .into_iter()
+            .zip(children(fresh, parents.1));
+        for (a, b) in pairs {
+            out.push((a, b));
+            walk(
+                incremental,
+                fresh,
+                (
+                    NativeParent::ScrollContent(a),
+                    NativeParent::ScrollContent(b),
+                ),
+                out,
+            );
+            walk(
+                incremental,
+                fresh,
+                (
+                    NativeParent::SurfaceContent(a),
+                    NativeParent::SurfaceContent(b),
+                ),
+                out,
+            );
+        }
+    }
+    let mut windows: Vec<WindowId> = incremental.windows.keys().copied().collect();
+    windows.sort();
+    let mut out = Vec::new();
+    for window in windows {
+        let parent = NativeParent::Window(window);
+        walk(incremental, fresh, (parent, parent), &mut out);
+    }
+    out
 }
 
 /// The headless tree in a form that ignores widget ids and creation order.
@@ -706,16 +929,7 @@ fn subtrees(ui: &HeadlessUi, parent: NativeParent, layout: bool) -> Vec<String> 
     let mut rendered: Vec<((f32, f32), String)> = children
         .into_iter()
         .map(|(id, w)| {
-            let mut block = describe(w, layout);
-            block.push('\n');
-            for nested in [
-                NativeParent::ScrollContent(*id),
-                NativeParent::SurfaceContent(*id),
-            ] {
-                for child in subtrees(ui, nested, layout) {
-                    push_indented(&mut block, &child, 1);
-                }
-            }
+            let block = block(ui, *id, w, layout);
             let position = if layout {
                 (w.frame.y, w.frame.x)
             } else {
@@ -731,6 +945,21 @@ fn subtrees(ui: &HeadlessUi, parent: NativeParent, layout: bool) -> Vec<String> 
             .then_with(|| a.1.cmp(&b.1))
     });
     rendered.into_iter().map(|(_, block)| block).collect()
+}
+
+/// One widget and its nested subtrees.
+fn block(ui: &HeadlessUi, id: WidgetId, w: &FakeWidget, layout: bool) -> String {
+    let mut block = describe(w, layout);
+    block.push('\n');
+    for nested in [
+        NativeParent::ScrollContent(id),
+        NativeParent::SurfaceContent(id),
+    ] {
+        for child in subtrees(ui, nested, layout) {
+            push_indented(&mut block, &child, 1);
+        }
+    }
+    block
 }
 
 /// Every field the headless backend records, except ids and order (and
@@ -785,7 +1014,7 @@ pub struct OracleConfig {
     pub seed: u64,
     /// Maximum number of changes per case.
     pub max_changes: usize,
-    /// Fail on layout-only differences too (see the module docs).
+    /// Waive no layout difference (see the module docs).
     pub strict_layout: bool,
     /// Fault injection, for testing the oracle itself.
     pub perturb: Option<Perturb>,
@@ -795,8 +1024,8 @@ pub struct OracleConfig {
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Outcome {
     pub cases: u32,
-    /// Steps whose trees differed only in layout: occurrences of the known
-    /// stale-layout bug. Zero once the core marks parents dirty on removal.
+    /// Steps whose layout differences were waived as the known stale-layout
+    /// bug. Zero once the core marks parents dirty on removal.
     pub stale_layout_steps: usize,
 }
 

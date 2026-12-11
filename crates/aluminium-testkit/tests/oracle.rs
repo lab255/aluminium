@@ -15,7 +15,7 @@ fn incremental_updates_match_a_fresh_mount() {
     // Printed with --nocapture; CI runs this test that way.
     println!(
         "reconciler oracle: {} cases, seed {:#x}, strict layout {}, {:.2?}; \
-         {} steps differed only in layout (known stale-layout core bug)",
+         {} steps with layout differences waived as the known stale-layout bug",
         outcome.cases, config.seed, config.strict_layout, elapsed, outcome.stale_layout_steps
     );
 }
@@ -71,4 +71,36 @@ fn every_oracle_mount_is_torn_down() {
     });
     assert!(failed.unwrap_err().contains("tampered"));
     assert_eq!(live_mounts(), 0, "after a failing, shrunk run");
+}
+
+/// Astra's reproduction: a one-point x-offset on every frame a step
+/// updates, a layout regression unrelated to the known stale-layout bug.
+/// The blanket layout waiver passed it (with 280 waived steps); the
+/// required oracle must fail on it.
+#[test]
+fn an_unrelated_layout_regression_fails_the_required_oracle() {
+    use aluminium_core::headless::HeadlessUi;
+    use aluminium_core::WidgetId;
+    use aluminium_testkit::oracle::{Placement, WAIVE_KNOWN_STALE_LAYOUT};
+    use std::collections::HashMap;
+
+    fn shift_updated_frames(ui: &mut HeadlessUi, before: &HashMap<WidgetId, Placement>) {
+        for (id, w) in ui.widgets.iter_mut() {
+            if before.get(id).is_some_and(|p| p.frame != w.frame) {
+                w.frame.x += 1.0;
+            }
+        }
+    }
+    let config = OracleConfig {
+        perturb: Some(shift_updated_frames),
+        ..quick(oracle::DEFAULT_CASES)
+    };
+    let report = oracle::run(config).unwrap_err();
+    // Once the waiver is deleted, every layout difference fails as such.
+    let expected = if WAIVE_KNOWN_STALE_LAYOUT {
+        "in a way the known stale-layout bug does not explain"
+    } else {
+        "in layout only"
+    };
+    assert!(report.contains(expected), "{report}");
 }

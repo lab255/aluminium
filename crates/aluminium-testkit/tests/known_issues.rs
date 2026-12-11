@@ -2,7 +2,8 @@
 //! correct expectation. Run them with
 //! `cargo test -p aluminium-testkit --test known_issues -- --ignored`.
 //! When one starts passing, delete its `#[ignore]` (and, for the stale
-//! layout bug, the oracle's layout-only allowance).
+//! layout bug, the oracle's waiver: `oracle::WAIVE_KNOWN_STALE_LAYOUT` and
+//! the code it guards).
 
 use aluminium_core::headless::HeadlessUi;
 use aluminium_core::prelude::*;
@@ -34,4 +35,39 @@ fn shrinking_a_list_moves_the_widgets_below_it_up() {
     shrunk.click("shrink");
     let fresh = HeadlessUi::new(app(vec![1]));
     assert_eq!(below_y(&shrunk), below_y(&fresh));
+}
+
+/// A select's selection must not depend on the order its props arrived in.
+/// Rebuilding a select whose selection is out of range for its old items
+/// (none) but in range for its new ones (two) leaves index 0, while a fresh
+/// mount of the same view clamps to the last item, index 1. Found by the
+/// reconciler oracle with `ALUMINIUM_ORACLE_SEED=26`.
+#[test]
+#[ignore = "core bug: an updated select keeps a selection clamped to its old items"]
+fn a_rebuilt_select_clamps_its_selection_like_a_fresh_one() {
+    let app = |grown: bool| {
+        App::new().window(Window::new("select", move || {
+            let grown = signal(grown);
+            Column::new()
+                .child(Button::new("grow").on_click(move || grown.set(true)))
+                .child(Dyn::new(move || {
+                    let items: Vec<&str> = if grown.get() { vec!["x", "x"] } else { vec![] };
+                    Select::new(items).selected(|| 2).into()
+                }))
+                .into()
+        }))
+    };
+    let selected = |ui: &HeadlessUi| {
+        let id = ui
+            .widgets
+            .iter()
+            .find(|(_, w)| w.kind == aluminium_core::WidgetKind::Select)
+            .map(|(id, _)| *id)
+            .unwrap();
+        ui.widget(id).selected
+    };
+    let mut rebuilt = HeadlessUi::new(app(false));
+    rebuilt.click("grow");
+    let fresh = HeadlessUi::new(app(true));
+    assert_eq!(selected(&rebuilt), selected(&fresh));
 }

@@ -150,13 +150,16 @@ reconciler. After every change, the headless tree must equal the tree that
 mounting the updated view from scratch produces, compared structurally and
 field by field. Contract violations (for example, a parent destroyed
 before its children) fail the case inside `HeadlessUi`. proptest then
-shrinks the case to a minimal counterexample.
+shrinks the case to a minimal counterexample. Every mount is closed when
+its case ends, on success, failure and every shrinking attempt, so
+reactive state does not pile up across cases (`oracle::live_mounts()`
+stays at zero).
 
 | Variable | Default | Meaning |
 |---|---|---|
 | `ALUMINIUM_ORACLE_CASES` | 1000 | number of cases |
 | `ALUMINIUM_ORACLE_SEED` | fixed | RNG seed; CI is reproducible, set another to explore |
-| `ALUMINIUM_ORACLE_STRICT_LAYOUT` | off | fail on layout-only differences too (below) |
+| `ALUMINIUM_ORACLE_STRICT_LAYOUT` | off | waive no layout difference, not even the known bug's (below) |
 
 1,000 cases take about 4 seconds in a debug build.
 
@@ -172,6 +175,11 @@ replaced by a `Label`, rejected with "Destroy #2 while children
 keeps the detection path under test in CI, by applying the same bug to a
 real core batch.
 
+The oracle tests itself, too. `OracleConfig::perturb` injects a fault into
+the incremental tree after every step. `tests/oracle.rs` shifts every frame
+a step updates one point to the right, a layout regression unrelated to the
+known bug, and requires the oracle to fail.
+
 Siblings are compared in geometric order, not creation order. Native
 sibling order does not follow document order yet (design review H7).
 Tighten this once `Create` carries an insert position.
@@ -185,20 +193,40 @@ mark it either. Every ancestor therefore keeps its cached layout, and
 shrinking a `list` leaves the old space behind. The oracle found this. The
 fix belongs to the core: mark the removed node's taffy parent dirty.
 
-Until the fix lands:
+WS-1B is fixing it. Until the fix lands:
 
-* The oracle counts steps that differ *only* in layout (frames and scroll
-  extents) instead of failing on them. It still compares structure and
-  every prop strictly, and prints the count.
+* The oracle waives the layout differences this bug can explain, and
+  nothing else, and prints how many steps it waived. A differing widget is
+  explained only if something has been removed in the case so far, and it
+  is one of the following:
+  * stale: the step left its frame unchanged;
+  * a native ancestor of removed space;
+  * after removed space, in reading order, in its native parent.
+
+  Structure and every prop are still compared strictly. Any other layout
+  difference fails, such as a widget this step moved with nothing removed
+  inside or before it. The switch is `oracle::WAIVE_KNOWN_STALE_LAYOUT`.
 * CI runs the oracle with `ALUMINIUM_ORACLE_STRICT_LAYOUT=1` as a
   non-blocking step, so the bug stays visible.
 * `tests/known_issues.rs` pins the bug as an ignored test with the correct
   expectation:
   `cargo test -p aluminium-testkit --test known_issues -- --ignored`.
 
-When the fix lands, the strict step turns green. Then remove the
-allowance, the `#[ignore]` and this entry, and re-bless any goldens whose
-frames change.
+With the fix applied locally, the default seed and seeds 1, 3, 12, 20 and
+24 pass in strict mode with no waived steps. When the fix lands:
+
+1. Delete `WAIVE_KNOWN_STALE_LAYOUT`, `unexplained_layout` and the code
+   they guard, so strict comparison is the only mode.
+2. Drop the non-blocking strict step from CI.
+3. Remove the `#[ignore]` and this entry.
+4. Re-bless any goldens whose frames change.
+
+**An updated select keeps a selection clamped to its old items.** Rebuild a
+select whose selection index is out of range for its old items but in
+range for its new ones. It keeps index 0, while a fresh mount clamps to
+the last item. The oracle found this with `ALUMINIUM_ORACLE_SEED=26`; the
+default seed does not reach it. `tests/known_issues.rs` pins it. The fix
+belongs to the core or the headless backend (WS-1).
 
 ### Writing a native test driver
 
@@ -257,7 +285,7 @@ Non-blocking steps and jobs, and what unblocks each:
 | `native smoke (ubuntu-latest)` | WS-6 Phase A merges: set `blocking: true` in the matrix |
 | `native smoke (windows-latest)` | WS-5 Phase A merges: same |
 | `rustdoc aluminium-macos` step | WS-4 fixes the `MacosBackend::run` link in `crates/aluminium-macos/src/lib.rs`: drop the `--exclude aluminium-macos` and the extra step |
-| oracle, strict layout | the stale-layout bug above is fixed |
+| oracle, strict layout | WS-1B's stale-layout fix merges: delete `WAIVE_KNOWN_STALE_LAYOUT` and the code it guards, then this step |
 | `cargo deny (advisories)` | stays non-blocking by design; triage reports separately |
 
 **Speed and caching.** Each OS does all of its Rust work in one job, with
