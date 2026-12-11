@@ -541,6 +541,8 @@ core finds contacts locally and snaps each one once:
   the snapped position of its lowest unrounded value. A box of no size on an
   axis has a single edge there.
 * After snapping, `far ≥ near`: a zero-size box stays zero, never negative.
+* Hidden widgets (and hidden virtual containers) are never on screen and
+  share no edges.
 
 ε is `max(10⁻³ pt, 4 × f32::EPSILON × |edge|)`. Two computations of one
 edge differ by a few `f32` units in the last place: under 10⁻³ pt for
@@ -548,6 +550,9 @@ coordinates up to about 4096 pt, and proportionally beyond. Nothing
 intentional is that small: 10⁻³ pt is 0.003 device pixels at scale 3, so
 treating such a gap as contact changes nothing visible, while a real gap
 (0.37 pt, say) stays a gap.
+Edges each within ε of the next are one edge, so a run of boxes each
+thinner than ε collapses: 1,500 boxes of 0.0008 pt end up zero wide in
+total rather than 1.2 pt.
 
 Widgets that touch in the layout therefore touch exactly on screen, with no
 gaps or overlaps. A widget's device edges depend only on its own, its

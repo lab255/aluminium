@@ -27,12 +27,23 @@
 //!   takes that edge's snapped position, otherwise the snapped position of
 //!   its lowest raw value. Every member gets that one value. A box of no
 //!   size on an axis has a single edge there.
+//! * Hidden children (`display: none`) are never on screen and share no
+//!   edges; their own edges snap on their own.
 //! * After snapping, `far >= near`: a zero-size box stays zero, never
 //!   negative.
 //!
 //! A widget's device edges therefore depend only on its own raw edges, its
 //! parent's, and those of the siblings it touches — never on unrelated
 //! widgets or on traversal order.
+//!
+//! Edges closer than the tolerance are one edge, so a chain of boxes each
+//! thinner than it (under 1/1000 pt) collapses to one edge: 1,500 boxes of
+//! 0.0008 pt snap to zero total rather than 1.2 pt. Nothing that small is
+//! visible on its own, and keeping such chains would need contacts matched
+//! pairwise.
+//!
+//! The contact search sorts each parent's edges, so it is `O(n log n)` in
+//! the number of children, however many share an edge.
 
 /// A box's edges on one axis: raw window coordinates and their snapped
 /// positions in logical points.
@@ -70,15 +81,6 @@ fn touching(a: f64, b: f64) -> bool {
     (a - b).abs() < tolerance(a, b)
 }
 
-/// Whether two `(near, far)` ranges on the cross axis overlap, so boxes
-/// meeting on the main axis are side by side rather than corner to corner.
-/// A range of no size overlaps a range it lies within.
-fn overlaps(a: (f64, f64), b: (f64, f64)) -> bool {
-    let overlap = a.1.min(b.1) - a.0.max(b.0);
-    let eps = tolerance(a.1, b.1);
-    overlap > eps || (overlap > -eps && (touching(a.0, a.1) || touching(b.0, b.1)))
-}
-
 /// The box of a window's root, `width` × `height` at the origin.
 pub(super) fn root_box(width: f32, height: f32, scale: f32) -> Box2 {
     let axis = |size: f32| Axis {
@@ -110,8 +112,16 @@ pub(super) fn content_box(parent: &Box2, insets: [(f32, f32); 2], scale: f32) ->
 
 /// Snap the boxes of one parent's children. `children[i][axis]` is child
 /// `i`'s raw `(near, far)` on that axis; `content` is the parent's content
-/// box ([`content_box`]).
-pub(super) fn snap_children(content: &Box2, children: &[[(f64, f64); 2]], scale: f32) -> Vec<Box2> {
+/// box ([`content_box`]). Children with `hidden[i]` set (`display: none`,
+/// never on screen) take no part in contacts: their edges snap on their own.
+///
+/// Runs in `O(n log n)` for `n` children, however many share an edge.
+pub(super) fn snap_children(
+    content: &Box2,
+    children: &[[(f64, f64); 2]],
+    hidden: &[bool],
+    scale: f32,
+) -> Vec<Box2> {
     let n = children.len();
     let mut out: Vec<Box2> = children
         .iter()
@@ -123,6 +133,7 @@ pub(super) fn snap_children(content: &Box2, children: &[[(f64, f64); 2]], scale:
             })
         })
         .collect();
+    let shown: Vec<usize> = (0..n).filter(|&i| !hidden[i]).collect();
     for axis in 0..2 {
         let other = 1 - axis;
         // Edge ids: child i's near is 2i, its far 2i + 1; the parent's
@@ -143,37 +154,35 @@ pub(super) fn snap_children(content: &Box2, children: &[[(f64, f64); 2]], scale:
         };
         let mut sets = UnionFind::new(2 * n + 2);
 
-        // Siblings: i's far touches j's near, and they overlap across.
-        let mut by_near: Vec<usize> = (0..n).collect();
-        by_near.sort_by(|&a, &b| children[a][axis].0.total_cmp(&children[b][axis].0));
-        for i in 0..n {
-            let far = children[i][axis].1;
-            let reach = tolerance(far, far) * 2.0;
-            let start = by_near.partition_point(|&j| children[j][axis].0 < far - reach);
-            for &j in &by_near[start..] {
-                let near = children[j][axis].0;
-                if near > far + reach {
-                    break;
-                }
-                if j == i || !touching(far, near) {
-                    continue;
-                }
-                if overlaps(children[i][other], children[j][other]) {
-                    sets.union(2 * i + 1, 2 * j);
-                }
+        // Siblings: i's far touches j's near, and they overlap across. Sort
+        // the edges along the axis; edges each within tolerance of the next
+        // form a group, and within a group a sweep across the other axis
+        // joins every far edge to the near edges it overlaps.
+        let mut edges: Vec<usize> = shown.iter().flat_map(|&i| [2 * i, 2 * i + 1]).collect();
+        edges.sort_by(|&a, &b| raw(a).total_cmp(&raw(b)));
+        let mut group_start = 0;
+        for k in 1..=edges.len() {
+            if k < edges.len() && touching(raw(edges[k - 1]), raw(edges[k])) {
+                continue;
             }
+            join_overlapping(&mut sets, &edges[group_start..k], |e| {
+                children[e / 2][other]
+            });
+            group_start = k;
         }
         // A box of no size on this axis has one edge, not two.
-        for (i, child) in children.iter().enumerate() {
-            if touching(child[axis].0, child[axis].1) {
+        for &i in &shown {
+            if children[i][axis].0 == children[i][axis].1 {
                 sets.union(2 * i, 2 * i + 1);
             }
         }
         // Parent and child: any child edge on a content-box edge.
-        for e in 0..2 * n {
-            for c in [2 * n, 2 * n + 1] {
-                if touching(raw(e), raw(c)) {
-                    sets.union(e, c);
+        for &i in &shown {
+            for e in [2 * i, 2 * i + 1] {
+                for c in [2 * n, 2 * n + 1] {
+                    if touching(raw(e), raw(c)) {
+                        sets.union(e, c);
+                    }
                 }
             }
         }
@@ -204,6 +213,52 @@ pub(super) fn snap_children(content: &Box2, children: &[[(f64, f64); 2]], scale:
         }
     }
     out
+}
+
+/// Join every far edge (odd id) in `group` to every near edge (even id)
+/// whose box overlaps its box by more than the tolerance on the other axis
+/// (`across(edge)` is that range), so boxes meeting on this axis are side
+/// by side rather than corner to corner.
+///
+/// A sweep in order of the ranges' starts: when a range starts, the open
+/// ranges of the opposite kind that still reach past its start overlap it.
+/// Once joined they are one set, so they are kept as a single entry with
+/// their furthest end, which keeps the sweep `O(g log g)` for a group of `g`
+/// edges even when all of them overlap.
+fn join_overlapping(sets: &mut UnionFind, group: &[usize], across: impl Fn(usize) -> (f64, f64)) {
+    if group.len() < 2 {
+        return;
+    }
+    let eps = group
+        .iter()
+        .map(|&e| {
+            let (a, b) = across(e);
+            tolerance(a, b)
+        })
+        .fold(0.0, f64::max);
+    let mut order: Vec<usize> = group.to_vec();
+    order.sort_by(|&a, &b| across(a).0.total_cmp(&across(b).0));
+    // Open ranges, near edges in [0] and far edges in [1]: (end, edge).
+    let mut open: [Vec<(f64, usize)>; 2] = [Vec::new(), Vec::new()];
+    for e in order {
+        let (start, end) = across(e);
+        if end - start <= eps {
+            continue; // Overlaps nothing by more than the tolerance.
+        }
+        let kind = e % 2;
+        let others = &mut open[1 - kind];
+        others.retain(|&(other_end, _)| other_end - start > eps);
+        if !others.is_empty() {
+            let mut reach = f64::NEG_INFINITY;
+            for &(other_end, other) in others.iter() {
+                sets.union(e, other);
+                reach = reach.max(other_end);
+            }
+            others.clear();
+            others.push((reach, e));
+        }
+        open[kind].push((end, e));
+    }
 }
 
 /// Disjoint sets over edge ids.
@@ -297,7 +352,7 @@ mod tests {
                 ]
             })
             .collect();
-        snap_children(&content, &raw, scale)
+        snap_children(&content, &raw, &vec![false; raw.len()], scale)
     }
 
     /// Every pair of boxes that touch in the raw layout (far edge within
@@ -506,7 +561,7 @@ mod tests {
                 // Slightly off the parent edge, as taffy's end alignment
                 // computes it.
                 let raw = [[(end + 1e-6, end + 1e-6), (0.0, 8.0)]];
-                let boxes = snap_children(&parent, &raw, scale);
+                let boxes = snap_children(&parent, &raw, &[false], scale);
                 assert!(boxes[0][0].snapped_far >= boxes[0][0].snapped_near);
                 assert_eq!(boxes[0][0].snapped_far, boxes[0][0].snapped_near);
             }

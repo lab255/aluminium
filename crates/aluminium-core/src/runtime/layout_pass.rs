@@ -303,7 +303,10 @@ impl FrameEmitter<'_> {
                 ]
             })
             .collect();
-        let boxes = snapping::snap_children(&content, &raw, scale);
+        // A hidden child (`display: none`) is never on screen, so it shares
+        // no edges; it still gets its own box for its initial frame.
+        let hidden: Vec<bool> = node.children.iter().map(|&c| nodes[c].hidden).collect();
+        let boxes = snapping::snap_children(&content, &raw, &hidden, scale);
         for (&child, child_edges) in node.children.iter().zip(boxes) {
             self.emit(child, child_edges, child_native, child_visibility);
         }
