@@ -246,6 +246,8 @@ class Computation extends Owner {
     this._fn = fn;
     this._effect = effect;
     this._value = undefined;
+    /** True once `_value` holds a successful result, so `equals` may compare. */
+    this._hasValue = false;
     this._threw = false;
     this._running = false;
     this._state = DIRTY;
@@ -322,9 +324,23 @@ function run(node) {
     return;
   }
 
-  const changed = threw || node._threw || !node._equals(node._value, value);
+  // Compare only two successful results: the first evaluation (and the
+  // first success after a throw) just fills the cache, so a comparator
+  // typed `(a: T, b: T)` never sees `undefined` or an error. A throwing
+  // comparator counts as a throwing evaluation: its error is cached and
+  // rethrown, never a stale or undefined value.
+  let changed = true;
+  if (!threw && node._hasValue && !node._threw) {
+    try {
+      changed = !node._equals(node._value, value);
+    } catch (e) {
+      threw = true;
+      value = e;
+    }
+  }
   node._value = value;
   node._threw = threw;
+  node._hasValue = node._hasValue || !threw;
   if (changed) {
     for (const observer of node._observers) mark(observer, DIRTY);
   }
@@ -416,8 +432,13 @@ export function computed(fn, options) {
   return {
     get() {
       if (!node._disposed) {
-        update(node);
-        track(node);
+        try {
+          update(node);
+        } finally {
+          // Subscribe even when the update throws (a cycle), so a caller
+          // that catches still hears about the next change.
+          track(node);
+        }
       }
       if (node._threw) throw node._value;
       return node._value;

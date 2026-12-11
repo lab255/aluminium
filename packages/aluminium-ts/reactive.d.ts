@@ -26,7 +26,11 @@ export interface ReadonlySignal<T> {
 export interface SignalOptions<T> {
   /**
    * When a new value counts as unchanged, so nothing is notified. The
-   * default is `Object.is`; `false` notifies on every write.
+   * default is `Object.is`; `false` notifies on every write. For a computed
+   * value it only ever compares two successful results: the first
+   * evaluation, and the first success after a throw, fill the cache without
+   * calling it. If it throws, the error is cached and rethrown like an
+   * evaluation error until a dependency changes.
    */
   equals?: false | ((previous: T, next: T) => boolean);
 }

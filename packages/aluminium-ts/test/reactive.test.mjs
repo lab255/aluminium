@@ -599,4 +599,88 @@ test('an effect whose first run throws does not dispose its owner or siblings', 
   assert.equal(scope.disposed, false);
 });
 
+test('a custom equals never sees the uninitialised value', () => {
+  const s = signal(1);
+  const calls = [];
+  const item = computed(() => ({ id: s.get() > 0 ? 1 : 2 }), {
+    equals: (a, b) => {
+      calls.push([a, b]);
+      return a.id === b.id; // would throw on `undefined`
+    },
+  });
+  assert.deepEqual(item.get(), { id: 1 });
+  assert.equal(calls.length, 0, 'the first evaluation sets the cache without comparing');
+  let runs = 0;
+  effect(() => {
+    item.get();
+    runs++;
+  });
+  s.set(5); // same id: cut off
+  assert.equal(runs, 1);
+  assert.equal(calls.length, 1);
+  s.set(-1); // new id
+  assert.equal(runs, 2);
+  assert.deepEqual(item.get(), { id: 2 });
+});
+
+test('after a throw, the next success sets the cache without comparing', () => {
+  const s = signal(0);
+  const calls = [];
+  const c = computed(
+    () => {
+      if (s.get() === 1) throw new Error('bad');
+      return { v: s.get() };
+    },
+    { equals: (a, b) => (calls.push(a), a.v === b.v) },
+  );
+  c.get();
+  s.set(1);
+  assert.throws(() => c.get(), /bad/);
+  s.set(2);
+  assert.deepEqual(c.get(), { v: 2 });
+  assert.equal(calls.length, 0, 'never compared against the thrown error');
+});
+
+test('a throwing equals rethrows its error until a dependency changes, never undefined', () => {
+  const s = signal(1);
+  let runs = 0;
+  let compare = false;
+  const c = computed(
+    () => {
+      runs++;
+      return s.get();
+    },
+    {
+      equals: () => {
+        if (compare) throw new Error('comparator failed');
+        return false;
+      },
+    },
+  );
+  assert.equal(c.get(), 1);
+  compare = true;
+  s.set(2);
+  assert.throws(() => c.get(), /comparator failed/);
+  assert.throws(() => c.get(), /comparator failed/, 'the error is cached, not undefined');
+  assert.equal(runs, 2);
+  compare = false;
+  s.set(3);
+  assert.equal(c.get(), 3, 'recovers on the next dependency change');
+  // A dependent that read the failing computed still hears about changes.
+  let seen;
+  effect(() => {
+    try {
+      seen = c.get();
+    } catch (e) {
+      seen = e.message;
+    }
+  });
+  compare = true;
+  s.set(4);
+  assert.equal(seen, 'comparator failed');
+  compare = false;
+  s.set(5);
+  assert.equal(seen, 5);
+});
+
 await run();
