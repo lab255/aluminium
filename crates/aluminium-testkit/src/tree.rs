@@ -38,6 +38,9 @@ pub struct NodeInfo {
     pub order: u64,
     /// Placeholder text, used only to locate inputs.
     pub placeholder: String,
+    /// The test identifier (`AccessibilityIdentifier`), used only to
+    /// locate widgets.
+    pub test_id: Option<String>,
     /// The widget's state; `None` when a native driver has no widget for an
     /// id the reference tree contains.
     pub state: Option<WidgetSnapshot>,
@@ -58,6 +61,27 @@ impl Tree {
     /// The node with this id.
     pub fn node(&self, id: WidgetId) -> Option<&NodeInfo> {
         self.nodes.iter().find(|n| n.id == id)
+    }
+
+    /// Whether `id` is hidden: its own state says so, or a native ancestor
+    /// (the scroll or surface it is parented to, transitively) is hidden.
+    /// Drivers may report either a widget's own `Hidden` or its effective
+    /// visibility; this gives both the same meaning.
+    pub fn effectively_hidden(&self, id: WidgetId) -> bool {
+        let mut current = Some(id);
+        while let Some(id) = current {
+            let Some(node) = self.node(id) else {
+                return false;
+            };
+            if node.state.as_ref().is_some_and(|s| s.hidden) {
+                return true;
+            }
+            current = match node.parent {
+                NativeParent::ScrollContent(p) | NativeParent::SurfaceContent(p) => Some(p),
+                _ => None,
+            };
+        }
+        false
     }
 
     /// Nodes in document order.

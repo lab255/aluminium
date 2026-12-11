@@ -2,11 +2,11 @@
 //! backend. Every batch it applies is checked against the contract (frames
 //! after creates, leaf-first destroys, no unknown ids).
 
-use crate::scenario::{refuse_if_disabled, ScenarioTarget, WindowAction};
+use crate::scenario::{refuse_if_disabled, Input, ScenarioTarget, WindowAction};
 use crate::tree::{document_positions, state_snapshot, NodeInfo, Tree, WindowInfo};
 use aluminium_core::headless::{FakeWidget, HeadlessUi};
 use aluminium_core::inspect::{NativeAction, WidgetSnapshot};
-use aluminium_core::{App, WidgetId, WidgetKind, WindowId};
+use aluminium_core::{App, Key, Modifiers, WidgetId, WidgetKind, WindowId};
 
 /// Runs scenarios against [`HeadlessUi`].
 pub struct HeadlessTarget {
@@ -37,9 +37,10 @@ pub fn snapshot_in(ui: &HeadlessUi, id: WidgetId) -> Option<WidgetSnapshot> {
 }
 
 /// A [`FakeWidget`]'s state in driver terms, without focus (which is the
-/// window's, not the widget's; see [`snapshot_in`]).
+/// window's, not the widget's; see [`snapshot_in`]). `hidden` is the
+/// widget's own `Hidden`; [`Tree::effectively_hidden`] adds its ancestors'.
 pub fn snapshot_of(w: &FakeWidget) -> WidgetSnapshot {
-    state_snapshot(
+    let mut snapshot = state_snapshot(
         w.kind,
         w.frame,
         &w.text,
@@ -48,7 +49,9 @@ pub fn snapshot_of(w: &FakeWidget) -> WidgetSnapshot {
         w.value,
         w.selected,
         w.items.len(),
-    )
+    );
+    snapshot.hidden = w.hidden;
+    snapshot
 }
 
 /// The headless tree in backend-neutral terms.
@@ -77,6 +80,7 @@ pub fn tree_of(ui: &HeadlessUi) -> Tree {
                 parent: w.parent,
                 order: positions.get(id).copied().unwrap_or(u64::MAX),
                 placeholder: w.placeholder.clone(),
+                test_id: w.a11y_identifier.clone(),
                 state: snapshot_in(ui, *id),
             })
             .collect(),
@@ -146,8 +150,7 @@ impl ScenarioTarget for HeadlessTarget {
                 self.ui.select(id, *index);
             }
             NativeAction::Hover(inside) => self.ui.hover(id, *inside),
-            // The headless backend has no focus model.
-            NativeAction::Focus => {}
+            NativeAction::Focus => self.ui.focus(id),
             other => return Err(format!("headless target does not support {other:?}")),
         }
         Ok(())
@@ -166,5 +169,85 @@ impl ScenarioTarget for HeadlessTarget {
 
     fn wait(&mut self, ms: u64) {
         self.ui.advance_timers(ms);
+    }
+
+    fn input(&mut self, input: &Input) -> Result<(), String> {
+        match input {
+            Input::Key {
+                window,
+                key,
+                modifiers,
+            } => {
+                if !self.ui.windows.contains_key(window) {
+                    return Err(format!("no window {}", window.0));
+                }
+                match tab_direction(*key, *modifiers) {
+                    Some(forward) => self.ui.tab(*window, forward),
+                    None => {
+                        self.ui.press_key(*window, *key, *modifiers);
+                    }
+                }
+            }
+            Input::Compose { id, text } => {
+                self.text_input(*id)?;
+                self.ui.compose_text(*id, text);
+            }
+            Input::CommitComposition { id, text } => {
+                self.composing(*id)?;
+                self.ui.commit_text(*id, text);
+            }
+            Input::CancelComposition { id } => {
+                self.composing(*id)?;
+                self.ui.cancel_composition(*id);
+            }
+            Input::Scale { window, scale } => {
+                if !self.ui.windows.contains_key(window) {
+                    return Err(format!("no window {}", window.0));
+                }
+                self.ui.set_scale(*window, *scale);
+            }
+            Input::SystemAppearance(appearance) => self.ui.set_appearance(*appearance),
+            Input::CancelFileDialogs => {
+                let mut pending: Vec<u64> = self.ui.file_dialogs.keys().copied().collect();
+                pending.sort_unstable();
+                for id in pending {
+                    self.ui.complete_file_dialog(id, None);
+                }
+            }
+        }
+        Ok(())
+    }
+
+    fn a11y(&self) -> Result<String, String> {
+        Ok(self.ui.a11y_tree())
+    }
+}
+
+impl HeadlessTarget {
+    fn text_input(&self, id: WidgetId) -> Result<&FakeWidget, String> {
+        let w = self.widget(id)?;
+        refuse_if_disabled(id, w.enabled, &NativeAction::Focus)?;
+        match w.kind {
+            WidgetKind::TextInput | WidgetKind::SecureInput | WidgetKind::TextArea => Ok(w),
+            kind => Err(format!("IME composition does not apply to a {kind:?}")),
+        }
+    }
+
+    fn composing(&self, id: WidgetId) -> Result<(), String> {
+        if self.text_input(id)?.composing {
+            Ok(())
+        } else {
+            Err(format!("no composition in progress on {id}"))
+        }
+    }
+}
+
+/// `Some(forward)` when `key` moves focus through the key-view loop: plain
+/// Tab forward, Shift-Tab backward.
+pub(crate) fn tab_direction(key: Key, modifiers: Modifiers) -> Option<bool> {
+    match key {
+        Key::Tab if modifiers.is_empty() => Some(true),
+        Key::Tab if modifiers == Modifiers::SHIFT => Some(false),
+        _ => None,
     }
 }

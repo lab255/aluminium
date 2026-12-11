@@ -11,15 +11,16 @@
 //! requires identical trees after every step, so the mirror cannot drift
 //! from the reference.
 
-use crate::scenario::{refuse_if_disabled, ScenarioTarget, WindowAction};
+use crate::headless::tab_direction;
+use crate::scenario::{refuse_if_disabled, Input, ScenarioTarget, WindowAction};
 use crate::tree::{document_positions, state_snapshot, NodeInfo, Tree, WindowInfo};
 use aluminium_core::headless::headless_capabilities;
 use aluminium_core::inspect::{NativeAction, WidgetSnapshot};
 use aluminium_core::{
-    App, Appearance, Event, HeuristicMeasurer, Mutation, NativeParent, Prop, Rect, UiCore,
-    WidgetId, WidgetKind, WindowAppearance, WindowId,
+    App, Appearance, ButtonRole, Event, HeuristicMeasurer, Key, Modifiers, Mutation, NativeParent,
+    Prop, Rect, Shortcut, TextEdit, UiCore, WidgetId, WidgetKind, WindowAppearance, WindowId,
 };
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::fmt::Write as _;
 
 /// The fields of a native widget that scenarios observe.
@@ -42,6 +43,18 @@ pub struct MirrorWidget {
     pub hidden: bool,
     /// `Prop::Focusable`, which makes a surface keyboard-focusable.
     pub focusable: bool,
+    /// `Prop::Clickable`.
+    pub clickable: bool,
+    /// `Prop::AccessibilityIdentifier`.
+    pub test_id: Option<String>,
+    pub key_equivalent: Option<Shortcut>,
+    pub button_role: ButtonRole,
+    /// An input method has marked text in this input.
+    pub composing: bool,
+    /// A `Text` held while composing, discarded when the composition ends.
+    pub deferred_text: Option<String>,
+    /// The text from before the composition, restored by a cancel.
+    pub composition_base: Option<String>,
 }
 
 impl MirrorWidget {
@@ -90,6 +103,10 @@ pub struct Mirror {
     /// `Focus` requests from the last batch, applied after it by
     /// [`RecordingTarget`].
     focus_requests: Vec<WidgetId>,
+    /// File panels shown and not completed yet.
+    pub file_dialogs: BTreeSet<u64>,
+    /// The system appearance windows following `System` resolve to.
+    pub system_appearance: Appearance,
 }
 
 impl Mirror {
@@ -112,7 +129,7 @@ impl Mirror {
                         !self.windows.contains_key(window),
                         "contract: window {window:?} created twice"
                     );
-                    let effective = effective(*appearance);
+                    let effective = effective(*appearance, self.system_appearance);
                     self.windows.insert(
                         *window,
                         MirrorWindow {
@@ -158,6 +175,13 @@ impl Mirror {
                         selected: 0,
                         hidden: false,
                         focusable: false,
+                        clickable: false,
+                        test_id: None,
+                        key_equivalent: None,
+                        button_role: ButtonRole::Normal,
+                        composing: false,
+                        deferred_text: None,
+                        composition_base: None,
                     };
                     for prop in props {
                         apply_prop(&mut w, prop);
@@ -221,7 +245,7 @@ impl Mirror {
                     self.quit = true;
                 }
                 Mutation::SetWindowAppearance { window, appearance } => {
-                    let effective = effective(*appearance);
+                    let effective = effective(*appearance, self.system_appearance);
                     let w = self.window_mut(*window);
                     w.appearance = *appearance;
                     if w.effective != effective {
@@ -235,11 +259,12 @@ impl Mirror {
                 Mutation::StopTimer { id } => {
                     self.timers.remove(id);
                 }
-                Mutation::ShowFileDialog { window, .. } => {
+                Mutation::ShowFileDialog { id, window, .. } => {
                     assert!(
                         self.windows.contains_key(window),
                         "contract: ShowFileDialog for unknown window {window:?}"
                     );
+                    self.file_dialogs.insert(*id);
                 }
                 other => panic!("mirror: no model for {other:?}; add it to recorder.rs"),
             }
@@ -372,6 +397,7 @@ impl Mirror {
             w.items.len(),
         );
         snapshot.focused = self.focused == Some(id);
+        snapshot.hidden = w.hidden;
         snapshot
     }
 
@@ -401,6 +427,7 @@ impl Mirror {
                     parent: w.parent,
                     order: positions.get(id).copied().unwrap_or(u64::MAX),
                     placeholder: w.placeholder.clone(),
+                    test_id: w.test_id.clone(),
                     state: Some(self.snapshot(*id, w)),
                 })
                 .collect(),
@@ -409,18 +436,24 @@ impl Mirror {
     }
 }
 
-/// Headless resolves `System` against a light system appearance.
-fn effective(appearance: WindowAppearance) -> Appearance {
+/// A window's effective appearance, as the headless reference resolves it.
+fn effective(appearance: WindowAppearance, system: Appearance) -> Appearance {
     match appearance {
         WindowAppearance::Dark => Appearance::Dark,
-        _ => Appearance::Light,
+        WindowAppearance::Light => Appearance::Light,
+        _ => system,
     }
 }
 
 /// Same semantics as the headless reference for the observed fields.
 fn apply_prop(w: &mut MirrorWidget, prop: &Prop) {
     match prop {
-        Prop::Text(t) => w.text = t.clone(),
+        // The marked-text guard, as in the headless reference.
+        Prop::Text(t) if w.composing => w.deferred_text = Some(t.clone()),
+        Prop::Text(t) => {
+            w.text = t.clone();
+            w.deferred_text = None;
+        }
         Prop::Placeholder(p) => w.placeholder = p.clone(),
         Prop::Checked(c) => w.checked = *c,
         Prop::Value(v) if w.kind == WidgetKind::NumberInput => w.value = v.clamp(w.min, w.max),
@@ -441,9 +474,37 @@ fn apply_prop(w: &mut MirrorWidget, prop: &Prop) {
         Prop::Step(s) => w.step = *s,
         Prop::Hidden(h) => w.hidden = *h,
         Prop::Focusable(f) => w.focusable = *f,
+        Prop::Clickable(c) => w.clickable = *c,
+        Prop::AccessibilityIdentifier(id) => w.test_id = Some(id.clone()),
+        Prop::KeyEquivalent(shortcut) => w.key_equivalent = Some(*shortcut),
+        Prop::ButtonRole(role) => w.button_role = *role,
         // Recorded in the mutation log; not observed by scenarios.
         _ => {}
     }
+}
+
+/// Which `Prop` and `Event` variants a recording has seen, by name: every
+/// prop in a `Create` or `SetProp`, and every event delivered to the core.
+#[derive(Clone, PartialEq, Eq, Debug, Default)]
+pub struct Coverage {
+    pub props: BTreeSet<String>,
+    pub events: BTreeSet<String>,
+}
+
+impl Coverage {
+    pub fn extend(&mut self, other: &Coverage) {
+        self.props.extend(other.props.iter().cloned());
+        self.events.extend(other.events.iter().cloned());
+    }
+}
+
+/// An enum value's variant name: the identifier its `Debug` form starts
+/// with (`Text("a")` → `Text`, `Clicked { id: .. }` → `Clicked`).
+pub fn variant_name(value: &dyn std::fmt::Debug) -> String {
+    format!("{value:?}")
+        .chars()
+        .take_while(|c| c.is_alphanumeric() || *c == '_')
+        .collect()
 }
 
 /// Drives a [`UiCore`] directly and records every event and batch.
@@ -451,6 +512,9 @@ pub struct RecordingTarget {
     core: UiCore,
     pub mirror: Mirror,
     log: String,
+    coverage: Coverage,
+    /// Each window's backing scale, once a step changed it.
+    scales: HashMap<WindowId, f32>,
 }
 
 impl RecordingTarget {
@@ -462,6 +526,8 @@ impl RecordingTarget {
             core,
             mirror: Mirror::default(),
             log: String::new(),
+            coverage: Coverage::default(),
+            scales: HashMap::new(),
         };
         let batch = target.core.init();
         target.log.push_str("> init\n");
@@ -476,9 +542,25 @@ impl RecordingTarget {
         &self.log
     }
 
+    /// The `Prop` and `Event` variants seen so far.
+    pub fn coverage(&self) -> &Coverage {
+        &self.coverage
+    }
+
     fn apply(&mut self, batch: Vec<Mutation>) {
         for m in &batch {
             let _ = writeln!(self.log, "{m:?}");
+            match m {
+                Mutation::Create { props, .. } => {
+                    for prop in props {
+                        self.coverage.props.insert(variant_name(prop));
+                    }
+                }
+                Mutation::SetProp { prop, .. } => {
+                    self.coverage.props.insert(variant_name(prop));
+                }
+                _ => {}
+            }
         }
         let reports = self.mirror.apply(&batch);
         let focus_requests = self.mirror.take_focus_requests();
@@ -533,8 +615,190 @@ impl RecordingTarget {
     /// Deliver an event and apply the batch it returns.
     pub fn event(&mut self, event: Event) {
         let _ = writeln!(self.log, "> {event:?}");
+        self.coverage.events.insert(variant_name(&event));
         let batch = self.core.handle_event(event);
         self.apply(batch);
+    }
+
+    fn text_input(&mut self, id: WidgetId) -> Result<&mut MirrorWidget, String> {
+        let w = self.widget(id)?;
+        refuse_if_disabled(id, w.enabled, &NativeAction::Focus)?;
+        match w.kind {
+            WidgetKind::TextInput | WidgetKind::SecureInput | WidgetKind::TextArea => Ok(w),
+            kind => Err(format!("IME composition does not apply to a {kind:?}")),
+        }
+    }
+
+    /// Commit (`Some`) or cancel (`None`) a composition, as the headless
+    /// reference does.
+    fn end_composition(&mut self, id: WidgetId, committed: Option<&String>) -> Result<(), String> {
+        let w = self.text_input(id)?;
+        if !w.composing {
+            return Err(format!("no composition in progress on {id}"));
+        }
+        let base = w.composition_base.take();
+        w.text = match committed {
+            Some(text) => text.clone(),
+            None => base.unwrap_or_default(),
+        };
+        w.composing = false;
+        let discarded = w.deferred_text.take().is_some();
+        let text = w.text.clone();
+        self.event(Event::TextEdited(
+            TextEdit::new(id, text).discarded_text(discarded),
+        ));
+        Ok(())
+    }
+
+    /// Every widget of `window` in native order (parents before content).
+    fn widgets_in_order(&self, window: WindowId) -> Vec<WidgetId> {
+        let positions = document_positions([window], |parent| {
+            self.mirror
+                .children
+                .get(&parent)
+                .cloned()
+                .unwrap_or_default()
+        });
+        let mut ids: Vec<(u64, WidgetId)> = positions.into_iter().map(|(id, n)| (n, id)).collect();
+        ids.sort();
+        ids.into_iter().map(|(_, id)| id).collect()
+    }
+
+    fn window_of(&self, id: WidgetId) -> Option<WindowId> {
+        let mut id = id;
+        loop {
+            match self.mirror.widgets.get(&id)?.parent {
+                NativeParent::Window(window) => return Some(window),
+                NativeParent::ScrollContent(p) | NativeParent::SurfaceContent(p) => id = p,
+                _ => return None,
+            }
+        }
+    }
+
+    /// The key-view loop, as `HeadlessUi::tab`.
+    fn tab(&mut self, window: WindowId, forward: bool) {
+        let mut order: Vec<WidgetId> = self
+            .widgets_in_order(window)
+            .into_iter()
+            .filter(|id| self.mirror.can_take_focus(*id))
+            .collect();
+        if order.is_empty() {
+            return;
+        }
+        if !forward {
+            order.reverse();
+        }
+        let next = match self
+            .mirror
+            .focused
+            .and_then(|f| order.iter().position(|id| *id == f))
+        {
+            Some(i) => order[(i + 1) % order.len()],
+            None => order[0],
+        };
+        self.move_focus(Some(next));
+    }
+
+    /// Keyboard dispatch, as `HeadlessUi::press_key`.
+    fn press_key(&mut self, window: WindowId, key: Key, modifiers: Modifiers) {
+        let plain = modifiers.is_empty();
+        let focused = self
+            .mirror
+            .focused
+            .filter(|id| self.window_of(*id) == Some(window));
+        if let Some(id) = focused {
+            let w = &self.mirror.widgets[&id];
+            let (kind, clickable, focusable, composing, checked) =
+                (w.kind, w.clickable, w.focusable, w.composing, w.checked);
+            if composing {
+                return;
+            }
+            let text_entry = matches!(
+                kind,
+                WidgetKind::TextInput
+                    | WidgetKind::SecureInput
+                    | WidgetKind::TextArea
+                    | WidgetKind::NumberInput
+            );
+            if text_entry && is_editing_key(key, modifiers) {
+                return;
+            }
+            match kind {
+                WidgetKind::TextArea if key == Key::Enter => return,
+                WidgetKind::TextInput | WidgetKind::SecureInput if key == Key::Enter && plain => {
+                    self.event(Event::Submitted { id });
+                }
+                WidgetKind::Button if key == Key::Space && plain => {
+                    self.event(Event::Clicked { id });
+                    return;
+                }
+                WidgetKind::Checkbox | WidgetKind::Switch if key == Key::Space && plain => {
+                    let value = !checked;
+                    self.mirror.widgets.get_mut(&id).expect("focused").checked = value;
+                    self.event(Event::Toggled { id, value });
+                    return;
+                }
+                WidgetKind::Surface if focusable => {
+                    self.event(Event::KeyDown { id, key, modifiers });
+                    if clickable
+                        && key == Key::Space
+                        && plain
+                        && self.mirror.focused == Some(id)
+                        && self.mirror.can_take_focus(id)
+                    {
+                        self.event(Event::Clicked { id });
+                        return;
+                    }
+                }
+                WidgetKind::Slider | WidgetKind::Select | WidgetKind::RadioGroup
+                    if matches!(
+                        key,
+                        Key::ArrowLeft
+                            | Key::ArrowRight
+                            | Key::ArrowUp
+                            | Key::ArrowDown
+                            | Key::Home
+                            | Key::End
+                            | Key::PageUp
+                            | Key::PageDown
+                            | Key::Space
+                    ) =>
+                {
+                    return;
+                }
+                _ => {}
+            }
+        }
+        if !self.mirror.windows.get(&window).is_some_and(|w| w.open) {
+            return;
+        }
+        let buttons: Vec<WidgetId> = self
+            .widgets_in_order(window)
+            .into_iter()
+            .filter(|id| {
+                let w = &self.mirror.widgets[id];
+                w.kind == WidgetKind::Button && w.enabled && !self.mirror.is_hidden(*id)
+            })
+            .collect();
+        let shortcut = Shortcut::new(key, modifiers);
+        let by_equivalent = buttons
+            .iter()
+            .copied()
+            .find(|id| self.mirror.widgets[id].key_equivalent == Some(shortcut));
+        let by_role = || {
+            let role = match (key, plain) {
+                (Key::Enter, true) => ButtonRole::Default,
+                (Key::Escape, true) => ButtonRole::Cancel,
+                _ => return None,
+            };
+            buttons
+                .iter()
+                .copied()
+                .find(|id| self.mirror.widgets[id].button_role == role)
+        };
+        if let Some(hit) = by_equivalent.or_else(by_role) {
+            self.event(Event::Clicked { id: hit });
+        }
     }
 
     fn widget(&mut self, id: WidgetId) -> Result<&mut MirrorWidget, String> {
@@ -561,10 +825,18 @@ impl ScenarioTarget for RecordingTarget {
             NativeAction::SetText(text) => match w.kind {
                 K::TextInput | K::SecureInput | K::TextArea => {
                     w.text = text.clone();
-                    Some(Event::TextChanged {
-                        id,
-                        text: text.clone(),
-                    })
+                    w.composing = false;
+                    w.composition_base = None;
+                    if w.deferred_text.take().is_some() {
+                        Some(Event::TextEdited(
+                            TextEdit::new(id, text.clone()).discarded_text(true),
+                        ))
+                    } else {
+                        Some(Event::TextChanged {
+                            id,
+                            text: text.clone(),
+                        })
+                    }
                 }
                 _ => return wrong_kind(w),
             },
@@ -622,11 +894,78 @@ impl ScenarioTarget for RecordingTarget {
                 id,
                 hovered: *hovered,
             }),
-            NativeAction::Focus => None,
+            NativeAction::Focus => {
+                self.move_focus(Some(id));
+                None
+            }
             other => return Err(format!("recorder does not support {other:?}")),
         };
         if let Some(event) = event {
             self.event(event);
+        }
+        Ok(())
+    }
+
+    fn input(&mut self, input: &Input) -> Result<(), String> {
+        match input {
+            Input::Key {
+                window,
+                key,
+                modifiers,
+            } => {
+                if !self.mirror.windows.contains_key(window) {
+                    return Err(format!("no window {}", window.0));
+                }
+                match tab_direction(*key, *modifiers) {
+                    Some(forward) => self.tab(*window, forward),
+                    None => self.press_key(*window, *key, *modifiers),
+                }
+            }
+            Input::Compose { id, text } => {
+                let w = self.text_input(*id)?;
+                let before = std::mem::replace(&mut w.text, text.clone());
+                w.composing = true;
+                w.composition_base.get_or_insert(before);
+                self.event(Event::TextEdited(
+                    TextEdit::new(*id, text.clone()).composing(true),
+                ));
+            }
+            Input::CommitComposition { id, text } => self.end_composition(*id, Some(text))?,
+            Input::CancelComposition { id } => self.end_composition(*id, None)?,
+            Input::Scale { window, scale } => {
+                if !self.mirror.windows.contains_key(window) {
+                    return Err(format!("no window {}", window.0));
+                }
+                // Headless starts every window at scale 1 and reports only
+                // changes.
+                let previous = self.scales.insert(*window, *scale).unwrap_or(1.0);
+                if previous != *scale {
+                    self.event(Event::WindowScaleChanged {
+                        window: *window,
+                        scale: *scale,
+                    });
+                }
+            }
+            Input::SystemAppearance(appearance) => {
+                self.mirror.system_appearance = *appearance;
+                let windows: Vec<WindowId> = self.mirror.windows.keys().copied().collect();
+                for window in windows {
+                    let w = self.mirror.windows.get_mut(&window).expect("known window");
+                    if w.appearance == WindowAppearance::System && w.effective != *appearance {
+                        w.effective = *appearance;
+                        self.event(Event::WindowAppearanceChanged {
+                            window,
+                            appearance: *appearance,
+                        });
+                    }
+                }
+            }
+            Input::CancelFileDialogs => {
+                let pending = std::mem::take(&mut self.mirror.file_dialogs);
+                for id in pending {
+                    self.event(Event::FileDialogCompleted { id, path: None });
+                }
+            }
         }
         Ok(())
     }
@@ -672,5 +1011,39 @@ impl ScenarioTarget for RecordingTarget {
 
     fn begin_step(&mut self, index: usize, description: &str) {
         let _ = writeln!(self.log, "# step {index}: {description}");
+    }
+}
+
+/// Keys a focused text-entry control consumes; the same table as the
+/// headless reference's (`is_editing_key` in `aluminium-core/src/headless.rs`).
+fn is_editing_key(key: Key, modifiers: Modifiers) -> bool {
+    let shift_only = (modifiers | Modifiers::SHIFT) == Modifiers::SHIFT;
+    let primary = Modifiers::PRIMARY;
+    let apple = cfg!(any(target_os = "macos", target_os = "ios"));
+    match key {
+        Key::Character(_) if shift_only => true,
+        Key::Character(c) => {
+            let editing = (modifiers == primary || modifiers == (primary | Modifiers::SHIFT))
+                && (matches!(c, 'a' | 'c' | 'v' | 'x' | 'z') || (!apple && c == 'y'));
+            let emacs = apple
+                && modifiers == Modifiers::CONTROL
+                && matches!(
+                    c,
+                    'a' | 'b' | 'd' | 'e' | 'f' | 'h' | 'k' | 'n' | 'o' | 'p' | 't' | 'v' | 'y'
+                );
+            editing || emacs
+        }
+        Key::Space => shift_only,
+        Key::ArrowLeft
+        | Key::ArrowRight
+        | Key::ArrowUp
+        | Key::ArrowDown
+        | Key::Home
+        | Key::End
+        | Key::PageUp
+        | Key::PageDown
+        | Key::Backspace
+        | Key::Delete => true,
+        _ => false,
     }
 }

@@ -28,7 +28,7 @@
 
 use crate::tree::{frame, NodeInfo, Tree};
 use aluminium_core::inspect::{NativeAction, WidgetSnapshot};
-use aluminium_core::{App, Rect, WidgetId, WidgetKind, WindowId};
+use aluminium_core::{App, Appearance, Key, Modifiers, Rect, WidgetId, WidgetKind, WindowId};
 use std::fmt;
 use std::rc::Rc;
 
@@ -46,6 +46,9 @@ pub enum Locator {
     /// A widget id. Ids are allocated deterministically, so the same app
     /// has the same ids on every target.
     Id(WidgetId),
+    /// The earliest widget, in document order, whose test identifier
+    /// (`AccessibilityIdentifier`, set with `.test_id()`) equals this.
+    TestId(String),
 }
 
 impl Locator {
@@ -59,6 +62,10 @@ impl Locator {
 
     pub fn nth(kind: WidgetKind, index: usize) -> Self {
         Locator::Nth(kind, index)
+    }
+
+    pub fn test_id(id: impl Into<String>) -> Self {
+        Locator::TestId(id.into())
     }
 
     /// Resolve against a tree. Text matching uses each node's state, so
@@ -76,6 +83,9 @@ impl Locator {
                 .filter(|n| state(n).is_some_and(|s| s.kind == *kind))
                 .nth(*index),
             Locator::Id(id) => nodes.iter().find(|n| n.id == *id),
+            Locator::TestId(test_id) => nodes
+                .iter()
+                .find(|n| n.test_id.as_deref() == Some(test_id.as_str())),
         };
         hit.map(|n| n.id)
             .ok_or_else(|| format!("no widget matches {self}"))
@@ -89,6 +99,7 @@ impl fmt::Display for Locator {
             Locator::Placeholder(text) => write!(f, "placeholder {text:?}"),
             Locator::Nth(kind, index) => write!(f, "{kind:?}[{index}]"),
             Locator::Id(id) => write!(f, "{id}"),
+            Locator::TestId(test_id) => write!(f, "test id {test_id:?}"),
         }
     }
 }
@@ -127,9 +138,29 @@ pub enum Expect {
     Enabled(bool),
     /// The frame in logical points, relative to the native parent.
     Frame(Rect),
+    /// Whether the widget has keyboard focus.
+    Focused(bool),
+    /// Whether the widget is hidden, by its own `Hidden` or a hidden native
+    /// ancestor (see [`Tree::effectively_hidden`]).
+    Hidden(bool),
 }
 
 impl Expect {
+    /// Check against `id` in `tree`, whose state must be present.
+    fn check_in(&self, tree: &Tree, id: WidgetId) -> Result<(), String> {
+        let state = tree.node(id).and_then(|n| n.state.clone());
+        let state = state.ok_or_else(|| format!("{id} has no native widget"))?;
+        if let Expect::Hidden(want) = self {
+            let hidden = tree.effectively_hidden(id);
+            return if hidden == *want {
+                Ok(())
+            } else {
+                Err(format!("expected {self:?}, found {hidden}"))
+            };
+        }
+        self.check(&state)
+    }
+
     fn check(&self, s: &WidgetSnapshot) -> Result<(), String> {
         let (ok, actual) = match self {
             Expect::Text(want) => (s.text.as_ref() == Some(want), format!("{:?}", s.text)),
@@ -138,6 +169,8 @@ impl Expect {
             Expect::Selected(want) => (s.selected == Some(*want), format!("{:?}", s.selected)),
             Expect::Enabled(want) => (s.enabled == *want, format!("{}", s.enabled)),
             Expect::Frame(want) => (s.frame == *want, frame(s.frame)),
+            Expect::Focused(want) => (s.focused == *want, format!("{}", s.focused)),
+            Expect::Hidden(want) => (s.hidden == *want, format!("{}", s.hidden)),
         };
         if ok {
             Ok(())
@@ -171,6 +204,32 @@ pub enum Step {
     /// Capture the whole tree under `name`. [`run`] returns the captures;
     /// tests compare them with golden files.
     Snapshot { name: String },
+    /// Press a key in a window, routed as "Keyboard dispatch" in
+    /// `docs/BACKEND_CONTRACT.md` describes: the focused widget first, then
+    /// key equivalents, then button roles. Plain Tab and Shift-Tab move
+    /// focus through the key-view loop instead.
+    Key {
+        window: WindowId,
+        key: Key,
+        modifiers: Modifiers,
+    },
+    /// Update an input method's marked (provisional) text in an input.
+    Compose { target: Locator, text: String },
+    /// End the composition in an input, committing `text`.
+    CommitComposition { target: Locator, text: String },
+    /// Cancel the composition in an input: it reverts to its text from
+    /// before the composition.
+    CancelComposition { target: Locator },
+    /// Move a window to a display with this backing scale factor.
+    Scale { window: WindowId, scale: f32 },
+    /// Change the system light/dark appearance.
+    SystemAppearance(Appearance),
+    /// Dismiss every open file panel, as the user pressing Cancel would.
+    CancelFileDialogs,
+    /// Capture the accessibility tree under `name` (see [`crate::a11y`]).
+    /// A native target compares the platform tree with the headless one and
+    /// fails on any difference.
+    A11y { name: String },
 }
 
 impl fmt::Display for Step {
@@ -182,6 +241,20 @@ impl fmt::Display for Step {
             Step::Expect { target, expect } => write!(f, "expect {target} {expect:?}"),
             Step::ExpectAbsent { target } => write!(f, "expect no {target}"),
             Step::Snapshot { name } => write!(f, "snapshot {name:?}"),
+            Step::Key {
+                window,
+                key,
+                modifiers,
+            } => write!(f, "key {modifiers:?}+{key:?} in window {}", window.0),
+            Step::Compose { target, text } => write!(f, "compose {text:?} in {target}"),
+            Step::CommitComposition { target, text } => {
+                write!(f, "commit composition {text:?} in {target}")
+            }
+            Step::CancelComposition { target } => write!(f, "cancel composition in {target}"),
+            Step::Scale { window, scale } => write!(f, "scale window {} to {scale}", window.0),
+            Step::SystemAppearance(appearance) => write!(f, "system appearance {appearance:?}"),
+            Step::CancelFileDialogs => write!(f, "cancel file dialogs"),
+            Step::A11y { name } => write!(f, "accessibility tree {name:?}"),
         }
     }
 }
@@ -301,6 +374,119 @@ impl Scenario {
     pub fn snapshot(self, name: impl Into<String>) -> Self {
         self.step(Step::Snapshot { name: name.into() })
     }
+
+    /// Give a widget keyboard focus, as clicking into it would.
+    pub fn focus(self, target: impl Into<Locator>) -> Self {
+        self.act(target, NativeAction::Focus)
+    }
+
+    pub fn expect_focused(self, target: impl Into<Locator>, focused: bool) -> Self {
+        self.expect(target, Expect::Focused(focused))
+    }
+
+    pub fn expect_hidden(self, target: impl Into<Locator>, hidden: bool) -> Self {
+        self.expect(target, Expect::Hidden(hidden))
+    }
+
+    /// Press `key` with `modifiers` in the main window.
+    pub fn key_with(self, key: Key, modifiers: Modifiers) -> Self {
+        self.step(Step::Key {
+            window: MAIN_WINDOW,
+            key,
+            modifiers,
+        })
+    }
+
+    /// Press `key` with no modifiers in the main window.
+    pub fn key(self, key: Key) -> Self {
+        self.key_with(key, Modifiers::NONE)
+    }
+
+    pub fn compose(self, target: impl Into<Locator>, text: impl Into<String>) -> Self {
+        self.step(Step::Compose {
+            target: target.into(),
+            text: text.into(),
+        })
+    }
+
+    pub fn commit_composition(self, target: impl Into<Locator>, text: impl Into<String>) -> Self {
+        self.step(Step::CommitComposition {
+            target: target.into(),
+            text: text.into(),
+        })
+    }
+
+    pub fn cancel_composition(self, target: impl Into<Locator>) -> Self {
+        self.step(Step::CancelComposition {
+            target: target.into(),
+        })
+    }
+
+    /// Move the main window to a display with this backing scale.
+    pub fn scale(self, scale: f32) -> Self {
+        self.step(Step::Scale {
+            window: MAIN_WINDOW,
+            scale,
+        })
+    }
+
+    pub fn system_appearance(self, appearance: Appearance) -> Self {
+        self.step(Step::SystemAppearance(appearance))
+    }
+
+    pub fn cancel_file_dialogs(self) -> Self {
+        self.step(Step::CancelFileDialogs)
+    }
+
+    /// Capture (headless) or compare (native) the accessibility tree.
+    pub fn a11y(self, name: impl Into<String>) -> Self {
+        self.step(Step::A11y { name: name.into() })
+    }
+}
+
+/// An interaction beyond [`NativeAction`] and [`WindowAction`], with its
+/// widget resolved. [`Step`] has one variant per input; [`run`] resolves
+/// the locator and hands the input to [`ScenarioTarget::input`].
+#[derive(Clone, PartialEq, Debug)]
+#[non_exhaustive]
+pub enum Input {
+    /// See [`Step::Key`].
+    Key {
+        window: WindowId,
+        key: Key,
+        modifiers: Modifiers,
+    },
+    Compose {
+        id: WidgetId,
+        text: String,
+    },
+    CommitComposition {
+        id: WidgetId,
+        text: String,
+    },
+    CancelComposition {
+        id: WidgetId,
+    },
+    Scale {
+        window: WindowId,
+        scale: f32,
+    },
+    SystemAppearance(Appearance),
+    CancelFileDialogs,
+}
+
+impl Input {
+    /// A short name for messages: "key press", "IME composition", ...
+    pub fn describe(&self) -> &'static str {
+        match self {
+            Input::Key { .. } => "key presses",
+            Input::Compose { .. } | Input::CommitComposition { .. } => "IME composition",
+            Input::CancelComposition { .. } => "IME composition",
+            Input::Scale { .. } => "backing scale changes",
+            Input::SystemAppearance(_) => "system appearance changes",
+            Input::CancelFileDialogs => "dismissing file panels",
+        }
+    }
 }
 
 /// Refuse an action a user could not perform because the widget is
@@ -334,6 +520,28 @@ pub trait ScenarioTarget {
     /// Let `ms` milliseconds pass (see [`Step::Wait`]).
     fn wait(&mut self, ms: u64);
 
+    /// Perform an [`Input`], and let the resulting events settle. The
+    /// default refuses: a target that cannot perform an input must fail the
+    /// step, never skip it.
+    fn input(&mut self, input: &Input) -> Result<(), String> {
+        Err(format!("this target does not support {}", input.describe()))
+    }
+
+    /// The accessibility tree in the normalized text format of
+    /// [`crate::a11y`]. A target that compares two trees (a native driver
+    /// against its headless shadow) returns `Err` with the differences.
+    fn a11y(&self) -> Result<String, String> {
+        Err("this target cannot dump its accessibility tree".to_string())
+    }
+
+    /// Called once before the first step, with all of them. A target that
+    /// cannot run some step safely refuses here, failing the scenario
+    /// before it starts. The default accepts.
+    fn preflight(&mut self, steps: &[Step]) -> Result<(), String> {
+        let _ = steps;
+        Ok(())
+    }
+
     /// Called before each step with its index and description. The recorder
     /// uses it to label mutation batches.
     fn begin_step(&mut self, index: usize, description: &str) {
@@ -346,6 +554,8 @@ pub trait ScenarioTarget {
 pub struct Report {
     /// `(name, rendered tree)` for each [`Step::Snapshot`], in order.
     pub snapshots: Vec<(String, String)>,
+    /// `(name, accessibility tree)` for each [`Step::A11y`], in order.
+    pub a11y: Vec<(String, String)>,
 }
 
 /// A failed step, with the tree at the moment it failed.
@@ -378,6 +588,15 @@ impl std::error::Error for ScenarioError {}
 /// The target must have been built from `scenario.app()`.
 pub fn run(scenario: &Scenario, target: &mut dyn ScenarioTarget) -> Result<Report, ScenarioError> {
     let mut report = Report::default();
+    target
+        .preflight(&scenario.steps)
+        .map_err(|message| ScenarioError {
+            scenario: scenario.name.clone(),
+            step: 0,
+            description: "preflight".to_string(),
+            message,
+            tree: target.tree().render(),
+        })?;
     for (index, step) in scenario.steps.iter().enumerate() {
         let description = step.to_string();
         target.begin_step(index, &description);
@@ -405,12 +624,51 @@ pub fn run(scenario: &Scenario, target: &mut dyn ScenarioTarget) -> Result<Repor
                 expect,
             } => {
                 let tree = target.tree();
-                locator.resolve(&tree).and_then(|id| {
-                    let state = tree.node(id).and_then(|n| n.state.clone());
-                    let state = state.ok_or_else(|| format!("{id} has no native widget"))?;
-                    expect.check(&state)
-                })
+                locator
+                    .resolve(&tree)
+                    .and_then(|id| expect.check_in(&tree, id))
             }
+            Step::Key {
+                window,
+                key,
+                modifiers,
+            } => target.input(&Input::Key {
+                window: *window,
+                key: *key,
+                modifiers: *modifiers,
+            }),
+            Step::Compose {
+                target: locator,
+                text,
+            } => locator.resolve(&target.tree()).and_then(|id| {
+                target.input(&Input::Compose {
+                    id,
+                    text: text.clone(),
+                })
+            }),
+            Step::CommitComposition {
+                target: locator,
+                text,
+            } => locator.resolve(&target.tree()).and_then(|id| {
+                target.input(&Input::CommitComposition {
+                    id,
+                    text: text.clone(),
+                })
+            }),
+            Step::CancelComposition { target: locator } => locator
+                .resolve(&target.tree())
+                .and_then(|id| target.input(&Input::CancelComposition { id })),
+            Step::Scale { window, scale } => target.input(&Input::Scale {
+                window: *window,
+                scale: *scale,
+            }),
+            Step::SystemAppearance(appearance) => {
+                target.input(&Input::SystemAppearance(*appearance))
+            }
+            Step::CancelFileDialogs => target.input(&Input::CancelFileDialogs),
+            Step::A11y { name } => target.a11y().map(|dump| {
+                report.a11y.push((name.clone(), dump));
+            }),
             Step::ExpectAbsent { target: locator } => match locator.resolve(&target.tree()) {
                 Ok(id) => Err(format!("{id} matches {locator}")),
                 Err(_) => Ok(()),
