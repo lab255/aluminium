@@ -22,6 +22,7 @@ pub mod app;
 pub mod backend;
 pub mod error;
 pub mod headless;
+pub mod inspect;
 pub mod layout;
 pub mod protocol;
 pub mod reactive;
