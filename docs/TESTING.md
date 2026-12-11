@@ -160,21 +160,26 @@ followed by up to six random changes. A change is one of three kinds:
 rebuild the whole tree, re-run a keyed list, or re-run a nested `Dyn`.
 Each change goes through the real event path (a hidden button) and the
 reconciler. After every change, the headless tree must equal the tree that
-mounting the updated view from scratch produces, compared structurally and
-field by field. Contract violations (for example, a parent destroyed
+mounting the updated view from scratch produces, compared strictly:
+structure, every prop and every frame. Contract violations (for example, a parent destroyed
 before its children) fail the case inside `HeadlessUi`. proptest then
-shrinks the case to a minimal counterexample. Every mount is closed when
-its case ends, on success, failure and every shrinking attempt, so
-reactive state does not pile up across cases (`oracle::live_mounts()`
-stays at zero).
+shrinks the case to a minimal counterexample.
+
+Each case runs on its own thread, and so on a fresh reactive runtime. The
+runtime does not restore its bookkeeping when a panic unwinds through the
+core, so cases sharing a thread would run on a broken runtime after any
+such panic, and shrinking would go astray. Within a case, every mount is
+torn down when the case ends: on success, on failure and on every
+shrinking attempt. Each mount is registered for teardown in its own
+reactive scope before it is built, so even a mount whose construction
+panics leaves nothing behind (`oracle::live_mounts()` stays at zero).
 
 | Variable | Default | Meaning |
 |---|---|---|
 | `ALUMINIUM_ORACLE_CASES` | 1000 | number of cases |
 | `ALUMINIUM_ORACLE_SEED` | fixed | RNG seed; CI is reproducible, set another to explore |
-| `ALUMINIUM_ORACLE_STRICT_LAYOUT` | off | waive no layout difference, not even the known bug's (below) |
 
-1,000 cases take about 4 seconds in a debug build.
+1,000 cases take about 6 seconds in a debug build.
 
 **Checking that the oracle catches a real bug.** Inject the design
 review's example bug into `remove_subtree`
@@ -190,8 +195,8 @@ real core batch.
 
 The oracle tests itself, too. `OracleConfig::perturb` injects a fault into
 the incremental tree after every step. `tests/oracle.rs` shifts every frame
-a step updates one point to the right, a layout regression unrelated to the
-known bug, and requires the oracle to fail.
+a step updates one point to the right, on a case that removes nothing,
+and requires the oracle to fail.
 
 Siblings are compared in geometric order, not creation order. Native
 sibling order does not follow document order yet (design review H7).
@@ -206,33 +211,13 @@ mark it either. Every ancestor therefore keeps its cached layout, and
 shrinking a `list` leaves the old space behind. The oracle found this. The
 fix belongs to the core: mark the removed node's taffy parent dirty.
 
-WS-1B is fixing it. Until the fix lands:
-
-* The oracle waives the layout differences this bug can explain, and
-  nothing else, and prints how many steps it waived. A differing widget is
-  explained only if something has been removed in the case so far, and it
-  is one of the following:
-  * stale: the step left its frame unchanged;
-  * a native ancestor of removed space;
-  * after removed space, in reading order, in its native parent.
-
-  Structure and every prop are still compared strictly. Any other layout
-  difference fails, such as a widget this step moved with nothing removed
-  inside or before it. The switch is `oracle::WAIVE_KNOWN_STALE_LAYOUT`.
-* CI runs the oracle with `ALUMINIUM_ORACLE_STRICT_LAYOUT=1` as a
-  non-blocking step, so the bug stays visible.
-* `tests/known_issues.rs` pins the bug as an ignored test with the correct
-  expectation:
-  `cargo test -p aluminium-testkit --test known_issues -- --ignored`.
-
-With the fix applied locally, the default seed and seeds 1, 3, 12, 20 and
-24 pass in strict mode with no waived steps. When the fix lands:
-
-1. Delete `WAIVE_KNOWN_STALE_LAYOUT`, `unexplained_layout` and the code
-   they guard, so strict comparison is the only mode.
-2. Drop the non-blocking strict step from CI.
-3. Remove the `#[ignore]` and this entry.
-4. Re-bless any goldens whose frames change.
+WS-1B fixes it, and this branch merges after WS-1B. The oracle compares
+layout strictly, so **until this branch is rebased on that fix, the
+required oracle fails** on the default seed (`after change 0 (List(0, []))
+… differs from a fresh mount in layout only`). With the fix applied
+locally, the default seed and seeds 1, 3, 12, 20, 24 and 33 pass.
+`tests/known_issues.rs` pins the bug as an ignored test. After the rebase,
+remove its `#[ignore]` and this entry.
 
 **An updated select keeps a selection clamped to its old items.** Rebuild a
 select whose selection index is out of range for its old items but in
@@ -304,7 +289,6 @@ Non-blocking steps and jobs, and what unblocks each:
 |---|---|
 | `native smoke (ubuntu-latest)` | WS-6 Phase A merges: set `blocking: true` in the matrix |
 | `native smoke (windows-latest)` | WS-5 Phase A merges: same |
-| oracle, strict layout | WS-1B's stale-layout fix merges: delete `WAIVE_KNOWN_STALE_LAYOUT` and the code it guards, then this step |
 
 **Speed and caching.** Each OS does all of its Rust work in one job, with
 one checkout, toolchain install and cache restore. The smoke jobs download

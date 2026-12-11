@@ -114,25 +114,12 @@ jobs:
 
       # Includes aluminium-testkit: golden mutation streams and layout
       # snapshots for every example, the scenario runners, and the
-      # reconciler oracle (1,000 cases; its time is in the log line
-      # "finished in ..." for tests/oracle.rs).
+      # reconciler oracle (1,000 cases, compared strictly; its time is in
+      # the log line "finished in ..." for tests/oracle.rs).
       - name: Test
         if: ${{ !cancelled() }}
         run: cargo test --workspace --locked
 
-      # The oracle with nothing waived. The blocking run above waives only
-      # layout differences the known stale-layout core bug explains
-      # (oracle::WAIVE_KNOWN_STALE_LAYOUT; docs/TESTING.md). This step turns
-      # green once WS-1B's fix merges; then delete the waiver and this step.
-      - name: Reconciler oracle, strict layout (known core bug, non-blocking)
-        if: ${{ !cancelled() && runner.os == 'Linux' }}
-        continue-on-error: true
-        env:
-          ALUMINIUM_ORACLE_STRICT_LAYOUT: "1"
-        run: cargo test -p aluminium-testkit --test oracle --locked -- --nocapture --exact incremental_updates_match_a_fresh_mount
-
-      # Every example on the headless backend: full startup with the
-      # protocol contract validated on every batch, no display needed.
       # The smoke runner's own tests (stub examples, a few seconds): an
       # immediate successful exit in native mode must fail, as must a
       # crash, a hang and a missing binary.
@@ -141,6 +128,8 @@ jobs:
         shell: bash
         run: .github/scripts/test-run-examples.sh
 
+      # Every example on the headless backend: full startup with the
+      # protocol contract validated on every batch, no display needed.
       - name: Headless smoke, Rust examples
         if: ${{ !cancelled() }}
         shell: bash

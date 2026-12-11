@@ -23,32 +23,21 @@
 //! because native sibling order does not follow document order yet (design
 //! review H7); tighten this once `Create` carries an insert position.
 //!
-//! ## Known core bug: stale layout after a removal
-//!
-//! `remove_subtree` (`aluminium-core/src/runtime/mount.rs`) removes a
-//! child's taffy node without marking the parent dirty, and taffy 0.12's
-//! `remove` does not do it either, so every ancestor keeps its cached
-//! layout: shrinking a `list` leaves the old space behind. WS-1B is fixing
-//! it. Until then, layout differences that this bug explains are waived
-//! (counted in [`Outcome::stale_layout_steps`]) instead of failing. The
-//! waiver is narrow; see [`WAIVE_KNOWN_STALE_LAYOUT`] for exactly what it
-//! accepts. Everything else fails: structure, every prop, and any layout
-//! difference outside the removal's reach, such as a widget a step moved
-//! to the wrong place with nothing removed inside or before it.
-//!
-//! Set `ALUMINIUM_ORACLE_STRICT_LAYOUT=1` to waive nothing; CI runs that as
-//! a non-blocking step so the bug stays visible. When WS-1B's fix merges,
-//! delete the waiver and the strict mode is the only mode.
+//! The comparison is strict: structure, every prop and every frame. Until
+//! WS-1B's fix to `remove_subtree` is on the branch (the core did not mark
+//! a removed child's taffy parent dirty, so shrinking a `list` left stale
+//! layout), the default seed fails on that bug; see docs/TESTING.md.
 
 use aluminium_core::headless::{FakeWidget, HeadlessUi};
 use aluminium_core::prelude::*;
+use aluminium_core::reactive::{create_scope, dispose_scope, run_in_scope, Scope};
 use aluminium_core::{NativeParent, Rect, WidgetId, WindowId};
 use proptest::prelude::*;
 use proptest::test_runner::{Config, RngSeed, TestCaseError, TestError, TestRunner};
 use std::cell::RefCell;
 use std::collections::HashMap;
 use std::fmt::Write as _;
-use std::panic::{catch_unwind, AssertUnwindSafe};
+use std::panic::{catch_unwind, resume_unwind, AssertUnwindSafe};
 use std::rc::Rc;
 
 /// How many keyed lists and nested `Dyn`s a model provides.
@@ -498,31 +487,59 @@ pub struct Placement {
 /// tree after every step, with each widget's placement before the step.
 pub type Perturb = fn(&mut HeadlessUi, &HashMap<WidgetId, Placement>);
 
-/// How [`check_case`] compares.
+/// How [`check_case`] runs.
 #[derive(Clone, Copy, Debug, Default)]
 pub struct CaseOptions {
-    /// Fail on every layout difference, waived or not (see the module docs).
-    pub strict_layout: bool,
     pub perturb: Option<Perturb>,
 }
 
-/// The mounts a case has open. Each is closed when the case ends, on every
-/// path: success, a mismatch, or a panic (a contract violation), which is
-/// also every attempt proptest makes while shrinking. Closing the window
-/// disposes its reactive scope; without it, every case's signals, effects
-/// and scopes would stay registered on the test thread.
+/// One mount: a reactive scope created *before* the UI is built, and the UI
+/// once construction succeeds. The core parents each window's scope to the
+/// current scope, so this scope owns every signal, effect and child scope
+/// the mount creates, even if construction panics half-way.
+struct Mount {
+    scope: Scope,
+    ui: Option<HeadlessUi>,
+}
+
+/// The mounts a case has open. Each is torn down when the case ends, on
+/// every path: success, a mismatch, or a panic (a contract violation, also
+/// during construction), which is also every attempt proptest makes while
+/// shrinking. Without it, every case's signals, effects and scopes would
+/// stay registered on the test thread.
 #[derive(Default)]
-struct Mounts(Vec<HeadlessUi>);
+struct Mounts(Vec<Mount>);
 
 impl Mounts {
+    /// Mount `model`. The mount is registered for teardown before anything
+    /// that can panic runs.
     fn mount(&mut self, model: &Model) -> usize {
-        self.0.push(HeadlessUi::new(app(model)));
-        self.0.len() - 1
+        let (scope, ()) = create_scope(|| ());
+        self.0.push(Mount { scope, ui: None });
+        let index = self.0.len() - 1;
+        // Catch inside the scope so `run_in_scope` restores the current
+        // scope even when construction panics; then re-raise.
+        let built = run_in_scope(scope, || {
+            catch_unwind(AssertUnwindSafe(|| HeadlessUi::new(app(model))))
+        });
+        match built {
+            Ok(ui) => self.0[index].ui = Some(ui),
+            Err(payload) => resume_unwind(payload),
+        }
+        index
+    }
+
+    fn ui(&self, index: usize) -> &HeadlessUi {
+        self.0[index].ui.as_ref().expect("mounted")
+    }
+
+    fn ui_mut(&mut self, index: usize) -> &mut HeadlessUi {
+        self.0[index].ui.as_mut().expect("mounted")
     }
 
     fn close_last(&mut self) {
-        if let Some(ui) = self.0.pop() {
-            close(ui);
+        if let Some(mount) = self.0.pop() {
+            tear_down(mount);
         }
     }
 
@@ -533,22 +550,27 @@ impl Mounts {
     }
 }
 
-/// Close every open window. A case that panicked may have left the UI in a
-/// state the contract checks reject; that does not matter here, so a panic
-/// while closing is swallowed.
-fn close(mut ui: HeadlessUi) {
-    let _ = catch_unwind(AssertUnwindSafe(|| {
-        let mut open: Vec<WindowId> = ui
-            .windows
-            .iter()
-            .filter(|(_, w)| w.open)
-            .map(|(id, _)| *id)
-            .collect();
-        open.sort();
-        for window in open {
-            ui.request_close(window);
-        }
-    }));
+/// Close every open window, then dispose the mount's scope, which frees
+/// whatever closing did not (everything, if construction panicked). A case
+/// that panicked may have left the UI in a state the contract checks
+/// reject; that does not matter here, so a panic while tearing down is
+/// swallowed.
+fn tear_down(mount: Mount) {
+    if let Some(mut ui) = mount.ui {
+        let _ = catch_unwind(AssertUnwindSafe(|| {
+            let mut open: Vec<WindowId> = ui
+                .windows
+                .iter()
+                .filter(|(_, w)| w.open)
+                .map(|(id, _)| *id)
+                .collect();
+            open.sort();
+            for window in open {
+                ui.request_close(window);
+            }
+        }));
+    }
+    let _ = catch_unwind(AssertUnwindSafe(|| dispose_scope(mount.scope)));
 }
 
 fn panic_message(payload: Box<dyn std::any::Any + Send>) -> String {
@@ -560,16 +582,11 @@ fn panic_message(payload: Box<dyn std::any::Any + Send>) -> String {
 }
 
 /// Apply `changes` one by one through the step button and compare the
-/// headless tree with a fresh mount after each. A contract violation
-/// (a panic inside `HeadlessUi`) is reported as a failure like any other.
-///
-/// Returns how many steps had waived layout differences (see the module
-/// docs). Every mount is closed before this returns, whatever the outcome.
-pub fn check_case(
-    initial: &Model,
-    changes: &[Change],
-    options: CaseOptions,
-) -> Result<usize, String> {
+/// headless tree with a fresh mount after each: structure, every prop and
+/// every frame must be equal. A contract violation (a panic inside
+/// `HeadlessUi`) is reported as a failure like any other. Every mount is
+/// torn down before this returns, whatever the outcome.
+pub fn check_case(initial: &Model, changes: &[Change], options: CaseOptions) -> Result<(), String> {
     let mut mounts = Mounts::default();
     let outcome = catch_unwind(AssertUnwindSafe(|| {
         compare_steps(&mut mounts, initial, changes, options)
@@ -584,47 +601,32 @@ fn compare_steps(
     initial: &Model,
     changes: &[Change],
     options: CaseOptions,
-) -> Result<usize, String> {
-    let mut stale_layout_steps = 0;
+) -> Result<(), String> {
     let incremental = mounts.mount(initial);
-    let step = mounts.0[incremental]
+    let step = mounts
+        .ui(incremental)
         .find_by_text(STEP_LABEL)
         .ok_or("the oracle app has no step button")?;
     let mut model = initial.clone();
-    let mut removal_seen = false;
-    let mut removals = Removals::default();
     for (index, change) in changes.iter().enumerate() {
-        let before = placements(&mounts.0[incremental]);
-        removal_seen |= removes(&model, change);
+        let before = placements(mounts.ui(incremental));
         model.apply(change);
         NEXT.with(|next| *next.borrow_mut() = Some(change.clone()));
-        mounts.0[incremental].click_id(step);
+        mounts.ui_mut(incremental).click_id(step);
         if let Some(perturb) = options.perturb {
-            perturb(&mut mounts.0[incremental], &before);
+            perturb(mounts.ui_mut(incremental), &before);
         }
         let fresh = mounts.mount(&model);
-        let ui = &mounts.0[incremental];
-        removal_seen |= before.keys().any(|id| !ui.widgets.contains_key(id));
-        removals.record(ui, &before);
-        let history = History {
-            before: &before,
-            removal_seen,
-            removals: &removals,
-        };
-        let verdict = compare(ui, &mounts.0[fresh], &history, options);
+        let difference = compare(mounts.ui(incremental), mounts.ui(fresh));
         mounts.close_last();
-        match verdict {
-            Verdict::Equal => {}
-            Verdict::Waived => stale_layout_steps += 1,
-            Verdict::Differs { summary, detail } => {
-                return Err(format!(
-                    "after change {index} ({change:?}) the incremental tree differs from a \
-                     fresh mount{summary}\n{detail}"
-                ))
-            }
+        if let Some(difference) = difference {
+            return Err(format!(
+                "after change {index} ({change:?}) the incremental tree differs from a fresh \
+                 mount{difference}"
+            ));
         }
     }
-    Ok(stale_layout_steps)
+    Ok(())
 }
 
 /// Every widget's placement, by id.
@@ -644,240 +646,18 @@ pub fn placements(ui: &HeadlessUi) -> HashMap<WidgetId, Placement> {
         .collect()
 }
 
-enum Verdict {
-    Equal,
-    /// Differs only in layout, and only in ways the known bug explains.
-    Waived,
-    Differs {
-        summary: String,
-        detail: String,
-    },
-}
-
-/// What the waiver needs to know about the case so far.
-struct History<'a> {
-    /// The incremental tree's placements before this step.
-    before: &'a HashMap<WidgetId, Placement>,
-    /// Whether any step so far, this one included, removed something: a
-    /// native widget, or (judged from the model) a view node.
-    removal_seen: bool,
-    /// Where native widgets were removed so far.
-    removals: &'a Removals,
-}
-
-/// Where removed space sits, accumulated over a case: every native widget
-/// destroyed so far, and every surviving native ancestor of one. The bug's
-/// stale cache persists until something else dirties it, so a removal can
-/// misplace widgets several steps later.
-#[derive(Default)]
-struct Removals {
-    anchors: Vec<Placement>,
-    ancestors: Vec<WidgetId>,
-}
-
-impl Removals {
-    fn record(&mut self, ui: &HeadlessUi, before: &HashMap<WidgetId, Placement>) {
-        for (id, placement) in before {
-            if ui.widgets.contains_key(id) {
-                continue;
-            }
-            self.anchors.push(*placement);
-            let mut parent = placement.parent;
-            while let NativeParent::ScrollContent(up) | NativeParent::SurfaceContent(up) = parent {
-                let Some(w) = ui.widgets.get(&up) else {
-                    break;
-                };
-                if !self.ancestors.contains(&up) {
-                    self.ancestors.push(up);
-                    self.anchors.push(Placement {
-                        parent: w.parent,
-                        frame: w.frame,
-                        scroll_content: w.scroll_content,
-                    });
-                }
-                parent = w.parent;
-            }
-        }
-    }
-
-    /// Whether `w` (with this id) is a native ancestor of removed space, or
-    /// comes after removed space in its native parent.
-    fn downstream(&self, id: WidgetId, w: &FakeWidget) -> bool {
-        self.ancestors.contains(&id)
-            || self
-                .anchors
-                .iter()
-                .any(|a| a.parent == w.parent && precedes(a.frame, w.frame))
-    }
-}
-
-/// Whether `change` can remove a view node from `model`: it drops a key from
-/// a keyed list, or replaces a subtree with a different one.
-fn removes(model: &Model, change: &Change) -> bool {
-    match change {
-        Change::Root(node) => model.root != *node,
-        Change::Dyn(slot, node) => model.dyns[*slot] != *node,
-        Change::List(slot, items) => model.lists[*slot]
-            .iter()
-            .any(|(key, _)| !items.iter().any(|(k, _)| k == key)),
-    }
-}
-
-fn compare(
-    incremental: &HeadlessUi,
-    fresh: &HeadlessUi,
-    history: &History,
-    options: CaseOptions,
-) -> Verdict {
+/// `None` if the trees are equal; otherwise a description of how they
+/// differ, with both trees.
+fn compare(incremental: &HeadlessUi, fresh: &HeadlessUi) -> Option<String> {
     let (inc, fr) = (canonical(incremental), canonical(fresh));
     if inc == fr {
-        return Verdict::Equal;
+        return None;
     }
-    let detail = format!("--- incremental\n{inc}--- fresh\n{fr}");
-    if canonical_without_layout(incremental) != canonical_without_layout(fresh) {
-        return Verdict::Differs {
-            summary: String::new(),
-            detail,
-        };
-    }
-    if !WAIVE_KNOWN_STALE_LAYOUT || options.strict_layout {
-        return Verdict::Differs {
-            summary: " in layout only (strict layout; see the known stale-layout bug in the \
-                      oracle module docs)"
-                .into(),
-            detail,
-        };
-    }
-    match unexplained_layout(incremental, fresh, history) {
-        None => Verdict::Waived,
-        Some(reason) => Verdict::Differs {
-            summary: format!(
-                " in layout, in a way the known stale-layout bug does not explain: {reason}"
-            ),
-            detail,
-        },
-    }
-}
-
-/// Waive layout differences that the known stale-layout bug explains (see
-/// the module docs), instead of failing on them. What counts as explained
-/// is documented on `unexplained_layout`: some removal has happened in the
-/// case, and each differing widget is stale (unchanged by the step), a
-/// native ancestor of removed space, or after removed space in its native
-/// parent.
-///
-/// **Delete this switch, `unexplained_layout` and the code they guard
-/// once WS-1B's fix to `remove_subtree` merges.** The oracle then compares
-/// layout strictly, and CI's non-blocking strict step becomes redundant.
-pub const WAIVE_KNOWN_STALE_LAYOUT: bool = true;
-
-/// The first layout difference the known bug cannot explain, if any.
-///
-/// The bug leaves cached layout in place after a removal. A widget whose
-/// layout differs is explained only if some removal has happened in the
-/// case so far, and one of these holds:
-///
-/// * it kept the frame it had before the step (*stale*: its cached layout
-///   was never recomputed);
-/// * it contained a widget destroyed so far in the case (a native ancestor
-///   of the removal, whose content size is stale);
-/// * it comes after, in reading order and in the same native parent, a
-///   widget destroyed so far or such an ancestor (it was placed after space
-///   that was never given back).
-///
-/// Anything else fails: for example, a widget this step moved to the wrong
-/// place with no removal in or before it.
-fn unexplained_layout(
-    incremental: &HeadlessUi,
-    fresh: &HeadlessUi,
-    history: &History,
-) -> Option<String> {
-    if !history.removal_seen {
-        return Some("nothing has been removed in this case".into());
-    }
-    for (id, fresh_id) in pair_up(incremental, fresh) {
-        let (w, f) = (&incremental.widgets[&id], &fresh.widgets[&fresh_id]);
-        if w.frame == f.frame && w.scroll_content == f.scroll_content {
-            continue;
-        }
-        let stale = history
-            .before
-            .get(&id)
-            .is_some_and(|p| p.frame == w.frame && p.scroll_content == w.scroll_content);
-        if !stale && !history.removals.downstream(id, w) {
-            return Some(format!(
-                "this step placed {id} ({:?} {:?}) at {:?} (scroll {:?}), but a fresh mount puts \
-                 it at {:?} (scroll {:?}), and nothing was removed inside it or before it",
-                w.kind, w.text, w.frame, w.scroll_content, f.frame, f.scroll_content
-            ));
-        }
-    }
-    None
-}
-
-/// Whether `a` comes before `b` in reading order.
-fn precedes(a: Rect, b: Rect) -> bool {
-    a.y < b.y || (a.y == b.y && a.x <= b.x)
-}
-
-/// Pair each incremental widget with its fresh counterpart. Only called
-/// when the two trees are equal without layout, so per native parent the
-/// children are the same multiset of subtrees: sort both sides by content,
-/// break ties between identical subtrees by position, and pair in order.
-fn pair_up(incremental: &HeadlessUi, fresh: &HeadlessUi) -> Vec<(WidgetId, WidgetId)> {
-    fn children(ui: &HeadlessUi, parent: NativeParent) -> Vec<WidgetId> {
-        let mut ids: Vec<(String, f32, f32, WidgetId)> = ui
-            .widgets
-            .iter()
-            .filter(|(_, w)| w.parent == parent)
-            .map(|(id, w)| (block(ui, *id, w, false), w.frame.y, w.frame.x, *id))
-            .collect();
-        ids.sort_by(|a, b| {
-            a.0.cmp(&b.0)
-                .then(a.1.total_cmp(&b.1))
-                .then(a.2.total_cmp(&b.2))
-        });
-        ids.into_iter().map(|(.., id)| id).collect()
-    }
-    fn walk(
-        incremental: &HeadlessUi,
-        fresh: &HeadlessUi,
-        parents: (NativeParent, NativeParent),
-        out: &mut Vec<(WidgetId, WidgetId)>,
-    ) {
-        let pairs = children(incremental, parents.0)
-            .into_iter()
-            .zip(children(fresh, parents.1));
-        for (a, b) in pairs {
-            out.push((a, b));
-            walk(
-                incremental,
-                fresh,
-                (
-                    NativeParent::ScrollContent(a),
-                    NativeParent::ScrollContent(b),
-                ),
-                out,
-            );
-            walk(
-                incremental,
-                fresh,
-                (
-                    NativeParent::SurfaceContent(a),
-                    NativeParent::SurfaceContent(b),
-                ),
-                out,
-            );
-        }
-    }
-    let mut windows: Vec<WindowId> = incremental.windows.keys().copied().collect();
-    windows.sort();
-    let mut out = Vec::new();
-    for window in windows {
-        let parent = NativeParent::Window(window);
-        walk(incremental, fresh, (parent, parent), &mut out);
-    }
-    out
+    let layout_only = canonical_without_layout(incremental) == canonical_without_layout(fresh);
+    Some(format!(
+        "{}\n--- incremental\n{inc}--- fresh\n{fr}",
+        if layout_only { " in layout only" } else { "" }
+    ))
 }
 
 /// The headless tree in a form that ignores widget ids and creation order.
@@ -1014,8 +794,6 @@ pub struct OracleConfig {
     pub seed: u64,
     /// Maximum number of changes per case.
     pub max_changes: usize,
-    /// Waive no layout difference (see the module docs).
-    pub strict_layout: bool,
     /// Fault injection, for testing the oracle itself.
     pub perturb: Option<Perturb>,
 }
@@ -1024,9 +802,6 @@ pub struct OracleConfig {
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Outcome {
     pub cases: u32,
-    /// Steps whose layout differences were waived as the known stale-layout
-    /// bug. Zero once the core marks parents dirty on removal.
-    pub stale_layout_steps: usize,
 }
 
 /// Default number of cases; `ALUMINIUM_ORACLE_CASES` overrides it.
@@ -1045,15 +820,52 @@ impl OracleConfig {
                 .unwrap_or(DEFAULT_CASES),
             seed: parse("ALUMINIUM_ORACLE_SEED").unwrap_or(DEFAULT_SEED),
             max_changes: 6,
-            strict_layout: std::env::var_os("ALUMINIUM_ORACLE_STRICT_LAYOUT")
-                .is_some_and(|v| !v.is_empty() && v != "0"),
             perturb: None,
         }
     }
 }
 
-/// Run the oracle. On failure, returns proptest's shrunk counterexample and
-/// the reason it failed.
+/// Name of the threads [`run`] checks cases on.
+const CASE_THREAD: &str = "aluminium-oracle-case";
+
+/// Run `f` on a fresh thread, and so on a fresh thread-local reactive
+/// runtime. The runtime does not restore its bookkeeping (batch depth,
+/// flushing, current observer and scope) when a panic unwinds through it,
+/// so after a panic inside the core every later case on the same thread
+/// would run on a broken runtime, and proptest would shrink towards
+/// nonsense. A fresh thread per case keeps cases independent.
+fn isolated<T: Send>(f: impl FnOnce() -> T + Send) -> T {
+    silence_case_threads();
+    std::thread::scope(|scope| {
+        std::thread::Builder::new()
+            .name(CASE_THREAD.into())
+            .spawn_scoped(scope, f)
+            .expect("spawn an oracle case thread")
+            .join()
+            .unwrap_or_else(|payload| resume_unwind(payload))
+    })
+}
+
+/// Panics on case threads are expected (contract violations) and reported
+/// through the case's result, so keep the panic hook quiet for those
+/// threads only, like proptest's own `handle-panics` does for its thread.
+fn silence_case_threads() {
+    static INSTALL: std::sync::Once = std::sync::Once::new();
+    INSTALL.call_once(|| {
+        let previous = std::panic::take_hook();
+        std::panic::set_hook(Box::new(move |info| {
+            if std::thread::current().name() != Some(CASE_THREAD) {
+                previous(info);
+            }
+        }));
+    });
+}
+
+/// Run the oracle. Each case runs on its own thread, so on a fresh reactive
+/// runtime: the runtime does not restore its bookkeeping when a panic
+/// unwinds through the core, and a shared thread would carry a broken
+/// runtime into later cases and the shrinking. On failure, returns
+/// proptest's shrunk counterexample and the reason it failed.
 pub fn run(config: OracleConfig) -> Result<Outcome, String> {
     let mut runner = TestRunner::new(Config {
         cases: config.cases,
@@ -1065,20 +877,15 @@ pub fn run(config: OracleConfig) -> Result<Outcome, String> {
         model(),
         prop::collection::vec(change(), 1..=config.max_changes),
     );
-    let stale = std::cell::Cell::new(0);
+    let options = CaseOptions {
+        perturb: config.perturb,
+    };
     runner
         .run(&strategy, |(initial, changes)| {
-            let options = CaseOptions {
-                strict_layout: config.strict_layout,
-                perturb: config.perturb,
-            };
-            let steps = check_case(&initial, &changes, options).map_err(TestCaseError::fail)?;
-            stale.set(stale.get() + steps);
-            Ok(())
+            isolated(|| check_case(&initial, &changes, options)).map_err(TestCaseError::fail)
         })
         .map(|()| Outcome {
             cases: config.cases,
-            stale_layout_steps: stale.get(),
         })
         .map_err(|error| match error {
             TestError::Fail(reason, (initial, changes)) => format!(

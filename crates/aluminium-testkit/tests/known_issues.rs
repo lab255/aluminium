@@ -1,9 +1,8 @@
 //! Known core bugs found by the test kit, pinned as ignored tests with the
 //! correct expectation. Run them with
 //! `cargo test -p aluminium-testkit --test known_issues -- --ignored`.
-//! When one starts passing, delete its `#[ignore]` (and, for the stale
-//! layout bug, the oracle's waiver: `oracle::WAIVE_KNOWN_STALE_LAYOUT` and
-//! the code it guards).
+//! When one starts passing, delete its `#[ignore]`. The stale-layout one
+//! passes once WS-1B's fix is on the branch.
 
 use aluminium_core::headless::HeadlessUi;
 use aluminium_core::prelude::*;
