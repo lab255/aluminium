@@ -683,4 +683,29 @@ test('a throwing equals rethrows its error until a dependency changes, never und
   assert.equal(seen, 5);
 });
 
+// ---------------------------------------------------------------------------
+// Regressions from the second review
+
+test('an effect whose queued first re-run throws is disposed too', () => {
+  const s = signal(0);
+  let runs = 0;
+  let cleanups = 0;
+  assert.throws(
+    () =>
+      effect(() => {
+        runs++;
+        const v = s.get();
+        onCleanup(() => cleanups++);
+        if (v === 0) s.set(1); // queues a re-run inside the initial batch
+        else throw new Error('re-run failed');
+      }),
+    /re-run failed/,
+  );
+  assert.equal(runs, 2);
+  assert.equal(cleanups, 2, 'both runs cleaned up');
+  s.set(2);
+  s.set(3);
+  assert.equal(runs, 2, 'no orphan keeps running after effect() threw');
+});
+
 await run();

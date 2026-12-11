@@ -463,26 +463,39 @@ export function effect(fn) {
   const node = new Computation(fn, true);
   let failed = false;
   let error;
-  // The first run is batched like a flush, so writes it makes queue
-  // effects (itself included) instead of re-entering it.
-  batch(() => {
-    try {
-      run(node);
-    } catch (e) {
-      failed = true;
-      error = e;
-      // The caller never receives a disposer for a failed effect, so it
-      // must not stay subscribed or keep its cleanups. Dispose it before
-      // the batch flushes, so a write it made cannot re-run it either.
+  // The caller only receives a disposer if effect() returns, so whenever an
+  // error escapes — from the first run, or from the flush that ends the
+  // initial batch (which may re-run this very effect) — the new node must
+  // not stay subscribed or keep its cleanups.
+  try {
+    // The first run is batched like a flush, so writes it makes queue
+    // effects (itself included) instead of re-entering it.
+    batch(() => {
       try {
-        dispose(node);
-      } catch {
-        // The first-run error is the one to report.
+        run(node);
+      } catch (e) {
+        failed = true;
+        error = e;
+        // Dispose before the batch flushes, so a write the failed run
+        // made cannot re-run it.
+        disposeQuietly(node);
       }
-    }
-  });
+    });
+  } catch (e) {
+    disposeQuietly(node);
+    throw e;
+  }
   if (failed) throw error;
   return () => dispose(node);
+}
+
+/** Dispose `node`, swallowing cleanup errors: another error is in flight. */
+function disposeQuietly(node) {
+  try {
+    dispose(node);
+  } catch {
+    // The error already propagating is the one to report.
+  }
 }
 
 /**
