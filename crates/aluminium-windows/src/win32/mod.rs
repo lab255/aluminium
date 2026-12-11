@@ -53,10 +53,7 @@ use aluminium_core::{AluError, UiCore};
 use crate::skipped::SkippedWidgets;
 use comctl::VisualStyles;
 use dispatch::{apply_batch, pump, show_created_windows, Dispatching};
-use procs::{
-    group_proc, next_session_id, remove_own_quit, scroll_proc, surface_proc, take_panic,
-    window_proc, RunLoopGuard,
-};
+use procs::{group_proc, scroll_proc, surface_proc, take_panic, window_proc};
 use state::{Shared, State};
 use text::{message_font_face, Win32Measurer};
 
@@ -71,8 +68,8 @@ use windows::Win32::UI::HiDpi::{
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     CreateWindowExW, DestroyWindow, DispatchMessageW, GetAncestor, GetMessageW, IsDialogMessageW,
-    LoadCursorW, RegisterClassW, TranslateMessage, GA_ROOT, HWND_MESSAGE, IDC_ARROW, MSG,
-    WINDOW_EX_STYLE, WINDOW_STYLE, WM_USER, WNDCLASSW,
+    LoadCursorW, PostQuitMessage, RegisterClassW, TranslateMessage, GA_ROOT, HWND_MESSAGE,
+    IDC_ARROW, MSG, WINDOW_EX_STYLE, WINDOW_STYLE, WM_USER, WNDCLASSW,
 };
 
 /// Class name for top-level Aluminium windows.
@@ -173,7 +170,6 @@ impl Session {
         core.set_capabilities(capabilities());
 
         let shared = Rc::new(Shared {
-            id: next_session_id(),
             core: core.clone(),
             hinstance,
             state: RefCell::new(State {
@@ -195,7 +191,6 @@ impl Session {
             pending_show: RefCell::new(Vec::new()),
             quit: Cell::new(false),
             panic: RefCell::new(None),
-            quit_posted: Cell::new(false),
             error: RefCell::new(None),
             wic: RefCell::new(None),
             images: RefCell::new(HashMap::new()),
@@ -248,10 +243,6 @@ impl Session {
 
     /// Run the message loop until the core quits or something fails.
     fn run_loop(self) -> Result<(), AluError> {
-        // Declared after `self`'s binding, so it drops first: a WM_QUIT the
-        // backend posted but the loop did not retrieve is removed before
-        // the session tears down.
-        let run_loop = RunLoopGuard::enter(&self.shared);
         let mut msg = MSG::default();
         while !self.shared.quit.get() {
             if let Some(err) = self.shared.error.borrow_mut().take() {
@@ -262,10 +253,11 @@ impl Session {
             let got = unsafe { GetMessageW(&mut msg, None, 0, 0) };
             match got.0 {
                 0 => {
-                    // WM_QUIT: ours ends the loop; another one (the
-                    // host's) ends it too and is handed back to the
-                    // host's loop.
-                    run_loop.quit_retrieved(msg.wParam);
+                    // WM_QUIT is always the host's (the backend never posts
+                    // it): end the loop and hand it back untouched, exit
+                    // code included, for the host's own loop.
+                    // SAFETY: re-posts the host's quit request.
+                    unsafe { PostQuitMessage(msg.wParam.0 as i32) };
                     break;
                 }
                 -1 => {
@@ -293,9 +285,6 @@ impl Drop for Session {
         absorb_panic(shared);
         close_open_windows(shared);
         release_leftovers(shared);
-        // Remove a WM_QUIT this session posted, if it is still pending, and
-        // nothing else: the thread's queue may hold the host's messages.
-        remove_own_quit(shared);
         let _ = &self.styles;
     }
 }
