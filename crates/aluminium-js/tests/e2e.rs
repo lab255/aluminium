@@ -1585,8 +1585,8 @@ function burst(n: number) {
 
 run({ title: 'Rejections' }, () =>
   Column(
-    Button('small').onClick(() => burst(1000)),
-    Button('large').onClick(() => burst(4000)),
+    Button('small').onClick(() => burst(2000)),
+    Button('large').onClick(() => burst(8000)),
   ),
 );
 "#,
@@ -1605,11 +1605,13 @@ run({ title: 'Rejections' }, () =>
     let small = best("small");
     let large = best("large");
     if std::env::var_os("ALU_TIMINGS").is_some() {
-        eprintln!("1k: {small:?}, 4k: {large:?}");
+        eprintln!("2k: {small:?}, 8k: {large:?}");
     }
-    // 4x the work; a linear implementation lands near 4x. The bound is
-    // generous for noisy CI machines, with a floor for very fast ones.
-    let bound = (small * 9).max(std::time::Duration::from_millis(40));
-    assert!(large < bound, "1k: {small:?}, 4k: {large:?}");
+    // 4x the work; a linear implementation lands near 4x (measured 4-5x;
+    // QuickJS's cycle collector scans the retained promises, so a little
+    // more), the quadratic one at 12-14x. Sizes large enough for the
+    // quadratic term to dominate; a floor for very fast machines.
+    let bound = (small * 9).max(std::time::Duration::from_millis(80));
+    assert!(large < bound, "2k: {small:?}, 8k: {large:?}");
     assert!(script.errors.is_empty(), "{:?}", script.errors.messages());
 }
