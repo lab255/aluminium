@@ -16,6 +16,7 @@ mod macos {
     mod conformance;
     mod menu;
     mod text;
+    mod timer;
 
     use std::panic::{catch_unwind, AssertUnwindSafe};
 
@@ -26,6 +27,7 @@ mod macos {
         tests.extend_from_slice(conformance::TESTS);
         tests.extend_from_slice(menu::TESTS);
         tests.extend_from_slice(text::TESTS);
+        tests.extend_from_slice(timer::TESTS);
         tests
     }
 

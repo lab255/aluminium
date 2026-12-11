@@ -16,7 +16,7 @@ use objc2::{sel, MainThreadMarker, Message};
 use objc2_app_kit::{
     NSApplication, NSApplicationActivationPolicy, NSEvent, NSEventModifierFlags, NSEventType,
 };
-use objc2_foundation::{NSPoint, NSSize, NSString, NSTimer};
+use objc2_foundation::{NSPoint, NSRunLoop, NSRunLoopCommonModes, NSSize, NSString, NSTimer};
 
 use super::delegate::AluDelegate;
 use super::menu::install_main_menu;
@@ -401,11 +401,10 @@ impl Shared {
         let delegate = self.state.borrow().delegate.clone();
         let Some(delegate) = delegate else { return };
         // SAFETY: `aluTimer:` is a standard one-argument action on the
-        // retained delegate. The scheduled factory installs on the current
-        // (main) run loop, which is the only thread this backend uses.
+        // retained delegate.
         let interval = ms as f64 / 1000.0;
         let timer = unsafe {
-            NSTimer::scheduledTimerWithTimeInterval_target_selector_userInfo_repeats(
+            NSTimer::timerWithTimeInterval_target_selector_userInfo_repeats(
                 interval,
                 delegate.as_ref(),
                 sel!(aluTimer:),
@@ -413,6 +412,15 @@ impl Shared {
                 true,
             )
         };
+        // Schedule in the common modes, not just the default one: AppKit
+        // runs the loop in the event-tracking mode during live resize and
+        // menu tracking, and in the modal-panel mode under open and save
+        // panels, and a default-mode timer stops ticking in both. The main
+        // run loop is this backend's only thread.
+        // SAFETY: `NSRunLoopCommonModes` is an immutable NSString constant
+        // exported by Foundation, and the timer is unscheduled, so adding it
+        // to the main run loop is the documented way to schedule it.
+        unsafe { NSRunLoop::mainRunLoop().addTimer_forMode(&timer, NSRunLoopCommonModes) };
         // Let the OS coalesce wakeups (Apple recommends >= 10% of the
         // interval); ticks drive UI updates, not precise timing.
         timer.setTolerance(interval * 0.1);
