@@ -91,7 +91,7 @@ fn scroll_content_and_parenting() {
         Scroll::new(
             Column::new()
                 .gap(4.0)
-                .children((0..40).map(|i| Text::new(format!("row {i}")).into())),
+                .children((0..40).map(|i| Text::new(format!("row {i}")))),
         )
         .into()
     });
@@ -181,9 +181,11 @@ fn nested_scroll_shrinks_and_scrolls() {
                     .padding(10.0)
                     .gap(9.0)
                     .child(Text::new("header"))
-                    .child(Scroll::new(Column::new().gap(4.0).children(
-                        (0..30).map(|i| Text::new(format!("row {i}")).into()),
-                    )))
+                    .child(Scroll::new(
+                        Column::new()
+                            .gap(4.0)
+                            .children((0..30).map(|i| Text::new(format!("row {i}")))),
+                    ))
                     .into()
             })
             .size(300.0, 200.0),
@@ -240,7 +242,7 @@ fn dyn_swapping_scroll_away_restores_min_content_layout() {
                     let cond = cond.clone();
                     Column::new()
                         .child(Dyn::new(move || {
-                            let rows = || (0..20).map(|i| Text::new(format!("row {i}")).into());
+                            let rows = || (0..20).map(|i| Text::new(format!("row {i}")));
                             if cond() {
                                 Scroll::new(Column::new().children(rows())).into()
                             } else {
@@ -267,7 +269,7 @@ fn dyn_swapping_scroll_away_restores_min_content_layout() {
             Window::new("N", move || {
                 Column::new()
                     .child(Dyn::new(move || {
-                        let rows = || (0..20).map(|i| Text::new(format!("row {i}")).into());
+                        let rows = || (0..20).map(|i| Text::new(format!("row {i}")));
                         if cond.get() {
                             Scroll::new(Column::new().children(rows())).into()
                         } else {

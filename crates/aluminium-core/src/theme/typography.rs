@@ -1,6 +1,6 @@
 //! The theme's type scale: named text roles and their fonts.
 
-use super::{push_dyn_prop, LazyTheme};
+use super::LazyTheme;
 use crate::protocol::{FontFamily, Prop, TextStyle};
 use crate::view::{ElementBuilder, Text};
 use std::rc::Rc;
@@ -174,16 +174,19 @@ impl Text {
         let el = self.el_mut();
         let theme = Rc::new(LazyTheme::default());
         let size = theme.clone();
-        push_dyn_prop(el, Prop::FontSize(0.0), move || {
-            Prop::FontSize(size.get().type_style(role).size)
-        });
+        el.push_dyn_prop(
+            Prop::FontSize(0.0),
+            Rc::new(move || Prop::FontSize(size.get().type_style(role).size)),
+        );
         let weight = theme.clone();
-        push_dyn_prop(el, Prop::Bold(false), move || {
-            Prop::Bold(weight.get().type_style(role).weight.is_bold())
-        });
-        push_dyn_prop(el, Prop::FontFamily(FontFamily::System), move || {
-            Prop::FontFamily(theme.get().type_style(role).family)
-        });
+        el.push_dyn_prop(
+            Prop::Bold(false),
+            Rc::new(move || Prop::Bold(weight.get().type_style(role).weight.is_bold())),
+        );
+        el.push_dyn_prop(
+            Prop::FontFamily(FontFamily::System),
+            Rc::new(move || Prop::FontFamily(theme.get().type_style(role).family)),
+        );
         self
     }
 }

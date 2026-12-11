@@ -39,9 +39,10 @@ loop. Communication is a small serializable-in-spirit protocol:
 
 Consequences:
 
-* Every platform lays out identically (same flexbox engine, same rounding).
+* Every platform lays out identically (same flexbox engine, same
+  device-pixel edge snapping at each window's scale).
 * A new backend is a weekend project, not a re-architecture: 16 widget
-  kinds, 13 mutations, 13 events (see `docs/BACKEND_CONTRACT.md`).
+  kinds, 15 mutations, 17 events (see `docs/BACKEND_CONTRACT.md`).
 * The whole UI logic is testable without a display — the headless backend
   applies the same protocol to an in-memory tree and validates contract
   invariants on every batch.

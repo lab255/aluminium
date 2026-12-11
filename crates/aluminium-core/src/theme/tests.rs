@@ -495,7 +495,7 @@ fn a_dynamic_colour_tracks_appearance_even_if_it_starts_fixed() {
         };
         Column::new()
             .child(Text::new("text").dynamic_color(pick))
-            .child(Surface::new().background_dynamic(pick))
+            .child(Surface::new().dynamic_background(pick))
             .child(Button::new("go").on_click(move || adaptive.set(true)))
             .into()
     })));
@@ -605,7 +605,7 @@ fn builder_setters_follow_one_order_the_last_call_wins() {
                     )
                     .child(
                         Surface::new()
-                            .background_dynamic(|| ColorToken::Accent)
+                            .dynamic_background(|| ColorToken::Accent)
                             .background(BLUE),
                     )
                     .child(Button::new("theme").on_click(move || theme.set(Theme::system())))
@@ -736,7 +736,7 @@ fn overridden_setters_never_run_or_subscribe() {
             )
             .child(
                 Surface::new()
-                    .background_dynamic(move || {
+                    .dynamic_background(move || {
                         lr3.set(lr3.get() + 1);
                         if loser.get() > 1.0 {
                             RED

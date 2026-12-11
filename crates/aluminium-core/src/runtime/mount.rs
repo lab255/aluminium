@@ -1,6 +1,9 @@
 //! Mounting and unmounting: views become logical, taffy and native nodes.
 
 use super::context::{CurrentWindowGuard, CURRENT_APPEARANCE, CURRENT_CORE, CURRENT_WINDOW};
+use super::focus;
+use super::interaction;
+use super::order::next_widget_after;
 use super::props::set_prop;
 use super::reconcile::{keyed_reconcile, reconcile_children};
 use super::{CoreInner, HostRole, LKey, LNode};
@@ -49,16 +52,28 @@ fn is_measured(kind: WidgetKind) -> bool {
 /// widgets, and reactive effects. Borrows `rc.inner` only in short scopes so
 /// effects (which run immediately) can re-borrow.
 pub(super) fn mount_view(rc: &Rc<RefCell<CoreInner>>, view: View, parent: LKey) {
+    mount_view_at(rc, view, parent, None);
+}
+
+/// [`mount_view`] at child position `at` of `parent` (appended when
+/// `None`). Native widgets are created before their next document-order
+/// sibling, so the position decides their native order too.
+pub(super) fn mount_view_at(
+    rc: &Rc<RefCell<CoreInner>>,
+    view: View,
+    parent: LKey,
+    at: Option<usize>,
+) {
     match view.node {
-        ViewNode::Element(el) => mount_element(rc, *el, parent),
+        ViewNode::Element(el) => mount_element(rc, *el, parent, at),
         ViewNode::Dyn(dv) => {
             // Host container: a virtual column with the Dyn's style.
-            let host = insert_node(rc, ElementKind::Column, &dv.style, parent);
+            let host = insert_node(rc, ElementKind::Column, &dv.style, parent, at);
             rc.borrow_mut().nodes[host].host_role = HostRole::Dyn;
             spawn_dyn_effect(rc, host, dv.builder);
         }
         ViewNode::Keyed(kv) => {
-            let host = insert_node(rc, ElementKind::Column, &Style::default(), parent);
+            let host = insert_node(rc, ElementKind::Column, &Style::default(), parent, at);
             rc.borrow_mut().nodes[host].host_role = HostRole::Keyed;
             spawn_keyed_effect(rc, host, kv.driver);
         }
@@ -154,7 +169,7 @@ fn spawn_rebuild_effect(
     });
 }
 
-fn mount_element(rc: &Rc<RefCell<CoreInner>>, el: Element, parent: LKey) {
+fn mount_element(rc: &Rc<RefCell<CoreInner>>, el: Element, parent: LKey, at: Option<usize>) {
     let Element {
         kind,
         style,
@@ -164,15 +179,26 @@ fn mount_element(rc: &Rc<RefCell<CoreInner>>, el: Element, parent: LKey) {
         children,
         reserve_bold,
         min_lines,
+        interaction,
     } = el;
 
-    let key = insert_node(rc, kind, &style, parent);
+    let key = insert_node(rc, kind, &style, parent, at);
     let widget_kind = native_kind(kind);
+    let mut widget = None;
 
     if let Some(wkind) = widget_kind {
         if wkind == WidgetKind::Surface {
             if handlers.on_click.is_some() {
                 props.push(Prop::Clickable(true));
+            }
+            // A clickable surface is a button to assistive technology, and a
+            // key handler needs focus, so the keyboard must reach either:
+            // focusable unless the app opted out with `.focusable(false)`,
+            // wherever that appears in the chain.
+            if (handlers.on_click.is_some() || handlers.on_key_down.is_some())
+                && !props.iter().any(|p| matches!(p, Prop::Focusable(_)))
+            {
+                props.push(Prop::Focusable(true));
             }
             if handlers.on_hover.is_some() {
                 props.push(Prop::Hoverable(true));
@@ -237,6 +263,9 @@ fn mount_element(rc: &Rc<RefCell<CoreInner>>, el: Element, parent: LKey) {
                     .taffy
                     .set_node_context(taffy_node, Some(ctx))
                     .expect("taffy set_node_context");
+                for p in &props {
+                    interaction::update_text_policy(&mut inner, key, p);
+                }
             }
             inner.handlers.insert(id, handlers);
             // Seed the per-prop cutoff with the mount-time props (last
@@ -263,12 +292,14 @@ fn mount_element(rc: &Rc<RefCell<CoreInner>>, el: Element, parent: LKey) {
                 }
             }
             inner.nodes[key].applied_props = seeded;
+            let before = next_widget_after(&inner.nodes, key);
             let create_index = inner.mutations.len();
             inner.mutations.push(Mutation::Create {
                 id,
                 kind: wkind,
                 parent: native_parent,
                 props,
+                before,
             });
             inner.pending_creates.insert(id, create_index);
             inner.layout_dirty = true;
@@ -280,26 +311,30 @@ fn mount_element(rc: &Rc<RefCell<CoreInner>>, el: Element, parent: LKey) {
         for dyn_prop in dyn_props {
             let rc = rc.clone();
             effect(move || {
-                let prop = dyn_prop();
+                let prop = dyn_prop.eval();
                 set_prop(&rc, id, prop);
             });
         }
+        widget = Some(id);
     } else {
         // Virtual node: children only; dynamic props/handlers don't apply.
         debug_assert!(dyn_props.is_empty());
     }
+    interaction::attach(rc, key, widget, interaction, true);
 
     for child in children {
         mount_view(rc, child, key);
     }
 }
 
-/// Insert a logical + taffy node under `parent` (appended as last child).
+/// Insert a logical + taffy node under `parent`, at child position `at`
+/// (appended when `None`).
 fn insert_node(
     rc: &Rc<RefCell<CoreInner>>,
     kind: ElementKind,
     style: &Style,
     parent: LKey,
+    at: Option<usize>,
 ) -> LKey {
     let mut inner = rc.borrow_mut();
     let mut taffy_style = layout::to_taffy(kind, style, &*inner.metrics);
@@ -326,11 +361,13 @@ fn insert_node(
         };
         (p.taffy, native_parent, p.window)
     };
+    let index = at.unwrap_or(inner.nodes[parent].children.len());
     inner
         .taffy
-        .add_child(parent_taffy, taffy_node)
-        .expect("taffy add_child");
+        .insert_child_at_index(parent_taffy, index, taffy_node)
+        .expect("taffy insert_child_at_index");
     let key = inner.nodes.insert(LNode {
+        parent: Some(parent),
         children: Vec::new(),
         taffy: taffy_node,
         kind,
@@ -341,8 +378,9 @@ fn insert_node(
         host_role: HostRole::None,
         relax_min_height: style.min_height == crate::style::Dim::Auto,
         applied_props: Vec::new(),
+        hidden: false,
     });
-    inner.nodes[parent].children.push(key);
+    inner.nodes[parent].children.insert(index, key);
     inner.layout_dirty = true;
     key
 }
@@ -386,8 +424,26 @@ pub(super) fn remove_subtree(inner: &mut CoreInner, key: LKey) {
         inner.native_text.remove(&id);
         inner.frames.remove(&id);
         inner.scroll_content.remove(&id);
+        inner.hidden_applied.remove(&id);
+        inner.composition.remove(&id);
+        inner.wanted_text.remove(&id);
+        if let Some(handle) = inner.focus_handles.remove(&id) {
+            focus::unbind(&handle, id);
+        }
+        if inner.focused == Some(id) {
+            inner.focused = None;
+        }
     }
+    inner.text_policies.remove(&node.taffy);
     // Detach from the taffy parent then drop the taffy node. Children were
-    // already removed recursively above, so this removes a leaf.
+    // already removed recursively above, so this removes a leaf. taffy's
+    // `remove` does not invalidate the parent's cached layout (unlike
+    // `remove_child`), so dirty the parent here: otherwise every ancestor
+    // keeps the removed node's space.
+    let parent = inner.taffy.parent(node.taffy);
     let _ = inner.taffy.remove(node.taffy);
+    if let Some(parent) = parent {
+        inner.taffy.mark_dirty(parent).expect("taffy mark_dirty");
+        inner.layout_dirty = true;
+    }
 }

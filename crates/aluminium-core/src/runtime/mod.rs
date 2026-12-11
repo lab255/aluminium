@@ -53,6 +53,8 @@ enum HostRole {
 /// A node in the logical tree. Every view element gets one; only native
 /// element kinds also own a `WidgetId`.
 struct LNode {
+    /// The logical parent; `None` for a window root.
+    parent: Option<LKey>,
     children: Vec<LKey>,
     taffy: taffy::NodeId,
     kind: ElementKind,
@@ -70,6 +72,8 @@ struct LNode {
     /// Last value applied per prop discriminant, so a reactive re-fire that
     /// recomputes an identical value is a no-op (see [`set_prop`]).
     applied_props: Vec<Prop>,
+    /// `.hidden(..)` is currently true for this node (see `interaction.rs`).
+    hidden: bool,
 }
 
 struct WindowState {
@@ -83,6 +87,8 @@ struct WindowState {
     appearance_signal: Signal<Appearance>,
     scope: Scope,
     open: bool,
+    /// Backing scale factor; frame edges snap to multiples of `1 / scale`.
+    scale: f32,
 }
 
 struct CoreInner {
@@ -113,6 +119,40 @@ struct CoreInner {
     /// The timer armed by `ALUMINIUM_SMOKE_MS`, whose tick closes every
     /// window.
     smoke_timer: Option<u64>,
+    /// The `Hidden` value last sent for each widget (absent means visible).
+    hidden_applied: HashMap<WidgetId, bool>,
+    /// `LineLimit` and `Truncation` of labels, keyed by taffy node, which
+    /// the measure pass applies on top of `layout::measure`.
+    text_policies: HashMap<taffy::NodeId, TextPolicy>,
+    /// Focus requests to append after the batch's layout (`.autofocus()`,
+    /// `FocusHandle::focus`).
+    pending_focus: Vec<WidgetId>,
+    /// The widget with keyboard focus, as last reported by the backend.
+    focused: Option<WidgetId>,
+    /// Focus handles bound to mounted widgets, unbound on unmount.
+    focus_handles: HashMap<WidgetId, FocusHandle>,
+    /// Text inputs whose input method has marked text.
+    composition: HashMap<WidgetId, Composition>,
+    /// The latest programmatic text of each editable input: what the app
+    /// wants it to show, whether that value was sent, held back during a
+    /// composition, or suppressed as an echo of what the input already has.
+    wanted_text: HashMap<WidgetId, String>,
+}
+
+/// IME state of one composing text input, from `TextEdit::composing`.
+#[derive(Default)]
+struct Composition {
+    /// Programmatic text was held back while composing; the edit that ends
+    /// the composition is answered with the wanted text.
+    held: bool,
+}
+
+/// Label text policies that change measurement.
+#[derive(Clone, Copy, PartialEq, Debug, Default)]
+struct TextPolicy {
+    /// `0` means no limit.
+    line_limit: u32,
+    truncation: crate::protocol::Truncation,
 }
 
 struct PendingFileDialog {
@@ -122,10 +162,16 @@ struct PendingFileDialog {
 
 mod context;
 mod events;
+mod focus;
+mod interaction;
 mod layout_pass;
 mod mount;
+mod order;
 mod props;
 mod reconcile;
+mod snapping;
+
+pub use focus::FocusHandle;
 
 pub(crate) use context::{
     current_appearance, current_window_appearance_setter, current_window_size, register_timer,
@@ -146,7 +192,14 @@ impl UiCore {
     pub fn new(app: App) -> Self {
         UiCore {
             inner: Rc::new(RefCell::new(CoreInner {
-                taffy: taffy::TaffyTree::new(),
+                taffy: {
+                    // The layout pass snaps edges to device pixels itself,
+                    // at each window's scale, so taffy must not pre-round
+                    // to whole points.
+                    let mut taffy = taffy::TaffyTree::new();
+                    taffy.disable_rounding();
+                    taffy
+                },
                 nodes: SlotMap::with_key(),
                 widget_lookup: HashMap::new(),
                 handlers: HashMap::new(),
@@ -167,6 +220,13 @@ impl UiCore {
                 quitting: false,
                 capabilities: Capabilities::default(),
                 smoke_timer: None,
+                hidden_applied: HashMap::new(),
+                text_policies: HashMap::new(),
+                pending_focus: Vec::new(),
+                focused: None,
+                focus_handles: HashMap::new(),
+                composition: HashMap::new(),
+                wanted_text: HashMap::new(),
             })),
             app: Rc::new(app),
         }
@@ -223,6 +283,7 @@ impl UiCore {
                     .new_leaf(root_taffy_style)
                     .expect("taffy new_leaf");
                 inner.nodes.insert(LNode {
+                    parent: None,
                     children: Vec::new(),
                     taffy: taffy_root,
                     kind: ElementKind::Column,
@@ -233,6 +294,7 @@ impl UiCore {
                     host_role: HostRole::None,
                     relax_min_height: true,
                     applied_props: Vec::new(),
+                    hidden: false,
                 })
             };
             // The window scope owns everything created while building this
@@ -256,6 +318,7 @@ impl UiCore {
                     appearance_signal,
                     scope,
                     open: true,
+                    scale: 1.0,
                 });
                 inner.layout_dirty = true;
             }
@@ -279,10 +342,27 @@ impl UiCore {
         self.finish()
     }
 
+    /// Drain the mutations caused by signal writes made outside
+    /// [`UiCore::handle_event`] (from a callback the app owns, or a test),
+    /// after relayout. Returns nothing once the core is quitting.
+    pub fn flush(&self) -> Vec<Mutation> {
+        if self.inner.borrow().quitting {
+            return Vec::new();
+        }
+        self.finish()
+    }
+
     /// Relayout if needed and drain pending mutations.
     fn finish(&self) -> Vec<Mutation> {
         relayout_if_dirty(&self.inner);
         let mut inner = self.inner.borrow_mut();
+        // Focus requests go last, after the frames that place their targets.
+        let focus = std::mem::take(&mut inner.pending_focus);
+        for id in focus {
+            if inner.widget_lookup.contains_key(&id) {
+                inner.mutations.push(Mutation::Focus { id });
+            }
+        }
         let mut out = std::mem::take(&mut inner.mutations);
         inner.pending_creates.clear();
         if inner.quitting {

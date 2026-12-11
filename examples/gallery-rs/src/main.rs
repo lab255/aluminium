@@ -60,7 +60,9 @@ fn main() -> Result<(), aluminium::AluError> {
         .run()
 }
 
-fn ui() -> View {
+/// The gallery window's content. Public so the accessibility snapshot test
+/// (`tests/a11y.rs`) can build it headlessly.
+pub fn ui() -> View {
     // Reactive window metrics. `use_breakpoint()` is a memo over the window
     // size: dependents re-run only when the breakpoint actually changes.
     let size = use_window_size();
@@ -184,7 +186,7 @@ fn glass_section(
 ) -> Surface {
     Surface::new()
         .material(Some(Material::Glass))
-        .background_dynamic(move || {
+        .dynamic_background(move || {
             if hovered.get() {
                 Rgba::new(0, 122, 255, 45)
             } else {
@@ -208,6 +210,7 @@ fn glass_section(
         .child(
             SecureInput::new()
                 .placeholder("Secure input")
+                .a11y_label("Password")
                 .bind(password),
         )
 }
@@ -229,7 +232,11 @@ fn controls_section(clicks: Signal<u32>, level: Signal<f64>, agreed: Signal<bool
             Row::new()
                 .gap(8.0)
                 .align(Align::Center)
-                .child(Button::new("Click me").on_click(move || clicks.update(|c| *c += 1)))
+                .child(
+                    Button::new("Click me")
+                        .tooltip("Counts your clicks")
+                        .on_click(move || clicks.update(|c| *c += 1)),
+                )
                 .child(Text::dynamic(move || format!("{} clicks", clicks.get()))),
         )
         // The checkbox drives the button's enabled() binding; clicking
@@ -245,7 +252,7 @@ fn controls_section(clicks: Signal<u32>, level: Signal<f64>, agreed: Signal<bool
         .child(Text::dynamic(move || {
             format!("Level: {:.0} %", level.get())
         }))
-        .child(Slider::new(0.0, 100.0).bind(level))
+        .child(Slider::new(0.0, 100.0).a11y_label("Level").bind(level))
 }
 
 /// Text input: two-way binding, placeholder, submit, and a clear button.
@@ -254,6 +261,7 @@ fn input_section(name: Signal<String>, submits: Signal<u32>) -> Column {
         .child(
             TextInput::new()
                 .placeholder("Type your name…")
+                .a11y_label("Name")
                 .bind(name)
                 .on_submit(move || submits.update(|n| *n += 1)),
         )
@@ -281,7 +289,7 @@ fn input_section(name: Signal<String>, submits: Signal<u32>) -> Column {
 /// signal. Enter inserts a newline — there is no submit event to demo.
 fn textarea_section(notes: Signal<String>) -> Column {
     section("Text area")
-        .child(TextArea::new().bind(notes).height(96.0))
+        .child(TextArea::new().a11y_label("Notes").bind(notes).height(96.0))
         .child(
             Text::dynamic(move || {
                 notes.with(|t| {
@@ -302,9 +310,10 @@ fn progress_section(progress: Signal<f64>, busy: Signal<bool>) -> Column {
         .child(Text::dynamic(move || {
             format!("Progress: {:.0} %", progress.get() * 100.0)
         }))
-        .child(Slider::new(0.0, 1.0).bind(progress))
+        .child(Slider::new(0.0, 1.0).a11y_label("Progress").bind(progress))
         .child(
             ProgressBar::new()
+                .a11y_label("Progress bar")
                 .value(move || progress.get())
                 .indeterminate(move || busy.get()),
         )
@@ -316,7 +325,11 @@ fn progress_section(progress: Signal<f64>, busy: Signal<bool>) -> Column {
 /// Drop-down bound to an index signal, with a label naming the picked item.
 fn select_section(fruit: Signal<usize>) -> Column {
     section("Select")
-        .child(Select::new(FRUITS.iter().copied()).bind(fruit))
+        .child(
+            Select::new(FRUITS.iter().copied())
+                .a11y_label("Fruit")
+                .bind(fruit),
+        )
         .child(Text::dynamic(move || {
             format!(
                 "Picked: {}",
@@ -338,7 +351,7 @@ fn form_section(advanced: Signal<bool>, shirt: Signal<usize>, qty: Signal<f64>) 
                 .align(Align::Center)
                 .child(Text::new("Advanced options"))
                 .child(Spacer::new())
-                .child(Switch::new().bind(advanced)),
+                .child(Switch::new().a11y_label("Advanced options").bind(advanced)),
         )
         // The switch gates this hint through show(): flipping it on mounts
         // the label, flipping it off destroys the subtree (not just hides).
@@ -354,7 +367,11 @@ fn form_section(advanced: Signal<bool>, shirt: Signal<usize>, qty: Signal<f64>) 
         // One logical widget: the whole group is a single id with a single
         // bound index — a Select with every option visible. The label
         // indexes the same SIZES array, so they can never disagree.
-        .child(RadioGroup::new(SIZES.iter().copied()).bind(shirt))
+        .child(
+            RadioGroup::new(SIZES.iter().copied())
+                .a11y_label("Size")
+                .bind(shirt),
+        )
         .child(Text::dynamic(move || {
             format!("Size: {}", SIZES.get(shirt.get()).copied().unwrap_or("?"))
         }))
@@ -363,7 +380,12 @@ fn form_section(advanced: Signal<bool>, shirt: Signal<usize>, qty: Signal<f64>) 
         // Typing works too — commits on Enter or focus loss, garbage
         // reverts.
         .child(Text::dynamic(move || format!("Quantity: {}", qty.get())))
-        .child(NumberInput::new(0.0, 10.0).step(0.5).bind(qty))
+        .child(
+            NumberInput::new(0.0, 10.0)
+                .step(0.5)
+                .a11y_label("Quantity")
+                .bind(qty),
+        )
 }
 
 /// The same image three times, once per fit. The frame is deliberately
@@ -383,7 +405,13 @@ fn image_section() -> Column {
 fn fitted_image(label: &str, fit: ImageFit) -> Column {
     Column::new()
         .gap(4.0)
-        .child(Image::new(GRADIENT).fit(fit).width(120.0).height(80.0))
+        .child(
+            Image::new(GRADIENT)
+                .fit(fit)
+                .a11y_label(format!("Gradient, {label}"))
+                .width(120.0)
+                .height(80.0),
+        )
         .child(Text::new(label).color(Rgba::rgb(130, 130, 130)))
 }
 

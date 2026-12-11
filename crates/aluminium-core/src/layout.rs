@@ -57,6 +57,12 @@ fn control_metrics(kind: WidgetKind, metrics: &dyn PlatformMetrics) -> ControlMe
     metrics.control_metrics(kind, ControlSize::Regular)
 }
 
+/// The chrome a measured widget adds around its text, from the platform's
+/// metrics.
+pub(crate) fn chrome(ctx: &MeasureCtx, metrics: &dyn PlatformMetrics) -> Size {
+    control_metrics(ctx.kind, metrics).chrome
+}
+
 /// Vertical gap between a `RadioGroup`'s rows, in logical points. Public so
 /// backends can place rows on exactly the pitch the core measured.
 pub const RADIO_ROW_GAP: f32 = 8.0;
@@ -239,7 +245,7 @@ pub(crate) fn measure(
             height: known.height.unwrap_or(0.0),
         };
     };
-    let insets = control_metrics(ctx.kind, metrics).chrome;
+    let insets = chrome(ctx, metrics);
     // A RadioGroup measures as a stack of rows: each item is one text line
     // plus the per-row chrome, rows separated by `RADIO_ROW_GAP`; the width
     // is the widest item plus the glyph inset. Radio items never wrap.

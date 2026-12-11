@@ -116,7 +116,6 @@ fn swatches() -> View {
         Row::new()
             .gap(8.0)
             .children(tokens.iter().map(|&token| swatch(token)))
-            .into()
     });
     Column::new()
         .gap(8.0)
@@ -181,7 +180,7 @@ fn type_ramp() -> View {
         .children(
             TextRole::ALL
                 .iter()
-                .map(|&role| Text::new(format!("{role:?}")).text_style(role).into()),
+                .map(|&role| Text::new(format!("{role:?}")).text_style(role)),
         )
         .into()
 }

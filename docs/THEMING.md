@@ -68,7 +68,7 @@ let brand = Theme::aluminium()
 
 Every builder method that takes a colour accepts `impl Into<Color>`:
 `Text::color` and `dynamic_color`, `Surface::background`,
-`background_dynamic` and `border_color`, and `Image::tint`.
+`dynamic_background` and `border_color`, and `Image::tint`.
 
 ```rust
 pub enum Color {
@@ -233,7 +233,7 @@ Text::new("a").color(ColorToken::Accent).color(Rgba::rgb(200, 0, 0))   // red
 Text::new("b").color(Rgba::rgb(200, 0, 0)).color(ColorToken::Accent)   // accent
 Text::new("c").text_style(TextRole::Title1).font_size(30.0)            // 30pt, Title1 weight
 Text::new("d").font_size(9.0).text_style(TextRole::Body)               // Body size
-Surface::new().background_dynamic(f).background(ColorToken::ControlBackground)
+Surface::new().dynamic_background(f).background(ColorToken::ControlBackground)
 ```
 
 `text_style` sets size, weight and family, so a later `font_size`

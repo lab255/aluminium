@@ -1,8 +1,9 @@
 //! The untyped element model the builders fill in and the runtime mounts.
 
-use super::View;
-use crate::protocol::Prop;
+use super::{FocusHandle, IntoReactive, Reactive, View};
+use crate::protocol::{Key, Modifiers, Prop};
 use crate::style::Style;
+use std::mem::{discriminant, Discriminant};
 use std::rc::Rc;
 
 /// Layout-only or native element kinds. `Column`, `Row`, and `Spacer` are
@@ -33,7 +34,35 @@ pub(crate) enum ElementKind {
 // `Rc`, not `Box`: the runtime's reconciler clones each closure into its
 // reactive effect while keeping the original, so a node whose prop shape
 // turns out not to match can still be remounted from the same `Element`.
-type PropFn = Rc<dyn Fn() -> Prop>;
+pub(crate) type PropFn = Rc<dyn Fn() -> Prop>;
+
+/// A reactive prop: the runtime wraps `f` in an effect at mount. `kind` is
+/// the prop it produces, recorded when the builder adds it, so a later
+/// setter of the same prop can replace it without ever running it.
+#[derive(Clone)]
+pub(crate) struct DynProp {
+    kind: Discriminant<Prop>,
+    f: PropFn,
+}
+
+impl DynProp {
+    /// Compute the prop's current value (tracked by the calling effect).
+    pub(crate) fn eval(&self) -> Prop {
+        let prop = (self.f)();
+        debug_assert!(
+            discriminant(&prop) == self.kind,
+            "a reactive prop must produce the prop it was declared with"
+        );
+        prop
+    }
+
+    /// Replace the closure with `wrap(closure)`, which must produce the
+    /// same prop: for code that runs around every evaluation (a
+    /// `ThemeScope` makes its theme current this way).
+    pub(crate) fn wrap(&mut self, wrap: impl FnOnce(PropFn) -> PropFn) {
+        self.f = wrap(self.f.clone());
+    }
+}
 
 #[derive(Default)]
 pub(crate) struct Handlers {
@@ -44,6 +73,8 @@ pub(crate) struct Handlers {
     pub on_change: Option<Rc<dyn Fn(f64)>>,
     pub on_select: Option<Rc<dyn Fn(usize)>>,
     pub on_hover: Option<Rc<dyn Fn(bool)>>,
+    pub on_focus: Option<Rc<dyn Fn(bool)>>,
+    pub on_key_down: Option<Rc<dyn Fn(Key, Modifiers)>>,
     // Two-way `bind()` write-backs live in their own slots so that a user
     // handler installed in EITHER order relative to bind() never replaces
     // the binding. The runtime invokes the write-back first, then the user
@@ -59,14 +90,31 @@ pub(crate) struct Element {
     pub style: Style,
     /// Static props, applied at creation.
     pub props: Vec<Prop>,
-    /// Reactive props: each closure is wrapped in an effect at mount.
-    pub dyn_props: Vec<PropFn>,
+    /// Reactive props: each closure is wrapped in an effect at mount. Add
+    /// them through the `push_*` methods so the override rule holds.
+    pub dyn_props: Vec<DynProp>,
     pub handlers: Handlers,
     pub children: Vec<View>,
     /// Measure with bold metrics even when the rendered weight is regular.
     pub reserve_bold: bool,
     /// Minimum number of text lines reserved by measurement.
     pub min_lines: usize,
+    /// Visibility and focus behaviour the runtime manages itself rather
+    /// than as plain props.
+    pub interaction: Interaction,
+}
+
+/// Element state handled by the runtime rather than sent as props.
+#[derive(Default)]
+pub(crate) struct Interaction {
+    /// `.hidden(..)`: the runtime removes the node from layout and emits
+    /// `Prop::Hidden` for the native widgets it hides. Applies to virtual
+    /// containers as well as native widgets.
+    pub hidden: Option<Reactive<bool>>,
+    /// `.autofocus()`: request focus once the widget is created.
+    pub autofocus: bool,
+    /// `.focus_handle(..)`: bound to the widget while it is mounted.
+    pub focus_handle: Option<FocusHandle>,
 }
 
 impl Element {
@@ -80,6 +128,66 @@ impl Element {
             children: Vec::new(),
             reserve_bold: false,
             min_lines: 0,
+            interaction: Interaction::default(),
+        }
+    }
+
+    // ---- the builder override rule ----------------------------------------
+    //
+    // Every builder setter that sets a prop goes through these methods, so
+    // one rule holds for all of them: **the last call wins**, whether each
+    // call is static or reactive. `.enabled(signal).enabled(false)` is
+    // disabled; `.enabled(false).enabled(signal)` follows the signal.
+    //
+    // Any setter replaces every earlier setter of the same prop, static or
+    // reactive, so the element holds at most one source per prop: a `Create`
+    // carries one value, an unchanged rebuild patches nothing, and replaced
+    // reactive props are dropped before mount and never run.
+    //
+    // One exception: static `FontFamily` values form a fallback list. They
+    // stay in call order and the backend shows the last family it supports
+    // (measurement matches; see `mount_element`).
+
+    /// Set a static prop, overriding earlier setters of the same prop.
+    pub(crate) fn push_static_prop(&mut self, prop: Prop) {
+        let kind = discriminant(&prop);
+        if !matches!(prop, Prop::FontFamily(_)) {
+            self.props.retain(|p| discriminant(p) != kind);
+        }
+        self.dyn_props.retain(|d| d.kind != kind);
+        self.props.push(prop);
+    }
+
+    /// Set a reactive prop, overriding earlier setters of the same prop.
+    /// `kind` is any value of the prop `f` produces (only its variant is
+    /// used); `f` must always produce that variant.
+    pub(crate) fn push_dyn_prop(&mut self, kind: Prop, f: PropFn) {
+        let kind = discriminant(&kind);
+        self.props.retain(|p| discriminant(p) != kind);
+        self.dyn_props.retain(|d| d.kind != kind);
+        self.dyn_props.push(DynProp { kind, f });
+    }
+
+    /// Set a reactive prop from a closure, `make` naming the prop:
+    /// `el.push_dynamic(Prop::Value, move || level.get())`.
+    pub(crate) fn push_dynamic<T: Default + 'static>(
+        &mut self,
+        make: fn(T) -> Prop,
+        f: impl Fn() -> T + 'static,
+    ) {
+        self.push_dyn_prop(make(T::default()), Rc::new(move || make(f())));
+    }
+
+    /// Set a prop from a static-or-reactive argument (see [`IntoReactive`]):
+    /// `el.push_reactive(enabled, Prop::Enabled)`.
+    pub(crate) fn push_reactive<T: Default + 'static>(
+        &mut self,
+        value: impl IntoReactive<T>,
+        make: fn(T) -> Prop,
+    ) {
+        match value.into_reactive() {
+            Reactive::Static(value) => self.push_static_prop(make(value)),
+            Reactive::Dynamic(f) => self.push_dynamic(make, move || f()),
         }
     }
 }
