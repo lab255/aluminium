@@ -1,6 +1,6 @@
 //! Toggles and pickers: checkboxes, switches, selects and radio groups.
 
-use super::{Element, ElementBuilder, ElementKind, View, ViewNode};
+use super::{Element, ElementBuilder, ElementKind, IntoReactive, Reactive, View, ViewNode};
 use crate::protocol::Prop;
 use crate::reactive::Signal;
 use crate::style::{Align, Dim, Edges, Style};
@@ -36,9 +36,13 @@ impl Checkbox {
         self.el.handlers.on_toggle = Some(Rc::new(f));
         self
     }
-    /// Reactively enable/disable.
-    pub fn enabled(mut self, f: impl Fn() -> bool + 'static) -> Self {
-        self.el.dyn_props.push(Rc::new(move || Prop::Enabled(f())));
+    /// Enable or disable: takes a `bool`, a closure re-run reactively, or a
+    /// signal.
+    pub fn enabled(mut self, enabled: impl IntoReactive<bool>) -> Self {
+        match enabled.into_reactive() {
+            Reactive::Static(value) => self.el.props.push(Prop::Enabled(value)),
+            Reactive::Dynamic(f) => self.el.dyn_props.push(Rc::new(move || Prop::Enabled(f()))),
+        }
         self
     }
     pub fn font_size(mut self, size: f32) -> Self {
@@ -95,9 +99,13 @@ impl Select {
         self.el.handlers.on_select = Some(Rc::new(f));
         self
     }
-    /// Reactively enable/disable.
-    pub fn enabled(mut self, f: impl Fn() -> bool + 'static) -> Self {
-        self.el.dyn_props.push(Rc::new(move || Prop::Enabled(f())));
+    /// Enable or disable: takes a `bool`, a closure re-run reactively, or a
+    /// signal.
+    pub fn enabled(mut self, enabled: impl IntoReactive<bool>) -> Self {
+        match enabled.into_reactive() {
+            Reactive::Static(value) => self.el.props.push(Prop::Enabled(value)),
+            Reactive::Dynamic(f) => self.el.dyn_props.push(Rc::new(move || Prop::Enabled(f()))),
+        }
         self
     }
 }
@@ -138,9 +146,13 @@ impl Switch {
         self.el.handlers.on_toggle = Some(Rc::new(f));
         self
     }
-    /// Reactively enable/disable.
-    pub fn enabled(mut self, f: impl Fn() -> bool + 'static) -> Self {
-        self.el.dyn_props.push(Rc::new(move || Prop::Enabled(f())));
+    /// Enable or disable: takes a `bool`, a closure re-run reactively, or a
+    /// signal.
+    pub fn enabled(mut self, enabled: impl IntoReactive<bool>) -> Self {
+        match enabled.into_reactive() {
+            Reactive::Static(value) => self.el.props.push(Prop::Enabled(value)),
+            Reactive::Dynamic(f) => self.el.dyn_props.push(Rc::new(move || Prop::Enabled(f()))),
+        }
         self
     }
 }
@@ -193,9 +205,13 @@ impl RadioGroup {
         self.el.handlers.on_select = Some(Rc::new(f));
         self
     }
-    /// Reactively enable/disable the whole group.
-    pub fn enabled(mut self, f: impl Fn() -> bool + 'static) -> Self {
-        self.el.dyn_props.push(Rc::new(move || Prop::Enabled(f())));
+    /// Enable or disable: takes a `bool`, a closure re-run reactively, or a
+    /// signal.
+    pub fn enabled(mut self, enabled: impl IntoReactive<bool>) -> Self {
+        match enabled.into_reactive() {
+            Reactive::Static(value) => self.el.props.push(Prop::Enabled(value)),
+            Reactive::Dynamic(f) => self.el.dyn_props.push(Rc::new(move || Prop::Enabled(f()))),
+        }
         self
     }
     pub fn font_size(mut self, size: f32) -> Self {

@@ -1,8 +1,8 @@
 //! The layout pass: compute taffy layout and emit changed frames.
 
-use super::{CoreInner, LKey, LNode};
+use super::{CoreInner, LKey, LNode, TextPolicy};
 use crate::layout::{self, MeasureCtx};
-use crate::protocol::{Mutation, Rect, Size, WidgetId};
+use crate::protocol::{Mutation, Prop, Rect, Size, TextMeasurer, Truncation, WidgetId, WidgetKind};
 use crate::style::Style;
 use crate::view::ElementKind;
 use slotmap::SlotMap;
@@ -10,9 +10,51 @@ use std::cell::RefCell;
 use std::collections::HashMap;
 use std::rc::Rc;
 
-/// Round to whole logical points for crisp native rendering.
-fn rounded(r: Rect) -> Rect {
-    Rect::new(r.x.round(), r.y.round(), r.width.round(), r.height.round())
+/// Snap a window-space coordinate to the nearest device pixel at `scale`
+/// (device pixels per logical point).
+///
+/// Frames snap their *edges*, not their origin and size separately, so two
+/// widgets that touch in the layout still touch on screen, and every edge
+/// lands on a device pixel. At scale 1 this is rounding to whole points.
+fn snap(value: f32, scale: f32) -> f32 {
+    if scale == 1.0 {
+        value.round()
+    } else {
+        (value * scale).round() / scale
+    }
+}
+
+/// `layout::measure` plus the label text policies the runtime tracks
+/// (`LineLimit`, `Truncation`).
+fn measure_with_policy(
+    known: taffy::Size<Option<f32>>,
+    available: taffy::Size<taffy::AvailableSpace>,
+    ctx: Option<&MeasureCtx>,
+    policy: Option<&TextPolicy>,
+    measurer: &dyn TextMeasurer,
+) -> taffy::Size<f32> {
+    let mut size = layout::measure(known, available, ctx, measurer);
+    let (Some(ctx), Some(policy)) = (ctx, policy) else {
+        return size;
+    };
+    if ctx.kind != WidgetKind::Label {
+        return size;
+    }
+    if policy.line_limit > 0 && known.height.is_none() {
+        let line = measurer.measure("", &ctx.text_style, None).height;
+        let insets = layout::chrome_insets(ctx.kind).height;
+        size.height = size.height.min(policy.line_limit as f32 * line + insets);
+    }
+    // A truncating single-line label can shrink to nothing: the backend
+    // cuts it with an ellipsis instead of overflowing.
+    if policy.truncation != Truncation::None
+        && !ctx.wrap
+        && known.width.is_none()
+        && available.width == taffy::AvailableSpace::MinContent
+    {
+        size.width = layout::chrome_insets(ctx.kind).width;
+    }
+    size
 }
 
 pub(super) fn relayout_if_dirty(rc: &Rc<RefCell<CoreInner>>) {
@@ -33,6 +75,9 @@ pub(super) fn relayout_if_dirty(rc: &Rc<RefCell<CoreInner>>) {
         frames,
         scroll_content,
         layout_dirty,
+        hidden_applied,
+        pending_creates,
+        text_policies,
         ..
     } = &mut *inner;
     *layout_dirty = false;
@@ -73,8 +118,14 @@ pub(super) fn relayout_if_dirty(rc: &Rc<RefCell<CoreInner>>) {
                     width: taffy::AvailableSpace::Definite(w),
                     height: taffy::AvailableSpace::Definite(h),
                 },
-                |known, available, _node, ctx, _style| {
-                    layout::measure(known, available, ctx.map(|c| &*c), measurer.as_ref())
+                |known, available, node, ctx, _style| {
+                    measure_with_policy(
+                        known,
+                        available,
+                        ctx.map(|c| &*c),
+                        text_policies.get(&node),
+                        measurer.as_ref(),
+                    )
                 },
             )
             .expect("taffy compute_layout");
@@ -85,8 +136,18 @@ pub(super) fn relayout_if_dirty(rc: &Rc<RefCell<CoreInner>>) {
             frames,
             scroll_content,
             mutations,
+            hidden_applied,
+            pending_creates,
+            scale: window.scale,
         };
-        emitter.emit(root, 0.0, 0.0);
+        emitter.emit(
+            root,
+            Origin::default(),
+            Visibility {
+                virtual_hidden: false,
+                subtree_hidden: false,
+            },
+        );
     }
 }
 
@@ -130,39 +191,82 @@ fn relax_scroll_ancestors(
 }
 
 /// Walks the logical tree accumulating positions; emits `SetFrame` for real
-/// widgets whose frame changed, and scroll content sizes. Split borrows of
-/// [`CoreInner`] so the traversal never clones per-node child lists.
+/// widgets whose frame changed, scroll content sizes, and `Hidden` for
+/// widgets whose visibility changed. Split borrows of [`CoreInner`] so the
+/// traversal never clones per-node child lists.
 struct FrameEmitter<'a> {
     nodes: &'a SlotMap<LKey, LNode>,
     taffy: &'a taffy::TaffyTree<MeasureCtx>,
     frames: &'a mut HashMap<WidgetId, Rect>,
     scroll_content: &'a mut HashMap<WidgetId, Size>,
     mutations: &'a mut Vec<Mutation>,
+    hidden_applied: &'a mut HashMap<WidgetId, bool>,
+    pending_creates: &'a HashMap<WidgetId, usize>,
+    scale: f32,
+}
+
+/// Where a node's taffy location is measured from.
+#[derive(Clone, Copy, Default)]
+struct Origin {
+    /// The parent's unsnapped position in window space.
+    x: f32,
+    y: f32,
+    /// The snapped window-space origin of the current native parent, which
+    /// frames are relative to.
+    native_x: f32,
+    native_y: f32,
+}
+
+#[derive(Clone, Copy)]
+struct Visibility {
+    /// A virtual ancestor below the nearest native ancestor is hidden. Its
+    /// native descendants up to the next native parent get `Hidden(true)`;
+    /// deeper ones are hidden by their native parent.
+    virtual_hidden: bool,
+    /// Some ancestor (or the node) is hidden: no frames are sent.
+    subtree_hidden: bool,
 }
 
 impl FrameEmitter<'_> {
-    fn emit(&mut self, key: LKey, origin_x: f32, origin_y: f32) {
+    fn emit(&mut self, key: LKey, origin: Origin, visibility: Visibility) {
         let nodes = self.nodes;
         let node = &nodes[key];
         let layout = *self.taffy.layout(node.taffy).expect("taffy layout");
-        let abs_x = origin_x + layout.location.x;
-        let abs_y = origin_y + layout.location.y;
+        let abs_x = origin.x + layout.location.x;
+        let abs_y = origin.y + layout.location.y;
+        let scale = self.scale;
+        let left = snap(abs_x, scale);
+        let top = snap(abs_y, scale);
+        let subtree_hidden = visibility.subtree_hidden || node.hidden;
 
         if let Some(id) = node.widget {
-            let frame = rounded(Rect::new(
-                abs_x,
-                abs_y,
-                layout.size.width,
-                layout.size.height,
-            ));
-            if self.frames.get(&id) != Some(&frame) {
-                self.frames.insert(id, frame);
-                self.mutations.push(Mutation::SetFrame { id, frame });
+            self.apply_hidden(id, visibility.virtual_hidden || node.hidden);
+            // A hidden widget keeps its last frame; one created hidden still
+            // gets the frame every `Create` must be followed by.
+            if !subtree_hidden || !self.frames.contains_key(&id) {
+                let right = snap(abs_x + layout.size.width, scale);
+                let bottom = snap(abs_y + layout.size.height, scale);
+                let frame = Rect::new(
+                    left - origin.native_x,
+                    top - origin.native_y,
+                    right - left,
+                    bottom - top,
+                );
+                if self.frames.get(&id) != Some(&frame) {
+                    self.frames.insert(id, frame);
+                    self.mutations.push(Mutation::SetFrame { id, frame });
+                }
             }
-            if node.kind == ElementKind::Scroll {
+            if node.kind == ElementKind::Scroll && !subtree_hidden {
                 let content = Size::new(
-                    layout.content_size.width.max(layout.size.width).round(),
-                    layout.content_size.height.max(layout.size.height).round(),
+                    snap(
+                        abs_x + layout.content_size.width.max(layout.size.width),
+                        scale,
+                    ) - left,
+                    snap(
+                        abs_y + layout.content_size.height.max(layout.size.height),
+                        scale,
+                    ) - top,
                 );
                 if self.scroll_content.get(&id) != Some(&content) {
                     self.scroll_content.insert(id, content);
@@ -175,15 +279,51 @@ impl FrameEmitter<'_> {
             }
         }
 
-        // Children of a scroll live in its content coordinate space (origin
-        // 0,0); everyone else accumulates within the same native-parent space.
-        let (cx, cy) = if matches!(node.kind, ElementKind::Scroll | ElementKind::Surface) {
-            (0.0, 0.0)
+        // Children of a scroll or surface live in its content coordinate
+        // space; everyone else stays within the same native-parent space.
+        let child_origin = if matches!(node.kind, ElementKind::Scroll | ElementKind::Surface) {
+            Origin {
+                x: abs_x,
+                y: abs_y,
+                native_x: left,
+                native_y: top,
+            }
         } else {
-            (abs_x, abs_y)
+            Origin {
+                x: abs_x,
+                y: abs_y,
+                ..origin
+            }
+        };
+        let child_visibility = Visibility {
+            virtual_hidden: node.widget.is_none() && (visibility.virtual_hidden || node.hidden),
+            subtree_hidden,
         };
         for &child in &node.children {
-            self.emit(child, cx, cy);
+            self.emit(child, child_origin, child_visibility);
         }
+    }
+
+    /// Send `Hidden` when a widget's visibility changes, merged into its
+    /// `Create` when that is still pending in this batch.
+    fn apply_hidden(&mut self, id: WidgetId, hidden: bool) {
+        let applied = self.hidden_applied.get(&id).copied().unwrap_or(false);
+        if applied == hidden {
+            return;
+        }
+        if hidden {
+            self.hidden_applied.insert(id, true);
+        } else {
+            self.hidden_applied.remove(&id);
+        }
+        let prop = Prop::Hidden(hidden);
+        if let Some(&index) = self.pending_creates.get(&id) {
+            if let Mutation::Create { props, .. } = &mut self.mutations[index] {
+                props.retain(|p| !matches!(p, Prop::Hidden(_)));
+                props.push(prop);
+                return;
+            }
+        }
+        self.mutations.push(Mutation::SetProp { id, prop });
     }
 }

@@ -1,7 +1,7 @@
 //! The untyped element model the builders fill in and the runtime mounts.
 
-use super::View;
-use crate::protocol::Prop;
+use super::{FocusHandle, Reactive, View};
+use crate::protocol::{Key, Modifiers, Prop};
 use crate::style::Style;
 use std::rc::Rc;
 
@@ -44,6 +44,8 @@ pub(crate) struct Handlers {
     pub on_change: Option<Rc<dyn Fn(f64)>>,
     pub on_select: Option<Rc<dyn Fn(usize)>>,
     pub on_hover: Option<Rc<dyn Fn(bool)>>,
+    pub on_focus: Option<Rc<dyn Fn(bool)>>,
+    pub on_key_down: Option<Rc<dyn Fn(Key, Modifiers)>>,
     // Two-way `bind()` write-backs live in their own slots so that a user
     // handler installed in EITHER order relative to bind() never replaces
     // the binding. The runtime invokes the write-back first, then the user
@@ -67,6 +69,22 @@ pub(crate) struct Element {
     pub reserve_bold: bool,
     /// Minimum number of text lines reserved by measurement.
     pub min_lines: usize,
+    /// Visibility and focus behaviour the runtime manages itself rather
+    /// than as plain props.
+    pub interaction: Interaction,
+}
+
+/// Element state handled by the runtime rather than sent as props.
+#[derive(Default)]
+pub(crate) struct Interaction {
+    /// `.hidden(..)`: the runtime removes the node from layout and emits
+    /// `Prop::Hidden` for the native widgets it hides. Applies to virtual
+    /// containers as well as native widgets.
+    pub hidden: Option<Reactive<bool>>,
+    /// `.autofocus()`: request focus once the widget is created.
+    pub autofocus: bool,
+    /// `.focus_handle(..)`: bound to the widget while it is mounted.
+    pub focus_handle: Option<FocusHandle>,
 }
 
 impl Element {
@@ -80,6 +98,7 @@ impl Element {
             children: Vec::new(),
             reserve_bold: false,
             min_lines: 0,
+            interaction: Interaction::default(),
         }
     }
 }

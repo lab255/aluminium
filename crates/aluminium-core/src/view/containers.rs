@@ -59,7 +59,12 @@ impl Surface {
         self.el.props.push(Prop::Background(v.into()));
         self
     }
-    pub fn background_dynamic(mut self, f: impl Fn() -> Rgba + 'static) -> Self {
+    #[deprecated(note = "renamed to `dynamic_background`")]
+    pub fn background_dynamic(self, f: impl Fn() -> Rgba + 'static) -> Self {
+        self.dynamic_background(f)
+    }
+    /// A background colour re-evaluated reactively.
+    pub fn dynamic_background(mut self, f: impl Fn() -> Rgba + 'static) -> Self {
         self.el
             .dyn_props
             .push(Rc::new(move || Prop::Background(f().into())));

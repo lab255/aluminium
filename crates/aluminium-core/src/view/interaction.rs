@@ -1,0 +1,257 @@
+//! Interaction builder methods: accessibility, visibility, focus and
+//! keyboard, control variants and label text policies.
+//!
+//! They live here, written against [`ElementBuilder`], rather than in each
+//! widget's module, so the widget modules stay focused on their own props.
+
+use super::{
+    Button, Checkbox, Column, Divider, Element, ElementBuilder, Image, IntoReactive, NumberInput,
+    ProgressBar, RadioGroup, Reactive, Row, Scroll, SecureInput, Select, Slider, Spacer, Surface,
+    Switch, Text, TextArea, TextInput,
+};
+use crate::protocol::{
+    AccessibilityRole, ButtonRole, ButtonStyle, ControlSize, Key, Modifiers, Prop, Shortcut,
+    Truncation,
+};
+use crate::runtime::FocusHandle;
+use std::rc::Rc;
+
+/// Push a static prop, or a reactive one re-evaluated by the runtime.
+fn push_prop<T: 'static>(el: &mut Element, value: Reactive<T>, prop: fn(T) -> Prop) {
+    match value {
+        Reactive::Static(value) => el.props.push(prop(value)),
+        Reactive::Dynamic(f) => el.dyn_props.push(Rc::new(move || prop(f()))),
+    }
+}
+
+/// `.hidden(..)` for every element builder, virtual containers included.
+macro_rules! visibility_methods {
+    ($($ty:ident),* $(,)?) => {$(
+        impl $ty {
+            /// Hide this view without destroying it: while hidden it takes
+            /// no layout space and its native widgets are hidden, keeping
+            /// their identity and state. Takes a `bool`, a closure, or a
+            /// signal.
+            pub fn hidden(mut self, hidden: impl IntoReactive<bool>) -> Self {
+                self.el_mut().interaction.hidden = Some(hidden.into_reactive());
+                self
+            }
+        }
+    )*};
+}
+
+visibility_methods!(
+    Column,
+    Row,
+    Spacer,
+    Text,
+    Button,
+    TextInput,
+    SecureInput,
+    Checkbox,
+    Slider,
+    TextArea,
+    Image,
+    ProgressBar,
+    Select,
+    Switch,
+    RadioGroup,
+    NumberInput,
+    Divider,
+    Surface,
+    Scroll,
+);
+
+/// Accessibility and tooltip methods for every native widget builder.
+macro_rules! accessibility_methods {
+    ($($ty:ident),* $(,)?) => {$(
+        impl $ty {
+            /// The accessible name read by assistive technology, replacing
+            /// the visible text. Takes a string or a closure.
+            pub fn a11y_label(mut self, label: impl IntoReactive<String>) -> Self {
+                push_prop(self.el_mut(), label.into_reactive(), Prop::AccessibilityLabel);
+                self
+            }
+            /// A longer description of what the widget does, read after its
+            /// name (a VoiceOver hint).
+            pub fn a11y_help(mut self, help: impl IntoReactive<String>) -> Self {
+                push_prop(self.el_mut(), help.into_reactive(), Prop::AccessibilityHelp);
+                self
+            }
+            /// Remove the widget (and its content) from the accessibility
+            /// tree while keeping it visible. For decoration only.
+            pub fn a11y_hidden(mut self, hidden: impl IntoReactive<bool>) -> Self {
+                push_prop(self.el_mut(), hidden.into_reactive(), Prop::AccessibilityHidden);
+                self
+            }
+            /// A stable identifier for UI tests. Never read aloud.
+            pub fn test_id(mut self, id: impl Into<String>) -> Self {
+                self.el_mut()
+                    .props
+                    .push(Prop::AccessibilityIdentifier(id.into()));
+                self
+            }
+            /// Help text shown when the pointer rests on the widget.
+            pub fn tooltip(mut self, text: impl IntoReactive<String>) -> Self {
+                push_prop(self.el_mut(), text.into_reactive(), Prop::Tooltip);
+                self
+            }
+        }
+    )*};
+}
+
+accessibility_methods!(
+    Text,
+    Button,
+    TextInput,
+    SecureInput,
+    Checkbox,
+    Slider,
+    TextArea,
+    Image,
+    ProgressBar,
+    Select,
+    Switch,
+    RadioGroup,
+    NumberInput,
+    Divider,
+    Surface,
+    Scroll,
+);
+
+/// Focus methods for every builder whose widget can take keyboard focus.
+macro_rules! focus_methods {
+    ($($ty:ident),* $(,)?) => {$(
+        impl $ty {
+            /// Called with `true` when the widget gains keyboard focus and
+            /// `false` when it loses it.
+            pub fn on_focus(mut self, f: impl Fn(bool) + 'static) -> Self {
+                self.el_mut().handlers.on_focus = Some(Rc::new(f));
+                self
+            }
+            /// Request keyboard focus as soon as the widget is created.
+            pub fn autofocus(mut self) -> Self {
+                self.el_mut().interaction.autofocus = true;
+                self
+            }
+            /// Bind a [`FocusHandle`] to this widget, so code elsewhere can
+            /// move focus to it.
+            pub fn focus_handle(mut self, handle: &FocusHandle) -> Self {
+                self.el_mut().interaction.focus_handle = Some(handle.clone());
+                self
+            }
+        }
+    )*};
+}
+
+focus_methods!(
+    Button,
+    TextInput,
+    SecureInput,
+    Checkbox,
+    Slider,
+    TextArea,
+    Select,
+    Switch,
+    RadioGroup,
+    NumberInput,
+    Surface,
+);
+
+/// `.control_size(..)` for the native controls.
+macro_rules! control_size_methods {
+    ($($ty:ident),* $(,)?) => {$(
+        impl $ty {
+            /// The control's size class: small, regular (the default) or
+            /// large.
+            pub fn control_size(mut self, size: ControlSize) -> Self {
+                self.el_mut().props.push(Prop::ControlSize(size));
+                self
+            }
+        }
+    )*};
+}
+
+control_size_methods!(
+    Button,
+    TextInput,
+    SecureInput,
+    Checkbox,
+    Slider,
+    Select,
+    Switch,
+    RadioGroup,
+    NumberInput,
+);
+
+impl Button {
+    /// The button's role in its window's keyboard model: Return activates
+    /// the `Default` button and Escape the `Cancel` button.
+    pub fn role(mut self, role: ButtonRole) -> Self {
+        self.el_mut().props.push(Prop::ButtonRole(role));
+        self
+    }
+    /// The button's visual style.
+    pub fn button_style(mut self, style: ButtonStyle) -> Self {
+        self.el_mut().props.push(Prop::ButtonStyle(style));
+        self
+    }
+    /// A keyboard shortcut that clicks the button while its window is
+    /// active, for example `Shortcut::primary('s')`.
+    pub fn shortcut(mut self, shortcut: Shortcut) -> Self {
+        self.el_mut().props.push(Prop::KeyEquivalent(shortcut));
+        self
+    }
+}
+
+impl Text {
+    /// Show at most `lines` lines (`0` means no limit); the core measures
+    /// no more than that. Combine with [`Text::wrap`].
+    pub fn line_limit(mut self, lines: u32) -> Self {
+        self.el_mut().props.push(Prop::LineLimit(lines));
+        self
+    }
+    /// Cut text that does not fit with an ellipsis. A truncating label can
+    /// shrink below its text width in a row.
+    pub fn truncation(mut self, truncation: Truncation) -> Self {
+        self.el_mut().props.push(Prop::Truncation(truncation));
+        self
+    }
+    /// Let the user select and copy the text.
+    pub fn selectable(mut self, selectable: bool) -> Self {
+        self.el_mut().props.push(Prop::Selectable(selectable));
+        self
+    }
+}
+
+impl Surface {
+    /// The accessibility role of this surface, so a composite control is
+    /// exposed as the control it is. A surface with a click handler and no
+    /// role is exposed as a button.
+    pub fn a11y_role(mut self, role: AccessibilityRole) -> Self {
+        self.el_mut().props.push(Prop::AccessibilityRole(role));
+        self
+    }
+    /// Let the surface take keyboard focus (Tab stops at it).
+    pub fn focusable(mut self, focusable: bool) -> Self {
+        self.el_mut().props.push(Prop::Focusable(focusable));
+        self
+    }
+    /// Called for each key pressed while the surface has focus. Makes the
+    /// surface focusable.
+    pub fn on_key_down(mut self, f: impl Fn(Key, Modifiers) + 'static) -> Self {
+        let el = self.el_mut();
+        el.handlers.on_key_down = Some(Rc::new(f));
+        el.props.push(Prop::Focusable(true));
+        self
+    }
+}
+
+impl Image {
+    /// The accessibility role of this image (for example
+    /// [`AccessibilityRole::Button`] for an image that acts as one).
+    pub fn a11y_role(mut self, role: AccessibilityRole) -> Self {
+        self.el_mut().props.push(Prop::AccessibilityRole(role));
+        self
+    }
+}

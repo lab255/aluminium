@@ -1,8 +1,10 @@
 //! Reconciliation: patch live subtrees against freshly built views.
 
+use super::interaction;
 use super::mount::{
-    mount_view, remove_subtree, spawn_dyn_effect, spawn_keyed_effect, unmount_tail,
+    mount_view, mount_view_at, remove_subtree, spawn_dyn_effect, spawn_keyed_effect, unmount_tail,
 };
+use super::order::emit_reorders;
 use super::props::set_prop;
 use super::{CoreInner, HostRole, LKey};
 use crate::layout;
@@ -105,6 +107,7 @@ fn patch_element(
         children,
         reserve_bold,
         min_lines,
+        interaction,
     } = el;
     patch_style(rc, key, kind, &style, parent_is_row);
     patch_measure_policy(rc, key, reserve_bold, min_lines);
@@ -174,12 +177,14 @@ fn patch_element(
                 children,
                 reserve_bold,
                 min_lines,
+                interaction,
             }));
         }
     } else {
         // Virtual node: children only; dynamic props/handlers don't apply.
         debug_assert!(dyn_props.is_empty());
     }
+    interaction::attach(rc, key, widget, interaction, false);
     reconcile_children(rc, key, children);
     Ok(())
 }
@@ -209,6 +214,9 @@ fn patch_style(
         layout::divider_axis(&mut new_style, style, parent_is_row);
     }
     let node = &mut nodes[key];
+    // Visibility is the runtime's, not the style's: keep a hidden node
+    // hidden (`interaction::attach` updates it after this).
+    new_style.display = interaction::display_for(node.hidden);
     let new_relax = style.min_height == crate::style::Dim::Auto;
     let needs_update = {
         let current = taffy.style(node.taffy).expect("taffy style");
@@ -233,10 +241,11 @@ fn patch_style(
 }
 
 /// Reconcile a keyed host: `plan` pairs each new slot with the old child
-/// index that carried the same key (if any). Reused subtrees are patched
-/// and re-ordered logically (taffy child order); reordering emits no
-/// protocol mutations of its own — the native widgets simply receive new
-/// frames on the next layout, which is what determines visual order.
+/// index that carried the same key (if any). Reused subtrees are patched in
+/// place and moved, logically (taffy child order) and natively (`Reorder`
+/// for the widgets that change position), so native sibling order follows
+/// document order without recreating anything. New slots are mounted
+/// directly at their position, so their `Create`s carry the right `before`.
 pub(super) fn keyed_reconcile(
     rc: &Rc<RefCell<CoreInner>>,
     host: LKey,
@@ -249,53 +258,67 @@ pub(super) fn keyed_reconcile(
         let views = plan.into_iter().map(|(_, view)| view).collect();
         return reconcile_children(rc, host, views);
     }
+    enum Slot {
+        Reused(usize),
+        Fresh(View),
+    }
     let mut used = vec![false; old.len()];
-    let mut new_children: Vec<LKey> = Vec::with_capacity(plan.len());
+    let mut slots: Vec<Slot> = Vec::with_capacity(plan.len());
     for (from, view) in plan {
         let reusable = from.filter(|&i| i < old.len() && !used[i]);
-        let view = match reusable {
+        let slot = match reusable {
             Some(i) => match try_patch(rc, old[i], view, false) {
                 Ok(()) => {
                     used[i] = true;
-                    new_children.push(old[i]);
-                    continue;
+                    Slot::Reused(i)
                 }
-                Err(view) => *view,
+                Err(view) => Slot::Fresh(*view),
             },
-            None => view,
+            None => Slot::Fresh(view),
         };
-        // Fresh mount lands appended under `host`; claim it for its slot.
-        mount_view(rc, view, host);
-        let mounted = rc.borrow_mut().nodes[host]
-            .children
-            .pop()
-            .expect("mount_view appends a child");
-        new_children.push(mounted);
+        slots.push(slot);
     }
-    let mut inner = rc.borrow_mut();
-    for (i, &child) in old.iter().enumerate() {
-        if !used[i] {
-            remove_subtree(&mut inner, child);
+    {
+        let mut inner = rc.borrow_mut();
+        for (i, &child) in old.iter().enumerate() {
+            if !used[i] {
+                remove_subtree(&mut inner, child);
+            }
         }
+        // Install the surviving children in their new order, then move
+        // their native widgets to match.
+        let old_index: Vec<usize> = slots
+            .iter()
+            .filter_map(|slot| match slot {
+                Slot::Reused(i) => Some(*i),
+                Slot::Fresh(_) => None,
+            })
+            .collect();
+        let reused: Vec<LKey> = old_index.iter().map(|&i| old[i]).collect();
+        let CoreInner {
+            taffy,
+            nodes,
+            layout_dirty,
+            ..
+        } = &mut *inner;
+        if nodes[host].children != reused {
+            let taffy_children: Vec<taffy::NodeId> =
+                reused.iter().map(|k| nodes[*k].taffy).collect();
+            let host_taffy = nodes[host].taffy;
+            taffy
+                .set_children(host_taffy, &taffy_children)
+                .expect("taffy set_children");
+            nodes[host].children = reused;
+            *layout_dirty = true;
+        }
+        emit_reorders(&mut inner, host, &old_index);
     }
-    let CoreInner {
-        taffy,
-        nodes,
-        layout_dirty,
-        ..
-    } = &mut *inner;
-    // `children` still lists the surviving old keys in old order (fresh
-    // mounts were popped right back off); install the new order in both
-    // the logical and the taffy tree when it differs.
-    if nodes[host].children != new_children {
-        let taffy_children: Vec<taffy::NodeId> =
-            new_children.iter().map(|k| nodes[*k].taffy).collect();
-        let host_taffy = nodes[host].taffy;
-        taffy
-            .set_children(host_taffy, &taffy_children)
-            .expect("taffy set_children");
-        nodes[host].children = new_children;
-        *layout_dirty = true;
+    // Fresh views go straight to their slot; everything before it is
+    // already in place.
+    for (index, slot) in slots.into_iter().enumerate() {
+        if let Slot::Fresh(view) = slot {
+            mount_view_at(rc, view, host, Some(index));
+        }
     }
 }
 

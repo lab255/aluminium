@@ -1,6 +1,6 @@
 //! Buttons, text entry, sliders and number inputs.
 
-use super::{Element, ElementBuilder, ElementKind, View, ViewNode};
+use super::{Element, ElementBuilder, ElementKind, IntoReactive, Reactive, View, ViewNode};
 use crate::protocol::{FontFamily, Prop};
 use crate::reactive::Signal;
 use crate::style::{Align, Dim, Edges, Style};
@@ -29,9 +29,13 @@ impl Button {
         self.el.handlers.on_click = Some(Rc::new(f));
         self
     }
-    /// Reactively enable/disable.
-    pub fn enabled(mut self, f: impl Fn() -> bool + 'static) -> Self {
-        self.el.dyn_props.push(Rc::new(move || Prop::Enabled(f())));
+    /// Enable or disable: takes a `bool`, a closure re-run reactively, or a
+    /// signal.
+    pub fn enabled(mut self, enabled: impl IntoReactive<bool>) -> Self {
+        match enabled.into_reactive() {
+            Reactive::Static(value) => self.el.props.push(Prop::Enabled(value)),
+            Reactive::Dynamic(f) => self.el.dyn_props.push(Rc::new(move || Prop::Enabled(f()))),
+        }
         self
     }
     pub fn font_size(mut self, size: f32) -> Self {
@@ -88,8 +92,13 @@ impl TextInput {
         self.el.handlers.on_submit = Some(Rc::new(f));
         self
     }
-    pub fn enabled(mut self, f: impl Fn() -> bool + 'static) -> Self {
-        self.el.dyn_props.push(Rc::new(move || Prop::Enabled(f())));
+    /// Enable or disable: takes a `bool`, a closure re-run reactively, or a
+    /// signal.
+    pub fn enabled(mut self, enabled: impl IntoReactive<bool>) -> Self {
+        match enabled.into_reactive() {
+            Reactive::Static(value) => self.el.props.push(Prop::Enabled(value)),
+            Reactive::Dynamic(f) => self.el.dyn_props.push(Rc::new(move || Prop::Enabled(f()))),
+        }
         self
     }
     pub fn font_size(mut self, size: f32) -> Self {
@@ -134,8 +143,13 @@ impl SecureInput {
         self.el.handlers.on_submit = Some(Rc::new(f));
         self
     }
-    pub fn enabled(mut self, f: impl Fn() -> bool + 'static) -> Self {
-        self.el.dyn_props.push(Rc::new(move || Prop::Enabled(f())));
+    /// Enable or disable: takes a `bool`, a closure re-run reactively, or a
+    /// signal.
+    pub fn enabled(mut self, enabled: impl IntoReactive<bool>) -> Self {
+        match enabled.into_reactive() {
+            Reactive::Static(value) => self.el.props.push(Prop::Enabled(value)),
+            Reactive::Dynamic(f) => self.el.dyn_props.push(Rc::new(move || Prop::Enabled(f()))),
+        }
         self
     }
     pub fn font_size(mut self, v: f32) -> Self {
@@ -183,9 +197,13 @@ impl Slider {
         self.el.handlers.on_change = Some(Rc::new(f));
         self
     }
-    /// Reactively enable/disable.
-    pub fn enabled(mut self, f: impl Fn() -> bool + 'static) -> Self {
-        self.el.dyn_props.push(Rc::new(move || Prop::Enabled(f())));
+    /// Enable or disable: takes a `bool`, a closure re-run reactively, or a
+    /// signal.
+    pub fn enabled(mut self, enabled: impl IntoReactive<bool>) -> Self {
+        match enabled.into_reactive() {
+            Reactive::Static(value) => self.el.props.push(Prop::Enabled(value)),
+            Reactive::Dynamic(f) => self.el.dyn_props.push(Rc::new(move || Prop::Enabled(f()))),
+        }
         self
     }
 }
@@ -227,8 +245,13 @@ impl TextArea {
         self.el.handlers.on_input = Some(Rc::new(f));
         self
     }
-    pub fn enabled(mut self, f: impl Fn() -> bool + 'static) -> Self {
-        self.el.dyn_props.push(Rc::new(move || Prop::Enabled(f())));
+    /// Enable or disable: takes a `bool`, a closure re-run reactively, or a
+    /// signal.
+    pub fn enabled(mut self, enabled: impl IntoReactive<bool>) -> Self {
+        match enabled.into_reactive() {
+            Reactive::Static(value) => self.el.props.push(Prop::Enabled(value)),
+            Reactive::Dynamic(f) => self.el.dyn_props.push(Rc::new(move || Prop::Enabled(f()))),
+        }
         self
     }
     pub fn font_size(mut self, size: f32) -> Self {
@@ -284,9 +307,13 @@ impl NumberInput {
         self.el.handlers.on_change = Some(Rc::new(f));
         self
     }
-    /// Reactively enable/disable.
-    pub fn enabled(mut self, f: impl Fn() -> bool + 'static) -> Self {
-        self.el.dyn_props.push(Rc::new(move || Prop::Enabled(f())));
+    /// Enable or disable: takes a `bool`, a closure re-run reactively, or a
+    /// signal.
+    pub fn enabled(mut self, enabled: impl IntoReactive<bool>) -> Self {
+        match enabled.into_reactive() {
+            Reactive::Static(value) => self.el.props.push(Prop::Enabled(value)),
+            Reactive::Dynamic(f) => self.el.dyn_props.push(Rc::new(move || Prop::Enabled(f()))),
+        }
         self
     }
     pub fn font_size(mut self, size: f32) -> Self {
