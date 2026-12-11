@@ -312,13 +312,19 @@ impl BackendTestDriver for GtkTestDriver {
                     click: Some(click), ..
                 },
             ) => {
-                // The gesture's own signal, so the same handler runs as for
-                // a real press and release at the centre.
-                let (x, y) = (
-                    f64::from(root.width()) / 2.0,
-                    f64::from(root.height()) / 2.0,
-                );
-                click.emit_by_name::<()>("released", &[&1i32, &x, &y]);
+                // A primary-button press and release at the centre, through
+                // the gesture's own signals so the same handler runs as for
+                // real input. A gesture that ignores the primary button
+                // ignores this click too.
+                let button = click.button();
+                if button == 0 || button == gtk4::gdk::BUTTON_PRIMARY {
+                    let (x, y) = (
+                        f64::from(root.width()) / 2.0,
+                        f64::from(root.height()) / 2.0,
+                    );
+                    click.emit_by_name::<()>("pressed", &[&1i32, &x, &y]);
+                    click.emit_by_name::<()>("released", &[&1i32, &x, &y]);
+                }
             }
             (NativeAction::SetText(text), NativeHandles::Entry(input)) => input.set_text(&text),
             (NativeAction::SetText(text), NativeHandles::Password(input)) => input.set_text(&text),

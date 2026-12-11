@@ -344,8 +344,9 @@ fn update_surface(entry: &mut WidgetEntry, change: impl FnOnce(&mut SurfaceStyle
     }
 }
 
-/// A clickable surface reports `Clicked` for a primary-button press and
-/// release inside its bounds.
+/// A clickable surface reports `Clicked` for every primary-button press and
+/// release inside its bounds, including the second press of a double
+/// click (which GTK counts as press 2 of one sequence).
 fn set_clickable(shared: &Rc<Shared>, id: WidgetId, entry: &mut WidgetEntry, on: bool) {
     let Native::Surface { canvas, click, .. } = &mut entry.native else {
         return;
@@ -356,14 +357,14 @@ fn set_clickable(shared: &Rc<Shared>, id: WidgetId, entry: &mut WidgetEntry, on:
             let gesture = gtk4::GestureClick::new();
             gesture.set_button(gdk::BUTTON_PRIMARY);
             let weak = Rc::downgrade(shared);
-            gesture.connect_released(move |gesture, presses, x, y| {
+            gesture.connect_released(move |gesture, _presses, x, y| {
                 let inside = gesture.widget().is_some_and(|widget| {
                     x >= 0.0
                         && y >= 0.0
                         && x < f64::from(widget.width())
                         && y < f64::from(widget.height())
                 });
-                if presses == 1 && inside {
+                if inside {
                     if let Some(shared) = weak.upgrade() {
                         dispatch(&shared, Event::Clicked { id });
                     }

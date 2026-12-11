@@ -36,6 +36,10 @@ pub const ALL: &[Case] = &[
         clickable_surface_produces_clicked,
     ),
     (
+        "every_primary_click_on_a_surface_is_clicked",
+        every_primary_click_on_a_surface_is_clicked,
+    ),
+    (
         "surface_border_does_not_shift_children",
         surface_border_does_not_shift_children,
     ),
@@ -375,6 +379,45 @@ fn clickable_surface_produces_clicked() {
     driver.perform(surface, NativeAction::Hover(false));
     driver.pump(SETTLE);
     find_text(&driver, "hovered false");
+}
+
+/// A clickable surface takes the primary button only, and every primary
+/// click is a `Clicked`: GTK counts a rapid second press as press 2 of a
+/// sequence, and that is a click too.
+fn every_primary_click_on_a_surface_is_clicked() {
+    let mut driver = boot(apps::surface());
+    let surface = only(&driver, WidgetKind::Surface);
+    let widget = driver.native_widget(surface).expect("surface");
+    let gesture = widget
+        .observe_controllers()
+        .into_iter()
+        .filter_map(|c| c.ok()?.downcast::<gtk4::GestureClick>().ok())
+        .next()
+        .expect("a GestureClick on the surface");
+    assert_eq!(
+        gesture.button(),
+        gtk4::gdk::BUTTON_PRIMARY,
+        "the primary button, and only it"
+    );
+    driver.clear_events();
+    // A double click as GTK delivers it.
+    let (x, y) = (
+        f64::from(widget.width()) / 2.0,
+        f64::from(widget.height()) / 2.0,
+    );
+    for presses in [1i32, 2] {
+        gesture.emit_by_name::<()>("pressed", &[&presses, &x, &y]);
+        gesture.emit_by_name::<()>("released", &[&presses, &x, &y]);
+    }
+    driver.pump(SETTLE);
+    assert_eq!(
+        driver.events(),
+        vec![
+            Event::Clicked { id: surface },
+            Event::Clicked { id: surface }
+        ]
+    );
+    find_text(&driver, "clicks 2");
 }
 
 fn surface_border_does_not_shift_children() {
