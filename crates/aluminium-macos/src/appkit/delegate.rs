@@ -255,16 +255,14 @@ define_class!(
                 if super::text::defer_edit(id) {
                     return;
                 }
-                let _ = super::text::settle_composition(entry, CompositionEnd::Committed);
-                let text = match &entry.widget {
-                    NativeWidget::TextInput(field) => field.stringValue().to_string(),
-                    NativeWidget::SecureInput(field) => field.stringValue().to_string(),
-                    _ => return,
-                };
-                Event::TextChanged {
-                    id,
-                    text,
+                if !matches!(entry.widget, NativeWidget::TextInput(_) | NativeWidget::SecureInput(_)) {
+                    return;
                 }
+                let settled = super::text::settle_composition(entry, CompositionEnd::Committed);
+                let Some(text) = super::text::native_text(&entry.widget) else {
+                    return;
+                };
+                super::text::edit_event(id, text, settled)
             };
             shared.dispatch(event);
         }
@@ -308,9 +306,12 @@ define_class!(
                         .get_mut(&id)
                         .and_then(|entry| super::text::settle_composition(entry, CompositionEnd::Committed))
                 };
-                if let Some(Settled::Report(text)) = settled {
+                if settled == Some(Settled::Discarded) {
+                    let text = st.widgets.get(&id).and_then(|entry| super::text::native_text(&entry.widget));
                     drop(st);
-                    shared.dispatch(Event::TextChanged { id, text });
+                    if let Some(text) = text {
+                        shared.dispatch(super::text::edit_event(id, text, settled));
+                    }
                     return;
                 }
                 let Some(WidgetEntry {
@@ -377,14 +378,14 @@ define_class!(
                 if super::text::defer_edit(id) {
                     return;
                 }
-                let _ = super::text::settle_composition(entry, CompositionEnd::Committed);
-                let NativeWidget::TextArea { text, .. } = &entry.widget else {
+                if !matches!(entry.widget, NativeWidget::TextArea { .. }) {
+                    return;
+                }
+                let settled = super::text::settle_composition(entry, CompositionEnd::Committed);
+                let Some(text) = super::text::native_text(&entry.widget) else {
                     return;
                 };
-                Event::TextChanged {
-                    id,
-                    text: text.string().to_string(),
-                }
+                super::text::edit_event(id, text, settled)
             };
             shared.dispatch(event);
         }
@@ -412,14 +413,13 @@ define_class!(
                 if super::text::in_input_call(id) {
                     return;
                 }
-                match st
-                    .widgets
-                    .get_mut(&id)
-                    .and_then(|entry| super::text::settle_composition(entry, CompositionEnd::Committed))
-                {
-                    Some(Settled::Report(text)) => Some(Event::TextChanged { id, text }),
-                    Some(Settled::Applied) | None => None,
-                }
+                st.widgets.get_mut(&id).and_then(|entry| {
+                    match super::text::settle_composition(entry, CompositionEnd::Committed) {
+                        settled @ Some(Settled::Discarded) => super::text::native_text(&entry.widget)
+                            .map(|text| super::text::edit_event(id, text, settled)),
+                        Some(Settled::Applied) | None => None,
+                    }
+                })
             };
             if let Some(event) = resync {
                 shared.dispatch(event);

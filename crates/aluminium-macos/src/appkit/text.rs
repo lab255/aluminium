@@ -3,7 +3,7 @@
 use std::cell::RefCell;
 use std::rc::{Rc, Weak};
 
-use aluminium_core::protocol::{Event, Prop, TextAlign, WidgetId};
+use aluminium_core::protocol::{Event, Prop, TextAlign, TextEdit, WidgetId};
 
 use objc2::rc::Retained;
 use objc2::runtime::{AnyObject, ProtocolObject, Sel};
@@ -229,36 +229,45 @@ pub(super) enum CompositionEnd {
 }
 
 /// What settling a held `Text` did (see [`settle_composition`]).
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub(super) enum Settled {
-    /// The user's commit won over the held write, which was dropped. The
-    /// core recorded the held value as the native text, so it must be told
-    /// what the widget holds now; the app sees an ordinary edit.
-    Report(String),
-    /// The held write has been applied; the widget and the core agree.
+    /// The user's commit won over the held write, which was discarded. The
+    /// edit that reports the commit says so (`TextEdit::discarded_text`),
+    /// and the core answers with the text the app wants, if that differs
+    /// from what the handlers made of the commit.
+    Discarded,
+    /// The composition was cancelled, so the held write has been applied;
+    /// the widget shows what the core last sent and nothing is reported.
     Applied,
 }
 
 /// Once no composition is in progress, settle the `Text` held during it,
-/// if any: a commit drops it, a cancel applies it.
+/// if any: a commit discards it, a cancel applies it.
 ///
-/// Follow-up (WS-1B, `TextEdit { discarded_text }`): once that protocol is
-/// in, a cancel reports the discarded marked text with `composing: false`
-/// and the core re-sends the text it wants, instead of the backend applying
-/// the held value here. Only this function and `Shared::composition_ended`
-/// change.
+/// **Commit.** This is the contract's protocol: the backend discards the
+/// held write and reports the committed text with `discarded_text`, and the
+/// core decides what the input shows. A bound input keeps the commit (the
+/// binding writes it into the model, which makes it the wanted text); a
+/// one-way input whose app still wants another value gets that value back
+/// in the core's reply.
+///
+/// **Cancel.** A cancelled composition is not an edit: nothing the user
+/// typed survives, and the input method restores the text from before the
+/// composition. The held write is the text the core believes the input
+/// shows (it sent it), so this backend applies it and reports nothing,
+/// exactly as if the write had arrived a moment after the cancel. Reporting
+/// the restored text instead would make a bound input write the stale
+/// pre-composition text into its model, losing the app's write. The
+/// coordinator's wave 1 rule fixes this behaviour for every backend ("a
+/// cancel applies the held write"); the contract's step 3 (discard on any
+/// end) is the documented exception here.
 pub(super) fn settle_composition(entry: &mut WidgetEntry, how: CompositionEnd) -> Option<Settled> {
     if is_composing(&entry.widget) {
         return None;
     }
     let held = entry.deferred_text.take()?;
     if how == CompositionEnd::Committed {
-        let current = match &entry.widget {
-            NativeWidget::TextInput(field) => field.stringValue().to_string(),
-            NativeWidget::SecureInput(field) => field.stringValue().to_string(),
-            NativeWidget::TextArea { text, .. } => text.string().to_string(),
-            _ => return None,
-        };
-        return Some(Settled::Report(current));
+        return Some(Settled::Discarded);
     }
     let text = NSString::from_str(&held);
     match &entry.widget {
@@ -276,6 +285,29 @@ pub(super) fn settle_composition(entry: &mut WidgetEntry, how: CompositionEnd) -
         _ => {}
     }
     Some(Settled::Applied)
+}
+
+/// The text a text input, secure input or text area holds.
+pub(super) fn native_text(widget: &NativeWidget) -> Option<String> {
+    match widget {
+        NativeWidget::TextInput(field) => Some(field.stringValue().to_string()),
+        NativeWidget::SecureInput(field) => Some(field.stringValue().to_string()),
+        NativeWidget::TextArea { text, .. } => Some(text.string().to_string()),
+        _ => None,
+    }
+}
+
+/// The edit event for text widget `id` holding `text`: a committed
+/// `TextEdited`, with `discarded_text` when settling the composition
+/// discarded a held write.
+///
+/// `composing` is always false. AppKit itself treats marked text as not yet
+/// an edit (`NSTextField` posts no `controlTextDidChange:` for it), and so
+/// does this backend: handlers see a composition once it is committed. The
+/// backend still observes the composition, holds a `Text` that arrives
+/// during it, and reports what it did with it.
+pub(super) fn edit_event(id: WidgetId, text: String, settled: Option<Settled>) -> Event {
+    Event::TextEdited(TextEdit::new(id, text).discarded_text(settled == Some(Settled::Discarded)))
 }
 
 /// What the outermost input-method call on an [`AluTextView`] was.
@@ -537,19 +569,17 @@ impl Shared {
                 return;
             };
             let settled = settle_composition(entry, how);
-            let text = match &entry.widget {
-                NativeWidget::TextInput(field) => Some(field.stringValue().to_string()),
-                NativeWidget::TextArea { text, .. } => Some(text.string().to_string()),
-                _ => None,
-            };
+            let text = native_text(&entry.widget);
             match settled {
                 Some(Settled::Applied) => None,
-                Some(Settled::Report(_)) => text,
-                None => text.filter(|_| edited),
+                Some(Settled::Discarded) => text.map(|text| edit_event(id, text, settled)),
+                None => text
+                    .filter(|_| edited)
+                    .map(|text| edit_event(id, text, None)),
             }
         };
-        if let Some(text) = event {
-            self.dispatch(Event::TextChanged { id, text });
+        if let Some(event) = event {
+            self.dispatch(event);
         }
         if ended {
             self.apply_pending_materials();

@@ -453,8 +453,8 @@ mod tests {
     //! in the main-thread `native` test target.
 
     use super::*;
-    use std::cell::Cell;
     use std::alloc::{GlobalAlloc, Layout, System};
+    use std::cell::Cell;
 
     /// Counts this thread's heap allocations, so a test can assert that a
     /// code path allocates nothing without seeing other tests' threads.

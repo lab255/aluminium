@@ -104,6 +104,14 @@ pub const TESTS: &[(&str, fn())] = &[
         "text::a_transforming_field_transforms_the_committed_text",
         a_transforming_field_transforms_the_committed_text,
     ),
+    (
+        "text::a_one_way_input_shows_the_apps_text_after_a_commit_over_a_held_write",
+        a_one_way_input_shows_the_apps_text_after_a_commit_over_a_held_write,
+    ),
+    (
+        "text::a_bound_text_area_keeps_the_commit_over_a_held_write",
+        a_bound_text_area_keeps_the_commit_over_a_held_write,
+    ),
 ];
 
 fn text_field_cells_are_scrollable() {
@@ -860,4 +868,68 @@ fn a_write_from_a_text_change_observer_waits_for_the_commit_in_a_text_input() {
 
 fn a_write_from_a_text_change_observer_waits_for_the_commit_in_a_text_area() {
     write_inside_a_commit(WidgetKind::TextArea, Inject::TextDidChange);
+}
+
+/// A one-way input: the app sets its text and never reads edits back. The
+/// app's text changes while the user composes, so the backend holds the
+/// write. The user commits; the backend discards the held write and says
+/// so (`TextEdit::discarded_text`), and the core answers with the text the
+/// app still wants, so input and app agree. (Reporting the commit as a
+/// plain edit left the input showing the commit while the app wanted
+/// "from server", with nothing to bring them back together.)
+fn a_one_way_input_shows_the_apps_text_after_a_commit_over_a_held_write() {
+    let mut driver = driver(
+        App::new().window(
+            Window::new("IME", || {
+                let value = signal(String::new());
+                Column::new()
+                    .padding(16.0)
+                    .gap(8.0)
+                    .child(TextInput::new().text(move || value.get()))
+                    .child(
+                        Surface::new()
+                            .on_hover(move |hovered| {
+                                if hovered {
+                                    value.set("from server".into());
+                                }
+                            })
+                            .child(Text::new("Server")),
+                    )
+                    .into()
+            })
+            .size(320.0, 160.0),
+        ),
+    );
+    let input = only(&driver, WidgetKind::TextInput);
+    let surface = only(&driver, WidgetKind::Surface);
+    let editor = compose(&mut driver, input, "ni");
+    driver.perform(surface, NativeAction::Hover(true));
+    driver.pump(SETTLE);
+    assert_eq!(editor.string().to_string(), "ni", "the write was held");
+
+    commit(&mut driver, &editor, "日本");
+    assert_eq!(
+        driver.snapshot(input).and_then(|s| s.text).as_deref(),
+        Some("from server"),
+        "the input shows the text the app wants"
+    );
+}
+
+/// The same commit in a bound text area: the binding takes the commit into
+/// the model, so the discarded write does not come back.
+fn a_bound_text_area_keeps_the_commit_over_a_held_write() {
+    let mut driver = driver(held_write_app(true));
+    make_key(&mut driver, WindowId(1));
+    let area = only(&driver, WidgetKind::TextArea);
+    let surface = only(&driver, WidgetKind::Surface);
+    driver.perform(area, NativeAction::Focus);
+    driver.pump(SETTLE);
+    let editor = editor_of(&driver, area);
+    mark(&mut driver, &editor, "ni");
+    driver.perform(surface, NativeAction::Hover(true));
+    driver.pump(SETTLE);
+    find_text(&driver, "Value: from server");
+    commit(&mut driver, &editor, "日本");
+    assert_eq!(text_of(&driver, area), "日本");
+    find_text(&driver, "Value: 日本");
 }
