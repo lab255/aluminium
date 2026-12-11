@@ -612,6 +612,52 @@ fn a_truncating_label_can_shrink_below_its_text_width() {
 
 /// A controlled input that upper-cases what the user types, plus a log of
 /// what its handler saw.
+/// Events race disposal: a backend may deliver focus, text or key events
+/// for a widget whose `Destroy` it has not processed yet. Each must be
+/// ignored without panicking (Astra: `FocusChanged` and `TextEdited` for a
+/// destroyed id hit `RefCell already mutably borrowed`).
+#[test]
+fn events_for_a_destroyed_widget_are_ignored() {
+    let present = signal(true);
+    let core = UiCore::new(App::new().window(Window::new("t", move || {
+        show(
+            move || present.get(),
+            || TextInput::new().autofocus().into(),
+        )
+    })));
+    let id = created_ids(&core.init())[0];
+    present.set(false);
+    assert!(core
+        .flush()
+        .iter()
+        .any(|m| matches!(m, Mutation::Destroy { id: gone } if *gone == id)));
+    let stale = [
+        Event::FocusChanged { id, focused: false },
+        Event::FocusChanged { id, focused: true },
+        Event::TextEdited(aluminium_core::TextEdit::new(id, "committed")),
+        Event::TextEdited(aluminium_core::TextEdit::new(id, "k").composing(true)),
+        Event::TextChanged {
+            id,
+            text: "late".into(),
+        },
+        Event::KeyDown {
+            id,
+            key: Key::Enter,
+            modifiers: Modifiers::NONE,
+        },
+        Event::Submitted { id },
+        Event::Clicked { id },
+        Event::HoverChanged { id, hovered: true },
+        Event::Toggled { id, value: true },
+        Event::ValueChanged { id, value: 1.0 },
+        Event::SelectionChanged { id, index: 0 },
+    ];
+    for event in stale {
+        let label = format!("{event:?}");
+        assert_eq!(core.handle_event(event), Vec::new(), "{label}");
+    }
+}
+
 fn upper_casing_input() -> (HeadlessUi, WidgetId, Rc<RefCell<Vec<String>>>) {
     let value = signal(String::new());
     let seen = Rc::new(RefCell::new(Vec::new()));

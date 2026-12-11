@@ -118,19 +118,25 @@ impl UiCore {
                 text,
                 composing,
             }) => {
-                {
+                let live = {
                     // Record only for live widgets — events for destroyed
                     // ids must not grow the map.
                     let mut inner = self.inner.borrow_mut();
-                    if !inner.widget_lookup.contains_key(&id) {
-                        return self.finish();
+                    let live = inner.widget_lookup.contains_key(&id);
+                    if live {
+                        inner.native_text.insert(id, text.clone());
+                        if composing {
+                            inner.composition.entry(id).or_default().active = true;
+                        } else if let Some(composition) = inner.composition.get_mut(&id) {
+                            composition.active = false;
+                        }
                     }
-                    inner.native_text.insert(id, text.clone());
-                    if composing {
-                        inner.composition.entry(id).or_default().active = true;
-                    } else if let Some(composition) = inner.composition.get_mut(&id) {
-                        composition.active = false;
-                    }
+                    live
+                };
+                // `finish` borrows the core, so the borrow above must end
+                // before returning through it.
+                if !live {
+                    return self.finish();
                 }
                 let (writeback, handler) = {
                     let inner = self.inner.borrow();
@@ -255,6 +261,7 @@ impl UiCore {
                 let handler = {
                     let mut inner = self.inner.borrow_mut();
                     if !inner.widget_lookup.contains_key(&id) {
+                        drop(inner);
                         return self.finish();
                     }
                     if focused {

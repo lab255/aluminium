@@ -559,6 +559,17 @@ impl HeadlessUi {
         self.apply(batch);
     }
 
+    /// Deliver a raw backend event, unchecked, and return how many mutations
+    /// it caused. Unlike the typed helpers this does not assert that the
+    /// target is live, so it can model a backend that reports an event for a
+    /// widget whose `Destroy` it has not processed yet.
+    pub fn deliver(&mut self, event: Event) -> usize {
+        let batch = self.core.handle_event(event);
+        let count = batch.len();
+        self.apply(batch);
+        count
+    }
+
     /// Complete a pending native file-dialog request in a headless test.
     pub fn complete_file_dialog(&mut self, id: u64, path: Option<PathBuf>) {
         self.file_dialogs
