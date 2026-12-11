@@ -7,6 +7,10 @@
 //! name (the canonical path QuickJS puts in stack frames), and
 //! [`rewrite_stack`] maps `file:line:col` frame locations back through it.
 //! JavaScript modules are executed verbatim and need no map.
+//!
+//! Maps belong to an *owner*, the engine that loaded the module: two apps
+//! loaded on one thread may load different versions of the same path, and
+//! each must keep mapping through its own.
 
 use std::cell::RefCell;
 use std::collections::HashMap;
@@ -68,56 +72,75 @@ impl LineMap {
     }
 }
 
+/// Identifies the engine that owns a set of maps (its QuickJS context
+/// address; engines are pinned for the thread's life, so it is never
+/// reused).
+pub(crate) type Owner = usize;
+
 thread_local! {
-    /// Maps of every transpiled module on this thread, by module name. The
-    /// QuickJS runtime is thread-bound, so its stack frames are too.
-    static MAPS: RefCell<HashMap<String, Rc<LineMap>>> = RefCell::new(HashMap::new());
+    /// Maps of every transpiled module on this thread, by owner and module
+    /// name. The QuickJS runtime is thread-bound, so its stack frames are
+    /// too.
+    static MAPS: RefCell<HashMap<(Owner, String), Rc<LineMap>>> = RefCell::new(HashMap::new());
 }
 
-/// Register the map for a module about to be executed under `name`.
-pub(crate) fn register(name: &str, map: LineMap) {
+/// Register `owner`'s map for a module about to be executed under `name`.
+pub(crate) fn register(owner: Owner, name: &str, map: LineMap) {
     MAPS.with(|maps| {
-        maps.borrow_mut().insert(name.to_string(), Rc::new(map));
+        maps.borrow_mut()
+            .insert((owner, name.to_string()), Rc::new(map));
     });
 }
 
-fn lookup(name: &str) -> Option<Rc<LineMap>> {
-    MAPS.with(|maps| maps.borrow().get(name).cloned())
+fn lookup(owner: Owner, name: &str) -> Option<Rc<LineMap>> {
+    MAPS.with(|maps| maps.borrow().get(&(owner, name.to_string())).cloned())
 }
 
 /// Rewrite the `file:line:col` location of every stack frame whose file has
 /// a registered map. Frames of unmapped files (plain JavaScript, the
 /// built-in `aluminium` module, `native`) pass through unchanged.
-pub(crate) fn rewrite_stack(stack: &str) -> String {
+pub(crate) fn rewrite_stack(owner: Owner, stack: &str) -> String {
     let mut out = String::with_capacity(stack.len());
     for (i, line) in stack.split('\n').enumerate() {
         if i > 0 {
             out.push('\n');
         }
-        out.push_str(&rewrite_frame(line));
+        out.push_str(&rewrite_frame(owner, line));
     }
     out
 }
 
 /// QuickJS frames look like `    at name (file:line:col)` or
-/// `    at file:line:col`.
-fn rewrite_frame(line: &str) -> String {
+/// `    at file:line:col`. A path may itself contain parentheses
+/// (`folder (copy)/app.ts`), so no single `(` can be trusted as the
+/// delimiter: each candidate start — after `at `, then after every `(`
+/// from left to right — is tried, and the first whose location names a
+/// file with a registered map wins.
+fn rewrite_frame(owner: Owner, line: &str) -> String {
     let trimmed = line.trim_start();
     if !trimmed.starts_with("at ") {
         return line.to_string();
     }
-    let (start, end) = match (line.rfind('('), line.ends_with(')')) {
-        (Some(open), true) => (open + 1, line.len() - 1),
-        _ => (line.len() - trimmed.len() + 3, line.len()),
-    };
-    match map_location(&line[start..end]) {
-        Some(mapped) => format!("{}{}{}", &line[..start], mapped, &line[end..]),
-        None => line.to_string(),
+    let after_at = line.len() - trimmed.len() + 3;
+    let parenthesized = line.ends_with(')');
+    let candidates = std::iter::once((after_at, line.len())).chain(
+        line.match_indices('(')
+            .filter(|_| parenthesized)
+            .map(|(open, _)| (open + 1, line.len() - 1)),
+    );
+    for (start, end) in candidates {
+        if start > end {
+            continue;
+        }
+        if let Some(mapped) = map_location(owner, &line[start..end]) {
+            return format!("{}{}{}", &line[..start], mapped, &line[end..]);
+        }
     }
+    line.to_string()
 }
 
 /// Map `file:line:col` (or `file:line`) through the file's registered map.
-fn map_location(location: &str) -> Option<String> {
+fn map_location(owner: Owner, location: &str) -> Option<String> {
     let mut parts = location.rsplitn(3, ':');
     let last: u32 = parts.next()?.parse().ok()?;
     let middle = parts.next()?;
@@ -129,7 +152,7 @@ fn map_location(location: &str) -> Option<String> {
             (file, last, None)
         }
     };
-    let map = lookup(file)?;
+    let map = lookup(owner, file)?;
     let (src_line, src_col) = map.original(line, col.unwrap_or(1))?;
     Some(match col {
         Some(_) => format!("{file}:{src_line}:{src_col}"),
@@ -140,6 +163,8 @@ fn map_location(location: &str) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    const TEST_OWNER: Owner = 0;
 
     fn map() -> LineMap {
         // Generated line 0 ← source line 7; generated line 2 has two
@@ -169,14 +194,14 @@ mod tests {
 
     #[test]
     fn rewrites_only_registered_frames() {
-        register("/tmp/sourcemap-test/app.ts", map());
+        register(TEST_OWNER, "/tmp/sourcemap-test/app.ts", map());
         let stack = "    at boom (/tmp/sourcemap-test/app.ts:3:2)\n    \
                      at <anonymous> (/tmp/sourcemap-test/app.ts:1:1)\n    \
                      at /tmp/sourcemap-test/app.ts:3:11\n    \
                      at helper (/tmp/sourcemap-test/lib.js:3:2)\n    \
                      at map (native)";
         assert_eq!(
-            rewrite_stack(stack),
+            rewrite_stack(TEST_OWNER, stack),
             "    at boom (/tmp/sourcemap-test/app.ts:10:3)\n    \
              at <anonymous> (/tmp/sourcemap-test/app.ts:8:1)\n    \
              at /tmp/sourcemap-test/app.ts:11:5\n    \
@@ -186,14 +211,54 @@ mod tests {
     }
 
     #[test]
-    fn handles_windows_paths_and_line_only_locations() {
-        register(r"C:\proj\app.ts", map());
+    fn rewrites_frames_whose_path_contains_parentheses() {
+        register(TEST_OWNER, "/tmp/folder (copy)/app.ts", map());
         assert_eq!(
-            rewrite_stack(r"    at f (C:\proj\app.ts:3:11)"),
+            rewrite_stack(TEST_OWNER, "    at f (/tmp/folder (copy)/app.ts:3:2)"),
+            "    at f (/tmp/folder (copy)/app.ts:10:3)"
+        );
+        register(TEST_OWNER, "/tmp/a(b/app.ts", map());
+        assert_eq!(
+            rewrite_stack(TEST_OWNER, "    at <anonymous> (/tmp/a(b/app.ts:3:11)"),
+            "    at <anonymous> (/tmp/a(b/app.ts:11:5)",
+            "an unbalanced parenthesis in the path"
+        );
+        assert_eq!(
+            rewrite_stack(TEST_OWNER, "    at /tmp/folder (copy)/app.ts:1:1"),
+            "    at /tmp/folder (copy)/app.ts:8:1",
+            "an anonymous frame without parentheses"
+        );
+    }
+
+    #[test]
+    fn maps_are_kept_per_owner() {
+        register(1, "/tmp/sourcemap-owner/app.ts", map());
+        register(
+            2,
+            "/tmp/sourcemap-owner/app.ts",
+            LineMap::from_tokens([(0, 0, 40, 0)]),
+        );
+        let frame = "    at f (/tmp/sourcemap-owner/app.ts:1:1)";
+        assert_eq!(
+            rewrite_stack(1, frame),
+            "    at f (/tmp/sourcemap-owner/app.ts:8:1)"
+        );
+        assert_eq!(
+            rewrite_stack(2, frame),
+            "    at f (/tmp/sourcemap-owner/app.ts:41:1)"
+        );
+        assert_eq!(rewrite_stack(3, frame), frame, "an owner with no map");
+    }
+
+    #[test]
+    fn handles_windows_paths_and_line_only_locations() {
+        register(TEST_OWNER, r"C:\proj\app.ts", map());
+        assert_eq!(
+            rewrite_stack(TEST_OWNER, r"    at f (C:\proj\app.ts:3:11)"),
             r"    at f (C:\proj\app.ts:11:5)"
         );
         assert_eq!(
-            rewrite_stack(r"    at f (C:\proj\app.ts:3)"),
+            rewrite_stack(TEST_OWNER, r"    at f (C:\proj\app.ts:3)"),
             r"    at f (C:\proj\app.ts:10)"
         );
     }

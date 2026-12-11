@@ -1374,3 +1374,77 @@ throw new Error('module body failed'); // MODULE-THROW
         "expected {expected} in:\n{message}"
     );
 }
+
+#[test]
+fn frames_map_when_the_path_contains_parentheses() {
+    let dir = scratch("parens").join("folder (copy)");
+    fs::create_dir_all(&dir).expect("create dir");
+    let source = r#"
+import { Column, Button, run } from 'aluminium';
+
+interface Unused {
+  a: number;
+}
+
+run({ title: 'Parens' }, () =>
+  Column(Button('boom').onClick(() => { throw new Error('in parens'); })), // THROW-HERE
+);
+"#;
+    fs::write(dir.join("app.ts"), source).expect("write");
+    let script = aluminium_js::load_app(&dir.join("app.ts")).expect("load_app");
+    let mut ui = HeadlessUi::new(script.app);
+    ui.click("boom");
+    let message = &script.errors.messages()[0];
+    let path = dir.join("app.ts").canonicalize().expect("canonical");
+    let expected = format!("{}:{}:", path.display(), line_of(source, "THROW-HERE"));
+    assert!(
+        message.contains(&expected),
+        "expected {expected} in:\n{message}"
+    );
+}
+
+#[test]
+fn two_apps_loaded_from_one_path_keep_their_own_source_maps() {
+    let dir = scratch("samepath");
+    let path = dir.join("app.ts");
+    let first = r#"
+import { Column, Button, run } from 'aluminium';
+run({ title: 'First' }, () =>
+  Column(Button('boom').onClick(() => { throw new Error('first'); })), // FIRST-THROW
+);
+"#;
+    fs::write(&path, first).expect("write first");
+    let first_app = aluminium_js::load_app(&path).expect("load first");
+
+    // The same path, rewritten so the throw sits on a very different line.
+    let second = format!(
+        "{}\nimport {{ Column, Button, run }} from 'aluminium';\ntype T = number;\n\
+         run({{ title: 'Second' }}, () =>\n  Column(Button('boom').onClick(() => {{ throw new Error('second'); }})),\n);\n",
+        "interface Padding { a: number }\n".repeat(30)
+    );
+    fs::write(&path, &second).expect("write second");
+    let second_app = aluminium_js::load_app(&path).expect("load second");
+
+    let canonical = path.canonicalize().expect("canonical");
+    let mut ui = HeadlessUi::new(first_app.app);
+    ui.click("boom");
+    let message = &first_app.errors.messages()[0];
+    let expected = format!("{}:{}:", canonical.display(), line_of(first, "FIRST-THROW"));
+    assert!(
+        message.contains(&expected),
+        "the first app must use its own map ({expected}):\n{message}"
+    );
+
+    let mut ui = HeadlessUi::new(second_app.app);
+    ui.click("boom");
+    let message = &second_app.errors.messages()[0];
+    let expected = format!(
+        "{}:{}:",
+        canonical.display(),
+        line_of(&second, "throw new Error('second')")
+    );
+    assert!(
+        message.contains(&expected),
+        "expected {expected} in:\n{message}"
+    );
+}

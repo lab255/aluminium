@@ -400,7 +400,7 @@ impl Engine {
         let name = canonical.to_string_lossy().into_owned();
         let code = if is_typescript(&canonical) {
             let (code, map) = transpile_mapped(&source, &canonical)?;
-            sourcemap::register(&name, map);
+            sourcemap::register(self.raw_ctx.as_ptr() as usize, &name, map);
             code
         } else {
             source
@@ -673,7 +673,11 @@ fn thrown_text(value: &Value<'_>) -> String {
             .unwrap_or_else(|| "unknown error".to_string());
         match exception.stack() {
             Some(stack) if !stack.trim().is_empty() => {
-                format!("{message}\n{}", sourcemap::rewrite_stack(stack.trim_end()))
+                let owner = value.ctx().as_raw().as_ptr() as usize;
+                format!(
+                    "{message}\n{}",
+                    sourcemap::rewrite_stack(owner, stack.trim_end())
+                )
             }
             _ => message,
         }
@@ -856,7 +860,9 @@ fn install_host_functions<'js>(ctx: &Ctx<'js>, weak: Weak<Engine>) -> rquickjs::
 
     globals.set(
         "__alu_map_stack",
-        Func::from(|stack: String| sourcemap::rewrite_stack(&stack)),
+        Func::from(|ctx: Ctx<'js>, stack: String| {
+            sourcemap::rewrite_stack(ctx.as_raw().as_ptr() as usize, &stack)
+        }),
     )?;
 
     let w = weak.clone();
@@ -996,7 +1002,7 @@ impl Loader for AluLoader {
         let code = if is_typescript(path) {
             let (code, map) = transpile_mapped(&source, path)
                 .map_err(|e| JsError::new_loading_message(name, e.to_string()))?;
-            sourcemap::register(name, map);
+            sourcemap::register(ctx.as_raw().as_ptr() as usize, name, map);
             code
         } else {
             source
