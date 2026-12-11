@@ -1127,16 +1127,18 @@ fn apply_prop(shared: &Rc<Shared>, id: WidgetId, entry: &mut WidgetEntry, prop: 
         Prop::Fit(fit) => {
             if let Native::Picture(picture) = &entry.native {
                 // `Cover` overshoots the frame by design; the
-                // `Overflow::Hidden` set at creation clips it.
-                picture.set_content_fit(match fit {
+                // `Overflow::Hidden` set at creation clips it. An unknown
+                // fit keeps the current one.
+                let content_fit = match fit {
                     ImageFit::Contain => gtk4::ContentFit::Contain,
                     ImageFit::Cover => gtk4::ContentFit::Cover,
                     ImageFit::Stretch => gtk4::ContentFit::Fill,
                     other => {
                         aluminium_core::unhandled!("gtk", "ImageFit", &other);
-                        gtk4::ContentFit::Contain
+                        return;
                     }
-                });
+                };
+                picture.set_content_fit(content_fit);
             }
         }
         Prop::Indeterminate(on) => {

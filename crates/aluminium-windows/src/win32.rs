@@ -1572,7 +1572,12 @@ fn apply_prop(shared: &Rc<Shared>, id: WidgetId, prop: Prop) {
             // TODO: apply when Win32 gains a symbolic-image source.
         }
         Prop::Fit(fit) => {
-            if kind == K::Image {
+            // An unknown fit is never stored, so the current one stays.
+            let known = matches!(fit, ImageFit::Contain | ImageFit::Cover | ImageFit::Stretch);
+            if !known {
+                aluminium_core::unhandled!("win32", "ImageFit", &fit);
+            }
+            if known && kind == K::Image {
                 let changed = match shared
                     .state
                     .borrow_mut()
@@ -2456,11 +2461,9 @@ fn render_image_pixels(
                     };
                     (sw, sh, Some(clip), 0, 0)
                 }
-                // Contain, which is also the fallback for unknown fits.
-                other => {
-                    if other != ImageFit::Contain {
-                        aluminium_core::unhandled!("win32", "ImageFit", &other);
-                    }
+                // Contain. `Prop::Fit` never stores an unknown fit, so this
+                // arm only sees Contain in practice.
+                _ => {
                     let scale = (w_px as f64 / iw).min(h_px as f64 / ih);
                     let sw = ((iw * scale).round() as i32).clamp(1, w_px);
                     let sh = ((ih * scale).round() as i32).clamp(1, h_px);

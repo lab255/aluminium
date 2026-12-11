@@ -856,9 +856,10 @@ impl Shared {
                     // The layer default is `resize` (stretch); the contract
                     // default is Contain, applied here in case no `Fit`
                     // prop ever arrives.
-                    let gravity = gravity_for(ImageFit::Contain);
-                    // SAFETY: `contentsGravity` is a copied NSString property.
-                    let _: () = unsafe { msg_send![&*layer, setContentsGravity: gravity] };
+                    if let Some(gravity) = gravity_for(ImageFit::Contain) {
+                        // SAFETY: `contentsGravity` is a copied NSString property.
+                        let _: () = unsafe { msg_send![&*layer, setContentsGravity: gravity] };
+                    }
                 }
                 NativeWidget::Image {
                     view,
@@ -1273,15 +1274,16 @@ fn update_symbol_image(view: &NSView, name: Option<&str>, tint: Option<Rgba>) {
 }
 
 /// The `kCAGravity*` constant for a fit mode, spelled by its documented
-/// string value so no QuartzCore linkage is needed.
-fn gravity_for(fit: ImageFit) -> &'static NSString {
+/// string value so no QuartzCore linkage is needed. `None` for a fit this
+/// backend does not know; the caller then leaves the current gravity alone.
+fn gravity_for(fit: ImageFit) -> Option<&'static NSString> {
     match fit {
-        ImageFit::Contain => ns_string!("resizeAspect"),
-        ImageFit::Cover => ns_string!("resizeAspectFill"),
-        ImageFit::Stretch => ns_string!("resize"),
+        ImageFit::Contain => Some(ns_string!("resizeAspect")),
+        ImageFit::Cover => Some(ns_string!("resizeAspectFill")),
+        ImageFit::Stretch => Some(ns_string!("resize")),
         other => {
             aluminium_core::unhandled!("appkit", "ImageFit", &other);
-            ns_string!("resizeAspect")
+            None
         }
     }
 }
@@ -1642,8 +1644,8 @@ fn apply_prop(entry: &mut WidgetEntry, prop: Prop) {
         }
         Prop::Fit(fit) => {
             if let NativeWidget::Image { view, .. } = &entry.widget {
-                if let Some(layer) = backing_layer(view) {
-                    let gravity = gravity_for(fit);
+                // An unknown fit keeps the current gravity.
+                if let (Some(layer), Some(gravity)) = (backing_layer(view), gravity_for(fit)) {
                     // SAFETY: `contentsGravity` is a copied NSString property.
                     let _: () = unsafe { msg_send![&*layer, setContentsGravity: gravity] };
                 }
@@ -1814,6 +1816,11 @@ fn apply_prop(entry: &mut WidgetEntry, prop: Prop) {
             }
         }
         Prop::Material(value) => {
+            // An unknown material keeps the current visual rather than
+            // replacing it with a guess.
+            if value.is_some_and(|m| ns_material(m).is_none()) {
+                return;
+            }
             if let NativeWidget::Surface { material, .. } = &mut entry.widget {
                 *material = value;
                 update_surface_visual(&mut entry.widget);
@@ -1922,6 +1929,22 @@ fn update_surface_background(widget: &mut NativeWidget) {
     }
 }
 
+/// The visual-effect material for a protocol material (Glass falls back to
+/// Popover where `NSGlassEffectView` is unavailable). `None` for a material
+/// this backend does not know.
+fn ns_material(material: aluminium_core::Material) -> Option<NSVisualEffectMaterial> {
+    match material {
+        aluminium_core::Material::Sidebar => Some(NSVisualEffectMaterial::Sidebar),
+        aluminium_core::Material::Glass | aluminium_core::Material::Popover => {
+            Some(NSVisualEffectMaterial::Popover)
+        }
+        other => {
+            aluminium_core::unhandled!("appkit", "Material", &other);
+            None
+        }
+    }
+}
+
 fn make_material_view(
     mtm: MainThreadMarker,
     material: aluminium_core::Material,
@@ -1937,16 +1960,10 @@ fn make_material_view(
         }
     }
     let effect = NSVisualEffectView::new(mtm);
-    effect.setMaterial(match material {
-        aluminium_core::Material::Sidebar => NSVisualEffectMaterial::Sidebar,
-        aluminium_core::Material::Glass | aluminium_core::Material::Popover => {
-            NSVisualEffectMaterial::Popover
-        }
-        other => {
-            aluminium_core::unhandled!("appkit", "Material", &other);
-            NSVisualEffectMaterial::Popover
-        }
-    });
+    // apply_prop never stores an unknown material, so this is always Some.
+    if let Some(ns) = ns_material(material) {
+        effect.setMaterial(ns);
+    }
     effect.setBlendingMode(if material == aluminium_core::Material::Sidebar {
         NSVisualEffectBlendingMode::BehindWindow
     } else {
@@ -1989,8 +2006,9 @@ fn apply_window_appearance(window: &NSWindow, appearance: aluminium_core::Window
         WindowAppearance::Light => Some(ns_string!("NSAppearanceNameAqua")),
         WindowAppearance::Dark => Some(ns_string!("NSAppearanceNameDarkAqua")),
         other => {
+            // Keep whatever override the window already has.
             aluminium_core::unhandled!("appkit", "WindowAppearance", &other);
-            None
+            return;
         }
     };
     let value = name.and_then(NSAppearance::appearanceNamed);
