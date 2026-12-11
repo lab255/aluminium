@@ -18,6 +18,17 @@
 //!   `Builder::dynamic(f)` (`Text::dynamic`, `Select::dynamic`).
 //!
 //! Older names that do not follow it are deprecated.
+//!
+//! # Override order
+//!
+//! When several setters set the same property, **the last call wins**,
+//! whether each is static or reactive: `.enabled(permitted).enabled(false)`
+//! is disabled even when `permitted` changes, and
+//! `.enabled(false).enabled(permitted)` follows the signal. An overridden
+//! reactive setter is dropped before mount and never runs. Builders apply
+//! the rule through `Element::push_static_prop`, `push_dyn_prop`,
+//! `push_dynamic` and `push_reactive`, so a new setter written with them
+//! follows it automatically.
 
 use crate::reactive::{Memo, Signal};
 use std::rc::Rc;

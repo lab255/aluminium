@@ -1099,6 +1099,85 @@ fn enabled_takes_a_static_value_a_closure_or_a_signal() {
     assert_eq!(set_props(&batch, signal_button), vec![Prop::Enabled(false)]);
 }
 
+/// The builder override rule: the last call for a prop wins, whether each
+/// call is static or reactive (Astra: `.enabled(permitted).enabled(false)`
+/// mounted enabled).
+#[test]
+fn the_last_builder_call_wins_whether_static_or_reactive() {
+    let permitted = signal(true);
+    let other = signal(false);
+    let mut ui = app(move || {
+        Column::new()
+            // reactive, then static
+            .child(Button::new("rs").enabled(permitted).enabled(false))
+            // static, then reactive
+            .child(Button::new("sr").enabled(false).enabled(permitted))
+            // reactive, then reactive
+            .child(Button::new("rr").enabled(other).enabled(permitted))
+            // static, then static
+            .child(Button::new("ss").enabled(false).enabled(true))
+            .into()
+    });
+    let enabled = |ui: &HeadlessUi, label| ui.widget(ui.find_by_text(label).unwrap()).enabled;
+    assert!(!enabled(&ui, "rs"));
+    assert!(enabled(&ui, "sr"));
+    assert!(enabled(&ui, "rr"));
+    assert!(enabled(&ui, "ss"));
+    // The overridden bindings stay overridden when their signals change.
+    permitted.set(false);
+    other.set(true);
+    ui.flush();
+    assert!(!enabled(&ui, "rs"));
+    assert!(!enabled(&ui, "sr"));
+    assert!(!enabled(&ui, "rr"));
+    permitted.set(true);
+    ui.flush();
+    assert!(!enabled(&ui, "rs"), "the static override is final");
+}
+
+/// An overridden reactive prop is dropped before mount: its closure never
+/// runs, so it cannot track signals or flash its value.
+#[test]
+fn an_overridden_reactive_prop_never_runs() {
+    let runs = Rc::new(std::cell::Cell::new(0));
+    let ui = app({
+        let runs = runs.clone();
+        move || {
+            let runs = runs.clone();
+            Text::dynamic(move || {
+                runs.set(runs.get() + 1);
+                "first".to_string()
+            })
+            .dynamic_font_size(|| 20.0)
+            .font_size(12.0)
+            .a11y_label("old")
+            .a11y_label(|| "new".to_string())
+            .into()
+        }
+    });
+    let label = ui.only(WidgetKind::Label);
+    assert_eq!(runs.get(), 1, "the text closure is not overridden");
+    assert_eq!(ui.widget(label).font_size, Some(12.0));
+    assert_eq!(ui.widget(label).a11y_label.as_deref(), Some("new"));
+
+    let runs = Rc::new(std::cell::Cell::new(0));
+    let ui = app({
+        let runs = runs.clone();
+        move || {
+            let runs = runs.clone();
+            TextInput::new()
+                .text(move || {
+                    runs.set(runs.get() + 1);
+                    "overridden".to_string()
+                })
+                .text(|| "shown".to_string())
+                .into()
+        }
+    });
+    assert_eq!(runs.get(), 0);
+    assert_eq!(ui.widget(ui.only(WidgetKind::TextInput)).text, "shown");
+}
+
 #[test]
 fn children_accepts_anything_that_converts_into_a_view() {
     let ui = app(|| {

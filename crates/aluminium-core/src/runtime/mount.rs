@@ -301,7 +301,7 @@ fn mount_element(rc: &Rc<RefCell<CoreInner>>, el: Element, parent: LKey, at: Opt
         for dyn_prop in dyn_props {
             let rc = rc.clone();
             effect(move || {
-                let prop = dyn_prop();
+                let prop = dyn_prop.eval();
                 set_prop(&rc, id, prop);
             });
         }

@@ -5,9 +5,9 @@
 //! widget's module, so the widget modules stay focused on their own props.
 
 use super::{
-    Button, Checkbox, Column, Divider, Element, ElementBuilder, Image, IntoReactive, NumberInput,
-    ProgressBar, RadioGroup, Reactive, Row, Scroll, SecureInput, Select, Slider, Spacer, Surface,
-    Switch, Text, TextArea, TextInput,
+    Button, Checkbox, Column, Divider, ElementBuilder, Image, IntoReactive, NumberInput,
+    ProgressBar, RadioGroup, Row, Scroll, SecureInput, Select, Slider, Spacer, Surface, Switch,
+    Text, TextArea, TextInput,
 };
 use crate::protocol::{
     AccessibilityRole, ButtonRole, ButtonStyle, ControlSize, Key, Modifiers, Prop, Shortcut,
@@ -15,14 +15,6 @@ use crate::protocol::{
 };
 use crate::runtime::FocusHandle;
 use std::rc::Rc;
-
-/// Push a static prop, or a reactive one re-evaluated by the runtime.
-fn push_prop<T: 'static>(el: &mut Element, value: Reactive<T>, prop: fn(T) -> Prop) {
-    match value {
-        Reactive::Static(value) => el.props.push(prop(value)),
-        Reactive::Dynamic(f) => el.dyn_props.push(Rc::new(move || prop(f()))),
-    }
-}
 
 /// `.hidden(..)` for every element builder, virtual containers included.
 macro_rules! visibility_methods {
@@ -69,19 +61,19 @@ macro_rules! accessibility_methods {
             /// The accessible name read by assistive technology, replacing
             /// the visible text. Takes a string or a closure.
             pub fn a11y_label(mut self, label: impl IntoReactive<String>) -> Self {
-                push_prop(self.el_mut(), label.into_reactive(), Prop::AccessibilityLabel);
+                self.el_mut().push_reactive(label, Prop::AccessibilityLabel);
                 self
             }
             /// A longer description of what the widget does, read after its
             /// name (a VoiceOver hint).
             pub fn a11y_help(mut self, help: impl IntoReactive<String>) -> Self {
-                push_prop(self.el_mut(), help.into_reactive(), Prop::AccessibilityHelp);
+                self.el_mut().push_reactive(help, Prop::AccessibilityHelp);
                 self
             }
             /// Remove the widget (and its content) from the accessibility
             /// tree while keeping it visible. For decoration only.
             pub fn a11y_hidden(mut self, hidden: impl IntoReactive<bool>) -> Self {
-                push_prop(self.el_mut(), hidden.into_reactive(), Prop::AccessibilityHidden);
+                self.el_mut().push_reactive(hidden, Prop::AccessibilityHidden);
                 self
             }
             /// A stable identifier for UI tests. Never read aloud.
@@ -93,7 +85,7 @@ macro_rules! accessibility_methods {
             }
             /// Help text shown when the pointer rests on the widget.
             pub fn tooltip(mut self, text: impl IntoReactive<String>) -> Self {
-                push_prop(self.el_mut(), text.into_reactive(), Prop::Tooltip);
+                self.el_mut().push_reactive(text, Prop::Tooltip);
                 self
             }
         }
@@ -165,7 +157,7 @@ macro_rules! control_size_methods {
             /// The control's size class: small, regular (the default) or
             /// large.
             pub fn control_size(mut self, size: ControlSize) -> Self {
-                self.el_mut().props.push(Prop::ControlSize(size));
+                self.el_mut().push_static_prop(Prop::ControlSize(size));
                 self
             }
         }
@@ -188,18 +180,19 @@ impl Button {
     /// The button's role in its window's keyboard model: Return activates
     /// the `Default` button and Escape the `Cancel` button.
     pub fn role(mut self, role: ButtonRole) -> Self {
-        self.el_mut().props.push(Prop::ButtonRole(role));
+        self.el_mut().push_static_prop(Prop::ButtonRole(role));
         self
     }
     /// The button's visual style.
     pub fn button_style(mut self, style: ButtonStyle) -> Self {
-        self.el_mut().props.push(Prop::ButtonStyle(style));
+        self.el_mut().push_static_prop(Prop::ButtonStyle(style));
         self
     }
     /// A keyboard shortcut that clicks the button while its window is
     /// active, for example `Shortcut::primary('s')`.
     pub fn shortcut(mut self, shortcut: Shortcut) -> Self {
-        self.el_mut().props.push(Prop::KeyEquivalent(shortcut));
+        self.el_mut()
+            .push_static_prop(Prop::KeyEquivalent(shortcut));
         self
     }
 }
@@ -208,18 +201,18 @@ impl Text {
     /// Show at most `lines` lines (`0` means no limit); the core measures
     /// no more than that. Combine with [`Text::wrap`].
     pub fn line_limit(mut self, lines: u32) -> Self {
-        self.el_mut().props.push(Prop::LineLimit(lines));
+        self.el_mut().push_static_prop(Prop::LineLimit(lines));
         self
     }
     /// Cut text that does not fit with an ellipsis. A truncating label can
     /// shrink below its text width in a row.
     pub fn truncation(mut self, truncation: Truncation) -> Self {
-        self.el_mut().props.push(Prop::Truncation(truncation));
+        self.el_mut().push_static_prop(Prop::Truncation(truncation));
         self
     }
     /// Let the user select and copy the text.
     pub fn selectable(mut self, selectable: bool) -> Self {
-        self.el_mut().props.push(Prop::Selectable(selectable));
+        self.el_mut().push_static_prop(Prop::Selectable(selectable));
         self
     }
 }
@@ -229,12 +222,13 @@ impl Surface {
     /// exposed as the control it is. A surface with a click handler and no
     /// role is exposed as a button.
     pub fn a11y_role(mut self, role: AccessibilityRole) -> Self {
-        self.el_mut().props.push(Prop::AccessibilityRole(role));
+        self.el_mut()
+            .push_static_prop(Prop::AccessibilityRole(role));
         self
     }
     /// Let the surface take keyboard focus (Tab stops at it).
     pub fn focusable(mut self, focusable: bool) -> Self {
-        self.el_mut().props.push(Prop::Focusable(focusable));
+        self.el_mut().push_static_prop(Prop::Focusable(focusable));
         self
     }
     /// Called for each key pressed while the surface has focus. Makes the
@@ -242,7 +236,7 @@ impl Surface {
     pub fn on_key_down(mut self, f: impl Fn(Key, Modifiers) + 'static) -> Self {
         let el = self.el_mut();
         el.handlers.on_key_down = Some(Rc::new(f));
-        el.props.push(Prop::Focusable(true));
+        el.push_static_prop(Prop::Focusable(true));
         self
     }
 }
@@ -251,7 +245,8 @@ impl Image {
     /// The accessibility role of this image (for example
     /// [`AccessibilityRole::Button`] for an image that acts as one).
     pub fn a11y_role(mut self, role: AccessibilityRole) -> Self {
-        self.el_mut().props.push(Prop::AccessibilityRole(role));
+        self.el_mut()
+            .push_static_prop(Prop::AccessibilityRole(role));
         self
     }
 }

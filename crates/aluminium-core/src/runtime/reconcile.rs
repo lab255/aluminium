@@ -137,7 +137,7 @@ fn patch_element(
             let dyn_prop = dyn_prop.clone();
             let mut report = Some(seen.clone());
             effect(move || {
-                let prop = dyn_prop();
+                let prop = dyn_prop.eval();
                 if let Some(seen) = report.take() {
                     seen.borrow_mut().push(std::mem::discriminant(&prop));
                 }

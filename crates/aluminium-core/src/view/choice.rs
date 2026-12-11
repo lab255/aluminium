@@ -1,6 +1,6 @@
 //! Toggles and pickers: checkboxes, switches, selects and radio groups.
 
-use super::{Element, ElementBuilder, ElementKind, IntoReactive, Reactive, View, ViewNode};
+use super::{Element, ElementBuilder, ElementKind, IntoReactive, View, ViewNode};
 use crate::protocol::Prop;
 use crate::reactive::Signal;
 use crate::style::{Align, Dim, Edges, Style};
@@ -14,22 +14,20 @@ pub struct Checkbox {
 impl Checkbox {
     pub fn new(label: impl Into<String>) -> Self {
         let mut el = Element::new(ElementKind::Checkbox);
-        el.props.push(Prop::Text(label.into()));
+        el.push_static_prop(Prop::Text(label.into()));
         Self { el }
     }
 
     /// Two-way bind to a bool signal. Composes with `on_toggle` in either
     /// call order — the write-back runs first, then the user handler.
     pub fn bind(mut self, s: Signal<bool>) -> Self {
-        self.el
-            .dyn_props
-            .push(Rc::new(move || Prop::Checked(s.get())));
+        self.el.push_dynamic(Prop::Checked, move || s.get());
         self.el.handlers.toggle_writeback = Some(Rc::new(move |v: bool| s.set(v)));
         self
     }
 
     pub fn checked(mut self, f: impl Fn() -> bool + 'static) -> Self {
-        self.el.dyn_props.push(Rc::new(move || Prop::Checked(f())));
+        self.el.push_dynamic(Prop::Checked, f);
         self
     }
     pub fn on_toggle(mut self, f: impl Fn(bool) + 'static) -> Self {
@@ -39,15 +37,12 @@ impl Checkbox {
     /// Enable or disable: takes a `bool`, a closure re-run reactively, or a
     /// signal.
     pub fn enabled(mut self, enabled: impl IntoReactive<bool>) -> Self {
-        match enabled.into_reactive() {
-            Reactive::Static(value) => self.el.props.push(Prop::Enabled(value)),
-            Reactive::Dynamic(f) => self.el.dyn_props.push(Rc::new(move || Prop::Enabled(f()))),
-        }
+        self.el.push_reactive(enabled, Prop::Enabled);
         self
     }
     pub fn font_size(mut self, size: f32) -> Self {
         self.el.style.font_size = Some(size);
-        self.el.props.push(Prop::FontSize(size));
+        self.el.push_static_prop(Prop::FontSize(size));
         self
     }
 }
@@ -74,7 +69,7 @@ impl Select {
     /// clamps.
     pub fn dynamic(f: impl Fn() -> Vec<String> + 'static) -> Self {
         let mut el = Element::new(ElementKind::Select);
-        el.dyn_props.push(Rc::new(move || Prop::Items(f())));
+        el.push_dynamic(Prop::Items, f);
         Self { el }
     }
 
@@ -82,16 +77,14 @@ impl Select {
     /// `on_select` in either call order — the write-back runs first, then
     /// the user handler.
     pub fn bind(mut self, s: Signal<usize>) -> Self {
-        self.el
-            .dyn_props
-            .push(Rc::new(move || Prop::Selected(s.get())));
+        self.el.push_dynamic(Prop::Selected, move || s.get());
         self.el.handlers.select_writeback = Some(Rc::new(move |i: usize| s.set(i)));
         self
     }
 
     /// Reactive selected index (one-way; pair with `on_select`).
     pub fn selected(mut self, f: impl Fn() -> usize + 'static) -> Self {
-        self.el.dyn_props.push(Rc::new(move || Prop::Selected(f())));
+        self.el.push_dynamic(Prop::Selected, f);
         self
     }
     /// Called when the user picks an option, with its index.
@@ -102,10 +95,7 @@ impl Select {
     /// Enable or disable: takes a `bool`, a closure re-run reactively, or a
     /// signal.
     pub fn enabled(mut self, enabled: impl IntoReactive<bool>) -> Self {
-        match enabled.into_reactive() {
-            Reactive::Static(value) => self.el.props.push(Prop::Enabled(value)),
-            Reactive::Dynamic(f) => self.el.dyn_props.push(Rc::new(move || Prop::Enabled(f()))),
-        }
+        self.el.push_reactive(enabled, Prop::Enabled);
         self
     }
 }
@@ -129,16 +119,14 @@ impl Switch {
     /// Two-way bind to a bool signal. Composes with `on_toggle` in either
     /// call order — the write-back runs first, then the user handler.
     pub fn bind(mut self, s: Signal<bool>) -> Self {
-        self.el
-            .dyn_props
-            .push(Rc::new(move || Prop::Checked(s.get())));
+        self.el.push_dynamic(Prop::Checked, move || s.get());
         self.el.handlers.toggle_writeback = Some(Rc::new(move |v: bool| s.set(v)));
         self
     }
 
     /// Reactive checked state (one-way; pair with `on_toggle`).
     pub fn checked(mut self, f: impl Fn() -> bool + 'static) -> Self {
-        self.el.dyn_props.push(Rc::new(move || Prop::Checked(f())));
+        self.el.push_dynamic(Prop::Checked, f);
         self
     }
     /// Called when the user flips the switch, with the new state.
@@ -149,10 +137,7 @@ impl Switch {
     /// Enable or disable: takes a `bool`, a closure re-run reactively, or a
     /// signal.
     pub fn enabled(mut self, enabled: impl IntoReactive<bool>) -> Self {
-        match enabled.into_reactive() {
-            Reactive::Static(value) => self.el.props.push(Prop::Enabled(value)),
-            Reactive::Dynamic(f) => self.el.dyn_props.push(Rc::new(move || Prop::Enabled(f()))),
-        }
+        self.el.push_reactive(enabled, Prop::Enabled);
         self
     }
 }
@@ -180,7 +165,7 @@ impl RadioGroup {
     /// clamps.
     pub fn dynamic(f: impl Fn() -> Vec<String> + 'static) -> Self {
         let mut el = Element::new(ElementKind::RadioGroup);
-        el.dyn_props.push(Rc::new(move || Prop::Items(f())));
+        el.push_dynamic(Prop::Items, f);
         Self { el }
     }
 
@@ -188,16 +173,14 @@ impl RadioGroup {
     /// `on_select` in either call order — the write-back runs first, then
     /// the user handler.
     pub fn bind(mut self, s: Signal<usize>) -> Self {
-        self.el
-            .dyn_props
-            .push(Rc::new(move || Prop::Selected(s.get())));
+        self.el.push_dynamic(Prop::Selected, move || s.get());
         self.el.handlers.select_writeback = Some(Rc::new(move |i: usize| s.set(i)));
         self
     }
 
     /// Reactive selected index (one-way; pair with `on_select`).
     pub fn selected(mut self, f: impl Fn() -> usize + 'static) -> Self {
-        self.el.dyn_props.push(Rc::new(move || Prop::Selected(f())));
+        self.el.push_dynamic(Prop::Selected, f);
         self
     }
     /// Called when the user picks a radio button, with its index.
@@ -208,15 +191,12 @@ impl RadioGroup {
     /// Enable or disable: takes a `bool`, a closure re-run reactively, or a
     /// signal.
     pub fn enabled(mut self, enabled: impl IntoReactive<bool>) -> Self {
-        match enabled.into_reactive() {
-            Reactive::Static(value) => self.el.props.push(Prop::Enabled(value)),
-            Reactive::Dynamic(f) => self.el.dyn_props.push(Rc::new(move || Prop::Enabled(f()))),
-        }
+        self.el.push_reactive(enabled, Prop::Enabled);
         self
     }
     pub fn font_size(mut self, size: f32) -> Self {
         self.el.style.font_size = Some(size);
-        self.el.props.push(Prop::FontSize(size));
+        self.el.push_static_prop(Prop::FontSize(size));
         self
     }
 }

@@ -114,6 +114,15 @@ with reactive content is constructed with `Builder::dynamic(f)`. The old
 `Surface::background_dynamic` is deprecated in favour of
 `dynamic_background`.
 
+**Override order: the last call wins.** When several setters set the same
+property, the last call in the chain decides, whether each call is static or
+reactive. `.enabled(permitted).enabled(false)` is disabled for good;
+`.enabled(false).enabled(permitted)` follows the signal; of two reactive
+setters only the later one is bound. A reactive setter that is overridden
+never runs. This holds for every setter on this page, including
+`text`/`bind`, `font_size`/`dynamic_font_size` and
+`background`/`dynamic_background`.
+
 `bind(signal)` is two-way: the widget shows the signal's value and user
 edits write back. It composes with the matching `on_input`/`on_toggle`/
 `on_change`/`on_select` handler in either call order — the signal

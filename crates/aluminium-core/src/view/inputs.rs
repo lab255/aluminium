@@ -1,6 +1,6 @@
 //! Buttons, text entry, sliders and number inputs.
 
-use super::{Element, ElementBuilder, ElementKind, IntoReactive, Reactive, View, ViewNode};
+use super::{Element, ElementBuilder, ElementKind, IntoReactive, View, ViewNode};
 use crate::protocol::{FontFamily, Prop};
 use crate::reactive::Signal;
 use crate::style::{Align, Dim, Edges, Style};
@@ -14,14 +14,14 @@ pub struct Button {
 impl Button {
     pub fn new(label: impl Into<String>) -> Self {
         let mut el = Element::new(ElementKind::Button);
-        el.props.push(Prop::Text(label.into()));
+        el.push_static_prop(Prop::Text(label.into()));
         Self { el }
     }
 
     /// A button whose label re-renders reactively.
     pub fn dynamic(f: impl Fn() -> String + 'static) -> Self {
         let mut el = Element::new(ElementKind::Button);
-        el.dyn_props.push(Rc::new(move || Prop::Text(f())));
+        el.push_dynamic(Prop::Text, f);
         Self { el }
     }
 
@@ -32,15 +32,12 @@ impl Button {
     /// Enable or disable: takes a `bool`, a closure re-run reactively, or a
     /// signal.
     pub fn enabled(mut self, enabled: impl IntoReactive<bool>) -> Self {
-        match enabled.into_reactive() {
-            Reactive::Static(value) => self.el.props.push(Prop::Enabled(value)),
-            Reactive::Dynamic(f) => self.el.dyn_props.push(Rc::new(move || Prop::Enabled(f()))),
-        }
+        self.el.push_reactive(enabled, Prop::Enabled);
         self
     }
     pub fn font_size(mut self, size: f32) -> Self {
         self.el.style.font_size = Some(size);
-        self.el.props.push(Prop::FontSize(size));
+        self.el.push_static_prop(Prop::FontSize(size));
         self
     }
 }
@@ -65,7 +62,7 @@ impl TextInput {
     /// and edits write back to it. Composes with `on_input` in either call
     /// order — the write-back runs first, then the user handler.
     pub fn bind(mut self, s: Signal<String>) -> Self {
-        self.el.dyn_props.push(Rc::new(move || Prop::Text(s.get())));
+        self.el.push_dynamic(Prop::Text, move || s.get());
         // Normal set: other subscribers (labels, memos) must update. The
         // echo back into this widget is suppressed by the core's
         // controlled-input rule, so the caret is safe.
@@ -75,11 +72,11 @@ impl TextInput {
 
     /// Reactive value (one-way; pair with `on_input` for custom handling).
     pub fn text(mut self, f: impl Fn() -> String + 'static) -> Self {
-        self.el.dyn_props.push(Rc::new(move || Prop::Text(f())));
+        self.el.push_dynamic(Prop::Text, f);
         self
     }
     pub fn placeholder(mut self, text: impl Into<String>) -> Self {
-        self.el.props.push(Prop::Placeholder(text.into()));
+        self.el.push_static_prop(Prop::Placeholder(text.into()));
         self
     }
     /// Called after every user edit with the full new value.
@@ -95,15 +92,12 @@ impl TextInput {
     /// Enable or disable: takes a `bool`, a closure re-run reactively, or a
     /// signal.
     pub fn enabled(mut self, enabled: impl IntoReactive<bool>) -> Self {
-        match enabled.into_reactive() {
-            Reactive::Static(value) => self.el.props.push(Prop::Enabled(value)),
-            Reactive::Dynamic(f) => self.el.dyn_props.push(Rc::new(move || Prop::Enabled(f()))),
-        }
+        self.el.push_reactive(enabled, Prop::Enabled);
         self
     }
     pub fn font_size(mut self, size: f32) -> Self {
         self.el.style.font_size = Some(size);
-        self.el.props.push(Prop::FontSize(size));
+        self.el.push_static_prop(Prop::FontSize(size));
         self
     }
 }
@@ -123,16 +117,16 @@ impl SecureInput {
         }
     }
     pub fn bind(mut self, s: Signal<String>) -> Self {
-        self.el.dyn_props.push(Rc::new(move || Prop::Text(s.get())));
+        self.el.push_dynamic(Prop::Text, move || s.get());
         self.el.handlers.input_writeback = Some(Rc::new(move |v| s.set(v)));
         self
     }
     pub fn text(mut self, f: impl Fn() -> String + 'static) -> Self {
-        self.el.dyn_props.push(Rc::new(move || Prop::Text(f())));
+        self.el.push_dynamic(Prop::Text, f);
         self
     }
     pub fn placeholder(mut self, v: impl Into<String>) -> Self {
-        self.el.props.push(Prop::Placeholder(v.into()));
+        self.el.push_static_prop(Prop::Placeholder(v.into()));
         self
     }
     pub fn on_input(mut self, f: impl Fn(String) + 'static) -> Self {
@@ -146,20 +140,17 @@ impl SecureInput {
     /// Enable or disable: takes a `bool`, a closure re-run reactively, or a
     /// signal.
     pub fn enabled(mut self, enabled: impl IntoReactive<bool>) -> Self {
-        match enabled.into_reactive() {
-            Reactive::Static(value) => self.el.props.push(Prop::Enabled(value)),
-            Reactive::Dynamic(f) => self.el.dyn_props.push(Rc::new(move || Prop::Enabled(f()))),
-        }
+        self.el.push_reactive(enabled, Prop::Enabled);
         self
     }
     pub fn font_size(mut self, v: f32) -> Self {
         self.el.style.font_size = Some(v);
-        self.el.props.push(Prop::FontSize(v));
+        self.el.push_static_prop(Prop::FontSize(v));
         self
     }
     pub fn font_family(mut self, v: FontFamily) -> Self {
         self.el.style.font_family = v;
-        self.el.props.push(Prop::FontFamily(v));
+        self.el.push_static_prop(Prop::FontFamily(v));
         self
     }
 }
@@ -175,22 +166,20 @@ pub struct Slider {
 impl Slider {
     pub fn new(min: f64, max: f64) -> Self {
         let mut el = Element::new(ElementKind::Slider);
-        el.props.push(Prop::Range { min, max });
+        el.push_static_prop(Prop::Range { min, max });
         Self { el }
     }
 
     /// Two-way bind to an f64 signal. Composes with `on_change` in either
     /// call order — the write-back runs first, then the user handler.
     pub fn bind(mut self, s: Signal<f64>) -> Self {
-        self.el
-            .dyn_props
-            .push(Rc::new(move || Prop::Value(s.get())));
+        self.el.push_dynamic(Prop::Value, move || s.get());
         self.el.handlers.change_writeback = Some(Rc::new(move |v: f64| s.set(v)));
         self
     }
 
     pub fn value(mut self, f: impl Fn() -> f64 + 'static) -> Self {
-        self.el.dyn_props.push(Rc::new(move || Prop::Value(f())));
+        self.el.push_dynamic(Prop::Value, f);
         self
     }
     pub fn on_change(mut self, f: impl Fn(f64) + 'static) -> Self {
@@ -200,10 +189,7 @@ impl Slider {
     /// Enable or disable: takes a `bool`, a closure re-run reactively, or a
     /// signal.
     pub fn enabled(mut self, enabled: impl IntoReactive<bool>) -> Self {
-        match enabled.into_reactive() {
-            Reactive::Static(value) => self.el.props.push(Prop::Enabled(value)),
-            Reactive::Dynamic(f) => self.el.dyn_props.push(Rc::new(move || Prop::Enabled(f()))),
-        }
+        self.el.push_reactive(enabled, Prop::Enabled);
         self
     }
 }
@@ -228,7 +214,7 @@ impl TextArea {
     /// and edits write back to it. Composes with `on_input` in either call
     /// order — the write-back runs first, then the user handler.
     pub fn bind(mut self, s: Signal<String>) -> Self {
-        self.el.dyn_props.push(Rc::new(move || Prop::Text(s.get())));
+        self.el.push_dynamic(Prop::Text, move || s.get());
         // The echo back into this widget is suppressed by the core's
         // controlled-input rule, so the caret is safe.
         self.el.handlers.input_writeback = Some(Rc::new(move |text: String| s.set(text)));
@@ -237,7 +223,7 @@ impl TextArea {
 
     /// Reactive value (one-way; pair with `on_input` for custom handling).
     pub fn text(mut self, f: impl Fn() -> String + 'static) -> Self {
-        self.el.dyn_props.push(Rc::new(move || Prop::Text(f())));
+        self.el.push_dynamic(Prop::Text, f);
         self
     }
     /// Called after every user edit with the full new value.
@@ -248,15 +234,12 @@ impl TextArea {
     /// Enable or disable: takes a `bool`, a closure re-run reactively, or a
     /// signal.
     pub fn enabled(mut self, enabled: impl IntoReactive<bool>) -> Self {
-        match enabled.into_reactive() {
-            Reactive::Static(value) => self.el.props.push(Prop::Enabled(value)),
-            Reactive::Dynamic(f) => self.el.dyn_props.push(Rc::new(move || Prop::Enabled(f()))),
-        }
+        self.el.push_reactive(enabled, Prop::Enabled);
         self
     }
     pub fn font_size(mut self, size: f32) -> Self {
         self.el.style.font_size = Some(size);
-        self.el.props.push(Prop::FontSize(size));
+        self.el.push_static_prop(Prop::FontSize(size));
         self
     }
 }
@@ -274,31 +257,29 @@ pub struct NumberInput {
 impl NumberInput {
     pub fn new(min: f64, max: f64) -> Self {
         let mut el = Element::new(ElementKind::NumberInput);
-        el.props.push(Prop::Range { min, max });
-        el.props.push(Prop::Step(1.0));
+        el.push_static_prop(Prop::Range { min, max });
+        el.push_static_prop(Prop::Step(1.0));
         Self { el }
     }
 
     /// Change the arrow-click increment (static; the default is 1).
     pub fn step(mut self, step: f64) -> Self {
         self.el.props.retain(|p| !matches!(p, Prop::Step(_)));
-        self.el.props.push(Prop::Step(step));
+        self.el.push_static_prop(Prop::Step(step));
         self
     }
 
     /// Two-way bind to an f64 signal. Composes with `on_change` in either
     /// call order — the write-back runs first, then the user handler.
     pub fn bind(mut self, s: Signal<f64>) -> Self {
-        self.el
-            .dyn_props
-            .push(Rc::new(move || Prop::Value(s.get())));
+        self.el.push_dynamic(Prop::Value, move || s.get());
         self.el.handlers.change_writeback = Some(Rc::new(move |v: f64| s.set(v)));
         self
     }
 
     /// Reactive value (one-way; pair with `on_change`).
     pub fn value(mut self, f: impl Fn() -> f64 + 'static) -> Self {
-        self.el.dyn_props.push(Rc::new(move || Prop::Value(f())));
+        self.el.push_dynamic(Prop::Value, f);
         self
     }
     /// Called when the user commits a new value (arrow click, or a typed
@@ -310,15 +291,12 @@ impl NumberInput {
     /// Enable or disable: takes a `bool`, a closure re-run reactively, or a
     /// signal.
     pub fn enabled(mut self, enabled: impl IntoReactive<bool>) -> Self {
-        match enabled.into_reactive() {
-            Reactive::Static(value) => self.el.props.push(Prop::Enabled(value)),
-            Reactive::Dynamic(f) => self.el.dyn_props.push(Rc::new(move || Prop::Enabled(f()))),
-        }
+        self.el.push_reactive(enabled, Prop::Enabled);
         self
     }
     pub fn font_size(mut self, size: f32) -> Self {
         self.el.style.font_size = Some(size);
-        self.el.props.push(Prop::FontSize(size));
+        self.el.push_static_prop(Prop::FontSize(size));
         self
     }
 }
