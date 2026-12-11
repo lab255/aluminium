@@ -328,17 +328,17 @@ fn close_open_windows(shared: &Rc<Shared>) {
     // Each window on its own: an app cleanup that panics while one window
     // closes must neither unwind out of a destructor nor keep the other
     // windows' scopes (and their effects) alive.
-    // SABOTAGE (38ef683 behaviour): one catch_unwind for every window.
-    let _ = catch_unwind(AssertUnwindSafe(|| {
-        for window in windows {
+    for window in windows {
+        let closed = catch_unwind(AssertUnwindSafe(|| {
             let batch = shared
                 .core
                 .handle_event(Event::WindowCloseRequested { window });
-            if apply_batch(shared, batch).is_err() {
-                break;
-            }
+            apply_batch(shared, batch)
+        }));
+        if matches!(closed, Ok(Err(_))) {
+            break; // the native side is broken; release_leftovers cleans up
         }
-    }));
+    }
     let _ = shared.panic.take(); // anything caught in a procedure meanwhile
 }
 
