@@ -13,7 +13,7 @@ use aluminium_core::AluError;
 use super::comctl::comctl32;
 use super::dispatch::dispatch_event;
 use super::images::{prune_image_cache, refresh_image};
-use super::state::{ImageData, NumberData, RadioData, ScrollData, Shared, WidgetData};
+use super::state::{ImageData, NumberData, RadioData, ScrollData, Shared, State, WidgetData};
 use super::subclass::{edit_proc, number_edit_proc};
 use super::text::{create_font, text_metrics};
 use super::util::{colorref, key, resolve_color, static_style_bits, wide};
@@ -846,10 +846,8 @@ pub(super) fn refresh_surface_fill(shared: &Rc<Shared>, id: WidgetId) {
         let Some(parent) = st.widgets.get(&id.0).map(|w| w.parent) else {
             return;
         };
-        let parent_fill = match parent {
-            NativeParent::SurfaceContent(p) => st.widgets.get(&p.0).and_then(|p| p.surface_fill),
-            _ => None,
-        };
+        let parent_fill =
+            enclosing_surface(&st, parent).and_then(|p| st.widgets.get(&p.0)?.surface_fill);
         let Some(w) = st.widgets.get_mut(&id.0) else {
             return;
         };
@@ -869,7 +867,7 @@ pub(super) fn refresh_surface_fill(shared: &Rc<Shared>, id: WidgetId) {
             .widgets
             .iter()
             .filter(|(_, c)| {
-                c.kind == WidgetKind::Surface && c.parent == NativeParent::SurfaceContent(id)
+                c.kind == WidgetKind::Surface && enclosing_surface(&st, c.parent) == Some(id)
             })
             .map(|(child, _)| WidgetId(*child))
             .collect();
@@ -890,6 +888,20 @@ pub(super) fn refresh_surface_fill(shared: &Rc<Shared>, id: WidgetId) {
     }
     for child in children {
         refresh_surface_fill(shared, child);
+    }
+}
+
+/// The nearest Surface enclosing a widget whose native parent is `parent`,
+/// looking through `Scroll` viewports (which paint their parent's
+/// background, see `procs::background_brush`), so fills inherit across
+/// them.
+fn enclosing_surface(st: &State, mut parent: NativeParent) -> Option<WidgetId> {
+    loop {
+        match parent {
+            NativeParent::SurfaceContent(surface) => return Some(surface),
+            NativeParent::ScrollContent(scroll) => parent = st.widgets.get(&scroll.0)?.parent,
+            _ => return None,
+        }
     }
 }
 

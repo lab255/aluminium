@@ -210,6 +210,76 @@ fn a_label_inside_a_surface_gets_its_colour_and_the_surface_brush() {
     }
 }
 
+#[test]
+fn a_surface_inside_a_scroll_inherits_the_enclosing_surface_fill() {
+    let _serial = serial();
+    let dark = signal(false);
+    let mut driver = start(window(move || {
+        Column::new()
+            .padding(12.0)
+            .gap(8.0)
+            .child(Button::new("Darken").on_click(move || dark.set(true)))
+            .child(
+                Surface::new()
+                    .background_dynamic(move || {
+                        if dark.get() {
+                            Rgba::rgb(40, 60, 80)
+                        } else {
+                            Rgba::rgb(200, 220, 240)
+                        }
+                    })
+                    .padding(8.0)
+                    .child(
+                        Scroll::new(
+                            Surface::new()
+                                .padding(4.0)
+                                .child(Text::new("Inside a scroll")),
+                        )
+                        .height(120.0),
+                    ),
+            )
+            .into()
+    }));
+    let outer = nth(&driver, WidgetKind::Surface, 0);
+    let inner = nth(&driver, WidgetKind::Surface, 1);
+    let label = driver.hwnd(nth(&driver, WidgetKind::Label, 0)).unwrap();
+    let fills = |driver: &Win32TestDriver| {
+        let st = driver.session().shared.state.borrow();
+        (
+            st.widgets[&outer.0].surface_fill,
+            st.widgets[&inner.0].surface_fill,
+            st.widgets[&inner.0].surface_brush,
+        )
+    };
+    let check = |driver: &Win32TestDriver, expected: Rgba| {
+        let (outer_fill, inner_fill, inner_brush) = fills(driver);
+        assert_eq!(outer_fill, Some(expected));
+        assert_eq!(
+            inner_fill, outer_fill,
+            "the inner surface paints another colour"
+        );
+        // The label inside gets the inner surface's brush.
+        // SAFETY: the DC is released below; the label and surface are live.
+        unsafe {
+            let hdc = GetDC(Some(label));
+            let brush = SendMessageW(
+                driver.hwnd(inner).unwrap(),
+                WM_CTLCOLORSTATIC,
+                Some(WPARAM(hdc.0 as usize)),
+                Some(LPARAM(label.0 as isize)),
+            );
+            ReleaseDC(Some(label), hdc);
+            assert_eq!(HBRUSH(brush.0 as *mut _), inner_brush);
+        }
+    };
+    check(&driver, Rgba::rgb(200, 220, 240));
+    // Changing the outer background reaches the surface inside the scroll.
+    let button = nth(&driver, WidgetKind::Button, 0);
+    driver.perform(button, NativeAction::Click);
+    driver.pump(SETTLE);
+    check(&driver, Rgba::rgb(40, 60, 80));
+}
+
 // ---- acceptance: SecureInput (C3) ------------------------------------------
 
 #[test]
