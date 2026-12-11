@@ -42,6 +42,15 @@ impl Tree {
         })
     }
 
+    /// Take back the count [`Tree::text_edited`] gave an edit the client
+    /// never hears.
+    fn uncount_text_edit(&mut self, widget: WidgetId) {
+        if let Some(key) = self.widget_lookup.get(&widget) {
+            let seq = &mut self.nodes[*key].text_seq;
+            *seq = seq.saturating_sub(1);
+        }
+    }
+
     /// After a composition ends with a write held back (by the core or the
     /// backend): send the text the app wants the input to show, unless the
     /// input already shows it. A write made by the commit's own handlers
@@ -58,6 +67,17 @@ impl Tree {
             id,
             prop: Prop::Text(wanted),
         });
+    }
+
+    /// Note what a control shows after the user changed it (see
+    /// [`Tree::user_changed`]).
+    pub(crate) fn record_user_value(&mut self, event: &Event) {
+        match *event {
+            Event::Toggled { id, value } => self.user_changed(id, Prop::Checked(value)),
+            Event::ValueChanged { id, value } => self.user_changed(id, Prop::Value(value)),
+            Event::SelectionChanged { id, index } => self.user_changed(id, Prop::Selected(index)),
+            _ => {}
+        }
     }
 
     /// Record a focus change. Returns `false` for a widget that is gone.
@@ -189,19 +209,25 @@ impl Tree {
             |tree: &Tree, window: WindowId| tree.window(window).is_some_and(|w| w.client);
         match &event {
             Event::TextEdited(edit) => {
-                let Some(held) = self.text_edited(edit) else {
+                let Some(held_by_core) = self.text_edited(edit) else {
                     return;
                 };
+                let held = held_by_core || edit.discarded_text;
+                if !edit.composing && edit.cancelled && held {
+                    // A cancel over a held write (the core's or one the
+                    // backend discarded) applies it, and is not a user
+                    // edit: the client does not hear the restored text, and
+                    // the edit count stays put.
+                    self.uncount_text_edit(edit.id);
+                    self.resend_wanted_text(edit.id);
+                    return;
+                }
                 out.extend(self.node_event(&event));
-                // A held write answered an edit older than this one. The
-                // user's commit beats it (the client hears the commit and
-                // answers that); a cancelled composition applies it.
-                if !edit.composing {
-                    if edit.discarded_text {
-                        self.resend_wanted_text(edit.id);
-                    } else if held {
-                        self.wanted_text.insert(edit.id, edit.text.clone());
-                    }
+                if !edit.composing && !edit.cancelled && held {
+                    // The user's commit beats any held or stale write: the
+                    // client hears the commit (with a new `seq`) and
+                    // answers that.
+                    self.wanted_text.insert(edit.id, edit.text.clone());
                 }
             }
             Event::FocusChanged { id, focused } => {
@@ -255,7 +281,10 @@ impl Tree {
                 }
             }
             Event::Tick { id } => out.extend(self.client_tick(*id)),
-            _ => out.extend(self.node_event(&event)),
+            _ => {
+                self.record_user_value(&event);
+                out.extend(self.node_event(&event));
+            }
         }
     }
 }

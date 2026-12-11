@@ -10,16 +10,17 @@ use std::panic::{catch_unwind, AssertUnwindSafe};
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
 #[non_exhaustive]
 pub enum PanicPolicy {
-    /// Let the panic unwind out of the entry point. The default: tests and
-    /// embedders that catch panics themselves see them unchanged.
-    #[default]
+    /// Let the panic unwind out of the entry point, for tests and embedders
+    /// that catch panics themselves. Never choose this under a native
+    /// event loop.
     Unwind,
     /// Catch the panic, record its message for [`UiCore::take_panic`], and
     /// return the batch `[Quit]` so the backend stops cleanly. The core is
     /// quitting afterwards and every later call returns an empty batch.
     ///
-    /// Native backends should choose this: their event callbacks are often
-    /// `extern "C"` frames, which a panic must not unwind through.
+    /// The default: native event callbacks are often `extern "C"` frames,
+    /// which a panic must not unwind through.
+    #[default]
     Quit,
 }
 

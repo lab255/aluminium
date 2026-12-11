@@ -21,7 +21,7 @@ use crate::metrics::PlatformMetrics;
 use crate::protocol::{
     Appearance, Capabilities, Mutation, NativeParent, Size, TextMeasurer, WidgetId, WindowId,
 };
-use crate::reactive::{Scope, Signal};
+use crate::reactive::{dispose_scope, Scope, Signal};
 use crate::view::Handlers;
 use std::cell::RefCell;
 use std::collections::HashMap;
@@ -90,6 +90,8 @@ struct CoreInner {
     quitting: bool,
     /// Set once a batch has ended with `Quit`; later calls return nothing.
     quit_sent: bool,
+    /// The core has been torn down (see `teardown`); it runs once.
+    torn_down: bool,
     capabilities: Capabilities,
     /// The timer armed by `ALUMINIUM_SMOKE_MS`, whose tick closes every
     /// window.
@@ -192,8 +194,8 @@ pub(crate) use context::{
     request_file_dialog, set_current_window_appearance, TimerRegistration,
 };
 pub use context::{
-    try_open_file_dialog, try_save_file_dialog, try_set_window_appearance, ui_handle, ContextError,
-    TimerError,
+    try_open_file_dialog, try_save_file_dialog, try_set_window_appearance, try_use_appearance,
+    try_use_appearance_setter, try_use_window_size, ui_handle, ContextError, TimerError,
 };
 
 type AppEventSink = Rc<RefCell<dyn FnMut(Vec<AppEvent>)>>;
@@ -201,48 +203,54 @@ type AppEventSink = Rc<RefCell<dyn FnMut(Vec<AppEvent>)>>;
 /// The platform-agnostic UI engine a backend drives. Cheap to clone.
 #[derive(Clone)]
 pub struct UiCore {
+    /// Closes the handle queue and tears the core down when the last clone
+    /// drops (effects may keep `inner` alive past that). First, so it drops
+    /// while `inner` and `app` are still alive.
+    _queue: Rc<client::QueueOwner>,
     inner: Rc<RefCell<CoreInner>>,
     app: Rc<App>,
-    /// Closes the handle queue when the last clone drops (effects may keep
-    /// `inner` alive past that).
-    _queue: Rc<client::QueueOwner>,
 }
 
 impl UiCore {
     pub fn new(app: App) -> Self {
         let app = Rc::new(app);
         let shared = handle::Shared::new();
+        let inner = Rc::new(RefCell::new(CoreInner {
+            tree: Tree::new(),
+            hosts: HashMap::new(),
+            next_node: NodeId::RESERVED,
+            handlers: HashMap::new(),
+            windows: Vec::new(),
+            timers: HashMap::new(),
+            next_file_dialog: 1,
+            file_dialogs: HashMap::new(),
+            quitting: false,
+            quit_sent: false,
+            torn_down: false,
+            capabilities: Capabilities::default(),
+            smoke_timer: None,
+            smoke_armed_at: None,
+            focus_handles: HashMap::new(),
+            app: Rc::downgrade(&app),
+            next_window: 1,
+            pending_closes: Vec::new(),
+            quit_on_last_window_closed: true,
+            next_close_handler: 1,
+            panic_policy: PanicPolicy::default(),
+            panic: None,
+            shared: shared.clone(),
+            tasks: HashMap::new(),
+            next_task: 1,
+            app_events: Vec::new(),
+            app_event_sink: None,
+        }));
         UiCore {
-            inner: Rc::new(RefCell::new(CoreInner {
-                tree: Tree::new(),
-                hosts: HashMap::new(),
-                next_node: NodeId::RESERVED,
-                handlers: HashMap::new(),
-                windows: Vec::new(),
-                timers: HashMap::new(),
-                next_file_dialog: 1,
-                file_dialogs: HashMap::new(),
-                quitting: false,
-                quit_sent: false,
-                capabilities: Capabilities::default(),
-                smoke_timer: None,
-                smoke_armed_at: None,
-                focus_handles: HashMap::new(),
-                app: Rc::downgrade(&app),
-                next_window: 1,
-                pending_closes: Vec::new(),
-                quit_on_last_window_closed: true,
-                next_close_handler: 1,
-                panic_policy: PanicPolicy::default(),
-                panic: None,
-                shared: shared.clone(),
-                tasks: HashMap::new(),
-                next_task: 1,
-                app_events: Vec::new(),
-                app_event_sink: None,
-            })),
+            _queue: Rc::new(client::QueueOwner {
+                shared,
+                inner: Rc::downgrade(&inner),
+            }),
+            inner,
             app,
-            _queue: Rc::new(client::QueueOwner(shared)),
         }
     }
 
@@ -328,6 +336,7 @@ impl UiCore {
         self.close_pending_windows();
         let mut inner = self.inner.borrow_mut();
         let mut out = inner.tree.finish();
+        let just_quit = inner.quitting && !inner.quit_sent;
         if inner.quitting {
             out.push(Mutation::Quit);
             inner.quit_sent = true;
@@ -335,9 +344,78 @@ impl UiCore {
         }
         drop(inner);
         self.deliver_app_events();
+        if just_quit {
+            self.dispose_after_quit();
+        }
         out
     }
+
+    /// The app has quit: dispose every window's reactive scope (running its
+    /// cleanups) and drop the local tasks now, rather than whenever the
+    /// last reference to the core's state goes (effects can keep it alive
+    /// until the thread exits). The tree is left as the backend last saw
+    /// it; the backend is stopping, so mutations the teardown causes are
+    /// dropped.
+    fn dispose_after_quit(&self) {
+        teardown(&self.inner);
+        let mut inner = self.inner.borrow_mut();
+        inner.tree.mutations.clear();
+        inner.tree.pending_creates.clear();
+        inner.tree.pending_focus.clear();
+    }
 }
+
+/// Tear the core down, once: at quit, or when the last [`UiCore`] clone
+/// drops (never on a clone). The order is fixed, and each step runs
+/// outside any `CoreInner` borrow, since each may run arbitrary code:
+///
+/// 1. dispose every open window's reactive scope (running its cleanups);
+/// 2. shut down app-level state (`shutdown_app_state`);
+/// 3. cancel the local tasks (drop their futures);
+/// 4. release deferred drops.
+fn teardown(inner: &Rc<RefCell<CoreInner>>) {
+    let scopes: Vec<(WindowId, Scope)> = {
+        let Ok(mut core) = inner.try_borrow_mut() else {
+            return;
+        };
+        if core.torn_down {
+            return;
+        }
+        core.torn_down = true;
+        core.windows
+            .iter_mut()
+            .filter(|w| w.open)
+            .map(|w| {
+                w.open = false;
+                (w.id, w.scope)
+            })
+            .collect()
+    };
+    // Cleanups run as when the user closes a window: this core and that
+    // window current, so window-scoped setters keep working.
+    let _core = context::CurrentCoreGuard::enter(inner);
+    for (window, scope) in scopes {
+        let _window = context::CurrentWindowGuard::enter(Some(window));
+        dispose_scope(scope);
+    }
+    shutdown_app_state(inner);
+    let tasks = inner
+        .try_borrow_mut()
+        .map(|mut core| std::mem::take(&mut core.tasks))
+        .unwrap_or_default();
+    drop(tasks);
+    release_deferred_drops(inner);
+}
+
+/// Teardown step 2: app-level state that outlives any one window. The
+/// hook for WS-1C's `presentation::shutdown(..)` (menu-bar scope,
+/// environment signal, pending alert and file-dialog callbacks).
+fn shutdown_app_state(_inner: &Rc<RefCell<CoreInner>>) {}
+
+/// Teardown step 4: values whose drop was deferred until no `CoreInner`
+/// borrow is held. The hook for WS-1C's deferred-drop bin: take it under a
+/// short borrow, then drop it after the borrow ends.
+fn release_deferred_drops(_inner: &Rc<RefCell<CoreInner>>) {}
 
 /// The platform metrics of the core that is building a window or handling
 /// an event on this thread, if any. `None` while that core is mutably

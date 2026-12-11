@@ -296,6 +296,14 @@ impl UiCore {
             inner.timers.remove(&id);
             inner.tree.mutations.push(Mutation::StopTimer { id });
         }
+        // The survivors (owned by a scope outside the window) tick on with
+        // no window: window-scoped calls from them now report `NoWindow`
+        // instead of reaching a closed window.
+        for timer in inner.timers.values_mut() {
+            if timer.window == Some(window) {
+                timer.window = None;
+            }
+        }
         inner
             .file_dialogs
             .retain(|_, dialog| dialog.window != window);

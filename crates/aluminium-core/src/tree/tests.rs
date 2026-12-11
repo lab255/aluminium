@@ -795,9 +795,7 @@ fn a_commit_beats_a_held_text_write_and_a_cancel_applies_it() {
     );
 
     let (mut ui, widget) = setup();
-    ui.handle_event(Event::TextEdited(
-        TextEdit::new(widget, "").discarded_text(true),
-    ));
+    ui.handle_event(Event::TextEdited(TextEdit::new(widget, "").cancelled(true)));
     assert_eq!(
         ui.take_mutations(),
         [Mutation::SetProp {

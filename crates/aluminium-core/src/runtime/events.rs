@@ -59,6 +59,10 @@ impl UiCore {
         if let Event::AppearanceChanged(_) = event {
             self.client_event(event.clone());
         }
+        // The control now shows the user's value: a handler that writes the
+        // old one back must be heard (and an echo of the user's own value is
+        // not sent).
+        self.inner.borrow_mut().tree.record_user_value(&event);
         let _current_core = CurrentCoreGuard::enter(&self.inner);
         let _current_window = CurrentWindowGuard::enter(self.event_window(&event));
         match self.route(event) {
@@ -226,14 +230,23 @@ impl UiCore {
             text,
             composing,
             discarded_text,
+            cancelled,
             ..
         } = edit;
+        let held = held_by_core || discarded_text;
+        // A cancel over a held write is not a user edit: the restored text
+        // must not reach bindings (it would overwrite the app's write); the
+        // input gets the write instead.
+        if !composing && cancelled && held {
+            self.inner.borrow_mut().tree.resend_wanted_text(id);
+            return Flow::Finish;
+        }
         let _ = self.call_bound(
             id,
             |h| (h.input_writeback.clone(), h.on_input.clone()),
             text,
         );
-        if !composing && (held_by_core || discarded_text) {
+        if !composing && held {
             self.inner.borrow_mut().tree.resend_wanted_text(id);
         }
         Flow::Finish
@@ -305,12 +318,11 @@ impl UiCore {
         }
     }
 
+    /// The batch is finished either way: a handler that vetoes the close
+    /// may still have done something (opened a save dialog, say).
     fn window_close_requested(&self, window: WindowId) -> Flow {
-        if self.request_close(window) {
-            Flow::Finish
-        } else {
-            Flow::Skip
-        }
+        self.request_close(window);
+        Flow::Finish
     }
 
     fn tick(&self, id: u64) -> Flow {

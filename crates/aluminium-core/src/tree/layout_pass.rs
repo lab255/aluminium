@@ -5,7 +5,6 @@ use super::store::{LKey, Node, TextPolicy, Tree};
 use crate::layout::{self, MeasureCtx};
 use crate::metrics::PlatformMetrics;
 use crate::protocol::{Mutation, Prop, Rect, Size, TextMeasurer, Truncation, WidgetId, WidgetKind};
-use crate::style::Style;
 use crate::view::ElementKind;
 use slotmap::SlotMap;
 use std::collections::HashMap;
@@ -79,8 +78,9 @@ impl Tree {
             // `set_style` would needlessly invalidate the root's taffy cache).
             if window.last_layout_size != Some((w, h)) {
                 window.last_layout_size = Some((w, h));
-                let mut root_style =
-                    layout::to_taffy(ElementKind::Column, &Style::default(), &*metrics);
+                // Everything but the size is the root's own style (a `Row`
+                // root stays a row).
+                let mut root_style = taffy.style(root_taffy).expect("taffy style").clone();
                 root_style.size = taffy::Size {
                     width: taffy::prelude::length(w),
                     height: taffy::prelude::length(h),

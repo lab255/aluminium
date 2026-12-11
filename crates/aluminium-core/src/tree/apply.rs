@@ -1,13 +1,22 @@
 //! Applying client ops: validation, then the store's primitives.
 
 use super::events::ClientTimerExt;
-use super::store::{native_kind, Tree};
+use super::store::{native_kind, LKey, Tree};
 use super::{EventMask, NodeId, Op, OpError};
 use crate::protocol::{Mutation, Prop};
 use crate::style::Style;
 use crate::view::ElementKind;
 
 impl Tree {
+    /// The key of a node the ops client owns: builder nodes are out of
+    /// reach.
+    fn owned(&self, id: NodeId) -> Result<LKey, OpError> {
+        if id.0 >= NodeId::RESERVED {
+            return Err(OpError::ReservedId(id));
+        }
+        self.key(id)
+    }
+
     /// Apply one op from an ops client.
     pub(crate) fn apply_client_op(&mut self, op: Op) -> Result<(), OpError> {
         match op {
@@ -21,14 +30,18 @@ impl Tree {
                 self.create(id, kind.element(), &Style::default(), Vec::new(), false, 0)?;
             }
             Op::SetProp { id, prop } => {
-                let key = self.key(id)?;
+                let key = self.owned(id)?;
                 match prop {
                     Prop::Hidden(hidden) => self.set_hidden(key, hidden),
+                    Prop::Focusable(focusable) => {
+                        self.nodes[key].explicit_focusable = Some(focusable);
+                        self.set_prop(key, prop);
+                    }
                     prop => self.set_prop(key, prop),
                 }
             }
             Op::SetStyle { id, style } => {
-                let key = self.key(id)?;
+                let key = self.owned(id)?;
                 let kind = self.nodes[key].kind;
                 self.set_style(key, kind, &style);
             }
@@ -38,7 +51,7 @@ impl Tree {
                 before,
             } => self.insert_child(parent, child, before)?,
             Op::RemoveNode { id } => {
-                let key = self.key(id)?;
+                let key = self.owned(id)?;
                 if self.nodes[key].is_root {
                     return Err(OpError::IsWindowRoot(id));
                 }
@@ -53,7 +66,7 @@ impl Tree {
                 if self.used_windows.contains(&window) {
                     return Err(OpError::DuplicateWindow(window));
                 }
-                let key = self.key(root)?;
+                let key = self.owned(root)?;
                 let node = &self.nodes[key];
                 if node.parent.is_some() || node.window.is_some() || node.is_root {
                     return Err(OpError::RootNotDetached(root));
@@ -61,8 +74,10 @@ impl Tree {
                 self.open_window(window, &options, key, true);
             }
             Op::CloseWindow { window } => {
-                if self.window(window).is_none() {
-                    return Err(OpError::UnknownWindow(window));
+                match self.window(window) {
+                    None => return Err(OpError::UnknownWindow(window)),
+                    Some(w) if !w.client => return Err(OpError::WindowNotOwned(window)),
+                    Some(_) => {}
                 }
                 self.close_window(window);
             }
@@ -90,7 +105,7 @@ impl Tree {
                 }
             }
             Op::SetText { id, text, seq } => {
-                let key = self.key(id)?;
+                let key = self.owned(id)?;
                 // The user edited the text after the edit the client last
                 // saw: the client is answering stale text.
                 if seq >= self.nodes[key].text_seq {
@@ -98,7 +113,7 @@ impl Tree {
                 }
             }
             Op::Focus { id } => {
-                let key = self.key(id)?;
+                let key = self.owned(id)?;
                 if let Some(widget) = self.nodes[key].widget {
                     if !self.pending_focus.contains(&widget) {
                         self.pending_focus.push(widget);
@@ -115,14 +130,14 @@ impl Tree {
         child: NodeId,
         before: Option<NodeId>,
     ) -> Result<(), OpError> {
-        let parent_key = self.key(parent)?;
-        let child_key = self.key(child)?;
+        let parent_key = self.owned(parent)?;
+        let child_key = self.owned(child)?;
         let cannot = OpError::CannotInsert { parent, child };
         if self.nodes[child_key].is_root || child_key == parent_key {
             return Err(cannot);
         }
         let position = |tree: &Tree, of: NodeId| -> Result<usize, OpError> {
-            let key = tree.key(of)?;
+            let key = tree.owned(of)?;
             tree.nodes[parent_key]
                 .children
                 .iter()
@@ -164,7 +179,7 @@ impl Tree {
     }
 
     fn listen(&mut self, id: NodeId, events: EventMask) -> Result<(), OpError> {
-        let key = self.key(id)?;
+        let key = self.owned(id)?;
         self.nodes[key].listen = events;
         if self.nodes[key].kind == ElementKind::Surface
             && native_kind(ElementKind::Surface).is_some()
@@ -174,14 +189,16 @@ impl Tree {
             // interactive natively, and the keyboard must reach it.
             self.set_prop(key, Prop::Clickable(events.contains(EventMask::CLICKED)));
             self.set_prop(key, Prop::Hoverable(events.contains(EventMask::HOVER)));
+            // Focusable as the client set it, else as the listeners need;
+            // dropping the listeners drops a tab stop they added.
             let wants_keys =
                 events.contains(EventMask::CLICKED) || events.contains(EventMask::KEY_DOWN);
-            let explicit = self.nodes[key]
+            let focusable = self.nodes[key].explicit_focusable.unwrap_or(wants_keys);
+            let shown = self.nodes[key]
                 .applied_props
-                .iter()
-                .any(|p| matches!(p, Prop::Focusable(_)));
-            if wants_keys && !explicit {
-                self.set_prop(key, Prop::Focusable(true));
+                .contains(&Prop::Focusable(true));
+            if focusable != shown {
+                self.set_prop(key, Prop::Focusable(focusable));
             }
         }
         Ok(())

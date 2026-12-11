@@ -641,6 +641,13 @@ pub struct TextEdit {
     /// to show, so a write the core sent before it learnt about the
     /// composition is not lost.
     pub discarded_text: bool,
+    /// Set on the edit that ends a composition (`composing: false`) when the
+    /// input method cancelled it rather than committing it: `text` is what
+    /// the input shows after the cancel (normally its text from before the
+    /// composition). A cancel is not a user edit: if the app wrote text
+    /// while the user composed, the core applies that write instead of
+    /// reporting the restored text. Leave it false on a commit.
+    pub cancelled: bool,
 }
 
 impl TextEdit {
@@ -651,6 +658,7 @@ impl TextEdit {
             text: text.into(),
             composing: false,
             discarded_text: false,
+            cancelled: false,
         }
     }
 
@@ -664,6 +672,13 @@ impl TextEdit {
     /// composition this edit ends (see [`TextEdit::discarded_text`]).
     pub fn discarded_text(mut self, discarded: bool) -> Self {
         self.discarded_text = discarded;
+        self
+    }
+
+    /// Set whether this edit ends a composition the input method cancelled
+    /// (see [`TextEdit::cancelled`]).
+    pub fn cancelled(mut self, cancelled: bool) -> Self {
+        self.cancelled = cancelled;
         self
     }
 }

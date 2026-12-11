@@ -280,11 +280,7 @@ pub enum Op {
     /// widgets. For text inputs, prefer [`Op::SetText`].
     SetProp { id: NodeId, prop: Prop },
     /// Replace the node's layout style.
-    SetStyle {
-        id: NodeId,
-        #[cfg_attr(feature = "wire", serde(with = "wire::style"))]
-        style: Style,
-    },
+    SetStyle { id: NodeId, style: Style },
     /// Insert `child` into `parent`, before its child `before` (last when
     /// `None`). `child` must be detached, or already a child of `parent`,
     /// in which case it moves (its widgets get a `Reorder`). A window root
@@ -399,7 +395,8 @@ pub enum OpError {
     UnknownNode(NodeId),
     /// The id is in use, or was used before (ids are never reused).
     DuplicateNode(NodeId),
-    /// The id is in the range reserved for the builder layer.
+    /// The id is in the range reserved for the builder layer: the node, if
+    /// any, belongs to the Rust builders and ops cannot create or touch it.
     ReservedId(NodeId),
     /// No open window has this id.
     UnknownWindow(WindowId),
@@ -418,6 +415,8 @@ pub enum OpError {
     ZeroDuration,
     /// The timer id is already running.
     DuplicateTimer(u64),
+    /// The window belongs to the Rust builders, not to the ops client.
+    WindowNotOwned(WindowId),
 }
 
 impl fmt::Display for OpError {
@@ -438,6 +437,7 @@ impl fmt::Display for OpError {
             OpError::IsWindowRoot(id) => write!(f, "{id:?} is a window root"),
             OpError::ZeroDuration => f.write_str("timer duration must be non-zero"),
             OpError::DuplicateTimer(id) => write!(f, "timer {id} is already running"),
+            OpError::WindowNotOwned(w) => write!(f, "window {w:?} belongs to the builders"),
         }
     }
 }

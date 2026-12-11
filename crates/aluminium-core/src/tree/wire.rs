@@ -80,8 +80,21 @@ pub fn decode<T: DeserializeOwned>(bytes: &[u8]) -> Result<T, WireError> {
     Ok(value)
 }
 
+/// `Style` (style.rs) encodes on its own, through a mirror kept here.
+impl Serialize for crate::style::Style {
+    fn serialize<S: serde::Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
+        style::serialize(self, s)
+    }
+}
+
+impl<'de> serde::Deserialize<'de> for crate::style::Style {
+    fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        style::deserialize(d)
+    }
+}
+
 /// Serde for [`Style`](crate::style::Style), through a mirror.
-pub(crate) mod style {
+mod style {
     use crate::protocol::{ControlSize, FontFamily, Rgba, TextAlign};
     use crate::style::{Align, Dim, Edges, Justify, Style};
     use serde::{Deserialize, Deserializer, Serialize, Serializer};
@@ -225,7 +238,7 @@ pub(crate) mod style {
         }
     }
 
-    pub(crate) fn serialize<S: Serializer>(style: &Style, s: S) -> Result<S::Ok, S::Error> {
+    pub(super) fn serialize<S: Serializer>(style: &Style, s: S) -> Result<S::Ok, S::Error> {
         // Exhaustive: a new `Style` field fails to compile here.
         let Style {
             width,
@@ -278,7 +291,7 @@ pub(crate) mod style {
         .serialize(s)
     }
 
-    pub(crate) fn deserialize<'de, D: Deserializer<'de>>(d: D) -> Result<Style, D::Error> {
+    pub(super) fn deserialize<'de, D: Deserializer<'de>>(d: D) -> Result<Style, D::Error> {
         let w = WireStyle::deserialize(d)?;
         Ok(Style {
             width: from_dim(w.width),
@@ -306,6 +319,9 @@ pub(crate) mod style {
         })
     }
 }
+
+#[cfg(test)]
+mod tags;
 
 #[cfg(test)]
 mod tests {
@@ -737,6 +753,37 @@ mod tests {
     {
         let bytes = encode(value).unwrap();
         assert_eq!(&decode::<T>(&bytes).unwrap(), value);
+    }
+
+    /// `Style` is a message on its own, not only inside `SetStyle`.
+    #[test]
+    fn a_style_round_trips_on_its_own() {
+        let mut rng = Rng(7);
+        for _ in 0..50 {
+            round_trip(&rng.style());
+        }
+        round_trip(&Style::default());
+    }
+
+    /// The listener bits are on the wire too.
+    #[test]
+    fn event_mask_bits_are_pinned() {
+        let bits = [
+            (EventMask::CLICKED, 1 << 0),
+            (EventMask::TEXT, 1 << 1),
+            (EventMask::SUBMITTED, 1 << 2),
+            (EventMask::TOGGLED, 1 << 3),
+            (EventMask::VALUE, 1 << 4),
+            (EventMask::SELECTION, 1 << 5),
+            (EventMask::HOVER, 1 << 6),
+            (EventMask::FOCUS, 1 << 7),
+            (EventMask::KEY_DOWN, 1 << 8),
+        ];
+        for (mask, bit) in bits {
+            assert_eq!(mask.0, bit);
+        }
+        assert_eq!(EventMask::ALL.0, (1 << 9) - 1);
+        assert_eq!(EventMask::NONE.0, 0);
     }
 
     /// Random batches of every message family survive the round trip.

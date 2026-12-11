@@ -54,6 +54,9 @@ pub(crate) struct Node {
     pub text_seq: u64,
     /// The node is a window's root.
     pub is_root: bool,
+    /// `Focusable` as the ops client set it; `None` lets its listeners
+    /// decide (see `Op::Listen`).
+    pub explicit_focusable: Option<bool>,
 }
 
 /// What a window's layout needs.
@@ -363,6 +366,7 @@ impl Tree {
             listen: EventMask::NONE,
             text_seq: 0,
             is_root: false,
+            explicit_focusable: None,
         });
         self.ids.insert(id, key);
         if let Some(wkind) = wkind {
@@ -589,7 +593,10 @@ impl Tree {
                 // back; the edit that ends the composition re-sends the
                 // wanted text if the input does not show it.
                 if let Some(composition) = self.composition.get_mut(&id) {
-                    composition.held = true;
+                    // A binding echoing the provisional text is no write.
+                    if self.native_text.get(&id) != Some(t) {
+                        composition.held = true;
+                    }
                     return;
                 }
                 if self.native_text.get(&id) == Some(t) {
@@ -773,11 +780,35 @@ impl Tree {
         };
         node.relax_min_height = new_relax;
         node.style = style.clone();
+        let is_root = node.is_root;
         if needs_update {
             taffy
                 .set_style(node.taffy, new_style)
                 .expect("taffy set_style");
             *layout_dirty = true;
+            // The new style dropped the window's size pin: pin it again.
+            if is_root {
+                for window in self.windows.iter_mut().filter(|w| w.root == key) {
+                    window.last_layout_size = None;
+                }
+            }
+        }
+    }
+
+    /// Record a value the user set on a control (a toggle, a slider, a
+    /// selection), so the app's answer is compared with what the control
+    /// now shows: writing back the old value is a change and is sent.
+    pub(crate) fn user_changed(&mut self, widget: WidgetId, prop: Prop) {
+        let Some(key) = self.widget_lookup.get(&widget).copied() else {
+            return;
+        };
+        let applied = &mut self.nodes[key].applied_props;
+        match applied
+            .iter_mut()
+            .find(|p| std::mem::discriminant(&**p) == std::mem::discriminant(&prop))
+        {
+            Some(p) => *p = prop,
+            None => applied.push(prop),
         }
     }
 

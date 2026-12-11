@@ -11,12 +11,24 @@ use std::cell::RefCell;
 use std::rc::Rc;
 use std::sync::Arc;
 
-/// Closes the handle queue when the last `UiCore` clone drops.
-pub(super) struct QueueOwner(pub(super) Arc<Shared>);
+/// How many queued messages one [`UiCore::wake`] runs at most.
+pub(super) const DRAIN_BUDGET: usize = 64;
+
+/// Owned by every `UiCore` clone: when the last one drops, the handle
+/// queue closes and the local tasks are dropped, whatever else (effects,
+/// say) keeps the core's state alive.
+pub(super) struct QueueOwner {
+    pub(super) shared: Arc<Shared>,
+    pub(super) inner: std::rc::Weak<RefCell<super::CoreInner>>,
+}
 
 impl Drop for QueueOwner {
     fn drop(&mut self) {
-        self.0.close();
+        // The last clone of the core: nothing can drain the queue again.
+        self.shared.close();
+        if let Some(inner) = self.inner.upgrade() {
+            super::teardown(&inner);
+        }
     }
 }
 
@@ -53,21 +65,17 @@ impl UiCore {
     /// next [`UiCore::flush`] (or event). On error, the failing op and
     /// those after it are not applied.
     pub fn apply_ops(&self, ops: &[Op]) -> Result<(), OpError> {
-        let result = {
-            let mut inner = self.inner.borrow_mut();
-            let before = inner.tree.windows.len();
-            let result = ops
-                .iter()
-                .try_for_each(|op| inner.tree.apply_client_op(op.clone()));
-            if inner.tree.windows.len() < before
-                && inner.tree.windows.is_empty()
-                && inner.quit_on_last_window_closed
-            {
+        let mut inner = self.inner.borrow_mut();
+        for op in ops {
+            let closes = matches!(op, Op::CloseWindow { .. });
+            inner.tree.apply_client_op(op.clone())?;
+            // Each close that leaves no window open ends the app (under the
+            // policy), wherever it falls in the batch.
+            if closes && inner.tree.windows.is_empty() && inner.quit_on_last_window_closed {
                 inner.quitting = true;
             }
-            result
-        };
-        result
+        }
+        Ok(())
     }
 
     /// Send each finished batch's [`AppEvent`]s to `sink`, on the UI
@@ -97,11 +105,14 @@ impl UiCore {
         (sink.borrow_mut())(events);
     }
 
-    /// Run queued work until the queue is empty. Work queued meanwhile (a
-    /// closure posting ops, a task waking itself) runs in the same drain.
+    /// Run queued work, in order, until the queue is empty or this turn's
+    /// budget ([`DRAIN_BUDGET`] messages) is spent. Work queued meanwhile (a
+    /// closure posting ops, a task waking itself) runs in the same drain if
+    /// the budget allows; otherwise the waker asks the backend for another
+    /// turn, so a self-waking task cannot keep the event loop from running.
     pub(super) fn drain_queue(&self) {
         let _current_core = CurrentCoreGuard::enter(&self.inner);
-        loop {
+        for _ in 0..DRAIN_BUDGET {
             if self.inner.borrow().quitting {
                 return;
             }
@@ -120,6 +131,10 @@ impl UiCore {
                 Message::Run(f) => batch(f),
                 Message::Poll(id) => self.poll_task(id),
             }
+        }
+        let shared = self.inner.borrow().shared.clone();
+        if shared.has_pending() {
+            shared.rewake();
         }
     }
 

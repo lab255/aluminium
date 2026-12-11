@@ -133,11 +133,14 @@ pub(crate) fn current_window_appearance_setter() -> Option<impl Fn(WindowAppeara
     // nothing: there is no window left to change.
     Some(move |appearance| {
         if let Some(strong) = core.upgrade() {
-            strong
-                .borrow_mut()
-                .tree
-                .mutations
-                .push(Mutation::SetWindowAppearance { window, appearance });
+            let mut inner = strong.borrow_mut();
+            // Kept past its window's close, it has nothing left to change.
+            if inner.windows.iter().any(|w| w.id == window && w.open) {
+                inner
+                    .tree
+                    .mutations
+                    .push(Mutation::SetWindowAppearance { window, appearance });
+            }
         }
     })
 }
@@ -302,4 +305,23 @@ pub(super) fn spawn_task(future: super::handle::LocalTask) -> Option<()> {
     let core = CURRENT_CORE.with(|slot| slot.borrow().clone())?.upgrade()?;
     super::client::spawn_task(&core, future);
     Some(())
+}
+
+/// [`use_window_size`](crate::use_window_size), returning
+/// [`ContextError::NoWindow`] instead of panicking outside a window build.
+pub fn try_use_window_size() -> Result<Signal<Size>, ContextError> {
+    current_window_size().ok_or(ContextError::NoWindow)
+}
+
+/// [`use_appearance`](crate::use_appearance), returning
+/// [`ContextError::NoWindow`] instead of panicking outside a window build.
+pub fn try_use_appearance() -> Result<impl Fn() -> Appearance, ContextError> {
+    let signal = current_appearance().ok_or(ContextError::NoWindow)?;
+    Ok(move || signal.get())
+}
+
+/// [`use_appearance_setter`](crate::use_appearance_setter), returning
+/// [`ContextError::NoWindow`] instead of panicking outside a window build.
+pub fn try_use_appearance_setter() -> Result<impl Fn(WindowAppearance) + Clone, ContextError> {
+    current_window_appearance_setter().ok_or(ContextError::NoWindow)
 }

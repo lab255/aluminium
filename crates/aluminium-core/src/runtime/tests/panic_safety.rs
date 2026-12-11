@@ -127,11 +127,10 @@ pub(super) fn widget_with_text(batch: &[crate::protocol::Mutation], text: &str) 
 }
 
 #[test]
-fn under_the_quit_policy_a_panic_becomes_a_quit_batch_and_its_message() {
+fn by_default_a_panic_becomes_a_quit_batch_and_its_message() {
     use crate::protocol::{Event, Mutation};
     use crate::runtime::{PanicPolicy, UiCore};
     let core = UiCore::new(app());
-    core.set_panic_policy(PanicPolicy::Quit);
     let init = core.init();
     let boom = widget_with_text(&init, "handler panics");
     let add = widget_with_text(&init, "add");
@@ -150,15 +149,34 @@ fn under_the_quit_policy_a_panic_becomes_a_quit_batch_and_its_message() {
 
     // A builder that panics while the window is first built.
     let core = UiCore::new(App::new().window(Window::new("x", || panic!("init"))));
-    core.set_panic_policy(PanicPolicy::Quit);
     assert_eq!(core.init(), vec![Mutation::Quit]);
     assert_eq!(core.take_panic().as_deref(), Some("init"));
     assert_clean();
 
-    // The default policy unwinds.
+    // `Unwind` is an explicit opt-in.
     let core = UiCore::new(app());
+    core.set_panic_policy(PanicPolicy::Unwind);
     let init = core.init();
     let boom = widget_with_text(&init, "handler panics");
     assert!(quietly(|| core.handle_event(Event::Clicked { id: boom })).is_err());
     assert_eq!(core.take_panic(), None);
+}
+
+/// A bare `UiCore` contains panics by default, so a native backend that
+/// calls it from an `extern "C"` callback is safe without opting in: the
+/// panicking handler's event returns the error batch, and nothing unwinds
+/// into the caller (no `catch_unwind` here; an unwind fails the test).
+#[test]
+fn a_native_style_dispatch_contains_a_panicking_handler_by_default() {
+    use crate::protocol::{Event, Mutation};
+    use crate::runtime::UiCore;
+    let core = UiCore::new(app());
+    let init = core.init();
+    let boom = widget_with_text(&init, "handler panics");
+    let hook = std::panic::take_hook();
+    std::panic::set_hook(Box::new(|_| {}));
+    let batch = core.handle_event(Event::Clicked { id: boom });
+    std::panic::set_hook(hook);
+    assert_eq!(batch, vec![Mutation::Quit]);
+    assert_eq!(core.take_panic().as_deref(), Some("handler"));
 }

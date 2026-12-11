@@ -39,36 +39,41 @@ pub(crate) enum Message {
 
 type WakerFn = Arc<dyn Fn() + Send + Sync>;
 
+/// The queue, and whether it still accepts work. One lock covers both, so
+/// a post cannot slip in after `close` and be stranded.
+struct Queue {
+    items: VecDeque<Message>,
+    closed: bool,
+}
+
 /// State shared between the core and its handles.
 pub(crate) struct Shared {
-    queue: Mutex<VecDeque<Message>>,
+    queue: Mutex<Queue>,
     waker: Mutex<Option<WakerFn>>,
-    closed: AtomicBool,
 }
 
 impl Shared {
     pub(crate) fn new() -> Arc<Self> {
         Arc::new(Shared {
-            queue: Mutex::new(VecDeque::new()),
+            queue: Mutex::new(Queue {
+                items: VecDeque::new(),
+                closed: false,
+            }),
             waker: Mutex::new(None),
-            closed: AtomicBool::new(false),
         })
+    }
+
+    fn queue(&self) -> std::sync::MutexGuard<'_, Queue> {
+        self.queue.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
     pub(crate) fn set_waker(&self, waker: Option<WakerFn>) {
         *self.waker.lock().unwrap_or_else(PoisonError::into_inner) = waker;
     }
 
-    /// Queue a message and wake the UI thread. A panicking waker or a
-    /// poisoned lock never takes the sender down with it.
-    fn post(&self, message: Message) -> Result<(), UiClosed> {
-        if self.closed.load(Ordering::Acquire) {
-            return Err(UiClosed);
-        }
-        self.queue
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .push_back(message);
+    /// Ask the backend for another turn of its loop (see
+    /// [`UiCore::set_waker`](crate::UiCore::set_waker)).
+    pub(crate) fn rewake(&self) {
         let waker = self
             .waker
             .lock()
@@ -77,6 +82,19 @@ impl Shared {
         if let Some(waker) = waker {
             waker();
         }
+    }
+
+    /// Queue a message and wake the UI thread. A panicking waker or a
+    /// poisoned lock never takes the sender down with it.
+    fn post(&self, message: Message) -> Result<(), UiClosed> {
+        {
+            let mut queue = self.queue();
+            if queue.closed {
+                return Err(UiClosed);
+            }
+            queue.items.push_back(message);
+        }
+        self.rewake();
         Ok(())
     }
 
@@ -84,27 +102,26 @@ impl Shared {
     /// draining (a task waking itself, a closure posting ops) runs in the
     /// same drain, in order.
     pub(crate) fn pop(&self) -> Option<Message> {
-        self.queue
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .pop_front()
+        self.queue().items.pop_front()
     }
 
     pub(crate) fn has_pending(&self) -> bool {
-        !self
-            .queue
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .is_empty()
+        !self.queue().items.is_empty()
     }
 
-    /// Refuse later posts and drop what is queued.
+    pub(crate) fn is_closed(&self) -> bool {
+        self.queue().closed
+    }
+
+    /// Refuse later posts and drop what is queued (outside the lock: a
+    /// dropped closure may own anything).
     pub(crate) fn close(&self) {
-        self.closed.store(true, Ordering::Release);
-        self.queue
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .clear();
+        let dropped = {
+            let mut queue = self.queue();
+            queue.closed = true;
+            std::mem::take(&mut queue.items)
+        };
+        drop(dropped);
         self.set_waker(None);
     }
 }
@@ -149,7 +166,7 @@ impl UiHandle {
 
     /// Whether the core still accepts work.
     pub fn is_open(&self) -> bool {
-        !self.shared.closed.load(Ordering::Acquire)
+        !self.shared.is_closed()
     }
 }
 
