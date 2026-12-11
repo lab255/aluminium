@@ -1,7 +1,7 @@
 //! The scenario runner and the recorder's contract checks.
 
 use aluminium_core::prelude::*;
-use aluminium_core::{Mutation, NativeParent, Rect, WidgetId, WidgetKind, WindowId};
+use aluminium_core::{HeuristicMeasurer, Mutation, UiCore, WidgetId, WidgetKind};
 use aluminium_testkit::recorder::Mirror;
 use aluminium_testkit::{run, Expect, HeadlessTarget, Locator, RecordingTarget, Scenario};
 
@@ -173,33 +173,48 @@ fn waiting_fires_due_timers_on_both_headless_targets() {
 }
 
 // ---- the mirror's contract checks ------------------------------------------
+//
+// The batches come from the real core, not hand-built mutations, so the
+// fixtures follow protocol changes (new fields on `Create`, say) without
+// edits here.
+
+/// The core's first batch for an app that shows `view` in one window.
+fn init_batch(view: fn() -> View) -> Vec<Mutation> {
+    let core = UiCore::new(App::new().window(Window::new("w", view)));
+    core.set_measurer(HeuristicMeasurer);
+    core.init()
+}
+
+fn scrolled_label() -> View {
+    Scroll::new(Text::new("inside")).into()
+}
+
+fn created_ids(batch: &[Mutation]) -> Vec<WidgetId> {
+    batch
+        .iter()
+        .filter_map(|m| match m {
+            Mutation::Create { id, .. } => Some(*id),
+            _ => None,
+        })
+        .collect()
+}
 
 #[test]
 #[should_panic(expected = "while children")]
 fn the_mirror_rejects_destroying_a_parent_before_its_children() {
+    let batch = init_batch(scrolled_label);
+    let scroll = created_ids(&batch)[0];
     let mut mirror = Mirror::default();
-    mirror.apply(&[
-        create_window(),
-        create(1, WidgetKind::Scroll, NativeParent::Window(WindowId(1))),
-        frame(1),
-        create(
-            2,
-            WidgetKind::Label,
-            NativeParent::ScrollContent(WidgetId(1)),
-        ),
-        frame(2),
-    ]);
-    mirror.apply(&[Mutation::Destroy { id: WidgetId(1) }]);
+    mirror.apply(&batch);
+    mirror.apply(&[Mutation::Destroy { id: scroll }]);
 }
 
 #[test]
 #[should_panic(expected = "without a SetFrame")]
 fn the_mirror_rejects_a_create_without_a_frame() {
-    let mut mirror = Mirror::default();
-    mirror.apply(&[
-        create_window(),
-        create(1, WidgetKind::Label, NativeParent::Window(WindowId(1))),
-    ]);
+    let mut batch = init_batch(|| Text::new("label").into());
+    batch.retain(|m| !matches!(m, Mutation::SetFrame { .. }));
+    Mirror::default().apply(&batch);
 }
 
 #[test]
@@ -209,35 +224,13 @@ fn the_mirror_rejects_mutations_after_quit() {
     mirror.apply(&[Mutation::Quit, Mutation::StopTimer { id: 1 }]);
 }
 
-fn create_window() -> Mutation {
-    Mutation::CreateWindow {
-        window: WindowId(1),
-        title: "w".into(),
-        width: 100.0,
-        height: 100.0,
-        min_width: 0.0,
-        min_height: 0.0,
-        titlebar_transparent: false,
-        background: Default::default(),
-        movable_by_background: false,
-        appearance: Default::default(),
-    }
-}
-
-fn create(id: u64, kind: WidgetKind, parent: NativeParent) -> Mutation {
-    Mutation::Create {
-        id: WidgetId(id),
-        kind,
-        parent,
-        props: Vec::new(),
-    }
-}
-
-fn frame(id: u64) -> Mutation {
-    Mutation::SetFrame {
-        id: WidgetId(id),
-        frame: Rect::new(0.0, 0.0, 10.0, 10.0),
-    }
+#[test]
+fn the_mirror_accepts_the_core_batches_its_rejection_tests_start_from() {
+    let mut mirror = Mirror::default();
+    let batch = init_batch(scrolled_label);
+    assert_eq!(created_ids(&batch).len(), 2, "{batch:?}");
+    mirror.apply(&batch);
+    Mirror::default().apply(&init_batch(|| Text::new("label").into()));
 }
 
 // ---- the injected-bug check, at the stream level ---------------------------
@@ -250,7 +243,7 @@ fn frame(id: u64) -> Mutation {
 /// oracle fail with this minimal case; see docs/TESTING.md.)
 #[test]
 fn a_parent_destroyed_before_its_children_is_caught() {
-    use aluminium_core::{Event, HeuristicMeasurer, UiCore};
+    use aluminium_core::Event;
     let app = || {
         App::new().window(Window::new("w", || {
             let scrolled = signal(true);
