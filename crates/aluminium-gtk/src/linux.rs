@@ -182,6 +182,8 @@ enum Native {
         border_width: f32,
         radius: f32,
     },
+    /// Stand-in for a widget kind this backend does not implement.
+    Placeholder(gtk4::Fixed),
 }
 
 impl Native {
@@ -203,6 +205,7 @@ impl Native {
             Native::Spin { spin, .. } => spin.clone().upcast(),
             Native::Separator(w) => w.clone().upcast(),
             Native::Surface { fixed, .. } => fixed.clone().upcast(),
+            Native::Placeholder(fixed) => fixed.clone().upcast(),
         }
     }
 }
@@ -480,6 +483,7 @@ fn apply(shared: &Rc<Shared>, batch: Vec<Mutation>) {
                 // FileDialogCompleted event on its main-context callback.
                 cancelled_dialogs.push(id);
             }
+            other => aluminium_core::unhandled!("gtk", "Mutation", &other),
         }
     }
     shared.suppress.set(false);
@@ -618,6 +622,11 @@ fn create_widget(
                     return;
                 }
             },
+            other => {
+                // A detached container keeps the id valid without showing it.
+                aluminium_core::unhandled!("gtk", "NativeParent", &other);
+                gtk4::Fixed::new()
+            }
         }
     };
 
@@ -884,6 +893,12 @@ fn create_widget(
                 radius: 0.0,
             }
         }
+        other => {
+            // An empty container keeps the id valid for the frames, props
+            // and destroy the core will still send for it.
+            aluminium_core::unhandled!("gtk", "WidgetKind", &other);
+            Native::Placeholder(gtk4::Fixed::new())
+        }
     };
 
     container.put(&native.root(), 0.0, 0.0);
@@ -1101,6 +1116,10 @@ fn apply_prop(shared: &Rc<Shared>, id: WidgetId, entry: &mut WidgetEntry, prop: 
                     ImageFit::Contain => gtk4::ContentFit::Contain,
                     ImageFit::Cover => gtk4::ContentFit::Cover,
                     ImageFit::Stretch => gtk4::ContentFit::Fill,
+                    other => {
+                        aluminium_core::unhandled!("gtk", "ImageFit", &other);
+                        gtk4::ContentFit::Contain
+                    }
                 });
             }
         }
@@ -1223,6 +1242,7 @@ fn apply_prop(shared: &Rc<Shared>, id: WidgetId, entry: &mut WidgetEntry, prop: 
             // Surface interaction is implemented by the priority AppKit
             // backend; these capability hints are safe no-ops on GTK.
         }
+        other => aluminium_core::unhandled!("gtk", "Prop", &other),
     }
 }
 

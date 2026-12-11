@@ -33,6 +33,10 @@ pub(crate) fn system_font(size: f32, bold: bool, family: FontFamily) -> Retained
         FontFamily::MonoDigits => {
             NSFont::monospacedDigitSystemFontOfSize_weight(f64::from(size), weight)
         }
+        other => {
+            aluminium_core::unhandled!("appkit", "FontFamily", &other);
+            NSFont::systemFontOfSize_weight(f64::from(size), weight)
+        }
     }
 }
 

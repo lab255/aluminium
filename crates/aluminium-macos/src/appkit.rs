@@ -192,6 +192,9 @@ enum NativeWidget {
         value: f64,
     },
     Divider(Retained<NSBox>),
+    /// Stand-in for a widget kind this backend does not implement: an empty
+    /// view, so frames, props and destroy for its id stay valid.
+    Placeholder(Retained<NSView>),
     Surface {
         view: Retained<SurfaceView>,
         effect: Option<Retained<NSView>>,
@@ -474,6 +477,7 @@ impl Shared {
                 .borrow_mut()
                 .pending_file_dialogs
                 .push((id, window, kind, options)),
+            other => aluminium_core::unhandled!("appkit", "Mutation", &other),
         }
     }
 
@@ -506,6 +510,10 @@ impl Shared {
                     panel.setNameFieldStringValue(&NSString::from_str(filename));
                 }
                 modal_panel_path(&panel)
+            }
+            other => {
+                aluminium_core::unhandled!("appkit", "FileDialogKind", &other);
+                None
             }
         }
     }
@@ -651,6 +659,7 @@ impl Shared {
                 window.setOpaque(false);
                 window.setBackgroundColor(Some(&NSColor::clearColor()));
             }
+            other => aluminium_core::unhandled!("appkit", "WindowBackground", &other),
         }
         apply_window_appearance(&window, appearance);
 
@@ -956,6 +965,12 @@ impl Shared {
                     material: None,
                 }
             }
+            other => {
+                // An empty view keeps the id valid for the frames, props and
+                // destroy the core will still send for it.
+                aluminium_core::unhandled!("appkit", "WidgetKind", &other);
+                NativeWidget::Placeholder(NSView::new(mtm))
+            }
         };
 
         let mut entry = WidgetEntry {
@@ -975,6 +990,7 @@ impl Shared {
         enum ParentView {
             Flipped(Retained<FlippedView>),
             Surface(Retained<SurfaceView>),
+            Detached,
         }
         let parent_view = {
             let st = self.state.borrow();
@@ -1016,11 +1032,16 @@ impl Shared {
                         return;
                     }
                 },
+                other => {
+                    aluminium_core::unhandled!("appkit", "NativeParent", &other);
+                    ParentView::Detached
+                }
             }
         };
         match parent_view {
             ParentView::Flipped(view) => view.addSubview(entry.view()),
             ParentView::Surface(view) => view.addSubview(entry.view()),
+            ParentView::Detached => {}
         }
 
         // Apply `Range` before `Value` regardless of prop order: AppKit
@@ -1257,6 +1278,10 @@ fn gravity_for(fit: ImageFit) -> &'static NSString {
         ImageFit::Contain => ns_string!("resizeAspect"),
         ImageFit::Cover => ns_string!("resizeAspectFill"),
         ImageFit::Stretch => ns_string!("resize"),
+        other => {
+            aluminium_core::unhandled!("appkit", "ImageFit", &other);
+            ns_string!("resizeAspect")
+        }
     }
 }
 
@@ -1349,6 +1374,7 @@ impl WidgetEntry {
             | NativeWidget::NumberInput { container, .. } => container,
             NativeWidget::Divider(separator) => separator,
             NativeWidget::Surface { view, .. } => view,
+            NativeWidget::Placeholder(view) => view,
         }
     }
 
@@ -1370,7 +1396,7 @@ impl WidgetEntry {
             | NativeWidget::RadioGroup { .. }
             | NativeWidget::NumberInput { .. }
             | NativeWidget::Divider(_) => None,
-            NativeWidget::Surface { .. } => None,
+            NativeWidget::Surface { .. } | NativeWidget::Placeholder(_) => None,
         }
     }
 
@@ -1806,6 +1832,7 @@ fn apply_prop(entry: &mut WidgetEntry, prop: Prop) {
                 view.set_hoverable(enabled);
             }
         }
+        other => aluminium_core::unhandled!("appkit", "Prop", &other),
     }
 }
 
@@ -1914,6 +1941,10 @@ fn make_material_view(
         aluminium_core::Material::Glass | aluminium_core::Material::Popover => {
             NSVisualEffectMaterial::Popover
         }
+        other => {
+            aluminium_core::unhandled!("appkit", "Material", &other);
+            NSVisualEffectMaterial::Popover
+        }
     });
     effect.setBlendingMode(if material == aluminium_core::Material::Sidebar {
         NSVisualEffectBlendingMode::BehindWindow
@@ -1939,6 +1970,10 @@ fn apply_window_appearance(window: &NSWindow, appearance: aluminium_core::Window
         WindowAppearance::System => None,
         WindowAppearance::Light => Some(ns_string!("NSAppearanceNameAqua")),
         WindowAppearance::Dark => Some(ns_string!("NSAppearanceNameDarkAqua")),
+        other => {
+            aluminium_core::unhandled!("appkit", "WindowAppearance", &other);
+            None
+        }
     };
     let value = name.and_then(NSAppearance::appearanceNamed);
     window.setAppearance(value.as_deref());

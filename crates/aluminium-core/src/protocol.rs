@@ -36,6 +36,7 @@ impl fmt::Display for WidgetId {
 /// The set of native widgets a backend must provide. Deliberately small: each
 /// maps to a first-class control on every target platform.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
+#[non_exhaustive]
 pub enum WidgetKind {
     /// Static text. AppKit: `NSTextField` (label config). GTK: `GtkLabel`.
     /// Win32: `STATIC`.
@@ -95,6 +96,7 @@ pub enum WidgetKind {
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
+#[non_exhaustive]
 pub enum Material {
     Glass,
     Sidebar,
@@ -102,6 +104,7 @@ pub enum Material {
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
+#[non_exhaustive]
 pub enum WindowBackground {
     #[default]
     Default,
@@ -110,6 +113,7 @@ pub enum WindowBackground {
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
+#[non_exhaustive]
 pub enum WindowAppearance {
     #[default]
     System,
@@ -118,6 +122,7 @@ pub enum WindowAppearance {
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
+#[non_exhaustive]
 pub enum Appearance {
     #[default]
     Light,
@@ -125,6 +130,7 @@ pub enum Appearance {
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug, Default)]
+#[non_exhaustive]
 pub enum FontFamily {
     #[default]
     System,
@@ -135,6 +141,7 @@ pub enum FontFamily {
 
 /// How an [`WidgetKind::Image`] scales into its frame.
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
+#[non_exhaustive]
 pub enum ImageFit {
     /// Scale preserving aspect ratio so the whole image fits (letterboxed).
     #[default]
@@ -147,6 +154,7 @@ pub enum ImageFit {
 
 /// Which native file panel to present.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
+#[non_exhaustive]
 pub enum FileDialogKind {
     Open,
     Save,
@@ -154,6 +162,7 @@ pub enum FileDialogKind {
 
 /// Options shared by native open and save panels.
 #[derive(Clone, PartialEq, Eq, Debug, Default)]
+#[non_exhaustive]
 pub struct FileDialogOptions {
     pub title: String,
     /// Filename extensions without a leading dot (a leading dot is accepted
@@ -233,6 +242,7 @@ impl Rgba {
 ///
 /// Backends must ignore props that don't apply to a widget's kind.
 #[derive(Clone, PartialEq, Debug)]
+#[non_exhaustive]
 pub enum Prop {
     /// Label/button/checkbox text, or the text input/area's current value.
     /// For `TextInput` and `TextArea`, backends MUST NOT reset
@@ -294,6 +304,7 @@ pub enum Prop {
 
 /// Where a native widget is attached and what its frames are relative to.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
+#[non_exhaustive]
 pub enum NativeParent {
     /// Direct child of the window's content area. Frames are relative to the
     /// content area's top-left corner, in logical points, y-down.
@@ -342,6 +353,7 @@ impl Size {
 /// An instruction from the core to the backend. Backends apply each batch in
 /// order, then return control to the event loop.
 #[derive(Clone, PartialEq, Debug)]
+#[non_exhaustive]
 pub enum Mutation {
     /// Create a top-level window. Emitted before any `Create` targeting it.
     /// The backend should show the window after applying the full initial
@@ -422,6 +434,7 @@ pub enum Mutation {
 /// Backends deliver events one at a time from the main thread and apply the
 /// returned mutation batch before delivering the next event.
 #[derive(Clone, PartialEq, Debug)]
+#[non_exhaustive]
 pub enum Event {
     /// The window's content area changed size (logical points). Also deliver
     /// once after the window is first shown if the actual content size

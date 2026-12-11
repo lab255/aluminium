@@ -302,6 +302,9 @@ enum NativeWidget {
     /// Separator-colored hairline; the 1 pt frame is the line itself, in
     /// either orientation.
     Divider(Retained<UIView>),
+    /// Stand-in for a widget kind this backend does not implement: an empty
+    /// view, so frames, props and destroy for its id stay valid.
+    Placeholder(Retained<UIView>),
 }
 
 impl NativeWidget {
@@ -322,6 +325,7 @@ impl NativeWidget {
             NativeWidget::RadioGroup { container, .. } => container,
             NativeWidget::NumberInput { container, .. } => container,
             NativeWidget::Divider(v) => v,
+            NativeWidget::Placeholder(v) => v,
         }
     }
 }
@@ -558,6 +562,14 @@ impl Shared {
                     // dispatch FileDialogCompleted from its delegate.
                     self.dispatch(Event::FileDialogCompleted { id, path: None });
                 }
+                Mutation::SetWindowAppearance { .. }
+                | Mutation::StartTimer { .. }
+                | Mutation::StopTimer { .. } => {
+                    // Not implemented on the iOS scaffold, which is frozen
+                    // against new protocol work: appearance overrides are
+                    // ignored and timers never tick.
+                }
+                other => aluminium_core::unhandled!("uikit", "Mutation", &other),
             }
         }
     }
@@ -856,6 +868,15 @@ impl Shared {
                 view.setUserInteractionEnabled(false);
                 NativeWidget::Divider(view)
             }
+            WidgetKind::Surface | WidgetKind::SecureInput => {
+                // Not implemented on the frozen iOS scaffold. A plain view
+                // keeps the id valid and hosts a Surface's children.
+                NativeWidget::Placeholder(UIView::new(mtm))
+            }
+            other => {
+                aluminium_core::unhandled!("uikit", "WidgetKind", &other);
+                NativeWidget::Placeholder(UIView::new(mtm))
+            }
         };
 
         // Attach to the native parent. Subviews of a UIScrollView live in
@@ -864,23 +885,37 @@ impl Shared {
         {
             let windows = self.windows.borrow();
             let widgets = self.widgets.borrow();
-            let parent_view: &UIView = match parent {
+            let parent_view: Option<&UIView> = match parent {
                 NativeParent::Window(w) => match windows.get(&w.0) {
-                    Some(entry) => &entry.content,
+                    Some(entry) => Some(&entry.content),
                     None => {
                         debug_assert!(false, "widget {id} created in unknown window {w:?}");
                         return;
                     }
                 },
                 NativeParent::ScrollContent(s) => match widgets.get(&s.0).map(|e| &e.native) {
-                    Some(NativeWidget::Scroll(scroll)) => scroll,
+                    Some(NativeWidget::Scroll(scroll)) => Some(scroll),
                     _ => {
                         debug_assert!(false, "widget {id} created in unknown scroll {s}");
                         return;
                     }
                 },
+                NativeParent::SurfaceContent(s) => match widgets.get(&s.0) {
+                    Some(entry) => Some(entry.native.view()),
+                    None => {
+                        debug_assert!(false, "widget {id} created in unknown surface {s}");
+                        return;
+                    }
+                },
+                other => {
+                    // Left detached: the id stays valid but nothing shows.
+                    aluminium_core::unhandled!("uikit", "NativeParent", &other);
+                    None
+                }
             };
-            parent_view.addSubview(native.view());
+            if let Some(parent_view) = parent_view {
+                parent_view.addSubview(native.view());
+            }
         }
 
         let default_style = TextStyle::default();
@@ -1194,6 +1229,10 @@ impl Shared {
                     ImageFit::Contain => UIViewContentMode::ScaleAspectFit,
                     ImageFit::Cover => UIViewContentMode::ScaleAspectFill,
                     ImageFit::Stretch => UIViewContentMode::ScaleToFill,
+                    other => {
+                        aluminium_core::unhandled!("uikit", "ImageFit", &other);
+                        UIViewContentMode::ScaleAspectFit
+                    }
                 }),
                 _ => {}
             },
@@ -1353,7 +1392,7 @@ impl Shared {
                 }
                 _ => {}
             },
-            NativeWidget::Divider(_) => {}
+            NativeWidget::Divider(_) | NativeWidget::Placeholder(_) => {}
         }
     }
 
@@ -1534,7 +1573,8 @@ impl Shared {
             | NativeWidget::ProgressBar { .. }
             | NativeWidget::Select { .. }
             | NativeWidget::Switch { .. }
-            | NativeWidget::Divider(_) => {}
+            | NativeWidget::Divider(_)
+            | NativeWidget::Placeholder(_) => {}
         }
     }
 
