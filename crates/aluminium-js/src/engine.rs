@@ -74,6 +74,26 @@ thread_local! {
     /// exactly while JavaScript is executing on this thread.
     static ACTIVE_CTX: RefCell<Vec<NonNull<rquickjs::qjs::JSContext>>> =
         const { RefCell::new(Vec::new()) };
+    /// Every engine created on this thread, for [`thread_timer_usage`].
+    static ENGINES: RefCell<Vec<Weak<Engine>>> = const { RefCell::new(Vec::new()) };
+}
+
+/// Timer slots and JS timer callbacks held by every script engine created
+/// on this thread, summed: `(slots, callbacks)`. Diagnostics for tests,
+/// which need it when [`load_app`] fails and returns no [`ScriptRuntime`].
+#[doc(hidden)]
+pub fn thread_timer_usage() -> (usize, usize) {
+    let engines: Vec<Rc<Engine>> =
+        ENGINES.with(|list| list.borrow().iter().filter_map(Weak::upgrade).collect());
+    engines
+        .into_iter()
+        .fold((0, 0), |(slots, callbacks), engine| {
+            let runtime = ScriptRuntime { engine };
+            (
+                slots + runtime.timer_slots(),
+                callbacks + runtime.timer_callbacks(),
+            )
+        })
 }
 
 /// Pops the active-context stack even on unwind.
@@ -358,6 +378,7 @@ impl Engine {
         std::mem::forget(engine.clone());
 
         let weak = Rc::downgrade(&engine);
+        ENGINES.with(|list| list.borrow_mut().push(weak.clone()));
         engine
             .context
             .with(|ctx| {
@@ -629,6 +650,9 @@ pub fn build_app(path: &Path) -> Result<App, AluError> {
 /// call) are returned as `Err` instead.
 pub fn load_app(path: &Path) -> Result<ScriptApp, AluError> {
     let engine = Engine::new()?;
+    // Before evaluating: the module can create timers and then fail (throw,
+    // or never call `run`), and the early return must release them too.
+    let teardown = Rc::new(AppTeardown(Rc::downgrade(&engine)));
     engine.eval_entry(path)?;
     let runs: Vec<RunCall> = engine.runs.borrow_mut().drain(..).collect();
     // Startup is over: `__alu_run` rejects later calls with a JS exception
@@ -642,7 +666,6 @@ pub fn load_app(path: &Path) -> Result<ScriptApp, AluError> {
         )));
     }
     let mut app = App::new();
-    let teardown = Rc::new(AppTeardown(Rc::downgrade(&engine)));
     for call in runs {
         let eng = engine.clone();
         let root = call.root;
@@ -671,7 +694,8 @@ pub fn load_app(path: &Path) -> Result<ScriptApp, AluError> {
 }
 
 /// Shared by every window builder of one app, so it drops with the app:
-/// when `run_with` returns, or when an app is dropped running or unrun.
+/// when `run_with` returns, or when an app is dropped running or unrun. If
+/// loading fails, it drops on the early return instead.
 /// Closing the last window is not the only way an app ends (a backend can
 /// return with windows still open), and the engine is pinned for the
 /// thread's life, so this is what releases the timers then.

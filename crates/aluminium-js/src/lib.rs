@@ -30,5 +30,7 @@ mod engine;
 mod sourcemap;
 mod transpile;
 
+#[doc(hidden)]
+pub use engine::thread_timer_usage;
 pub use engine::{build_app, load_app, ErrorLog, ScriptApp, ScriptRuntime};
 pub use transpile::{transpile_path, transpile_source};

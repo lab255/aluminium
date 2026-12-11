@@ -1615,3 +1615,50 @@ run({ title: 'Rejections' }, () =>
     assert!(large < bound, "2k: {small:?}, 8k: {large:?}");
     assert!(script.errors.is_empty(), "{:?}", script.errors.messages());
 }
+
+/// Load a script that is expected to fail, returning the error text.
+fn load_err(name: &str, source: &str) -> String {
+    let dir = scratch(name);
+    let path = dir.join(format!("{name}.ts"));
+    fs::write(&path, source).expect("write script");
+    match aluminium_js::load_app(&path) {
+        Ok(_) => panic!("{name} loaded"),
+        Err(e) => e.to_string(),
+    }
+}
+
+#[test]
+fn timers_are_released_when_the_module_throws() {
+    let err = load_err(
+        "throwtimers",
+        r#"
+const keep = new Uint8Array(1 << 20);
+setInterval(() => keep[0]++, 10);
+setTimeout(() => keep[0]++, 10);
+throw new Error('startup failed');
+"#,
+    );
+    assert!(err.contains("startup failed"), "{err}");
+    assert_eq!(
+        aluminium_js::thread_timer_usage(),
+        (0, 0),
+        "(slots, callbacks)"
+    );
+}
+
+#[test]
+fn timers_are_released_when_the_script_never_calls_run() {
+    let err = load_err(
+        "norun",
+        r#"
+setInterval(() => {}, 10);
+setTimeout(() => {}, 10);
+"#,
+    );
+    assert!(err.contains("never called run"), "{err}");
+    assert_eq!(
+        aluminium_js::thread_timer_usage(),
+        (0, 0),
+        "(slots, callbacks)"
+    );
+}
