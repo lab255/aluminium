@@ -164,9 +164,46 @@ fn alerts_get_distinct_ids_and_complete_independently() {
     let mut ids: Vec<u64> = ui.alerts.keys().copied().collect();
     ids.sort();
     assert_eq!(ids.len(), 2);
-    ui.complete_alert(ids[1], Some(0));
-    ui.complete_alert(ids[0], None);
+    // The callbacks are routed by id, whatever order a backend reports in
+    // (raw events: the user can only answer the front alert).
+    ui.alerts.clear();
+    ui.deliver(Event::AlertCompleted {
+        id: ids[1],
+        button: Some(0),
+    });
+    ui.deliver(Event::AlertCompleted {
+        id: ids[0],
+        button: None,
+    });
     assert_eq!(*answers.borrow(), [Some(0), None]);
+}
+
+#[test]
+fn alerts_in_a_window_are_answered_front_first() {
+    let answers: Answers = Rc::default();
+    let a = answers.clone();
+    let mut ui = app(move || alert_button(&a, || AlertOptions::new("Hi")));
+    ui.click("Ask");
+    ui.click("Ask");
+    let first = ui.front_alert(WindowId(1)).unwrap();
+    ui.complete_alert(first, Some(0));
+    let second = ui.front_alert(WindowId(1)).unwrap();
+    assert!(second > first);
+    ui.complete_alert(second, None);
+    assert_eq!(*answers.borrow(), [Some(0), None]);
+}
+
+#[test]
+#[should_panic(expected = "only the front alert can be answered")]
+fn answering_a_queued_alert_before_the_front_one_is_refused() {
+    let answers: Answers = Rc::default();
+    let a = answers.clone();
+    let mut ui = app(move || alert_button(&a, || AlertOptions::new("Hi")));
+    ui.click("Ask");
+    ui.click("Ask");
+    let front = ui.front_alert(WindowId(1)).unwrap();
+    let queued = *ui.alerts.keys().find(|id| **id != front).unwrap();
+    ui.complete_alert(queued, Some(0));
 }
 
 #[test]
@@ -1025,4 +1062,186 @@ fn an_unchanged_environment_reruns_nothing() {
     let batch = core.handle_event(Event::EnvironmentChanged(Environment::default()));
     assert!(batch.is_empty());
     assert_eq!(runs.get(), before);
+}
+
+// ---- review of ef4a406 -----------------------------------------------------
+
+#[test]
+fn hiding_a_pressed_surface_ends_the_press_without_a_click() {
+    let clicks = Rc::new(Cell::new(0));
+    let events: Pointer = Rc::default();
+    let hidden = signal(false);
+    let (c, e) = (clicks.clone(), events.clone());
+    let mut ui = app(move || {
+        let (c, e) = (c.clone(), e.clone());
+        Surface::new()
+            .width(100.0)
+            .height(100.0)
+            .test_id("card")
+            .hidden(hidden)
+            .on_pointer(move |ev| e.borrow_mut().push(ev))
+            .on_click(move || c.set(c.get() + 1))
+            .into()
+    });
+    let f = ui.absolute_frame(ui.find_by_test_id("card").unwrap());
+    let w = WindowId(1);
+    ui.pointer_down(w, f.x + 5.0, f.y + 5.0, PointerButton::Primary);
+    hidden.set(true);
+    ui.flush();
+    hidden.set(false);
+    ui.flush();
+    ui.pointer_up(w, f.x + 5.0, f.y + 5.0, PointerButton::Primary);
+    assert_eq!(phases(&events), [PointerPhase::Down, PointerPhase::Cancel]);
+    assert_eq!(clicks.get(), 0, "no Clicked after Cancel");
+}
+
+#[test]
+fn hover_moves_are_not_reported_while_a_button_is_down() {
+    let events: Pointer = Rc::default();
+    let e = events.clone();
+    let mut ui = app(move || {
+        let e = e.clone();
+        Column::new()
+            .child(Surface::new().height(50.0).test_id("blank"))
+            .child(
+                Surface::new()
+                    .height(50.0)
+                    .test_id("hover")
+                    .on_pointer_events(PointerMask::HOVER, move |ev| e.borrow_mut().push(ev)),
+            )
+            .into()
+    });
+    let blank = ui.absolute_frame(ui.find_by_test_id("blank").unwrap());
+    let hover = ui.absolute_frame(ui.find_by_test_id("hover").unwrap());
+    let w = WindowId(1);
+    // Press over something that does not take it, then drag over the
+    // hover surface.
+    ui.pointer_down(w, blank.x + 1.0, blank.y + 1.0, PointerButton::Primary);
+    ui.pointer_move(w, hover.x + 1.0, hover.y + 1.0);
+    assert!(
+        events.borrow().is_empty(),
+        "no hover while the button is held"
+    );
+    ui.pointer_up(w, hover.x + 1.0, hover.y + 1.0, PointerButton::Primary);
+    ui.pointer_move(w, hover.x + 2.0, hover.y + 2.0);
+    assert_eq!(phases(&events), [PointerPhase::Move]);
+}
+
+#[test]
+fn two_animations_in_one_handler_animate_their_own_changes() {
+    let fast = signal(false);
+    let slow = signal(false);
+    let after = signal(false);
+    let mut ui = app(move || {
+        Column::new()
+            .child(
+                Surface::new()
+                    .height(10.0)
+                    .test_id("fast")
+                    .opacity(move || if fast.get() { 0.5 } else { 1.0 }),
+            )
+            .child(
+                Surface::new()
+                    .height(10.0)
+                    .test_id("slow")
+                    .opacity(move || if slow.get() { 0.5 } else { 1.0 }),
+            )
+            .child(
+                Surface::new()
+                    .height(10.0)
+                    .test_id("after")
+                    .opacity(move || if after.get() { 0.5 } else { 1.0 }),
+            )
+            .child(Button::new("Go").on_click(move || {
+                with_animation(Animation::linear(100), || fast.set(true));
+                with_animation(Animation::linear(900), || slow.set(true));
+                after.set(true);
+            }))
+            .into()
+    });
+    let id = |ui: &HeadlessUi, t: &str| ui.find_by_test_id(t).unwrap();
+    let (f, s, a) = (id(&ui, "fast"), id(&ui, "slow"), id(&ui, "after"));
+    ui.click("Go");
+    let changes = ui.take_animations();
+    let duration = |id| changes.iter().find(|c| c.id == id).map(|c| c.duration_ms);
+    assert_eq!(duration(f), Some(100));
+    assert_eq!(duration(s), Some(900));
+    assert_eq!(
+        duration(a),
+        None,
+        "a change after with_animation is immediate"
+    );
+    assert_eq!(ui.widget(a).opacity, 0.5);
+}
+
+#[test]
+fn an_animations_relayout_belongs_to_it() {
+    let first = signal(false);
+    let second = signal(false);
+    let mut ui = app(move || {
+        Column::new()
+            .child(show(move || first.get(), || Text::new("one").into()))
+            .child(Surface::new().height(10.0).test_id("a"))
+            .child(Button::new("Go").on_click(move || {
+                with_animation(Animation::linear(100), || first.set(true));
+                with_animation(Animation::linear(900), || second.set(true));
+            }))
+            .child(show(move || second.get(), || Text::new("two").into()))
+            .into()
+    });
+    let a = ui.find_by_test_id("a").unwrap();
+    ui.click("Go");
+    let changes = ui.take_animations();
+    let moved: Vec<u32> = changes
+        .iter()
+        .filter(|c| c.id == a)
+        .map(|c| c.duration_ms)
+        .collect();
+    assert_eq!(moved, [100], "the card moved inside the first animation");
+}
+
+#[test]
+fn a_dynamic_shape_resizes_with_its_view_box() {
+    let big = signal(false);
+    let mut ui = app(move || {
+        Row::new()
+            .child(
+                Shape::dynamic(move || {
+                    let side = if big.get() { 30.0 } else { 10.0 };
+                    PathBuilder::new(side, side)
+                        .move_to(0.0, 0.0)
+                        .line_to(side, side)
+                        .build()
+                })
+                .test_id("s"),
+            )
+            .into()
+    });
+    let s = ui.find_by_test_id("s").unwrap();
+    assert_eq!(
+        (ui.widget(s).frame.width, ui.widget(s).frame.height),
+        (10.0, 10.0)
+    );
+    big.set(true);
+    ui.flush();
+    assert_eq!(
+        (ui.widget(s).frame.width, ui.widget(s).frame.height),
+        (30.0, 30.0)
+    );
+}
+
+#[test]
+fn an_explicit_size_overrides_the_shapes_view_box() {
+    let ui = app(|| {
+        Row::new()
+            .child(
+                Shape::new(PathBuilder::ellipse(10.0, 10.0))
+                    .width(40.0)
+                    .height(20.0)
+                    .test_id("s"),
+            )
+            .into()
+    });
+    let w = ui.widget(ui.find_by_test_id("s").unwrap());
+    assert_eq!((w.frame.width, w.frame.height), (40.0, 20.0));
 }

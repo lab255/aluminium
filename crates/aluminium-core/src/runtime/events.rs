@@ -37,6 +37,7 @@ impl UiCore {
             | Event::FocusChanged { id, .. }
             | Event::KeyDown { id, .. }
             | Event::ContextMenuRequested { id, .. }
+            | Event::ContextMenuClosed { id }
             | Event::Pointer(PointerEvent { id, .. }) => {
                 let inner = self.inner.borrow();
                 inner
@@ -338,24 +339,22 @@ impl UiCore {
             // Menus, alerts, pointer and environment (WS-1 Phase C): the
             // logic is in `view::presentation`.
             Event::MenuAction { item, .. } => {
-                let outcome = presentation::menu_action(&mut *self.inner.borrow_mut(), item);
-                match outcome {
-                    presentation::MenuActionOutcome::Run(h) => batch(|| h()),
-                    presentation::MenuActionOutcome::Stale(scope) => dispose_scope(scope),
-                    presentation::MenuActionOutcome::Nothing => {}
-                }
+                presentation::menu_action(&super::context::host_handle(&self.inner), item);
             }
             Event::ContextMenuRequested { id, x, y } => {
-                let builder = self
+                let source = self
                     .inner
                     .borrow()
                     .handlers
                     .get(&id)
                     .and_then(|h| h.context_menu.clone());
-                if let Some(builder) = builder {
+                if let Some(source) = source {
                     let handle = super::context::host_handle(&self.inner);
-                    batch(|| presentation::context_menu_requested(&handle, id, builder, x, y));
+                    batch(|| presentation::context_menu_requested(&handle, id, source, x, y));
                 }
+            }
+            Event::ContextMenuClosed { id } => {
+                presentation::context_menu_closed(&super::context::host_handle(&self.inner), id);
             }
             Event::AlertCompleted { id, button } => {
                 let done = presentation::take_alert(&mut *self.inner.borrow_mut(), id, button);
@@ -424,18 +423,24 @@ impl UiCore {
         unmount_children(&self.inner, root);
         dispose_scope(scope);
         let mut inner = self.inner.borrow_mut();
-        inner
+        // Callbacks are dropped once the core is released (their captures'
+        // `Drop` may touch the UI).
+        let dialogs: Vec<_> = inner
             .file_dialogs
-            .retain(|_, dialog| dialog.window != window);
-        let stale_menu = presentation::window_closed(&mut *inner, window);
+            .extract_if(|_, dialog| dialog.window == window)
+            .collect();
+        inner.presentation.discard(Box::new(dialogs));
+        let mut stale = presentation::window_closed(&mut *inner, window);
         inner.mutations.push(Mutation::CloseWindow { window });
         if inner.windows.iter().all(|w| !w.open) {
             inner.quitting = true;
+            stale.extend(presentation::shutdown(&mut *inner));
         }
         drop(inner);
-        if let Some(scope) = stale_menu {
+        for scope in stale {
             dispose_scope(scope);
         }
+        super::context::drop_discarded(&self.inner);
         true
     }
 

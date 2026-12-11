@@ -1256,6 +1256,13 @@ pub enum Event {
         x: f32,
         y: f32,
     },
+    /// The context menu shown for widget `id` closed without a choice (the
+    /// user dismissed it, or the widget was hidden). Not sent after a
+    /// choice, whose `MenuAction` closes the menu, nor for a destroyed
+    /// widget. The core drops the menu's handlers.
+    ContextMenuClosed {
+        id: WidgetId,
+    },
     /// The alert `id` closed: `button` is the index of the chosen button,
     /// or `None` when it closed without one.
     AlertCompleted {

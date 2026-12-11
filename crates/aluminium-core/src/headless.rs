@@ -337,6 +337,8 @@ pub struct HeadlessUi {
     /// The widget under a pressed button, for the `Clicked` a native
     /// control reports when the press ends over it.
     press_target: Option<WidgetId>,
+    /// The pointer buttons held down, in press order.
+    buttons_down: Vec<PointerButton>,
 }
 
 /// What the headless reference implements: the behaviour it models and
@@ -390,16 +392,27 @@ impl HeadlessUi {
     pub fn with_measurer(app: App, measurer: impl TextMeasurer + 'static) -> Self {
         let core = UiCore::new(app);
         core.set_measurer(measurer);
-        let mut ui = HeadlessUi::with_core(core);
+        let mut ui = HeadlessUi::with_core(core, headless_capabilities());
+        let batch = ui.core.init();
+        ui.apply(batch);
+        ui
+    }
+
+    /// Build and initialise `app` with the core told that the backend
+    /// supports only `capabilities`, to test what the core does for a
+    /// backend that lacks a feature (alerts it cannot show, say). Headless
+    /// still validates every batch as usual.
+    pub fn with_capabilities(app: App, capabilities: Capabilities) -> Self {
+        let mut ui = HeadlessUi::with_core(UiCore::new(app), capabilities);
         let batch = ui.core.init();
         ui.apply(batch);
         ui
     }
 
     /// Wrap a core that has not been initialised yet, declaring
-    /// [`headless_capabilities`] on it.
-    fn with_core(core: UiCore) -> Self {
-        core.set_capabilities(headless_capabilities());
+    /// `capabilities` on it.
+    fn with_core(core: UiCore, capabilities: Capabilities) -> Self {
+        core.set_capabilities(capabilities);
         HeadlessUi {
             core,
             widgets: HashMap::new(),
@@ -420,6 +433,7 @@ impl HeadlessUi {
             environment: Environment::default(),
             capture: None,
             press_target: None,
+            buttons_down: Vec::new(),
         }
     }
 
@@ -624,7 +638,8 @@ impl HeadlessUi {
                     w.has_frame = true;
                 }
                 Mutation::Transaction { duration_ms, curve } => {
-                    transaction = Some((duration_ms, curve));
+                    // A zero duration ends animation.
+                    transaction = (duration_ms > 0).then_some((duration_ms, curve));
                 }
                 Mutation::SetMenuBar { menus } => {
                     if let Some(menus) = &menus {
@@ -641,7 +656,12 @@ impl HeadlessUi {
                 } => {
                     // An id in neither menu belongs to one replaced since:
                     // ignored, as the contract says.
-                    let shown = self.context_menu.as_mut().map(|c| &mut c.menu);
+                    // Batch order: a menu shown earlier in this batch is
+                    // the one on screen when this applies.
+                    let shown = match context_requests.last_mut() {
+                        Some(pending) => Some(&mut pending.menu),
+                        None => self.context_menu.as_mut().map(|c| &mut c.menu),
+                    };
                     let menus = self.menu_bar.iter_mut().flatten().chain(shown);
                     for menu in menus {
                         if let Some(found) = find_item_mut(menu, item) {
@@ -803,19 +823,39 @@ impl HeadlessUi {
         self.assert_document_order();
         // A context menu appears after the batch, if its widget is still
         // there and visible; a newer one replaces the one on screen.
+        // One for a widget hidden by now is not shown, and is reported
+        // closed so the core drops its handlers.
+        let mut closed = None;
         for request in context_requests {
-            if self.widgets.contains_key(&request.widget) && !self.is_hidden(request.widget) {
+            if !self.widgets.contains_key(&request.widget) {
+                continue;
+            }
+            if self.is_hidden(request.widget) {
+                closed = Some(request.widget);
+            } else {
                 self.context_menu = Some(request);
             }
         }
-        // A context menu whose widget became hidden closes, reporting
-        // nothing.
+        // A context menu whose widget became hidden closes, and says so. One
+        // whose widget was destroyed closes silently (its id is dead).
+        if let Some(shown) = &self.context_menu {
+            if !self.widgets.contains_key(&shown.widget) {
+                self.context_menu = None;
+            } else if self.is_hidden(shown.widget) {
+                closed = Some(shown.widget);
+                self.context_menu = None;
+            }
+        }
+        if let Some(id) = closed {
+            self.event(Event::ContextMenuClosed { id });
+        }
+        // A press on a widget that is now hidden or gone ends without a
+        // click.
         if self
-            .context_menu
-            .as_ref()
-            .is_some_and(|c| self.is_hidden(c.widget))
+            .press_target
+            .is_some_and(|id| !self.widgets.contains_key(&id) || self.is_hidden(id))
         {
-            self.context_menu = None;
+            self.press_target = None;
         }
         // A capture whose widget became hidden ends with `Cancel`.
         if let Some(capture) = self.capture {
@@ -1883,24 +1923,47 @@ impl HeadlessUi {
     }
 
     /// Simulate the user dismissing the context menu (Escape, a click
-    /// elsewhere). Nothing is reported.
+    /// elsewhere): it closes and reports `ContextMenuClosed`.
     pub fn dismiss_context_menu(&mut self) {
-        self.context_menu = None;
+        if let Some(shown) = self.context_menu.take() {
+            self.event(Event::ContextMenuClosed { id: shown.widget });
+        }
     }
 
     /// Complete an alert as the user would: `Some(index)` chooses a
     /// button, `None` closes it without one.
+    ///
+    /// Alerts in one window are shown one at a time, in the order they were
+    /// asked for, so only the front one can be answered: completing a later
+    /// one panics. (Use [`HeadlessUi::deliver`] to model a backend that
+    /// reports out of order.)
     pub fn complete_alert(&mut self, id: u64, button: Option<usize>) {
-        let alert = self
+        let window = self
             .alerts
-            .remove(&id)
-            .unwrap_or_else(|| panic!("no alert {id} on screen"));
+            .get(&id)
+            .unwrap_or_else(|| panic!("no alert {id} on screen"))
+            .window;
+        let front = self.front_alert(window).expect("an alert in the window");
+        assert_eq!(
+            front, id,
+            "alert {id} is queued behind alert {front} in {window:?}; only the front alert can be answered"
+        );
+        let alert = self.alerts.remove(&id).expect("alert on screen");
         assert!(
             button.is_none_or(|b| b < alert.buttons.len()),
             "alert {id} has {} buttons, not {button:?}",
             alert.buttons.len()
         );
         self.event(Event::AlertCompleted { id, button });
+    }
+
+    /// The alert on screen in `window`: the earliest still pending there.
+    pub fn front_alert(&self, window: WindowId) -> Option<u64> {
+        self.alerts
+            .iter()
+            .filter(|(_, a)| a.window == window)
+            .map(|(id, _)| *id)
+            .min()
     }
 
     /// The single alert on screen; panics if there are none or several.
@@ -2021,6 +2084,9 @@ impl HeadlessUi {
         modifiers: Modifiers,
         click_count: u32,
     ) -> Option<WidgetId> {
+        if !self.buttons_down.contains(&button) {
+            self.buttons_down.push(button);
+        }
         if self.capture.is_some() {
             return None;
         }
@@ -2068,6 +2134,10 @@ impl HeadlessUi {
             }
             return;
         }
+        // Hover reports only while no button is down.
+        if !self.buttons_down.is_empty() {
+            return;
+        }
         let Some(target) = self.hit_test(window, x, y) else {
             return;
         };
@@ -2091,6 +2161,7 @@ impl HeadlessUi {
     /// `Clicked` if the pointer is still over it, as the native control
     /// would.
     pub fn pointer_up(&mut self, window: WindowId, x: f32, y: f32, button: PointerButton) {
+        self.buttons_down.retain(|b| *b != button);
         if let Some(capture) = self.capture.filter(|c| c.button == button) {
             self.capture = None;
             let (lx, ly) = self.local(capture.widget, x, y);
@@ -2123,6 +2194,7 @@ impl HeadlessUi {
     /// status, a gesture began): the capturing widget gets `Cancel`.
     pub fn pointer_cancel(&mut self) {
         self.press_target = None;
+        self.buttons_down.clear();
         if let Some(capture) = self.capture.take() {
             let (x, y) = capture.last;
             self.event(Event::Pointer(
@@ -2427,7 +2499,7 @@ impl Backend for HeadlessBackend {
         // Reuse the validating applier so contract violations fail even in
         // smoke mode. Capabilities are declared (by `with_core`) before
         // `init`, as the contract requires.
-        let mut ui = HeadlessUi::with_core(core);
+        let mut ui = HeadlessUi::with_core(core, headless_capabilities());
         let batch = ui.core.init();
         ui.apply(batch);
         Ok(())

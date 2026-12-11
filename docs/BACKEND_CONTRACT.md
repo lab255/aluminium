@@ -337,7 +337,7 @@ always hold the effective concrete `Rgba`.
   after the requesting mutation batch has fully applied.
   `FileDialogFinished(FileDialogResult)` is its multi-path form; see
   [File dialogs](#file-dialogs).
-* `MenuAction`, `ContextMenuRequested` — see [Menus](#menus).
+* `MenuAction`, `ContextMenuRequested`, `ContextMenuClosed` — see [Menus](#menus).
 * `AlertCompleted` — see [Alerts](#alerts).
 * `Pointer(PointerEvent)` — see [Pointer events](#pointer-events).
 * `EnvironmentChanged(Environment)` — see [Environment](#environment).
@@ -778,6 +778,13 @@ Common rules for everything below:
   ids (`MenuItemId`), alert ids and file dialog ids. Ids are never reused
   within a process. A backend never invents one; it only echoes ids it was
   given.
+* **Lifetimes.** The core keeps an app callback (a menu item handler, an
+  alert or file dialog completion, a pointer handler) only while what it
+  belongs to is live, and drops it outside any core borrow, so its captures
+  may touch the UI when dropped. A context menu's handlers go when the menu
+  closes (chosen or dismissed), is replaced, or its widget is removed; a
+  request's callback goes when it completes or its window closes; the menu
+  bar and environment go when the app quits or its `UiCore` is dropped.
 * **Late events are safe.** The core ignores an event whose id it no
   longer knows: a `MenuAction` for an item of a replaced menu bar or a closed
   context menu, an `AlertCompleted` or `FileDialogFinished` for a window
@@ -911,14 +918,23 @@ when asked for:
    Show `menu` after the batch is fully applied, as a popup at `(x, y)`
    relative to widget `id` (AppKit `popUpMenuPositioningItem:atLocation:inView:`,
    GTK a `GtkPopoverMenu` on the widget, Win32 `TrackPopupMenuEx`).
-3. Choosing an item reports `MenuAction` as above. Dismissing the menu
-   reports nothing.
+3. Choosing an item reports `MenuAction` as above; that also closes the
+   menu for the core, which drops its handlers after running the chosen
+   one. When the menu closes **without** a choice (Escape, a click
+   elsewhere, the widget hidden), deliver `Event::ContextMenuClosed { id }`
+   once it has closed; the core drops its handlers, and a later
+   `MenuAction` for one of its ids does nothing.
 
 At most one context menu is shown at a time. A new `ShowContextMenu`
-replaces the one on screen; the old menu's ids die with it. If widget `id`
-is destroyed or hidden while its menu is shown, close the menu without
-reporting anything. A `ShowContextMenu` for a widget that is unknown or
-hidden by the time the batch is applied is ignored.
+replaces the one on screen; the old menu's ids die with it (the core has
+already dropped them, so no `ContextMenuClosed` is needed for it). If
+widget `id` is hidden while its menu is shown, close the menu and deliver
+`ContextMenuClosed`. If it is destroyed, close the menu and report nothing:
+the core retired the menu with the widget. A `ShowContextMenu` for a widget
+that is hidden by the time the batch is applied is not shown and is
+reported with `ContextMenuClosed`; one for an unknown widget is ignored.
+`SetMenuItemState` applies in batch order, so it can update a menu whose
+`ShowContextMenu` came earlier in the same batch, before it is on screen.
 
 *If unsupported* (`context_menus: false`): ignore `Prop::ContextMenu` and
 never send `ContextMenuRequested`.
@@ -997,9 +1013,12 @@ Rules:
 * `window` is always open when the core sends `ShowAlert`; the alert id is
   never reused.
 
-*If unsupported* (`alerts: false`): deliver `AlertCompleted { id, button:
-None }` for each `ShowAlert`, after the batch, so the app's callback still
-runs once.
+*If unsupported* (`alerts: false`): the core sends no `ShowAlert`. It
+completes the request itself with `None`, once the event that asked has
+been handled (never inside `show_alert`), in the same `handle_event` call;
+the callback runs once, in the requesting window, and the mutations it
+causes are part of that call's batch. A backend therefore never needs to
+answer an alert it cannot show.
 
 ## File dialogs
 
@@ -1026,6 +1045,8 @@ path for a dialog without `multiple` is a contract violation. The older
 `paths` of zero or one; the core treats the two identically, and a
 backend may keep sending it if it supports neither new option.
 
+Without `file_dialogs`, the core sends no `ShowFileDialog` and completes
+the request itself as cancelled (no paths), as for unsupported alerts.
 A backend that lacks `file_dialog_multiple` returns at most one path even
 when `multiple` is set; one that lacks `file_dialog_directories` shows a
 file panel. When a dialog's window closes first, close the panel if the
@@ -1042,9 +1063,11 @@ of `PointerMask` flags; the default is none:
 * `PRESS` — report `Down` and `Up` of any button, and capture the pointer
   between them.
 * `DRAG` — report `Move` while this widget holds the capture.
-* `HOVER` — report `Move` while the pointer is over the widget and no
-  button is down (the core sends `Hoverable` for enter and exit; `HOVER`
-  is for position).
+* `HOVER` — report `Move` while the pointer is over the widget and **no
+  button is down**, whatever the press landed on (the core sends
+  `Hoverable` for enter and exit; `HOVER` is for position). While any
+  button is held, only the capturing widget hears about moves, and only
+  with `DRAG`.
 
 `Event::Pointer(PointerEvent { id, phase, x, y, button, modifiers,
 click_count })` reports them:
@@ -1082,7 +1105,10 @@ that widget until the `Up` of the same button:
   last reported position, and end the capture. No `Up` follows.
 * If the capturing widget is destroyed, end the capture silently.
 * A `Clickable(true)` surface still reports `Clicked` when a primary press
-  that started on it ends over it, after the `Up`.
+  that started on it ends over it, after the `Up`. A press that was
+  cancelled, or whose surface was hidden or destroyed while it was held,
+  never reports `Clicked`, even if the surface is shown again before the
+  release.
 
 `Prop::Cursor(CursorKind)` sets the cursor shown while the pointer is over
 the widget (any kind), and during a capture by it. `CursorKind::Default`
@@ -1117,7 +1143,7 @@ takes no focus, and has accessibility role `Image` when it has an
 
 | Prop | Rules |
 |------|-------|
-| `Path(ShapePath)` | `ShapePath { view_box, commands, fill_rule }`. The commands (`MoveTo`, `LineTo`, `QuadTo`, `CubicTo`, `Close`) are in view-box coordinates; the view box is scaled to the widget's frame on each axis independently. The view box is positive and finite, the first command is `MoveTo`, and every coordinate is finite (`ShapePath::validate`). `fill_rule` is `NonZero` (default) or `EvenOdd`. Sent in `Create`'s props, and again whenever it changes. |
+| `Path(ShapePath)` | `ShapePath { view_box, commands, fill_rule }`. The view box is also the shape's natural size: the core measures the shape at it unless the app set a size, and re-measures when a new path changes it. The commands (`MoveTo`, `LineTo`, `QuadTo`, `CubicTo`, `Close`) are in view-box coordinates; the view box is scaled to the widget's frame on each axis independently. The view box is positive and finite, the first command is `MoveTo`, and every coordinate is finite (`ShapePath::validate`). `fill_rule` is `NonZero` (default) or `EvenOdd`. Sent in `Create`'s props, and again whenever it changes. |
 | `Fill(Option<ColorValue>)` | The fill colour, or no fill. Default: none. |
 | `Stroke(Option<Stroke>)` | `Stroke { color, width, cap, join }`: `width` in logical points (> 0, finite), not scaled by the view box. `cap` is `Butt`, `Round` or `Square`; `join` is `Miter`, `Round` or `Bevel`. Default: none. |
 | `Opacity`, `PointerEvents`, `Cursor`, `Hidden`, the accessibility props | As for Surface. |
@@ -1140,8 +1166,14 @@ ones over `duration_ms` along `curve` (`Linear`, `EaseIn`, `EaseOut`,
 `EaseInOut`):
 
 * **Scope.** A transaction is positional. It lasts from its position to the
-  end of the batch, or to the next `Transaction`, which replaces it. There
-  is no closing mutation. The next batch starts without one.
+  next `Transaction`, which replaces it, or to the end of the batch. A
+  `Transaction` with `duration_ms: 0` ends animation: what follows applies
+  at once. The next batch starts without one. The core brackets each
+  `with_animation` call: its `Transaction`, then the changes the call
+  caused (its writes, the effects they ran and the relayout they needed),
+  then a `Transaction` restoring the enclosing animation or ending
+  animation with a duration of 0. So two animations in one batch each
+  cover their own changes, and later changes are immediate.
 * **What animates.** `SetFrame` of a widget that already had a frame
   before this batch; and the animatable props `Opacity`, `Background`,
   `BorderColor`, `BorderWidth`, `CornerRadius`, `CornerRadii`, `Shadow`,

@@ -86,9 +86,19 @@ open):
   while the item is live and enabled.
 * **Alerts and file dialogs** keep their one-shot callbacks by request id
   and drop them when the window closes, so a late completion finds nothing.
-* **Animation** is positional: `with_animation` emits a `Transaction` into
-  the batch being built, and everything after it, including the relayout at
-  the end of the batch, animates. Reduced motion suppresses it in the core.
+* **Animation** is positional but scoped: `with_animation` emits a
+  `Transaction`, runs its closure, flushes the effects and relayout that
+  closure caused, then closes the transaction, so the changes in between
+  animate and nothing else does. Reduced motion suppresses it in the core.
+* **Teardown.** App closures removed while the core is borrowed are parked
+  in a bin and dropped once it is released, so their captures' `Drop` can
+  touch the UI. A context menu's scope lives inside the scope that built
+  its widget, so removing the widget disposes the menu's reactive state.
+  The app scope (menu bar, environment) is disposed when the app quits or
+  the `UiCore` is dropped.
+* **Requests a backend cannot answer** (alerts, file dialogs without the
+  capability) are completed by the core itself after the current event,
+  so a callback always runs exactly once.
 * **Environment** is one app-wide signal, set from `EnvironmentChanged` and
   read with `use_environment()`.
 

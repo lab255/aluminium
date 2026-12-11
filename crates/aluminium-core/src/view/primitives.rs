@@ -40,9 +40,10 @@ pub struct Shape {
 
 impl Shape {
     pub fn new(path: ShapePath) -> Self {
+        // Its natural size is the path's view box, measured by layout (so a
+        // dynamic path that changes its view box resizes the shape);
+        // `width` and `height` override it.
         let mut el = Element::new(ElementKind::Shape);
-        el.style.width = Dim::Px(path.view_box.width);
-        el.style.height = Dim::Px(path.view_box.height);
         el.style.flex_shrink = 0.0;
         el.push_static_prop(Prop::Path(path));
         Self { el }
@@ -335,7 +336,12 @@ macro_rules! pointer_methods {
             /// platform's editing menu instead.
             pub fn context_menu(mut self, menu: impl Fn() -> Menu + 'static) -> Self {
                 let el = self.el_mut();
-                el.handlers.context_menu = Some(Rc::new(menu));
+                // The menu's scope will live inside the scope building this
+                // widget, so it goes when the widget does.
+                el.handlers.context_menu = Some(super::presentation::ContextMenuSource {
+                    build: Rc::new(menu),
+                    owner: crate::reactive::current_scope(),
+                });
                 el.push_static_prop(Prop::ContextMenu(true));
                 self
             }

@@ -290,7 +290,6 @@ Exceptions in blocking checks, and what removes each:
 | Exception | Removed when |
 |---|---|
 | `rustdoc aluminium-macos` (every OS) tolerates exactly one warning at one place, the unresolved link to `MacosBackend::run` at `crates/aluminium-macos/src/lib.rs:11:20`. It runs on the AppKit backend on macOS and on the non-macOS stub on Linux and Windows, so a broken link in the stub fails too | WS-4 fixes the link in `crates/aluminium-macos/src/lib.rs`: drop `--exclude aluminium-macos` and the extra step |
-| `rustdoc aluminium-core` (every OS) tolerates exactly one warning at one place, the redundant explicit link target at `crates/aluminium-core/src/layout.rs:7:25` | its owner drops the explicit target from the `PlatformMetrics` link: drop `--exclude aluminium-core` and the extra step |
 | `rustdoc aluminium-windows` (Windows) tolerates exactly one warning at one place, the private `[module docs](self)` link on `Win32TestDriver` at `crates/aluminium-windows/src/win32/driver.rs:43:63` | WS-5 fixes the link in `crates/aluminium-windows/src/win32/driver.rs`: drop the Windows-only `--exclude aluminium-windows` and the extra step |
 | `deny.toml` ignores RUSTSEC-2026-0649, -0650 and -0659 (serde_json 1.0.151 via oxc) | WS-8 updates serde_json to 1.0.157 or later: delete the three entries |
 

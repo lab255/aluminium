@@ -46,6 +46,7 @@ fn is_measured(kind: WidgetKind) -> bool {
             | WidgetKind::Checkbox
             | WidgetKind::RadioGroup
             | WidgetKind::Select
+            | WidgetKind::Shape
     )
 }
 
@@ -263,7 +264,12 @@ fn mount_element(rc: &Rc<RefCell<CoreInner>>, el: Element, parent: LKey, at: Opt
                         _ => None,
                     })
                     .unwrap_or(FontFamily::System);
+                let view_box = props.iter().rev().find_map(|p| match p {
+                    Prop::Path(path) => Some(path.view_box),
+                    _ => None,
+                });
                 let ctx = MeasureCtx {
+                    view_box,
                     kind: wkind,
                     text,
                     items,
@@ -422,6 +428,8 @@ pub(super) fn unmount_tail(rc: &Rc<RefCell<CoreInner>>, host: LKey, start: usize
     // Any removal reshapes the taffy tree, whether or not a native widget
     // was involved (virtual columns and spacers still occupy layout space).
     inner.layout_dirty = true;
+    drop(inner);
+    super::context::drop_discarded(rc);
 }
 
 pub(super) fn remove_subtree(inner: &mut CoreInner, key: LKey) {
@@ -436,7 +444,11 @@ pub(super) fn remove_subtree(inner: &mut CoreInner, key: LKey) {
     if let Some(id) = node.widget {
         inner.mutations.push(Mutation::Destroy { id });
         inner.widget_lookup.remove(&id);
-        inner.handlers.remove(&id);
+        // App closures (and what they capture) are dropped after the core
+        // is released: their `Drop` may touch the UI.
+        if let Some(handlers) = inner.handlers.remove(&id) {
+            inner.presentation.discard(Box::new(handlers));
+        }
         inner.native_text.remove(&id);
         inner.frames.remove(&id);
         inner.scroll_content.remove(&id);

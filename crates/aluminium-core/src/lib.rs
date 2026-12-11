@@ -34,6 +34,10 @@ pub mod theme;
 mod timer;
 pub mod view;
 
+#[cfg(test)]
+#[path = "../tests/unit/layout_scaling.rs"]
+mod layout_scaling;
+
 pub use app::{App, Window, TRANSPARENT_TITLEBAR_INSET};
 pub use backend::Backend;
 pub use error::AluError;
@@ -159,17 +163,29 @@ pub fn show_alert(options: AlertOptions, on_complete: impl FnOnce(Option<usize>)
 
 /// Run `f` and animate what it changes: frame and animatable prop changes
 /// (opacity, colours, radii, shadows, shape fill and stroke) made by `f`, by
-/// the effects it triggers and by the relayout that follows move to their
-/// new values over `animation`'s duration, in the same batch. Animation
-/// starts here and lasts to the end of the batch, so changes made later in
-/// the same event handler animate too.
+/// the effects it triggers and by the relayout that follows all move to
+/// their new values over `animation`'s duration. The animation covers
+/// exactly those changes: anything changed after `with_animation` returns
+/// is immediate (or belongs to another `with_animation`), so two calls in
+/// one handler animate independently.
 ///
 /// When the user asked for reduced motion
 /// ([`Environment::reduce_motion`]), or outside an event handler or window
 /// build, `f` just runs and every change is immediate.
 pub fn with_animation<R>(animation: Animation, f: impl FnOnce() -> R) -> R {
-    runtime::with_current_host(|host, _, _| view::presentation::begin_animation(host, animation));
-    f()
+    let started = runtime::with_current_host(|host, _, _| {
+        view::presentation::begin_animation(host, animation)
+    })
+    .unwrap_or(false);
+    let out = f();
+    if started {
+        // Emit what `f` caused here, inside the transaction: the effects
+        // its writes scheduled, then the relayout they need.
+        reactive::flush_now();
+        runtime::relayout_current();
+        runtime::with_current_host(|host, _, _| view::presentation::end_animation(host));
+    }
+    out
 }
 
 /// Reactively read the platform's accessibility and display settings (see

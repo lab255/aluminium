@@ -614,3 +614,131 @@ fn the_context_menu_prop_is_sent_once_at_creation() {
         1
     );
 }
+
+// ---- context menu lifetime (review of ef4a406) ------------------------------
+
+#[test]
+fn a_dismissed_menus_items_run_nothing_even_with_no_menu_open() {
+    let log = log();
+    let mut ui = context_app(&log, signal(true));
+    let card = card(&ui);
+    ui.request_context_menu(card, 1.0, 1.0);
+    let rename = ui.context_menu_item(&["Rename"]).unwrap().id;
+    ui.dismiss_context_menu();
+    assert!(ui.context_menu.is_none());
+    // No replacement menu: the dismissed menu's item is dead all the same.
+    ui.deliver(Event::MenuAction {
+        item: rename,
+        window: Some(WindowId(1)),
+    });
+    assert!(log.borrow().is_empty());
+}
+
+#[test]
+fn a_chosen_menus_items_are_dead_afterwards() {
+    let log = log();
+    let mut ui = context_app(&log, signal(true));
+    let card = card(&ui);
+    ui.request_context_menu(card, 1.0, 1.0);
+    let rename = ui.context_menu_item(&["Rename"]).unwrap().id;
+    ui.choose_context_menu_item(&["Rename"]).unwrap();
+    assert_eq!(*log.borrow(), ["rename"]);
+    ui.deliver(Event::MenuAction {
+        item: rename,
+        window: Some(WindowId(1)),
+    });
+    assert_eq!(*log.borrow(), ["rename"], "choosing closed the menu");
+}
+
+#[test]
+fn removing_the_widget_disposes_its_open_menus_reactive_state() {
+    // An item's `enabled` reads a signal local to the widget and one of the
+    // app's. Once the widget is gone, the app signal changing must not run
+    // the item's effect (it would read the dead local signal).
+    let present = signal(true);
+    let app_flag = signal(true);
+    let mut ui = app(move || {
+        show(
+            move || present.get(),
+            move || {
+                let local = signal(true);
+                Surface::new()
+                    .height(20.0)
+                    .test_id("row")
+                    .context_menu(move || {
+                        Menu::new("").item(
+                            MenuItem::new("Go", || {})
+                                .enabled(move || local.get() && app_flag.get()),
+                        )
+                    })
+                    .into()
+            },
+        )
+    });
+    let row = ui.find_by_test_id("row").unwrap();
+    ui.request_context_menu(row, 0.0, 0.0);
+    let go = ui.context_menu_item(&["Go"]).unwrap().id;
+    present.set(false);
+    ui.flush();
+    assert!(ui.context_menu.is_none());
+    app_flag.set(false);
+    ui.flush();
+    ui.deliver(Event::MenuAction {
+        item: go,
+        window: Some(WindowId(1)),
+    });
+}
+
+#[test]
+fn hiding_the_widget_reports_the_menu_closed_and_retires_it() {
+    let log = log();
+    let hidden = signal(false);
+    let l = log.clone();
+    let mut ui = app(move || {
+        let l = l.clone();
+        Surface::new()
+            .height(20.0)
+            .test_id("s")
+            .hidden(hidden)
+            .context_menu(move || Menu::new("").item(MenuItem::new("Go", push(&l, "go"))))
+            .into()
+    });
+    let s = ui.find_by_test_id("s").unwrap();
+    ui.request_context_menu(s, 0.0, 0.0);
+    let go = ui.context_menu_item(&["Go"]).unwrap().id;
+    hidden.set(true);
+    ui.flush();
+    hidden.set(false);
+    ui.flush();
+    ui.deliver(Event::MenuAction {
+        item: go,
+        window: Some(WindowId(1)),
+    });
+    assert!(log.borrow().is_empty());
+}
+
+#[test]
+fn item_state_applies_to_a_menu_shown_earlier_in_the_same_batch() {
+    let mut ui = context_app(&log(), signal(true));
+    let card = card(&ui);
+    let item = MenuItemId(9_000);
+    let mut menu = NativeMenu::new("");
+    menu.entries
+        .push(NativeMenuEntry::Item(aluminium_core::NativeMenuItem::new(
+            item, "Late",
+        )));
+    ui.apply_mutations(vec![
+        Mutation::ShowContextMenu {
+            id: card,
+            menu,
+            x: 0.0,
+            y: 0.0,
+        },
+        Mutation::SetMenuItemState {
+            item,
+            enabled: false,
+            checked: None,
+        },
+    ]);
+    assert!(!ui.context_menu_item(&["Late"]).unwrap().enabled);
+}

@@ -12,6 +12,7 @@ fn affects_measure(prop: &Prop) -> bool {
     matches!(
         prop,
         Prop::Text(_)
+            | Prop::Path(_)
             | Prop::FontSize(_)
             | Prop::Bold(_)
             | Prop::Wrap(_)
@@ -86,6 +87,7 @@ pub(super) fn set_prop(rc: &Rc<RefCell<CoreInner>>, id: WidgetId, prop: Prop) {
                 Prop::Wrap(w) => ctx.wrap = *w,
                 Prop::Items(i) => ctx.items = i.clone(),
                 Prop::ControlSize(s) => ctx.control_size = *s,
+                Prop::Path(path) => ctx.view_box = Some(path.view_box),
                 _ => {}
             }
             inner

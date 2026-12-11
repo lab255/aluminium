@@ -45,19 +45,25 @@
 //! The contact search sorts each parent's edges, so it is `O(n log n)` in
 //! the number of children, however many share an edge.
 
+#[cfg(test)]
 thread_local! {
     /// Steps the contact search has taken on this thread: sort
     /// comparisons, sweep visits and union-find steps. Tests compare it at
     /// two sizes to check the search's complexity without timing it.
+    /// Test builds only.
     static OPERATIONS: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
 }
 
-fn count(steps: u64) {
-    OPERATIONS.with(|ops| ops.set(ops.get() + steps));
+/// Count `steps` of the contact search. A no-op outside test builds.
+#[inline(always)]
+fn count(_steps: u64) {
+    #[cfg(test)]
+    OPERATIONS.with(|ops| ops.set(ops.get() + _steps));
 }
 
 /// The contact-search steps taken on this thread so far (see
 /// [`OPERATIONS`]). For complexity tests only.
+#[cfg(test)]
 pub(super) fn operation_count() -> u64 {
     OPERATIONS.with(std::cell::Cell::get)
 }

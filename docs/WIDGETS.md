@@ -105,8 +105,10 @@ show_alert(
 ```
 
 The callback runs exactly once, with the index of the chosen button in the
-order given, or `None` if the alert closed without one. An alert with no
-buttons gets a single default "OK". Like the file dialogs, `show_alert` must
+order given, or `None` if the alert closed without one (also on a backend
+that cannot show alerts, after the current handler returns). An alert with
+no buttons gets a single default "OK". Several alerts in a window are shown
+one at a time, in order. Like the file dialogs, `show_alert` must
 be called while building a window or handling one of its events (a menu
 item's handler counts: it runs in the key window) and panics otherwise. If the
 window closes first, the callback is dropped without running.
@@ -178,8 +180,10 @@ Surface::new()
     })
 ```
 
-An empty menu shows nothing. The menu closes, and its handlers are dropped,
-if the widget is hidden or destroyed while it is open.
+An empty menu shows nothing. The menu's handlers (and anything the builder
+created) are dropped when it closes, whether an item was chosen or not, and
+when the widget is removed, so an item's `enabled` closure may read the
+widget's own signals.
 
 ## Kind → native control
 
@@ -1195,7 +1199,9 @@ Button::new("Details").on_click(move || {
 Frames that change as a result (widgets moving to make room) and the
 animatable props (opacity, colours, border, corner radii, shadow, shape fill
 and stroke) move to their new values over the animation; new widgets simply
-appear. `Animation::default()` is 250 ms ease-in-out; `Animation::linear(ms)`,
+appear. The animation covers what the closure changed and nothing else:
+changes made after `with_animation` returns are immediate, and two
+`with_animation` calls in one handler each animate their own changes. `Animation::default()` is 250 ms ease-in-out; `Animation::linear(ms)`,
 `ease_in`, `ease_out` and `ease_in_out` choose the curve. When the user has
 asked for reduced motion, nothing animates and every change is immediate.
 

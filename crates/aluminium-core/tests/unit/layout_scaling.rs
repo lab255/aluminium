@@ -6,9 +6,14 @@
 //! visits, union-find steps), so the check is deterministic and cannot flake
 //! on a busy CI runner.
 
-mod common;
-use aluminium_core::runtime::__snapping_operations;
-use common::*;
+//!
+//! A unit test of the crate (included by `lib.rs` under `cfg(test)`), so
+//! the step counter exists only in test builds and costs nothing in
+//! release.
+
+use crate::prelude::*;
+use crate::runtime::__snapping_operations;
+use crate::{Event, UiCore, WindowId};
 
 /// A named content builder for `n` children.
 type Case = (&'static str, fn(usize) -> View);

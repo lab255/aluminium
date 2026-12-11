@@ -97,6 +97,39 @@ impl PresentationHost for CoreInner {
     fn window_is_open(&self, window: WindowId) -> bool {
         self.windows.iter().any(|w| w.id == window && w.open)
     }
+    fn capabilities(&self) -> crate::protocol::Capabilities {
+        self.capabilities
+    }
+}
+
+/// Drop the app closures discarded while the core was borrowed, now that it
+/// is not: their captures' `Drop` may write signals that patch the UI.
+pub(super) fn drop_discarded(core: &Rc<RefCell<CoreInner>>) {
+    loop {
+        let bin = match core.try_borrow_mut() {
+            Ok(mut inner) => inner.presentation.take_discarded(),
+            Err(_) => return,
+        };
+        if bin.is_empty() {
+            return;
+        }
+        drop(bin);
+    }
+}
+
+/// Relayout the current core now, if anything changed, so the frames that
+/// follow from changes made so far are emitted at this point of the batch
+/// (`with_animation` puts them inside its transaction).
+pub(crate) fn relayout_current() {
+    let Some(core) = CURRENT_CORE
+        .with(|slot| slot.borrow().clone())
+        .and_then(|w| w.upgrade())
+    else {
+        return;
+    };
+    if core.try_borrow_mut().is_ok() {
+        super::layout_pass::relayout_if_dirty(&core);
+    }
 }
 
 /// A handle that runs a closure against this core while it is alive and
@@ -112,6 +145,8 @@ pub(super) fn host_handle(core: &Rc<RefCell<CoreInner>>) -> HostHandle {
             );
             if let Ok(mut inner) = borrowed {
                 f(&mut *inner);
+                drop(inner);
+                drop_discarded(&core);
             }
         }
     })
@@ -127,7 +162,10 @@ pub(crate) fn with_current_host<R>(
     let core = CURRENT_CORE.with(|slot| slot.borrow().clone())?.upgrade()?;
     let handle = host_handle(&core);
     let mut inner = core.try_borrow_mut().ok()?;
-    Some(f(&mut *inner, window, handle))
+    let out = f(&mut *inner, window, handle);
+    drop(inner);
+    drop_discarded(&core);
+    Some(out)
 }
 
 pub(crate) fn request_file_dialog(
@@ -146,6 +184,14 @@ pub(crate) fn request_file_dialog(
         );
         let strong = core.upgrade().expect("UI core is no longer alive");
         let mut inner = strong.borrow_mut();
+        if !inner.capabilities.file_dialogs {
+            // No backend dialog will ever answer: complete as cancelled
+            // once the current event has been handled.
+            inner
+                .presentation
+                .defer(window, Box::new(move || callback(Vec::new())));
+            return;
+        }
         let id = inner.next_file_dialog;
         inner.next_file_dialog += 1;
         inner.file_dialogs.insert(

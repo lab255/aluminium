@@ -76,7 +76,7 @@ pub(crate) struct Handlers {
     pub on_key_down: Option<Rc<dyn Fn(Key, Modifiers)>>,
     pub on_pointer: Option<Rc<dyn Fn(PointerEvent)>>,
     /// Builds the widget's context menu when the user asks for one.
-    pub context_menu: Option<Rc<dyn Fn() -> super::Menu>>,
+    pub context_menu: Option<super::presentation::ContextMenuSource>,
     // Two-way `bind()` write-backs live in their own slots so that a user
     // handler installed in EITHER order relative to bind() never replaces
     // the binding. The runtime invokes the write-back first, then the user

@@ -182,14 +182,15 @@ pub use focus::FocusHandle;
 /// Steps the frame-snapping contact search has taken on this thread. Not
 /// part of the API: complexity tests compare it at two tree sizes instead of
 /// timing the layout pass.
-#[doc(hidden)]
-pub fn __snapping_operations() -> u64 {
+#[cfg(test)]
+pub(crate) fn __snapping_operations() -> u64 {
     snapping::operation_count()
 }
 
 pub(crate) use context::{
     current_appearance, current_window_appearance_setter, current_window_size, register_timer,
-    request_file_dialog, set_current_window_appearance, with_current_host, TimerRegistration,
+    relayout_current, request_file_dialog, set_current_window_appearance, with_current_host,
+    TimerRegistration,
 };
 use context::{CurrentWindowGuard, CURRENT_APPEARANCE, CURRENT_CORE, CURRENT_WINDOW};
 use layout_pass::relayout_if_dirty;
@@ -375,6 +376,20 @@ impl UiCore {
 
     /// Relayout if needed and drain pending mutations.
     fn finish(&self) -> Vec<Mutation> {
+        // Completions the core owes the app (a request the backend cannot
+        // answer), each in its window, after the event that asked.
+        loop {
+            let due = crate::view::presentation::take_deferred(&mut *self.inner.borrow_mut());
+            if due.is_empty() {
+                break;
+            }
+            let _current_core = context::CurrentCoreGuard::enter(&self.inner);
+            for (window, complete) in due {
+                let _current_window = CurrentWindowGuard::enter(Some(window));
+                crate::reactive::batch(complete);
+            }
+        }
+        context::drop_discarded(&self.inner);
         relayout_if_dirty(&self.inner);
         let mut inner = self.inner.borrow_mut();
         // Focus requests go last, after the frames that place their targets.
@@ -390,6 +405,21 @@ impl UiCore {
             out.push(Mutation::Quit);
         }
         out
+    }
+}
+
+impl Drop for UiCore {
+    /// Dispose the app-level reactive state (menu bar, environment) and
+    /// drop pending callbacks, so nothing the app captured outlives its UI.
+    fn drop(&mut self) {
+        let scopes = match self.inner.try_borrow_mut() {
+            Ok(mut inner) => crate::view::presentation::shutdown(&mut *inner),
+            Err(_) => return,
+        };
+        for scope in scopes {
+            crate::reactive::dispose_scope(scope);
+        }
+        context::drop_discarded(&self.inner);
     }
 }
 
