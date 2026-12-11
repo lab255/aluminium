@@ -105,6 +105,10 @@ decides it:
   restored is **not** reported, so the binding's value stands. With nothing
   held, the restored text arrives as an ordinary edit.
 
+The Rust builders follow the same rule: a commit reaches `on_input` and the
+binding, and the held write is dropped; a cancel over a held write reaches
+no handler, and a binding's model gets the held value back.
+
 ## Controlled checkboxes, sliders and selects
 
 The tree records the user's `Toggled`, `ValueChanged` and `SelectionChanged`
@@ -168,11 +172,25 @@ signals and every builder API. Both fail with `UiClosed` once the core has
 quit or been dropped. Closing is atomic with posting: a post either lands
 before the close (and is dropped with the queue) or is refused.
 
-When the app quits, or the last `UiCore` clone drops (a clone's drop does
-nothing), the core tears down once, in order: every open window's reactive
-scope is disposed (cleanups run with their window current), app-level state
-is shut down, local tasks are dropped, then deferred drops are released
-outside any borrow of the core.
+**Quitting is terminal.** From the moment the app asks to quit (`quit()`,
+or its last window closing under the policy), and through the teardown
+that follows, the core refuses new work: `apply_ops` returns
+`OpError::Quitting`, `try_open_window` and `UiCore::open_window` return
+`OpenWindowError::Quitting`, `spawn_local` returns `SpawnError`,
+`try_interval` returns `TimerError::Quitting`, posts return `UiClosed`, and
+every `WindowHandle::is_open()` is false. The panicking forms
+`open_window` and `interval` do nothing then and return a handle that is
+never open or never ticks.
+
+The core tears down once: after the batch that ends with `Quit`, after a
+contained panic, or when the last `UiCore` clone drops (a clone's drop does
+nothing). In order: every open window's reactive scope is disposed
+(cleanups run with their window current), app-level state is shut down,
+local tasks and the closures still queued are dropped, then deferred drops
+are released. Each step runs outside any borrow of the core, and each
+window's cleanups and each dropped task or closure under its own
+`catch_unwind`: a panic there never skips the rest, never unwinds out of a
+drop, and the first one is kept for `UiCore::take_panic`.
 
 Queued work runs when the core drains its queue: in `UiCore::wake()` and
 `UiCore::flush()`, in posting order. One drain runs at most 64 queued items
@@ -187,7 +205,9 @@ core.set_waker(move || post_noop_event_to_main_loop()); // any thread
 apply(core.wake());
 ```
 
-The waker is called from the posting thread after every post. It must only
+The waker is called from the posting thread after every post, by a drain
+that leaves work behind, and at once by `set_waker` itself if work is
+already waiting. It must only
 schedule the wake (`PostMessage`, `g_idle_add`, `CFRunLoopSourceSignal`,
 ...), never call into the core. Headless tests just call
 `HeadlessUi::flush()`.

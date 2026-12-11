@@ -520,9 +520,12 @@ for the queue, the waker a backend installs, and ops clients.
 
 A panic in app code (a handler, effect, builder, timer callback or cleanup)
 is contained by default (`PanicPolicy::Quit`): the `UiCore` entry point that
-called it catches the panic, ends the batch with `Quit`, and keeps the
-message for `UiCore::take_panic`. A native event loop is never unwound
-through, which on most platforms would abort.
+called it catches the panic, tears the core down as at quit (every window's
+cleanups run), ends the batch with `Quit`, and keeps the message for
+`UiCore::take_panic`. A native event loop is never unwound through, which
+on most platforms would abort. Panics in cleanups and destructors during
+teardown are always contained, one window or task at a time, so none skips
+another's.
 
 The reactive runtime restores its own state as the panic leaves app code
 (batch depth, the running observer and scope, the flush flag, the current

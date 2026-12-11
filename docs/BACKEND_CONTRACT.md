@@ -41,9 +41,12 @@ quit:
 * **Explicit termination still works.** The platform's own quit request
   (Cmd-Q, the app menu's Quit, `WM_ENDSESSION`, a GTK `quit` action) ends
   the loop as before, whether or not windows are open.
-* **App-owned timers keep firing.** A `StartTimer` with no window keeps
-  ticking while no window is open; stop timers only for `StopTimer` or
-  `Quit`.
+* **Timers stop only when the core says so.** Stop a timer for its
+  `StopTimer`, or all of them on `Quit`, and never because a window closed:
+  the core sends `StopTimer` itself for the timers that die with a window.
+  With the quit-on-last-window-closed policy off, app-owned timers
+  therefore keep firing while no window is open; with it on, the batch
+  that closes the last window ends with `Quit`.
 * On `Quit` the core has already disposed every window's reactive state;
   destroy the native windows and widgets and return.
 
@@ -526,10 +529,12 @@ by the backend; the core decides what the input shows once composition ends.
 5. **The core's reply to a cancel** (`cancelled: true`). If a write was held
    back on either side (by the core in step 1, or by the backend as
    `discarded_text` reports), the restored text is **not** delivered to
-   bindings or handlers as a user edit: the app's value stands, and the reply
-   contains `Text(wanted)` whenever it differs from the restored text. Apply
-   it as usual, so the model and the widget both end with the programmatic
-   value. If nothing was held, the restored text is delivered as an ordinary
+   bindings or handlers as a user edit: the app's value stands. A binding
+   whose model the composition's provisional edits wrote gets the app's
+   value back, and the reply contains `Text(wanted)` whenever it differs
+   from the restored text. Apply it as usual, so the model and the widget
+   both end with the programmatic value. A binding echoing a provisional
+   edit is not a programmatic write and never replaces that value. If nothing was held, the restored text is delivered as an ordinary
    edit, exactly as after typing.
 6. **Nothing discarded**: when an earlier `Text` was applied and the user
    then composed on top of it, nothing is held anywhere; do not set
@@ -754,8 +759,9 @@ construction, so effects and timers can enqueue the same mutation safely.
 serialized main-thread
 event cycle. IDs are core-owned; a late tick after scope disposal is a no-op.
 Starting an existing timer ID replaces it. Stopping an absent ID is a no-op.
-Backends invalidate every remaining timer when their last window is torn down
-and on `Quit`. Effective appearance is reported per window after initial native
+Backends stop a timer only for its `StopTimer`, and every remaining timer on
+`Quit`; closing the last window does not stop timers (see
+[Control flow](#control-flow)). Effective appearance is reported per window after initial native
 window creation and thereafter only when the effective Light/Dark value changes;
 per-window overrides participate in the same effective-appearance path.
 
