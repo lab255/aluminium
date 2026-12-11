@@ -46,7 +46,8 @@ pub fn check_golden(name: &str, actual: &str) -> Result<(), String> {
             "golden file {} is missing or unreadable ({e}).\n\
              If this is new output (a new example or scenario), generate it with\n\
              \x20   {BLESS_ENV}=1 cargo test -p aluminium-testkit\n\
-             then review the file and commit it.",
+             then review the file. Snapshots belong to WS-7: outside WS-7, list the\n\
+             file under Cross-workstream requests (docs/TESTING.md, snapshot ownership).",
             path.display()
         )
     })?;

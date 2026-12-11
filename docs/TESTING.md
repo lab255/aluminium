@@ -125,26 +125,32 @@ git diff crates/aluminium-testkit/tests/snapshots
 A golden diff is part of code review. A change to the core that moves
 frames or adds props shows up here line by line.
 
-**Adding an example (any workstream).** Create `examples/<name>-rs` as
-usual. The test kit compiles it in and covers it with the default scenario.
-The only failures are three golden tests, each naming the missing file
-and the command that generates it:
+**Adding an example.** Create `examples/<name>-rs` as usual. The test kit
+compiles it in and covers it with the default scenario. The only failures
+are three golden tests, each naming the missing file and the command that
+generates it:
 
 ```sh
 ALUMINIUM_BLESS=1 cargo test -p aluminium-testkit
 git add crates/aluminium-testkit/tests/snapshots/<name>.*.txt
 ```
 
-Commit the three new files: `<name>.mutations.txt`, `<name>.scenario.txt`
-and `<name>.layout.txt`. The example's initial tree must be deterministic,
+Three new files are generated: `<name>.mutations.txt`,
+`<name>.scenario.txt` and `<name>.layout.txt`. Who commits them is covered
+under ownership below. The example's initial tree must be deterministic,
 so do not read the wall clock or random numbers while building it. Timers
 are fine; the default scenario never advances time.
 
 **Ownership of snapshots.** The files in
-`crates/aluminium-testkit/tests/snapshots/` are generated. Any workstream
-whose change alters them, or that adds an example, re-blesses and commits
-them in its own PR, without asking WS-7. The rest of the test kit stays
-WS-7's.
+`crates/aluminium-testkit/tests/snapshots/` are generated, but they belong
+to WS-7 like the rest of the test kit, under the design review's ownership
+rule (§4.0). Suppose your change alters them or adds an example:
+
+1. Run the bless command locally and review the diff.
+2. List the affected files under "Cross-workstream requests" in your PR.
+
+WS-7 then commits them, or the owner approves committing them in your PR.
+Nothing else in the test kit changes for a new example.
 
 ### The reconciler oracle
 
