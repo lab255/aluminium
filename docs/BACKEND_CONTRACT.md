@@ -342,8 +342,9 @@ its state, and its children in sibling (document) order.
   and must be activatable from the keyboard (plain Space while it has focus;
   see [Keyboard dispatch](#keyboard-dispatch)) and by assistive technology
   (the accessibility "press" action emits `Clicked`). The core therefore
-  sends `Focusable(true)` with `Clickable(true)` unless the app opted out with
-  `.focusable(false)`.
+  sends `Focusable(true)` with `Clickable(true)` (and for a surface with a
+  key handler) unless the app opted out with `.focusable(false)`, in either
+  order.
 * **Name.** `AccessibilityLabel(s)` sets the accessible name, replacing the
   visible text. Without one, a label's, button's or checkbox's text is its
   name. A placeholder is not a name. An empty string removes the prop's

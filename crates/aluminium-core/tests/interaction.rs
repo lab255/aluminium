@@ -1370,3 +1370,47 @@ fn deprecated_background_dynamic_still_works() {
         Some(Rgba::rgb(1, 2, 3))
     );
 }
+
+/// Astra: `.focusable(false).on_key_down(..)` ended up focusable, because
+/// the key handler re-enabled focus after the opt-out. An explicit
+/// `focusable(false)` wins in either order, at mount and on rebuild; a key
+/// handler alone still makes the surface focusable.
+#[test]
+fn an_explicit_opt_out_beats_a_key_handler_in_either_order() {
+    let generation = signal(0);
+    let mut ui = app(move || {
+        Dyn::new(move || {
+            let _ = generation.get();
+            Column::new()
+                .child(Surface::new().on_key_down(|_, _| {}).a11y_label("Keys"))
+                .child(
+                    Surface::new()
+                        .on_click(|| {})
+                        .focusable(false)
+                        .on_key_down(|_, _| {})
+                        .a11y_label("Before"),
+                )
+                .child(
+                    Surface::new()
+                        .on_key_down(|_, _| {})
+                        .focusable(false)
+                        .a11y_label("After"),
+                )
+                .into()
+        })
+        .into()
+    });
+    let w = WindowId(1);
+    for pass in ["mount", "rebuild"] {
+        let surfaces = ui.native_children(NativeParent::Window(w));
+        assert_eq!(surfaces.len(), 3, "{pass}");
+        assert!(
+            ui.widget(surfaces[0]).focusable,
+            "{pass}: key handler alone"
+        );
+        assert!(!ui.widget(surfaces[1]).focusable, "{pass}: opt-out first");
+        assert!(!ui.widget(surfaces[2]).focusable, "{pass}: opt-out last");
+        generation.set(1);
+        ui.flush();
+    }
+}

@@ -1002,7 +1002,7 @@ that does not fit with an ellipsis and lets the label shrink in a row, and
 A `Surface` can stand in for a control: `.a11y_role(AccessibilityRole::...)`
 gives it the role assistive technology reports (a clickable surface with no
 role is a button), `.focusable(true)` puts it in the Tab order, and
-`.on_key_down(|key, modifiers| ...)` receives keys while it has focus (and
-makes it focusable). A surface with `on_click` is focusable by default,
-since assistive technology announces it as a button; opt out with
-`.focusable(false)`. While focused it is clicked by Space, like a button. `Image` also takes `.a11y_role(...)`.
+`.on_key_down(|key, modifiers| ...)` receives keys while it has focus. A
+surface with `on_click` (assistive technology announces it as a button) or
+`on_key_down` is focusable by default; opt out with `.focusable(false)`,
+which wins wherever it appears in the chain. While focused it is clicked by Space, like a button. `Image` also takes `.a11y_role(...)`.

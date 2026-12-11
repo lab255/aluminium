@@ -117,12 +117,14 @@ fn patch_element(
         if kind == ElementKind::Surface {
             if handlers.on_click.is_some() {
                 props.push(Prop::Clickable(true));
-                // See `mount_element`: clickable surfaces are focusable
-                // unless the app opted out.
-                if !props.iter().any(|p| matches!(p, Prop::Focusable(_))) {
-                    props.push(Prop::Focusable(true));
-                    implicit_focusable = true;
-                }
+            }
+            // See `mount_element`: clickable surfaces and surfaces with a
+            // key handler are focusable unless the app opted out.
+            if (handlers.on_click.is_some() || handlers.on_key_down.is_some())
+                && !props.iter().any(|p| matches!(p, Prop::Focusable(_)))
+            {
+                props.push(Prop::Focusable(true));
+                implicit_focusable = true;
             }
             if handlers.on_hover.is_some() {
                 props.push(Prop::Hoverable(true));

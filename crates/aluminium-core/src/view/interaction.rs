@@ -227,18 +227,16 @@ impl Surface {
         self
     }
     /// Let the surface take keyboard focus (Tab stops at it). A surface
-    /// with `on_click` is focusable by default; `.focusable(false)` opts it
-    /// out, wherever it appears in the chain.
+    /// with `on_click` or `on_key_down` is focusable by default;
+    /// `.focusable(false)` opts it out, wherever it appears in the chain.
     pub fn focusable(mut self, focusable: bool) -> Self {
         self.el_mut().push_static_prop(Prop::Focusable(focusable));
         self
     }
     /// Called for each key pressed while the surface has focus. Makes the
-    /// surface focusable.
+    /// surface focusable unless it opts out with `.focusable(false)`.
     pub fn on_key_down(mut self, f: impl Fn(Key, Modifiers) + 'static) -> Self {
-        let el = self.el_mut();
-        el.handlers.on_key_down = Some(Rc::new(f));
-        el.push_static_prop(Prop::Focusable(true));
+        self.el_mut().handlers.on_key_down = Some(Rc::new(f));
         self
     }
 }

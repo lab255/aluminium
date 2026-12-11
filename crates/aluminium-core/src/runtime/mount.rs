@@ -190,12 +190,15 @@ fn mount_element(rc: &Rc<RefCell<CoreInner>>, el: Element, parent: LKey, at: Opt
         if wkind == WidgetKind::Surface {
             if handlers.on_click.is_some() {
                 props.push(Prop::Clickable(true));
-                // A clickable surface is a button to assistive technology,
-                // so the keyboard must reach it: focusable unless the app
-                // opted out with `.focusable(false)`.
-                if !props.iter().any(|p| matches!(p, Prop::Focusable(_))) {
-                    props.push(Prop::Focusable(true));
-                }
+            }
+            // A clickable surface is a button to assistive technology, and a
+            // key handler needs focus, so the keyboard must reach either:
+            // focusable unless the app opted out with `.focusable(false)`,
+            // wherever that appears in the chain.
+            if (handlers.on_click.is_some() || handlers.on_key_down.is_some())
+                && !props.iter().any(|p| matches!(p, Prop::Focusable(_)))
+            {
+                props.push(Prop::Focusable(true));
             }
             if handlers.on_hover.is_some() {
                 props.push(Prop::Hoverable(true));
