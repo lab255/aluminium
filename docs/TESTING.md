@@ -10,8 +10,8 @@ how to extend it. The plan behind it is section 3.5 of
 |---|---|---|---|
 | 0. Headless | Runtime logic and contract invariants | `aluminium-core` unit tests, `HeadlessUi` | exists |
 | 0+. Headless, extended | Golden mutation streams per example, layout snapshots, scenarios, the reconciler oracle | `crates/aluminium-testkit` | **this document** |
-| 1. Native conformance | The same scenarios against each real backend through its `BackendTestDriver`, compared with headless | `aluminium-testkit` (`DriverTarget`) plus a driver per backend | runner exists; drivers arrive with WS-4/5/6 Phase A, comparison in WS-7 Phase B |
-| 2. Accessibility snapshots | Platform accessibility tree compared with the headless tree | — | WS-7 Phase B |
+| 1. Native conformance | The same scenarios against each real backend through its `BackendTestDriver`, compared with headless after every step | `aluminium-testkit` (`conformance`, `native`, `tests/conformance.rs`) | runs on all three OSes; per-platform expected failures in `tests/conformance/expected-fail/` |
+| 2. Accessibility snapshots | Platform accessibility tree compared with the headless tree | `aluminium-testkit` (`a11y`) | format, comparison and scenarios exist; each backend's driver dump arrives with its Phase B |
 | 3. Visual snapshots | Window captures against per-OS baselines | — | WS-7 Phase C |
 
 Native smoke runs (every example started on the real backend and closed by
@@ -69,10 +69,20 @@ cargo test -p aluminium-testkit
 
 A `Scenario` is an app constructor and a list of steps. Steps act on widgets
 (`click`, `type_text`, `submit`, `toggle`, `set_value`, `spin`, `select`,
-`hover`), on windows (`resize`, `request_close`), on time (`wait`), and
-assert (`expect`, `expect_text`, `expect_shown`, `expect_absent`,
-`snapshot`). Widgets are found with a `Locator`: by visible text, by
-placeholder, as the n-th widget of a kind, or by id.
+`hover`, `focus`), on windows (`resize`, `request_close`), on time (`wait`),
+send other input (`key`, `key_with`, `compose`, `commit_composition`,
+`cancel_composition`, `scale`, `system_appearance`, `cancel_file_dialogs`),
+and assert (`expect`, `expect_text`, `expect_shown`, `expect_absent`,
+`expect_focused`, `expect_hidden`, `snapshot`, `a11y`). Widgets are found
+with a `Locator`: by visible text, by placeholder, as the n-th widget of a
+kind, by test id (`.test_id()`), or by id.
+
+`key` routes a key press the way "Keyboard dispatch" in
+`docs/BACKEND_CONTRACT.md` describes (focused widget, then key equivalents,
+then button roles); plain Tab and Shift-Tab move focus through the key-view
+loop. `expect_hidden` is about effective visibility: a widget inside a
+hidden surface is hidden. A target that cannot perform an input fails the
+step; nothing is skipped.
 
 ```rust
 use aluminium_testkit::{run, HeadlessTarget, Locator, Scenario};
@@ -228,12 +238,106 @@ select whose selection index is out of range for its old items but in
 range for its new ones. It keeps index 0, while a fresh mount clamps to
 the last item. The oracle found this with `ALUMINIUM_ORACLE_SEED=26`; the
 default seed does not reach it. `tests/known_issues.rs` pins it as an
-ignored test. The fix belongs to the core or the headless backend (WS-1).
+ignored test. The fix belongs to WS-3 Phase A (the select clamping in the
+reconciler); the PR that lands it un-ignores the test.
 
 `tests/known_issues.rs` also keeps a fixed one as a regression test:
 shrinking a `list` left stale layout, because `remove_subtree` did not mark
 the removed node's taffy parent dirty. The strict oracle found it, and
 WS-1B fixed it.
+
+### Native conformance
+
+`aluminium_testkit::conformance::scenarios()` is the conformance set: one
+small scenario per feature, so a backend that lacks a feature fails exactly
+the scenarios that need it. `tests/conformance.rs` (its own harness, since
+AppKit and GTK need the main thread) runs each scenario in a child process
+of itself against the platform's backend, through
+`aluminium_testkit::native::launch` and `DriverTarget`:
+
+```sh
+cargo test -p aluminium-testkit --test conformance              # native if there is a display
+ALUMINIUM_CONFORMANCE=native cargo test -p aluminium-testkit --test conformance -- focus
+ALUMINIUM_CONFORMANCE=headless cargo test -p aluminium-testkit --test conformance
+```
+
+On macOS this needs an unsandboxed shell (a sandboxed process gets no
+window server). On Linux it needs `DISPLAY` (for example under `xvfb-run`).
+`--list` lists the scenarios; other arguments filter by substring.
+
+**What is compared.** `DriverTarget` (with `compare` on, the default)
+compares every tree it reads with its headless shadow, widget by widget:
+kind, frame, enabled, effective visibility, and the kind's own state (text,
+checked, value, selection), plus each window's title and content size.
+Every difference is a problem, so a scenario fails at the first step after
+which the backend and the reference disagree, with both values in the
+message. Both sides measure text with `HeuristicMeasurer`, so frames must
+match exactly. Focus is asserted only by `expect_focused` steps, because
+platforms legitimately differ about the first responder of a new window.
+Each `a11y` step compares the accessibility trees (below).
+
+**Expected failures.** A scenario a backend cannot pass yet is listed in
+`tests/conformance/expected-fail/<platform>.txt` as
+`<scenario>: <reason>`. The native run reports it as an expected failure
+with its reason; if it passes, the run fails ("UNEXPECTED PASS: remove it
+from ..."), and so does an unlisted failure or a line naming no scenario.
+Each backend's PR deletes its own entries as it implements the features.
+`tests/conformance_targets.rs` checks every list's format and names on
+every OS. In headless mode (the `check` job) the lists do not apply: the
+reference must pass every scenario.
+
+**Isolation.** Each scenario runs in its own process, so a panic (which can
+leave the core's reactive runtime unusable for the rest of the thread), a
+crash or a hang fails only that scenario. A scenario still running after
+90 seconds is killed and fails as hung. A scenario that dismisses file
+panels first checks that the driver can (`ScenarioTarget::preflight`),
+because AppKit runs the panel modally and would block.
+
+**Variant coverage.** `tests/coverage.rs` enumerates every `Prop` and
+`Event` variant from the source of `aluminium-core/src/protocol.rs` (the
+enums are `#[non_exhaustive]`, so no match outside the core can), runs the
+scenarios on `RecordingTarget`, which records every prop sent and every
+event delivered, and fails on a variant no scenario produces unless
+`tests/conformance/uncovered.txt` exempts it with a reason. A new variant
+without a scenario fails `every_prop_and_event_variant_has_a_scenario`;
+`a_new_variant_without_a_scenario_fails` keeps that check under test.
+Visual props (colours, materials, button styles, tooltips) are produced
+and applied, but only their effect on frames is compared until visual
+snapshots (WS-7 Phase C).
+
+### Accessibility trees
+
+`aluminium_testkit::a11y` defines the one normalized text format every
+target dumps its accessibility tree in: the headless reference
+(`HeadlessUi::a11y_tree`) and each native driver reading the platform tree
+back (AX on macOS, UI Automation on Windows, AT-SPI or `GtkAccessible` on
+Linux).
+
+```text
+window "Form"
+  text "Hello, Ada"
+  text-field "Name" id="name" value="Ada" placeholder="Name" focused
+  group
+    button "OK" help="Saves the form"
+    button "Delete" disabled
+  slider "Volume" value=0.25
+```
+
+One line per open window, then one line per widget the platform exposes,
+indented two spaces per level under its native parent, siblings in native
+order; hidden and `AccessibilityHidden` widgets and platform-internal
+elements (clip views, scroll bars, the parts of a composite control) are
+left out. Each line is the role (the `AccessibilityRole::name` vocabulary;
+`a11y::ROLES` lists each platform's closest role), the accessible name in
+quotes, then `id=`, `value=`, `checked`, `selected=`, `placeholder=`,
+`help=`, `disabled`, `focusable`, `focused`. Strings use Rust `{:?}`
+escaping.
+
+`A11yTree::parse` reads a dump and `A11yTree::diff` compares two
+structurally: attribute order and number formatting do not matter, sibling
+order does, and every difference names its path
+(`window "Form" > group #3 > button "OK" #0: flags are [], expected
+[disabled]`). `focused` is ignored unless `A11yCompare::focus` is set.
 
 ### Writing a native test driver
 
@@ -251,6 +355,31 @@ extension until the core trait gains the same methods:
 * `window` reads a window's state back, or returns
   `WindowReadback::Unverifiable`;
 * `advance` lets scenario time pass.
+
+For the conformance inputs and the accessibility dump, a driver adds
+**inherent public methods** with these exact signatures. The test kit
+calls them by name (`aluminium_testkit::native::hooks`): Rust resolves an
+inherent method before the fallback trait method of the same name, so a
+backend adds the method and nothing in the test kit changes. Until it
+does, the fallback refuses and the scenarios that need it fail (and are
+listed as expected failures).
+
+| Method on the driver | For |
+|---|---|
+| `fn a11y_tree(&self) -> String` | `a11y` steps: the platform tree in the format above |
+| `fn key_press(&mut self, window: WindowId, key: Key, modifiers: Modifiers)` | `key` steps, through the platform's key event delivery |
+| `fn compose_text(&mut self, id: WidgetId, text: &str)` | `compose` |
+| `fn commit_composition(&mut self, id: WidgetId, text: &str)` | `commit_composition` |
+| `fn cancel_composition(&mut self, id: WidgetId)` | `cancel_composition` |
+| `fn simulate_scale(&mut self, window: WindowId, scale: f32)` | `scale` |
+| `fn simulate_system_appearance(&mut self, appearance: Option<Appearance>)` | `system_appearance` (GTK's driver has it) |
+| `fn cancel_file_dialogs(&mut self)` | `cancel_file_dialogs` (GTK's driver has it) |
+
+Each may return `Result<_, String>` instead, to report that it could not
+act. Window actions and readback are implemented in the test kit
+(`src/native/`) from each driver's public API: `NSWindow` on macOS,
+`GtkWindow` on Linux, and on Windows the thread's top-level
+`AluminiumWindow` handles (`Win32TestDriver` does not expose them).
 
 `DriverTarget` runs a headless shadow of the app in lockstep. The shadow
 supplies structure and resolves locators. Everything else is read back
@@ -278,8 +407,9 @@ default).
 
 | Job | Runs on | Blocking | What it does |
 |---|---|---|---|
-| `check (os)` | macOS, Ubuntu, Windows | yes | fmt, clippy (`-D warnings`), rustdoc (`-D warnings`), build, `cargo test --workspace` (test kit included), headless smoke of every Rust and TypeScript example; on Linux also the self-tests of the smoke runner and of the rustdoc exception script; on macOS also check, clippy and rustdoc for the iOS backend |
-| `native smoke (os)` | macOS, Ubuntu (Xvfb), Windows | macOS and Windows | every Rust example on the native backend, quit by `ALUMINIUM_SMOKE_MS` and required to stay up that long, reusing the binaries `check` built |
+| `check (os)` | macOS, Ubuntu, Windows | yes | fmt, clippy (`-D warnings`), rustdoc (`-D warnings`), build, `cargo test --workspace` (test kit included; the conformance scenarios on the headless loopback driver), headless smoke of every Rust and TypeScript example; on Linux also the self-tests of the smoke runner and of the rustdoc exception script; on macOS also check, clippy and rustdoc for the iOS backend |
+| `native smoke (os)` | macOS, Ubuntu (Xvfb), Windows | yes | every Rust example on the native backend, quit by `ALUMINIUM_SMOKE_MS` and required to stay up that long, reusing the binaries `check` built |
+| `native conformance (os)` | macOS, Windows (the runner's desktop session), Ubuntu (Xvfb) | yes | every conformance scenario on the native backend against `tests/conformance/expected-fail/<platform>.txt`, on the test binary `check` built (`ALUMINIUM_CONFORMANCE=native`) |
 | `msrv` | Ubuntu | yes | `cargo check` at the `rust-version` in `Cargo.toml`, for the workspace and for the Win32 and AppKit backends on their targets |
 | `cargo deny` | Ubuntu | yes | advisories, licenses, bans and sources per `deny.toml`; known advisories are ignored there one by one, each with a reason and an owner |
 | `typescript (…)` | Ubuntu | yes | `npm ci`, `npm run typecheck` and `npm test` in `packages/aluminium-ts`, then the reactive tests under Bun; every step is skipped while `packages/aluminium-ts/package.json` does not exist |
@@ -301,9 +431,10 @@ anywhere else, and on the known one reported more than once, counting a
 copy that cargo prints only as "(1 duplicate)" in its summary. Its
 self-test, `.github/scripts/test-rustdoc-known.sh`, runs on Linux.
 
-Every step and job is blocking, including native smoke on all three OSes
-(Windows since WS-5 Phase A, Linux since WS-6 Phase A), and `ci-ok`
-fails if any of them does. On Linux the `Test` step sets
+Every step and job is blocking, including native smoke and native
+conformance on all three OSes (smoke on Windows since WS-5 Phase A and on
+Linux since WS-6 Phase A; conformance since WS-7 Phase B, all three backends
+having merged Phase A), and `ci-ok` fails if any of them does. On Linux the `Test` step sets
 `ALUMINIUM_GTK_REQUIRE_DISPLAY=1`, so aluminium-gtk's native suite fails
 rather than skips if it cannot start Xvfb.
 
