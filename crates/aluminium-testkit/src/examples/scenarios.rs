@@ -6,9 +6,22 @@ use super::Example;
 use crate::scenario::{Expect, Locator, Scenario};
 use aluminium_core::WidgetKind as K;
 
-/// The scenario for `example`, or `None` when it has none yet. A test
-/// requires every example to have one.
-pub fn scenario(example: Example) -> Option<Scenario> {
+/// The scenario for `example`: its bespoke one, or, for an example nobody
+/// has written one for yet, [`default_scenario`]. A new example is
+/// therefore covered (init stream, initial tree, layout) as soon as it
+/// exists; a bespoke scenario adds interaction coverage.
+pub fn scenario(example: Example) -> Scenario {
+    bespoke_scenario(example).unwrap_or_else(|| default_scenario(example))
+}
+
+/// The scenario for an example without a bespoke one: snapshot the
+/// initial tree. Its mutation golden then holds the full init stream.
+pub fn default_scenario(example: Example) -> Scenario {
+    Scenario::new(example.name, move || example.app()).snapshot("initial")
+}
+
+/// The hand-written scenario for `example`, if there is one.
+pub fn bespoke_scenario(example: Example) -> Option<Scenario> {
     let s = Scenario::new(example.name, move || example.app());
     let label = |i| Locator::nth(K::Label, i);
     let button = |i| Locator::nth(K::Button, i);

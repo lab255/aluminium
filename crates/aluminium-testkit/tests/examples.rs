@@ -6,7 +6,7 @@
 
 use aluminium_core::inspect::NativeAction;
 use aluminium_core::{WidgetId, WindowId};
-use aluminium_testkit::examples::{scenario, Example, ALL};
+use aluminium_testkit::examples::{bespoke_scenario, scenario, Example, ALL};
 use aluminium_testkit::{
     check_golden, run, DriverTarget, HeadlessDriver, HeadlessTarget, RecordingTarget, Scenario,
     ScenarioTarget, Tree, WindowAction,
@@ -14,7 +14,7 @@ use aluminium_testkit::{
 use std::time::Duration;
 
 fn scenario_for(example: &Example) -> Scenario {
-    scenario(*example).unwrap_or_else(|| panic!("{} has no scenario", example.name))
+    scenario(*example)
 }
 
 /// Check every example, then fail once with all mismatches, so one run
@@ -24,8 +24,22 @@ fn for_each_example(check: impl Fn(&Example) -> Result<(), String>) {
     assert!(failures.is_empty(), "{}", failures.join("\n\n"));
 }
 
+/// The design review's eight examples, each with a hand-written scenario.
+/// Any other example is picked up automatically with the default scenario;
+/// it only needs its golden files blessed (see docs/TESTING.md).
+const REVIEWED_EXAMPLES: [&str; 8] = [
+    "calc-rs",
+    "colors-rs",
+    "counter-rs",
+    "crud-rs",
+    "gallery-rs",
+    "temperature-rs",
+    "tictactoe-rs",
+    "todo-rs",
+];
+
 #[test]
-fn every_example_is_compiled_in_and_has_a_scenario() {
+fn every_example_on_disk_is_compiled_in() {
     let mut on_disk: Vec<String> =
         std::fs::read_dir(concat!(env!("CARGO_MANIFEST_DIR"), "/../../examples"))
             .unwrap()
@@ -35,16 +49,18 @@ fn every_example_is_compiled_in_and_has_a_scenario() {
     on_disk.sort();
     let compiled: Vec<&str> = ALL.iter().map(|e| e.name).collect();
     assert_eq!(compiled, on_disk);
-    assert_eq!(
-        compiled.len(),
-        8,
-        "the design review names eight Rust examples"
-    );
-    for example in ALL {
+}
+
+#[test]
+fn the_reviewed_examples_have_bespoke_scenarios() {
+    for name in REVIEWED_EXAMPLES {
+        let example = ALL
+            .iter()
+            .find(|e| e.name == name)
+            .unwrap_or_else(|| panic!("example {name} is missing"));
         assert!(
-            scenario(*example).is_some(),
-            "{} has no scenario",
-            example.name
+            bespoke_scenario(*example).is_some(),
+            "{name} lost its scenario"
         );
     }
 }

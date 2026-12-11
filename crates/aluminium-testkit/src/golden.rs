@@ -43,7 +43,10 @@ pub fn check_golden(name: &str, actual: &str) -> Result<(), String> {
     }
     let expected = std::fs::read_to_string(&path).map_err(|e| {
         format!(
-            "golden file {} unreadable ({e}); run with {BLESS_ENV}=1 to create it",
+            "golden file {} is missing or unreadable ({e}).\n\
+             If this is new output (a new example or scenario), generate it with\n\
+             \x20   {BLESS_ENV}=1 cargo test -p aluminium-testkit\n\
+             then review the file and commit it.",
             path.display()
         )
     })?;

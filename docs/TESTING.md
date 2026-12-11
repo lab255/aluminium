@@ -95,8 +95,9 @@ cannot drift from the reference.
 redirects the example's `aluminium::` imports to a shim whose `run()`
 captures the `App`, so `Example::app()` returns exactly the app the
 example's own `main` builds. Examples are discovered from the directory, so
-a new example is picked up automatically. Its tests then fail until it has
-a scenario (`src/examples/scenarios.rs`) and blessed golden files.
+a new example is picked up automatically. Until someone writes a bespoke
+scenario for it (`src/examples/scenarios.rs`), it runs the default scenario,
+which snapshots the initial tree.
 
 For every example, `tests/examples.rs` checks three golden files in
 `crates/aluminium-testkit/tests/snapshots/`:
@@ -116,6 +117,27 @@ git diff crates/aluminium-testkit/tests/snapshots
 
 A golden diff is part of code review. A change to the core that moves
 frames or adds props shows up here line by line.
+
+**Adding an example (any workstream).** Create `examples/<name>-rs` as
+usual. The test kit compiles it in and covers it with the default scenario.
+The only failures are three golden tests, each naming the missing file
+and the command that generates it:
+
+```sh
+ALUMINIUM_BLESS=1 cargo test -p aluminium-testkit
+git add crates/aluminium-testkit/tests/snapshots/<name>.*.txt
+```
+
+Commit the three new files: `<name>.mutations.txt`, `<name>.scenario.txt`
+and `<name>.layout.txt`. The example's initial tree must be deterministic,
+so do not read the wall clock or random numbers while building it. Timers
+are fine; the default scenario never advances time.
+
+**Ownership of snapshots.** The files in
+`crates/aluminium-testkit/tests/snapshots/` are generated. Any workstream
+whose change alters them, or that adds an example, re-blesses and commits
+them in its own PR, without asking WS-7. The rest of the test kit stays
+WS-7's.
 
 ### The reconciler oracle
 

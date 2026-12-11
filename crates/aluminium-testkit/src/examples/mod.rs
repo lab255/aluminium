@@ -77,4 +77,4 @@ pub mod shim {
 }
 
 mod scenarios;
-pub use scenarios::scenario;
+pub use scenarios::{bespoke_scenario, default_scenario, scenario};
