@@ -12,7 +12,10 @@ use std::rc::Rc;
 
 use aluminium_core::protocol::{Event, NativeParent, WidgetId, WidgetKind, WindowId};
 
-use super::dispatch::{dispatch_event, WINDOW_EX_STYLE_TOP_LEVEL, WINDOW_STYLE_TOP_LEVEL};
+use super::core_shim::ScaleChange;
+use super::dispatch::{
+    apply_batch, dispatch_event, pump, WINDOW_EX_STYLE_TOP_LEVEL, WINDOW_STYLE_TOP_LEVEL,
+};
 use super::frames::{apply_frame, flush_frames, scroll_to, snapshot_scroll};
 use super::state::{Shared, State};
 use super::util::{
@@ -809,12 +812,16 @@ pub(super) fn on_dpi_changed(
             }
         }
     }
+    // Publish the new measurement DPI before anything can lay out: the
+    // SetWindowPos below synchronously delivers WM_SIZE, whose
+    // WindowResized runs the core's layout, which measures text.
+    shared.measure_dpi.set(new_dpi);
     if lparam.0 != 0 {
         // SAFETY: for WM_DPICHANGED, lparam points at the suggested new
         // window rectangle.
         let rect = unsafe { *(lparam.0 as *const RECT) };
         // SAFETY: hwnd is live. The nested WM_SIZE dispatches WindowResized
-        // at the new DPI (state already updated above).
+        // at the new DPI (state and measure DPI already updated above).
         unsafe {
             let _ = SetWindowPos(
                 hwnd,
@@ -827,10 +834,36 @@ pub(super) fn on_dpi_changed(
             );
         }
     }
-    // Text measured from here on uses the new DPI.
-    shared.measure_dpi.set(new_dpi);
+    // Text measured at the old DPI is stale even where the logical layout
+    // did not change.
+    invalidate_measurements(shared, id);
     refresh_window_widgets(shared, id);
     Some(LRESULT(0))
+}
+
+/// Ask the core to drop `window`'s intrinsic sizes and lay it out again
+/// (see [`ScaleChange`]), applying the batch like any event's.
+fn invalidate_measurements(shared: &Rc<Shared>, window: WindowId) {
+    if shared.quit.get() || shared.dispatching.get() {
+        return; // the core is mid-event; it must not be re-entered
+    }
+    // Native events raised while the batch applies queue up behind it, as
+    // during `dispatch::pump`.
+    shared.dispatching.set(true);
+    let applied = shared
+        .core
+        .invalidate_measurements(window)
+        .map(|batch| apply_batch(shared, batch));
+    shared.dispatching.set(false);
+    match applied {
+        Some(Ok(())) => pump(shared),
+        Some(Err(err)) => {
+            *shared.error.borrow_mut() = Some(err);
+            shared.quit.set(true);
+            post_own_quit(0);
+        }
+        None => {}
+    }
 }
 
 /// Re-apply every widget frame + font of `window` at its current DPI.

@@ -34,7 +34,8 @@ use windows::Win32::UI::Input::KeyboardAndMouse::{GetFocus, SetFocus, VK_TAB};
 use windows::Win32::UI::WindowsAndMessaging::{
     CreateWindowExW, DestroyWindow, FindWindowW, GetParent, GetWindowRect, PeekMessageW,
     PostMessageW, SendMessageW, HWND_MESSAGE, MSG, PM_NOREMOVE, PM_REMOVE, WA_ACTIVE, WA_INACTIVE,
-    WINDOW_EX_STYLE, WINDOW_STYLE, WM_ACTIVATE, WM_APP, WM_CLOSE, WM_CTLCOLORSTATIC, WM_QUIT,
+    WINDOW_EX_STYLE, WINDOW_STYLE, WM_ACTIVATE, WM_APP, WM_CLOSE, WM_CTLCOLORSTATIC, WM_DPICHANGED,
+    WM_QUIT,
 };
 
 /// Long enough for any posted message chain to settle; [`pump`] returns as
@@ -482,6 +483,82 @@ fn a_number_input_commits_exactly_what_it_displays() {
     let shown = driver.snapshot(number).unwrap().text.unwrap();
     let values = values_for(&driver.take_events(), number);
     assert_eq!(values, vec![shown.parse::<f64>().unwrap()], "shown {shown}");
+}
+
+// ---- DPI changes -------------------------------------------------------------
+
+/// A measurer that records the session's measurement DPI at every call
+/// and otherwise measures like the headless heuristic.
+struct DpiSpy {
+    session_dpi: std::rc::Rc<std::cell::RefCell<Option<std::rc::Rc<std::cell::Cell<u32>>>>>,
+    seen: std::rc::Rc<std::cell::RefCell<Vec<u32>>>,
+}
+
+impl aluminium_core::protocol::TextMeasurer for DpiSpy {
+    fn measure(
+        &self,
+        text: &str,
+        style: &aluminium_core::protocol::TextStyle,
+        max_width: Option<f32>,
+    ) -> aluminium_core::protocol::Size {
+        let dpi = self.session_dpi.borrow().as_ref().map_or(0, |d| d.get());
+        self.seen.borrow_mut().push(dpi);
+        HeuristicMeasurer.measure(text, style, max_width)
+    }
+}
+
+#[test]
+fn a_dpi_change_publishes_the_new_dpi_before_the_nested_relayout() {
+    let _serial = serial();
+    let session_dpi = std::rc::Rc::new(std::cell::RefCell::new(None));
+    let seen = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+    let spy = DpiSpy {
+        session_dpi: session_dpi.clone(),
+        seen: seen.clone(),
+    };
+    let app = window(|| {
+        Column::new()
+            .padding(12.0)
+            .gap(8.0)
+            .child(Text::new("A label that wraps when the window is narrow enough").wrap())
+            .child(Text::new("Another line"))
+            .child(Button::new("A button"))
+            .into()
+    });
+    let mut driver = Win32TestDriver::with_measurer(app, spy).expect("start the backend");
+    driver.pump(SETTLE);
+    *session_dpi.borrow_mut() = Some(driver.session().shared.measure_dpi.clone());
+    let top = {
+        let st = driver.session().shared.state.borrow();
+        st.windows.values().next().expect("a top-level window").hwnd
+    };
+    let old_dpi = driver.session().shared.measure_dpi.get();
+    let new_dpi = old_dpi * 3 / 2;
+    // The suggested rectangle doubles the pixel size, so the logical size
+    // changes too (x2 pixels at x1.5 scale) and the nested WM_SIZE lays out.
+    let mut rect = screen_rect(top);
+    rect.right = rect.left + 2 * (rect.right - rect.left);
+    rect.bottom = rect.top + 2 * (rect.bottom - rect.top);
+    seen.borrow_mut().clear();
+    // SAFETY: WM_DPICHANGED's lParam points at the suggested rectangle,
+    // which outlives the synchronous send.
+    unsafe {
+        let dpis = (new_dpi as usize) << 16 | new_dpi as usize;
+        SendMessageW(
+            top,
+            WM_DPICHANGED,
+            Some(WPARAM(dpis)),
+            Some(LPARAM(&rect as *const RECT as isize)),
+        );
+    }
+    let seen = seen.borrow().clone();
+    println!("DPI {old_dpi} -> {new_dpi}: measured at {seen:?}");
+    assert!(!seen.is_empty(), "the resize did not re-measure anything");
+    assert!(
+        seen.iter().all(|dpi| *dpi == new_dpi),
+        "measured at a stale DPI during the DPI change: {seen:?}"
+    );
+    drop(driver);
 }
 
 // ---- session disposal ------------------------------------------------------

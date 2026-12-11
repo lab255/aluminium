@@ -27,6 +27,7 @@
 //! here, at the owning top-level window's current DPI (`dpi / 96`).
 
 mod comctl;
+mod core_shim;
 mod dispatch;
 pub(crate) mod driver;
 mod frames;
