@@ -301,11 +301,11 @@ anywhere else, and on the known one reported more than once, counting a
 copy that cargo prints only as "(1 duplicate)" in its summary. Its
 self-test, `.github/scripts/test-rustdoc-known.sh`, runs on Linux.
 
-Non-blocking steps and jobs, and what unblocks each:
-
-| Item | Becomes blocking when |
-|---|---|
-| `native smoke (ubuntu-latest)` | WS-6 Phase A merges: set `blocking: true` in the matrix (Windows became blocking when WS-5 Phase A merged) |
+Every step and job is blocking, including native smoke on all three OSes
+(Windows since WS-5 Phase A, Linux since WS-6 Phase A), and `ci-ok`
+fails if any of them does. On Linux the `Test` step sets
+`ALUMINIUM_GTK_REQUIRE_DISPLAY=1`, so aluminium-gtk's native suite fails
+rather than skips if it cannot start Xvfb.
 
 **Speed and caching.** Each OS does all of its Rust work in one job, with
 one checkout, toolchain install and cache restore. The smoke jobs download
