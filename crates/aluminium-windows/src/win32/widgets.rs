@@ -26,7 +26,7 @@ use crate::logic::{
 };
 
 use windows::core::PCWSTR;
-use windows::Win32::Foundation::{HWND, LPARAM, SIZE, WPARAM};
+use windows::Win32::Foundation::{HWND, LPARAM, RECT, SIZE, WPARAM};
 use windows::Win32::Graphics::Gdi::{
     CreateCompatibleDC, CreateSolidBrush, DeleteDC, DeleteObject, GetSysColor, InvalidateRect,
     RedrawWindow, COLOR_BTNFACE, HBITMAP, HBRUSH, HFONT, RDW_ALLCHILDREN, RDW_ERASE,
@@ -44,12 +44,13 @@ use windows::Win32::UI::Controls::{
 };
 use windows::Win32::UI::Input::KeyboardAndMouse::EnableWindow;
 use windows::Win32::UI::WindowsAndMessaging::{
-    CreateWindowExW, DestroyWindow, GetWindowLongPtrW, GetWindowTextLengthW, GetWindowTextW,
-    SendMessageW, SetWindowLongPtrW, SetWindowPos, SetWindowTextW, BM_SETCHECK, BS_AUTOCHECKBOX,
-    BS_PUSHBUTTON, BS_RADIOBUTTON, CBS_DROPDOWNLIST, CB_ADDSTRING, CB_GETCOUNT, CB_GETCURSEL,
-    CB_RESETCONTENT, CB_SETCURSEL, ES_AUTOHSCROLL, ES_AUTOVSCROLL, ES_MULTILINE, ES_WANTRETURN,
-    GWL_STYLE, SWP_NOACTIVATE, SWP_NOZORDER, WINDOW_EX_STYLE, WINDOW_STYLE, WM_SETFONT, WS_BORDER,
-    WS_CHILD, WS_CLIPCHILDREN, WS_EX_CONTROLPARENT, WS_GROUP, WS_TABSTOP, WS_VISIBLE, WS_VSCROLL,
+    CreateWindowExW, DestroyWindow, GetWindowLongPtrW, GetWindowRect, GetWindowTextLengthW,
+    GetWindowTextW, SendMessageW, SetWindowLongPtrW, SetWindowPos, SetWindowTextW, BM_SETCHECK,
+    BS_AUTOCHECKBOX, BS_PUSHBUTTON, BS_RADIOBUTTON, CBS_DROPDOWNLIST, CB_ADDSTRING, CB_GETCOUNT,
+    CB_GETCURSEL, CB_GETITEMHEIGHT, CB_RESETCONTENT, CB_SETCURSEL, CB_SETITEMHEIGHT,
+    ES_AUTOHSCROLL, ES_AUTOVSCROLL, ES_MULTILINE, ES_WANTRETURN, GWL_STYLE, SWP_NOACTIVATE,
+    SWP_NOZORDER, WINDOW_EX_STYLE, WINDOW_STYLE, WM_SETFONT, WS_BORDER, WS_CHILD, WS_CLIPCHILDREN,
+    WS_EX_CONTROLPARENT, WS_GROUP, WS_TABSTOP, WS_VISIBLE, WS_VSCROLL,
 };
 
 pub(super) fn create_widget(
@@ -944,6 +945,48 @@ pub(super) fn apply_font(shared: &Rc<Shared>, id: WidgetId) {
     if radio {
         // Row heights and natural sizes follow the font.
         layout_radio_rows(shared, id);
+    }
+    // WM_SETFONT re-derives a combobox's field height from the font.
+    fit_select_field(shared, id);
+}
+
+/// Make a `Select`'s closed field exactly as tall as its frame. A
+/// drop-down-list combobox ignores the height it is moved to (that is the
+/// dropped-down extent, which comctl32 v6 sizes to the items anyway) and
+/// derives the field's height from its font; `CB_SETITEMHEIGHT` with index
+/// -1 sets the field height, so adjust it by the difference.
+pub(super) fn fit_select_field(shared: &Rc<Shared>, id: WidgetId) {
+    let (hwnd, target) = {
+        let st = shared.state.borrow();
+        let Some(w) = st.widgets.get(&id.0) else {
+            return;
+        };
+        if w.kind != WidgetKind::Select {
+            return;
+        }
+        let dpi = st.windows.get(&w.window.0).map(|d| d.dpi).unwrap_or(96);
+        (w.hwnd, to_px(w.frame.height, dpi))
+    };
+    let mut rect = RECT::default();
+    // SAFETY: rect is valid for writes; hwnd is a live combobox.
+    if unsafe { GetWindowRect(hwnd, &mut rect) }.is_err() {
+        return;
+    }
+    let actual = rect.bottom - rect.top;
+    if target <= 0 || actual == target {
+        return;
+    }
+    const FIELD: WPARAM = WPARAM(usize::MAX); // index -1: the selection field
+                                              // SAFETY: plain messages to a live combobox.
+    unsafe {
+        let item = SendMessageW(hwnd, CB_GETITEMHEIGHT, Some(FIELD), None).0;
+        if item < 0 {
+            return; // CB_ERR
+        }
+        let height = item + (target - actual) as isize;
+        if height >= 1 {
+            SendMessageW(hwnd, CB_SETITEMHEIGHT, Some(FIELD), Some(LPARAM(height)));
+        }
     }
 }
 

@@ -15,11 +15,9 @@ use aluminium_core::protocol::{Event, NativeParent, Rect, TextMeasurer, WidgetId
 use aluminium_core::{AluError, App, UiCore};
 
 use super::comctl::comctl32;
-use super::util::wide;
+use super::util::{key, wide};
 use super::widgets::get_window_text;
-use super::{
-    absorb_panic, process_message, Session, COMBO_LIST_PT, PROGRESS_TICKS, SLIDER_TICKS, TBM_GETPOS,
-};
+use super::{absorb_panic, process_message, Session, PROGRESS_TICKS, SLIDER_TICKS, TBM_GETPOS};
 use crate::logic::{format_number, to_pt};
 
 use windows::Win32::Foundation::{HWND, LPARAM, POINT, RECT, WAIT_TIMEOUT, WPARAM};
@@ -31,10 +29,10 @@ use windows::Win32::UI::Input::KeyboardAndMouse::{
     GetFocus, IsWindowEnabled, SetFocus, VIRTUAL_KEY, VK_DOWN, VK_RETURN, VK_UP,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
-    GetParent, GetWindowRect, IsChild, IsWindowVisible, MsgWaitForMultipleObjects, PeekMessageW,
+    GetParent, GetWindowRect, IsWindowVisible, MsgWaitForMultipleObjects, PeekMessageW,
     PostMessageW, SendMessageW, SetForegroundWindow, BM_CLICK, BM_GETCHECK, CBN_SELCHANGE,
-    CB_GETCURSEL, CB_GETDROPPEDCONTROLRECT, CB_SETCURSEL, MSG, PM_REMOVE, QS_ALLINPUT, WM_COMMAND,
-    WM_HSCROLL, WM_KEYDOWN, WM_KEYUP, WM_QUIT,
+    CB_GETCURSEL, CB_SETCURSEL, MSG, PM_REMOVE, QS_ALLINPUT, WM_COMMAND, WM_HSCROLL, WM_KEYDOWN,
+    WM_KEYUP, WM_QUIT,
 };
 
 /// How long the queue must stay empty for [`BackendTestDriver::pump`] to
@@ -130,20 +128,25 @@ impl Win32TestDriver {
         ids
     }
 
-    /// The widget whose native control has keyboard focus (a composite's
-    /// inner control counts as the composite).
+    /// The widget whose native control has keyboard focus: the nearest
+    /// widget window at or above the focused window (so a control inside a
+    /// Surface is reported, not the Surface; a composite's inner control
+    /// counts as the composite).
     pub fn focused(&self) -> Option<WidgetId> {
         // SAFETY: plain query.
-        let focus = unsafe { GetFocus() };
-        if focus.0.is_null() {
-            return None;
+        let mut hwnd = unsafe { GetFocus() };
+        let st = self.session.shared.state.borrow();
+        while !hwnd.0.is_null() {
+            if let Some(id) = st.widget_ids.get(&key(hwnd)) {
+                return Some(*id);
+            }
+            if st.window_ids.contains_key(&key(hwnd)) {
+                return None; // reached the top-level window
+            }
+            // SAFETY: plain window-manager query.
+            hwnd = unsafe { GetParent(hwnd) }.unwrap_or_default();
         }
-        self.widgets().into_iter().find(|id| {
-            self.hwnd(*id).is_some_and(|hwnd| {
-                // SAFETY: plain window-manager query.
-                hwnd == focus || unsafe { IsChild(hwnd, focus) }.as_bool()
-            })
-        })
+        None
     }
 
     /// The `(major, minor)` version of the comctl32 the backend loaded.
@@ -210,24 +213,6 @@ impl Win32TestDriver {
                 rect.bottom = rect.bottom.max(updown.bottom);
             }
         }
-        let mut height_pt = None;
-        if w.kind == WidgetKind::Select {
-            // The window rect of a drop-down combobox is its closed
-            // selection field; the frame the core set is the dropped-down
-            // height minus the list allowance.
-            let mut dropped = RECT::default();
-            // SAFETY: CB_GETDROPPEDCONTROLRECT writes a RECT through the
-            // pointer, which outlives the call.
-            unsafe {
-                SendMessageW(
-                    w.hwnd,
-                    CB_GETDROPPEDCONTROLRECT,
-                    None,
-                    Some(LPARAM(&mut dropped as *mut RECT as isize)),
-                );
-            }
-            height_pt = Some(to_pt(dropped.bottom - dropped.top, dpi) - COMBO_LIST_PT);
-        }
         let mut corners = [
             POINT {
                 x: rect.left,
@@ -247,7 +232,7 @@ impl Win32TestDriver {
             to_pt(corners[0].x, dpi),
             to_pt(y, dpi),
             to_pt(corners[1].x - corners[0].x, dpi),
-            height_pt.unwrap_or_else(|| to_pt(corners[1].y - corners[0].y, dpi)),
+            to_pt(corners[1].y - corners[0].y, dpi),
         ))
     }
 
@@ -342,9 +327,8 @@ impl BackendTestDriver for Win32TestDriver {
         unsafe {
             snap.enabled = IsWindowEnabled(hwnd).as_bool();
             snap.hidden = !IsWindowVisible(hwnd).as_bool();
-            let focus = GetFocus();
-            snap.focused = !focus.0.is_null() && (focus == hwnd || IsChild(hwnd, focus).as_bool());
         }
+        snap.focused = self.focused() == Some(id);
         let checked =
             |h: HWND| unsafe { SendMessageW(h, BM_GETCHECK, None, None) }.0 == BST_CHECKED.0 as isize;
         let scaled = |tick: f64, ticks: f64| {

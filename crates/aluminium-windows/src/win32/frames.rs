@@ -7,7 +7,7 @@ use aluminium_core::protocol::{NativeParent, Rect, Size, WidgetId, WidgetKind};
 
 use super::images::refresh_image;
 use super::state::Shared;
-use super::widgets::{layout_radio_rows, update_divider_style};
+use super::widgets::{fit_select_field, layout_radio_rows, update_divider_style};
 use super::{COMBO_LIST_PT, SCROLL_LINE_PT};
 use crate::logic::to_px;
 
@@ -73,9 +73,9 @@ pub(super) fn flush_frames(shared: &Rc<Shared>) {
                         return None;
                     }
                 };
-                // A combobox's window height must include room for the
-                // dropped-down list; the closed control keeps its own
-                // font-derived height regardless of what it is given.
+                // A combobox's window height is its dropped-down extent;
+                // the closed field is fitted to the frame afterwards
+                // (`fit_select_field`).
                 let height = if w.kind == WidgetKind::Select {
                     w.frame.height + COMBO_LIST_PT
                 } else {
@@ -154,6 +154,7 @@ fn after_move(shared: &Rc<Shared>, id: WidgetId, hwnd: HWND) {
         WidgetKind::Image => refresh_image(shared, id, false),
         WidgetKind::RadioGroup => layout_radio_rows(shared, id),
         WidgetKind::Divider => update_divider_style(shared, id),
+        WidgetKind::Select => fit_select_field(shared, id),
         WidgetKind::NumberInput => {
             // Re-attach the buddy: UDM_SETBUDDY re-tiles the up-down into
             // the (just moved) EDIT's right edge; moving the EDIT alone

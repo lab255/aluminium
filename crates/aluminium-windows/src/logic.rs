@@ -122,9 +122,12 @@ pub(crate) fn clamp_selection(start: u32, end: u32, len: u32) -> (u32, u32) {
 /// relative to the group container, per the contract's row placement: row
 /// `i` starts at `i × (row_h + gap)` from the top (computed in logical
 /// points and rounded once, so rows never drift onto fractional pitches);
-/// each control has its natural size `natural_px` (clamped to the frame
-/// width), is left-aligned, and is centred in its row on an integer offset.
-/// A frame taller than the rows leaves the slack at the bottom.
+/// each control has its natural size `natural_px`, clamped to the frame
+/// width and to the row height (a control's ideal size can include focus
+/// padding beyond the text line the core measured; it must not spill out of
+/// its row, nor above the container's top edge), is left-aligned, and is
+/// centred in its row on an integer offset. A frame taller than the rows
+/// leaves the slack at the bottom.
 pub(crate) fn radio_row_rects(
     natural_px: &[(i32, i32)],
     row_h_pt: f32,
@@ -138,7 +141,8 @@ pub(crate) fn radio_row_rects(
         .enumerate()
         .map(|(i, &(w, h))| {
             let top = to_px(i as f32 * (row_h_pt + gap_pt), dpi);
-            let offset = (row_h_px - h).div_euclid(2);
+            let h = h.min(row_h_px).max(0);
+            let offset = (row_h_px - h) / 2;
             (0, top + offset, w.min(frame_width_px).max(0), h)
         })
         .collect()
@@ -251,6 +255,10 @@ mod tests {
         assert_eq!(rows, vec![(0, 1, 40, 13), (0, 25, 40, 13)]);
         // At 150%: the pitch is rounded from logical points per row, so
         // rows do not accumulate rounding drift (24 pt -> 36 px exactly).
+        // A control taller than the line (BCM_GETIDEALSIZE includes focus
+        // padding) is clamped to its row: never above the container's top.
+        let rows = radio_row_rects(&[(50, 19), (50, 19)], 16.0, 8.0, 100, 96);
+        assert_eq!(rows, vec![(0, 0, 50, 16), (0, 24, 50, 16)]);
         let rows = radio_row_rects(&[(10, 24); 4], 16.0, 8.0, 100, 144);
         let tops: Vec<i32> = rows.iter().map(|r| r.1).collect();
         assert_eq!(tops, vec![0, 36, 72, 108]);

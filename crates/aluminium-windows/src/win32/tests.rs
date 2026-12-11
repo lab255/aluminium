@@ -512,9 +512,17 @@ fn form() -> App {
     )
 }
 
-fn assert_matches(id: WidgetId, native: &WidgetSnapshot, headless: &WidgetSnapshot) {
+/// Every difference between a native and a headless snapshot of `id`.
+fn differences(id: WidgetId, native: &WidgetSnapshot, headless: &WidgetSnapshot) -> Vec<String> {
     const FRAME_TOLERANCE: f32 = 0.5 + 1e-3;
-    assert_eq!(native.kind, headless.kind, "{id:?} kind");
+    let kind = headless.kind;
+    let mut out = Vec::new();
+    if native.kind != headless.kind {
+        out.push(format!(
+            "{id:?} kind: native {:?} vs headless {kind:?}",
+            native.kind
+        ));
+    }
     let (n, h) = (native.frame, headless.frame);
     for (what, a, b) in [
         ("x", n.x, h.x),
@@ -522,44 +530,53 @@ fn assert_matches(id: WidgetId, native: &WidgetSnapshot, headless: &WidgetSnapsh
         ("width", n.width, h.width),
         ("height", n.height, h.height),
     ] {
-        assert!(
-            (a - b).abs() <= FRAME_TOLERANCE,
-            "{id:?} {:?} frame {what}: native {a} vs headless {b} ({n:?} vs {h:?})",
-            native.kind
-        );
-    }
-    assert_eq!(native.text, headless.text, "{id:?} {:?} text", native.kind);
-    assert_eq!(
-        native.checked, headless.checked,
-        "{id:?} {:?} checked",
-        native.kind
-    );
-    assert_eq!(
-        native.selected, headless.selected,
-        "{id:?} {:?} selected",
-        native.kind
-    );
-    assert_eq!(
-        native.enabled, headless.enabled,
-        "{id:?} {:?} enabled",
-        native.kind
-    );
-    match (native.value, headless.value) {
-        (Some(a), Some(b)) => {
-            // Trackbars and progress bars hold integer ticks.
-            let tolerance = match native.kind {
-                WidgetKind::Slider => 1.0 / super::SLIDER_TICKS,
-                WidgetKind::ProgressBar => 1.0 / super::PROGRESS_TICKS,
-                _ => 1e-9,
-            };
-            assert!(
-                (a - b).abs() <= tolerance,
-                "{id:?} {:?} value: native {a} vs headless {b}",
-                native.kind
-            );
+        if (a - b).abs() > FRAME_TOLERANCE {
+            out.push(format!(
+                "{id:?} {kind:?} frame {what}: native {a} vs headless {b} ({n:?} vs {h:?})"
+            ));
         }
-        (a, b) => assert_eq!(a, b, "{id:?} {:?} value", native.kind),
     }
+    if native.text != headless.text {
+        out.push(format!(
+            "{id:?} {kind:?} text: native {:?} vs headless {:?}",
+            native.text, headless.text
+        ));
+    }
+    if native.checked != headless.checked {
+        out.push(format!(
+            "{id:?} {kind:?} checked: native {:?} vs headless {:?}",
+            native.checked, headless.checked
+        ));
+    }
+    if native.selected != headless.selected {
+        out.push(format!(
+            "{id:?} {kind:?} selected: native {:?} vs headless {:?}",
+            native.selected, headless.selected
+        ));
+    }
+    if native.enabled != headless.enabled {
+        out.push(format!(
+            "{id:?} {kind:?} enabled: native {} vs headless {}",
+            native.enabled, headless.enabled
+        ));
+    }
+    // Trackbars and progress bars hold integer ticks.
+    let tolerance = match kind {
+        WidgetKind::Slider => 1.0 / super::SLIDER_TICKS,
+        WidgetKind::ProgressBar => 1.0 / super::PROGRESS_TICKS,
+        _ => 1e-9,
+    };
+    let values_match = match (native.value, headless.value) {
+        (Some(a), Some(b)) => (a - b).abs() <= tolerance,
+        (a, b) => a == b,
+    };
+    if !values_match {
+        out.push(format!(
+            "{id:?} {kind:?} value: native {:?} vs headless {:?}",
+            native.value, headless.value
+        ));
+    }
+    out
 }
 
 /// The headless backend's view of a widget, in [`WidgetSnapshot`] terms
@@ -657,6 +674,7 @@ fn driver_snapshots_for_the_scripted_form_equal_headless() {
     let mut headless_ids: Vec<WidgetId> = headless.widgets.keys().copied().collect();
     headless_ids.sort();
     assert_eq!(driver.widgets(), headless_ids, "the same widget tree");
+    let mut mismatches = Vec::new();
     for id in headless_ids {
         let native = driver.snapshot(id).expect("native snapshot");
         let expected = headless_snapshot(&headless, id);
@@ -664,8 +682,13 @@ fn driver_snapshots_for_the_scripted_form_equal_headless() {
             "{id:?} {:?} native {:?} headless {:?}",
             native.kind, native.frame, expected.frame
         );
-        assert_matches(id, &native, &expected);
+        mismatches.extend(differences(id, &native, &expected));
     }
+    assert!(
+        mismatches.is_empty(),
+        "native and headless snapshots differ:\n{}",
+        mismatches.join("\n")
+    );
     // Spot-check that the script ran (not just that both sides are idle).
     assert!(headless.has_text("submitted 1"));
     assert!(headless.has_text("clicks 1"));

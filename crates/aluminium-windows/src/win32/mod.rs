@@ -90,8 +90,9 @@ pub(super) const SLIDER_TICKS: f64 = 1000.0;
 pub(super) const PROGRESS_TICKS: f64 = 10_000.0;
 
 /// Extra height (logical points) added to a combobox's window for its
-/// dropped-down list. The closed control keeps its own font-derived height,
-/// so the surplus only reserves room for the list to open into.
+/// dropped-down list. The closed field is sized separately
+/// (`widgets::fit_select_field`), so the surplus only reserves room for the
+/// list to open into (comctl32 v6 sizes the list to its items regardless).
 pub(super) const COMBO_LIST_PT: f32 = 200.0;
 
 /// A NumberInput up-down's internal 32-bit position range. The position is
