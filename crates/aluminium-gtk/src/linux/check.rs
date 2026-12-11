@@ -12,6 +12,7 @@
 //! ALUMINIUM_SMOKE_MS=1500 ALUMINIUM_GTK_CHECK_FRAMES=1 cargo run -p gallery-rs
 //! ```
 
+use super::canvas::alloc_size;
 use super::{Shared, WidgetEntry};
 use aluminium_core::protocol::{Rect, WidgetId, WidgetKind};
 use aluminium_core::AluError;
@@ -28,7 +29,7 @@ pub const CHECK_FRAMES_ENV: &str = "ALUMINIUM_GTK_CHECK_FRAMES";
 pub struct AllocationMismatch {
     pub id: WidgetId,
     pub kind: WidgetKind,
-    /// The last `SetFrame`.
+    /// The last `SetFrame`, exactly as sent.
     pub frame: Rect,
     /// What GTK allocated, in the same coordinate space.
     pub allocation: Rect,
@@ -128,38 +129,69 @@ impl FrameCheck {
 
 /// The allocation GTK gave a widget's root, in its canvas's coordinate
 /// space (the space of its `SetFrame`). `None` until it is mapped.
+///
+/// The origin is where GTK placed the widget, read as a point, so a
+/// fractional frame origin (window scale above 1) is reported exactly. The
+/// size is the allocation, whole logical pixels.
 pub(crate) fn allocation(entry: &WidgetEntry) -> Option<Rect> {
     let root = entry.native.root();
     if !root.is_mapped() {
         return None;
     }
+    let parent = root.parent()?;
+    // A widget's own coordinates start at its content box, inside its CSS
+    // margin, border and padding; step back out to the allocation's
+    // origin. The transform keeps a fractional frame origin exact, which
+    // the integer allocation cannot show. (`GtkStyleContext` is
+    // deprecated, but it is the only way to read the computed boxes.)
+    #[allow(deprecated)]
+    let (dx, dy) = {
+        let style = root.style_context();
+        let (m, b, p) = (style.margin(), style.border(), style.padding());
+        (
+            f32::from(m.left() + b.left() + p.left()),
+            f32::from(m.top() + b.top() + p.top()),
+        )
+    };
+    let origin = root.compute_point(&parent, &gtk4::graphene::Point::new(-dx, -dy))?;
     // GTK 4.12 deprecates this in favour of `compute_bounds`, which
-    // returns the border box and so hides CSS margins and alignment
-    // adjustments; the full allocation is exactly what this check is about.
+    // returns the border box and so hides CSS margins; the full allocated
+    // size is exactly what this check is about.
     #[allow(deprecated)]
     let a = root.allocation();
     Some(Rect::new(
-        a.x() as f32,
-        a.y() as f32,
+        origin.x(),
+        origin.y(),
         a.width() as f32,
         a.height() as f32,
     ))
 }
 
+/// The allocation a frame should produce: the exact origin, and the whole
+/// logical pixels of its size ([`alloc_size`]).
+pub(crate) fn expected_allocation(frame: Rect) -> Rect {
+    Rect::new(
+        frame.x,
+        frame.y,
+        alloc_size(frame.width) as f32,
+        alloc_size(frame.height) as f32,
+    )
+}
+
+/// Whether `allocation` is what `frame` should produce (origins within a
+/// thousandth of a pixel: they go through a `f32` transform).
+pub(crate) fn allocation_matches(frame: Rect, allocation: Rect) -> bool {
+    let expected = expected_allocation(frame);
+    (expected.x - allocation.x).abs() < 1e-3
+        && (expected.y - allocation.y).abs() < 1e-3
+        && expected.width == allocation.width
+        && expected.height == allocation.height
+}
+
 /// The frame and allocation of a widget that can be checked: it has a
 /// frame and is mapped.
 fn checkable(entry: &WidgetEntry) -> Option<(Rect, Rect)> {
-    let frame = entry.frame?;
-    let allocation = allocation(entry)?;
-    // Frames are whole points in this protocol version; GTK allocations
-    // are whole pixels.
-    let frame = Rect::new(
-        frame.x.round(),
-        frame.y.round(),
-        frame.width.round().max(0.0),
-        frame.height.round().max(0.0),
-    );
-    Some((frame, allocation))
+    Some((entry.frame?, allocation(entry)?))
 }
 
 /// Every mapped widget whose allocation differs from its frame.
@@ -169,7 +201,7 @@ pub(crate) fn mismatches<'a>(
     let mut found: Vec<AllocationMismatch> = widgets
         .filter_map(|(id, entry)| {
             let (frame, allocation) = checkable(entry)?;
-            (frame != allocation).then_some(AllocationMismatch {
+            (!allocation_matches(frame, allocation)).then_some(AllocationMismatch {
                 id: *id,
                 kind: entry.kind,
                 frame,

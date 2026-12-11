@@ -19,6 +19,22 @@
 //!   clip ([`Canvas::set_surface_style`]) without shifting its children;
 //! * the internal containers of composite widgets (radio rows, the switch
 //!   wrapper), whose child frames the backend computes itself.
+//!
+//! **Order.** Children are kept in native sibling order, which the core
+//! makes equal to document order ([`Canvas::put`] takes the sibling to go
+//! before, [`Canvas::reorder`] moves one). GTK draws, picks and exposes
+//! children to assistive technology in this order. Its default Tab
+//! traversal does not follow it (it sorts by position on screen), so the
+//! canvas implements `focus` itself: Tab and Shift-Tab walk the children in
+//! sibling order, depth first, and a focusable canvas (a `Surface` with
+//! `Focusable`) comes before its own children.
+//!
+//! **Fractional frames.** At a window scale above 1 the core snaps frame
+//! edges to device pixels, so a frame can start or end on a fraction of a
+//! logical pixel. GTK positions a child with a transform, which takes the
+//! exact origin, but allocates whole logical pixels: a child gets the whole
+//! pixels its frame contains ([`alloc_size`]) and the paint clip is the exact
+//! frame, so what is drawn covers exactly the frame's device pixels.
 
 use aluminium_core::protocol::Rect;
 use gtk4::gdk;
@@ -40,6 +56,14 @@ pub(crate) struct SurfaceStyle {
 }
 
 type ResizeHandler = std::rc::Rc<dyn Fn(i32, i32)>;
+
+/// The whole logical pixels GTK allocates for a frame extent: the extent
+/// itself at scale 1 (frames are whole there), otherwise the whole pixels it
+/// contains, so a widget never draws beyond its frame. The epsilon absorbs
+/// `f32` noise in an extent that is meant to be whole.
+pub(crate) fn alloc_size(extent: f32) -> i32 {
+    (extent + 1e-3).floor().max(0.0) as i32
+}
 
 mod imp {
     use super::*;
@@ -84,6 +108,64 @@ mod imp {
             gtk4::SizeRequestMode::ConstantSize
         }
 
+        fn focus(&self, direction: gtk4::DirectionType) -> bool {
+            let forward = match direction {
+                gtk4::DirectionType::TabForward => true,
+                gtk4::DirectionType::TabBackward => false,
+                // Arrow-key focus movement keeps GTK's geometric search.
+                _ => return self.parent_focus(direction),
+            };
+            let obj = self.obj();
+            // A focusable canvas sits in the loop before its children.
+            let own_stop = obj.is_focusable() && obj.is_sensitive();
+            if obj.has_focus() {
+                if !forward {
+                    return false;
+                }
+            } else if forward && own_stop && obj.focus_child().is_none() {
+                return obj.grab_focus();
+            }
+            let mut children = Vec::new();
+            let mut child = obj.first_child();
+            while let Some(widget) = child {
+                child = widget.next_sibling();
+                children.push(widget);
+            }
+            if !forward {
+                children.reverse();
+            }
+            // Continue after the child that holds focus; from the first
+            // child when entering (or when this canvas itself has focus).
+            let start = obj
+                .focus_child()
+                .and_then(|current| children.iter().position(|w| *w == current));
+            let candidates = match start {
+                Some(index) => {
+                    // The focused child may still move focus within itself.
+                    if children[index].child_focus(direction) {
+                        return true;
+                    }
+                    &children[index + 1..]
+                }
+                None => &children[..],
+            };
+            for widget in candidates {
+                // Labels are never Tab stops (a selectable label is
+                // focusable in GTK, but not in the contract's loop).
+                if widget.is::<gtk4::Label>() || !widget.is_visible() {
+                    continue;
+                }
+                if widget.child_focus(direction) {
+                    return true;
+                }
+            }
+            // Backwards, the canvas's own stop comes after its children.
+            if !forward && own_stop && !obj.has_focus() {
+                return obj.grab_focus();
+            }
+            false
+        }
+
         fn measure(&self, orientation: gtk4::Orientation, _for_size: i32) -> (i32, i32, i32, i32) {
             // A canvas never asks for room on behalf of its children: their
             // sizes come from the core. Only a scroll-content canvas reports
@@ -116,6 +198,10 @@ mod imp {
             let mut child = obj.first_child();
             while let Some(widget) = child {
                 child = widget.next_sibling();
+                // Hidden children are not allocated (GTK skips them).
+                if !widget.should_layout() {
+                    continue;
+                }
                 let frame = self.frames.borrow().get(&widget).copied();
                 let frame = frame.unwrap_or_default();
                 // GTK expects a measure before every allocation; the size
@@ -125,8 +211,8 @@ mod imp {
                 let transform =
                     gsk::Transform::new().translate(&graphene::Point::new(frame.x, frame.y));
                 widget.allocate(
-                    frame.width.round().max(0.0) as i32,
-                    frame.height.round().max(0.0) as i32,
+                    alloc_size(frame.width),
+                    alloc_size(frame.height),
                     -1,
                     Some(transform),
                 );
@@ -194,8 +280,26 @@ impl Canvas {
         glib::Object::new()
     }
 
-    /// Add `child` at `frame`.
+    /// A canvas with the accessible role `role` (fixed at construction).
+    pub(crate) fn with_role(role: gtk4::AccessibleRole) -> Self {
+        glib::Object::builder()
+            .property("accessible-role", role)
+            .build()
+    }
+
+    /// Add `child` at `frame`, last.
     pub(crate) fn put(&self, child: &impl IsA<gtk4::Widget>, frame: Rect) {
+        self.put_before(child, frame, None);
+    }
+
+    /// Add `child` at `frame`, immediately before the existing child
+    /// `before` (last when `None`, or when `before` is not a child).
+    pub(crate) fn put_before(
+        &self,
+        child: &impl IsA<gtk4::Widget>,
+        frame: Rect,
+        before: Option<&gtk4::Widget>,
+    ) {
         let child = child.as_ref();
         self.imp().frames.borrow_mut().insert(child.clone(), frame);
         // GTK picks pointer targets in a child's overflow (a control taller
@@ -203,8 +307,35 @@ impl Canvas {
         // allocated exactly its frame, so this clips hit testing to the
         // frame, as `snapshot` clips painting.
         child.set_overflow(gtk4::Overflow::Hidden);
-        child.set_parent(self);
+        let before = before.filter(|w| w.parent().as_ref() == Some(self.upcast_ref()));
+        child.insert_before(self, before);
         self.queue_allocate();
+    }
+
+    /// Move the child `child` immediately before the child `before` (last
+    /// when `None`). Its frame and state are unchanged.
+    pub(crate) fn reorder(&self, child: &impl IsA<gtk4::Widget>, before: Option<&gtk4::Widget>) {
+        let child = child.as_ref();
+        if child.parent().as_ref() != Some(self.upcast_ref()) {
+            return;
+        }
+        let before = before.filter(|w| w.parent().as_ref() == Some(self.upcast_ref()));
+        if child.next_sibling().as_ref() == before && before.is_some() {
+            return;
+        }
+        child.insert_before(self, before);
+        self.queue_draw();
+    }
+
+    /// The children in sibling order.
+    pub(crate) fn children(&self) -> Vec<gtk4::Widget> {
+        let mut out = Vec::new();
+        let mut child = self.first_child();
+        while let Some(widget) = child {
+            child = widget.next_sibling();
+            out.push(widget);
+        }
+        out
     }
 
     /// Move and resize `child`. A no-op for a widget that is not a child.
