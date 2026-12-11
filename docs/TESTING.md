@@ -71,9 +71,15 @@ A `Scenario` is an app constructor and a list of steps. Steps act on widgets
 (`click`, `type_text`, `submit`, `toggle`, `set_value`, `spin`, `select`,
 `hover`, `focus`), on windows (`resize`, `request_close`), on time (`wait`),
 send other input (`key`, `key_with`, `compose`, `commit_composition`,
-`cancel_composition`, `scale`, `system_appearance`, `cancel_file_dialogs`),
-and assert (`expect`, `expect_text`, `expect_shown`, `expect_absent`,
-`expect_focused`, `expect_hidden`, `snapshot`, `a11y`). Widgets are found
+`cancel_composition`, `scale`, `system_appearance`,
+`cancel_next_file_dialog`, `choose_in_next_file_dialog`), and assert
+(`expect`, `expect_text`, `expect_shown`, `expect_absent`, `expect_focused`,
+`expect_hidden`, `expect_field`, `snapshot`, `a11y`). `expect_field` reads
+back a property the tree does not carry (`Field`: tooltip, selectable,
+line limit, truncation, control size, button style, indeterminate). A file
+panel's response is armed *before* the action that opens it, because some
+platforms run the panel modally inside that action; a panel opened with
+nothing armed is cancelled. Widgets are found
 with a `Locator`: by visible text, by placeholder, as the n-th widget of a
 kind, by test id (`.test_id()`), or by id.
 
@@ -271,27 +277,63 @@ kind, frame, enabled, effective visibility, and the kind's own state (text,
 checked, value, selection), plus each window's title and content size.
 Every difference is a problem, so a scenario fails at the first step after
 which the backend and the reference disagree, with both values in the
-message. Both sides measure text with `HeuristicMeasurer`, so frames must
-match exactly. Focus is asserted only by `expect_focused` steps, because
+message. Both sides measure text with `HeuristicMeasurer`, and the shadow
+lays each window out at the scale the backend reported to the core
+(`window_scale`), snapping to the same device-pixel grid, so frames must
+match exactly. While a progress bar is indeterminate its value is not
+compared (the contract lets the platform ignore it); `expect_field` checks
+the indeterminate state instead, and the value once it is determinate
+again. `expect_field` steps compare the platform's read-back value with the
+reference's. Focus is asserted only by `expect_focused` steps, because
 platforms legitimately differ about the first responder of a new window.
 Each `a11y` step compares the accessibility trees (below).
 
 **Expected failures.** A scenario a backend cannot pass yet is listed in
-`tests/conformance/expected-fail/<platform>.txt` as
-`<scenario>: <reason>`. The native run reports it as an expected failure
-with its reason; if it passes, the run fails ("UNEXPECTED PASS: remove it
-from ..."), and so does an unlisted failure or a line naming no scenario.
-Each backend's PR deletes its own entries as it implements the features.
+`tests/conformance/expected-fail/<platform>.txt` with the exact failure:
+
+```text
+<scenario>: step <n> <kind> — <reason>
+```
+
+`<n>` is the failing step's index (from 0, as failure messages print it).
+`<kind>` is the `FailureKind` the runner gives every failure:
+
+| Kind | Meaning |
+|---|---|
+| `missing-hook <hook>` | the driver lacks a hook (table below) |
+| `missing-readback <field>` | the driver cannot read a `Field` back |
+| `mismatch <field>,...` | after the step, the platform differs from the reference in these fields |
+| `expectation` | an `expect…` step does not hold |
+| `a11y-mismatch` | the accessibility trees differ |
+| `refused` | the driver has the hook but refused to act |
+
+Only that failure matches the entry. Failing at another step, with another
+kind, or by a process failure (a crash, a panic, a hang, a driver that
+cannot start) fails the run, and so does a pass ("UNEXPECTED PASS: remove
+it from ...") or a line naming no scenario. `other` (a malformed
+accessibility dump, a locator that matches nothing) cannot be listed. Each
+backend's PR deletes its own entries as it implements the features.
 `tests/conformance_targets.rs` checks every list's format and names on
 every OS. In headless mode (the `check` job) the lists do not apply: the
 reference must pass every scenario.
 
+The harness checks itself before every run: a self-test scenario whose
+child fails on purpose in each way (the listed failure, a pass, a crash,
+an earlier step, another cause at the listed step, a panic, a hang) must be
+judged an expected failure only in the listed case
+(`cargo test -p aluminium-testkit --test conformance -- --self-test`).
+
+**The examples.** Every example's scenario (`aluminium_testkit::examples`)
+runs natively too. The examples' `interval`s are frozen during the replay
+(`examples::freeze_timers`): native time is wall-clock time and the
+shadow's is virtual, so the gallery's one-second clock would otherwise tick
+on one side only. The `timers` scenario covers native timer delivery.
+
 **Isolation.** Each scenario runs in its own process, so a panic (which can
 leave the core's reactive runtime unusable for the rest of the thread), a
-crash or a hang fails only that scenario. A scenario still running after
-90 seconds is killed and fails as hung. A scenario that dismisses file
-panels first checks that the driver can (`ScenarioTarget::preflight`),
-because AppKit runs the panel modally and would block.
+crash or a hang fails only that scenario, as a process failure that no
+list entry matches. A scenario still running after 90 seconds is killed
+and fails as hung.
 
 **Variant coverage.** `tests/coverage.rs` enumerates every `Prop` and
 `Event` variant from the source of `aluminium-core/src/protocol.rs` (the
@@ -301,11 +343,18 @@ event delivered, and fails on a variant no scenario produces unless
 `tests/conformance/uncovered.txt` exempts it with a reason. A new variant
 without a scenario fails `every_prop_and_event_variant_has_a_scenario`;
 `a_new_variant_without_a_scenario_fails` keeps that check under test.
-Visual props (colours, materials, button styles, tooltips) are produced
-and applied, but only their effect on frames is compared until visual
-snapshots (WS-7 Phase C).
+Button styles, control sizes, tooltips, line limits, truncation and
+selectable labels are read back from the native control (`expect_field`).
+Colours and materials are produced and applied, but only their effect on
+frames is compared until visual snapshots (WS-7 Phase C).
 
 ### Accessibility trees
+
+This phase (WS-7 Phase B) provides the format, the comparison and the
+scenarios. Each backend's own Phase B (WS-4B, WS-5B, WS-6B) provides the
+dump, as the `a11y_tree` hook, and deletes its entries. Those entries are
+exactly `missing-hook a11y_tree`, so a backend that adds a dump that is
+wrong fails (`a11y-mismatch`) instead of staying listed.
 
 `aluminium_testkit::a11y` defines the one normalized text format every
 target dumps its accessibility tree in: the headless reference
@@ -366,16 +415,27 @@ listed as expected failures).
 
 | Method on the driver | For |
 |---|---|
-| `fn a11y_tree(&self) -> String` | `a11y` steps: the platform tree in the format above |
+| `fn a11y_tree(&self) -> String` (or `Result<String, String>`) | `a11y` steps: the platform tree in the format above |
 | `fn key_press(&mut self, window: WindowId, key: Key, modifiers: Modifiers)` | `key` steps, through the platform's key event delivery |
 | `fn compose_text(&mut self, id: WidgetId, text: &str)` | `compose` |
 | `fn commit_composition(&mut self, id: WidgetId, text: &str)` | `commit_composition` |
 | `fn cancel_composition(&mut self, id: WidgetId)` | `cancel_composition` |
 | `fn simulate_scale(&mut self, window: WindowId, scale: f32)` | `scale` |
 | `fn simulate_system_appearance(&mut self, appearance: Option<Appearance>)` | `system_appearance` (GTK's driver has it) |
-| `fn cancel_file_dialogs(&mut self)` | `cancel_file_dialogs` (GTK's driver has it) |
+| `fn respond_to_next_file_dialog(&mut self, response: Option<Vec<PathBuf>>) -> Result<(), String>` | `cancel_next_file_dialog` (`None`), `choose_in_next_file_dialog`: each call arms one response for the next panel; a panel opened with nothing armed is cancelled. Until GTK's driver has it, the test kit cancels through its `cancel_file_dialogs` |
+| `fn window_scale(&self, window: WindowId) -> f32` | the scale the backend reported to the core; the shadow lays out at it (without the hook: 1.0) |
+| `fn tooltip(&self, id: WidgetId) -> Option<String>` | `expect_field(…, Field::Tooltip, …)` |
+| `fn selectable(&self, id: WidgetId) -> Option<bool>` | `Field::Selectable` |
+| `fn line_limit(&self, id: WidgetId) -> Option<u32>` | `Field::LineLimit` (0: no limit) |
+| `fn truncation(&self, id: WidgetId) -> Option<Truncation>` | `Field::Truncation` |
+| `fn control_size(&self, id: WidgetId) -> Option<ControlSize>` | `Field::ControlSize` |
+| `fn button_style(&self, id: WidgetId) -> Option<ButtonStyle>` | `Field::ButtonStyle` |
+| `fn indeterminate(&self, id: WidgetId) -> Option<bool>` | `Field::Indeterminate` |
 
-Each may return `Result<_, String>` instead, to report that it could not
+The readbacks return `None` when the property does not apply to the
+widget's kind, and read the native control, not what the backend last
+applied. A missing readback fails as `missing-readback <field>`. The input
+hooks may return `Result<_, String>` instead, to report that they could not
 act. Window actions and readback are implemented in the test kit
 (`src/native/`) from each driver's public API: `NSWindow` on macOS,
 `GtkWindow` on Linux, and on Windows the thread's top-level
@@ -396,8 +456,9 @@ Scenario time passes only in `wait` steps, by the same amount on the shadow
 and on the driver (`advance`). Actions do not move the clock. After an
 action the runner pumps for at most `settle`, which is a wall-clock budget
 for the native loop to go idle. A real backend can spend that time, so
-keep timers in conformance scenarios longer than `settle` (50 ms by
-default).
+a timer in a conformance scenario needs a period well above `settle` (50 ms
+by default; the native run uses 250 ms, and `timers` ticks every second
+with 250 ms of slack on each side).
 
 `HeadlessDriver` in `src/driver.rs` is the minimal loopback implementation.
 `tests/examples.rs` runs every example scenario through it, and
@@ -408,8 +469,7 @@ default).
 | Job | Runs on | Blocking | What it does |
 |---|---|---|---|
 | `check (os)` | macOS, Ubuntu, Windows | yes | fmt, clippy (`-D warnings`), rustdoc (`-D warnings`), build, `cargo test --workspace` (test kit included; the conformance scenarios on the headless loopback driver), headless smoke of every Rust and TypeScript example; on Linux also the self-tests of the smoke runner and of the rustdoc exception script; on macOS also check, clippy and rustdoc for the iOS backend |
-| `native smoke (os)` | macOS, Ubuntu (Xvfb), Windows | yes | every Rust example on the native backend, quit by `ALUMINIUM_SMOKE_MS` and required to stay up that long, reusing the binaries `check` built |
-| `native conformance (os)` | macOS, Windows (the runner's desktop session), Ubuntu (Xvfb) | yes | every conformance scenario on the native backend against `tests/conformance/expected-fail/<platform>.txt`, on the test binary `check` built (`ALUMINIUM_CONFORMANCE=native`) |
+| `native (os)` | macOS, Windows (the runner's desktop session), Ubuntu (Xvfb, D-Bus session with AT-SPI) | yes | on the binaries `check` built: every Rust example on the native backend, quit by `ALUMINIUM_SMOKE_MS` and required to stay up that long; then every conformance scenario and example scenario on the native backend against `tests/conformance/expected-fail/<platform>.txt` (`ALUMINIUM_CONFORMANCE=native`). Skipped on a draft pull request unless it has the `native` label or changes a backend crate, the test kit, `tests/conformance/` or `.github/` |
 | `msrv` | Ubuntu | yes | `cargo check` at the `rust-version` in `Cargo.toml`, for the workspace and for the Win32 and AppKit backends on their targets |
 | `cargo deny` | Ubuntu | yes | advisories, licenses, bans and sources per `deny.toml`; known advisories are ignored there one by one, each with a reason and an owner |
 | `typescript (…)` | Ubuntu | yes | `npm ci`, `npm run typecheck` and `npm test` in `packages/aluminium-ts`, then the reactive tests under Bun; every step is skipped while `packages/aluminium-ts/package.json` does not exist |
