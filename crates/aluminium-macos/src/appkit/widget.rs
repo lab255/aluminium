@@ -18,6 +18,7 @@ use objc2_app_kit::{
 };
 
 use super::app::Shared;
+use super::image::ImageView;
 use super::surface::SurfaceView;
 use super::violation;
 use super::window::FlippedView;
@@ -46,11 +47,7 @@ pub(super) enum NativeWidget {
     /// Plain layer-backed view; the backing layer's `contentsGravity`
     /// implements all three [`ImageFit`](aluminium_core::ImageFit) modes
     /// (see [`image::backing_layer`]).
-    Image {
-        view: Retained<NSView>,
-        symbol: Option<String>,
-        tint: Option<aluminium_core::Rgba>,
-    },
+    Image(Retained<ImageView>),
     ProgressBar(Retained<NSProgressIndicator>),
     Select(Retained<NSPopUpButton>),
     Switch(Retained<NSSwitch>),
@@ -118,7 +115,7 @@ impl WidgetEntry {
             NativeWidget::Button(button) | NativeWidget::Checkbox(button) => button,
             NativeWidget::Slider(slider) => slider,
             NativeWidget::Scroll { scroll, .. } | NativeWidget::TextArea { scroll, .. } => scroll,
-            NativeWidget::Image { view, .. } => view,
+            NativeWidget::Image(view) => view,
             NativeWidget::ProgressBar(bar) => bar,
             NativeWidget::Select(popup) => popup,
             NativeWidget::Switch(switch) => switch,
@@ -143,7 +140,7 @@ impl WidgetEntry {
             NativeWidget::Switch(switch) => Some(switch),
             NativeWidget::Scroll { .. }
             | NativeWidget::TextArea { .. }
-            | NativeWidget::Image { .. }
+            | NativeWidget::Image(_)
             | NativeWidget::ProgressBar(_)
             | NativeWidget::RadioGroup { .. }
             | NativeWidget::NumberInput { .. }
@@ -172,7 +169,7 @@ impl WidgetEntry {
                 vec![field.as_ref(), stepper.as_ref()]
             }
             NativeWidget::Scroll { .. }
-            | NativeWidget::Image { .. }
+            | NativeWidget::Image(_)
             | NativeWidget::ProgressBar(_)
             | NativeWidget::Divider(_) => Vec::new(),
             NativeWidget::Surface { .. } => Vec::new(),
@@ -467,7 +464,7 @@ pub(super) fn apply_prop(entry: &mut WidgetEntry, prop: Prop) {
             NativeWidget::Slider(_)
             | NativeWidget::ProgressBar(_)
             | NativeWidget::NumberInput { .. } => range::apply_prop(entry, prop),
-            NativeWidget::Image { .. } => image::apply_prop(entry, prop),
+            NativeWidget::Image(_) => image::apply_prop(entry, prop),
             NativeWidget::Surface { .. } => surface::apply_prop(entry, prop),
             // No family-specific prop applies to these.
             NativeWidget::Scroll { .. }

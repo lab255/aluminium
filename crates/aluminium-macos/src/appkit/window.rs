@@ -9,10 +9,10 @@ use objc2::rc::Retained;
 use objc2::runtime::ProtocolObject;
 use objc2::{define_class, msg_send, DefinedClass, MainThreadMarker, MainThreadOnly};
 use objc2_app_kit::{
-    NSAppearance, NSAppearanceCustomization, NSBackingStoreType, NSColor, NSView, NSWindow,
-    NSWindowStyleMask, NSWindowTitleVisibility,
+    NSAppearance, NSAppearanceCustomization, NSAppearanceNameAqua, NSAppearanceNameDarkAqua,
+    NSBackingStoreType, NSColor, NSView, NSWindow, NSWindowStyleMask, NSWindowTitleVisibility,
 };
-use objc2_foundation::{ns_string, NSObjectProtocol, NSPoint, NSRect, NSSize, NSString};
+use objc2_foundation::{NSArray, NSObjectProtocol, NSPoint, NSRect, NSSize, NSString};
 
 use super::app::Shared;
 use super::color::{ns_color, resolve_color};
@@ -213,10 +213,11 @@ pub(super) fn apply_window_appearance(
     appearance: aluminium_core::WindowAppearance,
 ) {
     use aluminium_core::WindowAppearance;
+    // SAFETY: AppKit's appearance name constants, read on the main thread.
     let name = match appearance {
         WindowAppearance::System => None,
-        WindowAppearance::Light => Some(ns_string!("NSAppearanceNameAqua")),
-        WindowAppearance::Dark => Some(ns_string!("NSAppearanceNameDarkAqua")),
+        WindowAppearance::Light => Some(unsafe { NSAppearanceNameAqua }),
+        WindowAppearance::Dark => Some(unsafe { NSAppearanceNameDarkAqua }),
         other => {
             // Keep whatever override the window already has.
             aluminium_core::unhandled!("appkit", "WindowAppearance", &other);
@@ -227,8 +228,15 @@ pub(super) fn apply_window_appearance(
     window.setAppearance(value.as_deref());
 }
 
+/// Light or dark, as AppKit itself decides it for an appearance, rather
+/// than by the spelling of its name. A name can say "Dark" for an
+/// appearance that draws light: one made with `appearanceNamed:` from a
+/// high-contrast dark name, for instance, which AppKit draws as Aqua.
 pub(super) fn appearance_from(appearance: &NSAppearance) -> aluminium_core::Appearance {
-    if appearance.name().to_string().contains("Dark") {
+    // SAFETY: AppKit's appearance name constants, read on the main thread.
+    let (aqua, dark) = unsafe { (NSAppearanceNameAqua, NSAppearanceNameDarkAqua) };
+    let best = appearance.bestMatchFromAppearancesWithNames(&NSArray::from_slice(&[aqua, dark]));
+    if best.is_some_and(|name| &*name == dark) {
         aluminium_core::Appearance::Dark
     } else {
         aluminium_core::Appearance::Light

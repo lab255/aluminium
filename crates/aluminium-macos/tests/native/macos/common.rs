@@ -6,9 +6,15 @@ use aluminium_core::headless::{FakeWidget, HeadlessUi};
 use aluminium_core::inspect::{BackendTestDriver, WidgetSnapshot};
 use aluminium_core::{App, WidgetId, WidgetKind, WindowId};
 use aluminium_macos::MacosTestDriver;
+use objc2::msg_send;
 use objc2::rc::Retained;
+use objc2::runtime::AnyObject;
 use objc2::MainThreadMarker;
-use objc2_app_kit::{NSApplication, NSWindow};
+use objc2_app_kit::{
+    NSAppearance, NSAppearanceCustomization, NSApplication, NSBitmapImageRep, NSColor,
+    NSColorSpace, NSGraphicsContext, NSView, NSWindow,
+};
+use objc2_foundation::NSString;
 
 /// How long a test lets the loop settle after an action.
 pub const SETTLE: Duration = Duration::from_millis(200);
@@ -139,4 +145,55 @@ pub fn assert_matches_headless(driver: &MacosTestDriver, headless: &HeadlessUi, 
             native.kind
         );
     }
+}
+
+/// Render `view`'s layer tree the way Core Animation does, into a bitmap
+/// the size of the view. Unlike `cacheDisplayInRect:`, which redraws the
+/// view, this shows what the layers actually hold.
+pub fn render_layer(view: &NSView) -> Retained<NSBitmapImageRep> {
+    let rep = view
+        .bitmapImageRepForCachingDisplayInRect(view.bounds())
+        .expect("a bitmap for the view");
+    let context = NSGraphicsContext::graphicsContextWithBitmapImageRep(&rep).expect("a context");
+    let layer: Retained<AnyObject> =
+        // SAFETY: `layer` returns the backing CALayer of a layer-backed view.
+        unsafe { msg_send![view, layer] };
+    let cg = context.CGContext();
+    // SAFETY: `renderInContext:` takes a CGContextRef.
+    let _: () = unsafe { msg_send![&*layer, renderInContext: &*cg] };
+    context.flushGraphics();
+    rep
+}
+
+/// The most opaque pixel of a rendering, in sRGB.
+pub fn densest_pixel(rep: &NSBitmapImageRep) -> Retained<NSColor> {
+    let mut best: Option<Retained<NSColor>> = None;
+    for y in 0..rep.pixelsHigh() {
+        for x in 0..rep.pixelsWide() {
+            let Some(color) = rep.colorAtX_y(x, y) else {
+                continue;
+            };
+            if best
+                .as_ref()
+                .is_none_or(|b| color.alphaComponent() > b.alphaComponent())
+            {
+                best = Some(color);
+            }
+        }
+    }
+    let best = best.expect("a non-empty rendering");
+    best.colorUsingColorSpace(&NSColorSpace::sRGBColorSpace())
+        .expect("an sRGB colour")
+}
+
+/// Average of the red, green and blue components, 0 to 1.
+pub fn brightness(color: &NSColor) -> f64 {
+    (color.redComponent() + color.greenComponent() + color.blueComponent()) / 3.0
+}
+
+/// Force a window's appearance by name, as the user's setting would.
+pub fn force_appearance(window: &NSWindow, name: &str) {
+    let appearance = NSAppearance::appearanceNamed(&NSString::from_str(name));
+    assert!(appearance.is_some(), "no appearance named {name}");
+    window.setAppearance(appearance.as_deref());
 }

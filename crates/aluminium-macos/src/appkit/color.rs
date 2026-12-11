@@ -1,8 +1,13 @@
 //! Colour conversion between the protocol and AppKit.
 
+use std::cell::Cell;
+
 use aluminium_core::protocol::{ColorValue, Rgba};
+use block2::StackBlock;
 use objc2::rc::Retained;
-use objc2_app_kit::NSColor;
+use objc2::sel;
+use objc2_app_kit::{NSAppearance, NSAppearanceCustomization, NSColor, NSView};
+use objc2_foundation::NSObjectProtocol;
 
 /// Resolve a protocol colour to sRGB.
 ///
@@ -28,4 +33,35 @@ pub(super) fn ns_color(Rgba { r, g, b, a }: Rgba) -> Retained<NSColor> {
         f64::from(b) / 255.0,
         f64::from(a) / 255.0,
     )
+}
+
+/// Run `f` with `view`'s effective appearance as the current drawing
+/// appearance, so dynamic colours and symbol images resolve to what the
+/// view will draw (its window may be dark while the app is light).
+pub(super) fn with_appearance_of<R>(view: &NSView, f: impl FnOnce() -> R) -> R {
+    let appearance = view.effectiveAppearance();
+    let f = Cell::new(Some(f));
+    let result = Cell::new(None);
+    let run = || {
+        if let Some(f) = f.take() {
+            result.set(Some(f()));
+        }
+    };
+    if appearance.respondsToSelector(sel!(performAsCurrentDrawingAppearance:)) {
+        appearance.performAsCurrentDrawingAppearance(&StackBlock::new(run));
+    } else {
+        // Before macOS 11, the current appearance is a settable global.
+        #[allow(deprecated)]
+        {
+            let previous = NSAppearance::currentAppearance();
+            // SAFETY: restored right after `run`, on the main thread.
+            unsafe { NSAppearance::setCurrentAppearance(Some(&appearance)) };
+            run();
+            // SAFETY: as above.
+            unsafe { NSAppearance::setCurrentAppearance(previous.as_deref()) };
+        }
+    }
+    result
+        .into_inner()
+        .expect("the appearance block runs synchronously")
 }
