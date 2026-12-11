@@ -27,8 +27,8 @@ pub const TESTS: &[(&str, fn())] = &[
         key_press_reports_keys_to_a_focusable_surface,
     ),
     (
-        "hooks::space_does_not_click_a_surface_whose_key_handler_moved_focus_away",
-        space_does_not_click_a_surface_whose_key_handler_moved_focus_away,
+        "hooks::space_and_return_do_not_click_a_surface_that_lost_focus_to_another_window",
+        space_and_return_do_not_click_a_surface_that_lost_focus_to_another_window,
     ),
     (
         "hooks::a_composition_is_committed_over_the_text_before_it",
@@ -37,6 +37,14 @@ pub const TESTS: &[(&str, fn())] = &[
     (
         "hooks::a_cancelled_composition_applies_the_held_write",
         a_cancelled_composition_applies_the_held_write,
+    ),
+    (
+        "hooks::a_cancel_keeps_a_held_write_equal_to_the_text_outside_the_composition",
+        a_cancel_keeps_a_held_write_equal_to_the_text_outside_the_composition,
+    ),
+    (
+        "hooks::a_cancel_goes_back_to_the_text_from_before_its_own_composition",
+        a_cancel_goes_back_to_the_text_from_before_its_own_composition,
     ),
     (
         "hooks::compositions_commit_and_cancel_anywhere_in_the_text",
@@ -228,12 +236,15 @@ fn key_press_reports_keys_to_a_focusable_surface() {
 }
 
 /// A surface's key handler moves focus to an input in another window: the
-/// Space that ran it must not then click the surface, although AppKit
-/// keeps the surface as its old window's first responder.
-fn space_does_not_click_a_surface_whose_key_handler_moved_focus_away() {
+/// Space or Return that ran it must not then click the surface, although
+/// AppKit keeps the surface as its old window's first responder. Nor does
+/// either click the surface when sent to its window while another window
+/// is key.
+fn space_and_return_do_not_click_a_surface_that_lost_focus_to_another_window() {
     let elsewhere = aluminium_core::FocusHandle::new();
     let target = elsewhere.clone();
     let clicks = signal(0);
+    let keys = signal(0);
     let mut driver = driver(
         App::new()
             .window(Window::new("One", move || {
@@ -246,9 +257,13 @@ fn space_does_not_click_a_surface_whose_key_handler_moved_focus_away() {
                             .focusable(true)
                             .height(60.0)
                             .on_click(move || clicks.update(|c| *c += 1))
-                            .on_key_down(move |_, _| elsewhere.focus()),
+                            .on_key_down(move |_, _| {
+                                keys.update(|k| *k += 1);
+                                elsewhere.focus();
+                            }),
                     )
                     .child(Text::dynamic(move || format!("clicks {}", clicks.get())))
+                    .child(Text::dynamic(move || format!("keys {}", keys.get())))
                     .into()
             }))
             .window(Window::new("Two", move || {
@@ -256,28 +271,55 @@ fn space_does_not_click_a_surface_whose_key_handler_moved_focus_away() {
             })),
     );
     let surface = only(&driver, WidgetKind::Surface);
-    driver
-        .key_press(WindowId(1), Key::Escape, Modifiers::NONE)
-        .unwrap();
-    driver.perform(surface, NativeAction::Focus);
-    driver.pump(SETTLE);
-    assert_eq!(focused(&driver), Some(surface));
-
-    driver
-        .key_press(WindowId(1), Key::Space, Modifiers::NONE)
-        .unwrap();
-    driver.pump(SETTLE);
     let input = only(&driver, WidgetKind::TextInput);
-    assert!(
-        driver.window(WindowId(2)).unwrap().isKeyWindow(),
-        "focus moved to window 2"
-    );
-    assert!(driver.snapshot(input).unwrap().focused);
-    assert_eq!(
-        label(&driver, "clicks"),
-        "clicks 0",
-        "the surface was not clicked"
-    );
+    let one = driver.window(WindowId(1)).unwrap();
+    let two = driver.window(WindowId(2)).unwrap();
+    let focus_surface = |driver: &mut MacosTestDriver| {
+        // Not a key press: the surface, still window 1's first responder,
+        // would hear it and move focus away again.
+        super::common::make_key(driver, WindowId(1));
+        driver.perform(surface, NativeAction::Focus);
+        driver.pump(SETTLE);
+        assert!(one.isKeyWindow());
+        assert_eq!(focused(driver), Some(surface));
+    };
+    let mut presses = 0;
+    for key in [Key::Space, Key::Enter] {
+        // The handler moves focus to window 2.
+        focus_surface(&mut driver);
+        driver.key_press(WindowId(1), key, Modifiers::NONE).unwrap();
+        driver.pump(SETTLE);
+        presses += 1;
+        assert_eq!(label(&driver, "keys"), format!("keys {presses}"), "{key:?}");
+        assert!(two.isKeyWindow(), "{key:?}: focus moved to window 2");
+        assert!(driver.snapshot(input).unwrap().focused, "{key:?}");
+        assert_eq!(
+            label(&driver, "clicks"),
+            "clicks 0",
+            "{key:?} did not click the surface"
+        );
+
+        // Window 1, no longer key, still has the surface as its first
+        // responder; a key sent to it straight must not click the surface.
+        assert!(!one.isKeyWindow());
+        let (chars, code) = match key {
+            Key::Space => (" ", 49),
+            _ => ("\r", 36),
+        };
+        one.sendEvent(&super::focus::key(
+            &one,
+            chars,
+            code,
+            objc2_app_kit::NSEventModifierFlags::empty(),
+        ));
+        driver.pump(SETTLE);
+        assert_eq!(
+            label(&driver, "clicks"),
+            "clicks 0",
+            "{key:?} sent to the inactive window did not click the surface"
+        );
+        presses = label(&driver, "keys")[5..].parse().unwrap();
+    }
 }
 
 fn ime_app() -> App {
@@ -339,18 +381,137 @@ fn a_cancelled_composition_applies_the_held_write() {
     );
 }
 
-/// Compositions that replace the text, extend it, sit in the middle or
-/// follow an emoji, each committed and cancelled: a commit leaves the
+/// A bound text input or text area (`kind`), a button per value in
+/// `values` that writes it, and a text input to move focus to.
+fn bound_ime_app(kind: WidgetKind, values: &'static [&'static str]) -> App {
+    App::new().window(Window::new("IME", move || {
+        let value = signal(String::from("draft"));
+        let field: View = match kind {
+            WidgetKind::TextArea => TextArea::new().bind(value).height(60.0).into(),
+            _ => TextInput::new().bind(value).into(),
+        };
+        let mut column = Column::new()
+            .padding(16.0)
+            .gap(8.0)
+            .child(field)
+            .child(TextInput::new().placeholder("other"));
+        for &v in values {
+            column = column
+                .child(Button::new(format!("To {v}")).on_click(move || value.set(v.to_string())));
+        }
+        column.into()
+    }))
+}
+
+/// The bound input of [`bound_ime_app`] and the other text input: the
+/// first and last of the window's inputs (ids follow document order).
+fn bound_and_other(driver: &MacosTestDriver, kind: WidgetKind) -> (WidgetId, WidgetId) {
+    let mut ids = driver.widget_ids();
+    ids.sort();
+    let of = |k: WidgetKind| {
+        ids.iter()
+            .copied()
+            .filter(move |&id| driver.snapshot(id).is_some_and(|s| s.kind == k))
+    };
+    (
+        of(kind).next().expect("the bound input"),
+        of(WidgetKind::TextInput)
+            .next_back()
+            .expect("the other input"),
+    )
+}
+
+/// The app writes the input during a composition, and what it writes is
+/// the text outside the marked part: cancelling applies that write rather
+/// than going back to the text from before the composition.
+fn a_cancel_keeps_a_held_write_equal_to_the_text_outside_the_composition() {
+    for kind in [WidgetKind::TextInput, WidgetKind::TextArea] {
+        let mut driver = driver(bound_ime_app(kind, &["dr"]));
+        let (input, _) = bound_and_other(&driver, kind);
+        driver.compose_text(input, "dr仮").unwrap();
+        driver.pump(SETTLE);
+        assert_eq!(
+            driver.snapshot(input).unwrap().text.as_deref(),
+            Some("dr仮")
+        );
+        driver.perform(find_text(&driver, "To dr"), NativeAction::Click);
+        driver.pump(SETTLE);
+        driver.cancel_composition(input).unwrap();
+        driver.pump(SETTLE);
+        assert_eq!(
+            driver.snapshot(input).unwrap().text.as_deref(),
+            Some("dr"),
+            "{kind:?}"
+        );
+    }
+}
+
+/// Focus leaves a composing input, ending the composition, the app writes
+/// the input, and a new composition is cancelled: the input goes back to
+/// the app's write, the text from before *that* composition, not the first
+/// one's.
+///
+/// A text input's field editor ends the composition as it ends editing. A
+/// text view that resigns first responder keeps its marked text until the
+/// input method, deactivating, commits it with `unmarkText`; the test does
+/// that for the text area, as the input method would.
+fn a_cancel_goes_back_to_the_text_from_before_its_own_composition() {
+    for kind in [WidgetKind::TextInput, WidgetKind::TextArea] {
+        let mut driver = driver(bound_ime_app(kind, &["newvalue"]));
+        let (input, other) = bound_and_other(&driver, kind);
+        driver.compose_text(input, "draftか").unwrap();
+        driver.pump(SETTLE);
+        driver.perform(other, NativeAction::Focus);
+        driver.pump(SETTLE);
+        assert_eq!(focused(&driver), Some(other), "{kind:?}");
+        if kind == WidgetKind::TextArea {
+            let view = driver.input_view(input).unwrap();
+            // SAFETY: the text area's view is an NSTextView, an
+            // NSTextInputClient.
+            let _: () = unsafe { objc2::msg_send![&*view, unmarkText] };
+            driver.pump(SETTLE);
+        }
+        driver.perform(find_text(&driver, "To newvalue"), NativeAction::Click);
+        driver.pump(SETTLE);
+        assert_eq!(
+            driver.snapshot(input).unwrap().text.as_deref(),
+            Some("newvalue"),
+            "{kind:?}: the composition ended and the write landed"
+        );
+        driver.compose_text(input, "newvalueか").unwrap();
+        driver.pump(SETTLE);
+        driver.cancel_composition(input).unwrap();
+        driver.pump(SETTLE);
+        assert_eq!(
+            driver.snapshot(input).unwrap().text.as_deref(),
+            Some("newvalue"),
+            "{kind:?}"
+        );
+    }
+}
+
+/// Compositions that replace the text, extend it, sit in the middle,
+/// follow an emoji or compose onto a grapheme cluster, each committed and
+/// cancelled: the marked text is whole clusters, a commit leaves the
 /// committed text, a cancel the text from before the composition.
 fn compositions_commit_and_cancel_anywhere_in_the_text() {
-    let cases: &[(&str, &[&str], &str)] = &[
-        ("draft", &["x"], "draft漢"),
-        ("draft", &["dr仮"], "dr仮名"),
-        ("draft", &["draftか", "draftかん"], "draft漢"),
-        ("draft", &["drXaft", "drXYaft"], "drZaft"),
-        ("a🦊b", &["a🦊😀b"], "a🦊😃b"),
+    let cases: &[(&str, &[&str], &str, &str)] = &[
+        ("draft", &["x"], "x", "draft漢"),
+        ("draft", &["dr仮"], "仮", "dr仮名"),
+        ("draft", &["draftか", "draftかん"], "かん", "draft漢"),
+        ("draft", &["drXaft", "drXYaft"], "XY", "drZaft"),
+        ("a🦊b", &["a🦊😀b"], "😀", "a🦊😃b"),
+        // An accent composed onto a letter marks the letter with it.
+        ("cafe", &["cafe\u{301}"], "e\u{301}", "cafe\u{300}"),
+        // A ZWJ sequence growing out of an emoji is marked whole.
+        (
+            "a👩b",
+            &["a👩\u{200d}🔬b"],
+            "👩\u{200d}🔬",
+            "a👩\u{200d}🚀b",
+        ),
     ];
-    for &(base, composes, committed) in cases {
+    for &(base, composes, marked, committed) in cases {
         for commit in [true, false] {
             let mut driver = driver(App::new().window(Window::new("IME", move || {
                 TextInput::new().text(move || base.to_string()).into()
@@ -361,6 +522,11 @@ fn compositions_commit_and_cancel_anywhere_in_the_text() {
                 driver.pump(SETTLE);
                 assert_eq!(driver.snapshot(input).unwrap().text.as_deref(), Some(*text));
             }
+            assert_eq!(
+                driver.marked_text(input).as_deref(),
+                Some(marked),
+                "{base:?} {composes:?}"
+            );
             let expected = if commit {
                 driver.commit_composition(input, committed).unwrap();
                 committed

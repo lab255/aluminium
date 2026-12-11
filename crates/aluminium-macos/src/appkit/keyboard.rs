@@ -330,9 +330,11 @@ impl Shared {
             unsafe { button.performClick(None) };
             return true;
         }
-        // Return on a focused clickable surface (see the module docs).
+        // Return on a focused clickable surface (see the module docs). Its
+        // `KeyDown` reply ran app code, so as for Space, only while the
+        // surface still has focus in the key window.
         if let Some(id) = focused {
-            if key == Key::Enter && plain && self.focused_in(window) == Some(id) {
+            if key == Key::Enter && plain && self.surface_keeps_focus(window, id) {
                 if let Some(surface) = self.surface(id).filter(|s| s.is_clickable()) {
                     surface.perform_press();
                     return true;
@@ -340,6 +342,18 @@ impl Shared {
             }
         }
         handled || native()
+    }
+
+    /// Whether the surface `id` still has focus after its `KeyDown` reply:
+    /// it is the first responder of `window`, and `window` is the key
+    /// window. AppKit keeps a first responder in a window that stops being
+    /// key, so focus moved to another window leaves the surface its old
+    /// window's first responder; and a key sent to a window that is not
+    /// key reaches no focused widget.
+    fn surface_keeps_focus(&self, window: &NSWindow, id: WidgetId) -> bool {
+        window.isKeyWindow()
+            && self.focused_in(window) == Some(id)
+            && self.state.borrow().focused == Some(id)
     }
 
     /// Step 2 for the focused widget `id`.
@@ -390,15 +404,13 @@ impl Shared {
                 };
                 self.dispatch(Event::KeyDown { id, key, modifiers });
                 // The reply ran app code: click only if the surface still
-                // has focus and its window is still the key window. AppKit
-                // keeps a first responder in a window that stops being key,
-                // so focus moved to another window leaves the surface its
-                // old window's first responder.
-                let window = surface.window();
+                // has focus (see `surface_keeps_focus`).
                 if surface.is_clickable()
                     && key == Key::Space
                     && plain
-                    && window.is_some_and(|w| w.isKeyWindow() && self.focused_in(&w) == Some(id))
+                    && surface
+                        .window()
+                        .is_some_and(|w| self.surface_keeps_focus(&w, id))
                 {
                     surface.perform_press();
                     return Focused::Consumed;

@@ -250,9 +250,21 @@ impl Shared {
                 st.focus_dirty = true;
                 return;
             }
-            st.focus_syncing = true;
-            st.focus_dirty = false;
         }
+        self.report_focus();
+    }
+
+    /// Report the difference between the native focus and the last one
+    /// reported now, whatever is in progress: a `Focus` request's change is
+    /// reported before the batch's next request is looked at, as headless
+    /// does. A sync already reporting (this one is nested in its dispatch)
+    /// re-reads the focus when its dispatch returns.
+    fn report_focus(self: &Rc<Self>) {
+        let nested = {
+            let mut st = self.state.borrow_mut();
+            st.focus_dirty = false;
+            std::mem::replace(&mut st.focus_syncing, true)
+        };
         // Each round reports one change; replies can keep moving focus, so
         // stop after enough rounds rather than chase an app that never
         // settles.
@@ -297,53 +309,77 @@ impl Shared {
             self.dispatch(event);
         }
         let mut st = self.state.borrow_mut();
-        st.focus_syncing = false;
-        st.focus_dirty = false;
+        st.focus_syncing = nested;
+        if !nested {
+            st.focus_dirty = false;
+        }
     }
 
-    /// Apply the batch's last `Focus` request, then report what changed.
+    /// Apply the batch's `Focus` requests, then report what changed.
     /// Called once a batch is fully applied.
     pub(super) fn finish_focus(self: &Rc<Self>) {
-        // The batch's requests in order, as headless applies them: one for
-        // a widget that cannot take focus now (disabled, hidden, gone) is
-        // ignored, so the last usable request wins.
         let requests = std::mem::take(&mut self.state.borrow_mut().focus_requests);
-        let request = requests.last().copied();
-        let usable = requests.into_iter().rev().find(|&id| self.can_focus(id));
-        if let Some(id) = usable {
-            let target = {
-                let st = self.state.borrow();
-                st.widgets.get(&id).map(focus_view)
+        if requests.is_empty() {
+            let (dirty, focused) = {
+                let mut st = self.state.borrow_mut();
+                (std::mem::take(&mut st.focus_dirty), st.focused.is_some())
             };
-            if let (Some(target), Some(window)) = (target, self.window_of(id)) {
-                let window_id = self
-                    .state
-                    .borrow()
-                    .window_by_ptr
-                    .get(&(Retained::as_ptr(&window) as usize))
-                    .copied();
-                if let Some(window_id) = window_id {
-                    self.state.borrow_mut().focus_window = Some(window_id);
-                }
-                if window.isVisible()
-                    && !window.isKeyWindow()
-                    && NSApplication::sharedApplication(window.mtm()).isActive()
-                {
-                    window.makeKeyWindow();
-                }
-                window.makeFirstResponder(Some(&target));
-                self.state.borrow_mut().focus_requests_applied += 1;
+            // A focused widget the batch disabled or hid loses focus even
+            // when AppKit left it first responder.
+            if dirty || focused {
+                self.sync_focus();
+            }
+            return;
+        }
+        // As headless applies them (`HeadlessUi::apply`): a focused widget
+        // the batch disabled or hid loses focus first; then the requests in
+        // order, each one's change reported — and the reply applied — before
+        // the next is looked at against the state that left. One for a
+        // widget that cannot take focus then (disabled, hidden, gone) is
+        // ignored.
+        //
+        // In a reply to a sync's report (a loss), the move that sync is
+        // reporting is not reported here: the requests take it over, as a
+        // request in headless's loss reply does.
+        if !self.state.borrow().focus_syncing {
+            self.report_focus();
+        }
+        for id in requests {
+            let current = self.state.borrow().focused;
+            if self.can_focus(id) && current != Some(id) {
+                self.request_focus(id);
+                self.report_focus();
             }
         }
-        let (dirty, focused) = {
-            let mut st = self.state.borrow_mut();
-            (std::mem::take(&mut st.focus_dirty), st.focused.is_some())
+    }
+
+    /// Make `id`'s view the first responder of its window, and that window
+    /// the focus window.
+    fn request_focus(self: &Rc<Self>, id: WidgetId) {
+        let target = {
+            let st = self.state.borrow();
+            st.widgets.get(&id).map(focus_view)
         };
-        // A focused widget the batch disabled or hid loses focus even when
-        // AppKit left it first responder.
-        if dirty || focused || request.is_some() {
-            self.sync_focus();
+        let (Some(target), Some(window)) = (target, self.window_of(id)) else {
+            return;
+        };
+        let window_id = self
+            .state
+            .borrow()
+            .window_by_ptr
+            .get(&(Retained::as_ptr(&window) as usize))
+            .copied();
+        if let Some(window_id) = window_id {
+            self.state.borrow_mut().focus_window = Some(window_id);
         }
+        if window.isVisible()
+            && !window.isKeyWindow()
+            && NSApplication::sharedApplication(window.mtm()).isActive()
+        {
+            window.makeKeyWindow();
+        }
+        window.makeFirstResponder(Some(&target));
+        self.state.borrow_mut().focus_requests_applied += 1;
     }
 
     /// The window finished handling an event: report the focus changes it

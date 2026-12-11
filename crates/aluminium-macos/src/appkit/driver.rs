@@ -404,9 +404,14 @@ impl MacosTestDriver {
     /// from one snapshot of the editor.
     pub fn compose_text(&mut self, id: WidgetId, text: &str) -> Result<(), String> {
         let editor = self.text_editor(id)?;
-        self.compositions
-            .entry(id)
-            .or_insert_with(|| editor.string().to_string());
+        // A composition starts a new session: whatever ended the last one
+        // (a commit, a cancel, focus leaving, a write after it ended), the
+        // text a cancel goes back to is the text now.
+        // SAFETY: `hasMarkedText` is an NSTextInputClient getter.
+        let composing: bool = unsafe { msg_send![&*editor, hasMarkedText] };
+        if !composing {
+            self.compositions.insert(id, editor.string().to_string());
+        }
         let (replace, marked) = plan_composition(&editor_snapshot(&editor), text)?;
         let marked = NSString::from_str(&marked);
         // SAFETY: the editor implements NSTextInputClient; an NSString is
@@ -441,13 +446,19 @@ impl MacosTestDriver {
     /// ends the composition. The input then reads its text from before the
     /// composition, as `HeadlessUi::cancel_composition` reverts it: AppKit
     /// does not bring back text the composition replaced, so the driver
-    /// puts it back as an ordinary edit, unless the end of the composition
-    /// changed the text otherwise (a held write applied).
+    /// puts it back as an ordinary edit — unless the app wrote the input
+    /// during the composition: the end applies that held write instead
+    /// (see `text::settle_composition`).
     pub fn cancel_composition(&mut self, id: WidgetId) -> Result<(), String> {
         let editor = self.composing_editor(id)?;
         let base = self.compositions.remove(&id);
-        let snapshot = editor_snapshot(&editor);
-        let unmarked = String::from_utf16(&snapshot.unmarked()).map_err(|e| e.to_string())?;
+        let held = self
+            .shared
+            .state
+            .borrow()
+            .widgets
+            .get(&id)
+            .is_some_and(|entry| entry.deferred_text.is_some());
         let empty = NSString::from_str("");
         // SAFETY: as in `compose_text`; NSNotFound as the replacement
         // location means "the marked text".
@@ -461,7 +472,7 @@ impl MacosTestDriver {
             let _: () = msg_send![&*editor, unmarkText];
         }
         let now = editor.string();
-        if let Some(base) = base.filter(|base| now.to_string() == unmarked && *base != unmarked) {
+        if let Some(base) = base.filter(|base| !held && now.to_string() != *base) {
             let base = NSString::from_str(&base);
             let all = NSRange::new(0, now.length());
             if editor.shouldChangeTextInRange_replacementString(all, Some(&base)) {
@@ -470,6 +481,15 @@ impl MacosTestDriver {
             }
         }
         Ok(())
+    }
+
+    /// The text an input method has marked in `id`, if a composition is
+    /// in progress.
+    pub fn marked_text(&mut self, id: WidgetId) -> Option<String> {
+        let editor = self.composing_editor(id).ok()?;
+        let snapshot = editor_snapshot(&editor);
+        let (at, len) = snapshot.marked?;
+        String::from_utf16(&snapshot.text[at..at + len]).ok()
     }
 
     fn composing_editor(&mut self, id: WidgetId) -> Result<Retained<NSTextView>, String> {
@@ -693,25 +713,19 @@ fn editor_snapshot(editor: &NSTextView) -> EditorSnapshot {
 /// range of the editor's current text to replace (always covering the
 /// marked text, if any) and the string to put there, both in UTF-16
 /// units. The unmarked text stays where `target` keeps it (the longest
-/// common prefix and suffix, never splitting a surrogate pair), so a
-/// composition can extend the text, replace part of it, or sit in the
-/// middle.
+/// common prefix and suffix), so a composition can extend the text,
+/// replace part of it, or sit in the middle. The change is widened to
+/// whole grapheme clusters of both texts, as an input method marks them:
+/// an accent composed onto a letter marks the letter too, and a ZWJ
+/// sequence is marked whole, never its last emoji alone.
 fn plan_composition(snapshot: &EditorSnapshot, target: &str) -> Result<(NSRange, String), String> {
     let unmarked = snapshot.unmarked();
     let target16: Vec<u16> = target.encode_utf16().collect();
-    let low = |unit: u16| (0xdc00..=0xdfff).contains(&unit);
     let mut prefix = unmarked
         .iter()
         .zip(&target16)
         .take_while(|(a, b)| a == b)
         .count();
-    if prefix > 0 && prefix < unmarked.len().min(target16.len()) + 1 {
-        // Do not end the prefix between the halves of a surrogate pair.
-        let splits = |v: &[u16]| v.get(prefix).is_some_and(|&u| low(u));
-        if splits(&unmarked) || splits(&target16) {
-            prefix -= 1;
-        }
-    }
     let room = unmarked.len().min(target16.len()) - prefix;
     let mut suffix = unmarked
         .iter()
@@ -720,11 +734,17 @@ fn plan_composition(snapshot: &EditorSnapshot, target: &str) -> Result<(NSRange,
         .take(room)
         .take_while(|(a, b)| a == b)
         .count();
-    if suffix > 0 {
-        let starts_low = |v: &[u16]| v.get(v.len() - suffix).is_some_and(|&u| low(u));
-        if starts_low(&unmarked) || starts_low(&target16) {
-            suffix -= 1;
+    // Widen the changed span of each text to whole clusters until both
+    // agree on the kept prefix and suffix.
+    loop {
+        let (u_start, u_end) = clusters(&unmarked, prefix, unmarked.len() - suffix);
+        let (t_start, t_end) = clusters(&target16, prefix, target16.len() - suffix);
+        let start = u_start.min(t_start);
+        let tail = (unmarked.len() - u_end).min(target16.len() - t_end);
+        if (start, tail) == (prefix, suffix) {
+            break;
         }
+        (prefix, suffix) = (start, tail);
     }
     // The span of the unmarked text that changes, widened to the place the
     // marked text sits so that the call replaces it too.
@@ -744,6 +764,26 @@ fn plan_composition(snapshot: &EditorSnapshot, target: &str) -> Result<(NSRange,
         .ok_or_else(|| format!("cannot reach {target:?} from the current text"))?;
     let inserted = String::from_utf16(inserted).map_err(|e| e.to_string())?;
     Ok((NSRange::new(start, end - start + marked_len), inserted))
+}
+
+/// The span `start..end` of `text` (UTF-16) widened to whole composed
+/// character sequences (`rangeOfComposedCharacterSequencesForRange:`). An
+/// empty span inside a sequence widens to that sequence.
+fn clusters(text: &[u16], start: usize, end: usize) -> (usize, usize) {
+    if start >= text.len() {
+        return (start, end);
+    }
+    let string = NSString::from_str(&String::from_utf16_lossy(text));
+    let range = if start == end {
+        let at = string.rangeOfComposedCharacterSequenceAtIndex(start);
+        if at.location == start {
+            return (start, end);
+        }
+        at
+    } else {
+        string.rangeOfComposedCharacterSequencesForRange(NSRange::new(start, end - start))
+    };
+    (range.location, range.location + range.length)
 }
 
 impl Drop for MacosTestDriver {
@@ -867,6 +907,13 @@ impl BackendTestDriver for MacosTestDriver {
         snapshot.focused = match &entry.widget {
             NativeWidget::RadioGroup { buttons, .. } => {
                 buttons.iter().any(|b| is_focused(b) && in_focus_window(b))
+            }
+            // The field or the stepper: either part focused focuses it.
+            NativeWidget::NumberInput { field, stepper, .. } => {
+                let (field, stepper): (&NSView, &NSView) = (field, stepper);
+                [field, stepper]
+                    .into_iter()
+                    .any(|v| is_focused(v) && in_focus_window(v))
             }
             _ => {
                 let input = input_view(entry);
@@ -1121,6 +1168,41 @@ mod tests {
         let (range, inserted) = plan_composition(&plain("😀"), "😃").unwrap();
         assert_eq!((range.location, range.length), (0, 2));
         assert_eq!(inserted, "😃");
+    }
+
+    /// The marked text is whole grapheme clusters: an accent composed onto
+    /// a letter marks the letter with it, and a ZWJ sequence growing out
+    /// of an emoji marks the whole sequence.
+    #[test]
+    fn a_plan_marks_whole_grapheme_clusters() {
+        for (text, target, range, marked) in [
+            ("cafe", "cafe\u{301}", (3, 1), "e\u{301}"),
+            (
+                "cafe\u{301}!",
+                "cafe\u{301}\u{323}!",
+                (3, 2),
+                "e\u{301}\u{323}",
+            ),
+            ("a👩b", "a👩\u{200d}🔬b", (1, 2), "👩\u{200d}🔬"),
+            ("a👩\u{200d}🔬b", "a👩\u{200d}🚀b", (1, 5), "👩\u{200d}🚀"),
+            ("x🇫🇷", "x🇫🇮", (1, 4), "🇫🇮"),
+        ] {
+            let (got, inserted) = plan_composition(&plain(text), target).unwrap();
+            assert_eq!(
+                ((got.location, got.length), inserted.as_str()),
+                (range, marked),
+                "{text:?} -> {target:?}"
+            );
+            assert_eq!(apply(&plain(text), target), target);
+        }
+        // Growing a marked accent keeps the whole cluster marked.
+        let snapshot = EditorSnapshot {
+            text: utf16("cafe\u{301}"),
+            marked: Some((3, 2)),
+        };
+        let (got, inserted) = plan_composition(&snapshot, "cafe\u{301}\u{323}").unwrap();
+        assert_eq!((got.location, got.length), (3, 2));
+        assert_eq!(inserted, "e\u{301}\u{323}");
     }
 
     #[test]

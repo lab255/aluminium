@@ -28,6 +28,14 @@ pub const TESTS: &[(&str, fn())] = &[
         a_request_for_a_widget_that_cannot_take_focus_is_ignored,
     ),
     (
+        "focus::a_batch_of_focus_requests_is_applied_in_order_with_its_callbacks",
+        a_batch_of_focus_requests_is_applied_in_order_with_its_callbacks,
+    ),
+    (
+        "focus::a_number_input_whose_stepper_has_focus_is_focused",
+        a_number_input_whose_stepper_has_focus_is_focused,
+    ),
+    (
         "focus::a_focus_request_focuses_the_widget_and_reports_it",
         a_focus_request_focuses_the_widget_and_reports_it,
     ),
@@ -86,7 +94,7 @@ pub const TESTS: &[(&str, fn())] = &[
 ];
 
 /// A key-down event for the key window.
-fn key(
+pub fn key(
     window: &NSWindow,
     characters: &str,
     key_code: u16,
@@ -557,6 +565,126 @@ fn a_request_for_a_widget_that_cannot_take_focus_is_ignored() {
     driver.perform(find_text(&driver, "Go"), NativeAction::Click);
     driver.pump(SETTLE);
     assert_eq!(focused(&driver), Some(find_text(&driver, "valid")));
+}
+
+/// A click asks for focus on `first`, then on `second`, and `first`'s
+/// `on_focus(true)` disables `second`. As `HeadlessUi` applies them, each
+/// request takes effect, callbacks included, before the next is looked
+/// at: `first` gains focus and its handler runs, and the request for the
+/// now-disabled `second` is ignored.
+fn a_batch_of_focus_requests_is_applied_in_order_with_its_callbacks() {
+    use std::cell::RefCell;
+    use std::rc::Rc;
+
+    let app = |log: Rc<RefCell<Vec<String>>>| {
+        App::new().window(Window::new("Focus", move || {
+            let (first, second) = (
+                aluminium_core::FocusHandle::new(),
+                aluminium_core::FocusHandle::new(),
+            );
+            let (f, s) = (first.clone(), second.clone());
+            let second_enabled = signal(true);
+            let logged = |name: &'static str| {
+                let log = log.clone();
+                move |gained: bool| {
+                    log.borrow_mut()
+                        .push(format!("{name}{}", if gained { "+" } else { "-" }));
+                    if name == "first" && gained {
+                        second_enabled.set(false);
+                    }
+                }
+            };
+            Column::new()
+                .padding(16.0)
+                .gap(8.0)
+                .child(
+                    TextInput::new()
+                        .text(|| "first".into())
+                        .focus_handle(&first)
+                        .on_focus(logged("first")),
+                )
+                .child(
+                    TextInput::new()
+                        .text(|| "second".into())
+                        .enabled(move || second_enabled.get())
+                        .focus_handle(&second)
+                        .on_focus(logged("second")),
+                )
+                .child(Button::new("Go").on_click(move || {
+                    f.focus();
+                    s.focus();
+                }))
+                .into()
+        }))
+    };
+
+    let headless_log = Rc::new(RefCell::new(Vec::new()));
+    let mut headless = aluminium_core::headless::HeadlessUi::new(app(headless_log.clone()));
+    headless.click("Go");
+    let expected_focus = headless
+        .focused()
+        .and_then(|id| headless.snapshot(id))
+        .and_then(|s| s.text);
+    assert_eq!(
+        expected_focus.as_deref(),
+        Some("first"),
+        "headless reference"
+    );
+
+    let native_log = Rc::new(RefCell::new(Vec::new()));
+    let mut driver = driver(app(native_log.clone()));
+    make_key(&mut driver, WindowId(1));
+    driver.perform(find_text(&driver, "Go"), NativeAction::Click);
+    driver.pump(SETTLE);
+    let actual_focus = focused(&driver)
+        .and_then(|id| driver.snapshot(id))
+        .and_then(|s| s.text);
+    assert_eq!(actual_focus, expected_focus);
+    assert_eq!(*native_log.borrow(), *headless_log.borrow());
+    assert!(
+        !driver
+            .snapshot(find_text(&driver, "second"))
+            .unwrap()
+            .enabled
+    );
+}
+
+/// A number input is focused whichever of its parts, the field or the
+/// stepper, is the first responder.
+fn a_number_input_whose_stepper_has_focus_is_focused() {
+    let mut driver = driver(App::new().window(Window::new("Number", || {
+        Column::new()
+            .padding(16.0)
+            .child(NumberInput::new(0.0, 10.0))
+            .into()
+    })));
+    make_key(&mut driver, WindowId(1));
+    let number = only(&driver, WidgetKind::NumberInput);
+    let window = driver.window(WindowId(1)).unwrap();
+    let stepper = driver
+        .view(number)
+        .unwrap()
+        .subviews()
+        .iter()
+        .find(|v| v.downcast_ref::<objc2_app_kit::NSStepper>().is_some())
+        .expect("the stepper");
+    // As a click on the stepper does.
+    assert!(window.makeFirstResponder(Some(&stepper)));
+    driver.pump(SETTLE);
+    let responder = window.firstResponder().expect("a first responder");
+    assert!(
+        std::ptr::eq(
+            Retained::as_ptr(&responder).cast::<()>(),
+            Retained::as_ptr(&stepper).cast()
+        ),
+        "the stepper is the first responder"
+    );
+    assert!(driver.snapshot(number).unwrap().focused, "stepper focused");
+    assert_eq!(focused(&driver), Some(number));
+
+    driver.perform(number, NativeAction::Focus);
+    driver.pump(SETTLE);
+    assert!(driver.snapshot(number).unwrap().focused, "field focused");
 }
 
 /// Snapshots agree with headless on focus: after focus moves to another
