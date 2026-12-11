@@ -93,8 +93,8 @@ pub fn headless_snapshot(widget: &FakeWidget) -> WidgetSnapshot {
 ///
 /// A `Switch` is the one exception to frame equality: AppKit keeps an
 /// `NSSwitch` at its natural size, centred in the core's frame (see the
-/// contract's widget table), so its native frame must lie centred within
-/// the headless frame instead.
+/// contract's widget table), so its native frame must be the switch's
+/// fitting size, inside the headless frame and centred in it.
 pub fn assert_matches_headless(driver: &MacosTestDriver, headless: &HeadlessUi, step: &str) {
     let mut native_ids = driver.widget_ids();
     let mut headless_ids: Vec<WidgetId> = headless.widgets.keys().copied().collect();
@@ -107,6 +107,16 @@ pub fn assert_matches_headless(driver: &MacosTestDriver, headless: &HeadlessUi, 
         assert_eq!(native.kind, expected.kind, "{step}: kind of {id}");
         let (n, e) = (native.frame, expected.frame);
         if native.kind == WidgetKind::Switch {
+            let fitting = driver.view(id).expect("switch view").fittingSize();
+            assert!(
+                (f64::from(n.width) - fitting.width).abs() <= 0.5
+                    && (f64::from(n.height) - fitting.height).abs() <= 0.5,
+                "{step}: switch {id} native frame {n:?} is not its fitting size {fitting:?}"
+            );
+            assert!(
+                n.width <= e.width + 0.5 && n.height <= e.height + 0.5,
+                "{step}: switch {id} native frame {n:?} overflows {e:?}"
+            );
             let centre = |x: f32, w: f32| x + w / 2.0;
             assert!(
                 (centre(n.x, n.width) - centre(e.x, e.width)).abs() <= 0.5
