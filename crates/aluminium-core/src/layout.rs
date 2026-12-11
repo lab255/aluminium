@@ -532,6 +532,39 @@ mod tests {
     }
 
     #[test]
+    fn a_style_replacement_keeps_the_control_size() {
+        fn frame(view: fn() -> View) -> Rect {
+            let core = UiCore::new(App::new().window(Window::new("t", view).size(600.0, 300.0)));
+            core.set_metrics(SizedMetrics);
+            let batch = core.init();
+            batch
+                .iter()
+                .find_map(|m| match m {
+                    Mutation::SetFrame { frame, .. } if frame.width > 0.0 && frame.x == 0.0 => {
+                        Some(*frame)
+                    }
+                    _ => None,
+                })
+                .unwrap()
+        }
+        let large = frame(|| {
+            Row::new()
+                .child(Button::new("Save").control_size(ControlSize::Large))
+                .into()
+        });
+        let restyled = frame(|| {
+            Row::new()
+                .child(
+                    Button::new("Save")
+                        .control_size(ControlSize::Large)
+                        .style(crate::Style::default()),
+                )
+                .into()
+        });
+        assert_eq!(restyled, large);
+    }
+
+    #[test]
     fn changing_control_size_on_a_rebuild_resizes_in_place() {
         use crate::reactive::signal;
         use crate::view::Dyn;

@@ -106,7 +106,11 @@ macro_rules! style_methods {
             }
             /// Replace the whole style at once.
             pub fn style(mut self, style: Style) -> Self {
+                // The size class is set with `.control_size(..)` and is
+                // not part of the layout style it replaces.
+                let control_size = self.el_mut().style.control_size;
                 self.el_mut().style = style;
+                self.el_mut().style.control_size = control_size;
                 self
             }
         }

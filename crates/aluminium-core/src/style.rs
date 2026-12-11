@@ -116,9 +116,10 @@ pub struct Style {
     pub text_color: Option<Rgba>,
     pub wrap: bool,
     pub text_align: TextAlign,
-    /// The control's size class, set with `.control_size(..)`. Layout sizes
-    /// the control from the platform's metrics for it.
-    pub control_size: ControlSize,
+    /// The control's size class, set with `.control_size(..)` (and kept
+    /// when `.style(..)` replaces the rest). Layout sizes the control from
+    /// the platform's metrics for it.
+    pub(crate) control_size: ControlSize,
 }
 
 impl Default for Style {
