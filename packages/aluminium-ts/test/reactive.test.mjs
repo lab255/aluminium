@@ -607,6 +607,33 @@ for (const between of ['a scope', 'a scope and an effect']) {
   }
 }
 
+test('a computed whose last child was disposed is not cached as a clean owner', () => {
+  // Owner walks stop at an owner stamped as heading a clean chain. The
+  // stamp must not survive the owner going stale: here it has no children
+  // when it does (so the global epoch does not move), then re-runs, makes
+  // itself stale again by writing its own dependency, and creates a
+  // replacement child. That child must still wait for it.
+  const dep = signal(0);
+  const data = signal(1);
+  const seen = [];
+  let scope;
+  const view = computed(() => {
+    const d = dep.get();
+    if (d === 1) dep.set(2);
+    scope = createScope();
+    scope.run(() => effect(() => seen.push(`${d}:${data.get()}`)));
+    return d;
+  });
+  view.get();
+  data.set(2); // walks from the child stamp `view` as clean
+  scope.dispose(); // its last child, explicitly
+  dep.set(1);
+  assert.equal(view.get(), 1, 'rebuilt, and stale again');
+  seen.length = 0;
+  data.set(3);
+  assert.deepEqual(seen, ['2:3'], 'the stale owner re-ran before the old child');
+});
+
 test('a self-scheduling shallow effect does not starve a deeper one', () => {
   // `pump` re-queues itself on every run until `stop` is set; only the
   // deeper `watcher` sets it. Strict depth priority ran `pump` until the

@@ -282,6 +282,9 @@ function mark(node, state) {
   const wasClean = node._state === CLEAN;
   node._state = state;
   if (!wasClean) return;
+  // A stale node heads no clean chain, whatever it owns right now: a node
+  // with no children leaves the epoch alone, so drop its own stamp too.
+  node._chainCleanAt = -1;
   if (node._owned !== null && node._owned.length > 0) staleEpoch++;
   if (node._effect) {
     enqueue(node);
