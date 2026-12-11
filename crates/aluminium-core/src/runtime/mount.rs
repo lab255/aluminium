@@ -426,6 +426,14 @@ pub(super) fn remove_subtree(inner: &mut CoreInner, key: LKey) {
     }
     inner.text_policies.remove(&node.taffy);
     // Detach from the taffy parent then drop the taffy node. Children were
-    // already removed recursively above, so this removes a leaf.
+    // already removed recursively above, so this removes a leaf. taffy's
+    // `remove` does not invalidate the parent's cached layout (unlike
+    // `remove_child`), so dirty the parent here: otherwise every ancestor
+    // keeps the removed node's space.
+    let parent = inner.taffy.parent(node.taffy);
     let _ = inner.taffy.remove(node.taffy);
+    if let Some(parent) = parent {
+        inner.taffy.mark_dirty(parent).expect("taffy mark_dirty");
+        inner.layout_dirty = true;
+    }
 }
