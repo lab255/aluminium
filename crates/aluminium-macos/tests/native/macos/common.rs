@@ -4,8 +4,11 @@ use std::time::Duration;
 
 use aluminium_core::headless::{FakeWidget, HeadlessUi};
 use aluminium_core::inspect::{BackendTestDriver, WidgetSnapshot};
-use aluminium_core::{App, WidgetId, WidgetKind};
+use aluminium_core::{App, WidgetId, WidgetKind, WindowId};
 use aluminium_macos::MacosTestDriver;
+use objc2::rc::Retained;
+use objc2::MainThreadMarker;
+use objc2_app_kit::{NSApplication, NSWindow};
 
 /// How long a test lets the loop settle after an action.
 pub const SETTLE: Duration = Duration::from_millis(200);
@@ -15,6 +18,21 @@ pub fn driver(app: App) -> MacosTestDriver {
     let mut driver = MacosTestDriver::new(app).expect("driver");
     driver.pump(SETTLE);
     driver
+}
+
+/// Activate the app and make `window` key, as a user clicking it would.
+/// Key equivalents and nil-targeted menu actions go to the key window, which
+/// only an active app has.
+pub fn make_key(driver: &mut MacosTestDriver, window: WindowId) -> Retained<NSWindow> {
+    let mtm = MainThreadMarker::new().expect("main thread");
+    let app = NSApplication::sharedApplication(mtm);
+    #[allow(deprecated)]
+    app.activateIgnoringOtherApps(true);
+    let native = driver.window(window).expect("window");
+    native.makeKeyAndOrderFront(None);
+    driver.pump(SETTLE);
+    assert!(native.isKeyWindow(), "window {window:?} did not become key");
+    native
 }
 
 /// The widget whose native snapshot has this text.

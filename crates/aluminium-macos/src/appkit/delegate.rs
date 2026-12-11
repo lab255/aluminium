@@ -8,7 +8,7 @@ use aluminium_core::protocol::{Event, WindowId};
 
 use objc2::rc::Retained;
 use objc2::runtime::AnyObject;
-use objc2::{define_class, msg_send, DefinedClass, MainThreadMarker, MainThreadOnly};
+use objc2::{define_class, msg_send, DefinedClass, MainThreadMarker, MainThreadOnly, Message};
 use objc2_app_kit::{
     NSApplication, NSApplicationDelegate, NSApplicationTerminateReply, NSControlStateValueOn,
     NSControlTextEditingDelegate, NSTextDelegate, NSTextFieldDelegate, NSTextViewDelegate, NSView,
@@ -361,7 +361,13 @@ define_class!(
     // SAFETY: `NSWindowDelegate` has no safety requirements.
     unsafe impl NSWindowDelegate for AluDelegate {
         // Contract: report the request and let the core decide; never close
-        // the window ourselves, hence the constant `false`.
+        // the window ourselves. When the core answers with `CloseWindow`,
+        // the window is already closed by the time the dispatch returns;
+        // say YES then, because `performClose:` (Cmd+W) plays the alert
+        // sound when the delegate says NO. AppKit's own `close` on the
+        // already-closed window is a no-op, and the delegate is detached
+        // by then, so nothing calls back. Otherwise (the core kept the
+        // window open) say NO.
         // SAFETY: the signature matches the protocol method.
         #[unsafe(method(windowShouldClose:))]
         fn window_should_close(&self, sender: &NSWindow) -> bool {
@@ -378,10 +384,15 @@ define_class!(
                     st.window_by_ptr.get(&ptr).copied()
                 }
             };
-            if let Some(window) = id {
-                shared.dispatch(Event::WindowCloseRequested { window });
-            }
-            false
+            let Some(window) = id else {
+                return false.into();
+            };
+            // Closing drops the controller's reference to the window; keep
+            // it alive until AppKit is done with it.
+            let _alive = sender.retain();
+            shared.dispatch(Event::WindowCloseRequested { window });
+            let closed = !shared.state.borrow().windows.contains_key(&window);
+            closed
         }
 
         // SAFETY: the signature matches the protocol method.
