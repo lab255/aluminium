@@ -204,6 +204,19 @@ pub(super) fn refresh_inner(entry: &WidgetEntry) {
     }
 }
 
+/// Put `view` in the accessibility tree or take it out. A control is
+/// exposed through its cell, so the cell is the element to switch; marking
+/// the control view itself an element would add a second, role-less one.
+fn expose(view: &NSView, exposed: bool) {
+    match view
+        .downcast_ref::<NSControl>()
+        .and_then(|control| control.cell())
+    {
+        Some(cell) => cell.setAccessibilityElement(exposed),
+        None => view.setAccessibilityElement(exposed),
+    }
+}
+
 /// Where an accessibility attribute must be set: the element view, and
 /// its cell when it has one. AppKit exposes most controls through their
 /// cell (`NSButtonCell`, `NSSliderCell`, `NSTextFieldCell`...), and the
@@ -295,11 +308,10 @@ pub(super) fn apply_prop(entry: &mut WidgetEntry, prop: &Prop) -> bool {
                 NativeWidget::RadioGroup {
                     container, buttons, ..
                 } => {
+                    let _ = buttons;
                     container.setAccessibilityElement(!*hidden);
                     container.set_a11y_hidden(*hidden);
-                    for button in buttons {
-                        button.setAccessibilityElement(!*hidden);
-                    }
+                    refresh_inner(entry);
                 }
                 NativeWidget::NumberInput {
                     container,
@@ -309,11 +321,11 @@ pub(super) fn apply_prop(entry: &mut WidgetEntry, prop: &Prop) -> bool {
                 } => {
                     container.setAccessibilityElement(!*hidden);
                     container.set_a11y_hidden(*hidden);
-                    field.setAccessibilityElement(!*hidden);
-                    stepper.setAccessibilityElement(!*hidden);
+                    expose(field, !*hidden);
+                    expose(stepper, !*hidden);
                 }
                 NativeWidget::TextArea { text, .. } => text.setAccessibilityElement(!*hidden),
-                other => element(other).setAccessibilityElement(!*hidden),
+                other => expose(element(other), !*hidden),
             }
         }
         Prop::Tooltip(tooltip) => {

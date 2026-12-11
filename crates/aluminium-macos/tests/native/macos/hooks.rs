@@ -19,6 +19,10 @@ pub const TESTS: &[(&str, fn())] = &[
         key_press_tabs_in_document_order_and_reaches_shortcuts,
     ),
     (
+        "hooks::tab_from_a_focused_button_follows_a_keyed_reorder",
+        tab_from_a_focused_button_follows_a_keyed_reorder,
+    ),
+    (
         "hooks::key_press_reports_keys_to_a_focusable_surface",
         key_press_reports_keys_to_a_focusable_surface,
     ),
@@ -134,6 +138,46 @@ fn key_press_tabs_in_document_order_and_reaches_shortcuts() {
     assert!(driver
         .key_press(WindowId(9), Key::Tab, Modifiers::NONE)
         .is_err());
+}
+
+/// A button focused by the driver hands Tab on to the rows after it, in
+/// their order after a keyed reorder, and Shift-Tab steps back.
+fn tab_from_a_focused_button_follows_a_keyed_reorder() {
+    let mut driver = driver(App::new().window(Window::new("Order", || {
+        let rows = signal(vec!["a", "b", "c"]);
+        Column::new()
+            .padding(16.0)
+            .gap(8.0)
+            .child(Button::new("Reverse").on_click(move || rows.update(|r| r.reverse())))
+            .child(aluminium_core::list_keyed(
+                move || rows.get(),
+                |r| *r,
+                |_, r| {
+                    let r = *r;
+                    TextInput::new().text(move || r.to_string()).into()
+                },
+            ))
+            .into()
+    })));
+    let reverse = find_text(&driver, "Reverse");
+    driver.perform(reverse, NativeAction::Click);
+    driver.pump(SETTLE);
+    driver.perform(reverse, NativeAction::Focus);
+    driver.pump(SETTLE);
+    let text = |driver: &MacosTestDriver| focused(driver).and_then(|id| driver.snapshot(id)?.text);
+    assert_eq!(focused(&driver), Some(reverse), "the button took focus");
+    for expected in ["c", "b", "a"] {
+        driver
+            .key_press(WindowId(1), Key::Tab, Modifiers::NONE)
+            .unwrap();
+        driver.pump(SETTLE);
+        assert_eq!(text(&driver).as_deref(), Some(expected));
+    }
+    driver
+        .key_press(WindowId(1), Key::Tab, Modifiers::SHIFT)
+        .unwrap();
+    driver.pump(SETTLE);
+    assert_eq!(text(&driver).as_deref(), Some("b"));
 }
 
 /// Characters and arrows reach a focused focusable surface as `KeyDown`.

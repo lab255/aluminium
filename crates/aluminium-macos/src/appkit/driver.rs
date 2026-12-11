@@ -304,9 +304,9 @@ impl MacosTestDriver {
     /// Press a key in `window` through `-[NSApplication sendEvent:]`, as
     /// the event queue delivers a key press: key equivalents, the key-view
     /// loop, the focused control's key bindings and the backend's
-    /// `KeyDown`. The window is made key first; if the system will not
-    /// activate the app (another app holds focus), the event goes to the
-    /// window's own `sendEvent:`, which takes the same route from there.
+    /// `KeyDown`. The window is made key first, as AppKit delivers keys
+    /// only to the key window; if the system will not activate the app,
+    /// the press fails rather than going nowhere.
     pub fn key_press(
         &mut self,
         window: WindowId,
@@ -318,17 +318,22 @@ impl MacosTestDriver {
             .ok_or_else(|| format!("no window {}", window.0))?;
         let app = NSApplication::sharedApplication(self.mtm);
         if !native.isKeyWindow() {
-            super::app::activate(&app);
+            // Not the cooperative `activate` (macOS 14): it declines while
+            // another app is frontmost, which a test run usually has.
+            #[allow(deprecated)]
+            app.activateIgnoringOtherApps(true);
             native.makeKeyAndOrderFront(None);
             self.pump(Duration::from_millis(300));
         }
+        if !native.isKeyWindow() {
+            return Err(format!(
+                "window {} could not become key (the app could not be activated)",
+                window.0
+            ));
+        }
         let event = keyboard::key_event(&native, key, modifiers)
             .ok_or_else(|| format!("no key event for {key:?}"))?;
-        if native.isKeyWindow() {
-            app.sendEvent(&event);
-        } else {
-            native.sendEvent(&event);
-        }
+        app.sendEvent(&event);
         Ok(())
     }
 

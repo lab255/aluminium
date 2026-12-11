@@ -193,6 +193,8 @@ fn backend_declares_its_capabilities() {
     assert!(capabilities.text_truncation);
     assert!(capabilities.selectable_text);
     assert!(capabilities.window_scale);
+    // AppKit reports compositions only once they end (see text.rs).
+    assert!(!capabilities.ime_composition);
 }
 
 /// A user cannot operate a disabled control, so neither can a script: the
