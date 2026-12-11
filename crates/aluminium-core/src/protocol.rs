@@ -563,8 +563,24 @@ impl std::ops::BitOrAssign for Modifiers {
     }
 }
 
-/// A keyboard shortcut: a key plus the modifiers held with it.
+/// A keyboard shortcut: a key plus the modifiers held with it. Build one
+/// with [`Shortcut::new`] or [`Shortcut::primary`]; the struct is
+/// `#[non_exhaustive]` (§3.4) so fields can be added without breaking
+/// backends or bindings, which therefore cannot use a struct literal:
+///
+/// ```compile_fail
+/// use aluminium_core::{Key, Modifiers, Shortcut};
+/// let _ = Shortcut { key: Key::Enter, modifiers: Modifiers::NONE };
+/// ```
+///
+/// ```
+/// use aluminium_core::{Key, Modifiers, Shortcut};
+/// let save = Shortcut::new(Key::Character('s'), Modifiers::PRIMARY);
+/// assert_eq!(save, Shortcut::primary('s'));
+/// assert_eq!((save.key, save.modifiers), (Key::Character('s'), Modifiers::PRIMARY));
+/// ```
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+#[non_exhaustive]
 pub struct Shortcut {
     pub key: Key,
     pub modifiers: Modifiers,
