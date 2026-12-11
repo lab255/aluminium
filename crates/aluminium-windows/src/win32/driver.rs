@@ -29,8 +29,8 @@ use windows::Win32::Foundation::{HWND, LPARAM, POINT, RECT, WAIT_TIMEOUT, WPARAM
 use windows::Win32::Graphics::Gdi::MapWindowPoints;
 use windows::Win32::System::SystemServices::{SS_ELLIPSISMASK, SS_ENDELLIPSIS, SS_PATHELLIPSIS};
 use windows::Win32::UI::Controls::{
-    BST_CHECKED, EM_REPLACESEL, EM_SETMODIFY, EM_SETSEL, PBM_GETPOS, TBM_SETPOS, TB_THUMBPOSITION,
-    WM_MOUSELEAVE,
+    BST_CHECKED, EM_REPLACESEL, EM_SETMODIFY, EM_SETSEL, PBM_GETPOS, PBS_MARQUEE, TBM_SETPOS,
+    TB_THUMBPOSITION, WM_MOUSELEAVE,
 };
 use windows::Win32::UI::Input::KeyboardAndMouse::{
     GetActiveWindow, GetFocus, GetKeyboardState, IsWindowEnabled, SetActiveWindow, SetFocus,
@@ -880,6 +880,29 @@ impl Win32TestDriver {
             x if x == SS_PATHELLIPSIS.0 => Truncation::Middle,
             _ => Truncation::None,
         })
+    }
+
+    /// Whether a ProgressBar is indeterminate, read from its native style
+    /// (`PBS_MARQUEE`); `None` for other kinds.
+    pub fn indeterminate(&self, id: WidgetId) -> Option<bool> {
+        if self.kind(id)? != WidgetKind::ProgressBar {
+            return None;
+        }
+        let hwnd = self.hwnd(id)?;
+        // SAFETY: plain query on a live window.
+        let style = unsafe { GetWindowLongW(hwnd, GWL_STYLE) } as u32;
+        Some(style & PBS_MARQUEE != 0)
+    }
+
+    /// The backing scale the backend last reported to the core for
+    /// `window` (`WindowScaleChanged`; a window created at 96 DPI starts at
+    /// the core's default of 1.0, which goes unreported). 1.0 for a window
+    /// that is not open.
+    pub fn window_scale(&self, window: WindowId) -> f32 {
+        let st = self.session.shared.state.borrow();
+        st.windows
+            .get(&window.0)
+            .map_or(1.0, |w| w.dpi.max(1) as f32 / 96.0)
     }
 
     /// A control's size class: Win32 controls come in one size, so every

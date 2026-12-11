@@ -257,3 +257,39 @@ fn readbacks_report_what_the_native_controls_do() {
     assert_eq!(driver.selectable(check), None);
     assert_eq!(driver.control_size(label(0)), None);
 }
+
+#[test]
+fn indeterminate_reads_the_progress_bar_style() {
+    let _serial = serial();
+    let mut driver = start(window(|| {
+        let busy = signal(true);
+        Column::new()
+            .child(ProgressBar::new().indeterminate(move || busy.get()))
+            .child(Button::new("done").on_click(move || busy.set(false)))
+            .into()
+    }));
+    let bar = nth(&driver, WidgetKind::ProgressBar, 0);
+    assert_eq!(driver.indeterminate(bar), Some(true));
+    driver.perform(button_named(&driver, "done"), NativeAction::Click);
+    driver.pump(SETTLE);
+    assert_eq!(driver.indeterminate(bar), Some(false));
+    assert_eq!(driver.indeterminate(button_named(&driver, "done")), None);
+}
+
+#[test]
+fn window_scale_is_the_scale_reported_to_the_core() {
+    let _serial = serial();
+    let mut driver = start(window(|| Column::new().child(Text::new("scale")).into()));
+    driver.simulate_scale(WindowId(1), 1.5).unwrap();
+    let reported: Vec<f32> = driver
+        .take_events()
+        .iter()
+        .filter_map(|e| match e {
+            Event::WindowScaleChanged { scale, .. } => Some(*scale),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(reported.last(), Some(&1.5));
+    assert_eq!(driver.window_scale(WindowId(1)), 1.5);
+    assert_eq!(driver.window_scale(WindowId(7)), 1.0);
+}
