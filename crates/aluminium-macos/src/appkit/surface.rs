@@ -27,10 +27,11 @@ use objc2::{
 };
 use objc2_app_kit::{
     NSAccessibilityButtonRole, NSApplication, NSAutoresizingMaskOptions, NSBezierPath, NSColor,
-    NSEvent, NSEventModifierFlags, NSTextField, NSTrackingArea, NSTrackingAreaOptions, NSView,
-    NSVisualEffectBlendingMode, NSVisualEffectMaterial, NSVisualEffectState, NSVisualEffectView,
+    NSControl, NSEvent, NSEventModifierFlags, NSTextField, NSTextView, NSTrackingArea,
+    NSTrackingAreaOptions, NSView, NSVisualEffectBlendingMode, NSVisualEffectMaterial,
+    NSVisualEffectState, NSVisualEffectView, NSWindow,
 };
-use objc2_foundation::{ns_string, NSClassFromString, NSObjectProtocol, NSRect, NSString};
+use objc2_foundation::{ns_string, NSClassFromString, NSObjectProtocol, NSRange, NSRect, NSString};
 
 use super::app::Shared;
 use super::color::{ns_color, set_layer_color, LayerColor};
@@ -363,9 +364,10 @@ impl SurfaceView {
     /// the content into it, or back into this view without a material.
     fn update_visual(&self) {
         let content = self.content();
-        // Moving the content keeps its children. A focused field inside
-        // loses keyboard focus: AppKit ends editing when a view leaves its
-        // window, even briefly. Material changes are rare enough to accept.
+        // Moving the content out of the window ends any editing inside it
+        // (in the middle of a batch, when the delegate reports nothing), so
+        // remember the edit and resume it once the content is back.
+        let editing = Editing::inside(&content);
         content.removeFromSuperview();
         if let Some(old) = self.ivars().effect.borrow_mut().take() {
             old.removeFromSuperview();
@@ -391,6 +393,9 @@ impl SurfaceView {
                 fill(self, &content);
                 self.addSubview(&content);
             }
+        }
+        if let Some(editing) = editing {
+            editing.resume();
         }
         self.refresh_colors();
     }
@@ -503,5 +508,58 @@ fn collect_texts(view: &NSView, texts: &mut Vec<String>) {
             }
         }
         collect_texts(&child, texts);
+    }
+}
+
+/// An edit in progress in a view about to leave its window: the view that
+/// was editing (a field, whose field editor was first responder, or a text
+/// view) and the selection.
+struct Editing {
+    window: Retained<NSWindow>,
+    view: Retained<NSView>,
+    selection: NSRange,
+}
+
+impl Editing {
+    /// The edit in progress under `container`, if there is one.
+    fn inside(container: &NSView) -> Option<Self> {
+        let window = container.window()?;
+        let responder = window.firstResponder()?;
+        let text = responder.downcast::<NSTextView>().ok()?;
+        let view: Retained<NSView> = if text.isFieldEditor() {
+            // SAFETY: a field editor's delegate is the field it edits.
+            let delegate: Option<Retained<AnyObject>> = unsafe { msg_send![&*text, delegate] };
+            delegate?.downcast::<NSView>().ok()?
+        } else {
+            text.clone().into_super().into_super()
+        };
+        if !view.isDescendantOf(container) {
+            return None;
+        }
+        Some(Self {
+            window,
+            view,
+            selection: text.selectedRange(),
+        })
+    }
+
+    /// Focus the view again, which resumes editing its text, and restore
+    /// the selection.
+    fn resume(self) {
+        if !self.window.makeFirstResponder(Some(&self.view)) {
+            return;
+        }
+        let editor = match self.view.downcast_ref::<NSControl>() {
+            Some(control) => control
+                .currentEditor()
+                .and_then(|e| e.downcast::<NSTextView>().ok()),
+            None => self.view.downcast::<NSTextView>().ok(),
+        };
+        if let Some(editor) = editor {
+            let length = editor.string().length();
+            if self.selection.location + self.selection.length <= length {
+                editor.setSelectedRange(self.selection);
+            }
+        }
     }
 }

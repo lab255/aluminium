@@ -1,7 +1,7 @@
 //! Surfaces: clipping, children inside the material, and clickable surfaces
 //! as accessible, keyboard-operable buttons.
 
-use aluminium_core::inspect::BackendTestDriver;
+use aluminium_core::inspect::{BackendTestDriver, NativeAction};
 use aluminium_core::prelude::*;
 use aluminium_core::protocol::{Mutation, Prop};
 use aluminium_core::{WidgetKind, WindowId};
@@ -10,8 +10,8 @@ use objc2::rc::Retained;
 use objc2::runtime::AnyObject;
 use objc2::{msg_send, ClassType};
 use objc2_app_kit::{
-    NSAccessibility, NSEvent, NSEventModifierFlags, NSEventType, NSView, NSVisualEffectView,
-    NSWindow,
+    NSAccessibility, NSControl, NSEvent, NSEventModifierFlags, NSEventType, NSView,
+    NSVisualEffectView, NSWindow,
 };
 use objc2_foundation::{ns_string, NSClassFromString, NSObjectProtocol, NSPoint, NSRect, NSString};
 
@@ -33,6 +33,10 @@ pub const TESTS: &[(&str, fn())] = &[
     (
         "surface::a_mouse_click_reaches_the_surface_through_its_material",
         a_mouse_click_reaches_the_surface_through_its_material,
+    ),
+    (
+        "surface::changing_the_material_keeps_an_edit_in_progress",
+        changing_the_material_keeps_an_edit_in_progress,
     ),
     (
         "surface::a_plain_surface_is_not_a_button",
@@ -244,6 +248,68 @@ fn a_mouse_click_reaches_the_surface_through_its_material() {
             find_text(&driver, &format!("Clicks: {clicks}"));
         }
     }
+}
+
+/// The user is typing in a number input inside a surface when the
+/// surface's material changes, which moves its children into a new effect
+/// view. The edit stays in progress: the field keeps focus and the typed
+/// text, and committing it afterwards reaches the model, so the stepper
+/// then counts from the typed value.
+fn changing_the_material_keeps_an_edit_in_progress() {
+    let mut driver = driver(App::new().window(Window::new("Material", || {
+        let value = signal(3.0);
+        Column::new()
+            .padding(16.0)
+            .gap(8.0)
+            .child(
+                Surface::new()
+                    .padding(8.0)
+                    .child(NumberInput::new(0.0, 20.0).bind(value)),
+            )
+            .child(Text::dynamic(move || format!("Value: {}", value.get())))
+            .into()
+    })));
+    make_key(&mut driver, WindowId(1));
+    let surface = only(&driver, WidgetKind::Surface);
+    let number = only(&driver, WidgetKind::NumberInput);
+    driver.perform(number, NativeAction::Focus);
+    driver.pump(SETTLE);
+    let field = driver
+        .input_view(number)
+        .expect("number field")
+        .downcast::<NSControl>()
+        .expect("a control");
+    let editor = field.currentEditor().expect("the field is editing");
+    let typed = NSString::from_str("8");
+    // SAFETY: the field editor is an NSTextView; both are standard
+    // editing actions.
+    unsafe {
+        let _: () = msg_send![&*editor, selectAll: Option::<&AnyObject>::None];
+        let _: () = msg_send![&*editor, insertText: &*typed];
+    }
+    driver.pump(SETTLE);
+
+    driver.apply(vec![Mutation::SetProp {
+        id: surface,
+        prop: Prop::Material(Some(Material::Popover)),
+    }]);
+    driver.pump(SETTLE);
+    let editor = field
+        .currentEditor()
+        .expect("the field is still editing after the material change");
+    assert_eq!(editor.string().to_string(), "8", "the typed text survived");
+    find_text(&driver, "Value: 3");
+
+    // Return commits the typed value.
+    // SAFETY: the field editor is an NSTextView.
+    unsafe {
+        let _: () = msg_send![&*editor, insertNewline: Option::<&AnyObject>::None];
+    }
+    driver.pump(SETTLE);
+    find_text(&driver, "Value: 8");
+    driver.perform(number, NativeAction::Step(true));
+    driver.pump(SETTLE);
+    find_text(&driver, "Value: 9");
 }
 
 /// Without a click handler a surface is a plain container: no button role,
