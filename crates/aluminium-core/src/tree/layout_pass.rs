@@ -1,16 +1,14 @@
 //! The layout pass: compute taffy layout and emit changed frames.
 
 use super::snapping::{self, Box2};
-use super::{CoreInner, LKey, LNode, TextPolicy};
+use super::store::{LKey, Node, TextPolicy, Tree};
 use crate::layout::{self, MeasureCtx};
 use crate::metrics::PlatformMetrics;
 use crate::protocol::{Mutation, Prop, Rect, Size, TextMeasurer, Truncation, WidgetId, WidgetKind};
 use crate::style::Style;
 use crate::view::ElementKind;
 use slotmap::SlotMap;
-use std::cell::RefCell;
 use std::collections::HashMap;
-use std::rc::Rc;
 
 /// `layout::measure` plus the label text policies the runtime tracks
 /// (`LineLimit`, `Truncation`).
@@ -46,132 +44,125 @@ fn measure_with_policy(
     size
 }
 
-pub(super) fn relayout_if_dirty(rc: &Rc<RefCell<CoreInner>>) {
-    let dirty = {
-        let inner = rc.borrow();
-        inner.layout_dirty
-    };
-    if !dirty {
-        return;
-    }
-    let mut inner = rc.borrow_mut();
-    let CoreInner {
-        taffy,
-        nodes,
-        windows,
-        mutations,
-        measurer,
-        metrics,
-        frames,
-        scroll_content,
-        layout_dirty,
-        hidden_applied,
-        pending_creates,
-        text_policies,
-        ..
-    } = &mut *inner;
-    *layout_dirty = false;
-    let measurer = measurer.clone();
-    let metrics = metrics.clone();
-
-    for window in windows.iter_mut() {
-        if !window.open {
-            continue;
+impl Tree {
+    /// Lay out every window if anything changed, emitting the frames,
+    /// scroll content sizes and visibility changes that result.
+    pub(crate) fn relayout_if_dirty(&mut self) {
+        if !self.layout_dirty {
+            return;
         }
-        let (w, h) = window.size;
-        let root = window.root;
-        let root_taffy = nodes[root].taffy;
-
-        // Pin the root to the window's content size (skipped when unchanged:
-        // `set_style` would needlessly invalidate the root's taffy cache).
-        if window.last_layout_size != Some((w, h)) {
-            window.last_layout_size = Some((w, h));
-            let mut root_style =
-                layout::to_taffy(ElementKind::Column, &Style::default(), &*metrics);
-            root_style.size = taffy::Size {
-                width: taffy::prelude::length(w),
-                height: taffy::prelude::length(h),
-            };
-            taffy
-                .set_style(root_taffy, root_style)
-                .expect("taffy set_style");
-        }
-
-        // Flexbox's implicit `min-height: min-content` would keep any
-        // ancestor stack of a Scroll from shrinking, so scrolling would
-        // never activate for nested viewports. Relax auto min-heights to 0
-        // on exactly those ancestors (explicit user minimums are kept).
-        relax_scroll_ancestors(nodes, taffy, root);
-
-        taffy
-            .compute_layout_with_measure(
-                root_taffy,
-                taffy::Size {
-                    width: taffy::AvailableSpace::Definite(w),
-                    height: taffy::AvailableSpace::Definite(h),
-                },
-                |known, available, node, ctx, _style| {
-                    measure_with_policy(
-                        known,
-                        available,
-                        ctx.map(|c| &*c),
-                        text_policies.get(&node),
-                        measurer.as_ref(),
-                        metrics.as_ref(),
-                    )
-                },
-            )
-            .expect("taffy compute_layout");
-
-        let root_layout = *taffy.layout(root_taffy).expect("taffy layout");
-        let root_box = snapping::root_box(
-            root_layout.size.width,
-            root_layout.size.height,
-            window.scale,
-        );
-        let mut emitter = FrameEmitter {
-            nodes,
+        let Tree {
             taffy,
+            nodes,
+            windows,
+            mutations,
+            measurer,
+            metrics,
             frames,
             scroll_content,
-            mutations,
+            layout_dirty,
             hidden_applied,
             pending_creates,
-            scale: window.scale,
-        };
-        emitter.emit(
-            root,
-            root_box,
-            (0.0, 0.0),
-            Visibility {
-                virtual_hidden: false,
-                subtree_hidden: false,
-            },
-        );
+            text_policies,
+            ..
+        } = self;
+        *layout_dirty = false;
+        let measurer = measurer.clone();
+        let metrics = metrics.clone();
+
+        for window in windows.iter_mut() {
+            let (w, h) = window.size;
+            let root = window.root;
+            let root_taffy = nodes[root].taffy;
+
+            // Pin the root to the window's content size (skipped when unchanged:
+            // `set_style` would needlessly invalidate the root's taffy cache).
+            if window.last_layout_size != Some((w, h)) {
+                window.last_layout_size = Some((w, h));
+                let mut root_style =
+                    layout::to_taffy(ElementKind::Column, &Style::default(), &*metrics);
+                root_style.size = taffy::Size {
+                    width: taffy::prelude::length(w),
+                    height: taffy::prelude::length(h),
+                };
+                taffy
+                    .set_style(root_taffy, root_style)
+                    .expect("taffy set_style");
+            }
+
+            // Flexbox's implicit `min-height: min-content` would keep any
+            // ancestor stack of a Scroll from shrinking, so scrolling would
+            // never activate for nested viewports. Relax auto min-heights to 0
+            // on exactly those ancestors (explicit user minimums are kept).
+            relax_scroll_ancestors(nodes, taffy, root);
+
+            taffy
+                .compute_layout_with_measure(
+                    root_taffy,
+                    taffy::Size {
+                        width: taffy::AvailableSpace::Definite(w),
+                        height: taffy::AvailableSpace::Definite(h),
+                    },
+                    |known, available, node, ctx, _style| {
+                        measure_with_policy(
+                            known,
+                            available,
+                            ctx.map(|c| &*c),
+                            text_policies.get(&node),
+                            measurer.as_ref(),
+                            metrics.as_ref(),
+                        )
+                    },
+                )
+                .expect("taffy compute_layout");
+
+            let root_layout = *taffy.layout(root_taffy).expect("taffy layout");
+            let root_box = snapping::root_box(
+                root_layout.size.width,
+                root_layout.size.height,
+                window.scale,
+            );
+            let mut emitter = FrameEmitter {
+                nodes,
+                taffy,
+                frames,
+                scroll_content,
+                mutations,
+                hidden_applied,
+                pending_creates,
+                scale: window.scale,
+            };
+            emitter.emit(
+                root,
+                root_box,
+                (0.0, 0.0),
+                Visibility {
+                    virtual_hidden: false,
+                    subtree_hidden: false,
+                },
+            );
+        }
     }
 }
 
 /// Forget every intrinsic measurement cached for the subtree at `key`
 /// (taffy's per-node caches and the longest-word floor), so the next
 /// layout measures its text again, and mark the layout dirty.
-pub(super) fn invalidate_measurements(inner: &mut CoreInner, key: LKey) {
+pub(crate) fn invalidate_measurements(tree: &mut Tree, key: LKey) {
     let mut stack = vec![key];
     while let Some(key) = stack.pop() {
-        let Some(node) = inner.nodes.get(key) else {
+        let Some(node) = tree.nodes.get(key) else {
             continue;
         };
         stack.extend(node.children.iter().copied());
         let taffy_node = node.taffy;
-        if let Some(ctx) = inner.taffy.get_node_context_mut(taffy_node) {
+        if let Some(ctx) = tree.taffy.get_node_context_mut(taffy_node) {
             ctx.word_floor = Default::default();
             // Marking a node dirty also dirties its ancestors.
-            inner
-                .taffy
-                .mark_dirty(taffy_node)
-                .expect("taffy mark_dirty");
+            tree.taffy.mark_dirty(taffy_node).expect("taffy mark_dirty");
         }
     }
-    inner.layout_dirty = true;
+    tree.layout_dirty = true;
 }
 
 /// Returns whether the subtree at `key` contains a `Scroll`, and relaxes the
@@ -180,7 +171,7 @@ pub(super) fn invalidate_measurements(inner: &mut CoreInner, key: LKey) {
 /// `min_height` from the user survives — and `set_style` is only called on
 /// an actual change, so already-relaxed nodes don't re-dirty the tree.
 fn relax_scroll_ancestors(
-    nodes: &SlotMap<LKey, LNode>,
+    nodes: &SlotMap<LKey, Node>,
     taffy: &mut taffy::TaffyTree<MeasureCtx>,
     key: LKey,
 ) -> bool {
@@ -218,7 +209,7 @@ fn relax_scroll_ancestors(
 /// widgets whose visibility changed. Split borrows of [`CoreInner`] so the
 /// traversal never clones per-node child lists.
 struct FrameEmitter<'a> {
-    nodes: &'a SlotMap<LKey, LNode>,
+    nodes: &'a SlotMap<LKey, Node>,
     taffy: &'a taffy::TaffyTree<MeasureCtx>,
     frames: &'a mut HashMap<WidgetId, Rect>,
     scroll_content: &'a mut HashMap<WidgetId, Size>,

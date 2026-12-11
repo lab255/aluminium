@@ -2,11 +2,11 @@
 //! vetoing a user's close request, and the quit-on-last-close policy.
 
 use super::context::{BuildContextGuard, CurrentWindowGuard, CURRENT_CORE, CURRENT_WINDOW_ID};
-use super::mount::{mount_view, remove_subtree, unmount_children};
-use super::{CoreInner, HostRole, LNode, UiCore, WindowState};
+use super::mount::{mount_view, unmount_children};
+use super::tree::WindowOptions;
+use super::{CoreInner, UiCore, WindowState};
 use crate::app::Window;
-use crate::layout;
-use crate::protocol::{Appearance, Mutation, NativeParent, Size, WindowId};
+use crate::protocol::{Appearance, Mutation, Size, WindowId};
 use crate::reactive::{batch, create_scope, dispose_scope, on_cleanup, run_in_scope};
 use crate::style::Style;
 use crate::view::ElementKind;
@@ -294,16 +294,17 @@ impl UiCore {
         orphans.sort_unstable();
         for id in orphans {
             inner.timers.remove(&id);
-            inner.mutations.push(Mutation::StopTimer { id });
+            inner.tree.mutations.push(Mutation::StopTimer { id });
         }
         inner
             .file_dialogs
             .retain(|_, dialog| dialog.window != window);
-        remove_subtree(&mut inner, root);
+        let removed = inner.tree.close_window(window);
+        inner.forget(removed);
+        let _ = root;
         inner.windows.retain(|w| w.id != window);
         inner.pending_closes.retain(|w| *w != window);
-        inner.mutations.push(Mutation::CloseWindow { window });
-        if inner.windows.is_empty() && inner.quit_on_last_window_closed {
+        if inner.tree.windows.is_empty() && inner.quit_on_last_window_closed {
             inner.quitting = true;
         }
         true
@@ -319,7 +320,7 @@ impl UiCore {
             if let Some(armed) = inner.smoke_armed_at.take() {
                 eprintln!("{}={}", super::SMOKE_ELAPSED, armed.elapsed().as_millis());
             }
-            inner.mutations.push(Mutation::StopTimer { id: timer });
+            inner.tree.mutations.push(Mutation::StopTimer { id: timer });
             inner.quit_on_last_window_closed = true;
             inner.windows.iter().map(|w| w.id).collect()
         };
@@ -341,40 +342,25 @@ impl UiCore {
 fn build_window_in(rc: &Rc<RefCell<CoreInner>>, spec: &Window, root_scope: bool) -> WindowId {
     let (window, root_key) = {
         let mut inner = rc.borrow_mut();
-        let window = WindowId(inner.next_window);
-        inner.next_window += 1;
-        inner.mutations.push(Mutation::CreateWindow {
-            window,
-            title: spec.title.clone(),
-            width: spec.width,
-            height: spec.height,
-            min_width: spec.min_width,
-            min_height: spec.min_height,
-            titlebar_transparent: spec.titlebar_transparent,
-            background: spec.background,
-            movable_by_background: spec.movable_by_background,
-            appearance: spec.appearance,
-        });
-        let root_taffy_style =
-            layout::to_taffy(ElementKind::Column, &Style::default(), &*inner.metrics);
-        let taffy_root = inner
-            .taffy
-            .new_leaf(root_taffy_style)
-            .expect("taffy new_leaf");
-        let root = inner.nodes.insert(LNode {
-            parent: None,
-            children: Vec::new(),
-            taffy: taffy_root,
-            kind: ElementKind::Column,
-            widget: None,
-            native_parent: NativeParent::Window(window),
-            window,
-            dyn_scope: None,
-            host_role: HostRole::None,
-            relax_min_height: true,
-            applied_props: Vec::new(),
-            hidden: false,
-        });
+        let mut window = WindowId(inner.next_window);
+        // Skip ids an ops client has used.
+        while inner.tree.used_windows.contains(&window) {
+            window = WindowId(window.0 + 1);
+        }
+        inner.next_window = window.0 + 1;
+        let root = inner.alloc_node();
+        let tree = &mut inner.tree;
+        let key = tree
+            .create(
+                root,
+                ElementKind::Column,
+                &Style::default(),
+                Vec::new(),
+                false,
+                0,
+            )
+            .expect("fresh builder node id");
+        tree.open_window(window, &WindowOptions::from(spec), key, false);
         (window, root)
     };
     // The window scope owns everything created while building this window's
@@ -399,16 +385,12 @@ fn build_window_in(rc: &Rc<RefCell<CoreInner>>, spec: &Window, root_scope: bool)
         inner.windows.push(WindowState {
             id: window,
             root: root_key,
-            size: (spec.width, spec.height),
-            last_layout_size: None,
             size_signal,
             appearance_signal,
             scope,
             open: true,
-            scale: 1.0,
             close_handler: None,
         });
-        inner.layout_dirty = true;
     }
     let builder = spec.builder.clone();
     run_in_scope(scope, || {

@@ -135,6 +135,7 @@ pub(crate) fn current_window_appearance_setter() -> Option<impl Fn(WindowAppeara
         if let Some(strong) = core.upgrade() {
             strong
                 .borrow_mut()
+                .tree
                 .mutations
                 .push(Mutation::SetWindowAppearance { window, appearance });
         }
@@ -151,6 +152,7 @@ pub(crate) fn set_current_window_appearance(appearance: WindowAppearance) {
 pub fn try_set_window_appearance(appearance: WindowAppearance) -> Result<(), ContextError> {
     let (window, core) = current_window_in_core()?;
     core.borrow_mut()
+        .tree
         .mutations
         .push(Mutation::SetWindowAppearance { window, appearance });
     Ok(())
@@ -199,7 +201,7 @@ fn try_request_file_dialog(
             callback: Box::new(callback),
         },
     );
-    inner.mutations.push(Mutation::ShowFileDialog {
+    inner.tree.mutations.push(Mutation::ShowFileDialog {
         id,
         window,
         kind,
@@ -222,7 +224,10 @@ impl TimerRegistration {
             let mut inner = core.borrow_mut();
             // Already stopped when its window closed.
             if inner.timers.remove(&self.id).is_some() {
-                inner.mutations.push(Mutation::StopTimer { id: self.id });
+                inner
+                    .tree
+                    .mutations
+                    .push(Mutation::StopTimer { id: self.id });
             }
         }
     }
@@ -264,8 +269,7 @@ pub(crate) fn register_timer(
     let strong = core.upgrade().ok_or(TimerError::NoCore)?;
     let id = {
         let mut inner = strong.borrow_mut();
-        let id = inner.next_timer;
-        inner.next_timer += 1;
+        let id = inner.tree.alloc_timer();
         let window = CURRENT_WINDOW_ID.with(|slot| *slot.borrow());
         inner.timers.insert(
             id,
@@ -275,7 +279,7 @@ pub(crate) fn register_timer(
                 callback: Rc::new(RefCell::new(f)),
             },
         );
-        inner.mutations.push(Mutation::StartTimer { id, ms });
+        inner.tree.mutations.push(Mutation::StartTimer { id, ms });
         id
     };
     Ok(TimerRegistration {

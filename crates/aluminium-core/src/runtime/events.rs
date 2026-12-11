@@ -12,10 +12,9 @@
 //!    returned [`Flow::Skip`] (the event changed nothing).
 
 use super::context::{CurrentCoreGuard, CurrentWindowGuard};
-use super::layout_pass::invalidate_measurements;
 use super::UiCore;
 use crate::protocol::{
-    Appearance, Event, Key, Modifiers, Mutation, Prop, Size, TextEdit, WidgetId, WindowId,
+    Appearance, Event, Key, Modifiers, Mutation, Size, TextEdit, WidgetId, WindowId,
 };
 use crate::reactive::batch;
 use crate::view::Handlers;
@@ -135,10 +134,8 @@ impl UiCore {
     /// The window that owns a live widget.
     fn window_of_widget(&self, id: WidgetId) -> Option<WindowId> {
         let inner = self.inner.borrow();
-        inner
-            .widget_lookup
-            .get(&id)
-            .map(|key| inner.nodes[*key].window)
+        let node = inner.tree.node_of(id)?;
+        inner.tree.window_of(node)
     }
 
     /// Call one of a widget's handlers, picked by `pick`, inside a batch.
@@ -189,13 +186,8 @@ impl UiCore {
     fn focus_changed(&self, id: WidgetId, focused: bool) -> Flow {
         let handler = {
             let mut inner = self.inner.borrow_mut();
-            if !inner.widget_lookup.contains_key(&id) {
+            if !inner.tree.focus_changed(id, focused) {
                 return Flow::Finish;
-            }
-            if focused {
-                inner.focused = Some(id);
-            } else if inner.focused == Some(id) {
-                inner.focused = None;
             }
             inner.handlers.get(&id).and_then(|h| h.on_focus.clone())
         };
@@ -208,12 +200,17 @@ impl UiCore {
     // Composing or not, an edit updates the native text the core knows and
     // reaches the handlers: `on_input` and `bind` see provisional IME text
     // too. While composing, programmatic text for the input is held back
-    // (props.rs), so a transforming handler cannot break the composition.
-    // The edit that ends the composition is answered with the text the app
-    // still wants when a write was held back on either side: by the core,
-    // or by the backend (`discarded_text`) for a write the core sent before
-    // it learnt the input was composing.
+    // (`Tree::set_prop`), so a transforming handler cannot break the
+    // composition. The edit that ends the composition is answered with the
+    // text the app still wants when a write was held back on either side:
+    // by the core, or by the backend (`discarded_text`) for a write the core
+    // sent before it learnt the input was composing.
     fn text_edited(&self, edit: TextEdit) -> Flow {
+        // Recorded only for live widgets — events for destroyed ids must
+        // not grow the maps.
+        let Some(held_by_core) = self.inner.borrow_mut().tree.text_edited(&edit) else {
+            return Flow::Finish;
+        };
         let TextEdit {
             id,
             text,
@@ -221,31 +218,13 @@ impl UiCore {
             discarded_text,
             ..
         } = edit;
-        let held_by_core = {
-            // Record only for live widgets — events for destroyed ids must
-            // not grow the map.
-            let mut inner = self.inner.borrow_mut();
-            if !inner.widget_lookup.contains_key(&id) {
-                return Flow::Finish;
-            }
-            inner.native_text.insert(id, text.clone());
-            if composing {
-                inner.composition.entry(id).or_default();
-                false
-            } else {
-                inner
-                    .composition
-                    .remove(&id)
-                    .is_some_and(|composition| composition.held)
-            }
-        };
         let _ = self.call_bound(
             id,
             |h| (h.input_writeback.clone(), h.on_input.clone()),
             text,
         );
         if !composing && (held_by_core || discarded_text) {
-            self.resend_wanted_text(id);
+            self.inner.borrow_mut().tree.resend_wanted_text(id);
         }
         Flow::Finish
     }
@@ -284,17 +263,19 @@ impl UiCore {
     fn window_resized(&self, window: WindowId, width: f32, height: f32) -> Flow {
         let signal = {
             let mut inner = self.inner.borrow_mut();
-            // `open` filter: a resize for an already-closed window must not
-            // touch its disposed size signal.
-            let Some(w) = inner.windows.iter_mut().find(|w| w.id == window && w.open) else {
+            // `open` filter: a resize for a closing window must not touch
+            // its disposed size signal.
+            let Some(signal) = inner
+                .windows
+                .iter()
+                .find(|w| w.id == window && w.open)
+                .map(|w| w.size_signal)
+            else {
                 return Flow::Skip;
             };
-            if w.size == (width, height) {
+            if !inner.tree.resize_window(window, width, height) {
                 return Flow::Skip;
             }
-            w.size = (width, height);
-            let signal = w.size_signal;
-            inner.layout_dirty = true;
             signal
         };
         // Rebuilds of breakpoint-dependent views happen here.
@@ -303,23 +284,15 @@ impl UiCore {
     }
 
     fn window_scale_changed(&self, window: WindowId, scale: f32) -> Flow {
-        if !(scale.is_finite() && scale > 0.0) {
-            return Flow::Skip;
-        }
         let mut inner = self.inner.borrow_mut();
-        let Some(w) = inner.windows.iter_mut().find(|w| w.id == window && w.open) else {
-            return Flow::Skip;
-        };
-        if w.scale == scale {
+        if !inner.windows.iter().any(|w| w.id == window && w.open) {
             return Flow::Skip;
         }
-        w.scale = scale;
-        // Text measures differently at another scale (hinting, a font
-        // chosen for the new DPI), so the window's intrinsic sizes are
-        // measured again even though its logical size has not changed.
-        let root = w.root;
-        invalidate_measurements(&mut inner, root);
-        Flow::Finish
+        if inner.tree.set_window_scale(window, scale) {
+            Flow::Finish
+        } else {
+            Flow::Skip
+        }
     }
 
     fn window_close_requested(&self, window: WindowId) -> Flow {
@@ -358,26 +331,5 @@ impl UiCore {
             batch(|| callback(path));
         }
         Flow::Finish
-    }
-}
-
-impl UiCore {
-    /// After a composition ends with a write held back (by the core or the
-    /// backend): send the text the app wants the input to show, unless the
-    /// input already shows it. A write made by the commit's own handlers
-    /// has already updated both sides, so it is never repeated.
-    fn resend_wanted_text(&self, id: WidgetId) {
-        let mut inner = self.inner.borrow_mut();
-        let Some(wanted) = inner.wanted_text.get(&id).cloned() else {
-            return;
-        };
-        if inner.native_text.get(&id) == Some(&wanted) {
-            return;
-        }
-        inner.native_text.insert(id, wanted.clone());
-        inner.mutations.push(Mutation::SetProp {
-            id,
-            prop: Prop::Text(wanted),
-        });
     }
 }

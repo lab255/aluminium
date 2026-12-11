@@ -56,9 +56,9 @@ impl UiCore {
                 let mut inner = self.inner.borrow_mut();
                 inner.panic.get_or_insert(message);
                 inner.quitting = true;
-                inner.mutations.clear();
-                inner.pending_creates.clear();
-                inner.pending_focus.clear();
+                inner.tree.mutations.clear();
+                inner.tree.pending_creates.clear();
+                inner.tree.pending_focus.clear();
                 vec![Mutation::Quit]
             }
         }

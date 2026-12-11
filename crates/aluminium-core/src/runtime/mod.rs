@@ -17,28 +17,26 @@
 //! the main thread and apply the returned batch before the next event.
 
 use crate::app::App;
-use crate::layout::MeasureCtx;
-use crate::metrics::{DefaultMetrics, PlatformMetrics};
+use crate::metrics::PlatformMetrics;
 use crate::protocol::{
-    Appearance, Capabilities, HeuristicMeasurer, Mutation, NativeParent, Prop, Rect, Size,
-    TextMeasurer, WidgetId, WindowId,
+    Appearance, Capabilities, Mutation, NativeParent, Size, TextMeasurer, WidgetId, WindowId,
 };
 use crate::reactive::{Scope, Signal};
-use crate::view::{ElementKind, Handlers};
-use slotmap::{new_key_type, SlotMap};
+use crate::view::Handlers;
 use std::cell::RefCell;
 use std::collections::HashMap;
 use std::path::PathBuf;
 use std::rc::{Rc, Weak};
 
-new_key_type! {
-    struct LKey;
-}
+#[path = "../tree/mod.rs"]
+pub mod tree;
 
-/// What a logical node hosts. Reconciliation must never pair a plain
-/// `Column` element with a `Dyn`/keyed host (all three share
-/// `ElementKind::Column`): a host's children belong to its rebuild effect,
-/// not to the surrounding element tree.
+use tree::{NodeId, Tree};
+
+/// What a builder-layer node hosts. Reconciliation must never pair a plain
+/// `Column` element with a `Dyn`/keyed host (all three are virtual
+/// columns): a host's children belong to its rebuild effect, not to the
+/// surrounding element tree.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 enum HostRole {
     /// A regular element node.
@@ -49,73 +47,42 @@ enum HostRole {
     Keyed,
 }
 
-/// A node in the logical tree. Every view element gets one; only native
-/// element kinds also own a `WidgetId`.
-struct LNode {
-    /// The logical parent; `None` for a window root.
-    parent: Option<LKey>,
-    children: Vec<LKey>,
-    taffy: taffy::NodeId,
-    kind: ElementKind,
-    widget: Option<WidgetId>,
-    native_parent: NativeParent,
-    window: WindowId,
-    /// For `Dyn`/keyed hosts: the reactive scope owning the current subtree.
-    dyn_scope: Option<Scope>,
-    host_role: HostRole,
-    /// The user left `min_height` at `Auto`, so the pre-layout pass may
-    /// toggle this node's minimum between min-content and 0 depending on
-    /// whether a `Scroll` currently lives below it. An explicit user
-    /// minimum (even an explicit 0) is never touched.
-    relax_min_height: bool,
-    /// Last value applied per prop discriminant, so a reactive re-fire that
-    /// recomputes an identical value is a no-op (see [`set_prop`]).
-    applied_props: Vec<Prop>,
-    /// `.hidden(..)` is currently true for this node (see `interaction.rs`).
-    hidden: bool,
+/// Builder-layer state of a `Dyn` or keyed host node. The tree knows
+/// nothing of hosts; the builder keeps this beside it, by node id.
+struct Host {
+    role: HostRole,
+    /// The reactive scope owning the host's current subtree.
+    scope: Option<Scope>,
 }
 
+/// The builder layer's state for one of its windows. Geometry (size,
+/// scale) lives in the tree.
 struct WindowState {
     id: WindowId,
-    root: LKey,
-    size: (f32, f32),
-    /// Size the root style was last pinned to; skips the per-relayout root
-    /// `set_style` (which would invalidate taffy's root cache) when unchanged.
-    last_layout_size: Option<(f32, f32)>,
+    root: NodeId,
     size_signal: Signal<Size>,
     appearance_signal: Signal<Appearance>,
     scope: Scope,
+    /// Cleared when the window starts closing.
     open: bool,
-    /// Backing scale factor; frame edges snap to multiples of `1 / scale`.
-    scale: f32,
     /// Consulted when the user asks to close the window (see
     /// `on_close_requested`), with the registration that installed it.
     close_handler: Option<(u64, Rc<dyn Fn() -> CloseDecision>)>,
 }
 
 struct CoreInner {
-    taffy: taffy::TaffyTree<MeasureCtx>,
-    nodes: SlotMap<LKey, LNode>,
-    widget_lookup: HashMap<WidgetId, LKey>,
+    /// The node tree, layout and native emission. The builder layer below
+    /// is its client.
+    tree: Tree,
+    /// Builder-layer hosts (`Dyn`, keyed lists), by node.
+    hosts: HashMap<NodeId, Host>,
+    /// The next builder-layer node id (in the reserved range).
+    next_node: u64,
     handlers: HashMap<WidgetId, Handlers>,
     windows: Vec<WindowState>,
-    mutations: Vec<Mutation>,
-    /// Index into `mutations` of each still-pending `Create`, so mount-time
-    /// `set_prop` calls merge into it in O(1). Cleared when a batch drains.
-    pending_creates: HashMap<WidgetId, usize>,
-    layout_dirty: bool,
-    measurer: Rc<dyn TextMeasurer>,
-    metrics: Rc<dyn PlatformMetrics>,
-    next_widget: u64,
-    next_timer: u64,
     timers: HashMap<u64, Timer>,
     next_file_dialog: u64,
     file_dialogs: HashMap<u64, PendingFileDialog>,
-    /// Last text value known to be in the native widget (from either
-    /// direction), used to suppress caret-destroying echo writes.
-    native_text: HashMap<WidgetId, String>,
-    frames: HashMap<WidgetId, Rect>,
-    scroll_content: HashMap<WidgetId, Size>,
     quitting: bool,
     capabilities: Capabilities,
     /// The timer armed by `ALUMINIUM_SMOKE_MS`, whose tick closes every
@@ -123,24 +90,8 @@ struct CoreInner {
     smoke_timer: Option<u64>,
     /// When the smoke timer was armed, for the tick's acknowledgment line.
     smoke_armed_at: Option<std::time::Instant>,
-    /// The `Hidden` value last sent for each widget (absent means visible).
-    hidden_applied: HashMap<WidgetId, bool>,
-    /// `LineLimit` and `Truncation` of labels, keyed by taffy node, which
-    /// the measure pass applies on top of `layout::measure`.
-    text_policies: HashMap<taffy::NodeId, TextPolicy>,
-    /// Focus requests to append after the batch's layout (`.autofocus()`,
-    /// `FocusHandle::focus`).
-    pending_focus: Vec<WidgetId>,
-    /// The widget with keyboard focus, as last reported by the backend.
-    focused: Option<WidgetId>,
     /// Focus handles bound to mounted widgets, unbound on unmount.
     focus_handles: HashMap<WidgetId, FocusHandle>,
-    /// Text inputs whose input method has marked text.
-    composition: HashMap<WidgetId, Composition>,
-    /// The latest programmatic text of each editable input: what the app
-    /// wants it to show, whether that value was sent, held back during a
-    /// composition, or suppressed as an echo of what the input already has.
-    wanted_text: HashMap<WidgetId, String>,
     /// The app this core was made from (for its theme). Weak: effects
     /// keep this state alive until the thread's locals are destroyed, and
     /// the app (whose builders own embedders' teardown) must drop with the
@@ -155,26 +106,33 @@ struct CoreInner {
     quit_on_last_window_closed: bool,
     /// Counter for close-handler registrations.
     next_close_handler: u64,
+    /// Events for the ops client (see `handle.rs`), until delivered.
     /// See [`PanicPolicy`].
     panic_policy: PanicPolicy,
     /// The message of the panic that stopped the core, until taken.
     panic: Option<String>,
 }
 
-/// IME state of one composing text input, from `TextEdit::composing`.
-#[derive(Default)]
-struct Composition {
-    /// Programmatic text was held back while composing; the edit that ends
-    /// the composition is answered with the wanted text.
-    held: bool,
-}
+impl CoreInner {
+    /// A fresh node id for the builder layer.
+    fn alloc_node(&mut self) -> NodeId {
+        let id = NodeId(self.next_node);
+        self.next_node += 1;
+        id
+    }
 
-/// Label text policies that change measurement.
-#[derive(Clone, Copy, PartialEq, Debug, Default)]
-struct TextPolicy {
-    /// `0` means no limit.
-    line_limit: u32,
-    truncation: crate::protocol::Truncation,
+    /// Forget builder-layer state for nodes and widgets the tree removed.
+    fn forget(&mut self, removed: tree::store::Removed) {
+        for node in removed.nodes {
+            self.hosts.remove(&node);
+        }
+        for id in removed.widgets {
+            self.handlers.remove(&id);
+            if let Some(handle) = self.focus_handles.remove(&id) {
+                focus::unbind(&handle, id);
+            }
+        }
+    }
 }
 
 /// A registered timer: its callback, and the window that was current when
@@ -197,13 +155,10 @@ mod context;
 mod events;
 mod focus;
 mod interaction;
-mod layout_pass;
 mod mount;
-mod order;
 mod panic;
 mod props;
 mod reconcile;
-mod snapping;
 mod windows;
 
 pub use focus::FocusHandle;
@@ -222,7 +177,6 @@ pub(crate) use context::{
 pub use context::{
     try_open_file_dialog, try_save_file_dialog, try_set_window_appearance, ContextError, TimerError,
 };
-use layout_pass::relayout_if_dirty;
 
 /// The platform-agnostic UI engine a backend drives. Cheap to clone.
 #[derive(Clone)]
@@ -236,42 +190,19 @@ impl UiCore {
         let app = Rc::new(app);
         UiCore {
             inner: Rc::new(RefCell::new(CoreInner {
-                taffy: {
-                    // The layout pass snaps edges to device pixels itself,
-                    // at each window's scale, so taffy must not pre-round
-                    // to whole points.
-                    let mut taffy = taffy::TaffyTree::new();
-                    taffy.disable_rounding();
-                    taffy
-                },
-                nodes: SlotMap::with_key(),
-                widget_lookup: HashMap::new(),
+                tree: Tree::new(),
+                hosts: HashMap::new(),
+                next_node: NodeId::RESERVED,
                 handlers: HashMap::new(),
                 windows: Vec::new(),
-                mutations: Vec::new(),
-                pending_creates: HashMap::new(),
-                layout_dirty: false,
-                measurer: Rc::new(HeuristicMeasurer),
-                metrics: Rc::new(DefaultMetrics),
-                next_widget: 1,
-                next_timer: 1,
                 timers: HashMap::new(),
                 next_file_dialog: 1,
                 file_dialogs: HashMap::new(),
-                native_text: HashMap::new(),
-                frames: HashMap::new(),
-                scroll_content: HashMap::new(),
                 quitting: false,
                 capabilities: Capabilities::default(),
                 smoke_timer: None,
                 smoke_armed_at: None,
-                hidden_applied: HashMap::new(),
-                text_policies: HashMap::new(),
-                pending_focus: Vec::new(),
-                focused: None,
                 focus_handles: HashMap::new(),
-                composition: HashMap::new(),
-                wanted_text: HashMap::new(),
                 app: Rc::downgrade(&app),
                 next_window: 1,
                 pending_closes: Vec::new(),
@@ -286,14 +217,24 @@ impl UiCore {
 
     /// Install the backend's text measurer. Call before [`UiCore::init`].
     pub fn set_measurer(&self, measurer: impl TextMeasurer + 'static) {
-        self.inner.borrow_mut().measurer = Rc::new(measurer);
+        self.inner.borrow_mut().tree.measurer = Rc::new(measurer);
     }
 
     /// Install the backend's platform metrics (control sizes, body font,
     /// system colours). Call before [`UiCore::init`]. Until a backend calls
-    /// this, layout uses [`DefaultMetrics`].
+    /// this, layout uses [`DefaultMetrics`](crate::metrics::DefaultMetrics).
     pub fn set_metrics(&self, metrics: impl PlatformMetrics + 'static) {
-        self.inner.borrow_mut().metrics = Rc::new(metrics);
+        self.inner.borrow_mut().tree.metrics = Rc::new(metrics);
+    }
+
+    /// The native widgets of every open window in document order, grouped
+    /// by native parent (parents with no native children are left out).
+    ///
+    /// The contract requires native sibling order to equal this order after
+    /// every batch; the headless backend asserts it, and native test drivers
+    /// can compare their own trees against it.
+    pub fn document_order(&self) -> Vec<(NativeParent, Vec<WidgetId>)> {
+        self.inner.borrow().tree.document_order()
     }
 
     /// Declare what the backend supports. Call before [`UiCore::init`].
@@ -340,20 +281,12 @@ impl UiCore {
     /// Relayout if needed and drain pending mutations.
     fn finish(&self) -> Vec<Mutation> {
         self.close_pending_windows();
-        relayout_if_dirty(&self.inner);
         let mut inner = self.inner.borrow_mut();
-        // Focus requests go last, after the frames that place their targets.
-        let focus = std::mem::take(&mut inner.pending_focus);
-        for id in focus {
-            if inner.widget_lookup.contains_key(&id) {
-                inner.mutations.push(Mutation::Focus { id });
-            }
-        }
-        let mut out = std::mem::take(&mut inner.mutations);
-        inner.pending_creates.clear();
+        let mut out = inner.tree.finish();
         if inner.quitting {
             out.push(Mutation::Quit);
         }
+        drop(inner);
         out
     }
 }
@@ -363,7 +296,7 @@ impl UiCore {
 /// borrowed, which callers treat like "no core".
 pub(crate) fn current_metrics() -> Option<Rc<dyn PlatformMetrics>> {
     let core = CURRENT_CORE.with(|slot| slot.borrow().clone())?.upgrade()?;
-    let metrics = core.try_borrow().ok()?.metrics.clone();
+    let metrics = core.try_borrow().ok()?.tree.metrics.clone();
     Some(metrics)
 }
 
@@ -402,11 +335,10 @@ impl UiCore {
     /// Start the smoke-hook timer (see [`SMOKE_ENV`]).
     fn arm_smoke_timer(&self, ms: u64) {
         let mut inner = self.inner.borrow_mut();
-        let id = inner.next_timer;
-        inner.next_timer += 1;
+        let id = inner.tree.alloc_timer();
         inner.smoke_timer = Some(id);
         inner.smoke_armed_at = Some(std::time::Instant::now());
-        inner.mutations.push(Mutation::StartTimer { id, ms });
+        inner.tree.mutations.push(Mutation::StartTimer { id, ms });
     }
 }
 
