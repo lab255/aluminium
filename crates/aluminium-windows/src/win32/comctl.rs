@@ -173,6 +173,7 @@ struct ThreadStyles {
 /// not on top of the activation stack (`STATUS_SXS_EARLY_DEACTIVATION`).
 /// Not `Send`: activation belongs to the thread.
 pub(super) struct VisualStyles {
+    own: Option<(HANDLE, usize)>,
     _not_send: std::marker::PhantomData<*const ()>,
 }
 
@@ -183,16 +184,19 @@ impl VisualStyles {
     /// working with whatever comctl32 the process loads (5.x unless the app
     /// has a manifest), and [`Comctl32::version`] tells.
     pub(super) fn activate() -> Result<Self, String> {
+        // TEMP: the pre-fix behaviour, one activation per session.
+        let own = create_context().and_then(activate_context);
         THREAD_STYLES.with(|t| {
             let mut t = t.borrow_mut();
             if t.users == 0 {
-                t.context = create_context().and_then(activate_context);
+                t.context = own;
             }
             t.users += 1;
         });
         // Constructed before loading, so a failure below still releases
         // this use.
         let styles = VisualStyles {
+            own,
             _not_send: std::marker::PhantomData,
         };
         load_comctl32()?;
@@ -223,15 +227,14 @@ fn activate_context(handle: HANDLE) -> Option<(HANDLE, usize)> {
 
 impl Drop for VisualStyles {
     fn drop(&mut self) {
-        let last = THREAD_STYLES.with(|t| {
+        THREAD_STYLES.with(|t| {
             let mut t = t.borrow_mut();
             t.users -= 1;
             if t.users == 0 {
-                t.context.take()
-            } else {
-                None
+                t.context = None;
             }
         });
+        let last = self.own.take();
         if let Some((handle, cookie)) = last {
             // SAFETY: the one cookie this thread's guards share, from
             // ActivateActCtx on this thread (the type is !Send). Contexts
