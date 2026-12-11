@@ -136,6 +136,7 @@ impl ThemeSource {
             SourceKind::Computed(f) => ThemeReader::Computed {
                 compute: f.clone(),
                 around: Rc::new(around()),
+                env: ThemeEnv::current(),
             },
         }
     }
@@ -166,10 +167,12 @@ enum ThemeReader {
     Fixed(Rc<Theme>),
     Signal(Signal<Theme>),
     Memo(Memo<Theme>),
-    /// A computed theme, evaluated with `around` as the nearest theme.
+    /// A computed theme, evaluated with `around` as the nearest theme and
+    /// `env` (captured where the source was used) as the window's.
     Computed {
         compute: Rc<dyn Fn() -> Theme>,
         around: Rc<ThemeReader>,
+        env: ThemeEnv,
     },
     /// A [`ThemeScope`]'s theme.
     Scope(Rc<ScopeState>),
@@ -181,14 +184,39 @@ impl ThemeReader {
             ThemeReader::Fixed(theme) => f(theme),
             ThemeReader::Signal(signal) => signal.with(f),
             ThemeReader::Memo(memo) => memo.with(f),
-            ThemeReader::Computed { compute, around } => {
+            ThemeReader::Computed {
+                compute,
+                around,
+                env,
+            } => {
                 let theme = {
-                    let _around = ActiveScope::enter((**around).clone());
+                    let _around = ActiveScope::enter((**around).clone(), env.clone());
                     compute()
                 };
                 f(&theme)
             }
             ThemeReader::Scope(state) => state.with(f),
+        }
+    }
+}
+
+/// What a [`ThemeHandle`] knows about the window it was made for.
+#[derive(Clone)]
+struct ThemeEnv {
+    appearance: Option<Signal<Appearance>>,
+    platform_body: TextStyle,
+}
+
+impl ThemeEnv {
+    /// The window being built or mounted right now, if any. Outside one
+    /// (a re-run during an event) there is no window: hence computed themes
+    /// capture theirs when they are put in place.
+    fn current() -> Self {
+        ThemeEnv {
+            appearance: crate::runtime::current_appearance(),
+            platform_body: crate::runtime::current_metrics()
+                .map(|m| m.body_font())
+                .unwrap_or_else(|| DefaultMetrics.body_font()),
         }
     }
 }
@@ -202,15 +230,15 @@ thread_local! {
     static FALLBACK: Rc<Theme> = Rc::new(Theme::system());
     /// While a computed theme is evaluated: the theme around it, which is
     /// the nearest theme inside it (innermost last).
-    static ACTIVE_SCOPES: RefCell<Vec<ThemeReader>> = const { RefCell::new(Vec::new()) };
+    static ACTIVE_SCOPES: RefCell<Vec<(ThemeReader, ThemeEnv)>> = const { RefCell::new(Vec::new()) };
 }
 
 /// Makes a theme the nearest one while it is alive.
 struct ActiveScope;
 
 impl ActiveScope {
-    fn enter(reader: ThemeReader) -> Self {
-        ACTIVE_SCOPES.with(|s| s.borrow_mut().push(reader));
+    fn enter(reader: ThemeReader, env: ThemeEnv) -> Self {
+        ACTIVE_SCOPES.with(|s| s.borrow_mut().push((reader, env)));
         ActiveScope
     }
 }
@@ -226,7 +254,7 @@ impl Drop for ActiveScope {
 /// the app's theme), else the fallback.
 fn nearest_reader() -> ThemeReader {
     ACTIVE_SCOPES
-        .with(|s| s.borrow().last().cloned())
+        .with(|s| s.borrow().last().map(|(reader, _)| reader.clone()))
         .or_else(|| use_context::<ThemeContext>().map(|ctx| ctx.0))
         .unwrap_or_else(|| ThemeReader::Fixed(FALLBACK.with(Rc::clone)))
 }
@@ -240,13 +268,14 @@ fn nearest_reader() -> ThemeReader {
 /// for appearance-dependent colours, and the backend's body font, for the
 /// type scale.
 pub fn use_theme() -> ThemeHandle {
-    let platform_body = crate::runtime::current_metrics()
-        .map(|m| m.body_font())
-        .unwrap_or_else(|| DefaultMetrics.body_font());
+    // Inside a computed theme, the window it was put in place for.
+    let env = ACTIVE_SCOPES
+        .with(|s| s.borrow().last().map(|(_, env)| env.clone()))
+        .unwrap_or_else(ThemeEnv::current);
     ThemeHandle {
         theme: nearest_reader(),
-        appearance: crate::runtime::current_appearance(),
-        platform_body,
+        appearance: env.appearance,
+        platform_body: env.platform_body,
     }
 }
 
@@ -481,18 +510,34 @@ impl ThemeScope {
     }
 }
 
-/// One mounted `ThemeScope`: its theme and the theme around it.
-struct ScopeState {
-    theme: ScopeTheme,
-    around: ThemeReader,
+/// One mounted `ThemeScope`'s theme.
+enum ScopeState {
+    /// The scope's own theme, put in place at mount.
+    Replace(ThemeReader),
+    /// The theme around the scope (found at mount) with an edit.
+    Modify {
+        around: ThemeReader,
+        edit: Rc<dyn Fn(&mut Theme)>,
+    },
 }
 
 impl ScopeState {
+    /// Put `theme` in place where the scope is being mounted.
+    fn mount(theme: ScopeTheme) -> Self {
+        match theme {
+            ScopeTheme::Replace(source) => ScopeState::Replace(source.reader(nearest_reader)),
+            ScopeTheme::Modify(edit) => ScopeState::Modify {
+                around: nearest_reader(),
+                edit,
+            },
+        }
+    }
+
     fn with<R>(&self, f: impl FnOnce(&Theme) -> R) -> R {
-        match &self.theme {
-            ScopeTheme::Replace(source) => source.reader(|| self.around.clone()).with(f),
-            ScopeTheme::Modify(edit) => {
-                let mut theme = self.around.with(Theme::clone);
+        match self {
+            ScopeState::Replace(reader) => reader.with(f),
+            ScopeState::Modify { around, edit } => {
+                let mut theme = around.with(Theme::clone);
                 edit(&mut theme);
                 f(&theme)
             }
@@ -507,10 +552,7 @@ impl From<ThemeScope> for View {
             node: ViewNode::Scoped(ScopedView {
                 // Runs at mount, in the scope's own reactive scope.
                 build: Box::new(move || {
-                    let state = ScopeState {
-                        theme,
-                        around: nearest_reader(),
-                    };
+                    let state = ScopeState::mount(theme);
                     provide_context(ThemeContext(ThemeReader::Scope(Rc::new(state))));
                     match child {
                         ScopeChild::Built(view) => view,

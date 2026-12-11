@@ -1101,6 +1101,64 @@ fn an_unchanged_rebuild_of_a_scoped_surface_emits_nothing() {
     assert_eq!(batch, Vec::new());
 }
 
+#[test]
+fn a_computed_theme_follows_the_window_appearance() {
+    let by_appearance = || {
+        ThemeSource::computed(|| {
+            let around = use_theme();
+            let accent = if around.appearance() == Appearance::Dark {
+                BLUE
+            } else {
+                RED
+            };
+            around.get().with_color(ColorToken::Accent, accent)
+        })
+    };
+    let (core, init) = core(
+        App::new()
+            .window(Window::new("t", move || {
+                Column::new()
+                    .child(Text::new("app").color(ColorToken::Accent))
+                    .child(ThemeScope::new(
+                        by_appearance(),
+                        Text::new("plain").color(ColorToken::Accent),
+                    ))
+                    .child(ThemeScope::modify(
+                        |_| {},
+                        ThemeScope::new(
+                            by_appearance(),
+                            Text::new("inner").color(ColorToken::Accent),
+                        ),
+                    ))
+                    .child(ThemeScope::new(
+                        by_appearance(),
+                        ThemeScope::modify(|_| {}, Text::new("outer").color(ColorToken::Accent)),
+                    ))
+                    .into()
+            }))
+            .theme(by_appearance()),
+    );
+    let labels = ["app", "plain", "inner", "outer"];
+    for text in labels {
+        assert!(
+            create_props(&init, created(&init, text)).contains(&Prop::TextColor(Some(RED.into())))
+        );
+    }
+    for (appearance, color) in [(Appearance::Dark, BLUE), (Appearance::Light, RED)] {
+        let batch = core.handle_event(Event::WindowAppearanceChanged {
+            window: WINDOW,
+            appearance,
+        });
+        for text in labels {
+            assert_eq!(
+                set_props(&batch, created(&init, text)),
+                [Prop::TextColor(Some(color.into()))],
+                "{text} in {appearance:?}"
+            );
+        }
+    }
+}
+
 // ---------------------------------------------------------------------------
 // Text roles and the platform body font.
 
