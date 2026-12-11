@@ -440,9 +440,27 @@ export function computed(fn, options) {
 export function effect(fn) {
   if (typeof fn !== 'function') throw new TypeError('effect() expects a function');
   const node = new Computation(fn, true);
+  let failed = false;
+  let error;
   // The first run is batched like a flush, so writes it makes queue
   // effects (itself included) instead of re-entering it.
-  batch(() => run(node));
+  batch(() => {
+    try {
+      run(node);
+    } catch (e) {
+      failed = true;
+      error = e;
+      // The caller never receives a disposer for a failed effect, so it
+      // must not stay subscribed or keep its cleanups. Dispose it before
+      // the batch flushes, so a write it made cannot re-run it either.
+      try {
+        dispose(node);
+      } catch {
+        // The first-run error is the one to report.
+      }
+    }
+  });
+  if (failed) throw error;
   return () => dispose(node);
 }
 

@@ -560,4 +560,43 @@ test('a grandchild waits for a stale grandparent too', () => {
   assert.deepEqual(seen, [1]);
 });
 
+test('an effect whose first run throws is disposed before the error propagates', () => {
+  const s = signal(0);
+  let runs = 0;
+  let cleanups = 0;
+  assert.throws(
+    () =>
+      effect(() => {
+        runs++;
+        s.get();
+        onCleanup(() => cleanups++);
+        throw new Error('first run failed');
+      }),
+    /first run failed/,
+  );
+  assert.equal(cleanups, 1, 'its cleanup ran');
+  s.set(1);
+  assert.equal(runs, 1, 'it no longer subscribes to what it read');
+});
+
+test('an effect whose first run throws does not dispose its owner or siblings', () => {
+  const s = signal(0);
+  let siblingRuns = 0;
+  const scope = createScope();
+  scope.run(() => {
+    effect(() => {
+      s.get();
+      siblingRuns++;
+    });
+    assert.throws(() =>
+      effect(() => {
+        throw new Error('x');
+      }),
+    );
+  });
+  s.set(1);
+  assert.equal(siblingRuns, 2);
+  assert.equal(scope.disposed, false);
+});
+
 await run();
