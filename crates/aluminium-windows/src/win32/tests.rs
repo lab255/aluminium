@@ -220,6 +220,9 @@ fn a_surface_inside_a_scroll_inherits_the_enclosing_surface_fill() {
             .gap(8.0)
             .child(Button::new("Darken").on_click(move || dark.set(true)))
             .child(
+                // Renamed `dynamic_background` on newer main; the old name
+                // compiles against both.
+                #[allow(deprecated)]
                 Surface::new()
                     .background_dynamic(move || {
                         if dark.get() {
@@ -631,18 +634,17 @@ fn a_number_input_commits_exactly_what_it_displays() {
 fn number_inputs_commit_and_step_like_the_reference_backend() {
     let _serial = serial();
     use crate::logic::{format_number, step_number, NUMBER_CASES};
-    let app = || {
-        window(|| {
-            Column::new()
-                .gap(4.0)
-                .children(
-                    NUMBER_CASES
-                        .iter()
-                        .map(|&(_, min, max, step)| NumberInput::new(min, max).step(step).into()),
-                )
-                .into()
-        })
-    };
+    let app =
+        || {
+            window(|| {
+                Column::new()
+                    .gap(4.0)
+                    .children(NUMBER_CASES.iter().map(|&(_, min, max, step)| {
+                        View::from(NumberInput::new(min, max).step(step))
+                    }))
+                    .into()
+            })
+        };
     let mut headless = HeadlessUi::new(app());
     let mut driver = start(app());
     let close = |ours: f64, reference: f64| {
@@ -930,12 +932,13 @@ fn repeated_driver_sessions_do_not_leak_gdi_objects() {
                 .padding(8.0)
                 .gap(8.0)
                 .children((0..4u8).map(|i| {
-                    Surface::new()
-                        .background(Rgba::rgb(200, 210 + i * 10, 230))
-                        .border_width(1.0)
-                        .padding(4.0)
-                        .child(Text::new(format!("Surface {i}")))
-                        .into()
+                    View::from(
+                        Surface::new()
+                            .background(Rgba::rgb(200, 210 + i * 10, 230))
+                            .border_width(1.0)
+                            .padding(4.0)
+                            .child(Text::new(format!("Surface {i}"))),
+                    )
                 }))
                 .into()
         })

@@ -258,15 +258,14 @@ mod tests {
         use aluminium_core::prelude::*;
         use aluminium_core::protocol::WidgetKind;
 
-        let app = App::new().window(Window::new("Numbers", || {
-            Column::new()
-                .children(
-                    NUMBER_CASES
-                        .iter()
-                        .map(|&(_, min, max, step)| NumberInput::new(min, max).step(step).into()),
-                )
-                .into()
-        }));
+        let app =
+            App::new().window(Window::new("Numbers", || {
+                Column::new()
+                    .children(NUMBER_CASES.iter().map(|&(_, min, max, step)| {
+                        View::from(NumberInput::new(min, max).step(step))
+                    }))
+                    .into()
+            }));
         let mut ui = HeadlessUi::new(app);
         let mut ids: Vec<_> = ui
             .widgets
