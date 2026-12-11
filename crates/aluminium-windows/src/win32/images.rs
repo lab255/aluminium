@@ -1,0 +1,263 @@
+//! `Image` widgets: WIC decoding and scaling into a DIB.
+
+use std::ffi::c_void;
+use std::rc::Rc;
+
+use aluminium_core::protocol::{ImageFit, WidgetId};
+
+use super::state::Shared;
+use super::util::{to_px, wide};
+
+use windows::core::PCWSTR;
+use windows::Win32::Foundation::{GENERIC_READ, LPARAM, WPARAM};
+use windows::Win32::Graphics::Gdi::{
+    CreateDIBSection, DeleteObject, GetSysColor, BITMAPINFO, BITMAPINFOHEADER, BI_RGB,
+    COLOR_BTNFACE, DIB_RGB_COLORS, HBITMAP,
+};
+use windows::Win32::Graphics::Imaging::{
+    CLSID_WICImagingFactory, GUID_WICPixelFormat32bppPBGRA, IWICImagingFactory,
+    WICBitmapDitherTypeNone, WICBitmapInterpolationModeFant, WICBitmapPaletteTypeCustom,
+    WICDecodeMetadataCacheOnDemand, WICRect,
+};
+use windows::Win32::System::Com::{
+    CoCreateInstance, CoInitializeEx, CLSCTX_INPROC_SERVER, COINIT_APARTMENTTHREADED,
+};
+use windows::Win32::UI::WindowsAndMessaging::{SendMessageW, IMAGE_BITMAP, STM_SETIMAGE};
+
+// ---------------------------------------------------------------------------
+// Images
+// ---------------------------------------------------------------------------
+
+/// The shared WIC factory, created on first use. COM is initialized here
+/// too; S_FALSE / RPC_E_CHANGED_MODE both leave it usable, and any real
+/// problem surfaces at CoCreateInstance.
+pub(super) fn wic_factory(shared: &Rc<Shared>) -> Option<IWICImagingFactory> {
+    if let Some(factory) = shared.wic.borrow().as_ref() {
+        return Some(factory.clone());
+    }
+    // SAFETY: first use, on the one UI thread.
+    unsafe {
+        let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
+    }
+    // SAFETY: standard in-process WIC factory activation.
+    let created: windows::core::Result<IWICImagingFactory> =
+        unsafe { CoCreateInstance(&CLSID_WICImagingFactory, None, CLSCTX_INPROC_SERVER) };
+    match created {
+        Ok(factory) => {
+            *shared.wic.borrow_mut() = Some(factory.clone());
+            Some(factory)
+        }
+        Err(e) => {
+            eprintln!("aluminium: creating the WIC factory failed: {e}");
+            None
+        }
+    }
+}
+
+/// (Re-)decode an `Image` widget's source into a DIB matching its frame in
+/// device pixels and hand it to the STATIC. `force` re-renders even at an
+/// unchanged pixel size (Source/Fit changes); SetFrame passes `false` so
+/// pure moves keep the bitmap. A source that fails to load renders empty.
+pub(super) fn refresh_image(shared: &Rc<Shared>, id: WidgetId, force: bool) {
+    let (hwnd, source, fit, w_px, h_px) = {
+        let st = shared.state.borrow();
+        let Some(w) = st.widgets.get(&id.0) else {
+            return;
+        };
+        let Some(img) = w.image.as_ref() else {
+            return;
+        };
+        let dpi = st.windows.get(&w.window.0).map(|d| d.dpi).unwrap_or(96);
+        let (w_px, h_px) = (to_px(w.frame.width, dpi), to_px(w.frame.height, dpi));
+        if !force && (w_px, h_px) == img.size_px {
+            return;
+        }
+        (w.hwnd, img.source.clone(), img.fit, w_px, h_px)
+    };
+    let hbitmap = if !source.is_empty() && w_px > 0 && h_px > 0 {
+        wic_factory(shared)
+            .and_then(|factory| render_image_pixels(&factory, &source, fit, w_px, h_px))
+            .and_then(|pixels| create_frame_dib(w_px, h_px, &pixels))
+            .unwrap_or_default()
+    } else {
+        HBITMAP::default()
+    };
+    let old = {
+        let mut st = shared.state.borrow_mut();
+        let Some(img) = st.widgets.get_mut(&id.0).and_then(|w| w.image.as_mut()) else {
+            return;
+        };
+        img.size_px = (w_px, h_px);
+        std::mem::replace(&mut img.hbitmap, hbitmap)
+    };
+    // SAFETY: STM_SETIMAGE swaps the displayed bitmap and raises no
+    // core-visible events. The handle it returns is either our previous DIB
+    // or — when comctl32 v6 pre-multiplied its own copy of an alpha bitmap —
+    // that control-owned copy; each distinct handle is deleted exactly once,
+    // and the control auto-destroys any copy it made itself.
+    unsafe {
+        let prev = SendMessageW(
+            hwnd,
+            STM_SETIMAGE,
+            Some(WPARAM(IMAGE_BITMAP.0 as usize)),
+            Some(LPARAM(hbitmap.0 as isize)),
+        );
+        let prev = HBITMAP(prev.0 as *mut c_void);
+        if !prev.0.is_null() && prev != hbitmap {
+            let _ = DeleteObject(prev.into());
+        }
+        if !old.0.is_null() && old != prev && old != hbitmap {
+            let _ = DeleteObject(old.into());
+        }
+    }
+}
+
+/// Decode `source` and produce a top-down 32bpp PBGRA buffer of exactly
+/// `w_px` x `h_px`: scaled per `fit` (Cover is clipped to the frame) and
+/// composed over the button-face window background, which fills both the
+/// Contain letterbox bars and any source alpha.
+pub(super) fn render_image_pixels(
+    factory: &IWICImagingFactory,
+    source: &str,
+    fit: ImageFit,
+    w_px: i32,
+    h_px: i32,
+) -> Option<Vec<u8>> {
+    let attempt = || -> windows::core::Result<Vec<u8>> {
+        let path_w = wide(source);
+        // SAFETY: path_w is NUL-terminated and outlives the call; all WIC
+        // objects are reference-counted COM pointers used on this thread.
+        unsafe {
+            let decoder = factory.CreateDecoderFromFilename(
+                PCWSTR(path_w.as_ptr()),
+                None,
+                GENERIC_READ,
+                WICDecodeMetadataCacheOnDemand,
+            )?;
+            let frame = decoder.GetFrame(0)?;
+            let (mut iw, mut ih) = (0u32, 0u32);
+            frame.GetSize(&mut iw, &mut ih)?;
+            let (iw, ih) = (iw.max(1) as f64, ih.max(1) as f64);
+
+            // Scaled size, clip rect (Cover), and destination offset
+            // (Contain), all in device pixels.
+            let (sw, sh, clip, ox, oy) = match fit {
+                ImageFit::Stretch => (w_px, h_px, None, 0, 0),
+                ImageFit::Cover => {
+                    let scale = (w_px as f64 / iw).max(h_px as f64 / ih);
+                    let sw = ((iw * scale).round() as i32).max(w_px);
+                    let sh = ((ih * scale).round() as i32).max(h_px);
+                    let clip = WICRect {
+                        X: (sw - w_px) / 2,
+                        Y: (sh - h_px) / 2,
+                        Width: w_px,
+                        Height: h_px,
+                    };
+                    (sw, sh, Some(clip), 0, 0)
+                }
+                // Contain. `Prop::Fit` never stores an unknown fit, so this
+                // arm only sees Contain in practice.
+                _ => {
+                    let scale = (w_px as f64 / iw).min(h_px as f64 / ih);
+                    let sw = ((iw * scale).round() as i32).clamp(1, w_px);
+                    let sh = ((ih * scale).round() as i32).clamp(1, h_px);
+                    (sw, sh, None, (w_px - sw) / 2, (h_px - sh) / 2)
+                }
+            };
+            let scaler = factory.CreateBitmapScaler()?;
+            scaler.Initialize(&frame, sw as u32, sh as u32, WICBitmapInterpolationModeFant)?;
+            let converter = factory.CreateFormatConverter()?;
+            match &clip {
+                Some(rect) => {
+                    let clipper = factory.CreateBitmapClipper()?;
+                    clipper.Initialize(&scaler, rect)?;
+                    converter.Initialize(
+                        &clipper,
+                        &GUID_WICPixelFormat32bppPBGRA,
+                        WICBitmapDitherTypeNone,
+                        None,
+                        0.0,
+                        WICBitmapPaletteTypeCustom,
+                    )?;
+                }
+                None => converter.Initialize(
+                    &scaler,
+                    &GUID_WICPixelFormat32bppPBGRA,
+                    WICBitmapDitherTypeNone,
+                    None,
+                    0.0,
+                    WICBitmapPaletteTypeCustom,
+                )?,
+            }
+            let (cw, ch) = match clip {
+                Some(_) => (w_px, h_px), // already clipped to the frame
+                None => (sw, sh),
+            };
+            let stride = cw as usize * 4;
+            let mut pixels = vec![0u8; stride * ch as usize];
+            converter.CopyPixels(std::ptr::null(), stride as u32, &mut pixels)?;
+
+            // Compose over the window background (DIB byte order B,G,R,A;
+            // COLORREF is 0x00bbggrr with red in the low byte).
+            let bg = GetSysColor(COLOR_BTNFACE);
+            let bg_b = (bg >> 16) & 0xFF;
+            let bg_g = (bg >> 8) & 0xFF;
+            let bg_r = bg & 0xFF;
+            let mut out =
+                [bg_b as u8, bg_g as u8, bg_r as u8, 255].repeat(w_px as usize * h_px as usize);
+            for row in 0..ch as usize {
+                for col in 0..cw as usize {
+                    let s = (row * cw as usize + col) * 4;
+                    let d = ((row + oy as usize) * w_px as usize + col + ox as usize) * 4;
+                    let alpha = pixels[s + 3] as u32;
+                    if alpha == 0 {
+                        continue;
+                    }
+                    // PBGRA is premultiplied: out = src + bg * (1 - alpha).
+                    let inv = 255 - alpha;
+                    out[d] = (pixels[s] as u32 + bg_b * inv / 255).min(255) as u8;
+                    out[d + 1] = (pixels[s + 1] as u32 + bg_g * inv / 255).min(255) as u8;
+                    out[d + 2] = (pixels[s + 2] as u32 + bg_r * inv / 255).min(255) as u8;
+                    out[d + 3] = 255;
+                }
+            }
+            Ok(out)
+        }
+    };
+    match attempt() {
+        Ok(pixels) => Some(pixels),
+        Err(e) => {
+            eprintln!("aluminium: loading image {source:?} failed: {e}");
+            None
+        }
+    }
+}
+
+/// Wrap a pixel buffer from `render_image_pixels` in a DIB section.
+pub(super) fn create_frame_dib(w_px: i32, h_px: i32, pixels: &[u8]) -> Option<HBITMAP> {
+    let bmi = BITMAPINFO {
+        bmiHeader: BITMAPINFOHEADER {
+            biSize: std::mem::size_of::<BITMAPINFOHEADER>() as u32,
+            biWidth: w_px,
+            biHeight: -h_px, // negative = top-down, matching the buffer
+            biPlanes: 1,
+            biBitCount: 32,
+            biCompression: BI_RGB.0,
+            ..Default::default()
+        },
+        ..Default::default()
+    };
+    let mut bits: *mut c_void = std::ptr::null_mut();
+    // SAFETY: bmi and bits are valid; the DIB owns its pixel memory.
+    let hbitmap = unsafe { CreateDIBSection(None, &bmi, DIB_RGB_COLORS, &mut bits, None, 0) };
+    let hbitmap = match hbitmap {
+        Ok(h) if !bits.is_null() => h,
+        _ => return None,
+    };
+    debug_assert_eq!(pixels.len(), w_px as usize * h_px as usize * 4);
+    // SAFETY: the section is exactly w_px * h_px * 4 bytes, as is `pixels`.
+    unsafe {
+        std::ptr::copy_nonoverlapping(pixels.as_ptr(), bits as *mut u8, pixels.len());
+    }
+    Some(hbitmap)
+}

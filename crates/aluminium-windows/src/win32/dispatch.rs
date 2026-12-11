@@ -1,0 +1,352 @@
+//! Event dispatch and batch application: serializes
+//! `UiCore::handle_event` and translates each `Mutation` into Win32 calls.
+
+use std::ffi::c_void;
+use std::rc::Rc;
+
+use aluminium_core::protocol::{Event, Mutation, WindowId};
+use aluminium_core::AluError;
+
+use super::frames::{apply_frame, apply_scroll_content};
+use super::state::{Shared, WindowData};
+use super::util::{key, to_pt, to_px, wide};
+use super::widgets::{apply_prop, create_widget, destroy_widget, set_text};
+use super::ALU_WINDOW_CLASS;
+
+use windows::core::PCWSTR;
+use windows::Win32::Foundation::{HWND, RECT};
+use windows::Win32::Graphics::Gdi::UpdateWindow;
+use windows::Win32::UI::HiDpi::{AdjustWindowRectExForDpi, GetDpiForSystem, GetDpiForWindow};
+use windows::Win32::UI::WindowsAndMessaging::{
+    CreateWindowExW, DestroyWindow, GetClientRect, KillTimer, PostQuitMessage, SetTimer,
+    SetWindowPos, ShowWindow, CW_USEDEFAULT, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOZORDER, SW_SHOW,
+    WINDOW_EX_STYLE, WS_OVERLAPPEDWINDOW,
+};
+
+// ---------------------------------------------------------------------------
+// Event dispatch
+// ---------------------------------------------------------------------------
+
+/// Queue `event` and deliver it (plus anything else queued) unless a
+/// dispatch is already in progress, in which case the outer `pump` loop
+/// picks it up. This keeps `UiCore::handle_event` non-reentrant even when
+/// applying a batch raises synchronous window messages.
+pub(super) fn dispatch_event(shared: &Rc<Shared>, event: Event) {
+    if shared.quit.get() {
+        return;
+    }
+    shared.pending.borrow_mut().push_back(event);
+    pump(shared);
+}
+
+/// Drain the pending event queue, one `handle_event` + batch at a time.
+pub(super) fn pump(shared: &Rc<Shared>) {
+    if shared.dispatching.get() {
+        return;
+    }
+    shared.dispatching.set(true);
+    while !shared.quit.get() {
+        let next = shared.pending.borrow_mut().pop_front();
+        let Some(event) = next else { break };
+        let batch = shared.core.handle_event(event);
+        match apply_batch(shared, batch) {
+            Ok(()) => show_created_windows(shared),
+            Err(err) => {
+                *shared.error.borrow_mut() = Some(err);
+                shared.quit.set(true);
+                // SAFETY: posts WM_QUIT to this thread's message queue.
+                unsafe { PostQuitMessage(0) };
+            }
+        }
+    }
+    if shared.quit.get() {
+        shared.pending.borrow_mut().clear();
+    }
+    shared.dispatching.set(false);
+}
+
+// ---------------------------------------------------------------------------
+// Batch application
+// ---------------------------------------------------------------------------
+
+pub(super) fn apply_batch(shared: &Rc<Shared>, batch: Vec<Mutation>) -> Result<(), AluError> {
+    let mut cancelled_dialogs = Vec::new();
+    for mutation in batch {
+        if !shared.state.borrow_mut().skipped.admit(&mutation) {
+            continue;
+        }
+        match mutation {
+            Mutation::CreateWindow {
+                window,
+                title,
+                width,
+                height,
+                min_width,
+                min_height,
+                ..
+            } => create_window(shared, window, &title, width, height, min_width, min_height)?,
+            Mutation::SetWindowTitle { window, title } => {
+                let hwnd = shared.state.borrow().windows.get(&window.0).map(|w| w.hwnd);
+                match hwnd {
+                    Some(hwnd) => set_text(shared, hwnd, &title),
+                    None => debug_assert!(false, "SetWindowTitle for unknown {window:?}"),
+                }
+            }
+            Mutation::Create {
+                id,
+                kind,
+                parent,
+                props,
+                ..
+            } => create_widget(shared, id, kind, parent, props)?,
+            Mutation::SetProp { id, prop } => apply_prop(shared, id, prop),
+            Mutation::SetFrame { id, frame } => apply_frame(shared, id, frame),
+            Mutation::SetScrollContentSize { id, width, height } => {
+                apply_scroll_content(shared, id, width, height)
+            }
+            Mutation::Destroy { id } => destroy_widget(shared, id),
+            Mutation::CloseWindow { window } => close_window(shared, window),
+            Mutation::Quit => {
+                shared.quit.set(true);
+                let ids = shared
+                    .state
+                    .borrow()
+                    .timers
+                    .keys()
+                    .copied()
+                    .collect::<Vec<_>>();
+                for id in ids {
+                    stop_win_timer(shared, id);
+                }
+                let timer_hwnd = shared.state.borrow().timer_hwnd;
+                if !timer_hwnd.0.is_null() {
+                    unsafe {
+                        let _ = DestroyWindow(timer_hwnd);
+                    }
+                    shared.state.borrow_mut().timer_hwnd = HWND::default();
+                }
+                // SAFETY: posts WM_QUIT to this thread's message queue.
+                unsafe { PostQuitMessage(0) };
+            }
+            Mutation::SetWindowAppearance { .. } => {
+                // Win32 has no per-window appearance override in this backend.
+            }
+            Mutation::StartTimer { id, ms } => {
+                stop_win_timer(shared, id);
+                let hwnd = shared.state.borrow().timer_hwnd;
+                if !hwnd.0.is_null() {
+                    // SAFETY: hwnd is live and WM_TIMER is handled on this
+                    // same UI thread. A zero interval uses USER_TIMER_MINIMUM.
+                    let native = unsafe { SetTimer(Some(hwnd), id as usize, ms as u32, None) };
+                    if native != 0 {
+                        shared.state.borrow_mut().timers.insert(id, hwnd);
+                    }
+                }
+            }
+            Mutation::StopTimer { id } => {
+                stop_win_timer(shared, id);
+            }
+            Mutation::ShowFileDialog { id, .. } => {
+                // TODO: implement IFileOpenDialog/IFileSaveDialog and queue
+                // FileDialogCompleted through the normal event pump.
+                cancelled_dialogs.push(id);
+            }
+            other => aluminium_core::unhandled!("win32", "Mutation", &other),
+        }
+    }
+    for id in cancelled_dialogs {
+        dispatch_event(shared, Event::FileDialogCompleted { id, path: None });
+    }
+    Ok(())
+}
+
+pub(super) fn create_window(
+    shared: &Rc<Shared>,
+    id: WindowId,
+    title: &str,
+    width: f32,
+    height: f32,
+    min_width: f32,
+    min_height: f32,
+) -> Result<(), AluError> {
+    let title_w = wide(title);
+    // SAFETY: plain query.
+    let sys_dpi = unsafe { GetDpiForSystem() }.max(1);
+    // `width`/`height` are the desired *content* size; grow to the outer
+    // window size for the WS_OVERLAPPEDWINDOW frame.
+    let mut rect = RECT {
+        left: 0,
+        top: 0,
+        right: to_px(width, sys_dpi),
+        bottom: to_px(height, sys_dpi),
+    };
+    // SAFETY: rect is valid for reads/writes.
+    unsafe {
+        let _ = AdjustWindowRectExForDpi(
+            &mut rect,
+            WS_OVERLAPPEDWINDOW,
+            false,
+            WINDOW_EX_STYLE(0),
+            sys_dpi,
+        );
+    }
+    let raw = Rc::into_raw(shared.clone()) as *const c_void;
+    // SAFETY: the class is registered; title_w outlives the call; `raw` is
+    // stashed in GWLP_USERDATA during WM_NCCREATE and released in
+    // WM_NCDESTROY. If creation fails before WM_NCCREATE the Rc leaks, but
+    // we abort the run right after, so nothing dangles.
+    let created = unsafe {
+        CreateWindowExW(
+            WINDOW_EX_STYLE(0),
+            ALU_WINDOW_CLASS,
+            PCWSTR(title_w.as_ptr()),
+            WS_OVERLAPPEDWINDOW,
+            CW_USEDEFAULT,
+            CW_USEDEFAULT,
+            rect.right - rect.left,
+            rect.bottom - rect.top,
+            None,
+            None,
+            Some(shared.hinstance),
+            Some(raw),
+        )
+    };
+    let hwnd =
+        created.map_err(|e| AluError::Backend(format!("CreateWindowExW(window) failed: {e}")))?;
+
+    // The window may have landed on a monitor whose DPI differs from the
+    // system DPI; re-derive the outer size so the content area is exact.
+    // SAFETY: hwnd is live.
+    let dpi = match unsafe { GetDpiForWindow(hwnd) } {
+        0 => sys_dpi,
+        d => d,
+    };
+    if dpi != sys_dpi {
+        let mut r = RECT {
+            left: 0,
+            top: 0,
+            right: to_px(width, dpi),
+            bottom: to_px(height, dpi),
+        };
+        // SAFETY: r is valid; hwnd is live.
+        unsafe {
+            let _ = AdjustWindowRectExForDpi(
+                &mut r,
+                WS_OVERLAPPEDWINDOW,
+                false,
+                WINDOW_EX_STYLE(0),
+                dpi,
+            );
+            let _ = SetWindowPos(
+                hwnd,
+                None,
+                0,
+                0,
+                r.right - r.left,
+                r.bottom - r.top,
+                SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE,
+            );
+        }
+    }
+
+    {
+        let mut st = shared.state.borrow_mut();
+        st.windows.insert(
+            id.0,
+            WindowData {
+                hwnd,
+                min_width,
+                min_height,
+                dpi,
+            },
+        );
+        st.window_ids.insert(key(hwnd), id);
+    }
+    shared.pending_show.borrow_mut().push(id);
+    Ok(())
+}
+
+/// Show every window created by the batch that just finished applying, then
+/// report the content size the OS actually granted (contract: send
+/// WindowResized after showing; the core diffs, so an equal size is a
+/// no-op). Windows are created hidden so the first layout is already in
+/// place when they appear.
+pub(super) fn show_created_windows(shared: &Rc<Shared>) {
+    if shared.quit.get() {
+        return;
+    }
+    let created: Vec<WindowId> = shared.pending_show.borrow_mut().drain(..).collect();
+    for id in created {
+        let hwnd = {
+            let st = shared.state.borrow();
+            match st.windows.get(&id.0) {
+                Some(w) => w.hwnd,
+                None => continue, // closed within its creating batch
+            }
+        };
+        // SAFETY: hwnd is a live window created by the batch.
+        unsafe {
+            let _ = ShowWindow(hwnd, SW_SHOW);
+            let _ = UpdateWindow(hwnd);
+        }
+        let mut rect = RECT::default();
+        // SAFETY: rect is valid for writes.
+        if unsafe { GetClientRect(hwnd, &mut rect) }.is_ok() {
+            let dpi = shared
+                .state
+                .borrow()
+                .windows
+                .get(&id.0)
+                .map(|w| w.dpi)
+                .unwrap_or(96);
+            dispatch_event(
+                shared,
+                Event::WindowResized {
+                    window: id,
+                    width: to_pt(rect.right - rect.left, dpi),
+                    height: to_pt(rect.bottom - rect.top, dpi),
+                },
+            );
+        }
+    }
+}
+
+pub(super) fn close_window(shared: &Rc<Shared>, id: WindowId) {
+    let hwnd = {
+        let mut st = shared.state.borrow_mut();
+        match st.windows.remove(&id.0) {
+            Some(w) => {
+                st.window_ids.remove(&key(w.hwnd));
+                w.hwnd
+            }
+            None => {
+                debug_assert!(false, "CloseWindow for unknown {id:?}");
+                return;
+            }
+        }
+    };
+    let timer_ids = shared
+        .state
+        .borrow()
+        .timers
+        .iter()
+        .filter_map(|(&timer, &owner)| (owner == hwnd).then_some(timer))
+        .collect::<Vec<_>>();
+    for timer in timer_ids {
+        stop_win_timer(shared, timer);
+    }
+    // SAFETY: hwnd is a live top-level window; the core has already
+    // destroyed all widgets parented to it (leaf-first contract).
+    unsafe {
+        let _ = DestroyWindow(hwnd);
+    }
+}
+
+pub(super) fn stop_win_timer(shared: &Rc<Shared>, id: u64) {
+    if let Some(hwnd) = shared.state.borrow_mut().timers.remove(&id) {
+        // SAFETY: the timer was created for this hwnd and id by StartTimer.
+        unsafe {
+            let _ = KillTimer(Some(hwnd), id as usize);
+        }
+    }
+}
