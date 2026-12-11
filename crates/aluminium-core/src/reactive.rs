@@ -379,11 +379,36 @@ pub fn create_scope<R>(f: impl FnOnce() -> R) -> (Scope, R) {
         rt.current_scope = Some(key);
         key
     });
-    let out = f();
-    with_rt(|rt| {
-        rt.current_scope = rt.scopes.get(key).and_then(|s| s.parent);
-    });
-    (Scope(key), out)
+    // Restored on unwind too, so a caught panic inside `f` does not leave
+    // the abandoned scope current (and its context visible to the caller).
+    let _restore = RestoreScope::Parent(key);
+    (Scope(key), f())
+}
+
+/// Puts the current scope back when dropped: on return and on unwind.
+enum RestoreScope {
+    /// The parent of this scope (as `create_scope` leaves it).
+    Parent(ScopeKey),
+    /// Exactly this scope (or none).
+    To(Option<ScopeKey>),
+}
+
+impl Drop for RestoreScope {
+    fn drop(&mut self) {
+        let restore = |rt: &mut Runtime| {
+            rt.current_scope = match *self {
+                RestoreScope::Parent(key) => rt.scopes.get(key).and_then(|s| s.parent),
+                RestoreScope::To(scope) => scope,
+            };
+        };
+        // A panic raised while the runtime was borrowed has already
+        // released the borrow by the time this runs; never panic again.
+        let _ = RT.try_with(|rt| {
+            if let Ok(mut rt) = rt.try_borrow_mut() {
+                restore(&mut rt);
+            }
+        });
+    }
 }
 
 /// Provide `value` to the current scope and everything below it.
@@ -439,9 +464,8 @@ pub fn use_context<T: Clone + 'static>() -> Option<T> {
 /// Run `f` with `scope` as the current scope (without creating a new one).
 pub fn run_in_scope<R>(scope: Scope, f: impl FnOnce() -> R) -> R {
     let prev = with_rt(|rt| rt.current_scope.replace(scope.0));
-    let out = f();
-    with_rt(|rt| rt.current_scope = prev);
-    out
+    let _restore = RestoreScope::To(prev);
+    f()
 }
 
 /// Dispose a scope: run cleanups, kill and unsubscribe its effects, drop its
@@ -788,6 +812,32 @@ mod tests {
         // Drop what is left while the runtime is alive.
         dispose_scope(scope);
         dispose_scope(old.take().unwrap());
+    }
+
+    #[test]
+    fn a_caught_panic_in_a_scope_leaves_the_caller_in_its_own_scope() {
+        use std::panic::{catch_unwind, AssertUnwindSafe};
+        let (outer, ()) = create_scope(|| {
+            provide_context("outer");
+            let caught = catch_unwind(AssertUnwindSafe(|| {
+                create_scope(|| {
+                    provide_context("abandoned");
+                    panic!("builder failed");
+                })
+            }));
+            assert!(caught.is_err());
+            assert_eq!(use_context::<&str>(), Some("outer"));
+            let (inner, ()) = create_scope(|| ());
+            let caught = catch_unwind(AssertUnwindSafe(|| {
+                run_in_scope(inner, || {
+                    provide_context("abandoned");
+                    panic!("builder failed");
+                })
+            }));
+            assert!(caught.is_err());
+            assert_eq!(use_context::<&str>(), Some("outer"));
+        });
+        dispose_scope(outer);
     }
 
     #[test]

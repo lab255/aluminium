@@ -1229,6 +1229,21 @@ fn a_fallback_remount_binds_each_reactive_prop_once() {
     );
 }
 
+#[test]
+fn a_caught_panic_in_a_scoped_build_leaves_no_theme_behind() {
+    use std::panic::{catch_unwind, AssertUnwindSafe};
+    let core = UiCore::new(App::new().window(Window::new("t", || {
+        ThemeScope::new_with(Theme::aluminium().with_name("abandoned"), || -> View {
+            panic!("pane failed to build")
+        })
+        .into()
+    })));
+    core.set_measurer(HeuristicMeasurer);
+    let caught = catch_unwind(AssertUnwindSafe(|| core.init()));
+    assert!(caught.is_err());
+    assert_eq!(use_theme().get().name, "System");
+}
+
 // ---------------------------------------------------------------------------
 // Text roles and the platform body font.
 
