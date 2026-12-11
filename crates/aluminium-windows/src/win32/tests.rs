@@ -24,6 +24,7 @@ use windows::Win32::Graphics::Gdi::{
     CreateCompatibleDC, DeleteDC, DeleteObject, GetDC, GetObjectW, GetTextColor, MapWindowPoints,
     ReleaseDC, HBRUSH, HGDIOBJ, LOGFONTW,
 };
+use windows::Win32::System::Threading::{GetCurrentProcess, GetGuiResources, GR_GDIOBJECTS};
 use windows::Win32::UI::Controls::{EM_GETCUEBANNER, EM_GETSEL, EM_SETSEL};
 use windows::Win32::UI::Input::KeyboardAndMouse::{GetFocus, SetFocus, VK_TAB};
 use windows::Win32::UI::WindowsAndMessaging::{
@@ -477,6 +478,77 @@ fn a_number_input_commits_exactly_what_it_displays() {
     let shown = driver.snapshot(number).unwrap().text.unwrap();
     let values = values_for(&driver.take_events(), number);
     assert_eq!(values, vec![shown.parse::<f64>().unwrap()], "shown {shown}");
+}
+
+// ---- session disposal ------------------------------------------------------
+
+#[test]
+fn dropping_a_driver_closes_its_windows_through_the_core() {
+    let _serial = serial();
+    use std::cell::Cell;
+    use std::rc::Rc;
+    let cleanups = Rc::new(Cell::new(0u32));
+    let runs = Rc::new(Cell::new(0u32));
+    // Lives outside the app, so only the window's scope ties the effect to
+    // the window.
+    let external = signal(0u32);
+    let app = {
+        let (cleanups, runs) = (cleanups.clone(), runs.clone());
+        window(move || {
+            let cleanups = cleanups.clone();
+            on_cleanup(move || cleanups.set(cleanups.get() + 1));
+            let runs = runs.clone();
+            effect(move || {
+                external.get();
+                runs.set(runs.get() + 1);
+            });
+            Column::new().child(Text::new("Scoped")).into()
+        })
+    };
+    let driver = start(app);
+    assert_eq!(cleanups.get(), 0);
+    let runs_before = runs.get();
+    assert!(runs_before >= 1);
+    drop(driver);
+    assert_eq!(cleanups.get(), 1, "the window's cleanups did not run");
+    external.set(1);
+    assert_eq!(runs.get(), runs_before, "the window's effect outlived it");
+}
+
+#[test]
+fn repeated_driver_sessions_do_not_leak_gdi_objects() {
+    let _serial = serial();
+    fn app() -> App {
+        window(|| {
+            Column::new()
+                .padding(8.0)
+                .gap(8.0)
+                .children((0..4u8).map(|i| {
+                    Surface::new()
+                        .background(Rgba::rgb(200, 210 + i * 10, 230))
+                        .border_width(1.0)
+                        .padding(4.0)
+                        .child(Text::new(format!("Surface {i}")))
+                        .into()
+                }))
+                .into()
+        })
+    }
+    let gdi_objects = || {
+        // SAFETY: plain queries on this process.
+        unsafe { GetGuiResources(GetCurrentProcess(), GR_GDIOBJECTS) }
+    };
+    // Warm up process-wide caches (theme data, stock fonts, ...).
+    for _ in 0..2 {
+        drop(start(app()));
+    }
+    let before = gdi_objects();
+    for _ in 0..3 {
+        drop(start(app()));
+    }
+    let after = gdi_objects();
+    println!("GDI objects: {before} before, {after} after three sessions");
+    assert!(after <= before, "GDI objects grew from {before} to {after}");
 }
 
 // ---- the host's message queue ---------------------------------------------

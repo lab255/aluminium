@@ -43,9 +43,10 @@ mod widgets;
 use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, VecDeque};
 use std::ffi::c_void;
+use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::rc::Rc;
 
-use aluminium_core::protocol::Capabilities;
+use aluminium_core::protocol::{Capabilities, Event, WindowId};
 use aluminium_core::{AluError, UiCore};
 
 use crate::skipped::SkippedWidgets;
@@ -61,7 +62,7 @@ use windows::core::{w, PCWSTR};
 use windows::Win32::Foundation::{
     GetLastError, ERROR_CLASS_ALREADY_EXISTS, HINSTANCE, HWND, LPARAM, LRESULT, WPARAM,
 };
-use windows::Win32::Graphics::Gdi::{COLOR_BTNFACE, HBRUSH};
+use windows::Win32::Graphics::Gdi::{DeleteObject, COLOR_BTNFACE, HBRUSH, HGDIOBJ};
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::UI::HiDpi::{
     GetDpiForSystem, SetProcessDpiAwarenessContext, DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2,
@@ -274,31 +275,103 @@ impl Session {
 
 impl Drop for Session {
     fn drop(&mut self) {
-        // Destroy whatever is still open (an error exit, or a test driver
-        // being dropped) so every window's `Rc<Shared>` is released and no
-        // control outlives the activation context. No event reaches the
-        // core from here on.
-        self.shared.quit.set(true);
-        let hwnds: Vec<HWND> = {
-            let st = self.shared.state.borrow();
-            st.windows
-                .values()
-                .map(|w| w.hwnd)
-                .chain(std::iter::once(st.timer_hwnd))
-                .filter(|h| !h.0.is_null())
-                .collect()
-        };
-        for hwnd in hwnds {
-            // SAFETY: top-level (or message-only) windows owned by this
-            // session, on this thread; destroying one destroys its children.
-            unsafe {
-                let _ = DestroyWindow(hwnd);
-            }
-        }
+        let shared = &self.shared;
+        // A panic nobody collected must not leave this thread's procedures
+        // skipping their work for the next session.
+        absorb_panic(shared);
+        close_open_windows(shared);
+        release_leftovers(shared);
         // Remove a WM_QUIT the backend posted, if it is still pending, and
         // nothing else: the thread's queue may hold the host's messages.
         remove_own_quit();
         let _ = &self.styles;
+    }
+}
+
+/// Close every window the core still has open (a test driver dropped while
+/// its app runs, or an error exit) through the core's own close path, as if
+/// the user had closed each one: the window's reactive scope is disposed,
+/// so its cleanups run and its effects stop, and the resulting batch
+/// destroys its widgets through `destroy_widget`, which frees what they own
+/// (Surface brushes, image bitmaps), then closes the window.
+fn close_open_windows(shared: &Rc<Shared>) {
+    if shared.dispatching.get() {
+        return; // the core is mid-event; it must not be re-entered
+    }
+    let mut windows: Vec<WindowId> = shared
+        .state
+        .borrow()
+        .windows
+        .keys()
+        .map(|id| WindowId(*id))
+        .collect();
+    windows.sort();
+    if windows.is_empty() {
+        return;
+    }
+    // Native events raised while the batches apply are not delivered (the
+    // session is ending), and nothing is shown.
+    shared.quit.set(true);
+    shared.dispatching.set(true);
+    // An app cleanup that panics must not unwind out of a destructor.
+    let _ = catch_unwind(AssertUnwindSafe(|| {
+        for window in windows {
+            let batch = shared
+                .core
+                .handle_event(Event::WindowCloseRequested { window });
+            if apply_batch(shared, batch).is_err() {
+                break;
+            }
+        }
+    }));
+    shared.dispatching.set(false);
+    let _ = take_panic(); // anything caught in a procedure meanwhile
+}
+
+/// Release whatever the core's close path did not (the core had already
+/// quit, a batch failed, or a cleanup panicked): GDI objects owned by
+/// widgets, then every remaining top-level window, which takes its child
+/// controls and their `Rc<Shared>` references with it.
+fn release_leftovers(shared: &Rc<Shared>) {
+    shared.quit.set(true);
+    let (owned, hwnds) = {
+        let mut st = shared.state.borrow_mut();
+        let owned: Vec<HGDIOBJ> = st
+            .widgets
+            .values_mut()
+            .flat_map(|w| {
+                let brush = std::mem::take(&mut w.surface_brush);
+                let bitmap = w
+                    .image
+                    .as_mut()
+                    .map(|img| std::mem::take(&mut img.hbitmap))
+                    .unwrap_or_default();
+                [HGDIOBJ(brush.0), HGDIOBJ(bitmap.0)]
+            })
+            .filter(|h| !h.0.is_null())
+            .collect();
+        let hwnds: Vec<HWND> = st
+            .windows
+            .values()
+            .map(|w| w.hwnd)
+            .chain(std::iter::once(st.timer_hwnd))
+            .filter(|h| !h.0.is_null())
+            .collect();
+        (owned, hwnds)
+    };
+    for hwnd in hwnds {
+        // SAFETY: top-level (or message-only) windows owned by this
+        // session, on this thread; destroying one destroys its children.
+        unsafe {
+            let _ = DestroyWindow(hwnd);
+        }
+    }
+    for object in owned {
+        // SAFETY: GDI objects the widgets owned; the controls that used
+        // them were destroyed above.
+        unsafe {
+            let _ = DeleteObject(object);
+        }
     }
 }
 
