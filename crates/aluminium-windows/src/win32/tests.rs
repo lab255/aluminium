@@ -432,6 +432,51 @@ fn programmatic_text_keeps_the_caret() {
     assert_eq!((start, end), (2, 5));
 }
 
+/// The ValueChanged values a driver delivered for `id`, oldest first.
+fn values_for(events: &[Event], id: WidgetId) -> Vec<f64> {
+    events
+        .iter()
+        .filter_map(|e| match e {
+            Event::ValueChanged { id: from, value } if *from == id => Some(*value),
+            _ => None,
+        })
+        .collect()
+}
+
+#[test]
+fn a_number_input_commits_exactly_what_it_displays() {
+    let _serial = serial();
+    let quantity = signal(0.0f64);
+    let mut driver = start(window(move || {
+        Column::new()
+            .padding(12.0)
+            .child(NumberInput::new(0.0, 10.0).step(0.1).bind(quantity))
+            .into()
+    }));
+    let number = nth(&driver, WidgetKind::NumberInput, 0);
+    driver.perform(number, NativeAction::Focus);
+    // 0.1 + 0.1 + 0.1 is 0.30000000000000004 in f64; the field shows 0.3,
+    // so 0.3 is what must be emitted.
+    for _ in 0..3 {
+        driver.perform(number, NativeAction::Step(true));
+        driver.pump(SETTLE);
+    }
+    let shown = driver.snapshot(number).unwrap().text.unwrap();
+    assert_eq!(shown, "0.3");
+    let values = values_for(&driver.take_events(), number);
+    assert_eq!(values.len(), 3, "{values:?}");
+    assert_eq!(*values.last().unwrap(), 0.3);
+    assert_eq!(quantity.get(), 0.3);
+
+    // A typed value finer than the step commits at the step's precision.
+    driver.perform(number, NativeAction::SetText("2.25".into()));
+    driver.perform(number, NativeAction::Submit);
+    driver.pump(SETTLE);
+    let shown = driver.snapshot(number).unwrap().text.unwrap();
+    let values = values_for(&driver.take_events(), number);
+    assert_eq!(values, vec![shown.parse::<f64>().unwrap()], "shown {shown}");
+}
+
 // ---- panics ----------------------------------------------------------------
 
 #[test]

@@ -22,7 +22,8 @@ use super::{
     SLIDER_TICKS, UPDOWN_RANGE,
 };
 use crate::logic::{
-    clamp_selection, format_number, radio_row_rects, to_pt, to_px, WheelAccumulator,
+    clamp_selection, committed_number, format_number, radio_row_rects, to_pt, to_px,
+    WheelAccumulator,
 };
 
 use windows::core::PCWSTR;
@@ -1373,7 +1374,8 @@ pub(super) fn update_number_display(shared: &Rc<Shared>, id: WidgetId) {
 }
 
 /// Commit a NumberInput's typed text (Enter or focus loss): parseable input
-/// is clamped to the range, stored, redisplayed, and emitted; unparsable
+/// is clamped to the range, rounded to the step's precision (so the value
+/// emitted is the value displayed), stored, redisplayed, and emitted; unparsable
 /// input reverts the display to the last committed value with no event.
 /// The EDIT's modify flag gates the whole thing, so focus churn without an
 /// actual edit stays silent (programmatic rewrites clear the flag — a
@@ -1402,7 +1404,9 @@ pub(super) fn commit_number_edit(shared: &Rc<Shared>, id: WidgetId) {
                 let Some(w) = st.widgets.get_mut(&id.0) else {
                     return;
                 };
-                w.value = clamp_range(value, w.min, w.max);
+                let step = w.number.as_ref().map_or(1.0, |n| n.step);
+                // Store and emit exactly what the field will display.
+                w.value = committed_number(clamp_range(value, w.min, w.max), step);
                 w.value
             };
             update_number_display(shared, id);
@@ -1427,7 +1431,12 @@ pub(super) fn spin_number(shared: &Rc<Shared>, id: WidgetId, delta: i32) {
         let Some(n) = w.number.as_ref() else {
             return;
         };
-        let value = clamp_range(w.value + f64::from(delta) * n.step, w.min, w.max);
+        // The emitted value is the displayed one (0.1 stepped three times
+        // emits 0.3, not 0.30000000000000004).
+        let value = committed_number(
+            clamp_range(w.value + f64::from(delta) * n.step, w.min, w.max),
+            n.step,
+        );
         if value == w.value {
             None
         } else {

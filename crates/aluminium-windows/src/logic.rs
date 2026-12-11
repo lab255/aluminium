@@ -7,9 +7,6 @@
 /// accepts, in milliseconds.
 pub(crate) const USER_TIMER_MAXIMUM: u32 = 0x7FFF_FFFF;
 
-/// The most decimal places a `NumberInput` displays.
-const MAX_DECIMALS: usize = 10;
-
 /// `WHEEL_DELTA` from WinUser.h: one wheel notch.
 pub(crate) const WHEEL_DELTA: i32 = 120;
 
@@ -40,35 +37,30 @@ pub(crate) fn timer_interval(ms: u64) -> u32 {
     ms.min(u64::from(USER_TIMER_MAXIMUM)) as u32
 }
 
-/// How many decimal places `x` needs, ignoring binary floating-point noise
-/// (so `0.1 + 0.2` needs 1, not 17). Capped at [`MAX_DECIMALS`].
-fn decimals(x: f64) -> usize {
-    if !x.is_finite() {
+/// Decimal places in `step`'s shortest round-trip decimal representation
+/// (what `Display` prints, never in exponent form): `1` → 0, `0.25` → 2,
+/// `0.01` → 2, `1e-10` → 10. Exact: no tolerance, so a fine step is never
+/// mistaken for floating-point noise.
+pub(crate) fn step_decimals(step: f64) -> usize {
+    if !step.is_finite() {
         return 0;
     }
-    let x = x.abs();
-    let mut scale = 1.0f64;
-    for d in 0..MAX_DECIMALS {
-        let scaled = x * scale;
-        if (scaled - scaled.round()).abs() <= 1e-9 * scaled.max(1.0) {
-            return d;
-        }
-        scale *= 10.0;
-    }
-    MAX_DECIMALS
+    let text = step.abs().to_string();
+    text.split_once('.')
+        .map_or(0, |(_, fraction)| fraction.len())
 }
 
-/// Format a `NumberInput` value for display: rounded to the precision of
-/// `step` (so stepping 0.1 three times shows `0.3`, never
-/// `0.30000000000000004`), as a plain decimal without trailing zeros (`5`,
-/// `2.5`). A value with more significant decimals than the step, which can
-/// only arrive programmatically, keeps them (up to ten places) rather than
-/// being displayed as a different number.
+/// Format a `NumberInput` value for display: rounded to the step's decimal
+/// precision ([`step_decimals`]), so stepping 0.1 three times shows `0.3`,
+/// never `0.30000000000000004`, and shown as a plain decimal without
+/// trailing zeros (`5`, `2.5`). A programmatic value finer than the step is
+/// shown at the step's precision too; whatever is shown is exactly what a
+/// commit stores ([`committed_number`]).
 pub(crate) fn format_number(value: f64, step: f64) -> String {
     if !value.is_finite() {
         return format!("{value}");
     }
-    let digits = decimals(step).max(decimals(value));
+    let digits = step_decimals(step);
     let mut text = format!("{value:.digits$}");
     if text.contains('.') {
         let trimmed = text.trim_end_matches('0').trim_end_matches('.').len();
@@ -78,6 +70,13 @@ pub(crate) fn format_number(value: f64, step: f64) -> String {
         text = "0".into();
     }
     text
+}
+
+/// The value a `NumberInput` stores and emits for `value`: the number its
+/// display ([`format_number`]) reads as, so the field never shows one
+/// number while committing another.
+pub(crate) fn committed_number(value: f64, step: f64) -> f64 {
+    format_number(value, step).parse().unwrap_or(value)
 }
 
 /// Accumulates wheel deltas so that high-resolution wheels and precision
@@ -187,7 +186,6 @@ mod tests {
         assert_ne!(v, 0.3, "the float noise this guards against");
         assert_eq!(format_number(v, 0.1), "0.3");
         assert_eq!(format_number(0.1 + 0.2, 0.1), "0.3");
-        assert_eq!(format_number(0.30000000000000004, 1.0), "0.3");
         assert_eq!(format_number(5.0, 1.0), "5");
         assert_eq!(format_number(2.5, 0.5), "2.5");
         assert_eq!(format_number(2.0, 0.25), "2");
@@ -196,18 +194,56 @@ mod tests {
         assert_eq!(format_number(-0.0, 1.0), "0");
         assert_eq!(format_number(-0.00000000001, 0.1), "0");
         assert_eq!(format_number(1e6, 1.0), "1000000");
-        // A programmatic value finer than the step is shown, not rounded
-        // to a different number.
-        assert_eq!(format_number(0.125, 0.1), "0.125");
+        // A value finer than the step shows at the step's precision.
+        assert_eq!(format_number(0.125, 0.1), "0.1");
+        assert_eq!(format_number(0.30000000000000004, 1.0), "0");
+    }
+
+    #[test]
+    fn number_display_keeps_real_fractions_at_any_magnitude() {
+        // Review repro: a relative noise tolerance ate these fractions.
+        assert_eq!(format_number(1_000_000_000.25, 0.01), "1000000000.25");
+        assert_eq!(
+            format_number(0.000_000_000_5, 0.000_000_000_1),
+            "0.0000000005"
+        );
+        assert_eq!(step_decimals(0.000_000_000_1), 10);
+        assert_eq!(step_decimals(0.01), 2);
+        assert_eq!(step_decimals(0.25), 2);
+        assert_eq!(step_decimals(1.0), 0);
+        assert_eq!(step_decimals(100.0), 0);
+    }
+
+    #[test]
+    fn the_committed_number_is_the_displayed_number() {
+        let cases = [
+            (0.1 + 0.2, 0.1),
+            (1_000_000_000.25, 0.01),
+            (1_000_000_000.25, 1.0),
+            (0.000_000_000_5, 0.000_000_000_1),
+            (2.555, 0.01),
+            (0.125, 0.1),
+            (-7.5, 0.5),
+            (123_456.789, 0.001),
+        ];
+        for (value, step) in cases {
+            let shown = format_number(value, step);
+            let committed = committed_number(value, step);
+            assert_eq!(committed, shown.parse::<f64>().unwrap(), "{value} / {step}");
+            assert_eq!(format_number(committed, step), shown, "{value} / {step}");
+        }
+        assert_eq!(committed_number(0.1 + 0.2, 0.1), 0.3);
+        assert_eq!(committed_number(1_000_000_000.25, 0.01), 1_000_000_000.25);
     }
 
     #[test]
     fn number_display_survives_long_stepping() {
         let mut v = 0.0;
         for i in 1..=1000 {
-            v += 0.01;
+            v = committed_number(v + 0.01, 0.01);
             let shown = format_number(v, 0.01);
             assert_eq!(shown.parse::<f64>().unwrap(), (i as f64 / 100.0));
+            assert_eq!(v, i as f64 / 100.0);
             assert!(shown.len() <= 5, "{shown}");
         }
     }
