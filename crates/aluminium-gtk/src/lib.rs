@@ -32,7 +32,7 @@
 //! target-gated); on other platforms [`GtkBackend::run`] returns an
 //! [`AluError::Backend`] error so the crate still builds everywhere.
 //!
-//! On Linux the crate also exports [`GtkTestDriver`], a
+//! On Linux the crate also exports `GtkTestDriver`, a
 //! [`BackendTestDriver`](aluminium_core::inspect::BackendTestDriver) for
 //! native tests.
 
