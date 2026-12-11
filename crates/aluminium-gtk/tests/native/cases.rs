@@ -72,6 +72,10 @@ pub const ALL: &[Case] = &[
         window_appearance_reports_stay_coherent_after_a_reactive_override,
     ),
     (
+        "window_appearance_renders_the_last_request_when_reports_never_settle",
+        window_appearance_renders_the_last_request_when_reports_never_settle,
+    ),
+    (
         "scripted_form_snapshots_equal_headless",
         scripted_form_snapshots_equal_headless,
     ),
@@ -615,6 +619,30 @@ fn window_appearance_reports_stay_coherent_after_a_reactive_override() {
     assert_eq!(last(WindowId(1)), Some(Appearance::Light), "{reports:?}");
     assert_eq!(last(WindowId(2)), Some(Appearance::Light), "{reports:?}");
     find_text(&driver, "window 2 Light");
+}
+
+/// A report handler that keeps flipping the override is cut off after a
+/// bounded number of reports, but GTK still renders the last appearance
+/// requested, never an older one.
+fn window_appearance_renders_the_last_request_when_reports_never_settle() {
+    // 8 flips: exactly the per-window bound, so the last flip lands as the
+    // bound is reached.
+    for flips in [8, 9, 3] {
+        let armed = Rc::new(Cell::new(false));
+        let last = Rc::new(Cell::new(None));
+        let mut driver = boot(apps::flipping_override(flips, armed.clone(), last.clone()));
+        driver.simulate_system_appearance(Some(Appearance::Light));
+        driver.pump(SETTLE);
+        armed.set(true);
+        driver.simulate_system_appearance(Some(Appearance::Dark));
+        driver.pump(SETTLE);
+        let last = last.get().expect("the handler requested an override");
+        assert_eq!(
+            driver.renders_dark(),
+            last == aluminium_core::WindowAppearance::Dark,
+            "{flips} flips: GTK must render the last request, {last:?}"
+        );
+    }
 }
 
 /// One step of the scripted form, for both backends.

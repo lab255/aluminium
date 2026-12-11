@@ -471,3 +471,35 @@ pub fn number_cases() -> App {
         .size(400.0, 700.0),
     )
 }
+
+/// One window whose report handler, once `armed`, answers every appearance
+/// report by requesting the opposite override, `flips` times in all; the
+/// last value it requested is kept in `last`.
+pub fn flipping_override(
+    flips: u32,
+    armed: Rc<Cell<bool>>,
+    last: Rc<Cell<Option<WindowAppearance>>>,
+) -> App {
+    App::new().window(Window::new("Flips", move || {
+        let appearance = use_appearance();
+        let set = use_appearance_setter();
+        let done = Rc::new(Cell::new(0u32));
+        let armed = armed.clone();
+        let last = last.clone();
+        effect(move || {
+            let now = appearance();
+            if !armed.get() || done.get() >= flips {
+                return;
+            }
+            done.set(done.get() + 1);
+            let wanted = if now == Appearance::Dark {
+                WindowAppearance::Light
+            } else {
+                WindowAppearance::Dark
+            };
+            last.set(Some(wanted));
+            set(wanted);
+        });
+        Text::new("flips").into()
+    }))
+}

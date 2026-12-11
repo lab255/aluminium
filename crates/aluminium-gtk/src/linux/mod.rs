@@ -622,8 +622,10 @@ fn sync_appearance(shared: &Rc<Shared>) {
         return;
     }
     let windows = shared.state.borrow().windows.len();
+    let mut settled = false;
     for _ in 0..windows.max(1) * APPEARANCE_ROUNDS_PER_WINDOW {
         let Some((window, effective)) = next_appearance_report(shared) else {
+            settled = true;
             break;
         };
         dispatch(
@@ -633,6 +635,20 @@ fn sync_appearance(shared: &Rc<Shared>) {
                 appearance: effective,
             },
         );
+    }
+    if !settled {
+        // The bound was hit: the last report's handler may have requested
+        // another appearance. Render it anyway, so GTK never shows a
+        // stale one; only the report is dropped.
+        if let Some(effective) = effective_appearance(shared) {
+            shared.system_appearance.render(effective);
+            #[cfg(debug_assertions)]
+            eprintln!(
+                "aluminium-gtk: appearance reports did not settle after \
+                 {APPEARANCE_ROUNDS_PER_WINDOW} rounds per window; \
+                 rendering the last requested appearance, {effective:?}"
+            );
+        }
     }
     shared.syncing_appearance.set(false);
 }
