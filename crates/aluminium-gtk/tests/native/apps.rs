@@ -395,3 +395,18 @@ pub fn reactive_override() -> App {
             Text::dynamic(move || format!("window 2 {:?}", appearance())).into()
         }))
 }
+
+/// Two number inputs: a fine one (step 1e-7) and a coarse one (step 0.01)
+/// holding a value with more decimals than its step shows.
+pub fn precise_numbers() -> App {
+    App::new().window(Window::new("Numbers", || {
+        let fine = signal(0.0f64);
+        let coarse = signal(0.123456789f64);
+        Column::new()
+            .padding(8.0)
+            .gap(8.0)
+            .child(NumberInput::new(0.0, 1.0).step(0.0000001).bind(fine))
+            .child(NumberInput::new(0.0, 1.0).step(0.01).bind(coarse))
+            .into()
+    }))
+}

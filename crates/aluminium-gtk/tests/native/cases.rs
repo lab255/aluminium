@@ -69,6 +69,10 @@ pub const ALL: &[Case] = &[
     ),
     ("number_input_contract", number_input_contract),
     (
+        "number_input_displays_exactly_what_it_commits",
+        number_input_displays_exactly_what_it_commits,
+    ),
+    (
         "radio_rows_follow_the_contract_pitch",
         radio_rows_follow_the_contract_pitch,
     ),
@@ -521,7 +525,7 @@ fn script() -> Vec<Step> {
         step(WidgetKind::RadioGroup, NativeAction::Select(0)),
         step(WidgetKind::Switch, NativeAction::Toggle),
         step(WidgetKind::NumberInput, NativeAction::Step(true)),
-        step(WidgetKind::NumberInput, NativeAction::SetValue(7.25)),
+        step(WidgetKind::NumberInput, NativeAction::SetValue(7.5)),
         step(WidgetKind::NumberInput, NativeAction::SetValue(42.0)),
         step(WidgetKind::TextArea, NativeAction::SetText("a note".into())),
     ]
@@ -692,6 +696,80 @@ fn number_input_contract() {
         vec![Event::ValueChanged { id, value: 3.5 }]
     );
     assert_eq!(spin.text(), "3.5");
+}
+
+fn spin_button(driver: &GtkTestDriver, id: WidgetId) -> gtk4::SpinButton {
+    driver
+        .native_widget(id)
+        .and_then(|w| w.downcast::<gtk4::SpinButton>().ok())
+        .expect("GtkSpinButton")
+}
+
+/// A number input shows its value to the step's precision, commits exactly
+/// what it shows, and a commit with no edit changes nothing.
+fn number_input_displays_exactly_what_it_commits() {
+    let mut driver = boot(apps::precise_numbers());
+    let inputs = all_of(&driver, WidgetKind::NumberInput);
+    let (fine, coarse) = (inputs[0], inputs[1]);
+    let spin = spin_button(&driver, fine);
+    assert_eq!(spin.digits(), 7, "digits follow the 1e-7 step");
+
+    // Typed and committed (Enter or focus-out).
+    driver.clear_events();
+    spin.set_text("0.1234567");
+    spin.update();
+    driver.pump(SETTLE);
+    assert_eq!(
+        driver.events(),
+        vec![Event::ValueChanged {
+            id: fine,
+            value: 0.1234567
+        }]
+    );
+    assert_eq!(spin.text(), "0.1234567", "shows what it committed");
+
+    // Committed again with no edit: the value stays.
+    driver.clear_events();
+    spin.update();
+    driver.pump(SETTLE);
+    assert_eq!(driver.events(), vec![], "a re-commit is not a change");
+    assert_eq!(spin.value(), 0.1234567);
+
+    // More decimals than the step: it commits what it then shows.
+    spin.set_text("0.123456789");
+    spin.update();
+    driver.pump(SETTLE);
+    assert_eq!(
+        driver.events(),
+        vec![Event::ValueChanged {
+            id: fine,
+            value: 0.1234568
+        }]
+    );
+    assert_eq!(spin.text(), "0.1234568");
+
+    // The driver types to the same precision.
+    driver.clear_events();
+    driver.perform(fine, NativeAction::SetValue(0.7654321));
+    driver.pump(SETTLE);
+    assert_eq!(
+        driver.events(),
+        vec![Event::ValueChanged {
+            id: fine,
+            value: 0.7654321
+        }]
+    );
+    assert_eq!(spin.text(), "0.7654321");
+
+    // A value the app set with more decimals than the step shows keeps
+    // them through a commit with no edit.
+    let coarse_spin = spin_button(&driver, coarse);
+    assert_eq!(coarse_spin.text(), "0.12");
+    driver.clear_events();
+    coarse_spin.update();
+    driver.pump(SETTLE);
+    assert_eq!(driver.events(), vec![]);
+    assert_eq!(coarse_spin.value(), 0.123456789);
 }
 
 fn radio_rows_follow_the_contract_pitch() {

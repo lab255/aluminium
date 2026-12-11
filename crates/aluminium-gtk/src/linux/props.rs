@@ -536,30 +536,54 @@ fn fraction(min: f64, max: f64, value: f64) -> f64 {
     ((value - min) / span).clamp(0.0, 1.0)
 }
 
-/// Most decimals a number input displays.
-const MAX_DIGITS: u32 = 6;
+/// Most decimals a number input displays: GtkSpinButton treats values
+/// closer than 1e-10 as equal, so finer steps could not be committed.
+pub(super) const MAX_DIGITS: u32 = 10;
 
 /// The decimals needed to show every multiple of `step` exactly (0.5 → 1,
-/// 0.25 → 2, 1 → 0), capped at [`MAX_DIGITS`].
+/// 0.25 → 2, 1 → 0, 1e-7 → 7), capped at [`MAX_DIGITS`].
 pub(super) fn step_digits(step: f64) -> u32 {
     let step = step.abs();
+    if step == 0.0 || !step.is_finite() {
+        return 0;
+    }
     (0..MAX_DIGITS)
         .find(|&digits| {
+            // A whole number of units at this many decimals, within an
+            // absolute tolerance (a relative one grows with the scale until
+            // it accepts any remainder, as for 1/3 at 9 digits).
             let scaled = step * 10f64.powi(digits as i32);
-            (scaled - scaled.round()).abs() < 1e-9 * scaled.max(1.0)
+            scaled.round() >= 1.0 && (scaled - scaled.round()).abs() < 1e-6
         })
         .unwrap_or(MAX_DIGITS)
 }
 
-/// A number-input value as a plain decimal without trailing zeros (`5`,
-/// `2.5`, `0.3` rather than `0.30000000000000004`).
-pub(super) fn format_number(value: f64) -> String {
-    let text = format!("{value:.prec$}", prec = MAX_DIGITS as usize);
-    let text = text.trim_end_matches('0').trim_end_matches('.');
+/// A number-input value as a plain decimal with at most `digits` decimals
+/// and no trailing zeros (`5`, `2.5`, `0.3` rather than
+/// `0.30000000000000004`).
+pub(super) fn format_number(value: f64, digits: u32) -> String {
+    let text = format!("{value:.prec$}", prec = digits as usize);
+    let text = if text.contains('.') {
+        text.trim_end_matches('0').trim_end_matches('.')
+    } else {
+        &text
+    };
     match text {
         "-0" | "" => "0".to_owned(),
         other => other.to_owned(),
     }
+}
+
+/// `value` rounded to `digits` decimals: what [`format_number`] shows, so a
+/// typed value commits as displayed. Values too large for the scaling to
+/// be exact are returned as they are.
+pub(super) fn round_to(value: f64, digits: u32) -> f64 {
+    let scale = 10f64.powi(digits as i32);
+    let scaled = value * scale;
+    if scaled.abs() >= 2f64.powi(52) {
+        return value;
+    }
+    scaled.round() / scale
 }
 
 /// Parse typed number-input text. Accepts a decimal point or, when there is
@@ -587,16 +611,29 @@ mod tests {
         assert_eq!(step_digits(0.1), 1);
         assert_eq!(step_digits(0.25), 2);
         assert_eq!(step_digits(0.001), 3);
+        assert_eq!(step_digits(0.0000001), 7);
         assert_eq!(step_digits(1.0 / 3.0), MAX_DIGITS);
     }
 
     #[test]
     fn numbers_display_without_trailing_zeros() {
-        assert_eq!(format_number(5.0), "5");
-        assert_eq!(format_number(2.5), "2.5");
-        assert_eq!(format_number(0.1 + 0.2), "0.3");
-        assert_eq!(format_number(-0.0), "0");
-        assert_eq!(format_number(-1.25), "-1.25");
+        assert_eq!(format_number(5.0, 0), "5");
+        assert_eq!(format_number(50.0, 0), "50");
+        assert_eq!(format_number(5.0, 2), "5");
+        assert_eq!(format_number(2.5, 1), "2.5");
+        assert_eq!(format_number(0.1 + 0.2, 1), "0.3");
+        assert_eq!(format_number(-0.0, 1), "0");
+        assert_eq!(format_number(-1.25, 2), "-1.25");
+        assert_eq!(format_number(0.1234567, 7), "0.1234567");
+        assert_eq!(format_number(0.123456789, 2), "0.12");
+    }
+
+    #[test]
+    fn typed_values_round_to_what_is_shown() {
+        assert_eq!(round_to(0.123456789, 7), 0.1234568);
+        assert_eq!(round_to(0.1234567, 7), 0.1234567);
+        assert_eq!(round_to(2.25, 1), 2.3);
+        assert_eq!(round_to(1e300, 7), 1e300);
     }
 
     #[test]

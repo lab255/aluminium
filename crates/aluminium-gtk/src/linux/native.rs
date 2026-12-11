@@ -459,12 +459,21 @@ fn build_spin(shared: &Rc<Shared>, id: WidgetId) -> gtk4::SpinButton {
     spin.set_update_policy(gtk4::SpinButtonUpdatePolicy::Always);
     spin.set_numeric(false);
     spin.connect_input(|spin| {
-        Some(Ok(
-            props::parse_number(&spin.text()).unwrap_or_else(|| spin.value())
-        ))
+        let (value, digits) = (spin.value(), spin.digits());
+        let text = spin.text();
+        // An unedited display commits the value it shows, exactly: the
+        // display may round a value the app set more precisely.
+        if text == props::format_number(value, digits) {
+            return Some(Ok(value));
+        }
+        // A typed value commits as it will be displayed. Unparseable text
+        // reverts.
+        Some(Ok(props::parse_number(&text)
+            .map(|typed| props::round_to(typed, digits))
+            .unwrap_or(value)))
     });
     spin.connect_output(|spin| {
-        let text = props::format_number(spin.value());
+        let text = props::format_number(spin.value(), spin.digits());
         if spin.text() != text {
             spin.set_text(&text);
         }

@@ -305,8 +305,9 @@ impl BackendTestDriver for GtkTestDriver {
             }
             (NativeAction::SetValue(value), NativeHandles::Scale(scale)) => scale.set_value(value),
             (NativeAction::SetValue(value), NativeHandles::Spin(spin)) => {
-                // Typed and committed, as Enter would.
-                spin.set_text(&props::format_number(value));
+                // Typed in full and committed, as Enter would; the input
+                // rounds it to what it displays.
+                spin.set_text(&props::format_number(value, props::MAX_DIGITS));
                 spin.update();
             }
             (NativeAction::Step(up), NativeHandles::Spin(spin)) => spin.spin(
