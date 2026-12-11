@@ -1,21 +1,21 @@
 # Mutation stream of crud-rs: init, then its scenario.
 > init
 CreateWindow { window: WindowId(1), title: "Contacts", width: 560.0, height: 420.0, min_width: 340.0, min_height: 380.0, titlebar_transparent: false, background: Default, movable_by_background: false, appearance: System }
-Create { id: WidgetId(1), kind: Label, parent: Window(WindowId(1)), props: [Text("Filter:")] }
-Create { id: WidgetId(2), kind: TextInput, parent: Window(WindowId(1)), props: [Placeholder("Surname prefix"), Text("")] }
-Create { id: WidgetId(3), kind: Scroll, parent: Window(WindowId(1)), props: [] }
-Create { id: WidgetId(4), kind: Button, parent: ScrollContent(WidgetId(3)), props: [Text("   Hans, Emil")] }
-Create { id: WidgetId(5), kind: Button, parent: ScrollContent(WidgetId(3)), props: [Text("   Mustermann, Max")] }
-Create { id: WidgetId(6), kind: Button, parent: ScrollContent(WidgetId(3)), props: [Text("   Tisch, Roman")] }
-Create { id: WidgetId(7), kind: Button, parent: ScrollContent(WidgetId(3)), props: [Text("   Mustermann, Erika")] }
-Create { id: WidgetId(8), kind: Button, parent: ScrollContent(WidgetId(3)), props: [Text("   Doe, John")] }
-Create { id: WidgetId(9), kind: Label, parent: Window(WindowId(1)), props: [Text("Name"), Bold(true)] }
-Create { id: WidgetId(10), kind: TextInput, parent: Window(WindowId(1)), props: [Placeholder("Name"), Text("")] }
-Create { id: WidgetId(11), kind: Label, parent: Window(WindowId(1)), props: [Text("Surname"), Bold(true)] }
-Create { id: WidgetId(12), kind: TextInput, parent: Window(WindowId(1)), props: [Placeholder("Surname"), Text("")] }
-Create { id: WidgetId(13), kind: Button, parent: Window(WindowId(1)), props: [Text("Create"), Enabled(false)] }
-Create { id: WidgetId(14), kind: Button, parent: Window(WindowId(1)), props: [Text("Update"), Enabled(false)] }
-Create { id: WidgetId(15), kind: Button, parent: Window(WindowId(1)), props: [Text("Delete"), Enabled(false)] }
+Create { id: WidgetId(1), kind: Label, parent: Window(WindowId(1)), props: [Text("Filter:")], before: None }
+Create { id: WidgetId(2), kind: TextInput, parent: Window(WindowId(1)), props: [Placeholder("Surname prefix"), Text("")], before: None }
+Create { id: WidgetId(3), kind: Scroll, parent: Window(WindowId(1)), props: [], before: None }
+Create { id: WidgetId(4), kind: Button, parent: ScrollContent(WidgetId(3)), props: [Text("   Hans, Emil")], before: None }
+Create { id: WidgetId(5), kind: Button, parent: ScrollContent(WidgetId(3)), props: [Text("   Mustermann, Max")], before: None }
+Create { id: WidgetId(6), kind: Button, parent: ScrollContent(WidgetId(3)), props: [Text("   Tisch, Roman")], before: None }
+Create { id: WidgetId(7), kind: Button, parent: ScrollContent(WidgetId(3)), props: [Text("   Mustermann, Erika")], before: None }
+Create { id: WidgetId(8), kind: Button, parent: ScrollContent(WidgetId(3)), props: [Text("   Doe, John")], before: None }
+Create { id: WidgetId(9), kind: Label, parent: Window(WindowId(1)), props: [Text("Name"), Bold(true)], before: None }
+Create { id: WidgetId(10), kind: TextInput, parent: Window(WindowId(1)), props: [Placeholder("Name"), Text("")], before: None }
+Create { id: WidgetId(11), kind: Label, parent: Window(WindowId(1)), props: [Text("Surname"), Bold(true)], before: None }
+Create { id: WidgetId(12), kind: TextInput, parent: Window(WindowId(1)), props: [Placeholder("Surname"), Text("")], before: None }
+Create { id: WidgetId(13), kind: Button, parent: Window(WindowId(1)), props: [Text("Create"), Enabled(false)], before: None }
+Create { id: WidgetId(14), kind: Button, parent: Window(WindowId(1)), props: [Text("Update"), Enabled(false)], before: None }
+Create { id: WidgetId(15), kind: Button, parent: Window(WindowId(1)), props: [Text("Delete"), Enabled(false)], before: None }
 SetFrame { id: WidgetId(1), frame: Rect { x: 16.0, y: 19.0, width: 57.0, height: 19.0 } }
 SetFrame { id: WidgetId(2), frame: Rect { x: 81.0, y: 16.0, width: 463.0, height: 24.0 } }
 SetFrame { id: WidgetId(3), frame: Rect { x: 16.0, y: 52.0, width: 528.0, height: 139.0 } }
@@ -55,9 +55,9 @@ SetFrame { id: WidgetId(15), frame: Rect { x: 172.0, y: 238.0, width: 70.0, heig
 > TextChanged { id: WidgetId(2), text: "" }
 SetProp { id: WidgetId(4), prop: Text("   Hans, Emil") }
 SetProp { id: WidgetId(5), prop: Text("   Mustermann, Max") }
-Create { id: WidgetId(16), kind: Button, parent: ScrollContent(WidgetId(3)), props: [Text("   Tisch, Roman")] }
-Create { id: WidgetId(17), kind: Button, parent: ScrollContent(WidgetId(3)), props: [Text("   Mustermann, Erika")] }
-Create { id: WidgetId(18), kind: Button, parent: ScrollContent(WidgetId(3)), props: [Text("   Doe, John")] }
+Create { id: WidgetId(16), kind: Button, parent: ScrollContent(WidgetId(3)), props: [Text("   Tisch, Roman")], before: None }
+Create { id: WidgetId(17), kind: Button, parent: ScrollContent(WidgetId(3)), props: [Text("   Mustermann, Erika")], before: None }
+Create { id: WidgetId(18), kind: Button, parent: ScrollContent(WidgetId(3)), props: [Text("   Doe, John")], before: None }
 SetFrame { id: WidgetId(3), frame: Rect { x: 16.0, y: 52.0, width: 528.0, height: 139.0 } }
 SetScrollContentSize { id: WidgetId(3), width: 528.0, height: 139.0 }
 SetFrame { id: WidgetId(16), frame: Rect { x: 0.0, y: 58.0, width: 528.0, height: 27.0 } }
@@ -78,7 +78,7 @@ SetProp { id: WidgetId(13), prop: Enabled(true) }
 # step 6: expect "Create" Enabled(true)
 # step 7: Click on "Create"
 > Clicked { id: WidgetId(13) }
-Create { id: WidgetId(19), kind: Button, parent: ScrollContent(WidgetId(3)), props: [Text("▸ Lovelace, Ada")] }
+Create { id: WidgetId(19), kind: Button, parent: ScrollContent(WidgetId(3)), props: [Text("▸ Lovelace, Ada")], before: None }
 SetProp { id: WidgetId(14), prop: Enabled(true) }
 SetProp { id: WidgetId(15), prop: Enabled(true) }
 SetFrame { id: WidgetId(3), frame: Rect { x: 16.0, y: 52.0, width: 528.0, height: 166.0 } }

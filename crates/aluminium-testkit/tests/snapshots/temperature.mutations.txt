@@ -1,15 +1,15 @@
 # Mutation stream of temperature-rs: init, then its scenario.
 > init
 CreateWindow { window: WindowId(1), title: "Temperature", width: 440.0, height: 180.0, min_width: 320.0, min_height: 140.0, titlebar_transparent: false, background: Default, movable_by_background: false, appearance: System }
-Create { id: WidgetId(1), kind: Label, parent: Window(WindowId(1)), props: [Text("Temperature converter"), FontSize(22.0), Bold(true)] }
-Create { id: WidgetId(2), kind: TextInput, parent: Window(WindowId(1)), props: [Text("")] }
-Create { id: WidgetId(3), kind: Label, parent: Window(WindowId(1)), props: [Text("Celsius =")] }
-Create { id: WidgetId(4), kind: TextInput, parent: Window(WindowId(1)), props: [Text("")] }
-Create { id: WidgetId(5), kind: Label, parent: Window(WindowId(1)), props: [Text("Fahrenheit")] }
-Create { id: WidgetId(6), kind: Button, parent: Window(WindowId(1)), props: [Text("0 °C")] }
-Create { id: WidgetId(7), kind: Button, parent: Window(WindowId(1)), props: [Text("100 °C")] }
-Create { id: WidgetId(8), kind: Button, parent: Window(WindowId(1)), props: [Text("98.6 °F")] }
-Create { id: WidgetId(9), kind: Button, parent: Window(WindowId(1)), props: [Text("-40°")] }
+Create { id: WidgetId(1), kind: Label, parent: Window(WindowId(1)), props: [Text("Temperature converter"), FontSize(22.0), Bold(true)], before: None }
+Create { id: WidgetId(2), kind: TextInput, parent: Window(WindowId(1)), props: [Text("")], before: None }
+Create { id: WidgetId(3), kind: Label, parent: Window(WindowId(1)), props: [Text("Celsius =")], before: None }
+Create { id: WidgetId(4), kind: TextInput, parent: Window(WindowId(1)), props: [Text("")], before: None }
+Create { id: WidgetId(5), kind: Label, parent: Window(WindowId(1)), props: [Text("Fahrenheit")], before: None }
+Create { id: WidgetId(6), kind: Button, parent: Window(WindowId(1)), props: [Text("0 °C")], before: None }
+Create { id: WidgetId(7), kind: Button, parent: Window(WindowId(1)), props: [Text("100 °C")], before: None }
+Create { id: WidgetId(8), kind: Button, parent: Window(WindowId(1)), props: [Text("98.6 °F")], before: None }
+Create { id: WidgetId(9), kind: Button, parent: Window(WindowId(1)), props: [Text("-40°")], before: None }
 SetFrame { id: WidgetId(1), frame: Rect { x: 16.0, y: 16.0, width: 408.0, height: 31.0 } }
 SetFrame { id: WidgetId(2), frame: Rect { x: 16.0, y: 59.0, width: 116.0, height: 24.0 } }
 SetFrame { id: WidgetId(3), frame: Rect { x: 140.0, y: 62.0, width: 72.0, height: 19.0 } }

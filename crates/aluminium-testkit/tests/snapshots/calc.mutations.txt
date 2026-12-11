@@ -1,27 +1,27 @@
 # Mutation stream of calc-rs: init, then its scenario.
 > init
 CreateWindow { window: WindowId(1), title: "Calculator", width: 280.0, height: 400.0, min_width: 240.0, min_height: 340.0, titlebar_transparent: false, background: Default, movable_by_background: false, appearance: System }
-Create { id: WidgetId(1), kind: Label, parent: Window(WindowId(1)), props: [FontSize(30.0), Align(End), Text("0")] }
-Create { id: WidgetId(2), kind: Button, parent: Window(WindowId(1)), props: [Text("C"), FontSize(18.0)] }
-Create { id: WidgetId(3), kind: Button, parent: Window(WindowId(1)), props: [Text("±"), FontSize(18.0)] }
-Create { id: WidgetId(4), kind: Button, parent: Window(WindowId(1)), props: [Text("%"), FontSize(18.0)] }
-Create { id: WidgetId(5), kind: Button, parent: Window(WindowId(1)), props: [Text("÷"), FontSize(18.0)] }
-Create { id: WidgetId(6), kind: Button, parent: Window(WindowId(1)), props: [Text("7"), FontSize(18.0)] }
-Create { id: WidgetId(7), kind: Button, parent: Window(WindowId(1)), props: [Text("8"), FontSize(18.0)] }
-Create { id: WidgetId(8), kind: Button, parent: Window(WindowId(1)), props: [Text("9"), FontSize(18.0)] }
-Create { id: WidgetId(9), kind: Button, parent: Window(WindowId(1)), props: [Text("×"), FontSize(18.0)] }
-Create { id: WidgetId(10), kind: Button, parent: Window(WindowId(1)), props: [Text("4"), FontSize(18.0)] }
-Create { id: WidgetId(11), kind: Button, parent: Window(WindowId(1)), props: [Text("5"), FontSize(18.0)] }
-Create { id: WidgetId(12), kind: Button, parent: Window(WindowId(1)), props: [Text("6"), FontSize(18.0)] }
-Create { id: WidgetId(13), kind: Button, parent: Window(WindowId(1)), props: [Text("−"), FontSize(18.0)] }
-Create { id: WidgetId(14), kind: Button, parent: Window(WindowId(1)), props: [Text("1"), FontSize(18.0)] }
-Create { id: WidgetId(15), kind: Button, parent: Window(WindowId(1)), props: [Text("2"), FontSize(18.0)] }
-Create { id: WidgetId(16), kind: Button, parent: Window(WindowId(1)), props: [Text("3"), FontSize(18.0)] }
-Create { id: WidgetId(17), kind: Button, parent: Window(WindowId(1)), props: [Text("+"), FontSize(18.0)] }
-Create { id: WidgetId(18), kind: Button, parent: Window(WindowId(1)), props: [Text("0"), FontSize(18.0)] }
-Create { id: WidgetId(19), kind: Button, parent: Window(WindowId(1)), props: [Text("."), FontSize(18.0)] }
-Create { id: WidgetId(20), kind: Button, parent: Window(WindowId(1)), props: [Text("⌫"), FontSize(18.0)] }
-Create { id: WidgetId(21), kind: Button, parent: Window(WindowId(1)), props: [Text("="), FontSize(18.0)] }
+Create { id: WidgetId(1), kind: Label, parent: Window(WindowId(1)), props: [FontSize(30.0), Align(End), Text("0")], before: None }
+Create { id: WidgetId(2), kind: Button, parent: Window(WindowId(1)), props: [Text("C"), FontSize(18.0)], before: None }
+Create { id: WidgetId(3), kind: Button, parent: Window(WindowId(1)), props: [Text("±"), FontSize(18.0)], before: None }
+Create { id: WidgetId(4), kind: Button, parent: Window(WindowId(1)), props: [Text("%"), FontSize(18.0)], before: None }
+Create { id: WidgetId(5), kind: Button, parent: Window(WindowId(1)), props: [Text("÷"), FontSize(18.0)], before: None }
+Create { id: WidgetId(6), kind: Button, parent: Window(WindowId(1)), props: [Text("7"), FontSize(18.0)], before: None }
+Create { id: WidgetId(7), kind: Button, parent: Window(WindowId(1)), props: [Text("8"), FontSize(18.0)], before: None }
+Create { id: WidgetId(8), kind: Button, parent: Window(WindowId(1)), props: [Text("9"), FontSize(18.0)], before: None }
+Create { id: WidgetId(9), kind: Button, parent: Window(WindowId(1)), props: [Text("×"), FontSize(18.0)], before: None }
+Create { id: WidgetId(10), kind: Button, parent: Window(WindowId(1)), props: [Text("4"), FontSize(18.0)], before: None }
+Create { id: WidgetId(11), kind: Button, parent: Window(WindowId(1)), props: [Text("5"), FontSize(18.0)], before: None }
+Create { id: WidgetId(12), kind: Button, parent: Window(WindowId(1)), props: [Text("6"), FontSize(18.0)], before: None }
+Create { id: WidgetId(13), kind: Button, parent: Window(WindowId(1)), props: [Text("−"), FontSize(18.0)], before: None }
+Create { id: WidgetId(14), kind: Button, parent: Window(WindowId(1)), props: [Text("1"), FontSize(18.0)], before: None }
+Create { id: WidgetId(15), kind: Button, parent: Window(WindowId(1)), props: [Text("2"), FontSize(18.0)], before: None }
+Create { id: WidgetId(16), kind: Button, parent: Window(WindowId(1)), props: [Text("3"), FontSize(18.0)], before: None }
+Create { id: WidgetId(17), kind: Button, parent: Window(WindowId(1)), props: [Text("+"), FontSize(18.0)], before: None }
+Create { id: WidgetId(18), kind: Button, parent: Window(WindowId(1)), props: [Text("0"), FontSize(18.0)], before: None }
+Create { id: WidgetId(19), kind: Button, parent: Window(WindowId(1)), props: [Text("."), FontSize(18.0)], before: None }
+Create { id: WidgetId(20), kind: Button, parent: Window(WindowId(1)), props: [Text("⌫"), FontSize(18.0)], before: None }
+Create { id: WidgetId(21), kind: Button, parent: Window(WindowId(1)), props: [Text("="), FontSize(18.0)], before: None }
 SetFrame { id: WidgetId(1), frame: Rect { x: 12.0, y: 12.0, width: 256.0, height: 42.0 } }
 SetFrame { id: WidgetId(2), frame: Rect { x: 12.0, y: 62.0, width: 58.0, height: 34.0 } }
 SetFrame { id: WidgetId(3), frame: Rect { x: 78.0, y: 62.0, width: 58.0, height: 34.0 } }

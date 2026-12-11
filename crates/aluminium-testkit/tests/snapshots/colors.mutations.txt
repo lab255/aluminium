@@ -1,26 +1,26 @@
 # Mutation stream of colors-rs: init, then its scenario.
 > init
 CreateWindow { window: WindowId(1), title: "Color Mixer", width: 460.0, height: 400.0, min_width: 360.0, min_height: 320.0, titlebar_transparent: false, background: Default, movable_by_background: false, appearance: System }
-Create { id: WidgetId(1), kind: Label, parent: Window(WindowId(1)), props: [Text("R"), Bold(true)] }
-Create { id: WidgetId(2), kind: Slider, parent: Window(WindowId(1)), props: [Range { min: 0.0, max: 255.0 }, Value(58.0)] }
-Create { id: WidgetId(3), kind: Label, parent: Window(WindowId(1)), props: [Align(End), Text("58")] }
-Create { id: WidgetId(4), kind: Label, parent: Window(WindowId(1)), props: [Text("G"), Bold(true)] }
-Create { id: WidgetId(5), kind: Slider, parent: Window(WindowId(1)), props: [Range { min: 0.0, max: 255.0 }, Value(123.0)] }
-Create { id: WidgetId(6), kind: Label, parent: Window(WindowId(1)), props: [Align(End), Text("123")] }
-Create { id: WidgetId(7), kind: Label, parent: Window(WindowId(1)), props: [Text("B"), Bold(true)] }
-Create { id: WidgetId(8), kind: Slider, parent: Window(WindowId(1)), props: [Range { min: 0.0, max: 255.0 }, Value(213.0)] }
-Create { id: WidgetId(9), kind: Label, parent: Window(WindowId(1)), props: [Align(End), Text("213")] }
-Create { id: WidgetId(10), kind: Label, parent: Window(WindowId(1)), props: [Text("██████████████████\n██████████████████\n██████████████████\n██████████████████"), TextColor(Some(Rgba(Rgba { r: 58, g: 123, b: 213, a: 255 }))), Align(Center)] }
-Create { id: WidgetId(11), kind: Label, parent: Window(WindowId(1)), props: [FontSize(22.0), Bold(true), Text("#3A7BD5")] }
-Create { id: WidgetId(12), kind: Label, parent: Window(WindowId(1)), props: [TextColor(Some(Rgba(Rgba { r: 130, g: 130, b: 130, a: 255 }))), Text("rgb(58, 123, 213)")] }
-Create { id: WidgetId(13), kind: Button, parent: Window(WindowId(1)), props: [Text("Coral")] }
-Create { id: WidgetId(14), kind: Button, parent: Window(WindowId(1)), props: [Text("Mint")] }
-Create { id: WidgetId(15), kind: Button, parent: Window(WindowId(1)), props: [Text("Sky")] }
-Create { id: WidgetId(16), kind: Button, parent: Window(WindowId(1)), props: [Text("Sun")] }
-Create { id: WidgetId(17), kind: Button, parent: Window(WindowId(1)), props: [Text("Plum")] }
-Create { id: WidgetId(18), kind: Button, parent: Window(WindowId(1)), props: [Text("Slate")] }
-Create { id: WidgetId(19), kind: Checkbox, parent: Window(WindowId(1)), props: [Text("Web safe"), Checked(false)] }
-Create { id: WidgetId(20), kind: Label, parent: Window(WindowId(1)), props: [Text("snaps the mix to multiples of 51"), TextColor(Some(Rgba(Rgba { r: 130, g: 130, b: 130, a: 255 })))] }
+Create { id: WidgetId(1), kind: Label, parent: Window(WindowId(1)), props: [Text("R"), Bold(true)], before: None }
+Create { id: WidgetId(2), kind: Slider, parent: Window(WindowId(1)), props: [Range { min: 0.0, max: 255.0 }, Value(58.0)], before: None }
+Create { id: WidgetId(3), kind: Label, parent: Window(WindowId(1)), props: [Align(End), Text("58")], before: None }
+Create { id: WidgetId(4), kind: Label, parent: Window(WindowId(1)), props: [Text("G"), Bold(true)], before: None }
+Create { id: WidgetId(5), kind: Slider, parent: Window(WindowId(1)), props: [Range { min: 0.0, max: 255.0 }, Value(123.0)], before: None }
+Create { id: WidgetId(6), kind: Label, parent: Window(WindowId(1)), props: [Align(End), Text("123")], before: None }
+Create { id: WidgetId(7), kind: Label, parent: Window(WindowId(1)), props: [Text("B"), Bold(true)], before: None }
+Create { id: WidgetId(8), kind: Slider, parent: Window(WindowId(1)), props: [Range { min: 0.0, max: 255.0 }, Value(213.0)], before: None }
+Create { id: WidgetId(9), kind: Label, parent: Window(WindowId(1)), props: [Align(End), Text("213")], before: None }
+Create { id: WidgetId(10), kind: Label, parent: Window(WindowId(1)), props: [Text("██████████████████\n██████████████████\n██████████████████\n██████████████████"), TextColor(Some(Rgba(Rgba { r: 58, g: 123, b: 213, a: 255 }))), Align(Center)], before: None }
+Create { id: WidgetId(11), kind: Label, parent: Window(WindowId(1)), props: [FontSize(22.0), Bold(true), Text("#3A7BD5")], before: None }
+Create { id: WidgetId(12), kind: Label, parent: Window(WindowId(1)), props: [TextColor(Some(Rgba(Rgba { r: 130, g: 130, b: 130, a: 255 }))), Text("rgb(58, 123, 213)")], before: None }
+Create { id: WidgetId(13), kind: Button, parent: Window(WindowId(1)), props: [Text("Coral")], before: None }
+Create { id: WidgetId(14), kind: Button, parent: Window(WindowId(1)), props: [Text("Mint")], before: None }
+Create { id: WidgetId(15), kind: Button, parent: Window(WindowId(1)), props: [Text("Sky")], before: None }
+Create { id: WidgetId(16), kind: Button, parent: Window(WindowId(1)), props: [Text("Sun")], before: None }
+Create { id: WidgetId(17), kind: Button, parent: Window(WindowId(1)), props: [Text("Plum")], before: None }
+Create { id: WidgetId(18), kind: Button, parent: Window(WindowId(1)), props: [Text("Slate")], before: None }
+Create { id: WidgetId(19), kind: Checkbox, parent: Window(WindowId(1)), props: [Text("Web safe"), Checked(false)], before: None }
+Create { id: WidgetId(20), kind: Label, parent: Window(WindowId(1)), props: [Text("snaps the mix to multiples of 51"), TextColor(Some(Rgba(Rgba { r: 130, g: 130, b: 130, a: 255 })))], before: None }
 SetFrame { id: WidgetId(1), frame: Rect { x: 16.0, y: 19.0, width: 16.0, height: 19.0 } }
 SetFrame { id: WidgetId(2), frame: Rect { x: 42.0, y: 16.0, width: 358.0, height: 24.0 } }
 SetFrame { id: WidgetId(3), frame: Rect { x: 410.0, y: 19.0, width: 34.0, height: 19.0 } }

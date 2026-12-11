@@ -1,13 +1,13 @@
 # Mutation stream of todo-rs: init, then its scenario.
 > init
 CreateWindow { window: WindowId(1), title: "Todos", width: 380.0, height: 520.0, min_width: 300.0, min_height: 360.0, titlebar_transparent: false, background: Default, movable_by_background: false, appearance: System }
-Create { id: WidgetId(1), kind: Label, parent: Window(WindowId(1)), props: [Text("Todos"), FontSize(24.0), Bold(true)] }
-Create { id: WidgetId(2), kind: TextInput, parent: Window(WindowId(1)), props: [Placeholder("What needs doing?"), Text("")] }
-Create { id: WidgetId(3), kind: Button, parent: Window(WindowId(1)), props: [Text("Add"), Enabled(false)] }
-Create { id: WidgetId(4), kind: Label, parent: Window(WindowId(1)), props: [Text("Nothing to do yet — type above and press Enter."), TextColor(Some(Rgba(Rgba { r: 130, g: 130, b: 130, a: 255 }))), Wrap(true)] }
-Create { id: WidgetId(5), kind: Scroll, parent: Window(WindowId(1)), props: [] }
-Create { id: WidgetId(6), kind: Label, parent: Window(WindowId(1)), props: [Text("0 left · 0 done")] }
-Create { id: WidgetId(7), kind: Button, parent: Window(WindowId(1)), props: [Text("Clear completed"), Enabled(false)] }
+Create { id: WidgetId(1), kind: Label, parent: Window(WindowId(1)), props: [Text("Todos"), FontSize(24.0), Bold(true)], before: None }
+Create { id: WidgetId(2), kind: TextInput, parent: Window(WindowId(1)), props: [Placeholder("What needs doing?"), Text("")], before: None }
+Create { id: WidgetId(3), kind: Button, parent: Window(WindowId(1)), props: [Text("Add"), Enabled(false)], before: None }
+Create { id: WidgetId(4), kind: Label, parent: Window(WindowId(1)), props: [Text("Nothing to do yet — type above and press Enter."), TextColor(Some(Rgba(Rgba { r: 130, g: 130, b: 130, a: 255 }))), Wrap(true)], before: None }
+Create { id: WidgetId(5), kind: Scroll, parent: Window(WindowId(1)), props: [], before: None }
+Create { id: WidgetId(6), kind: Label, parent: Window(WindowId(1)), props: [Text("0 left · 0 done")], before: None }
+Create { id: WidgetId(7), kind: Button, parent: Window(WindowId(1)), props: [Text("Clear completed"), Enabled(false)], before: None }
 SetFrame { id: WidgetId(1), frame: Rect { x: 16.0, y: 16.0, width: 348.0, height: 34.0 } }
 SetFrame { id: WidgetId(2), frame: Rect { x: 16.0, y: 64.0, width: 293.0, height: 24.0 } }
 SetFrame { id: WidgetId(3), frame: Rect { x: 317.0, y: 62.0, width: 47.0, height: 27.0 } }
@@ -25,8 +25,8 @@ SetProp { id: WidgetId(3), prop: Enabled(true) }
 SetProp { id: WidgetId(2), prop: Text("") }
 SetProp { id: WidgetId(3), prop: Enabled(false) }
 Destroy { id: WidgetId(4) }
-Create { id: WidgetId(8), kind: Checkbox, parent: ScrollContent(WidgetId(5)), props: [Text("Buy milk"), Checked(false)] }
-Create { id: WidgetId(9), kind: Button, parent: ScrollContent(WidgetId(5)), props: [Text("✕")] }
+Create { id: WidgetId(8), kind: Checkbox, parent: ScrollContent(WidgetId(5)), props: [Text("Buy milk"), Checked(false)], before: None }
+Create { id: WidgetId(9), kind: Button, parent: ScrollContent(WidgetId(5)), props: [Text("✕")], before: None }
 SetProp { id: WidgetId(6), prop: Text("1 left · 0 done") }
 SetFrame { id: WidgetId(5), frame: Rect { x: 16.0, y: 113.0, width: 348.0, height: 31.0 } }
 SetScrollContentSize { id: WidgetId(5), width: 348.0, height: 31.0 }
@@ -41,8 +41,8 @@ SetProp { id: WidgetId(3), prop: Enabled(true) }
 > Clicked { id: WidgetId(3) }
 SetProp { id: WidgetId(2), prop: Text("") }
 SetProp { id: WidgetId(3), prop: Enabled(false) }
-Create { id: WidgetId(10), kind: Checkbox, parent: ScrollContent(WidgetId(5)), props: [Text("Walk"), Checked(false)] }
-Create { id: WidgetId(11), kind: Button, parent: ScrollContent(WidgetId(5)), props: [Text("✕")] }
+Create { id: WidgetId(10), kind: Checkbox, parent: ScrollContent(WidgetId(5)), props: [Text("Walk"), Checked(false)], before: None }
+Create { id: WidgetId(11), kind: Button, parent: ScrollContent(WidgetId(5)), props: [Text("✕")], before: None }
 SetProp { id: WidgetId(6), prop: Text("2 left · 0 done") }
 SetFrame { id: WidgetId(5), frame: Rect { x: 16.0, y: 113.0, width: 348.0, height: 62.0 } }
 SetScrollContentSize { id: WidgetId(5), width: 348.0, height: 62.0 }

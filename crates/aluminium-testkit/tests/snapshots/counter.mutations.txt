@@ -1,10 +1,10 @@
 # Mutation stream of counter-rs: init, then its scenario.
 > init
 CreateWindow { window: WindowId(1), title: "Counter", width: 320.0, height: 220.0, min_width: 200.0, min_height: 150.0, titlebar_transparent: false, background: Default, movable_by_background: false, appearance: System }
-Create { id: WidgetId(1), kind: Label, parent: Window(WindowId(1)), props: [FontSize(28.0), Bold(true), Text("Count: 0")] }
-Create { id: WidgetId(2), kind: Button, parent: Window(WindowId(1)), props: [Text("−1")] }
-Create { id: WidgetId(3), kind: Button, parent: Window(WindowId(1)), props: [Text("+1")] }
-Create { id: WidgetId(4), kind: Button, parent: Window(WindowId(1)), props: [Text("Reset"), Enabled(false)] }
+Create { id: WidgetId(1), kind: Label, parent: Window(WindowId(1)), props: [FontSize(28.0), Bold(true), Text("Count: 0")], before: None }
+Create { id: WidgetId(2), kind: Button, parent: Window(WindowId(1)), props: [Text("−1")], before: None }
+Create { id: WidgetId(3), kind: Button, parent: Window(WindowId(1)), props: [Text("+1")], before: None }
+Create { id: WidgetId(4), kind: Button, parent: Window(WindowId(1)), props: [Text("Reset"), Enabled(false)], before: None }
 SetFrame { id: WidgetId(1), frame: Rect { x: 89.0, y: 20.0, width: 143.0, height: 40.0 } }
 SetFrame { id: WidgetId(2), frame: Rect { x: 116.0, y: 72.0, width: 40.0, height: 27.0 } }
 SetFrame { id: WidgetId(3), frame: Rect { x: 164.0, y: 72.0, width: 40.0, height: 27.0 } }
