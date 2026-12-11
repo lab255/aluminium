@@ -72,41 +72,36 @@ jobs:
       - name: clippy
         run: cargo clippy --workspace --all-targets --locked -- -D warnings
 
-      # aluminium-mobile is documented against its real target below.
-      # aluminium-macos is checked separately (next step): it has one known
-      # broken intra-doc link (`MacosBackend::run`, WS-4's file).
+      # aluminium-mobile is documented against its real target below. Two
+      # native backends have one known rustdoc warning each, in files their
+      # workstreams own, so each is checked on its own OS by the next steps:
+      # aluminium-macos (WS-4) and, on Windows, aluminium-windows (WS-5).
+      # Elsewhere aluminium-windows is a stub and is documented here.
       - name: rustdoc (warnings denied)
         if: ${{ !cancelled() }}
         env:
           RUSTDOCFLAGS: -D warnings
-        run: cargo doc --workspace --no-deps --locked --exclude aluminium-mobile --exclude aluminium-macos
+        run: >-
+          cargo doc --workspace --no-deps --locked
+          --exclude aluminium-mobile --exclude aluminium-macos
+          ${{ runner.os == 'Windows' && '--exclude aluminium-windows' || '' }}
 
-      # Blocking, with exactly one exception: the known unresolved link to
-      # `MacosBackend::run`. Any other rustdoc warning in the crate fails.
-      # When WS-4 fixes the link, fold the crate back into the step above.
+      # Blocking, with exactly one exception each: any other rustdoc warning
+      # in the crate fails. When the owner fixes the warning, the script
+      # prints a notice; then fold the crate back into the step above.
       - name: rustdoc aluminium-macos (warnings denied except one known link)
         if: ${{ !cancelled() && runner.os == 'macOS' }}
         shell: bash
-        # Plain text, so the warning lines can be matched exactly.
-        env:
-          CARGO_TERM_COLOR: never
-        run: |
-          known='warning: unresolved link to `MacosBackend::run`'
-          out=$(cargo doc -p aluminium-macos --no-deps --locked 2>&1)
-          code=$?
-          echo "$out"
-          (( code == 0 )) || exit "$code"
-          unexpected=$(grep -E '^(warning|error)' <<<"$out" \
-            | grep -vxF "$known" \
-            | grep -vE '^warning: `aluminium-macos` \(lib doc\) generated [0-9]+ warnings?( \(.*\))?$' || true)
-          if [[ -n "$unexpected" ]]; then
-            echo "::error::rustdoc warnings in aluminium-macos beyond the known MacosBackend::run link:"
-            echo "$unexpected"
-            exit 1
-          fi
-          if ! grep -qxF "$known" <<<"$out"; then
-            echo "::notice::the MacosBackend::run link is fixed: drop this exception (docs/TESTING.md)"
-          fi
+        run: >-
+          .github/scripts/rustdoc-known.sh aluminium-macos
+          'warning: unresolved link to `MacosBackend::run`'
+
+      - name: rustdoc aluminium-windows (warnings denied except one known link)
+        if: ${{ !cancelled() && runner.os == 'Windows' }}
+        shell: bash
+        run: >-
+          .github/scripts/rustdoc-known.sh aluminium-windows
+          'warning: public documentation for `Win32TestDriver` links to private item `self`'
 
       - name: Build
         if: ${{ !cancelled() }}
