@@ -73,20 +73,14 @@ impl Text {
     }
     /// Font size computed reactively. The last font-size setter wins.
     pub fn dynamic_font_size(mut self, f: impl Fn() -> f32 + 'static) -> Self {
-        theme::push_dyn_prop(
-            &mut self.el,
-            Prop::FontSize(0.0),
-            Rc::new(move || Prop::FontSize(f())),
-        );
+        theme::push_dyn_prop(&mut self.el, Prop::FontSize(0.0), move || {
+            Prop::FontSize(f())
+        });
         self
     }
     /// Weight computed reactively. The last weight setter wins.
     pub fn dynamic_bold(mut self, f: impl Fn() -> bool + 'static) -> Self {
-        theme::push_dyn_prop(
-            &mut self.el,
-            Prop::Bold(false),
-            Rc::new(move || Prop::Bold(f())),
-        );
+        theme::push_dyn_prop(&mut self.el, Prop::Bold(false), move || Prop::Bold(f()));
         self
     }
     /// Font family. Overrides an earlier `text_style` family; a later one

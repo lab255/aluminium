@@ -40,12 +40,13 @@ pub use typography::{FontWeight, TextRole, TypeScale, TypeStyle};
 use crate::app::App;
 use crate::metrics::{DefaultMetrics, PlatformMetrics as _};
 use crate::protocol::{Appearance, ColorValue, Prop, Rgba, TextStyle};
-use crate::reactive::{provide_context, provides_context_here, untrack, use_context, Memo, Signal};
+use crate::reactive::{provide_context, provides_context_here, use_context, Memo, Signal};
 use crate::view::{Element, KeyedDriver, View, ViewNode};
 use std::borrow::Cow;
 use std::cell::{Cell, OnceCell, RefCell};
+use std::collections::HashMap;
 use std::mem::{discriminant, Discriminant};
-use std::rc::Rc;
+use std::rc::{Rc, Weak};
 
 /// A complete set of design tokens. Build one from a preset
 /// ([`Theme::system`], [`Theme::aluminium`]) and adjust its public fields
@@ -311,53 +312,88 @@ impl LazyTheme {
     }
 }
 
-/// Make `el` forget every earlier setter of `kind`'s prop in favour of
-/// `with`, so the last call wins (see the module docs).
-///
-/// Earlier static values need no change: static props reach the backend
-/// first (in call order, so a backend can still skip an unsupported value
-/// and keep the one before it). Earlier reactive ones cannot be inspected
-/// without running them, so each is wrapped: on its first run it
-/// learns which prop it sets and, if that is `kind`, yields `with`'s value
-/// (read untracked) from then on, so its own dependencies can no longer
-/// bring the old value back.
-fn supersede(el: &mut Element, kind: Discriminant<Prop>, with: Rc<dyn Fn() -> Prop>) {
-    for old in &mut el.dyn_props {
-        let inner = old.clone();
-        let with = with.clone();
-        let masked = Cell::new(None::<bool>);
-        *old = Rc::new(move || match masked.get() {
-            Some(false) => inner(),
-            Some(true) => untrack(|| with()),
-            None => {
-                let prop = inner();
-                let hit = discriminant(&prop) == kind;
-                masked.set(Some(hit));
-                if hit {
-                    untrack(|| with())
-                } else {
-                    prop
-                }
-            }
-        });
-    }
+thread_local! {
+    /// Which prop each reactive setter closure made by [`push_dyn_prop`]
+    /// produces, keyed by the closure's address, from when it is pushed
+    /// until its first run (at mount, when building is over). A later
+    /// setter uses it to remove the closures it overrides without running
+    /// them.
+    static SETTER_KINDS: RefCell<SetterKinds> = RefCell::new(SetterKinds::default());
+}
+
+/// A reactive setter closure, as stored in an element's dynamic props.
+type Setter = Rc<dyn Fn() -> Prop>;
+type WeakSetter = Weak<dyn Fn() -> Prop>;
+
+#[derive(Default)]
+struct SetterKinds {
+    by_address: HashMap<usize, (WeakSetter, Discriminant<Prop>)>,
+    /// Size at which to drop entries of closures dropped unmounted.
+    prune_at: usize,
+}
+
+fn address(prop: &Setter) -> usize {
+    Rc::as_ptr(prop) as *const () as usize
+}
+
+/// The prop `setter` produces, if it is a not-yet-run [`push_dyn_prop`]
+/// closure. (A live closure's address cannot belong to another live one;
+/// an entry left by a dead closure at the same address has no strong
+/// count.)
+fn setter_kind(setter: &Setter) -> Option<Discriminant<Prop>> {
+    SETTER_KINDS.with(|k| {
+        k.borrow()
+            .by_address
+            .get(&address(setter))
+            .filter(|(weak, _)| weak.strong_count() > 0)
+            .map(|(_, kind)| *kind)
+    })
+}
+
+/// Remove every earlier setter of `kind`'s prop from `el`, so the setter
+/// about to be pushed is the last call and wins (see the module docs).
+/// Earlier static values stay: static props reach the backend first, in
+/// call order, so a backend can still skip an unsupported value and keep
+/// the one before it. Earlier reactive setters are removed unrun. (Only
+/// this module's helpers produce the props that setters override.)
+fn remove_overridden(el: &mut Element, kind: Discriminant<Prop>) {
+    el.dyn_props.retain(|p| setter_kind(p) != Some(kind));
 }
 
 /// Push a static prop that overrides every earlier setter of the same prop,
 /// static or reactive.
 pub(crate) fn push_static_prop(el: &mut Element, prop: Prop) {
-    if !el.dyn_props.is_empty() {
-        let value = prop.clone();
-        supersede(el, discriminant(&prop), Rc::new(move || value.clone()));
-    }
+    remove_overridden(el, discriminant(&prop));
     el.props.push(prop);
 }
 
 /// Push a reactive prop that overrides every earlier setter of the same
-/// prop. `kind` is a sample of the prop it produces.
-pub(crate) fn push_dyn_prop(el: &mut Element, kind: Prop, f: Rc<dyn Fn() -> Prop>) {
-    supersede(el, discriminant(&kind), f.clone());
-    el.dyn_props.push(f);
+/// prop. `kind` is a sample of the prop `f` produces.
+pub(crate) fn push_dyn_prop(el: &mut Element, kind: Prop, f: impl Fn() -> Prop + 'static) {
+    let kind = discriminant(&kind);
+    remove_overridden(el, kind);
+    let key = Rc::new(Cell::new(0usize));
+    let setter: Setter = Rc::new({
+        let key = key.clone();
+        move || {
+            let key = key.replace(0);
+            if key != 0 {
+                SETTER_KINDS.with(|k| k.borrow_mut().by_address.remove(&key));
+            }
+            f()
+        }
+    });
+    key.set(address(&setter));
+    SETTER_KINDS.with(|k| {
+        let mut k = k.borrow_mut();
+        if k.by_address.len() >= k.prune_at {
+            k.by_address.retain(|_, (weak, _)| weak.strong_count() > 0);
+            k.prune_at = (k.by_address.len() * 2).max(64);
+        }
+        k.by_address
+            .insert(address(&setter), (Rc::downgrade(&setter), kind));
+    });
+    el.dyn_props.push(setter);
 }
 
 /// Push a colour prop onto `el`: static when the colour needs no theme
@@ -368,11 +404,7 @@ pub(crate) fn push_color_prop(el: &mut Element, color: Color, make: fn(ColorValu
         Some(value) => push_static_prop(el, make(value)),
         None => {
             let theme = LazyTheme::default();
-            push_dyn_prop(
-                el,
-                make(SAMPLE),
-                Rc::new(move || make(theme.get().resolve(color))),
-            );
+            push_dyn_prop(el, make(SAMPLE), move || make(theme.get().resolve(color)));
         }
     }
 }
@@ -385,7 +417,7 @@ pub(crate) fn push_dynamic_color_prop<C: Into<Color>>(
     make: fn(ColorValue) -> Prop,
 ) {
     let theme = LazyTheme::default();
-    let prop = Rc::new(move || {
+    let prop = move || {
         // Look the theme up on the first run whatever `f` returns: that run
         // happens at mount, where the window and scope are known. A later
         // first lookup (when `f` first returns a token) would run during an
@@ -396,7 +428,7 @@ pub(crate) fn push_dynamic_color_prop<C: Into<Color>>(
             Some(value) => value,
             None => theme.resolve(color),
         })
-    });
+    };
     push_dyn_prop(el, make(SAMPLE), prop);
 }
 

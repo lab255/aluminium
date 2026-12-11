@@ -699,6 +699,83 @@ fn builder_setters_follow_one_order_the_last_call_wins() {
     );
 }
 
+#[test]
+fn overridden_setters_never_run_or_subscribe() {
+    use std::cell::Cell;
+    let loser = signal(1.0_f32);
+    let winner = signal(20.0_f32);
+    let loser_runs = Rc::new(Cell::new(0));
+    let winner_runs = Rc::new(Cell::new(0));
+    let (lr, wr) = (loser_runs.clone(), winner_runs.clone());
+    let (core, init) = core(App::new().window(Window::new("t", move || {
+        let (lr, lr2, lr3, wr) = (lr.clone(), lr.clone(), lr.clone(), wr.clone());
+        Column::new()
+            .child(
+                Text::new("size")
+                    .dynamic_font_size(move || {
+                        lr.set(lr.get() + 1);
+                        loser.get()
+                    })
+                    .text_style(TextRole::Title1)
+                    .dynamic_font_size(move || {
+                        wr.set(wr.get() + 1);
+                        winner.get()
+                    }),
+            )
+            .child(
+                Text::new("color")
+                    .dynamic_color(move || {
+                        lr2.set(lr2.get() + 1);
+                        if loser.get() > 1.0 {
+                            RED
+                        } else {
+                            BLUE
+                        }
+                    })
+                    .color(RED),
+            )
+            .child(
+                Surface::new()
+                    .background_dynamic(move || {
+                        lr3.set(lr3.get() + 1);
+                        if loser.get() > 1.0 {
+                            RED
+                        } else {
+                            BLUE
+                        }
+                    })
+                    .background(ColorToken::Accent),
+            )
+            .child(Button::new("loser").on_click(move || loser.set(2.0)))
+            .child(Button::new("winner").on_click(move || winner.set(30.0)))
+            .into()
+    })));
+    let size = created(&init, "size");
+    assert_eq!(
+        effective(&create_props(&init, size), &Prop::FontSize(0.0)),
+        Prop::FontSize(20.0)
+    );
+    assert_eq!(
+        (loser_runs.get(), winner_runs.get()),
+        (0, 1),
+        "each winner runs once at mount"
+    );
+    let batch = core.handle_event(Event::Clicked {
+        id: created(&init, "loser"),
+    });
+    assert_eq!(
+        batch,
+        Vec::new(),
+        "nothing subscribed to the loser's signal"
+    );
+    assert_eq!((loser_runs.get(), winner_runs.get()), (0, 1));
+    let batch = core.handle_event(Event::Clicked {
+        id: created(&init, "winner"),
+    });
+    assert_eq!(set_props(&batch, size), [Prop::FontSize(30.0)]);
+    assert_eq!((loser_runs.get(), winner_runs.get()), (0, 2));
+}
+
 // ---------------------------------------------------------------------------
 // Text roles and the platform body font.
 

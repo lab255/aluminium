@@ -174,22 +174,16 @@ impl Text {
         let el = self.el_mut();
         let theme = Rc::new(LazyTheme::default());
         let size = theme.clone();
-        push_dyn_prop(
-            el,
-            Prop::FontSize(0.0),
-            Rc::new(move || Prop::FontSize(size.get().type_style(role).size)),
-        );
+        push_dyn_prop(el, Prop::FontSize(0.0), move || {
+            Prop::FontSize(size.get().type_style(role).size)
+        });
         let weight = theme.clone();
-        push_dyn_prop(
-            el,
-            Prop::Bold(false),
-            Rc::new(move || Prop::Bold(weight.get().type_style(role).weight.is_bold())),
-        );
-        push_dyn_prop(
-            el,
-            Prop::FontFamily(FontFamily::System),
-            Rc::new(move || Prop::FontFamily(theme.get().type_style(role).family)),
-        );
+        push_dyn_prop(el, Prop::Bold(false), move || {
+            Prop::Bold(weight.get().type_style(role).weight.is_bold())
+        });
+        push_dyn_prop(el, Prop::FontFamily(FontFamily::System), move || {
+            Prop::FontFamily(theme.get().type_style(role).family)
+        });
         self
     }
 }
