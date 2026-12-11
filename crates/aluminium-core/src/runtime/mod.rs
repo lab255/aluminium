@@ -292,6 +292,15 @@ impl UiCore {
     }
 }
 
+/// The platform metrics of the core that is building a window or handling
+/// an event on this thread, if any. `None` while that core is mutably
+/// borrowed, which callers treat like "no core".
+pub(crate) fn current_metrics() -> Option<Rc<dyn PlatformMetrics>> {
+    let core = CURRENT_CORE.with(|slot| slot.borrow().clone())?.upgrade()?;
+    let metrics = core.try_borrow().ok()?.metrics.clone();
+    Some(metrics)
+}
+
 /// Environment variable that turns on the smoke hook: after `init`, the core
 /// arms a timer for this many milliseconds whose tick closes every window,
 /// so a native run exits cleanly through `Quit`. Used by CI smoke jobs.

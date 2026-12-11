@@ -1,8 +1,9 @@
 //! Text labels.
 
 use super::{Element, ElementBuilder, ElementKind, View, ViewNode};
-use crate::protocol::{FontFamily, Prop, Rgba, TextAlign};
+use crate::protocol::{FontFamily, Prop, TextAlign};
 use crate::style::{Align, Dim, Edges, Style};
+use crate::theme::{self, Color};
 use std::rc::Rc;
 
 // ---------------------------------------------------------------------------
@@ -47,15 +48,22 @@ impl Text {
         self.el.min_lines = lines;
         self
     }
-    pub fn color(mut self, color: Rgba) -> Self {
-        self.el.style.text_color = Some(color);
-        self.el.props.push(Prop::TextColor(Some(color.into())));
+    /// Text colour: an `Rgba`, a `SystemColor`, a theme `ColorToken` or an
+    /// adaptive pair. Tokens and adaptive colours follow the theme and the
+    /// window's appearance.
+    pub fn color(mut self, color: impl Into<Color>) -> Self {
+        let color = color.into();
+        if let Color::Rgba(rgba) = color {
+            self.el.style.text_color = Some(rgba);
+        }
+        theme::push_color_prop(&mut self.el, color, |c| Prop::TextColor(Some(c)));
         self
     }
-    pub fn dynamic_color(mut self, f: impl Fn() -> Rgba + 'static) -> Self {
+    /// Text colour computed reactively; any colour `color` accepts.
+    pub fn dynamic_color<C: Into<Color>>(mut self, f: impl Fn() -> C + 'static) -> Self {
         self.el
             .dyn_props
-            .push(Rc::new(move || Prop::TextColor(Some(f().into()))));
+            .push(theme::dynamic_color_prop(f, |c| Prop::TextColor(Some(c))));
         self
     }
     pub fn dynamic_font_size(mut self, f: impl Fn() -> f32 + 'static) -> Self {

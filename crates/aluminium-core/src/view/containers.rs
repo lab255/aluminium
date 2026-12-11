@@ -1,8 +1,9 @@
 //! Container builders: stacks, surfaces, spacers and scroll viewports.
 
 use super::{Element, ElementBuilder, ElementKind, View, ViewNode};
-use crate::protocol::{Material, Prop, Rgba};
+use crate::protocol::{Material, Prop};
 use crate::style::{Align, Dim, Edges, Justify, Style};
+use crate::theme::{self, Color};
 use std::rc::Rc;
 
 // ---------------------------------------------------------------------------
@@ -55,18 +56,21 @@ impl Surface {
             el: Element::new(ElementKind::Surface),
         }
     }
-    pub fn background(mut self, v: Rgba) -> Self {
-        self.el.props.push(Prop::Background(v.into()));
+    /// Background colour; any colour `Text::color` accepts.
+    pub fn background(mut self, v: impl Into<Color>) -> Self {
+        theme::push_color_prop(&mut self.el, v.into(), Prop::Background);
         self
     }
-    pub fn background_dynamic(mut self, f: impl Fn() -> Rgba + 'static) -> Self {
+    /// Background colour computed reactively.
+    pub fn background_dynamic<C: Into<Color>>(mut self, f: impl Fn() -> C + 'static) -> Self {
         self.el
             .dyn_props
-            .push(Rc::new(move || Prop::Background(f().into())));
+            .push(theme::dynamic_color_prop(f, Prop::Background));
         self
     }
-    pub fn border_color(mut self, v: Rgba) -> Self {
-        self.el.props.push(Prop::BorderColor(v.into()));
+    /// Border colour; any colour `Text::color` accepts.
+    pub fn border_color(mut self, v: impl Into<Color>) -> Self {
+        theme::push_color_prop(&mut self.el, v.into(), Prop::BorderColor);
         self
     }
     pub fn border_width(mut self, v: f32) -> Self {

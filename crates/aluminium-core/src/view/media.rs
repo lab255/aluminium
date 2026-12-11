@@ -1,8 +1,9 @@
 //! Images, progress bars and dividers.
 
 use super::{Element, ElementBuilder, ElementKind, View, ViewNode};
-use crate::protocol::{ImageFit, Prop, Rgba};
+use crate::protocol::{ImageFit, Prop};
 use crate::style::{Align, Dim, Edges, Style};
+use crate::theme::{self, Color};
 use std::rc::Rc;
 
 /// Image loaded from a file path or requested from the platform's symbol
@@ -35,8 +36,9 @@ impl Image {
     }
 
     /// Tint an SF Symbol. Path-backed images ignore this property.
-    pub fn tint(mut self, color: Rgba) -> Self {
-        self.el.props.push(Prop::ImageTint(color.into()));
+    /// Tint an SF Symbol; any colour `Text::color` accepts.
+    pub fn tint(mut self, color: impl Into<Color>) -> Self {
+        theme::push_color_prop(&mut self.el, color.into(), Prop::ImageTint);
         self
     }
 
