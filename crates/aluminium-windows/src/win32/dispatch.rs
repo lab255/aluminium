@@ -7,6 +7,7 @@ use std::rc::Rc;
 use aluminium_core::protocol::{Event, Mutation, WindowId};
 use aluminium_core::AluError;
 
+use super::core_shim::ScaleChange;
 use super::frames::{apply_frame, apply_scroll_content, flush_frames};
 use super::procs::post_own_quit;
 use super::state::{Shared, WindowData};
@@ -63,7 +64,9 @@ impl Drop for Dispatching<'_> {
     }
 }
 
-/// Drain the pending event queue, one `handle_event` + batch at a time.
+/// Drain the pending event queue, one `handle_event` + batch at a time,
+/// then the measurement invalidations of windows rescaled meanwhile
+/// (`Shared::pending_scale`), until both are empty.
 pub(super) fn pump(shared: &Rc<Shared>) {
     if shared.dispatching.get() {
         return;
@@ -71,11 +74,22 @@ pub(super) fn pump(shared: &Rc<Shared>) {
     let _dispatching = Dispatching::enter(shared);
     while !shared.quit.get() {
         let next = shared.pending.borrow_mut().pop_front();
-        let Some(event) = next else { break };
-        if let Some(log) = shared.event_log.borrow_mut().as_mut() {
-            log.push(event.clone());
-        }
-        let batch = shared.core.handle_event(event);
+        let batch = match next {
+            Some(event) => {
+                if let Some(log) = shared.event_log.borrow_mut().as_mut() {
+                    log.push(event.clone());
+                }
+                shared.core.handle_event(event)
+            }
+            None => {
+                let rescaled = shared.pending_scale.borrow_mut().pop_front();
+                let Some(window) = rescaled else { break };
+                match shared.core.invalidate_measurements(window) {
+                    Some(batch) => batch,
+                    None => continue,
+                }
+            }
+        };
         match apply_batch(shared, batch) {
             Ok(()) => show_created_windows(shared),
             Err(err) => {
@@ -87,6 +101,7 @@ pub(super) fn pump(shared: &Rc<Shared>) {
     }
     if shared.quit.get() {
         shared.pending.borrow_mut().clear();
+        shared.pending_scale.borrow_mut().clear();
     }
 }
 

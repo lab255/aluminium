@@ -52,7 +52,7 @@ use aluminium_core::{AluError, UiCore};
 
 use crate::skipped::SkippedWidgets;
 use comctl::VisualStyles;
-use dispatch::{apply_batch, show_created_windows, Dispatching};
+use dispatch::{apply_batch, pump, show_created_windows, Dispatching};
 use procs::{
     group_proc, next_session_id, remove_own_quit, scroll_proc, surface_proc, take_panic,
     window_proc, RunLoopGuard,
@@ -191,6 +191,7 @@ impl Session {
             suppress: Cell::new(0),
             dispatching: Cell::new(false),
             pending: RefCell::new(VecDeque::new()),
+            pending_scale: RefCell::new(VecDeque::new()),
             pending_show: RefCell::new(Vec::new()),
             quit: Cell::new(false),
             panic: RefCell::new(None),
@@ -235,6 +236,9 @@ impl Session {
             apply_batch(shared, shared.core.init())?;
         }
         show_created_windows(shared);
+        // Deliver what the batch queued meanwhile (a window created at
+        // another monitor's DPI is rescaled while it applies).
+        pump(shared);
         absorb_panic(shared);
         if let Some(err) = shared.error.borrow_mut().take() {
             return Err(err);

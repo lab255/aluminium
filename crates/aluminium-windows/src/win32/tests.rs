@@ -12,7 +12,7 @@ use aluminium_core::headless::HeadlessUi;
 use aluminium_core::inspect::{BackendTestDriver, NativeAction, WidgetSnapshot};
 use aluminium_core::layout::RADIO_ROW_GAP;
 use aluminium_core::prelude::*;
-use aluminium_core::protocol::{Event, HeuristicMeasurer, WidgetId, WidgetKind};
+use aluminium_core::protocol::{Event, HeuristicMeasurer, WidgetId, WidgetKind, WindowId};
 
 use super::comctl::VisualStyles;
 use super::driver::Win32TestDriver;
@@ -764,6 +764,57 @@ fn a_dpi_change_publishes_the_new_dpi_before_the_nested_relayout() {
         "measured at a stale DPI during the DPI change: {seen:?}"
     );
     drop(driver);
+}
+
+#[test]
+fn a_dpi_change_while_the_core_is_busy_is_invalidated_afterwards() {
+    let _serial = serial();
+    let title = "dpi change mid-dispatch";
+    let app = App::new().window(
+        Window::new(title, move || {
+            // The handler runs inside `handle_event`; the DPI change it
+            // raises arrives while the core is busy.
+            Column::new()
+                .child(Button::new("Rescale").on_click(move || {
+                    let title = super::util::wide(title);
+                    // SAFETY: plain window-manager calls on this thread's
+                    // window; the rectangle outlives the synchronous send.
+                    unsafe {
+                        let top = FindWindowW(
+                            super::ALU_WINDOW_CLASS,
+                            windows::core::PCWSTR(title.as_ptr()),
+                        )
+                        .expect("the window");
+                        let rect = screen_rect(top);
+                        let dpis = 144usize << 16 | 144;
+                        SendMessageW(
+                            top,
+                            WM_DPICHANGED,
+                            Some(WPARAM(dpis)),
+                            Some(LPARAM(&rect as *const RECT as isize)),
+                        );
+                    }
+                }))
+                .into()
+        })
+        .size(300.0, 200.0),
+    );
+    let mut driver = start(app);
+    let window = {
+        let st = driver.session().shared.state.borrow();
+        WindowId(*st.windows.keys().next().expect("a top-level window"))
+    };
+    let _ = super::core_shim::take_invalidated();
+    let button = nth(&driver, WidgetKind::Button, 0);
+    driver.perform(button, NativeAction::Click);
+    driver.pump(SETTLE);
+    assert_eq!(
+        super::core_shim::take_invalidated(),
+        vec![window],
+        "the DPI change raised mid-dispatch was dropped"
+    );
+    assert!(driver.session().shared.pending_scale.borrow().is_empty());
+    assert!(driver.take_error().is_none());
 }
 
 // ---- session disposal ------------------------------------------------------

@@ -975,10 +975,20 @@ pub(super) fn on_dpi_changed(
 }
 
 /// Ask the core to drop `window`'s intrinsic sizes and lay it out again
-/// (see [`ScaleChange`]), applying the batch like any event's.
+/// (see [`ScaleChange`]), applying the batch like any event's. While the
+/// core is busy (a DPI change raised by the batch being applied) it must
+/// not be re-entered: the window is queued instead, and `dispatch::pump`
+/// invalidates it once the core is free.
 fn invalidate_measurements(shared: &Rc<Shared>, window: WindowId) {
-    if shared.quit.get() || shared.dispatching.get() {
-        return; // the core is mid-event; it must not be re-entered
+    if shared.quit.get() {
+        return;
+    }
+    if shared.dispatching.get() {
+        let mut queued = shared.pending_scale.borrow_mut();
+        if !queued.contains(&window) {
+            queued.push_back(window);
+        }
+        return;
     }
     // Native events raised while the batch applies queue up behind it, as
     // during `dispatch::pump`.
