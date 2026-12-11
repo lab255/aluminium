@@ -289,11 +289,9 @@ pub(super) struct Shared {
     pub(super) system_override: Cell<Option<Appearance>>,
     /// `ShowFileDialog` requests waiting for the loop (`dialogs.rs`).
     pub(super) pending_dialogs: RefCell<VecDeque<PendingDialog>>,
-    /// Test driver sessions: open a queued file dialog only when a helper
-    /// is armed to answer it (`dialog_answers` > 0), so a dialog nobody
-    /// answers stays queued, as an open panel, instead of blocking the
-    /// pump in its modal loop.
-    pub(super) hold_dialogs: Cell<bool>,
-    /// Dialogs a test helper is ready to answer.
-    pub(super) dialog_answers: Cell<u32>,
+    /// Test driver sessions only: the answers armed for the next file
+    /// dialogs, in order (`None` cancels). Each dialog takes the next one,
+    /// or a cancel when none is armed, and a helper thread gives it
+    /// through the dialog's own controls.
+    pub(super) dialog_responses: RefCell<Option<VecDeque<Option<std::path::PathBuf>>>>,
 }

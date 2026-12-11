@@ -1,6 +1,7 @@
 //! Native tests for the driver's conformance hooks (`key_press`, the
 //! composition hooks, `simulate_scale`, `simulate_system_appearance`,
-//! `cancel_file_dialogs`, `window_hwnd`), which the shared conformance
+//! `respond_to_next_file_dialog`, `cancel_file_dialogs`, `window_hwnd`
+//! and the property readbacks), which the shared conformance
 //! suite drives the backend through.
 
 use aluminium_core::inspect::{BackendTestDriver, NativeAction};
@@ -9,7 +10,7 @@ use aluminium_core::protocol::{Event, TextEdit, WidgetKind, WindowId};
 
 use super::tests::{nth, serial, start, window, SETTLE};
 use super::tests_interaction::{
-    button_named, completed_paths, dialog_app, keyboard_form, log_text,
+    button_named, completed_paths, dialog_app, keyboard_form, log_text, pump_until_dialog_completes,
 };
 
 use windows::Win32::UI::WindowsAndMessaging::GetWindowTextW;
@@ -170,15 +171,14 @@ fn simulate_system_appearance_reports_the_change() {
 }
 
 #[test]
-fn an_unanswered_dialog_waits_and_cancel_file_dialogs_dismisses_it() {
+fn a_dialog_with_no_armed_answer_is_cancelled() {
     let _serial = serial();
     let mut driver = start(dialog_app());
     driver.perform(button_named(&driver, "Open"), NativeAction::Click);
-    // No helper is armed: the dialog stays queued and the pump returns.
-    driver.pump(SETTLE);
-    assert!(completed_paths(&driver.take_events()).is_empty());
-    driver.cancel_file_dialogs().unwrap();
-    assert_eq!(completed_paths(&driver.take_events()), vec![None]);
+    assert_eq!(
+        completed_paths(&pump_until_dialog_completes(&mut driver)),
+        vec![None]
+    );
     // With nothing open, cancelling is a no-op.
     driver.cancel_file_dialogs().unwrap();
     assert!(completed_paths(&driver.take_events()).is_empty());
@@ -186,7 +186,7 @@ fn an_unanswered_dialog_waits_and_cancel_file_dialogs_dismisses_it() {
 }
 
 #[test]
-fn cancel_file_dialogs_finds_an_untitled_dialog() {
+fn an_untitled_dialog_is_found_and_answered() {
     let _serial = serial();
     let mut driver = start(window(|| {
         Column::new()
@@ -195,8 +195,65 @@ fn cancel_file_dialogs_finds_an_untitled_dialog() {
             }))
             .into()
     }));
+    driver.respond_to_next_file_dialog(None).unwrap();
     driver.perform(button_named(&driver, "Open"), NativeAction::Click);
-    driver.pump(SETTLE);
-    driver.cancel_file_dialogs().unwrap();
-    assert_eq!(completed_paths(&driver.take_events()), vec![None]);
+    assert_eq!(
+        completed_paths(&pump_until_dialog_completes(&mut driver)),
+        vec![None]
+    );
+}
+
+#[test]
+fn a_dialog_answer_holds_exactly_one_path() {
+    let _serial = serial();
+    let mut driver = start(dialog_app());
+    assert!(driver.respond_to_next_file_dialog(Some(vec![])).is_err());
+    assert!(driver
+        .respond_to_next_file_dialog(Some(vec!["a".into(), "b".into()]))
+        .is_err());
+}
+
+// ---- readbacks -------------------------------------------------------------
+
+#[test]
+fn readbacks_report_what_the_native_controls_do() {
+    let _serial = serial();
+    let driver = start(window(|| {
+        Column::new()
+            .child(
+                Text::new("a long line that truncates")
+                    .line_limit(1)
+                    .truncation(Truncation::End),
+            )
+            .child(
+                Text::new("middle")
+                    .truncation(Truncation::Middle)
+                    .line_limit(1),
+            )
+            .child(Text::new("wrapping").line_limit(3))
+            .child(
+                Button::new("Go")
+                    .button_style(ButtonStyle::Prominent)
+                    .control_size(ControlSize::Large),
+            )
+            .child(Checkbox::new("Check"))
+            .into()
+    }));
+    let label = |n| nth(&driver, WidgetKind::Label, n);
+    assert_eq!(driver.truncation(label(0)), Some(Truncation::End));
+    assert_eq!(driver.truncation(label(1)), Some(Truncation::Middle));
+    assert_eq!(driver.truncation(label(2)), Some(Truncation::None));
+    assert_eq!(driver.line_limit(label(0)), Some(1));
+    assert_eq!(driver.line_limit(label(2)), Some(3));
+    assert_eq!(driver.selectable(label(0)), Some(false));
+    let button = button_named(&driver, "Go");
+    // Win32 has one bordered push button and one control size; the
+    // capabilities say so, and the readback reports what is drawn.
+    assert_eq!(driver.button_style(button), Some(ButtonStyle::Bordered));
+    assert_eq!(driver.control_size(button), Some(ControlSize::Regular));
+    let check = nth(&driver, WidgetKind::Checkbox, 0);
+    assert_eq!(driver.button_style(check), None);
+    assert_eq!(driver.truncation(check), None);
+    assert_eq!(driver.selectable(check), None);
+    assert_eq!(driver.control_size(label(0)), None);
 }

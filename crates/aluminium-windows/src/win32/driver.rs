@@ -13,8 +13,8 @@ use std::time::{Duration, Instant};
 
 use aluminium_core::inspect::{BackendTestDriver, NativeAction, WidgetSnapshot};
 use aluminium_core::protocol::{
-    Appearance, Event, Key, Modifiers, NativeParent, Rect, TextMeasurer, WidgetId, WidgetKind,
-    WindowId,
+    Appearance, ButtonStyle, ControlSize, Event, Key, Modifiers, NativeParent, Rect, TextMeasurer,
+    Truncation, WidgetId, WidgetKind, WindowId,
 };
 use aluminium_core::{AluError, App, UiCore};
 
@@ -27,6 +27,7 @@ use crate::logic::{format_number, to_pt};
 
 use windows::Win32::Foundation::{HWND, LPARAM, POINT, RECT, WAIT_TIMEOUT, WPARAM};
 use windows::Win32::Graphics::Gdi::MapWindowPoints;
+use windows::Win32::System::SystemServices::{SS_ELLIPSISMASK, SS_ENDELLIPSIS, SS_PATHELLIPSIS};
 use windows::Win32::UI::Controls::{
     BST_CHECKED, EM_REPLACESEL, EM_SETMODIFY, EM_SETSEL, PBM_GETPOS, TBM_SETPOS, TB_THUMBPOSITION,
     WM_MOUSELEAVE,
@@ -37,12 +38,13 @@ use windows::Win32::UI::Input::KeyboardAndMouse::{
     VK_LSHIFT, VK_LWIN, VK_MENU, VK_RETURN, VK_SHIFT, VK_UP,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
-    GetAncestor, GetClientRect, GetParent, GetWindowRect, IsWindowVisible,
+    GetAncestor, GetClientRect, GetParent, GetWindowLongW, GetWindowRect, IsWindowVisible,
     MsgWaitForMultipleObjects, PeekMessageW, PostMessageW, PostQuitMessage, SendMessageW,
-    SetCursorPos, SetForegroundWindow, BM_CLICK, BM_GETCHECK, CBN_SELCHANGE, CB_GETCURSEL,
-    CB_SETCURSEL, GA_ROOT, MSG, PM_REMOVE, QS_ALLINPUT, WM_COMMAND, WM_DPICHANGED, WM_HSCROLL,
-    WM_IME_ENDCOMPOSITION, WM_IME_STARTCOMPOSITION, WM_KEYDOWN, WM_KEYUP, WM_LBUTTONDOWN,
-    WM_LBUTTONUP, WM_MOUSEMOVE, WM_QUIT, WM_SETTINGCHANGE, WM_SYSKEYDOWN, WM_SYSKEYUP,
+    SetCursorPos, SetForegroundWindow, BM_CLICK, BM_GETCHECK, BS_DEFPUSHBUTTON, BS_PUSHBUTTON,
+    CBN_SELCHANGE, CB_GETCURSEL, CB_SETCURSEL, GA_ROOT, GWL_STYLE, MSG, PM_REMOVE, QS_ALLINPUT,
+    WM_COMMAND, WM_DPICHANGED, WM_HSCROLL, WM_IME_ENDCOMPOSITION, WM_IME_STARTCOMPOSITION,
+    WM_KEYDOWN, WM_KEYUP, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEMOVE, WM_QUIT, WM_SETTINGCHANGE,
+    WM_SYSKEYDOWN, WM_SYSKEYUP,
 };
 
 /// How long the queue must stay empty for [`BackendTestDriver::pump`] to
@@ -89,8 +91,10 @@ impl Win32TestDriver {
 
     fn start(core: UiCore, platform_measurer: bool) -> Result<Self, AluError> {
         let session = Session::start(core, platform_measurer, true)?;
-        // Dialogs open from the message loop, which has not run yet.
-        session.shared.hold_dialogs.set(true);
+        // A file dialog nobody armed an answer for is cancelled (through
+        // its own Cancel button), never left blocking the pump. Dialogs
+        // open from the message loop, which has not run yet.
+        *session.shared.dialog_responses.borrow_mut() = Some(Default::default());
         let driver = Win32TestDriver {
             session,
             composition_base: HashMap::new(),
@@ -227,24 +231,34 @@ impl Win32TestDriver {
         }
     }
 
-    /// Answer the next file dialog titled `title` from a helper thread, as
-    /// a user would: type `path` into its file name box and press Open or
-    /// Save, or press Cancel for `None`. Start it, then perform the action
-    /// that opens the dialog and pump: the dialog runs modally inside the
-    /// pump until the helper answers it. The handle reports whether the
-    /// dialog was found and answered within `timeout`.
-    pub fn answer_file_dialog(
-        &self,
-        title: &str,
-        path: Option<std::path::PathBuf>,
-        timeout: Duration,
-    ) -> std::thread::JoinHandle<bool> {
-        let shared = &self.session.shared;
-        shared.dialog_answers.set(shared.dialog_answers.get() + 1);
-        if !shared.pending_dialogs.borrow().is_empty() {
-            super::dialogs::post(shared);
-        }
-        super::dialogs::answer_dialog(title, path, timeout)
+    /// Arm the answer for the next file dialog the app opens: type the
+    /// path into its file name box and press Open or Save, or press Cancel
+    /// for `None`. Each call arms one answer; dialogs take them in order,
+    /// and a dialog that opens with none armed is cancelled. The dialog
+    /// opens for real, modally inside [`BackendTestDriver::pump`], and a
+    /// helper thread answers it through its own controls, as a user would.
+    /// Win32 dialogs return one path, so `Some` must hold exactly one.
+    pub fn respond_to_next_file_dialog(
+        &mut self,
+        paths: Option<Vec<std::path::PathBuf>>,
+    ) -> Result<(), String> {
+        let response = match paths {
+            None => None,
+            Some(mut paths) if paths.len() == 1 => paths.pop(),
+            Some(paths) => {
+                return Err(format!(
+                    "a Win32 file dialog returns one path, not {}",
+                    paths.len()
+                ))
+            }
+        };
+        self.session
+            .shared
+            .dialog_responses
+            .borrow_mut()
+            .get_or_insert_with(Default::default)
+            .push_back(response);
+        Ok(())
     }
 
     /// The tooltip text the widget's window has, read back from the
@@ -828,24 +842,77 @@ impl Win32TestDriver {
         Ok(())
     }
 
-    /// Dismiss every file dialog the app has asked for, as the user
-    /// pressing Cancel would: each opens (dialogs wait for an answer in a
-    /// driver session) and a helper thread presses its Cancel button.
+    /// Dismiss every open file dialog, as the user pressing Cancel would.
+    /// In a driver session a dialog with no armed answer is cancelled as
+    /// soon as it opens, so this only delivers what is still queued.
     pub fn cancel_file_dialogs(&mut self) -> Result<(), String> {
-        let titles = super::dialogs::pending_titles(&self.session.shared);
-        for title in titles {
-            let helper = self.answer_file_dialog(&title, None, Duration::from_secs(20));
-            let deadline = Instant::now() + Duration::from_secs(25);
-            while !helper.is_finished() && Instant::now() < deadline {
-                self.pump(HOOK_SETTLE);
-            }
-            let answered = helper.is_finished() && helper.join().unwrap_or(false);
-            if !answered {
-                return Err(format!("the file dialog {title:?} never appeared"));
-            }
-        }
         self.pump(HOOK_SETTLE);
         Ok(())
+    }
+
+    /// Whether a Label's text can be selected: never on Win32 (a STATIC);
+    /// `None` for other kinds.
+    pub fn selectable(&self, id: WidgetId) -> Option<bool> {
+        (self.kind(id)? == WidgetKind::Label).then_some(false)
+    }
+
+    /// A Label's line limit (0: none). Win32 has no native limit: one line
+    /// is a single-line STATIC style, and more are clipped at the frame
+    /// the core sizes to the limit, so this reports the limit applied.
+    pub fn line_limit(&self, id: WidgetId) -> Option<u32> {
+        let st = self.session.shared.state.borrow();
+        let w = st.widgets.get(&id.0)?;
+        (w.kind == WidgetKind::Label).then_some(w.line_limit)
+    }
+
+    /// A Label's truncation, read from its STATIC style: `SS_ENDELLIPSIS`
+    /// is `End`, `SS_PATHELLIPSIS` is `Middle`.
+    pub fn truncation(&self, id: WidgetId) -> Option<Truncation> {
+        if self.kind(id)? != WidgetKind::Label {
+            return None;
+        }
+        let hwnd = self.hwnd(id)?;
+        // SAFETY: plain query on a live window.
+        let style = unsafe { GetWindowLongW(hwnd, GWL_STYLE) } as u32;
+        // The ellipsis styles share bits with each other (SS_ELLIPSISMASK).
+        Some(match style & SS_ELLIPSISMASK.0 {
+            x if x == SS_ENDELLIPSIS.0 => Truncation::End,
+            x if x == SS_PATHELLIPSIS.0 => Truncation::Middle,
+            _ => Truncation::None,
+        })
+    }
+
+    /// A control's size class: Win32 controls come in one size, so every
+    /// sized control reads `Regular`; `None` for kinds without sizes.
+    pub fn control_size(&self, id: WidgetId) -> Option<ControlSize> {
+        use WidgetKind as K;
+        matches!(
+            self.kind(id)?,
+            K::Button
+                | K::Checkbox
+                | K::RadioGroup
+                | K::Switch
+                | K::TextInput
+                | K::SecureInput
+                | K::NumberInput
+                | K::Select
+                | K::Slider
+                | K::ProgressBar
+        )
+        .then_some(ControlSize::Regular)
+    }
+
+    /// A Button's style: every Win32 push button is the bordered standard
+    /// one (`BS_PUSHBUTTON` or `BS_DEFPUSHBUTTON`); `None` for other kinds.
+    pub fn button_style(&self, id: WidgetId) -> Option<ButtonStyle> {
+        if self.kind(id)? != WidgetKind::Button {
+            return None;
+        }
+        let hwnd = self.hwnd(id)?;
+        // SAFETY: plain query on a live window.
+        let style = unsafe { GetWindowLongW(hwnd, GWL_STYLE) } as u32 & 0xF;
+        let push = [BS_PUSHBUTTON as u32, BS_DEFPUSHBUTTON as u32];
+        push.contains(&style).then_some(ButtonStyle::Bordered)
     }
 
     fn kind(&self, id: WidgetId) -> Option<WidgetKind> {

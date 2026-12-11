@@ -81,7 +81,7 @@ pub(super) fn request(
     post(shared);
 }
 
-pub(super) fn post(shared: &Shared) {
+fn post(shared: &Shared) {
     let hwnd = shared.state.borrow().timer_hwnd;
     // SAFETY: posts a private message to this session's live message-only
     // window.
@@ -112,17 +112,20 @@ pub(super) fn show_pending(shared: &Rc<Shared>) {
         return;
     }
     loop {
-        if shared.hold_dialogs.get() {
-            let armed = shared.dialog_answers.get();
-            if armed == 0 {
-                break;
-            }
-            shared.dialog_answers.set(armed - 1);
-        }
         let next = shared.pending_dialogs.borrow_mut().pop_front();
         let Some(dialog) = next else { break };
         if shared.quit.get() {
             break;
+        }
+        // A test driver answers from another thread while the dialog
+        // runs its modal loop on this one.
+        let response = shared
+            .dialog_responses
+            .borrow_mut()
+            .as_mut()
+            .map(|armed| armed.pop_front().flatten());
+        if let Some(response) = response {
+            answer_dialog(&dialog.options.title, response, DRIVER_ANSWER_TIMEOUT);
         }
         let path = show(shared, &dialog).ok().flatten();
         dispatch_event(
@@ -208,6 +211,9 @@ fn show(shared: &Shared, dialog: &PendingDialog) -> windows::core::Result<Option
         Ok(path.ok().map(PathBuf::from))
     }
 }
+
+/// How long a test driver's helper looks for the dialog it answers.
+const DRIVER_ANSWER_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(20);
 
 /// Answer the next file dialog titled `title` from another thread, as a
 /// user would: type `path` into its file name box and press Open/Save, or
@@ -333,14 +339,4 @@ fn answer(title: &str, path: Option<&std::path::Path>, timeout: std::time::Durat
         let _ = PostMessageW(Some(dialog), WM_COMMAND, WPARAM(IDOK.0 as usize), LPARAM(0));
     }
     true
-}
-
-/// The titles of the dialogs queued but not yet shown, in order.
-pub(super) fn pending_titles(shared: &Shared) -> Vec<String> {
-    shared
-        .pending_dialogs
-        .borrow()
-        .iter()
-        .map(|d| d.options.title.clone())
-        .collect()
 }

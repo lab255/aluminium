@@ -260,8 +260,7 @@ impl Session {
             acc_props: RefCell::new(None),
             system_override: Cell::new(None),
             pending_dialogs: RefCell::new(VecDeque::new()),
-            hold_dialogs: Cell::new(false),
-            dialog_answers: Cell::new(0),
+            dialog_responses: RefCell::new(None),
         });
         let session = Session { shared, styles };
 

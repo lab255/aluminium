@@ -48,11 +48,30 @@
 //!   thread-local reactive batch depth is not restored on unwind, so their
 //!   effects can stay deferred. That fix is a core change (WS-3, wave 2).
 //!
-//! Unsupported protocol features are reported through the core's
-//! `Capabilities`; only `timers` is set.
+//! * Sizes and fonts come from the platform (`PlatformMetrics`): the body
+//!   font is the system message font, and control chrome is measured from
+//!   real controls (`BCM_GETIDEALSIZE`, a drop-down list's closed height).
+//! * Appearance follows the system light/dark app mode (and high
+//!   contrast), reported with `WindowAppearanceChanged`; a window can
+//!   override it. Dark windows get the dark title bar (DWM), the dark
+//!   control themes and dark `WM_CTLCOLOR*` brushes; `Glass` windows get
+//!   Mica on Windows 11.
+//! * Every widget is annotated for UI Automation (name, help, role, test
+//!   identifier) through `IAccPropServices`.
+//! * File dialogs are the shell's `IFileOpenDialog` / `IFileSaveDialog`,
+//!   shown modally from the message loop.
+//!
+//! What the backend supports is declared in the core's `Capabilities`
+//! (see `capabilities()` in `win32/mod.rs`); window chrome options,
+//! materials, surface corner radii, button styles, control sizes and
+//! selectable text are reported unsupported.
 //!
 //! On Windows, `Win32TestDriver` implements the core's `BackendTestDriver`
-//! for conformance tests.
+//! for conformance tests, plus the inputs and readbacks the shared
+//! conformance suite calls by name (`key_press`, the IME composition
+//! hooks, `simulate_scale`, `simulate_system_appearance`,
+//! `respond_to_next_file_dialog`, `a11y_tree`, and the property
+//! readbacks).
 //!
 //! The real implementation only compiles on Windows (the `windows` crate is
 //! target-gated); on other platforms [`Backend::run`] returns an error so the

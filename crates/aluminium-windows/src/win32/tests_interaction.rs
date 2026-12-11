@@ -812,6 +812,22 @@ pub(super) fn completed_paths(events: &[Event]) -> Vec<Option<std::path::PathBuf
         .collect()
 }
 
+/// Pump until a `FileDialogCompleted` arrives (the dialog runs modally
+/// inside the pump while the driver's helper answers it), and return the
+/// events delivered meanwhile.
+pub(super) fn pump_until_dialog_completes(driver: &mut Win32TestDriver) -> Vec<Event> {
+    let deadline = std::time::Instant::now() + Duration::from_secs(30);
+    let mut events = Vec::new();
+    while std::time::Instant::now() < deadline {
+        driver.pump(SETTLE);
+        events.extend(driver.take_events());
+        if !completed_paths(&events).is_empty() {
+            break;
+        }
+    }
+    events
+}
+
 #[test]
 fn an_open_dialog_returns_the_file_the_user_picks() {
     let _serial = serial();
@@ -821,17 +837,13 @@ fn an_open_dialog_returns_the_file_the_user_picks() {
     std::fs::write(&file, "hello").unwrap();
 
     let mut driver = start(dialog_app());
-    let helper = driver.answer_file_dialog(
-        "Aluminium test: open",
-        Some(file.clone()),
-        Duration::from_secs(20),
-    );
+    driver
+        .respond_to_next_file_dialog(Some(vec![file.clone()]))
+        .unwrap();
     driver.perform(button_named(&driver, "Open"), NativeAction::Click);
-    driver.pump(Duration::from_secs(25));
-    assert!(helper.join().unwrap(), "the open dialog never appeared");
-    driver.pump(SETTLE);
-    let paths = completed_paths(&driver.take_events());
+    let paths = completed_paths(&pump_until_dialog_completes(&mut driver));
     assert_eq!(paths, vec![Some(file.clone())]);
+    driver.pump(SETTLE);
     let label = nth(&driver, WidgetKind::Label, 0);
     assert_eq!(
         driver.snapshot(label).unwrap().text,
@@ -849,23 +861,21 @@ fn a_save_dialog_returns_the_path_typed_and_cancel_returns_none() {
     let target = dir.join("report.txt");
 
     let mut driver = start(dialog_app());
-    let helper = driver.answer_file_dialog(
-        "Aluminium test: save",
-        Some(target.clone()),
-        Duration::from_secs(20),
-    );
+    // Two answers armed at once are used in order.
+    driver
+        .respond_to_next_file_dialog(Some(vec![target.clone()]))
+        .unwrap();
+    driver.respond_to_next_file_dialog(None).unwrap();
     driver.perform(button_named(&driver, "Save"), NativeAction::Click);
-    driver.pump(Duration::from_secs(25));
-    assert!(helper.join().unwrap(), "the save dialog never appeared");
-    driver.pump(SETTLE);
-    assert_eq!(completed_paths(&driver.take_events()), vec![Some(target)]);
-
-    let helper = driver.answer_file_dialog("Aluminium test: open", None, Duration::from_secs(20));
+    assert_eq!(
+        completed_paths(&pump_until_dialog_completes(&mut driver)),
+        vec![Some(target)]
+    );
     driver.perform(button_named(&driver, "Open"), NativeAction::Click);
-    driver.pump(Duration::from_secs(25));
-    assert!(helper.join().unwrap(), "the open dialog never appeared");
-    driver.pump(SETTLE);
-    assert_eq!(completed_paths(&driver.take_events()), vec![None]);
+    assert_eq!(
+        completed_paths(&pump_until_dialog_completes(&mut driver)),
+        vec![None]
+    );
     assert!(driver.take_error().is_none());
     let _ = std::fs::remove_dir_all(&dir);
 }
