@@ -73,3 +73,51 @@ fn relayout_scales_linearly_with_many_children() {
         );
     }
 }
+
+/// Astra: a Shape's path change marked layout dirty even when its view box
+/// (the only part of the path layout reads) stayed the same. Each path
+/// update then relaid the whole window out.
+#[test]
+fn a_path_change_with_the_same_view_box_does_not_relayout() {
+    let (redrawn, resized) = (crate::signal(0u32), crate::signal(false));
+    let core = UiCore::new(
+        App::new().window(
+            Window::new("test", move || {
+                Column::new()
+                    .child(Shape::dynamic(move || {
+                        let side = if resized.get() { 30.0 } else { 10.0 };
+                        let tip = redrawn.get() as f32;
+                        PathBuilder::new(side, side)
+                            .move_to(0.0, 0.0)
+                            .line_to(tip.min(side), side)
+                            .build()
+                    }))
+                    .children((0..20).map(|_| Surface::new().height(10.0)))
+                    .into()
+            })
+            .size(300.0, 400.0),
+        ),
+    );
+    core.init();
+    let before = __snapping_operations();
+    redrawn.set(5);
+    let batch = core.flush();
+    assert!(
+        batch
+            .iter()
+            .any(|m| matches!(m, crate::Mutation::SetProp { .. })),
+        "the new path reaches the backend: {batch:?}"
+    );
+    assert_eq!(
+        __snapping_operations(),
+        before,
+        "no relayout for the same view box"
+    );
+
+    resized.set(true);
+    core.flush();
+    assert!(
+        __snapping_operations() > before,
+        "a new view box relays out"
+    );
+}

@@ -161,30 +161,40 @@ pub fn show_alert(options: AlertOptions, on_complete: impl FnOnce(Option<usize>)
     );
 }
 
-/// Run `f` and animate what it changes: frame and animatable prop changes
-/// (opacity, colours, radii, shadows, shape fill and stroke) made by `f`, by
-/// the effects it triggers and by the relayout that follows all move to
-/// their new values over `animation`'s duration. The animation covers
-/// exactly those changes: anything changed after `with_animation` returns
-/// is immediate (or belongs to another `with_animation`), so two calls in
-/// one handler animate independently.
+/// Run `f`, and animate the batch it is part of: every frame and
+/// animatable prop change (opacity, colours, radii, shadows, shape fill and
+/// stroke) that the current event batch sends moves to its new value over
+/// `animation`'s duration, including changes made before `with_animation`,
+/// those made by effects it triggers, and the relayout at the end. Changes
+/// in later batches are immediate unless they animate too.
+///
+/// One animation per batch: calling `with_animation` again in the same
+/// batch with the same animation (nesting) is fine; a different one is a
+/// bug, which panics in debug builds and is ignored in release (the first
+/// is kept). Called from an effect, it animates the batch that effect runs
+/// in. If `f` panics, the batch is no longer marked by this call.
 ///
 /// When the user asked for reduced motion
-/// ([`Environment::reduce_motion`]), or outside an event handler or window
-/// build, `f` just runs and every change is immediate.
+/// ([`Environment::reduce_motion`]), or outside an event handler, window
+/// build or effect of a running UI, `f` just runs and every change is
+/// immediate.
 pub fn with_animation<R>(animation: Animation, f: impl FnOnce() -> R) -> R {
-    let started = runtime::with_current_host(|host, _, _| {
-        view::presentation::begin_animation(host, animation)
+    /// Takes the mark back if `f` unwinds.
+    struct Unmark(bool);
+    impl Drop for Unmark {
+        fn drop(&mut self) {
+            if self.0 {
+                runtime::with_current_host(|host, _, _| view::presentation::unmark_animation(host));
+            }
+        }
+    }
+    let marked = runtime::with_current_host(|host, _, _| {
+        view::presentation::mark_animation(host, animation)
     })
     .unwrap_or(false);
+    let mut guard = Unmark(marked);
     let out = f();
-    if started {
-        // Emit what `f` caused here, inside the transaction: the effects
-        // its writes scheduled, then the relayout they need.
-        reactive::flush_now();
-        runtime::relayout_current();
-        runtime::with_current_host(|host, _, _| view::presentation::end_animation(host));
-    }
+    guard.0 = false;
     out
 }
 

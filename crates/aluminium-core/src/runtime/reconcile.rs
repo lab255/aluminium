@@ -191,7 +191,12 @@ fn patch_element(
             }));
         }
         // Rebind events to the new closures, then patch the props.
-        rc.borrow_mut().handlers.insert(id, handlers);
+        {
+            let mut inner = rc.borrow_mut();
+            let replaced = inner.handlers.insert(id, handlers);
+            inner.presentation.park(replaced);
+        }
+        super::context::release_parked(rc);
         for prop in &props {
             set_prop(rc, id, prop.clone());
         }
@@ -334,6 +339,7 @@ pub(super) fn keyed_reconcile(
         }
         emit_reorders(&mut inner, host, &old_index);
     }
+    super::context::release_parked(rc);
     // Fresh views go straight to their slot; everything before it is
     // already in place.
     for (index, slot) in slots.into_iter().enumerate() {

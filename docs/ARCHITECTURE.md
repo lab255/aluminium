@@ -86,19 +86,28 @@ open):
   while the item is live and enabled.
 * **Alerts and file dialogs** keep their one-shot callbacks by request id
   and drop them when the window closes, so a late completion finds nothing.
-* **Animation** is positional but scoped: `with_animation` emits a
-  `Transaction`, runs its closure, flushes the effects and relayout that
-  closure caused, then closes the transaction, so the changes in between
-  animate and nothing else does. Reduced motion suppresses it in the core.
-* **Teardown.** App closures removed while the core is borrowed are parked
-  in a bin and dropped once it is released, so their captures' `Drop` can
-  touch the UI. A context menu's scope lives inside the scope that built
-  its widget, so removing the widget disposes the menu's reactive state.
-  The app scope (menu bar, environment) is disposed when the app quits or
-  the `UiCore` is dropped.
+* **Animation** is one per batch: `with_animation` marks the batch it runs
+  in, and `finish` puts one `Transaction` at the front of that batch, so
+  every change in it animates. It does not flush or split the batch, so
+  batching stays atomic. A second call with other parameters in the same
+  batch is a bug (debug-asserted; the first is kept). A panic inside the
+  closure takes the mark back. Reduced motion suppresses it in the core.
+* **Teardown.** App closures removed or replaced while the core is
+  borrowed (widget handlers on removal or reuse, timers, menu items, alert
+  and dialog callbacks, context menus) are parked in one bin
+  (`PresentationState::park`) and dropped as soon as the borrow is
+  released, so their captures' `Drop` can touch the UI. A context menu's
+  scope lives inside the scope that built its widget, so removing the
+  widget disposes the menu's reactive state; each showing has an
+  `opening` id so stale reports cannot reach a newer one. The app scope
+  (menu bar, environment) is disposed by `presentation::shutdown` when the
+  last window closes. Teardown when the last `UiCore` handle is dropped
+  belongs to the runtime's last-handle hook, which calls the same
+  function.
 * **Requests a backend cannot answer** (alerts, file dialogs without the
-  capability) are completed by the core itself after the current event,
-  so a callback always runs exactly once.
+  capability) are completed by the core itself when the outermost
+  dispatch finishes, each in its window if that window is still open, so
+  a callback runs at most once and never inside a handler.
 * **Environment** is one app-wide signal, set from `EnvironmentChanged` and
   read with `use_environment()`.
 

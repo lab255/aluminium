@@ -32,9 +32,9 @@ pub(crate) trait PresentationHost {
 }
 
 /// Runs a closure against the core, if it is still alive and not borrowed,
-/// then drops whatever the closure discarded (see
-/// [`PresentationState::discard`]) once the core is released. Captured by
-/// effects and cleanups that reach the core later.
+/// then drops whatever the closure parked (see [`PresentationState::park`])
+/// once the core is released. Captured by effects and cleanups that reach
+/// the core later.
 pub(crate) type HostHandle = Rc<dyn Fn(&mut dyn FnMut(&mut dyn PresentationHost))>;
 
 /// What an alert reports when it completes: the chosen button's index.
@@ -47,20 +47,31 @@ struct PendingAlert {
     callback: AlertCallback,
 }
 
-/// The context menu currently shown: its items' handlers live until it
-/// closes, is replaced, or its widget goes away.
+/// The context menu currently shown: one opening of a widget's menu. Its
+/// items' handlers live until that opening ends.
 struct ShownContextMenu {
     widget: WidgetId,
+    opening: u64,
     scope: Scope,
 }
 
 /// What the app gave a widget for its context menu: the builder, and the
-/// scope that was building the widget. The menu's own scope is created
-/// inside that one, so it is disposed with the widget.
+/// scope that was building the widget. Each opening's scope is created
+/// inside that one, so it is disposed with the widget's.
 #[derive(Clone)]
 pub(crate) struct ContextMenuSource {
     pub build: Rc<dyn Fn() -> menu::Menu>,
     pub owner: Option<Scope>,
+}
+
+/// Counts the core entry points (`init`, `handle_event`, `flush`) running
+/// on the stack, so work owed "after the event" waits for the outermost.
+pub(crate) struct DispatchGuard(Rc<Cell<u32>>);
+
+impl Drop for DispatchGuard {
+    fn drop(&mut self) {
+        self.0.set(self.0.get() - 1);
+    }
 }
 
 #[derive(Default)]
@@ -74,18 +85,20 @@ pub(crate) struct PresentationState {
     next_menu_item: Rc<Cell<u64>>,
     pub(super) menu_items: HashMap<MenuItemId, RegisteredItem>,
     context_menu: Option<ShownContextMenu>,
+    next_opening: u64,
     next_alert: u64,
     alerts: HashMap<u64, PendingAlert>,
     /// Completions the core owes the app because the backend cannot
-    /// answer (an alert or file dialog it does not support). Run once the
-    /// current event has been handled, never inside the request.
+    /// answer (an alert or file dialog it does not support), in order. Run
+    /// as the outermost entry point finishes, never inside the request.
     deferred: Vec<(WindowId, Box<dyn FnOnce()>)>,
-    /// The animations in force, innermost last.
-    animations: Vec<Animation>,
-    /// App closures removed while the core was borrowed. The runtime drops
-    /// them once it releases the core, because their captures' `Drop` may
-    /// touch the UI.
-    discarded: Vec<Box<dyn Any>>,
+    /// The animation the batch being built is marked with.
+    batch_animation: Option<Animation>,
+    dispatch_depth: Rc<Cell<u32>>,
+    /// App closures (and other app-owned values) removed or replaced while
+    /// the core was borrowed. The runtime drops them once it releases the
+    /// core, because their captures' `Drop` may touch the UI.
+    parked: Vec<Box<dyn Any>>,
 }
 
 impl PresentationState {
@@ -93,24 +106,61 @@ impl PresentationState {
         self.next_menu_item.clone()
     }
 
-    /// Keep `garbage` alive until the core is released.
-    pub(crate) fn discard(&mut self, garbage: Box<dyn Any>) {
-        self.discarded.push(garbage);
+    /// The one way to let go of an app closure, or anything holding one,
+    /// while the core is borrowed: keep it until the core is released.
+    pub(crate) fn park<T: 'static>(&mut self, value: T) {
+        self.parked.push(Box::new(value));
     }
 
-    /// The discarded closures, for the runtime to drop.
-    pub(crate) fn take_discarded(&mut self) -> Vec<Box<dyn Any>> {
-        std::mem::take(&mut self.discarded)
+    /// The parked values, for the runtime to drop with the core released.
+    pub(crate) fn take_parked(&mut self) -> Vec<Box<dyn Any>> {
+        std::mem::take(&mut self.parked)
     }
 
-    /// Owe the app a completion: `f` runs in `window` once the current
-    /// event has been handled, unless the window closes first.
+    /// Owe the app a completion: `f` runs in `window` as the outermost core
+    /// entry point finishes, unless the window has closed by then.
     pub(crate) fn defer(&mut self, window: WindowId, f: Box<dyn FnOnce()>) {
         self.deferred.push((window, f));
     }
 
+    /// Note that a core entry point is running until the guard drops
+    /// (unwinding included).
+    pub(crate) fn enter_dispatch(&mut self) -> DispatchGuard {
+        self.dispatch_depth.set(self.dispatch_depth.get() + 1);
+        DispatchGuard(self.dispatch_depth.clone())
+    }
+
+    /// Whether the entry point now finishing is the outermost one.
+    pub(crate) fn is_outermost_dispatch(&self) -> bool {
+        self.dispatch_depth.get() <= 1
+    }
+
+    /// The animation the finished batch was marked with, clearing it.
+    pub(crate) fn take_batch_animation(&mut self) -> Option<Animation> {
+        self.batch_animation.take()
+    }
+
+    /// Everything to tear down at shutdown, leaving this state empty but
+    /// keeping its id counters and dispatch depth.
+    pub(crate) fn take_for_shutdown(&mut self) -> PresentationState {
+        PresentationState {
+            app_scope: self.app_scope.take(),
+            environment: self.environment.take(),
+            next_menu_item: self.next_menu_item.clone(),
+            menu_items: std::mem::take(&mut self.menu_items),
+            context_menu: self.context_menu.take(),
+            next_opening: self.next_opening,
+            next_alert: self.next_alert,
+            alerts: std::mem::take(&mut self.alerts),
+            deferred: std::mem::take(&mut self.deferred),
+            batch_animation: self.batch_animation.take(),
+            dispatch_depth: Rc::new(Cell::new(0)),
+            parked: std::mem::take(&mut self.parked),
+        }
+    }
+
     /// Forget every registered item owned by `owner` (their handlers are
-    /// discarded, not dropped).
+    /// parked, not dropped).
     pub(super) fn unregister(&mut self, owner: MenuOwner) {
         let removed: Vec<RegisteredItem> = self
             .menu_items
@@ -118,11 +168,11 @@ impl PresentationState {
             .map(|(_, item)| item)
             .collect();
         if !removed.is_empty() {
-            self.discard(Box::new(removed));
+            self.park(removed);
         }
     }
 
-    /// Close the context menu on the core's side: its items go and its
+    /// End the shown context menu on the core's side: its items go and its
     /// scope is returned for disposal (outside the core borrow).
     fn drop_context_menu(&mut self) -> Option<Scope> {
         let shown = self.context_menu.take()?;
@@ -141,20 +191,31 @@ pub(crate) fn init_app(host: &mut dyn PresentationHost) {
     state.environment = Some(env);
 }
 
-/// Tear down app-level state when the app quits or its core is dropped:
-/// the scopes to dispose (after releasing the core) are returned, and
-/// every pending callback is discarded unrun.
-pub(crate) fn shutdown(host: &mut dyn PresentationHost) -> Vec<Scope> {
-    let state = host.presentation();
-    let mut scopes: Vec<Scope> = state.app_scope.take().into_iter().collect();
-    scopes.extend(state.drop_context_menu());
+/// Tear down presentation state at shutdown: window-level state first
+/// (pending alerts, owed completions, the context menu and its handlers,
+/// everything parked), then app-level state (the environment and the menu
+/// bar's scope). Runs app cleanups and destructors, so call it with the
+/// core released, on state taken out of it with
+/// [`PresentationState::take_for_shutdown`]. If a cleanup panics, what is
+/// left of `state` is dropped as the caller unwinds.
+pub(crate) fn shutdown(state: &mut PresentationState) {
+    let context = state.context_menu.take();
+    let window_level = (
+        std::mem::take(&mut state.alerts),
+        std::mem::take(&mut state.deferred),
+        std::mem::take(&mut state.menu_items),
+        state.take_parked(),
+    );
+    drop(window_level);
+    if let Some(shown) = context {
+        dispose_scope(shown.scope);
+    }
     state.environment = None;
-    state.animations.clear();
-    let alerts = std::mem::take(&mut state.alerts);
-    let deferred = std::mem::take(&mut state.deferred);
-    let items = std::mem::take(&mut state.menu_items);
-    state.discard(Box::new((alerts, deferred, items)));
-    scopes
+    state.batch_animation = None;
+    if let Some(scope) = state.app_scope.take() {
+        dispose_scope(scope);
+    }
+    drop(state.take_parked());
 }
 
 /// Install the app's menu bar, if it has one: its builder runs in an
@@ -304,19 +365,29 @@ pub(crate) fn context_menu_requested(
             let menu = crate::reactive::untrack(|| (source.build)());
             let mut items = Vec::new();
             let native = menu::lower(menu, MenuOwner::Context(widget), &ids, handle, &mut items);
-            // When the widget's scope goes (the widget is removed), this
-            // scope goes with it: close the menu on the core's side.
+            // When the scope that built the widget goes (the widget is
+            // removed, or a rebuild reuses its id for a new view), this
+            // opening goes with it. If the widget is still there, the
+            // popup is taken down too.
             if let Some(scope) = crate::reactive::current_scope() {
                 let handle = handle.clone();
                 on_cleanup(move || {
                     handle(&mut |host| {
                         let state = host.presentation();
-                        if state
+                        let Some(opening) = state
                             .context_menu
                             .as_ref()
-                            .is_some_and(|c| c.scope == scope)
-                        {
-                            state.drop_context_menu();
+                            .filter(|c| c.scope == scope)
+                            .map(|c| c.opening)
+                        else {
+                            return;
+                        };
+                        state.drop_context_menu();
+                        if host.widget_window(widget).is_some() {
+                            host.emit(Mutation::CloseContextMenu {
+                                id: widget,
+                                opening,
+                            });
                         }
                     });
                 });
@@ -335,26 +406,34 @@ pub(crate) fn context_menu_requested(
     handle(&mut |host| {
         let state = host.presentation();
         state.menu_items.extend(items.drain(..));
-        state.context_menu = Some(ShownContextMenu { widget, scope });
+        state.next_opening += 1;
+        let opening = state.next_opening;
+        state.context_menu = Some(ShownContextMenu {
+            widget,
+            opening,
+            scope,
+        });
         host.emit(Mutation::ShowContextMenu {
             id: widget,
             menu: native.clone(),
             x,
             y,
+            opening,
         });
     });
 }
 
-/// Answer a `ContextMenuClosed`: the menu shown for `widget` closed without
-/// a choice. Its handlers go.
-pub(crate) fn context_menu_closed(handle: &HostHandle, widget: WidgetId) {
+/// Answer a `ContextMenuClosed`: that opening of `widget`'s menu ended
+/// without a reported action. Its handlers go. A report for an older
+/// opening is ignored.
+pub(crate) fn context_menu_closed(handle: &HostHandle, widget: WidgetId, opening: u64) {
     let mut scope = None;
     handle(&mut |host| {
         let state = host.presentation();
         if state
             .context_menu
             .as_ref()
-            .is_some_and(|c| c.widget == widget)
+            .is_some_and(|c| c.widget == widget && c.opening == opening)
         {
             scope = state.drop_context_menu();
         }
@@ -379,7 +458,7 @@ pub(crate) fn window_closed(host: &mut dyn PresentationHost, window: WindowId) -
         .deferred
         .extract_if(.., |(w, _)| *w == window)
         .collect();
-    state.discard(Box::new((alerts, deferred)));
+    state.park((alerts, deferred));
     let Some(widget) = state.context_menu.as_ref().map(|c| c.widget) else {
         return Vec::new();
     };
@@ -441,17 +520,22 @@ pub(crate) fn request_alert(
     });
 }
 
-/// The completions owed whose window is still open, to run now (each in
-/// its window, in a batch). Those for closed windows are discarded.
-pub(crate) fn take_deferred(host: &mut dyn PresentationHost) -> Vec<(WindowId, Box<dyn FnOnce()>)> {
-    let deferred = std::mem::take(&mut host.presentation().deferred);
-    let (due, dead): (Vec<_>, Vec<_>) = deferred
-        .into_iter()
-        .partition(|(window, _)| host.window_is_open(*window));
-    if !dead.is_empty() {
-        host.presentation().discard(Box::new(dead));
+/// The next completion owed whose window is still open, to run now (in its
+/// window, in a batch). Checked one at a time, since running one may close
+/// the window of the next. Those for closed windows are parked.
+pub(crate) fn take_next_deferred(
+    host: &mut dyn PresentationHost,
+) -> Option<(WindowId, Box<dyn FnOnce()>)> {
+    loop {
+        if host.presentation().deferred.is_empty() {
+            return None;
+        }
+        let (window, complete) = host.presentation().deferred.remove(0);
+        if host.window_is_open(window) {
+            return Some((window, complete));
+        }
+        host.presentation().park(complete);
     }
-    due
 }
 
 /// The window of a pending alert.
@@ -508,10 +592,14 @@ impl Default for Animation {
     }
 }
 
-/// Start an animation: emit its `Transaction`, unless the user asked for
-/// reduced motion or it has no duration. Returns whether it started (then
-/// [`end_animation`] must follow).
-pub(crate) fn begin_animation(host: &mut dyn PresentationHost, animation: Animation) -> bool {
+/// Mark the batch being built with `animation`, unless the user asked for
+/// reduced motion or it has no duration: the core then sends its
+/// `Transaction` first in the batch, so every frame and prop change in the
+/// batch animates with it. One animation per batch: a second, different
+/// one is a bug in debug builds and is ignored otherwise (the first is
+/// kept); the same one again (nested calls) is fine. Returns whether this
+/// call set the mark, so a panicking closure can take it back.
+pub(crate) fn mark_animation(host: &mut dyn PresentationHost, animation: Animation) -> bool {
     let reduce_motion = host
         .presentation()
         .environment
@@ -520,23 +608,32 @@ pub(crate) fn begin_animation(host: &mut dyn PresentationHost, animation: Animat
     if reduce_motion || animation.duration_ms == 0 {
         return false;
     }
-    host.presentation().animations.push(animation);
-    host.emit(Mutation::Transaction {
-        duration_ms: animation.duration_ms,
-        curve: animation.curve,
-    });
-    true
+    let state = host.presentation();
+    match state.batch_animation {
+        None => {
+            state.batch_animation = Some(animation);
+            true
+        }
+        Some(marked) => {
+            debug_assert!(
+                marked == animation,
+                "with_animation({animation:?}) in a batch already animated with {marked:?}: \
+                 one animation per batch"
+            );
+            false
+        }
+    }
 }
 
-/// End the innermost animation (after its changes and their relayout have
-/// been emitted): restore the enclosing animation's `Transaction`, or end
-/// animation with a zero-duration one.
-pub(crate) fn end_animation(host: &mut dyn PresentationHost) {
-    let state = host.presentation();
-    state.animations.pop();
-    let (duration_ms, curve) = match state.animations.last() {
-        Some(outer) => (outer.duration_ms, outer.curve),
-        None => (0, AnimationCurve::Linear),
-    };
-    host.emit(Mutation::Transaction { duration_ms, curve });
+/// Take back the mark `mark_animation` set (its closure panicked).
+pub(crate) fn unmark_animation(host: &mut dyn PresentationHost) {
+    host.presentation().batch_animation = None;
+}
+
+/// The `Transaction` that opens a batch marked with `animation`.
+pub(crate) fn transaction(animation: Animation) -> Mutation {
+    Mutation::Transaction {
+        duration_ms: animation.duration_ms,
+        curve: animation.curve,
+    }
 }

@@ -1199,9 +1199,14 @@ Button::new("Details").on_click(move || {
 Frames that change as a result (widgets moving to make room) and the
 animatable props (opacity, colours, border, corner radii, shadow, shape fill
 and stroke) move to their new values over the animation; new widgets simply
-appear. The animation covers what the closure changed and nothing else:
-changes made after `with_animation` returns are immediate, and two
-`with_animation` calls in one handler each animate their own changes. `Animation::default()` is 250 ms ease-in-out; `Animation::linear(ms)`,
+appear. An animation covers the whole update it is part of (the event
+handler, or the effect, that called it): every change in that update
+animates with it, including changes made before or after the
+`with_animation` call. The next update is immediate unless it asks again.
+Use one animation per update; nesting calls with the same animation is
+fine, but a second, different animation in the same update is a bug
+(debug builds panic; release builds keep the first). `Animation::default()`
+is 250 ms ease-in-out; `Animation::linear(ms)`,
 `ease_in`, `ease_out` and `ease_in_out` choose the curve. When the user has
 asked for reduced motion, nothing animates and every change is immediate.
 

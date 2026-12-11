@@ -102,33 +102,20 @@ impl PresentationHost for CoreInner {
     }
 }
 
-/// Drop the app closures discarded while the core was borrowed, now that it
-/// is not: their captures' `Drop` may write signals that patch the UI.
-pub(super) fn drop_discarded(core: &Rc<RefCell<CoreInner>>) {
+/// Drop what was parked while the core was borrowed (see
+/// [`PresentationState::park`]), now that it is not: app closures'
+/// captures may touch the UI when dropped. Call after every borrow that
+/// may have parked something.
+pub(super) fn release_parked(core: &Rc<RefCell<CoreInner>>) {
     loop {
         let bin = match core.try_borrow_mut() {
-            Ok(mut inner) => inner.presentation.take_discarded(),
+            Ok(mut inner) => inner.presentation.take_parked(),
             Err(_) => return,
         };
         if bin.is_empty() {
             return;
         }
         drop(bin);
-    }
-}
-
-/// Relayout the current core now, if anything changed, so the frames that
-/// follow from changes made so far are emitted at this point of the batch
-/// (`with_animation` puts them inside its transaction).
-pub(crate) fn relayout_current() {
-    let Some(core) = CURRENT_CORE
-        .with(|slot| slot.borrow().clone())
-        .and_then(|w| w.upgrade())
-    else {
-        return;
-    };
-    if core.try_borrow_mut().is_ok() {
-        super::layout_pass::relayout_if_dirty(&core);
     }
 }
 
@@ -146,7 +133,7 @@ pub(super) fn host_handle(core: &Rc<RefCell<CoreInner>>) -> HostHandle {
             if let Ok(mut inner) = borrowed {
                 f(&mut *inner);
                 drop(inner);
-                drop_discarded(&core);
+                release_parked(&core);
             }
         }
     })
@@ -164,7 +151,7 @@ pub(crate) fn with_current_host<R>(
     let mut inner = core.try_borrow_mut().ok()?;
     let out = f(&mut *inner, window, handle);
     drop(inner);
-    drop_discarded(&core);
+    release_parked(&core);
     Some(out)
 }
 
@@ -222,8 +209,11 @@ impl TimerRegistration {
         }
         if let Some(core) = self.core.upgrade() {
             let mut inner = core.borrow_mut();
-            inner.timers.remove(&self.id);
+            let callback = inner.timers.remove(&self.id);
+            inner.presentation.park(callback);
             inner.mutations.push(Mutation::StopTimer { id: self.id });
+            drop(inner);
+            release_parked(&core);
         }
     }
 }

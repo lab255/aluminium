@@ -189,8 +189,7 @@ pub(crate) fn __snapping_operations() -> u64 {
 
 pub(crate) use context::{
     current_appearance, current_window_appearance_setter, current_window_size, register_timer,
-    relayout_current, request_file_dialog, set_current_window_appearance, with_current_host,
-    TimerRegistration,
+    request_file_dialog, set_current_window_appearance, with_current_host, TimerRegistration,
 };
 use context::{CurrentWindowGuard, CURRENT_APPEARANCE, CURRENT_CORE, CURRENT_WINDOW};
 use layout_pass::relayout_if_dirty;
@@ -276,6 +275,7 @@ impl UiCore {
     /// Build all windows and their initial widget trees. Returns the initial
     /// mutation batch (window creations, widget creations, first layout).
     pub fn init(&self) -> Vec<Mutation> {
+        let _dispatch = self.inner.borrow_mut().presentation.enter_dispatch();
         crate::view::presentation::init_app(&mut *self.inner.borrow_mut());
         for (i, spec) in self.app.windows.iter().enumerate() {
             let window = WindowId(i as u32 + 1);
@@ -368,28 +368,38 @@ impl UiCore {
     /// [`UiCore::handle_event`] (from a callback the app owns, or a test),
     /// after relayout. Returns nothing once the core is quitting.
     pub fn flush(&self) -> Vec<Mutation> {
+        context::release_parked(&self.inner);
         if self.inner.borrow().quitting {
             return Vec::new();
         }
+        let _dispatch = self.inner.borrow_mut().presentation.enter_dispatch();
         self.finish()
+    }
+
+    /// Completions the core owes the app (requests the backend cannot
+    /// answer), each in its window, once the outermost entry point is
+    /// finishing; never inside a nested dispatch.
+    fn run_owed_completions(&self) {
+        if !self.inner.borrow().presentation.is_outermost_dispatch() {
+            return;
+        }
+        let _current_core = context::CurrentCoreGuard::enter(&self.inner);
+        loop {
+            // Its own statement: the core is released before the callback.
+            let next = crate::view::presentation::take_next_deferred(&mut *self.inner.borrow_mut());
+            context::release_parked(&self.inner);
+            let Some((window, complete)) = next else {
+                break;
+            };
+            let _current_window = CurrentWindowGuard::enter(Some(window));
+            crate::reactive::batch(complete);
+        }
     }
 
     /// Relayout if needed and drain pending mutations.
     fn finish(&self) -> Vec<Mutation> {
-        // Completions the core owes the app (a request the backend cannot
-        // answer), each in its window, after the event that asked.
-        loop {
-            let due = crate::view::presentation::take_deferred(&mut *self.inner.borrow_mut());
-            if due.is_empty() {
-                break;
-            }
-            let _current_core = context::CurrentCoreGuard::enter(&self.inner);
-            for (window, complete) in due {
-                let _current_window = CurrentWindowGuard::enter(Some(window));
-                crate::reactive::batch(complete);
-            }
-        }
-        context::drop_discarded(&self.inner);
+        self.run_owed_completions();
+        context::release_parked(&self.inner);
         relayout_if_dirty(&self.inner);
         let mut inner = self.inner.borrow_mut();
         // Focus requests go last, after the frames that place their targets.
@@ -399,27 +409,19 @@ impl UiCore {
                 inner.mutations.push(Mutation::Focus { id });
             }
         }
+        // The batch's animation, if any, covers the whole batch.
+        if let Some(animation) = inner.presentation.take_batch_animation() {
+            if !inner.mutations.is_empty() {
+                let transaction = crate::view::presentation::transaction(animation);
+                inner.mutations.insert(0, transaction);
+            }
+        }
         let mut out = std::mem::take(&mut inner.mutations);
         inner.pending_creates.clear();
         if inner.quitting {
             out.push(Mutation::Quit);
         }
         out
-    }
-}
-
-impl Drop for UiCore {
-    /// Dispose the app-level reactive state (menu bar, environment) and
-    /// drop pending callbacks, so nothing the app captured outlives its UI.
-    fn drop(&mut self) {
-        let scopes = match self.inner.try_borrow_mut() {
-            Ok(mut inner) => crate::view::presentation::shutdown(&mut *inner),
-            Err(_) => return,
-        };
-        for scope in scopes {
-            crate::reactive::dispose_scope(scope);
-        }
-        context::drop_discarded(&self.inner);
     }
 }
 

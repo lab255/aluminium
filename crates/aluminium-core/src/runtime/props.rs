@@ -79,6 +79,8 @@ pub(super) fn set_prop(rc: &Rc<RefCell<CoreInner>>, id: WidgetId, prop: Prop) {
     if affects_measure(&prop) && !unsupported_family {
         let taffy_node = inner.nodes[key].taffy;
         if let Some(ctx) = inner.taffy.get_node_context_mut(taffy_node) {
+            // A new path re-measures only when its view box changed.
+            let same_box = matches!(&prop, Prop::Path(p) if ctx.view_box == Some(p.view_box));
             match &prop {
                 Prop::Text(t) => ctx.text = t.clone(),
                 Prop::FontSize(s) => ctx.text_style.size = *s,
@@ -90,11 +92,13 @@ pub(super) fn set_prop(rc: &Rc<RefCell<CoreInner>>, id: WidgetId, prop: Prop) {
                 Prop::Path(path) => ctx.view_box = Some(path.view_box),
                 _ => {}
             }
-            inner
-                .taffy
-                .mark_dirty(taffy_node)
-                .expect("taffy mark_dirty");
-            inner.layout_dirty = true;
+            if !same_box {
+                inner
+                    .taffy
+                    .mark_dirty(taffy_node)
+                    .expect("taffy mark_dirty");
+                inner.layout_dirty = true;
+            }
         }
     }
 

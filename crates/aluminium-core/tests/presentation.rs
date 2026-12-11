@@ -1127,77 +1127,197 @@ fn hover_moves_are_not_reported_while_a_button_is_down() {
     assert_eq!(phases(&events), [PointerPhase::Move]);
 }
 
-#[test]
-fn two_animations_in_one_handler_animate_their_own_changes() {
-    let fast = signal(false);
-    let slow = signal(false);
-    let after = signal(false);
-    let mut ui = app(move || {
-        Column::new()
-            .child(
+/// Three surfaces whose opacity follows a signal each, and their ids.
+fn faders(
+    go: impl Fn([Signal<bool>; 3]) + 'static,
+) -> (HeadlessUi, [WidgetId; 3], [Signal<bool>; 3]) {
+    let sigs = [signal(false), signal(false), signal(false)];
+    let go = Rc::new(go);
+    let ui = app(move || {
+        let mut col = Column::new();
+        for (i, s) in sigs.into_iter().enumerate() {
+            col = col.child(
                 Surface::new()
                     .height(10.0)
-                    .test_id("fast")
-                    .opacity(move || if fast.get() { 0.5 } else { 1.0 }),
-            )
-            .child(
-                Surface::new()
-                    .height(10.0)
-                    .test_id("slow")
-                    .opacity(move || if slow.get() { 0.5 } else { 1.0 }),
-            )
-            .child(
-                Surface::new()
-                    .height(10.0)
-                    .test_id("after")
-                    .opacity(move || if after.get() { 0.5 } else { 1.0 }),
-            )
-            .child(Button::new("Go").on_click(move || {
-                with_animation(Animation::linear(100), || fast.set(true));
-                with_animation(Animation::linear(900), || slow.set(true));
-                after.set(true);
-            }))
+                    .test_id(format!("f{i}"))
+                    .opacity(move || if s.get() { 0.5 } else { 1.0 }),
+            );
+        }
+        let go = go.clone();
+        col.child(Button::new("Go").on_click(move || go(sigs)))
             .into()
     });
-    let id = |ui: &HeadlessUi, t: &str| ui.find_by_test_id(t).unwrap();
-    let (f, s, a) = (id(&ui, "fast"), id(&ui, "slow"), id(&ui, "after"));
-    ui.click("Go");
+    let ids = [0, 1, 2].map(|i| ui.find_by_test_id(&format!("f{i}")).unwrap());
+    (ui, ids, sigs)
+}
+
+fn durations(ui: &mut HeadlessUi, ids: [WidgetId; 3]) -> [Option<u32>; 3] {
     let changes = ui.take_animations();
-    let duration = |id| changes.iter().find(|c| c.id == id).map(|c| c.duration_ms);
-    assert_eq!(duration(f), Some(100));
-    assert_eq!(duration(s), Some(900));
-    assert_eq!(
-        duration(a),
-        None,
-        "a change after with_animation is immediate"
-    );
-    assert_eq!(ui.widget(a).opacity, 0.5);
+    ids.map(|id| changes.iter().find(|c| c.id == id).map(|c| c.duration_ms))
 }
 
 #[test]
-fn an_animations_relayout_belongs_to_it() {
+fn every_change_in_an_animated_batch_shares_its_animation() {
+    let (mut ui, ids, sigs) = faders(|[a, b, c]| {
+        a.set(true);
+        with_animation(Animation::linear(100), || b.set(true));
+        c.set(true);
+    });
+    ui.click("Go");
+    assert_eq!(durations(&mut ui, ids), [Some(100); 3]);
+
+    // A plain write in a later batch is immediate.
+    sigs[0].set(false);
+    ui.flush();
+    assert_eq!(durations(&mut ui, ids), [None; 3]);
+    assert_eq!(ui.widget(ids[0]).opacity, 1.0);
+}
+
+#[test]
+fn a_later_event_batch_is_not_animated() {
+    let round = Rc::new(Cell::new(0));
+    let r = round.clone();
+    let (mut ui, ids, _) = faders(move |[a, b, _]| {
+        r.set(r.get() + 1);
+        if r.get() == 1 {
+            with_animation(Animation::linear(100), || a.set(true));
+        } else {
+            b.set(true);
+        }
+    });
+    ui.click("Go");
+    assert_eq!(durations(&mut ui, ids), [Some(100), None, None]);
+    ui.click("Go");
+    assert_eq!(durations(&mut ui, ids), [None; 3]);
+    assert_eq!(ui.widget(ids[1]).opacity, 0.5);
+}
+
+#[test]
+fn nested_calls_with_the_same_animation_are_one_animation() {
+    let (mut ui, ids, _) = faders(|[a, b, c]| {
+        with_animation(Animation::linear(300), || {
+            a.set(true);
+            with_animation(Animation::linear(300), || b.set(true));
+            c.set(true);
+        });
+    });
+    ui.click("Go");
+    assert_eq!(durations(&mut ui, ids), [Some(300); 3]);
+}
+
+#[test]
+#[cfg_attr(debug_assertions, should_panic(expected = "one animation per batch"))]
+fn a_second_animation_in_a_batch_is_a_bug_and_the_first_is_kept() {
+    let (mut ui, ids, _) = faders(|[a, b, _]| {
+        with_animation(Animation::linear(100), || a.set(true));
+        with_animation(Animation::linear(900), || b.set(true));
+    });
+    ui.click("Go");
+    // Release builds keep the first animation for the whole batch.
+    assert_eq!(durations(&mut ui, ids), [Some(100), Some(100), None]);
+}
+
+#[test]
+fn with_animation_inside_an_effect_animates_that_effects_batch() {
+    let go = signal(false);
+    let alpha = signal(1.0f32);
+    let mut ui = app(move || {
+        effect(move || {
+            if go.get() {
+                with_animation(Animation::linear(350), || alpha.set(0.5));
+            }
+        });
+        Column::new()
+            .child(Surface::new().height(10.0).test_id("s").opacity(alpha))
+            .child(Button::new("Go").on_click(move || go.set(true)))
+            .into()
+    });
+    let s = ui.find_by_test_id("s").unwrap();
+    ui.click("Go");
+    assert_eq!(ui.widget(s).opacity, 0.5);
+    let changes = ui.take_animations();
+    assert_eq!(
+        changes.iter().find(|c| c.id == s).map(|c| c.duration_ms),
+        Some(350)
+    );
+    // The effect's batch ended with it: the next write is immediate.
+    alpha.set(0.75);
+    ui.flush();
+    assert!(ui.take_animations().is_empty());
+}
+
+#[test]
+fn with_animation_keeps_an_outer_batch_atomic() {
+    let left = signal(false);
+    let right = signal(false);
+    let seen = Rc::new(RefCell::new(Vec::new()));
+    let o = seen.clone();
+    let mut ui = app(move || {
+        let o = o.clone();
+        effect(move || o.borrow_mut().push((left.get(), right.get())));
+        Button::new("Update")
+            .on_click(move || {
+                batch(|| {
+                    left.set(true);
+                    with_animation(Animation::linear(100), || {});
+                    right.set(true);
+                })
+            })
+            .into()
+    });
+    ui.click("Update");
+    assert_eq!(*seen.borrow(), [(false, false), (true, true)]);
+}
+
+#[test]
+fn a_panic_inside_with_animation_takes_its_mark_back() {
+    let (mut ui, ids, _) = faders(|[a, _, _]| {
+        let caught = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            with_animation(Animation::linear(400), || panic!("caught"))
+        }));
+        assert!(caught.is_err());
+        a.set(true);
+    });
+    ui.click("Go");
+    assert_eq!(durations(&mut ui, ids), [None; 3]);
+    assert_eq!(ui.widget(ids[0]).opacity, 0.5);
+}
+
+#[test]
+fn a_panic_inside_with_animation_lets_a_later_one_in_the_batch_mark_it() {
+    let (mut ui, ids, _) = faders(|[a, b, _]| {
+        let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            with_animation(Animation::linear(400), || panic!("caught"))
+        }));
+        // Not a second animation: the first was taken back.
+        with_animation(Animation::linear(200), || a.set(true));
+        b.set(true);
+    });
+    ui.click("Go");
+    assert_eq!(durations(&mut ui, ids), [Some(200), Some(200), None]);
+}
+
+#[test]
+fn an_animated_batch_moves_its_relayout_with_it() {
     let first = signal(false);
-    let second = signal(false);
     let mut ui = app(move || {
         Column::new()
             .child(show(move || first.get(), || Text::new("one").into()))
             .child(Surface::new().height(10.0).test_id("a"))
             .child(Button::new("Go").on_click(move || {
                 with_animation(Animation::linear(100), || first.set(true));
-                with_animation(Animation::linear(900), || second.set(true));
             }))
-            .child(show(move || second.get(), || Text::new("two").into()))
             .into()
     });
     let a = ui.find_by_test_id("a").unwrap();
     ui.click("Go");
-    let changes = ui.take_animations();
-    let moved: Vec<u32> = changes
+    let moved: Vec<u32> = ui
+        .take_animations()
         .iter()
         .filter(|c| c.id == a)
         .map(|c| c.duration_ms)
         .collect();
-    assert_eq!(moved, [100], "the card moved inside the first animation");
+    assert_eq!(moved, [100]);
 }
 
 #[test]

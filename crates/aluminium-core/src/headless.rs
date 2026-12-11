@@ -253,6 +253,8 @@ pub struct ShownContextMenu {
     pub menu: NativeMenu,
     pub x: f32,
     pub y: f32,
+    /// The core's id for this opening.
+    pub opening: u64,
 }
 
 /// What an animated change changed.
@@ -670,19 +672,49 @@ impl HeadlessUi {
                         }
                     }
                 }
-                Mutation::ShowContextMenu { id, menu, x, y } => {
+                Mutation::ShowContextMenu {
+                    id,
+                    menu,
+                    x,
+                    y,
+                    opening,
+                } => {
                     assert!(
                         self.widgets.contains_key(&id),
                         "ShowContextMenu for unknown widget {id}"
                     );
                     assert!(x.is_finite() && y.is_finite(), "context menu at ({x}, {y})");
+                    let last = context_requests
+                        .last()
+                        .map(|r| r.opening)
+                        .or(self.context_menu.as_ref().map(|c| c.opening));
+                    assert!(
+                        last.is_none_or(|last| opening > last),
+                        "ShowContextMenu opening {opening} is not new"
+                    );
                     self.check_new_menu(&menu);
                     context_requests.push(ShownContextMenu {
                         widget: id,
                         menu,
                         x,
                         y,
+                        opening,
                     });
+                }
+                Mutation::CloseContextMenu { id, opening } => {
+                    assert!(
+                        self.widgets.contains_key(&id),
+                        "CloseContextMenu for unknown widget {id}"
+                    );
+                    // Batch order: it may close a menu still pending.
+                    context_requests.retain(|r| r.opening != opening);
+                    if self
+                        .context_menu
+                        .as_ref()
+                        .is_some_and(|c| c.opening == opening)
+                    {
+                        self.context_menu = None;
+                    }
                 }
                 Mutation::ShowAlert {
                     id,
@@ -825,13 +857,13 @@ impl HeadlessUi {
         // there and visible; a newer one replaces the one on screen.
         // One for a widget hidden by now is not shown, and is reported
         // closed so the core drops its handlers.
-        let mut closed = None;
+        let mut closed = Vec::new();
         for request in context_requests {
             if !self.widgets.contains_key(&request.widget) {
                 continue;
             }
             if self.is_hidden(request.widget) {
-                closed = Some(request.widget);
+                closed.push((request.widget, request.opening));
             } else {
                 self.context_menu = Some(request);
             }
@@ -842,12 +874,12 @@ impl HeadlessUi {
             if !self.widgets.contains_key(&shown.widget) {
                 self.context_menu = None;
             } else if self.is_hidden(shown.widget) {
-                closed = Some(shown.widget);
+                closed.push((shown.widget, shown.opening));
                 self.context_menu = None;
             }
         }
-        if let Some(id) = closed {
-            self.event(Event::ContextMenuClosed { id });
+        for (id, opening) in closed {
+            self.event(Event::ContextMenuClosed { id, opening });
         }
         // A press on a widget that is now hidden or gone ends without a
         // click.
@@ -1916,9 +1948,17 @@ impl HeadlessUi {
         if !item.enabled {
             return Err(format!("context menu item {path:?} is disabled"));
         }
-        let widget = self.context_menu.take().expect("menu on screen").widget;
-        let window = self.window_of(widget);
+        let shown = self.context_menu.take().expect("menu on screen");
+        let window = self.window_of(shown.widget);
         self.activate_menu_item(&item, Some(window));
+        // An item the platform performs itself reports no action, so the
+        // menu's end is reported instead.
+        if !item.action && self.widgets.contains_key(&shown.widget) {
+            self.event(Event::ContextMenuClosed {
+                id: shown.widget,
+                opening: shown.opening,
+            });
+        }
         Ok(())
     }
 
@@ -1926,7 +1966,10 @@ impl HeadlessUi {
     /// elsewhere): it closes and reports `ContextMenuClosed`.
     pub fn dismiss_context_menu(&mut self) {
         if let Some(shown) = self.context_menu.take() {
-            self.event(Event::ContextMenuClosed { id: shown.widget });
+            self.event(Event::ContextMenuClosed {
+                id: shown.widget,
+                opening: shown.opening,
+            });
         }
     }
 

@@ -15,6 +15,7 @@ impl UiCore {
         if self.inner.borrow().quitting {
             return Vec::new();
         }
+        let _dispatch = self.inner.borrow_mut().presentation.enter_dispatch();
         // The legacy text event is a committed edit.
         // The legacy file-dialog event is a result with at most one path.
         let event = match event {
@@ -37,7 +38,7 @@ impl UiCore {
             | Event::FocusChanged { id, .. }
             | Event::KeyDown { id, .. }
             | Event::ContextMenuRequested { id, .. }
-            | Event::ContextMenuClosed { id }
+            | Event::ContextMenuClosed { id, .. }
             | Event::Pointer(PointerEvent { id, .. }) => {
                 let inner = self.inner.borrow();
                 inner
@@ -353,8 +354,9 @@ impl UiCore {
                     batch(|| presentation::context_menu_requested(&handle, id, source, x, y));
                 }
             }
-            Event::ContextMenuClosed { id } => {
-                presentation::context_menu_closed(&super::context::host_handle(&self.inner), id);
+            Event::ContextMenuClosed { id, opening } => {
+                let handle = super::context::host_handle(&self.inner);
+                presentation::context_menu_closed(&handle, id, opening);
             }
             Event::AlertCompleted { id, button } => {
                 let done = presentation::take_alert(&mut *self.inner.borrow_mut(), id, button);
@@ -429,18 +431,27 @@ impl UiCore {
             .file_dialogs
             .extract_if(|_, dialog| dialog.window == window)
             .collect();
-        inner.presentation.discard(Box::new(dialogs));
-        let mut stale = presentation::window_closed(&mut *inner, window);
+        inner.presentation.park(dialogs);
+        let stale = presentation::window_closed(&mut *inner, window);
         inner.mutations.push(Mutation::CloseWindow { window });
+        // The last window: the app quits, and its presentation state goes
+        // (torn down below, with the core released).
+        let mut shutdown = None;
         if inner.windows.iter().all(|w| !w.open) {
             inner.quitting = true;
-            stale.extend(presentation::shutdown(&mut *inner));
+            shutdown = Some(inner.presentation.take_for_shutdown());
         }
         drop(inner);
+        // Drop what was parked before running any cleanup, so a panicking
+        // cleanup cannot strand it.
+        super::context::release_parked(&self.inner);
         for scope in stale {
             dispose_scope(scope);
         }
-        super::context::drop_discarded(&self.inner);
+        if let Some(mut state) = shutdown {
+            presentation::shutdown(&mut state);
+        }
+        super::context::release_parked(&self.inner);
         true
     }
 

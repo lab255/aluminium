@@ -737,13 +737,6 @@ fn flush() {
     with_rt(|rt| rt.flushing = false);
 }
 
-/// Run the effects scheduled so far now, even inside a [`batch`], unless a
-/// flush is already running. Lets `with_animation` emit the changes its
-/// closure caused inside its own transaction.
-pub(crate) fn flush_now() {
-    flush();
-}
-
 /// Test/embedding hook: true when nothing is scheduled.
 pub fn is_quiescent() -> bool {
     with_rt(|rt| rt.pending.is_empty() && !rt.flushing)

@@ -429,7 +429,7 @@ pub(super) fn unmount_tail(rc: &Rc<RefCell<CoreInner>>, host: LKey, start: usize
     // was involved (virtual columns and spacers still occupy layout space).
     inner.layout_dirty = true;
     drop(inner);
-    super::context::drop_discarded(rc);
+    super::context::release_parked(rc);
 }
 
 pub(super) fn remove_subtree(inner: &mut CoreInner, key: LKey) {
@@ -446,9 +446,8 @@ pub(super) fn remove_subtree(inner: &mut CoreInner, key: LKey) {
         inner.widget_lookup.remove(&id);
         // App closures (and what they capture) are dropped after the core
         // is released: their `Drop` may touch the UI.
-        if let Some(handlers) = inner.handlers.remove(&id) {
-            inner.presentation.discard(Box::new(handlers));
-        }
+        let handlers = inner.handlers.remove(&id);
+        inner.presentation.park(handlers);
         inner.native_text.remove(&id);
         inner.frames.remove(&id);
         inner.scroll_content.remove(&id);

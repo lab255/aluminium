@@ -153,7 +153,8 @@ debug; ignore in release).
   the end of a batch, after the frames. Report the resulting change with
   `FocusChanged`.
 * `Quit` — exit the loop after this batch.
-* `SetMenuBar`, `SetMenuItemState`, `ShowContextMenu` — see [Menus](#menus).
+* `SetMenuBar`, `SetMenuItemState`, `ShowContextMenu`, `CloseContextMenu` —
+  see [Menus](#menus).
 * `ShowAlert` — see [Alerts](#alerts).
 * `Transaction` — see [Transactions](#transactions).
 
@@ -913,21 +914,34 @@ when asked for:
    widget's centre). Do not show a native menu of your own for a widget with
    this prop. A widget without it gets no context menu from the core; a
    native control keeps its own (a text field's Cut/Copy/Paste).
-2. The core's reply contains `Mutation::ShowContextMenu { id, menu, x, y }`
-   when the app's menu has at least one entry, and nothing otherwise.
+2. The core's reply contains
+   `Mutation::ShowContextMenu { id, menu, x, y, opening }` when the app's
+   menu has at least one entry, and nothing otherwise. `opening` names this
+   showing of the menu; it increases with every `ShowContextMenu` and is
+   never reused, even for the same widget.
    Show `menu` after the batch is fully applied, as a popup at `(x, y)`
    relative to widget `id` (AppKit `popUpMenuPositioningItem:atLocation:inView:`,
    GTK a `GtkPopoverMenu` on the widget, Win32 `TrackPopupMenuEx`).
-3. Choosing an item reports `MenuAction` as above; that also closes the
-   menu for the core, which drops its handlers after running the chosen
-   one. When the menu closes **without** a choice (Escape, a click
-   elsewhere, the widget hidden), deliver `Event::ContextMenuClosed { id }`
-   once it has closed; the core drops its handlers, and a later
-   `MenuAction` for one of its ids does nothing.
+3. Each opening ends with exactly one report, once the menu has closed:
+   * choosing an app item (`action: true`) reports `MenuAction` as above;
+     that also ends the opening for the core, which drops its handlers
+     after running the chosen one;
+   * any other end reports `Event::ContextMenuClosed { id, opening }`:
+     Escape, a click elsewhere, the widget hidden, **and choosing a
+     role item the platform performs itself** (`action: false`, such as
+     Copy). The backend performs the role natively, then reports the close.
+
+   After the end, the core has dropped the opening's handlers: a later
+   `MenuAction` for one of its ids, or a `ContextMenuClosed` for an older
+   `opening`, does nothing.
 
 At most one context menu is shown at a time. A new `ShowContextMenu`
-replaces the one on screen; the old menu's ids die with it (the core has
-already dropped them, so no `ContextMenuClosed` is needed for it). If
+replaces the one on screen; the old opening ends with it (the core has
+already dropped it, so nothing needs to be reported for it, and a late
+`ContextMenuClosed` naming it is ignored). `Mutation::CloseContextMenu
+{ id, opening }` asks the backend to take that opening down (the core
+retired it, for example because the widget was rebuilt in place); close it
+if it is still shown or pending in the batch, and report nothing. If
 widget `id` is hidden while its menu is shown, close the menu and deliver
 `ContextMenuClosed`. If it is destroyed, close the menu and report nothing:
 the core retired the menu with the widget. A `ShowContextMenu` for a widget
@@ -1014,10 +1028,13 @@ Rules:
   never reused.
 
 *If unsupported* (`alerts: false`): the core sends no `ShowAlert`. It
-completes the request itself with `None`, once the event that asked has
-been handled (never inside `show_alert`), in the same `handle_event` call;
-the callback runs once, in the requesting window, and the mutations it
-causes are part of that call's batch. A backend therefore never needs to
+completes the request itself with `None`, once the outermost dispatch
+that asked is finishing (never inside `show_alert`, and never inside a
+nested `handle_event` a handler made), in the same call; the callback runs
+once, in the requesting window, and the mutations it causes are part of
+that call's batch. Owed completions run in request order, and each checks
+its window right before it runs: if an earlier completion closed that
+window, the callback is dropped instead. A backend therefore never needs to
 answer an alert it cannot show.
 
 ## File dialogs
@@ -1168,12 +1185,14 @@ ones over `duration_ms` along `curve` (`Linear`, `EaseIn`, `EaseOut`,
 * **Scope.** A transaction is positional. It lasts from its position to the
   next `Transaction`, which replaces it, or to the end of the batch. A
   `Transaction` with `duration_ms: 0` ends animation: what follows applies
-  at once. The next batch starts without one. The core brackets each
-  `with_animation` call: its `Transaction`, then the changes the call
-  caused (its writes, the effects they ran and the relayout they needed),
-  then a `Transaction` restoring the enclosing animation or ending
-  animation with a duration of 0. So two animations in one batch each
-  cover their own changes, and later changes are immediate.
+  at once. The next batch starts without one.
+* **What the core sends.** One animation per batch: when `with_animation`
+  ran during an event (or flush), the core sends a single `Transaction`
+  first in that batch, and every change in the batch animates with it,
+  including writes made before or after the `with_animation` call, the
+  effects they ran and the relayout. A batch without `with_animation`
+  has no `Transaction`. Backends must still honour the positional rules
+  above.
 * **What animates.** `SetFrame` of a widget that already had a frame
   before this batch; and the animatable props `Opacity`, `Background`,
   `BorderColor`, `BorderWidth`, `CornerRadius`, `CornerRadii`, `Shadow`,

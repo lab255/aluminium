@@ -1113,14 +1113,26 @@ pub enum Mutation {
         checked: Option<bool>,
     },
     /// After the batch is applied, pop up `menu` as a context menu for
-    /// widget `id`, at `(x, y)` relative to its frame origin. Ignore it if
-    /// the widget is gone or hidden by then. Choosing an item reports
-    /// `MenuAction`; dismissing the menu reports nothing.
+    /// widget `id`, at `(x, y)` relative to its frame origin, replacing any
+    /// shown. `opening` identifies this opening in `ContextMenuClosed` and
+    /// `CloseContextMenu`. A widget hidden by then gets no menu and the
+    /// opening is reported closed. Each opening ends with exactly one
+    /// `MenuAction` (an item with `action: true` was chosen) or one
+    /// `ContextMenuClosed` (anything else), unless the core closes it or
+    /// its widget is destroyed.
     ShowContextMenu {
         id: WidgetId,
         menu: NativeMenu,
         x: f32,
         y: f32,
+        opening: u64,
+    },
+    /// Take down the context menu `opening` of widget `id` if it is still
+    /// shown, reporting nothing: the core has dropped its handlers (the
+    /// view that owned them was rebuilt).
+    CloseContextMenu {
+        id: WidgetId,
+        opening: u64,
     },
     /// After the batch is applied, present an alert for `window`, then
     /// report exactly one `AlertCompleted { id }`, unless the window closes
@@ -1256,12 +1268,14 @@ pub enum Event {
         x: f32,
         y: f32,
     },
-    /// The context menu shown for widget `id` closed without a choice (the
-    /// user dismissed it, or the widget was hidden). Not sent after a
-    /// choice, whose `MenuAction` closes the menu, nor for a destroyed
-    /// widget. The core drops the menu's handlers.
+    /// The context menu `opening` of widget `id` ended without a
+    /// `MenuAction`: the user dismissed it, chose a role item the platform
+    /// performs itself (Copy, ...), or the widget was hidden. Not sent for a
+    /// destroyed widget or after `CloseContextMenu`. The core drops the
+    /// opening's handlers; a report for an older opening is ignored.
     ContextMenuClosed {
         id: WidgetId,
+        opening: u64,
     },
     /// The alert `id` closed: `button` is the index of the chosen button,
     /// or `None` when it closed without one.

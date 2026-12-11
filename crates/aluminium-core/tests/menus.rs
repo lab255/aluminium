@@ -733,6 +733,7 @@ fn item_state_applies_to_a_menu_shown_earlier_in_the_same_batch() {
             menu,
             x: 0.0,
             y: 0.0,
+            opening: 9_000,
         },
         Mutation::SetMenuItemState {
             item,
@@ -741,4 +742,89 @@ fn item_state_applies_to_a_menu_shown_earlier_in_the_same_batch() {
         },
     ]);
     assert!(!ui.context_menu_item(&["Late"]).unwrap().enabled);
+}
+
+#[test]
+fn a_late_close_of_an_earlier_opening_leaves_the_new_menu_working() {
+    let log = log();
+    let mut ui = context_app(&log, signal(true));
+    let card = card(&ui);
+    ui.request_context_menu(card, 0.0, 0.0);
+    let first = ui.context_menu.as_ref().unwrap().opening;
+    ui.request_context_menu(card, 0.0, 0.0);
+    let second = ui.context_menu.as_ref().unwrap().opening;
+    assert_ne!(first, second, "each opening has its own id");
+    // The backend reports the first menu's end after the second opened.
+    ui.deliver(Event::ContextMenuClosed {
+        id: card,
+        opening: first,
+    });
+    ui.choose_context_menu_item(&["Rename"]).unwrap();
+    assert_eq!(*log.borrow(), ["rename"]);
+}
+
+#[test]
+fn a_native_role_item_ends_the_menu_and_its_siblings_are_dead() {
+    let log = log();
+    let l = log.clone();
+    let mut ui = app(move || {
+        let l = l.clone();
+        Surface::new()
+            .height(20.0)
+            .test_id("s")
+            .context_menu(move || {
+                let ended = push(&l, "ended");
+                aluminium_core::reactive::on_cleanup(ended);
+                Menu::new("")
+                    .item(MenuItem::role(MenuRole::Copy))
+                    .item(MenuItem::new("Go", push(&l, "go")))
+            })
+            .into()
+    });
+    let s = ui.find_by_test_id("s").unwrap();
+    ui.request_context_menu(s, 0.0, 0.0);
+    let go = ui.context_menu_item(&["Go"]).unwrap().id;
+    ui.choose_context_menu_item(&["Copy"]).unwrap();
+    assert_eq!(*log.borrow(), ["ended"], "the role item reported the end");
+    ui.deliver(Event::MenuAction {
+        item: go,
+        window: Some(WindowId(1)),
+    });
+    assert_eq!(*log.borrow(), ["ended"], "its sibling is dead");
+}
+
+#[test]
+fn rebuilding_the_anchor_in_place_takes_its_open_menu_down() {
+    let version = signal(0);
+    let log = log();
+    let l = log.clone();
+    let mut ui = app(move || {
+        let l = l.clone();
+        Dyn::new(move || {
+            let _ = version.get();
+            let l = l.clone();
+            Surface::new()
+                .height(20.0)
+                .test_id("s")
+                .context_menu(move || Menu::new("").item(MenuItem::new("Go", push(&l, "go"))))
+                .into()
+        })
+        .into()
+    });
+    let s = ui.find_by_test_id("s").unwrap();
+    ui.request_context_menu(s, 0.0, 0.0);
+    let go = ui.context_menu_item(&["Go"]).unwrap().id;
+    version.set(1);
+    ui.flush();
+    assert_eq!(ui.find_by_test_id("s"), Some(s), "the widget was reused");
+    assert!(ui.context_menu.is_none(), "the dead menu came down");
+    ui.deliver(Event::MenuAction {
+        item: go,
+        window: Some(WindowId(1)),
+    });
+    assert!(log.borrow().is_empty());
+    // The rebuilt widget's menu works.
+    ui.request_context_menu(s, 0.0, 0.0);
+    ui.choose_context_menu_item(&["Go"]).unwrap();
+    assert_eq!(*log.borrow(), ["go"]);
 }
