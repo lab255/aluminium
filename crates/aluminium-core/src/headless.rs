@@ -250,22 +250,23 @@ pub struct HeadlessUi {
 /// tooltips, label truncation, selectable text) are recorded on each
 /// [`FakeWidget`] for assertions but not claimed, since nothing is drawn.
 pub fn headless_capabilities() -> Capabilities {
-    let mut c = Capabilities::default();
-    c.window_appearance_reports = true;
-    c.window_appearance_override = true;
-    c.surface_pointer = true;
-    c.file_dialogs = true;
-    c.timers = true;
-    c.sibling_order = true;
-    c.hidden = true;
-    c.accessibility = true;
-    c.focus = true;
-    c.key_events = true;
-    c.key_equivalents = true;
-    c.button_roles = true;
-    c.ime_composition = true;
-    c.window_scale = true;
-    c
+    Capabilities {
+        window_appearance_reports: true,
+        window_appearance_override: true,
+        surface_pointer: true,
+        file_dialogs: true,
+        timers: true,
+        sibling_order: true,
+        hidden: true,
+        accessibility: true,
+        focus: true,
+        key_events: true,
+        key_equivalents: true,
+        button_roles: true,
+        ime_composition: true,
+        window_scale: true,
+        ..Capabilities::default()
+    }
 }
 
 impl HeadlessUi {
