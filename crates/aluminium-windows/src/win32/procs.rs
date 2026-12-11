@@ -5,11 +5,11 @@
 //! loop stops, and `run` returns an error.
 
 use std::any::Any;
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::ffi::c_void;
 use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::rc::Rc;
-use std::sync::OnceLock;
+use std::sync::atomic::{AtomicU32, Ordering};
 
 use aluminium_core::protocol::{Event, NativeParent, WidgetId, WidgetKind, WindowId};
 
@@ -39,16 +39,16 @@ use windows::Win32::UI::HiDpi::AdjustWindowRectExForDpi;
 use windows::Win32::UI::Input::KeyboardAndMouse::{GetFocus, SetFocus};
 use windows::Win32::UI::WindowsAndMessaging::{
     DefWindowProcW, GetAncestor, GetClientRect, GetNextDlgTabItem, GetScrollInfo,
-    GetWindowLongPtrW, GetWindowRect, IsChild, IsWindow, PostMessageW, RegisterWindowMessageW,
+    GetWindowLongPtrW, GetWindowRect, IsChild, IsWindow, PeekMessageW, PostQuitMessage,
     SendMessageW, SetWindowLongPtrW, SetWindowPos, SystemParametersInfoW, WindowFromPoint,
     BM_GETCHECK, BN_CLICKED, CBN_SELCHANGE, CB_GETCURSEL, CREATESTRUCTW, EN_CHANGE, EN_KILLFOCUS,
-    GA_ROOT, GWLP_USERDATA, MINMAXINFO, SB_BOTTOM, SB_LINEDOWN, SB_LINEUP, SB_PAGEDOWN, SB_PAGEUP,
-    SB_THUMBPOSITION, SB_THUMBTRACK, SB_TOP, SB_VERT, SCROLLBAR_COMMAND, SCROLLINFO, SIF_TRACKPOS,
-    SIZE_MINIMIZED, SPI_GETWHEELSCROLLLINES, SWP_NOACTIVATE, SWP_NOZORDER,
-    SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS, WA_INACTIVE, WM_ACTIVATE, WM_CLOSE, WM_COMMAND,
-    WM_CTLCOLORBTN, WM_CTLCOLORSTATIC, WM_DPICHANGED, WM_ERASEBKGND, WM_GETMINMAXINFO, WM_HSCROLL,
-    WM_MOUSEWHEEL, WM_NCCREATE, WM_NCDESTROY, WM_NOTIFY, WM_NULL, WM_PAINT, WM_SETFOCUS, WM_SIZE,
-    WM_TIMER, WM_VSCROLL,
+    GA_ROOT, GWLP_USERDATA, MINMAXINFO, MSG, PM_REMOVE, SB_BOTTOM, SB_LINEDOWN, SB_LINEUP,
+    SB_PAGEDOWN, SB_PAGEUP, SB_THUMBPOSITION, SB_THUMBTRACK, SB_TOP, SB_VERT, SCROLLBAR_COMMAND,
+    SCROLLINFO, SIF_TRACKPOS, SIZE_MINIMIZED, SPI_GETWHEELSCROLLLINES, SWP_NOACTIVATE,
+    SWP_NOZORDER, SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS, WA_INACTIVE, WM_ACTIVATE, WM_CLOSE,
+    WM_COMMAND, WM_CTLCOLORBTN, WM_CTLCOLORSTATIC, WM_DPICHANGED, WM_ERASEBKGND, WM_GETMINMAXINFO,
+    WM_HSCROLL, WM_MOUSEWHEEL, WM_NCCREATE, WM_NCDESTROY, WM_NOTIFY, WM_PAINT, WM_QUIT,
+    WM_SETFOCUS, WM_SIZE, WM_TIMER, WM_VSCROLL,
 };
 
 // ---------------------------------------------------------------------------
@@ -92,7 +92,7 @@ fn panic_text(payload: &(dyn Any + Send)) -> String {
 /// Run a window or subclass procedure body. A panic is caught at this
 /// boundary (unwinding into a Windows frame would abort the process),
 /// recorded in `owner`'s panic slot, and `owner`'s loop is asked to stop
-/// ([`wake_loop`]); the message itself gets `0`.
+/// ([`post_own_quit`]); the message itself gets `0`.
 pub(super) fn guarded(owner: Option<&Shared>, body: impl FnOnce() -> LRESULT) -> LRESULT {
     match catch_unwind(AssertUnwindSafe(body)) {
         Ok(result) => result,
@@ -101,7 +101,7 @@ pub(super) fn guarded(owner: Option<&Shared>, body: impl FnOnce() -> LRESULT) ->
             match owner {
                 Some(shared) => {
                     shared.panic.borrow_mut().get_or_insert(text);
-                    wake_loop(shared);
+                    post_own_quit(shared);
                 }
                 None => ORPHAN_PANIC.with(|p| {
                     p.borrow_mut().get_or_insert(text);
@@ -113,44 +113,102 @@ pub(super) fn guarded(owner: Option<&Shared>, body: impl FnOnce() -> LRESULT) ->
 }
 
 // ---------------------------------------------------------------------------
-// Stopping a session
+// WM_QUIT ownership
 // ---------------------------------------------------------------------------
 
-/// The private message that wakes a session's loop after a stop request.
-/// Registered (`RegisterWindowMessageW`), so it cannot collide with a
-/// host's own messages; `WM_NULL` if registration fails.
-fn wake_message() -> u32 {
-    static WAKE: OnceLock<u32> = OnceLock::new();
-    *WAKE.get_or_init(|| {
-        // SAFETY: registers (or looks up) a message name; no other effect.
-        let id = unsafe { RegisterWindowMessageW(windows::core::w!("Aluminium.SessionWake")) };
-        if id == 0 {
-            WM_NULL
-        } else {
-            id
-        }
-    })
+static NEXT_SESSION: AtomicU32 = AtomicU32::new(1);
+
+/// A fresh [`Shared::id`].
+pub(super) fn next_session_id() -> u32 {
+    NEXT_SESSION.fetch_add(1, Ordering::Relaxed)
 }
 
-/// Wake `shared`'s message loop so it notices a stop request. The backend
-/// never posts `WM_QUIT` (that is always the host's): a session stops on
-/// its own `Shared::quit` flag, which every loop checks after each message
-/// (callers set it, or `absorb_panic` does), and this posts a private
-/// message to the session's message-only window so a loop blocked in
-/// `GetMessageW` sees it. That window is destroyed when the session ends,
-/// and Windows discards a destroyed window's posted messages, so nothing is
-/// left in a host's queue.
-pub(super) fn wake_loop(shared: &Shared) {
-    let hwnd = shared
-        .state
-        .try_borrow()
-        .map(|st| st.timer_hwnd)
-        .unwrap_or_default();
-    if !hwnd.0.is_null() {
-        // SAFETY: posts a private message to this session's live
-        // message-only window.
-        unsafe {
-            let _ = PostMessageW(Some(hwnd), wake_message(), WPARAM(0), LPARAM(0));
+/// The exit code a session's `WM_QUIT` carries: `"A"` in the top byte and
+/// the low 24 bits of the session id. A host's own exit code could only
+/// collide by choosing this exact value.
+fn quit_code(shared: &Shared) -> i32 {
+    (0x4100_0000 | (shared.id & 0x00FF_FFFF)) as i32
+}
+
+/// Whether a retrieved `WM_QUIT` (its `wParam`) is the one `shared` posted.
+fn is_own_quit(shared: &Shared, wparam: WPARAM) -> bool {
+    wparam.0 as u32 as i32 == quit_code(shared)
+}
+
+thread_local! {
+    /// The session whose [`Session::run_loop`](super::Session) is the
+    /// innermost one running on this thread, if any.
+    static RUN_LOOP: Cell<Option<u32>> = const { Cell::new(None) };
+}
+
+/// Ask `shared`'s message loop to stop with `WM_QUIT`. Callers set
+/// `Shared::quit` first, which is what loops and the test driver's pump
+/// actually check; `WM_QUIT` is for any modal loop (window move/size, a
+/// combobox drop-down) that the stop request arrives in. It is posted only
+/// while `shared`'s own [`Session::run_loop`](super::Session) is the
+/// innermost loop: a test driver, startup, or a session whose windows are
+/// pumped by another session's loop posts nothing, so its quit can neither
+/// end that other loop nor leak into a host's queue. The posted quit
+/// carries the session's [`quit_code`].
+pub(super) fn post_own_quit(shared: &Shared) {
+    if RUN_LOOP.with(Cell::get) == Some(shared.id) {
+        // SAFETY: posts WM_QUIT to this thread's message queue.
+        unsafe { PostQuitMessage(quit_code(shared)) };
+        shared.quit_posted.set(true);
+    }
+}
+
+/// Marks `shared`'s loop as the innermost [`Session::run_loop`](super::Session)
+/// on this thread for the guard's lifetime. Dropping it restores the outer
+/// loop (if any) and removes a `WM_QUIT` the session posted that no loop
+/// retrieved.
+pub(super) struct RunLoopGuard {
+    shared: Rc<Shared>,
+    outer: Option<u32>,
+}
+
+impl RunLoopGuard {
+    pub(super) fn enter(shared: &Rc<Shared>) -> Self {
+        let outer = RUN_LOOP.with(|r| r.replace(Some(shared.id)));
+        RunLoopGuard {
+            shared: shared.clone(),
+            outer,
+        }
+    }
+
+    /// The loop retrieved a `WM_QUIT` with this `wParam`, which ends it.
+    /// Ours is consumed; any other (the host's) is posted again with its
+    /// exit code, so the host's own loop still sees it.
+    pub(super) fn quit_retrieved(&self, wparam: WPARAM) {
+        if is_own_quit(&self.shared, wparam) {
+            self.shared.quit_posted.set(false);
+        } else {
+            // SAFETY: re-posts the host's quit request to this thread.
+            unsafe { PostQuitMessage(wparam.0 as i32) };
+        }
+    }
+}
+
+impl Drop for RunLoopGuard {
+    fn drop(&mut self) {
+        RUN_LOOP.with(|r| r.set(self.outer));
+        remove_own_quit(&self.shared);
+    }
+}
+
+/// Remove `shared`'s own pending `WM_QUIT`, if any, and nothing else: the
+/// filter is `WM_QUIT..=WM_QUIT`, so a host's queued messages stay, and a
+/// `WM_QUIT` that turns out not to carry this session's code (the thread
+/// has a single quit slot, which the host may have overwritten) is posted
+/// back with its own code.
+pub(super) fn remove_own_quit(shared: &Shared) {
+    if shared.quit_posted.replace(false) {
+        let mut msg = MSG::default();
+        // SAFETY: msg is valid for writes; the range admits WM_QUIT only.
+        let found = unsafe { PeekMessageW(&mut msg, None, WM_QUIT, WM_QUIT, PM_REMOVE) };
+        if found.as_bool() && !is_own_quit(shared, msg.wParam) {
+            // SAFETY: re-posts the host's quit request to this thread.
+            unsafe { PostQuitMessage(msg.wParam.0 as i32) };
         }
     }
 }
@@ -946,7 +1004,7 @@ fn invalidate_measurements(shared: &Rc<Shared>, window: WindowId) {
         Some(Err(err)) => {
             *shared.error.borrow_mut() = Some(err);
             shared.quit.set(true);
-            wake_loop(shared);
+            post_own_quit(shared);
         }
         None => {}
     }

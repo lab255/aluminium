@@ -9,7 +9,7 @@ use aluminium_core::AluError;
 
 use super::core_shim::ScaleChange;
 use super::frames::{apply_frame, apply_scroll_content, flush_frames};
-use super::procs::wake_loop;
+use super::procs::post_own_quit;
 use super::state::{Shared, WindowData};
 use super::util::{key, wide};
 use super::widgets::{apply_prop, create_widget, destroy_widget, set_text};
@@ -95,7 +95,7 @@ pub(super) fn pump(shared: &Rc<Shared>) {
             Err(err) => {
                 *shared.error.borrow_mut() = Some(err);
                 shared.quit.set(true);
-                wake_loop(shared);
+                post_own_quit(shared);
             }
         }
     }
@@ -167,9 +167,14 @@ pub(super) fn apply_batch(shared: &Rc<Shared>, batch: Vec<Mutation>) -> Result<(
                 for id in ids {
                     stop_win_timer(shared, id);
                 }
-                // The message-only window stays until the session ends
-                // (`release_leftovers`): it receives the loop's wake-up.
-                wake_loop(shared);
+                let timer_hwnd = shared.state.borrow().timer_hwnd;
+                if !timer_hwnd.0.is_null() {
+                    unsafe {
+                        let _ = DestroyWindow(timer_hwnd);
+                    }
+                    shared.state.borrow_mut().timer_hwnd = HWND::default();
+                }
+                post_own_quit(shared);
             }
             Mutation::SetWindowAppearance { .. } => {
                 // Win32 has no per-window appearance override in this backend.
@@ -177,9 +182,7 @@ pub(super) fn apply_batch(shared: &Rc<Shared>, batch: Vec<Mutation>) -> Result<(
             Mutation::StartTimer { id, ms } => {
                 stop_win_timer(shared, id);
                 let hwnd = shared.state.borrow().timer_hwnd;
-                // No new timers once the core has quit (the close path in
-                // `Session::drop` still applies batches).
-                if !hwnd.0.is_null() && !shared.quit.get() {
+                if !hwnd.0.is_null() {
                     // SAFETY: hwnd is live and WM_TIMER is handled on this
                     // same UI thread. A zero interval uses
                     // USER_TIMER_MINIMUM; intervals beyond USER_TIMER_MAXIMUM
