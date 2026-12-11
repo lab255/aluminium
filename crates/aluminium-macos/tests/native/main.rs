@@ -15,6 +15,7 @@ mod macos {
     mod common;
     mod conformance;
     mod menu;
+    mod text;
 
     use std::panic::{catch_unwind, AssertUnwindSafe};
 
@@ -24,6 +25,7 @@ mod macos {
         let mut tests = Vec::new();
         tests.extend_from_slice(conformance::TESTS);
         tests.extend_from_slice(menu::TESTS);
+        tests.extend_from_slice(text::TESTS);
         tests
     }
 

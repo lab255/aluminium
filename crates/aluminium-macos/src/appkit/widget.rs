@@ -101,6 +101,12 @@ pub(super) struct WidgetEntry {
     pub(super) font_size: f32,
     pub(super) bold: bool,
     pub(super) family: aluminium_core::FontFamily,
+    /// A programmatic `Text` that arrived while an input method was
+    /// composing in this text input, secure input or text area. Writing it
+    /// then would destroy the composition, so it waits; when the
+    /// composition ends it is dropped and the core is told the text the
+    /// user actually committed (see `text::end_composition`).
+    pub(super) deferred_text: Option<String>,
 }
 
 impl WidgetEntry {
@@ -229,6 +235,7 @@ impl Shared {
             font_size: DEFAULT_FONT_SIZE,
             bold: false,
             family: aluminium_core::FontFamily::System,
+            deferred_text: None,
         };
         // Match the core's measurement font (system font at the default
         // size) even before any FontSize prop arrives.

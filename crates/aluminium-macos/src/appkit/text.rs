@@ -7,7 +7,8 @@ use objc2::runtime::{AnyObject, ProtocolObject, Sel};
 use objc2::{define_class, msg_send, MainThreadMarker, MainThreadOnly};
 use objc2_app_kit::{
     NSAutoresizingMaskOptions, NSColor, NSLineBreakMode, NSScrollView, NSSecureTextField,
-    NSSecureTextFieldCell, NSTextAlignment, NSTextField, NSTextFieldCell, NSTextView,
+    NSSecureTextFieldCell, NSTextAlignment, NSTextField, NSTextFieldCell, NSTextInputClient,
+    NSTextView,
 };
 use objc2_foundation::{ns_string, NSObjectProtocol, NSPoint, NSRect, NSSize, NSString};
 
@@ -118,22 +119,34 @@ pub(super) fn create_text_area(mtm: MainThreadMarker, delegate: &AluDelegate) ->
 /// `TextColor`, `Wrap` and `Align`. Other props do not apply.
 pub(super) fn apply_prop(entry: &mut WidgetEntry, prop: Prop) {
     match prop {
-        Prop::Text(text) => match &entry.widget {
-            NativeWidget::Label(field) => field.setStringValue(&NSString::from_str(&text)),
-            // Controlled-input rule: writing a value the field already has
-            // would reset the caret/selection, so only unequal text lands.
-            NativeWidget::TextInput(field) if field.stringValue().to_string() != text => {
-                field.setStringValue(&NSString::from_str(&text));
+        Prop::Text(text) => {
+            // While an input method is composing, the field editor holds
+            // marked text; replacing the string would cancel the
+            // composition under the user's fingers. Hold the value until
+            // the composition ends.
+            if is_composing(&entry.widget) {
+                entry.deferred_text = Some(text);
+                return;
             }
-            NativeWidget::SecureInput(field) if field.stringValue().to_string() != text => {
-                field.setStringValue(&NSString::from_str(&text))
+            entry.deferred_text = None;
+            match &entry.widget {
+                NativeWidget::Label(field) => field.setStringValue(&NSString::from_str(&text)),
+                // Controlled-input rule: writing a value the field already
+                // has would reset the caret/selection, so only unequal text
+                // lands.
+                NativeWidget::TextInput(field) if field.stringValue().to_string() != text => {
+                    field.setStringValue(&NSString::from_str(&text));
+                }
+                NativeWidget::SecureInput(field) if field.stringValue().to_string() != text => {
+                    field.setStringValue(&NSString::from_str(&text))
+                }
+                // Same rule for the text area.
+                NativeWidget::TextArea { text: view, .. } if view.string().to_string() != text => {
+                    view.setString(&NSString::from_str(&text));
+                }
+                _ => {}
             }
-            // Same rule for the text area.
-            NativeWidget::TextArea { text: view, .. } if view.string().to_string() != text => {
-                view.setString(&NSString::from_str(&text));
-            }
-            _ => {}
-        },
+        }
         Prop::Placeholder(text) => match &entry.widget {
             NativeWidget::TextInput(field) => {
                 field.setPlaceholderString(Some(&NSString::from_str(&text)))
@@ -178,6 +191,46 @@ pub(super) fn apply_prop(entry: &mut WidgetEntry, prop: Prop) {
             }
         }
         _ => {}
+    }
+}
+
+/// Whether an input method is composing (holding marked text) in this
+/// text input, secure input or text area.
+pub(super) fn is_composing(widget: &NativeWidget) -> bool {
+    match widget {
+        NativeWidget::TextInput(field) => field_is_composing(field),
+        NativeWidget::SecureInput(field) => field_is_composing(field),
+        NativeWidget::TextArea { text, .. } => text.hasMarkedText(),
+        _ => false,
+    }
+}
+
+/// A field composes in the window's field editor, which only exists while
+/// the field is being edited.
+fn field_is_composing(field: &NSTextField) -> bool {
+    field
+        .currentEditor()
+        .and_then(|editor| editor.downcast::<NSTextView>().ok())
+        .is_some_and(|editor| editor.hasMarkedText())
+}
+
+/// Called when a text widget's edit notification arrives with no
+/// composition in progress. Drops any `Text` deferred during the
+/// composition and returns the text the core must be told, if one was
+/// deferred: the core recorded the deferred value as the native text, so it
+/// has to hear what the field really holds now. The user's committed text
+/// wins over a value computed before the commit; the app sees it as an
+/// ordinary edit and can transform it again.
+pub(super) fn end_composition(entry: &mut WidgetEntry) -> Option<String> {
+    if is_composing(&entry.widget) {
+        return None;
+    }
+    entry.deferred_text.take()?;
+    match &entry.widget {
+        NativeWidget::TextInput(field) => Some(field.stringValue().to_string()),
+        NativeWidget::SecureInput(field) => Some(field.stringValue().to_string()),
+        NativeWidget::TextArea { text, .. } => Some(text.string().to_string()),
+        _ => None,
     }
 }
 
@@ -246,6 +299,13 @@ fn configure_single_line_field(field: &NSTextField) {
     field.setSelectable(true);
     field.setUsesSingleLineMode(true);
     field.setLineBreakMode(NSLineBreakMode::ByClipping);
+    // A replacement cell starts out non-scrolling, so text longer than the
+    // field would not follow the caret. `textFieldWithString:`'s own cell
+    // scrolls; match it.
+    if let Some(cell) = field.cell() {
+        cell.setScrollable(true);
+        cell.setWraps(false);
+    }
 }
 
 fn install_centered_text_cell(field: &NSTextField, mtm: MainThreadMarker) {

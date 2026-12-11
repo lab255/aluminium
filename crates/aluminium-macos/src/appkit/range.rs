@@ -65,9 +65,11 @@ pub(super) fn create_number_input(
     // delegate but no target/action of its own.
     // SAFETY: `AluDelegate` conforms to `NSTextFieldDelegate`.
     unsafe { field.setDelegate(Some(ProtocolObject::from_ref(delegate))) };
-    // As for `TextInput`: end-of-editing must not fire an action.
+    // As for `TextInput`: end-of-editing must not fire an action. The
+    // cell scrolls so a long value follows the caret.
     if let Some(cell) = field.cell() {
         cell.setSendsActionOnEndEditing(false);
+        cell.setScrollable(true);
     }
     let stepper = NSStepper::new(mtm);
     // A spin box saturates at the range bounds; it never wraps.

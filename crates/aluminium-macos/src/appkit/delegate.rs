@@ -233,7 +233,7 @@ define_class!(
                 return;
             };
             let event = {
-                let st = shared.state.borrow();
+                let mut st = shared.state.borrow_mut();
                 if st.applying {
                     return;
                 }
@@ -241,9 +241,15 @@ define_class!(
                 let Some(&id) = st.widget_by_ptr.get(&ptr) else {
                     return;
                 };
-                let text = match st.widgets.get(&id).map(|entry| &entry.widget) {
-                    Some(NativeWidget::TextInput(field)) => field.stringValue().to_string(),
-                    Some(NativeWidget::SecureInput(field)) => field.stringValue().to_string(),
+                let Some(entry) = st.widgets.get_mut(&id) else {
+                    return;
+                };
+                // The edit reports the field's current text, which also
+                // resynchronizes the core after a deferred `Text`.
+                let _ = super::text::end_composition(entry);
+                let text = match &entry.widget {
+                    NativeWidget::TextInput(field) => field.stringValue().to_string(),
+                    NativeWidget::SecureInput(field) => field.stringValue().to_string(),
                     _ => return,
                 };
                 Event::TextChanged {
@@ -273,7 +279,7 @@ define_class!(
                 return;
             };
             let committed = {
-                let st = shared.state.borrow();
+                let mut st = shared.state.borrow_mut();
                 if st.applying {
                     return;
                 }
@@ -281,6 +287,14 @@ define_class!(
                 let Some(&id) = st.widget_by_ptr.get(&ptr) else {
                     return;
                 };
+                // Ending the edit commits any composition. A `Text` that
+                // waited for it is dropped and the core told what the field
+                // holds.
+                if let Some(text) = st.widgets.get_mut(&id).and_then(super::text::end_composition) {
+                    drop(st);
+                    shared.dispatch(Event::TextChanged { id, text });
+                    return;
+                }
                 let Some(WidgetEntry {
                     widget:
                         NativeWidget::NumberInput {
@@ -331,7 +345,7 @@ define_class!(
                 return;
             };
             let event = {
-                let st = shared.state.borrow();
+                let mut st = shared.state.borrow_mut();
                 if st.applying {
                     return;
                 }
@@ -339,11 +353,11 @@ define_class!(
                 let Some(&id) = st.widget_by_ptr.get(&ptr) else {
                     return;
                 };
-                let Some(WidgetEntry {
-                    widget: NativeWidget::TextArea { text, .. },
-                    ..
-                }) = st.widgets.get(&id)
-                else {
+                let Some(entry) = st.widgets.get_mut(&id) else {
+                    return;
+                };
+                let _ = super::text::end_composition(entry);
+                let NativeWidget::TextArea { text, .. } = &entry.widget else {
                     return;
                 };
                 Event::TextChanged {
@@ -352,6 +366,36 @@ define_class!(
                 }
             };
             shared.dispatch(event);
+        }
+
+        // Ending a text area's edit commits any composition; resynchronize
+        // the core if a `Text` waited for it.
+        // SAFETY: the signature matches the protocol method.
+        #[unsafe(method(textDidEndEditing:))]
+        fn text_did_end_editing(&self, notification: &NSNotification) {
+            let Some(shared) = self.ivars().shared.upgrade() else {
+                return;
+            };
+            let Some(object) = notification.object() else {
+                return;
+            };
+            let resync = {
+                let mut st = shared.state.borrow_mut();
+                if st.applying {
+                    return;
+                }
+                let ptr = Retained::as_ptr(&object) as usize;
+                let Some(&id) = st.widget_by_ptr.get(&ptr) else {
+                    return;
+                };
+                st.widgets
+                    .get_mut(&id)
+                    .and_then(super::text::end_composition)
+                    .map(|text| Event::TextChanged { id, text })
+            };
+            if let Some(event) = resync {
+                shared.dispatch(event);
+            }
         }
     }
 
