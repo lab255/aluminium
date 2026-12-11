@@ -95,6 +95,9 @@ pub(super) fn apply_prop(entry: &mut WidgetEntry, prop: Prop) {
             // the commit would land after them. Swap once it ends.
             if composing_inside(&view.content()) {
                 view.ivars().pending_material.set(Some(value));
+                if let Some(shared) = view.ivars().shared.upgrade() {
+                    shared.materials_held.set(true);
+                }
                 return;
             }
             view.ivars().pending_material.set(None);
@@ -372,15 +375,20 @@ impl SurfaceView {
         self.ivars().content.clone()
     }
 
-    /// Apply a `Material` held while a child composed, unless one still is.
-    pub(super) fn apply_pending_material(&self) {
-        if self.ivars().pending_material.get().is_none() || composing_inside(&self.content()) {
-            return;
+    /// Apply a `Material` held while a child composed, unless one still
+    /// is. Returns whether none is held any more.
+    pub(super) fn apply_pending_material(&self) -> bool {
+        if self.ivars().pending_material.get().is_none() {
+            return true;
+        }
+        if composing_inside(&self.content()) {
+            return false;
         }
         if let Some(material) = self.ivars().pending_material.take() {
             self.ivars().material.set(material);
             self.update_visual();
         }
+        true
     }
 
     /// Rebuild the material's effect view for the `material` ivar and move

@@ -49,6 +49,10 @@ pub const TESTS: &[(&str, fn())] = &[
         a_material_change_waits_for_a_composition_in_a_text_area,
     ),
     (
+        "surface::removing_a_composing_child_applies_the_held_material",
+        removing_a_composing_child_applies_the_held_material,
+    ),
+    (
         "surface::a_material_change_keeps_a_focused_child_surface_focused",
         a_material_change_keeps_a_focused_child_surface_focused,
     ),
@@ -433,6 +437,74 @@ fn a_material_change_waits_for_a_composition_in_a_text_input() {
 
 fn a_material_change_waits_for_a_composition_in_a_text_area() {
     material_change_waits_for_a_composition(WidgetKind::TextArea);
+}
+
+/// The surface holds a material change while its child composes; the
+/// child is then removed mid-composition. Nothing composes in the surface
+/// any more, so the material applies.
+fn removing_a_composing_child_applies_the_held_material() {
+    let mut driver = driver(App::new().window(Window::new("Material", || {
+        let editing = signal(true);
+        Column::new()
+            .padding(16.0)
+            .gap(8.0)
+            .child(
+                Surface::new()
+                    .padding(8.0)
+                    .child(show(move || editing.get(), || TextInput::new().into()))
+                    .child(Text::new("Stays")),
+            )
+            .child(Button::new("Remove").on_click(move || editing.set(false)))
+            .into()
+    })));
+    make_key(&mut driver, WindowId(1));
+    let surface = only(&driver, WidgetKind::Surface);
+    let surface_view = driver.view(surface).expect("surface view");
+    let input = only(&driver, WidgetKind::TextInput);
+    let label = driver
+        .view(find_text(&driver, "Stays"))
+        .expect("label view");
+    driver.perform(input, NativeAction::Focus);
+    driver.pump(SETTLE);
+    let field = driver
+        .input_view(input)
+        .expect("input view")
+        .downcast::<NSControl>()
+        .expect("a control");
+    let editor = field
+        .currentEditor()
+        .expect("editing")
+        .downcast::<NSTextView>()
+        .expect("field editor");
+    let marked = NSString::from_str("ni");
+    // SAFETY: as in `material_change_waits_for_a_composition`.
+    unsafe {
+        let _: () = msg_send![
+            &*editor,
+            setMarkedText: &*marked,
+            selectedRange: NSRange::new(2, 0),
+            replacementRange: NSRange::new(isize::MAX as usize, 0)
+        ];
+    }
+    driver.pump(SETTLE);
+    driver.apply(vec![Mutation::SetProp {
+        id: surface,
+        prop: Prop::Material(Some(Material::Popover)),
+    }]);
+    driver.pump(SETTLE);
+    assert!(
+        effect_ancestor(&label, &surface_view).is_none(),
+        "the material waits for the composition"
+    );
+
+    // The app removes the field while the user composes in it.
+    driver.perform(only(&driver, WidgetKind::Button), NativeAction::Click);
+    driver.pump(SETTLE);
+    assert!(driver.snapshot(input).is_none(), "the field is gone");
+    assert!(
+        effect_ancestor(&label, &surface_view).is_some(),
+        "removing the composing child applied the material"
+    );
 }
 
 /// A clickable surface inside another has keyboard focus when the outer

@@ -501,8 +501,13 @@ impl Shared {
         }
     }
 
-    /// Apply the `Material`s surfaces held while a child composed.
-    fn apply_pending_materials(&self) {
+    /// Apply the `Material`s surfaces held while a child composed, where
+    /// the composition is over. Each surface checks its own content, so a
+    /// composing child that was removed releases its parent's material.
+    pub(super) fn apply_pending_materials(&self) {
+        if !self.materials_held.get() {
+            return;
+        }
         let surfaces: Vec<_> = match self.state.try_borrow() {
             Ok(st) => st
                 .widgets
@@ -514,9 +519,11 @@ impl Shared {
                 .collect(),
             Err(_) => return,
         };
+        let mut held = false;
         for surface in surfaces {
-            surface.apply_pending_material();
+            held |= !surface.apply_pending_material();
         }
+        self.materials_held.set(held);
     }
 }
 

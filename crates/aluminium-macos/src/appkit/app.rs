@@ -1,6 +1,6 @@
 //! The backend entry point and the controller that applies mutation batches.
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use std::rc::Rc;
 
@@ -172,6 +172,9 @@ pub(super) struct Shared {
     /// pointer (see `AluDelegate::field_editor_for`). Apart from `state`
     /// because AppKit asks for an editor while `state` may be borrowed.
     pub(super) field_editors: RefCell<HashMap<usize, Retained<super::text::AluTextView>>>,
+    /// Whether a surface holds a `Material` until a child's composition
+    /// ends (see `Shared::apply_pending_materials`).
+    pub(super) materials_held: Cell<bool>,
 }
 
 impl Shared {
@@ -215,6 +218,7 @@ impl Shared {
                 dispatches: 0,
             }),
             field_editors: RefCell::new(HashMap::new()),
+            materials_held: Cell::new(false),
         });
         let delegate = AluDelegate::new(mtm, Rc::downgrade(&shared));
         shared.state.borrow_mut().delegate = Some(delegate.clone());
@@ -262,6 +266,9 @@ impl Shared {
                 st.mtm,
             )
         };
+        // A removed or blurred composing child releases its parent's
+        // held material.
+        self.apply_pending_materials();
         for (window, appearance) in appearances {
             self.report_appearance(window, appearance);
         }
