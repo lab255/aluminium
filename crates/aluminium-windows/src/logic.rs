@@ -37,46 +37,64 @@ pub(crate) fn timer_interval(ms: u64) -> u32 {
     ms.min(u64::from(USER_TIMER_MAXIMUM)) as u32
 }
 
-/// Decimal places in `step`'s shortest round-trip decimal representation
+/// Decimal places in `x`'s shortest round-trip decimal representation
 /// (what `Display` prints, never in exponent form): `1` → 0, `0.25` → 2,
-/// `0.01` → 2, `1e-10` → 10. Exact: no tolerance, so a fine step is never
-/// mistaken for floating-point noise.
-pub(crate) fn step_decimals(step: f64) -> usize {
-    if !step.is_finite() {
+/// `1e-10` → 10, `0.1 + 0.2` → 17. Exact: no tolerance.
+fn decimals(x: f64) -> usize {
+    if !x.is_finite() {
         return 0;
     }
-    let text = step.abs().to_string();
+    let text = x.abs().to_string();
     text.split_once('.')
         .map_or(0, |(_, fraction)| fraction.len())
 }
 
-/// Format a `NumberInput` value for display: rounded to the step's decimal
-/// precision ([`step_decimals`]), so stepping 0.1 three times shows `0.3`,
-/// never `0.30000000000000004`, and shown as a plain decimal without
-/// trailing zeros (`5`, `2.5`). A programmatic value finer than the step is
-/// shown at the step's precision too; whatever is shown is exactly what a
-/// commit stores ([`committed_number`]).
-pub(crate) fn format_number(value: f64, step: f64) -> String {
-    if !value.is_finite() {
-        return format!("{value}");
+/// A `NumberInput` value range-clamped as the reference backend does
+/// (`f64::clamp` in `headless.rs`); a range with `max <= min` pins the value
+/// to `min` instead of panicking.
+pub(crate) fn clamp_range(value: f64, min: f64, max: f64) -> f64 {
+    if max > min {
+        value.max(min).min(max)
+    } else {
+        min
     }
-    let digits = step_decimals(step);
-    let mut text = format!("{value:.digits$}");
-    if text.contains('.') {
-        let trimmed = text.trim_end_matches('0').trim_end_matches('.').len();
-        text.truncate(trimmed);
-    }
-    if text == "-0" {
-        text = "0".into();
-    }
-    text
 }
 
-/// The value a `NumberInput` stores and emits for `value`: the number its
-/// display ([`format_number`]) reads as, so the field never shows one
-/// number while committing another.
-pub(crate) fn committed_number(value: f64, step: f64) -> f64 {
-    format_number(value, step).parse().unwrap_or(value)
+/// Display text for a `NumberInput` value, per the contract: a plain
+/// decimal without trailing zeros (`5`, `2.5`). This is `f64`'s shortest
+/// round-trip `Display` (no exponent form), so the text parses back to
+/// exactly the stored value: what is shown is what a commit keeps. Only
+/// negative zero is normalised (`0`).
+pub(crate) fn format_number(value: f64) -> String {
+    if value == 0.0 {
+        return "0".into();
+    }
+    value.to_string()
+}
+
+/// The value a typed `NumberInput` commit stores and emits: clamped to the
+/// range, exactly as the reference backend's `commit_number`, and never
+/// rounded to the step grid (a typed 2.555 with step 0.01 stays 2.555; a
+/// bound of 0.25 with step 1 stays 0.25).
+pub(crate) fn commit_number(value: f64, min: f64, max: f64) -> f64 {
+    clamp_range(value, min, max)
+}
+
+/// The value an arrow click (`delta` steps) moves a `NumberInput` to: the
+/// reference backend's `spin` — `value + delta × step`, clamped to the
+/// range — minus binary floating-point stepping noise. The sum is rounded
+/// to the most decimals either operand has, which is exactly the decimal
+/// sum (0.2 + 0.1 gives 0.3, not 0.30000000000000004); it never moves a
+/// value onto the step grid (0.25 + 1 is 1.25, then clamped).
+pub(crate) fn step_number(value: f64, step: f64, delta: i32, min: f64, max: f64) -> f64 {
+    let raw = value + f64::from(delta) * step;
+    let digits = decimals(value).max(decimals(step));
+    let denoised = if raw.is_finite() {
+        format!("{raw:.digits$}").parse().unwrap_or(raw)
+    } else {
+        raw
+    };
+    clamp_range(denoised, min, max)
 }
 
 /// Accumulates wheel deltas so that high-resolution wheels and precision
@@ -147,6 +165,22 @@ pub(crate) fn radio_row_rects(
         .collect()
 }
 
+/// `NumberInput` cases shared by the reference-backend comparisons here and
+/// in the native tests: a typed value, the range and the step.
+#[cfg(test)]
+pub(crate) const NUMBER_CASES: [(f64, f64, f64, f64); 10] = [
+    (0.25, 0.25, 0.75, 1.0),
+    (0.75, 0.25, 0.75, 1.0),
+    (0.5, 0.25, 0.75, 1.0),
+    (1_000_000_000.25, 0.0, 2e9, 1.0),
+    (0.2, 0.0, 10.0, 0.1),
+    (0.000_000_000_5, 0.0, 1.0, 0.000_000_000_1),
+    (2.555, 0.0, 10.0, 0.01),
+    (-3.0, -5.0, 5.0, 2.5),
+    (12.0, 0.0, 10.0, 1.0),
+    (-1.0, 0.0, 10.0, 0.5),
+];
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -178,73 +212,93 @@ mod tests {
     }
 
     #[test]
-    fn number_display_rounds_to_step_precision() {
-        let mut v = 0.0;
-        for _ in 0..3 {
-            v += 0.1;
+    fn number_display_is_the_plain_shortest_decimal() {
+        assert_eq!(format_number(5.0), "5");
+        assert_eq!(format_number(2.5), "2.5");
+        assert_eq!(format_number(-1.5), "-1.5");
+        assert_eq!(format_number(-0.0), "0");
+        assert_eq!(format_number(1e6), "1000000");
+        assert_eq!(format_number(1_000_000_000.25), "1000000000.25");
+        assert_eq!(format_number(0.000_000_000_5), "0.0000000005");
+        assert_eq!(format_number(0.25), "0.25");
+        // What is shown parses back to exactly the stored value.
+        for v in [0.1 + 0.2, 2.555, 1e-300, 123_456.789, -7.5e-5, 1e21] {
+            assert_eq!(format_number(v).parse::<f64>().unwrap(), v, "{v}");
         }
-        assert_ne!(v, 0.3, "the float noise this guards against");
-        assert_eq!(format_number(v, 0.1), "0.3");
-        assert_eq!(format_number(0.1 + 0.2, 0.1), "0.3");
-        assert_eq!(format_number(5.0, 1.0), "5");
-        assert_eq!(format_number(2.5, 0.5), "2.5");
-        assert_eq!(format_number(2.0, 0.25), "2");
-        assert_eq!(format_number(1.75, 0.25), "1.75");
-        assert_eq!(format_number(-1.5, 0.5), "-1.5");
-        assert_eq!(format_number(-0.0, 1.0), "0");
-        assert_eq!(format_number(-0.00000000001, 0.1), "0");
-        assert_eq!(format_number(1e6, 1.0), "1000000");
-        // A value finer than the step shows at the step's precision.
-        assert_eq!(format_number(0.125, 0.1), "0.1");
-        assert_eq!(format_number(0.30000000000000004, 1.0), "0");
     }
 
     #[test]
-    fn number_display_keeps_real_fractions_at_any_magnitude() {
-        // Review repro: a relative noise tolerance ate these fractions.
-        assert_eq!(format_number(1_000_000_000.25, 0.01), "1000000000.25");
-        assert_eq!(
-            format_number(0.000_000_000_5, 0.000_000_000_1),
-            "0.0000000005"
-        );
-        assert_eq!(step_decimals(0.000_000_000_1), 10);
-        assert_eq!(step_decimals(0.01), 2);
-        assert_eq!(step_decimals(0.25), 2);
-        assert_eq!(step_decimals(1.0), 0);
-        assert_eq!(step_decimals(100.0), 0);
-    }
-
-    #[test]
-    fn the_committed_number_is_the_displayed_number() {
-        let cases = [
-            (0.1 + 0.2, 0.1),
-            (1_000_000_000.25, 0.01),
-            (1_000_000_000.25, 1.0),
-            (0.000_000_000_5, 0.000_000_000_1),
-            (2.555, 0.01),
-            (0.125, 0.1),
-            (-7.5, 0.5),
-            (123_456.789, 0.001),
-        ];
-        for (value, step) in cases {
-            let shown = format_number(value, step);
-            let committed = committed_number(value, step);
-            assert_eq!(committed, shown.parse::<f64>().unwrap(), "{value} / {step}");
-            assert_eq!(format_number(committed, step), shown, "{value} / {step}");
-        }
-        assert_eq!(committed_number(0.1 + 0.2, 0.1), 0.3);
-        assert_eq!(committed_number(1_000_000_000.25, 0.01), 1_000_000_000.25);
-    }
-
-    #[test]
-    fn number_display_survives_long_stepping() {
+    fn number_steps_drop_only_floating_point_noise() {
         let mut v = 0.0;
         for i in 1..=1000 {
-            v = committed_number(v + 0.01, 0.01);
-            let shown = format_number(v, 0.01);
-            assert_eq!(shown.parse::<f64>().unwrap(), (i as f64 / 100.0));
-            assert_eq!(v, i as f64 / 100.0);
-            assert!(shown.len() <= 5, "{shown}");
+            v = step_number(v, 0.01, 1, 0.0, 100.0);
+            assert_eq!(v, f64::from(i) / 100.0);
+            assert!(format_number(v).len() <= 5, "{v}");
+        }
+        assert_eq!(step_number(0.2, 0.1, 1, 0.0, 1.0), 0.3);
+        assert_eq!(step_number(0.0, 0.1, 3, 0.0, 1.0), 0.3);
+        // Never onto the step grid; bounds are kept as they are.
+        assert_eq!(step_number(0.25, 1.0, 1, 0.0, 10.0), 1.25);
+        assert_eq!(step_number(0.25, 1.0, 1, 0.25, 0.75), 0.75);
+        assert_eq!(step_number(0.75, 1.0, -1, 0.25, 0.75), 0.25);
+        assert_eq!(step_number(2.555, 0.01, 1, 0.0, 10.0), 2.565);
+        assert_eq!(
+            step_number(1_000_000_000.25, 1.0, 1, 0.0, 2e9),
+            1_000_000_001.25
+        );
+        assert_eq!(step_number(5e-10, 1e-10, 1, 0.0, 1.0), 6e-10);
+    }
+
+    /// The same commit and arrow clicks on the reference backend
+    /// (`HeadlessUi`) and through this backend's logic: commits are equal,
+    /// steps equal up to the stepping noise only the reference keeps.
+    #[test]
+    fn number_commits_and_steps_match_the_reference_backend() {
+        use aluminium_core::headless::HeadlessUi;
+        use aluminium_core::prelude::*;
+        use aluminium_core::protocol::WidgetKind;
+
+        let app = App::new().window(Window::new("Numbers", || {
+            Column::new()
+                .children(
+                    NUMBER_CASES
+                        .iter()
+                        .map(|&(_, min, max, step)| NumberInput::new(min, max).step(step).into()),
+                )
+                .into()
+        }));
+        let mut ui = HeadlessUi::new(app);
+        let mut ids: Vec<_> = ui
+            .widgets
+            .iter()
+            .filter(|(_, w)| w.kind == WidgetKind::NumberInput)
+            .map(|(id, _)| *id)
+            .collect();
+        ids.sort();
+        let close = |ours: f64, reference: f64| {
+            ours == reference || (ours - reference).abs() <= 1e-12 * reference.abs().max(1.0)
+        };
+        for (&(typed, min, max, step), id) in NUMBER_CASES.iter().zip(ids) {
+            ui.commit_number(id, typed);
+            let reference = ui.widget(id).value;
+            let ours = commit_number(typed, min, max);
+            assert_eq!(ours, reference, "commit {typed} in [{min}, {max}]");
+            assert_eq!(format_number(ours).parse::<f64>().unwrap(), ours);
+            for up in [true, true, false, false, false] {
+                let before = ui.widget(id).value;
+                ui.spin(id, up);
+                let reference = ui.widget(id).value;
+                let ours = step_number(before, step, if up { 1 } else { -1 }, min, max);
+                assert!(
+                    close(ours, reference),
+                    "step {} from {before} (step {step}, [{min}, {max}]): {ours} vs {reference}",
+                    if up { "up" } else { "down" }
+                );
+                // Continue from our value, as this backend would.
+                if ours != reference {
+                    ui.commit_number(id, ours);
+                }
+            }
         }
     }
 

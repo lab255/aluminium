@@ -394,7 +394,7 @@ impl BackendTestDriver for Win32TestDriver {
         let Some(hwnd) = self.hwnd(id) else {
             return;
         };
-        let (kind, min, max, step, rows) = {
+        let (kind, min, max, rows) = {
             let st = self.session.shared.state.borrow();
             let Some(w) = st.widgets.get(&id.0) else {
                 return;
@@ -403,7 +403,6 @@ impl BackendTestDriver for Win32TestDriver {
                 w.kind,
                 w.min,
                 w.max,
-                w.number.as_ref().map_or(1.0, |n| n.step),
                 w.radio
                     .as_ref()
                     .map(|r| r.buttons.clone())
@@ -459,7 +458,7 @@ impl BackendTestDriver for Win32TestDriver {
                 }
             }
             (NativeAction::SetValue(value), K::NumberInput) => {
-                self.type_into(hwnd, &format_number(value, step));
+                self.type_into(hwnd, &format_number(value));
                 post_key(hwnd, VK_RETURN);
             }
             (NativeAction::Step(up), K::NumberInput) => {

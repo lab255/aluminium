@@ -610,13 +610,84 @@ fn a_number_input_commits_exactly_what_it_displays() {
     assert_eq!(*values.last().unwrap(), 0.3);
     assert_eq!(quantity.get(), 0.3);
 
-    // A typed value finer than the step commits at the step's precision.
+    // A typed value finer than the step is kept exactly, as the reference
+    // backend keeps it.
     driver.perform(number, NativeAction::SetText("2.25".into()));
     driver.perform(number, NativeAction::Submit);
     driver.pump(SETTLE);
-    let shown = driver.snapshot(number).unwrap().text.unwrap();
-    let values = values_for(&driver.take_events(), number);
-    assert_eq!(values, vec![shown.parse::<f64>().unwrap()], "shown {shown}");
+    assert_eq!(
+        driver.snapshot(number).unwrap().text.as_deref(),
+        Some("2.25")
+    );
+    assert_eq!(values_for(&driver.take_events(), number), vec![2.25]);
+}
+
+/// Every case of `NUMBER_CASES` typed into a real NumberInput and stepped
+/// with the arrow keys, against `HeadlessUi` doing the same: commits are
+/// identical (bounds and typed values are never moved onto the step grid),
+/// steps differ at most by the floating-point noise the reference keeps,
+/// and the field always shows exactly the stored value.
+#[test]
+fn number_inputs_commit_and_step_like_the_reference_backend() {
+    let _serial = serial();
+    use crate::logic::{format_number, step_number, NUMBER_CASES};
+    let app = || {
+        window(|| {
+            Column::new()
+                .gap(4.0)
+                .children(
+                    NUMBER_CASES
+                        .iter()
+                        .map(|&(_, min, max, step)| NumberInput::new(min, max).step(step).into()),
+                )
+                .into()
+        })
+    };
+    let mut headless = HeadlessUi::new(app());
+    let mut driver = start(app());
+    let close = |ours: f64, reference: f64| {
+        ours == reference || (ours - reference).abs() <= 1e-12 * reference.abs().max(1.0)
+    };
+    for (n, &(typed, min, max, step)) in NUMBER_CASES.iter().enumerate() {
+        let id = nth(&driver, WidgetKind::NumberInput, n);
+        let shown = |driver: &Win32TestDriver| driver.snapshot(id).unwrap().text.unwrap();
+        driver.perform(id, NativeAction::Focus);
+        driver.perform(id, NativeAction::SetValue(typed)); // types, then Enter
+        driver.pump(SETTLE);
+        headless.commit_number(id, typed);
+        let reference = headless.widget(id).value;
+        assert_eq!(
+            shown(&driver),
+            format_number(reference),
+            "typed {typed} into [{min}, {max}] step {step}"
+        );
+        assert_eq!(
+            values_for(&driver.take_events(), id),
+            vec![reference],
+            "typed {typed} into [{min}, {max}] step {step}"
+        );
+        for up in [true, true, false, false, false] {
+            let before: f64 = shown(&driver).parse().unwrap();
+            driver.perform(id, NativeAction::Step(up));
+            driver.pump(SETTLE);
+            let now: f64 = shown(&driver).parse().unwrap();
+            assert_eq!(
+                now,
+                step_number(before, step, if up { 1 } else { -1 }, min, max)
+            );
+            headless.spin(id, up);
+            let reference = headless.widget(id).value;
+            assert!(
+                close(now, reference),
+                "step {} from {before} ([{min}, {max}] step {step}): {now} vs {reference}",
+                if up { "up" } else { "down" }
+            );
+            if now != reference {
+                headless.commit_number(id, now); // continue from the denoised value
+            }
+        }
+        driver.take_events();
+    }
 }
 
 // ---- DPI changes -------------------------------------------------------------
@@ -1245,7 +1316,7 @@ fn headless_snapshot(ui: &HeadlessUi, id: WidgetId) -> WidgetSnapshot {
         K::Slider | K::ProgressBar => s.value = Some(w.value),
         K::NumberInput => {
             s.value = Some(w.value);
-            s.text = Some(crate::logic::format_number(w.value, w.step));
+            s.text = Some(crate::logic::format_number(w.value));
         }
         K::Select | K::RadioGroup => s.selected = Some(w.selected),
         _ => {}

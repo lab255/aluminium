@@ -22,8 +22,8 @@ use super::{
     SLIDER_TICKS, UPDOWN_RANGE,
 };
 use crate::logic::{
-    clamp_selection, committed_number, format_number, radio_row_rects, to_pt, to_px,
-    WheelAccumulator,
+    clamp_range, clamp_selection, commit_number, format_number, radio_row_rects, step_number,
+    to_pt, to_px, WheelAccumulator,
 };
 
 use windows::core::PCWSTR;
@@ -1358,37 +1358,28 @@ pub(super) fn update_divider_style(shared: &Rc<Shared>, id: WidgetId) {
     }
 }
 
-/// Clamp to an inclusive range, tolerating a degenerate `max <= min` (the
-/// min wins, mirroring the trackbar's `max > min` guards).
-pub(super) fn clamp_range(value: f64, min: f64, max: f64) -> f64 {
-    if max > min {
-        value.max(min).min(max)
-    } else {
-        min
-    }
-}
-
 /// Push a NumberInput's committed value into its EDIT. The write is
 /// EN_CHANGE-suppressed and skipped when the text already matches (caret
-/// safety, same guard as the controlled-input rule). The text is rounded to
-/// the step's precision and has no trailing zeros (`format_number`).
+/// safety, same guard as the controlled-input rule). The text is the plain
+/// shortest decimal of the value (`format_number`), which parses back to it
+/// exactly.
 pub(super) fn update_number_display(shared: &Rc<Shared>, id: WidgetId) {
-    let (hwnd, value, step) = {
+    let (hwnd, value) = {
         let st = shared.state.borrow();
         match st.widgets.get(&id.0) {
-            Some(w) => (w.hwnd, w.value, w.number.as_ref().map_or(1.0, |n| n.step)),
+            Some(w) => (w.hwnd, w.value),
             None => return,
         }
     };
-    let text = format_number(value, step);
+    let text = format_number(value);
     if get_window_text(hwnd) != text {
         set_text(shared, hwnd, &text);
     }
 }
 
 /// Commit a NumberInput's typed text (Enter or focus loss): parseable input
-/// is clamped to the range, rounded to the step's precision (so the value
-/// emitted is the value displayed), stored, redisplayed, and emitted; unparsable
+/// is clamped to the range (never rounded to the step), stored, redisplayed,
+/// and emitted; unparsable
 /// input reverts the display to the last committed value with no event.
 /// The EDIT's modify flag gates the whole thing, so focus churn without an
 /// actual edit stays silent (programmatic rewrites clear the flag — a
@@ -1417,9 +1408,8 @@ pub(super) fn commit_number_edit(shared: &Rc<Shared>, id: WidgetId) {
                 let Some(w) = st.widgets.get_mut(&id.0) else {
                     return;
                 };
-                let step = w.number.as_ref().map_or(1.0, |n| n.step);
-                // Store and emit exactly what the field will display.
-                w.value = committed_number(clamp_range(value, w.min, w.max), step);
+                // Exactly the reference commit: clamped, never quantized.
+                w.value = commit_number(value, w.min, w.max);
                 w.value
             };
             update_number_display(shared, id);
@@ -1444,12 +1434,9 @@ pub(super) fn spin_number(shared: &Rc<Shared>, id: WidgetId, delta: i32) {
         let Some(n) = w.number.as_ref() else {
             return;
         };
-        // The emitted value is the displayed one (0.1 stepped three times
-        // emits 0.3, not 0.30000000000000004).
-        let value = committed_number(
-            clamp_range(w.value + f64::from(delta) * n.step, w.min, w.max),
-            n.step,
-        );
+        // The reference step without its float noise (0.1 stepped three
+        // times is 0.3, not 0.30000000000000004), clamped to the bounds.
+        let value = step_number(w.value, n.step, delta, w.min, w.max);
         if value == w.value {
             None
         } else {
