@@ -25,6 +25,7 @@
 //! * `focus` and `keyboard` — focus requests and reports, and keyboard
 //!   dispatch (focused widget, key equivalents, button roles).
 //! * `pointer` — click, hover and focus on surfaces.
+//! * `dialogs` — open and save dialogs.
 //! * `appearance` — light/dark, high contrast, system colours, Mica.
 //! * `tooltip` and `a11y` — tooltips and accessibility annotations;
 //!   `uia` dumps the UI Automation tree for the test driver.
@@ -37,6 +38,7 @@ mod a11y;
 mod appearance;
 mod comctl;
 mod core_shim;
+mod dialogs;
 mod dispatch;
 pub(crate) mod driver;
 mod focus;
@@ -159,6 +161,7 @@ fn capabilities() -> Capabilities {
     c.window_appearance_reports = true;
     c.window_appearance_override = true;
     c.system_colors = true;
+    c.file_dialogs = true;
     c.timers = true;
     c
 }
@@ -244,6 +247,7 @@ impl Session {
             body_size,
             acc_props: RefCell::new(None),
             system_override: Cell::new(None),
+            pending_dialogs: RefCell::new(VecDeque::new()),
         });
         let session = Session { shared, styles };
 

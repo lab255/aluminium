@@ -19,6 +19,7 @@ use windows::Win32::Graphics::Imaging::IWICImagingFactory;
 use windows::Win32::UI::Accessibility::IAccPropServices;
 
 use super::appearance::Palette;
+use super::dialogs::PendingDialog;
 use super::images::CachedImage;
 use crate::logic::WheelAccumulator;
 
@@ -286,4 +287,6 @@ pub(super) struct Shared {
     /// The system appearance the test driver stands in for the setting
     /// (`appearance.rs`); `None` reads the system's.
     pub(super) system_override: Cell<Option<Appearance>>,
+    /// `ShowFileDialog` requests waiting for the loop (`dialogs.rs`).
+    pub(super) pending_dialogs: RefCell<VecDeque<PendingDialog>>,
 }

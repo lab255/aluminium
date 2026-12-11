@@ -215,6 +215,21 @@ impl Win32TestDriver {
         }
     }
 
+    /// Answer the next file dialog titled `title` from a helper thread, as
+    /// a user would: type `path` into its file name box and press Open or
+    /// Save, or press Cancel for `None`. Start it, then perform the action
+    /// that opens the dialog and pump: the dialog runs modally inside the
+    /// pump until the helper answers it. The handle reports whether the
+    /// dialog was found and answered within `timeout`.
+    pub fn answer_file_dialog(
+        &self,
+        title: &str,
+        path: Option<std::path::PathBuf>,
+        timeout: Duration,
+    ) -> std::thread::JoinHandle<bool> {
+        super::dialogs::answer_dialog(title, path, timeout)
+    }
+
     /// The tooltip text the widget's window has, read back from the
     /// window's tooltip control (`TTM_GETTEXTW`); `None` without one.
     pub fn tooltip(&self, id: WidgetId) -> Option<String> {

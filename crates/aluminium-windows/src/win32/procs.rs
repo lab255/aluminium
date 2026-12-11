@@ -17,6 +17,7 @@ use super::appearance::{
     dark_control_colorref, default_text, on_setting_change, Palette, DARK_TEXT,
 };
 use super::core_shim::ScaleChange;
+use super::dialogs::{dialog_message, show_pending};
 use super::dispatch::{
     apply_batch, dispatch_event, pump, Dispatching, WINDOW_EX_STYLE_TOP_LEVEL,
     WINDOW_STYLE_TOP_LEVEL,
@@ -561,6 +562,10 @@ pub(super) fn handle_top_level(
     lparam: LPARAM,
 ) -> Option<LRESULT> {
     match msg {
+        m if m == dialog_message() => {
+            show_pending(shared);
+            Some(LRESULT(0))
+        }
         WM_ERASEBKGND => erase_with_background(shared, hwnd, wparam),
         WM_SETTINGCHANGE => {
             on_setting_change(shared, hwnd, wparam.0 as u32, lparam);

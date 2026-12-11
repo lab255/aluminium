@@ -11,6 +11,7 @@ use aluminium_core::AluError;
 
 use super::appearance::{apply_backdrop, update_window, Palette};
 use super::core_shim::ScaleChange;
+use super::dialogs;
 use super::focus::{apply_focus_request, next_focus_event, request_focus};
 use super::frames::{apply_frame, apply_scroll_content, flush_frames};
 use super::order::place;
@@ -136,7 +137,6 @@ pub(super) const WINDOW_EX_STYLE_TOP_LEVEL: WINDOW_EX_STYLE = WS_EX_CONTROLPAREN
 // ---------------------------------------------------------------------------
 
 pub(super) fn apply_batch(shared: &Rc<Shared>, batch: Vec<Mutation>) -> Result<(), AluError> {
-    let mut cancelled_dialogs = Vec::new();
     for mutation in batch {
         if !shared.state.borrow_mut().skipped.admit(&mutation) {
             continue;
@@ -223,11 +223,12 @@ pub(super) fn apply_batch(shared: &Rc<Shared>, batch: Vec<Mutation>) -> Result<(
             Mutation::StopTimer { id } => {
                 stop_win_timer(shared, id);
             }
-            Mutation::ShowFileDialog { id, .. } => {
-                // TODO: implement IFileOpenDialog/IFileSaveDialog and queue
-                // FileDialogCompleted through the normal event pump.
-                cancelled_dialogs.push(id);
-            }
+            Mutation::ShowFileDialog {
+                id,
+                window,
+                kind,
+                options,
+            } => dialogs::request(shared, id, window, kind, options),
             other => aluminium_core::unhandled!("win32", "Mutation", &other),
         }
     }
@@ -236,9 +237,6 @@ pub(super) fn apply_batch(shared: &Rc<Shared>, batch: Vec<Mutation>) -> Result<(
     // which would undo a focus set now: `show_created_windows` applies it.
     if shared.pending_show.borrow().is_empty() {
         apply_focus_request(shared);
-    }
-    for id in cancelled_dialogs {
-        dispatch_event(shared, Event::FileDialogCompleted { id, path: None });
     }
     Ok(())
 }

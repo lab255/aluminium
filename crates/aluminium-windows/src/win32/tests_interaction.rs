@@ -4,6 +4,8 @@
 //! tree. Input goes through the thread's message queue (posted key and
 //! mouse messages, `IsDialogMessageW`), as a user's would.
 
+use std::time::Duration;
+
 use aluminium_core::headless::HeadlessUi;
 use aluminium_core::inspect::{BackendTestDriver, NativeAction};
 use aluminium_core::prelude::*;
@@ -772,4 +774,98 @@ fn the_gallery_ui_automation_tree_equals_the_headless_a11y_tree() {
         "the gallery's UI Automation tree differs from the headless one"
     );
     assert!(driver.take_error().is_none());
+}
+
+// ---- file dialogs ----------------------------------------------------------
+
+/// An app with buttons that open and save files, showing each result.
+fn dialog_app() -> App {
+    window(|| {
+        let result = signal(String::from("none"));
+        Column::new()
+            .child(Button::new("Open").on_click(move || {
+                open_file_dialog(
+                    FileDialogOptions::new("Aluminium test: open").allowed_extensions(["txt"]),
+                    move |path| result.set(format!("{path:?}")),
+                )
+            }))
+            .child(Button::new("Save").on_click(move || {
+                save_file_dialog(
+                    FileDialogOptions::new("Aluminium test: save")
+                        .allowed_extensions(["txt"])
+                        .default_filename("untitled.txt"),
+                    move |path| result.set(format!("{path:?}")),
+                )
+            }))
+            .child(Text::dynamic(move || result.get()))
+            .into()
+    })
+}
+
+fn completed_paths(events: &[Event]) -> Vec<Option<std::path::PathBuf>> {
+    events
+        .iter()
+        .filter_map(|e| match e {
+            Event::FileDialogCompleted { path, .. } => Some(path.clone()),
+            _ => None,
+        })
+        .collect()
+}
+
+#[test]
+fn an_open_dialog_returns_the_file_the_user_picks() {
+    let _serial = serial();
+    let dir = std::env::temp_dir().join(format!("alu-dialog-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let file = dir.join("picked.txt");
+    std::fs::write(&file, "hello").unwrap();
+
+    let mut driver = start(dialog_app());
+    let helper = driver.answer_file_dialog(
+        "Aluminium test: open",
+        Some(file.clone()),
+        Duration::from_secs(20),
+    );
+    driver.perform(button_named(&driver, "Open"), NativeAction::Click);
+    driver.pump(Duration::from_secs(25));
+    assert!(helper.join().unwrap(), "the open dialog never appeared");
+    driver.pump(SETTLE);
+    let paths = completed_paths(&driver.take_events());
+    assert_eq!(paths, vec![Some(file.clone())]);
+    let label = nth(&driver, WidgetKind::Label, 0);
+    assert_eq!(
+        driver.snapshot(label).unwrap().text,
+        Some(format!("{:?}", Some(file.clone())))
+    );
+    assert!(driver.take_error().is_none());
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn a_save_dialog_returns_the_path_typed_and_cancel_returns_none() {
+    let _serial = serial();
+    let dir = std::env::temp_dir().join(format!("alu-save-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let target = dir.join("report.txt");
+
+    let mut driver = start(dialog_app());
+    let helper = driver.answer_file_dialog(
+        "Aluminium test: save",
+        Some(target.clone()),
+        Duration::from_secs(20),
+    );
+    driver.perform(button_named(&driver, "Save"), NativeAction::Click);
+    driver.pump(Duration::from_secs(25));
+    assert!(helper.join().unwrap(), "the save dialog never appeared");
+    driver.pump(SETTLE);
+    assert_eq!(completed_paths(&driver.take_events()), vec![Some(target)]);
+
+    let helper = driver.answer_file_dialog("Aluminium test: open", None, Duration::from_secs(20));
+    driver.perform(button_named(&driver, "Open"), NativeAction::Click);
+    driver.pump(Duration::from_secs(25));
+    assert!(helper.join().unwrap(), "the open dialog never appeared");
+    driver.pump(SETTLE);
+    assert_eq!(completed_paths(&driver.take_events()), vec![None]);
+    assert!(driver.take_error().is_none());
+    let _ = std::fs::remove_dir_all(&dir);
 }

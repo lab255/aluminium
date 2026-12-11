@@ -1,0 +1,313 @@
+//! Native file dialogs: `ShowFileDialog` through the shell's common item
+//! dialogs (`IFileOpenDialog`, `IFileSaveDialog`).
+//!
+//! A request is queued while its batch applies and a private message is
+//! posted to the session's message-only window, so the dialog opens from
+//! the message loop once the batch (and the event that produced it) is
+//! done: the contract asks for `FileDialogCompleted` after the requesting
+//! batch has fully applied, and the core must not be busy while the modal
+//! dialog runs its own loop (the app's windows keep working meanwhile, and
+//! their events reach the core as usual). Each request gets exactly one
+//! `FileDialogCompleted`, `None` when cancelled or when the dialog cannot
+//! be shown.
+//!
+//! The dialog is owned by the requesting window (modal to it), titled with
+//! `FileDialogOptions::title`, filtered to `allowed_extensions` (one
+//! "Allowed files" filter), and a save dialog starts with
+//! `default_filename` and appends the first allowed extension when the user
+//! types none. Paths are file-system paths (`FOS_FORCEFILESYSTEM`).
+
+use std::path::PathBuf;
+use std::rc::Rc;
+use std::sync::OnceLock;
+
+use aluminium_core::protocol::{Event, FileDialogKind, FileDialogOptions, WindowId};
+
+use super::dispatch::dispatch_event;
+use super::state::Shared;
+use super::util::wide;
+
+use windows::core::PCWSTR;
+use windows::Win32::Foundation::{HWND, LPARAM, WPARAM};
+use windows::Win32::System::Com::{
+    CoCreateInstance, CoInitializeEx, CoTaskMemFree, CLSCTX_INPROC_SERVER, COINIT_APARTMENTTHREADED,
+};
+use windows::Win32::UI::Shell::Common::COMDLG_FILTERSPEC;
+use windows::Win32::UI::Shell::{
+    FileOpenDialog, FileSaveDialog, IFileDialog, FOS_FILEMUSTEXIST, FOS_FORCEFILESYSTEM,
+    FOS_OVERWRITEPROMPT, FOS_PATHMUSTEXIST, SIGDN_FILESYSPATH,
+};
+use windows::Win32::UI::WindowsAndMessaging::{PostMessageW, RegisterWindowMessageW, WM_NULL};
+
+/// A `ShowFileDialog` waiting for the loop.
+pub(super) struct PendingDialog {
+    id: u64,
+    window: WindowId,
+    kind: FileDialogKind,
+    options: FileDialogOptions,
+}
+
+/// The private message that opens queued dialogs.
+pub(super) fn dialog_message() -> u32 {
+    static MESSAGE: OnceLock<u32> = OnceLock::new();
+    *MESSAGE.get_or_init(|| {
+        // SAFETY: registers (or looks up) a message name; no other effect.
+        let id = unsafe { RegisterWindowMessageW(windows::core::w!("Aluminium.FileDialog")) };
+        if id == 0 {
+            WM_NULL
+        } else {
+            id
+        }
+    })
+}
+
+/// Queue a `ShowFileDialog` and ask the loop to open it.
+pub(super) fn request(
+    shared: &Shared,
+    id: u64,
+    window: WindowId,
+    kind: FileDialogKind,
+    options: FileDialogOptions,
+) {
+    shared
+        .pending_dialogs
+        .borrow_mut()
+        .push_back(PendingDialog {
+            id,
+            window,
+            kind,
+            options,
+        });
+    post(shared);
+}
+
+fn post(shared: &Shared) {
+    let hwnd = shared.state.borrow().timer_hwnd;
+    // SAFETY: posts a private message to this session's live message-only
+    // window.
+    let posted = !hwnd.0.is_null()
+        && unsafe { PostMessageW(Some(hwnd), dialog_message(), WPARAM(0), LPARAM(0)) }.is_ok();
+    if !posted {
+        // No loop will open it: complete as cancelled now (queued if the
+        // core is busy).
+        let pending: Vec<_> = shared.pending_dialogs.borrow_mut().drain(..).collect();
+        for d in pending {
+            shared
+                .pending
+                .borrow_mut()
+                .push_back(Event::FileDialogCompleted {
+                    id: d.id,
+                    path: None,
+                });
+        }
+    }
+}
+
+/// Open every queued dialog, one after another, and report each result.
+/// Runs from the dialog message; if the core is busy (a nested loop inside
+/// a batch delivered it), try again later.
+pub(super) fn show_pending(shared: &Rc<Shared>) {
+    if shared.dispatching.get() {
+        post(shared);
+        return;
+    }
+    loop {
+        let next = shared.pending_dialogs.borrow_mut().pop_front();
+        let Some(dialog) = next else { break };
+        if shared.quit.get() {
+            break;
+        }
+        let path = show(shared, &dialog).ok().flatten();
+        dispatch_event(
+            shared,
+            Event::FileDialogCompleted {
+                id: dialog.id,
+                path,
+            },
+        );
+    }
+}
+
+/// Show one dialog modally; `Ok(None)` when the user cancels.
+fn show(shared: &Shared, dialog: &PendingDialog) -> windows::core::Result<Option<PathBuf>> {
+    // SAFETY: COM on the one UI thread; a repeated initialization is a
+    // no-op. Every interface is used on this thread only.
+    unsafe {
+        let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
+        let clsid = match dialog.kind {
+            FileDialogKind::Save => &FileSaveDialog,
+            _ => &FileOpenDialog,
+        };
+        let fd: IFileDialog = CoCreateInstance(clsid, None, CLSCTX_INPROC_SERVER)?;
+        let mut options = fd.GetOptions()? | FOS_FORCEFILESYSTEM;
+        options |= match dialog.kind {
+            FileDialogKind::Save => FOS_OVERWRITEPROMPT | FOS_PATHMUSTEXIST,
+            _ => FOS_FILEMUSTEXIST | FOS_PATHMUSTEXIST,
+        };
+        fd.SetOptions(options)?;
+        let opts = &dialog.options;
+        if !opts.title.is_empty() {
+            let title = wide(&opts.title);
+            fd.SetTitle(PCWSTR(title.as_ptr()))?;
+        }
+        let extensions: Vec<String> = opts
+            .allowed_extensions
+            .iter()
+            .map(|e| e.trim_start_matches('.').to_string())
+            .filter(|e| !e.is_empty())
+            .collect();
+        // Kept alive until Show returns: the dialog reads them then.
+        let name = wide("Allowed files");
+        let spec = wide(
+            &extensions
+                .iter()
+                .map(|e| format!("*.{e}"))
+                .collect::<Vec<_>>()
+                .join(";"),
+        );
+        if !extensions.is_empty() {
+            fd.SetFileTypes(&[COMDLG_FILTERSPEC {
+                pszName: PCWSTR(name.as_ptr()),
+                pszSpec: PCWSTR(spec.as_ptr()),
+            }])?;
+        }
+        let default_ext = extensions.first().map(|e| wide(e));
+        let default_name = opts.default_filename.as_deref().map(wide);
+        if dialog.kind == FileDialogKind::Save {
+            if let Some(ext) = &default_ext {
+                fd.SetDefaultExtension(PCWSTR(ext.as_ptr()))?;
+            }
+            if let Some(name) = &default_name {
+                fd.SetFileName(PCWSTR(name.as_ptr()))?;
+            }
+        }
+        let owner: Option<HWND> = shared
+            .state
+            .borrow()
+            .windows
+            .get(&dialog.window.0)
+            .map(|w| w.hwnd);
+        if let Err(e) = fd.Show(owner) {
+            // HRESULT_FROM_WIN32(ERROR_CANCELLED)
+            if e.code().0 as u32 == 0x8007_04C7 {
+                return Ok(None);
+            }
+            return Err(e);
+        }
+        let item = fd.GetResult()?;
+        let raw = item.GetDisplayName(SIGDN_FILESYSPATH)?;
+        let path = raw.to_string();
+        CoTaskMemFree(Some(raw.0 as *const _));
+        Ok(path.ok().map(PathBuf::from))
+    }
+}
+
+/// Answer the next file dialog titled `title` from another thread, as a
+/// user would: type `path` into its file name box and press Open/Save, or
+/// press Cancel for `None`. Gives up after `timeout`. Returns whether the
+/// dialog was found and answered. For tests: the dialog runs a modal loop
+/// on the UI thread, so only another thread can drive it.
+pub(super) fn answer_dialog(
+    title: &str,
+    path: Option<PathBuf>,
+    timeout: std::time::Duration,
+) -> std::thread::JoinHandle<bool> {
+    let title = title.to_string();
+    std::thread::spawn(move || answer(&title, path.as_deref(), timeout))
+}
+
+fn answer(title: &str, path: Option<&std::path::Path>, timeout: std::time::Duration) -> bool {
+    use windows::Win32::UI::WindowsAndMessaging::{
+        EnumChildWindows, FindWindowW, GetClassNameW, IsWindowVisible, SendMessageW, IDCANCEL,
+        IDOK, WM_COMMAND, WM_SETTEXT,
+    };
+    let deadline = std::time::Instant::now() + timeout;
+    let title_w = wide(title);
+    let dialog = loop {
+        // SAFETY: plain window-manager query with NUL-terminated strings.
+        let found = unsafe { FindWindowW(windows::core::w!("#32770"), PCWSTR(title_w.as_ptr())) };
+        if let Ok(hwnd) = found {
+            if unsafe { IsWindowVisible(hwnd) }.as_bool() {
+                break hwnd;
+            }
+        }
+        if std::time::Instant::now() >= deadline {
+            return false;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    };
+    let Some(path) = path else {
+        // SAFETY: a command to a live window; processed by its own thread.
+        unsafe {
+            let _ = PostMessageW(
+                Some(dialog),
+                WM_COMMAND,
+                WPARAM(IDCANCEL.0 as usize),
+                LPARAM(0),
+            );
+        }
+        return true;
+    };
+    // The file name box: the first visible Edit inside a ComboBoxEx32 (the
+    // dialog's "File name" field).
+    struct Search {
+        edit: Option<HWND>,
+    }
+    unsafe extern "system" fn visit(hwnd: HWND, data: LPARAM) -> windows::core::BOOL {
+        // SAFETY: data is the &mut Search passed below, alive for the call.
+        let search = unsafe { &mut *(data.0 as *mut Search) };
+        let mut buf = [0u16; 32];
+        let len = unsafe { GetClassNameW(hwnd, &mut buf) }.max(0) as usize;
+        let class = String::from_utf16_lossy(&buf[..len]);
+        if class == "Edit" && unsafe { IsWindowVisible(hwnd) }.as_bool() {
+            let mut parent_buf = [0u16; 32];
+            // SAFETY: plain query.
+            let mut parent = unsafe { windows::Win32::UI::WindowsAndMessaging::GetParent(hwnd) }
+                .unwrap_or_default();
+            // The edit sits in a ComboBox inside the ComboBoxEx32.
+            for _ in 0..2 {
+                let len = unsafe { GetClassNameW(parent, &mut parent_buf) }.max(0) as usize;
+                if String::from_utf16_lossy(&parent_buf[..len]) == "ComboBoxEx32" {
+                    search.edit = Some(hwnd);
+                    return false.into();
+                }
+                parent = unsafe { windows::Win32::UI::WindowsAndMessaging::GetParent(parent) }
+                    .unwrap_or_default();
+            }
+        }
+        true.into()
+    }
+    let mut search = Search { edit: None };
+    // Wait for the dialog to finish populating.
+    while search.edit.is_none() {
+        // SAFETY: the callback only reads window state; `search` outlives
+        // the call.
+        unsafe {
+            let _ = EnumChildWindows(
+                Some(dialog),
+                Some(visit),
+                LPARAM(&mut search as *mut Search as isize),
+            );
+        }
+        if search.edit.is_some() || std::time::Instant::now() >= deadline {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    }
+    let Some(edit) = search.edit else {
+        return false;
+    };
+    let text = wide(&path.to_string_lossy());
+    // SAFETY: cross-thread messages to the dialog's live windows; the
+    // string outlives the synchronous WM_SETTEXT.
+    unsafe {
+        SendMessageW(
+            edit,
+            WM_SETTEXT,
+            Some(WPARAM(0)),
+            Some(LPARAM(text.as_ptr() as isize)),
+        );
+        let _ = PostMessageW(Some(dialog), WM_COMMAND, WPARAM(IDOK.0 as usize), LPARAM(0));
+    }
+    true
+}
