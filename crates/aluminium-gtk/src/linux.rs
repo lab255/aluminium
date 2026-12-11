@@ -315,6 +315,7 @@ fn apply(shared: &Rc<Shared>, batch: Vec<Mutation>) {
                 kind,
                 parent,
                 props,
+                ..
             } => create_widget(shared, id, kind, parent, props),
             Mutation::SetProp { id, prop } => {
                 let mut state = shared.state.borrow_mut();

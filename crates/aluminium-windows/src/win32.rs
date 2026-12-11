@@ -791,6 +791,7 @@ fn apply_batch(shared: &Rc<Shared>, batch: Vec<Mutation>) -> Result<(), AluError
                 kind,
                 parent,
                 props,
+                ..
             } => create_widget(shared, id, kind, parent, props)?,
             Mutation::SetProp { id, prop } => apply_prop(shared, id, prop),
             Mutation::SetFrame { id, frame } => apply_frame(shared, id, frame),

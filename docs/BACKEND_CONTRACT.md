@@ -301,20 +301,42 @@ the main thread. Backends must not touch `UiCore` from other threads.
 
 ## Protocol evolution and capabilities
 
-Every protocol enum and struct (`WidgetKind`, `Prop`, `Mutation`, `Event`,
-`NativeParent`, `ColorValue`, `Capabilities`, ...) is `#[non_exhaustive]`.
-New variants and fields can be added without breaking backends, so every
-backend `match` on a protocol enum needs a wildcard arm. That arm calls
-`aluminium_core::unhandled!(backend, category, &value)`, which prints one
-line per variant in debug builds and nothing in release, and otherwise
-leaves the native tree as it is:
+These protocol types are `#[non_exhaustive]`, so variants and fields can be
+added to them without breaking backends:
 
-* An unknown `Mutation` or `Prop` is ignored.
+* enums: `Mutation`, `Event`, `Prop`, `WidgetKind`, `NativeParent`,
+  `ColorValue`, `SystemColor`, `WindowBackground`, `WindowAppearance`,
+  `Appearance`, `Material`, `ImageFit`, `FontFamily`, `FileDialogKind` and
+  `ControlSize`;
+* structs: `Capabilities` and `FileDialogOptions` (and, on the app side,
+  `Style` and `Window`).
+
+The plain value types `WidgetId`, `WindowId`, `Rect`, `Size`, `Rgba`,
+`TextAlign` and `TextStyle` are not `#[non_exhaustive]`. Changing them is a
+breaking change.
+
+Individual enum variants are not `#[non_exhaustive]` either. If a field is
+added to a struct variant, a pattern that lists every field without `..`
+stops compiling. Destructure `Mutation::Create` and `Mutation::CreateWindow`,
+which are expected to grow, with a trailing `..`, for example
+`Mutation::Create { id, kind, parent, props, .. }`. All four native backends
+do.
+
+Every backend `match` on a non-exhaustive enum needs a wildcard arm. That
+arm calls `aluminium_core::unhandled!(backend, category, &value)`, which
+prints one line per variant in debug builds and nothing in release, and
+otherwise leaves the native tree as it is:
+
+* An unknown `Mutation` or `Prop` is ignored, and an unknown value inside a
+  known prop (an `ImageFit`, `Material` or `WindowAppearance`, say) skips
+  the setter, keeping the current native state rather than guessing.
 * An unknown `WidgetKind` still gets a native placeholder (an empty view),
   so the `SetFrame`, `SetProp` and `Destroy` that follow for its id stay
   valid.
 * An unknown `NativeParent` leaves the widget detached where the platform
-  allows it.
+  allows it. Where it does not (Win32 child windows need a parent), the
+  widget is not created, and the backend drops every later mutation for its
+  id, and for widgets created under its content area, until their `Destroy`.
 
 Silently ignoring something is not the same as supporting it. A backend
 declares what it supports with `UiCore::set_capabilities(Capabilities)`

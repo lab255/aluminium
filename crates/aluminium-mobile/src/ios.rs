@@ -525,6 +525,7 @@ impl Shared {
                     kind,
                     parent,
                     props,
+                    ..
                 } => {
                     self.create_widget(id, kind, parent);
                     for prop in props {

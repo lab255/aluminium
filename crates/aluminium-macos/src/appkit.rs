@@ -356,6 +356,7 @@ impl Shared {
                 background,
                 movable_by_background,
                 appearance,
+                ..
             } => self.create_window(
                 window,
                 &title,
@@ -383,6 +384,7 @@ impl Shared {
                 kind,
                 parent,
                 props,
+                ..
             } => self.create_widget(id, kind, parent, props),
             Mutation::SetProp { id, prop } => {
                 // The entry is taken out of the map while the prop lands: a
