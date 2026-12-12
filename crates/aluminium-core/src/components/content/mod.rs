@@ -22,6 +22,7 @@
 mod feedback;
 mod form;
 mod group;
+mod list;
 mod slot;
 mod style;
 
@@ -35,5 +36,6 @@ pub use form::{
     Field, FieldProps, Form, FormProps, FormRow, LabeledContent, Section, SectionProps,
 };
 pub use group::{Group, GroupProps};
+pub use list::{List, ListProps, ListRow, ListRowProps, Selection, SelectionMode};
 pub use slot::{slot, tags, Slot, TextSource};
 pub use style::{content_styles, ContentStyles};
