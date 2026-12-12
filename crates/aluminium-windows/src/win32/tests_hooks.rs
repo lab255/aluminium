@@ -308,6 +308,9 @@ fn ime_app() -> App {
     })
 }
 
+// The core already knows the input is composing when the button writes,
+// so it holds the write itself; the backend never sees it and reports
+// `discarded_text(false)`.
 #[test]
 fn a_cancelled_composition_applies_the_write_held_during_it() {
     let _serial = serial();
@@ -322,9 +325,7 @@ fn a_cancelled_composition_applies_the_write_held_during_it() {
     let events = driver.take_events();
     assert!(
         events.contains(&Event::TextEdited(
-            TextEdit::new(input, "before")
-                .discarded_text(true)
-                .cancelled(true)
+            TextEdit::new(input, "before").cancelled(true)
         )),
         "the end was not reported as a cancel: {events:?}"
     );
@@ -348,9 +349,7 @@ fn a_committed_composition_wins_over_the_write_held_during_it() {
     driver.pump(SETTLE);
     let events = driver.take_events();
     assert!(
-        events.contains(&Event::TextEdited(
-            TextEdit::new(input, "漢").discarded_text(true)
-        )),
+        events.contains(&Event::TextEdited(TextEdit::new(input, "漢"))),
         "the end was not reported as a commit: {events:?}"
     );
     assert_eq!(
