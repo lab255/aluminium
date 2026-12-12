@@ -102,14 +102,37 @@ pub(crate) struct WindowMenu {
     /// The bar, when the app has one.
     pub(crate) bar: Option<gtk4::PopoverMenuBar>,
     pub(crate) actions: gio::SimpleActionGroup,
+    /// The last widget focused outside the menus: GTK moves focus into
+    /// the bar while the user tracks it, and the edit roles act on this.
+    editor: Rc<glib::WeakRef<gtk4::Widget>>,
 }
 
 impl WindowMenu {
     pub(crate) fn new(window: &gtk4::ApplicationWindow) -> Self {
         let actions = gio::SimpleActionGroup::new();
         window.insert_action_group(BAR_GROUP, Some(&actions));
-        WindowMenu { bar: None, actions }
+        let editor: Rc<glib::WeakRef<gtk4::Widget>> = Rc::default();
+        let remembered = editor.clone();
+        window.connect_focus_widget_notify(move |window| {
+            match gtk4::prelude::RootExt::focus(window) {
+                Some(focus) if in_menu(&focus) => {}
+                focus => remembered.set(focus.as_ref()),
+            }
+        });
+        WindowMenu {
+            bar: None,
+            actions,
+            editor,
+        }
     }
+}
+
+/// Whether `widget` is part of a menu bar or a popover.
+fn in_menu(widget: &gtk4::Widget) -> bool {
+    widget
+        .ancestor(gtk4::PopoverMenuBar::static_type())
+        .is_some()
+        || widget.ancestor(gtk4::Popover::static_type()).is_some()
 }
 
 /// The menu without macOS-only roles. Separators left leading, trailing or
@@ -289,7 +312,11 @@ pub(super) fn install_bar(shared: &Rc<Shared>, window: WindowId) {
         top.append_submenu(Some(&label(&sub.title)), &model(sub, BAR_GROUP, &mut items));
     }
     let weak = Rc::downgrade(shared);
+    let current = shared.menus.borrow().bar_items.clone();
     for item in &items {
+        // The item's state now, not as first built: `SetMenuItemState`
+        // since then must reach a window opened later too.
+        let item = current.get(&item.id).unwrap_or(item);
         let weak = weak.clone();
         menu.actions.add_action(&action(item, move |id| {
             if let Some(shared) = weak.upgrade() {
@@ -433,16 +460,25 @@ pub(super) fn shortcut(
 
 /// Perform a role item's standard behaviour.
 fn perform_role(shared: &Rc<Shared>, role: MenuRole, window: Option<WindowId>) {
-    let gtk_window = window.and_then(|w| {
-        shared
-            .state
-            .borrow()
-            .windows
-            .get(&w)
-            .map(|entry| entry.window.clone())
-    });
+    let (gtk_window, editor) = window
+        .and_then(|w| {
+            shared
+                .state
+                .borrow()
+                .windows
+                .get(&w)
+                .map(|entry| (entry.window.clone(), entry.menu.editor.upgrade()))
+        })
+        .unzip();
+    let editor = editor.flatten();
     let edit = |name: &str| {
-        let focus = gtk_window.as_ref().and_then(gtk4::prelude::RootExt::focus);
+        // The focus, unless it is in the menu the user just used: then
+        // the widget focused before.
+        let focus = gtk_window
+            .as_ref()
+            .and_then(gtk4::prelude::RootExt::focus)
+            .filter(|f| !in_menu(f))
+            .or_else(|| editor.clone());
         if let Some(focus) = focus {
             // Looks the action up on the focus widget and its ancestors:
             // `GtkText` and `GtkTextView` (and selectable labels, for copy
