@@ -67,7 +67,7 @@ It took about 50 lines of helper code and more than a dozen hand-tuned numbers (
 | Menus, alerts, pointer, `Shape`, shadow, opacity, transactions, environment (#12) | In the core and headless only. **No native backend implements any of them** or sets any of the 14 capabilities; each hits its `unhandled!` arm. No backend implements the waker. |
 | Window chrome | macOS honours all six options. Win32 ignores `titlebar_transparent`, `movable_by_background` and `Solid`; Mica reaches the title bar only, because the client area paints opaque. GTK ignores all three. |
 | Windows drawing | GDI only. No Direct2D, DirectComposition, corner radius or alpha. comctl32 v6 is activated; dark title bar and dark common-control themes are in. |
-| Linux | GTK 4.10, no libadwaita, no header-bar customisation, system colours are static placeholders. |
+| Linux | GTK 4.10, no libadwaita, no header-bar customisation. System colours come from the GTK theme's named colours (libadwaita names first, then the classic `theme_*` ones), are read for light and dark at startup, and are re-applied when the appearance or theme changes (WS-6 Phase C); `PlatformMetrics::system_color` keeps the startup palette. |
 | Widget kinds | 17. No list, table, tabs, split view, toolbar, search field, segmented control or popover. |
 | Tests | Headless goldens (layout, mutations, scenarios), 30 native conformance scenarios, accessibility dumps. **No pixel goldens.** CI runs on `-latest` runner images. |
 
