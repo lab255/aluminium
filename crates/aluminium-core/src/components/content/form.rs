@@ -50,7 +50,18 @@ impl Default for FormProps {
 }
 
 /// A form: titled sections of labelled fields, presented in the idiom's
-/// form style (see the [module docs](self)).
+/// form style ([`FormStyle`]; `Automatic` follows
+/// [`Idiom::form_style_for`](crate::theme::Idiom::form_style_for), owner's
+/// decision D5):
+///
+/// | Presenter | Used for | Structure |
+/// |---|---|---|
+/// | Grouped rows | `Grouped`, and `Automatic` on every page | Each section's rows on one group surface, separated by inset dividers. A row has the label (and help) at the leading row inset and the control at the trailing one. |
+/// | Stacked labels | `Stacked`, and `Columns` until WS-9 Phase B's `Grid` lands | Each label above its control, [`Space::Related`] apart; help and errors under the control. |
+///
+/// Switching between them (an idiom change, a theme switch) patches the
+/// form in place: every control keeps its native widget, its value and its
+/// keyboard focus.
 ///
 /// ```
 /// use aluminium_core::prelude::*;
