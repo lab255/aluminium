@@ -1,5 +1,5 @@
-## minimum 440x380
-window 1 "Color Mixer" 440x380
+## minimum 440x410
+window 1 "Color Mixer" 440x410
   Label #1 "R" [20,23 16x19]
   Slider #2 [44,20 334x24] value=58
   Label #3 "58" [386,23 34x19]
@@ -12,17 +12,17 @@ window 1 "Color Mixer" 440x380
   Surface #10 [20,128 400x72]
   Label #11 "#3A7BD5" [183,206 74x24]
   Label #12 "rgb(58, 123, 213)" [154,236 133x19]
-  Button #13 "Coral" [26,306 62x27]
-  Button #14 "Mint" [100,306 55x27]
-  Button #15 "Sky" [167,306 47x27]
-  Button #16 "Sun" [226,306 47x27]
-  Button #17 "Plum" [285,306 55x27]
-  Button #18 "Slate" [352,306 62x27]
-  Checkbox #19 "Web safe" [20,341 83x19] unchecked
-  Label #20 "snaps the mix to multiples of 51" [111,341 246x19]
+  Button #13 "Coral" [26,336 62x27]
+  Button #14 "Mint" [100,336 55x27]
+  Button #15 "Sky" [167,336 47x27]
+  Button #16 "Sun" [226,336 47x27]
+  Button #17 "Plum" [285,336 55x27]
+  Button #18 "Slate" [352,336 62x27]
+  Checkbox #19 "Web safe" [20,371 83x19] unchecked
+  Label #20 "snaps the mix to multiples of 51" [111,371 246x19]
 
-## default 460x400
-window 1 "Color Mixer" 460x400
+## default 460x440
+window 1 "Color Mixer" 460x440
   Label #1 "R" [20,23 16x19]
   Slider #2 [44,20 354x24] value=58
   Label #3 "58" [406,23 34x19]
@@ -35,14 +35,14 @@ window 1 "Color Mixer" 460x400
   Surface #10 [20,128 420x72]
   Label #11 "#3A7BD5" [193,206 74x24]
   Label #12 "rgb(58, 123, 213)" [164,236 133x19]
-  Button #13 "Coral" [36,326 62x27]
-  Button #14 "Mint" [110,326 55x27]
-  Button #15 "Sky" [177,326 47x27]
-  Button #16 "Sun" [236,326 47x27]
-  Button #17 "Plum" [295,326 55x27]
-  Button #18 "Slate" [362,326 62x27]
-  Checkbox #19 "Web safe" [20,361 83x19] unchecked
-  Label #20 "snaps the mix to multiples of 51" [111,361 246x19]
+  Button #13 "Coral" [36,366 62x27]
+  Button #14 "Mint" [110,366 55x27]
+  Button #15 "Sky" [177,366 47x27]
+  Button #16 "Sun" [236,366 47x27]
+  Button #17 "Plum" [295,366 55x27]
+  Button #18 "Slate" [362,366 62x27]
+  Checkbox #19 "Web safe" [20,401 83x19] unchecked
+  Label #20 "snaps the mix to multiples of 51" [111,401 246x19]
 
 ## large 1280x900
 window 1 "Color Mixer" 1280x900

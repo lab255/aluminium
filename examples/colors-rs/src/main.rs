@@ -32,10 +32,11 @@ fn main() -> Result<(), aluminium::AluError> {
 pub fn app() -> App {
     App::new().window(
         Window::new("Color Mixer", ui)
-            .size(460.0, 400.0)
-            // The narrowest and shortest window that still fits the
-            // six presets in one row and every group without overlap.
-            .min_size(440.0, 380.0),
+            .size(460.0, 440.0)
+            // The narrowest and shortest window that fits the six presets
+            // in one row and every group inside the page's margins, with
+            // the tallest platform's controls (GTK's; `tests/native_fit.rs`).
+            .min_size(440.0, 410.0),
     )
 }
 

@@ -1,6 +1,6 @@
 # Mutation stream of colors-rs: init, then its scenario.
 > init
-CreateWindow { window: WindowId(1), title: "Color Mixer", width: 460.0, height: 400.0, min_width: 440.0, min_height: 380.0, titlebar_transparent: false, background: Default, movable_by_background: false, appearance: System }
+CreateWindow { window: WindowId(1), title: "Color Mixer", width: 460.0, height: 440.0, min_width: 440.0, min_height: 410.0, titlebar_transparent: false, background: Default, movable_by_background: false, appearance: System }
 Create { id: WidgetId(1), kind: Label, parent: Window(WindowId(1)), props: [Text("R"), FontSize(13.0), Bold(true), FontFamily(System)], before: None }
 Create { id: WidgetId(2), kind: Slider, parent: Window(WindowId(1)), props: [Range { min: 0.0, max: 255.0 }, Value(58.0)], before: None }
 Create { id: WidgetId(3), kind: Label, parent: Window(WindowId(1)), props: [Align(End), Text("58")], before: None }
@@ -33,14 +33,14 @@ SetFrame { id: WidgetId(9), frame: Rect { x: 406.0, y: 87.0, width: 34.0, height
 SetFrame { id: WidgetId(10), frame: Rect { x: 20.0, y: 128.0, width: 420.0, height: 72.0 } }
 SetFrame { id: WidgetId(11), frame: Rect { x: 193.0, y: 206.0, width: 74.0, height: 24.0 } }
 SetFrame { id: WidgetId(12), frame: Rect { x: 164.0, y: 236.0, width: 133.0, height: 19.0 } }
-SetFrame { id: WidgetId(13), frame: Rect { x: 36.0, y: 326.0, width: 62.0, height: 27.0 } }
-SetFrame { id: WidgetId(14), frame: Rect { x: 110.0, y: 326.0, width: 55.0, height: 27.0 } }
-SetFrame { id: WidgetId(15), frame: Rect { x: 177.0, y: 326.0, width: 47.0, height: 27.0 } }
-SetFrame { id: WidgetId(16), frame: Rect { x: 236.0, y: 326.0, width: 47.0, height: 27.0 } }
-SetFrame { id: WidgetId(17), frame: Rect { x: 295.0, y: 326.0, width: 55.0, height: 27.0 } }
-SetFrame { id: WidgetId(18), frame: Rect { x: 362.0, y: 326.0, width: 62.0, height: 27.0 } }
-SetFrame { id: WidgetId(19), frame: Rect { x: 20.0, y: 361.0, width: 83.0, height: 19.0 } }
-SetFrame { id: WidgetId(20), frame: Rect { x: 111.0, y: 361.0, width: 246.0, height: 19.0 } }
+SetFrame { id: WidgetId(13), frame: Rect { x: 36.0, y: 366.0, width: 62.0, height: 27.0 } }
+SetFrame { id: WidgetId(14), frame: Rect { x: 110.0, y: 366.0, width: 55.0, height: 27.0 } }
+SetFrame { id: WidgetId(15), frame: Rect { x: 177.0, y: 366.0, width: 47.0, height: 27.0 } }
+SetFrame { id: WidgetId(16), frame: Rect { x: 236.0, y: 366.0, width: 47.0, height: 27.0 } }
+SetFrame { id: WidgetId(17), frame: Rect { x: 295.0, y: 366.0, width: 55.0, height: 27.0 } }
+SetFrame { id: WidgetId(18), frame: Rect { x: 362.0, y: 366.0, width: 62.0, height: 27.0 } }
+SetFrame { id: WidgetId(19), frame: Rect { x: 20.0, y: 401.0, width: 83.0, height: 19.0 } }
+SetFrame { id: WidgetId(20), frame: Rect { x: 111.0, y: 401.0, width: 246.0, height: 19.0 } }
 > WindowAppearanceChanged { window: WindowId(1), appearance: Light }
 # step 0: Click on "Coral"
 > Clicked { id: WidgetId(13) }

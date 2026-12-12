@@ -66,8 +66,11 @@ fn main() -> Result<(), aluminium::AluError> {
 pub fn app() -> App {
     App::new().window(
         Window::new("Calculator", ui)
-            .size(280.0, 340.0)
-            .min_size(240.0, 300.0),
+            .size(280.0, 400.0)
+            // Tall enough for the keypad at the tallest platform's large
+            // buttons (GTK's are 48pt, AppKit's 30pt) with the page's
+            // margins kept (`tests/native_fit.rs`).
+            .min_size(240.0, 360.0),
     )
 }
 
