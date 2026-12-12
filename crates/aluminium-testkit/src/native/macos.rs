@@ -212,6 +212,15 @@ impl TestDriverExt for NativeDriver {
         let view = native
             .contentView()
             .ok_or("the window has no content view")?;
+        // macOS 26's scroll edge effect (`NSScrollPocket`, under a
+        // full-size content view's title bar) is a live backdrop with
+        // portal layers; while it is active, the scroll view's content
+        // caches as nothing. Hide it for the capture only, then restore it.
+        let mut pockets = Vec::new();
+        scroll_pockets(&view, &mut pockets);
+        for pocket in &pockets {
+            pocket.setHidden(true);
+        }
         view.displayIfNeeded();
         let bounds = view.bounds();
         let cached = cache_display(&view, bounds);
@@ -230,6 +239,9 @@ impl TestDriverExt for NativeDriver {
                 None => first,
             },
         };
+        for pocket in &pockets {
+            pocket.setHidden(false);
+        }
         if let (Some(text), Some(colour)) = (text, caret) {
             text.setInsertionPointColor(Some(&colour));
             text.setNeedsDisplay(true);
@@ -254,6 +266,25 @@ impl TestDriverExt for NativeDriver {
     }
 
     hooked_methods!(driver, before_input = make_key_before_key_press);
+}
+
+/// The visible views of macOS 26's scroll edge effect under `view`: each
+/// scroll view's `NSScrollPocket` and its backdrop (AppKit's private
+/// classes, matched by name; none before macOS 26).
+fn scroll_pockets(
+    view: &objc2_app_kit::NSView,
+    out: &mut Vec<objc2::rc::Retained<objc2_app_kit::NSView>>,
+) {
+    for sub in view.subviews().iter() {
+        let name = sub.class().name().to_string_lossy().into_owned();
+        if name.contains("NSScrollPocket") {
+            if !sub.isHidden() {
+                out.push(sub.clone());
+            }
+        } else {
+            scroll_pockets(&sub, out);
+        }
+    }
 }
 
 /// `rect` of `view` rendered with `cacheDisplayInRect:toBitmapImageRep:`.

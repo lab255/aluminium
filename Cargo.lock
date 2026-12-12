@@ -125,6 +125,7 @@ dependencies = [
  "criterion",
  "gtk4",
  "miniz_oxide",
+ "objc2",
  "objc2-app-kit",
  "objc2-foundation",
  "proptest",
