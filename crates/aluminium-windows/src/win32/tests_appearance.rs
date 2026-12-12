@@ -317,3 +317,49 @@ fn a_new_accent_colour_restyles_while_the_palette_stays() {
     assert_eq!(after, cref(accent), "the label kept the old accent");
     assert!(appearance_events(&driver.take_events()).len() <= 1);
 }
+
+#[test]
+fn a_select_keeps_its_frame_height_through_a_restyle() {
+    use super::util::wide;
+    use aluminium_core::protocol::HeuristicMeasurer;
+    use windows::Win32::UI::WindowsAndMessaging::WM_SETTINGCHANGE;
+    let _serial = serial();
+    // The headless measurer gives a Select a taller frame than the closed
+    // field the font gives it, so the field is stretched to the frame.
+    let mut driver = Win32TestDriver::with_measurer(
+        appearance_app(Window::new("select", || {
+            Column::new().child(Select::new(["Small", "Medium"])).into()
+        })),
+        HeuristicMeasurer,
+    )
+    .expect("start the backend");
+    driver.pump(SETTLE);
+    let select = nth(&driver, WidgetKind::Select, 0);
+    let frame = |d: &Win32TestDriver| d.snapshot(select).unwrap().frame.height;
+    let core = driver.session().shared.state.borrow().widgets[&select.0]
+        .frame
+        .height;
+    assert_eq!(
+        frame(&driver),
+        core,
+        "the field was not fitted to the frame"
+    );
+    // A colour setting change restyles the window, re-theming its controls.
+    let window = driver.window_hwnd(WindowId(1)).unwrap();
+    let area = wide("ImmersiveColorSet");
+    // SAFETY: a live window of this thread; the string outlives the call.
+    unsafe {
+        SendMessageW(
+            window,
+            WM_SETTINGCHANGE,
+            Some(WPARAM(0)),
+            Some(LPARAM(area.as_ptr() as isize)),
+        );
+    }
+    driver.pump(SETTLE);
+    assert_eq!(
+        frame(&driver),
+        core,
+        "the restyle shrank the field to its font"
+    );
+}

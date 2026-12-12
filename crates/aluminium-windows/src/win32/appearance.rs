@@ -478,6 +478,22 @@ fn restyle(shared: &Rc<Shared>, window: WindowId, hwnd: HWND, palette: Palette) 
     for id in outer {
         super::widgets::refresh_surface_fill(shared, id);
     }
+    // A theme change (WM_THEMECHANGED) makes a combo box derive its field
+    // height from the font again: fit each Select back to its frame.
+    let selects: Vec<_> = {
+        let st = shared.state.borrow();
+        ids.iter()
+            .filter(|id| {
+                st.widgets
+                    .get(id)
+                    .is_some_and(|w| w.kind == WidgetKind::Select)
+            })
+            .map(|id| aluminium_core::protocol::WidgetId(*id))
+            .collect()
+    };
+    for id in selects {
+        super::widgets::fit_select_field(shared, id);
+    }
     // Images are composited over the window colour.
     let images: Vec<_> = {
         let st = shared.state.borrow();
