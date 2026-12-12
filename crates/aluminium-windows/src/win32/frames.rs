@@ -29,6 +29,7 @@ pub(super) fn apply_frame(shared: &Rc<Shared>, id: WidgetId, frame: Rect) {
         return;
     };
     w.frame = frame;
+    w.framed = true;
     if !st.pending_frames.contains(&id) {
         st.pending_frames.push(id);
     }
@@ -76,19 +77,21 @@ pub(super) fn flush_frames(shared: &Rc<Shared>) {
                 // A combobox's window height is its dropped-down extent;
                 // the closed field is fitted to the frame afterwards
                 // (`fit_select_field`).
+                // A transaction shows the frame on its way (`transactions.rs`).
+                let frame = w.presented.unwrap_or(w.frame);
                 let height = if w.kind == WidgetKind::Select {
-                    w.frame.height + COMBO_LIST_PT
+                    frame.height + COMBO_LIST_PT
                 } else {
-                    w.frame.height
+                    frame.height
                 };
                 Some(Move {
                     id,
                     hwnd: w.hwnd,
                     parent,
                     rect: (
-                        to_px(w.frame.x, dpi),
-                        to_px(w.frame.y, dpi) - scroll_offset_px,
-                        to_px(w.frame.width, dpi),
+                        to_px(frame.x, dpi),
+                        to_px(frame.y, dpi) - scroll_offset_px,
+                        to_px(frame.width, dpi),
                         to_px(height, dpi),
                     ),
                 })
@@ -144,6 +147,7 @@ fn defer_moves(group: &[&Move]) {
 
 /// Kind-specific work after a widget's native window moved.
 fn after_move(shared: &Rc<Shared>, id: WidgetId, hwnd: HWND) {
+    super::draw::shadow_changed(&shared.state.borrow(), id.0);
     let Some(kind) = shared.state.borrow().widgets.get(&id.0).map(|w| w.kind) else {
         return;
     };
