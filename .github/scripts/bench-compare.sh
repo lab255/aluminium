@@ -5,10 +5,12 @@
 #
 #   bench-compare.sh [criterion dir] [threshold]
 #
-# The threshold is the relative change of the median that fails, default
-# 0.5 (+50%): hosted runners vary by 10-30% between runs, and a doubling
-# (+100%) must fail. Exits 0 when there is nothing to compare (the base
-# branch had no benchmarks), printing why.
+# A benchmark fails when the lower bound of the 95% confidence interval of
+# its median's relative change is above the threshold, default 0.5 (+50%):
+# slower by more than half, with confidence. Hosted runners vary by 10-30%
+# between runs, and a doubling (+100%) must fail. Exits 0 when there is
+# nothing to compare (the base branch had no benchmarks), printing why.
+# bench-check.sh retries the run around this.
 set -euo pipefail
 dir="${1:-target/criterion}"
 threshold="${2:-${ALUMINIUM_BENCH_THRESHOLD:-0.5}}"
@@ -25,12 +27,13 @@ for path in changes:
     median = json.loads(path.read_text())["median"]
     change = median["point_estimate"]
     lo, hi = median["confidence_interval"]["lower_bound"], median["confidence_interval"]["upper_bound"]
-    verdict = "SLOWER" if change > threshold else "ok"
+    slower = lo > threshold
+    verdict = "SLOWER" if slower else "ok"
     print(f"{str(bench):45} {change:+8.1%}  (95% CI {lo:+.1%} .. {hi:+.1%})  {verdict}")
-    if change > threshold:
+    if slower:
         failed.append(str(bench))
 if failed:
-    print(f"bench-compare: {len(failed)} benchmark(s) slower than +{threshold:.0%}: {', '.join(failed)}")
+    print(f"bench-compare: {len(failed)} benchmark(s) slower than +{threshold:.0%} (CI lower bound): {', '.join(failed)}")
     sys.exit(1)
 print(f"bench-compare: {len(changes)} benchmark(s) within +{threshold:.0%}")
 PY

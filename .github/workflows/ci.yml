@@ -407,10 +407,11 @@ jobs:
 
   # Criterion benchmarks of the core on a 1,000-row list (reconcile and
   # layout), head against the base branch on the same runner, one after the
-  # other. A median more than 50% slower fails (hosted runners vary by
-  # 10-30%). The self-test then reruns head with every iteration's work
-  # doubled (ALUMINIUM_BENCH_SLOWDOWN=2) against head: that must fail, or
-  # the check could not catch a 2x regression. Base has no benchmarks
+  # other. A benchmark fails when it is more than 50% slower with 95%
+  # confidence, on each of three attempts (hosted runners vary by 10-30%;
+  # .github/scripts/bench-check.sh). The self-test then runs the same check
+  # with every iteration's work doubled (ALUMINIUM_BENCH_SLOWDOWN=2) against
+  # head: that must fail, or the check could not catch a 2x regression. Base has no benchmarks
   # before WS-7 Phase C, which the comparison reports and passes.
   bench:
     name: bench
@@ -453,23 +454,26 @@ jobs:
         shell: bash
         run: |
           if [[ -d target/criterion ]] && find target/criterion -path '*/base/estimates.json' | grep -q .; then
-            $BENCH --baseline base
-            .github/scripts/bench-compare.sh target/criterion
+            .github/scripts/bench-check.sh base 3
           else
-            $BENCH
+            $BENCH --noplot
             echo "::notice::no base benchmarks; head measured only"
           fi
 
+      # The same check, with the same retries, on a seeded 2x slowdown.
       - name: Self-test, a seeded 2x slowdown must fail
         shell: bash
         run: |
           rm -rf target/criterion
-          $BENCH --save-baseline head
-          ALUMINIUM_BENCH_SLOWDOWN=2 $BENCH --baseline head
-          if .github/scripts/bench-compare.sh target/criterion; then
+          $BENCH --save-baseline head --noplot
+          ALUMINIUM_BENCH_SLOWDOWN=2 .github/scripts/bench-check.sh head 3
+          code=$?
+          if [[ $code -eq 0 ]]; then
             echo "::error::a 2x slowdown passed the regression check"; exit 1
+          elif [[ $code -ne 1 ]]; then
+            echo "::error::the benchmarks did not run (exit $code)"; exit 1
           fi
-          echo "the seeded 2x slowdown failed the check, as it must"
+          echo "the seeded 2x slowdown failed the check on every attempt, as it must"
 
   msrv:
     name: msrv

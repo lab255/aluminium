@@ -589,15 +589,23 @@ under a backend, with the mutation batches dropped:
 ```sh
 cargo bench -p aluminium-testkit --bench list -- --save-baseline before
 # ...change something...
-cargo bench -p aluminium-testkit --bench list -- --baseline before
-.github/scripts/bench-compare.sh            # fails above +50% on the median
+.github/scripts/bench-check.sh before      # up to 3 runs; passes on the first clean one
 ```
 
-`ALUMINIUM_BENCH_SLOWDOWN=n` repeats each iteration's work n times; CI's
-self-test runs it at 2 against an unchanged baseline, which must fail.
-The threshold is +50%: hosted runners vary by 10–30% between runs, and a
-doubling is +100%. Locally, compare only on a quiet machine: under a
-parallel build the same code measured from −50% to +35%.
+A benchmark regresses when it is more than 50% slower with 95% confidence
+(the lower bound of criterion's interval for the median's change,
+`.github/scripts/bench-compare.sh`). `bench-check.sh` reruns up to three
+times and passes on the first attempt with no regression: a real
+regression fails every attempt, a noisy neighbour rarely does.
+`ALUMINIUM_BENCH_SLOWDOWN=n` repeats each iteration's work n times. CI's
+self-test runs the same `bench-check.sh` at 2 against an unchanged
+baseline, which must fail all three attempts.
+
+Measured on a busy development Mac (2026-12-12): unchanged code passed on
+its second attempt, after one attempt with a single benchmark at +68%
+(lower bound). The seeded 2× failed all three attempts, with three or four
+of the four benchmarks over the threshold each time (+48% to +170%, lower
+bounds). A quiet runner separates the two much more cleanly.
 
 ### Async flows (`until`)
 
@@ -622,7 +630,7 @@ numbers without a commit. `ALUMINIUM_RUNNER_IMAGE` is the matrix image.
 |---|---|---|---|
 | `check (os)` | macOS, Ubuntu, Windows | yes | fmt, clippy (`-D warnings`), rustdoc (`-D warnings`), build, `cargo test --workspace` (test kit included; the conformance scenarios on the headless loopback driver), headless smoke of every Rust and TypeScript example; the headless visual report (layouts against `headless-<os>`) uploaded as `visual-headless-<image>` on every run; on Linux also clippy and tests for aluminium-core with `--features wire` (the binary encoding and its tag table), the self-tests of the smoke runner, of the rustdoc exception script and of `ci-ok.sh` and `native-decision.sh` (`.github/scripts/test-ci-ok.sh`); on macOS also check, clippy and rustdoc for the iOS backend |
 | `native (os)` | macOS, Windows (the runner's desktop session), Ubuntu (Xvfb, D-Bus session with AT-SPI) | yes | on the binaries `check` built: every Rust example on the native backend, quit by `ALUMINIUM_SMOKE_MS` and required to stay up that long (less 32 ms of timer slack, since a Windows timer can fire a tick early); then every conformance scenario and example scenario on the native backend against `tests/conformance/expected-fail/<platform>.txt` (`ALUMINIUM_CONFORMANCE=native`); then the visual snapshots on the native backend (report-only) and the tolerance calibration (`--tune`, blocking), both uploaded as `visual-<image>`. Skipped on a draft pull request unless it has the `native` label or changes a backend crate, the test kit, `tests/conformance/`, `tests/visual/` or `.github/` (`.github/scripts/native-decision.sh`, on the pull request's state read from the API when `check` runs; after labelling a draft, re-run its CI) |
-| `bench` | Ubuntu | yes | the criterion benchmarks, head against the base branch's on the same runner (fails above +50%; passes with a notice when the base has none); then a self-test: a seeded 2× slowdown (`ALUMINIUM_BENCH_SLOWDOWN=2`) against head must fail `.github/scripts/bench-compare.sh` |
+| `bench` | Ubuntu | yes | the criterion benchmarks, head against the base branch's on the same runner (`.github/scripts/bench-check.sh`: fails when a benchmark is more than 50% slower with 95% confidence on each of three attempts; passes with a notice when the base has none); then a self-test: the same check on a seeded 2× slowdown (`ALUMINIUM_BENCH_SLOWDOWN=2`) against head must fail |
 | `msrv` | Ubuntu | yes | `cargo check` at the `rust-version` in `Cargo.toml`, for the workspace and for the Win32 and AppKit backends on their targets |
 | `cargo deny` | Ubuntu | yes | advisories, licenses, bans and sources per `deny.toml`; known advisories are ignored there one by one, each with a reason and an owner |
 | `typescript (…)` | Ubuntu | yes | `npm ci`, `npm run typecheck` and `npm test` in `packages/aluminium-ts`, then the reactive tests under Bun; every step is skipped while `packages/aluminium-ts/package.json` does not exist |

@@ -96,14 +96,12 @@ fn reconcile(c: &mut Criterion) {
         });
     });
     // Mounting from scratch: building, creating and laying out every row.
+    // The mounts are returned, so criterion drops them outside the timing
+    // (at every slowdown alike).
     group.bench_function("list_1000_mount", |b| {
         b.iter_batched(
             || (),
-            |()| {
-                for _ in 0..reps {
-                    black_box(mount());
-                }
-            },
+            |()| (0..reps).map(|_| mount()).collect::<Vec<_>>(),
             BatchSize::PerIteration,
         );
     });
