@@ -1,0 +1,327 @@
+//! The schema export: the op and event vocabulary of
+//! [`aluminium_core::tree`] described as data, traced from the core's own
+//! serde implementations, so bindings are generated from the core instead
+//! of being copied from it by hand.
+//!
+//! [`registry`] traces every type reachable from [`Op`] and [`AppEvent`]
+//! (the backend protocol's `Prop`, `Style`, colours, keys, ...) with
+//! [serde-reflection](https://docs.rs/serde-reflection): each struct's
+//! fields and each enum's variants, in wire order. [`schema_json`] wraps
+//! it with the facts serde cannot see (the protocol version, the
+//! [`EventMask`] bits, default values), and [`typescript`] renders the
+//! JSON form of every type as TypeScript declarations.
+//!
+//! Both renderings are committed in `packages/aluminium-ts` (`schema.js`
+//! and `wire.d.ts`); a test regenerates them and fails when they are stale
+//! (`ALUMINIUM_BLESS=1` rewrites them).
+
+use aluminium_core::tree::{AppEvent, EventMask, Op, WindowOptions, PROTOCOL_VERSION};
+use aluminium_core::Breakpoint;
+use serde_json::{json, Value};
+use serde_reflection::{
+    ContainerFormat, Format, Named, Registry, Samples, Tracer, TracerConfig, VariantFormat,
+};
+use std::fmt::Write as _;
+
+/// The root types a client sends and receives.
+const ROOTS: [&str; 2] = ["Op", "AppEvent"];
+
+/// Every [`EventMask`] bit, by the name of its constant.
+pub const EVENT_MASK_BITS: [(&str, EventMask); 9] = [
+    ("CLICKED", EventMask::CLICKED),
+    ("TEXT", EventMask::TEXT),
+    ("SUBMITTED", EventMask::SUBMITTED),
+    ("TOGGLED", EventMask::TOGGLED),
+    ("VALUE", EventMask::VALUE),
+    ("SELECTION", EventMask::SELECTION),
+    ("HOVER", EventMask::HOVER),
+    ("FOCUS", EventMask::FOCUS),
+    ("KEY_DOWN", EventMask::KEY_DOWN),
+];
+
+/// Trace the vocabulary into a registry of every named type.
+///
+/// serde-reflection completes an enum's variants only when that enum is the
+/// type being traced (a nested enum stays at the variants it happened to
+/// visit), so every enum of the vocabulary is traced as a root, listed in
+/// `trace_roots`. The list cannot silently fall behind the core: an enum
+/// it misses is left incomplete and this panics naming it, and an enum
+/// that gains a variant is explored in full because it is a root.
+pub fn registry() -> Registry {
+    let mut tracer = Tracer::new(TracerConfig::default());
+    let samples = Samples::new();
+    trace_roots(&mut tracer, &samples).expect("the vocabulary is traceable");
+    match tracer.registry() {
+        Ok(registry) => registry,
+        Err(serde_reflection::Error::MissingVariants(names)) => panic!(
+            "schema: enums {names:?} are not traced as roots; add them to `trace_roots` \
+             (crates/aluminium-capi/src/schema.rs)"
+        ),
+        Err(other) => panic!("schema tracing failed: {other}"),
+    }
+}
+
+/// Trace each root type in full.
+fn trace_roots(tracer: &mut Tracer, samples: &Samples) -> serde_reflection::Result<()> {
+    use aluminium_core::protocol::*;
+    use aluminium_core::tree::{NodeEventKind, NodeKind, OpError, WindowEventKind};
+    macro_rules! roots {
+        ($($ty:ty),* $(,)?) => {
+            $( tracer.trace_type::<$ty>(samples)?; )*
+        };
+    }
+    roots!(
+        Op,
+        AppEvent,
+        NodeKind,
+        NodeEventKind,
+        WindowEventKind,
+        OpError,
+        Prop,
+        Key,
+        ColorValue,
+        SystemColor,
+        Material,
+        WindowBackground,
+        WindowAppearance,
+        Appearance,
+        FontFamily,
+        ImageFit,
+        TextAlign,
+        ControlSize,
+        ButtonStyle,
+        ButtonRole,
+        Truncation,
+        AccessibilityRole,
+        CursorKind,
+        PathCommand,
+        FillRule,
+        LineCap,
+        LineJoin,
+        WindowStyle,
+        SurfaceRole,
+        Icon,
+        mirror::WireDim,
+        mirror::WireAlign,
+        mirror::WireJustify,
+    );
+    Ok(())
+}
+
+/// The enums `Style` encodes through (private to the core's wire module):
+/// mirrored here so they can be traced as roots under the same names. The
+/// core encodes them variant for variant from the public `Dim`, `Align` and
+/// `Justify`, which are exhaustive enums: the matches below stop compiling
+/// when one gains or loses a variant, which is when a mirror needs an
+/// update (as does the core's, with a protocol version bump).
+mod mirror {
+    use aluminium_core::style::{Align, Dim, Justify};
+
+    #[allow(dead_code)]
+    fn in_sync(dim: Dim, align: Align, justify: Justify) {
+        match dim {
+            Dim::Auto | Dim::Px(_) | Dim::Percent(_) => {}
+        }
+        match align {
+            Align::Start | Align::Center | Align::End | Align::Stretch | Align::Baseline => {}
+        }
+        match justify {
+            Justify::Start
+            | Justify::Center
+            | Justify::End
+            | Justify::SpaceBetween
+            | Justify::SpaceAround
+            | Justify::SpaceEvenly => {}
+        }
+    }
+
+    #[derive(serde::Deserialize)]
+    #[allow(dead_code)]
+    pub enum WireDim {
+        Auto,
+        Px(f32),
+        Percent(f32),
+    }
+
+    #[derive(serde::Deserialize)]
+    #[allow(dead_code)]
+    pub enum WireAlign {
+        Start,
+        Center,
+        End,
+        Stretch,
+        Baseline,
+    }
+
+    #[derive(serde::Deserialize)]
+    #[allow(dead_code)]
+    pub enum WireJustify {
+        Start,
+        Center,
+        End,
+        SpaceBetween,
+        SpaceAround,
+        SpaceEvenly,
+    }
+}
+
+/// The variant names of an enum in the registry, in wire (tag) order.
+pub fn variants<'a>(registry: &'a Registry, name: &str) -> Vec<&'a str> {
+    match registry.get(name) {
+        Some(ContainerFormat::Enum(variants)) => {
+            variants.values().map(|v| v.name.as_str()).collect()
+        }
+        _ => Vec::new(),
+    }
+}
+
+/// The whole schema as a JSON value.
+pub fn schema() -> Value {
+    let registry = registry();
+    let mask: serde_json::Map<String, Value> = EVENT_MASK_BITS
+        .iter()
+        .map(|(name, bits)| (name.to_string(), json!(bits.0)))
+        .collect();
+    json!({
+        "protocolVersion": PROTOCOL_VERSION,
+        "roots": ROOTS,
+        "nodeKinds": variants(&registry, "NodeKind"),
+        "props": variants(&registry, "Prop"),
+        "nodeEvents": variants(&registry, "NodeEventKind"),
+        "windowEvents": variants(&registry, "WindowEventKind"),
+        "eventMask": mask,
+        "nodeIdReserved": aluminium_core::tree::NodeId::RESERVED.to_string(),
+        "breakpoints": {
+            "medium": first_width(Breakpoint::Medium),
+            "expanded": first_width(Breakpoint::Expanded),
+        },
+        "defaults": {
+            "style": serde_json::to_value(aluminium_core::style::Style::default())
+                .expect("Style serialises"),
+            "windowOptions": serde_json::to_value(WindowOptions::new(""))
+                .expect("WindowOptions serialises"),
+        },
+        "registry": serde_json::to_value(&registry).expect("registry serialises"),
+    })
+}
+
+/// The smallest whole width that is in `breakpoint`.
+fn first_width(breakpoint: Breakpoint) -> u32 {
+    (0..100_000)
+        .find(|w| Breakpoint::from_width(*w as f32) == breakpoint)
+        .expect("breakpoint reachable")
+}
+
+/// [`schema`] as pretty JSON.
+pub fn schema_json() -> String {
+    serde_json::to_string_pretty(&schema()).expect("schema serialises")
+}
+
+/// `schema.js`: the schema as an ES module, for the JS package.
+pub fn schema_module() -> String {
+    format!(
+        "// Generated by aluminium-capi from the core's types; do not edit.\n\
+         // Regenerate: ALUMINIUM_BLESS=1 cargo test -p aluminium-capi --test generated\n\
+         export const schema = {};\n",
+        schema_json()
+    )
+}
+
+/// `wire.d.ts`: the JSON form of every type of the vocabulary.
+pub fn typescript() -> String {
+    let registry = registry();
+    let mut out = String::from(
+        "// Generated by aluminium-capi from the core's types; do not edit.\n\
+         // Regenerate: ALUMINIUM_BLESS=1 cargo test -p aluminium-capi --test generated\n\
+         //\n\
+         // The JSON form of the tree-ops vocabulary (`aluminium_core::tree`):\n\
+         // what a host sends as an op batch (`Op[]`) and receives as an event\n\
+         // batch (`AppEvent[]`). Enums are externally tagged: a unit variant\n\
+         // is its name, any other variant `{ Name: payload }`.\n",
+    );
+    for (name, container) in &registry {
+        out.push('\n');
+        match container {
+            ContainerFormat::UnitStruct => {
+                let _ = writeln!(out, "export type {name} = null;");
+            }
+            ContainerFormat::NewTypeStruct(inner) => {
+                let _ = writeln!(out, "export type {name} = {};", ts(inner));
+            }
+            ContainerFormat::TupleStruct(items) => {
+                let _ = writeln!(out, "export type {name} = {};", tuple(items));
+            }
+            ContainerFormat::Struct(fields) => {
+                let _ = writeln!(out, "export interface {name} {}", object(fields, ""));
+            }
+            ContainerFormat::Enum(variants) => {
+                let _ = writeln!(out, "export type {name} =");
+                for Named { name: v, value } in variants.values() {
+                    let _ = writeln!(out, "  | {}", variant(v, value));
+                }
+                out.pop();
+                out.push_str(";\n");
+            }
+        }
+    }
+    out
+}
+
+fn variant(name: &str, value: &VariantFormat) -> String {
+    match value {
+        VariantFormat::Unit => format!("'{name}'"),
+        VariantFormat::NewType(inner) => format!("{{ {name}: {} }}", ts(inner)),
+        VariantFormat::Tuple(items) => format!("{{ {name}: {} }}", tuple(items)),
+        VariantFormat::Struct(fields) => format!("{{ {name}: {} }}", object(fields, "  ")),
+        VariantFormat::Variable(_) => unreachable!("normalised registry"),
+    }
+}
+
+fn object(fields: &[Named<Format>], indent: &str) -> String {
+    if fields.is_empty() {
+        return "{}".into();
+    }
+    let mut out = String::from("{\n");
+    for Named { name, value } in fields {
+        let _ = writeln!(out, "{indent}  {name}: {};", ts(value));
+    }
+    out.push_str(indent);
+    out.push('}');
+    out
+}
+
+fn tuple(items: &[Format]) -> String {
+    let items: Vec<String> = items.iter().map(ts).collect();
+    format!("[{}]", items.join(", "))
+}
+
+fn ts(format: &Format) -> String {
+    match format {
+        Format::TypeName(name) => name.clone(),
+        Format::Unit => "null".into(),
+        Format::Bool => "boolean".into(),
+        Format::I8
+        | Format::I16
+        | Format::I32
+        | Format::I64
+        | Format::I128
+        | Format::U8
+        | Format::U16
+        | Format::U32
+        | Format::U64
+        | Format::U128
+        | Format::F32
+        | Format::F64 => "number".into(),
+        Format::Char | Format::Str => "string".into(),
+        Format::Bytes => "number[]".into(),
+        Format::Option(inner) => format!("{} | null", ts(inner)),
+        Format::Seq(inner) => match &**inner {
+            Format::Option(_) => format!("({})[]", ts(inner)),
+            _ => format!("{}[]", ts(inner)),
+        },
+        Format::Map { key, value } => format!("Record<{}, {}>", ts(key), ts(value)),
+        Format::Tuple(items) => tuple(items),
+        Format::TupleArray { content, size } => tuple(&vec![(**content).clone(); *size]),
+        Format::Variable(_) => unreachable!("normalised registry"),
+    }
+}

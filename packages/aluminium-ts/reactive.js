@@ -3,9 +3,8 @@
 // Signals, computed values, effects, batching, untracking and ownership
 // scopes, implemented entirely in JavaScript: values keep their object
 // identity (nothing is serialized) and no read crosses into native code.
-// This is the runtime the WS-8 Phase B builders and reconciler will sit on;
-// it is not yet wired into the `aluminium` module that `alu run` serves,
-// whose signals still live on the Rust side (see docs/TYPESCRIPT.md).
+// The `aluminium` module's signals, builders and reconciler sit on it, on
+// every host (see docs/TYPESCRIPT.md).
 //
 // The algorithm is a push-pull graph with three colours (Reactively/Solid
 // style). A write marks direct observers DIRTY and everything downstream of

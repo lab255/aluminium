@@ -1,6 +1,6 @@
 // Types for aluminium/reactive (reactive.js): the JavaScript reactive
-// runtime. It keeps object identity and never crosses into native code. It
-// is not yet wired into the `aluminium` module that `alu run` serves.
+// runtime the `aluminium` module's signals are built on. It keeps object
+// identity and never crosses into native code.
 
 /** A writable reactive value. */
 export interface Signal<T> {

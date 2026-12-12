@@ -1005,6 +1005,45 @@ impl Tree {
         }
     }
 
+    /// Re-derive what every node took from the metrics and the measurer
+    /// when it was created: its taffy style (control insets, the scroll
+    /// gutter) and its default text size. Called when a backend installs
+    /// new ones, so nodes prepared earlier (an ops client's first batch, sent
+    /// before `run`) or laid out under the old ones (a theme change after
+    /// `init`) follow. Every window is re-measured; the next layout moves
+    /// what changed, with `SetFrame` only.
+    pub(crate) fn refresh_metrics(&mut self) {
+        let keys: Vec<LKey> = self.nodes.keys().collect();
+        for key in keys {
+            let (kind, style) = {
+                let node = &self.nodes[key];
+                (node.kind, node.style.clone())
+            };
+            self.set_style(key, kind, &style);
+            let explicit_size = style.font_size.is_some()
+                || self.nodes[key]
+                    .applied_props
+                    .iter()
+                    .chain(&self.nodes[key].create_props)
+                    .any(|p| matches!(p, Prop::FontSize(_)));
+            if !explicit_size {
+                let size = self.metrics.body_font().size;
+                let taffy_node = self.nodes[key].taffy;
+                if let Some(ctx) = self.taffy.get_node_context_mut(taffy_node) {
+                    ctx.text_style.size = size;
+                }
+            }
+        }
+        let roots: Vec<LKey> = self.windows.iter().map(|w| w.root).collect();
+        for root in roots {
+            super::layout_pass::invalidate_measurements(self, root);
+        }
+        for window in &mut self.windows {
+            window.last_layout_size = None;
+        }
+        self.layout_dirty = true;
+    }
+
     /// Record a value the user set on a control (a toggle, a slider, a
     /// selection), so the app's answer is compared with what the control
     /// now shows: writing back the old value is a change and is sent.

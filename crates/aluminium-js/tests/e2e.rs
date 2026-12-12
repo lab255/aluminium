@@ -1,9 +1,8 @@
 //! End-to-end tests: a TypeScript app is transpiled, executed on QuickJS,
-//! built into an `App`, and driven through the aluminium-core headless
+//! attached to a core as its ops client, and driven through the headless
 //! backend — clicks, typing, toggles, and resizes flow through the real
 //! protocol and JS closures update real widgets.
 
-use aluminium_core::headless::HeadlessUi;
 use aluminium_core::{ImageFit, WidgetKind, WindowId};
 use aluminium_js::build_app;
 use std::fs;
@@ -47,7 +46,7 @@ run({ title: 'Counter', width: 320, height: 220 }, () => {
     .expect("write counter.ts");
 
     let app = build_app(&dir.join("counter.ts")).expect("build_app");
-    let mut ui = HeadlessUi::new(app);
+    let mut ui = app.headless();
 
     let window = ui.windows.values().next().expect("one window");
     assert_eq!(window.title, "Counter");
@@ -94,7 +93,7 @@ run({ title: 'Todos', width: 400, height: 400 }, () => {
     .expect("write todo.ts");
 
     let app = build_app(&dir.join("todo.ts")).expect("build_app");
-    let mut ui = HeadlessUi::new(app);
+    let mut ui = app.headless();
 
     assert!(ui.has_text("empty"));
     assert!(ui.has_text("count: 0"));
@@ -142,7 +141,7 @@ run({ title: 'Bind', width: 300, height: 200 }, () => {
     .expect("write bind.ts");
 
     let app = build_app(&dir.join("bind.ts")).expect("build_app");
-    let mut ui = HeadlessUi::new(app);
+    let mut ui = app.headless();
 
     assert!(ui.has_text("off"));
     let slider = ui.only(WidgetKind::Slider);
@@ -187,7 +186,7 @@ run({ title: 'BindOrder', width: 400, height: 300 }, () => {
     .expect("write bindorder.ts");
 
     let app = build_app(&dir.join("bindorder.ts")).expect("build_app");
-    let mut ui = HeadlessUi::new(app);
+    let mut ui = app.headless();
 
     assert!(
         ui.has_text("draft: flag:false volume:10 events:0"),
@@ -259,7 +258,7 @@ run({ title: 'Async', width: 300, height: 200 }, () => {
         )
         .expect("write app.ts");
         let app = build_app(&dir.join("app.ts")).expect("build_app");
-        let mut ui = HeadlessUi::new(app);
+        let mut ui = app.headless();
         ui.click("Boom");
         ui.click("Help");
         return;
@@ -321,7 +320,7 @@ run({ title: 'Area', width: 400, height: 300 }, () => {
     .expect("write area.ts");
 
     let app = build_app(&dir.join("area.ts")).expect("build_app");
-    let mut ui = HeadlessUi::new(app);
+    let mut ui = app.headless();
 
     let area = ui.only(WidgetKind::TextArea);
     assert_eq!(ui.widget(area).text, "draft", "bound initial value");
@@ -362,7 +361,7 @@ run({ title: 'Media', width: 400, height: 400 }, () => {
     .expect("write media.ts");
 
     let app = build_app(&dir.join("media.ts")).expect("build_app");
-    let mut ui = HeadlessUi::new(app);
+    let mut ui = app.headless();
 
     let image = ui.only(WidgetKind::Image);
     assert_eq!(ui.widget(image).source, "a.png");
@@ -417,7 +416,7 @@ run({ title: 'Select', width: 400, height: 300 }, () => {
     .expect("write select.ts");
 
     let app = build_app(&dir.join("select.ts")).expect("build_app");
-    let mut ui = HeadlessUi::new(app);
+    let mut ui = app.headless();
 
     let select = ui.only(WidgetKind::Select);
     assert_eq!(ui.widget(select).items, vec!["small", "medium", "large"]);
@@ -462,7 +461,7 @@ run({ title: 'Switch', width: 300, height: 200 }, () => {
     .expect("write switch.ts");
 
     let app = build_app(&dir.join("switch.ts")).expect("build_app");
-    let mut ui = HeadlessUi::new(app);
+    let mut ui = app.headless();
 
     let switch = ui.only(WidgetKind::Switch);
     assert!(!ui.widget(switch).checked, "bound initial value");
@@ -508,7 +507,7 @@ run({ title: 'Radio', width: 400, height: 300 }, () => {
     .expect("write radio.ts");
 
     let app = build_app(&dir.join("radio.ts")).expect("build_app");
-    let mut ui = HeadlessUi::new(app);
+    let mut ui = app.headless();
 
     let group = ui.only(WidgetKind::RadioGroup);
     assert_eq!(ui.widget(group).items, vec!["red", "green", "blue"]);
@@ -553,7 +552,7 @@ run({ title: 'Numbers', width: 400, height: 300 }, () => {
     .expect("write number.ts");
 
     let app = build_app(&dir.join("number.ts")).expect("build_app");
-    let mut ui = HeadlessUi::new(app);
+    let mut ui = app.headless();
 
     let input = ui.only(WidgetKind::NumberInput);
     assert_eq!((ui.widget(input).min, ui.widget(input).max), (0.0, 10.0));
@@ -610,7 +609,7 @@ run({ title: 'Divided', width: 400, height: 300 }, () => {
     .expect("write divider.ts");
 
     let app = build_app(&dir.join("divider.ts")).expect("build_app");
-    let ui = HeadlessUi::new(app);
+    let ui = app.headless();
 
     let dividers: Vec<_> = ui
         .widgets
@@ -658,7 +657,7 @@ run({ title: 'Responsive', width: 800, height: 600 }, () => {
     .expect("write responsive.ts");
 
     let app = build_app(&dir.join("responsive.ts")).expect("build_app");
-    let mut ui = HeadlessUi::new(app);
+    let mut ui = app.headless();
 
     assert!(ui.has_text("w: 800"), "texts: {:?}", ui.texts());
     assert!(ui.has_text("bp: medium"), "texts: {:?}", ui.texts());
@@ -744,7 +743,7 @@ run({ title: 'Timers', width: 300, height: 200 }, () =>
 );
 "#,
     );
-    let mut ui = HeadlessUi::new(script.app);
+    let mut ui = script.app.headless();
     assert!(ui.has_text(""), "texts: {:?}", ui.texts());
 
     ui.advance_timers(9);
@@ -804,7 +803,7 @@ run({ title: 'Interval', width: 300, height: 200 }, () =>
 );
 "#,
     );
-    let mut ui = HeadlessUi::new(script.app);
+    let mut ui = script.app.headless();
     ui.advance_timers(20);
     assert!(ui.has_text("ticks:1"), "texts: {:?}", ui.texts());
     ui.click("rebuild");
@@ -854,7 +853,7 @@ run({ title: 'Effects', width: 300, height: 200 }, () => {
 });
 "#,
     );
-    let mut ui = HeadlessUi::new(script.app);
+    let mut ui = script.app.headless();
     assert!(ui.has_text("sum:11 runs:1"), "texts: {:?}", ui.texts());
     ui.click("one");
     assert!(ui.has_text("sum:12 runs:2"), "texts: {:?}", ui.texts());
@@ -899,7 +898,7 @@ run({ title: 'Batch', width: 300, height: 200 }, () => {
 });
 "#,
     );
-    let ui = HeadlessUi::new(script.app);
+    let ui = script.app.headless();
     assert!(ui.has_text("ab xy"), "texts: {:?}", ui.texts());
     assert!(script.errors.is_empty(), "{:?}", script.errors.messages());
 }
@@ -922,7 +921,7 @@ run({ title: 'Layout', width: 400, height: 300 }, () =>
 );
 "#,
     );
-    let ui = HeadlessUi::new(script.app);
+    let ui = script.app.headless();
 
     // Spacer pushes 'right' against the window's right edge.
     let left = ui.widget(ui.find_by_text("left").expect("left"));
@@ -971,7 +970,7 @@ run({ title: 'Style', width: 400, height: 400 }, () =>
 );
 "#,
     );
-    let ui = HeadlessUi::new(script.app);
+    let ui = script.app.headless();
 
     let styled = ui.widget(ui.find_by_text("styled").expect("styled"));
     assert_eq!(styled.font_size, Some(20.0));
@@ -1044,7 +1043,7 @@ run({ title: 'Closable', width: 300, height: 200 }, () =>
 "#,
     );
     let runtime = script.runtime.clone();
-    let mut ui = HeadlessUi::new(script.app);
+    let mut ui = script.app.headless();
     ui.advance_timers(10);
     assert!(ui.has_text("ticks:1"), "texts: {:?}", ui.texts());
     ui.click("arm");
@@ -1082,7 +1081,7 @@ run({ title: 'Second' }, () => Column(Text(() => `second:${ticks.get()}`)));
 "#,
     );
     let runtime = script.runtime.clone();
-    let mut ui = HeadlessUi::new(script.app);
+    let mut ui = script.app.headless();
     ui.request_close(WindowId(1));
     assert!(!ui.is_quit());
     assert_eq!(
@@ -1131,7 +1130,7 @@ fn timers_are_released_when_run_with_returns() {
 fn timers_are_released_when_a_running_app_is_dropped() {
     let (script, _) = load("dropapp", TWO_TIMERS);
     let runtime = script.runtime.clone();
-    let mut ui = HeadlessUi::new(script.app);
+    let mut ui = script.app.headless();
     ui.advance_timers(10);
     assert!(ui.has_text("ticks:1"), "texts: {:?}", ui.texts());
     assert_eq!(runtime.timer_slots(), 2, "interval + timeout while running");
@@ -1176,7 +1175,7 @@ run({ title: 'Broken' }, () => {
 });
 "#;
     let (script, path) = load("rootthrow", source);
-    let ui = HeadlessUi::new(script.app);
+    let ui = script.app.headless();
     assert!(ui.texts().is_empty(), "a broken root renders empty");
 
     assert_eq!(script.errors.count(), 1, "{:?}", script.errors.messages());
@@ -1223,7 +1222,7 @@ run({ title: 'Import' }, () =>
     )
     .expect("write main.ts");
     let script = aluminium_js::load_app(&dir.join("main.ts")).expect("load_app");
-    let mut ui = HeadlessUi::new(script.app);
+    let mut ui = script.app.headless();
     ui.click("measure");
 
     assert_eq!(script.errors.count(), 1, "{:?}", script.errors.messages());
@@ -1260,7 +1259,7 @@ run({ title: 'Bad views' }, () =>
 );
 "#,
     );
-    let mut ui = HeadlessUi::new(script.app);
+    let mut ui = script.app.headless();
     assert!(
         ui.has_text("fine") && ui.has_text("dyn ok"),
         "{:?}",
@@ -1308,7 +1307,7 @@ run({ title: 'Errors' }, () => {
 });
 "#,
     );
-    let mut ui = HeadlessUi::new(script.app);
+    let mut ui = script.app.headless();
     ui.click("throw");
     ui.click("poison");
     ui.click("timer");
@@ -1362,7 +1361,7 @@ run({ title: 'Misuse' }, () =>
 );
 "#,
     );
-    let mut ui = HeadlessUi::new(script.app);
+    let mut ui = script.app.headless();
     ui.click("rebuild");
     ui.click("read stale");
     ui.click("bind");
@@ -1398,7 +1397,7 @@ run({ title: 'Rejections' }, () => {
     // The module-level rejection is reported while loading...
     assert_eq!(script.errors.count(), 1, "{:?}", script.errors.messages());
     // ...and the root's during the initial build.
-    let _ui = HeadlessUi::new(script.app);
+    let _ui = script.app.headless();
     let messages = script.errors.messages();
     assert_eq!(messages.len(), 2, "{messages:#?}");
     assert!(
@@ -1454,7 +1453,7 @@ run({ title: 'Parens' }, () =>
 "#;
     fs::write(dir.join("app.ts"), source).expect("write");
     let script = aluminium_js::load_app(&dir.join("app.ts")).expect("load_app");
-    let mut ui = HeadlessUi::new(script.app);
+    let mut ui = script.app.headless();
     ui.click("boom");
     let message = &script.errors.messages()[0];
     let path = dir.join("app.ts").canonicalize().expect("canonical");
@@ -1488,7 +1487,7 @@ run({ title: 'First' }, () =>
     let second_app = aluminium_js::load_app(&path).expect("load second");
 
     let canonical = path.canonicalize().expect("canonical");
-    let mut ui = HeadlessUi::new(first_app.app);
+    let mut ui = first_app.app.headless();
     ui.click("boom");
     let message = &first_app.errors.messages()[0];
     let expected = format!("{}:{}:", canonical.display(), line_of(first, "FIRST-THROW"));
@@ -1497,7 +1496,7 @@ run({ title: 'First' }, () =>
         "the first app must use its own map ({expected}):\n{message}"
     );
 
-    let mut ui = HeadlessUi::new(second_app.app);
+    let mut ui = second_app.app.headless();
     ui.click("boom");
     let message = &second_app.errors.messages()[0];
     let expected = format!(
@@ -1533,7 +1532,7 @@ run({ title: 'Async timer' }, () =>
 );
 "#,
     );
-    let mut ui = HeadlessUi::new(script.app);
+    let mut ui = script.app.headless();
     ui.click("Save");
     assert!(ui.has_text("saving"), "texts: {:?}", ui.texts());
     ui.advance_timers(499);
@@ -1556,7 +1555,7 @@ run({ title: 'Async root' }, (async () => {
 }) as any);
 "#,
     );
-    let _ui = HeadlessUi::new(script.app);
+    let _ui = script.app.headless();
     let messages = script.errors.messages();
     assert_eq!(messages.len(), 1, "{messages:#?}");
     assert!(
@@ -1589,7 +1588,7 @@ function burst(n: number, uncaught: number) {
 run({ title: 'Rejections' }, () => Column(Button('burst').onClick(() => burst(8000, 4321))));
 "#,
     );
-    let mut ui = HeadlessUi::new(script.app);
+    let mut ui = script.app.headless();
     ui.click("burst");
     let messages = script.errors.messages();
     assert_eq!(messages.len(), 1, "{messages:?}");
@@ -1646,5 +1645,457 @@ setTimeout(() => {}, 10);
         aluminium_js::thread_timer_usage(),
         (0, 0),
         "(slots, callbacks)"
+    );
+}
+
+#[test]
+fn a_signal_holding_an_object_returns_the_same_object_on_two_reads() {
+    // State lives in the JS reactive runtime and is stored as-is: no JSON
+    // round trip through native code, so object identity, prototypes and
+    // non-JSON values (Maps, class instances, functions) all survive.
+    let (script, _) = load(
+        "identity",
+        r#"
+import { signal, computed, Column, Text, Button, run } from 'aluminium';
+
+class Point { constructor(public x: number) {} norm() { return Math.abs(this.x); } }
+
+const original = { nested: { deep: true }, map: new Map([['k', 1]]), point: new Point(-3), f: () => 7 };
+const state = signal(original);
+const derived = computed(() => state.get());
+const report = signal('');
+
+const checks = (expected: object) => {
+  const a = state.get();
+  const b = state.get();
+  return [
+    a === b,
+    a === expected,
+    state.peek() === a,
+    derived.get() === a,
+  ].join(',');
+};
+
+run({ title: 'Identity' }, () => {
+  report.set(`start:${checks(original)}:${original.map.get('k')}:${state.get().point.norm()}:${state.get().f()}`);
+  return Column(
+    Text(() => report.get()),
+    Button('replace').onClick(() => {
+      const next = { nested: { deep: false }, map: new Map(), point: new Point(5), f: () => 8 };
+      state.set(next);
+      report.set(`replaced:${checks(next)}:${state.get().point instanceof Point}`);
+    }),
+  );
+});
+"#,
+    );
+    let mut ui = script.app.headless();
+    assert!(
+        ui.has_text("start:true,true,true,true:1:3:7"),
+        "texts: {:?}",
+        ui.texts()
+    );
+    ui.click("replace");
+    assert!(
+        ui.has_text("replaced:true,true,true,true:true"),
+        "texts: {:?}",
+        ui.texts()
+    );
+    assert!(script.errors.is_empty(), "{:?}", script.errors.messages());
+}
+
+#[test]
+fn a_keyed_list_keeps_and_moves_rows_instead_of_rebuilding_them() {
+    let (script, _) = load(
+        "keyed",
+        r#"
+import { signal, Column, Row, Text, TextInput, Button, List, run } from 'aluminium';
+
+const items = signal(['a', 'b', 'c', 'd']);
+
+run({ title: 'Keyed' }, () =>
+  Column(
+    List(
+      () => items.get(),
+      (name: string) => Row(Text(`row ${name}`), TextInput().placeholder(name)),
+      (name: string) => name,
+    ),
+    Button('shuffle').onClick(() => items.set(['d', 'a', 'e', 'c'])),
+    Button('reverse').onClick(() => items.set([...items.get()].reverse())),
+  ),
+);
+"#,
+    );
+    let mut ui = script.app.headless();
+    let label = |ui: &aluminium_js::ScriptUi, name: &str| {
+        ui.find_by_text(&format!("row {name}"))
+            .unwrap_or_else(|| panic!("row {name}: {:?}", ui.texts()))
+    };
+    let input_of = |ui: &aluminium_js::ScriptUi, name: &str| {
+        let mut hits: Vec<_> = ui
+            .widgets
+            .iter()
+            .filter(|(_, w)| w.kind == WidgetKind::TextInput && w.placeholder == name)
+            .map(|(id, _)| *id)
+            .collect();
+        assert_eq!(hits.len(), 1, "one input for {name}");
+        hits.pop().unwrap()
+    };
+    // Row order as the platform shows it: the row labels, top to bottom
+    // (stacks are laid out by the core, not native containers).
+    let order = |ui: &aluminium_js::ScriptUi| -> Vec<String> {
+        let mut rows: Vec<(f32, String)> = ui
+            .widgets
+            .iter()
+            .filter(|(_, w)| w.text.starts_with("row "))
+            .map(|(id, w)| (ui.absolute_frame(*id).y, w.text.clone()))
+            .collect();
+        rows.sort_by(|a, b| a.0.total_cmp(&b.0));
+        rows.into_iter().map(|(_, text)| text).collect()
+    };
+    assert_eq!(order(&ui), ["row a", "row b", "row c", "row d"]);
+    let (a, c, d) = (label(&ui, "a"), label(&ui, "c"), label(&ui, "d"));
+    let input_c = input_of(&ui, "c");
+    ui.type_text(input_c, "typed into c");
+
+    ui.click("shuffle");
+    assert_eq!(order(&ui), ["row d", "row a", "row e", "row c"]);
+    // Surviving keys kept their native widgets, and the text in them.
+    assert_eq!(label(&ui, "a"), a);
+    assert_eq!(label(&ui, "c"), c);
+    assert_eq!(label(&ui, "d"), d);
+    assert_eq!(input_of(&ui, "c"), input_c);
+    assert_eq!(ui.widget(input_c).text, "typed into c");
+    assert!(ui.find_by_text("row b").is_none(), "b was removed");
+
+    ui.click("reverse");
+    assert_eq!(order(&ui), ["row c", "row e", "row a", "row d"]);
+    assert_eq!(label(&ui, "a"), a);
+    assert_eq!(ui.widget(input_c).text, "typed into c");
+    assert!(script.errors.is_empty(), "{:?}", script.errors.messages());
+}
+
+#[test]
+fn the_visual_layer_reaches_the_platform() {
+    let (script, _) = load(
+        "visual",
+        r#"
+import { signal, Surface, Text, Button, run } from 'aluminium';
+
+const dark = signal(false);
+
+run({ title: 'Visual' }, () =>
+  Surface(
+    Text('card').fontFamily('mono').lineLimit(2).truncation('middle'),
+    Button('Save').role('default').buttonStyle('prominent').tooltip('saves'),
+    Button('toggle').onClick(() => dark.set(!dark.get())),
+  )
+    .background(() => (dark.get() ? '#202020' : '#ffffff'))
+    .cornerRadius(12)
+    .borderWidth(1)
+    .borderColor({ system: 'separator' })
+    .opacity(0.9)
+    .testId('card'),
+);
+"#,
+    );
+    let mut ui = script.app.headless();
+    let card = ui.find_by_test_id("card").expect("card by test id");
+    let rgba = |r: u8, g: u8, b: u8| Some(aluminium_core::Rgba { r, g, b, a: 255 });
+    {
+        let w = ui.widget(card);
+        assert_eq!(w.kind, WidgetKind::Surface);
+        assert_eq!(w.background, rgba(255, 255, 255));
+        assert_eq!(w.corner_radius, 12.0);
+        assert_eq!(w.border_width, 1.0);
+        assert!(w.border_color.is_some(), "the system colour resolved");
+        assert!((w.opacity - 0.9).abs() < 1e-6, "opacity {}", w.opacity);
+    }
+    ui.click("toggle");
+    assert_eq!(
+        ui.widget(card).background,
+        rgba(0x20, 0x20, 0x20),
+        "reactive background"
+    );
+
+    let label = ui.widget(ui.find_by_text("card").expect("card label"));
+    assert_eq!(label.font_family, aluminium_core::FontFamily::Mono);
+    assert_eq!(label.line_limit, 2);
+    assert_eq!(label.truncation, aluminium_core::Truncation::Middle);
+    let save = ui.widget(ui.find_by_text("Save").expect("Save"));
+    assert_eq!(save.button_role, aluminium_core::ButtonRole::Default);
+    assert_eq!(save.button_style, aluminium_core::ButtonStyle::Prominent);
+    assert_eq!(save.tooltip.as_deref(), Some("saves"));
+    assert!(script.errors.is_empty(), "{:?}", script.errors.messages());
+}
+
+/// The y of the label showing `text`, in window coordinates, and its height.
+fn label_y(ui: &aluminium_js::ScriptUi, text: &str) -> (f64, f64) {
+    let (id, _) = ui
+        .widgets
+        .iter()
+        .find(|(_, w)| w.text == text)
+        .unwrap_or_else(|| panic!("no label {text:?}: {:?}", ui.texts()));
+    let frame = ui.absolute_frame(*id);
+    (frame.y as f64, frame.height as f64)
+}
+
+/// The app's root view fills the window, as a Rust app's does (Rust's
+/// `fill_window`): an automatic-height column, Scroll or Surface grows to
+/// the window, through a Dyn too, while an explicit height is kept and a
+/// Row keeps its content height.
+#[test]
+fn the_root_view_fills_the_window_unless_it_has_a_height() {
+    let dir = scratch("root-fill");
+    let cases = [
+        // (root expression, label, expected y given the label height h)
+        (
+            "Column(Text('centre')).justify('center')",
+            "centre",
+            "centred",
+        ),
+        (
+            "Dyn(() => Column(Text('dyn')).justify('center'))",
+            "dyn",
+            "centred",
+        ),
+        (
+            "Surface(Text('surface')).justify('center')",
+            "surface",
+            "centred",
+        ),
+        (
+            "Column(Text('fixed')).height(100).justify('center')",
+            "fixed",
+            "in 100",
+        ),
+        (
+            "Column(Text('min')).minHeight(150).justify('center')",
+            "min",
+            "centred",
+        ),
+        ("Row(Text('row')).align('center')", "row", "top"),
+    ];
+    for (i, (root, text, expect)) in cases.into_iter().enumerate() {
+        let file = dir.join(format!("fill{i}.ts"));
+        fs::write(
+            &file,
+            format!(
+                "import {{ Column, Row, Text, Dyn, Surface, run }} from 'aluminium';\n\
+                 run({{ title: 'Fill', width: 320, height: 200 }}, () => {root});\n"
+            ),
+        )
+        .expect("write script");
+        let app = build_app(&file).expect("build_app");
+        let ui = app.headless();
+        let (y, h) = label_y(&ui, text);
+        let want = match expect {
+            "centred" => (200.0 - h) / 2.0,
+            "in 100" => (100.0 - h) / 2.0,
+            _ => 0.0,
+        };
+        assert!(
+            (y - want).abs() < 1.0,
+            "{root}: the label sits at y = {y}, expected about {want}"
+        );
+    }
+}
+
+/// A controlled field with no input handler still takes model writes after
+/// the user edits it: it listens for its own edits, so its writes echo the
+/// core's latest edit seq instead of being dropped as stale.
+#[test]
+fn a_controlled_field_without_a_handler_takes_a_model_reset_after_an_edit() {
+    let dir = scratch("controlled-reset");
+    fs::write(
+        dir.join("reset.ts"),
+        r#"
+import { signal, Column, TextInput, Button, run } from 'aluminium';
+
+run({ title: 'Reset', width: 320, height: 200 }, () => {
+  const model = signal('start');
+  return Column(
+    TextInput().value(() => model.get()),
+    Button('reset').onClick(() => model.set('reset')),
+  );
+});
+"#,
+    )
+    .expect("write reset.ts");
+    let app = build_app(&dir.join("reset.ts")).expect("build_app");
+    let mut ui = app.headless();
+    let input = ui.only(WidgetKind::TextInput);
+    assert_eq!(ui.widget(input).text, "start");
+    ui.type_text(input, "typed");
+    assert_eq!(ui.widget(input).text, "typed");
+    ui.click("reset");
+    assert_eq!(
+        ui.widget(input).text,
+        "reset",
+        "the model reset reaches the field"
+    );
+}
+
+/// Dropping a running script with a window open ends that window as an
+/// explicit close does: its scope is disposed (an effect owned by it runs
+/// its cleanup) and its `onCleanup`s run.
+#[test]
+fn dropping_a_running_script_runs_the_open_windows_cleanups() {
+    let dir = scratch("drop-cleanups");
+    fs::write(
+        dir.join("drop.ts"),
+        r#"
+import { effect, onCleanup, Column, Text, run } from 'aluminium';
+
+let effectDisposed = false;
+run({ title: 'Drop', width: 320, height: 200 }, () => {
+  effect(() => {
+    onCleanup(() => {
+      effectDisposed = true;
+    });
+  });
+  // A scope disposes what it owns before running its own cleanups.
+  onCleanup(() => {
+    throw new Error(`window cleanup ran; effect disposed: ${effectDisposed}`);
+  });
+  return Column(Text('open'));
+});
+"#,
+    )
+    .expect("write drop.ts");
+    let script = aluminium_js::load_app(&dir.join("drop.ts")).expect("load_app");
+    let errors = script.errors.clone();
+    let ui = script.app.headless();
+    assert!(ui.has_text("open"));
+    assert!(errors.is_empty(), "{:?}", errors.messages());
+    drop(ui);
+    let messages = errors.messages();
+    assert!(
+        messages
+            .iter()
+            .any(|m| m.contains("window cleanup ran; effect disposed: true")),
+        "the window's scope was disposed and its onCleanup ran on drop: {messages:?}"
+    );
+}
+
+/// Filling the window does not change the app's view: one used as a root
+/// and again as a nested child lays out there as a fresh one, at its
+/// content height, instead of growing to fill its parent.
+#[test]
+fn a_view_used_as_a_root_and_as_a_child_fills_only_as_the_root() {
+    let dir = scratch("root-fill-shared");
+    fs::write(
+        dir.join("shared.ts"),
+        r#"
+import { Column, Text, Dyn, run } from 'aluminium';
+
+const shared = Column(Text('shared')).justify('center');
+const sharedDyn = Dyn(() => Column(Text('dyn shared')).justify('center'));
+run({ title: 'Root', width: 320, height: 200 }, () => shared);
+run({ title: 'Nested', width: 320, height: 200 }, () =>
+  Column(shared, Text('after'), sharedDyn, Text('last')),
+);
+run({ title: 'Dyn root', width: 320, height: 200 }, () => sharedDyn);
+"#,
+    )
+    .expect("write shared.ts");
+    let app = build_app(&dir.join("shared.ts")).expect("build_app");
+    let ui = app.headless();
+    let labels = |text: &str| -> Vec<(WindowId, f64, f64)> {
+        let mut found: Vec<_> = ui
+            .widgets
+            .iter()
+            .filter(|(_, w)| w.text == text)
+            .map(|(id, _)| {
+                let f = ui.absolute_frame(*id);
+                (ui.window_of(*id), f.y as f64, f.height as f64)
+            })
+            .collect();
+        found.sort_by_key(|f| f.0);
+        found
+    };
+    // The root copy fills its window: centred.
+    let shared = labels("shared");
+    assert_eq!(shared.len(), 2, "{shared:?}");
+    let (_, root_y, h) = shared[0];
+    assert!((root_y - (200.0 - h) / 2.0).abs() < 1.0, "root: {shared:?}");
+    // The nested use keeps its content height, so the next label follows it.
+    let (_, nested_y, _) = shared[1];
+    assert!(nested_y.abs() < 1.0, "nested: {shared:?}");
+    let (_, after_y, _) = labels("after")[0];
+    assert!(
+        after_y < 2.0 * h + 1.0,
+        "'after' follows the nested view at y = {after_y}"
+    );
+    let dyn_shared = labels("dyn shared");
+    let (_, last_y, _) = labels("last")[0];
+    assert!(
+        last_y < 4.0 * h + 1.0,
+        "the nested Dyn keeps its content height: 'last' at y = {last_y}, {dyn_shared:?}"
+    );
+}
+
+/// An app dropped before it ran releases its root builders, and whatever
+/// they captured, as the runtime's `stop` clears what `run()` declared.
+#[test]
+fn an_app_dropped_unrun_releases_its_root_builders() {
+    let dir = scratch("unrun-release");
+    fs::write(
+        dir.join("unrun.ts"),
+        r#"
+import { Column, run } from 'aluminium';
+
+{
+  const captured = { big: new Array(1000).fill(0) };
+  (globalThis as any).__probe = new WeakRef(captured);
+  run({ title: 'Unrun' }, () => {
+    void captured;
+    return Column();
+  });
+}
+"#,
+    )
+    .expect("write unrun.ts");
+    let script = aluminium_js::load_app(&dir.join("unrun.ts")).expect("load_app");
+    let aluminium_js::ScriptApp { app, runtime, .. } = script;
+    let alive = "String(globalThis.__probe.deref() !== undefined)";
+    assert_eq!(
+        runtime.collect_and_eval(alive).as_deref(),
+        Ok("true"),
+        "the declared root holds what it captured"
+    );
+    drop(app);
+    assert_eq!(
+        runtime.collect_and_eval(alive).as_deref(),
+        Ok("false"),
+        "dropping the unrun app released its root builder"
+    );
+}
+
+/// `align('baseline')` reaches the core: in a Row, a small label moves
+/// down so its first line meets a larger one's.
+#[test]
+fn a_row_aligns_its_labels_on_their_baselines() {
+    let dir = scratch("baseline");
+    fs::write(
+        dir.join("baseline.ts"),
+        r#"
+import { Row, Text, run } from 'aluminium';
+
+run({ title: 'Baseline', width: 320, height: 200 }, () =>
+  Row(Text('small').fontSize(10), Text('large').fontSize(28)).align('baseline'),
+);
+"#,
+    )
+    .expect("write baseline.ts");
+    let script = aluminium_js::load_app(&dir.join("baseline.ts")).expect("load_app");
+    let errors = script.errors.clone();
+    let ui = script.app.headless();
+    assert!(errors.is_empty(), "{:?}", errors.messages());
+    let (small_y, _) = label_y(&ui, "small");
+    let (large_y, _) = label_y(&ui, "large");
+    assert!(
+        small_y > large_y + 1.0,
+        "the small label moves down to the large one's baseline: small at {small_y}, large at {large_y}"
     );
 }

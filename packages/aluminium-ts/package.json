@@ -2,7 +2,7 @@
   "name": "aluminium",
   "version": "0.1.0",
   "private": true,
-  "description": "TypeScript API for Aluminium apps: types for the module `alu run` embeds, and the JS reactive runtime",
+  "description": "TypeScript API for Aluminium apps: builders, reconciler and reactive runtime, emitting tree ops to a host",
   "license": "MIT",
   "type": "module",
   "types": "./index.d.ts",
@@ -11,10 +11,12 @@
     "index.d.ts",
     "globals.d.ts",
     "reactive.js",
-    "reactive.d.ts"
+    "reactive.d.ts",
+    "schema.js",
+    "wire.d.ts"
   ],
   "scripts": {
-    "typecheck": "tsc -p ../../examples/tsconfig.json && tsc -p test/tsconfig.json && node test/doc-snippets.mjs",
+    "typecheck": "tsc -p ../../examples/tsconfig.json && tsc -p test/tsconfig.json && tsc -p test/tsconfig.nodenext.json && node test/doc-snippets.mjs",
     "test": "node test/reactive.test.mjs",
     "test:node": "node test/reactive.test.mjs",
     "test:bun": "bun test/reactive.test.mjs"

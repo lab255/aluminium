@@ -224,7 +224,11 @@ pub struct WindowOptions {
     pub background: WindowBackground,
     pub movable_by_background: bool,
     pub appearance: WindowAppearance,
+    /// `Plain` when a JSON client leaves it out (it predates styles).
+    #[cfg_attr(feature = "wire", serde(default))]
     pub style: WindowStyle,
+    /// Empty when a JSON client leaves it out.
+    #[cfg_attr(feature = "wire", serde(default))]
     pub subtitle: String,
 }
 
