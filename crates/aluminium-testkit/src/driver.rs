@@ -130,6 +130,13 @@ pub trait TestDriverExt: BackendTestDriver {
     fn accessibility_dump(&self) -> Result<String, String> {
         Err("this driver does not dump the platform accessibility tree".to_string())
     }
+
+    /// Render `window`'s content area in process, for a visual snapshot
+    /// ([`crate::visual`]). The default: this driver cannot.
+    fn capture(&mut self, window: WindowId) -> Result<crate::visual::Image, String> {
+        let _ = window;
+        Err("this driver cannot capture a window".to_string())
+    }
 }
 
 /// Runs scenarios against a native backend through its test driver.
@@ -508,6 +515,12 @@ impl<D: TestDriverExt> ScenarioTarget for DriverTarget<D> {
                 "{id}{kind}: {field} is {have:?} natively, {want:?} in the reference"
             ))
         }
+    }
+
+    /// The driver's rendering of the window, after letting it settle.
+    fn capture(&mut self, window: WindowId) -> Result<crate::visual::Image, String> {
+        self.driver.pump(self.settle);
+        self.driver.capture(window)
     }
 
     /// The driver's dump, if it equals the shadow's; otherwise every

@@ -13,6 +13,9 @@ aluminium-core = { workspace = true }
 # No fork/timeout machinery, which keeps the dependency tree (and CI build
 # time) small. `handle-panics` silences the panic message of every shrinking
 # step; the final report still carries it.
+# PNG compression for visual snapshots (src/visual/image.rs); already in
+# the lockfile through oxc.
+miniz_oxide = "0.9"
 proptest = { version = "1", default-features = false, features = ["std", "handle-panics"] }
 
 # The native backends, each on its own platform, for the conformance
@@ -41,4 +44,11 @@ gtk4 = { workspace = true }
 # conformance run brings its own harness.
 [[test]]
 name = "conformance"
+harness = false
+
+# Visual snapshots: captures natively (or layouts headless), compares them
+# with tests/visual/baselines/<runner image>/ and writes the HTML report.
+# Its own harness for the same reason as conformance.
+[[test]]
+name = "visual"
 harness = false

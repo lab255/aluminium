@@ -128,6 +128,17 @@ impl Tree {
         out
     }
 
+    /// [`Tree::render`] for one window: its header line and its widgets,
+    /// which is what a visual snapshot's layout check compares.
+    pub fn render_window(&self, window: WindowId) -> String {
+        let mut single = self.clone();
+        single.windows.retain(|w| w.id == window);
+        single.problems.clear();
+        let reachable = single.reachable(&single.windows.clone());
+        single.nodes.retain(|n| reachable.contains(&n.id));
+        single.render()
+    }
+
     fn render_children(
         &self,
         out: &mut String,

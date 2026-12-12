@@ -1,0 +1,488 @@
+//! Visual snapshots (`DESIGN_SYSTEM.md` §9.2, `docs/TESTING.md`).
+//!
+//! Each scene runs in a child process of this binary (AppKit and GTK need
+//! the main thread, and a crash must fail only its scene), on the native
+//! backend through `DriverTarget`, ending in a `Step::Capture`. The parent
+//! compares every capture with `tests/visual/baselines/<runner image>/`,
+//! layout first, and writes an HTML report.
+//!
+//! ```sh
+//! ALUMINIUM_VISUAL=native cargo test -p aluminium-testkit --test visual
+//! ALUMINIUM_VISUAL=native ALUMINIUM_BLESS=1 ALUMINIUM_RUNNER_IMAGE=macos-15-arm64 \
+//!     cargo test -p aluminium-testkit --test visual      # write baselines
+//! ALUMINIUM_VISUAL=native cargo test -p aluminium-testkit --test visual -- --tune
+//! ```
+//!
+//! | Variable | Meaning |
+//! |---|---|
+//! | `ALUMINIUM_VISUAL` | `native` (needs a display), `headless` (the default: layouts only, nothing compared) or `off` |
+//! | `ALUMINIUM_RUNNER_IMAGE` | the baseline directory's name (CI: the pinned image) |
+//! | `ALUMINIUM_VISUAL_REPORT` | where the report goes (default `target/visual-report`) |
+//! | `ALUMINIUM_VISUAL_GATE` | `1`: exit 1 when a scene fails (wave 3 is report-only, so CI leaves it unset) |
+//! | `ALUMINIUM_BLESS` | `1`: write every capture as the new baseline |
+//!
+//! Arguments filter scenes by substring; `--list` lists them; `--tune` runs
+//! the tolerance calibration (an unchanged scene captured ten times must
+//! pass against its first capture; a one-point padding change must fail on
+//! both layout and pixels).
+
+use aluminium_core::Appearance;
+use aluminium_testkit::polish::scenes::{self, Fault};
+use aluminium_testkit::visual::{self, Capture, Image, Outcome, Tolerance};
+use aluminium_testkit::{examples, run, DriverTarget, HeadlessDriver, Scenario};
+use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
+use std::time::{Duration, Instant};
+
+const CHILD_VAR: &str = "ALUMINIUM_VISUAL_CHILD";
+const OUT_VAR: &str = "ALUMINIUM_VISUAL_OUT";
+const CHILD_TIMEOUT: Duration = Duration::from_secs(90);
+/// How long a native window gets to settle after each step.
+const NATIVE_SETTLE: Duration = Duration::from_millis(250);
+/// Repeat runs in `--tune`.
+const TUNE_RUNS: usize = 10;
+
+fn main() {
+    std::process::exit(match std::env::var(CHILD_VAR) {
+        Ok(scene) => child(&scene),
+        Err(_) => parent(),
+    })
+}
+
+#[derive(Clone, Copy, PartialEq, Debug)]
+enum Mode {
+    Native,
+    Headless,
+    Off,
+}
+
+fn mode() -> Mode {
+    match std::env::var("ALUMINIUM_VISUAL").as_deref() {
+        Ok("native") => Mode::Native,
+        Ok("off") => Mode::Off,
+        _ => Mode::Headless,
+    }
+}
+
+/// A scene: what to build, and in which appearance.
+struct SceneSpec {
+    name: String,
+    build: fn() -> Scenario,
+    appearance: Appearance,
+}
+
+fn gallery() -> Scenario {
+    examples::freeze_timers();
+    let example = examples::Example::named("gallery-rs");
+    Scenario::new("gallery", move || example.app())
+}
+
+fn theme() -> Scenario {
+    examples::freeze_timers();
+    let example = examples::Example::named("theme-rs");
+    Scenario::new("theme", move || example.app())
+}
+
+fn settings() -> Scenario {
+    settings_with(Fault::None)
+}
+
+fn settings_padded() -> Scenario {
+    settings_with(Fault::OnePointPadding)
+}
+
+fn settings_with(fault: Fault) -> Scenario {
+    let (w, h) = scenes::SIZE;
+    Scenario::new("settings", move || {
+        aluminium_core::App::new()
+            .window(aluminium_core::Window::new("Settings", scenes::settings(fault)).size(w, h))
+    })
+}
+
+/// Every scene: the gallery and the theme example in light and dark, and
+/// the polish settings scene in light. Each is captured at the runner's
+/// own backing scale (recorded in the PNG): a simulated `Step::Scale`
+/// relays out the core but cannot make a 1x display render 2x
+/// pixels, so scale variants would only duplicate the 1x captures.
+fn scenes() -> Vec<SceneSpec> {
+    let mut all = Vec::new();
+    for (base, build) in [("gallery", gallery as fn() -> Scenario), ("theme", theme)] {
+        for appearance in [Appearance::Light, Appearance::Dark] {
+            all.push(SceneSpec {
+                name: format!(
+                    "{base}.{}",
+                    if appearance == Appearance::Dark {
+                        "dark"
+                    } else {
+                        "light"
+                    }
+                ),
+                build,
+                appearance,
+            });
+        }
+    }
+    all.push(SceneSpec {
+        name: "settings.light".into(),
+        build: settings,
+        appearance: Appearance::Light,
+    });
+    all
+}
+
+/// The calibration scenes, run only by `--tune`.
+fn tune_scenes() -> Vec<SceneSpec> {
+    vec![
+        SceneSpec {
+            name: "tune.settings".into(),
+            build: settings,
+            appearance: Appearance::Light,
+        },
+        SceneSpec {
+            name: "tune.settings-padded".into(),
+            build: settings_padded,
+            appearance: Appearance::Light,
+        },
+    ]
+}
+
+fn find(name: &str) -> Option<SceneSpec> {
+    scenes()
+        .into_iter()
+        .chain(tune_scenes())
+        .find(|s| s.name == name)
+}
+
+/// The scenario a scene runs: settle in the requested appearance, then
+/// capture.
+fn scenario(spec: &SceneSpec) -> Scenario {
+    let mut s = (spec.build)();
+    s.name = spec.name.clone();
+    if spec.appearance != Appearance::Light {
+        s = s.system_appearance(spec.appearance);
+    }
+    s.capture(spec.name.clone())
+}
+
+// ---- the child -------------------------------------------------------------
+
+fn child(name: &str) -> i32 {
+    let Some(spec) = find(name) else {
+        eprintln!("no scene {name}");
+        return 2;
+    };
+    let out = PathBuf::from(std::env::var(OUT_VAR).unwrap_or_else(|_| ".".into()));
+    let scenario = scenario(&spec);
+    let report = match mode() {
+        Mode::Native => run_native(&scenario),
+        _ => {
+            let mut target = DriverTarget::new(HeadlessDriver::new(scenario.app()), scenario.app());
+            run(&scenario, &mut target).map_err(|e| e.to_string())
+        }
+    };
+    match report {
+        Ok(report) => {
+            for capture in &report.captures {
+                if let Err(e) = write_capture(&out, capture) {
+                    eprintln!("{e}");
+                    return 1;
+                }
+            }
+            0
+        }
+        Err(e) => {
+            eprintln!("{e}");
+            1
+        }
+    }
+}
+
+#[cfg(any(target_os = "macos", target_os = "windows", target_os = "linux"))]
+fn run_native(scenario: &Scenario) -> Result<aluminium_testkit::Report, String> {
+    let driver = aluminium_testkit::native::launch(scenario.app())?;
+    let mut target = DriverTarget::new(driver, scenario.app());
+    target.settle = NATIVE_SETTLE;
+    let result = run(scenario, &mut target).map_err(|e| e.to_string());
+    drop(target);
+    result
+}
+
+#[cfg(not(any(target_os = "macos", target_os = "windows", target_os = "linux")))]
+fn run_native(_: &Scenario) -> Result<aluminium_testkit::Report, String> {
+    Err("this platform has no native backend".into())
+}
+
+fn write_capture(dir: &Path, capture: &Capture) -> Result<(), String> {
+    std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
+    std::fs::write(
+        dir.join(format!("{}.layout.txt", capture.name)),
+        &capture.layout,
+    )
+    .map_err(|e| e.to_string())?;
+    match &capture.image {
+        Some(image) => image.save(&dir.join(format!("{}.png", capture.name)))?,
+        None => std::fs::write(
+            dir.join(format!("{}.no-image.txt", capture.name)),
+            capture.no_image.clone().unwrap_or_default(),
+        )
+        .map_err(|e| e.to_string())?,
+    }
+    Ok(())
+}
+
+fn read_capture(dir: &Path, name: &str) -> Option<Capture> {
+    let layout = std::fs::read_to_string(dir.join(format!("{name}.layout.txt"))).ok()?;
+    let image = Image::load(&dir.join(format!("{name}.png"))).ok();
+    let no_image = std::fs::read_to_string(dir.join(format!("{name}.no-image.txt"))).ok();
+    Some(Capture {
+        name: name.to_string(),
+        layout,
+        image,
+        no_image,
+    })
+}
+
+/// Run one scene in a child process, writing its capture into `out`.
+fn spawn(name: &str, out: &Path) -> Result<(), String> {
+    let exe = std::env::current_exe().map_err(|e| e.to_string())?;
+    let mut child = Command::new(exe)
+        .env(CHILD_VAR, name)
+        .env(OUT_VAR, out)
+        // Materials are replaced by their opaque fallback where the
+        // backend supports it (DESIGN_SYSTEM.md §9.2).
+        .env("ALUMINIUM_TEST_OPAQUE_MATERIALS", "1")
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::piped())
+        .spawn()
+        .map_err(|e| e.to_string())?;
+    let started = Instant::now();
+    loop {
+        match child.try_wait().map_err(|e| e.to_string())? {
+            Some(status) => {
+                let mut stderr = String::new();
+                if let Some(mut pipe) = child.stderr.take() {
+                    use std::io::Read;
+                    let _ = pipe.read_to_string(&mut stderr);
+                }
+                return if status.success() {
+                    Ok(())
+                } else {
+                    let tail: Vec<&str> = stderr.lines().rev().take(15).collect();
+                    let tail: Vec<&str> = tail.into_iter().rev().collect();
+                    Err(format!("exited with {status}:\n{}", tail.join("\n")))
+                };
+            }
+            None if started.elapsed() > CHILD_TIMEOUT => {
+                let _ = child.kill();
+                let _ = child.wait();
+                return Err(format!("hung (killed after {}s)", CHILD_TIMEOUT.as_secs()));
+            }
+            None => std::thread::sleep(Duration::from_millis(20)),
+        }
+    }
+}
+
+// ---- the parent ------------------------------------------------------------
+
+fn target_dir() -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target")
+}
+
+fn parent() -> i32 {
+    let args: Vec<String> = std::env::args()
+        .skip(1)
+        .filter(|a| !a.starts_with("--") || a == "--list" || a == "--tune")
+        .collect();
+    let mode = mode();
+    if args.iter().any(|a| a == "--list") {
+        for s in scenes() {
+            println!("{}: test", s.name);
+        }
+        return 0;
+    }
+    if mode == Mode::Off {
+        println!("visual snapshots: off (ALUMINIUM_VISUAL=off)");
+        return 0;
+    }
+    let image = visual::runner_image();
+    let actual = target_dir().join("visual").join(&image);
+    let _ = std::fs::remove_dir_all(&actual);
+    if args.iter().any(|a| a == "--tune") {
+        return tune(&actual);
+    }
+    let filters: Vec<&String> = args.iter().filter(|a| !a.starts_with("--")).collect();
+    let chosen: Vec<SceneSpec> = scenes()
+        .into_iter()
+        .filter(|s| filters.is_empty() || filters.iter().any(|f| s.name.contains(f.as_str())))
+        .collect();
+    println!(
+        "visual snapshots ({:?}) on {image}: {} scenes",
+        mode,
+        chosen.len()
+    );
+    let tolerance = Tolerance::default();
+    let baselines = visual::baseline_dir(&image);
+    let bless = std::env::var_os("ALUMINIUM_BLESS").is_some();
+    let mut results = Vec::new();
+    let mut errors = 0;
+    for spec in &chosen {
+        if let Err(e) = spawn(&spec.name, &actual) {
+            println!("{}: NOT CAPTURED: {e}", spec.name);
+            errors += 1;
+            continue;
+        }
+        let Some(capture) = read_capture(&actual, &spec.name) else {
+            println!("{}: NOT CAPTURED: the child wrote nothing", spec.name);
+            errors += 1;
+            continue;
+        };
+        if mode == Mode::Headless {
+            println!("{}: layout only (headless)", spec.name);
+            continue;
+        }
+        if bless {
+            if let Err(e) = visual::bless(&capture, &baselines) {
+                println!("{}: could not bless: {e}", spec.name);
+                errors += 1;
+            } else {
+                println!("{}: blessed into {}", spec.name, baselines.display());
+            }
+            continue;
+        }
+        let result = visual::compare(capture, &baselines, &tolerance);
+        println!(
+            "{}: {} {}",
+            spec.name,
+            result.outcome.label(),
+            first_line(&result.outcome.detail())
+        );
+        results.push(result);
+    }
+    if mode == Mode::Native && !bless {
+        let dir = std::env::var_os("ALUMINIUM_VISUAL_REPORT")
+            .map(PathBuf::from)
+            .unwrap_or_else(|| target_dir().join("visual-report"));
+        match visual::report::write(
+            &dir,
+            &format!("Visual snapshots: {image}"),
+            &tolerance,
+            &results,
+        ) {
+            Ok(path) => println!("report: {}", path.display()),
+            Err(e) => {
+                println!("could not write the report: {e}");
+                errors += 1;
+            }
+        }
+    }
+    let failed = results.iter().filter(|r| r.outcome.failed()).count();
+    println!(
+        "visual snapshots: {} compared, {failed} failed, {errors} not captured (report-only unless ALUMINIUM_VISUAL_GATE=1)",
+        results.len()
+    );
+    let gate = std::env::var("ALUMINIUM_VISUAL_GATE").as_deref() == Ok("1");
+    // Capture errors fail the run in headless mode (the scenes must run on
+    // the reference) and when gating.
+    if (gate && (failed > 0 || errors > 0)) || (mode == Mode::Headless && errors > 0) {
+        1
+    } else {
+        0
+    }
+}
+
+fn first_line(text: &str) -> &str {
+    text.lines().next().unwrap_or("")
+}
+
+/// The calibration: [`TUNE_RUNS`] captures of an unchanged scene must all
+/// pass against the first; the scene with a one-point wider page margin
+/// must fail the layout check, and its pixels must fail against the
+/// unchanged capture too (compared directly, bypassing layout).
+fn tune(actual: &Path) -> i32 {
+    let tolerance = Tolerance::default();
+    let mut ok = true;
+    let mut captures = Vec::new();
+    for run in 0..TUNE_RUNS {
+        let dir = actual.join(format!("run{run}"));
+        if let Err(e) = spawn("tune.settings", &dir) {
+            println!("run {run}: not captured: {e}");
+            return 1;
+        }
+        captures.push(read_capture(&dir, "tune.settings").expect("a capture"));
+    }
+    let Some(first) = captures[0].image.clone() else {
+        println!(
+            "no pixels: {}",
+            captures[0].no_image.clone().unwrap_or_default()
+        );
+        return 1;
+    };
+    for (run, capture) in captures.iter().enumerate().skip(1) {
+        let same_layout = capture.layout == captures[0].layout;
+        let d = visual::diff(&first, capture.image.as_ref().expect("pixels"), &tolerance);
+        println!(
+            "unchanged run {run}: layout {}, {}{}",
+            if same_layout { "same" } else { "DIFFERENT" },
+            d.summary(),
+            if d.failed {
+                " -> FAIL (must pass)"
+            } else {
+                " -> pass"
+            }
+        );
+        ok &= same_layout && !d.failed;
+    }
+    let dir = actual.join("padded");
+    if let Err(e) = spawn("tune.settings-padded", &dir) {
+        println!("padded: not captured: {e}");
+        return 1;
+    }
+    let padded = read_capture(&dir, "tune.settings-padded").expect("a capture");
+    let layout_differs = padded.layout != captures[0].layout;
+    let d = visual::diff(&first, padded.image.as_ref().expect("pixels"), &tolerance);
+    println!(
+        "one-point padding: layout {}, {}{}",
+        if layout_differs {
+            "differs (layout failure, as it must)"
+        } else {
+            "SAME (must differ)"
+        },
+        d.summary(),
+        if d.failed {
+            " -> pixels fail, as they must"
+        } else {
+            " -> PIXELS PASS (must fail)"
+        }
+    );
+    ok &= layout_differs && d.failed;
+    let mut results = vec![visual::SceneResult {
+        capture: padded.clone(),
+        baseline: Some(first.clone()),
+        outcome: Outcome::Pixels(d),
+    }];
+    results.extend(captures.iter().skip(1).map(|c| visual::SceneResult {
+        capture: c.clone(),
+        baseline: Some(first.clone()),
+        outcome: Outcome::Pixels(visual::diff(&first, c.image.as_ref().unwrap(), &tolerance)),
+    }));
+    for (i, r) in results.iter_mut().enumerate() {
+        r.capture.name = if i == 0 {
+            "padded".into()
+        } else {
+            format!("unchanged-{i}")
+        };
+    }
+    let dir = target_dir().join("visual-tune-report");
+    if let Ok(path) =
+        visual::report::write(&dir, "Visual tolerance calibration", &tolerance, &results)
+    {
+        println!("report: {}", path.display());
+    }
+    println!("calibration: {}", if ok { "ok" } else { "FAILED" });
+    if ok {
+        0
+    } else {
+        1
+    }
+}

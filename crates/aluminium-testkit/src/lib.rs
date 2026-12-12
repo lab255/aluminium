@@ -32,6 +32,7 @@ pub mod polish;
 pub mod recorder;
 pub mod scenario;
 pub mod tree;
+pub mod visual;
 
 pub use driver::{compare_trees, DriverTarget, HeadlessDriver, TestDriverExt, WindowReadback};
 pub use golden::{assert_golden, check_golden};

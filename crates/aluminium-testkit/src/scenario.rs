@@ -245,6 +245,11 @@ pub enum Step {
     /// A native target compares the platform tree with the headless one and
     /// fails on any difference.
     A11y { name: String },
+    /// Capture a window for a visual snapshot (see [`crate::visual`]): its
+    /// layout, and its pixels where the target can render. A target that
+    /// cannot render records why instead; that is not a step failure, as
+    /// visual results are compared (and reported) after the run.
+    Capture { name: String, window: WindowId },
 }
 
 impl fmt::Display for Step {
@@ -278,6 +283,7 @@ impl fmt::Display for Step {
                 value,
             } => write!(f, "expect {target} {field} {value:?}"),
             Step::A11y { name } => write!(f, "accessibility tree {name:?}"),
+            Step::Capture { name, window } => write!(f, "capture {name:?} of window {}", window.0),
         }
     }
 }
@@ -486,6 +492,14 @@ impl Scenario {
     pub fn a11y(self, name: impl Into<String>) -> Self {
         self.step(Step::A11y { name: name.into() })
     }
+
+    /// Capture the main window for a visual snapshot named `name`.
+    pub fn capture(self, name: impl Into<String>) -> Self {
+        self.step(Step::Capture {
+            name: name.into(),
+            window: MAIN_WINDOW,
+        })
+    }
 }
 
 /// An interaction beyond [`NativeAction`] and [`WindowAction`], with its
@@ -638,6 +652,13 @@ pub trait ScenarioTarget {
         Err(format!("this target cannot read {field} back"))
     }
 
+    /// Render `window`'s pixels for [`Step::Capture`]. `Err` says why this
+    /// target cannot (the default: it has no pixels).
+    fn capture(&mut self, window: WindowId) -> Result<crate::visual::Image, String> {
+        let _ = window;
+        Err("this target has no pixels to capture".to_string())
+    }
+
     /// Called once before the first step, with all of them. A target that
     /// cannot run some step safely refuses here, failing the scenario
     /// before it starts. The default accepts.
@@ -660,6 +681,8 @@ pub struct Report {
     pub snapshots: Vec<(String, String)>,
     /// `(name, accessibility tree)` for each [`Step::A11y`], in order.
     pub a11y: Vec<(String, String)>,
+    /// Each [`Step::Capture`], in order.
+    pub captures: Vec<crate::visual::Capture>,
 }
 
 /// A failed step, with the tree at the moment it failed.
@@ -951,6 +974,31 @@ pub fn run(scenario: &Scenario, target: &mut dyn ScenarioTarget) -> Result<Repor
             Step::A11y { name } => target.a11y().map(|dump| {
                 report.a11y.push((name.clone(), dump));
             }),
+            Step::Capture { name, window } => {
+                let tree = target.tree();
+                match tree.windows.iter().find(|w| w.id == *window) {
+                    None => Err(format!("there is no window {} to capture", window.0)),
+                    Some(w) if !w.verified => Err(format!(
+                        "this target cannot read window {} back from the native window, \
+                         so capture {name:?} cannot be verified",
+                        window.0
+                    )),
+                    Some(_) => {
+                        let layout = tree.render_window(*window);
+                        let (image, no_image) = match target.capture(*window) {
+                            Ok(image) => (Some(image), None),
+                            Err(why) => (None, Some(why)),
+                        };
+                        report.captures.push(crate::visual::Capture {
+                            name: name.clone(),
+                            layout,
+                            image,
+                            no_image,
+                        });
+                        Ok(())
+                    }
+                }
+            }
             Step::ExpectAbsent { target: locator } => match locator.resolve(&target.tree()) {
                 Ok(id) => Err(format!(
                     "expected nothing to match {locator}, but {id} matches it"

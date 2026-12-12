@@ -94,6 +94,7 @@ dependencies = [
  "aluminium-macos",
  "aluminium-windows",
  "gtk4",
+ "miniz_oxide",
  "objc2-app-kit",
  "objc2-foundation",
  "proptest",

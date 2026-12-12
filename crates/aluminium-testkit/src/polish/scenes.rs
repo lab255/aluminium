@@ -47,6 +47,9 @@ pub enum Fault {
     /// One grouped row's label inset 2pt more than the others
     /// (`form_columns_align`, grouped style).
     MisalignedRowLabel,
+    /// The page margin one point wider than the theme's: the visual
+    /// tolerance's calibration change (`tests/visual.rs --tune`).
+    OnePointPadding,
 }
 
 /// The fields of the settings form: `(label, placeholder)`.
@@ -119,12 +122,18 @@ pub fn settings(fault: Fault) -> impl Fn() -> View + Clone + 'static {
         } else {
             title
         };
-        let page = if fault == Fault::LiteralMargin {
-            let mut props = PageProps::default();
-            props.margin = Insets::all(16.0);
-            Page::with_props(props)
-        } else {
-            Page::new()
+        let page = match fault {
+            Fault::LiteralMargin => {
+                let mut props = PageProps::default();
+                props.margin = Insets::all(16.0);
+                Page::with_props(props)
+            }
+            Fault::OnePointPadding => {
+                let mut props = PageProps::default();
+                props.margin = Insets::all(theme.space(Space::WindowMargin) + 1.0);
+                Page::with_props(props)
+            }
+            _ => Page::new(),
         };
         page.child(title)
             .child(form)

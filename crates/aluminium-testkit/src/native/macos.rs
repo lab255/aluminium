@@ -91,7 +91,120 @@ impl TestDriverExt for NativeDriver {
         self.driver.run_for(Duration::from_millis(ms));
     }
 
+    /// Render the window's content view in process with
+    /// `cacheDisplayInRect:toBitmapImageRep:`, at the window's backing
+    /// scale. For determinism the window first gives up its first
+    /// responder, so no caret or focus ring is drawn.
+    fn capture(&mut self, window: WindowId) -> Result<crate::visual::Image, String> {
+        let native = self
+            .driver
+            .window(window)
+            .ok_or_else(|| format!("no window {}", window.0))?;
+        native.makeFirstResponder(None);
+        self.driver.pump(Duration::from_millis(50));
+        let view = native
+            .contentView()
+            .ok_or("the window has no content view")?;
+        view.displayIfNeeded();
+        let bounds = view.bounds();
+        let rep = view
+            .bitmapImageRepForCachingDisplayInRect(bounds)
+            .ok_or("AppKit gave no bitmap for the content view")?;
+        view.cacheDisplayInRect_toBitmapImageRep(bounds, &rep);
+        let mut image = image_of(&rep, bounds.size.width as f32)?;
+        // No view draws the window's backdrop (the window server does), so
+        // the cached bitmap is transparent wherever the views leave it
+        // showing: a light window hides that, a dark one does not.
+        // Composite over the window's background colour, resolved in the
+        // window's effective appearance, as it appears on screen.
+        image.flatten_over(background_of(&native));
+        Ok(image)
+    }
+
     hooked_methods!(driver, before_input = make_key_before_key_press);
+}
+
+/// The window's background colour in sRGB, resolved in its effective
+/// appearance (a dynamic system colour has no components until then).
+fn background_of(window: &objc2_app_kit::NSWindow) -> [u8; 3] {
+    use objc2_app_kit::{NSAppearanceCustomization, NSColorSpace};
+    let appearance = window.effectiveAppearance();
+    // SAFETY: AppKit's current-appearance global, set and restored on the
+    // main thread around one colour conversion. The deprecated setter is
+    // the block-free form of `performAsCurrentDrawingAppearance:`.
+    #[allow(deprecated)]
+    let previous = unsafe {
+        let previous = NSAppearance::currentAppearance();
+        NSAppearance::setCurrentAppearance(Some(&appearance));
+        previous
+    };
+    let rgb = window
+        .backgroundColor()
+        .colorUsingColorSpace(&NSColorSpace::sRGBColorSpace())
+        .map(|c| {
+            let byte = |v: f64| (v.clamp(0.0, 1.0) * 255.0).round() as u8;
+            [
+                byte(c.redComponent()),
+                byte(c.greenComponent()),
+                byte(c.blueComponent()),
+            ]
+        })
+        .unwrap_or([255, 255, 255]);
+    #[allow(deprecated)]
+    unsafe {
+        NSAppearance::setCurrentAppearance(previous.as_deref());
+    }
+    rgb
+}
+
+/// Copy an 8-bit RGBA bitmap out of `rep` (whose width is `points` wide),
+/// un-premultiplying it.
+fn image_of(
+    rep: &objc2_app_kit::NSBitmapImageRep,
+    points: f32,
+) -> Result<crate::visual::Image, String> {
+    use objc2_app_kit::NSBitmapFormat;
+    let (w, h) = (rep.pixelsWide() as usize, rep.pixelsHigh() as usize);
+    let (spp, bpp, stride) = (
+        rep.samplesPerPixel() as usize,
+        rep.bitsPerPixel() as usize,
+        rep.bytesPerRow() as usize,
+    );
+    let format = rep.bitmapFormat();
+    if bpp != 32 || !(spp == 4 || spp == 3) {
+        return Err(format!(
+            "unsupported bitmap: {bpp} bits, {spp} samples per pixel"
+        ));
+    }
+    // SAFETY: the rep owns `stride * h` bytes of planar-free pixel data.
+    let data = unsafe { std::slice::from_raw_parts(rep.bitmapData(), stride * h) };
+    let alpha_first = format.contains(NSBitmapFormat::AlphaFirst);
+    let premultiplied = !format.contains(NSBitmapFormat::AlphaNonpremultiplied);
+    let mut pixels = Vec::with_capacity(w * h * 4);
+    for y in 0..h {
+        for x in 0..w {
+            let p = &data[y * stride + x * 4..y * stride + x * 4 + 4];
+            let (r, g, b, a) = match (alpha_first, spp) {
+                (_, 3) => (p[0], p[1], p[2], 255),
+                (true, _) => (p[1], p[2], p[3], p[0]),
+                (false, _) => (p[0], p[1], p[2], p[3]),
+            };
+            let un = |c: u8| {
+                if premultiplied && a > 0 && a < 255 {
+                    ((u16::from(c) * 255 + u16::from(a) / 2) / u16::from(a)).min(255) as u8
+                } else {
+                    c
+                }
+            };
+            pixels.extend_from_slice(&[un(r), un(g), un(b), a]);
+        }
+    }
+    Ok(crate::visual::Image {
+        width: w as u32,
+        height: h as u32,
+        scale: if points > 0.0 { w as f32 / points } else { 1.0 },
+        pixels,
+    })
 }
 
 /// How long each activation attempt waits for the window to become key,
