@@ -51,7 +51,9 @@ mod contrast;
 mod model;
 pub mod scenes;
 
-pub use contrast::{contrast_ratio, relative_luminance, theme_contrast, ContrastPair};
+pub use contrast::{
+    contrast_ratio, relative_luminance, theme_contrast, theme_contrast_with, ContrastPair,
+};
 pub use model::{mount, mount_with, Layout, MountOptions, Node, PresetMetrics, WindowLayout};
 
 use aluminium_core::theme::{ButtonOrder, Idiom, LabelAlignment, LayoutMetrics, Space, Theme};
@@ -100,14 +102,16 @@ impl Preset {
         }
     }
 
-    /// `Theme::system()` with this platform's layout metrics and idiom.
-    /// WS-9 Phase C makes `Theme::system()` pick these by platform; until
-    /// then the preset sets them itself.
+    /// The platform's design-system theme, WS-9C's preset (whatever the
+    /// host): [`Theme::macos`], [`Theme::fluent`] or [`Theme::adwaita`],
+    /// with its palette, type scale, control styles, layout metrics and
+    /// idiom.
     pub fn theme(self) -> Theme {
-        Theme::system()
-            .with_name(format!("System ({})", self.name()))
-            .with_layout(self.layout_metrics())
-            .with_idiom(self.idiom())
+        match self {
+            Preset::MacOS => Theme::macos(),
+            Preset::Windows => Theme::fluent(),
+            Preset::Gnome => Theme::adwaita(),
+        }
     }
 }
 

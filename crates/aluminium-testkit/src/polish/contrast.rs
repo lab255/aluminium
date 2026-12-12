@@ -79,7 +79,18 @@ pub fn theme_contrast(
     metrics: &dyn PlatformMetrics,
     appearance: Appearance,
 ) -> Vec<Violation> {
-    let rgba = |token: ColorToken| match theme.resolve(token, appearance) {
+    theme_contrast_with(theme, metrics, appearance, false)
+}
+
+/// [`theme_contrast`] with the platform's "increase contrast" setting on
+/// or off: on, the theme's high-contrast overrides apply.
+pub fn theme_contrast_with(
+    theme: &Theme,
+    metrics: &dyn PlatformMetrics,
+    appearance: Appearance,
+    increase_contrast: bool,
+) -> Vec<Violation> {
+    let rgba = |token: ColorToken| match theme.resolve_with(token, appearance, increase_contrast) {
         ColorValue::Rgba(c) => c,
         ColorValue::System(s) => metrics.system_color(s, appearance),
         _ => Rgba::rgb(0, 0, 0),
@@ -98,9 +109,17 @@ pub fn theme_contrast(
             out.push(violation(
                 "contrast",
                 format!(
-                    "theme {:?} ({appearance:?}): {:?} {fg:?} on {:?} {bg:?} is {ratio:.2}:1, \
-                     below {}:1",
-                    theme.name, pair.text, pair.background, pair.minimum
+                    "theme {:?} ({appearance:?}{}): {:?} {fg:?} on {:?} {bg:?} is \
+                     {ratio:.2}:1, below {}:1",
+                    theme.name,
+                    if increase_contrast {
+                        ", high contrast"
+                    } else {
+                        ""
+                    },
+                    pair.text,
+                    pair.background,
+                    pair.minimum
                 ),
             ));
         }

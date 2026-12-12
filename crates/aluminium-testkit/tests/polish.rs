@@ -11,7 +11,7 @@
 use aluminium_core::theme::ColorToken;
 use aluminium_core::{Appearance, Theme, View, WidgetKind};
 use aluminium_testkit::polish::{
-    self, mount, scenes, scenes::Fault, theme_contrast, Preset, PresetMetrics, Violation,
+    self, mount, scenes, scenes::Fault, theme_contrast_with, Preset, PresetMetrics, Violation,
 };
 
 fn scene(name: &str) -> Box<dyn Fn(Fault) -> Box<dyn Fn() -> View>> {
@@ -288,49 +288,108 @@ fn button_order_follows_each_idiom() {
     }
 }
 
-/// Theme-level contrast: every text token pair in light and dark, for the
-/// built-in themes. The Aluminium theme passes; `Theme::system()`'s static
-/// stand-ins for the system colours (macOS's values, on every preset) do
-/// not, as listed. Natively each backend resolves the real system colours,
-/// which this cannot see.
+/// `contrast` over the token pairs of every built-in theme, under each
+/// platform's real preset (WS-9C's `Theme::macos`, `Theme::fluent`,
+/// `Theme::adwaita`), in light and dark and with "increase contrast" on
+/// and off. The Aluminium theme passes everywhere. The presets' findings
+/// are listed exactly: system colours resolve to the core's static
+/// stand-ins (macOS's values) headless, which the backends replace with
+/// the real ones natively, and Adwaita's dimmed secondary text is its own
+/// palette's. Owner: WS-9C.
 #[test]
 fn theme_contrast_of_the_built_in_themes() {
-    let known_system = [
-        (
-            Appearance::Light,
-            ColorToken::SecondaryLabel,
-            ColorToken::WindowBackground,
-        ),
-        (
-            Appearance::Light,
-            ColorToken::SecondaryLabel,
-            ColorToken::ControlBackground,
-        ),
-        (Appearance::Light, ColorToken::OnAccent, ColorToken::Accent),
-        (Appearance::Dark, ColorToken::OnAccent, ColorToken::Accent),
+    use ColorToken::{Accent, ControlBackground, OnAccent, SecondaryLabel, WindowBackground};
+    type Finding = (&'static str, Appearance, bool, ColorToken, ColorToken);
+    const L: Appearance = Appearance::Light;
+    const D: Appearance = Appearance::Dark;
+    let known: &[Finding] = &[
+        ("macOS", L, false, SecondaryLabel, WindowBackground),
+        ("macOS", L, false, SecondaryLabel, ControlBackground),
+        ("macOS", L, false, OnAccent, Accent),
+        ("macOS", L, true, SecondaryLabel, WindowBackground),
+        ("macOS", L, true, SecondaryLabel, ControlBackground),
+        ("macOS", L, true, OnAccent, Accent),
+        ("macOS", D, false, OnAccent, Accent),
+        ("macOS", D, true, OnAccent, Accent),
+        ("Fluent", L, false, SecondaryLabel, WindowBackground),
+        ("Fluent", L, false, SecondaryLabel, ControlBackground),
+        ("Fluent", L, false, OnAccent, Accent),
+        ("Fluent", L, true, SecondaryLabel, WindowBackground),
+        ("Fluent", L, true, SecondaryLabel, ControlBackground),
+        ("Fluent", L, true, OnAccent, Accent),
+        ("Fluent", D, false, OnAccent, Accent),
+        ("Adwaita", L, false, SecondaryLabel, WindowBackground),
+        ("Adwaita", L, false, SecondaryLabel, ControlBackground),
+        ("Adwaita", L, false, OnAccent, Accent),
+        ("Adwaita", L, true, OnAccent, Accent),
+        ("Adwaita", D, false, OnAccent, Accent),
+        ("Adwaita", D, true, OnAccent, Accent),
     ];
     for preset in Preset::ALL {
         let metrics = PresetMetrics::new(preset);
-        for appearance in [Appearance::Light, Appearance::Dark] {
-            let aluminium = theme_contrast(&Theme::aluminium(), &metrics, appearance);
-            assert_eq!(aluminium, [], "{preset} {appearance:?}");
-            for theme in [Theme::system(), preset.theme()] {
-                let v = theme_contrast(&theme, &metrics, appearance);
-                let expected: Vec<_> = known_system
+        let theme = preset.theme();
+        for appearance in [L, D] {
+            for high in [false, true] {
+                let aluminium =
+                    theme_contrast_with(&Theme::aluminium(), &metrics, appearance, high);
+                assert_eq!(aluminium, [], "{preset} {appearance:?} high={high}");
+                let v = theme_contrast_with(&theme, &metrics, appearance, high);
+                let expected: Vec<_> = known
                     .iter()
-                    .filter(|(a, _, _)| *a == appearance)
+                    .filter(|k| k.0 == theme.name && k.1 == appearance && k.2 == high)
                     .collect();
-                assert_eq!(v.len(), expected.len(), "{preset} {appearance:?}: {v:#?}");
-                for (_, text, background) in expected {
+                assert_eq!(
+                    v.len(),
+                    expected.len(),
+                    "{preset} {appearance:?} high={high}: {v:#?}"
+                );
+                for (_, _, _, text, background) in expected {
                     assert!(
                         v.iter().any(|v| v.message.contains(&format!("{text:?} "))
                             && v.message.contains(&format!("on {background:?} "))),
-                        "{preset} {appearance:?}: {text:?} on {background:?} not reported: {v:#?}"
+                        "{preset} {appearance:?} high={high}: {text:?} on {background:?} \
+                         not reported: {v:#?}"
                     );
                 }
             }
         }
     }
+}
+
+/// The presets are WS-9C's real themes on every host, not the host's
+/// system theme with another layout table.
+#[test]
+fn each_preset_is_its_platforms_design_system() {
+    use aluminium_core::Platform;
+    let cases = [
+        (Preset::MacOS, "macOS", Platform::MacOS),
+        (Preset::Windows, "Fluent", Platform::Windows),
+        (Preset::Gnome, "Adwaita", Platform::Linux),
+    ];
+    for (preset, name, platform) in cases {
+        let theme = preset.theme();
+        assert_eq!(theme.name, name);
+        assert_eq!(theme.native_palette, Some(platform), "{preset}");
+    }
+}
+
+/// A theme whose high-contrast override breaks contrast is caught: the
+/// check resolves with "increase contrast" on.
+#[test]
+fn a_broken_high_contrast_override_fails() {
+    let metrics = PresetMetrics::new(Preset::MacOS);
+    let broken = Theme::aluminium()
+        .with_high_contrast_color(ColorToken::Label, aluminium_core::Rgba::rgb(200, 200, 200));
+    assert_eq!(
+        theme_contrast_with(&broken, &metrics, Appearance::Light, false),
+        []
+    );
+    let v = theme_contrast_with(&broken, &metrics, Appearance::Light, true);
+    assert!(
+        v.iter()
+            .any(|v| v.message.contains("high contrast") && v.message.contains("Label ")),
+        "{v:#?}"
+    );
 }
 
 /// Text at 200% reflows the scenes without clipping: the label column of

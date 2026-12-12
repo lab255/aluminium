@@ -493,8 +493,11 @@ with 250 ms of slack on each side).
 
 `aluminium_testkit::polish` checks the rules of `DESIGN_SYSTEM.md` §9.1 on a
 headless layout, under each of the three platform presets
-(`Preset::{MacOS, Windows, Gnome}`: the preset's layout table, idiom and
-control heights, with the heuristic measurer). It reads the widgets that
+(`Preset::{MacOS, Windows, Gnome}`: WS-9C's `Theme::macos()`,
+`Theme::fluent()` and `Theme::adwaita()` on any host, with their palette,
+type scale, control styles, layout table and idiom, and the preset's
+control metrics with the heuristic measurer). System colours resolve to
+the core's static stand-ins headless. It reads the widgets that
 components tag through their test identifier: whitespace-separated
 `component.part[:group]` words (`form.label:prefs`), or a bare container
 tag (`group`, `list`, `banner`). The content components (WS-10A) tag theirs
@@ -502,15 +505,15 @@ the same way, so their local copies of these assertions can go.
 
 | Assertion | Rule |
 |---|---|
-| `spacing_on_scale` | Gaps between adjacent tagged frames (rows, then columns within a row) are values of the theme's spacing; wider than the scale's largest value is flexible space. A tagged widget in a tagged container has its leading or trailing inset on the scale |
-| `window_margin` | In a window with a `page.*` tag, the content starts exactly `Space::WindowMargin` from the leading and top edges, and ends at least that far from the others |
+| `spacing_on_scale` | Gaps between adjacent tagged frames (rows, then columns within a row) are values of the theme's spacing; a gap that changes when the window is resized (the view is laid out again at two other sizes) is flexible space, and a fixed gap of any width is checked. A tagged widget in a tagged container has its leading or trailing inset on the scale |
+| `window_margin` | In a window with a `page.*` tag, the content starts exactly `Space::WindowMargin` from the leading and top edges, and ends at least that far from the others (a scrolling page: from the edges of its scrollable content) |
 | `form_columns_align` | Grouped (`form.row`s, or a painted `form.group`): labels at one leading inset, controls at one trailing inset per row container. Stacked: labels and controls share a leading alignment edge. Column: labels' text edges (trailing under `LabelAlignment::Trailing`) and controls' alignment edges coincide |
 | `leading_edges_align` | `vstack.item`s of a group share a leading alignment edge |
 | `no_clipped_text` | No label's text is larger than its frame, at 100% and at 200% text |
 | `hit_targets` | Interactive frames reach the preset's minimum hit target |
 | `pixel_grid` | Frames land on device pixels at 100%, 125%, 150% and 200% |
 | `button_order` | A dialog's buttons follow the idiom's order, with a default and a cancel, and no destructive default |
-| `contrast` | Label text against what is behind it reaches WCAG AA (4.5:1, or 3:1 for large text); `theme_contrast` checks a theme's token pairs |
+| `contrast` | Label text against what is behind it reaches WCAG AA (4.5:1, or 3:1 for large text); `theme_contrast_with` checks a theme's token pairs, with "increase contrast" on or off |
 
 `tests/polish.rs` runs reference scenes under every preset. Each must pass
 except for the findings in its `KNOWN` list, each matched exactly once
