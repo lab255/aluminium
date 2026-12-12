@@ -19,11 +19,17 @@
 //!
 //! [`spawn_local`] runs `!Send` futures on the UI thread, woken through the
 //! same queue.
+//!
+//! A [`SignalSetter`] is the typed shortcut for the commonest post: a
+//! worker thread writing one signal. Get one with [`UiHandle::setter`] or
+//! [`Signal::setter`].
 
 use super::tree::Op;
+use crate::reactive::{Signal, SignalKey};
 use std::collections::VecDeque;
 use std::fmt;
 use std::future::Future;
+use std::marker::PhantomData;
 use std::pin::Pin;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
@@ -50,6 +56,9 @@ struct Queue {
 pub(crate) struct Shared {
     queue: Mutex<Queue>,
     waker: Mutex<Option<WakerFn>>,
+    /// The UI thread: the one that created the core (a core is `!Send`, so
+    /// it never leaves it).
+    ui_thread: std::thread::ThreadId,
 }
 
 impl Shared {
@@ -60,6 +69,7 @@ impl Shared {
                 closed: false,
             }),
             waker: Mutex::new(None),
+            ui_thread: std::thread::current().id(),
         })
     }
 
@@ -174,6 +184,37 @@ impl UiHandle {
     pub fn is_open(&self) -> bool {
         !self.shared.is_closed()
     }
+
+    /// A `Send` writer for `signal`, for worker threads: each
+    /// [`set`](SignalSetter::set) or [`update`](SignalSetter::update) posts
+    /// the write to the UI thread, like [`UiHandle::run_on_ui`].
+    ///
+    /// A setter for a signal that is already disposed is valid but does
+    /// nothing.
+    ///
+    /// # Panics
+    ///
+    /// If called on any thread but the UI thread. A signal belongs to the
+    /// thread that created it, and the handle's core only ever runs writes
+    /// on its own thread, so a setter made elsewhere could never write
+    /// anything; the mistake is reported here, where it is made, rather
+    /// than by writes that silently go nowhere.
+    pub fn setter<T: 'static>(&self, signal: &Signal<T>) -> SignalSetter<T> {
+        assert!(
+            std::thread::current().id() == self.shared.ui_thread,
+            "UiHandle::setter must be called on the UI thread, with a signal created there; \
+             make the setter on the UI thread and move it to the worker"
+        );
+        SignalSetter {
+            handle: self.clone(),
+            key: signal.key(),
+            alive: signal
+                .liveness()
+                .unwrap_or_else(|| Arc::new(AtomicBool::new(false))),
+            thread: std::thread::current().id(),
+            _value: PhantomData,
+        }
+    }
 }
 
 impl fmt::Debug for UiHandle {
@@ -270,3 +311,170 @@ impl fmt::Display for SpawnError {
 }
 
 impl std::error::Error for SpawnError {}
+
+/// Writes one [`Signal`] from any thread. Made by [`UiHandle::setter`] or
+/// [`Signal::setter`] on the UI thread, then cloned and moved to workers.
+///
+/// `SignalSetter<T>` is `Send + Sync + Clone` when `T: Send`. Each write is
+/// posted to the UI thread and applied the next time the core drains its
+/// queue, batched like an event handler. Writes from one thread apply in
+/// the order they were made; writes from different threads interleave in
+/// the order they reached the queue.
+///
+/// The signal is looked up when the write runs, so a setter never keeps a
+/// signal alive: once the signal's scope is disposed (its window closed,
+/// its `Dyn` rebuilt), writes do nothing, and the `try_` forms report
+/// [`SetterError::Disposed`].
+///
+/// ```
+/// use aluminium_core::{signal, App, UiCore};
+///
+/// let core = UiCore::new(App::new());
+/// core.init();
+/// let status = signal(String::from("loading"));
+/// let set_status = core.handle().setter(&status);
+/// std::thread::spawn(move || set_status.set("ready".into()))
+///     .join()
+///     .unwrap();
+/// core.flush(); // a backend does this when its waker fires
+/// assert_eq!(status.get(), "ready");
+/// ```
+///
+/// The signal itself still cannot cross threads; the setter is the way:
+///
+/// ```compile_fail
+/// let status = aluminium_core::signal(0);
+/// std::thread::spawn(move || status.set(1));
+/// ```
+pub struct SignalSetter<T> {
+    handle: UiHandle,
+    key: SignalKey,
+    /// Shared with the signal's runtime entry; cleared when it is disposed.
+    alive: Arc<AtomicBool>,
+    /// The thread that owns the signal. Signal keys index that thread's
+    /// runtime only, so a write drained anywhere else is dropped.
+    thread: std::thread::ThreadId,
+    /// `Send + Sync` exactly when `T: Send`: a write moves a `T` (or a
+    /// closure over one) to the UI thread.
+    _value: PhantomData<Mutex<T>>,
+}
+
+impl<T> Clone for SignalSetter<T> {
+    fn clone(&self) -> Self {
+        SignalSetter {
+            handle: self.handle.clone(),
+            key: self.key,
+            alive: self.alive.clone(),
+            thread: self.thread,
+            _value: PhantomData,
+        }
+    }
+}
+
+impl<T> fmt::Debug for SignalSetter<T> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("SignalSetter")
+            .field("signal", &self.key)
+            .field("alive", &self.is_alive())
+            .field("open", &self.handle.is_open())
+            .finish()
+    }
+}
+
+impl<T> SignalSetter<T> {
+    /// Whether the signal still exists and its core still accepts work. A
+    /// worker polling an API can stop when this turns false.
+    pub fn is_alive(&self) -> bool {
+        self.alive.load(Ordering::Acquire) && self.handle.is_open()
+    }
+}
+
+impl<T: Send + 'static> SignalSetter<T> {
+    /// Post `value` as the signal's new value. Does nothing if the signal
+    /// is disposed or the UI has quit; see [`SignalSetter::try_set`].
+    pub fn set(&self, value: T) {
+        let _ = self.try_set(value);
+    }
+
+    /// Post `f` to mutate the signal's value in place on the UI thread.
+    /// Does nothing if the signal is disposed or the UI has quit; see
+    /// [`SignalSetter::try_update`].
+    pub fn update(&self, f: impl FnOnce(&mut T) + Send + 'static) {
+        let _ = self.try_update(f);
+    }
+
+    /// [`SignalSetter::set`], reporting a write that cannot happen.
+    ///
+    /// # Errors
+    ///
+    /// [`SetterError::Disposed`] if the signal was already disposed when
+    /// this was called; [`SetterError::Closed`] if the UI has quit. A write
+    /// that is posted and then overtaken by the disposal is dropped
+    /// silently when it runs.
+    pub fn try_set(&self, value: T) -> Result<(), SetterError> {
+        self.try_update(move |v| *v = value)
+    }
+
+    /// [`SignalSetter::update`], reporting a write that cannot happen.
+    ///
+    /// # Errors
+    ///
+    /// As [`SignalSetter::try_set`]. `f` is dropped unrun on error.
+    pub fn try_update(&self, f: impl FnOnce(&mut T) + Send + 'static) -> Result<(), SetterError> {
+        if !self.alive.load(Ordering::Acquire) {
+            return Err(SetterError::Disposed);
+        }
+        let (key, alive, thread) = (self.key, self.alive.clone(), self.thread);
+        self.handle
+            .run_on_ui(move || {
+                // Resolved by id now, on the UI thread: the signal may have
+                // gone since the post.
+                if alive.load(Ordering::Acquire) && std::thread::current().id() == thread {
+                    let _ = Signal::<T>::from_key(key).try_update(f);
+                }
+            })
+            .map_err(|UiClosed| SetterError::Closed)
+    }
+}
+
+impl<T: Send + 'static> Signal<T> {
+    /// A [`SignalSetter`] for this signal, through the core current on this
+    /// thread (call it while building a window or handling an event).
+    ///
+    /// # Panics
+    ///
+    /// If no core is current; [`Signal::try_setter`] returns `None` instead,
+    /// and [`UiHandle::setter`] works anywhere on the UI thread.
+    pub fn setter(&self) -> SignalSetter<T> {
+        self.try_setter().expect(
+            "Signal::setter() needs a current core: call it while building a window or \
+             handling an event, or use UiHandle::setter",
+        )
+    }
+
+    /// [`Signal::setter`], or `None` when no core is current on this thread.
+    pub fn try_setter(&self) -> Option<SignalSetter<T>> {
+        super::context::ui_handle().map(|handle| handle.setter(self))
+    }
+}
+
+/// Why a [`SignalSetter`] write could not be posted.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+#[non_exhaustive]
+pub enum SetterError {
+    /// The signal's scope was disposed.
+    Disposed,
+    /// The UI thread is gone or has quit (see [`UiClosed`]).
+    Closed,
+}
+
+impl fmt::Display for SetterError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(match self {
+            SetterError::Disposed => "the signal was disposed",
+            SetterError::Closed => "the UI thread is no longer accepting work",
+        })
+    }
+}
+
+impl std::error::Error for SetterError {}

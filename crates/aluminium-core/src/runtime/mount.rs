@@ -95,9 +95,26 @@ pub(super) fn spawn_keyed_effect(
     host: NodeId,
     driver: Rc<RefCell<dyn KeyedDriver>>,
 ) {
+    // Only this driver's first plan may lack key memory (a fresh mount, or
+    // a fresh driver after an ancestor rebuilt the host). Later, a plan
+    // with no matches means every old key left: those rows are destroyed,
+    // never reused by position for unrelated items.
+    let first = std::cell::Cell::new(true);
     spawn_rebuild_effect(rc, host, move |rc, host| {
         let plan = driver.borrow_mut().plan();
-        keyed_reconcile(rc, host, plan);
+        let boundaries = driver.borrow().rows_are_boundaries();
+        keyed_reconcile(rc, host, plan, first.replace(false));
+        if boundaries {
+            // Rebuild boundaries lay out as if absent; reused rows already
+            // are, fresh ones become so here.
+            let mut inner = rc.borrow_mut();
+            let tree = &mut inner.tree;
+            for row in tree.children(host) {
+                if let Ok(row) = tree.key(row) {
+                    tree.set_layout_transparent(row, true);
+                }
+            }
+        }
     });
 }
 
