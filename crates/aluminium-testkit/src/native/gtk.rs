@@ -13,7 +13,7 @@ use std::time::{Duration, Instant};
 /// The adapters from the test kit's inputs to the methods `GtkTestDriver`
 /// has under other parameters (see [`super::hooks`]). The armed answers
 /// (context menus, alerts) and the pointer, which need state or the
-/// window's widgets, are in [`NativeDriver::adapt_input`].
+/// window's widgets, are in `NativeDriver::adapt_input`.
 impl DriverHooks for GtkTestDriver {
     fn unified_input(&mut self, input: &Input) -> Result<(), String> {
         match input {
