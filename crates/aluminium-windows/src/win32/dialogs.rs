@@ -143,6 +143,7 @@ fn show_queued(shared: &Rc<Shared>) {
             .borrow_mut()
             .as_mut()
             .map(|armed| armed.pop_front().flatten());
+        let armed_path = response.clone().flatten();
         if let Some(response) = response {
             answer_dialog(
                 Some(owner),
@@ -151,7 +152,18 @@ fn show_queued(shared: &Rc<Shared>) {
                 DRIVER_ANSWER_TIMEOUT,
             );
         }
-        let path = show(&dialog, Some(owner)).ok().flatten();
+        let path = show(&dialog, Some(owner), armed_path.is_some())
+            .ok()
+            .flatten();
+        // A driver's armed path is reported as given when the dialog
+        // accepted that same file, as a test states it (the shell returns
+        // long names, where a temporary directory may be spelt in its 8.3
+        // form). A different file (a save dialog's default extension
+        // added, say) is reported as the dialog returned it.
+        let path = match (path, armed_path) {
+            (Some(got), Some(armed)) if same_file(&got, &armed) => Some(armed),
+            (path, _) => path,
+        };
         if owner_of(shared, &dialog).is_none() {
             // The window closed while the dialog showed (destroying the
             // owner destroys the dialog): report nothing.
@@ -167,6 +179,15 @@ fn show_queued(shared: &Rc<Shared>) {
     }
 }
 
+/// Whether two spellings of a path name one file, which need not exist:
+/// the same name (case aside, as NTFS compares it) in the same directory
+/// (resolved, so a short 8.3 spelling matches its long one).
+fn same_file(a: &std::path::Path, b: &std::path::Path) -> bool {
+    let name = |p: &std::path::Path| p.file_name().map(|n| n.to_string_lossy().to_lowercase());
+    let dir = |p: &std::path::Path| p.parent().and_then(|d| std::fs::canonicalize(d).ok());
+    name(a).is_some() && name(a) == name(b) && dir(a).is_some() && dir(a) == dir(b)
+}
+
 /// The requesting window's handle, which owns the dialog.
 fn owner_of(shared: &Shared, dialog: &PendingDialog) -> Option<HWND> {
     shared
@@ -178,8 +199,15 @@ fn owner_of(shared: &Shared, dialog: &PendingDialog) -> Option<HWND> {
 }
 
 /// Show one dialog modally, owned by `owner`; `Ok(None)` when the user
-/// cancels.
-fn show(dialog: &PendingDialog, owner: Option<HWND>) -> windows::core::Result<Option<PathBuf>> {
+/// cancels. `armed` (a test driver answers with a path it chose) lets an
+/// Open dialog accept a file that doesn't exist: the shell would
+/// otherwise answer Open with a "file not found" box and keep its modal
+/// loop running, where a test states a path rather than creates it.
+fn show(
+    dialog: &PendingDialog,
+    owner: Option<HWND>,
+    armed: bool,
+) -> windows::core::Result<Option<PathBuf>> {
     // Declared first, so dropped after every interface below.
     let _com = ComGuard::init();
     // SAFETY: COM on the one UI thread; every interface is used on this
@@ -193,6 +221,7 @@ fn show(dialog: &PendingDialog, owner: Option<HWND>) -> windows::core::Result<Op
         let mut options = fd.GetOptions()? | FOS_FORCEFILESYSTEM;
         options |= match dialog.kind {
             FileDialogKind::Save => FOS_OVERWRITEPROMPT | FOS_PATHMUSTEXIST,
+            _ if armed => FOS_PATHMUSTEXIST,
             _ => FOS_FILEMUSTEXIST | FOS_PATHMUSTEXIST,
         };
         fd.SetOptions(options)?;
@@ -464,22 +493,24 @@ fn closes_or_cancel(dialog: HWND, deadline: std::time::Instant) -> bool {
         }
         std::thread::sleep(std::time::Duration::from_millis(50));
     }
-    unsafe {
-        let popup = GetLastActivePopup(dialog);
-        if popup != dialog {
+    // Cancel whatever the dialog shows on top first (a message box runs
+    // its own modal loop, and the dialog ignores commands under it), then
+    // the dialog; a few rounds, so a box that closes late is covered too.
+    for _ in 0..10 {
+        unsafe {
+            if !IsWindow(Some(dialog)).as_bool() {
+                break;
+            }
+            let popup = GetLastActivePopup(dialog);
+            let target = if popup != dialog { popup } else { dialog };
             let _ = PostMessageW(
-                Some(popup),
+                Some(target),
                 WM_COMMAND,
                 WPARAM(IDCANCEL.0 as usize),
                 LPARAM(0),
             );
         }
-        let _ = PostMessageW(
-            Some(dialog),
-            WM_COMMAND,
-            WPARAM(IDCANCEL.0 as usize),
-            LPARAM(0),
-        );
+        std::thread::sleep(std::time::Duration::from_millis(200));
     }
     false
 }

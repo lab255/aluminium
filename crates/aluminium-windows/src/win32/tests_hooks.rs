@@ -355,6 +355,32 @@ fn a_dialog_with_a_long_title_is_found() {
 }
 
 #[test]
+fn an_open_dialog_reports_an_armed_path_that_does_not_exist_as_given() {
+    let _serial = serial();
+    // As the conformance scenario does: a path in the temporary directory
+    // (8.3-spelt on a runner) that names no file. The shell would answer
+    // Open with a "file not found" box and keep its modal loop running.
+    let file = std::env::temp_dir().join(format!("alu-absent-{}.txt", std::process::id()));
+    let _ = std::fs::remove_file(&file);
+    let mut driver = start(dialog_app());
+    driver
+        .respond_to_next_file_dialog(Some(vec![file.clone()]))
+        .unwrap();
+    let started = std::time::Instant::now();
+    driver.perform(button_named(&driver, "Open"), NativeAction::Click);
+    assert_eq!(
+        completed_paths(&pump_until_dialog_completes(&mut driver)),
+        vec![Some(file)],
+        "the armed path, spelt as armed"
+    );
+    assert!(
+        started.elapsed() < std::time::Duration::from_secs(15),
+        "the dialog was answered by the watchdog, not accepted"
+    );
+    assert!(driver.take_error().is_none());
+}
+
+#[test]
 fn a_dialog_answer_holds_exactly_one_path() {
     let _serial = serial();
     let mut driver = start(dialog_app());
