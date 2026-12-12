@@ -59,7 +59,7 @@ system theme uses each platform's own palette, metrics and type ramp.
 | `Theme::system()` | `"System"` | The preset for the platform the app runs on (below). **The default** for an app with no theme. |
 | `Theme::macos()` | `"macOS"` | AppKit: system colours for every token that has one, the NSFont type ramp at a 13pt body (scaled to the backend's body font), radii 4/6/10/16, control heights 19/24/30, `ControlStyle::Auto`. |
 | `Theme::fluent()` | `"Fluent"` | Win32 / WinUI 3 (decision D2): Segoe UI Variable ramp (body 14/20, subtitle 20/28, title 28/36, display 40/52), Fluent neutrals with the system accent, radii 2/4/8/12, control heights 24/32/40, a 2pt focus ring at 1pt offset, Fluent motion (83/167/250 ms, `(0, 0, 0, 1)`), and the contrast-theme system colours at high contrast. |
-| `Theme::adwaita()` | `"Adwaita"` | libadwaita 1.5 (decision D1): its light and dark palette, with the accent, link and focus ring following the desktop's accent (`SystemColor::Accent` and `Link`, which GTK resolves from the theme and keeps live; libadwaita's #3584E4 is only the reference value), its type ramp (11pt body, scaled to the backend's; titles at weight 800, headings 700, the large title 300), radii 4/6/12/18, control heights 24/34/42 and GNOME's spacing. |
+| `Theme::adwaita()` | `"Adwaita"` | libadwaita 1.5 (decision D1): its light and dark palette, with the accent, link and focus ring following the desktop's accent (`SystemColor::Accent` and `Link`, which GTK resolves from the theme and repaints when the theme or appearance changes; a portal-only accent change is not repainted yet, a WS-6 follow-up; libadwaita's #3584E4 is only the reference value), its type ramp (11pt body, scaled to the backend's; titles at weight 800, headings 700, the large title 300), radii 4/6/12/18, control heights 24/34/42 and GNOME's spacing. |
 | `Theme::aluminium()` | `"Aluminium"` | Aluminium's own look on every platform: `DesignKit::aluminium().build()`. |
 
 `Theme::system()` asks the running core's `PlatformMetrics::platform()`
@@ -246,6 +246,7 @@ let brand = DesignKit::new("Brand")
 | `density` | `Compact`, `Regular`, `Comfortable` or `Factor(f)` | Multiplies the spacing scale, `LayoutMetrics` and control heights. |
 | `type_scale` | `TypeRamp { family, base, ratio, regular, emphasis, … }` | Every text role: sizes step by `ratio` from `base`; line height is the size plus 40% (between 3 and 6pt). |
 | `control_height` | `f32` | Regular control height; small and large are 0.8× and 1.2×. |
+| `fit_hit_target` | `bool` | Raise the regular control height to the platform's minimum hit target (off by default). |
 | `elevation` | `Flat`, `Shadow` or `Tinted` | `Elevations`. |
 | `stroke` | `Stroke { width, contrast }` | Stroke widths, and the opacity of `Separator` and `Border`. |
 | `motion` | `MotionStyle { speed, easing }` | Durations (divided by `speed`) and easing. |
@@ -287,14 +288,17 @@ for warning in kit.validate() {
 }
 ```
 
-Aluminium's 30pt controls meet macOS's minimum but not Windows' or
-GNOME's, so `DesignKit::aluminium().validate()` reports a hit target there.
+A kit with `fit_hit_target` raises its regular control to the minimum of
+the platform it is built for instead. `DesignKit::aluminium()` sets it: its
+controls are 30pt on macOS, 32 on Windows and 34 on GNOME, so it validates
+everywhere. `build()` builds for the platform the app runs on;
+`build_for(platform)` names one.
 
 Built-in kits:
 
 * **`DesignKit::aluminium()`** — accent `#3A5AD8`, a cool neutral
   (hue 275, chroma 0.008), 8pt radius, 14pt body at ratio 1.2, 30pt
-  controls. `Theme::aluminium()` is its `build()`.
+  controls (raised to Windows' 32 and GNOME's 34 hit targets). `Theme::aluminium()` is its `build()`.
 * **`DesignKit::fluent()`** — Fluent's shape as a kit: accent `#0078D4`,
   4pt radius, 14pt body at ratio 1.25, 32pt controls, a 2pt focus ring at
   1pt offset, Fluent easing. Use it as a starting point for a branded
