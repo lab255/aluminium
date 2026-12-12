@@ -111,6 +111,22 @@ impl ControlMetrics {
         self
     }
 
+    /// The minimum layout actually enforces for text at `font_size` (the
+    /// platform body size being `body_size`): [`ControlMetrics::min_size`]
+    /// capped on each axis at the control's default size. A backend that
+    /// builds its metrics from [`DefaultMetrics`] and reports a smaller
+    /// natural size (AppKit's 16pt slider) is therefore not stretched by a
+    /// minimum it inherited. Polish checks should read this, not
+    /// `min_size`, so they agree with layout.
+    pub fn effective_min_size(&self, font_size: f32, body_size: f32) -> Option<Size> {
+        let min = self.min_size?;
+        let cap = |min: f32, default: Option<f32>| default.map_or(min, |d| min.min(d));
+        Some(Size::new(
+            cap(min.width, self.default_width),
+            cap(min.height, self.default_height_for(font_size, body_size)),
+        ))
+    }
+
     /// The default height for text at `font_size`, given the platform body
     /// size `body_size`. `None` when the height is intrinsic.
     pub fn default_height_for(&self, font_size: f32, body_size: f32) -> Option<f32> {

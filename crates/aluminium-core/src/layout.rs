@@ -316,19 +316,13 @@ pub(crate) fn to_taffy(
     style
 }
 
-/// Floor a control's minimum size at the platform's
-/// [`ControlMetrics::min_size`], so flex shrink cannot take it below. Only
-/// axes the app left `Auto` (explicit minimums win) and only positive
-/// minimums: an explicit taffy minimum replaces flexbox's content-based
-/// automatic one, so a zero would let a measured control shrink further
-/// than it does today.
-///
-/// The floor never exceeds the control's default size on that axis. A
-/// backend that builds its metrics from [`DefaultMetrics`] and reports a
-/// smaller natural size (AppKit's 16pt slider) would otherwise be
-/// stretched by a minimum it inherited.
-///
-/// [`DefaultMetrics`]: crate::metrics::DefaultMetrics
+/// Floor a control's automatic size at its effective minimum
+/// ([`ControlMetrics::effective_min_size`]), so flex shrink cannot take it
+/// below. Per axis, only where the app set neither a size nor a minimum:
+/// an explicit `width`/`height` or `min_width`/`min_height` wins. Only
+/// positive minimums: an explicit taffy minimum replaces flexbox's
+/// content-based automatic one, so a zero would let a measured control
+/// shrink further than it does today.
 fn apply_min_size(
     style: &mut taffy::Style,
     kind: ElementKind,
@@ -339,19 +333,15 @@ fn apply_min_size(
         return;
     };
     let m = control_metrics(kind, s.control_size, metrics);
-    let Some(min) = m.min_size else {
+    let font_size = s.text_style(metrics).size;
+    let Some(min) = m.effective_min_size(font_size, metrics.body_font().size) else {
         return;
     };
-    let font_size = s.text_style(metrics).size;
-    let body_size = metrics.body_font().size;
-    let cap = |min: f32, default: Option<f32>| default.map_or(min, |d| min.min(d));
-    let width = cap(min.width, m.default_width);
-    let height = cap(min.height, m.default_height_for(font_size, body_size));
-    if s.min_width == Dim::Auto && width > 0.0 {
-        style.min_size.width = length(width);
+    if s.width == Dim::Auto && s.min_width == Dim::Auto && min.width > 0.0 {
+        style.min_size.width = length(min.width);
     }
-    if s.min_height == Dim::Auto && height > 0.0 {
-        style.min_size.height = length(height);
+    if s.height == Dim::Auto && s.min_height == Dim::Auto && min.height > 0.0 {
+        style.min_size.height = length(min.height);
     }
 }
 
@@ -1158,5 +1148,47 @@ mod tests {
             crate::layout::DIVIDER_THICKNESS,
             "{divider:?}"
         );
+    }
+
+    /// Astra: the min-size floor overrode explicit dimensions. Per axis, an
+    /// explicit `width` or `height` wins; the floor only guards automatic
+    /// sizes against flex shrink.
+    #[test]
+    fn an_explicit_size_beats_the_platform_minimum() {
+        fn tiny() -> View {
+            Column::new()
+                .child(crate::view::Slider::new(0.0, 1.0).width(10.0).height(6.0))
+                .into()
+        }
+        let sliders = frames_of_kind(300.0, tiny, DefaultMetrics, WidgetKind::Slider);
+        assert_eq!((sliders[0].width, sliders[0].height), (10.0, 6.0));
+        // One axis explicit: the other keeps its floor.
+        fn narrow() -> View {
+            Row::new()
+                .child(crate::view::Slider::new(0.0, 1.0).width(10.0))
+                .child(crate::view::Slider::new(0.0, 1.0))
+                .child(crate::view::Slider::new(0.0, 1.0))
+                .into()
+        }
+        let sliders = frames_of_kind(100.0, narrow, MinMetrics, WidgetKind::Slider);
+        // Flex shrink still applies to an explicit width (as in CSS); the
+        // platform floor does not lift it.
+        assert!(sliders[0].width <= 10.0, "{sliders:?}");
+        assert_eq!(sliders[1].width, 150.0, "automatic widths keep the floor");
+    }
+
+    #[test]
+    fn the_effective_minimum_is_capped_at_the_default_size() {
+        let m = DefaultMetrics
+            .control_metrics(WidgetKind::Slider, ControlSize::Regular)
+            .with_default_size(Some(180.0), Some(16.0))
+            .with_min_size(200.0, 24.0);
+        let body = DefaultMetrics.body_font().size;
+        assert_eq!(
+            m.effective_min_size(body, body),
+            Some(Size::new(180.0, 16.0))
+        );
+        let none = ControlMetrics::default();
+        assert_eq!(none.effective_min_size(body, body), None);
     }
 }

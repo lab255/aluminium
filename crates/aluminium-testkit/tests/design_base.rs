@@ -81,7 +81,10 @@ fn no_gallery_control_is_below_its_min_size_at_320_by_400() {
     for node in &tree.nodes {
         let widget = ui.widget(node.id);
         let metrics = DefaultMetrics.control_metrics(widget.kind, widget.control_size);
-        let Some(min) = metrics.min_size else {
+        // The minimum layout enforces (capped at the default size), so this
+        // check and layout agree. The gallery's controls use body text.
+        let body = DefaultMetrics.body_font().size;
+        let Some(min) = metrics.effective_min_size(body, body) else {
             continue;
         };
         checked += 1;
