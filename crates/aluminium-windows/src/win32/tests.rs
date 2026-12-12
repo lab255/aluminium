@@ -1332,12 +1332,10 @@ fn a_panic_in_one_driver_does_not_stop_another() {
     );
 }
 
-/// After A's panic, B's UI should still update. It does not yet: the
-/// core's thread-local reactive batch depth is not restored when A's
-/// handler unwinds, so B's effects stay deferred. That is a core fix
-/// (WS-3, wave 2); remove the `ignore` once it lands.
+/// After A's panic, B's UI still updates: the core restores its
+/// thread-local reactive batch depth when A's handler unwinds, so B's
+/// effects run.
 #[test]
-#[ignore = "WS-3 wave 2: the core's reactive batch_depth is not restored on unwind"]
 fn another_drivers_ui_still_updates_after_a_panic() {
     let _serial = serial();
     let (a, mut b) = panicked_a_and_live_b();

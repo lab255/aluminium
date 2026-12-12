@@ -42,11 +42,9 @@
 //!   caught at the procedure boundary and charged to the session owning
 //!   the window: that session stops, and [`Backend::run`] (or the driver's
 //!   `take_error`) returns the error. Another session on the thread is not
-//!   stopped, does not report the panic, and still delivers its events to
-//!   its core. **Limitation:** after a caught panic in any session, other
-//!   sessions on the same thread may stop updating their UI. The core's
-//!   thread-local reactive batch depth is not restored on unwind, so their
-//!   effects can stay deferred. That fix is a core change (WS-3, wave 2).
+//!   stopped, does not report the panic, still delivers its events to its
+//!   core, and its UI keeps updating (the core restores its reactive state
+//!   when a handler unwinds).
 //!
 //! * Sizes and fonts come from the platform (`PlatformMetrics`): the body
 //!   font is the system message font, and control chrome is measured from
