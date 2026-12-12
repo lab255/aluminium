@@ -403,3 +403,42 @@ fn a_setting_change_reports_a_different_environment_once() {
     assert_eq!(environment_events(&driver.take_events()), vec![env]);
     assert_eq!(label_text(&driver).as_deref(), Some("scale 2"));
 }
+
+/// A worker thread opens a window through `UiHandle::run_on_ui`: the
+/// waker wakes the loop, and the new top-level window is created, shown
+/// and mounted.
+#[test]
+fn a_window_opened_from_a_worker_thread_appears() {
+    let _serial = serial();
+    let mut driver = start(label_app());
+    assert_eq!(driver.windows().len(), 1);
+    let handle = driver.core().handle();
+    std::thread::spawn(move || {
+        handle.run_on_ui(|| {
+            open_window(
+                Window::new("From a worker", || Text::new("opened from a thread").into())
+                    .size(300.0, 160.0),
+            );
+        })
+    })
+    .join()
+    .unwrap()
+    .expect("the core accepts work");
+    assert!(
+        pump_until(&mut driver, SETTLE * 4, |d| d.windows().len() == 2),
+        "no second window"
+    );
+    let window = *driver.windows().last().unwrap();
+    let hwnd = driver.window_hwnd(window).expect("a native window");
+    // SAFETY: plain query.
+    assert!(unsafe { windows::Win32::UI::WindowsAndMessaging::IsWindowVisible(hwnd) }.as_bool());
+    let labels: Vec<_> = driver
+        .widgets()
+        .into_iter()
+        .filter_map(|id| driver.snapshot(id).and_then(|s| s.text))
+        .collect();
+    assert!(
+        labels.iter().any(|t| t == "opened from a thread"),
+        "{labels:?}"
+    );
+}
