@@ -1,10 +1,8 @@
 //! Built-in themes: [`Theme::system`] and [`Theme::aluminium`].
 
-use super::color::{Color, ColorToken, Palette};
-use super::components::{ButtonStyles, ComponentStyle, Components, StateStyle};
-use super::tokens::{
-    ControlStyle, Easing, MetricToken, Motion, Radii, Shadow, Spacing, ThemeMetrics,
-};
+use super::color::{Color, Palette};
+use super::components::Components;
+use super::tokens::{ControlStyle, Easing, Motion, Radii, Spacing, ThemeMetrics};
 use super::typography::{FontWeight, TypeScale, TypeStyle};
 use super::{Idiom, LayoutMetrics, Theme};
 use crate::protocol::{Rgba, SystemColor};
@@ -151,121 +149,12 @@ const MOTION: Motion = Motion {
     easing: Easing::CubicBezier(0.2, 0.0, 0.0, 1.0),
 };
 
-/// Component styles written against colour and metric tokens, never
-/// copied values, so editing a theme's palette or metrics restyles every
-/// component.
+/// The component table: [`Components::standard`], written against colour
+/// and metric tokens, never copied values, so editing a theme's palette or
+/// metrics restyles every component. (It lives with the component styles
+/// in `components.rs`.)
 fn components() -> Components {
-    use ColorToken as T;
-    use MetricToken as M;
-    let radius = M::RadiusMedium;
-    let border = M::BorderWidth;
-    let padding = (M::SpacingMd, M::SpacingXs);
-    let field = ComponentStyle {
-        rest: StateStyle::default()
-            .background(T::ControlBackground)
-            .foreground(T::Label)
-            .border(T::Separator, border)
-            .radius(radius)
-            .padding((M::SpacingSm, M::SpacingXs)),
-        focused: StateStyle::default().border(T::Accent, border),
-        disabled: StateStyle::default()
-            .background(T::FillDisabled)
-            .foreground(T::TertiaryLabel),
-        ..ComponentStyle::default()
-    };
-    let toggle = ComponentStyle {
-        rest: StateStyle::default()
-            .background(T::ControlBackground)
-            .foreground(T::OnAccent)
-            .border(T::Separator, border)
-            .radius(M::RadiusSmall),
-        hover: StateStyle::default().background(T::FillHover),
-        pressed: StateStyle::default().background(T::FillPressed),
-        selected: StateStyle::default().background(T::Accent),
-        disabled: StateStyle::default()
-            .background(T::FillDisabled)
-            .foreground(T::TertiaryLabel),
-        ..ComponentStyle::default()
-    };
-    Components {
-        button: ButtonStyles {
-            bordered: ComponentStyle {
-                rest: StateStyle::default()
-                    .background(T::ControlBackground)
-                    .foreground(T::Label)
-                    .border(T::Separator, border)
-                    .radius(radius)
-                    .padding(padding)
-                    .shadow(Shadow::new(
-                        Color::Rgba(Rgba::new(0, 0, 0, 20)),
-                        0.0,
-                        1.0,
-                        1.0,
-                    )),
-                hover: StateStyle::default().background(T::FillHover),
-                pressed: StateStyle::default().background(T::FillPressed),
-                disabled: StateStyle::default()
-                    .background(T::FillDisabled)
-                    .foreground(T::TertiaryLabel),
-                ..ComponentStyle::default()
-            },
-            prominent: ComponentStyle {
-                rest: StateStyle::default()
-                    .background(T::Accent)
-                    .foreground(T::OnAccent)
-                    .radius(radius)
-                    .padding(padding),
-                disabled: StateStyle::default()
-                    .background(T::FillDisabled)
-                    .foreground(T::TertiaryLabel),
-                ..ComponentStyle::default()
-            },
-            plain: ComponentStyle {
-                rest: StateStyle::default()
-                    .foreground(T::Label)
-                    .radius(radius)
-                    .padding(padding),
-                hover: StateStyle::default().background(T::FillHover),
-                pressed: StateStyle::default().background(T::FillPressed),
-                disabled: StateStyle::default().foreground(T::TertiaryLabel),
-                ..ComponentStyle::default()
-            },
-            link: ComponentStyle {
-                rest: StateStyle::default().foreground(T::Accent),
-                disabled: StateStyle::default().foreground(T::TertiaryLabel),
-                ..ComponentStyle::default()
-            },
-        },
-        checkbox: toggle,
-        switch: ComponentStyle {
-            rest: toggle.rest.radius(M::ControlHeightSmall.times(0.5)),
-            ..toggle
-        },
-        radio: ComponentStyle {
-            rest: toggle.rest.radius(M::ControlHeightSmall.times(0.5)),
-            ..toggle
-        },
-        slider: ComponentStyle {
-            rest: StateStyle::default()
-                .background(T::FillPressed)
-                .foreground(T::Accent)
-                .radius(M::RadiusSmall),
-            disabled: StateStyle::default().foreground(T::TertiaryLabel),
-            ..ComponentStyle::default()
-        },
-        progress: ComponentStyle {
-            rest: StateStyle::default()
-                .background(T::FillPressed)
-                .foreground(T::Accent)
-                .radius(M::RadiusSmall),
-            ..ComponentStyle::default()
-        },
-        select: ComponentStyle {
-            hover: StateStyle::default().background(T::FillHover),
-            ..field
-        },
-        text_field: field,
-    }
+    Components::standard()
 }
 
 impl Theme {
