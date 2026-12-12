@@ -733,3 +733,47 @@ pub(crate) fn init_activation_policy(
         host.emit(Mutation::SetActivationPolicy { policy });
     }
 }
+
+// ---------------------------------------------------------------------------
+// Clipboard and URLs
+
+/// Put `text` on the system clipboard, replacing what is there. Sent with
+/// the current batch. Returns `false` (with a warning in debug builds)
+/// when the backend lacks
+/// [`Capabilities::clipboard_write`](crate::Capabilities::clipboard_write)
+/// or no core is building or handling an event on this thread.
+pub fn set_clipboard_text(text: impl Into<String>) -> bool {
+    let text = text.into();
+    crate::runtime::with_current_host(|host, _, _| {
+        let has = host.capabilities().clipboard_write;
+        if require(host, has, "clipboard_write", "writing the clipboard") {
+            host.emit(Mutation::SetClipboardText { text: text.clone() });
+            true
+        } else {
+            false
+        }
+    })
+    .unwrap_or(false)
+}
+
+/// Open `url` in the user's default handler (the browser for `https:`,
+/// the mail client for `mailto:`). Sent with the current batch. Returns
+/// `false` (with a warning in debug builds) when the backend lacks
+/// [`Capabilities::open_url`](crate::Capabilities::open_url), the URL is
+/// empty, or no core is building or handling an event on this thread.
+pub fn open_url(url: impl Into<String>) -> bool {
+    let url = url.into();
+    if url.is_empty() {
+        return false;
+    }
+    crate::runtime::with_current_host(|host, _, _| {
+        let has = host.capabilities().open_url;
+        if require(host, has, "open_url", "opening a URL") {
+            host.emit(Mutation::OpenUrl { url: url.clone() });
+            true
+        } else {
+            false
+        }
+    })
+    .unwrap_or(false)
+}

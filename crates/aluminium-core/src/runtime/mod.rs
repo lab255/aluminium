@@ -107,6 +107,9 @@ struct CoreInner {
     /// Windows to close when the current batch finishes
     /// ([`WindowHandle::close`]).
     pending_closes: Vec<WindowId>,
+    /// [`request_quit`] was called: ask every window to close, then quit,
+    /// when the current batch finishes (WS-1 Phase D).
+    quit_request_pending: bool,
     /// Quit when the last open window closes (the default).
     quit_on_last_window_closed: bool,
     /// Counter for close-handler registrations.
@@ -218,8 +221,8 @@ mod windows;
 pub use focus::FocusHandle;
 pub use panic::PanicPolicy;
 pub use windows::{
-    on_close_requested, open_window, quit, quit_on_last_window_closed, try_open_window,
-    CloseDecision, OpenWindowError, WindowHandle,
+    on_close_requested, open_window, quit, quit_on_last_window_closed, request_quit,
+    try_open_window, CloseDecision, OpenWindowError, WindowHandle,
 };
 
 pub use crate::timer::try_interval;
@@ -277,6 +280,7 @@ impl UiCore {
             app: Rc::downgrade(&app),
             next_window: 1,
             pending_closes: Vec::new(),
+            quit_request_pending: false,
             quit_on_last_window_closed: !app.keep_running_without_windows,
             next_close_handler: 1,
             panic_policy: PanicPolicy::default(),
@@ -440,6 +444,10 @@ impl UiCore {
     fn finish(&self) -> Vec<Mutation> {
         self.run_owed_completions();
         self.close_pending_windows();
+        let quit_requested = std::mem::take(&mut self.inner.borrow_mut().quit_request_pending);
+        if quit_requested && self.inner.borrow().running() {
+            self.quit_requested();
+        }
         context::release_parked(&self.inner);
         let mut inner = self.inner.borrow_mut();
         let mut out = inner.tree.finish();

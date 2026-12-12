@@ -57,6 +57,7 @@ fn the_menu_bar_reaches_the_backend_as_plain_data() {
                     .menu(Menu::new("View").item(MenuItem::new("Sidebar", || {}).checked(true)))
             }),
     );
+    core.set_capabilities(aluminium_core::headless::headless_capabilities());
     let batch = core.init();
     let bars = set_menu_bars(&batch);
     assert_eq!(bars.len(), 1, "one SetMenuBar in the initial batch");
@@ -204,6 +205,7 @@ fn reactive_enabled_and_checked_state_updates_just_the_item() {
                 )
             }),
     );
+    core.set_capabilities(aluminium_core::headless::headless_capabilities());
     let menus = set_menu_bars(&core.init())[0].clone().unwrap();
     let items = menus[0].items();
     let (save, side) = (items[0].clone(), items[1].clone());
@@ -827,4 +829,17 @@ fn rebuilding_the_anchor_in_place_takes_its_open_menu_down() {
     ui.request_context_menu(s, 0.0, 0.0);
     ui.choose_context_menu_item(&["Go"]).unwrap();
     assert_eq!(*log.borrow(), ["go"]);
+}
+
+#[test]
+fn a_menu_bar_is_not_sent_to_a_backend_without_menus() {
+    let core = UiCore::new(
+        App::new()
+            .window(Window::new("Main", || Text::new("x").into()))
+            .menu_bar(|| MenuBar::new().menu(Menu::standard_edit())),
+    );
+    let mut caps = aluminium_core::headless::headless_capabilities();
+    caps.menu_bar = false;
+    core.set_capabilities(caps);
+    assert!(set_menu_bars(&core.init()).is_empty());
 }

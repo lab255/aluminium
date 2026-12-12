@@ -171,6 +171,14 @@ impl UiHandle {
     }
 
     /// Whether the core still accepts work.
+    /// Ask the app to quit from any thread, as
+    /// [`request_quit`](crate::runtime::request_quit) does on the UI
+    /// thread: windows may veto it. Replaces `run_on_ui(quit)`, which could
+    /// not be vetoed.
+    pub fn request_quit(&self) -> Result<(), UiClosed> {
+        self.run_on_ui(crate::runtime::request_quit)
+    }
+
     pub fn is_open(&self) -> bool {
         !self.shared.is_closed()
     }

@@ -266,9 +266,10 @@ mod chrome_exports {
         ActivationPolicy, FontWeight, Icon, NavigationKind, NavigationRequest, SplitChange,
         SplitPane, SurfaceRole, ToolbarPlacement, WindowInsets, WindowStyle,
     };
+    pub use crate::runtime::request_quit;
     pub use crate::view::{
-        icon, use_window_insets, IconView, LogHandle, LogView, Pane, SafeArea, SplitView,
-        StatusItem, Toolbar, ToolbarItem, WebView, WebViewHandle,
+        icon, open_url, set_clipboard_text, use_window_insets, IconView, LogHandle, LogView, Pane,
+        SafeArea, SplitView, StatusItem, Toolbar, ToolbarItem, WebView, WebViewHandle,
     };
 }
 pub use chrome_exports::*;

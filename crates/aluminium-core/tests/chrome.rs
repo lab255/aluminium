@@ -756,3 +756,142 @@ fn a_log_view_appends_without_resending_and_caps_its_lines() {
         "one AppendText per append, never the whole text"
     );
 }
+
+// ---- status items, activation, reopen, quitting, clipboard, URLs -----------
+
+#[test]
+fn a_status_item_shows_its_menu_and_reports_clicks() {
+    use aluminium_core::{ActivationPolicy, PointerButton, StatusItem};
+    let events = log();
+    let (e1, e2) = (events.clone(), events.clone());
+    let mut ui = HeadlessUi::new(
+        App::new()
+            .window(Window::new("Main", || Text::new("x").into()))
+            .activation_policy(ActivationPolicy::Accessory)
+            .status_item(move || {
+                let (a, b) = (e1.clone(), e2.clone());
+                StatusItem::new("Appliance")
+                    .icon(Icon::Bolt)
+                    .tooltip("Appliance is running")
+                    .menu(Menu::new("").item(MenuItem::new("Open", move || {
+                        a.borrow_mut().push("open".into())
+                    })))
+                    .on_click(move |button| b.borrow_mut().push(format!("{button:?}")))
+            }),
+    );
+    assert_eq!(ui.chrome.activation_policy, ActivationPolicy::Accessory);
+    let (id, item) = ui.status_item("Appliance").unwrap();
+    assert_eq!(item.icon, Some(Icon::Bolt));
+    assert_eq!(item.tooltip, "Appliance is running");
+    ui.choose_status_menu_item(id, &["Open"]).unwrap();
+    aluminium_core::inspect::BackendTestDriver::click_status_item(
+        &mut ui,
+        id,
+        PointerButton::Secondary,
+    )
+    .unwrap();
+    assert_eq!(*events.borrow(), ["open", "Secondary"]);
+}
+
+#[test]
+fn reopen_reaches_the_app() {
+    let events = log();
+    let e = events.clone();
+    let mut ui = HeadlessUi::new(
+        App::new()
+            .window(Window::new("Main", || Text::new("x").into()))
+            .on_reopen(move |visible| e.borrow_mut().push(format!("reopen {visible}"))),
+    );
+    ui.reopen();
+    assert_eq!(*events.borrow(), ["reopen true"]);
+}
+
+fn two_windows(refuse: Rc<Cell<bool>>, quit_on_last: bool) -> HeadlessUi {
+    let mut app = App::new()
+        .window(Window::new("A", move || {
+            let refuse = refuse.clone();
+            on_close_requested(move || {
+                if refuse.get() {
+                    CloseDecision::Cancel
+                } else {
+                    CloseDecision::Close
+                }
+            });
+            Text::new("a").into()
+        }))
+        .window(Window::new("B", || Text::new("b").into()));
+    if !quit_on_last {
+        app = app.quit_on_last_window_closed(false);
+    }
+    HeadlessUi::new(app)
+}
+
+#[test]
+fn a_platform_quit_request_closes_every_window_then_quits() {
+    for quit_on_last in [true, false] {
+        let mut ui = two_windows(Rc::default(), quit_on_last);
+        assert!(ui.request_quit(), "quit_on_last {quit_on_last}");
+        assert!(ui.windows.values().all(|w| !w.open));
+    }
+}
+
+#[test]
+fn a_window_can_refuse_a_quit_request() {
+    let refuse = Rc::new(Cell::new(true));
+    let mut ui = two_windows(refuse.clone(), false);
+    assert!(!ui.request_quit());
+    assert!(ui.windows[&WindowId(1)].open);
+    assert!(ui.windows[&WindowId(2)].open, "stopped at the refusal");
+    refuse.set(false);
+    assert!(ui.request_quit());
+}
+
+#[test]
+fn request_quit_from_a_handler_asks_the_windows_first() {
+    let refuse = Rc::new(Cell::new(true));
+    let r = refuse.clone();
+    let mut ui = HeadlessUi::new(App::new().window(Window::new("A", move || {
+        let r = r.clone();
+        on_close_requested(move || {
+            if r.get() {
+                CloseDecision::Cancel
+            } else {
+                CloseDecision::Close
+            }
+        });
+        Button::new("Quit").on_click(request_quit).into()
+    })));
+    ui.click("Quit");
+    assert!(!ui.is_quit());
+    refuse.set(false);
+    ui.click("Quit");
+    assert!(ui.is_quit());
+}
+
+#[test]
+fn the_clipboard_and_urls_are_ops_with_capabilities() {
+    use aluminium_core::{open_url, set_clipboard_text};
+    let view = || {
+        Button::new("Go")
+            .on_click(|| {
+                set_clipboard_text("copied");
+                open_url("https://example.com/");
+            })
+            .into()
+    };
+    let mut ui = app(view);
+    ui.click("Go");
+    assert_eq!(ui.chrome.clipboard.as_deref(), Some("copied"));
+    assert_eq!(ui.chrome.opened_urls, ["https://example.com/"]);
+
+    let mut without = HeadlessUi::with_capabilities(
+        App::new().window(Window::new("x", view)),
+        caps(|c| {
+            c.clipboard_write = false;
+            c.open_url = false;
+        }),
+    );
+    without.click("Go");
+    assert_eq!(without.chrome.clipboard, None);
+    assert!(without.chrome.opened_urls.is_empty());
+}

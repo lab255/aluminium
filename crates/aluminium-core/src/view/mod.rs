@@ -191,7 +191,9 @@ pub(crate) mod web;
 
 pub use crate::runtime::FocusHandle;
 pub use choice::{Checkbox, RadioGroup, Select, Switch};
-pub use chrome::{use_window_insets, SafeArea, StatusItem, Toolbar, ToolbarItem};
+pub use chrome::{
+    open_url, set_clipboard_text, use_window_insets, SafeArea, StatusItem, Toolbar, ToolbarItem,
+};
 pub use containers::{Column, Row, Scroll, Spacer, Surface};
 pub use dynamic::{list, list_keyed, show, Dyn};
 pub(crate) use element::{

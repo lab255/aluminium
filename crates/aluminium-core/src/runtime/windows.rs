@@ -205,6 +205,23 @@ pub fn quit() {
     }
 }
 
+/// Ask the app to quit the way the platform's Quit does: when the current
+/// event (or flush) finishes, every open window is asked to close, in
+/// order, running its `on_close_requested` handler; if none refuses, the
+/// batch ends with `Quit` whatever
+/// [`quit_on_last_window_closed`] says. Unlike [`quit`], a window can veto
+/// it (to ask about unsaved changes). Does nothing outside a window build
+/// or event handling; from another thread use
+/// [`UiHandle::request_quit`](crate::UiHandle::request_quit).
+pub fn request_quit() {
+    if let Some(core) = CURRENT_CORE
+        .with(|slot| slot.borrow().clone())
+        .and_then(|c| c.upgrade())
+    {
+        core.borrow_mut().quit_request_pending = true;
+    }
+}
+
 impl UiCore {
     /// Open a window from outside the core's callbacks (a backend, a test,
     /// or a [`UiHandle::run_on_ui`](crate::runtime::UiHandle::run_on_ui)

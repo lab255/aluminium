@@ -241,7 +241,13 @@ pub(crate) fn shutdown(state: &mut PresentationState) {
 /// `UiCore::init` after the windows are built.
 pub(crate) fn install_menu_bar(handle: HostHandle, builder: Rc<dyn Fn() -> MenuBar>) {
     let mut app_scope = None;
-    handle(&mut |host| app_scope = host.presentation().app_scope);
+    handle(&mut |host| {
+        let has = host.capabilities().menu_bar;
+        // A backend without menus would only report an unhandled mutation.
+        if super::chrome::require(host, has, "menu_bar", "App::menu_bar") {
+            app_scope = host.presentation().app_scope;
+        }
+    });
     let Some(app_scope) = app_scope else {
         return;
     };
