@@ -152,6 +152,9 @@ impl Shared {
                 window.setOpaque(opaque);
                 window.setBackgroundColor(Some(&color));
             }
+            // The opaque fallback (test-only, `opaque_materials`): the
+            // default window background.
+            aluminium_core::WindowBackground::Glass if super::surface::opaque_materials() => {}
             aluminium_core::WindowBackground::Glass => {
                 window.setOpaque(false);
                 window.setBackgroundColor(Some(&NSColor::clearColor()));

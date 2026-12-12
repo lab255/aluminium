@@ -27,7 +27,7 @@ impl fmt::Debug for Image {
 }
 
 /// See [`Image::is_blank`].
-pub const BLANK_SHARE: f64 = 0.995;
+const BLANK_SHARE: f64 = 0.995;
 
 impl Image {
     /// A `width` × `height` image filled with `rgba`.
@@ -62,7 +62,7 @@ impl Image {
     }
 
     /// Whether the image is (nearly) one colour: at least
-    /// [`BLANK_SHARE`] of its pixels identical. A window capture never is
+    /// `BLANK_SHARE` (99.5%) of its pixels identical. A window capture never is
     /// (text, controls and borders cover more than that), so a blank one
     /// means nothing was drawn (a glass backdrop with no content, a
     /// window captured before it painted).

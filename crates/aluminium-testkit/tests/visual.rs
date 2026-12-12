@@ -203,13 +203,21 @@ fn run_native(scenario: &Scenario) -> Result<aluminium_testkit::Report, String> 
     // control metrics), as a user sees the app. Its frames are not the
     // headless reference's, so nothing is compared with the shadow: the
     // layout recorded is the native one.
-    let driver = aluminium_testkit::native::launch_production(scenario.app())?;
+    let mut driver = aluminium_testkit::native::launch_production(scenario.app())?;
+    // Deterministic (DESIGN_SYSTEM.md §9.2): reduced motion held, the
+    // accent pinned or recorded. Opaque materials come from the child's
+    // environment (`spawn`).
+    let accent = aluminium_testkit::native::steady_for_capture(&mut driver);
     let mut target = DriverTarget::new(driver, scenario.app());
     target.settle = NATIVE_SETTLE;
     target.compare = false;
     let result = run(scenario, &mut target).map_err(|e| e.to_string());
     drop(target);
-    result
+    let mut report = result?;
+    for capture in &mut report.captures {
+        capture.layout = format!("{accent}\n{}", capture.layout);
+    }
+    Ok(report)
 }
 
 #[cfg(not(any(target_os = "macos", target_os = "windows", target_os = "linux")))]
@@ -253,8 +261,8 @@ fn spawn(name: &str, out: &Path) -> Result<(), String> {
     let mut child = Command::new(exe)
         .env(CHILD_VAR, name)
         .env(OUT_VAR, out)
-        // Materials are replaced by their opaque fallback where the
-        // backend supports it (DESIGN_SYSTEM.md §9.2).
+        // Materials are drawn as their opaque fallback (DESIGN_SYSTEM.md
+        // §9.2): AppKit reads the flag; GTK and Win32 draw no material.
         .env("ALUMINIUM_TEST_OPAQUE_MATERIALS", "1")
         .stdin(Stdio::null())
         .stdout(Stdio::null())
