@@ -752,7 +752,11 @@ pub(super) fn open_pending(shared: &Rc<Shared>) {
         post_context(shared);
         return;
     }
-    while let Some(pending) = shared.menus.borrow_mut().pending.take() {
+    loop {
+        // Taken in its own statement: a `while let` would hold the borrow
+        // through `open`, which runs the menu loop.
+        let pending = shared.menus.borrow_mut().pending.take();
+        let Some(pending) = pending else { break };
         if shared.quit.get() {
             return;
         }

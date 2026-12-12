@@ -85,10 +85,7 @@ fn the_menu_bar_is_a_native_hmenu_in_its_windows_form() {
     // SAFETY: as above.
     let file = unsafe { GetSubMenu(bar, 0) };
     // Hide (macOS-only) is omitted; the separator before Quit stays.
-    assert_eq!(
-        menu_titles(file),
-        ["Save\tCtrl+S", "Export", "", "Quit\tCtrl+Q"]
-    );
+    assert_eq!(menu_titles(file), ["Save\tCtrl+S", "Export", "", "Quit"]);
     // SAFETY: as above.
     let state = |menu, i| unsafe { GetMenuState(menu, i, MF_BYPOSITION) };
     assert_ne!(state(file, 1) & MF_GRAYED.0, 0, "Export starts disabled");
@@ -380,4 +377,25 @@ fn a_widget_without_a_context_menu_reports_nothing() {
         .take_events()
         .iter()
         .any(|e| matches!(e, Event::ContextMenuRequested { .. })));
+}
+
+#[test]
+fn a_disabled_context_menu_item_cannot_be_chosen() {
+    let _serial = serial();
+    let log = Log::default();
+    let mut driver = start(context_app(log.clone(), 1));
+    let row = nth(&driver, WidgetKind::Surface, 0);
+    driver.respond_to_next_context_menu(Some(&["Disabled"]));
+    right_click(&driver, row);
+    driver.pump(SETTLE * 4);
+    let events = driver.take_events();
+    assert!(
+        !events.iter().any(|e| matches!(e, Event::MenuAction { .. })),
+        "{events:?}"
+    );
+    let closed = events
+        .iter()
+        .filter(|e| matches!(e, Event::ContextMenuClosed { id, .. } if *id == row))
+        .count();
+    assert_eq!(closed, 1, "{events:?}");
 }

@@ -1271,6 +1271,16 @@ fn answer_menu(path: Option<&[String]>, timeout: Duration) -> bool {
         }
         if level + 1 == path.len() {
             post_key(window, VK_RETURN);
+            // Return on a disabled item leaves the menu open: dismiss it,
+            // so the loop always ends.
+            let until = Instant::now() + Duration::from_millis(500);
+            while Instant::now() < until && !popup_menus().is_empty() {
+                std::thread::sleep(Duration::from_millis(30));
+            }
+            if let Some(open) = popup_menus().first() {
+                escape(*open);
+                return false;
+            }
             return true;
         }
         // SAFETY: as above.
