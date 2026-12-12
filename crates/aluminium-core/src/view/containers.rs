@@ -81,7 +81,10 @@ impl Surface {
         self.el.push_static_prop(Prop::BorderWidth(v));
         self
     }
+    /// The same radius on every corner. The last `corner_radius` or
+    /// `corner_radii` call wins.
     pub fn corner_radius(mut self, v: f32) -> Self {
+        self.el.props.retain(|p| !matches!(p, Prop::CornerRadii(_)));
         self.el.push_static_prop(Prop::CornerRadius(v));
         self
     }

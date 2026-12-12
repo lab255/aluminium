@@ -1,0 +1,370 @@
+//! Presentation primitives and pointer input: the [`Shape`] widget, the
+//! surface's shadow, opacity and per-corner radii, pointer events, cursors
+//! and context menus. These are what the themed tier composes controls
+//! from.
+
+use super::menu::Menu;
+use super::{
+    Button, Checkbox, Divider, Element, ElementBuilder, ElementKind, Image, IntoReactive,
+    NumberInput, ProgressBar, RadioGroup, Scroll, SecureInput, Select, Slider, Surface, Switch,
+    Text, TextArea, TextInput,
+};
+use crate::protocol::{
+    CornerRadii, CursorKind, PathCommand, PointerEvent, PointerMask, Prop, Shadow, ShapePath, Size,
+    Stroke,
+};
+use crate::style::{Align, Dim, Edges, Style};
+use crate::theme::{self, Color};
+use std::rc::Rc;
+
+/// A vector shape: a path filled and stroked, scaled to its frame. Its
+/// default size is the path's view box; set `width` and `height` (or flex)
+/// to scale it.
+///
+/// ```
+/// use aluminium_core::view::{PathBuilder, Shape};
+/// use aluminium_core::{Rgba, Stroke};
+/// let check = Shape::new(
+///     PathBuilder::new(16.0, 16.0)
+///         .move_to(3.0, 8.5)
+///         .line_to(6.5, 12.0)
+///         .line_to(13.0, 4.5)
+///         .build(),
+/// )
+/// .stroke(Stroke::new(Rgba::rgb(255, 255, 255), 2.0));
+/// # let _ = check;
+/// ```
+pub struct Shape {
+    el: Element,
+}
+
+impl Shape {
+    pub fn new(path: ShapePath) -> Self {
+        // Its natural size is the path's view box, measured by layout (so a
+        // dynamic path that changes its view box resizes the shape);
+        // `width` and `height` override it.
+        let mut el = Element::new(ElementKind::Shape);
+        el.style.flex_shrink = 0.0;
+        el.push_static_prop(Prop::Path(path));
+        Self { el }
+    }
+
+    /// The path, computed reactively.
+    pub fn dynamic(f: impl Fn() -> ShapePath + 'static) -> Self {
+        let first = crate::reactive::untrack(&f);
+        let mut shape = Self::new(first);
+        shape.el.push_dyn_prop(
+            Prop::Path(ShapePath::new(Size::new(1.0, 1.0), Vec::new())),
+            Rc::new(move || Prop::Path(f())),
+        );
+        shape
+    }
+
+    /// Fill the path; any colour `Text::color` accepts. The last `fill`,
+    /// `dynamic_fill` or `no_fill` call wins.
+    pub fn fill(mut self, color: impl Into<Color>) -> Self {
+        theme::push_color_prop(&mut self.el, color.into(), |c| Prop::Fill(Some(c)));
+        self
+    }
+
+    /// Fill colour computed reactively.
+    pub fn dynamic_fill<C: Into<Color>>(mut self, f: impl Fn() -> C + 'static) -> Self {
+        theme::push_dynamic_color_prop(&mut self.el, f, |c| Prop::Fill(Some(c)));
+        self
+    }
+
+    /// Draw no fill (the default).
+    pub fn no_fill(mut self) -> Self {
+        self.el.push_static_prop(Prop::Fill(None));
+        self
+    }
+
+    /// Outline the path.
+    pub fn stroke(mut self, stroke: Stroke) -> Self {
+        self.el.push_static_prop(Prop::Stroke(Some(stroke)));
+        self
+    }
+
+    /// Outline computed reactively; `None` draws none.
+    pub fn dynamic_stroke(mut self, f: impl Fn() -> Option<Stroke> + 'static) -> Self {
+        self.el
+            .push_dyn_prop(Prop::Stroke(None), Rc::new(move || Prop::Stroke(f())));
+        self
+    }
+
+    /// Width in logical points; the path scales to it.
+    pub fn width(mut self, w: f32) -> Self {
+        self.el.style.width = Dim::Px(w);
+        self
+    }
+
+    /// Height in logical points; the path scales to it.
+    pub fn height(mut self, h: f32) -> Self {
+        self.el.style.height = Dim::Px(h);
+        self
+    }
+
+    /// Margin on all edges; accepts `f32` or `(horizontal, vertical)`.
+    pub fn margin(mut self, e: impl Into<Edges>) -> Self {
+        self.el.style.margin = e.into();
+        self
+    }
+
+    /// Cross-axis self-alignment, overriding the parent's `align_items`.
+    pub fn align_self(mut self, a: Align) -> Self {
+        self.el.style.align_self = Some(a);
+        self
+    }
+
+    /// Replace the whole layout style at once.
+    pub fn style(mut self, style: Style) -> Self {
+        self.el.style = style;
+        self
+    }
+
+    /// Grow to fill available space along the parent's main axis.
+    pub fn grow(mut self) -> Self {
+        self.el.style.flex_grow = 1.0;
+        self
+    }
+
+    /// Remove the shape from layout and hide it, keeping its widget. Takes
+    /// a `bool`, a closure, or a signal.
+    pub fn hidden(mut self, hidden: impl IntoReactive<bool>) -> Self {
+        self.el.interaction.hidden = Some(hidden.into_reactive());
+        self
+    }
+
+    /// The accessible name. A shape without one is decorative and is left
+    /// out of the accessibility tree.
+    pub fn a11y_label(mut self, label: impl IntoReactive<String>) -> Self {
+        self.el.push_reactive(label, Prop::AccessibilityLabel);
+        self
+    }
+
+    /// A stable identifier for UI tests. Never read aloud.
+    pub fn test_id(mut self, id: impl Into<String>) -> Self {
+        self.el.props.push(Prop::AccessibilityIdentifier(id.into()));
+        self
+    }
+}
+
+impl ElementBuilder for Shape {
+    fn el_mut(&mut self) -> &mut Element {
+        &mut self.el
+    }
+}
+
+impl From<Shape> for super::View {
+    fn from(b: Shape) -> super::View {
+        super::View {
+            node: super::ViewNode::Element(Box::new(b.el)),
+        }
+    }
+}
+
+/// Builds a [`ShapePath`] in a view box of the given size.
+pub struct PathBuilder {
+    view_box: Size,
+    commands: Vec<PathCommand>,
+}
+
+impl PathBuilder {
+    /// A path in a `width` × `height` view box (top-left origin, y-down).
+    pub fn new(width: f32, height: f32) -> Self {
+        Self {
+            view_box: Size::new(width, height),
+            commands: Vec::new(),
+        }
+    }
+
+    pub fn move_to(mut self, x: f32, y: f32) -> Self {
+        self.commands.push(PathCommand::MoveTo { x, y });
+        self
+    }
+
+    pub fn line_to(mut self, x: f32, y: f32) -> Self {
+        self.commands.push(PathCommand::LineTo { x, y });
+        self
+    }
+
+    pub fn quad_to(mut self, cx: f32, cy: f32, x: f32, y: f32) -> Self {
+        self.commands.push(PathCommand::QuadTo { cx, cy, x, y });
+        self
+    }
+
+    pub fn cubic_to(mut self, c1x: f32, c1y: f32, c2x: f32, c2y: f32, x: f32, y: f32) -> Self {
+        self.commands.push(PathCommand::CubicTo {
+            c1x,
+            c1y,
+            c2x,
+            c2y,
+            x,
+            y,
+        });
+        self
+    }
+
+    pub fn close(mut self) -> Self {
+        self.commands.push(PathCommand::Close);
+        self
+    }
+
+    /// An ellipse filling the view box, as four cubic Béziers.
+    pub fn ellipse(width: f32, height: f32) -> ShapePath {
+        // The standard circle approximation: control points at 0.5523 of
+        // the radius from each axis point.
+        const K: f32 = 0.552_284_8;
+        let (rx, ry) = (width / 2.0, height / 2.0);
+        let (cx, cy) = (rx, ry);
+        Self::new(width, height)
+            .move_to(cx + rx, cy)
+            .cubic_to(cx + rx, cy + K * ry, cx + K * rx, cy + ry, cx, cy + ry)
+            .cubic_to(cx - K * rx, cy + ry, cx - rx, cy + K * ry, cx - rx, cy)
+            .cubic_to(cx - rx, cy - K * ry, cx - K * rx, cy - ry, cx, cy - ry)
+            .cubic_to(cx + K * rx, cy - ry, cx + rx, cy - K * ry, cx + rx, cy)
+            .close()
+            .build()
+    }
+
+    pub fn build(self) -> ShapePath {
+        ShapePath::new(self.view_box, self.commands)
+    }
+}
+
+impl Surface {
+    /// A drop shadow behind the surface, following its corner radii.
+    /// Animatable.
+    pub fn shadow(mut self, shadow: Shadow) -> Self {
+        self.el_mut().push_static_prop(Prop::Shadow(Some(shadow)));
+        self
+    }
+
+    /// A shadow computed reactively; `None` removes it.
+    pub fn dynamic_shadow(mut self, f: impl Fn() -> Option<Shadow> + 'static) -> Self {
+        self.el_mut()
+            .push_dyn_prop(Prop::Shadow(None), Rc::new(move || Prop::Shadow(f())));
+        self
+    }
+
+    /// A different radius per corner. The last `corner_radius` or
+    /// `corner_radii` call wins. Animatable.
+    pub fn corner_radii(mut self, radii: CornerRadii) -> Self {
+        let el = self.el_mut();
+        el.props.retain(|p| !matches!(p, Prop::CornerRadius(_)));
+        el.push_static_prop(Prop::CornerRadii(radii));
+        self
+    }
+
+    /// Report pointer events with the default mask: press (down, up,
+    /// cancel) and drag (moves while this surface holds the capture).
+    pub fn on_pointer(self, f: impl Fn(PointerEvent) + 'static) -> Self {
+        self.on_pointer_events(PointerMask::PRESS | PointerMask::DRAG, f)
+    }
+
+    /// Report the pointer events in `mask` (add [`PointerMask::HOVER`] for
+    /// moves with no button pressed).
+    pub fn on_pointer_events(
+        mut self,
+        mask: PointerMask,
+        f: impl Fn(PointerEvent) + 'static,
+    ) -> Self {
+        let el = self.el_mut();
+        el.handlers.on_pointer = Some(Rc::new(f));
+        el.push_static_prop(Prop::PointerEvents(mask));
+        self
+    }
+}
+
+impl Shape {
+    /// Report pointer events with the default mask (press and drag).
+    pub fn on_pointer(self, f: impl Fn(PointerEvent) + 'static) -> Self {
+        self.on_pointer_events(PointerMask::PRESS | PointerMask::DRAG, f)
+    }
+
+    /// Report the pointer events in `mask`.
+    pub fn on_pointer_events(
+        mut self,
+        mask: PointerMask,
+        f: impl Fn(PointerEvent) + 'static,
+    ) -> Self {
+        self.el.handlers.on_pointer = Some(Rc::new(f));
+        self.el.push_static_prop(Prop::PointerEvents(mask));
+        self
+    }
+}
+
+/// `.opacity(..)` for surfaces and shapes.
+macro_rules! opacity_methods {
+    ($($ty:ident),* $(,)?) => {$(
+        impl $ty {
+            /// Opacity from 0.0 to 1.0 (clamped), applied to the widget and
+            /// its content as one group. Takes an `f32`, a closure or a
+            /// signal. Animatable.
+            pub fn opacity(mut self, opacity: impl IntoReactive<f32>) -> Self {
+                self.el_mut().push_reactive(opacity, |o| Prop::Opacity(clamp_opacity(o)));
+                self
+            }
+        }
+    )*};
+}
+
+opacity_methods!(Surface, Shape);
+
+/// A valid opacity: finite and within `0..=1` (NaN becomes 1).
+fn clamp_opacity(opacity: f32) -> f32 {
+    if opacity.is_nan() {
+        1.0
+    } else {
+        opacity.clamp(0.0, 1.0)
+    }
+}
+
+/// `.cursor(..)` and `.context_menu(..)` for every native widget builder.
+macro_rules! pointer_methods {
+    ($($ty:ident),* $(,)?) => {$(
+        impl $ty {
+            /// The pointer's appearance while it is over this widget.
+            pub fn cursor(mut self, cursor: CursorKind) -> Self {
+                self.el_mut().push_static_prop(Prop::Cursor(cursor));
+                self
+            }
+
+            /// A context menu, built when the user asks for it (secondary
+            /// click, Control-click on macOS, the Menu key). An empty menu
+            /// shows nothing. Text inputs and text areas keep the
+            /// platform's editing menu instead.
+            pub fn context_menu(mut self, menu: impl Fn() -> Menu + 'static) -> Self {
+                let el = self.el_mut();
+                // The menu's scope will live inside the scope building this
+                // widget, so it goes when the widget does.
+                el.handlers.context_menu = Some(super::presentation::ContextMenuSource {
+                    build: Rc::new(menu),
+                    owner: crate::reactive::current_scope(),
+                });
+                el.push_static_prop(Prop::ContextMenu(true));
+                self
+            }
+        }
+    )*};
+}
+
+pointer_methods!(
+    Text,
+    Button,
+    TextInput,
+    SecureInput,
+    Checkbox,
+    Slider,
+    TextArea,
+    Image,
+    ProgressBar,
+    Select,
+    Switch,
+    RadioGroup,
+    NumberInput,
+    Divider,
+    Surface,
+    Scroll,
+    Shape,
+);

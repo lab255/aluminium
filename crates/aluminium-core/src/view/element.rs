@@ -1,7 +1,7 @@
 //! The untyped element model the builders fill in and the runtime mounts.
 
 use super::{FocusHandle, IntoReactive, Reactive, View};
-use crate::protocol::{Key, Modifiers, Prop};
+use crate::protocol::{Key, Modifiers, PointerEvent, Prop};
 use crate::style::Style;
 use std::mem::{discriminant, Discriminant};
 use std::rc::Rc;
@@ -29,6 +29,7 @@ pub(crate) enum ElementKind {
     Divider,
     Surface,
     SecureInput,
+    Shape,
 }
 
 // `Rc`, not `Box`: the runtime's reconciler clones each closure into its
@@ -73,6 +74,9 @@ pub(crate) struct Handlers {
     pub on_hover: Option<Rc<dyn Fn(bool)>>,
     pub on_focus: Option<Rc<dyn Fn(bool)>>,
     pub on_key_down: Option<Rc<dyn Fn(Key, Modifiers)>>,
+    pub on_pointer: Option<Rc<dyn Fn(PointerEvent)>>,
+    /// Builds the widget's context menu when the user asks for one.
+    pub context_menu: Option<super::presentation::ContextMenuSource>,
     // Two-way `bind()` write-backs live in their own slots so that a user
     // handler installed in EITHER order relative to bind() never replaces
     // the binding. The runtime invokes the write-back first, then the user

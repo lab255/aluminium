@@ -96,6 +96,11 @@ pub enum WidgetKind {
     Surface,
     /// Single-line password entry.
     SecureInput,
+    /// A vector path with a fill and a stroke ([`Prop::Path`],
+    /// [`Prop::Fill`], [`Prop::Stroke`]), drawn scaled to its frame: the
+    /// themed tier's checkmarks, chevrons, radio dots and thumbs. A leaf.
+    /// AppKit: `CAShapeLayer`. GTK: snapshot drawing. Win32: Direct2D.
+    Shape,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -181,6 +186,16 @@ pub struct FileDialogOptions {
     pub allowed_extensions: Vec<String>,
     /// Initial filename for save panels. Ignored by open panels.
     pub default_filename: Option<String>,
+    /// Open panels: the user may choose several items. Ignored by save
+    /// panels. A backend without [`Capabilities::file_dialog_multiple`]
+    /// lets the user choose one.
+    pub multiple: bool,
+    /// Open panels: the user chooses directories instead of files
+    /// ([`Capabilities::file_dialog_directories`]). `allowed_extensions` is
+    /// then ignored. Ignored by save panels.
+    pub directories: bool,
+    /// App-modal (the default) or a sheet on the requesting window.
+    pub presentation: DialogPresentation,
 }
 
 impl FileDialogOptions {
@@ -201,6 +216,23 @@ impl FileDialogOptions {
 
     pub fn default_filename(mut self, filename: impl Into<String>) -> Self {
         self.default_filename = Some(filename.into());
+        self
+    }
+
+    /// Let the user choose several items in an open panel.
+    pub fn multiple(mut self, multiple: bool) -> Self {
+        self.multiple = multiple;
+        self
+    }
+
+    /// Choose directories instead of files in an open panel.
+    pub fn directories(mut self, directories: bool) -> Self {
+        self.directories = directories;
+        self
+    }
+
+    pub fn presentation(mut self, presentation: DialogPresentation) -> Self {
+        self.presentation = presentation;
         self
     }
 }
@@ -493,6 +525,7 @@ impl WidgetKind {
             WidgetKind::Divider => AccessibilityRole::Separator,
             WidgetKind::Surface => AccessibilityRole::Group,
             WidgetKind::SecureInput => AccessibilityRole::SecureTextField,
+            WidgetKind::Shape => AccessibilityRole::Image,
         }
     }
 }
@@ -759,6 +792,39 @@ pub struct Capabilities {
     pub ime_composition: bool,
     /// Reports each window's backing scale with `Event::WindowScaleChanged`.
     pub window_scale: bool,
+    /// Installs `Mutation::SetMenuBar` menus, applies `SetMenuItemState`
+    /// and reports `Event::MenuAction` for them.
+    pub menu_bar: bool,
+    /// Reports `Event::ContextMenuRequested` for widgets with
+    /// `Prop::ContextMenu` and presents `Mutation::ShowContextMenu`.
+    pub context_menus: bool,
+    /// Presents `Mutation::ShowAlert` natively (otherwise every alert
+    /// completes at once with no button).
+    pub alerts: bool,
+    /// Presents `DialogPresentation::Sheet` alerts and file panels as sheets
+    /// on their window.
+    pub sheets: bool,
+    /// Honours `FileDialogOptions::multiple`.
+    pub file_dialog_multiple: bool,
+    /// Honours `FileDialogOptions::directories`.
+    pub file_dialog_directories: bool,
+    /// Reports `Event::Pointer` for widgets with `Prop::PointerEvents`, with
+    /// capture between `Down` and `Up`.
+    pub pointer_events: bool,
+    /// Shows `Prop::Cursor`.
+    pub cursors: bool,
+    /// Draws `Prop::Shadow` on surfaces.
+    pub surface_shadow: bool,
+    /// Applies `Prop::Opacity` to surfaces and shapes.
+    pub surface_opacity: bool,
+    /// Draws and clips surfaces to `Prop::CornerRadii`.
+    pub surface_corner_radii: bool,
+    /// Draws `WidgetKind::Shape`.
+    pub shapes: bool,
+    /// Animates the changes after a `Mutation::Transaction`.
+    pub transactions: bool,
+    /// Reports `Event::EnvironmentChanged`.
+    pub environment: bool,
 }
 
 /// A settable property of a native widget.
@@ -782,9 +848,12 @@ pub struct Capabilities {
 /// * `Surface`: `Background`, `BorderColor`, `BorderWidth`, `CornerRadius`,
 ///   `Material`, `Clickable`, `Hoverable`, `Focusable`, `AccessibilityRole`
 /// * `SecureInput`: as `TextInput`, plus `FontFamily`
+/// * `Surface` also: `Shadow`, `Opacity`, `CornerRadii`, `PointerEvents`
+/// * `Shape`: `Path`, `Fill`, `Stroke`, `Opacity`, `PointerEvents`
 ///
 /// Every kind also takes `Hidden`, `Tooltip`, `AccessibilityLabel`,
-/// `AccessibilityHelp`, `AccessibilityHidden` and `AccessibilityIdentifier`.
+/// `AccessibilityHelp`, `AccessibilityHidden`, `AccessibilityIdentifier`,
+/// `ContextMenu` and `Cursor`.
 /// `Image` takes `AccessibilityRole`; `Label` takes `LineLimit`,
 /// `Truncation` and `Selectable`; `Button` takes `ButtonRole`, `ButtonStyle`
 /// and `KeyEquivalent`; the controls (`Button`, `TextInput`, `SecureInput`,
@@ -898,6 +967,30 @@ pub enum Prop {
     Truncation(Truncation),
     /// The user can select and copy a label's text.
     Selectable(bool),
+    /// The widget has a context menu: when the user asks for one on it
+    /// (secondary click, Control-click on macOS, the Menu key or Shift-F10),
+    /// report `Event::ContextMenuRequested`. Text inputs, secure inputs and
+    /// text areas ignore it and keep the platform's editing menu.
+    ContextMenu(bool),
+    /// Which pointer events the widget reports (`Surface` and `Shape`).
+    PointerEvents(PointerMask),
+    /// The pointer's appearance while it is over the widget.
+    Cursor(CursorKind),
+    /// A `Surface`'s drop shadow; `None` removes it. Animatable.
+    Shadow(Option<Shadow>),
+    /// The opacity of a `Surface` (with its content, as one group) or a
+    /// `Shape`, from 0.0 (invisible, still hit-testable) to 1.0. Animatable.
+    Opacity(f32),
+    /// A `Surface`'s per-corner radii. Replaces any earlier `CornerRadius`
+    /// (which sets all four corners), and `CornerRadius` replaces it: the
+    /// later prop wins. Animatable.
+    CornerRadii(CornerRadii),
+    /// A `Shape`'s path.
+    Path(ShapePath),
+    /// A `Shape`'s fill; `None` draws no fill. Animatable.
+    Fill(Option<ColorValue>),
+    /// A `Shape`'s outline; `None` draws no outline. Animatable.
+    Stroke(Option<Stroke>),
 }
 
 /// Where a native widget is attached and what its frames are relative to.
@@ -1050,6 +1143,64 @@ pub enum Mutation {
     Focus {
         id: WidgetId,
     },
+    /// Replace the app's menu bar with `menus`, one per top-level menu, or
+    /// restore the platform's standard bar with `None`. Every item id in it
+    /// is new. Destructure with `..`: fields may be added.
+    SetMenuBar {
+        menus: Option<Vec<NativeMenu>>,
+    },
+    /// Update the state of an item of the current menu bar or of the
+    /// context menu being shown. Ignore an id that is in neither (a menu
+    /// replaced since).
+    SetMenuItemState {
+        item: MenuItemId,
+        enabled: bool,
+        checked: Option<bool>,
+    },
+    /// After the batch is applied, pop up `menu` as a context menu for
+    /// widget `id`, at `(x, y)` relative to its frame origin, replacing any
+    /// shown. `opening` identifies this opening in `ContextMenuClosed` and
+    /// `CloseContextMenu`. A widget hidden by then gets no menu and the
+    /// opening is reported closed. Each opening ends with exactly one
+    /// `MenuAction` (an item with `action: true` was chosen) or one
+    /// `ContextMenuClosed` (anything else), unless the core closes it or
+    /// its widget is destroyed.
+    ShowContextMenu {
+        id: WidgetId,
+        menu: NativeMenu,
+        x: f32,
+        y: f32,
+        opening: u64,
+    },
+    /// Take down the context menu `opening` of widget `id` if it is still
+    /// shown, reporting nothing: the core has dropped its handlers (the
+    /// view that owned them was rebuilt).
+    CloseContextMenu {
+        id: WidgetId,
+        opening: u64,
+    },
+    /// After the batch is applied, present an alert for `window`, then
+    /// report exactly one `AlertCompleted { id }`, unless the window closes
+    /// first. `buttons` is never empty. Destructure with `..`: fields may
+    /// be added.
+    ShowAlert {
+        id: u64,
+        window: WindowId,
+        style: AlertStyle,
+        title: String,
+        message: String,
+        buttons: Vec<AlertButton>,
+        presentation: DialogPresentation,
+    },
+    /// Animate: the frame and animatable prop changes after this mutation
+    /// in the same batch, up to the next `Transaction`, move to their new
+    /// values over `duration_ms` along `curve`. A `duration_ms` of 0 ends
+    /// animation for the changes after it. See "Transactions" in
+    /// `docs/BACKEND_CONTRACT.md`.
+    Transaction {
+        duration_ms: u32,
+        curve: AnimationCurve,
+    },
 }
 
 /// A notification from the backend to the core.
@@ -1146,6 +1297,54 @@ pub enum Event {
         window: WindowId,
         scale: f32,
     },
+    /// The user chose an enabled menu item that reports actions
+    /// ([`NativeMenuItem::action`]). `window` is the key window for a menu
+    /// bar item (`None` when no window of the app is key) and the widget's
+    /// window for a context menu item.
+    MenuAction {
+        item: MenuItemId,
+        window: Option<WindowId>,
+    },
+    /// The user asked for a context menu on a widget with
+    /// `Prop::ContextMenu(true)`, at `(x, y)` relative to its frame origin
+    /// (the frame's centre when asked from the keyboard). The core answers
+    /// with `ShowContextMenu` for it, or with nothing.
+    ContextMenuRequested {
+        id: WidgetId,
+        x: f32,
+        y: f32,
+    },
+    /// The context menu `opening` of widget `id` ended without a
+    /// `MenuAction`: the user dismissed it, chose a role item the platform
+    /// performs itself (Copy, ...), or the widget was hidden. Not sent for a
+    /// destroyed widget or after `CloseContextMenu`. The core drops the
+    /// opening's handlers; a report for an older opening is ignored.
+    ContextMenuClosed {
+        id: WidgetId,
+        opening: u64,
+    },
+    /// The alert `id` closed: `button` is the index of the chosen button,
+    /// or `None` when it closed without one.
+    AlertCompleted {
+        id: u64,
+        button: Option<usize>,
+    },
+    /// A file dialog's result, with every chosen path. Supersedes
+    /// `FileDialogCompleted`, which means the same with at most one path.
+    FileDialogFinished(FileDialogResult),
+    /// A pointer event for a widget with `Prop::PointerEvents`.
+    Pointer(PointerEvent),
+    /// The platform's accessibility or display settings changed. Sent after
+    /// `init`'s batch is applied when they differ from
+    /// `Environment::default()`, and on every change after that, always
+    /// with every field.
+    EnvironmentChanged(Environment),
+    /// The waker the backend installed with
+    /// [`UiCore::set_waker`](crate::UiCore::set_waker) fired, and the
+    /// backend is back on the UI thread: run the work posted through
+    /// [`UiHandle`](crate::UiHandle)s. Same as
+    /// [`UiCore::wake`](crate::UiCore::wake); a backend may call either.
+    Wake,
 }
 
 /// Font parameters that affect text measurement.
@@ -1243,6 +1442,817 @@ impl TextMeasurer for HeuristicMeasurer {
                 let lines = text.lines().count().max(1) as f32;
                 Size::new(natural.ceil(), (lines * line_h).ceil())
             }
+        }
+    }
+}
+
+// ---- Menus -----------------------------------------------------------------
+
+/// Identifies one item of a menu the core sent with [`Mutation::SetMenuBar`]
+/// or [`Mutation::ShowContextMenu`]. Allocated by the core, unique across
+/// the menu bar and every context menu, and never reused: a menu that is
+/// replaced gets new ids, so an action reported for an old id is stale and
+/// the core ignores it.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Debug)]
+#[cfg_attr(feature = "wire", derive(serde::Serialize, serde::Deserialize))]
+pub struct MenuItemId(pub u64);
+
+/// A standard menu item whose behaviour the platform defines. The core
+/// fills in a role item's title and shortcut ([`MenuRole::title`],
+/// [`MenuRole::shortcut`]); a backend may replace both with the platform's
+/// own, localized ones.
+///
+/// What activating a role item does depends on its role and on
+/// [`NativeMenuItem::action`]; see "Menus" in `docs/BACKEND_CONTRACT.md`.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+#[non_exhaustive]
+#[cfg_attr(feature = "wire", derive(serde::Serialize, serde::Deserialize))]
+pub enum MenuRole {
+    /// Show the app's About panel. Without an app action, the platform's
+    /// standard panel (AppKit `orderFrontStandardAboutPanel:`).
+    About,
+    /// Open the app's settings. Without an app action the item is
+    /// disabled.
+    Settings,
+    /// Quit the app. Without an app action, the backend asks the core to
+    /// close every window, as the platform's own quit command does.
+    Quit,
+    /// macOS only: hide the app.
+    Hide,
+    /// macOS only: hide the other apps.
+    HideOthers,
+    /// macOS only: show every app.
+    ShowAll,
+    /// macOS only: the Services submenu.
+    Services,
+    Undo,
+    Redo,
+    Cut,
+    Copy,
+    Paste,
+    /// Delete the selection.
+    Delete,
+    SelectAll,
+    /// Ask to close the key window (a `WindowCloseRequested`).
+    CloseWindow,
+    /// Minimize the key window.
+    Minimize,
+    /// Zoom (maximize or restore) the key window.
+    Zoom,
+    /// macOS only: bring every window of the app to the front.
+    BringAllToFront,
+}
+
+impl MenuRole {
+    /// The default English title. `…` follows a title whose action asks for
+    /// more input.
+    pub const fn title(self) -> &'static str {
+        match self {
+            MenuRole::About => "About",
+            MenuRole::Settings => "Settings…",
+            MenuRole::Quit => "Quit",
+            MenuRole::Hide => "Hide",
+            MenuRole::HideOthers => "Hide Others",
+            MenuRole::ShowAll => "Show All",
+            MenuRole::Services => "Services",
+            MenuRole::Undo => "Undo",
+            MenuRole::Redo => "Redo",
+            MenuRole::Cut => "Cut",
+            MenuRole::Copy => "Copy",
+            MenuRole::Paste => "Paste",
+            MenuRole::Delete => "Delete",
+            MenuRole::SelectAll => "Select All",
+            MenuRole::CloseWindow => "Close Window",
+            MenuRole::Minimize => "Minimize",
+            MenuRole::Zoom => "Zoom",
+            MenuRole::BringAllToFront => "Bring All to Front",
+        }
+    }
+
+    /// The standard shortcut, with the platform's primary modifier.
+    pub const fn shortcut(self) -> Option<Shortcut> {
+        let primary_shift = Modifiers(Modifiers::PRIMARY.0 | Modifiers::SHIFT.0);
+        let apple = cfg!(any(target_os = "macos", target_os = "ios"));
+        Some(match self {
+            MenuRole::Settings if apple => Shortcut::primary(','),
+            MenuRole::Quit if apple => Shortcut::primary('q'),
+            MenuRole::Hide if apple => Shortcut::primary('h'),
+            MenuRole::HideOthers if apple => Shortcut::new(
+                Key::Character('h'),
+                Modifiers(Modifiers::META.0 | Modifiers::ALT.0),
+            ),
+            MenuRole::Undo => Shortcut::primary('z'),
+            MenuRole::Redo if apple => Shortcut::new(Key::Character('z'), primary_shift),
+            MenuRole::Redo => Shortcut::primary('y'),
+            MenuRole::Cut => Shortcut::primary('x'),
+            MenuRole::Copy => Shortcut::primary('c'),
+            MenuRole::Paste => Shortcut::primary('v'),
+            MenuRole::SelectAll => Shortcut::primary('a'),
+            MenuRole::CloseWindow => Shortcut::primary('w'),
+            MenuRole::Minimize if apple => Shortcut::primary('m'),
+            _ => return None,
+        })
+    }
+
+    /// Whether the role exists only on macOS. Other backends leave such
+    /// items out.
+    pub const fn is_macos_only(self) -> bool {
+        matches!(
+            self,
+            MenuRole::Hide
+                | MenuRole::HideOthers
+                | MenuRole::ShowAll
+                | MenuRole::Services
+                | MenuRole::BringAllToFront
+        )
+    }
+
+    /// Whether the platform always performs this role itself: editing roles
+    /// act on the focused control, window roles on the key window, and the
+    /// macOS app roles on the app. Such items never report
+    /// [`Event::MenuAction`]. About, Settings and Quit report it when the
+    /// app handles them ([`NativeMenuItem::action`]).
+    pub const fn is_always_native(self) -> bool {
+        !matches!(self, MenuRole::About | MenuRole::Settings | MenuRole::Quit)
+    }
+}
+
+/// A submenu the platform gives special treatment.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+#[non_exhaustive]
+#[cfg_attr(feature = "wire", derive(serde::Serialize, serde::Deserialize))]
+pub enum SubmenuRole {
+    /// The Window menu: AppKit lists the open windows in it
+    /// (`setWindowsMenu:`).
+    Window,
+    /// The Help menu: AppKit adds its search field (`setHelpMenu:`).
+    Help,
+}
+
+/// One item of a [`NativeMenu`].
+#[derive(Clone, PartialEq, Debug)]
+#[non_exhaustive]
+#[cfg_attr(feature = "wire", derive(serde::Serialize, serde::Deserialize))]
+pub struct NativeMenuItem {
+    pub id: MenuItemId,
+    pub title: String,
+    pub shortcut: Option<Shortcut>,
+    /// A disabled item is shown dimmed; choosing it, or pressing its
+    /// shortcut, does nothing.
+    pub enabled: bool,
+    /// `Some` for a checkable item: shown with a checkmark when `true`.
+    pub checked: Option<bool>,
+    pub role: Option<MenuRole>,
+    /// The app handles activation: the backend reports
+    /// [`Event::MenuAction`]. Always `true` for an item without a role. For
+    /// a role item, `false` means the platform's standard behaviour (see
+    /// [`MenuRole`]).
+    pub action: bool,
+}
+
+impl NativeMenuItem {
+    /// An enabled, uncheckable item without a role or shortcut that reports
+    /// [`Event::MenuAction`].
+    pub fn new(id: MenuItemId, title: impl Into<String>) -> Self {
+        Self {
+            id,
+            title: title.into(),
+            shortcut: None,
+            enabled: true,
+            checked: None,
+            role: None,
+            action: true,
+        }
+    }
+}
+
+/// An entry of a [`NativeMenu`].
+#[derive(Clone, PartialEq, Debug)]
+#[non_exhaustive]
+#[cfg_attr(feature = "wire", derive(serde::Serialize, serde::Deserialize))]
+pub enum NativeMenuEntry {
+    Item(NativeMenuItem),
+    Submenu(NativeMenu),
+    Separator,
+}
+
+/// A menu as the core sends it: plain data, every item with its current
+/// state. A menu bar is a list of these, one per top-level menu.
+#[derive(Clone, PartialEq, Debug, Default)]
+#[non_exhaustive]
+#[cfg_attr(feature = "wire", derive(serde::Serialize, serde::Deserialize))]
+pub struct NativeMenu {
+    /// The menu's title in the menu bar or its parent menu. Ignored for a
+    /// context menu.
+    pub title: String,
+    pub entries: Vec<NativeMenuEntry>,
+    pub role: Option<SubmenuRole>,
+}
+
+impl NativeMenu {
+    pub fn new(title: impl Into<String>) -> Self {
+        Self {
+            title: title.into(),
+            ..Self::default()
+        }
+    }
+
+    /// Every item in this menu and its submenus, depth first.
+    pub fn items(&self) -> Vec<&NativeMenuItem> {
+        let mut out = Vec::new();
+        fn walk<'a>(menu: &'a NativeMenu, out: &mut Vec<&'a NativeMenuItem>) {
+            for entry in &menu.entries {
+                match entry {
+                    NativeMenuEntry::Item(item) => out.push(item),
+                    NativeMenuEntry::Submenu(sub) => walk(sub, out),
+                    NativeMenuEntry::Separator => {}
+                }
+            }
+        }
+        walk(self, &mut out);
+        out
+    }
+}
+
+// ---- Alerts and dialogs ----------------------------------------------------
+
+/// How severe an alert is. Backends pick the platform's icon and sound for
+/// it (`NSAlertStyle`, the task-dialog icon, the GTK message type).
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug, Default)]
+#[non_exhaustive]
+#[cfg_attr(feature = "wire", derive(serde::Serialize, serde::Deserialize))]
+pub enum AlertStyle {
+    #[default]
+    Informational,
+    Warning,
+    /// The action cannot be undone or data may be lost.
+    Critical,
+}
+
+/// One button of an alert. Build it with [`AlertButton::new`].
+#[derive(Clone, PartialEq, Eq, Debug)]
+#[non_exhaustive]
+#[cfg_attr(feature = "wire", derive(serde::Serialize, serde::Deserialize))]
+pub struct AlertButton {
+    pub title: String,
+    /// `Default` answers Return, `Cancel` answers Escape (and closing the
+    /// alert by other means where the platform allows it), `Destructive`
+    /// gets the platform's destructive style.
+    pub role: ButtonRole,
+}
+
+impl AlertButton {
+    pub fn new(title: impl Into<String>) -> Self {
+        Self {
+            title: title.into(),
+            role: ButtonRole::Normal,
+        }
+    }
+
+    pub fn role(mut self, role: ButtonRole) -> Self {
+        self.role = role;
+        self
+    }
+}
+
+/// Where a dialog appears.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug, Default)]
+#[non_exhaustive]
+#[cfg_attr(feature = "wire", derive(serde::Serialize, serde::Deserialize))]
+pub enum DialogPresentation {
+    /// App-modal, centred on its window.
+    #[default]
+    Modal,
+    /// Attached to its window and modal to that window only (an AppKit
+    /// sheet). A backend without sheets presents it as `Modal` and leaves
+    /// [`Capabilities::sheets`] false.
+    Sheet,
+}
+
+/// Everything an alert shows, for [`crate::show_alert`]. The core turns it
+/// into a [`Mutation::ShowAlert`].
+#[derive(Clone, PartialEq, Eq, Debug, Default)]
+#[non_exhaustive]
+#[cfg_attr(feature = "wire", derive(serde::Serialize, serde::Deserialize))]
+pub struct AlertOptions {
+    pub style: AlertStyle,
+    pub title: String,
+    /// Informative text below the title; empty for none.
+    pub message: String,
+    /// In display order. Empty means a single "OK" button with the
+    /// `Default` role.
+    pub buttons: Vec<AlertButton>,
+    pub presentation: DialogPresentation,
+}
+
+impl AlertOptions {
+    pub fn new(title: impl Into<String>) -> Self {
+        Self {
+            title: title.into(),
+            ..Self::default()
+        }
+    }
+
+    pub fn message(mut self, message: impl Into<String>) -> Self {
+        self.message = message.into();
+        self
+    }
+
+    pub fn style(mut self, style: AlertStyle) -> Self {
+        self.style = style;
+        self
+    }
+
+    /// Append a button.
+    pub fn button(mut self, button: AlertButton) -> Self {
+        self.buttons.push(button);
+        self
+    }
+
+    pub fn presentation(mut self, presentation: DialogPresentation) -> Self {
+        self.presentation = presentation;
+        self
+    }
+}
+
+/// The result of a file dialog, reported by [`Event::FileDialogFinished`].
+/// Build it with [`FileDialogResult::new`] or
+/// [`FileDialogResult::cancelled`].
+#[derive(Clone, PartialEq, Eq, Debug)]
+#[non_exhaustive]
+#[cfg_attr(feature = "wire", derive(serde::Serialize, serde::Deserialize))]
+pub struct FileDialogResult {
+    pub id: u64,
+    /// The chosen paths, empty when the user cancelled. At most one for a
+    /// save panel or an open panel without `multiple`.
+    pub paths: Vec<PathBuf>,
+}
+
+impl FileDialogResult {
+    pub fn new(id: u64, paths: Vec<PathBuf>) -> Self {
+        Self { id, paths }
+    }
+
+    pub fn cancelled(id: u64) -> Self {
+        Self::new(id, Vec::new())
+    }
+}
+
+// ---- Pointer ---------------------------------------------------------------
+
+/// Which pointer events a widget receives, carried by
+/// [`Prop::PointerEvents`]. Combine flags with `|`.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug, Default)]
+#[cfg_attr(feature = "wire", derive(serde::Serialize, serde::Deserialize))]
+pub struct PointerMask(u8);
+
+impl PointerMask {
+    /// No pointer events (the default).
+    pub const NONE: PointerMask = PointerMask(0);
+    /// `Down`, `Up` and `Cancel`. A `Down` captures the pointer (see
+    /// "Pointer" in `docs/BACKEND_CONTRACT.md`).
+    pub const PRESS: PointerMask = PointerMask(1);
+    /// `Move` while the widget holds the capture (a drag).
+    pub const DRAG: PointerMask = PointerMask(1 << 1);
+    /// `Move` while no button is pressed and the pointer is over the widget.
+    pub const HOVER: PointerMask = PointerMask(1 << 2);
+    /// Every pointer event.
+    pub const ALL: PointerMask = PointerMask(0b111);
+
+    pub const fn contains(self, other: PointerMask) -> bool {
+        self.0 & other.0 == other.0
+    }
+
+    pub const fn is_empty(self) -> bool {
+        self.0 == 0
+    }
+
+    /// The raw bits (press 1, drag 2, hover 4).
+    pub const fn bits(self) -> u8 {
+        self.0
+    }
+
+    /// A mask from raw bits; unknown bits are dropped.
+    pub const fn from_bits(bits: u8) -> PointerMask {
+        PointerMask(bits & 0b111)
+    }
+}
+
+impl std::ops::BitOr for PointerMask {
+    type Output = PointerMask;
+    fn bitor(self, rhs: PointerMask) -> PointerMask {
+        PointerMask(self.0 | rhs.0)
+    }
+}
+
+/// The stage of a pointer interaction.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+#[non_exhaustive]
+#[cfg_attr(feature = "wire", derive(serde::Serialize, serde::Deserialize))]
+pub enum PointerPhase {
+    /// A button was pressed over the widget, which now holds the capture.
+    Down,
+    /// The pointer moved: dragging (with the capture) or hovering.
+    Move,
+    /// The capturing button was released, wherever the pointer is. Ends the
+    /// capture.
+    Up,
+    /// The capture ended without an `Up`: the window lost key status, the
+    /// widget was hidden or disabled, the system took over the gesture.
+    Cancel,
+}
+
+/// A pointer button.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+#[non_exhaustive]
+#[cfg_attr(feature = "wire", derive(serde::Serialize, serde::Deserialize))]
+pub enum PointerButton {
+    /// The main button (left, or the only one).
+    Primary,
+    /// The context-menu button (right, or Control-click on macOS is still
+    /// `Primary` with [`Modifiers::CONTROL`]).
+    Secondary,
+    /// The middle button or wheel press.
+    Middle,
+}
+
+/// A pointer event, reported by [`Event::Pointer`]. Build it with
+/// [`PointerEvent::new`]; new fields (pressure, pointer kind) may be added
+/// without breaking backends.
+#[derive(Clone, Copy, PartialEq, Debug)]
+#[non_exhaustive]
+#[cfg_attr(feature = "wire", derive(serde::Serialize, serde::Deserialize))]
+pub struct PointerEvent {
+    pub id: WidgetId,
+    pub phase: PointerPhase,
+    /// Position relative to the widget's frame origin, in logical points.
+    /// During a capture it can be outside the frame, negative included.
+    pub x: f32,
+    pub y: f32,
+    /// The button that went down or up; for `Move`, the capturing button,
+    /// or `None` while hovering; for `Cancel`, the capturing button.
+    pub button: Option<PointerButton>,
+    pub modifiers: Modifiers,
+    /// 1 for a single press, 2 for a double press, and so on, by the
+    /// platform's double-click time and distance. The same count is
+    /// repeated on the `Up` that ends the press; 0 for `Move` and `Cancel`.
+    pub click_count: u32,
+}
+
+impl PointerEvent {
+    pub fn new(id: WidgetId, phase: PointerPhase, x: f32, y: f32) -> Self {
+        Self {
+            id,
+            phase,
+            x,
+            y,
+            button: None,
+            modifiers: Modifiers::NONE,
+            click_count: 0,
+        }
+    }
+
+    pub fn button(mut self, button: Option<PointerButton>) -> Self {
+        self.button = button;
+        self
+    }
+
+    pub fn modifiers(mut self, modifiers: Modifiers) -> Self {
+        self.modifiers = modifiers;
+        self
+    }
+
+    pub fn click_count(mut self, count: u32) -> Self {
+        self.click_count = count;
+        self
+    }
+}
+
+/// The pointer's appearance over a widget, carried by [`Prop::Cursor`].
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug, Default)]
+#[non_exhaustive]
+#[cfg_attr(feature = "wire", derive(serde::Serialize, serde::Deserialize))]
+pub enum CursorKind {
+    /// The platform's default arrow.
+    #[default]
+    Default,
+    /// A pointing hand, for links and clickable content.
+    PointingHand,
+    /// An I-beam, for text.
+    Text,
+    Crosshair,
+    /// Content can be moved in any direction.
+    Move,
+    /// Content can be grabbed (an open hand).
+    Grab,
+    /// Content is being dragged (a closed hand).
+    Grabbing,
+    /// A horizontal resize handle.
+    ResizeHorizontal,
+    /// A vertical resize handle.
+    ResizeVertical,
+    /// The action is not allowed here.
+    NotAllowed,
+}
+
+// ---- Presentation primitives -------------------------------------------------
+
+/// A drop shadow behind a surface, carried by [`Prop::Shadow`]. It follows
+/// the surface's corner radii and is not clipped by the surface itself;
+/// ancestor surfaces that clip their content clip it as usual.
+#[derive(Clone, Copy, PartialEq, Debug)]
+#[non_exhaustive]
+#[cfg_attr(feature = "wire", derive(serde::Serialize, serde::Deserialize))]
+pub struct Shadow {
+    pub color: ColorValue,
+    /// Offset in logical points, y-down.
+    pub offset_x: f32,
+    pub offset_y: f32,
+    /// Blur radius in logical points (a Gaussian whose extent is the
+    /// radius, as CSS `box-shadow` and `CALayer.shadowRadius × 2` define it).
+    pub blur: f32,
+}
+
+impl Shadow {
+    pub fn new(color: impl Into<ColorValue>, offset_x: f32, offset_y: f32, blur: f32) -> Self {
+        Self {
+            color: color.into(),
+            offset_x,
+            offset_y,
+            blur,
+        }
+    }
+
+    /// Whether every value is finite and the blur non-negative.
+    pub fn is_valid(&self) -> bool {
+        self.offset_x.is_finite()
+            && self.offset_y.is_finite()
+            && self.blur.is_finite()
+            && self.blur >= 0.0
+    }
+}
+
+/// A radius per corner, in logical points, carried by
+/// [`Prop::CornerRadii`].
+#[derive(Clone, Copy, PartialEq, Debug, Default)]
+#[cfg_attr(feature = "wire", derive(serde::Serialize, serde::Deserialize))]
+pub struct CornerRadii {
+    pub top_left: f32,
+    pub top_right: f32,
+    pub bottom_right: f32,
+    pub bottom_left: f32,
+}
+
+impl CornerRadii {
+    /// The same radius on every corner.
+    pub const fn all(radius: f32) -> Self {
+        Self {
+            top_left: radius,
+            top_right: radius,
+            bottom_right: radius,
+            bottom_left: radius,
+        }
+    }
+
+    pub const fn new(top_left: f32, top_right: f32, bottom_right: f32, bottom_left: f32) -> Self {
+        Self {
+            top_left,
+            top_right,
+            bottom_right,
+            bottom_left,
+        }
+    }
+
+    /// Whether every radius is finite and non-negative.
+    pub fn is_valid(&self) -> bool {
+        [
+            self.top_left,
+            self.top_right,
+            self.bottom_right,
+            self.bottom_left,
+        ]
+        .iter()
+        .all(|r| r.is_finite() && *r >= 0.0)
+    }
+}
+
+/// One drawing command of a [`ShapePath`], in view-box coordinates.
+#[derive(Clone, Copy, PartialEq, Debug)]
+#[non_exhaustive]
+#[cfg_attr(feature = "wire", derive(serde::Serialize, serde::Deserialize))]
+pub enum PathCommand {
+    /// Start a new subpath.
+    MoveTo {
+        x: f32,
+        y: f32,
+    },
+    LineTo {
+        x: f32,
+        y: f32,
+    },
+    /// A quadratic Bézier curve with one control point.
+    QuadTo {
+        cx: f32,
+        cy: f32,
+        x: f32,
+        y: f32,
+    },
+    /// A cubic Bézier curve with two control points.
+    CubicTo {
+        c1x: f32,
+        c1y: f32,
+        c2x: f32,
+        c2y: f32,
+        x: f32,
+        y: f32,
+    },
+    /// Close the current subpath with a line to its start.
+    Close,
+}
+
+/// Which areas of a self-intersecting path are inside.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug, Default)]
+#[non_exhaustive]
+#[cfg_attr(feature = "wire", derive(serde::Serialize, serde::Deserialize))]
+pub enum FillRule {
+    #[default]
+    NonZero,
+    EvenOdd,
+}
+
+/// A vector path for a [`WidgetKind::Shape`], carried by [`Prop::Path`].
+///
+/// Coordinates are in a view box of `view_box` logical points with its
+/// origin at the top left, y-down. The backend maps the view box onto the
+/// widget's frame, scaling each axis independently (an SVG
+/// `preserveAspectRatio="none"`). Stroke widths are not scaled: they are in
+/// the frame's logical points.
+#[derive(Clone, PartialEq, Debug)]
+#[non_exhaustive]
+#[cfg_attr(feature = "wire", derive(serde::Serialize, serde::Deserialize))]
+pub struct ShapePath {
+    pub view_box: Size,
+    pub commands: Vec<PathCommand>,
+    pub fill_rule: FillRule,
+}
+
+impl ShapePath {
+    pub fn new(view_box: Size, commands: Vec<PathCommand>) -> Self {
+        Self {
+            view_box,
+            commands,
+            fill_rule: FillRule::NonZero,
+        }
+    }
+
+    pub fn fill_rule(mut self, rule: FillRule) -> Self {
+        self.fill_rule = rule;
+        self
+    }
+
+    /// Why the path is malformed, if it is: a view box that is not finite
+    /// and positive, a non-finite coordinate, or a drawing command before
+    /// the first `MoveTo`. An empty path is valid and draws nothing.
+    pub fn validate(&self) -> Result<(), String> {
+        let vb = self.view_box;
+        if !(vb.width.is_finite() && vb.height.is_finite() && vb.width > 0.0 && vb.height > 0.0) {
+            return Err(format!("view box {vb:?} is not finite and positive"));
+        }
+        let mut started = false;
+        for (i, command) in self.commands.iter().enumerate() {
+            let coordinates: &[f32] = match command {
+                PathCommand::MoveTo { x, y } => {
+                    started = true;
+                    &[*x, *y]
+                }
+                PathCommand::LineTo { x, y } => &[*x, *y],
+                PathCommand::QuadTo { cx, cy, x, y } => &[*cx, *cy, *x, *y],
+                PathCommand::CubicTo {
+                    c1x,
+                    c1y,
+                    c2x,
+                    c2y,
+                    x,
+                    y,
+                } => &[*c1x, *c1y, *c2x, *c2y, *x, *y],
+                PathCommand::Close => &[],
+            };
+            if !started {
+                return Err(format!("command {i} ({command:?}) comes before any MoveTo"));
+            }
+            if coordinates.iter().any(|c| !c.is_finite()) {
+                return Err(format!(
+                    "command {i} ({command:?}) has a non-finite coordinate"
+                ));
+            }
+        }
+        Ok(())
+    }
+}
+
+/// How the ends of an open stroke are drawn.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug, Default)]
+#[non_exhaustive]
+#[cfg_attr(feature = "wire", derive(serde::Serialize, serde::Deserialize))]
+pub enum LineCap {
+    #[default]
+    Butt,
+    Round,
+    Square,
+}
+
+/// How the corners of a stroke are drawn.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug, Default)]
+#[non_exhaustive]
+#[cfg_attr(feature = "wire", derive(serde::Serialize, serde::Deserialize))]
+pub enum LineJoin {
+    #[default]
+    Miter,
+    Round,
+    Bevel,
+}
+
+/// The outline of a shape, carried by [`Prop::Stroke`].
+#[derive(Clone, Copy, PartialEq, Debug)]
+#[non_exhaustive]
+#[cfg_attr(feature = "wire", derive(serde::Serialize, serde::Deserialize))]
+pub struct Stroke {
+    pub color: ColorValue,
+    /// Width in the frame's logical points (not scaled with the view box),
+    /// centred on the path.
+    pub width: f32,
+    pub cap: LineCap,
+    pub join: LineJoin,
+}
+
+impl Stroke {
+    pub fn new(color: impl Into<ColorValue>, width: f32) -> Self {
+        Self {
+            color: color.into(),
+            width,
+            cap: LineCap::Butt,
+            join: LineJoin::Miter,
+        }
+    }
+
+    pub fn cap(mut self, cap: LineCap) -> Self {
+        self.cap = cap;
+        self
+    }
+
+    pub fn join(mut self, join: LineJoin) -> Self {
+        self.join = join;
+        self
+    }
+
+    /// Whether the width is finite and non-negative.
+    pub fn is_valid(&self) -> bool {
+        self.width.is_finite() && self.width >= 0.0
+    }
+}
+
+/// The timing curve of an animation.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug, Default)]
+#[non_exhaustive]
+#[cfg_attr(feature = "wire", derive(serde::Serialize, serde::Deserialize))]
+pub enum AnimationCurve {
+    Linear,
+    EaseIn,
+    EaseOut,
+    /// Slow at both ends: the platform's standard curve.
+    #[default]
+    EaseInOut,
+}
+
+/// The platform's accessibility and display settings, reported by
+/// [`Event::EnvironmentChanged`] and read with
+/// [`use_environment`](crate::use_environment). Build one with
+/// [`Environment::default`] and assign fields; more may be added without
+/// breaking backends.
+#[derive(Clone, Copy, PartialEq, Debug)]
+#[non_exhaustive]
+#[cfg_attr(feature = "wire", derive(serde::Serialize, serde::Deserialize))]
+pub struct Environment {
+    /// The user asked for less motion. The core then sends no
+    /// [`Mutation::Transaction`], so every change is immediate.
+    pub reduce_motion: bool,
+    /// The user asked for more contrast.
+    pub increase_contrast: bool,
+    /// The user's accent colour, when the platform has one.
+    pub accent: Option<Rgba>,
+    /// The user's text-size preference as a multiple of the default (1.0).
+    /// Reported only: the core does not scale fonts with it yet.
+    pub text_scale: f32,
+}
+
+impl Default for Environment {
+    /// No preferences: full motion, normal contrast, no accent, text at 1×.
+    fn default() -> Self {
+        Self {
+            reduce_motion: false,
+            increase_contrast: false,
+            accent: None,
+            text_scale: 1.0,
         }
     }
 }
