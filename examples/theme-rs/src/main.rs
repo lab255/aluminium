@@ -91,12 +91,14 @@ fn controls(choice: Signal<usize>, theme: Signal<Theme>) -> View {
                 .child(Text::new("Theme"))
                 .child(
                     Select::new(THEMES.iter().copied())
+                        .test_id("theme-picker")
                         .bind(choice)
                         .on_select(move |index| theme.set(theme_named(index))),
                 )
                 .child(Text::new("Appearance"))
                 .child(
                     Select::new(APPEARANCES.iter().copied())
+                        .test_id("appearance-picker")
                         .bind(appearance)
                         .on_select(move |index| {
                             set_appearance(match index {
