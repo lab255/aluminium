@@ -45,6 +45,16 @@ thread_local! {
 /// events they cause take the same route as a user's. An action on a
 /// disabled control does nothing, as it would for a user.
 ///
+/// The one exception is a key pressed during a composition the driver
+/// started with [`compose_text`](Self::compose_text): there the driver
+/// stands in for the input method, and an input method takes the keys
+/// pressed while it composes (a CJK input method uses Tab, Return and the
+/// arrows to pick candidates), so [`key_press`](Self::key_press) hands the
+/// key to the simulated input method, which consumes it, instead of to
+/// AppKit. Without a real input method AppKit would treat the key as the
+/// end of the composition and commit it. A composition AppKit itself
+/// started (a dead key) keeps AppKit's behaviour.
+///
 /// Dropping the driver closes its windows.
 ///
 /// Tests that create a driver must run on the process main thread: use a
@@ -337,6 +347,15 @@ impl MacosTestDriver {
     /// `KeyDown`. The window is made key first, as AppKit delivers keys
     /// only to the key window; if the system will not activate the app,
     /// the press fails rather than going nowhere.
+    ///
+    /// While the window's focused input holds a composition the driver
+    /// started with [`compose_text`](Self::compose_text), the key goes to
+    /// the simulated input method instead, which consumes it as a real CJK
+    /// input method does: nothing reaches AppKit and the composition goes
+    /// on. This is the one place a key bypasses AppKit's event delivery,
+    /// because there is no real input method to receive it first (see the
+    /// type's docs). Marked text AppKit made itself (a dead key) is not the
+    /// driver's, so such a key is delivered as usual.
     pub fn key_press(
         &mut self,
         window: WindowId,
@@ -361,10 +380,35 @@ impl MacosTestDriver {
                 window.0
             ));
         }
+        if self.driver_composing_in(&native) {
+            return Ok(());
+        }
         let event = keyboard::key_event(&native, key, modifiers)
             .ok_or_else(|| format!("no key event for {key:?}"))?;
         app.sendEvent(&event);
         Ok(())
+    }
+
+    /// Whether the focused input of `window` holds a composition this
+    /// driver started with `compose_text` that is still going on. A record
+    /// whose composition ended some other way (focus loss, AppKit's own
+    /// commit) is dropped here.
+    fn driver_composing_in(&mut self, window: &NSWindow) -> bool {
+        let Some(id) = self.shared.focused_in(window) else {
+            return false;
+        };
+        if !self.compositions.contains_key(&id) {
+            return false;
+        }
+        let composing = window
+            .firstResponder()
+            .and_then(|responder| responder.downcast::<NSTextView>().ok())
+            // SAFETY: `hasMarkedText` is an NSTextInputClient getter.
+            .is_some_and(|editor| unsafe { msg_send![&*editor, hasMarkedText] });
+        if !composing {
+            self.compositions.remove(&id);
+        }
+        composing
     }
 
     /// The field editor (or text view) composing for text input `id`,
@@ -401,7 +445,9 @@ impl MacosTestDriver {
     /// `HeadlessUi::compose_text` takes it), with `setMarkedText:
     /// selectedRange:replacementRange:`, the `NSTextInputClient` call an
     /// input method makes. What changes is planned (`plan_composition`)
-    /// from one snapshot of the editor.
+    /// from one snapshot of the editor. Until the composition ends, a
+    /// [`key_press`](Self::key_press) in its window goes to this simulated
+    /// input method, which consumes the key.
     pub fn compose_text(&mut self, id: WidgetId, text: &str) -> Result<(), String> {
         let editor = self.text_editor(id)?;
         // A composition starts a new session: whatever ended the last one
