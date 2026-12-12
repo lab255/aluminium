@@ -76,16 +76,19 @@ impl Backend for MacosBackend {
         };
         let shared = Shared::launch(mtm, core, measurer, options);
 
-        if shared.state.borrow().quit {
-            return Ok(());
+        if !shared.state.borrow().quit {
+            // Required when launching unbundled (e.g. `cargo run`) so the
+            // window comes to the front.
+            let app = NSApplication::sharedApplication(mtm);
+            activate(&app);
+            app.run();
         }
-
-        // Required when launching unbundled (e.g. `cargo run`) so the window
-        // comes to the front.
-        let app = NSApplication::sharedApplication(mtm);
-        activate(&app);
-        app.run();
-        Ok(())
+        // The core contains a panic in app code (its default policy) by
+        // tearing down and quitting; its message is the run's error.
+        match shared.core.take_panic() {
+            Some(panic) => Err(AluError::Backend(format!("panic in app code: {panic}"))),
+            None => Ok(()),
+        }
     }
 }
 
