@@ -127,8 +127,9 @@ pub(super) fn apply_prop(entry: &mut WidgetEntry, prop: Prop) {
         Prop::Text(text) => {
             // While an input method is composing, the field editor holds
             // marked text; replacing the string would cancel the
-            // composition under the user's fingers. Hold the value until
-            // the composition ends.
+            // composition under the user's fingers. Hold the value; the
+            // end of the composition discards it and tells the core (see
+            // `settle_composition`).
             if is_composing(&entry.widget) {
                 entry.deferred_text = Some(text);
                 return;
@@ -285,60 +286,36 @@ pub(super) enum CompositionEnd {
 /// What settling a held `Text` did (see [`settle_composition`]).
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub(super) enum Settled {
-    /// The user's commit won over the held write, which was discarded. The
-    /// edit that reports the commit says so (`TextEdit::discarded_text`),
-    /// and the core answers with the text the app wants, if that differs
-    /// from what the handlers made of the commit.
+    /// The held write was discarded. The edit that ends the composition
+    /// says so (`TextEdit::discarded_text`), and the core answers with the
+    /// text the app wants, if that differs from what the input shows.
     Discarded,
-    /// The composition was cancelled, so the held write has been applied;
-    /// the widget shows what the core last sent and nothing is reported.
-    Applied,
 }
 
-/// Once no composition is in progress, settle the `Text` held during it,
-/// if any: a commit discards it, a cancel applies it.
-///
-/// **Commit.** This is the contract's protocol: the backend discards the
-/// held write and reports the committed text with `discarded_text`, and the
-/// core decides what the input shows. A bound input keeps the commit (the
-/// binding writes it into the model, which makes it the wanted text); a
-/// one-way input whose app still wants another value gets that value back
-/// in the core's reply.
-///
-/// **Cancel.** A cancelled composition is not an edit: nothing the user
-/// typed survives, and the input method restores the text from before the
-/// composition. The held write is the text the core believes the input
-/// shows (it sent it), so this backend applies it and reports nothing,
-/// exactly as if the write had arrived a moment after the cancel. Reporting
-/// the restored text instead would make a bound input write the stale
-/// pre-composition text into its model, losing the app's write. The
-/// coordinator's wave 1 rule fixes this behaviour for every backend ("a
-/// cancel applies the held write"); the contract's step 3 (discard on any
-/// end) is the documented exception here.
-pub(super) fn settle_composition(entry: &mut WidgetEntry, how: CompositionEnd) -> Option<Settled> {
+/// Once no composition is in progress, discard the `Text` held during it,
+/// if any, as the contract's step 3 requires whether the composition was
+/// committed or cancelled: the core owns the wanted text and decides what
+/// the input shows (a commit wins over the held write; after a cancel the
+/// app's write stands and comes back in the core's reply).
+pub(super) fn settle_composition(entry: &mut WidgetEntry) -> Option<Settled> {
     if is_composing(&entry.widget) {
         return None;
     }
-    let held = entry.deferred_text.take()?;
-    if how == CompositionEnd::Committed {
-        return Some(Settled::Discarded);
+    entry.deferred_text.take().map(|_| Settled::Discarded)
+}
+
+/// The text the input shows now, marked text included: a field being
+/// edited shows its field editor's text.
+fn live_text(widget: &NativeWidget) -> Option<String> {
+    let editor = match widget {
+        NativeWidget::TextInput(field) => field_editor(field),
+        NativeWidget::SecureInput(field) => field_editor(field),
+        _ => None,
+    };
+    match editor {
+        Some(editor) => Some(editor.string().to_string()),
+        None => native_text(widget),
     }
-    let text = NSString::from_str(&held);
-    match &entry.widget {
-        // Write through the field editor while the field is being edited,
-        // so the user keeps typing into the new text.
-        NativeWidget::TextInput(field) => match field_editor(field) {
-            Some(editor) => editor.setString(&text),
-            None => field.setStringValue(&text),
-        },
-        NativeWidget::SecureInput(field) => match field_editor(field) {
-            Some(editor) => editor.setString(&text),
-            None => field.setStringValue(&text),
-        },
-        NativeWidget::TextArea { text: view, .. } => view.setString(&text),
-        _ => {}
-    }
-    Some(Settled::Applied)
 }
 
 /// The text a text input, secure input or text area holds.
@@ -351,22 +328,28 @@ pub(super) fn native_text(widget: &NativeWidget) -> Option<String> {
     }
 }
 
-/// The edit event for text widget `id` holding `text`: a committed
-/// `TextEdited`, with `discarded_text` when settling the composition
-/// discarded a held write.
-///
-/// `composing` is always false. AppKit itself treats marked text as not yet
-/// an edit (`NSTextField` posts no `controlTextDidChange:` for it), and so
-/// does this backend: handlers see a composition once it is committed. The
-/// backend still observes the composition, holds a `Text` that arrives
-/// during it, and reports what it did with it.
-pub(super) fn edit_event(id: WidgetId, text: String, settled: Option<Settled>) -> Event {
-    Event::TextEdited(TextEdit::new(id, text).discarded_text(settled == Some(Settled::Discarded)))
+/// The edit event for text widget `id` holding `text` once no composition
+/// is in progress: a committed `TextEdited`, with `discarded_text` when
+/// settling the composition discarded a held write and `cancelled` when
+/// the input method cancelled the composition this edit ends. Edits made
+/// while marked text exists are reported with `composing: true` by
+/// [`Shared::input_call_ended`].
+pub(super) fn edit_event(
+    id: WidgetId,
+    text: String,
+    settled: Option<Settled>,
+    cancelled: bool,
+) -> Event {
+    Event::TextEdited(
+        TextEdit::new(id, text)
+            .discarded_text(settled == Some(Settled::Discarded))
+            .cancelled(cancelled),
+    )
 }
 
 /// What the outermost input-method call on an [`AluTextView`] was.
 #[derive(Clone, Copy, PartialEq, Eq)]
-enum InputKind {
+pub(super) enum InputKind {
     Insert,
     SetMarked,
     Unmark,
@@ -549,7 +532,7 @@ impl AluTextView {
     /// returns settles the composition if it ended (a `setMarkedText:` that
     /// leaves no marked text cancels; `insertText:` and `unmarkText`
     /// commit) and reports the edit, once.
-    fn input_call(&self, kind: InputKind, f: impl FnOnce()) {
+    pub(super) fn input_call(&self, kind: InputKind, f: impl FnOnce()) {
         let me: *const Self = self;
         let scope = enter_call(me.cast(), || InputCall {
             depth: 1,
@@ -577,7 +560,7 @@ impl AluTextView {
             InputKind::SetMarked if ended => CompositionEnd::Cancelled,
             _ => CompositionEnd::Committed,
         };
-        shared.input_call_ended(id, how, ended, call.edited);
+        shared.input_call_ended(id, call.kind, how, ended, call.edited);
     }
 
     /// The widget this view edits: itself (a text area) or, for the field
@@ -598,16 +581,18 @@ impl AluTextView {
 }
 
 impl Shared {
-    /// An input-method call on text widget `id` returned: settle a `Text`
-    /// held during the call or the composition it ended (see
-    /// [`settle_composition`]: `how` the call ended it, or `Committed` for a
-    /// plain edit) and, when a composition `ended`, apply what waited for
-    /// it. Report the edit once: not at all when the held write was applied
-    /// (the core wrote that text), otherwise when the call edited the text
-    /// or a commit dropped a held write.
+    /// An input-method call on text widget `id` returned. While marked
+    /// text remains, report the provisional text with `composing: true`
+    /// (every call that set marked text, or edited the text). Otherwise
+    /// discard a `Text` held during the call or the composition it ended
+    /// (see [`settle_composition`]) and report the edit: always when a
+    /// composition `ended` (with `cancelled` when `how` says so), else when
+    /// the call edited the text or dropped a held write. When a
+    /// composition ended, apply what waited for it.
     pub(super) fn input_call_ended(
         self: &Rc<Self>,
         id: WidgetId,
+        kind: InputKind,
         how: CompositionEnd,
         ended: bool,
         edited: bool,
@@ -622,14 +607,17 @@ impl Shared {
             let Some(entry) = st.widgets.get_mut(&id) else {
                 return;
             };
-            let settled = settle_composition(entry, how);
-            let text = native_text(&entry.widget);
-            match settled {
-                Some(Settled::Applied) => None,
-                Some(Settled::Discarded) => text.map(|text| edit_event(id, text, settled)),
-                None => text
-                    .filter(|_| edited)
-                    .map(|text| edit_event(id, text, None)),
+            if is_composing(&entry.widget) {
+                live_text(&entry.widget)
+                    .filter(|_| edited || kind == InputKind::SetMarked)
+                    .map(|text| Event::TextEdited(TextEdit::new(id, text).composing(true)))
+            } else {
+                let settled = settle_composition(entry);
+                native_text(&entry.widget)
+                    .filter(|_| ended || edited || settled.is_some())
+                    .map(|text| {
+                        edit_event(id, text, settled, ended && how == CompositionEnd::Cancelled)
+                    })
             }
         };
         if let Some(event) = event {

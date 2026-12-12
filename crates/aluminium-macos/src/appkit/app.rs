@@ -177,9 +177,10 @@ pub(super) fn capabilities() -> Capabilities {
     capabilities.text_truncation = true;
     capabilities.selectable_text = true;
     capabilities.window_scale = true;
-    // Not `ime_composition`: AppKit sends no text-change notification
-    // for marked text, so edits are never reported with `composing`
-    // (a held write and `discarded_text` do work; see `text.rs`).
+    // `AluTextView` observes the input method's calls, so marked text is
+    // reported with `composing`, and the end of a composition with
+    // `discarded_text` and `cancelled` (see `text.rs`).
+    capabilities.ime_composition = true;
     capabilities
 }
 

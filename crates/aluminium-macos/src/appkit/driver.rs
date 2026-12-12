@@ -443,43 +443,42 @@ impl MacosTestDriver {
 
     /// Simulate the user cancelling the composition in `id` (Escape in
     /// most input methods): the input method empties the marked text and
-    /// ends the composition. The input then reads its text from before the
-    /// composition, as `HeadlessUi::cancel_composition` reverts it: AppKit
-    /// does not bring back text the composition replaced, so the driver
-    /// puts it back as an ordinary edit — unless the app wrote the input
-    /// during the composition: the end applies that held write instead
-    /// (see `text::settle_composition`).
+    /// ends the composition, and the input reads its text from before the
+    /// composition, as `HeadlessUi::cancel_composition` reverts it. AppKit
+    /// does not bring back text the composition replaced, so the simulated
+    /// input method puts it back within the same call: the backend reports
+    /// one edit, `cancelled`, with the restored text (and `discarded_text`
+    /// if it discarded a write held during the composition; the core's
+    /// reply then brings the app's value back).
     pub fn cancel_composition(&mut self, id: WidgetId) -> Result<(), String> {
         let editor = self.composing_editor(id)?;
         let base = self.compositions.remove(&id);
-        let held = self
-            .shared
-            .state
-            .borrow()
-            .widgets
-            .get(&id)
-            .is_some_and(|entry| entry.deferred_text.is_some());
-        let empty = NSString::from_str("");
-        // SAFETY: as in `compose_text`; NSNotFound as the replacement
-        // location means "the marked text".
-        unsafe {
-            let _: () = msg_send![
-                &*editor,
-                setMarkedText: &*empty,
-                selectedRange: NSRange::new(0, 0),
-                replacementRange: NSRange::new(isize::MAX as usize, 0)
-            ];
-            let _: () = msg_send![&*editor, unmarkText];
-        }
-        let now = editor.string();
-        if let Some(base) = base.filter(|base| !held && now.to_string() != *base) {
-            let base = NSString::from_str(&base);
-            let all = NSRange::new(0, now.length());
-            if editor.shouldChangeTextInRange_replacementString(all, Some(&base)) {
-                editor.replaceCharactersInRange_withString(all, &base);
-                editor.didChangeText();
+        let view = editor
+            .downcast_ref::<super::text::AluTextView>()
+            .ok_or_else(|| format!("{id} does not compose in an Aluminium text view"))?;
+        view.input_call(super::text::InputKind::SetMarked, || {
+            let empty = NSString::from_str("");
+            // SAFETY: as in `compose_text`; NSNotFound as the replacement
+            // location means "the marked text".
+            unsafe {
+                let _: () = msg_send![
+                    &*editor,
+                    setMarkedText: &*empty,
+                    selectedRange: NSRange::new(0, 0),
+                    replacementRange: NSRange::new(isize::MAX as usize, 0)
+                ];
+                let _: () = msg_send![&*editor, unmarkText];
             }
-        }
+            let now = editor.string();
+            if let Some(base) = base.filter(|base| now.to_string() != *base) {
+                let base = NSString::from_str(&base);
+                let all = NSRange::new(0, now.length());
+                if editor.shouldChangeTextInRange_replacementString(all, Some(&base)) {
+                    editor.replaceCharactersInRange_withString(all, &base);
+                    editor.didChangeText();
+                }
+            }
+        });
         Ok(())
     }
 

@@ -105,8 +105,8 @@ pub const TESTS: &[(&str, fn())] = &[
         a_transforming_field_transforms_the_committed_text,
     ),
     (
-        "text::a_one_way_input_shows_the_apps_text_after_a_commit_over_a_held_write",
-        a_one_way_input_shows_the_apps_text_after_a_commit_over_a_held_write,
+        "text::a_one_way_input_keeps_a_commit_over_a_held_write",
+        a_one_way_input_keeps_a_commit_over_a_held_write,
     ),
     (
         "text::a_bound_text_area_keeps_the_commit_over_a_held_write",
@@ -483,6 +483,43 @@ fn composition_app(area: bool) -> App {
         .window(Window::new("Elsewhere", || Text::new("Elsewhere").into()))
 }
 
+/// The "Value:" and "Inputs:" labels of a [`composition_app`] run.
+fn model_labels(texts: impl IntoIterator<Item = String>) -> (String, String) {
+    let texts: Vec<String> = texts.into_iter().collect();
+    let find = |prefix: &str| {
+        texts
+            .iter()
+            .find(|t| t.starts_with(prefix))
+            .cloned()
+            .unwrap_or_else(|| panic!("no label starting {prefix:?} in {texts:?}"))
+    };
+    (find("Value:"), find("Inputs:"))
+}
+
+/// The labels of the native run.
+fn native_labels(driver: &MacosTestDriver) -> (String, String) {
+    model_labels(
+        driver
+            .widget_ids()
+            .into_iter()
+            .filter_map(|id| driver.snapshot(id).and_then(|s| s.text)),
+    )
+}
+
+/// Check the native run's model and input count against the headless
+/// reference after the same step.
+fn assert_matches_headless(
+    driver: &MacosTestDriver,
+    headless: &aluminium_core::headless::HeadlessUi,
+    step: &str,
+) {
+    assert_eq!(
+        native_labels(driver),
+        model_labels(headless.texts()),
+        "after {step}: native, then headless"
+    );
+}
+
 /// The editor of a focused text widget: the field editor of a text input,
 /// or the text area's text view.
 fn editor_of(driver: &MacosTestDriver, id: WidgetId) -> Retained<NSTextView> {
@@ -568,23 +605,29 @@ enum Interruption {
 /// composition is interrupted. AppKit commits a composition that loses
 /// focus (its `unmarkText` empties the marked text and inserts it again,
 /// nested inside the one call), so the user's `ni` wins, whole: never the
-/// held write with `ni` appended. The model follows the widget, and the
-/// commit is one input event. A composition that keeps focus (the window
-/// merely deactivated) stays in progress until it is committed.
+/// held write with `ni` appended. A composition that keeps focus (the
+/// window merely deactivated) stays in progress until it is committed.
+/// After each step the model and the count of input events (provisional
+/// ones included) match `HeadlessUi` taking the same steps: composing
+/// `ni`, the hover, committing `ni`.
 fn interrupt_a_composition(kind: WidgetKind, how: Interruption) {
-    let mut driver = driver(composition_app(kind == WidgetKind::TextArea));
+    let area = kind == WidgetKind::TextArea;
+    let mut driver = driver(composition_app(area));
+    let mut headless = aluminium_core::headless::HeadlessUi::new(composition_app(area));
     let window = make_key(&mut driver, WindowId(1));
     let input = only_input(&driver, kind);
     let surface = only(&driver, WidgetKind::Surface);
+    assert_eq!(headless.widget(input).kind, kind, "the same tree");
     driver.perform(input, NativeAction::Focus);
     driver.pump(SETTLE);
     let editor = editor_of(&driver, input);
     mark(&mut driver, &editor, "ni");
-    // Marked text is not an edit yet.
-    find_text(&driver, "Inputs: 0");
+    headless.compose_text(input, "ni");
+    assert_matches_headless(&driver, &headless, "composing");
     driver.perform(surface, NativeAction::Hover(true));
     driver.pump(SETTLE);
-    find_text(&driver, "Value: SERVER");
+    headless.hover(surface, true);
+    assert_matches_headless(&driver, &headless, "the hover");
 
     match how {
         Interruption::Tab => {
@@ -612,13 +655,18 @@ fn interrupt_a_composition(kind: WidgetKind, how: Interruption) {
         }
         driver.pump(SETTLE);
     }
+    headless.commit_text(input, "ni");
     assert_eq!(
         text_of(&driver, input),
         "ni",
         "{kind:?}, {how:?}: the user's composition won, whole"
     );
     find_text(&driver, "Value: ni");
-    find_text(&driver, "Inputs: 1");
+    assert_matches_headless(
+        &driver,
+        &headless,
+        &format!("{kind:?}, {how:?}: the commit"),
+    );
 }
 
 /// The only text widget of `kind` that is not the "other" field.
@@ -660,31 +708,38 @@ fn deactivating_the_window_during_a_composition_in_a_text_area_keeps_it_whole() 
     interrupt_a_composition(WidgetKind::TextArea, Interruption::Deactivate);
 }
 
-/// Each user edit is one input event: committing `日` over the marked `ni`
-/// (over a held write or not), then typing `x`. Marked text is not an
-/// edit until it is committed.
+/// Each user edit is one input event, as in `HeadlessUi` taking the same
+/// steps: marking `ni` (a provisional edit), committing `日` over it (over
+/// a held write or not), then typing `x`. A commit, nested input-method
+/// calls and all, is one event, never one per notification.
 fn one_input_event_per_commit(kind: WidgetKind, held: bool) {
-    let mut driver = driver(composition_app(kind == WidgetKind::TextArea));
+    let area = kind == WidgetKind::TextArea;
+    let mut driver = driver(composition_app(area));
+    let mut headless = aluminium_core::headless::HeadlessUi::new(composition_app(area));
     make_key(&mut driver, WindowId(1));
     let input = only_input(&driver, kind);
     let surface = only(&driver, WidgetKind::Surface);
+    assert_eq!(headless.widget(input).kind, kind, "the same tree");
     driver.perform(input, NativeAction::Focus);
     driver.pump(SETTLE);
     let editor = editor_of(&driver, input);
     mark(&mut driver, &editor, "ni");
-    // Marked text is not an edit yet.
-    find_text(&driver, "Inputs: 0");
+    headless.compose_text(input, "ni");
+    assert_matches_headless(&driver, &headless, "composing");
     if held {
         driver.perform(surface, NativeAction::Hover(true));
         driver.pump(SETTLE);
-        find_text(&driver, "Value: SERVER");
+        headless.hover(surface, true);
+        assert_matches_headless(&driver, &headless, "the hover");
     }
     commit(&mut driver, &editor, "日");
+    headless.commit_text(input, "日");
     find_text(&driver, "Value: 日");
-    find_text(&driver, "Inputs: 1");
+    assert_matches_headless(&driver, &headless, "the commit");
     type_at_end(&mut driver, &editor, "x");
+    headless.type_text(input, "日x");
     find_text(&driver, "Value: 日x");
-    find_text(&driver, "Inputs: 2");
+    assert_matches_headless(&driver, &headless, "typing");
 }
 
 fn one_commit_is_one_input_event_in_a_text_input() {
@@ -871,14 +926,13 @@ fn a_write_from_a_text_change_observer_waits_for_the_commit_in_a_text_area() {
 }
 
 /// A one-way input: the app sets its text and never reads edits back. The
-/// app's text changes while the user composes, so the backend holds the
-/// write. The user commits; the backend discards the held write and says
-/// so (`TextEdit::discarded_text`), and the core answers with the text the
-/// app still wants, so input and app agree. (Reporting the commit as a
-/// plain edit left the input showing the commit while the app wanted
-/// "from server", with nothing to bring them back together.)
-fn a_one_way_input_shows_the_apps_text_after_a_commit_over_a_held_write() {
-    let mut driver = driver(
+/// app's text changes while the user composes, so the write is held (by
+/// the core, which knows of the composition from its `composing` report).
+/// The user commits: the commit wins over the held write (the contract's
+/// step 4), so the input keeps it, as in `HeadlessUi` taking the same
+/// steps, and the native editor never showed the held write.
+fn a_one_way_input_keeps_a_commit_over_a_held_write() {
+    let app = || {
         App::new().window(
             Window::new("IME", || {
                 let value = signal(String::new());
@@ -898,20 +952,27 @@ fn a_one_way_input_shows_the_apps_text_after_a_commit_over_a_held_write() {
                     .into()
             })
             .size(320.0, 160.0),
-        ),
-    );
+        )
+    };
+    let mut driver = driver(app());
+    let mut headless = aluminium_core::headless::HeadlessUi::new(app());
     let input = only(&driver, WidgetKind::TextInput);
     let surface = only(&driver, WidgetKind::Surface);
     let editor = compose(&mut driver, input, "ni");
+    headless.compose_text(input, "ni");
     driver.perform(surface, NativeAction::Hover(true));
     driver.pump(SETTLE);
+    headless.hover(surface, true);
     assert_eq!(editor.string().to_string(), "ni", "the write was held");
 
     commit(&mut driver, &editor, "日本");
+    headless.commit_text(input, "日本");
+    let expected = headless.widget(input).text.clone();
+    assert_eq!(expected, "日本", "headless: the commit wins");
     assert_eq!(
         driver.snapshot(input).and_then(|s| s.text).as_deref(),
-        Some("from server"),
-        "the input shows the text the app wants"
+        Some(expected.as_str()),
+        "the input shows what headless shows"
     );
 }
 
