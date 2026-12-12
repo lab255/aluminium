@@ -119,7 +119,9 @@ fn cancel_composition_restores_the_text_from_before_it() {
     driver.cancel_composition(input).unwrap();
     let events = driver.take_events();
     assert!(
-        events.contains(&Event::TextEdited(TextEdit::new(input, "base"))),
+        events.contains(&Event::TextEdited(
+            TextEdit::new(input, "base").cancelled(true)
+        )),
         "no final edit back to the base text in {events:?}"
     );
     assert_eq!(
@@ -294,4 +296,66 @@ fn window_scale_is_the_scale_reported_to_the_core() {
     assert_eq!(reported.last(), Some(&1.5));
     assert_eq!(driver.window_scale(WindowId(1)), 1.5);
     assert_eq!(driver.window_scale(WindowId(7)), 1.0);
+}
+
+fn ime_app() -> App {
+    window(|| {
+        let text = signal(String::from("before"));
+        Column::new()
+            .child(TextInput::new().bind(text))
+            .child(Button::new("write").on_click(move || text.set("programmatic".into())))
+            .into()
+    })
+}
+
+#[test]
+fn a_cancelled_composition_applies_the_write_held_during_it() {
+    let _serial = serial();
+    let mut driver = start(ime_app());
+    let input = nth(&driver, WidgetKind::TextInput, 0);
+    driver.compose_text(input, "か").unwrap();
+    driver.perform(button_named(&driver, "write"), NativeAction::Click);
+    driver.pump(SETTLE);
+    driver.take_events();
+    driver.cancel_composition(input).unwrap();
+    driver.pump(SETTLE);
+    let events = driver.take_events();
+    assert!(
+        events.contains(&Event::TextEdited(
+            TextEdit::new(input, "before")
+                .discarded_text(true)
+                .cancelled(true)
+        )),
+        "the end was not reported as a cancel: {events:?}"
+    );
+    assert_eq!(
+        driver.snapshot(input).unwrap().text.as_deref(),
+        Some("programmatic"),
+        "a cancel applies the held write"
+    );
+}
+
+#[test]
+fn a_committed_composition_wins_over_the_write_held_during_it() {
+    let _serial = serial();
+    let mut driver = start(ime_app());
+    let input = nth(&driver, WidgetKind::TextInput, 0);
+    driver.compose_text(input, "か").unwrap();
+    driver.perform(button_named(&driver, "write"), NativeAction::Click);
+    driver.pump(SETTLE);
+    driver.take_events();
+    driver.commit_composition(input, "漢").unwrap();
+    driver.pump(SETTLE);
+    let events = driver.take_events();
+    assert!(
+        events.contains(&Event::TextEdited(
+            TextEdit::new(input, "漢").discarded_text(true)
+        )),
+        "the end was not reported as a commit: {events:?}"
+    );
+    assert_eq!(
+        driver.snapshot(input).unwrap().text.as_deref(),
+        Some("漢"),
+        "the user's commit beats the held write"
+    );
 }

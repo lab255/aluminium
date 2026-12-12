@@ -31,13 +31,14 @@ use super::state::Shared;
 use super::widgets::{commit_number_edit, get_window_text};
 
 use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, WPARAM};
+use windows::Win32::UI::Input::Ime::GCS_RESULTSTR;
 use windows::Win32::UI::Input::KeyboardAndMouse::{
     GetKeyState, VK_CONTROL, VK_LWIN, VK_MENU, VK_RETURN, VK_RWIN, VK_SHIFT,
 };
 use windows::Win32::UI::Shell::SUBCLASSPROC;
 use windows::Win32::UI::WindowsAndMessaging::{
-    DLGC_WANTMESSAGE, MSG, WM_CHAR, WM_GETDLGCODE, WM_IME_ENDCOMPOSITION, WM_IME_STARTCOMPOSITION,
-    WM_KEYDOWN, WM_NCDESTROY,
+    DLGC_WANTMESSAGE, MSG, WM_CHAR, WM_GETDLGCODE, WM_IME_COMPOSITION, WM_IME_ENDCOMPOSITION,
+    WM_IME_STARTCOMPOSITION, WM_KEYDOWN, WM_NCDESTROY,
 };
 
 /// Whether a `WM_GETDLGCODE` query is about the Enter key: `lparam` points
@@ -152,6 +153,17 @@ unsafe fn edit_subclass(
                 // SAFETY: standard forwarding along the subclass chain.
                 unsafe { comctl.def_subclass_proc(hwnd, msg, wparam, lparam) }
             }
+            WM_IME_COMPOSITION => {
+                if lparam.0 as u32 & GCS_RESULTSTR.0 != 0 {
+                    if let Some(shared) = &shared {
+                        if let Some(w) = shared.state.borrow_mut().widgets.get_mut(&id.0) {
+                            w.ime_result = true;
+                        }
+                    }
+                }
+                // SAFETY: standard forwarding along the subclass chain.
+                unsafe { comctl.def_subclass_proc(hwnd, msg, wparam, lparam) }
+            }
             WM_IME_ENDCOMPOSITION => {
                 // The EDIT finishes the composition first (a commit's
                 // result string is in the control afterwards).
@@ -172,19 +184,23 @@ unsafe fn edit_subclass(
 fn set_composing(shared: &Shared, id: WidgetId, composing: bool) {
     if let Some(w) = shared.state.borrow_mut().widgets.get_mut(&id.0) {
         w.composing = composing;
+        w.ime_result = false;
     }
 }
 
 /// The composition ended: discard any held `Text` and report the text
-/// after the end, with `discarded_text` if a write was held.
+/// after the end, with `discarded_text` if a write was held, and
+/// `cancelled` if the input method delivered no result string (the core
+/// then applies the held write; after a commit the user's text wins).
 fn end_composition(shared: &Rc<Shared>, id: WidgetId, hwnd: HWND) {
-    let (was, held, kind) = {
+    let (was, held, kind, committed) = {
         let mut st = shared.state.borrow_mut();
         let Some(w) = st.widgets.get_mut(&id.0) else {
             return;
         };
         let was = std::mem::replace(&mut w.composing, false);
-        (was, w.held_text.take(), w.kind)
+        let committed = std::mem::replace(&mut w.ime_result, false);
+        (was, w.held_text.take(), w.kind, committed)
     };
     if !was {
         return;
@@ -195,7 +211,11 @@ fn end_composition(shared: &Rc<Shared>, id: WidgetId, hwnd: HWND) {
     }
     dispatch_event(
         shared,
-        Event::TextEdited(TextEdit::new(id, text).discarded_text(held.is_some())),
+        Event::TextEdited(
+            TextEdit::new(id, text)
+                .discarded_text(held.is_some())
+                .cancelled(!committed),
+        ),
     );
 }
 

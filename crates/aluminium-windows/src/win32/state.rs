@@ -161,6 +161,10 @@ pub(super) struct WidgetData {
     /// programmatic `Text` that arrived meanwhile (held, never applied).
     pub(super) composing: bool,
     pub(super) held_text: Option<String>,
+    /// Whether the input method delivered a result string
+    /// (`WM_IME_COMPOSITION` with `GCS_RESULTSTR`) during the current
+    /// composition: at its end, a commit; without one, a cancel.
+    pub(super) ime_result: bool,
 }
 
 /// The accessibility props of one widget, as applied.

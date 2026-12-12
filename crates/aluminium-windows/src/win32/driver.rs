@@ -32,6 +32,7 @@ use windows::Win32::UI::Controls::{
     BST_CHECKED, EM_REPLACESEL, EM_SETMODIFY, EM_SETSEL, PBM_GETPOS, PBS_MARQUEE, TBM_SETPOS,
     TB_THUMBPOSITION, WM_MOUSELEAVE,
 };
+use windows::Win32::UI::Input::Ime::GCS_RESULTSTR;
 use windows::Win32::UI::Input::KeyboardAndMouse::{
     GetActiveWindow, GetFocus, GetKeyboardState, IsWindowEnabled, SetActiveWindow, SetFocus,
     SetKeyboardState, VkKeyScanW, VIRTUAL_KEY, VK_CONTROL, VK_DOWN, VK_LCONTROL, VK_LMENU,
@@ -42,9 +43,9 @@ use windows::Win32::UI::WindowsAndMessaging::{
     MsgWaitForMultipleObjects, PeekMessageW, PostMessageW, PostQuitMessage, SendMessageW,
     SetCursorPos, SetForegroundWindow, BM_CLICK, BM_GETCHECK, BS_DEFPUSHBUTTON, BS_PUSHBUTTON,
     CBN_SELCHANGE, CB_GETCURSEL, CB_SETCURSEL, GA_ROOT, GWL_STYLE, MSG, PM_REMOVE, QS_ALLINPUT,
-    WM_COMMAND, WM_DPICHANGED, WM_HSCROLL, WM_IME_ENDCOMPOSITION, WM_IME_STARTCOMPOSITION,
-    WM_KEYDOWN, WM_KEYUP, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEMOVE, WM_QUIT, WM_SETTINGCHANGE,
-    WM_SYSKEYDOWN, WM_SYSKEYUP,
+    WM_COMMAND, WM_DPICHANGED, WM_HSCROLL, WM_IME_COMPOSITION, WM_IME_ENDCOMPOSITION,
+    WM_IME_STARTCOMPOSITION, WM_KEYDOWN, WM_KEYUP, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEMOVE,
+    WM_QUIT, WM_SETTINGCHANGE, WM_SYSKEYDOWN, WM_SYSKEYUP,
 };
 
 /// How long the queue must stay empty for [`BackendTestDriver::pump`] to
@@ -978,6 +979,16 @@ impl Win32TestDriver {
         }
         // SAFETY: posting to a live control of this thread.
         unsafe {
+            if committed.is_some() {
+                // A commit delivers its result string before the end; a
+                // cancel delivers none.
+                let _ = PostMessageW(
+                    Some(hwnd),
+                    WM_IME_COMPOSITION,
+                    WPARAM(0),
+                    LPARAM(GCS_RESULTSTR.0 as isize),
+                );
+            }
             let _ = PostMessageW(Some(hwnd), WM_IME_ENDCOMPOSITION, WPARAM(0), LPARAM(0));
         }
         self.pump(HOOK_SETTLE);

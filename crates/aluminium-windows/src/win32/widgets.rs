@@ -285,6 +285,7 @@ pub(super) fn create_widget(
                 a11y: A11yData::default(),
                 composing: false,
                 held_text: None,
+                ime_result: false,
             },
         );
         st.widget_ids.insert(key(hwnd), id);

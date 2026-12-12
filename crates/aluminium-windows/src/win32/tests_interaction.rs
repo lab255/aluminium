@@ -22,7 +22,7 @@ use windows::Win32::UI::Input::KeyboardAndMouse::{
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     GetWindowLongW, IsWindowVisible, PostMessageW, SendMessageW, GWL_STYLE, WM_DPICHANGED,
-    WM_IME_ENDCOMPOSITION, WM_IME_STARTCOMPOSITION, WM_KEYDOWN, WM_KEYUP,
+    WM_IME_COMPOSITION, WM_IME_ENDCOMPOSITION, WM_IME_STARTCOMPOSITION, WM_KEYDOWN, WM_KEYUP,
 };
 
 /// The widgets directly under window 1, in native z-order (top first).
@@ -586,7 +586,14 @@ fn a_text_write_during_composition_is_held_then_discarded_and_the_commit_stands(
         )),
         "a provisional edit was not reported as composing"
     );
+    // The input method commits: its result string, then the end.
     unsafe {
+        let _ = PostMessageW(
+            Some(hwnd),
+            WM_IME_COMPOSITION,
+            WPARAM(0),
+            LPARAM(windows::Win32::UI::Input::Ime::GCS_RESULTSTR.0 as isize),
+        );
         let _ = PostMessageW(Some(hwnd), WM_IME_ENDCOMPOSITION, WPARAM(0), LPARAM(0));
     }
     driver.pump(SETTLE);
