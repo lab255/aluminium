@@ -1,0 +1,35 @@
+//! Content components: the semantic components content is built from
+//! (`DESIGN_SYSTEM.md` §5). Each states what a piece of UI *is*; an
+//! idiom-aware presenter decides its structure on each platform from the
+//! theme in scope (its [`Idiom`](crate::theme::Idiom) and
+//! [`LayoutMetrics`](crate::theme::LayoutMetrics)).
+//!
+//! | Component | What it is |
+//! |---|---|
+//! | [`Form`], [`Section`], [`Field`], [`LabeledContent`] | Labelled controls in titled sections, presented as grouped rows or stacked labels by the idiom. |
+//! | [`Group`] | A titled container on the theme's group surface. |
+//! | [`List`], [`ListRow`] | Keyed rows with selection, keyboard navigation, activation and a context menu. |
+//! | [`EmptyState`] | Icon, title, message and action, centred. |
+//! | [`Banner`] | An inline message with a severity, an action and a dismiss button. |
+//! | [`ProgressView`] | A progress bar, inline or with a label and value. |
+//!
+//! Every component is data-shaped (design review §4.0, rule 10): a props
+//! struct, slots (builders for child content) and events. Spacing, sizes,
+//! fonts and colours come from tokens and metrics (rule 11). Components
+//! tag the widgets they create for the `polish` assertions ([`tags`]).
+//! See `docs/COMPONENTS.md`.
+
+mod form;
+mod group;
+mod slot;
+mod style;
+
+#[cfg(test)]
+mod tests;
+
+pub use form::{
+    Field, FieldProps, Form, FormProps, FormRow, LabeledContent, Section, SectionProps,
+};
+pub use group::{Group, GroupProps};
+pub use slot::{slot, tags, Slot, TextSource};
+pub use style::{content_styles, ContentStyles};
