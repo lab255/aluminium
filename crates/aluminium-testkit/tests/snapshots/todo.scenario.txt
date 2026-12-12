@@ -3,22 +3,22 @@ window 1 "Todos" 380x520
   Label #1 "Todos" [16,16 348x34]
   TextInput #2 "" [16,64 293x24]
   Button #3 "Add" [317,62 47x27] disabled
-  Scroll #5 [16,113 348x62]
+  Scroll #5 [16,113 348x352]
     Checkbox #8 "Buy milk" [0,6 83x19] unchecked
     Button #9 "✕" [316,2 32x27]
     Checkbox #10 "Walk" [0,37 53x19] unchecked
     Button #11 "✕" [316,33 32x27]
-  Label #6 "2 left · 0 done" [16,191 118x19]
-  Button #7 "Clear completed" [226,187 138x27] disabled
+  Label #6 "2 left · 0 done" [16,481 118x19]
+  Button #7 "Clear completed" [226,477 138x27] disabled
 
 ## cleared
 window 1 "Todos" 380x520
   Label #1 "Todos" [16,16 348x34]
   TextInput #2 "" [16,64 293x24]
   Button #3 "Add" [317,62 47x27] disabled
-  Scroll #5 [16,113 348x31]
+  Scroll #5 [16,113 348x352]
     Checkbox #8 "Walk" [0,6 53x19] unchecked
     Button #9 "✕" [316,2 32x27]
-  Label #6 "1 left · 0 done" [16,160 118x19]
-  Button #7 "Clear completed" [226,156 138x27] disabled
+  Label #6 "1 left · 0 done" [16,481 118x19]
+  Button #7 "Clear completed" [226,477 138x27] disabled
 

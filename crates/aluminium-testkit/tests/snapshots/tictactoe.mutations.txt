@@ -13,18 +13,18 @@ Create { id: WidgetId(9), kind: Button, parent: Window(WindowId(1)), props: [Fon
 Create { id: WidgetId(10), kind: Button, parent: Window(WindowId(1)), props: [FontSize(24.0), Text(""), Enabled(true)], before: None }
 Create { id: WidgetId(11), kind: Button, parent: Window(WindowId(1)), props: [Text("New round")], before: None }
 Create { id: WidgetId(12), kind: Label, parent: Window(WindowId(1)), props: [TextColor(Some(Rgba(Rgba { r: 130, g: 130, b: 130, a: 255 }))), Text("X 0 · O 0 · draws 0")], before: None }
-SetFrame { id: WidgetId(1), frame: Rect { x: 112.0, y: 16.0, width: 116.0, height: 28.0 } }
-SetFrame { id: WidgetId(2), frame: Rect { x: 54.0, y: 58.0, width: 72.0, height: 72.0 } }
-SetFrame { id: WidgetId(3), frame: Rect { x: 134.0, y: 58.0, width: 72.0, height: 72.0 } }
-SetFrame { id: WidgetId(4), frame: Rect { x: 214.0, y: 58.0, width: 72.0, height: 72.0 } }
-SetFrame { id: WidgetId(5), frame: Rect { x: 54.0, y: 138.0, width: 72.0, height: 72.0 } }
-SetFrame { id: WidgetId(6), frame: Rect { x: 134.0, y: 138.0, width: 72.0, height: 72.0 } }
-SetFrame { id: WidgetId(7), frame: Rect { x: 214.0, y: 138.0, width: 72.0, height: 72.0 } }
-SetFrame { id: WidgetId(8), frame: Rect { x: 54.0, y: 218.0, width: 72.0, height: 72.0 } }
-SetFrame { id: WidgetId(9), frame: Rect { x: 134.0, y: 218.0, width: 72.0, height: 72.0 } }
-SetFrame { id: WidgetId(10), frame: Rect { x: 214.0, y: 218.0, width: 72.0, height: 72.0 } }
-SetFrame { id: WidgetId(11), frame: Rect { x: 124.0, y: 304.0, width: 92.0, height: 27.0 } }
-SetFrame { id: WidgetId(12), frame: Rect { x: 96.0, y: 345.0, width: 148.0, height: 19.0 } }
+SetFrame { id: WidgetId(1), frame: Rect { x: 112.0, y: 56.0, width: 116.0, height: 28.0 } }
+SetFrame { id: WidgetId(2), frame: Rect { x: 54.0, y: 98.0, width: 72.0, height: 72.0 } }
+SetFrame { id: WidgetId(3), frame: Rect { x: 134.0, y: 98.0, width: 72.0, height: 72.0 } }
+SetFrame { id: WidgetId(4), frame: Rect { x: 214.0, y: 98.0, width: 72.0, height: 72.0 } }
+SetFrame { id: WidgetId(5), frame: Rect { x: 54.0, y: 178.0, width: 72.0, height: 72.0 } }
+SetFrame { id: WidgetId(6), frame: Rect { x: 134.0, y: 178.0, width: 72.0, height: 72.0 } }
+SetFrame { id: WidgetId(7), frame: Rect { x: 214.0, y: 178.0, width: 72.0, height: 72.0 } }
+SetFrame { id: WidgetId(8), frame: Rect { x: 54.0, y: 258.0, width: 72.0, height: 72.0 } }
+SetFrame { id: WidgetId(9), frame: Rect { x: 134.0, y: 258.0, width: 72.0, height: 72.0 } }
+SetFrame { id: WidgetId(10), frame: Rect { x: 214.0, y: 258.0, width: 72.0, height: 72.0 } }
+SetFrame { id: WidgetId(11), frame: Rect { x: 124.0, y: 344.0, width: 92.0, height: 27.0 } }
+SetFrame { id: WidgetId(12), frame: Rect { x: 96.0, y: 385.0, width: 148.0, height: 19.0 } }
 > WindowAppearanceChanged { window: WindowId(1), appearance: Light }
 # step 0: Click on Button[0]
 > Clicked { id: WidgetId(2) }
@@ -56,7 +56,7 @@ SetProp { id: WidgetId(8), prop: Enabled(false) }
 SetProp { id: WidgetId(9), prop: Enabled(false) }
 SetProp { id: WidgetId(10), prop: Enabled(false) }
 SetProp { id: WidgetId(12), prop: Text("X 1 · O 0 · draws 0") }
-SetFrame { id: WidgetId(1), frame: Rect { x: 69.0, y: 16.0, width: 203.0, height: 28.0 } }
+SetFrame { id: WidgetId(1), frame: Rect { x: 69.0, y: 56.0, width: 203.0, height: 28.0 } }
 # step 5: snapshot "x-wins"
 # step 6: Click on "New round"
 > Clicked { id: WidgetId(11) }
@@ -75,5 +75,5 @@ SetProp { id: WidgetId(7), prop: Enabled(true) }
 SetProp { id: WidgetId(8), prop: Enabled(true) }
 SetProp { id: WidgetId(9), prop: Enabled(true) }
 SetProp { id: WidgetId(10), prop: Enabled(true) }
-SetFrame { id: WidgetId(1), frame: Rect { x: 112.0, y: 16.0, width: 116.0, height: 28.0 } }
+SetFrame { id: WidgetId(1), frame: Rect { x: 112.0, y: 56.0, width: 116.0, height: 28.0 } }
 # step 7: expect Button[0] Text("")

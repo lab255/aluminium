@@ -2,7 +2,7 @@
 
 use super::{Element, ElementBuilder, ElementKind, View, ViewNode};
 use crate::protocol::{ImageFit, Prop};
-use crate::style::{Align, Dim, Edges, Style};
+use crate::style::{Align, Dim, Style};
 use crate::theme::{self, Color};
 
 /// Image loaded from a file path or requested from the platform's symbol

@@ -3,7 +3,7 @@
 use super::{Element, ElementBuilder, ElementKind, IntoReactive, View, ViewNode};
 use crate::protocol::{FontFamily, Prop};
 use crate::reactive::Signal;
-use crate::style::{Align, Dim, Edges, Style};
+use crate::style::{Align, Dim, Style};
 use std::rc::Rc;
 
 /// Push button.
