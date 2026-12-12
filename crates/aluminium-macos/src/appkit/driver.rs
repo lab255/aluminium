@@ -918,6 +918,16 @@ impl MacosTestDriver {
         self.shared.state.borrow().last_alert.clone()
     }
 
+    /// Every alert and file panel presented so far, in order: the alert's
+    /// message text (or "open panel", "save panel"), and whether another
+    /// dialog was still up as it was presented, on its window for a sheet
+    /// and on its window or app-modal for an app-modal one. Unlike
+    /// [`last_alert`](Self::last_alert), this does not depend on when it
+    /// is read.
+    pub fn presented_dialogs(&self) -> Vec<(String, bool)> {
+        self.shared.state.borrow().presented_dialogs.clone()
+    }
+
     /// The last open or save panel shown (an open panel downcasts to
     /// `NSOpenPanel`).
     pub fn last_file_panel(&self) -> Option<Retained<objc2_app_kit::NSSavePanel>> {

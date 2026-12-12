@@ -515,10 +515,14 @@ fn unbreakable_runs(text: &str) -> Vec<String> {
     while end > 0 {
         let from = end.saturating_sub(window);
         let slice = ns.substringWithRange(NSRange::new(from, end - from));
+        #[cfg(test)]
+        tests::ANALYSED.with(|n| n.set(n.get() + (end - from)));
         let attributed = NSAttributedString::initWithString(NSAttributedString::alloc(), &slice);
         // Take each break this window gives with enough context before it.
         let mut local_end = end - from;
         loop {
+            #[cfg(test)]
+            tests::ANALYSED.with(|n| n.set(n.get() + local_end));
             let found =
                 attributed.lineBreakBeforeIndex_withinRange(local_end, NSRange::new(0, local_end));
             let valid = found != NSNotFound as usize && found > 0 && found < local_end;
@@ -600,6 +604,9 @@ mod tests {
     thread_local! {
         static ALLOCATIONS: Cell<usize> = const { Cell::new(0) };
         pub(super) static BOUNDING: Cell<usize> = const { Cell::new(0) };
+        /// UTF-16 units handed to the text system's line breaking on this
+        /// thread: each string a search is given, and each search's range.
+        pub(super) static ANALYSED: Cell<usize> = const { Cell::new(0) };
     }
 
     /// `boundingRectWithSize` calls on this thread so far.
@@ -919,11 +926,10 @@ mod tests {
         }
     }
 
-    /// The cold longest-run floor for `words` repetitions of "word ", the
-    /// fastest of three runs, each with a fresh measurer.
     /// The fastest of three cold floors (a new measurer each time) for
     /// `text` repeated `count` times. Only the floor: the wrapped layout at
     /// that width is AppKit's own.
+    #[cfg(not(debug_assertions))]
     fn cold_floor_time(text: &str, count: usize) -> std::time::Duration {
         let text = text.repeat(count);
         let style = TextStyle::default();
@@ -942,18 +948,37 @@ mod tests {
     /// which breaks between most characters.
     const SCRIPTS: [&str; 3] = ["word ", "ภาษาไทย", "日本語です。"];
 
+    /// The text the cold floor hands the text system's line breaking for
+    /// `count` copies of `text`, in UTF-16 units (see `ANALYSED`).
+    fn cold_floor_work(text: &str, count: usize) -> usize {
+        let text = text.repeat(count);
+        let measurer = MacTextMeasurer::new();
+        let before = ANALYSED.with(Cell::get);
+        let _ = measurer.longest_run(&text, &TextStyle::default());
+        ANALYSED.with(Cell::get) - before
+    }
+
     /// Finding the floor is one pass over the text, in every script: four
-    /// times the text takes about four times as long, not sixteen.
+    /// times the text is about four times the work handed to the text
+    /// system, not sixteen. Counted, not timed, so a busy machine cannot
+    /// fail it. Searching each break from the start of the text, or giving
+    /// each search the whole string, makes the work grow with the square of
+    /// the text.
     #[test]
     fn the_longest_run_floor_scales_linearly() {
         for script in SCRIPTS {
-            let small = cold_floor_time(script, 2048);
-            let large = cold_floor_time(script, 8192);
-            let ratio = large.as_secs_f64() / small.as_secs_f64();
-            println!("{script:?} ×2048: {small:?}, ×8192: {large:?}, ratio {ratio:.1}");
+            let small = cold_floor_work(script, 2048);
+            let large = cold_floor_work(script, 8192);
+            let units = script.encode_utf16().count() * 8192;
+            let ratio = large as f64 / small as f64;
+            println!("{script:?} ×2048: {small}, ×8192: {large} ({units} units), ratio {ratio:.2}");
             assert!(
-                ratio < 8.0,
-                "{script:?}: {small:?} for 2048 but {large:?} for 8192"
+                ratio < 4.5,
+                "{script:?}: {small} units analysed for 2048 copies but {large} for 8192"
+            );
+            assert!(
+                large < units * 32,
+                "{script:?}: {large} units analysed for a text of {units}"
             );
         }
     }
