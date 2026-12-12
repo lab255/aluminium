@@ -1,8 +1,18 @@
-//! Subclasses on single-line `EDIT` controls (Enter handling).
+//! Subclasses on `EDIT` controls: Enter handling and IME composition.
 //!
-//! `TextInput` and `SecureInput` report Enter as `Submitted`; a
-//! `NumberInput`'s EDIT commits its typed value on Enter. Multi-line
-//! `TextArea`s keep the stock procedure so Enter inserts a newline.
+//! `TextInput` and `SecureInput` report plain Enter as `Submitted`; a
+//! `NumberInput`'s EDIT commits its typed value on Enter. A `TextArea`'s
+//! subclass leaves Enter alone, so it inserts a newline.
+//!
+//! **IME composition** (text inputs, secure inputs and text areas). While
+//! the input method has marked text (between `WM_IME_STARTCOMPOSITION` and
+//! `WM_IME_ENDCOMPOSITION`), every edit is reported with
+//! `TextEdit::composing` set, and a programmatic `Text` is held instead of
+//! applied (`widgets::apply_prop`). When the composition ends, committed or
+//! cancelled, the held write is discarded and one `TextEdited` with
+//! `composing: false` reports the text after the end, with
+//! `discarded_text` set if a write was held; the core then decides what the
+//! input shows (contract, "Text input and IME composition").
 //!
 //! The message loop runs every message through `IsDialogMessageW`, which
 //! would otherwise turn Enter into a default-button command for the window
@@ -12,20 +22,34 @@
 
 use std::rc::Rc;
 
-use aluminium_core::protocol::{Event, WidgetId};
+use aluminium_core::protocol::{Event, TextEdit, WidgetId, WidgetKind};
 
 use super::comctl::comctl32;
 use super::dispatch::dispatch_event;
 use super::procs::{guarded, panicked};
 use super::state::Shared;
-use super::widgets::commit_number_edit;
+use super::widgets::{commit_number_edit, get_window_text};
 
 use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, WPARAM};
-use windows::Win32::UI::Input::KeyboardAndMouse::VK_RETURN;
+use windows::Win32::UI::Input::Ime::{GCS_COMPSTR, GCS_RESULTSTR};
+use windows::Win32::UI::Input::KeyboardAndMouse::{
+    GetKeyState, VK_CONTROL, VK_LWIN, VK_MENU, VK_RETURN, VK_RWIN, VK_SHIFT,
+};
 use windows::Win32::UI::Shell::SUBCLASSPROC;
 use windows::Win32::UI::WindowsAndMessaging::{
-    DLGC_WANTMESSAGE, MSG, WM_CHAR, WM_GETDLGCODE, WM_KEYDOWN, WM_NCDESTROY,
+    DLGC_WANTMESSAGE, MSG, WM_CHAR, WM_GETDLGCODE, WM_IME_COMPOSITION, WM_IME_ENDCOMPOSITION,
+    WM_IME_STARTCOMPOSITION, WM_KEYDOWN, WM_NCDESTROY,
 };
+
+/// Whether widget `id`'s input method has marked text.
+fn is_composing(shared: &Shared, id: WidgetId) -> bool {
+    shared
+        .state
+        .borrow()
+        .widgets
+        .get(&id.0)
+        .is_some_and(|w| w.composing)
+}
 
 /// Whether a `WM_GETDLGCODE` query is about the Enter key: `lparam` points
 /// at the message being considered (null for a plain capability query).
@@ -40,8 +64,27 @@ fn queries_enter(lparam: LPARAM) -> bool {
         || (msg.message == WM_CHAR && msg.wParam.0 == '\r' as usize)
 }
 
-/// Shared body of the EDIT subclasses: `on_enter` runs for Enter. Runs
-/// inside [`guarded`]; a panic is charged to the control's session.
+/// Whether any modifier key is held with the key being processed.
+fn modifier_held() -> bool {
+    [VK_SHIFT, VK_CONTROL, VK_MENU, VK_LWIN, VK_RWIN]
+        .iter()
+        // SAFETY: plain query of this thread's key state.
+        .any(|vk| unsafe { GetKeyState(i32::from(vk.0)) } < 0)
+}
+
+/// What Enter does in an EDIT subclass.
+#[derive(Clone, Copy)]
+enum OnEnter {
+    /// Keep the stock behaviour (a text area inserts a newline).
+    Stock,
+    /// Run this for plain Enter and swallow the key (with any modifier,
+    /// swallow it without running anything).
+    Run(fn(&Rc<Shared>, WidgetId)),
+}
+
+/// Shared body of the EDIT subclasses: `on_enter` decides Enter, and IME
+/// composition is tracked for every one. Runs inside [`guarded`]; a panic
+/// is charged to the control's session.
 ///
 /// # Safety
 /// Must be called from a comctl32 subclass procedure installed with
@@ -55,7 +98,7 @@ unsafe fn edit_subclass(
     this: SUBCLASSPROC,
     uidsubclass: usize,
     dwrefdata: usize,
-    on_enter: fn(&Rc<Shared>, WidgetId),
+    on_enter: OnEnter,
 ) -> LRESULT {
     let comctl = comctl32();
     if msg == WM_NCDESTROY {
@@ -88,8 +131,13 @@ unsafe fn edit_subclass(
             // SAFETY: standard forwarding along the subclass chain.
             return unsafe { comctl.def_subclass_proc(hwnd, msg, wparam, lparam) };
         }
+        let id = WidgetId(uidsubclass as u64);
+        let enter = match on_enter {
+            OnEnter::Run(f) => Some(f),
+            OnEnter::Stock => None,
+        };
         match msg {
-            WM_GETDLGCODE => {
+            WM_GETDLGCODE if enter.is_some() => {
                 // SAFETY: standard forwarding along the subclass chain.
                 let code = unsafe { comctl.def_subclass_proc(hwnd, msg, wparam, lparam) };
                 if queries_enter(lparam) {
@@ -98,18 +146,99 @@ unsafe fn edit_subclass(
                     code
                 }
             }
-            WM_KEYDOWN if wparam.0 as u16 == VK_RETURN.0 => {
-                if let Some(shared) = &shared {
-                    on_enter(shared, WidgetId(uidsubclass as u64));
+            WM_KEYDOWN
+                if wparam.0 as u16 == VK_RETURN.0
+                    && shared.as_deref().is_some_and(|s| is_composing(s, id)) =>
+            {
+                // The input method has every key while text is marked
+                // (Return accepts a candidate there): no submit.
+                // SAFETY: standard forwarding along the subclass chain.
+                unsafe { comctl.def_subclass_proc(hwnd, msg, wparam, lparam) }
+            }
+            WM_KEYDOWN if wparam.0 as u16 == VK_RETURN.0 && enter.is_some() => {
+                if let (Some(shared), Some(f)) = (&shared, enter) {
+                    if !modifier_held() {
+                        f(shared, id);
+                    }
                 }
                 LRESULT(0)
             }
             // Swallow the matching WM_CHAR so the edit doesn't beep on Enter.
-            WM_CHAR if wparam.0 == '\r' as usize => LRESULT(0),
+            WM_CHAR if wparam.0 == '\r' as usize && enter.is_some() => LRESULT(0),
+            WM_IME_STARTCOMPOSITION => {
+                if let Some(shared) = &shared {
+                    set_composing(shared, id, true);
+                }
+                // SAFETY: standard forwarding along the subclass chain.
+                unsafe { comctl.def_subclass_proc(hwnd, msg, wparam, lparam) }
+            }
+            WM_IME_COMPOSITION => {
+                let flags = lparam.0 as u32;
+                let result = flags & GCS_RESULTSTR.0 != 0;
+                let cleared = !result && flags & GCS_COMPSTR.0 == 0;
+                if let Some(shared) = &shared {
+                    if let Some(w) = shared.state.borrow_mut().widgets.get_mut(&id.0) {
+                        w.ime_result |= result;
+                        w.ime_ending |= result || cleared;
+                    }
+                }
+                // SAFETY: standard forwarding along the subclass chain.
+                unsafe { comctl.def_subclass_proc(hwnd, msg, wparam, lparam) }
+            }
+            WM_IME_ENDCOMPOSITION => {
+                // The EDIT finishes the composition first (a commit's
+                // result string is in the control afterwards).
+                // SAFETY: standard forwarding along the subclass chain.
+                let result = unsafe { comctl.def_subclass_proc(hwnd, msg, wparam, lparam) };
+                if let Some(shared) = &shared {
+                    end_composition(shared, id, hwnd);
+                }
+                result
+            }
             // SAFETY: standard forwarding along the subclass chain.
             _ => unsafe { comctl.def_subclass_proc(hwnd, msg, wparam, lparam) },
         }
     })
+}
+
+/// Record that widget `id`'s input method started (or stopped) composing.
+fn set_composing(shared: &Shared, id: WidgetId, composing: bool) {
+    if let Some(w) = shared.state.borrow_mut().widgets.get_mut(&id.0) {
+        w.composing = composing;
+        w.ime_result = false;
+        w.ime_ending = false;
+    }
+}
+
+/// The composition ended: discard any held `Text` and report the text
+/// after the end, with `discarded_text` if a write was held, and
+/// `cancelled` if the input method delivered no result string (the core
+/// then applies the held write; after a commit the user's text wins).
+fn end_composition(shared: &Rc<Shared>, id: WidgetId, hwnd: HWND) {
+    let (was, held, kind, committed) = {
+        let mut st = shared.state.borrow_mut();
+        let Some(w) = st.widgets.get_mut(&id.0) else {
+            return;
+        };
+        let was = std::mem::replace(&mut w.composing, false);
+        let committed = std::mem::replace(&mut w.ime_result, false);
+        (was, w.held_text.take(), w.kind, committed)
+    };
+    if !was {
+        return;
+    }
+    let mut text = get_window_text(hwnd);
+    if kind == WidgetKind::TextArea {
+        text = text.replace("\r\n", "\n");
+    }
+    dispatch_event(
+        shared,
+        Event::TextEdited(
+            TextEdit::new(id, text)
+                .discarded_text(held.is_some())
+                .cancelled(!committed),
+        ),
+    );
 }
 
 fn submit(shared: &Rc<Shared>, id: WidgetId) {
@@ -137,7 +266,7 @@ pub(super) unsafe extern "system" fn edit_proc(
             Some(edit_proc),
             uidsubclass,
             dwrefdata,
-            submit,
+            OnEnter::Run(submit),
         )
     }
 }
@@ -163,7 +292,33 @@ pub(super) unsafe extern "system" fn number_edit_proc(
             Some(number_edit_proc),
             uidsubclass,
             dwrefdata,
-            commit_number_edit,
+            OnEnter::Run(commit_number_edit),
+        )
+    }
+}
+
+/// Subclass on a `TextArea`'s EDIT: IME composition only (Enter keeps the
+/// stock behaviour and inserts a newline). Same `uidsubclass`/`dwrefdata`
+/// protocol as [`edit_proc`].
+pub(super) unsafe extern "system" fn text_area_proc(
+    hwnd: HWND,
+    msg: u32,
+    wparam: WPARAM,
+    lparam: LPARAM,
+    uidsubclass: usize,
+    dwrefdata: usize,
+) -> LRESULT {
+    // SAFETY: installed by create_widget with the documented refdata.
+    unsafe {
+        edit_subclass(
+            hwnd,
+            msg,
+            wparam,
+            lparam,
+            Some(text_area_proc),
+            uidsubclass,
+            dwrefdata,
+            OnEnter::Stock,
         )
     }
 }

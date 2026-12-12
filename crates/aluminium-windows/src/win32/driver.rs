@@ -8,44 +8,66 @@
 //! through the controls (`BM_CLICK`, `EM_REPLACESEL`, posted key messages),
 //! so the events they raise take the same path a user's would.
 
+use std::collections::HashMap;
 use std::time::{Duration, Instant};
 
 use aluminium_core::inspect::{BackendTestDriver, NativeAction, WidgetSnapshot};
-use aluminium_core::protocol::{Event, NativeParent, Rect, TextMeasurer, WidgetId, WidgetKind};
+use aluminium_core::protocol::{
+    Appearance, ButtonStyle, ControlSize, Event, Key, Modifiers, NativeParent, Rect, TextMeasurer,
+    Truncation, WidgetId, WidgetKind, WindowId,
+};
 use aluminium_core::{AluError, App, UiCore};
 
+use super::appearance::IMMERSIVE_COLOR_SET;
 use super::comctl::comctl32;
 use super::util::{key, wide};
 use super::widgets::get_window_text;
 use super::{absorb_panic, process_message, Session, PROGRESS_TICKS, SLIDER_TICKS, TBM_GETPOS};
-use crate::logic::{format_number, to_pt};
+use crate::logic::format_number;
 
 use windows::Win32::Foundation::{HWND, LPARAM, POINT, RECT, WAIT_TIMEOUT, WPARAM};
 use windows::Win32::Graphics::Gdi::MapWindowPoints;
+use windows::Win32::System::SystemServices::{SS_ELLIPSISMASK, SS_ENDELLIPSIS, SS_PATHELLIPSIS};
 use windows::Win32::UI::Controls::{
-    BST_CHECKED, EM_REPLACESEL, EM_SETMODIFY, EM_SETSEL, PBM_GETPOS, TBM_SETPOS, TB_THUMBPOSITION,
+    BST_CHECKED, EM_REPLACESEL, EM_SETMODIFY, EM_SETSEL, PBM_GETPOS, PBS_MARQUEE, TBM_SETPOS,
+    TB_THUMBPOSITION, WM_MOUSELEAVE,
 };
+use windows::Win32::UI::Input::Ime::GCS_RESULTSTR;
 use windows::Win32::UI::Input::KeyboardAndMouse::{
-    GetActiveWindow, GetFocus, IsWindowEnabled, SetActiveWindow, SetFocus, VIRTUAL_KEY, VK_DOWN,
-    VK_RETURN, VK_UP,
+    GetActiveWindow, GetFocus, GetKeyboardState, IsWindowEnabled, SetActiveWindow, SetFocus,
+    SetKeyboardState, VkKeyScanW, VIRTUAL_KEY, VK_CONTROL, VK_DOWN, VK_LCONTROL, VK_LMENU,
+    VK_LSHIFT, VK_LWIN, VK_MENU, VK_RETURN, VK_SHIFT, VK_UP,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
-    GetAncestor, GetParent, GetWindowRect, IsWindowVisible, MsgWaitForMultipleObjects,
-    PeekMessageW, PostMessageW, PostQuitMessage, SendMessageW, SetForegroundWindow, BM_CLICK,
-    BM_GETCHECK, CBN_SELCHANGE, CB_GETCURSEL, CB_SETCURSEL, GA_ROOT, MSG, PM_REMOVE, QS_ALLINPUT,
-    WM_COMMAND, WM_HSCROLL, WM_KEYDOWN, WM_KEYUP, WM_QUIT,
+    GetAncestor, GetClientRect, GetParent, GetWindowLongW, GetWindowRect, IsWindowVisible,
+    MsgWaitForMultipleObjects, PeekMessageW, PostMessageW, PostQuitMessage, SendMessageW,
+    SetCursorPos, SetForegroundWindow, BM_CLICK, BM_GETCHECK, BS_DEFPUSHBUTTON, BS_PUSHBUTTON,
+    CBN_SELCHANGE, CB_GETCURSEL, CB_SETCURSEL, GA_ROOT, GWL_STYLE, MSG, PM_REMOVE, QS_ALLINPUT,
+    WM_COMMAND, WM_DPICHANGED, WM_HSCROLL, WM_IME_COMPOSITION, WM_IME_ENDCOMPOSITION,
+    WM_IME_STARTCOMPOSITION, WM_KEYDOWN, WM_KEYUP, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEMOVE,
+    WM_QUIT, WM_SETTINGCHANGE, WM_SYSKEYDOWN, WM_SYSKEYUP,
 };
 
 /// How long the queue must stay empty for [`BackendTestDriver::pump`] to
 /// consider the loop idle.
 const IDLE: Duration = Duration::from_millis(25);
 
-/// Drives the Win32 backend for tests: see the [module docs](self).
+/// Drives the Win32 backend for tests.
+///
+/// It runs the real backend (visual styles, window classes, the message
+/// loop with `IsDialogMessageW`) on the calling thread, but pumps the loop
+/// in slices instead of blocking. Native state is read back from the
+/// controls themselves, not from the backend's bookkeeping, and actions go
+/// through the controls (`BM_CLICK`, `EM_REPLACESEL`, posted key messages),
+/// so the events they raise take the same path a user's would.
 ///
 /// Like the backend itself it is single-threaded: create, use and drop it
 /// on one thread.
 pub struct Win32TestDriver {
     session: Session,
+    /// Each composing input's text before its composition began, for
+    /// [`Win32TestDriver::cancel_composition`].
+    composition_base: HashMap<WidgetId, String>,
 }
 
 impl Win32TestDriver {
@@ -70,7 +92,14 @@ impl Win32TestDriver {
 
     fn start(core: UiCore, platform_measurer: bool) -> Result<Self, AluError> {
         let session = Session::start(core, platform_measurer, true)?;
-        let driver = Win32TestDriver { session };
+        // A file dialog nobody armed an answer for is cancelled (through
+        // its own Cancel button), never left blocking the pump. Dialogs
+        // open from the message loop, which has not run yet.
+        *session.shared.dialog_responses.borrow_mut() = Some(Default::default());
+        let driver = Win32TestDriver {
+            session,
+            composition_base: HashMap::new(),
+        };
         // Best effort: keyboard focus behaves as for a user when the window
         // is in the foreground.
         if let Some(hwnd) = driver.first_window() {
@@ -164,6 +193,82 @@ impl Win32TestDriver {
         }
     }
 
+    /// A UI Automation dump of every open window, in the form of
+    /// `HeadlessUi::a11y_tree`, for comparison with it. The tree, its
+    /// order and almost every field come from UI Automation's control
+    /// view; see the backend's `uia` module for the exceptions.
+    pub fn a11y_tree(&self) -> Result<String, String> {
+        let value_of = |id: WidgetId| self.snapshot(id).and_then(|s| s.value);
+        super::uia::dump(&self.session.shared, &value_of)
+            .map_err(|e| format!("UI Automation dump failed: {e}"))
+    }
+
+    /// Stand in for the system's light/dark app mode (`None` reads the
+    /// real setting again), then deliver the change notification Windows
+    /// broadcasts when the user switches it: `WM_SETTINGCHANGE` for
+    /// `"ImmersiveColorSet"`, sent to every top-level window. (Windows
+    /// broadcasts it with `SendMessageTimeout`; a message carrying a
+    /// string pointer cannot be posted, `PostMessageW` refuses it.)
+    pub fn set_system_appearance(&mut self, appearance: Option<Appearance>) {
+        let shared = &self.session.shared;
+        shared.system_override.set(appearance);
+        let windows: Vec<HWND> = shared
+            .state
+            .borrow()
+            .windows
+            .values()
+            .map(|w| w.hwnd)
+            .collect();
+        for hwnd in windows {
+            // SAFETY: sending to a live window of this thread; the string
+            // is static.
+            unsafe {
+                SendMessageW(
+                    hwnd,
+                    WM_SETTINGCHANGE,
+                    Some(WPARAM(0)),
+                    Some(LPARAM(IMMERSIVE_COLOR_SET.as_ptr() as isize)),
+                );
+            }
+        }
+    }
+
+    /// Arm the answer for the next file dialog the app opens: type the
+    /// path into its file name box and press Open or Save, or press Cancel
+    /// for `None`. Each call arms one answer; dialogs take them in order,
+    /// and a dialog that opens with none armed is cancelled. The dialog
+    /// opens for real, modally inside [`BackendTestDriver::pump`], and a
+    /// helper thread answers it through its own controls, as a user would.
+    /// Win32 dialogs return one path, so `Some` must hold exactly one.
+    pub fn respond_to_next_file_dialog(
+        &mut self,
+        paths: Option<Vec<std::path::PathBuf>>,
+    ) -> Result<(), String> {
+        let response = match paths {
+            None => None,
+            Some(mut paths) if paths.len() == 1 => paths.pop(),
+            Some(paths) => {
+                return Err(format!(
+                    "a Win32 file dialog returns one path, not {}",
+                    paths.len()
+                ))
+            }
+        };
+        self.session
+            .shared
+            .dialog_responses
+            .borrow_mut()
+            .get_or_insert_with(Default::default)
+            .push_back(response);
+        Ok(())
+    }
+
+    /// The tooltip text the widget's window has, read back from the
+    /// window's tooltip control (`TTM_GETTEXTW`); `None` without one.
+    pub fn tooltip(&self, id: WidgetId) -> Option<String> {
+        super::tooltip::tooltip_text(&self.session.shared, id)
+    }
+
     pub(super) fn hwnd(&self, id: WidgetId) -> Option<HWND> {
         self.session
             .shared
@@ -214,6 +319,7 @@ impl Win32TestDriver {
                 rect.bottom = rect.bottom.max(updown.bottom);
             }
         }
+        let window = st.windows.get(&w.window.0)?;
         let mut corners = [
             POINT {
                 x: rect.left,
@@ -223,17 +329,27 @@ impl Win32TestDriver {
                 x: rect.right,
                 y: rect.bottom,
             },
+            // The protocol parent's origin.
+            POINT::default(),
         ];
-        // SAFETY: corners is valid for reads and writes.
+        // SAFETY: corners is valid for reads and writes; the windows are
+        // live.
         unsafe {
-            MapWindowPoints(None, Some(parent), &mut corners);
+            MapWindowPoints(None, Some(window.hwnd), &mut corners[..2]);
+            MapWindowPoints(Some(parent), Some(window.hwnd), &mut corners[2..]);
         }
-        let y = corners[0].y + scroll_offset_px;
+        // Edges in window space, converted as the core snaps them (a device
+        // pixel over the scale, in f64), and the frame taken from them as
+        // the core takes it: the size is far edge minus near edge in f32,
+        // which a size converted on its own can miss by an ulp.
+        let scale = f64::from(dpi as f32 / 96.0);
+        let edge = |px: i32| (f64::from(px) / scale) as f32;
+        let (left, top) = (edge(corners[0].x), edge(corners[0].y));
         Some(Rect::new(
-            to_pt(corners[0].x, dpi),
-            to_pt(y, dpi),
-            to_pt(corners[1].x - corners[0].x, dpi),
-            to_pt(corners[1].y - corners[0].y, dpi),
+            left - edge(corners[2].x),
+            top - edge(corners[2].y - scroll_offset_px),
+            edge(corners[1].x) - left,
+            edge(corners[1].y) - top,
         ))
     }
 
@@ -278,6 +394,31 @@ fn post_key(hwnd: HWND, key: VIRTUAL_KEY) {
             LPARAM(0xC000_0001u32 as isize),
         );
     }
+}
+
+/// `key` pressed and released, as `hwnd` itself receives it (sent, not
+/// queued, so keyboard dispatch doesn't redirect it to the focus).
+fn send_key(hwnd: HWND, key: VIRTUAL_KEY) {
+    // SAFETY: messages to a live control of this thread.
+    unsafe {
+        SendMessageW(
+            hwnd,
+            WM_KEYDOWN,
+            Some(WPARAM(key.0 as usize)),
+            Some(LPARAM(1)),
+        );
+        SendMessageW(
+            hwnd,
+            WM_KEYUP,
+            Some(WPARAM(key.0 as usize)),
+            Some(LPARAM(0xC000_0001u32 as isize)),
+        );
+    }
+}
+
+/// A mouse message's packed client coordinates.
+fn mouse_lparam(x: i32, y: i32) -> LPARAM {
+    LPARAM(((y as u16 as isize) << 16) | x as u16 as isize)
 }
 
 /// Make the top-level window holding `hwnd` this thread's active window.
@@ -334,7 +475,7 @@ impl BackendTestDriver for Win32TestDriver {
     }
 
     fn snapshot(&self, id: WidgetId) -> Option<WidgetSnapshot> {
-        let (kind, min, max, radio_buttons) = {
+        let (kind, min, max, radio_buttons, value) = {
             let st = self.session.shared.state.borrow();
             let w = st.widgets.get(&id.0)?;
             (
@@ -342,6 +483,7 @@ impl BackendTestDriver for Win32TestDriver {
                 w.min,
                 w.max,
                 w.radio.as_ref().map(|r| r.buttons.clone()),
+                w.value,
             )
         };
         let hwnd = self.hwnd(id)?;
@@ -378,7 +520,16 @@ impl BackendTestDriver for Win32TestDriver {
             WidgetKind::Slider => {
                 // SAFETY: hwnd is a live trackbar.
                 let tick = unsafe { SendMessageW(hwnd, TBM_GETPOS, None, None) }.0 as f64;
-                snap.value = Some(scaled(tick, SLIDER_TICKS));
+                // The trackbar holds 1,000 ticks, so a value reads back
+                // rounded to one (127 as 126.99). While the control shows
+                // the committed value's tick, report that value exactly;
+                // a control at another tick reports what it shows.
+                let committed = super::widgets::slider_tick(value, min, max) == tick;
+                snap.value = Some(if committed {
+                    value
+                } else {
+                    scaled(tick, SLIDER_TICKS)
+                });
             }
             WidgetKind::ProgressBar => {
                 // SAFETY: hwnd is a live progress bar.
@@ -445,7 +596,12 @@ impl BackendTestDriver for Win32TestDriver {
                 self.type_into(hwnd, &text.replace("\r\n", "\n").replace('\n', "\r\n"));
             }
             (NativeAction::Submit, K::TextInput | K::SecureInput | K::NumberInput) => {
-                post_key(hwnd, VK_RETURN);
+                // Return as the input itself receives it. Through the
+                // queue, a Return for an input without focus is resolved
+                // by keyboard dispatch (no focused widget takes it), as the
+                // contract asks; Submit, like the headless reference, acts
+                // on the input whether or not it has focus.
+                send_key(hwnd, VK_RETURN);
             }
             (NativeAction::SetValue(value), K::Slider) => {
                 let tick = if max > min {
@@ -477,7 +633,10 @@ impl BackendTestDriver for Win32TestDriver {
             }
             (NativeAction::SetValue(value), K::NumberInput) => {
                 self.type_into(hwnd, &format_number(value));
-                post_key(hwnd, VK_RETURN);
+                // Committed as Submit is, whether or not the input has
+                // focus: through the queue, keyboard dispatch would give
+                // the Return to the focused widget.
+                send_key(hwnd, VK_RETURN);
             }
             (NativeAction::Step(up), K::NumberInput) => {
                 // The up-down (UDS_ARROWKEYS) handles arrow keys in its
@@ -508,6 +667,53 @@ impl BackendTestDriver for Win32TestDriver {
                     }
                 }
             }
+            (NativeAction::Click, K::Surface) => {
+                // A press and release at the surface's centre, through the
+                // queue as the mouse would deliver them.
+                activate_root(hwnd);
+                let mut rect = RECT::default();
+                // SAFETY: rect is valid for writes; posting to a live
+                // window of this thread.
+                unsafe {
+                    let _ = GetClientRect(hwnd, &mut rect);
+                    let at = mouse_lparam(rect.right / 2, rect.bottom / 2);
+                    let _ = PostMessageW(
+                        Some(hwnd),
+                        WM_LBUTTONDOWN,
+                        WPARAM(0x0001), /* MK_LBUTTON */
+                        at,
+                    );
+                    let _ = PostMessageW(Some(hwnd), WM_LBUTTONUP, WPARAM(0), at);
+                }
+            }
+            (NativeAction::Hover(inside), K::Surface) => {
+                // Move the real cursor (into the surface's centre, or well
+                // outside its window), then post the message the move
+                // produces, in case the desktop delivers no input (a
+                // locked or headless session).
+                let Some(rect) = screen_rect(hwnd) else {
+                    return;
+                };
+                let root = screen_rect(unsafe { GetAncestor(hwnd, GA_ROOT) }).unwrap_or(rect);
+                let (x, y) = if inside {
+                    ((rect.left + rect.right) / 2, (rect.top + rect.bottom) / 2)
+                } else {
+                    (root.left - 40, root.top - 40)
+                };
+                // SAFETY: plain cursor call; posting to a live window.
+                unsafe {
+                    let _ = SetCursorPos(x, y);
+                    if inside {
+                        let client = mouse_lparam(
+                            (rect.right - rect.left) / 2,
+                            (rect.bottom - rect.top) / 2,
+                        );
+                        let _ = PostMessageW(Some(hwnd), WM_MOUSEMOVE, WPARAM(0), client);
+                    } else {
+                        let _ = PostMessageW(Some(hwnd), WM_MOUSELEAVE, WPARAM(0), LPARAM(0));
+                    }
+                }
+            }
             (NativeAction::Focus, _) => {
                 // SAFETY: hwnd is a live control of this thread.
                 unsafe {
@@ -517,4 +723,415 @@ impl BackendTestDriver for Win32TestDriver {
             (other, _) => aluminium_core::unhandled!("win32 driver", "NativeAction", &other),
         }
     }
+}
+
+/// How long a hook pumps to deliver what it posted.
+const HOOK_SETTLE: Duration = Duration::from_millis(100);
+
+/// The conformance suite's driver hooks (`aluminium_testkit::native::hooks`).
+/// Each sends its input through the message queue the way Windows
+/// delivers the real thing, and returns once it has been delivered.
+impl Win32TestDriver {
+    /// The top-level window of `window`, while it is open.
+    pub fn window_hwnd(&self, window: WindowId) -> Option<HWND> {
+        self.session
+            .shared
+            .state
+            .borrow()
+            .windows
+            .get(&window.0)
+            .map(|w| w.hwnd)
+    }
+
+    /// Press `key` with `modifiers` held, in `window`: the key goes to the
+    /// focused control if the window holds the focus, else to the window.
+    /// The modifiers are set in this thread's key state for the press (as
+    /// the keyboard leaves them) and restored afterwards; `TranslateMessage`
+    /// produces the characters, as for a real key.
+    pub fn key_press(
+        &mut self,
+        window: WindowId,
+        key: Key,
+        modifiers: Modifiers,
+    ) -> Result<(), String> {
+        let top = self
+            .window_hwnd(window)
+            .ok_or_else(|| format!("no window {}", window.0))?;
+        let vk = virtual_key(key).ok_or_else(|| format!("{key:?} has no virtual key"))?;
+        // SAFETY: plain focus queries.
+        let target = unsafe {
+            let focus = GetFocus();
+            if !focus.0.is_null() && GetAncestor(focus, GA_ROOT) == top {
+                focus
+            } else {
+                top
+            }
+        };
+        let mut keys = [0u8; 256];
+        // SAFETY: the buffer is the documented 256 bytes.
+        unsafe { GetKeyboardState(&mut keys) }.map_err(|e| e.to_string())?;
+        let saved = keys;
+        for (flag, vks) in [
+            (Modifiers::SHIFT, [VK_SHIFT, VK_LSHIFT]),
+            (Modifiers::CONTROL, [VK_CONTROL, VK_LCONTROL]),
+            (Modifiers::ALT, [VK_MENU, VK_LMENU]),
+            (Modifiers::META, [VK_LWIN, VK_LWIN]),
+        ] {
+            if modifiers.contains(flag) {
+                for vk in vks {
+                    keys[vk.0 as usize] = 0x80;
+                }
+            }
+        }
+        let alt = modifiers.contains(Modifiers::ALT);
+        let (down, up, context) = if alt {
+            (WM_SYSKEYDOWN, WM_SYSKEYUP, 1 << 29)
+        } else {
+            (WM_KEYDOWN, WM_KEYUP, 0)
+        };
+        // SAFETY: the key state buffer is 256 bytes; posting to a live
+        // window of this thread.
+        unsafe {
+            SetKeyboardState(&keys).map_err(|e| e.to_string())?;
+            let _ = PostMessageW(
+                Some(target),
+                down,
+                WPARAM(vk.0 as usize),
+                LPARAM(1 | context),
+            );
+            let _ = PostMessageW(
+                Some(target),
+                up,
+                WPARAM(vk.0 as usize),
+                LPARAM((0xC000_0001u32 as isize) | context),
+            );
+        }
+        self.pump(HOOK_SETTLE);
+        // SAFETY: as above.
+        unsafe {
+            let _ = SetKeyboardState(&saved);
+        }
+        Ok(())
+    }
+
+    /// Set the input method's provisional text in `id`: the composition
+    /// starts (`WM_IME_STARTCOMPOSITION`) if it has not, then the edit's
+    /// text becomes `text` while composing.
+    pub fn compose_text(&mut self, id: WidgetId, text: &str) -> Result<(), String> {
+        let hwnd = self.text_hwnd(id)?;
+        if !self.composing(id) {
+            self.composition_base.insert(id, get_window_text(hwnd));
+            // SAFETY: posting to a live control of this thread.
+            unsafe {
+                let _ = PostMessageW(Some(hwnd), WM_IME_STARTCOMPOSITION, WPARAM(0), LPARAM(0));
+            }
+            self.pump(HOOK_SETTLE);
+        }
+        self.type_into(hwnd, &edit_text(self.kind(id), text));
+        self.pump(HOOK_SETTLE);
+        Ok(())
+    }
+
+    /// The input method commits `text`: the result string replaces the
+    /// provisional text, then the composition ends
+    /// (`WM_IME_ENDCOMPOSITION`).
+    pub fn commit_composition(&mut self, id: WidgetId, text: &str) -> Result<(), String> {
+        self.end_composition(id, Some(text))
+    }
+
+    /// The user cancels the composition: the provisional text goes and the
+    /// text from before the composition is back, then the composition
+    /// ends.
+    pub fn cancel_composition(&mut self, id: WidgetId) -> Result<(), String> {
+        self.end_composition(id, None)
+    }
+
+    /// Move `window` to a display with backing scale `scale`: the
+    /// `WM_DPICHANGED` Windows sends, with the window's rectangle scaled
+    /// as the suggested one.
+    pub fn simulate_scale(&mut self, window: WindowId, scale: f32) -> Result<(), String> {
+        let hwnd = self
+            .window_hwnd(window)
+            .ok_or_else(|| format!("no window {}", window.0))?;
+        if !(scale.is_finite() && scale > 0.0) {
+            return Err(format!("invalid scale {scale}"));
+        }
+        let dpi = (scale * 96.0).round() as usize;
+        let old = {
+            let st = self.session.shared.state.borrow();
+            st.windows.get(&window.0).map_or(96, |w| w.dpi).max(1)
+        };
+        let rect = screen_rect(hwnd).ok_or("GetWindowRect failed")?;
+        let mut client = RECT::default();
+        // SAFETY: client is valid for writes; hwnd is live.
+        unsafe { GetClientRect(hwnd, &mut client) }.map_err(|e| e.to_string())?;
+        let grow = |v: i32| (v as f32 * dpi as f32 / old as f32).round() as i32;
+        // The client area scales, so the window keeps its logical size;
+        // the frame stays as drawn, since the window's real DPI does not
+        // change in a simulation.
+        let (client_w, client_h) = (client.right - client.left, client.bottom - client.top);
+        let frame_w = (rect.right - rect.left) - client_w;
+        let frame_h = (rect.bottom - rect.top) - client_h;
+        let suggested = RECT {
+            left: rect.left,
+            top: rect.top,
+            right: rect.left + frame_w + grow(client_w),
+            bottom: rect.top + frame_h + grow(client_h),
+        };
+        // SAFETY: lParam points at the suggested rectangle, which outlives
+        // the synchronous send (the system sends it too).
+        unsafe {
+            SendMessageW(
+                hwnd,
+                WM_DPICHANGED,
+                Some(WPARAM(dpi << 16 | dpi)),
+                Some(LPARAM(&suggested as *const RECT as isize)),
+            );
+        }
+        self.pump(HOOK_SETTLE);
+        Ok(())
+    }
+
+    /// [`Win32TestDriver::set_system_appearance`], delivered.
+    pub fn simulate_system_appearance(
+        &mut self,
+        appearance: Option<Appearance>,
+    ) -> Result<(), String> {
+        self.set_system_appearance(appearance);
+        self.pump(HOOK_SETTLE);
+        Ok(())
+    }
+
+    /// Dismiss every open file dialog, as the user pressing Cancel would.
+    /// In a driver session a dialog with no armed answer is cancelled as
+    /// soon as it opens, so this only delivers what is still queued.
+    pub fn cancel_file_dialogs(&mut self) -> Result<(), String> {
+        self.pump(HOOK_SETTLE);
+        Ok(())
+    }
+
+    /// Whether a Label's text can be selected: never on Win32 (a STATIC);
+    /// `None` for other kinds.
+    pub fn selectable(&self, id: WidgetId) -> Option<bool> {
+        (self.kind(id)? == WidgetKind::Label).then_some(false)
+    }
+
+    /// A Label's line limit (0: none). Win32 has no native limit. A label
+    /// that paints itself (a multi-line limit with `End` truncation)
+    /// reports the limit its painted lines were laid out to; otherwise one
+    /// line is a single-line STATIC style, and more are clipped at the
+    /// frame the core sizes to the limit, so this reports the limit
+    /// applied.
+    pub fn line_limit(&self, id: WidgetId) -> Option<u32> {
+        if let Some(rendered) = self.rendered(id) {
+            return Some(rendered.limit);
+        }
+        let st = self.session.shared.state.borrow();
+        let w = st.widgets.get(&id.0)?;
+        (w.kind == WidgetKind::Label).then_some(w.line_limit)
+    }
+
+    /// The lines a Label that paints itself (a multi-line limit with `End`
+    /// truncation) drew, top to bottom, the last ending with `…` when text
+    /// was left over; `None` for any other label or kind. Repaints first.
+    pub fn rendered_lines(&self, id: WidgetId) -> Option<Vec<String>> {
+        self.rendered(id).map(|r| r.lines)
+    }
+
+    fn rendered(&self, id: WidgetId) -> Option<super::label_paint::RenderedLabel> {
+        if self.kind(id)? != WidgetKind::Label {
+            return None;
+        }
+        let hwnd = self.hwnd(id)?;
+        // SAFETY: a live label of this thread; UpdateWindow paints it now.
+        unsafe {
+            let _ = windows::Win32::Graphics::Gdi::InvalidateRect(Some(hwnd), None, true);
+            let _ = windows::Win32::Graphics::Gdi::UpdateWindow(hwnd);
+        }
+        let st = self.session.shared.state.borrow();
+        st.widgets.get(&id.0)?.rendered.clone()
+    }
+
+    /// A Label's truncation: `End` for a label that painted its own final
+    /// ellipsis, else read from its STATIC style: `SS_ENDELLIPSIS` is
+    /// `End`, `SS_PATHELLIPSIS` is `Middle`.
+    pub fn truncation(&self, id: WidgetId) -> Option<Truncation> {
+        if self.rendered(id).is_some() {
+            return Some(Truncation::End);
+        }
+        if self.kind(id)? != WidgetKind::Label {
+            return None;
+        }
+        let hwnd = self.hwnd(id)?;
+        // SAFETY: plain query on a live window.
+        let style = unsafe { GetWindowLongW(hwnd, GWL_STYLE) } as u32;
+        // The ellipsis styles share bits with each other (SS_ELLIPSISMASK).
+        Some(match style & SS_ELLIPSISMASK.0 {
+            x if x == SS_ENDELLIPSIS.0 => Truncation::End,
+            x if x == SS_PATHELLIPSIS.0 => Truncation::Middle,
+            _ => Truncation::None,
+        })
+    }
+
+    /// Whether a ProgressBar is indeterminate, read from its native style
+    /// (`PBS_MARQUEE`); `None` for other kinds.
+    pub fn indeterminate(&self, id: WidgetId) -> Option<bool> {
+        if self.kind(id)? != WidgetKind::ProgressBar {
+            return None;
+        }
+        let hwnd = self.hwnd(id)?;
+        // SAFETY: plain query on a live window.
+        let style = unsafe { GetWindowLongW(hwnd, GWL_STYLE) } as u32;
+        Some(style & PBS_MARQUEE != 0)
+    }
+
+    /// The backing scale the backend last reported to the core for
+    /// `window` (`WindowScaleChanged`; a window created at 96 DPI starts at
+    /// the core's default of 1.0, which goes unreported). 1.0 for a window
+    /// that is not open.
+    pub fn window_scale(&self, window: WindowId) -> f32 {
+        let st = self.session.shared.state.borrow();
+        st.windows
+            .get(&window.0)
+            .map_or(1.0, |w| w.dpi.max(1) as f32 / 96.0)
+    }
+
+    /// A control's size class: Win32 controls come in one size, so every
+    /// sized control reads `Regular`; `None` for kinds without sizes.
+    pub fn control_size(&self, id: WidgetId) -> Option<ControlSize> {
+        use WidgetKind as K;
+        matches!(
+            self.kind(id)?,
+            K::Button
+                | K::Checkbox
+                | K::RadioGroup
+                | K::Switch
+                | K::TextInput
+                | K::SecureInput
+                | K::NumberInput
+                | K::Select
+                | K::Slider
+                | K::ProgressBar
+        )
+        .then_some(ControlSize::Regular)
+    }
+
+    /// A Button's style: every Win32 push button is the bordered standard
+    /// one (`BS_PUSHBUTTON` or `BS_DEFPUSHBUTTON`); `None` for other kinds.
+    pub fn button_style(&self, id: WidgetId) -> Option<ButtonStyle> {
+        if self.kind(id)? != WidgetKind::Button {
+            return None;
+        }
+        let hwnd = self.hwnd(id)?;
+        // SAFETY: plain query on a live window.
+        let style = unsafe { GetWindowLongW(hwnd, GWL_STYLE) } as u32 & 0xF;
+        let push = [BS_PUSHBUTTON as u32, BS_DEFPUSHBUTTON as u32];
+        push.contains(&style).then_some(ButtonStyle::Bordered)
+    }
+
+    fn kind(&self, id: WidgetId) -> Option<WidgetKind> {
+        let st = self.session.shared.state.borrow();
+        st.widgets.get(&id.0).map(|w| w.kind)
+    }
+
+    fn composing(&self, id: WidgetId) -> bool {
+        let st = self.session.shared.state.borrow();
+        st.widgets.get(&id.0).is_some_and(|w| w.composing)
+    }
+
+    /// The EDIT of a text widget, refusing what a user could not type into.
+    fn text_hwnd(&self, id: WidgetId) -> Result<HWND, String> {
+        match self.kind(id) {
+            Some(WidgetKind::TextInput | WidgetKind::SecureInput | WidgetKind::TextArea) => {}
+            Some(other) => return Err(format!("{id} is a {other:?}, not a text input")),
+            None => return Err(format!("no widget {id}")),
+        }
+        let hwnd = self
+            .hwnd(id)
+            .ok_or_else(|| format!("{id} has no control"))?;
+        // SAFETY: plain query.
+        if !unsafe { IsWindowEnabled(hwnd) }.as_bool() {
+            return Err(format!("{id} is disabled"));
+        }
+        Ok(hwnd)
+    }
+
+    fn end_composition(&mut self, id: WidgetId, committed: Option<&str>) -> Result<(), String> {
+        let hwnd = self.text_hwnd(id)?;
+        if !self.composing(id) {
+            return Err(format!("no composition in progress in {id}"));
+        }
+        let base = self.composition_base.remove(&id).unwrap_or_default();
+        let text = committed.map_or(base, str::to_string);
+        // As an input method ends marked text: a commit delivers its result
+        // string, a cancel clears the composition string (neither flag),
+        // and the control then holds the final text.
+        let flags = if committed.is_some() {
+            GCS_RESULTSTR.0 as isize
+        } else {
+            0
+        };
+        // SAFETY: a message to a live control of this thread.
+        unsafe {
+            SendMessageW(
+                hwnd,
+                WM_IME_COMPOSITION,
+                Some(WPARAM(0)),
+                Some(LPARAM(flags)),
+            );
+        }
+        if get_window_text(hwnd) != edit_text(self.kind(id), &text) {
+            self.type_into(hwnd, &edit_text(self.kind(id), &text));
+        }
+        // SAFETY: posting to a live control of this thread.
+        unsafe {
+            let _ = PostMessageW(Some(hwnd), WM_IME_ENDCOMPOSITION, WPARAM(0), LPARAM(0));
+        }
+        self.pump(HOOK_SETTLE);
+        Ok(())
+    }
+}
+
+/// `text` as an EDIT of `kind` holds it (CRLF line breaks in a TextArea).
+fn edit_text(kind: Option<WidgetKind>, text: &str) -> String {
+    if kind == Some(WidgetKind::TextArea) {
+        text.replace("\r\n", "\n").replace('\n', "\r\n")
+    } else {
+        text.to_string()
+    }
+}
+
+/// The virtual key for `key`; characters through the keyboard layout.
+fn virtual_key(key: Key) -> Option<VIRTUAL_KEY> {
+    let vk = match key {
+        Key::Enter => 0x0D,
+        Key::Tab => 0x09,
+        Key::Space => 0x20,
+        Key::Escape => 0x1B,
+        Key::Backspace => 0x08,
+        Key::Delete => 0x2E,
+        Key::ArrowLeft => 0x25,
+        Key::ArrowRight => 0x27,
+        Key::ArrowUp => 0x26,
+        Key::ArrowDown => 0x28,
+        Key::Home => 0x24,
+        Key::End => 0x23,
+        Key::PageUp => 0x21,
+        Key::PageDown => 0x22,
+        Key::F(n @ 1..=24) => 0x70 + u16::from(n) - 1,
+        Key::F(_) => return None,
+        Key::Character(c) if c.is_ascii_alphanumeric() => c.to_ascii_uppercase() as u16,
+        Key::Character(c) => {
+            let mut buf = [0u16; 2];
+            let unit = *c.encode_utf16(&mut buf).first()?;
+            // SAFETY: plain keyboard-layout query.
+            let scan = unsafe { VkKeyScanW(unit) };
+            if scan == -1 {
+                return None;
+            }
+            (scan as u16) & 0xFF
+        }
+        _ => return None,
+    };
+    Some(VIRTUAL_KEY(vk))
 }

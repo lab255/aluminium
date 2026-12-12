@@ -4,11 +4,16 @@
 use std::ffi::c_void;
 use std::rc::Rc;
 
-use aluminium_core::protocol::{Event, Mutation, WindowId};
+use aluminium_core::protocol::{
+    Event, Mutation, Size, WindowAppearance, WindowBackground, WindowId,
+};
 use aluminium_core::AluError;
 
-use super::core_shim::ScaleChange;
+use super::appearance::{apply_backdrop, update_window, Palette};
+use super::dialogs;
+use super::focus::{apply_focus_request, next_focus_event, request_focus};
 use super::frames::{apply_frame, apply_scroll_content, flush_frames};
+use super::order::place;
 use super::procs::wake_loop;
 use super::state::{Shared, WindowData};
 use super::util::{key, wide};
@@ -65,8 +70,7 @@ impl Drop for Dispatching<'_> {
 }
 
 /// Drain the pending event queue, one `handle_event` + batch at a time,
-/// then the measurement invalidations of windows rescaled meanwhile
-/// (`Shared::pending_scale`), until both are empty.
+/// then focus reports (`focus.rs`), until there is nothing left.
 pub(super) fn pump(shared: &Rc<Shared>) {
     if shared.dispatching.get() {
         return;
@@ -82,12 +86,15 @@ pub(super) fn pump(shared: &Rc<Shared>) {
                 shared.core.handle_event(event)
             }
             None => {
-                let rescaled = shared.pending_scale.borrow_mut().pop_front();
-                let Some(window) = rescaled else { break };
-                match shared.core.invalidate_measurements(window) {
-                    Some(batch) => batch,
-                    None => continue,
+                // Idle: report a focus change, one at a time (the reply
+                // decides what is reported next).
+                let Some(event) = next_focus_event(shared) else {
+                    break;
+                };
+                if let Some(log) = shared.event_log.borrow_mut().as_mut() {
+                    log.push(event.clone());
                 }
+                shared.core.handle_event(event)
             }
         };
         match apply_batch(shared, batch) {
@@ -101,7 +108,6 @@ pub(super) fn pump(shared: &Rc<Shared>) {
     }
     if shared.quit.get() {
         shared.pending.borrow_mut().clear();
-        shared.pending_scale.borrow_mut().clear();
     }
 }
 
@@ -119,7 +125,6 @@ pub(super) const WINDOW_EX_STYLE_TOP_LEVEL: WINDOW_EX_STYLE = WS_EX_CONTROLPAREN
 // ---------------------------------------------------------------------------
 
 pub(super) fn apply_batch(shared: &Rc<Shared>, batch: Vec<Mutation>) -> Result<(), AluError> {
-    let mut cancelled_dialogs = Vec::new();
     for mutation in batch {
         if !shared.state.borrow_mut().skipped.admit(&mutation) {
             continue;
@@ -132,8 +137,18 @@ pub(super) fn apply_batch(shared: &Rc<Shared>, batch: Vec<Mutation>) -> Result<(
                 height,
                 min_width,
                 min_height,
+                background,
+                appearance,
                 ..
-            } => create_window(shared, window, &title, width, height, min_width, min_height)?,
+            } => create_window(
+                shared,
+                window,
+                &title,
+                Size::new(width, height),
+                Size::new(min_width, min_height),
+                background,
+                appearance,
+            )?,
             Mutation::SetWindowTitle { window, title } => {
                 let hwnd = shared.state.borrow().windows.get(&window.0).map(|w| w.hwnd);
                 match hwnd {
@@ -146,8 +161,10 @@ pub(super) fn apply_batch(shared: &Rc<Shared>, batch: Vec<Mutation>) -> Result<(
                 kind,
                 parent,
                 props,
-                ..
-            } => create_widget(shared, id, kind, parent, props)?,
+                before,
+            } => create_widget(shared, id, kind, parent, props, before)?,
+            Mutation::Reorder { id, before } => place(shared, id, before),
+            Mutation::Focus { id } => request_focus(shared, id),
             Mutation::SetProp { id, prop } => apply_prop(shared, id, prop),
             Mutation::SetFrame { id, frame } => apply_frame(shared, id, frame),
             Mutation::SetScrollContentSize { id, width, height } => {
@@ -171,8 +188,8 @@ pub(super) fn apply_batch(shared: &Rc<Shared>, batch: Vec<Mutation>) -> Result<(
                 // (`release_leftovers`): it receives the loop's wake-up.
                 wake_loop(shared);
             }
-            Mutation::SetWindowAppearance { .. } => {
-                // Win32 has no per-window appearance override in this backend.
+            Mutation::SetWindowAppearance { window, appearance } => {
+                update_window(shared, window, Some(appearance));
             }
             Mutation::StartTimer { id, ms } => {
                 stop_win_timer(shared, id);
@@ -194,17 +211,20 @@ pub(super) fn apply_batch(shared: &Rc<Shared>, batch: Vec<Mutation>) -> Result<(
             Mutation::StopTimer { id } => {
                 stop_win_timer(shared, id);
             }
-            Mutation::ShowFileDialog { id, .. } => {
-                // TODO: implement IFileOpenDialog/IFileSaveDialog and queue
-                // FileDialogCompleted through the normal event pump.
-                cancelled_dialogs.push(id);
-            }
+            Mutation::ShowFileDialog {
+                id,
+                window,
+                kind,
+                options,
+            } => dialogs::request(shared, id, window, kind, options),
             other => aluminium_core::unhandled!("win32", "Mutation", &other),
         }
     }
     flush_frames(shared);
-    for id in cancelled_dialogs {
-        dispatch_event(shared, Event::FileDialogCompleted { id, path: None });
+    // A window created by this batch is shown (and activated) afterwards,
+    // which would undo a focus set now: `show_created_windows` applies it.
+    if shared.pending_show.borrow().is_empty() {
+        apply_focus_request(shared);
     }
     Ok(())
 }
@@ -213,11 +233,13 @@ pub(super) fn create_window(
     shared: &Rc<Shared>,
     id: WindowId,
     title: &str,
-    width: f32,
-    height: f32,
-    min_width: f32,
-    min_height: f32,
+    size: Size,
+    min_size: Size,
+    background: WindowBackground,
+    appearance: WindowAppearance,
 ) -> Result<(), AluError> {
+    let (width, height) = (size.width, size.height);
+    let (min_width, min_height) = (min_size.width, min_size.height);
     let title_w = wide(title);
     // SAFETY: plain query.
     let sys_dpi = unsafe { GetDpiForSystem() }.max(1);
@@ -308,12 +330,31 @@ pub(super) fn create_window(
                 min_height,
                 dpi,
                 last_focus: HWND::default(),
+                tooltip: HWND::default(),
+                appearance,
+                reported_appearance: None,
+                palette: Palette::Light,
             },
         );
         st.window_ids.insert(key(hwnd), id);
     }
+    apply_backdrop(hwnd, background);
+    // Style the window for its appearance and report it (queued: the
+    // batch creating the window is still applying).
+    update_window(shared, id, None);
     // Measure at the DPI this window will draw at.
     shared.measure_dpi.set(dpi);
+    if dpi != 96 {
+        // Contract: report a backing scale other than 1.0 after creation
+        // (queued; the batch creating the window is still applying).
+        dispatch_event(
+            shared,
+            Event::WindowScaleChanged {
+                window: id,
+                scale: dpi as f32 / 96.0,
+            },
+        );
+    }
     shared.pending_show.borrow_mut().push(id);
     Ok(())
 }
@@ -328,6 +369,9 @@ pub(super) fn show_created_windows(shared: &Rc<Shared>) {
         return;
     }
     let created: Vec<WindowId> = shared.pending_show.borrow_mut().drain(..).collect();
+    if created.is_empty() {
+        return;
+    }
     for id in created {
         let hwnd = {
             let st = shared.state.borrow();
@@ -361,6 +405,8 @@ pub(super) fn show_created_windows(shared: &Rc<Shared>) {
             );
         }
     }
+    // The batch's focus request, now that its windows are shown.
+    apply_focus_request(shared);
 }
 
 pub(super) fn close_window(shared: &Rc<Shared>, id: WindowId) {

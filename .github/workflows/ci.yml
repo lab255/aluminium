@@ -138,9 +138,6 @@ jobs:
         run: cargo clippy -p aluminium-core --features wire --all-targets --locked -- -D warnings
 
       # aluminium-mobile is documented against its real target below.
-      # aluminium-windows (WS-5) has one known rustdoc warning, in a file
-      # another workstream owns, so on Windows it is checked by its own step
-      # below. Elsewhere aluminium-windows is a stub and is documented here.
       - name: rustdoc (warnings denied)
         if: ${{ !cancelled() }}
         env:
@@ -148,19 +145,6 @@ jobs:
         run: >-
           cargo doc --workspace --no-deps --locked
           --exclude aluminium-mobile
-          ${{ runner.os == 'Windows' && '--exclude aluminium-windows' || '' }}
-
-      # Blocking, with exactly one exception, pinned to its file and
-      # position: any other rustdoc warning in the crate fails, and so do
-      # the same warning anywhere else and the known one reported twice.
-      # When the owner fixes the warning, the script prints a notice; then
-      # fold the crate back into the step above.
-      - name: rustdoc aluminium-windows (warnings denied except one known link)
-        if: ${{ !cancelled() && runner.os == 'Windows' }}
-        shell: bash
-        run: >-
-          .github/scripts/rustdoc-known.sh aluminium-windows
-          'warning: public documentation for `Win32TestDriver` links to private item `self` at crates/aluminium-windows/src/win32/driver.rs:43:63'
 
       - name: Build
         if: ${{ !cancelled() }}

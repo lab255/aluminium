@@ -8,33 +8,10 @@
 # failure (crash, panic, hang) fails CI. See tests/conformance/README.md.
 # Remove an entry in the PR that makes the scenario pass.
 #
-# Confirmed on CI run 48934304143 (every entry matched; colors-rs and
-# theme-rs were added from it). WS-5B's #10 is expected to remove several.
+# From CI run 48940409824 on #10 (WS-5B), which passes the rest.
 
 images: step 0 mismatch #1.frame,#2.frame — the Win32 backend lays out images at 0x0 (WS-5 Phase B)
-progress: step 0 missing-readback indeterminate — Win32TestDriver cannot read Indeterminate back (WS-5 Phase B)
-surface-pointer: step 0 mismatch #5.text — Win32TestDriver cannot hover (no arm for NativeAction::Hover), so the card never reports it (WS-5 Phase B)
-accessibility-props: step 0 missing-hook a11y_tree — Win32TestDriver has no UIA dump yet (WS-5 Phase B)
-hidden: step 1 mismatch #2.hidden,#3.hidden,#4.hidden — the Win32 backend ignores Prop::Hidden (WS-5 Phase B)
-focus: step 0 mismatch #4.text — the Win32 backend reports no FocusChanged for Mutation::Focus (WS-5 Phase B)
-key-down: step 2 missing-hook key_press — Win32TestDriver has no key_press(window, Key, Modifiers) yet (WS-5 Phase B)
-tab-order-after-reorder: step 1 missing-hook a11y_tree — Win32TestDriver has no UIA dump yet (WS-5 Phase B)
-insert-before: step 2 missing-hook a11y_tree — Win32TestDriver has no UIA dump yet (WS-5 Phase B)
-key-equivalents-and-roles: step 0 missing-hook key_press — Win32TestDriver has no key_press yet (WS-5 Phase B)
-button-styles: step 0 missing-readback button_style — Win32TestDriver cannot read ButtonStyle back (WS-5 Phase B)
-control-sizes: step 0 missing-readback control_size — Win32TestDriver cannot read ControlSize back (WS-5 Phase B)
-tooltips: step 0 missing-readback tooltip — Win32TestDriver cannot read Tooltip back (WS-5 Phase B)
-line-limit: step 0 missing-readback line_limit — Win32TestDriver cannot read LineLimit back (WS-5 Phase B)
-truncation: step 0 missing-readback truncation — Win32TestDriver cannot read Truncation back (WS-5 Phase B)
-selectable: step 0 missing-readback selectable — Win32TestDriver cannot read Selectable back (WS-5 Phase B)
-ime-commit: step 1 missing-hook compose_text — Win32TestDriver has no composition hooks yet (WS-5 Phase B)
-ime-tab: step 1 missing-hook compose_text — Win32TestDriver has no composition hooks yet (WS-5 Phase B)
-ime-cancel: step 1 missing-hook compose_text — Win32TestDriver has no composition hooks yet (WS-5 Phase B)
-scale: step 0 missing-hook simulate_scale — Win32TestDriver has no simulate_scale yet (WS-5 Phase B)
-system-appearance: step 1 missing-hook simulate_system_appearance — Win32TestDriver has no simulate_system_appearance yet (WS-5 Phase B)
-window-appearance-override: step 0 mismatch #1.text — the Win32 backend reports no WindowAppearanceChanged for a per-window override (WS-5 Phase B)
-file-dialog-cancel: step 0 missing-hook respond_to_next_file_dialog — the Win32 dialog is modal, so the response must be armed before the click (WS-5 Phase B)
-file-dialog-choose: step 0 missing-hook respond_to_next_file_dialog — the Win32 dialog is modal, so the response must be armed before the click (WS-5 Phase B)
-gallery-accessibility: step 0 missing-hook a11y_tree — Win32TestDriver has no UIA dump yet (WS-5 Phase B acceptance: the gallery's UIA tree equals headless)
-colors-rs: step 0 mismatch #5.value,#8.value — the Win32 trackbar reads slider values back quantized (127 as 126.99, 80 as 80.07) (WS-5 Phase B)
-theme-rs: step 4 mismatch #19.text,#23.text,#27.text,#31.text,#35.text,#39.text,#43.text,#47.text,#48.frame,#49.frame,#50.frame,#51.frame,#51.text,#52.frame,#53.frame,#54.frame,#55.frame,#55.text,#56.frame,#57.frame,#58.frame,#59.frame,#59.text,#60.frame,#61.frame,#62.frame,#63.frame,#63.text,#67.text,#71.text,#75.text,#79.text — the Win32 backend does not apply a per-window Dark override (the Appearance picker), as in window-appearance-override (WS-5 Phase B)
+button-styles: step 1 mismatch #2.button_style — Win32 has one push button look, so a Plain button stays Bordered (Capabilities report it)
+control-sizes: step 0 mismatch #1.control_size — Win32 common controls have one size, so a Small button stays Regular (Capabilities report it)
+selectable: step 0 mismatch #1.selectable — a Win32 static label cannot select its text, so Selectable stays false (Capabilities report it)
+scale: step 0 mismatch window1.size — the Windows runner's 1024x768 screen caps the window: 640 pt at scale 1.5 needs a 960 px client, and Windows clamps a window to the screen, leaving 499.33 pt (an environment limit; a 1.5 display has the pixels)

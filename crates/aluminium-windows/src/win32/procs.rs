@@ -11,44 +11,47 @@ use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::rc::Rc;
 use std::sync::OnceLock;
 
-use aluminium_core::protocol::{Event, NativeParent, WidgetId, WidgetKind, WindowId};
+use aluminium_core::protocol::{Event, NativeParent, TextEdit, WidgetId, WidgetKind, WindowId};
 
-use super::core_shim::ScaleChange;
-use super::dispatch::{
-    apply_batch, dispatch_event, pump, Dispatching, WINDOW_EX_STYLE_TOP_LEVEL,
-    WINDOW_STYLE_TOP_LEVEL,
+use super::appearance::{
+    dark_control_colorref, default_text, on_setting_change, Palette, DARK_TEXT,
 };
+use super::dialogs::{dialog_message, show_pending};
+use super::dispatch::{dispatch_event, WINDOW_EX_STYLE_TOP_LEVEL, WINDOW_STYLE_TOP_LEVEL};
 use super::frames::{apply_frame, flush_frames, scroll_to, snapshot_scroll};
+use super::pointer;
 use super::state::{Shared, State};
+use super::surface_acc;
 use super::util::{
     colorref, hiword_l, hiword_w, key, loword_l, loword_w, signed_x, signed_y, wheel_delta,
 };
 use super::widgets::{
-    apply_font, check_radio_rows, commit_number_edit, get_window_text, spin_number, window_face,
+    apply_font, check_radio_rows, commit_number_edit, get_window_text, spin_number,
 };
 use super::{DEFAULT_WHEEL_LINES, SLIDER_TICKS, TBM_GETPOS};
 use crate::logic::{to_pt, to_px};
 
 use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
 use windows::Win32::Graphics::Gdi::{
-    BeginPaint, CreateSolidBrush, DeleteObject, EndPaint, FillRect, FrameRect, GetSysColorBrush,
-    InvalidateRect, SetBkMode, SetTextColor, COLOR_BTNFACE, HBRUSH, HDC, PAINTSTRUCT, TRANSPARENT,
+    BeginPaint, CreateSolidBrush, DeleteObject, DrawFocusRect, EndPaint, FillRect, FrameRect,
+    GetSysColorBrush, InvalidateRect, SetBkColor, SetBkMode, SetTextColor, COLOR_BTNFACE, HBRUSH,
+    HDC, PAINTSTRUCT, TRANSPARENT,
 };
 use windows::Win32::UI::Controls::{NMHDR, NMUPDOWN, UDN_DELTAPOS};
 use windows::Win32::UI::HiDpi::AdjustWindowRectExForDpi;
-use windows::Win32::UI::Input::KeyboardAndMouse::{GetFocus, SetFocus};
+use windows::Win32::UI::Input::KeyboardAndMouse::{GetFocus, IsWindowEnabled, SetFocus};
 use windows::Win32::UI::WindowsAndMessaging::{
-    DefWindowProcW, GetAncestor, GetClientRect, GetNextDlgTabItem, GetScrollInfo,
-    GetWindowLongPtrW, GetWindowRect, IsChild, IsWindow, PostMessageW, RegisterWindowMessageW,
-    SendMessageW, SetWindowLongPtrW, SetWindowPos, SystemParametersInfoW, WindowFromPoint,
-    BM_GETCHECK, BN_CLICKED, CBN_SELCHANGE, CB_GETCURSEL, CREATESTRUCTW, EN_CHANGE, EN_KILLFOCUS,
-    GA_ROOT, GWLP_USERDATA, MINMAXINFO, SB_BOTTOM, SB_LINEDOWN, SB_LINEUP, SB_PAGEDOWN, SB_PAGEUP,
-    SB_THUMBPOSITION, SB_THUMBTRACK, SB_TOP, SB_VERT, SCROLLBAR_COMMAND, SCROLLINFO, SIF_TRACKPOS,
-    SIZE_MINIMIZED, SPI_GETWHEELSCROLLLINES, SWP_NOACTIVATE, SWP_NOZORDER,
-    SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS, WA_INACTIVE, WM_ACTIVATE, WM_CLOSE, WM_COMMAND,
-    WM_CTLCOLORBTN, WM_CTLCOLORSTATIC, WM_DPICHANGED, WM_ERASEBKGND, WM_GETMINMAXINFO, WM_HSCROLL,
-    WM_MOUSEWHEEL, WM_NCCREATE, WM_NCDESTROY, WM_NOTIFY, WM_NULL, WM_PAINT, WM_SETFOCUS, WM_SIZE,
-    WM_TIMER, WM_VSCROLL,
+    DefWindowProcW, GetAncestor, GetClientRect, GetScrollInfo, GetWindowLongPtrW, GetWindowRect,
+    IsChild, IsWindow, PostMessageW, RegisterWindowMessageW, SendMessageW, SetWindowLongPtrW,
+    SetWindowPos, SystemParametersInfoW, WindowFromPoint, BM_GETCHECK, BN_CLICKED, CBN_SELCHANGE,
+    CB_GETCURSEL, CREATESTRUCTW, EN_CHANGE, EN_KILLFOCUS, GA_ROOT, GWLP_USERDATA, MINMAXINFO,
+    SB_BOTTOM, SB_LINEDOWN, SB_LINEUP, SB_PAGEDOWN, SB_PAGEUP, SB_THUMBPOSITION, SB_THUMBTRACK,
+    SB_TOP, SB_VERT, SCROLLBAR_COMMAND, SCROLLINFO, SIF_TRACKPOS, SIZE_MINIMIZED,
+    SPI_GETWHEELSCROLLLINES, SWP_NOACTIVATE, SWP_NOZORDER, SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS,
+    WA_INACTIVE, WM_ACTIVATE, WM_CLOSE, WM_COMMAND, WM_CTLCOLORBTN, WM_CTLCOLOREDIT,
+    WM_CTLCOLORLISTBOX, WM_CTLCOLORSTATIC, WM_DPICHANGED, WM_ERASEBKGND, WM_GETMINMAXINFO,
+    WM_GETOBJECT, WM_HSCROLL, WM_KILLFOCUS, WM_MOUSEWHEEL, WM_NCCREATE, WM_NCDESTROY, WM_NOTIFY,
+    WM_NULL, WM_PAINT, WM_SETFOCUS, WM_SETTINGCHANGE, WM_SIZE, WM_TIMER, WM_VSCROLL,
 };
 
 // ---------------------------------------------------------------------------
@@ -195,6 +198,8 @@ pub(super) unsafe fn handle_lifecycle(hwnd: HWND, msg: u32, lparam: LPARAM) {
             }
         }
     } else if msg == WM_NCDESTROY {
+        // A heading surface may have handed UIA a provider.
+        super::uia_provider::disconnect(hwnd);
         // SAFETY: take back the pointer stored at WM_NCCREATE (if any).
         let ptr = unsafe { SetWindowLongPtrW(hwnd, GWLP_USERDATA, 0) } as *const Shared;
         if !ptr.is_null() {
@@ -203,6 +208,15 @@ pub(super) unsafe fn handle_lifecycle(hwnd: HWND, msg: u32, lparam: LPARAM) {
             unsafe { drop(Rc::from_raw(ptr)) };
         }
     }
+}
+
+/// Whether `hwnd` is the window of a widget with the `Heading` role.
+pub(super) fn is_heading(shared: &Shared, hwnd: HWND) -> bool {
+    let st = shared.state.borrow();
+    st.widget_ids
+        .get(&key(hwnd))
+        .and_then(|id| st.widgets.get(&id.0))
+        .is_some_and(|w| w.a11y.role == Some(aluminium_core::protocol::AccessibilityRole::Heading))
 }
 
 /// A message handler for one of the registered classes. `None` falls
@@ -298,7 +312,8 @@ pub(super) unsafe extern "system" fn surface_proc(
 }
 
 /// The brush a container paints behind its controls: the nearest enclosing
-/// Surface's (`hwnd` itself included), else the window face. Every control
+/// Surface's (`hwnd` itself included), else the window colour of its
+/// top-level window's appearance. Every control
 /// inside a Surface, however deep in scrolls and radio groups, then sits on
 /// the colour the Surface paints.
 fn background_brush(st: &State, hwnd: HWND) -> HBRUSH {
@@ -312,8 +327,20 @@ fn background_brush(st: &State, hwnd: HWND) -> HBRUSH {
             _ => None,
         };
     }
+    if palette_at(st, hwnd).is_dark() {
+        return st.dark_face_brush;
+    }
     // SAFETY: system brushes are owned by the OS and never deleted.
     unsafe { GetSysColorBrush(COLOR_BTNFACE) }
+}
+
+/// The palette of the top-level window holding `hwnd` (or being it).
+fn palette_at(st: &State, hwnd: HWND) -> Palette {
+    // SAFETY: plain window-manager query.
+    let root = unsafe { GetAncestor(hwnd, GA_ROOT) };
+    st.window_ids
+        .get(&key(root))
+        .map_or(Palette::Light, |w| Palette::of(st, *w))
 }
 
 /// Fill a container's client area with its background brush on
@@ -341,7 +368,44 @@ pub(super) fn handle_surface_message(
     wparam: WPARAM,
     lparam: LPARAM,
 ) -> Option<LRESULT> {
+    if let Some(result) = pointer::surface_message(shared, hwnd, msg, wparam, lparam) {
+        return Some(result);
+    }
+    let clickable = || {
+        let st = shared.state.borrow();
+        st.widget_ids
+            .get(&key(hwnd))
+            .and_then(|id| st.widgets.get(&id.0))
+            .is_some_and(|w| w.clickable)
+    };
+    if msg == WM_GETOBJECT && is_heading(shared, hwnd) {
+        if let Some(result) = super::uia_provider::get_object(shared, hwnd, wparam, lparam) {
+            return Some(result);
+        }
+    }
+    if msg == WM_GETOBJECT && clickable() {
+        return surface_acc::get_object(hwnd, wparam, lparam);
+    }
+    if msg == surface_acc::invoke_message() {
+        // The default action of a clickable surface's accessible object
+        // (UIA Invoke): one Clicked, if it can still be pressed.
+        // SAFETY: plain query on a live window.
+        let enabled = unsafe { IsWindowEnabled(hwnd) }.as_bool();
+        let id = shared.state.borrow().widget_ids.get(&key(hwnd)).copied();
+        if let (Some(id), true, true) = (id, clickable(), enabled) {
+            dispatch_event(shared, Event::Clicked { id });
+        }
+        return Some(LRESULT(0));
+    }
     match msg {
+        // The focus ring of a focusable surface.
+        WM_SETFOCUS | WM_KILLFOCUS => {
+            // SAFETY: hwnd is live.
+            unsafe {
+                let _ = InvalidateRect(Some(hwnd), None, false);
+            }
+            None
+        }
         // WM_PAINT fills the whole client area, so erasing first would only
         // paint it twice (flicker).
         WM_ERASEBKGND => Some(LRESULT(1)),
@@ -429,16 +493,17 @@ fn invalidate_border_strips(shared: &Rc<Shared>, hwnd: HWND, width: i32, height:
 /// GDI fallback for Surface: a solid fill plus an inset border. Corner
 /// radius and materials are not drawn (`Capabilities` says so).
 fn paint_surface(shared: &Rc<Shared>, hwnd: HWND) {
-    let (fill, border, width, dpi) = {
+    let (fill, border, width, dpi, face) = {
         let st = shared.state.borrow();
+        let face = palette_at(&st, hwnd).face();
         st.widget_ids
             .get(&key(hwnd))
             .and_then(|id| st.widgets.get(&id.0))
             .map(|w| {
                 let dpi = st.windows.get(&w.window.0).map_or(96, |d| d.dpi);
-                (w.surface_fill, w.border_color, w.border_width, dpi)
+                (w.surface_fill, w.border_color, w.border_width, dpi, face)
             })
-            .unwrap_or((None, None, 0.0, 96))
+            .unwrap_or((None, None, 0.0, 96, face))
     };
     let mut paint = PAINTSTRUCT::default();
     // SAFETY: hwnd is live and this is its WM_PAINT; every GDI object
@@ -447,7 +512,7 @@ fn paint_surface(shared: &Rc<Shared>, hwnd: HWND) {
         let hdc = BeginPaint(hwnd, &mut paint);
         let mut rect = RECT::default();
         let _ = GetClientRect(hwnd, &mut rect);
-        let bg = CreateSolidBrush(colorref(fill.unwrap_or_else(window_face)));
+        let bg = CreateSolidBrush(colorref(fill.unwrap_or(face)));
         FillRect(hdc, &rect, bg);
         let _ = DeleteObject(bg.into());
         if width > 0.0 {
@@ -462,6 +527,10 @@ fn paint_surface(shared: &Rc<Shared>, hwnd: HWND) {
                 rect.bottom -= 1;
             }
             let _ = DeleteObject(brush.into());
+        }
+        if GetFocus() == hwnd {
+            // The platform focus ring, inside the border.
+            let _ = DrawFocusRect(hdc, &rect);
         }
         let _ = EndPaint(hwnd, &paint);
     }
@@ -501,10 +570,19 @@ pub(super) fn handle_group_message(
         WM_CTLCOLORSTATIC | WM_CTLCOLORBTN => {
             // Radio rows draw their label over the container's background.
             let hdc = HDC(wparam.0 as *mut c_void);
-            let brush = background_brush(&shared.state.borrow(), hwnd);
+            let (brush, text) = {
+                let st = shared.state.borrow();
+                (
+                    background_brush(&st, hwnd),
+                    default_text(palette_at(&st, hwnd)),
+                )
+            };
             // SAFETY: hdc is the row's paint DC for this message.
             unsafe {
                 SetBkMode(hdc, TRANSPARENT);
+                if let Some(c) = text {
+                    SetTextColor(hdc, colorref(c));
+                }
             }
             Some(LRESULT(brush.0 as isize))
         }
@@ -521,6 +599,15 @@ pub(super) fn handle_top_level(
     lparam: LPARAM,
 ) -> Option<LRESULT> {
     match msg {
+        m if m == dialog_message() => {
+            show_pending(shared);
+            Some(LRESULT(0))
+        }
+        WM_ERASEBKGND => erase_with_background(shared, hwnd, wparam),
+        WM_SETTINGCHANGE => {
+            on_setting_change(shared, hwnd, wparam.0 as u32, lparam);
+            None
+        }
         WM_CLOSE => {
             let id = shared.state.borrow().window_ids.get(&key(hwnd)).copied()?;
             // The core decides whether the window actually closes; do NOT
@@ -602,20 +689,13 @@ fn on_activate(shared: &Rc<Shared>, hwnd: HWND, wparam: WPARAM) -> Option<LRESUL
     None
 }
 
-/// The window itself received focus (activation with nothing to restore):
-/// pass it to the first control in tab order, as a dialog does.
+/// The window itself received focus (activation with nothing to restore).
+/// Focus stays on the window: no control is focused until the user tabs in
+/// or the app asks (`Focus`), as in the headless reference and AppKit.
+/// Tab from the window focuses the first control (`keyboard.rs`).
 fn on_set_focus(shared: &Rc<Shared>, hwnd: HWND) -> Option<LRESULT> {
     if !shared.state.borrow().window_ids.contains_key(&key(hwnd)) {
         return None; // the message-only timer window
-    }
-    // SAFETY: plain window-manager query on a live window.
-    if let Ok(first) = unsafe { GetNextDlgTabItem(hwnd, None, false) } {
-        if is_live_child(hwnd, first) {
-            // SAFETY: first is a live child of this thread's window.
-            unsafe {
-                let _ = SetFocus(Some(first));
-            }
-        }
     }
     Some(LRESULT(0))
 }
@@ -727,7 +807,25 @@ pub(super) fn control_message(
                         // carries LF.
                         text = text.replace("\r\n", "\n");
                     }
-                    dispatch_event(shared, Event::TextChanged { id, text });
+                    // While the input method has marked text, the edit is
+                    // provisional (`subclass.rs` reports the end).
+                    let (composing, ending) = shared
+                        .state
+                        .borrow()
+                        .widgets
+                        .get(&id.0)
+                        .map_or((false, false), |w| (w.composing, w.ime_ending));
+                    if composing && ending {
+                        // The final text of an ending composition: the end
+                        // reports it (`subclass.rs`), once.
+                        return Some(LRESULT(0));
+                    }
+                    let event = if composing {
+                        Event::TextEdited(TextEdit::new(id, text).composing(true))
+                    } else {
+                        Event::TextChanged { id, text }
+                    };
+                    dispatch_event(shared, event);
                 }
                 WidgetKind::Select if code == CBN_SELCHANGE => {
                     // Only real user picks land here: CB_SETCURSEL (all
@@ -810,7 +908,8 @@ pub(super) fn control_message(
             let (color, brush) = {
                 let st = shared.state.borrow();
                 let id = st.widget_ids.get(&key(control)).copied()?;
-                let color = st.widgets.get(&id.0)?.color;
+                let w = st.widgets.get(&id.0)?;
+                let color = w.color.or_else(|| default_text(Palette::of(&st, w.window)));
                 (color, background_brush(&st, parent))
             };
             // SAFETY: hdc is the control's paint DC for this message; the
@@ -822,6 +921,25 @@ pub(super) fn control_message(
                 if let Some(c) = color {
                     SetTextColor(hdc, colorref(c));
                 }
+            }
+            Some(LRESULT(brush.0 as isize))
+        }
+        // Edits (and a combo box's list) in a dark window: light text on the
+        // dark control colour. Otherwise the system's.
+        WM_CTLCOLOREDIT | WM_CTLCOLORLISTBOX => {
+            let hdc = HDC(wparam.0 as *mut c_void);
+            let brush = {
+                let st = shared.state.borrow();
+                if !palette_at(&st, parent).is_dark() {
+                    return None;
+                }
+                st.dark_control_brush
+            };
+            // SAFETY: hdc is the control's paint DC for this message; the
+            // brush lives as long as the session's state.
+            unsafe {
+                SetTextColor(hdc, colorref(DARK_TEXT));
+                SetBkColor(hdc, dark_control_colorref());
             }
             Some(LRESULT(brush.0 as isize))
         }
@@ -894,6 +1012,18 @@ pub(super) fn on_dpi_changed(
     // SetWindowPos below synchronously delivers WM_SIZE, whose
     // WindowResized runs the core's layout, which measures text.
     shared.measure_dpi.set(new_dpi);
+    // Tell the core the new backing scale before the resize lays the window
+    // out: it forgets the window's text measurements (stale at the old DPI
+    // even where the logical layout does not change), lays it out again and
+    // snaps frames to the new pixel grid. Queued behind the batch being
+    // applied, if any, like any event.
+    dispatch_event(
+        shared,
+        Event::WindowScaleChanged {
+            window: id,
+            scale: new_dpi as f32 / 96.0,
+        },
+    );
     if lparam.0 != 0 {
         // SAFETY: for WM_DPICHANGED, lparam points at the suggested new
         // window rectangle.
@@ -912,47 +1042,8 @@ pub(super) fn on_dpi_changed(
             );
         }
     }
-    // Text measured at the old DPI is stale even where the logical layout
-    // did not change.
-    invalidate_measurements(shared, id);
     refresh_window_widgets(shared, id);
     Some(LRESULT(0))
-}
-
-/// Ask the core to drop `window`'s intrinsic sizes and lay it out again
-/// (see [`ScaleChange`]), applying the batch like any event's. While the
-/// core is busy (a DPI change raised by the batch being applied) it must
-/// not be re-entered: the window is queued instead, and `dispatch::pump`
-/// invalidates it once the core is free.
-fn invalidate_measurements(shared: &Rc<Shared>, window: WindowId) {
-    if shared.quit.get() {
-        return;
-    }
-    if shared.dispatching.get() {
-        let mut queued = shared.pending_scale.borrow_mut();
-        if !queued.contains(&window) {
-            queued.push_back(window);
-        }
-        return;
-    }
-    // Native events raised while the batch applies queue up behind it, as
-    // during `dispatch::pump`.
-    let applied = {
-        let _dispatching = Dispatching::enter(shared);
-        shared
-            .core
-            .invalidate_measurements(window)
-            .map(|batch| apply_batch(shared, batch))
-    };
-    match applied {
-        Some(Ok(())) => pump(shared),
-        Some(Err(err)) => {
-            *shared.error.borrow_mut() = Some(err);
-            shared.quit.set(true);
-            wake_loop(shared);
-        }
-        None => {}
-    }
 }
 
 /// Re-apply every widget frame + font of `window` at its current DPI.

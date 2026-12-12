@@ -5,18 +5,26 @@ use std::rc::Rc;
 
 use aluminium_core::layout::RADIO_ROW_GAP;
 use aluminium_core::protocol::{
-    Event, ImageFit, NativeParent, Prop, Rect, Rgba, Size, TextAlign, WidgetId, WidgetKind,
+    ButtonRole, Event, ImageFit, NativeParent, Prop, Rect, Rgba, Size, TextAlign, Truncation,
+    WidgetId, WidgetKind,
 };
-use aluminium_core::style::DEFAULT_FONT_SIZE;
 use aluminium_core::AluError;
 
+use super::a11y;
+use super::appearance::{resolve, theme_subtree, Palette};
 use super::comctl::comctl32;
 use super::dispatch::dispatch_event;
 use super::images::{prune_image_cache, refresh_image};
-use super::state::{ImageData, NumberData, RadioData, ScrollData, Shared, State, WidgetData};
-use super::subclass::{edit_proc, number_edit_proc};
+use super::keyboard::is_default;
+use super::order::place;
+use super::pointer::hover_prop_changed;
+use super::state::{
+    A11yData, ImageData, NumberData, RadioData, ScrollData, Shared, State, WidgetData,
+};
+use super::subclass::{edit_proc, number_edit_proc, text_area_proc};
 use super::text::{create_font, text_metrics};
-use super::util::{colorref, key, resolve_color, static_style_bits, wide};
+use super::tooltip::{remove_tooltip, set_tooltip};
+use super::util::{colorref, key, static_style_bits, wide};
 use super::{
     ALU_ES_PASSWORD, ALU_GROUP_CLASS, ALU_SCROLL_CLASS, ALU_SURFACE_CLASS, PROGRESS_TICKS,
     SLIDER_TICKS, UPDOWN_RANGE,
@@ -29,9 +37,8 @@ use crate::logic::{
 use windows::core::PCWSTR;
 use windows::Win32::Foundation::{HWND, LPARAM, RECT, SIZE, WPARAM};
 use windows::Win32::Graphics::Gdi::{
-    CreateCompatibleDC, CreateSolidBrush, DeleteDC, DeleteObject, GetSysColor, InvalidateRect,
-    RedrawWindow, COLOR_BTNFACE, HBITMAP, HBRUSH, HFONT, RDW_ALLCHILDREN, RDW_ERASE,
-    RDW_INVALIDATE,
+    CreateCompatibleDC, CreateSolidBrush, DeleteDC, DeleteObject, InvalidateRect, RedrawWindow,
+    HBITMAP, HBRUSH, HFONT, RDW_ALLCHILDREN, RDW_ERASE, RDW_INVALIDATE,
 };
 use windows::Win32::System::SystemServices::{
     SS_BITMAP, SS_ETCHEDHORZ, SS_ETCHEDVERT, SS_TYPEMASK,
@@ -46,12 +53,13 @@ use windows::Win32::UI::Controls::{
 use windows::Win32::UI::Input::KeyboardAndMouse::EnableWindow;
 use windows::Win32::UI::WindowsAndMessaging::{
     CreateWindowExW, DestroyWindow, GetWindowLongPtrW, GetWindowRect, GetWindowTextLengthW,
-    GetWindowTextW, SendMessageW, SetWindowLongPtrW, SetWindowPos, SetWindowTextW, BM_SETCHECK,
-    BS_AUTOCHECKBOX, BS_PUSHBUTTON, BS_RADIOBUTTON, CBS_DROPDOWNLIST, CB_ADDSTRING, CB_GETCOUNT,
-    CB_GETCURSEL, CB_GETITEMHEIGHT, CB_RESETCONTENT, CB_SETCURSEL, CB_SETITEMHEIGHT,
-    ES_AUTOHSCROLL, ES_AUTOVSCROLL, ES_MULTILINE, ES_WANTRETURN, GWL_STYLE, SWP_NOACTIVATE,
-    SWP_NOZORDER, WINDOW_EX_STYLE, WINDOW_STYLE, WM_SETFONT, WS_BORDER, WS_CHILD, WS_CLIPCHILDREN,
-    WS_EX_CONTROLPARENT, WS_GROUP, WS_TABSTOP, WS_VISIBLE, WS_VSCROLL,
+    GetWindowTextW, SendMessageW, SetWindowLongPtrW, SetWindowPos, SetWindowTextW, ShowWindow,
+    BM_SETCHECK, BM_SETSTYLE, BS_AUTOCHECKBOX, BS_DEFPUSHBUTTON, BS_PUSHBUTTON, BS_RADIOBUTTON,
+    CBS_DROPDOWNLIST, CB_ADDSTRING, CB_GETCOUNT, CB_GETCURSEL, CB_GETITEMHEIGHT, CB_RESETCONTENT,
+    CB_SETCURSEL, CB_SETITEMHEIGHT, ES_AUTOHSCROLL, ES_AUTOVSCROLL, ES_MULTILINE, ES_WANTRETURN,
+    GWL_STYLE, SWP_NOACTIVATE, SWP_NOZORDER, SW_HIDE, SW_SHOWNA, WINDOW_EX_STYLE, WINDOW_STYLE,
+    WM_SETFONT, WS_BORDER, WS_CHILD, WS_CLIPCHILDREN, WS_EX_CONTROLPARENT, WS_GROUP, WS_TABSTOP,
+    WS_VISIBLE, WS_VSCROLL,
 };
 
 pub(super) fn create_widget(
@@ -60,6 +68,7 @@ pub(super) fn create_widget(
     kind: WidgetKind,
     parent: NativeParent,
     props: Vec<Prop>,
+    before: Option<WidgetId>,
 ) -> Result<(), AluError> {
     let resolved = {
         let st = shared.state.borrow();
@@ -86,7 +95,14 @@ pub(super) fn create_widget(
     let (class, style) = match kind {
         WidgetKind::Label => (
             WC_STATIC,
-            WS_CHILD | WS_VISIBLE | WINDOW_STYLE(static_style_bits(TextAlign::Start, false)),
+            WS_CHILD
+                | WS_VISIBLE
+                | WINDOW_STYLE(static_style_bits(
+                    TextAlign::Start,
+                    false,
+                    Truncation::None,
+                    0,
+                )),
         ),
         WidgetKind::Button => (
             WC_BUTTON,
@@ -216,7 +232,7 @@ pub(super) fn create_widget(
                 parent,
                 window,
                 frame: Rect::default(),
-                font_size: DEFAULT_FONT_SIZE,
+                font_size: shared.body_size,
                 bold: false,
                 color: None,
                 align: TextAlign::Start,
@@ -252,6 +268,26 @@ pub(super) fn create_widget(
                 surface_px: (0, 0),
                 border_color: None,
                 border_width: 0.0,
+                color_value: None,
+                background_value: None,
+                border_value: None,
+                hidden: false,
+                tooltip: String::new(),
+                button_role: ButtonRole::Normal,
+                key_equivalent: None,
+                truncation: Truncation::None,
+                line_limit: 0,
+                rendered: None,
+                focusable: false,
+                clickable: false,
+                hoverable: false,
+                hovered: false,
+                pressed: false,
+                a11y: A11yData::default(),
+                composing: false,
+                held_text: None,
+                ime_result: false,
+                ime_ending: false,
             },
         );
         st.widget_ids.insert(key(hwnd), id);
@@ -272,6 +308,11 @@ pub(super) fn create_widget(
                 );
             }
         }
+        WidgetKind::Label => {
+            // Paints itself when wrapping to a line limit with a final
+            // ellipsis; otherwise the STATIC draws it.
+            super::label_paint::install(shared, hwnd, id);
+        }
         WidgetKind::ProgressBar => {
             // Fixed 0..=PROGRESS_TICKS integer range; f64 values map onto
             // it. SAFETY: hwnd is a live progress bar; these messages raise
@@ -285,20 +326,26 @@ pub(super) fn create_widget(
                 );
             }
         }
-        WidgetKind::TextInput | WidgetKind::SecureInput => {
-            // Subclass to catch Enter (VK_RETURN -> Event::Submitted).
-            // TextArea deliberately keeps the stock proc: it has no
-            // Submitted event, and Enter must insert a newline instead
-            // (ES_WANTRETURN).
+        WidgetKind::TextInput | WidgetKind::SecureInput | WidgetKind::TextArea => {
+            // Subclass for IME composition, and on single-line inputs to
+            // catch plain Enter (VK_RETURN -> Event::Submitted). A
+            // TextArea's subclass leaves Enter alone: it has no Submitted
+            // event, and Enter inserts a newline (ES_WANTRETURN).
+            let proc_ = if kind == WidgetKind::TextArea {
+                text_area_proc
+            } else {
+                edit_proc
+            };
             let raw = Rc::into_raw(shared.clone());
-            // SAFETY: edit_proc is 'static; `raw` stays valid until the
+            // SAFETY: the procedure is 'static; `raw` stays valid until the
             // subclass releases it in WM_NCDESTROY.
             let installed = unsafe {
-                comctl32().set_window_subclass(hwnd, Some(edit_proc), id.0 as usize, raw as usize)
+                comctl32().set_window_subclass(hwnd, Some(proc_), id.0 as usize, raw as usize)
             };
             if !installed {
-                // Subclass not installed: Enter-submit is unavailable but the
-                // control still works. Reclaim the reference.
+                // Subclass not installed: Enter-submit and composition
+                // tracking are unavailable but the control still works.
+                // Reclaim the reference.
                 // SAFETY: `raw` came from Rc::into_raw above and was not
                 // handed to the subclass.
                 unsafe { drop(Rc::from_raw(raw)) };
@@ -377,6 +424,9 @@ pub(super) fn create_widget(
         _ => {}
     }
 
+    // Document order among its siblings (z-order; see `order.rs`), with a
+    // NumberInput's up-down kept directly below its EDIT.
+    place(shared, id, before);
     for prop in props {
         apply_prop(shared, id, prop);
     }
@@ -390,6 +440,9 @@ pub(super) fn create_widget(
         refresh_surface_fill(shared, id);
     }
     apply_font(shared, id);
+    // Annotations the kind needs even without accessibility props.
+    a11y::refresh(shared, id);
+    theme_for_window(shared, id);
     Ok(())
 }
 
@@ -407,12 +460,25 @@ pub(super) fn apply_prop(shared: &Rc<Shared>, id: WidgetId, prop: Prop) {
     use WidgetKind as K;
     match prop {
         Prop::Text(text) => match kind {
-            K::Label => set_text(shared, hwnd, &text),
+            K::Label => {
+                set_text(shared, hwnd, &text);
+                // The accessible name of a label with '&' (`a11y.rs`).
+                a11y::refresh(shared, id);
+            }
             // BUTTON-class controls always treat '&' as a mnemonic prefix
             // (there is no SS_NOPREFIX equivalent), so double it to render
             // literally; the measurer uses DT_NOPREFIX on the unescaped
             // text, which matches what the control then draws.
             K::Button | K::Checkbox => set_text(shared, hwnd, &text.replace('&', "&&")),
+            // The marked-text guard: a programmatic Text never lands while
+            // the input method is composing. It is held (the latest
+            // replaces an earlier one) and discarded when the composition
+            // ends, which reports `discarded_text` (`subclass.rs`).
+            K::TextInput | K::SecureInput | K::TextArea if is_composing(shared, id) => {
+                if let Some(w) = shared.state.borrow_mut().widgets.get_mut(&id.0) {
+                    w.held_text = Some(text);
+                }
+            }
             // Controlled-input rule: writing a value the control already
             // holds must not move the caret — skip entirely (guard).
             K::TextInput | K::SecureInput if get_window_text(hwnd) != text => {
@@ -566,9 +632,13 @@ pub(super) fn apply_prop(shared: &Rc<Shared>, id: WidgetId, prop: Prop) {
         }
         Prop::TextColor(color) => {
             if kind == K::Label {
-                if let Some(w) = shared.state.borrow_mut().widgets.get_mut(&id.0) {
-                    w.color = color.map(resolve_color);
+                let mut st = shared.state.borrow_mut();
+                let palette = st.widgets.get(&id.0).map(|w| Palette::of(&st, w.window));
+                if let (Some(w), Some(palette)) = (st.widgets.get_mut(&id.0), palette) {
+                    w.color_value = color;
+                    w.color = color.map(|c| resolve(c, palette));
                 }
+                drop(st);
                 // The color takes effect in WM_CTLCOLORSTATIC; repaint now.
                 // SAFETY: hwnd is live.
                 unsafe {
@@ -723,16 +793,23 @@ pub(super) fn apply_prop(shared: &Rc<Shared>, id: WidgetId, prop: Prop) {
         }
         Prop::Background(color) => {
             if kind == K::Surface {
-                if let Some(w) = shared.state.borrow_mut().widgets.get_mut(&id.0) {
-                    w.background = Some(resolve_color(color));
+                let mut st = shared.state.borrow_mut();
+                let palette = st.widgets.get(&id.0).map(|w| Palette::of(&st, w.window));
+                if let (Some(w), Some(palette)) = (st.widgets.get_mut(&id.0), palette) {
+                    w.background_value = Some(color);
+                    w.background = Some(resolve(color, palette));
                 }
+                drop(st);
                 refresh_surface_fill(shared, id);
             }
         }
         Prop::BorderColor(color) => {
-            if let Some(w) = shared.state.borrow_mut().widgets.get_mut(&id.0) {
+            let mut st = shared.state.borrow_mut();
+            let palette = st.widgets.get(&id.0).map(|w| Palette::of(&st, w.window));
+            if let (Some(w), Some(palette)) = (st.widgets.get_mut(&id.0), palette) {
                 if w.kind == K::Surface {
-                    w.border_color = Some(resolve_color(color));
+                    w.border_value = Some(color);
+                    w.border_color = Some(resolve(color, palette));
                     unsafe {
                         let _ = InvalidateRect(Some(w.hwnd), None, true);
                     }
@@ -756,10 +833,102 @@ pub(super) fn apply_prop(shared: &Rc<Shared>, id: WidgetId, prop: Prop) {
             // TODO: implement MonoDigits; all families currently fall back
             // to the System face on Win32.
         }
-        Prop::Clickable(_) | Prop::Hoverable(_) => {
-            // Capability hints are consumed by AppKit; explicit no-op keeps
-            // this cfg-gated match exhaustive.
+        Prop::Clickable(on) => {
+            if kind == K::Surface {
+                if let Some(w) = shared.state.borrow_mut().widgets.get_mut(&id.0) {
+                    w.clickable = on;
+                    if !on {
+                        w.pressed = false;
+                    }
+                }
+                a11y::refresh(shared, id);
+            }
         }
+        Prop::Hoverable(on) => {
+            if kind == K::Surface {
+                if let Some(w) = shared.state.borrow_mut().widgets.get_mut(&id.0) {
+                    w.hoverable = on;
+                }
+                hover_prop_changed(shared, id);
+            }
+        }
+        Prop::Focusable(on) => {
+            if kind == K::Surface {
+                if let Some(w) = shared.state.borrow_mut().widgets.get_mut(&id.0) {
+                    w.focusable = on;
+                }
+                // A focusable surface is a tab stop for the dialog manager.
+                set_style_bit(hwnd, WS_TABSTOP.0, on);
+            }
+        }
+        Prop::Hidden(hidden) => {
+            set_hidden(shared, id, hidden);
+            hover_prop_changed(shared, id);
+        }
+        Prop::Tooltip(text) => set_tooltip(shared, id, text),
+        Prop::ButtonRole(role) => {
+            if kind == K::Button {
+                if let Some(w) = shared.state.borrow_mut().widgets.get_mut(&id.0) {
+                    w.button_role = role;
+                }
+                // The default button is drawn with the platform's emphasis.
+                let style = if is_default(role) {
+                    BS_DEFPUSHBUTTON
+                } else {
+                    BS_PUSHBUTTON
+                };
+                // SAFETY: hwnd is a live button; BM_SETSTYLE (redraw)
+                // raises no notification.
+                unsafe {
+                    SendMessageW(
+                        hwnd,
+                        BM_SETSTYLE,
+                        Some(WPARAM(style as usize)),
+                        Some(LPARAM(1)),
+                    );
+                }
+            }
+        }
+        Prop::KeyEquivalent(shortcut) => {
+            if kind == K::Button {
+                if let Some(w) = shared.state.borrow_mut().widgets.get_mut(&id.0) {
+                    w.key_equivalent = Some(shortcut);
+                }
+            }
+        }
+        Prop::LineLimit(lines) => {
+            if kind == K::Label {
+                if let Some(w) = shared.state.borrow_mut().widgets.get_mut(&id.0) {
+                    w.line_limit = lines;
+                }
+                update_label_style(shared, id);
+            }
+        }
+        Prop::Truncation(truncation) => {
+            let known = matches!(
+                truncation,
+                Truncation::None | Truncation::End | Truncation::Middle
+            );
+            if !known {
+                aluminium_core::unhandled!("win32", "Truncation", &truncation);
+            }
+            if known && kind == K::Label {
+                if let Some(w) = shared.state.borrow_mut().widgets.get_mut(&id.0) {
+                    w.truncation = truncation;
+                }
+                update_label_style(shared, id);
+            }
+        }
+        Prop::AccessibilityLabel(_)
+        | Prop::AccessibilityHelp(_)
+        | Prop::AccessibilityRole(_)
+        | Prop::AccessibilityHidden(_)
+        | Prop::AccessibilityIdentifier(_) => a11y::apply(shared, id, prop),
+        // Not rendered on Win32 (`Capabilities` says so): the native tier
+        // has no button styles or control sizes here (the themed tier will
+        // provide them), and a selectable label would have to be a
+        // read-only EDIT, which this backend does not switch to.
+        Prop::ButtonStyle(_) | Prop::ControlSize(_) | Prop::Selectable(_) => {}
         other => aluminium_core::unhandled!("win32", "Prop", &other),
     }
 }
@@ -809,20 +978,8 @@ pub(super) fn set_edit_text(shared: &Shared, hwnd: HWND, text: &str) {
     }
 }
 
-/// The system's window-face colour, which top-level windows and containers
-/// paint behind controls.
-pub(super) fn window_face() -> Rgba {
-    // SAFETY: plain query.
-    let c = unsafe { GetSysColor(COLOR_BTNFACE) };
-    Rgba::rgb(
-        (c & 0xFF) as u8,
-        ((c >> 8) & 0xFF) as u8,
-        ((c >> 16) & 0xFF) as u8,
-    )
-}
-
 /// `top` composited over an opaque `under`.
-fn composite(top: Rgba, under: Rgba) -> Rgba {
+pub(super) fn composite(top: Rgba, under: Rgba) -> Rgba {
     let a = u32::from(top.a);
     let mix = |t: u8, u: u8| ((u32::from(t) * a + u32::from(u) * (255 - a) + 127) / 255) as u8;
     Rgba::rgb(
@@ -844,16 +1001,17 @@ fn composite(top: Rgba, under: Rgba) -> Rgba {
 pub(super) fn refresh_surface_fill(shared: &Rc<Shared>, id: WidgetId) {
     let (hwnd, old_brush, children) = {
         let mut st = shared.state.borrow_mut();
-        let Some(parent) = st.widgets.get(&id.0).map(|w| w.parent) else {
+        let Some((parent, window)) = st.widgets.get(&id.0).map(|w| (w.parent, w.window)) else {
             return;
         };
+        let face = Palette::of(&st, window).face();
         let parent_fill =
             enclosing_surface(&st, parent).and_then(|p| st.widgets.get(&p.0)?.surface_fill);
         let Some(w) = st.widgets.get_mut(&id.0) else {
             return;
         };
         let fill = match w.background {
-            Some(bg) => Some(composite(bg, parent_fill.unwrap_or_else(window_face))),
+            Some(bg) => Some(composite(bg, parent_fill.unwrap_or(face))),
             None => parent_fill,
         };
         let brush = match fill {
@@ -896,7 +1054,7 @@ pub(super) fn refresh_surface_fill(shared: &Rc<Shared>, id: WidgetId) {
 /// looking through `Scroll` viewports (which paint their parent's
 /// background, see `procs::background_brush`), so fills inherit across
 /// them.
-fn enclosing_surface(st: &State, mut parent: NativeParent) -> Option<WidgetId> {
+pub(super) fn enclosing_surface(st: &State, mut parent: NativeParent) -> Option<WidgetId> {
     loop {
         match parent {
             NativeParent::SurfaceContent(surface) => return Some(surface),
@@ -1036,19 +1194,39 @@ pub(super) fn get_font(
 
 /// Re-derive a label's STATIC style bits after Wrap/Align changes.
 pub(super) fn update_label_style(shared: &Rc<Shared>, id: WidgetId) {
-    let (hwnd, align, wrap) = {
+    let (hwnd, align, wrap, truncation, lines, hidden) = {
         let st = shared.state.borrow();
         let Some(w) = st.widgets.get(&id.0) else {
             return;
         };
-        (w.hwnd, w.align, w.wrap)
+        (
+            w.hwnd,
+            w.align,
+            w.wrap,
+            w.truncation,
+            w.line_limit,
+            w.hidden,
+        )
     };
-    let style = WS_CHILD | WS_VISIBLE | WINDOW_STYLE(static_style_bits(align, wrap));
+    let visible = if hidden { WINDOW_STYLE(0) } else { WS_VISIBLE };
+    let style =
+        WS_CHILD | visible | WINDOW_STYLE(static_style_bits(align, wrap, truncation, lines));
     // SAFETY: hwnd is a live STATIC control; SS_* bits may be swapped after
     // creation, followed by a repaint.
     unsafe {
         SetWindowLongPtrW(hwnd, GWL_STYLE, style.0 as isize);
         let _ = InvalidateRect(Some(hwnd), None, true);
+    }
+}
+
+/// The trackbar tick that shows `value` in `min..=max`.
+pub(super) fn slider_tick(value: f64, min: f64, max: f64) -> f64 {
+    if max > min {
+        (((value - min) / (max - min)) * SLIDER_TICKS)
+            .round()
+            .clamp(0.0, SLIDER_TICKS)
+    } else {
+        0.0
     }
 }
 
@@ -1059,14 +1237,7 @@ pub(super) fn update_trackbar_pos(shared: &Rc<Shared>, id: WidgetId) {
         let Some(w) = st.widgets.get(&id.0) else {
             return;
         };
-        let tick = if w.max > w.min {
-            (((w.value - w.min) / (w.max - w.min)) * SLIDER_TICKS)
-                .round()
-                .clamp(0.0, SLIDER_TICKS)
-        } else {
-            0.0
-        };
-        (w.hwnd, tick as isize)
+        (w.hwnd, slider_tick(w.value, w.min, w.max) as isize)
     };
     // SAFETY: TBM_SETPOS does not raise WM_HSCROLL (no echo).
     unsafe {
@@ -1249,6 +1420,32 @@ pub(super) fn apply_radio_items(shared: &Rc<Shared>, id: WidgetId, items: Vec<St
     // The font first: row natural sizes depend on it (`apply_font` lays
     // the rows out again afterwards).
     apply_font(shared, id);
+    theme_for_window(shared, id);
+    // The new rows inherit the group's accessibility state (hidden with
+    // it, or with a hidden ancestor).
+    super::a11y::refresh(shared, id);
+}
+
+/// Give a widget's windows (radio rows and up-down included) the control
+/// themes of its window's appearance (`appearance.rs`).
+fn theme_for_window(shared: &Shared, id: WidgetId) {
+    let (hwnd, updown, dark) = {
+        let st = shared.state.borrow();
+        let Some(w) = st.widgets.get(&id.0) else {
+            return;
+        };
+        (
+            w.hwnd,
+            w.number.as_ref().map(|n| n.updown),
+            Palette::of(&st, w.window).is_dark(),
+        )
+    };
+    if dark {
+        theme_subtree(hwnd, true);
+        if let Some(updown) = updown {
+            theme_subtree(updown, true);
+        }
+    }
 }
 
 /// Position a radio group's rows inside its frame, per the contract's row
@@ -1451,6 +1648,7 @@ pub(super) fn spin_number(shared: &Rc<Shared>, id: WidgetId, delta: i32) {
 }
 
 pub(super) fn destroy_widget(shared: &Rc<Shared>, id: WidgetId) {
+    remove_tooltip(shared, id);
     let (hwnd, image_bitmap, updown, brush) = {
         let mut st = shared.state.borrow_mut();
         match st.widgets.remove(&id.0) {
@@ -1482,8 +1680,10 @@ pub(super) fn destroy_widget(shared: &Rc<Shared>, id: WidgetId) {
     // references it.
     unsafe {
         if let Some(updown) = updown {
+            a11y::forget(shared, updown);
             let _ = DestroyWindow(updown);
         }
+        a11y::forget(shared, hwnd);
         let _ = DestroyWindow(hwnd);
         if let Some(hbitmap) = image_bitmap {
             if !hbitmap.0.is_null() {
@@ -1498,5 +1698,61 @@ pub(super) fn destroy_widget(shared: &Rc<Shared>, id: WidgetId) {
     }
     if image_bitmap.is_some() {
         prune_image_cache(shared);
+    }
+}
+
+/// Whether a text input's input method is composing (`subclass.rs`).
+fn is_composing(shared: &Shared, id: WidgetId) -> bool {
+    shared
+        .state
+        .borrow()
+        .widgets
+        .get(&id.0)
+        .is_some_and(|w| w.composing)
+}
+
+/// Set or clear one `GWL_STYLE` bit on a live window.
+pub(super) fn set_style_bit(hwnd: HWND, bit: u32, on: bool) {
+    // SAFETY: hwnd is a live window of this thread; the bit only changes
+    // dialog-manager behaviour (WS_TABSTOP) and raises no events.
+    unsafe {
+        let style = GetWindowLongPtrW(hwnd, GWL_STYLE);
+        let updated = if on {
+            style | bit as isize
+        } else {
+            style & !(bit as isize)
+        };
+        if updated != style {
+            SetWindowLongPtrW(hwnd, GWL_STYLE, updated);
+        }
+    }
+}
+
+/// Apply `Hidden`: hide or show the widget's window (and a NumberInput's
+/// up-down with it). Its children go with it, its state stays. Focus
+/// leaves a hidden widget through `focus::next_focus_event`, which reports
+/// the loss once the batch is done.
+pub(super) fn set_hidden(shared: &Rc<Shared>, id: WidgetId, hidden: bool) {
+    let windows = {
+        let mut st = shared.state.borrow_mut();
+        let Some(w) = st.widgets.get_mut(&id.0) else {
+            return;
+        };
+        if w.hidden == hidden {
+            return;
+        }
+        w.hidden = hidden;
+        let mut windows = vec![w.hwnd];
+        if let Some(n) = w.number.as_ref() {
+            windows.push(n.updown);
+        }
+        windows
+    };
+    let command = if hidden { SW_HIDE } else { SW_SHOWNA };
+    for hwnd in windows {
+        // SAFETY: live child windows; showing never activates (SW_SHOWNA).
+        unsafe {
+            let _ = ShowWindow(hwnd, command);
+        }
     }
 }

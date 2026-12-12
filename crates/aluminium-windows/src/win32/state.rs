@@ -6,7 +6,8 @@ use std::collections::{HashMap, VecDeque};
 use std::rc::Rc;
 
 use aluminium_core::protocol::{
-    Event, ImageFit, NativeParent, Rect, Rgba, Size, TextAlign, WidgetId, WidgetKind, WindowId,
+    AccessibilityRole, Appearance, ButtonRole, ColorValue, Event, ImageFit, NativeParent, Rect,
+    Rgba, Shortcut, Size, TextAlign, Truncation, WidgetId, WidgetKind, WindowAppearance, WindowId,
 };
 use aluminium_core::{AluError, UiCore};
 
@@ -15,7 +16,10 @@ use crate::skipped::SkippedWidgets;
 use windows::Win32::Foundation::{HINSTANCE, HWND};
 use windows::Win32::Graphics::Gdi::{DeleteObject, HBITMAP, HBRUSH, HFONT};
 use windows::Win32::Graphics::Imaging::IWICImagingFactory;
+use windows::Win32::UI::Accessibility::IAccPropServices;
 
+use super::appearance::Palette;
+use super::dialogs::PendingDialog;
 use super::images::CachedImage;
 use crate::logic::WheelAccumulator;
 
@@ -34,6 +38,15 @@ pub(super) struct WindowData {
     /// The descendant that had keyboard focus when the window was last
     /// deactivated; focus returns to it on reactivation.
     pub(super) last_focus: HWND,
+    /// The window's tooltip control (`tooltip.rs`), created on first use;
+    /// null until then.
+    pub(super) tooltip: HWND,
+    /// The requested appearance (`CreateWindow`, then `SetWindowAppearance`).
+    pub(super) appearance: WindowAppearance,
+    /// The effective appearance last reported; `None` before the first.
+    pub(super) reported_appearance: Option<Appearance>,
+    /// How the window paints (`appearance.rs`).
+    pub(super) palette: Palette,
 }
 
 /// Extra bookkeeping for `Scroll` widgets.
@@ -118,6 +131,57 @@ pub(super) struct WidgetData {
     pub(super) surface_px: (i32, i32),
     pub(super) border_color: Option<Rgba>,
     pub(super) border_width: f32,
+    /// `TextColor`, `Background` and `BorderColor` as given, re-resolved
+    /// when the window's appearance changes (`color`, `background` and
+    /// `border_color` hold the resolved values).
+    pub(super) color_value: Option<ColorValue>,
+    pub(super) background_value: Option<ColorValue>,
+    pub(super) border_value: Option<ColorValue>,
+    /// The last `Hidden` applied.
+    pub(super) hidden: bool,
+    /// The tooltip text; empty when the widget has none.
+    pub(super) tooltip: String,
+    /// A Button's `ButtonRole` and `KeyEquivalent`.
+    pub(super) button_role: ButtonRole,
+    pub(super) key_equivalent: Option<Shortcut>,
+    /// A Label's text policy.
+    pub(super) truncation: Truncation,
+    pub(super) line_limit: u32,
+    /// What the label last painted when it paints itself (a final
+    /// ellipsis under a line limit; `label_paint.rs`), else `None`.
+    pub(super) rendered: Option<super::label_paint::RenderedLabel>,
+    /// A Surface's interaction props.
+    pub(super) focusable: bool,
+    pub(super) clickable: bool,
+    pub(super) hoverable: bool,
+    /// The pointer is over a hoverable surface (`HoverChanged` sent).
+    pub(super) hovered: bool,
+    /// A clickable surface saw the button go down and has the capture.
+    pub(super) pressed: bool,
+    /// The accessibility props as applied (`a11y.rs`).
+    pub(super) a11y: A11yData,
+    /// A text input's IME state: the input method has marked text, and a
+    /// programmatic `Text` that arrived meanwhile (held, never applied).
+    pub(super) composing: bool,
+    pub(super) held_text: Option<String>,
+    /// Whether the input method delivered a result string
+    /// (`WM_IME_COMPOSITION` with `GCS_RESULTSTR`) during the current
+    /// composition: at its end, a commit; without one, a cancel.
+    pub(super) ime_result: bool,
+    /// The input method has ended the marked text (a result string, or
+    /// the composition string cleared by a cancel): the edit that follows
+    /// is the final text, which the end reports, not a provisional one.
+    pub(super) ime_ending: bool,
+}
+
+/// The accessibility props of one widget, as applied.
+#[derive(Clone, Default, Debug, PartialEq)]
+pub(super) struct A11yData {
+    pub(super) label: String,
+    pub(super) help: String,
+    pub(super) identifier: String,
+    pub(super) hidden: bool,
+    pub(super) role: Option<AccessibilityRole>,
 }
 
 /// Fonts keyed by (size in points as `f32` bits, bold, dpi), each with its
@@ -146,10 +210,23 @@ pub(super) struct State {
     /// windows move together in one `BeginDeferWindowPos` pass per parent
     /// when the batch ends (`frames::flush_frames`).
     pub(super) pending_frames: Vec<WidgetId>,
+    /// Owned brushes of the dark window and control colours
+    /// (`appearance.rs`).
+    pub(super) dark_face_brush: HBRUSH,
+    pub(super) dark_control_brush: HBRUSH,
 }
 
 impl Drop for State {
     fn drop(&mut self) {
+        for brush in [self.dark_face_brush, self.dark_control_brush] {
+            if !brush.0.is_null() {
+                // SAFETY: owned brushes; every window that painted with
+                // them is gone.
+                unsafe {
+                    let _ = DeleteObject(brush.into());
+                }
+            }
+        }
         for (font, _) in self.fonts.values() {
             if !font.0.is_null() {
                 // SAFETY: cache-owned fonts; any control that used them is
@@ -179,10 +256,6 @@ pub(super) struct Shared {
     /// re-entrantly during that time are queued in `pending`.
     pub(super) dispatching: Cell<bool>,
     pub(super) pending: RefCell<VecDeque<Event>>,
-    /// Windows whose DPI changed while the core was busy (`dispatching`):
-    /// their measurement invalidation runs from `dispatch::pump`, in turn
-    /// with `pending`, once the core is free.
-    pub(super) pending_scale: RefCell<VecDeque<WindowId>>,
     /// Windows created by the batch currently being applied. They are
     /// created hidden and shown only after the whole batch (including their
     /// first layout) has been applied — for every batch, not just `init`.
@@ -207,4 +280,33 @@ pub(super) struct Shared {
     /// When `Some`, every event delivered to the core is recorded here (the
     /// test driver reads it).
     pub(super) event_log: RefCell<Option<Vec<Event>>>,
+    /// The batch's last `Focus` request, applied once the batch is done
+    /// (`focus.rs`).
+    pub(super) focus_request: Cell<Option<WidgetId>>,
+    /// The widget last reported focused with `FocusChanged` (`focus.rs`).
+    pub(super) reported_focus: Cell<Option<WidgetId>>,
+    /// The size of the font the core measures text with when a widget sets
+    /// none: the installed metrics' body font. Widgets start with it.
+    pub(super) body_size: f32,
+    /// The accessibility annotation service, created on first use
+    /// (`a11y.rs`).
+    pub(super) acc_props: RefCell<Option<IAccPropServices>>,
+    /// COM, initialized for the session's long-lived interfaces (`wic`,
+    /// `acc_props`) on first use and uninitialized after they are released
+    /// when the session ends.
+    pub(super) com: RefCell<Option<super::util::ComGuard>>,
+    /// The system appearance the test driver stands in for the setting
+    /// (`appearance.rs`); `None` reads the system's.
+    pub(super) system_override: Cell<Option<Appearance>>,
+    /// `ShowFileDialog` requests waiting for the loop (`dialogs.rs`).
+    pub(super) pending_dialogs: RefCell<VecDeque<PendingDialog>>,
+    /// A file dialog is open: later requests wait in `pending_dialogs`
+    /// until it closes, so dialogs open one at a time and complete in
+    /// request order.
+    pub(super) showing_dialog: Cell<bool>,
+    /// Test driver sessions only: the answers armed for the next file
+    /// dialogs, in order (`None` cancels). Each dialog takes the next one,
+    /// or a cancel when none is armed, and a helper thread gives it
+    /// through the dialog's own controls.
+    pub(super) dialog_responses: RefCell<Option<VecDeque<Option<std::path::PathBuf>>>>,
 }

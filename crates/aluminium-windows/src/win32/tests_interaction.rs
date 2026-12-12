@@ -1,0 +1,1603 @@
+//! Native tests for the WS-1 Phase B vocabulary: sibling order, Hidden,
+//! focus, keyboard dispatch, tooltips, truncation, IME composition,
+//! WindowScaleChanged, surface pointer interaction and the UI Automation
+//! tree. Input goes through the thread's message queue (posted key and
+//! mouse messages, `IsDialogMessageW`), as a user's would.
+
+use std::time::Duration;
+
+use aluminium_core::headless::HeadlessUi;
+use aluminium_core::inspect::{BackendTestDriver, NativeAction};
+use aluminium_core::prelude::*;
+use aluminium_core::protocol::{Event, NativeParent, TextEdit, WidgetId, WidgetKind, WindowId};
+
+use super::driver::Win32TestDriver;
+use super::order::native_children;
+use super::tests::{nth, screen_rect, serial, start, window, SETTLE};
+use windows::Win32::System::SystemServices::{SS_ENDELLIPSIS, SS_PATHELLIPSIS};
+
+use windows::Win32::Foundation::{HWND, LPARAM, RECT, WPARAM};
+use windows::Win32::UI::Input::KeyboardAndMouse::{
+    GetKeyboardState, SetKeyboardState, VK_CONTROL, VK_ESCAPE, VK_RETURN, VK_SPACE, VK_TAB,
+};
+use windows::Win32::UI::WindowsAndMessaging::{
+    GetWindowLongW, IsWindowVisible, PostMessageW, SendMessageW, GWL_STYLE, WM_DPICHANGED,
+    WM_IME_COMPOSITION, WM_IME_ENDCOMPOSITION, WM_IME_STARTCOMPOSITION, WM_KEYDOWN, WM_KEYUP,
+};
+
+/// The widgets directly under window 1, in native z-order (top first).
+fn window_children(driver: &Win32TestDriver) -> Vec<WidgetId> {
+    let st = driver.session().shared.state.borrow();
+    native_children(&st, NativeParent::Window(WindowId(1)))
+}
+
+/// The visible text of each widget in `ids`.
+fn texts(driver: &Win32TestDriver, ids: &[WidgetId]) -> Vec<String> {
+    ids.iter()
+        .map(|id| {
+            driver
+                .snapshot(*id)
+                .and_then(|s| s.text)
+                .unwrap_or_default()
+        })
+        .collect()
+}
+
+fn focus_events(events: &[Event]) -> Vec<(WidgetId, bool)> {
+    events
+        .iter()
+        .filter_map(|e| match e {
+            Event::FocusChanged { id, focused } => Some((*id, *focused)),
+            _ => None,
+        })
+        .collect()
+}
+
+pub(super) fn button_named(driver: &Win32TestDriver, name: &str) -> WidgetId {
+    driver
+        .widgets()
+        .into_iter()
+        .find(|id| {
+            driver
+                .snapshot(*id)
+                .is_some_and(|s| s.kind == WidgetKind::Button && s.text.as_deref() == Some(name))
+        })
+        .unwrap_or_else(|| panic!("no button {name:?}"))
+}
+
+fn strings(items: &[&str]) -> Vec<String> {
+    items.iter().map(|s| s.to_string()).collect()
+}
+
+// ---- sibling order ---------------------------------------------------------
+
+#[test]
+fn keyed_reorders_and_inserts_keep_native_order_in_document_order() {
+    let _serial = serial();
+    let mut driver = start(window(|| {
+        let items = signal(strings(&["a", "b", "c", "d"]));
+        Column::new()
+            .child(
+                Button::new("shuffle").on_click(move || items.set(strings(&["d", "b", "a", "c"]))),
+            )
+            .child(
+                Button::new("insert")
+                    .on_click(move || items.update(|v| v.insert(2, "x".to_string()))),
+            )
+            .child(list_keyed(
+                move || items.get(),
+                |s: &String| s.clone(),
+                |_, s| Text::new(s.clone()).into(),
+            ))
+            .into()
+    }));
+    let before = window_children(&driver);
+    assert_eq!(
+        texts(&driver, &before),
+        strings(&["shuffle", "insert", "a", "b", "c", "d"])
+    );
+    let id_of = |driver: &Win32TestDriver, text: &str| {
+        let ids = window_children(driver);
+        ids.into_iter()
+            .find(|id| driver.snapshot(*id).and_then(|s| s.text).as_deref() == Some(text))
+            .unwrap()
+    };
+    let a = id_of(&driver, "a");
+
+    driver.perform(button_named(&driver, "shuffle"), NativeAction::Click);
+    driver.pump(SETTLE);
+    let after = window_children(&driver);
+    assert_eq!(
+        texts(&driver, &after),
+        strings(&["shuffle", "insert", "d", "b", "a", "c"]),
+        "native z-order does not follow the keyed reorder"
+    );
+    assert_eq!(id_of(&driver, "a"), a, "a reordered row was recreated");
+
+    driver.perform(button_named(&driver, "insert"), NativeAction::Click);
+    driver.pump(SETTLE);
+    assert_eq!(
+        texts(&driver, &window_children(&driver)),
+        strings(&["shuffle", "insert", "d", "b", "x", "a", "c"]),
+        "a mid-list insert landed out of document order"
+    );
+    assert!(driver.take_error().is_none());
+}
+
+#[test]
+fn tab_visits_reordered_rows_in_document_order() {
+    let _serial = serial();
+    let mut driver = start(window(|| {
+        let items = signal(strings(&["one", "two", "three"]));
+        Column::new()
+            .child(list_keyed(
+                move || items.get(),
+                |s: &String| s.clone(),
+                move |_, s| {
+                    Button::new(s.clone())
+                        .on_click(move || items.update(|v| v.reverse()))
+                        .into()
+                },
+            ))
+            .into()
+    }));
+    // Reverse the rows (a click does not move focus).
+    driver.perform(button_named(&driver, "one"), NativeAction::Click);
+    driver.pump(SETTLE);
+    let first = button_named(&driver, "three");
+    driver.perform(first, NativeAction::Focus);
+    driver.pump(SETTLE);
+    let mut visited = vec![driver.snapshot(first).unwrap().text.unwrap()];
+    for _ in 0..2 {
+        let focused = driver.focused().expect("a focused row");
+        driver.press_key(focused, VK_TAB.0);
+        driver.pump(SETTLE);
+        let now = driver.focused().expect("a focused row");
+        visited.push(driver.snapshot(now).unwrap().text.unwrap());
+    }
+    assert_eq!(visited, strings(&["three", "two", "one"]));
+    assert!(driver.take_error().is_none());
+}
+
+// ---- Hidden ----------------------------------------------------------------
+
+#[test]
+fn hidden_hides_the_control_keeps_its_state_and_reports_lost_focus() {
+    let _serial = serial();
+    let mut driver = start(window(|| {
+        let hidden = signal(false);
+        let text = signal(String::new());
+        Column::new()
+            .child(TextInput::new().bind(text).hidden(move || hidden.get()))
+            .child(
+                Button::new("toggle")
+                    .shortcut(Shortcut::new(Key::Character('h'), Modifiers::CONTROL))
+                    .on_click(move || hidden.update(|h| *h = !*h)),
+            )
+            .into()
+    }));
+    let input = nth(&driver, WidgetKind::TextInput, 0);
+    driver.perform(input, NativeAction::SetText("kept".into()));
+    driver.perform(input, NativeAction::Focus);
+    driver.pump(SETTLE);
+    assert_eq!(focus_events(&driver.take_events()), vec![(input, true)]);
+
+    // The button's key equivalent toggles, so no click moves focus to the
+    // button (clicking a Win32 push button focuses it, as the mouse does).
+    press_with_control(&mut driver, input, b'H');
+    let hwnd = driver.hwnd(input).unwrap();
+    // SAFETY: plain query.
+    assert!(!unsafe { IsWindowVisible(hwnd) }.as_bool(), "still visible");
+    assert!(driver.snapshot(input).unwrap().hidden);
+    assert_eq!(
+        focus_events(&driver.take_events()),
+        vec![(input, false)],
+        "hiding the focused input did not report the loss"
+    );
+    assert_eq!(
+        driver.focused(),
+        None,
+        "native focus stayed on the hidden input"
+    );
+
+    let top = driver.session().shared.state.borrow().windows[&1].hwnd;
+    // Focus is on the window itself now: the shortcut still works there.
+    press_with_control_on(&mut driver, top, b'H');
+    let snap = driver.snapshot(input).unwrap();
+    assert!(!snap.hidden);
+    assert_eq!(
+        snap.text.as_deref(),
+        Some("kept"),
+        "state lost while hidden"
+    );
+    assert!(!snap.focused);
+    assert!(driver.take_error().is_none());
+}
+
+// ---- focus -----------------------------------------------------------------
+
+#[test]
+fn a_focus_request_focuses_the_control_and_reports_it_once() {
+    let _serial = serial();
+    let mut driver = start(window(|| {
+        let handle = FocusHandle::new();
+        let target = handle.clone();
+        Column::new()
+            .child(TextInput::new())
+            .child(TextInput::new().focus_handle(&handle))
+            .child(Button::new("focus").on_click(move || target.focus()))
+            .into()
+    }));
+    let second = nth(&driver, WidgetKind::TextInput, 1);
+    assert_eq!(driver.focused(), None, "a control was focused at startup");
+    driver.perform(button_named(&driver, "focus"), NativeAction::Click);
+    driver.pump(SETTLE);
+    assert_eq!(driver.focused(), Some(second));
+    assert_eq!(focus_events(&driver.take_events()), vec![(second, true)]);
+    assert!(driver.take_error().is_none());
+}
+
+#[test]
+fn a_focus_request_for_a_disabled_control_is_ignored() {
+    let _serial = serial();
+    let mut driver = start(window(|| {
+        let handle = FocusHandle::new();
+        let target = handle.clone();
+        Column::new()
+            .child(TextInput::new().enabled(false).focus_handle(&handle))
+            .child(Button::new("focus").on_click(move || target.focus()))
+            .into()
+    }));
+    let button = button_named(&driver, "focus");
+    // The click focuses the button (Win32 push buttons take focus when
+    // clicked); the request for the disabled input changes nothing.
+    driver.perform(button, NativeAction::Click);
+    driver.pump(SETTLE);
+    assert_eq!(driver.focused(), Some(button));
+    assert_eq!(focus_events(&driver.take_events()), vec![(button, true)]);
+    assert!(driver.take_error().is_none());
+}
+
+#[test]
+fn autofocus_focuses_at_startup_and_tells_the_app() {
+    let _serial = serial();
+    let mut driver = start(window(|| {
+        let focused = signal(false);
+        Column::new()
+            .child(TextInput::new())
+            .child(
+                TextInput::new()
+                    .autofocus()
+                    .on_focus(move |f| focused.set(f)),
+            )
+            .child(Text::dynamic(move || format!("focused {}", focused.get())))
+            .into()
+    }));
+    let second = nth(&driver, WidgetKind::TextInput, 1);
+    assert_eq!(driver.focused(), Some(second));
+    let label = nth(&driver, WidgetKind::Label, 0);
+    assert_eq!(
+        driver.snapshot(label).unwrap().text.as_deref(),
+        Some("focused true")
+    );
+    assert!(driver.take_error().is_none());
+}
+
+#[test]
+fn a_reply_that_moves_focus_decides_what_is_reported_next() {
+    let _serial = serial();
+    let mut driver = start(window(|| {
+        let handle = FocusHandle::new();
+        let target = handle.clone();
+        Column::new()
+            .child(TextInput::new().on_focus(move |f| {
+                if f {
+                    target.focus();
+                }
+            }))
+            .child(TextInput::new().focus_handle(&handle))
+            .into()
+    }));
+    let first = nth(&driver, WidgetKind::TextInput, 0);
+    let second = nth(&driver, WidgetKind::TextInput, 1);
+    driver.perform(first, NativeAction::Focus);
+    driver.pump(SETTLE);
+    assert_eq!(driver.focused(), Some(second));
+    assert_eq!(
+        focus_events(&driver.take_events()),
+        vec![(first, true), (first, false), (second, true)]
+    );
+    assert!(driver.take_error().is_none());
+}
+
+#[test]
+fn tab_from_the_window_itself_enters_the_first_control() {
+    let _serial = serial();
+    let mut driver = start(window(|| {
+        Column::new()
+            .child(TextInput::new())
+            .child(TextInput::new())
+            .into()
+    }));
+    let first = nth(&driver, WidgetKind::TextInput, 0);
+    assert_eq!(driver.focused(), None);
+    let top = {
+        let st = driver.session().shared.state.borrow();
+        st.windows[&1].hwnd
+    };
+    // SAFETY: posting to this thread's live window.
+    unsafe {
+        let _ = PostMessageW(
+            Some(top),
+            windows::Win32::UI::WindowsAndMessaging::WM_KEYDOWN,
+            WPARAM(VK_TAB.0 as usize),
+            LPARAM(1),
+        );
+    }
+    driver.pump(SETTLE);
+    assert_eq!(driver.focused(), Some(first));
+    assert_eq!(focus_events(&driver.take_events()), vec![(first, true)]);
+}
+
+// ---- tooltips --------------------------------------------------------------
+
+#[test]
+fn tooltip_text_reads_back_and_follows_the_prop() {
+    let _serial = serial();
+    let mut driver = start(window(|| {
+        let tip = signal("Saves the file".to_string());
+        Column::new()
+            .child(Button::new("Save").tooltip(move || tip.get()))
+            .child(Button::new("next").on_click(move || {
+                tip.update(|t| {
+                    *t = if t.starts_with("Saves") {
+                        "Writes to disk".into()
+                    } else {
+                        String::new()
+                    }
+                })
+            }))
+            .into()
+    }));
+    let save = button_named(&driver, "Save");
+    let next = button_named(&driver, "next");
+    assert_eq!(driver.tooltip(save).as_deref(), Some("Saves the file"));
+    assert_eq!(driver.tooltip(next), None);
+    driver.perform(next, NativeAction::Click);
+    driver.pump(SETTLE);
+    assert_eq!(driver.tooltip(save).as_deref(), Some("Writes to disk"));
+    driver.perform(next, NativeAction::Click);
+    driver.pump(SETTLE);
+    assert_eq!(driver.tooltip(save), None, "an empty tooltip was kept");
+    assert!(driver.take_error().is_none());
+}
+
+// ---- keyboard dispatch -----------------------------------------------------
+
+pub(super) fn keyboard_form() -> App {
+    window(|| {
+        let log = signal(Vec::<String>::new());
+        let push = move |s: &'static str| move || log.update(|l| l.push(s.to_string()));
+        Column::new()
+            .child(TextInput::new().on_submit(push("submit")))
+            .child(
+                Button::new("OK")
+                    .role(ButtonRole::Default)
+                    .on_click(push("ok")),
+            )
+            .child(
+                Button::new("Cancel")
+                    .role(ButtonRole::Cancel)
+                    .on_click(push("cancel")),
+            )
+            .child(
+                Button::new("Save")
+                    .shortcut(Shortcut::new(Key::Character('s'), Modifiers::CONTROL))
+                    .on_click(push("save")),
+            )
+            .child(Button::new("Other").on_click(push("other")))
+            .child(Text::dynamic(move || log.get().join(",")))
+            .into()
+    })
+}
+
+/// Press Control+`key` on `id`'s control: Control is held in this
+/// thread's key state, as the keyboard leaves it while the key goes down.
+fn press_with_control(driver: &mut Win32TestDriver, id: WidgetId, key: u8) {
+    let hwnd = driver.hwnd(id).expect("a native control");
+    press_with_control_on(driver, hwnd, key);
+}
+
+/// [`press_with_control`] for any window of the session.
+fn press_with_control_on(driver: &mut Win32TestDriver, hwnd: HWND, key: u8) {
+    let mut keys = [0u8; 256];
+    // SAFETY: the buffer is the documented 256 bytes; posting to a live
+    // window of this thread.
+    unsafe {
+        GetKeyboardState(&mut keys).expect("GetKeyboardState");
+        let saved = keys;
+        keys[VK_CONTROL.0 as usize] = 0x80;
+        SetKeyboardState(&keys).expect("SetKeyboardState");
+        let _ = PostMessageW(Some(hwnd), WM_KEYDOWN, WPARAM(usize::from(key)), LPARAM(1));
+        let _ = PostMessageW(
+            Some(hwnd),
+            WM_KEYUP,
+            WPARAM(usize::from(key)),
+            LPARAM(0xC000_0001u32 as isize),
+        );
+        driver.pump(SETTLE);
+        let _ = SetKeyboardState(&saved);
+    }
+}
+
+pub(super) fn log_text(driver: &Win32TestDriver) -> String {
+    let label = nth(driver, WidgetKind::Label, 0);
+    driver.snapshot(label).unwrap().text.unwrap_or_default()
+}
+
+#[test]
+fn return_submits_a_text_input_then_clicks_the_default_button() {
+    let _serial = serial();
+    let mut driver = start(keyboard_form());
+    let input = nth(&driver, WidgetKind::TextInput, 0);
+    driver.perform(input, NativeAction::Focus);
+    driver.press_key(input, VK_RETURN.0);
+    driver.pump(SETTLE);
+    assert_eq!(log_text(&driver), "submit,ok");
+    let ok = button_named(&driver, "OK");
+    let events = driver.take_events();
+    let submitted = events
+        .iter()
+        .position(|e| *e == Event::Submitted { id: input });
+    let clicked = events.iter().position(|e| *e == Event::Clicked { id: ok });
+    assert!(
+        submitted.is_some() && clicked.is_some() && submitted < clicked,
+        "{events:?}"
+    );
+    assert!(driver.take_error().is_none());
+}
+
+#[test]
+fn escape_clicks_the_cancel_button() {
+    let _serial = serial();
+    let mut driver = start(keyboard_form());
+    let input = nth(&driver, WidgetKind::TextInput, 0);
+    driver.perform(input, NativeAction::Focus);
+    driver.press_key(input, VK_ESCAPE.0);
+    driver.pump(SETTLE);
+    assert_eq!(log_text(&driver), "cancel");
+}
+
+#[test]
+fn return_on_a_focused_push_button_clicks_the_default_button_not_it() {
+    let _serial = serial();
+    let mut driver = start(keyboard_form());
+    let other = button_named(&driver, "Other");
+    driver.perform(other, NativeAction::Focus);
+    driver.press_key(other, VK_RETURN.0);
+    driver.pump(SETTLE);
+    assert_eq!(log_text(&driver), "ok");
+}
+
+#[test]
+fn a_key_equivalent_clicks_its_button() {
+    let _serial = serial();
+    let mut driver = start(keyboard_form());
+    let other = button_named(&driver, "Other");
+    driver.perform(other, NativeAction::Focus);
+    press_with_control(&mut driver, other, b'S');
+    assert_eq!(log_text(&driver), "save");
+}
+
+// ---- truncation ------------------------------------------------------------
+
+#[test]
+fn truncating_labels_get_the_static_ellipsis_styles() {
+    let _serial = serial();
+    let driver = start(window(|| {
+        Column::new()
+            .width(120.0)
+            .child(Text::new("A label far too long to fit in its box").truncation(Truncation::End))
+            .child(
+                Text::new("C:\\a\\rather\\long\\path\\to\\a\\file.txt")
+                    .truncation(Truncation::Middle),
+            )
+            .child(Text::new("Not truncated"))
+            .into()
+    }));
+    let style = |n: usize| {
+        let hwnd = driver.hwnd(nth(&driver, WidgetKind::Label, n)).unwrap();
+        // SAFETY: plain query.
+        (unsafe { GetWindowLongW(hwnd, GWL_STYLE) }) as u32
+    };
+    assert_ne!(style(0) & SS_ENDELLIPSIS.0, 0);
+    assert_ne!(style(1) & SS_PATHELLIPSIS.0, 0);
+    assert_eq!(style(2) & (SS_ENDELLIPSIS.0 | SS_PATHELLIPSIS.0), 0);
+}
+
+// ---- WindowScaleChanged ----------------------------------------------------
+
+#[test]
+fn a_dpi_change_reports_the_new_window_scale() {
+    let _serial = serial();
+    let mut driver = start(window(|| Column::new().child(Text::new("scale")).into()));
+    let top = {
+        let st = driver.session().shared.state.borrow();
+        st.windows[&1].hwnd
+    };
+    let rect: RECT = screen_rect(top);
+    // SAFETY: WM_DPICHANGED's lParam points at the suggested rectangle,
+    // which outlives the synchronous send (the system sends it too).
+    unsafe {
+        SendMessageW(
+            top,
+            WM_DPICHANGED,
+            Some(WPARAM(144 << 16 | 144)),
+            Some(LPARAM(&rect as *const RECT as isize)),
+        );
+    }
+    driver.pump(SETTLE);
+    let events = driver.take_events();
+    assert!(
+        events.contains(&Event::WindowScaleChanged {
+            window: WindowId(1),
+            scale: 1.5
+        }),
+        "no WindowScaleChanged in {events:?}"
+    );
+    assert!(driver.take_error().is_none());
+}
+
+// ---- IME composition -------------------------------------------------------
+
+#[test]
+fn a_text_write_during_composition_is_held_then_discarded_and_the_commit_stands() {
+    let _serial = serial();
+    let mut driver = start(window(|| {
+        let text = signal(String::new());
+        Column::new()
+            .child(TextInput::new().bind(text))
+            .child(Button::new("write").on_click(move || text.set("from the app".into())))
+            .into()
+    }));
+    let input = nth(&driver, WidgetKind::TextInput, 0);
+    let hwnd = driver.hwnd(input).unwrap();
+    driver.perform(input, NativeAction::Focus);
+    // SAFETY (posts below): posting to a live control of this thread.
+    unsafe {
+        let _ = PostMessageW(Some(hwnd), WM_IME_STARTCOMPOSITION, WPARAM(0), LPARAM(0));
+    }
+    driver.pump(SETTLE);
+    // The core does not know about the composition yet: its write reaches
+    // the backend, which must hold it.
+    driver.perform(button_named(&driver, "write"), NativeAction::Click);
+    driver.pump(SETTLE);
+    assert_eq!(
+        driver.snapshot(input).unwrap().text.as_deref(),
+        Some(""),
+        "a Text was applied while composing"
+    );
+    driver.take_events();
+    driver.perform(input, NativeAction::SetText("か".into()));
+    driver.pump(SETTLE);
+    assert!(
+        driver.take_events().contains(&Event::TextEdited(
+            TextEdit::new(input, "か").composing(true)
+        )),
+        "a provisional edit was not reported as composing"
+    );
+    // The input method commits: its result string, then the end.
+    unsafe {
+        let _ = PostMessageW(
+            Some(hwnd),
+            WM_IME_COMPOSITION,
+            WPARAM(0),
+            LPARAM(windows::Win32::UI::Input::Ime::GCS_RESULTSTR.0 as isize),
+        );
+        let _ = PostMessageW(Some(hwnd), WM_IME_ENDCOMPOSITION, WPARAM(0), LPARAM(0));
+    }
+    driver.pump(SETTLE);
+    let events = driver.take_events();
+    assert!(
+        events.contains(&Event::TextEdited(
+            TextEdit::new(input, "か").discarded_text(true)
+        )),
+        "the end of the composition was not reported with the discard: {events:?}"
+    );
+    // A bound input keeps the committed text (the user's commit wins).
+    assert_eq!(driver.snapshot(input).unwrap().text.as_deref(), Some("か"));
+    assert!(driver.take_error().is_none());
+}
+
+#[test]
+fn a_text_write_outside_composition_applies_at_once() {
+    let _serial = serial();
+    let mut driver = start(window(|| {
+        let text = signal(String::new());
+        Column::new()
+            .child(TextInput::new().bind(text))
+            .child(Button::new("write").on_click(move || text.set("from the app".into())))
+            .into()
+    }));
+    let input = nth(&driver, WidgetKind::TextInput, 0);
+    driver.perform(button_named(&driver, "write"), NativeAction::Click);
+    driver.pump(SETTLE);
+    assert_eq!(
+        driver.snapshot(input).unwrap().text.as_deref(),
+        Some("from the app")
+    );
+}
+
+// ---- surfaces --------------------------------------------------------------
+
+#[test]
+fn a_clickable_surface_reports_clicks_hover_and_space() {
+    let _serial = serial();
+    let mut driver = start(window(|| {
+        let clicks = signal(0u32);
+        let hovered = signal(false);
+        Column::new()
+            .padding(20.0)
+            .child(
+                Surface::new()
+                    .padding(20.0)
+                    .on_click(move || clicks.update(|n| *n += 1))
+                    .on_hover(move |h| hovered.set(h))
+                    .child(Text::dynamic(move || {
+                        format!("clicks {} hovered {}", clicks.get(), hovered.get())
+                    })),
+            )
+            .into()
+    }));
+    let surface = nth(&driver, WidgetKind::Surface, 0);
+    driver.perform(surface, NativeAction::Click);
+    driver.pump(SETTLE);
+    assert!(driver
+        .take_events()
+        .contains(&Event::Clicked { id: surface }));
+
+    driver.perform(surface, NativeAction::Hover(true));
+    driver.pump(SETTLE);
+    assert!(driver.take_events().contains(&Event::HoverChanged {
+        id: surface,
+        hovered: true
+    }));
+    driver.perform(surface, NativeAction::Hover(false));
+    driver.pump(SETTLE);
+    assert!(driver.take_events().contains(&Event::HoverChanged {
+        id: surface,
+        hovered: false
+    }));
+
+    // A clickable surface is focusable: Space clicks it.
+    driver.perform(surface, NativeAction::Focus);
+    driver.pump(SETTLE);
+    driver.press_key(surface, VK_SPACE.0);
+    driver.pump(SETTLE);
+    let events = driver.take_events();
+    assert!(events.contains(&Event::KeyDown {
+        id: surface,
+        key: Key::Space,
+        modifiers: Modifiers::NONE
+    }));
+    assert!(
+        events.contains(&Event::Clicked { id: surface }),
+        "{events:?}"
+    );
+    let label = nth(&driver, WidgetKind::Label, 0);
+    assert_eq!(
+        driver.snapshot(label).unwrap().text.as_deref(),
+        Some("clicks 2 hovered false")
+    );
+    assert!(driver.take_error().is_none());
+}
+
+// ---- accessibility ---------------------------------------------------------
+
+#[test]
+fn accessibility_props_reach_ui_automation() {
+    let _serial = serial();
+    let mut driver = start(window(|| {
+        let shown = signal(true);
+        Column::new()
+            .child(
+                TextInput::new()
+                    .a11y_label("Email address")
+                    .a11y_help("Where we send receipts")
+                    .test_id("email"),
+            )
+            .child(Text::new("decoration").a11y_hidden(true))
+            .child(
+                Surface::new()
+                    .a11y_role(AccessibilityRole::Image)
+                    .a11y_label("Avatar")
+                    .child(Text::new("AB")),
+            )
+            .child(Switch::new().a11y_label("Dark mode"))
+            .child(Button::new("Toggle").on_click(move || shown.update(|s| *s = !*s)))
+            .child(Text::new("Sometimes").hidden(move || !shown.get()))
+            .into()
+    }));
+    let tree = driver.a11y_tree().expect("UI Automation dump");
+    println!("{tree}");
+    assert!(
+        tree.contains(
+            "text-field \"Email address\" id=\"email\" value=\"\" help=\"Where we send receipts\""
+        ),
+        "{tree}"
+    );
+    assert!(
+        !tree.contains("decoration"),
+        "an a11y-hidden label is exposed:\n{tree}"
+    );
+    assert!(tree.contains("image \"Avatar\""), "{tree}");
+    assert!(tree.contains("switch \"Dark mode\""), "{tree}");
+    assert!(tree.contains("text \"Sometimes\""), "{tree}");
+    driver.perform(button_named(&driver, "Toggle"), NativeAction::Click);
+    driver.pump(SETTLE);
+    let tree = driver.a11y_tree().expect("UI Automation dump");
+    assert!(
+        !tree.contains("Sometimes"),
+        "a hidden label is exposed:\n{tree}"
+    );
+}
+
+/// The gallery example (built on the `aluminium` facade, a dev-dependency),
+/// as its own accessibility snapshot test builds it.
+#[allow(dead_code, unused_imports)]
+#[path = "../../../../examples/gallery-rs/src/main.rs"]
+mod gallery;
+
+/// The one line of the gallery that a running clock changes.
+fn without_clock(tree: &str) -> String {
+    tree.lines()
+        .map(|line| match line.find("1-second clock: ") {
+            Some(i) => format!("{}1-second clock: N\"", &line[..i]),
+            None => line.to_string(),
+        })
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+#[test]
+fn the_gallery_ui_automation_tree_equals_the_headless_a11y_tree() {
+    let _serial = serial();
+    let app =
+        || App::new().window(Window::new("Aluminium Gallery", gallery::ui).size(760.0, 560.0));
+    let headless = HeadlessUi::new(app());
+    // The gallery loads its image relative to the workspace root, where the
+    // example runs from.
+    let cwd = std::env::current_dir().expect("the working directory");
+    std::env::set_current_dir(concat!(env!("CARGO_MANIFEST_DIR"), "/../..")).expect("cd");
+    let started = Win32TestDriver::new(app());
+    std::env::set_current_dir(cwd).expect("cd back");
+    let mut driver = started.expect("start the backend");
+    driver.pump(SETTLE);
+    let native = driver.a11y_tree().expect("UI Automation dump");
+    println!("{native}");
+    assert_eq!(
+        without_clock(&native),
+        without_clock(&headless.a11y_tree()),
+        "the gallery's UI Automation tree differs from the headless one"
+    );
+    assert!(driver.take_error().is_none());
+}
+
+// ---- file dialogs ----------------------------------------------------------
+
+/// An app with buttons that open and save files, showing each result.
+pub(super) fn dialog_app() -> App {
+    window(|| {
+        let result = signal(String::from("none"));
+        Column::new()
+            .child(Button::new("Open").on_click(move || {
+                open_file_dialog(
+                    FileDialogOptions::new("Aluminium test: open").allowed_extensions(["txt"]),
+                    move |path| result.set(format!("{path:?}")),
+                )
+            }))
+            .child(Button::new("Save").on_click(move || {
+                save_file_dialog(
+                    FileDialogOptions::new("Aluminium test: save")
+                        .allowed_extensions(["txt"])
+                        .default_filename("untitled.txt"),
+                    move |path| result.set(format!("{path:?}")),
+                )
+            }))
+            .child(Text::dynamic(move || result.get()))
+            .into()
+    })
+}
+
+pub(super) fn completed_paths(events: &[Event]) -> Vec<Option<std::path::PathBuf>> {
+    events
+        .iter()
+        .filter_map(|e| match e {
+            Event::FileDialogCompleted { path, .. } => Some(path.clone()),
+            _ => None,
+        })
+        .collect()
+}
+
+/// `path` in long, canonical form: the runner's temp directory can be an
+/// 8.3 short path (`RUNNER~1`), while a dialog returns long names. A file
+/// that does not exist yet is resolved through its directory.
+fn long_path(path: &std::path::Path) -> std::path::PathBuf {
+    std::fs::canonicalize(path).unwrap_or_else(|_| {
+        let dir = std::fs::canonicalize(path.parent().unwrap()).unwrap();
+        dir.join(path.file_name().unwrap())
+    })
+}
+
+/// Every completed dialog's path, in long canonical form.
+fn long_paths(events: &[Event]) -> Vec<Option<std::path::PathBuf>> {
+    completed_paths(events)
+        .into_iter()
+        .map(|p| p.map(|p| long_path(&p)))
+        .collect()
+}
+
+/// Pump until a `FileDialogCompleted` arrives (the dialog runs modally
+/// inside the pump while the driver's helper answers it), and return the
+/// events delivered meanwhile.
+pub(super) fn pump_until_dialog_completes(driver: &mut Win32TestDriver) -> Vec<Event> {
+    let deadline = std::time::Instant::now() + Duration::from_secs(30);
+    let mut events = Vec::new();
+    while std::time::Instant::now() < deadline {
+        driver.pump(SETTLE);
+        events.extend(driver.take_events());
+        if !completed_paths(&events).is_empty() {
+            break;
+        }
+    }
+    events
+}
+
+#[test]
+fn a_dropped_session_leaves_com_uninitialized() {
+    use windows::Win32::Foundation::S_OK;
+    use windows::Win32::System::Com::{CoInitializeEx, CoUninitialize, COINIT_APARTMENTTHREADED};
+    let _serial = serial();
+    {
+        let mut driver = start(window(|| {
+            Column::new()
+                .child(Text::new("Annotated").a11y_help("annotations use COM"))
+                .child(Button::new("Open").on_click(|| {
+                    open_file_dialog(FileDialogOptions::new("Aluminium test: com"), |_| {})
+                }))
+                .into()
+        }));
+        // A file dialog, a UI Automation dump and accessibility
+        // annotations each initialize COM on this thread.
+        driver.perform(button_named(&driver, "Open"), NativeAction::Click);
+        assert_eq!(
+            completed_paths(&pump_until_dialog_completes(&mut driver)),
+            vec![None]
+        );
+        assert!(driver
+            .a11y_tree()
+            .expect("UI Automation dump")
+            .contains("Annotated"));
+    }
+    // Every initialization was balanced: COM is uninitialized again, so
+    // this is the first initialization (S_OK, not S_FALSE).
+    // SAFETY: initialization of this thread's apartment, balanced below.
+    let hr = unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED) };
+    if hr.is_ok() {
+        // SAFETY: balances the successful call above.
+        unsafe { CoUninitialize() };
+    }
+    assert_eq!(hr, S_OK, "COM left initialized after the session");
+}
+
+#[test]
+fn a_session_on_a_multithreaded_apartment_thread_leaves_it_joined() {
+    use windows::Win32::System::Com::{
+        CoGetApartmentType, CoInitializeEx, CoUninitialize, APTTYPE, APTTYPEQUALIFIER,
+        APTTYPEQUALIFIER_NONE, APTTYPE_MTA, COINIT_MULTITHREADED,
+    };
+    let _serial = serial();
+    // A host thread that joined the multithreaded apartment itself: the
+    // backend's single-threaded initializations fail there
+    // (RPC_E_CHANGED_MODE) and must not be "balanced".
+    let apartment = std::thread::spawn(|| {
+        // SAFETY: initialization of this fresh thread's apartment,
+        // balanced at the end.
+        let hr = unsafe { CoInitializeEx(None, COINIT_MULTITHREADED) };
+        assert!(hr.is_ok(), "joining the MTA: {hr:?}");
+        {
+            let driver = start(window(|| {
+                Column::new()
+                    .child(Text::new("Annotated").a11y_help("annotations use COM"))
+                    .into()
+            }));
+            assert!(driver
+                .a11y_tree()
+                .expect("UI Automation dump")
+                .contains("Annotated"));
+        }
+        let (mut kind, mut qualifier) = (APTTYPE::default(), APTTYPEQUALIFIER::default());
+        // SAFETY: both outputs are valid for writes.
+        let joined = unsafe { CoGetApartmentType(&mut kind, &mut qualifier) };
+        // SAFETY: balances the successful call above.
+        unsafe { CoUninitialize() };
+        joined.map(|()| (kind, qualifier))
+    })
+    .join()
+    .expect("the apartment thread");
+    // Explicitly in the MTA still (not the implicit MTA other threads of
+    // the process may keep alive, and not uninitialized).
+    assert_eq!(
+        apartment.map_err(|e| e.code()),
+        Ok((APTTYPE_MTA, APTTYPEQUALIFIER_NONE)),
+        "the session left the thread's apartment"
+    );
+}
+
+/// A 1x1 24-bit BMP.
+const ONE_PIXEL_BMP: [u8; 58] = [
+    b'B', b'M', 58, 0, 0, 0, 0, 0, 0, 0, 54, 0, 0, 0, // file header
+    40, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 24, 0, 0, 0, 0, 0, 4, 0, 0, 0, // info
+    0x13, 0x0B, 0, 0, 0x13, 0x0B, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, // header
+    0, 0, 255, 0, // one red pixel, padded to 4 bytes
+];
+
+#[test]
+fn decoded_images_are_released_before_com_when_a_session_ends() {
+    let _serial = serial();
+    let dir = std::env::temp_dir().join(format!("alu-wic-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let file = dir.join("pixel.bmp");
+    std::fs::write(&file, ONE_PIXEL_BMP).unwrap();
+    let source = file.to_string_lossy().into_owned();
+    let mut driver = start(window(move || {
+        // The close is vetoed, so the core never destroys the image and
+        // its decoded bitmap stays cached until the session ends.
+        on_close_requested(|| CloseDecision::Cancel);
+        Column::new().child(Image::new(source.clone())).into()
+    }));
+    driver.pump(SETTLE);
+    let shared = driver.session().shared.clone();
+    assert!(
+        !shared.images.borrow().is_empty(),
+        "the image was not decoded"
+    );
+    drop(driver);
+    // Released with the session's other COM objects, before COM itself.
+    assert!(
+        shared.images.borrow().is_empty(),
+        "a decoded image outlived COM"
+    );
+    assert!(shared.wic.borrow().is_none());
+    assert!(shared.com.borrow().is_none());
+    drop(shared);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn an_open_dialog_returns_the_file_the_user_picks() {
+    let _serial = serial();
+    let dir = std::env::temp_dir().join(format!("alu-dialog-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let file = dir.join("picked.txt");
+    std::fs::write(&file, "hello").unwrap();
+
+    let mut driver = start(dialog_app());
+    driver
+        .respond_to_next_file_dialog(Some(vec![file.clone()]))
+        .unwrap();
+    driver.perform(button_named(&driver, "Open"), NativeAction::Click);
+    let paths = long_paths(&pump_until_dialog_completes(&mut driver));
+    assert_eq!(paths, vec![Some(long_path(&file))]);
+    driver.pump(SETTLE);
+    // The app received the same file (in whichever spelling the dialog
+    // returns).
+    let label = nth(&driver, WidgetKind::Label, 0);
+    let shown = driver.snapshot(label).unwrap().text.unwrap_or_default();
+    assert!(
+        shown.starts_with("Some(") && shown.contains("picked.txt"),
+        "{shown}"
+    );
+    assert!(driver.take_error().is_none());
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn a_save_dialog_returns_the_path_typed_and_cancel_returns_none() {
+    let _serial = serial();
+    let dir = std::env::temp_dir().join(format!("alu-save-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let target = dir.join("report.txt");
+
+    let mut driver = start(dialog_app());
+    // Two answers armed at once are used in order.
+    driver
+        .respond_to_next_file_dialog(Some(vec![target.clone()]))
+        .unwrap();
+    driver.respond_to_next_file_dialog(None).unwrap();
+    driver.perform(button_named(&driver, "Save"), NativeAction::Click);
+    assert_eq!(
+        long_paths(&pump_until_dialog_completes(&mut driver)),
+        vec![Some(long_path(&target))]
+    );
+    driver.perform(button_named(&driver, "Open"), NativeAction::Click);
+    assert_eq!(
+        completed_paths(&pump_until_dialog_completes(&mut driver)),
+        vec![None]
+    );
+    assert!(driver.take_error().is_none());
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+// ---------------------------------------------------------------------------
+// Platform metrics
+// ---------------------------------------------------------------------------
+
+/// `BCM_GETIDEALSIZE` of a live button-class control, in pixels.
+fn ideal_size(hwnd: HWND) -> (i32, i32) {
+    let mut size = windows::Win32::Foundation::SIZE::default();
+    // SAFETY: size is valid for writes; hwnd is a live button.
+    let ok = unsafe {
+        SendMessageW(
+            hwnd,
+            windows::Win32::UI::Controls::BCM_GETIDEALSIZE,
+            None,
+            Some(LPARAM(&mut size as *mut _ as isize)),
+        )
+    };
+    assert_ne!(ok.0, 0, "BCM_GETIDEALSIZE failed");
+    (size.cx, size.cy)
+}
+
+/// The closed height, in pixels, of a fresh drop-down list in `font`,
+/// created beside the control under test: the combo box sizes its
+/// selection field to the font itself, whatever height it is given.
+fn fresh_drop_down_height(parent: HWND, font: WPARAM) -> i32 {
+    use windows::Win32::UI::WindowsAndMessaging::{
+        CreateWindowExW, DestroyWindow, CBS_DROPDOWNLIST, WINDOW_EX_STYLE, WINDOW_STYLE,
+        WM_SETFONT, WS_CHILD,
+    };
+    // SAFETY: a child control of a live window on this thread, destroyed
+    // before returning.
+    unsafe {
+        let combo = CreateWindowExW(
+            WINDOW_EX_STYLE(0),
+            windows::core::w!("COMBOBOX"),
+            None,
+            WS_CHILD | WINDOW_STYLE(CBS_DROPDOWNLIST as u32),
+            0,
+            0,
+            200,
+            300,
+            Some(parent),
+            None,
+            None,
+            None,
+        )
+        .expect("a drop-down list");
+        SendMessageW(combo, WM_SETFONT, Some(font), Some(LPARAM(0)));
+        let rect = screen_rect(combo);
+        let _ = DestroyWindow(combo);
+        rect.bottom - rect.top
+    }
+}
+
+#[test]
+fn controls_get_the_size_windows_measures_for_them() {
+    let _serial = serial();
+    let driver = start(window(|| {
+        Column::new()
+            .child(Row::new().child(Button::new("Save changes")))
+            .child(Row::new().child(Checkbox::new("Remember this choice")))
+            .child(Row::new().child(Select::new(["Small", "Medium", "Largest option"])))
+            .into()
+    }));
+    let dpi = {
+        let hwnd = driver.hwnd(nth(&driver, WidgetKind::Button, 0)).unwrap();
+        // SAFETY: plain query on a live window.
+        unsafe { windows::Win32::UI::HiDpi::GetDpiForWindow(hwnd) }
+    };
+    let px = |pt: f32| (pt * dpi as f32 / 96.0).round() as i32;
+
+    for kind in [WidgetKind::Button, WidgetKind::Checkbox] {
+        let id = nth(&driver, kind, 0);
+        let (w, h) = ideal_size(driver.hwnd(id).unwrap());
+        let frame = driver.snapshot(id).unwrap().frame;
+        // The frame is the control's own ideal size (a pixel of rounding
+        // each way), not the core's AppKit-derived default chrome.
+        assert!(
+            (px(frame.width) - w).abs() <= 1 && (px(frame.height) - h).abs() <= 1,
+            "{kind:?} frame {frame:?} at {dpi} DPI, ideal {w}x{h}px"
+        );
+    }
+
+    // A drop-down list fixes its own closed height from its font; the
+    // core's frame matches what a fresh one in the same font measures, so
+    // the backend never has to stretch the selection field. (The Select
+    // itself is sized to the frame, so it cannot be the reference.)
+    let select = nth(&driver, WidgetKind::Select, 0);
+    let hwnd = driver.hwnd(select).unwrap();
+    // SAFETY: plain queries on a live window.
+    let (font, parent) = unsafe {
+        (
+            SendMessageW(
+                hwnd,
+                windows::Win32::UI::WindowsAndMessaging::WM_GETFONT,
+                None,
+                None,
+            ),
+            windows::Win32::UI::WindowsAndMessaging::GetParent(hwnd).unwrap(),
+        )
+    };
+    let native = fresh_drop_down_height(parent, WPARAM(font.0 as usize));
+    let frame = driver.snapshot(select).unwrap().frame;
+    assert!(
+        (px(frame.height) - native).abs() <= 1,
+        "select frame {frame:?} at {dpi} DPI, a fresh drop-down list measures {native}px"
+    );
+}
+
+#[test]
+fn the_body_font_is_the_system_message_font() {
+    let _serial = serial();
+    let driver = start(window(|| Column::new().child(Button::new("Body")).into()));
+    let hwnd = driver.hwnd(nth(&driver, WidgetKind::Button, 0)).unwrap();
+    // SAFETY: plain queries on a live window; the LOGFONT is valid for
+    // writes of its own size.
+    let (dpi, font_height) = unsafe {
+        let dpi = windows::Win32::UI::HiDpi::GetDpiForWindow(hwnd);
+        let font = SendMessageW(
+            hwnd,
+            windows::Win32::UI::WindowsAndMessaging::WM_GETFONT,
+            None,
+            None,
+        );
+        let mut lf = windows::Win32::Graphics::Gdi::LOGFONTW::default();
+        let n = windows::Win32::Graphics::Gdi::GetObjectW(
+            windows::Win32::Graphics::Gdi::HGDIOBJ(font.0 as *mut _),
+            std::mem::size_of_val(&lf) as i32,
+            Some(&mut lf as *mut _ as *mut std::ffi::c_void),
+        );
+        assert!(n > 0, "the button has no font");
+        (dpi, lf.lfHeight.abs())
+    };
+    let mut ncm = windows::Win32::UI::WindowsAndMessaging::NONCLIENTMETRICSW {
+        cbSize: std::mem::size_of::<windows::Win32::UI::WindowsAndMessaging::NONCLIENTMETRICSW>()
+            as u32,
+        ..Default::default()
+    };
+    // SAFETY: ncm.cbSize is set; ncm is valid for writes.
+    unsafe {
+        windows::Win32::UI::HiDpi::SystemParametersInfoForDpi(
+            windows::Win32::UI::WindowsAndMessaging::SPI_GETNONCLIENTMETRICS.0,
+            ncm.cbSize,
+            Some(&mut ncm as *mut _ as *mut std::ffi::c_void),
+            0,
+            dpi,
+        )
+    }
+    .expect("SPI_GETNONCLIENTMETRICS");
+    assert_eq!(
+        font_height,
+        ncm.lfMessageFont.lfHeight.abs(),
+        "controls draw in the message font's size at {dpi} DPI"
+    );
+}
+
+/// #11's `accessibility-props` view: a Surface with the Heading role is a
+/// heading in UI Automation, and the whole tree equals headless (focus
+/// aside, which platforms legitimately differ on at startup).
+#[test]
+fn a_heading_surface_is_a_heading_in_ui_automation() {
+    let _serial = serial();
+    let view = || {
+        let label = signal("Volume".to_string());
+        Column::new()
+            .padding(16.0)
+            .gap(8.0)
+            .child(Text::new("Settings"))
+            .child(
+                Slider::new(0.0, 1.0)
+                    .a11y_label(move || label.get())
+                    .a11y_help("How loud alerts are")
+                    .test_id("volume"),
+            )
+            .child(
+                Surface::new()
+                    .a11y_role(AccessibilityRole::Heading)
+                    .a11y_label("Section")
+                    .child(Text::new("Section")),
+            )
+            .child(Text::new("Decoration").a11y_hidden(true))
+            .child(
+                Button::new("Rename")
+                    .test_id("rename")
+                    .on_click(move || label.set("Loudness".to_string())),
+            )
+            .into()
+    };
+    let app = move || App::new().window(Window::new("Accessibility", view).size(420.0, 360.0));
+    let headless = HeadlessUi::new(app());
+    let driver = start(app());
+    let unfocused = |tree: &str| tree.replace(" focused", "");
+    let native = driver.a11y_tree().expect("UI Automation dump");
+    assert!(native.contains("heading \"Section\""), "{native}");
+    assert_eq!(unfocused(&native), unfocused(&headless.a11y_tree()));
+}
+
+#[test]
+fn only_the_focused_widget_is_marked_focused_in_the_dump() {
+    let _serial = serial();
+    let mut driver = start(window(|| {
+        Column::new()
+            .child(
+                Surface::new()
+                    .a11y_label("Card")
+                    .child(TextInput::new().a11y_label("Inside")),
+            )
+            .into()
+    }));
+    let input = nth(&driver, WidgetKind::TextInput, 0);
+    driver.perform(input, NativeAction::Focus);
+    driver.pump(SETTLE);
+    assert_eq!(driver.focused(), Some(input));
+    let native = driver.a11y_tree().expect("UI Automation dump");
+    // The surface holds the focused input's window but is not focused.
+    assert_eq!(native.matches(" focused").count(), 1, "{native}");
+    assert!(line_of(&native, "Card").is_some(), "{native}");
+    assert!(
+        line_of(&native, "Inside").is_some_and(|l| l.ends_with(" focused")),
+        "{native}"
+    );
+}
+
+/// UI Automation's `HeadingLevel` for a widget's window.
+fn uia_heading_level(hwnd: HWND) -> i32 {
+    use windows::Win32::System::Com::{CoCreateInstance, CLSCTX_INPROC_SERVER};
+    use windows::Win32::UI::Accessibility::{
+        CUIAutomation, IUIAutomation, UIA_HeadingLevelPropertyId,
+    };
+    let _com = super::util::ComGuard::init();
+    // SAFETY: COM on this thread; standard in-process activation and
+    // calls on live objects.
+    unsafe {
+        let automation: IUIAutomation =
+            CoCreateInstance(&CUIAutomation, None, CLSCTX_INPROC_SERVER).expect("UIA");
+        let element = automation.ElementFromHandle(hwnd).expect("element");
+        let value = element
+            .GetCurrentPropertyValue(UIA_HeadingLevelPropertyId)
+            .expect("HeadingLevel");
+        i32::try_from(&value).expect("an integer HeadingLevel")
+    }
+}
+
+#[test]
+fn headings_report_a_heading_level_to_ui_automation() {
+    use windows::Win32::UI::Accessibility::{HeadingLevel1, HeadingLevel_None};
+    let _serial = serial();
+    let mut driver = start(window(|| {
+        Column::new()
+            .child(
+                Surface::new()
+                    .a11y_role(AccessibilityRole::Heading)
+                    .a11y_label("Section")
+                    .child(Text::new("Section")),
+            )
+            .child(Surface::new().a11y_label("Plain").child(Text::new("Plain")))
+            .child(
+                Surface::new()
+                    .a11y_role(AccessibilityRole::Heading)
+                    .a11y_label("Pressable")
+                    .on_click(|| {})
+                    .child(Text::new("Pressable")),
+            )
+            .into()
+    }));
+    let surface = nth(&driver, WidgetKind::Surface, 0);
+    let plain = nth(&driver, WidgetKind::Surface, 1);
+    let pressable = nth(&driver, WidgetKind::Surface, 2);
+    let level = |id| uia_heading_level(driver.hwnd(id).unwrap());
+    assert_eq!(level(surface), HeadingLevel1.0, "heading");
+    assert_eq!(level(plain), HeadingLevel_None.0, "plain");
+    assert_eq!(level(pressable), HeadingLevel1.0, "pressable heading");
+    // The heading's own provider keeps a clickable surface pressable.
+    driver.take_events();
+    uia_invoke(driver.hwnd(pressable).unwrap()).expect("Invoke on a clickable heading");
+    driver.pump(SETTLE);
+    let clicks = driver
+        .take_events()
+        .iter()
+        .filter(|e| matches!(e, Event::Clicked { id } if *id == pressable))
+        .count();
+    assert_eq!(clicks, 1);
+}
+
+/// Invoke a widget's control through UI Automation's Invoke pattern, as a
+/// screen reader does. `Err` when the element offers no Invoke pattern.
+fn uia_invoke(hwnd: HWND) -> windows::core::Result<()> {
+    use windows::Win32::System::Com::{CoCreateInstance, CLSCTX_INPROC_SERVER};
+    use windows::Win32::UI::Accessibility::{
+        CUIAutomation, IUIAutomation, IUIAutomationInvokePattern, UIA_InvokePatternId,
+    };
+    // SAFETY: COM on this thread (the driver initialized it); standard
+    // in-process activation and calls on live objects.
+    unsafe {
+        let automation: IUIAutomation =
+            CoCreateInstance(&CUIAutomation, None, CLSCTX_INPROC_SERVER)?;
+        let element = automation.ElementFromHandle(hwnd)?;
+        let pattern: IUIAutomationInvokePattern =
+            element.GetCurrentPatternAs(UIA_InvokePatternId)?;
+        pattern.Invoke()
+    }
+}
+
+#[test]
+fn a_clickable_surface_is_pressed_through_ui_automation_invoke() {
+    let _serial = serial();
+    let mut driver = start(window(|| {
+        let clicks = signal(0u32);
+        Column::new()
+            .padding(20.0)
+            .child(
+                Surface::new()
+                    .padding(20.0)
+                    .on_click(move || clicks.update(|n| *n += 1))
+                    .child(Text::dynamic(move || format!("clicks {}", clicks.get()))),
+            )
+            .child(Surface::new().padding(20.0).child(Text::new("inert")))
+            .into()
+    }));
+    // Make sure UI Automation has a tree to talk to (COM is initialized).
+    driver.a11y_tree().expect("UI Automation dump");
+    let surface = nth(&driver, WidgetKind::Surface, 0);
+    driver.take_events();
+    uia_invoke(driver.hwnd(surface).unwrap()).expect("Invoke");
+    driver.pump(SETTLE);
+    let clicks: Vec<_> = driver
+        .take_events()
+        .into_iter()
+        .filter(|e| matches!(e, Event::Clicked { .. }))
+        .collect();
+    assert_eq!(
+        clicks,
+        vec![Event::Clicked { id: surface }],
+        "exactly one Clicked"
+    );
+    let label = nth(&driver, WidgetKind::Label, 0);
+    assert_eq!(
+        driver.snapshot(label).unwrap().text.as_deref(),
+        Some("clicks 1")
+    );
+    // A surface that is not clickable offers nothing to invoke.
+    let inert = nth(&driver, WidgetKind::Surface, 1);
+    assert!(uia_invoke(driver.hwnd(inert).unwrap()).is_err());
+    driver.pump(SETTLE);
+    assert!(!driver
+        .take_events()
+        .iter()
+        .any(|e| matches!(e, Event::Clicked { .. })));
+}
+
+// ---- accessibility props that change back --------------------------------
+
+/// The line of `tree` for the widget named `name`, if it is exposed.
+fn line_of<'a>(tree: &'a str, name: &str) -> Option<&'a str> {
+    let quoted = format!("{name:?}");
+    tree.lines().find(|l| l.contains(&quoted))
+}
+
+#[test]
+fn accessibility_props_set_and_cleared_reach_ui_automation_both_ways() {
+    let _serial = serial();
+    let mut driver = start(window(|| {
+        let on = signal(true);
+        Column::new()
+            .child(Text::new("Shy").a11y_hidden(move || on.get()))
+            .child(Text::new("Helped").a11y_help(move || {
+                if on.get() {
+                    "Some help".to_string()
+                } else {
+                    String::new()
+                }
+            }))
+            .child(Button::new("Flip").on_click(move || on.update(|v| *v = !*v)))
+            .into()
+    }));
+    let flip = button_named(&driver, "Flip");
+    let tree = driver.a11y_tree().expect("dump");
+    assert!(
+        line_of(&tree, "Shy").is_none(),
+        "hidden label exposed:\n{tree}"
+    );
+    assert!(
+        line_of(&tree, "Helped").is_some_and(|l| l.contains("help=\"Some help\"")),
+        "{tree}"
+    );
+    // Back to the defaults: un-hidden, no help.
+    driver.perform(flip, NativeAction::Click);
+    driver.pump(SETTLE);
+    let tree = driver.a11y_tree().expect("dump");
+    assert!(
+        line_of(&tree, "Shy").is_some(),
+        "un-hidden label still hidden:\n{tree}"
+    );
+    assert!(
+        line_of(&tree, "Helped").is_some_and(|l| !l.contains("help=")),
+        "cleared help still annotated:\n{tree}"
+    );
+    // And set again.
+    driver.perform(flip, NativeAction::Click);
+    driver.pump(SETTLE);
+    let tree = driver.a11y_tree().expect("dump");
+    assert!(line_of(&tree, "Shy").is_none(), "{tree}");
+    assert!(
+        line_of(&tree, "Helped").is_some_and(|l| l.contains("help=\"Some help\"")),
+        "{tree}"
+    );
+}
+
+#[test]
+fn a_cleared_test_identifier_leaves_ui_automation() {
+    use aluminium_core::protocol::{Mutation, Prop};
+    let _serial = serial();
+    let driver = start(window(|| {
+        Column::new()
+            .child(Text::new("Tagged").test_id("tag"))
+            .into()
+    }));
+    let label = nth(&driver, WidgetKind::Label, 0);
+    let tree = driver.a11y_tree().expect("dump");
+    assert!(
+        line_of(&tree, "Tagged").is_some_and(|l| l.contains("id=\"tag\"")),
+        "{tree}"
+    );
+    // The view API sets identifiers once; clear it the way a core update
+    // would, through the backend's batch.
+    let shared = &driver.session().shared;
+    let clear = |value: &str| {
+        super::dispatch::apply_batch(
+            shared,
+            vec![Mutation::SetProp {
+                id: label,
+                prop: Prop::AccessibilityIdentifier(value.into()),
+            }],
+        )
+        .expect("apply");
+    };
+    clear("");
+    let tree = driver.a11y_tree().expect("dump");
+    assert!(
+        line_of(&tree, "Tagged").is_some_and(|l| !l.contains("id=")),
+        "cleared identifier still annotated:\n{tree}"
+    );
+    clear("again");
+    let tree = driver.a11y_tree().expect("dump");
+    assert!(
+        line_of(&tree, "Tagged").is_some_and(|l| l.contains("id=\"again\"")),
+        "{tree}"
+    );
+}
+
+/// Whether UI Automation's control view of `window` holds an element
+/// named `name` (any depth, any element: widget or inner part).
+fn in_control_view(window: HWND, name: &str) -> bool {
+    use windows::core::BSTR;
+    use windows::Win32::System::Com::{CoCreateInstance, CLSCTX_INPROC_SERVER};
+    use windows::Win32::System::Variant::VARIANT;
+    use windows::Win32::UI::Accessibility::{
+        CUIAutomation, IUIAutomation, TreeScope_Descendants, UIA_NamePropertyId,
+    };
+    let _com = super::util::ComGuard::init();
+    // SAFETY: COM on this thread; standard in-process activation and
+    // calls on live objects.
+    unsafe {
+        let automation: IUIAutomation =
+            CoCreateInstance(&CUIAutomation, None, CLSCTX_INPROC_SERVER).expect("UIA");
+        let root = automation
+            .ElementFromHandle(window)
+            .expect("window element");
+        let named = automation
+            .CreatePropertyCondition(UIA_NamePropertyId, &VARIANT::from(BSTR::from(name)))
+            .expect("name condition");
+        let condition = automation
+            .CreateAndCondition(
+                &automation.ControlViewCondition().expect("control view"),
+                &named,
+            )
+            .expect("and condition");
+        root.FindFirst(TreeScope_Descendants, &condition).is_ok()
+    }
+}
+
+#[test]
+fn new_radio_rows_in_a_hidden_subtree_stay_hidden() {
+    let _serial = serial();
+    let mut driver = start(window(|| {
+        let more = signal(false);
+        let items = move || {
+            let mut items = vec!["Uno".to_string()];
+            if more.get() {
+                items.push("Nuevo".to_string());
+            }
+            items
+        };
+        let shown = move || {
+            let mut items = vec!["Shown".to_string()];
+            if more.get() {
+                items.push("Shown new".to_string());
+            }
+            items
+        };
+        Column::new()
+            .child(
+                Surface::new()
+                    .a11y_hidden(true)
+                    .child(RadioGroup::dynamic(items)),
+            )
+            .child(RadioGroup::dynamic(shown))
+            .child(Button::new("More").on_click(move || more.set(true)))
+            .into()
+    }));
+    let window = driver.window_hwnd(WindowId(1)).unwrap();
+    assert!(!in_control_view(window, "Uno"));
+    driver.perform(button_named(&driver, "More"), NativeAction::Click);
+    driver.pump(SETTLE);
+    // The visible group's new row is found, so the lookup works.
+    assert!(
+        in_control_view(window, "Shown new"),
+        "the visible group's new row is missing"
+    );
+    assert!(
+        !in_control_view(window, "Uno"),
+        "a replacement row of a hidden group is exposed"
+    );
+    assert!(
+        !in_control_view(window, "Nuevo"),
+        "a new row of a hidden group is exposed"
+    );
+}
+
+#[test]
+fn hiding_a_surface_hides_its_subtree_from_ui_automation() {
+    let _serial = serial();
+    let mut driver = start(window(|| {
+        let hidden = signal(true);
+        Column::new()
+            .child(
+                Surface::new()
+                    .a11y_hidden(move || hidden.get())
+                    .child(Button::new("Inside"))
+                    .child(RadioGroup::new(["Uno", "Dos"])),
+            )
+            .child(Button::new("Toggle").on_click(move || hidden.update(|h| *h = !*h)))
+            .into()
+    }));
+    let toggle = button_named(&driver, "Toggle");
+    // The radio group is one line (its rows are its inner parts).
+    let group = |tree: &str| {
+        tree.lines()
+            .any(|l| l.trim_start().starts_with("radio-group"))
+    };
+    let tree = driver.a11y_tree().expect("dump");
+    assert!(
+        line_of(&tree, "Inside").is_none(),
+        "button exposed:\n{tree}"
+    );
+    assert!(!group(&tree), "radio group exposed:\n{tree}");
+    driver.perform(toggle, NativeAction::Click);
+    driver.pump(SETTLE);
+    let tree = driver.a11y_tree().expect("dump");
+    assert!(
+        line_of(&tree, "Inside").is_some(),
+        "button still hidden:\n{tree}"
+    );
+    assert!(group(&tree), "radio group still hidden:\n{tree}");
+    driver.perform(toggle, NativeAction::Click);
+    driver.pump(SETTLE);
+    let tree = driver.a11y_tree().expect("dump");
+    assert!(
+        line_of(&tree, "Inside").is_none(),
+        "button exposed again:\n{tree}"
+    );
+    assert!(!group(&tree), "radio group exposed again:\n{tree}");
+}

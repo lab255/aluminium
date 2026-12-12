@@ -21,23 +21,49 @@
 //! * `images` — WIC decoding for `Image`.
 //! * `text` — fonts and the text measurer.
 //! * `procs` and `subclass` — window procedures and `EDIT` subclasses.
+//! * `order` — native sibling order (z-order = document order).
+//! * `focus` and `keyboard` — focus requests and reports, and keyboard
+//!   dispatch (focused widget, key equivalents, button roles).
+//! * `pointer` — click, hover and focus on surfaces.
+//! * `dialogs` — open and save dialogs.
+//! * `appearance` — light/dark, high contrast, system colours, Mica.
+//! * `tooltip` and `a11y` — tooltips and accessibility annotations;
+//!   `uia` dumps the UI Automation tree for the test driver.
 //! * `util` — unit and string conversions.
 //!
 //! All protocol geometry is logical points; conversion to pixels happens
 //! here, at the owning top-level window's current DPI (`dpi / 96`).
 
+mod a11y;
+mod appearance;
 mod comctl;
-mod core_shim;
+mod dialogs;
 mod dispatch;
 pub(crate) mod driver;
+mod focus;
 mod frames;
 mod images;
+mod keyboard;
+mod label_paint;
+mod metrics;
+mod order;
+mod pointer;
 mod procs;
 mod state;
 mod subclass;
+mod surface_acc;
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod tests_appearance;
+#[cfg(test)]
+mod tests_hooks;
+#[cfg(test)]
+mod tests_interaction;
 mod text;
+mod tooltip;
+mod uia;
+mod uia_provider;
 mod util;
 mod widgets;
 
@@ -48,7 +74,8 @@ use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::rc::Rc;
 
 use aluminium_core::protocol::{Capabilities, Event, WindowId};
-use aluminium_core::{AluError, UiCore};
+use aluminium_core::{AluError, DefaultMetrics, PlatformMetrics, UiCore};
+use metrics::Win32Metrics;
 
 use crate::skipped::SkippedWidgets;
 use comctl::VisualStyles;
@@ -56,12 +83,15 @@ use dispatch::{apply_batch, pump, show_created_windows, Dispatching};
 use procs::{group_proc, scroll_proc, surface_proc, take_panic, window_proc};
 use state::{Shared, State};
 use text::{message_font_face, Win32Measurer};
+use util::colorref;
 
 use windows::core::{w, PCWSTR};
 use windows::Win32::Foundation::{
     GetLastError, ERROR_CLASS_ALREADY_EXISTS, HINSTANCE, HWND, LPARAM, LRESULT, WPARAM,
 };
-use windows::Win32::Graphics::Gdi::{DeleteObject, COLOR_BTNFACE, HBRUSH, HGDIOBJ};
+use windows::Win32::Graphics::Gdi::{
+    CreateSolidBrush, DeleteObject, COLOR_BTNFACE, HBRUSH, HGDIOBJ,
+};
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::UI::HiDpi::{
     GetDpiForSystem, SetProcessDpiAwarenessContext, DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2,
@@ -121,9 +151,25 @@ pub fn run(core: UiCore) -> Result<(), AluError> {
 
 /// What this backend supports beyond the base protocol.
 fn capabilities() -> Capabilities {
-    let mut capabilities = Capabilities::default();
-    capabilities.timers = true;
-    capabilities
+    let mut c = Capabilities::default();
+    c.sibling_order = true;
+    c.hidden = true;
+    c.accessibility = true;
+    c.focus = true;
+    c.key_events = true;
+    c.key_equivalents = true;
+    c.button_roles = true;
+    c.tooltips = true;
+    c.text_truncation = true;
+    c.ime_composition = true;
+    c.window_scale = true;
+    c.surface_pointer = true;
+    c.window_appearance_reports = true;
+    c.window_appearance_override = true;
+    c.system_colors = true;
+    c.file_dialogs = true;
+    c.timers = true;
+    c
 }
 
 /// A started backend on the current thread: visual styles active, classes
@@ -164,9 +210,20 @@ impl Session {
         let face = message_font_face();
         // SAFETY: plain query.
         let measure_dpi = Rc::new(Cell::new(unsafe { GetDpiForSystem() }.max(1)));
-        if platform_measurer {
+        // The body font the core measures unsized text with; widgets start
+        // with it so measured and drawn text agree. With the platform
+        // measurer the metrics come from the system font and real controls;
+        // a driver with its own measurer keeps the core's defaults so its
+        // frames match `HeadlessUi`.
+        let body_size = if platform_measurer {
             core.set_measurer(Win32Measurer::new(face, measure_dpi.clone())?);
-        }
+            let metrics = Win32Metrics::measure(hinstance, &face, measure_dpi.get());
+            let body = metrics.body_font().size;
+            core.set_metrics(metrics);
+            body
+        } else {
+            DefaultMetrics.body_font().size
+        };
         core.set_capabilities(capabilities());
 
         let shared = Rc::new(Shared {
@@ -183,11 +240,13 @@ impl Session {
                 timer_hwnd: HWND::default(),
                 skipped: SkippedWidgets::default(),
                 pending_frames: Vec::new(),
+                // SAFETY: plain GDI object creation; owned by the state.
+                dark_face_brush: unsafe { CreateSolidBrush(colorref(appearance::DARK_FACE)) },
+                dark_control_brush: unsafe { CreateSolidBrush(colorref(appearance::DARK_CONTROL)) },
             }),
             suppress: Cell::new(0),
             dispatching: Cell::new(false),
             pending: RefCell::new(VecDeque::new()),
-            pending_scale: RefCell::new(VecDeque::new()),
             pending_show: RefCell::new(Vec::new()),
             quit: Cell::new(false),
             panic: RefCell::new(None),
@@ -196,6 +255,15 @@ impl Session {
             images: RefCell::new(HashMap::new()),
             measure_dpi,
             event_log: RefCell::new(log_events.then(Vec::new)),
+            focus_request: Cell::new(None),
+            reported_focus: Cell::new(None),
+            body_size,
+            acc_props: RefCell::new(None),
+            com: RefCell::new(None),
+            system_override: Cell::new(None),
+            pending_dialogs: RefCell::new(VecDeque::new()),
+            showing_dialog: Cell::new(false),
+            dialog_responses: RefCell::new(None),
         });
         let session = Session { shared, styles };
 
@@ -337,6 +405,13 @@ fn close_open_windows(shared: &Rc<Shared>) {
 /// controls and their `Rc<Shared>` references with it.
 fn release_leftovers(shared: &Rc<Shared>) {
     shared.quit.set(true);
+    // The session's COM interfaces (decoded images the core never
+    // destroyed included: a vetoed close, a panicking cleanup), then the
+    // COM initialization they were created under.
+    shared.images.borrow_mut().clear();
+    shared.acc_props.borrow_mut().take();
+    shared.wic.borrow_mut().take();
+    shared.com.borrow_mut().take();
     let (owned, hwnds) = {
         let mut st = shared.state.borrow_mut();
         let owned: Vec<HGDIOBJ> = st
@@ -378,11 +453,13 @@ fn release_leftovers(shared: &Rc<Shared>) {
     }
 }
 
-/// Deliver one queued message. Keyboard navigation (Tab, Shift+Tab, arrow
-/// keys within groups, mnemonics, Space and Enter on buttons) goes through
+/// Deliver one queued message. Key messages first go through the
+/// contract's keyboard dispatch (`keyboard.rs`: focused widget, key
+/// equivalents, button roles). Keyboard navigation (Tab, Shift+Tab, arrow
+/// keys within groups, mnemonics, Space on buttons) goes through
 /// `IsDialogMessageW` for the top-level window that owns the target, so
 /// containers behave like dialogs; everything else is translated and
-/// dispatched as usual. A panic caught in any window procedure becomes the
+/// dispatched as usual. Focus changes are reported afterwards. A panic caught in any window procedure becomes the
 /// session's error and stops the loop.
 fn process_message(shared: &Rc<Shared>, msg: &MSG) {
     let dialog = (!msg.hwnd.0.is_null())
@@ -396,16 +473,35 @@ fn process_message(shared: &Rc<Shared>, msg: &MSG) {
             ours.then_some(root)
         })
         .flatten();
-    // SAFETY: msg came from GetMessageW/PeekMessageW on this thread; root
-    // is a live top-level window of this session.
-    let handled = dialog.is_some_and(|root| unsafe { IsDialogMessageW(root, msg) }.as_bool());
-    if !handled {
-        // SAFETY: as above.
+    let route = match dialog {
+        Some(root) => keyboard::before_dispatch(shared, root, msg),
+        None => keyboard::KeyRoute::Normal,
+    };
+    if route == keyboard::KeyRoute::ToInputMethod {
+        // SAFETY: msg came from GetMessageW/PeekMessageW on this thread.
         unsafe {
             let _ = TranslateMessage(msg);
             DispatchMessageW(msg);
         }
+    } else if route != keyboard::KeyRoute::Consumed
+        && !dialog.is_some_and(|root| keyboard::tab_from_window(root, msg))
+    {
+        // SAFETY: msg came from GetMessageW/PeekMessageW on this thread;
+        // root is a live top-level window of this session.
+        let handled = dialog.is_some_and(|root| unsafe { IsDialogMessageW(root, msg) }.as_bool());
+        if !handled {
+            // SAFETY: as above.
+            unsafe {
+                let _ = TranslateMessage(msg);
+                DispatchMessageW(msg);
+            }
+        }
+        if let (Some(root), keyboard::KeyRoute::ThenButtons(key, modifiers)) = (dialog, route) {
+            keyboard::after_dispatch(shared, root, key, modifiers);
+        }
     }
+    // The core is idle again: report what the message changed (focus).
+    pump(shared);
     absorb_panic(shared);
 }
 

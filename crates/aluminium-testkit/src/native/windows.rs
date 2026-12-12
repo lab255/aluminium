@@ -1,11 +1,6 @@
-//! Win32: [`Win32TestDriver`] as a scenario driver.
-//!
-//! The driver does not expose its window handles, so this finds them the
-//! way any Win32 client would: the top-level windows of this thread with
-//! the backend's window class (`AluminiumWindow`). Each one seen for the
-//! first time is assigned the next window id, in the order the core
-//! creates windows; scenarios open their windows one at a time, so the
-//! mapping is exact.
+//! Win32: [`Win32TestDriver`] as a scenario driver. Window actions and
+//! readbacks go through each window's top-level `HWND`, from
+//! [`Win32TestDriver::window_hwnd`].
 
 use super::hooks::{hooked_methods, DriverHooks};
 use crate::driver::{TestDriverExt, WindowReadback};
@@ -13,16 +8,11 @@ use crate::scenario::WindowAction;
 use aluminium_core::inspect::{BackendTestDriver, NativeAction, WidgetSnapshot};
 use aluminium_core::{App, HeuristicMeasurer, WidgetId, WindowId};
 use aluminium_windows::Win32TestDriver;
-use std::cell::RefCell;
 use std::time::Duration;
-use windows::core::BOOL;
 use windows::Win32::Foundation::{HWND, LPARAM, RECT, WPARAM};
-use windows::Win32::System::Threading::GetCurrentThreadId;
-use windows::Win32::UI::HiDpi::GetDpiForWindow;
 use windows::Win32::UI::WindowsAndMessaging::{
-    EnumThreadWindows, GetClassNameW, GetClientRect, GetWindowRect, GetWindowTextLengthW,
-    GetWindowTextW, IsWindow, IsWindowVisible, PostMessageW, SetWindowPos, SC_CLOSE,
-    SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOZORDER, WM_SYSCOMMAND,
+    GetClientRect, GetWindowRect, GetWindowTextLengthW, GetWindowTextW, IsWindow, IsWindowVisible,
+    PostMessageW, SetWindowPos, SC_CLOSE, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOZORDER, WM_SYSCOMMAND,
 };
 
 impl DriverHooks for Win32TestDriver {}
@@ -30,9 +20,6 @@ impl DriverHooks for Win32TestDriver {}
 /// The Win32 driver, with window actions through the top-level `HWND`.
 pub struct NativeDriver {
     pub driver: Win32TestDriver,
-    /// Window handles by window id, in discovery order (see the module
-    /// docs).
-    windows: RefCell<Vec<isize>>,
 }
 
 /// Start `app` on Win32 with the headless text measurer.
@@ -41,67 +28,14 @@ pub fn launch(app: App) -> Result<NativeDriver, String> {
         Win32TestDriver::with_measurer(app, HeuristicMeasurer).map_err(|e| e.to_string())?;
     super::start_light!(driver);
     driver.pump(super::STARTUP);
-    let native = NativeDriver {
-        driver,
-        windows: RefCell::new(Vec::new()),
-    };
-    native.discover();
-    Ok(native)
-}
-
-unsafe extern "system" fn collect(hwnd: HWND, found: LPARAM) -> BOOL {
-    // SAFETY: `found` is the `Vec` passed by `discover`, alive for the call.
-    let found = unsafe { &mut *(found.0 as *mut Vec<isize>) };
-    let mut class = [0u16; 64];
-    // SAFETY: the buffer is valid for its length.
-    let len = unsafe { GetClassNameW(hwnd, &mut class) } as usize;
-    if String::from_utf16_lossy(&class[..len]) == "AluminiumWindow" {
-        found.push(hwnd.0 as isize);
-    }
-    BOOL(1)
+    Ok(NativeDriver { driver })
 }
 
 impl NativeDriver {
-    /// Record top-level backend windows not seen before.
-    fn discover(&self) {
-        let mut found: Vec<isize> = Vec::new();
-        // SAFETY: the callback only reads window classes; `found` outlives
-        // the call.
-        unsafe {
-            let _ = EnumThreadWindows(
-                GetCurrentThreadId(),
-                Some(collect),
-                LPARAM(&mut found as *mut Vec<isize> as isize),
-            );
-        }
-        // EnumThreadWindows lists in z-order; new windows keep the order
-        // the handles were created in, which handle values do not give, so
-        // each step may add at most one window unambiguously.
-        let mut known = self.windows.borrow_mut();
-        for hwnd in found {
-            if !known.contains(&hwnd) {
-                known.push(hwnd);
-            }
-        }
-    }
-
     fn hwnd(&self, window: WindowId) -> Option<HWND> {
-        self.discover();
-        let index = (window.0 as usize).checked_sub(1)?;
-        let raw = *self.windows.borrow().get(index)?;
-        let hwnd = HWND(raw as *mut _);
+        let hwnd = self.driver.window_hwnd(window)?;
         // SAFETY: plain query; a destroyed handle reports false.
         unsafe { IsWindow(Some(hwnd)) }.as_bool().then_some(hwnd)
-    }
-}
-
-fn scale_of(hwnd: HWND) -> f32 {
-    // SAFETY: plain query on a live window.
-    let dpi = unsafe { GetDpiForWindow(hwnd) };
-    if dpi == 0 {
-        1.0
-    } else {
-        dpi as f32 / 96.0
     }
 }
 
@@ -114,7 +48,6 @@ impl BackendTestDriver for NativeDriver {
     }
     fn perform(&mut self, id: WidgetId, action: NativeAction) {
         self.driver.perform(id, action);
-        self.discover();
     }
 }
 
@@ -129,7 +62,9 @@ impl TestDriverExt for NativeDriver {
         };
         match action {
             WindowAction::Resize { width, height } => {
-                let scale = scale_of(hwnd);
+                // The scale the backend works at (a simulated one included), not
+                // the monitor's.
+                let scale = self.driver.window_scale(window);
                 let (mut outer, mut client) = (RECT::default(), RECT::default());
                 // SAFETY: plain queries and a resize on a live window of
                 // this thread.
@@ -174,7 +109,7 @@ impl TestDriverExt for NativeDriver {
                 open: false,
             };
         };
-        let scale = scale_of(hwnd);
+        let scale = self.driver.window_scale(window);
         let mut client = RECT::default();
         // SAFETY: plain queries on a live window; the buffer is valid for
         // its length.
@@ -201,7 +136,6 @@ impl TestDriverExt for NativeDriver {
         while std::time::Instant::now() < deadline {
             self.driver.pump(deadline - std::time::Instant::now());
         }
-        self.discover();
     }
 
     hooked_methods!(driver);

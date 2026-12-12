@@ -40,19 +40,19 @@ use windows::Win32::UI::WindowsAndMessaging::{
 
 /// Long enough for any posted message chain to settle; [`pump`] returns as
 /// soon as the queue is idle.
-const SETTLE: Duration = Duration::from_millis(500);
+pub(super) const SETTLE: Duration = Duration::from_millis(500);
 
-fn serial() -> MutexGuard<'static, ()> {
+pub(super) fn serial() -> MutexGuard<'static, ()> {
     static LOCK: Mutex<()> = Mutex::new(());
     // A failed test poisons the lock; the next one can still run.
     LOCK.lock().unwrap_or_else(|e| e.into_inner())
 }
 
-fn window(view: impl Fn() -> View + 'static) -> App {
+pub(super) fn window(view: impl Fn() -> View + 'static) -> App {
     App::new().window(Window::new("Aluminium native test", view).size(420.0, 360.0))
 }
 
-fn start(app: App) -> Win32TestDriver {
+pub(super) fn start(app: App) -> Win32TestDriver {
     let mut driver = Win32TestDriver::new(app).expect("start the Win32 backend");
     driver.pump(SETTLE);
     driver.take_events();
@@ -60,7 +60,7 @@ fn start(app: App) -> Win32TestDriver {
 }
 
 /// The `n`th (0-based, id order) widget of `kind`.
-fn nth(driver: &Win32TestDriver, kind: WidgetKind, n: usize) -> WidgetId {
+pub(super) fn nth(driver: &Win32TestDriver, kind: WidgetKind, n: usize) -> WidgetId {
     driver
         .widgets()
         .into_iter()
@@ -69,7 +69,7 @@ fn nth(driver: &Win32TestDriver, kind: WidgetKind, n: usize) -> WidgetId {
         .unwrap_or_else(|| panic!("no {kind:?} #{n}"))
 }
 
-fn screen_rect(hwnd: HWND) -> RECT {
+pub(super) fn screen_rect(hwnd: HWND) -> RECT {
     let mut rect = RECT::default();
     // SAFETY: rect is valid for writes.
     unsafe { GetWindowRect(hwnd, &mut rect) }.expect("GetWindowRect");
@@ -380,7 +380,7 @@ fn secure_input_reports_text_changed_and_submitted() {
     assert_eq!(password.get(), "hunter2");
 
     driver.perform(input, NativeAction::Focus);
-    driver.perform(input, NativeAction::Submit); // posted VK_RETURN
+    driver.perform(input, NativeAction::Submit); // Return to the input
     driver.pump(SETTLE);
     let events = driver.take_events();
     assert!(
@@ -768,6 +768,26 @@ fn a_dpi_change_publishes_the_new_dpi_before_the_nested_relayout() {
     drop(driver);
 }
 
+/// Counts the measurements of `text`, delegating to the headless measurer.
+struct CountingMeasurer {
+    text: &'static str,
+    calls: std::rc::Rc<std::cell::Cell<u32>>,
+}
+
+impl aluminium_core::protocol::TextMeasurer for CountingMeasurer {
+    fn measure(
+        &self,
+        text: &str,
+        style: &aluminium_core::protocol::TextStyle,
+        max_width: Option<f32>,
+    ) -> aluminium_core::protocol::Size {
+        if text == self.text {
+            self.calls.set(self.calls.get() + 1);
+        }
+        aluminium_core::HeuristicMeasurer.measure(text, style, max_width)
+    }
+}
+
 #[test]
 fn a_dpi_change_while_the_core_is_busy_is_invalidated_afterwards() {
     let _serial = serial();
@@ -777,6 +797,7 @@ fn a_dpi_change_while_the_core_is_busy_is_invalidated_afterwards() {
             // The handler runs inside `handle_event`; the DPI change it
             // raises arrives while the core is busy.
             Column::new()
+                .child(Text::new("measured at the old DPI"))
                 .child(Button::new("Rescale").on_click(move || {
                     let title = super::util::wide(title);
                     // SAFETY: plain window-manager calls on this thread's
@@ -787,7 +808,12 @@ fn a_dpi_change_while_the_core_is_busy_is_invalidated_afterwards() {
                             windows::core::PCWSTR(title.as_ptr()),
                         )
                         .expect("the window");
-                        let rect = screen_rect(top);
+                        // Grow the window with the DPI, as Windows suggests,
+                        // so its logical size stays the same: only the scale
+                        // change can make the core measure again.
+                        let mut rect = screen_rect(top);
+                        rect.right = rect.left + (rect.right - rect.left) * 3 / 2;
+                        rect.bottom = rect.top + (rect.bottom - rect.top) * 3 / 2;
                         let dpis = 144usize << 16 | 144;
                         SendMessageW(
                             top,
@@ -801,21 +827,31 @@ fn a_dpi_change_while_the_core_is_busy_is_invalidated_afterwards() {
         })
         .size(300.0, 200.0),
     );
-    let mut driver = start(app);
+    let calls = std::rc::Rc::new(std::cell::Cell::new(0));
+    let measurer = CountingMeasurer {
+        text: "measured at the old DPI",
+        calls: calls.clone(),
+    };
+    let mut driver = Win32TestDriver::with_measurer(app, measurer).expect("start");
+    driver.pump(SETTLE);
+    driver.take_events();
     let window = {
         let st = driver.session().shared.state.borrow();
         WindowId(*st.windows.keys().next().expect("a top-level window"))
     };
-    let _ = super::core_shim::take_invalidated();
+    calls.set(0);
     let button = nth(&driver, WidgetKind::Button, 0);
     driver.perform(button, NativeAction::Click);
     driver.pump(SETTLE);
-    assert_eq!(
-        super::core_shim::take_invalidated(),
-        vec![window],
-        "the DPI change raised mid-dispatch was dropped"
+    let events = driver.take_events();
+    assert!(
+        events.contains(&Event::WindowScaleChanged { window, scale: 1.5 }),
+        "the DPI change raised mid-dispatch never reached the core: {events:?}"
     );
-    assert!(driver.session().shared.pending_scale.borrow().is_empty());
+    assert!(
+        calls.get() > 0,
+        "the core did not measure the text again at the new DPI"
+    );
     assert!(driver.take_error().is_none());
 }
 
@@ -1296,12 +1332,10 @@ fn a_panic_in_one_driver_does_not_stop_another() {
     );
 }
 
-/// After A's panic, B's UI should still update. It does not yet: the
-/// core's thread-local reactive batch depth is not restored when A's
-/// handler unwinds, so B's effects stay deferred. That is a core fix
-/// (WS-3, wave 2); remove the `ignore` once it lands.
+/// After A's panic, B's UI still updates: the core restores its
+/// thread-local reactive batch depth when A's handler unwinds, so B's
+/// effects run.
 #[test]
-#[ignore = "WS-3 wave 2: the core's reactive batch_depth is not restored on unwind"]
 fn another_drivers_ui_still_updates_after_a_panic() {
     let _serial = serial();
     let (a, mut b) = panicked_a_and_live_b();
@@ -1780,6 +1814,39 @@ fn headless_snapshot(ui: &HeadlessUi, id: WidgetId) -> WidgetSnapshot {
 }
 
 #[test]
+fn frames_at_a_fractional_scale_equal_headless_exactly() {
+    let _serial = serial();
+    // As the conformance scenario lays out: at 1.5, a 28 px tall label at
+    // 23 px is 15.333333 + 18.666668 pt in the core's f32 edges, where 28
+    // px converted on its own is 18.666666.
+    let app = || {
+        window(|| {
+            Column::new()
+                .padding(15.0)
+                .gap(7.0)
+                .child(Text::new("Scaled"))
+                .child(Button::new("Snap"))
+                .into()
+        })
+    };
+    let mut headless = HeadlessUi::new(app());
+    let mut driver =
+        Win32TestDriver::with_measurer(app(), HeuristicMeasurer).expect("start the backend");
+    driver.pump(SETTLE);
+    headless.set_scale(WindowId(1), 1.5);
+    driver.simulate_scale(WindowId(1), 1.5).unwrap();
+    driver.pump(SETTLE);
+    for kind in [WidgetKind::Label, WidgetKind::Button] {
+        let id = nth(&driver, kind, 0);
+        assert_eq!(
+            driver.snapshot(id).unwrap().frame,
+            headless.snapshot(id).unwrap().frame,
+            "{kind:?}"
+        );
+    }
+}
+
+#[test]
 fn driver_snapshots_for_the_scripted_form_equal_headless() {
     let _serial = serial();
     let mut headless = HeadlessUi::new(form());
@@ -1870,4 +1937,11 @@ fn driver_snapshots_for_the_scripted_form_equal_headless() {
     // Spot-check that the script ran (not just that both sides are idle).
     assert!(headless.has_text("submitted 1"));
     assert!(headless.has_text("clicks 1"));
+    // UI Automation sees the same tree, states and focus.
+    let native_tree = driver.a11y_tree().expect("UI Automation dump");
+    assert_eq!(
+        native_tree,
+        headless.a11y_tree(),
+        "the UI Automation tree differs from the headless accessibility tree"
+    );
 }

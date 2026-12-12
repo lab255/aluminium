@@ -25,10 +25,10 @@
 //!   96 DPI.
 //! * Text is measured with `DrawTextW(DT_CALCRECT)` at the DPI of the most
 //!   recently created or rescaled window and converted back to points. On a
-//!   DPI change the backend re-applies every frame and font at the new DPI,
-//!   but a change that keeps the window's logical size is not re-measured
-//!   or laid out again until the core handles a `WindowScaleChanged` event
-//!   (requested from WS-1/WS-3; see `win32/core_shim.rs`).
+//!   DPI change the backend reports `WindowScaleChanged`, and the core
+//!   forgets the window's text measurements and lays it out again, even
+//!   when its logical size is unchanged; the backend re-applies every frame
+//!   and font at the new DPI.
 //! * The backend never posts `WM_QUIT`: it always belongs to the host. A
 //!   session stops on its own flag and wakes its loop with a private
 //!   registered message sent to a message-only window it owns. When
@@ -42,17 +42,34 @@
 //!   caught at the procedure boundary and charged to the session owning
 //!   the window: that session stops, and [`Backend::run`] (or the driver's
 //!   `take_error`) returns the error. Another session on the thread is not
-//!   stopped, does not report the panic, and still delivers its events to
-//!   its core. **Limitation:** after a caught panic in any session, other
-//!   sessions on the same thread may stop updating their UI. The core's
-//!   thread-local reactive batch depth is not restored on unwind, so their
-//!   effects can stay deferred. That fix is a core change (WS-3, wave 2).
+//!   stopped, does not report the panic, still delivers its events to its
+//!   core, and its UI keeps updating (the core restores its reactive state
+//!   when a handler unwinds).
 //!
-//! Unsupported protocol features are reported through the core's
-//! `Capabilities`; only `timers` is set.
+//! * Sizes and fonts come from the platform (`PlatformMetrics`): the body
+//!   font is the system message font, and control chrome is measured from
+//!   real controls (`BCM_GETIDEALSIZE`, a drop-down list's closed height).
+//! * Appearance follows the system light/dark app mode (and high
+//!   contrast), reported with `WindowAppearanceChanged`; a window can
+//!   override it. Dark windows get the dark title bar (DWM), the dark
+//!   control themes and dark `WM_CTLCOLOR*` brushes; `Glass` windows get
+//!   Mica on Windows 11.
+//! * Every widget is annotated for UI Automation (name, help, role, test
+//!   identifier) through `IAccPropServices`.
+//! * File dialogs are the shell's `IFileOpenDialog` / `IFileSaveDialog`,
+//!   shown modally from the message loop.
+//!
+//! What the backend supports is declared in the core's `Capabilities`
+//! (see `capabilities()` in `win32/mod.rs`); window chrome options,
+//! materials, surface corner radii, button styles, control sizes and
+//! selectable text are reported unsupported.
 //!
 //! On Windows, `Win32TestDriver` implements the core's `BackendTestDriver`
-//! for conformance tests.
+//! for conformance tests, plus the inputs and readbacks the shared
+//! conformance suite calls by name (`key_press`, the IME composition
+//! hooks, `simulate_scale`, `simulate_system_appearance`,
+//! `respond_to_next_file_dialog`, `a11y_tree`, and the property
+//! readbacks).
 //!
 //! The real implementation only compiles on Windows (the `windows` crate is
 //! target-gated); on other platforms [`Backend::run`] returns an error so the

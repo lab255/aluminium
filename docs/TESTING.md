@@ -461,8 +461,8 @@ applied. A missing readback fails as `missing-readback <field>`. The input
 hooks may return `Result<_, String>` instead, to report that they could not
 act. Window actions and readback are implemented in the test kit
 (`src/native/`) from each driver's public API: `NSWindow` on macOS,
-`GtkWindow` on Linux, and on Windows the thread's top-level
-`AluminiumWindow` handles (`Win32TestDriver` does not expose them).
+`GtkWindow` on Linux, and on Windows each window's top-level `HWND` from
+`Win32TestDriver::window_hwnd`.
 
 `DriverTarget` runs a headless shadow of the app in lockstep. The shadow
 supplies structure and resolves locators. Everything else is read back
@@ -502,12 +502,11 @@ Exceptions in blocking checks, and what removes each:
 
 | Exception | Removed when |
 |---|---|
-| `rustdoc aluminium-windows` (Windows) tolerates exactly one warning at one place, the private `[module docs](self)` link on `Win32TestDriver` at `crates/aluminium-windows/src/win32/driver.rs:43:63` | WS-5 fixes the link in `crates/aluminium-windows/src/win32/driver.rs`: drop the Windows-only `--exclude aluminium-windows` and the extra step |
 | `deny.toml` ignores RUSTSEC-2026-0649, -0650 and -0659 (serde_json 1.0.151 via oxc) | WS-8 updates serde_json to 1.0.157 or later: delete the three entries |
 
-Each rustdoc exception runs `.github/scripts/rustdoc-known.sh` with the
-warning's first line and its exact `<path>:<line>:<column>`; the location
-is required. The step fails on any other warning, on the same warning
+No crate has a rustdoc exception now. A new one would run
+`.github/scripts/rustdoc-known.sh` with the warning's first line and its
+exact `<path>:<line>:<column>`; the location is required. The step fails on any other warning, on the same warning
 anywhere else, and on the known one reported more than once, counting a
 copy that cargo prints only as "(1 duplicate)" in its summary. Its
 self-test, `.github/scripts/test-rustdoc-known.sh`, runs on Linux.
