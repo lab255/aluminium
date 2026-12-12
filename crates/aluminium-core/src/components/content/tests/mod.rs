@@ -83,3 +83,25 @@ pub(super) fn visible_text(ui: &HeadlessUi, text: &str) -> WidgetId {
         .unwrap_or_else(|| panic!("no visible widget shows {text:?}"))
         .1
 }
+
+/// `theme` with each of `tokens` set to a colour of its own, and that
+/// colour by token: a test that expects one token then fails when the code
+/// paints another, which two tokens that happen to share a colour in a
+/// stock theme would hide.
+pub(super) fn distinct(
+    mut theme: Theme,
+    tokens: &[crate::theme::ColorToken],
+) -> (Theme, impl Fn(crate::theme::ColorToken) -> crate::protocol::Rgba) {
+    let colour = |i: usize| crate::protocol::Rgba::rgb(10 + i as u8 * 7, 200 - i as u8 * 5, 3);
+    for (i, token) in tokens.iter().enumerate() {
+        theme = theme.with_color(*token, crate::theme::Color::Rgba(colour(i)));
+    }
+    let tokens = tokens.to_vec();
+    (theme, move |token| {
+        let i = tokens
+            .iter()
+            .position(|t| *t == token)
+            .expect("a distinct token");
+        colour(i)
+    })
+}

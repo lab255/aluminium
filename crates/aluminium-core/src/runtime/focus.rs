@@ -38,7 +38,7 @@ struct FocusSlot {
     /// `focus()` was called while unbound: request focus on binding.
     pending: Cell<bool>,
     /// State a component keeps for the widget across rebuilds (see
-    /// [`FocusHandle::carried`]).
+    /// [`FocusHandle::take_carried`]).
     carry: RefCell<Option<Rc<dyn std::any::Any>>>,
 }
 
@@ -117,9 +117,11 @@ impl FocusHandle {
         *self.slot.carry.borrow_mut() = Some(state);
     }
 
-    /// The state this handle carries (see [`FocusHandle::set_carried`]).
-    pub(crate) fn carried(&self) -> Option<Rc<dyn std::any::Any>> {
-        self.slot.carry.borrow().clone()
+    /// Take the state this handle carries (see
+    /// [`FocusHandle::set_carried`]), leaving none: whoever takes it owns it,
+    /// so nothing it holds outlives its use.
+    pub(crate) fn take_carried(&self) -> Option<Rc<dyn std::any::Any>> {
+        self.slot.carry.borrow_mut().take()
     }
 
     fn same(&self, other: &FocusHandle) -> bool {

@@ -366,6 +366,9 @@ struct State<K: 'static> {
     /// Whether `focused` has been read from the bound widget once: a list
     /// rebuilt in place keeps a widget that may already have focus.
     focus_synced: Cell<bool>,
+    /// Whether what a previous build left (see [`Memory`]) is too old to
+    /// adopt: this build started with no rows.
+    memory_expired: Cell<bool>,
     focus: FocusHandle,
     on_activate: Option<Rc<dyn Fn(Vec<K>)>>,
 }
@@ -614,7 +617,14 @@ impl<K: Eq + Hash + Clone + 'static> State<K> {
             self.adopt_memory();
         }
         if !self.is_selected(key) {
-            ControlState::Rest
+            // The keyboard's row in a focused list (the row last clicked
+            // or moved to) takes the style's `focused`.
+            let cursor = self.focused.get() && self.cursor.with(|c| c.as_ref() == Some(key));
+            if cursor {
+                ControlState::Focused
+            } else {
+                ControlState::Rest
+            }
         } else if self.focused.get() {
             ControlState::Selected
         } else {
@@ -626,9 +636,18 @@ impl<K: Eq + Hash + Clone + 'static> State<K> {
     /// Pick up the cursor and anchor a previous build of this list left
     /// for its widget (see [`Memory`]).
     fn adopt_memory(&self) {
-        let Some(memory) = self.focus.carried() else {
+        // Taken, so the old build's keys are released here whatever
+        // happens to them.
+        let Some(memory) = self.focus.take_carried() else {
             return;
         };
+        if self.memory_expired.get() {
+            // The rows changed between the rebuild and this list's first
+            // rows (it was rebuilt empty): what was clicked then is no
+            // longer what the user sees, so a restored row needs a fresh
+            // click.
+            return;
+        }
         let Ok(memory) = memory.downcast::<Memory<K>>() else {
             return;
         };
@@ -769,6 +788,7 @@ fn mount<T: 'static, K: Eq + Hash + Clone + 'static>(
         cursor: signal(None),
         focused: signal(false),
         focus_synced: Cell::new(false),
+        memory_expired: Cell::new(false),
         focus: FocusHandle::default(),
         on_activate,
     });
@@ -782,8 +802,14 @@ fn mount<T: 'static, K: Eq + Hash + Clone + 'static>(
     {
         let state = state.clone();
         let previous: RefCell<Vec<K>> = RefCell::new(Vec::new());
+        let first = Cell::new(true);
         effect(move || {
             let now = keys.get();
+            // A list built with no rows draws its first row only once rows
+            // arrive, later: what the previous build left has expired.
+            if first.replace(false) && now.is_empty() {
+                state.memory_expired.set(true);
+            }
             let gone: HashSet<K> = {
                 let present: HashSet<&K> = now.iter().collect();
                 previous
@@ -864,7 +890,6 @@ fn mount<T: 'static, K: Eq + Hash + Clone + 'static>(
 #[derive(Clone, Copy, PartialEq, Debug)]
 struct RowLook {
     height: f32,
-    radius: f32,
     /// The row's padding and the gap between its parts, in points: rows
     /// are many, so their spacing is resolved here once rather than as
     /// token styles on every row.
@@ -874,49 +899,61 @@ struct RowLook {
     rest: RowPaint,
     selected: RowPaint,
     unfocused: RowPaint,
+    focused: RowPaint,
 }
 
+/// A row's paint in one state: every part of the shared `list_row` style
+/// a row draws.
 #[derive(Clone, Copy, PartialEq, Debug)]
 struct RowPaint {
     background: ColorValue,
     title: ColorValue,
     subtitle: ColorValue,
+    border: ColorValue,
+    border_width: f32,
+    radius: f32,
 }
 
 impl RowLook {
     fn resolve(theme: &ThemeHandle) -> Self {
-        let (style, height, radius, spaces) = theme.with(|t| {
-            let style = style::content_styles(t).list_row;
-            let radius = style.rest.radius.map_or(0.0, |r| r.resolve(t));
+        let (style, height, spaces) = theme.with(|t| {
             let spaces = (
                 t.space(Space::Sm),
                 t.space(Space::Xxs),
                 t.space(Space::Control),
             );
             (
-                style,
+                style::content_styles(t).list_row,
                 t.layout.row_height(ControlSize::Regular),
-                radius,
                 spaces,
             )
         });
         let paint = |state: ControlState, subtitle: ColorToken| {
             let s = style.resolve(state);
+            let (border_width, radius) = theme.with(|t| {
+                (
+                    s.border_width.map_or(0.0, |w| w.resolve(t)),
+                    s.radius.map_or(0.0, |r| r.resolve(t)),
+                )
+            });
             RowPaint {
                 background: theme.resolve(s.background.unwrap_or(Color::Rgba(style::CLEAR))),
                 title: theme.resolve(s.foreground.unwrap_or(ColorToken::Label.into())),
                 subtitle: theme.resolve(subtitle),
+                border: theme.resolve(s.border.unwrap_or(Color::Rgba(style::CLEAR))),
+                border_width,
+                radius,
             }
         };
         Self {
             height,
-            radius,
             inset_horizontal: spaces.0,
             inset_vertical: spaces.1,
             gap: spaces.2,
             rest: paint(ControlState::Rest, ColorToken::SecondaryLabel),
             selected: paint(ControlState::Selected, ColorToken::SelectedLabel),
             unfocused: paint(ControlState::Pressed, ColorToken::SecondaryLabel),
+            focused: paint(ControlState::Focused, ColorToken::SecondaryLabel),
         }
     }
 
@@ -924,8 +961,26 @@ impl RowLook {
         match state {
             ControlState::Selected => self.selected,
             ControlState::Pressed => self.unfocused,
+            ControlState::Focused => self.focused,
             _ => self.rest,
         }
+    }
+
+    fn states(&self) -> impl Iterator<Item = RowPaint> {
+        [self.rest, self.selected, self.unfocused, self.focused].into_iter()
+    }
+
+    /// Whether any state draws a border: rows are many, so the border
+    /// props are left off rows of a style without one.
+    fn has_border(&self) -> bool {
+        self.states().any(|p| p.border_width > 0.0)
+    }
+
+    /// The radius every state shares, if they share one (then it is a
+    /// static prop rather than a reactive one).
+    fn shared_radius(&self) -> Option<f32> {
+        let r = self.rest.radius;
+        self.states().all(|p| p.radius == r).then_some(r)
     }
 }
 
@@ -982,7 +1037,6 @@ fn row_view<K: Eq + Hash + Clone + 'static>(
     let mut surface = Surface::new()
         .padding((l.inset_horizontal, l.inset_vertical))
         .min_height(l.height)
-        .corner_radius(l.radius)
         .justify(crate::style::Justify::Center)
         .a11y_role(AccessibilityRole::ListItem)
         .a11y_label(props.title);
@@ -1023,12 +1077,30 @@ fn row_view<K: Eq + Hash + Clone + 'static>(
         let (state, key) = (state.clone(), key.clone());
         surface = surface.context_menu(move || menu(state.targets_for(&key)));
     }
-    let surface = row_prop(
+    let mut surface = row_prop(
         surface,
         Prop::Background(style::CLEAR.into()),
         look,
         &row_state,
         |p| Prop::Background(p.background),
     );
+    surface = match l.shared_radius() {
+        Some(radius) => surface.corner_radius(radius),
+        None => row_prop(surface, Prop::CornerRadius(0.0), look, &row_state, |p| {
+            Prop::CornerRadius(p.radius)
+        }),
+    };
+    if l.has_border() {
+        surface = row_prop(
+            surface,
+            Prop::BorderColor(style::CLEAR.into()),
+            look,
+            &row_state,
+            |p| Prop::BorderColor(p.border),
+        );
+        surface = row_prop(surface, Prop::BorderWidth(0.0), look, &row_state, |p| {
+            Prop::BorderWidth(p.border_width)
+        });
+    }
     tagged(surface, tags::LIST_ROW).into()
 }
