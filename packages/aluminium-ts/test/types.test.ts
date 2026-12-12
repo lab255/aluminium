@@ -216,6 +216,7 @@ SecureInput().placeholder('password').bind(text);
 Surface(Column()).tooltip('tip').accessibilityRole('group').testId('col').onHover((h: boolean) => h).cursor('pointingHand');
 Scroll(Column()).tooltip('tip').testId('scroll');
 Column().hidden(() => false).prop('Tooltip', 'escape hatch').gap(4);
+Row(Text('a'), Text('b').fontSize(20)).align('baseline').alignSelf('baseline');
 // @ts-expect-error — a stack draws nothing, so it takes no clicks: use a Surface.
 Column().onClick(() => {});
 // @ts-expect-error — a stack takes no visual props.

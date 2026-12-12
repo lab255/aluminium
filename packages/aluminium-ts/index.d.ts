@@ -97,8 +97,11 @@ export function onCleanup(f: Cleanup): void;
  */
 export function createScope(): Scope;
 
-/** Cross-axis alignment (flexbox `align-items` / `align-self`). */
-export type Alignment = 'start' | 'center' | 'end' | 'stretch';
+/**
+ * Cross-axis alignment. `baseline` (in a `Row`) moves children down so their
+ * first lines of text meet; in a `Column` it is `start`.
+ */
+export type Alignment = 'start' | 'center' | 'end' | 'stretch' | 'baseline';
 
 /** Main-axis distribution (flexbox `justify-content`). */
 export type Justification =

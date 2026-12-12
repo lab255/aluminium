@@ -120,7 +120,7 @@ mod mirror {
             Dim::Auto | Dim::Px(_) | Dim::Percent(_) => {}
         }
         match align {
-            Align::Start | Align::Center | Align::End | Align::Stretch => {}
+            Align::Start | Align::Center | Align::End | Align::Stretch | Align::Baseline => {}
         }
         match justify {
             Justify::Start
@@ -147,6 +147,7 @@ mod mirror {
         Center,
         End,
         Stretch,
+        Baseline,
     }
 
     #[derive(serde::Deserialize)]

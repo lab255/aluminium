@@ -430,7 +430,8 @@ export type WireAlign =
   | 'Start'
   | 'Center'
   | 'End'
-  | 'Stretch';
+  | 'Stretch'
+  | 'Baseline';
 
 export type WireDim =
   | 'Auto'

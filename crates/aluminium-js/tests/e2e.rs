@@ -2071,3 +2071,31 @@ import { Column, run } from 'aluminium';
         "dropping the unrun app released its root builder"
     );
 }
+
+/// `align('baseline')` reaches the core: in a Row, a small label moves
+/// down so its first line meets a larger one's.
+#[test]
+fn a_row_aligns_its_labels_on_their_baselines() {
+    let dir = scratch("baseline");
+    fs::write(
+        dir.join("baseline.ts"),
+        r#"
+import { Row, Text, run } from 'aluminium';
+
+run({ title: 'Baseline', width: 320, height: 200 }, () =>
+  Row(Text('small').fontSize(10), Text('large').fontSize(28)).align('baseline'),
+);
+"#,
+    )
+    .expect("write baseline.ts");
+    let script = aluminium_js::load_app(&dir.join("baseline.ts")).expect("load_app");
+    let errors = script.errors.clone();
+    let ui = script.app.headless();
+    assert!(errors.is_empty(), "{:?}", errors.messages());
+    let (small_y, _) = label_y(&ui, "small");
+    let (large_y, _) = label_y(&ui, "large");
+    assert!(
+        small_y > large_y + 1.0,
+        "the small label moves down to the large one's baseline: small at {small_y}, large at {large_y}"
+    );
+}

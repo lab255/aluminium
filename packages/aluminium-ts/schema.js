@@ -1619,6 +1619,9 @@ export const schema = {
         },
         "3": {
           "Stretch": "UNIT"
+        },
+        "4": {
+          "Baseline": "UNIT"
         }
       }
     },
