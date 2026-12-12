@@ -30,8 +30,14 @@ mod conformance;
 #[path = "native/harness.rs"]
 mod harness;
 #[cfg(target_os = "linux")]
+#[path = "native/primitives.rs"]
+mod primitives;
+#[cfg(target_os = "linux")]
 #[path = "native/review.rs"]
 mod review;
+#[cfg(target_os = "linux")]
+#[path = "native/review_c.rs"]
+mod review_c;
 #[cfg(target_os = "linux")]
 #[path = "native/vocabulary.rs"]
 mod vocabulary;
@@ -45,6 +51,8 @@ fn main() {
             review::CASES,
             composition::CASES,
             conformance::CASES,
+            primitives::CASES,
+            review_c::CASES,
         ]
         .concat(),
     ));
