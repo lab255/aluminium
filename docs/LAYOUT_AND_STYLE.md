@@ -71,14 +71,104 @@ number (`DESIGN_SYSTEM.md` §6.3):
 
 | Primitive | What it does | Defaults |
 |---|---|---|
-| `VStack`, `HStack` | A `Column` or `Row` with semantic spacing | Gap `Space::Control`; `HStack` centres its children on the cross axis (first-baseline alignment arrives in WS-9 Phase B) |
+| `VStack`, `HStack` | A `Column` or `Row` with semantic spacing | Gap `Space::Control`; `HStack` aligns its children's first baselines |
+| `Grid` | Rows and columns with shared column widths | A fitted column then a filling one; gaps `Space::Control`; each row aligns first baselines |
 | `Inset` | Pads its content by a space | `Space::Md` on every edge |
-| `Page` | The content root of a window or pane | Fills, margin `Space::WindowMargin`, children `Space::Control` apart; exactly its container's height, so a growing `Scroll` inside it scrolls |
+| `Page` | The content root of a window or pane | Fills, margin `Space::WindowMargin`, children `Space::Control` apart, clamped to `content_max_width`, scrolls on overflow |
+| `ControlSizeScope` | A control size for every control inside | — |
 
-Each is plain data: a public props struct (`StackProps`, `InsetProps`,
-`PageProps`) and a `content` slot, so the same component can later be
-exposed to the bindings. `Column` and `Row` keep their raw defaults (no
-gap, no padding).
+Each is plain data: a public props struct (`StackProps`, `GridProps`,
+`InsetProps`, `PageProps`) and named slots, so the same component can
+later be exposed to the bindings. `Column` and `Row` keep their raw
+defaults (no gap, no padding, frames aligned rather than visible edges).
+
+### First baselines
+
+`HStack` lines its children up on their first baselines, so a label, a
+text field and a button read as one line of text whatever their fonts and
+heights. Any `Row` can ask for it with `.align(Align::Baseline)`, and a
+child can opt out with its own `.align_self(..)`.
+
+A control's first baseline is where it draws its first line of text. The
+backend reports, per kind, the text inset (frame top to the top of the
+first line's text box, at the control's natural height) and how the
+control places its content when its frame is taller or shorter
+(`ControlMetrics::content_placement`): a push button, pop-up or checkbox
+centres it, a label, text field or radio group keeps it at the top. So an
+AppKit button stretched from 24pt to 64pt draws its title 20pt lower, and
+its neighbours follow the title, not the frame
+(`ControlMetrics::first_baseline_in`). The font's ascent comes from
+`TextMeasurer::font_metrics`. A container's first baseline is its first
+child's; a view with no text (a slider, an image) aligns its bottom edge.
+
+The core aligns baselines itself: it lays out, gives each child the top
+margin that brings its baseline to the lowest in the row, and lays out
+again only if a margin changed. Frames are snapped to device pixels, so
+two baselines meet to within one device pixel.
+
+```rust
+HStack::new()
+    .child(Text::new("Title").text_style(TextRole::Title2))
+    .child(TextInput::new())
+    .child(Button::new("Search"))
+```
+
+### Visible edges (alignment rects)
+
+Stacks, grids and pages align the *visible* edge of each control, not its
+frame. A native label draws its text 2pt inside its frame; a bezel can
+overhang. The backend reports these as `ControlMetrics::alignment_insets`
+(AppKit's alignment-rect insets), and a primitive pushes each control's
+frame out by them on its cross axis, so in a `VStack` a label's text, a
+field's bezel and a button's bezel share a leading edge, and a page's
+margin is measured to the text. Gaps along the main axis stay between
+frames.
+
+### Grid
+
+```rust
+use aluminium_core::components::layout::{Grid, GridColumn, GridItem};
+
+Grid::new()
+    .columns([GridColumn::fit().align(Align::End), GridColumn::fill()])
+    .row([GridItem::new(Text::new("Name:")), GridItem::new(TextInput::new())])
+    .row([GridItem::new(Text::new("Email address:")), GridItem::new(TextInput::new())])
+    .row([GridItem::new(Checkbox::new("Subscribe")).span(2)])
+```
+
+Every cell in a column has the column's width: `GridColumn::fit()` is as
+wide as its widest cell (a form's label column), `GridColumn::fill()` takes
+the width left over (`ColumnWidth::Fill(share)` splits it),
+`ColumnWidth::Points` is fixed. A column's `align` places its cells across
+it (`None` stretches them); `GridItem::justify` overrides it for one cell,
+`GridItem::span` spans columns, and `GridItem::align` overrides the row's
+vertical alignment (`GridProps::align`, `Align::Baseline` by default).
+`row_spacing` and `column_spacing` are tokens (`Space::Control`). Rows are
+packed at the top at their content's height. It runs on taffy's CSS grid.
+
+### Page
+
+`Page` is the content root of a window or pane. It fills what it is given
+and is exactly that tall, keeps its content `Space::WindowMargin` from its
+edges, and stacks its children `Space::Control` apart. Its content column
+is clamped to the theme's `content_max_width` (none on macOS, 1000 on
+Windows, 600 on GNOME) and centred. It scrolls when its content is taller
+than it (`PageScroll::Automatic`), unless one of its own children is a
+`Scroll` (a list), which then gets the room left over and scrolls instead;
+`.scroll(PageScroll::Always | Never)` overrides that. Scrolling or not,
+the content column is at least the page's height, so a `Spacer` still
+pushes a footer to the bottom. The page also pads by the window's insets,
+which are zero until the window reports them (WS-1 Phase D).
+
+### Control size
+
+`ControlSizeScope::new(ControlSize::Small, content)` gives every control
+inside that sets no size of its own the small size: it is measured with the
+platform's small metrics and drawn small. The nearest scope wins, a
+control's own `.control_size(..)` beats any scope, and content built later
+(a `Dyn` rebuild, new rows of a keyed list) inherits too. `VStack`,
+`HStack`, `Grid` and `Page` take the same as a prop (`.control_size(..)`).
+Components built inside read it with `use_control_size()`.
 
 ## The root view fills the window
 
@@ -95,6 +185,13 @@ window's height: content taller than the window overflows as its
 A `Row` or a single control at the root keeps its content height, because
 a filled row would stretch its children to the window's height and native
 bezels do not stretch. Wrap it in a `Column` (or a `Page`) to place it.
+
+---
+
+The rest of this document is the raw layer the primitives are built on:
+flexbox containers, explicit sizes and the `Style` struct. Reach for it
+for bespoke layouts; prefer the primitives above for anything a platform
+has a convention for.
 
 ## The flexbox model
 
@@ -161,14 +258,20 @@ pub trait PlatformMetrics {
 and installs it with `UiCore::set_metrics` before `init`. `ControlMetrics`
 holds the chrome around measured text, the default width and height, and
 how much a text field's default height grows per font point above the body
-size. It also carries three newer fields, all "none" by default:
+size. It also carries four newer fields, all "none" (or top) by default:
 `min_size` (see below), `text_inset` (from the top of the frame to the
-top of the first line's text box) and `alignment_insets` (how
-far the visible bezel is inside the frame); WS-9 Phase B lays out by the
-last two. A control's first baseline is its text inset plus the font's
-ascent, `ControlMetrics::first_baseline(&FontMetrics)`, where
-`TextMeasurer::font_metrics(&TextStyle)` gives the ascent, descent and line
-gap (the heuristic measurer approximates them). `body_font()` is the size
+top of the first line's text box, at the natural height),
+`content_placement` (whether a taller frame keeps the content at the top,
+centres it or puts it at the bottom) and `alignment_insets` (how far the
+visible bezel or text is inside the frame); the primitives lay out by the
+last three (see [First baselines](#first-baselines) and
+[Visible edges](#visible-edges-alignment-rects)). A control's first
+baseline at its natural height is its text inset plus the font's ascent,
+`ControlMetrics::first_baseline(&FontMetrics)`, and in a frame of any
+height `ControlMetrics::first_baseline_in(frame, natural, &FontMetrics)`.
+`TextMeasurer::font_metrics(&TextStyle)` gives the ascent, descent and
+line gap; the default approximates them (0.95 em and 0.25 em) and scales
+both down to fit a line shorter than 1.2 em. `body_font()` is the size
 used for text whose style sets none. `platform()` and `layout_metrics()`
 say whose design system applies and what its spacing is; `DefaultMetrics`
 reports macOS and the macOS table on every host, so headless layout is the
@@ -326,13 +429,15 @@ TypeScript uses a number or a two-element array with the same order:
 ## Alignment enums
 
 ```rust
-pub enum Align   { Start, Center, End, Stretch }                     // cross axis
+pub enum Align   { Start, Center, End, Stretch, Baseline }           // cross axis
 pub enum Justify { Start, Center, End, SpaceBetween, SpaceAround,
                    SpaceEvenly }                                     // main axis
 ```
 
-TypeScript uses string literals: `'start' | 'center' | 'end' | 'stretch'`
-for alignment and `'start' | 'center' | 'end' | 'space-between' |
+`Baseline` aligns first baselines in a `Row` (see
+[First baselines](#first-baselines)) and is `Start` in a `Column`; it is
+Rust-only for now. TypeScript uses string literals: `'start' | 'center' |
+'end' | 'stretch'` for alignment and `'start' | 'center' | 'end' | 'space-between' |
 'space-around' | 'space-evenly'` for justification.
 
 `.align_self(Align)` (TS `.alignSelf(...)`) on any styled view overrides
