@@ -1,6 +1,6 @@
 # Mutation stream of gallery-rs: init, then its scenario.
 > init
-CreateWindow { window: WindowId(1), title: "Aluminium Gallery", width: 760.0, height: 560.0, min_width: 320.0, min_height: 400.0, titlebar_transparent: true, background: Glass, movable_by_background: true, appearance: System }
+CreateWindow { window: WindowId(1), title: "Aluminium Gallery", width: 760.0, height: 560.0, min_width: 320.0, min_height: 400.0, titlebar_transparent: true, background: Glass, movable_by_background: true, appearance: System, style: Plain, subtitle: "" }
 StartTimer { id: 1, ms: 1000 }
 Create { id: WidgetId(1), kind: Label, parent: Window(WindowId(1)), props: [Text("Aluminium gallery"), FontSize(22.0), Bold(true)], before: None }
 Create { id: WidgetId(2), kind: Label, parent: Window(WindowId(1)), props: [TextColor(Some(Rgba(Rgba { r: 130, g: 130, b: 130, a: 255 }))), Text("760 × 560 pt · Medium")], before: None }

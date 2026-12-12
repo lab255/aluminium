@@ -1,6 +1,6 @@
 # Mutation stream of todo-rs: init, then its scenario.
 > init
-CreateWindow { window: WindowId(1), title: "Todos", width: 380.0, height: 520.0, min_width: 300.0, min_height: 360.0, titlebar_transparent: false, background: Default, movable_by_background: false, appearance: System }
+CreateWindow { window: WindowId(1), title: "Todos", width: 380.0, height: 520.0, min_width: 300.0, min_height: 360.0, titlebar_transparent: false, background: Default, movable_by_background: false, appearance: System, style: Plain, subtitle: "" }
 Create { id: WidgetId(1), kind: Label, parent: Window(WindowId(1)), props: [Text("Todos"), FontSize(24.0), Bold(true)], before: None }
 Create { id: WidgetId(2), kind: TextInput, parent: Window(WindowId(1)), props: [Placeholder("What needs doing?"), Text("")], before: None }
 Create { id: WidgetId(3), kind: Button, parent: Window(WindowId(1)), props: [Text("Add"), Enabled(false)], before: None }

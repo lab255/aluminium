@@ -1,6 +1,6 @@
 # Mutation stream of theme-rs: init, then its scenario.
 > init
-CreateWindow { window: WindowId(1), title: "Theme", width: 720.0, height: 520.0, min_width: 560.0, min_height: 420.0, titlebar_transparent: false, background: Default, movable_by_background: false, appearance: System }
+CreateWindow { window: WindowId(1), title: "Theme", width: 720.0, height: 520.0, min_width: 560.0, min_height: 420.0, titlebar_transparent: false, background: Default, movable_by_background: false, appearance: System, style: Plain, subtitle: "" }
 Create { id: WidgetId(1), kind: Surface, parent: Window(WindowId(1)), props: [BorderWidth(1.0), Background(Rgba(Rgba { r: 246, g: 246, b: 248, a: 255 })), BorderColor(Rgba(Rgba { r: 0, g: 0, b: 0, a: 24 }))], before: None }
 Create { id: WidgetId(2), kind: Label, parent: SurfaceContent(WidgetId(1)), props: [Text("Sidebar"), FontSize(17.0), Bold(true), FontFamily(System)], before: None }
 Create { id: WidgetId(3), kind: Label, parent: SurfaceContent(WidgetId(1)), props: [Text("A ThemeScope with its own accent."), Wrap(true), FontSize(13.0), Bold(false), FontFamily(System), TextColor(Some(Rgba(Rgba { r: 92, g: 94, b: 102, a: 255 })))], before: None }

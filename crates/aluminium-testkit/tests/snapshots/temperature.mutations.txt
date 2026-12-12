@@ -1,6 +1,6 @@
 # Mutation stream of temperature-rs: init, then its scenario.
 > init
-CreateWindow { window: WindowId(1), title: "Temperature", width: 440.0, height: 180.0, min_width: 320.0, min_height: 140.0, titlebar_transparent: false, background: Default, movable_by_background: false, appearance: System }
+CreateWindow { window: WindowId(1), title: "Temperature", width: 440.0, height: 180.0, min_width: 320.0, min_height: 140.0, titlebar_transparent: false, background: Default, movable_by_background: false, appearance: System, style: Plain, subtitle: "" }
 Create { id: WidgetId(1), kind: Label, parent: Window(WindowId(1)), props: [Text("Temperature converter"), FontSize(22.0), Bold(true)], before: None }
 Create { id: WidgetId(2), kind: TextInput, parent: Window(WindowId(1)), props: [Text("")], before: None }
 Create { id: WidgetId(3), kind: Label, parent: Window(WindowId(1)), props: [Text("Celsius =")], before: None }
