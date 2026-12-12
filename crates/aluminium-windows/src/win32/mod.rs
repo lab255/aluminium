@@ -63,6 +63,8 @@ mod tests_hooks;
 mod tests_interaction;
 #[cfg(test)]
 mod tests_lifecycle;
+#[cfg(test)]
+mod tests_primitives;
 mod text;
 mod tooltip;
 mod uia;

@@ -41,7 +41,7 @@ use windows::Win32::Graphics::Gdi::{
     HBITMAP, HBRUSH, HFONT, RDW_ALLCHILDREN, RDW_ERASE, RDW_INVALIDATE,
 };
 use windows::Win32::System::SystemServices::{
-    SS_BITMAP, SS_ETCHEDHORZ, SS_ETCHEDVERT, SS_TYPEMASK,
+    SS_BITMAP, SS_ETCHEDHORZ, SS_ETCHEDVERT, SS_REALSIZECONTROL, SS_TYPEMASK,
 };
 use windows::Win32::UI::Controls::{
     BCM_GETIDEALSIZE, BST_CHECKED, BST_UNCHECKED, EM_GETMODIFY, EM_GETSEL, EM_SETCUEBANNER,
@@ -141,7 +141,14 @@ pub(super) fn create_widget(
                 | WS_VSCROLL
                 | WINDOW_STYLE((ES_MULTILINE | ES_AUTOVSCROLL | ES_WANTRETURN) as u32),
         ),
-        WidgetKind::Image => (WC_STATIC, WS_CHILD | WS_VISIBLE | WINDOW_STYLE(SS_BITMAP.0)),
+        // SS_REALSIZECONTROL: a bitmap STATIC otherwise resizes itself to
+        // its bitmap on every STM_SETIMAGE, to 0x0 for an image that failed
+        // to load (or has no source yet), undoing the core's frame. The
+        // DIB is rendered at the frame's pixel size, so nothing stretches.
+        WidgetKind::Image => (
+            WC_STATIC,
+            WS_CHILD | WS_VISIBLE | WINDOW_STYLE(SS_BITMAP.0 | SS_REALSIZECONTROL.0),
+        ),
         WidgetKind::ProgressBar => (PROGRESS_CLASSW, WS_CHILD | WS_VISIBLE),
         WidgetKind::Select => (
             WC_COMBOBOX,
