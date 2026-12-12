@@ -37,6 +37,8 @@ dependencies = [
 name = "aluminium-core"
 version = "0.1.0"
 dependencies = [
+ "postcard",
+ "serde",
  "slotmap",
  "taffy",
  "thiserror",
