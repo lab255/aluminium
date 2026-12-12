@@ -213,15 +213,25 @@ pub(super) fn refresh(shared: &Rc<Shared>, id: WidgetId) {
             set(&services, updown, prop, VARIANT::from(false));
         }
     }
-    if kind == WidgetKind::Switch {
-        set_str(
-            &services,
-            hwnd,
-            LocalizedControlType_Property_GUID,
-            Some(SWITCH_CONTROL_TYPE),
-        );
-    }
+    // UIA has no heading control type: a heading is a Text element whose
+    // localized control type says so (as a Switch is a check box).
+    let localized = if kind == WidgetKind::Switch {
+        Some(SWITCH_CONTROL_TYPE)
+    } else if role == Some(AccessibilityRole::Heading) {
+        Some(HEADING_CONTROL_TYPE)
+    } else {
+        None
+    };
+    set_str(
+        &services,
+        hwnd,
+        LocalizedControlType_Property_GUID,
+        localized,
+    );
 }
+
+/// The localized control type a `Heading` reports (see `refresh`).
+pub(super) const HEADING_CONTROL_TYPE: &str = "heading";
 
 /// The localized control type a `Switch` reports (see the module docs).
 pub(super) const SWITCH_CONTROL_TYPE: &str = "toggle switch";

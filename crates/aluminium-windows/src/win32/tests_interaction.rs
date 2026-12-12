@@ -1015,3 +1015,110 @@ fn the_body_font_is_the_system_message_font() {
         "controls draw in the message font's size at {dpi} DPI"
     );
 }
+
+/// #11's `accessibility-props` view: a Surface with the Heading role is a
+/// heading in UI Automation, and the whole tree equals headless (focus
+/// aside, which platforms legitimately differ on at startup).
+#[test]
+fn a_heading_surface_is_a_heading_in_ui_automation() {
+    let _serial = serial();
+    let view = || {
+        let label = signal("Volume".to_string());
+        Column::new()
+            .padding(16.0)
+            .gap(8.0)
+            .child(Text::new("Settings"))
+            .child(
+                Slider::new(0.0, 1.0)
+                    .a11y_label(move || label.get())
+                    .a11y_help("How loud alerts are")
+                    .test_id("volume"),
+            )
+            .child(
+                Surface::new()
+                    .a11y_role(AccessibilityRole::Heading)
+                    .a11y_label("Section")
+                    .child(Text::new("Section")),
+            )
+            .child(Text::new("Decoration").a11y_hidden(true))
+            .child(
+                Button::new("Rename")
+                    .test_id("rename")
+                    .on_click(move || label.set("Loudness".to_string())),
+            )
+            .into()
+    };
+    let app = move || App::new().window(Window::new("Accessibility", view).size(420.0, 360.0));
+    let headless = HeadlessUi::new(app());
+    let driver = start(app());
+    let unfocused = |tree: &str| tree.replace(" focused", "");
+    let native = driver.a11y_tree().expect("UI Automation dump");
+    assert!(native.contains("heading \"Section\""), "{native}");
+    assert_eq!(unfocused(&native), unfocused(&headless.a11y_tree()));
+}
+
+/// Invoke a widget's control through UI Automation's Invoke pattern, as a
+/// screen reader does. `Err` when the element offers no Invoke pattern.
+fn uia_invoke(hwnd: HWND) -> windows::core::Result<()> {
+    use windows::Win32::System::Com::{CoCreateInstance, CLSCTX_INPROC_SERVER};
+    use windows::Win32::UI::Accessibility::{
+        CUIAutomation, IUIAutomation, IUIAutomationInvokePattern, UIA_InvokePatternId,
+    };
+    // SAFETY: COM on this thread (the driver initialized it); standard
+    // in-process activation and calls on live objects.
+    unsafe {
+        let automation: IUIAutomation =
+            CoCreateInstance(&CUIAutomation, None, CLSCTX_INPROC_SERVER)?;
+        let element = automation.ElementFromHandle(hwnd)?;
+        let pattern: IUIAutomationInvokePattern =
+            element.GetCurrentPatternAs(UIA_InvokePatternId)?;
+        pattern.Invoke()
+    }
+}
+
+#[test]
+fn a_clickable_surface_is_pressed_through_ui_automation_invoke() {
+    let _serial = serial();
+    let mut driver = start(window(|| {
+        let clicks = signal(0u32);
+        Column::new()
+            .padding(20.0)
+            .child(
+                Surface::new()
+                    .padding(20.0)
+                    .on_click(move || clicks.update(|n| *n += 1))
+                    .child(Text::dynamic(move || format!("clicks {}", clicks.get()))),
+            )
+            .child(Surface::new().padding(20.0).child(Text::new("inert")))
+            .into()
+    }));
+    // Make sure UI Automation has a tree to talk to (COM is initialized).
+    driver.a11y_tree().expect("UI Automation dump");
+    let surface = nth(&driver, WidgetKind::Surface, 0);
+    driver.take_events();
+    uia_invoke(driver.hwnd(surface).unwrap()).expect("Invoke");
+    driver.pump(SETTLE);
+    let clicks: Vec<_> = driver
+        .take_events()
+        .into_iter()
+        .filter(|e| matches!(e, Event::Clicked { .. }))
+        .collect();
+    assert_eq!(
+        clicks,
+        vec![Event::Clicked { id: surface }],
+        "exactly one Clicked"
+    );
+    let label = nth(&driver, WidgetKind::Label, 0);
+    assert_eq!(
+        driver.snapshot(label).unwrap().text.as_deref(),
+        Some("clicks 1")
+    );
+    // A surface that is not clickable offers nothing to invoke.
+    let inert = nth(&driver, WidgetKind::Surface, 1);
+    assert!(uia_invoke(driver.hwnd(inert).unwrap()).is_err());
+    driver.pump(SETTLE);
+    assert!(!driver
+        .take_events()
+        .iter()
+        .any(|e| matches!(e, Event::Clicked { .. })));
+}

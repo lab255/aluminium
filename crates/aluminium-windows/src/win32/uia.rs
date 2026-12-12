@@ -28,7 +28,7 @@ use std::fmt::Write as _;
 
 use aluminium_core::protocol::{AccessibilityRole, WidgetId, WidgetKind};
 
-use super::a11y::SWITCH_CONTROL_TYPE;
+use super::a11y::{HEADING_CONTROL_TYPE, SWITCH_CONTROL_TYPE};
 use super::state::Shared;
 use super::util::key;
 
@@ -258,7 +258,14 @@ impl Dumper<'_> {
         use AccessibilityRole as R;
         // SAFETY (all blocks below): COM property reads on a live element.
         Ok(Some(match ty {
-            ct::TEXT => R::Text,
+            ct::TEXT => {
+                let localized = unsafe { element.CurrentLocalizedControlType() }?.to_string();
+                if localized == HEADING_CONTROL_TYPE {
+                    R::Heading
+                } else {
+                    R::Text
+                }
+            }
             ct::BUTTON => R::Button,
             ct::CHECK_BOX => {
                 let localized = unsafe { element.CurrentLocalizedControlType() }?.to_string();

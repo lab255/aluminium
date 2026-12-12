@@ -21,6 +21,7 @@ use super::dispatch::{dispatch_event, WINDOW_EX_STYLE_TOP_LEVEL, WINDOW_STYLE_TO
 use super::frames::{apply_frame, flush_frames, scroll_to, snapshot_scroll};
 use super::pointer;
 use super::state::{Shared, State};
+use super::surface_acc;
 use super::util::{
     colorref, hiword_l, hiword_w, key, loword_l, loword_w, signed_x, signed_y, wheel_delta,
 };
@@ -38,7 +39,7 @@ use windows::Win32::Graphics::Gdi::{
 };
 use windows::Win32::UI::Controls::{NMHDR, NMUPDOWN, UDN_DELTAPOS};
 use windows::Win32::UI::HiDpi::AdjustWindowRectExForDpi;
-use windows::Win32::UI::Input::KeyboardAndMouse::{GetFocus, SetFocus};
+use windows::Win32::UI::Input::KeyboardAndMouse::{GetFocus, IsWindowEnabled, SetFocus};
 use windows::Win32::UI::WindowsAndMessaging::{
     DefWindowProcW, GetAncestor, GetClientRect, GetScrollInfo, GetWindowLongPtrW, GetWindowRect,
     IsChild, IsWindow, PostMessageW, RegisterWindowMessageW, SendMessageW, SetWindowLongPtrW,
@@ -49,8 +50,8 @@ use windows::Win32::UI::WindowsAndMessaging::{
     SPI_GETWHEELSCROLLLINES, SWP_NOACTIVATE, SWP_NOZORDER, SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS,
     WA_INACTIVE, WM_ACTIVATE, WM_CLOSE, WM_COMMAND, WM_CTLCOLORBTN, WM_CTLCOLOREDIT,
     WM_CTLCOLORLISTBOX, WM_CTLCOLORSTATIC, WM_DPICHANGED, WM_ERASEBKGND, WM_GETMINMAXINFO,
-    WM_HSCROLL, WM_KILLFOCUS, WM_MOUSEWHEEL, WM_NCCREATE, WM_NCDESTROY, WM_NOTIFY, WM_NULL,
-    WM_PAINT, WM_SETFOCUS, WM_SETTINGCHANGE, WM_SIZE, WM_TIMER, WM_VSCROLL,
+    WM_GETOBJECT, WM_HSCROLL, WM_KILLFOCUS, WM_MOUSEWHEEL, WM_NCCREATE, WM_NCDESTROY, WM_NOTIFY,
+    WM_NULL, WM_PAINT, WM_SETFOCUS, WM_SETTINGCHANGE, WM_SIZE, WM_TIMER, WM_VSCROLL,
 };
 
 // ---------------------------------------------------------------------------
@@ -358,6 +359,27 @@ pub(super) fn handle_surface_message(
 ) -> Option<LRESULT> {
     if let Some(result) = pointer::surface_message(shared, hwnd, msg, wparam, lparam) {
         return Some(result);
+    }
+    let clickable = || {
+        let st = shared.state.borrow();
+        st.widget_ids
+            .get(&key(hwnd))
+            .and_then(|id| st.widgets.get(&id.0))
+            .is_some_and(|w| w.clickable)
+    };
+    if msg == WM_GETOBJECT && clickable() {
+        return surface_acc::get_object(hwnd, wparam, lparam);
+    }
+    if msg == surface_acc::invoke_message() {
+        // The default action of a clickable surface's accessible object
+        // (UIA Invoke): one Clicked, if it can still be pressed.
+        // SAFETY: plain query on a live window.
+        let enabled = unsafe { IsWindowEnabled(hwnd) }.as_bool();
+        let id = shared.state.borrow().widget_ids.get(&key(hwnd)).copied();
+        if let (Some(id), true, true) = (id, clickable(), enabled) {
+            dispatch_event(shared, Event::Clicked { id });
+        }
+        return Some(LRESULT(0));
     }
     match msg {
         // The focus ring of a focusable surface.

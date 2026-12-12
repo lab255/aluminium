@@ -40,3 +40,6 @@ windows = { workspace = true, features = [
     "Win32_UI_Shell_Common",
     "Win32_UI_WindowsAndMessaging",
 ] }
+# The COM `implement` macro (the accessible object of a clickable surface)
+# expands to `windows_core` paths; the version the `windows` crate uses.
+windows-core = "0.62"

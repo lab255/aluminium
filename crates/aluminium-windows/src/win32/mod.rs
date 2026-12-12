@@ -50,6 +50,7 @@ mod pointer;
 mod procs;
 mod state;
 mod subclass;
+mod surface_acc;
 #[cfg(test)]
 mod tests;
 #[cfg(test)]

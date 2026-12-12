@@ -99,6 +99,7 @@ dependencies = [
  "aluminium",
  "aluminium-core",
  "windows",
+ "windows-core",
 ]
 
 [[package]]

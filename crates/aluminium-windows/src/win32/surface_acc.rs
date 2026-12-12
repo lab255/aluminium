@@ -1,0 +1,227 @@
+//! The accessible object of a clickable `Surface`: a button users of
+//! assistive technology can press.
+//!
+//! A surface is a custom window class, so the system's accessible object
+//! for it (`CreateStdAccessibleObject`) has no default action, and UI
+//! Automation offers no Invoke pattern for it. For a clickable surface the
+//! window answers `WM_GETOBJECT` with this wrapper instead: every property
+//! comes from the standard object (and the annotations in `a11y.rs` still
+//! apply on top), and the default action "Press" posts
+//! [`invoke_message`] to the window, which reports one `Clicked`. UI
+//! Automation's MSAA proxy turns a push button with a default action into
+//! the Invoke pattern, so `IInvokeProvider::Invoke` reaches the same path.
+//! The action is posted, not run, because Invoke must return before the
+//! application handles it.
+
+use std::sync::OnceLock;
+
+use windows::core::{implement, Interface, BSTR, GUID, PCWSTR};
+use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, WPARAM};
+use windows::Win32::System::Com::{
+    IDispatch, IDispatch_Impl, ITypeInfo, DISPATCH_FLAGS, DISPPARAMS, EXCEPINFO,
+};
+use windows::Win32::System::Variant::VARIANT;
+use windows::Win32::UI::Accessibility::{
+    CreateStdAccessibleObject, IAccessible, IAccessible_Impl, LresultFromObject,
+};
+use windows::Win32::UI::WindowsAndMessaging::{
+    PostMessageW, RegisterWindowMessageW, CHILDID_SELF, OBJID_CLIENT, WM_NULL,
+};
+
+/// The private message a pressed surface posts to itself.
+pub(super) fn invoke_message() -> u32 {
+    static ID: OnceLock<u32> = OnceLock::new();
+    *ID.get_or_init(|| {
+        // SAFETY: a static NUL-terminated name.
+        let id = unsafe { RegisterWindowMessageW(windows::core::w!("Aluminium.SurfaceInvoke")) };
+        if id == 0 {
+            WM_NULL
+        } else {
+            id
+        }
+    })
+}
+
+/// Answer `WM_GETOBJECT` for a clickable surface: its client object, with
+/// a default action. `None` for other object ids (and on failure), which
+/// the window procedure passes on.
+pub(super) fn get_object(hwnd: HWND, wparam: WPARAM, lparam: LPARAM) -> Option<LRESULT> {
+    if lparam.0 as i32 != OBJID_CLIENT.0 {
+        return None;
+    }
+    let mut raw = std::ptr::null_mut();
+    // SAFETY: hwnd is live; raw receives an IAccessible reference that is
+    // taken over below.
+    let inner: IAccessible = unsafe {
+        CreateStdAccessibleObject(hwnd, OBJID_CLIENT.0, &IAccessible::IID, &mut raw).ok()?;
+        IAccessible::from_raw(raw)
+    };
+    let outer: IAccessible = PressableSurface {
+        hwnd: hwnd.0 as isize,
+        inner,
+    }
+    .into();
+    // SAFETY: the documented way to hand a server object to oleacc.
+    Some(unsafe { LresultFromObject(&IAccessible::IID, wparam, &outer) })
+}
+
+const PRESS: &str = "Press";
+
+fn is_self(child: &VARIANT) -> bool {
+    i32::try_from(child).is_ok_and(|c| c == CHILDID_SELF as i32)
+}
+
+#[implement(IAccessible)]
+struct PressableSurface {
+    hwnd: isize,
+    inner: IAccessible,
+}
+
+// Every method but the default action delegates to the standard object.
+#[allow(non_snake_case)]
+impl IDispatch_Impl for PressableSurface_Impl {
+    fn GetTypeInfoCount(&self) -> windows::core::Result<u32> {
+        // SAFETY: delegation to a live COM object.
+        unsafe { self.inner.GetTypeInfoCount() }
+    }
+    fn GetTypeInfo(&self, itinfo: u32, lcid: u32) -> windows::core::Result<ITypeInfo> {
+        // SAFETY: as above.
+        unsafe { self.inner.GetTypeInfo(itinfo, lcid) }
+    }
+    fn GetIDsOfNames(
+        &self,
+        riid: *const GUID,
+        rgsznames: *const PCWSTR,
+        cnames: u32,
+        lcid: u32,
+        rgdispid: *mut i32,
+    ) -> windows::core::Result<()> {
+        // SAFETY: as above; the pointers come from the caller unchanged.
+        unsafe {
+            self.inner
+                .GetIDsOfNames(riid, rgsznames, cnames, lcid, rgdispid)
+        }
+    }
+    fn Invoke(
+        &self,
+        dispidmember: i32,
+        riid: *const GUID,
+        lcid: u32,
+        wflags: DISPATCH_FLAGS,
+        pdispparams: *const DISPPARAMS,
+        pvarresult: *mut VARIANT,
+        pexcepinfo: *mut EXCEPINFO,
+        puargerr: *mut u32,
+    ) -> windows::core::Result<()> {
+        // SAFETY: as above.
+        unsafe {
+            self.inner.Invoke(
+                dispidmember,
+                riid,
+                lcid,
+                wflags,
+                pdispparams,
+                (!pvarresult.is_null()).then_some(pvarresult),
+                (!pexcepinfo.is_null()).then_some(pexcepinfo),
+                (!puargerr.is_null()).then_some(puargerr),
+            )
+        }
+    }
+}
+
+#[allow(non_snake_case)]
+impl IAccessible_Impl for PressableSurface_Impl {
+    fn accParent(&self) -> windows::core::Result<IDispatch> {
+        // SAFETY: delegation to a live COM object (here and below).
+        unsafe { self.inner.accParent() }
+    }
+    fn accChildCount(&self) -> windows::core::Result<i32> {
+        unsafe { self.inner.accChildCount() }
+    }
+    fn get_accChild(&self, varchild: &VARIANT) -> windows::core::Result<IDispatch> {
+        unsafe { self.inner.get_accChild(varchild) }
+    }
+    fn get_accName(&self, varchild: &VARIANT) -> windows::core::Result<BSTR> {
+        unsafe { self.inner.get_accName(varchild) }
+    }
+    fn get_accValue(&self, varchild: &VARIANT) -> windows::core::Result<BSTR> {
+        unsafe { self.inner.get_accValue(varchild) }
+    }
+    fn get_accDescription(&self, varchild: &VARIANT) -> windows::core::Result<BSTR> {
+        unsafe { self.inner.get_accDescription(varchild) }
+    }
+    fn get_accRole(&self, varchild: &VARIANT) -> windows::core::Result<VARIANT> {
+        unsafe { self.inner.get_accRole(varchild) }
+    }
+    fn get_accState(&self, varchild: &VARIANT) -> windows::core::Result<VARIANT> {
+        unsafe { self.inner.get_accState(varchild) }
+    }
+    fn get_accHelp(&self, varchild: &VARIANT) -> windows::core::Result<BSTR> {
+        unsafe { self.inner.get_accHelp(varchild) }
+    }
+    fn get_accHelpTopic(
+        &self,
+        pszhelpfile: *mut BSTR,
+        varchild: &VARIANT,
+    ) -> windows::core::Result<i32> {
+        unsafe { self.inner.get_accHelpTopic(pszhelpfile, varchild) }
+    }
+    fn get_accKeyboardShortcut(&self, varchild: &VARIANT) -> windows::core::Result<BSTR> {
+        unsafe { self.inner.get_accKeyboardShortcut(varchild) }
+    }
+    fn accFocus(&self) -> windows::core::Result<VARIANT> {
+        unsafe { self.inner.accFocus() }
+    }
+    fn accSelection(&self) -> windows::core::Result<VARIANT> {
+        unsafe { self.inner.accSelection() }
+    }
+    fn get_accDefaultAction(&self, varchild: &VARIANT) -> windows::core::Result<BSTR> {
+        if is_self(varchild) {
+            return Ok(BSTR::from(PRESS));
+        }
+        unsafe { self.inner.get_accDefaultAction(varchild) }
+    }
+    fn accSelect(&self, flagsselect: i32, varchild: &VARIANT) -> windows::core::Result<()> {
+        unsafe { self.inner.accSelect(flagsselect, varchild) }
+    }
+    fn accLocation(
+        &self,
+        pxleft: *mut i32,
+        pytop: *mut i32,
+        pcxwidth: *mut i32,
+        pcyheight: *mut i32,
+        varchild: &VARIANT,
+    ) -> windows::core::Result<()> {
+        unsafe {
+            self.inner
+                .accLocation(pxleft, pytop, pcxwidth, pcyheight, varchild)
+        }
+    }
+    fn accNavigate(&self, navdir: i32, varstart: &VARIANT) -> windows::core::Result<VARIANT> {
+        unsafe { self.inner.accNavigate(navdir, varstart) }
+    }
+    fn accHitTest(&self, xleft: i32, ytop: i32) -> windows::core::Result<VARIANT> {
+        unsafe { self.inner.accHitTest(xleft, ytop) }
+    }
+    fn accDoDefaultAction(&self, varchild: &VARIANT) -> windows::core::Result<()> {
+        if !is_self(varchild) {
+            // SAFETY: as above.
+            return unsafe { self.inner.accDoDefaultAction(varchild) };
+        }
+        // SAFETY: posting to the surface's window (a stale handle fails).
+        unsafe {
+            PostMessageW(
+                Some(HWND(self.hwnd as *mut _)),
+                invoke_message(),
+                WPARAM(0),
+                LPARAM(0),
+            )
+        }
+    }
+    fn put_accName(&self, varchild: &VARIANT, szname: &BSTR) -> windows::core::Result<()> {
+        unsafe { self.inner.put_accName(varchild, szname) }
+    }
+    fn put_accValue(&self, varchild: &VARIANT, szvalue: &BSTR) -> windows::core::Result<()> {
+        unsafe { self.inner.put_accValue(varchild, szvalue) }
+    }
+}
