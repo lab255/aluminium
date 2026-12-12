@@ -11,19 +11,20 @@
 //! requires identical trees after every step, so the mirror cannot drift
 //! from the reference.
 
-use crate::headless::{field_of, tab_direction, FieldValues};
+use crate::headless::{alert_button, field_of, tab_direction, Armed, FieldValues};
 use crate::scenario::{refuse_if_disabled, Field, Input, ScenarioTarget, WindowAction};
 use crate::tree::{document_positions, state_snapshot, NodeInfo, Tree, WindowInfo};
 use aluminium_core::headless::headless_capabilities;
 use aluminium_core::inspect::{NativeAction, WidgetSnapshot};
 use aluminium_core::{
-    App, Appearance, ButtonRole, Event, HeuristicMeasurer, Key, Modifiers, Mutation, NativeParent,
-    Prop, Rect, Shortcut, TextEdit, UiCore, WidgetId, WidgetKind, WindowAppearance, WindowId,
+    App, Appearance, ButtonRole, Environment, Event, FileDialogResult, HeuristicMeasurer, Key,
+    MenuItemId, MenuRole, Modifiers, Mutation, NativeMenu, NativeMenuEntry, NativeMenuItem,
+    NativeParent, PointerButton, PointerEvent, PointerMask, PointerPhase, Prop, Rect, Shortcut,
+    TextEdit, UiCore, WidgetId, WidgetKind, WindowAppearance, WindowId,
 };
 use aluminium_core::{ButtonStyle, ControlSize, Truncation};
-use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::fmt::Write as _;
-use std::path::PathBuf;
 
 /// The fields of a native widget that scenarios observe.
 #[derive(Clone, Debug)]
@@ -64,6 +65,10 @@ pub struct MirrorWidget {
     pub control_size: ControlSize,
     pub button_style: ButtonStyle,
     pub indeterminate: bool,
+    /// `Prop::ContextMenu`.
+    pub context_menu: bool,
+    /// `Prop::PointerEvents`.
+    pub pointer_events: PointerMask,
 }
 
 impl MirrorWidget {
@@ -112,10 +117,47 @@ pub struct Mirror {
     /// `Focus` requests from the last batch, applied after it by
     /// [`RecordingTarget`].
     focus_requests: Vec<WidgetId>,
-    /// File panels shown and not completed yet.
-    pub file_dialogs: BTreeSet<u64>,
+    /// File panels shown and not completed yet, with their window and
+    /// whether they allow several paths.
+    pub file_dialogs: BTreeMap<u64, (WindowId, bool)>,
     /// The system appearance windows following `System` resolve to.
     pub system_appearance: Appearance,
+    /// The menu bar the core installed (`None`: the platform's standard).
+    pub menu_bar: Option<Vec<NativeMenu>>,
+    /// The context menu on screen.
+    pub context_menu: Option<MirrorContextMenu>,
+    /// Context menus that closed after the last batch (their widget was
+    /// hidden), to report with `ContextMenuClosed`.
+    closed_menus: Vec<(WidgetId, u64)>,
+    /// Alerts on screen or queued: id → (window, number of buttons).
+    pub alerts: BTreeMap<u64, (WindowId, usize)>,
+    /// The widget holding the pointer capture.
+    pub capture: Option<PointerCapture>,
+    /// The widget a primary press started on, for a clickable surface's
+    /// `Clicked` on release.
+    pub press_target: Option<WidgetId>,
+    /// The pointer buttons held down.
+    pub buttons_down: Vec<PointerButton>,
+    /// The platform settings last reported.
+    pub environment: Environment,
+}
+
+/// A context menu on screen, as the headless reference keeps it.
+#[derive(Clone, Debug)]
+pub struct MirrorContextMenu {
+    pub widget: WidgetId,
+    pub menu: NativeMenu,
+    pub opening: u64,
+}
+
+/// A pointer capture, as the headless reference keeps it.
+#[derive(Clone, Copy, Debug)]
+pub struct PointerCapture {
+    pub widget: WidgetId,
+    pub button: PointerButton,
+    pub click_count: u32,
+    /// The last position reported, relative to the widget.
+    pub last: (f32, f32),
 }
 
 impl Mirror {
@@ -124,6 +166,8 @@ impl Mirror {
     pub fn apply(&mut self, batch: &[Mutation]) -> Vec<(WindowId, Appearance)> {
         let mut created = Vec::new();
         let mut reports = Vec::new();
+        // Context menus shown by this batch, in order: they appear after it.
+        let mut context_requests: Vec<MirrorContextMenu> = Vec::new();
         for (index, m) in batch.iter().enumerate() {
             match m {
                 Mutation::CreateWindow {
@@ -198,6 +242,8 @@ impl Mirror {
                         control_size: ControlSize::default(),
                         button_style: ButtonStyle::default(),
                         indeterminate: false,
+                        context_menu: false,
+                        pointer_events: PointerMask::NONE,
                     };
                     for prop in props {
                         apply_prop(&mut w, prop);
@@ -250,8 +296,24 @@ impl Mirror {
                         // no widget left to report it for.
                         self.focused = None;
                     }
+                    // Its context menu closes and its pointer capture ends,
+                    // silently: no widget is left to tell.
+                    if self.context_menu.as_ref().is_some_and(|c| c.widget == *id) {
+                        self.context_menu = None;
+                    }
+                    if self.capture.is_some_and(|c| c.widget == *id) {
+                        self.capture = None;
+                    }
+                    if self.press_target == Some(*id) {
+                        self.press_target = None;
+                    }
                 }
-                Mutation::CloseWindow { window } => self.window_mut(*window).open = false,
+                Mutation::CloseWindow { window } => {
+                    self.window_mut(*window).open = false;
+                    // Its dialogs go with it, and report nothing.
+                    self.alerts.retain(|_, (w, _)| w != window);
+                    self.file_dialogs.retain(|_, (w, _)| w != window);
+                }
                 Mutation::Quit => {
                     assert_eq!(
                         index,
@@ -275,14 +337,108 @@ impl Mirror {
                 Mutation::StopTimer { id } => {
                     self.timers.remove(id);
                 }
-                Mutation::ShowFileDialog { id, window, .. } => {
+                Mutation::ShowFileDialog {
+                    id,
+                    window,
+                    kind,
+                    options,
+                } => {
                     assert!(
                         self.windows.contains_key(window),
                         "contract: ShowFileDialog for unknown window {window:?}"
                     );
-                    self.file_dialogs.insert(*id);
+                    let multiple =
+                        *kind == aluminium_core::FileDialogKind::Open && options.multiple;
+                    self.file_dialogs.insert(*id, (*window, multiple));
+                }
+                // Animation is a native concern; the changes it covers are
+                // applied as they come.
+                Mutation::Transaction { .. } => {}
+                Mutation::SetMenuBar { menus } => self.menu_bar = menus.clone(),
+                Mutation::SetMenuItemState {
+                    item,
+                    enabled,
+                    checked,
+                } => {
+                    // Batch order: a menu shown earlier in this batch is
+                    // the one on screen when this applies. An id in neither
+                    // menu is ignored, as the contract says.
+                    let shown = match context_requests.last_mut() {
+                        Some(pending) => Some(&mut pending.menu),
+                        None => self.context_menu.as_mut().map(|c| &mut c.menu),
+                    };
+                    for menu in self.menu_bar.iter_mut().flatten().chain(shown) {
+                        if let Some(found) = find_item_mut(menu, *item) {
+                            found.enabled = *enabled;
+                            found.checked = *checked;
+                        }
+                    }
+                }
+                Mutation::ShowContextMenu {
+                    id, menu, opening, ..
+                } => {
+                    self.widget_mut(*id, "ShowContextMenu");
+                    context_requests.push(MirrorContextMenu {
+                        widget: *id,
+                        menu: menu.clone(),
+                        opening: *opening,
+                    });
+                }
+                Mutation::CloseContextMenu { id, opening } => {
+                    self.widget_mut(*id, "CloseContextMenu");
+                    context_requests.retain(|r| r.opening != *opening);
+                    if self
+                        .context_menu
+                        .as_ref()
+                        .is_some_and(|c| c.opening == *opening)
+                    {
+                        self.context_menu = None;
+                    }
+                }
+                Mutation::ShowAlert {
+                    id,
+                    window,
+                    buttons,
+                    ..
+                } => {
+                    assert!(
+                        self.windows.get(window).is_some_and(|w| w.open),
+                        "contract: ShowAlert {id} for a window that is not open: {window:?}"
+                    );
+                    assert!(
+                        !buttons.is_empty(),
+                        "contract: ShowAlert {id} without buttons"
+                    );
+                    assert!(
+                        self.alerts.insert(*id, (*window, buttons.len())).is_none(),
+                        "contract: ShowAlert {id} while alert {id} is still shown"
+                    );
                 }
                 other => panic!("mirror: no model for {other:?}; add it to recorder.rs"),
+            }
+        }
+        // A context menu appears after the batch, if its widget is still
+        // there and visible; a newer one replaces the one on screen. One for
+        // a widget hidden by now is not shown and is reported closed; one on
+        // screen whose widget became hidden closes and says so; one whose
+        // widget was destroyed closes silently. (The headless reference's
+        // rules.)
+        for request in context_requests {
+            if !self.widgets.contains_key(&request.widget) {
+                continue;
+            }
+            if self.is_hidden(request.widget) {
+                self.closed_menus.push((request.widget, request.opening));
+            } else {
+                self.context_menu = Some(request);
+            }
+        }
+        if let Some(shown) = &self.context_menu {
+            if !self.widgets.contains_key(&shown.widget) {
+                self.context_menu = None;
+            } else if self.is_hidden(shown.widget) {
+                self.closed_menus.push((shown.widget, shown.opening));
+                self.context_menu = None;
             }
         }
         for id in created {
@@ -299,6 +455,76 @@ impl Mirror {
     /// The `Focus` requests of the batch just applied, in order.
     pub fn take_focus_requests(&mut self) -> Vec<WidgetId> {
         std::mem::take(&mut self.focus_requests)
+    }
+
+    /// The context menus the batch just applied closed, to report.
+    pub fn take_closed_menus(&mut self) -> Vec<(WidgetId, u64)> {
+        std::mem::take(&mut self.closed_menus)
+    }
+
+    /// A widget's frame in its window's content coordinates (scroll views
+    /// taken as scrolled to the top), as the headless reference computes it.
+    pub fn absolute_frame(&self, id: WidgetId) -> Rect {
+        let w = &self.widgets[&id];
+        let mut frame = w.frame.unwrap_or_default();
+        let mut parent = w.parent;
+        while let NativeParent::ScrollContent(p) | NativeParent::SurfaceContent(p) = parent {
+            let pw = &self.widgets[&p];
+            let f = pw.frame.unwrap_or_default();
+            frame.x += f.x;
+            frame.y += f.y;
+            parent = pw.parent;
+        }
+        frame
+    }
+
+    /// The widget that takes a pointer press at `(x, y)` in `window`, by
+    /// `HeadlessUi::hit_test`'s rules.
+    pub fn hit_test(&self, window: WindowId, x: f32, y: f32) -> Option<WidgetId> {
+        self.hit_in(NativeParent::Window(window), x, y)
+    }
+
+    fn hit_in(&self, parent: NativeParent, x: f32, y: f32) -> Option<WidgetId> {
+        let children = self.children.get(&parent).map(Vec::as_slice).unwrap_or(&[]);
+        for &id in children.iter().rev() {
+            let w = &self.widgets[&id];
+            if w.hidden {
+                continue;
+            }
+            let f = self.absolute_frame(id);
+            if !contains(f, x, y) {
+                continue;
+            }
+            let content = match w.kind {
+                WidgetKind::Surface => Some(NativeParent::SurfaceContent(id)),
+                WidgetKind::Scroll => Some(NativeParent::ScrollContent(id)),
+                _ => None,
+            };
+            if let Some(hit) = content.and_then(|c| self.hit_in(c, x, y)) {
+                return Some(hit);
+            }
+            let takes_pointer = match w.kind {
+                WidgetKind::Surface | WidgetKind::Shape => {
+                    !w.pointer_events.is_empty() || w.clickable
+                }
+                WidgetKind::Label
+                | WidgetKind::Image
+                | WidgetKind::Divider
+                | WidgetKind::ProgressBar
+                | WidgetKind::Scroll => false,
+                _ => true,
+            };
+            if takes_pointer {
+                return Some(id);
+            }
+        }
+        None
+    }
+
+    /// `(x, y)` in window coordinates, relative to `id`'s frame.
+    fn local(&self, id: WidgetId, x: f32, y: f32) -> (f32, f32) {
+        let f = self.absolute_frame(id);
+        (x - f.x, y - f.y)
     }
 
     /// Whether `id` or a native ancestor (scroll or surface) is hidden.
@@ -461,6 +687,36 @@ fn effective(appearance: WindowAppearance, system: Appearance) -> Appearance {
     }
 }
 
+fn contains(f: Rect, x: f32, y: f32) -> bool {
+    x >= f.x && x < f.x + f.width && y >= f.y && y < f.y + f.height
+}
+
+fn find_item_mut(menu: &mut NativeMenu, id: MenuItemId) -> Option<&mut NativeMenuItem> {
+    for entry in &mut menu.entries {
+        let found = match entry {
+            NativeMenuEntry::Item(item) if item.id == id => Some(item),
+            NativeMenuEntry::Submenu(sub) => find_item_mut(sub, id),
+            _ => None,
+        };
+        if found.is_some() {
+            return found;
+        }
+    }
+    None
+}
+
+/// The item reached by `path` in a menu: submenu titles, then the item's.
+fn find_in_menu<'a>(menu: &'a NativeMenu, path: &[String]) -> Option<&'a NativeMenuItem> {
+    let (first, rest) = path.split_first()?;
+    menu.entries.iter().find_map(|entry| match entry {
+        NativeMenuEntry::Item(item) if rest.is_empty() && item.title == *first => Some(item),
+        NativeMenuEntry::Submenu(sub) if !rest.is_empty() && sub.title == *first => {
+            find_in_menu(sub, rest)
+        }
+        _ => None,
+    })
+}
+
 /// Same semantics as the headless reference for the observed fields.
 fn apply_prop(w: &mut MirrorWidget, prop: &Prop) {
     match prop {
@@ -501,6 +757,8 @@ fn apply_prop(w: &mut MirrorWidget, prop: &Prop) {
         Prop::ControlSize(size) => w.control_size = *size,
         Prop::ButtonStyle(style) => w.button_style = *style,
         Prop::Indeterminate(on) => w.indeterminate = *on,
+        Prop::ContextMenu(on) => w.context_menu = *on,
+        Prop::PointerEvents(mask) => w.pointer_events = *mask,
         // Recorded in the mutation log; not observed by scenarios.
         _ => {}
     }
@@ -538,8 +796,8 @@ pub struct RecordingTarget {
     coverage: Coverage,
     /// Each window's backing scale, once a step changed it.
     scales: HashMap<WindowId, f32>,
-    /// File panel responses armed and not used yet.
-    armed: VecDeque<Option<Vec<PathBuf>>>,
+    /// Answers armed for file panels, context menus and alerts.
+    armed: Armed,
 }
 
 impl RecordingTarget {
@@ -553,25 +811,294 @@ impl RecordingTarget {
             log: String::new(),
             coverage: Coverage::default(),
             scales: HashMap::new(),
-            armed: VecDeque::new(),
+            armed: Armed::default(),
         };
         let batch = target.core.init();
         target.log.push_str("> init\n");
         target.apply(batch);
-        target.answer_file_dialogs();
+        target
+            .answer_pending()
+            .expect("nothing is armed before the first step");
         target
     }
 
-    /// Answer every open file panel, oldest first, with the next armed
-    /// response, or cancel it: the headless reference's rule.
-    fn answer_file_dialogs(&mut self) {
-        while let Some(id) = self.mirror.file_dialogs.pop_first() {
-            let path = self
-                .armed
-                .pop_front()
-                .flatten()
-                .and_then(|paths| paths.into_iter().next());
-            self.event(Event::FileDialogCompleted { id, path });
+    /// Answer everything on screen that waits for the user, with the
+    /// headless reference's rules and order (see
+    /// [`HeadlessTarget`](crate::HeadlessTarget)): file panels, then the
+    /// context menu, then alerts, repeating while an answer opens another.
+    fn answer_pending(&mut self) -> Result<(), String> {
+        loop {
+            if let Some((id, (_, multiple))) = self.mirror.file_dialogs.pop_first() {
+                let answer = self.armed.file();
+                if answer.every {
+                    let paths = answer.paths.unwrap_or_default();
+                    assert!(
+                        multiple || paths.len() <= 1,
+                        "file dialog {id} allows one path, got {}",
+                        paths.len()
+                    );
+                    self.event(Event::FileDialogFinished(FileDialogResult::new(id, paths)));
+                } else {
+                    let path = answer.paths.and_then(|paths| paths.into_iter().next());
+                    self.event(Event::FileDialogCompleted { id, path });
+                }
+            } else if self.mirror.context_menu.is_some() {
+                match self.armed.context_menus.pop_front().flatten() {
+                    Some(path) => self.choose_context_menu_item(&path)?,
+                    None => self.dismiss_context_menu(),
+                }
+            } else if let Some((&id, &(_, buttons))) = self.mirror.alerts.iter().next() {
+                // The lowest id is the front alert of its window.
+                let button = alert_button(id, self.armed.alerts.pop_front(), buttons)?;
+                self.mirror.alerts.remove(&id);
+                self.event(Event::AlertCompleted { id, button });
+            } else {
+                return Ok(());
+            }
+        }
+    }
+
+    /// The window a menu bar action targets: the focused widget's window,
+    /// else the first open window (`HeadlessUi::key_window`).
+    fn key_window(&self) -> Option<WindowId> {
+        if let Some(id) = self.mirror.focused {
+            if let Some(window) = self.window_of(id) {
+                return Some(window);
+            }
+        }
+        self.mirror
+            .windows
+            .iter()
+            .find(|(_, w)| w.open)
+            .map(|(id, _)| *id)
+    }
+
+    /// Activate an enabled menu item, as `HeadlessUi` does: report
+    /// `MenuAction` when the app handles it, otherwise perform the role's
+    /// standard behaviour where it reaches the core (Quit and Close Window
+    /// ask to close windows).
+    fn activate_menu_item(&mut self, item: &NativeMenuItem, window: Option<WindowId>) {
+        if item.action {
+            self.event(Event::MenuAction {
+                item: item.id,
+                window,
+            });
+            return;
+        }
+        match item.role {
+            Some(MenuRole::Quit) => {
+                let open: Vec<WindowId> = self
+                    .mirror
+                    .windows
+                    .iter()
+                    .filter(|(_, w)| w.open)
+                    .map(|(id, _)| *id)
+                    .collect();
+                for window in open {
+                    if self.mirror.windows[&window].open && !self.mirror.quit {
+                        self.event(Event::WindowCloseRequested { window });
+                    }
+                }
+            }
+            Some(MenuRole::CloseWindow) => {
+                if let Some(window) = window.filter(|w| self.mirror.windows[w].open) {
+                    self.event(Event::WindowCloseRequested { window });
+                }
+            }
+            _ => {}
+        }
+    }
+
+    fn choose_menu_item(&mut self, path: &[String]) -> Result<(), String> {
+        let (first, rest) = path
+            .split_first()
+            .ok_or_else(|| "an empty menu path".to_string())?;
+        let item = self
+            .mirror
+            .menu_bar
+            .iter()
+            .flatten()
+            .find(|m| m.title == *first)
+            .and_then(|menu| find_in_menu(menu, rest))
+            .cloned()
+            .ok_or_else(|| format!("no menu bar item {path:?}"))?;
+        if !item.enabled {
+            return Err(format!("menu item {path:?} is disabled"));
+        }
+        let window = self.key_window();
+        self.activate_menu_item(&item, window);
+        Ok(())
+    }
+
+    fn request_context_menu(&mut self, id: WidgetId, x: f32, y: f32) {
+        if !self.mirror.widgets[&id].context_menu || self.mirror.is_hidden(id) {
+            return;
+        }
+        self.mirror.context_menu = None;
+        self.event(Event::ContextMenuRequested { id, x, y });
+    }
+
+    fn choose_context_menu_item(&mut self, path: &[String]) -> Result<(), String> {
+        let item = self
+            .mirror
+            .context_menu
+            .as_ref()
+            .and_then(|shown| find_in_menu(&shown.menu, path))
+            .cloned()
+            .ok_or_else(|| format!("no context menu item {path:?}"))?;
+        if !item.enabled {
+            return Err(format!("context menu item {path:?} is disabled"));
+        }
+        let shown = self.mirror.context_menu.take().expect("menu on screen");
+        let window = self.window_of(shown.widget);
+        self.activate_menu_item(&item, window);
+        // An item the platform performs itself reports no action, so the
+        // menu's end is reported instead.
+        if !item.action && self.mirror.widgets.contains_key(&shown.widget) {
+            self.event(Event::ContextMenuClosed {
+                id: shown.widget,
+                opening: shown.opening,
+            });
+        }
+        Ok(())
+    }
+
+    fn dismiss_context_menu(&mut self) {
+        if let Some(shown) = self.mirror.context_menu.take() {
+            self.event(Event::ContextMenuClosed {
+                id: shown.widget,
+                opening: shown.opening,
+            });
+        }
+    }
+
+    /// `HeadlessUi::pointer_down_with`.
+    fn pointer_down(
+        &mut self,
+        window: WindowId,
+        (x, y): (f32, f32),
+        button: PointerButton,
+        modifiers: Modifiers,
+        click_count: u32,
+    ) {
+        if !self.mirror.buttons_down.contains(&button) {
+            self.mirror.buttons_down.push(button);
+        }
+        if self.mirror.capture.is_some() {
+            return;
+        }
+        let Some(target) = self.mirror.hit_test(window, x, y) else {
+            return;
+        };
+        if button == PointerButton::Primary {
+            self.mirror.press_target = Some(target);
+        }
+        if !self.mirror.widgets[&target]
+            .pointer_events
+            .contains(PointerMask::PRESS)
+        {
+            return;
+        }
+        let (lx, ly) = self.mirror.local(target, x, y);
+        self.mirror.capture = Some(PointerCapture {
+            widget: target,
+            button,
+            click_count,
+            last: (lx, ly),
+        });
+        self.event(Event::Pointer(
+            PointerEvent::new(target, PointerPhase::Down, lx, ly)
+                .button(Some(button))
+                .modifiers(modifiers)
+                .click_count(click_count),
+        ));
+    }
+
+    /// `HeadlessUi::pointer_move`.
+    fn pointer_move(&mut self, window: WindowId, x: f32, y: f32) {
+        if let Some(mut capture) = self.mirror.capture {
+            let (lx, ly) = self.mirror.local(capture.widget, x, y);
+            capture.last = (lx, ly);
+            self.mirror.capture = Some(capture);
+            if self.mirror.widgets[&capture.widget]
+                .pointer_events
+                .contains(PointerMask::DRAG)
+            {
+                self.event(Event::Pointer(
+                    PointerEvent::new(capture.widget, PointerPhase::Move, lx, ly)
+                        .button(Some(capture.button)),
+                ));
+            }
+            return;
+        }
+        if !self.mirror.buttons_down.is_empty() {
+            return;
+        }
+        let Some(target) = self.mirror.hit_test(window, x, y) else {
+            return;
+        };
+        if self.mirror.widgets[&target]
+            .pointer_events
+            .contains(PointerMask::HOVER)
+        {
+            let (lx, ly) = self.mirror.local(target, x, y);
+            self.event(Event::Pointer(PointerEvent::new(
+                target,
+                PointerPhase::Move,
+                lx,
+                ly,
+            )));
+        }
+    }
+
+    /// `HeadlessUi::pointer_up`.
+    fn pointer_up(&mut self, window: WindowId, x: f32, y: f32, button: PointerButton) {
+        self.mirror.buttons_down.retain(|b| *b != button);
+        if let Some(capture) = self.mirror.capture.filter(|c| c.button == button) {
+            self.mirror.capture = None;
+            let (lx, ly) = self.mirror.local(capture.widget, x, y);
+            self.event(Event::Pointer(
+                PointerEvent::new(capture.widget, PointerPhase::Up, lx, ly)
+                    .button(Some(button))
+                    .click_count(capture.click_count),
+            ));
+        }
+        if button != PointerButton::Primary {
+            return;
+        }
+        if let Some(pressed) = self.mirror.press_target.take() {
+            let clickable = self
+                .mirror
+                .widgets
+                .get(&pressed)
+                .is_some_and(|w| w.kind == WidgetKind::Surface && w.clickable)
+                && contains(self.mirror.absolute_frame(pressed), x, y)
+                && self.window_of(pressed) == Some(window)
+                && !self.mirror.is_hidden(pressed);
+            if clickable {
+                self.event(Event::Clicked { id: pressed });
+            }
+        }
+    }
+
+    /// `HeadlessUi::pointer_cancel`.
+    fn pointer_cancel(&mut self) {
+        self.mirror.press_target = None;
+        self.mirror.buttons_down.clear();
+        if let Some(capture) = self.mirror.capture.take() {
+            let (x, y) = capture.last;
+            self.event(Event::Pointer(
+                PointerEvent::new(capture.widget, PointerPhase::Cancel, x, y)
+                    .button(Some(capture.button)),
+            ));
+        }
+    }
+
+    fn open_window(&self, window: WindowId) -> Result<(), String> {
+        match self.mirror.windows.get(&window) {
+            Some(w) if w.open => Ok(()),
+            Some(_) => Err(format!("window {} is closed", window.0)),
+            None => Err(format!("no window {}", window.0)),
         }
     }
 
@@ -614,6 +1141,28 @@ impl RecordingTarget {
         let focus_requests = self.mirror.take_focus_requests();
         self.mirror
             .assert_document_order(self.core.document_order());
+        // The headless reference's order after a batch: closed context
+        // menus, the press and the capture of a hidden widget, then focus.
+        for (id, opening) in self.mirror.take_closed_menus() {
+            self.event(Event::ContextMenuClosed { id, opening });
+        }
+        if self
+            .mirror
+            .press_target
+            .is_some_and(|id| !self.mirror.widgets.contains_key(&id) || self.mirror.is_hidden(id))
+        {
+            self.mirror.press_target = None;
+        }
+        if let Some(capture) = self.mirror.capture {
+            if self.mirror.is_hidden(capture.widget) {
+                self.mirror.capture = None;
+                let (x, y) = capture.last;
+                self.event(Event::Pointer(
+                    PointerEvent::new(capture.widget, PointerPhase::Cancel, x, y)
+                        .button(Some(capture.button)),
+                ));
+            }
+        }
         // Focus, with the headless reference's semantics. A focused widget
         // that became hidden or disabled loses focus.
         if let Some(id) = self.mirror.focused {
@@ -953,8 +1502,7 @@ impl ScenarioTarget for RecordingTarget {
         if let Some(event) = event {
             self.event(event);
         }
-        self.answer_file_dialogs();
-        Ok(())
+        self.answer_pending()
     }
 
     fn input(&mut self, input: &Input) -> Result<(), String> {
@@ -1013,10 +1561,61 @@ impl ScenarioTarget for RecordingTarget {
                     }
                 }
             }
-            Input::RespondToNextFileDialog(response) => self.armed.push_back(response.clone()),
+            Input::RespondToNextFileDialog(_)
+            | Input::RespondToNextFilePanel(_)
+            | Input::RespondToNextContextMenu(_)
+            | Input::RespondToNextAlert(_) => {
+                self.armed.arm(input);
+            }
+            Input::ChooseMenuItem { window, path } => {
+                self.open_window(*window)?;
+                self.choose_menu_item(path)?;
+            }
+            Input::SecondaryClick { id, x, y } => {
+                self.widget(*id)?;
+                self.request_context_menu(*id, *x, *y);
+            }
+            Input::PointerDown {
+                window,
+                x,
+                y,
+                press,
+            } => {
+                self.open_window(*window)?;
+                self.pointer_down(
+                    *window,
+                    (*x, *y),
+                    press.button,
+                    press.modifiers,
+                    press.click_count,
+                );
+            }
+            Input::PointerMove { window, x, y, .. } => {
+                self.open_window(*window)?;
+                self.pointer_move(*window, *x, *y);
+            }
+            Input::PointerUp {
+                window,
+                x,
+                y,
+                press,
+            } => {
+                self.open_window(*window)?;
+                self.pointer_up(*window, *x, *y, press.button);
+            }
+            Input::PointerCancel { window } => {
+                self.open_window(*window)?;
+                self.pointer_cancel();
+            }
+            Input::SimulateEnvironment(environment) => {
+                if self.mirror.environment != *environment {
+                    self.mirror.environment = *environment;
+                    self.event(Event::EnvironmentChanged(*environment));
+                }
+            }
+            Input::Wake => self.event(Event::Wake),
         }
-        self.answer_file_dialogs();
-        Ok(())
+        self.answer_pending()
     }
 
     fn read_field(&self, id: WidgetId, field: Field) -> Result<Option<String>, String> {
@@ -1059,8 +1658,7 @@ impl ScenarioTarget for RecordingTarget {
             WindowAction::RequestClose => Event::WindowCloseRequested { window },
         };
         self.event(event);
-        self.answer_file_dialogs();
-        Ok(())
+        self.answer_pending()
     }
 
     /// Same deterministic clock as `HeadlessUi::advance_timers`: due ticks
@@ -1078,7 +1676,9 @@ impl ScenarioTarget for RecordingTarget {
                 self.event(Event::Tick { id });
             }
         }
-        self.answer_file_dialogs();
+        if let Err(message) = self.answer_pending() {
+            panic!("answering after a wait: {message}");
+        }
     }
 
     fn begin_step(&mut self, index: usize, description: &str) {

@@ -21,7 +21,9 @@
 //! in `tests/conformance/uncovered.txt`.
 
 use crate::examples::Example;
-use crate::scenario::{Expect, FailureKind, Field, Locator, Scenario, ScenarioError};
+use crate::scenario::{
+    AlertResponse, Expect, FailureKind, Field, Locator, PointerPress, Scenario, ScenarioError,
+};
 use aluminium_core::prelude::*;
 use aluminium_core::{
     interval, open_file_dialog, set_window_appearance, use_appearance, Appearance,
@@ -33,6 +35,7 @@ use aluminium_core::{Image, NumberInput, ProgressBar, RadioGroup, SecureInput, S
 use std::cell::RefCell;
 use std::collections::BTreeMap;
 use std::fmt;
+use std::path::PathBuf;
 use std::rc::Rc;
 
 /// The platforms with a native conformance run, as named in the
@@ -433,6 +436,15 @@ pub fn scenarios() -> Vec<Scenario> {
         file_dialog_cancel(),
         file_dialog_choose(),
         gallery_accessibility(),
+        menu_bar(),
+        context_menu(),
+        alert(),
+        pointer(),
+        shapes(),
+        visual_props(),
+        environment(),
+        wake(),
+        file_panel_multiple(),
     ]
     .into_iter()
     .chain(
@@ -1321,6 +1333,309 @@ fn file_dialog_choose() -> Scenario {
         .choose_in_next_file_dialog(vec![path])
         .click("Open")
         .expect_shown(&shown)
+}
+
+// ---- #12: menus, context menus, alerts, pointer, presentation, ... -------
+//
+// Each drives its feature through WS-1D's unified driver methods (see
+// `aluminium_testkit::native::hooks::missing_unified`), so a native run
+// fails at the first step needing one until the backends adopt the names
+// in wave 4. Each scenario arms or performs its first input at step 0, so
+// that is where a backend without the method stops.
+
+/// `SetMenuBar` and `MenuAction`: menu bar items, including one in a
+/// submenu, run their handlers.
+fn menu_bar() -> Scenario {
+    Scenario::new("menu-bar", || {
+        let saved = signal(0);
+        let exported = signal(String::from("nothing"));
+        App::new()
+            .window(
+                Window::new("Menus", move || {
+                    Column::new()
+                        .padding(16.0)
+                        .child(Text::dynamic(move || {
+                            format!("saved {} exported {}", saved.get(), exported.get())
+                        }))
+                        .into()
+                })
+                .size(420.0, 640.0),
+            )
+            .menu_bar(move || {
+                MenuBar::new().menu(
+                    Menu::new("File")
+                        .item(MenuItem::new("Save", move || saved.update(|n| *n += 1)))
+                        .item(MenuItem::new("Revert", || {}).enabled(false))
+                        .separator()
+                        .submenu(
+                            Menu::new("Export")
+                                .item(MenuItem::new("PDF", move || exported.set("pdf".into()))),
+                        ),
+                )
+            })
+    })
+    .choose_menu_item(&["File", "Save"])
+    .expect_shown("saved 1 exported nothing")
+    .choose_menu_item(&["File", "Export", "PDF"])
+    .expect_shown("saved 1 exported pdf")
+}
+
+/// `ContextMenu`, `ContextMenuRequested`, `ShowContextMenu`, a chosen
+/// item's `MenuAction`, and `ContextMenuClosed` for a dismissed menu.
+fn context_menu() -> Scenario {
+    Scenario::new("context-menu", || {
+        window("Context", || {
+            let renamed = signal(0);
+            Column::new()
+                .padding(16.0)
+                .gap(8.0)
+                .child(
+                    Surface::new()
+                        .height(40.0)
+                        .test_id("card")
+                        .a11y_label("Card")
+                        .context_menu(move || {
+                            Menu::new("")
+                                .item(MenuItem::new("Rename", move || renamed.update(|n| *n += 1)))
+                                .item(MenuItem::new("Delete", || {}).enabled(false))
+                                .separator()
+                                .item(MenuItem::role(MenuRole::Copy))
+                        }),
+                )
+                .child(Text::dynamic(move || format!("renamed {}", renamed.get())))
+                .into()
+        })
+    })
+    .respond_to_next_context_menu(Some(&["Rename"]))
+    .secondary_click(Locator::test_id("card"), 10.0, 12.0)
+    .expect_shown("renamed 1")
+    // Dismissed: the menu's end is reported, and nothing runs.
+    .respond_to_next_context_menu(None)
+    .secondary_click(Locator::test_id("card"), 10.0, 12.0)
+    .expect_shown("renamed 1")
+}
+
+/// `ShowAlert` and `AlertCompleted`: a chosen button, and an alert closed
+/// without one.
+fn alert() -> Scenario {
+    Scenario::new("alert", || {
+        window("Alerts", || {
+            let answer = signal(String::from("none yet"));
+            Column::new()
+                .padding(16.0)
+                .gap(8.0)
+                .child(Button::new("Ask").on_click(move || {
+                    show_alert(
+                        AlertOptions::new("Delete the file?")
+                            .message("This cannot be undone.")
+                            .style(AlertStyle::Warning)
+                            .button(AlertButton::new("Delete").role(ButtonRole::Destructive))
+                            .button(AlertButton::new("Cancel").role(ButtonRole::Cancel)),
+                        move |button| answer.set(format!("{button:?}")),
+                    );
+                }))
+                .child(Text::dynamic(move || format!("answer {}", answer.get())))
+                .into()
+        })
+    })
+    .respond_to_next_alert(AlertResponse::Button(0))
+    .click("Ask")
+    .expect_shown("answer Some(0)")
+    .respond_to_next_alert(AlertResponse::Dismiss)
+    .click("Ask")
+    .expect_shown("answer None")
+}
+
+/// `PointerEvents`, `Cursor` and `Pointer`: a hover move, a press that
+/// captures the pointer, a drag outside the widget, the release there, and
+/// a capture the system cancels.
+fn pointer() -> Scenario {
+    let primary = PointerPress::new(PointerButton::Primary);
+    Scenario::new("pointer", || {
+        window("Pointer", || {
+            let last = signal(String::from("none"));
+            Column::new()
+                .padding(16.0)
+                .gap(8.0)
+                .child(
+                    Surface::new()
+                        .width(100.0)
+                        .height(100.0)
+                        .test_id("pad")
+                        .a11y_label("Pad")
+                        .cursor(CursorKind::Crosshair)
+                        .on_pointer_events(PointerMask::ALL, move |e| {
+                            last.set(format!(
+                                "{:?} {},{} {:?} x{}",
+                                e.phase, e.x, e.y, e.button, e.click_count
+                            ))
+                        }),
+                )
+                .child(Text::dynamic(move || format!("pointer {}", last.get())))
+                .into()
+        })
+    })
+    // The pad is at (16, 16) in the window, 100 pt square.
+    .pointer_move(66.0, 66.0)
+    .expect_shown("pointer Move 50,50 None x0")
+    .pointer_down(26.0, 36.0, primary)
+    .expect_shown("pointer Down 10,20 Some(Primary) x1")
+    // Captured: the drag is delivered outside the pad too.
+    .pointer_move(216.0, 316.0)
+    .expect_shown("pointer Move 200,300 Some(Primary) x0")
+    .pointer_up(216.0, 316.0, primary)
+    .expect_shown("pointer Up 200,300 Some(Primary) x1")
+    .pointer_down(26.0, 36.0, primary)
+    .pointer_cancel()
+    .expect_shown("pointer Cancel 10,20 Some(Primary) x0")
+}
+
+/// `Shape` with `Path`, `Fill` and `Stroke`, and a labelled shape.
+fn shapes() -> Scenario {
+    Scenario::new("shapes", || {
+        window("Shapes", || {
+            let triangle = PathBuilder::new(20.0, 10.0)
+                .move_to(0.0, 10.0)
+                .line_to(10.0, 0.0)
+                .quad_to(15.0, 0.0, 20.0, 10.0)
+                .close()
+                .build();
+            Column::new()
+                .padding(16.0)
+                .gap(8.0)
+                .child(Text::new("Shapes"))
+                .child(
+                    Shape::new(triangle)
+                        .fill(Rgba::rgb(255, 0, 0))
+                        .stroke(Stroke::new(Rgba::rgb(0, 0, 0), 2.0))
+                        .test_id("triangle"),
+                )
+                .child(Shape::new(PathBuilder::ellipse(8.0, 8.0)).a11y_label("Status: online"))
+                .into()
+        })
+    })
+    .expect_shown("Shapes")
+    .a11y("shapes")
+}
+
+/// `Shadow`, `CornerRadii` and `Opacity` on a surface, and a change made
+/// in `with_animation` (a `Transaction` where the backend animates).
+fn visual_props() -> Scenario {
+    Scenario::new("visual-props", || {
+        window("Visual", || {
+            let faded = signal(false);
+            Column::new()
+                .padding(16.0)
+                .gap(8.0)
+                .child(
+                    Surface::new()
+                        .height(40.0)
+                        .test_id("card")
+                        .background(Rgba::rgb(240, 240, 250))
+                        .shadow(Shadow::new(Rgba::new(0, 0, 0, 80), 0.0, 2.0, 6.0))
+                        .corner_radii(CornerRadii::new(12.0, 12.0, 0.0, 0.0))
+                        .opacity(move || if faded.get() { 0.25 } else { 1.0 }),
+                )
+                .child(Button::new("Fade").on_click(move || {
+                    with_animation(Animation::linear(120), || faded.set(true));
+                }))
+                .child(Text::dynamic(move || format!("faded {}", faded.get())))
+                .into()
+        })
+    })
+    .click("Fade")
+    .expect_shown("faded true")
+}
+
+/// `EnvironmentChanged`: the app reads the platform's settings.
+fn environment() -> Scenario {
+    let mut reduced = Environment::default();
+    reduced.reduce_motion = true;
+    Scenario::new("environment", || {
+        window("Environment", || {
+            let environment = use_environment();
+            Column::new()
+                .padding(16.0)
+                .child(Text::dynamic(move || {
+                    format!("reduce motion {}", environment().reduce_motion)
+                }))
+                .into()
+        })
+    })
+    .simulate_environment(reduced)
+    .expect_shown("reduce motion true")
+}
+
+thread_local! {
+    /// The `wake` scenario's counter of each app built on this thread (a
+    /// native run builds the app twice, once for the shadow), by app.
+    static WAKE_COUNTERS: RefCell<BTreeMap<u64, Signal<u32>>> = const {
+        RefCell::new(BTreeMap::new())
+    };
+}
+
+/// `Wake`: work posted from another thread through a `UiHandle` runs on the
+/// UI thread when the backend's waker fires, and not before.
+fn wake() -> Scenario {
+    use std::sync::atomic::{AtomicU64, Ordering};
+    static NEXT_APP: AtomicU64 = AtomicU64::new(0);
+    Scenario::new("wake", || {
+        let app = NEXT_APP.fetch_add(1, Ordering::Relaxed);
+        window("Wake", move || {
+            let ran = signal(0u32);
+            WAKE_COUNTERS.with(|c| c.borrow_mut().insert(app, ran));
+            Column::new()
+                .padding(16.0)
+                .gap(8.0)
+                .child(Button::new("Post").on_click(move || {
+                    let handle = aluminium_core::ui_handle().expect("inside an event handler");
+                    // A signal is `!Send`: the worker posts a closure that
+                    // finds this app's counter on the UI thread.
+                    std::thread::spawn(move || {
+                        handle.run_on_ui(move || {
+                            WAKE_COUNTERS.with(|c| c.borrow()[&app].update(|n| *n += 1))
+                        })
+                    })
+                    .join()
+                    .expect("the worker thread")
+                    .expect("the UI accepts work");
+                }))
+                .child(Text::dynamic(move || format!("ran {}", ran.get())))
+                .into()
+        })
+    })
+    .click("Post")
+    .expect_shown("ran 0")
+    .wake()
+    .expect_shown("ran 1")
+}
+
+/// `FileDialogFinished`: a multiple-selection panel returns every path.
+fn file_panel_multiple() -> Scenario {
+    let dir = std::env::temp_dir();
+    let paths: Vec<PathBuf> = vec![dir.join("aluminium-a.txt"), dir.join("aluminium-b.txt")];
+    Scenario::new("file-panel-multiple", || {
+        window("Files", || {
+            let chosen = signal(String::from("nothing"));
+            Column::new()
+                .padding(16.0)
+                .gap(8.0)
+                .child(Button::new("Choose").on_click(move || {
+                    choose_files(
+                        FileDialogOptions::new("Add files").multiple(true),
+                        move |paths| chosen.set(format!("{} paths", paths.len())),
+                    );
+                }))
+                .child(Text::dynamic(move || format!("chose {}", chosen.get())))
+                .into()
+        })
+    })
+    .respond_to_next_file_panel(Some(paths))
+    .click("Choose")
+    .expect_shown("chose 2 paths")
+    .respond_to_next_file_panel(None)
+    .click("Choose")
+    .expect_shown("chose 0 paths")
 }
 
 /// The gallery's accessibility tree equals the headless reference (the
