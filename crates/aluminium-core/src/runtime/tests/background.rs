@@ -1,0 +1,468 @@
+//! Background data (WS-3 Phase A2): posted work drains on every event,
+//! signal setters for worker threads, and keyed lists with reactive rows.
+
+use crate::headless::HeadlessUi;
+use crate::prelude::*;
+use crate::protocol::{Event, Mutation, Prop, WidgetId};
+use crate::reactive::{create_scope, dispose_scope};
+use crate::runtime::{SetterError, UiCore};
+use std::cell::{Cell, RefCell};
+use std::rc::Rc;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::Arc;
+
+/// A setter crosses threads whenever its value type can.
+#[allow(dead_code)]
+fn setter_is_send_sync_clone() {
+    fn check<T: Send + Sync + Clone + 'static>() {}
+    check::<SignalSetter<i32>>();
+    check::<SignalSetter<Vec<String>>>();
+}
+
+/// The id of the first timer a batch starts.
+fn started_timer(batch: &[Mutation]) -> u64 {
+    batch
+        .iter()
+        .find_map(|m| match m {
+            Mutation::StartTimer { id, .. } => Some(*id),
+            _ => None,
+        })
+        .unwrap_or_else(|| panic!("no timer started: {batch:?}"))
+}
+
+/// The widget showing `text` in a batch.
+fn created_with_text(batch: &[Mutation], text: &str) -> WidgetId {
+    batch
+        .iter()
+        .find_map(|m| match m {
+            Mutation::Create { id, props, .. }
+                if props.iter().any(|p| *p == Prop::Text(text.into())) =>
+            {
+                Some(*id)
+            }
+            _ => None,
+        })
+        .unwrap_or_else(|| panic!("no widget shows {text:?}: {batch:?}"))
+}
+
+/// The last text a batch sets on `id`.
+fn text_set(batch: &[Mutation], id: WidgetId) -> Option<String> {
+    batch.iter().rev().find_map(|m| match m {
+        Mutation::SetProp {
+            id: target,
+            prop: Prop::Text(text),
+        } if *target == id => Some(text.clone()),
+        _ => None,
+    })
+}
+
+/// A window with a label bound to `text` and a 1-second interval (which
+/// does nothing itself), handing out a setter for `text` from its build.
+fn ticking_app(text: Signal<String>, slot: Rc<RefCell<Option<SignalSetter<String>>>>) -> App {
+    App::new().window(Window::new("main", move || {
+        *slot.borrow_mut() = Some(text.setter());
+        interval(1000, || {}).detach();
+        Text::dynamic(move || text.get()).into()
+    }))
+}
+
+// ---------------------------------------------------------------------------
+// Task 1: drain on every dispatch
+
+/// With no waker installed (a backend whose waker lands late), a post is
+/// still applied by the next event: here a timer tick.
+#[test]
+fn posts_apply_after_a_tick_with_no_waker() {
+    let text = signal(String::from("idle"));
+    let slot = Rc::default();
+    let core = UiCore::new(ticking_app(text, Rc::clone(&slot)));
+    let init = core.init();
+    let timer = started_timer(&init);
+    let label = created_with_text(&init, "idle");
+    let setter = slot.borrow().clone().unwrap();
+    std::thread::spawn(move || setter.set("from worker".into()))
+        .join()
+        .unwrap();
+    assert!(core.has_posted_work());
+    let batch = core.handle_event(Event::Tick { id: timer });
+    assert_eq!(
+        text_set(&batch, label).as_deref(),
+        Some("from worker"),
+        "the tick's batch carries the post: {batch:?}"
+    );
+    assert!(!core.has_posted_work());
+}
+
+/// Input events drain too, after the handler: the handler's write and the
+/// post land in the same batch, the post last.
+#[test]
+fn posts_apply_after_an_input_event() {
+    let text = signal(String::from("idle"));
+    let core = UiCore::new(App::new().window(Window::new("main", move || {
+        Column::new()
+            .child(Text::dynamic(move || text.get()))
+            .child(Button::new("go").on_click(move || text.set("clicked".into())))
+            .into()
+    })));
+    let init = core.init();
+    let label = created_with_text(&init, "idle");
+    let button = created_with_text(&init, "go");
+    let setter = core.handle().setter(&text);
+    std::thread::spawn(move || setter.set("posted".into()))
+        .join()
+        .unwrap();
+    let batch = core.handle_event(Event::Clicked { id: button });
+    assert_eq!(text_set(&batch, label).as_deref(), Some("posted"));
+    assert_eq!(text.get_untracked(), "posted");
+}
+
+/// An event the core ignores (a resize to the current size) still returns
+/// the mutations of the posts it drained.
+#[test]
+fn an_ignored_event_still_returns_drained_posts() {
+    let text = signal(String::from("idle"));
+    let core = UiCore::new(App::new().window(Window::new("main", move || {
+        Text::dynamic(move || text.get()).into()
+    })));
+    let init = core.init();
+    let label = created_with_text(&init, "idle");
+    let (window, width, height) = init
+        .iter()
+        .find_map(|m| match m {
+            Mutation::CreateWindow {
+                window,
+                width,
+                height,
+                ..
+            } => Some((*window, *width, *height)),
+            _ => None,
+        })
+        .unwrap();
+    let resize = Event::WindowResized {
+        window,
+        width,
+        height,
+    };
+    assert!(
+        core.handle_event(resize.clone()).is_empty(),
+        "a no-op resize"
+    );
+    core.handle().setter(&text).set("posted".into());
+    let batch = core.handle_event(resize);
+    assert_eq!(text_set(&batch, label).as_deref(), Some("posted"));
+}
+
+/// One event runs at most the drain budget; the rest asks for a rewake and
+/// runs on the next event.
+#[test]
+fn an_event_drains_within_the_budget_and_rewakes_for_the_rest() {
+    let text = signal(String::new());
+    let slot = Rc::default();
+    let core = UiCore::new(ticking_app(text, Rc::clone(&slot)));
+    let timer = started_timer(&core.init());
+    let ran = Arc::new(AtomicUsize::new(0));
+    let handle = core.handle();
+    for _ in 0..100 {
+        let ran = ran.clone();
+        handle
+            .run_on_ui(move || {
+                ran.fetch_add(1, Ordering::SeqCst);
+            })
+            .unwrap();
+    }
+    let wakes = Arc::new(AtomicUsize::new(0));
+    {
+        let wakes = wakes.clone();
+        core.set_waker(move || {
+            wakes.fetch_add(1, Ordering::SeqCst);
+        });
+    }
+    assert_eq!(wakes.swap(0, Ordering::SeqCst), 1, "work was waiting");
+    let _ = core.handle_event(Event::Tick { id: timer });
+    assert_eq!(ran.load(Ordering::SeqCst), 64);
+    assert_eq!(wakes.load(Ordering::SeqCst), 1, "a rewake for the rest");
+    let _ = core.handle_event(Event::Tick { id: timer });
+    assert_eq!(ran.load(Ordering::SeqCst), 100);
+    assert!(!core.has_posted_work());
+}
+
+// ---------------------------------------------------------------------------
+// Task 2: signal setters
+
+/// A worker updates a label through a setter made with `Signal::setter`
+/// while the window was built.
+#[test]
+fn a_worker_updates_a_label_through_a_setter() {
+    let text = signal(String::from("loading"));
+    let slot: Rc<RefCell<Option<SignalSetter<String>>>> = Rc::default();
+    let mut ui = HeadlessUi::new(ticking_app(text, Rc::clone(&slot)));
+    let setter = slot.borrow().clone().unwrap();
+    std::thread::spawn(move || {
+        for n in 1..=3 {
+            setter.set(format!("page {n}"));
+        }
+    })
+    .join()
+    .unwrap();
+    assert!(ui.has_text("loading"), "nothing applies before a drain");
+    ui.advance_timers(1000);
+    assert!(ui.has_text("page 3"), "texts: {:?}", ui.texts());
+}
+
+/// Each worker's writes apply in its own order, whatever the interleaving.
+#[test]
+fn many_workers_keep_their_order_per_thread() {
+    const WORKERS: usize = 4;
+    const WRITES: usize = 200;
+    let core = UiCore::new(App::new());
+    core.init();
+    let log = signal(Vec::<(usize, usize)>::new());
+    let setter = core.handle().setter(&log);
+    let workers: Vec<_> = (0..WORKERS)
+        .map(|w| {
+            let setter = setter.clone();
+            std::thread::spawn(move || {
+                for n in 0..WRITES {
+                    setter.update(move |log| log.push((w, n)));
+                }
+            })
+        })
+        .collect();
+    for worker in workers {
+        worker.join().unwrap();
+    }
+    // No waker: each flush drains one budget's worth.
+    while core.has_posted_work() {
+        core.flush();
+    }
+    let log = log.get_untracked();
+    assert_eq!(log.len(), WORKERS * WRITES);
+    for w in 0..WORKERS {
+        let seen: Vec<usize> = log.iter().filter(|(t, _)| *t == w).map(|e| e.1).collect();
+        assert_eq!(seen, (0..WRITES).collect::<Vec<_>>(), "worker {w}");
+    }
+}
+
+/// A setter never keeps its signal alive: once the signal's scope is
+/// disposed, `try_set` reports it and a write already posted does nothing.
+#[test]
+fn a_disposed_signal_is_ignored() {
+    let core = UiCore::new(App::new());
+    core.init();
+    let (scope, value) = create_scope(|| signal(0));
+    let setter = core.handle().setter(&value);
+    assert!(setter.is_alive());
+    // Posted while alive, disposed before the drain.
+    setter.set(1);
+    dispose_scope(scope);
+    assert!(!setter.is_alive());
+    assert_eq!(setter.try_set(2), Err(SetterError::Disposed));
+    let worker = setter.clone();
+    let result = std::thread::spawn(move || worker.try_update(|v| *v += 1))
+        .join()
+        .unwrap();
+    assert_eq!(result, Err(SetterError::Disposed));
+    // The racing write is dropped on the UI thread, without a panic, and
+    // does not touch whatever reuses the slot.
+    let reused = signal(10);
+    core.flush();
+    assert_eq!(reused.get_untracked(), 10);
+    assert!(!core.has_posted_work());
+    // A setter made for an already-disposed signal is inert.
+    let late = core.handle().setter(&value);
+    assert_eq!(late.try_set(3), Err(SetterError::Disposed));
+}
+
+/// After the core is gone, writes report `Closed`.
+#[test]
+fn a_setter_outliving_its_core_reports_closed() {
+    let value = signal(0);
+    let setter = {
+        let core = UiCore::new(App::new());
+        core.init();
+        core.handle().setter(&value)
+    };
+    assert!(!setter.is_alive());
+    assert_eq!(setter.try_set(1), Err(SetterError::Closed));
+    setter.set(2); // ignored
+    assert_eq!(value.get_untracked(), 0);
+}
+
+/// `Signal::setter` needs a current core; `try_setter` says when there is
+/// none.
+#[test]
+fn signal_setter_sugar_needs_a_current_core() {
+    let value = signal(0);
+    assert!(value.try_setter().is_none());
+    let made = Rc::new(Cell::new(false));
+    let core = UiCore::new(App::new().window(Window::new("main", {
+        let made = made.clone();
+        move || {
+            made.set(value.try_setter().is_some());
+            Column::new().into()
+        }
+    })));
+    core.init();
+    assert!(made.get());
+}
+
+// ---------------------------------------------------------------------------
+// Task 3: keyed lists with reactive rows
+
+#[derive(Clone, PartialEq, Debug)]
+struct Job {
+    id: u32,
+    name: String,
+}
+
+fn job(id: u32, name: &str) -> Job {
+    Job {
+        id,
+        name: name.into(),
+    }
+}
+
+fn jobs_list(jobs: Signal<Vec<Job>>, renders: Rc<Cell<usize>>) -> View {
+    list_keyed_with(
+        move || jobs.get(),
+        |job: &Job| job.id,
+        move |row: Memo<Job>| {
+            renders.set(renders.get() + 1);
+            Text::dynamic(move || row.with(|j| j.name.clone())).into()
+        },
+    )
+}
+
+fn count(batch: &[Mutation], pick: impl Fn(&Mutation) -> bool) -> usize {
+    batch.iter().filter(|m| pick(m)).count()
+}
+
+/// A field change on an item whose key is stable updates only that row's
+/// label: no row is rendered again, nothing created or destroyed.
+#[test]
+fn a_stable_rows_field_change_updates_only_its_label() {
+    let jobs = signal(vec![job(1, "a"), job(2, "b"), job(3, "c")]);
+    let renders = Rc::new(Cell::new(0));
+    let core = UiCore::new(App::new().window(Window::new("main", {
+        let renders = renders.clone();
+        move || jobs_list(jobs, renders.clone())
+    })));
+    let init = core.init();
+    let b = created_with_text(&init, "b");
+    assert_eq!(renders.get(), 3);
+    jobs.update(|v| v[1].name = "b2".into());
+    let batch = core.flush();
+    assert_eq!(text_set(&batch, b).as_deref(), Some("b2"), "{batch:?}");
+    assert_eq!(
+        count(&batch, |m| matches!(
+            m,
+            Mutation::Create { .. } | Mutation::Destroy { .. }
+        )),
+        0,
+        "{batch:?}"
+    );
+    assert_eq!(
+        count(&batch, |m| matches!(m, Mutation::SetProp { .. })),
+        1,
+        "only b's label: {batch:?}"
+    );
+    assert_eq!(renders.get(), 3, "no row rendered again");
+}
+
+/// 500 rows, one item changes: one `SetProp`, no structural mutation and no
+/// re-render. (`list_keyed` would re-render all 500 rows to find it.)
+#[test]
+fn one_change_in_500_rows_costs_one_set_prop() {
+    let jobs = signal(
+        (0..500)
+            .map(|i| job(i, &format!("job {i}")))
+            .collect::<Vec<_>>(),
+    );
+    let renders = Rc::new(Cell::new(0));
+    let core = UiCore::new(App::new().window(Window::new("main", {
+        let renders = renders.clone();
+        move || jobs_list(jobs, renders.clone())
+    })));
+    let init = core.init();
+    assert_eq!(renders.get(), 500);
+    let target = created_with_text(&init, "job 250");
+    jobs.update(|v| v[250].name = "job 25X".into()); // same width
+    let batch = core.flush();
+    assert_eq!(text_set(&batch, target).as_deref(), Some("job 25X"));
+    assert_eq!(batch.len(), 1, "exactly one mutation: {batch:?}");
+    assert_eq!(renders.get(), 500);
+}
+
+/// Structure still follows the keys: an insert mounts one row, a removal
+/// destroys one, a reorder keeps widgets, and every row shows its own item
+/// afterwards (each memo stays bound to its key).
+#[test]
+fn reactive_rows_follow_inserts_removals_and_reorders() {
+    let jobs = signal(vec![job(1, "a"), job(2, "b"), job(3, "c")]);
+    let renders = Rc::new(Cell::new(0));
+    let mut ui = HeadlessUi::new(App::new().window(Window::new("main", {
+        let renders = renders.clone();
+        move || jobs_list(jobs, renders.clone())
+    })));
+    let (a, c) = (ui.find_by_text("a").unwrap(), ui.find_by_text("c").unwrap());
+    jobs.update(|v| {
+        v.reverse();
+        v.retain(|j| j.id != 2);
+        v.insert(1, job(4, "d"));
+    });
+    ui.flush();
+    assert_eq!(ui.find_by_text("a"), Some(a), "kept identity");
+    assert_eq!(ui.find_by_text("c"), Some(c), "kept identity");
+    assert!(ui.find_by_text("b").is_none());
+    assert!(ui.has_text("d"));
+    assert!(ui.widget(c).frame.y < ui.widget(a).frame.y);
+    // The surviving rows' memos still track their own items.
+    jobs.update(|v| v.iter_mut().for_each(|j| j.name.push('!')));
+    ui.flush();
+    for name in ["c!", "d!", "a!"] {
+        assert!(ui.has_text(name), "texts: {:?}", ui.texts());
+    }
+    assert_eq!(ui.find_by_text("a!"), Some(a));
+}
+
+/// A removed row's memo is disposed before anything can read it, even when
+/// the row also depends on a signal written in the same batch.
+#[test]
+fn removing_a_row_while_its_other_dependency_changes_is_safe() {
+    let jobs = signal(vec![job(1, "a"), job(2, "b")]);
+    let suffix = signal(String::new());
+    let mut ui = HeadlessUi::new(App::new().window(Window::new("main", move || {
+        list_keyed_with(
+            move || jobs.get(),
+            |job: &Job| job.id,
+            move |row: Memo<Job>| {
+                Text::dynamic(move || format!("{}{}", row.with(|j| j.name.clone()), suffix.get()))
+                    .into()
+            },
+        )
+    })));
+    batch(|| {
+        jobs.update(|v| v.retain(|j| j.id != 1));
+        suffix.set("?".into());
+    });
+    ui.flush();
+    assert_eq!(ui.texts(), vec!["b?".to_string()]);
+}
+
+/// Duplicate keys pair up in order, and each duplicate's memo tracks its own
+/// item.
+#[test]
+fn duplicate_keys_pair_up_in_order() {
+    let jobs = signal(vec![job(1, "x"), job(1, "y")]);
+    let renders = Rc::new(Cell::new(0));
+    let mut ui = HeadlessUi::new(App::new().window(Window::new("main", {
+        let renders = renders.clone();
+        move || jobs_list(jobs, renders.clone())
+    })));
+    let y = ui.find_by_text("y").unwrap();
+    jobs.update(|v| v[1].name = "y2".into());
+    ui.flush();
+    assert_eq!(ui.find_by_text("y2"), Some(y));
+    assert!(ui.has_text("x"));
+    assert_eq!(renders.get(), 2);
+}
