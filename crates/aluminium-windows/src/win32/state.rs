@@ -203,6 +203,10 @@ pub(super) struct State {
     pub(super) face: [u16; 32],
     pub(super) timers: HashMap<u64, HWND>,
     pub(super) timer_hwnd: HWND,
+    /// The session's hidden top-level window, which receives the
+    /// broadcasts a message-only window does not (`lifecycle.rs`); null if
+    /// it could not be created.
+    pub(super) broadcast_hwnd: HWND,
     /// Widgets that were not created natively (unknown `NativeParent`);
     /// mutations addressed to them are dropped in `apply_batch`.
     pub(super) skipped: SkippedWidgets,

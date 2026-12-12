@@ -45,6 +45,7 @@ mod frames;
 mod images;
 mod keyboard;
 mod label_paint;
+mod lifecycle;
 mod metrics;
 mod order;
 mod pointer;
@@ -60,6 +61,8 @@ mod tests_appearance;
 mod tests_hooks;
 #[cfg(test)]
 mod tests_interaction;
+#[cfg(test)]
+mod tests_lifecycle;
 mod text;
 mod tooltip;
 mod uia;
@@ -238,6 +241,7 @@ impl Session {
                 face,
                 timers: HashMap::new(),
                 timer_hwnd: HWND::default(),
+                broadcast_hwnd: HWND::default(),
                 skipped: SkippedWidgets::default(),
                 pending_frames: Vec::new(),
                 // SAFETY: plain GDI object creation; owned by the state.
@@ -289,6 +293,12 @@ impl Session {
         }
         .map_err(|e| AluError::Backend(format!("timer window creation failed: {e}")))?;
         session.shared.state.borrow_mut().timer_hwnd = timer_hwnd;
+        // UiHandle posts from other threads wake the loop through it.
+        lifecycle::install_waker(&session.shared, timer_hwnd);
+        // Logoff and shutdown requests, even with no app window open.
+        if let Some(hwnd) = lifecycle::create_broadcast_window(&session.shared) {
+            session.shared.state.borrow_mut().broadcast_hwnd = hwnd;
+        }
 
         // Initial batch; `show_created_windows` reveals the windows only
         // after the whole batch (including the first layout) has been
@@ -351,6 +361,8 @@ impl Drop for Session {
         // Collect a panic nobody took (this session's, or one no session
         // owns, which would otherwise wait for the next session).
         absorb_panic(shared);
+        // No more wake-ups for a window that is about to go.
+        lifecycle::remove_waker(shared);
         close_open_windows(shared);
         release_leftovers(shared);
         let _ = &self.styles;
@@ -432,7 +444,7 @@ fn release_leftovers(shared: &Rc<Shared>) {
             .windows
             .values()
             .map(|w| w.hwnd)
-            .chain(std::iter::once(st.timer_hwnd))
+            .chain([st.timer_hwnd, st.broadcast_hwnd])
             .filter(|h| !h.0.is_null())
             .collect();
         (owned, hwnds)

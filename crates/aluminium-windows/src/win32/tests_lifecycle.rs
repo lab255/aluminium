@@ -1,0 +1,347 @@
+//! Native tests for the app lifecycle (`lifecycle.rs`): work posted from
+//! other threads through `UiHandle`, the zero-window state with timers
+//! still firing, dynamic windows, and termination requests.
+
+use std::cell::{Cell, RefCell};
+use std::rc::Rc;
+use std::time::{Duration, Instant};
+
+use aluminium_core::inspect::BackendTestDriver;
+use aluminium_core::prelude::*;
+use aluminium_core::protocol::{Event, WidgetKind, WindowId};
+use aluminium_core::reactive::{create_scope, dispose_scope, run_in_scope};
+use aluminium_core::runtime::CloseDecision;
+
+use super::tests::{nth, serial, start, SETTLE};
+
+use windows::Win32::Foundation::{HWND, LPARAM, WPARAM};
+use windows::Win32::UI::WindowsAndMessaging::{
+    IsWindow, IsWindowVisible, PostMessageW, SendMessageW, WM_CLOSE, WM_ENDSESSION,
+    WM_QUERYENDSESSION,
+};
+
+thread_local! {
+    /// The label text of [`label_app`], for closures posted from workers
+    /// (a signal is `!Send`, so a worker sends a closure that finds it on
+    /// the UI thread).
+    static TEXT: Cell<Option<Signal<String>>> = const { Cell::new(None) };
+    /// What [`zero_window_app`]'s app-wide timer has counted.
+    static TICKS: Cell<u32> = const { Cell::new(0) };
+}
+
+fn label_app() -> App {
+    App::new().window(
+        Window::new("Posts", || {
+            let text = signal(String::from("before"));
+            TEXT.with(|t| t.set(Some(text)));
+            Column::new()
+                .padding(12.0)
+                .child(Text::dynamic(move || text.get()))
+                .into()
+        })
+        .size(320.0, 200.0),
+    )
+}
+
+fn label_text(driver: &super::driver::Win32TestDriver) -> Option<String> {
+    let label = nth(driver, WidgetKind::Label, 0);
+    driver.snapshot(label).and_then(|s| s.text)
+}
+
+/// Pump until `done` holds or `max` passes.
+fn pump_until(
+    driver: &mut super::driver::Win32TestDriver,
+    max: Duration,
+    mut done: impl FnMut(&super::driver::Win32TestDriver) -> bool,
+) -> bool {
+    let deadline = Instant::now() + max;
+    while Instant::now() < deadline {
+        driver.pump(Duration::from_millis(50));
+        if done(driver) {
+            return true;
+        }
+    }
+    done(driver)
+}
+
+#[test]
+fn a_closure_posted_from_another_thread_updates_the_native_label() {
+    let _serial = serial();
+    let mut driver = start(label_app());
+    let handle = driver.core().handle();
+    std::thread::spawn(move || {
+        handle.run_on_ui(|| {
+            TEXT.with(|t| t.get())
+                .expect("the app stored its signal")
+                .set("from a worker".into());
+        })
+    })
+    .join()
+    .unwrap()
+    .expect("the core accepts work");
+    // Nothing touches the core here: the waker's posted message is what
+    // makes the loop drain the work.
+    assert!(
+        pump_until(&mut driver, SETTLE * 4, |d| label_text(d).as_deref()
+            == Some("from a worker")),
+        "the label reads {:?}",
+        label_text(&driver)
+    );
+    assert!(
+        driver.take_events().contains(&Event::Wake),
+        "the waker's message reached the core as Event::Wake"
+    );
+}
+
+#[test]
+fn many_posts_from_several_threads_all_run_in_order_per_thread() {
+    let _serial = serial();
+    let mut driver = start(label_app());
+    let handle = driver.core().handle();
+    let workers: Vec<_> = (0..4)
+        .map(|worker| {
+            let handle = handle.clone();
+            std::thread::spawn(move || {
+                for n in 0..25 {
+                    handle
+                        .run_on_ui(move || {
+                            let text = TEXT.with(|t| t.get()).unwrap();
+                            // Each worker's posts run in its posting order.
+                            let mine = format!("w{worker} ");
+                            let last = text
+                                .get_untracked()
+                                .split(';')
+                                .rev()
+                                .find_map(|s| s.strip_prefix(&mine))
+                                .map(|n| n.parse::<u32>().unwrap());
+                            assert_eq!(last.map_or(0, |l| l + 1), n);
+                            text.update(|t| t.push_str(&format!(";{mine}{n}")));
+                        })
+                        .unwrap();
+                }
+            })
+        })
+        .collect();
+    for worker in workers {
+        worker.join().unwrap();
+    }
+    let all_ran = |d: &super::driver::Win32TestDriver| {
+        label_text(d).is_some_and(|t| t.matches(';').count() == 100)
+    };
+    assert!(
+        pump_until(&mut driver, SETTLE * 6, all_ran),
+        "{} of 100 posts ran",
+        label_text(&driver).map_or(0, |t| t.matches(';').count())
+    );
+    assert!(driver.take_error().is_none());
+}
+
+fn zero_window_app(scope: aluminium_core::reactive::Scope) -> App {
+    App::new().quit_on_last_window_closed(false).window(
+        Window::new("Companion", move || {
+            // App-wide (owned by an outside scope), as a menu-bar
+            // companion's refresh timer is.
+            run_in_scope(scope, || {
+                interval(100, || TICKS.with(|t| t.set(t.get() + 1))).detach();
+            });
+            Text::new("companion").into()
+        })
+        .size(320.0, 200.0),
+    )
+}
+
+/// The Appliance's shape: close the only window, keep running with timers
+/// firing, then open a window again from a background thread.
+#[test]
+fn with_the_policy_off_the_app_runs_and_ticks_with_no_window_then_reopens_one() {
+    let _serial = serial();
+    TICKS.with(|t| t.set(0));
+    let (scope, ()) = create_scope(|| ());
+    let mut driver = start(zero_window_app(scope));
+    let first = driver.window_hwnd(WindowId(1)).expect("window 1 is open");
+
+    // The user closes it, through the real message.
+    // SAFETY: posting to a live window of this thread.
+    unsafe { PostMessageW(Some(first), WM_CLOSE, WPARAM(0), LPARAM(0)) }.unwrap();
+    driver.pump(SETTLE);
+    assert!(driver.windows().is_empty(), "{:?}", driver.windows());
+    // SAFETY: plain query.
+    assert!(
+        !unsafe { IsWindow(Some(first)) }.as_bool(),
+        "the HWND is gone"
+    );
+    assert!(!driver.is_stopped(), "zero windows is a running state");
+
+    // The app-wide timer keeps firing.
+    let before = TICKS.with(|t| t.get());
+    assert!(
+        pump_until(&mut driver, Duration::from_secs(3), |_| TICKS
+            .with(|t| t.get())
+            >= before + 3),
+        "ticks with no window: {} -> {}",
+        before,
+        TICKS.with(|t| t.get())
+    );
+    assert!(!driver.is_stopped());
+
+    // A background thread opens a window again.
+    let handle = driver.core().handle();
+    std::thread::spawn(move || {
+        handle.run_on_ui(|| {
+            open_window(Window::new("Back", || Text::new("back again").into()).size(300.0, 160.0));
+        })
+    })
+    .join()
+    .unwrap()
+    .unwrap();
+    assert!(
+        pump_until(&mut driver, SETTLE * 4, |d| d.windows().len() == 1),
+        "no window opened"
+    );
+    let window = driver.windows()[0];
+    let hwnd = driver.window_hwnd(window).unwrap();
+    // SAFETY: plain query.
+    assert!(
+        unsafe { IsWindowVisible(hwnd) }.as_bool(),
+        "the new window is shown"
+    );
+    let label = nth(&driver, WidgetKind::Label, 0);
+    assert_eq!(
+        driver.snapshot(label).and_then(|s| s.text).as_deref(),
+        Some("back again")
+    );
+    assert!(driver.take_error().is_none());
+    drop(driver);
+    dispose_scope(scope);
+}
+
+#[test]
+fn with_the_policy_on_closing_the_last_window_stops_the_backend() {
+    let _serial = serial();
+    let mut driver = start(label_app());
+    let hwnd = driver.window_hwnd(WindowId(1)).unwrap();
+    // SAFETY: posting to a live window of this thread.
+    unsafe { PostMessageW(Some(hwnd), WM_CLOSE, WPARAM(0), LPARAM(0)) }.unwrap();
+    driver.pump(SETTLE);
+    assert!(driver.is_stopped(), "the core quit and the backend stopped");
+    assert!(driver.take_error().is_none());
+}
+
+#[test]
+fn a_window_opened_from_a_click_mounts_and_a_vetoed_close_keeps_it() {
+    let _serial = serial();
+    let app = App::new().window(
+        Window::new("Opener", || {
+            Column::new()
+                .padding(12.0)
+                .child(Button::new("Open").on_click(|| {
+                    open_window(
+                        Window::new("Sticky", || {
+                            on_close_requested(|| CloseDecision::Cancel);
+                            Text::new("sticky").into()
+                        })
+                        .size(260.0, 140.0),
+                    );
+                }))
+                .into()
+        })
+        .size(300.0, 200.0),
+    );
+    let mut driver = start(app);
+    let open = nth(&driver, WidgetKind::Button, 0);
+    driver.perform(open, aluminium_core::inspect::NativeAction::Click);
+    driver.pump(SETTLE);
+    assert_eq!(driver.windows().len(), 2, "{:?}", driver.windows());
+    let sticky = *driver.windows().iter().max().unwrap();
+    let hwnd = driver.window_hwnd(sticky).unwrap();
+    // SAFETY: plain query.
+    assert!(unsafe { IsWindowVisible(hwnd) }.as_bool());
+    // SAFETY: posting to a live window of this thread.
+    unsafe { PostMessageW(Some(hwnd), WM_CLOSE, WPARAM(0), LPARAM(0)) }.unwrap();
+    driver.pump(SETTLE);
+    assert!(
+        driver.window_hwnd(sticky).is_some(),
+        "a close request answered with Cancel leaves the window open"
+    );
+    // SAFETY: plain query.
+    assert!(unsafe { IsWindow(Some(hwnd)) }.as_bool());
+    assert!(driver.take_error().is_none());
+}
+
+fn broadcast_hwnd(driver: &super::driver::Win32TestDriver) -> HWND {
+    let hwnd = driver.session().shared.state.borrow().broadcast_hwnd;
+    assert!(!hwnd.0.is_null(), "the session has its broadcast window");
+    hwnd
+}
+
+#[test]
+fn a_logoff_request_closes_every_window_and_ends_the_loop() {
+    let _serial = serial();
+    let closed = Rc::new(RefCell::new(Vec::new()));
+    let app = {
+        let first = closed.clone();
+        let second = closed.clone();
+        App::new()
+            .window(Window::new("One", move || {
+                let closed = first.clone();
+                on_cleanup(move || closed.borrow_mut().push(1));
+                Text::new("one").into()
+            }))
+            .window(Window::new("Two", move || {
+                let closed = second.clone();
+                on_cleanup(move || closed.borrow_mut().push(2));
+                Text::new("two").into()
+            }))
+    };
+    let mut driver = start(app);
+    let target = broadcast_hwnd(&driver);
+    // SAFETY: sending to a live window of this thread.
+    let agreed =
+        unsafe { SendMessageW(target, WM_QUERYENDSESSION, Some(WPARAM(0)), Some(LPARAM(0))) };
+    assert_eq!(agreed.0, 1, "the app agreed to end");
+    assert_eq!(*closed.borrow(), vec![1, 2], "windows closed in id order");
+    assert!(driver.is_stopped());
+    assert!(driver.take_error().is_none());
+}
+
+#[test]
+fn a_window_that_vetoes_its_close_refuses_the_logoff() {
+    let _serial = serial();
+    let app = App::new().window(Window::new("Unsaved", || {
+        on_close_requested(|| CloseDecision::Cancel);
+        Text::new("unsaved changes").into()
+    }));
+    let mut driver = start(app);
+    let target = broadcast_hwnd(&driver);
+    // SAFETY: sending to a live window of this thread.
+    let agreed =
+        unsafe { SendMessageW(target, WM_QUERYENDSESSION, Some(WPARAM(0)), Some(LPARAM(0))) };
+    assert_eq!(agreed.0, 0, "a window is still open: the app refused");
+    driver.pump(SETTLE);
+    assert!(!driver.is_stopped());
+    assert_eq!(driver.windows(), vec![WindowId(1)]);
+    // The session ends anyway: the loop ends.
+    // SAFETY: as above.
+    unsafe { SendMessageW(target, WM_ENDSESSION, Some(WPARAM(1)), Some(LPARAM(0))) };
+    assert!(driver.is_stopped());
+}
+
+#[test]
+fn a_logoff_with_no_window_open_is_agreed_to() {
+    let _serial = serial();
+    TICKS.with(|t| t.set(0));
+    let (scope, ()) = create_scope(|| ());
+    let mut driver = start(zero_window_app(scope));
+    let first = driver.window_hwnd(WindowId(1)).unwrap();
+    // SAFETY: posting to a live window of this thread.
+    unsafe { PostMessageW(Some(first), WM_CLOSE, WPARAM(0), LPARAM(0)) }.unwrap();
+    driver.pump(SETTLE);
+    assert!(driver.windows().is_empty());
+    let target = broadcast_hwnd(&driver);
+    // SAFETY: sending to a live window of this thread.
+    let agreed =
+        unsafe { SendMessageW(target, WM_QUERYENDSESSION, Some(WPARAM(0)), Some(LPARAM(0))) };
+    assert_eq!(agreed.0, 1, "nothing refused");
+    drop(driver);
+    dispose_scope(scope);
+}

@@ -111,6 +111,21 @@ impl Win32TestDriver {
         Ok(driver)
     }
 
+    /// The windows the backend has open, in id order.
+    pub fn windows(&self) -> Vec<WindowId> {
+        let mut ids: Vec<WindowId> = self
+            .session
+            .shared
+            .state
+            .borrow()
+            .windows
+            .keys()
+            .map(|id| WindowId(*id))
+            .collect();
+        ids.sort();
+        ids
+    }
+
     /// The core this driver runs.
     pub fn core(&self) -> &UiCore {
         &self.session.shared.core

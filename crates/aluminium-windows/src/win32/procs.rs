@@ -598,9 +598,19 @@ pub(super) fn handle_top_level(
     wparam: WPARAM,
     lparam: LPARAM,
 ) -> Option<LRESULT> {
+    let broadcast = shared.state.borrow().broadcast_hwnd;
+    if hwnd == broadcast {
+        if let Some(result) = super::lifecycle::broadcast_message(shared, msg, wparam) {
+            return Some(result);
+        }
+    }
     match msg {
         m if m == dialog_message() => {
             show_pending(shared);
+            Some(LRESULT(0))
+        }
+        m if m == super::lifecycle::posted_work_message() => {
+            super::lifecycle::on_posted_work(shared);
             Some(LRESULT(0))
         }
         WM_ERASEBKGND => erase_with_background(shared, hwnd, wparam),
