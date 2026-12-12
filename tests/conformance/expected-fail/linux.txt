@@ -3,7 +3,8 @@
 # <n> is the failing step's index (from 0, as failure messages print it)
 # and <kind> the failure: missing-hook <hook>, missing-readback <field>,
 # mismatch <subject>.<field>[,...] (the subject #<widget id> or
-# window<id>), expectation, a11y-mismatch or refused.
+# window<id>), expectation, a11y-mismatch <fingerprint> (of the exact
+# differences, quoted in the reason) or refused.
 # Only that exact failure is accepted; anything else, a pass, or a process
 # failure (crash, panic, hang) fails CI. See tests/conformance/README.md.
 # Remove an entry in the PR that makes the scenario pass.

@@ -1170,7 +1170,7 @@ impl FailureKind {
         let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
         for byte in differences
             .iter()
-            .flat_map(|line| line.bytes().chain([b'\n']))
+            .flat_map(|line| line.bytes().chain(*b"\n"))
         {
             hash ^= u64::from(byte);
             hash = hash.wrapping_mul(0x0100_0000_01b3);

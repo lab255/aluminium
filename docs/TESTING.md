@@ -305,7 +305,7 @@ Each `a11y` step compares the accessibility trees (below).
 | `missing-readback <field>` | the driver cannot read a `Field` back |
 | `mismatch <subject>.<field>,...` | after the step, the platform differs from the reference in these fields of these subjects: `#<widget id>` or `window<id>`, as the message prints them (`#4.text`, `window1.size`), so the same field differing on another widget is another failure |
 | `expectation` | an `expect…` step does not hold |
-| `a11y-mismatch` | the accessibility trees differ |
+| `a11y-mismatch <fingerprint>` | the accessibility trees differ in exactly these differences: the fingerprint is `FailureKind::a11y_fingerprint` of the difference lines (16 hex digits, as the failure prints it), so another or an extra difference is another failure; an entry's reason quotes the differences |
 | `refused` | the driver has the hook but refused to act |
 
 A step's differences take precedence over its own error: when a step both
