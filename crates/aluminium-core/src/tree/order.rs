@@ -2,15 +2,14 @@
 //! native siblings (`Create`'s `before`), and the `Reorder` mutations that
 //! keep native sibling order equal to document order after a keyed reorder.
 
-use super::{CoreInner, LKey, LNode, UiCore};
-use crate::protocol::{Mutation, NativeParent, WidgetId};
+use super::store::{LKey, Node, Tree};
+use crate::protocol::{Mutation, WidgetId};
 use slotmap::SlotMap;
-use std::collections::HashMap;
 
 /// The first native widget, in document order, of the subtree at `key`
 /// (the node itself if it is native). Native widgets' own content lives in
 /// another native parent, so the search never descends into it.
-pub(super) fn first_widget(nodes: &SlotMap<LKey, LNode>, key: LKey) -> Option<WidgetId> {
+pub(crate) fn first_widget(nodes: &SlotMap<LKey, Node>, key: LKey) -> Option<WidgetId> {
     let node = &nodes[key];
     if node.widget.is_some() {
         return node.widget;
@@ -22,7 +21,7 @@ pub(super) fn first_widget(nodes: &SlotMap<LKey, LNode>, key: LKey) -> Option<Wi
 
 /// The top-level native widgets of the subtree at `key`, in document order:
 /// the widgets that share the subtree's native parent.
-fn widgets_in(nodes: &SlotMap<LKey, LNode>, key: LKey, out: &mut Vec<WidgetId>) {
+pub(crate) fn widgets_in(nodes: &SlotMap<LKey, Node>, key: LKey, out: &mut Vec<WidgetId>) {
     let node = &nodes[key];
     match node.widget {
         Some(id) => out.push(id),
@@ -36,7 +35,7 @@ fn widgets_in(nodes: &SlotMap<LKey, LNode>, key: LKey, out: &mut Vec<WidgetId>) 
 
 /// The native widget that follows the subtree at `key` in document order
 /// within the same native parent, or `None` when the subtree is last there.
-pub(super) fn next_widget_after(nodes: &SlotMap<LKey, LNode>, key: LKey) -> Option<WidgetId> {
+pub(crate) fn next_widget_after(nodes: &SlotMap<LKey, Node>, key: LKey) -> Option<WidgetId> {
     let mut current = key;
     loop {
         let parent = nodes[current].parent?;
@@ -68,7 +67,7 @@ pub(super) fn next_widget_after(nodes: &SlotMap<LKey, LNode>, key: LKey) -> Opti
 /// reorder. Children on a longest increasing run of old positions stay put;
 /// the others move, back to front, before the first widget of the child
 /// that now follows them, so every anchor is already in its final place.
-pub(super) fn emit_reorders(inner: &mut CoreInner, host: LKey, old_index: &[usize]) {
+pub(crate) fn emit_reorders(inner: &mut Tree, host: LKey, old_index: &[usize]) {
     let keep = longest_increasing(old_index);
     let nodes = &inner.nodes;
     let children = &nodes[host].children;
@@ -113,42 +112,6 @@ fn longest_increasing(seq: &[usize]) -> Vec<bool> {
         cursor = prev[i];
     }
     keep
-}
-
-impl UiCore {
-    /// The native widgets of every open window in document order, grouped
-    /// by native parent (parents with no native children are left out).
-    ///
-    /// The contract requires native sibling order to equal this order after
-    /// every batch; the headless backend asserts it, and native test drivers
-    /// can compare their own trees against it.
-    pub fn document_order(&self) -> Vec<(NativeParent, Vec<WidgetId>)> {
-        fn walk(
-            nodes: &SlotMap<LKey, LNode>,
-            key: LKey,
-            index: &mut HashMap<NativeParent, usize>,
-            out: &mut Vec<(NativeParent, Vec<WidgetId>)>,
-        ) {
-            let node = &nodes[key];
-            if let Some(id) = node.widget {
-                let slot = *index.entry(node.native_parent).or_insert_with(|| {
-                    out.push((node.native_parent, Vec::new()));
-                    out.len() - 1
-                });
-                out[slot].1.push(id);
-            }
-            for &child in &node.children {
-                walk(nodes, child, index, out);
-            }
-        }
-        let inner = self.inner.borrow();
-        let mut out = Vec::new();
-        let mut index = HashMap::new();
-        for window in inner.windows.iter().filter(|w| w.open) {
-            walk(&inner.nodes, window.root, &mut index, &mut out);
-        }
-        out
-    }
 }
 
 #[cfg(test)]

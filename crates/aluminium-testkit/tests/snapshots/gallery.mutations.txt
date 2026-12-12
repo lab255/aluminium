@@ -118,7 +118,6 @@ SetProp { id: WidgetId(13), prop: Text("1 clicks") }
 # step 1: expect "1 clicks" Text("1 clicks")
 # step 2: Toggle on "I have read the fine print"
 > Toggled { id: WidgetId(14), value: true }
-SetProp { id: WidgetId(14), prop: Checked(true) }
 SetProp { id: WidgetId(15), prop: Enabled(true) }
 # step 3: expect "Continue" Enabled(true)
 # step 4: SetText("Ada") on placeholder "Type your name…"
@@ -133,14 +132,11 @@ SetProp { id: WidgetId(21), prop: Text("Enter pressed 1 time(s)") }
 # step 8: SetValue(80.0) on Slider[0]
 > ValueChanged { id: WidgetId(17), value: 80.0 }
 SetProp { id: WidgetId(16), prop: Text("Level: 80 %") }
-SetProp { id: WidgetId(17), prop: Value(80.0) }
 # step 9: Select(1) on Select[0]
 > SelectionChanged { id: WidgetId(32), index: 1 }
-SetProp { id: WidgetId(32), prop: Selected(1) }
 SetProp { id: WidgetId(33), prop: Text("Picked: Banana") }
 # step 10: Toggle on Switch[0]
 > Toggled { id: WidgetId(36), value: true }
-SetProp { id: WidgetId(36), prop: Checked(true) }
 Create { id: WidgetId(55), kind: Label, parent: ScrollContent(WidgetId(4)), props: [Text("Advanced mode is on."), TextColor(Some(Rgba(Rgba { r: 0, g: 122, b: 255, a: 255 })))], before: Some(WidgetId(37)) }
 SetScrollContentSize { id: WidgetId(4), width: 728.0, height: 933.0 }
 SetFrame { id: WidgetId(55), frame: Rect { x: 0.0, y: 554.0, width: 316.0, height: 19.0 } }
@@ -153,12 +149,10 @@ SetFrame { id: WidgetId(42), frame: Rect { x: 0.0, y: 746.0, width: 200.0, heigh
 SetFrame { id: WidgetId(50), frame: Rect { x: 0.0, y: 790.0, width: 728.0, height: 135.0 } }
 # step 11: Select(2) on RadioGroup[0]
 > SelectionChanged { id: WidgetId(38), index: 2 }
-SetProp { id: WidgetId(38), prop: Selected(2) }
 SetProp { id: WidgetId(39), prop: Text("Size: Large") }
 # step 12: Step(true) on NumberInput[0]
 > ValueChanged { id: WidgetId(42), value: 1.5 }
 SetProp { id: WidgetId(41), prop: Text("Quantity: 1.5") }
-SetProp { id: WidgetId(42), prop: Value(1.5) }
 # step 13: snapshot "interacted"
 # step 14: Resize { width: 480.0, height: 700.0 } window 1
 > WindowResized { window: WindowId(1), width: 480.0, height: 700.0 }

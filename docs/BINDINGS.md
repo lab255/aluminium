@@ -1,0 +1,250 @@
+# Writing a language binding
+
+Aluminium's core has two client layers over one tree. The Rust builders
+(`Column`, `Dyn`, `list_keyed`, signals) are one client. A language binding
+is another: it drives the tree with plain-data **ops** and hears back plain-data
+**app events**. There are no closures, no thread-locals and no reactive runtime
+in that seam, so a binding can live in another thread, or in another process.
+
+This page covers the ops vocabulary, the three ways to connect (in-process,
+from another thread, over the wire), and the rules a binding must follow.
+The API reference is the rustdoc for `aluminium_core::runtime::tree`.
+
+```
+ binding (any thread)            UI thread                         backend
+ ─────────────────────           ─────────────────────────         ─────────
+  Vec<Op>  ── UiHandle::post_ops ─▶ UiCore ── tree ── Vec<Mutation> ─▶ native
+  AppEvent ◀── app-event sink ────  (layout, ids, order)  ◀── Event ──  widgets
+```
+
+## Nodes and ids
+
+The binding allocates node ids itself: any `NodeId(u64)` below
+`NodeId::RESERVED` (`1 << 63`). The upper half belongs to the Rust builders,
+so both kinds of client can share one `UiCore`. An id is retired when its
+node is removed and may not be reused (`OpError::DuplicateNode`).
+
+Nodes are created **detached**. A detached node can be fully configured
+(props, style, listeners, children) but has no native widget. When a node is
+inserted under a node that belongs to a window (or becomes a window's root),
+the core creates the widgets of the whole subtree in document order, each
+`Create` carrying every prop set so far. Configure first, attach last, and
+the backend sees one `Create` per widget with no follow-up `SetProp`s.
+
+Window ids are the binding's too: `WindowId`s it opens with `Op::OpenWindow`.
+Builder windows skip ids a client has used.
+
+A binding touches only what it created. An op naming a node at or above
+`NodeId::RESERVED` (removing it, setting its props, inserting it or into it,
+listening on it) fails with `OpError::ReservedId`, and `CloseWindow` on a
+window the binding did not open fails with `OpError::WindowNotOwned`, like
+any failing op (below).
+
+## Ops
+
+| Op | Effect |
+|---|---|
+| `CreateNode { id, kind }` | A detached node of a `NodeKind`. |
+| `SetProp { id, prop }` | Set one `Prop`. An unchanged value costs nothing. `Hidden(true)` hides the subtree: no layout space, widgets kept. |
+| `SetStyle { id, style }` | Replace the node's layout `Style`. |
+| `InsertChild { parent, child, before }` | Insert `child` before `before` (last when `None`). A child already under `parent` moves (its widgets get a `Reorder`). |
+| `RemoveNode { id }` | Remove the node and its subtree; their widgets are destroyed, leaves first. |
+| `Listen { id, events }` | Which events the node reports (`EventMask::CLICKED \| EventMask::TEXT`, ...). Replaces the previous mask. On a `Surface`, also turns on its clickability, hover and focus. |
+| `OpenWindow { window, options, root }` | A window whose content is the detached node `root`. |
+| `CloseWindow { window }` | Close it and destroy its widgets. |
+| `StartTimer { id, ms, repeat }` / `StopTimer { id }` | Timers in the binding's own id space. |
+| `SetText { id, text, seq }` | A programmatic text write to an input (see below). |
+| `Focus { id }` | Move keyboard focus. |
+
+A batch applies in order and stops at the first failing op: that op and the
+rest are not applied, and the error says why (`UnknownNode`,
+`CannotInsert`, `IsWindowRoot`, `RootNotDetached`, `ZeroDuration`, ...). Ops
+never panic, whatever their input.
+
+## App events
+
+| Event | When |
+|---|---|
+| `Node { id, seq, kind }` | A node reported an event it listens for: `Clicked`, `TextChanged { text, composing }`, `Submitted`, `Toggled`, `ValueChanged`, `SelectionChanged`, `HoverChanged`, `FocusChanged`, `KeyDown`. |
+| `Window { window, kind }` | A window the binding opened: `CloseRequested`, `Resized`, `AppearanceChanged`, `ScaleChanged`. |
+| `Timer { id }` | A binding timer fired. A one-shot timer is gone afterwards. |
+| `Rejected { error }` | A batch posted through a `UiHandle` failed (see above). |
+
+A close request does **not** close the window: the binding decides, and sends
+`CloseWindow` if it agrees. When the binding's last window closes and no other
+windows are open, the app quits, unless the app turned that off with
+`quit_on_last_window_closed(false)`.
+
+## Text inputs: the `seq` rule
+
+A controlled input (one whose text the binding rewrites, upper-casing it say)
+races the user: by the time the binding answers one edit, the user may have
+typed again. The tree numbers each node's text edits; every
+`Node { kind: TextChanged, seq, .. }` carries the count so far. Echo it back:
+
+```text
+user types "a"   → Node { seq: 1, TextChanged("a") }
+user types "ab"  → Node { seq: 2, TextChanged("ab") }
+binding answers  → SetText { text: "A",  seq: 1 }   dropped: seq 2 superseded it
+binding answers  → SetText { text: "AB", seq: 2 }   applied
+```
+
+A `SetText` whose `seq` is older than the node's latest edit is dropped, so a
+slow binding can never overwrite text the user typed after the edit it is
+answering. Writing what the input already shows sends nothing. Use `SetProp`
+with `Prop::Text` only for inputs the user cannot be typing in.
+
+During an IME composition (`TextChanged { composing: true }`) a write that
+differs from what the input shows is held, and how the composition ends
+decides it:
+
+* **Committed**: the user's text wins. The commit arrives as an ordinary
+  `TextChanged { composing: false }` and the held write is dropped; answer
+  it like any edit.
+* **Cancelled**: the held write is applied, and the text the input method
+  restored is **not** reported, so the binding's value stands. With nothing
+  held, the restored text arrives as an ordinary edit.
+
+The Rust builders follow the same rule: a commit reaches `on_input` and the
+binding, and the held write is dropped; a cancel over a held write reaches
+no handler, and a binding's model gets the held value back.
+
+## Controlled checkboxes, sliders and selects
+
+The tree records the user's `Toggled`, `ValueChanged` and `SelectionChanged`
+as the widget's current value, so a binding that refuses a change by writing
+the old value back (`SetProp { Checked(false) }` after a `Toggled(true)`) is
+heard: the write reaches the widget. Writing the value the user just chose
+sends nothing.
+
+## Connecting
+
+### In-process, single-threaded: `tree::Ui`
+
+`Ui` is the tree with no backend attached: apply ops, feed backend events,
+take mutations. It is what tests and out-of-process hosts use.
+
+```rust
+use aluminium_core::runtime::tree::*;
+
+let mut ui = Ui::new();
+ui.apply(&[/* CreateNode, SetProp, InsertChild, OpenWindow, ... */])?;
+send_to_backend(ui.take_mutations());
+for event in ui.handle_event(event_from_backend) {
+    // AppEvents for the binding
+}
+```
+
+### Inside a running app, on the UI thread: `UiCore::apply_ops`
+
+An embedded interpreter that runs on the UI thread can apply ops directly and
+install a sink for its events:
+
+```rust
+core.set_app_event_sink(|events| interpreter.dispatch(events));
+core.apply_ops(&ops)?;      // mutations come out of the next flush or event
+```
+
+The sink runs after a batch's mutations are computed, on the UI thread. It
+must not call back into the core; it may post to a `UiHandle`, or queue the
+work for later.
+
+### From another thread: `UiHandle`
+
+`UiHandle` is `Clone + Send + Sync` and the only `Send` type the core hands
+out. Get it with `UiCore::handle()` (backend or embedder) or `ui_handle()`
+(while a window builds or an event runs).
+
+```rust
+let handle = core.handle();
+core.set_app_event_sink(move |events| to_binding.send(events).unwrap());
+std::thread::spawn(move || {
+    handle.post_ops(build_ui()).unwrap();
+    for events in from_ui {
+        handle.post_ops(respond(events)).unwrap();
+    }
+});
+```
+
+`post_ops(Vec<Op>)` queues a batch; `run_on_ui(closure)` queues a closure
+that runs on the UI thread, batched like an event handler, where it may use
+signals and every builder API. Both fail with `UiClosed` once the core has
+quit or been dropped. Closing is atomic with posting: a post either lands
+before the close (and is dropped with the queue) or is refused.
+
+**Quitting is terminal.** From the moment the app asks to quit (`quit()`,
+or its last window closing under the policy), and through the teardown
+that follows, the core refuses new work: `apply_ops` returns
+`OpError::Quitting`, `try_open_window` and `UiCore::open_window` return
+`OpenWindowError::Quitting`, `spawn_local` returns `SpawnError`,
+`try_interval` returns `TimerError::Quitting`, posts return `UiClosed`, and
+every `WindowHandle::is_open()` is false. The panicking forms
+`open_window` and `interval` do nothing then and return a handle that is
+never open or never ticks.
+
+The core tears down once: after the batch that ends with `Quit`, after a
+contained panic, or when the last `UiCore` clone drops (a clone's drop does
+nothing). In order: every open window's reactive scope is disposed
+(cleanups run with their window current), app-level state is shut down,
+local tasks and the closures still queued are dropped, then deferred drops
+are released. Each step runs outside any borrow of the core, and each
+window's cleanups and each dropped task or closure under its own
+`catch_unwind`: a panic there never skips the rest, never unwinds out of a
+drop, and the first one is kept for `UiCore::take_panic`.
+
+Queued work runs when the core drains its queue: in `UiCore::wake()` and
+`UiCore::flush()`, in posting order. One drain runs at most 64 queued items
+(posted batches, closures, task polls) so the event loop keeps turning under
+a flood; if work remains it calls the waker again, and the next wake carries
+on. `UiCore::has_posted_work()` reports whether anything is waiting. A backend makes that prompt by
+installing a waker:
+
+```rust
+core.set_waker(move || post_noop_event_to_main_loop()); // any thread
+// on the main thread, when that event arrives:
+apply(core.wake());
+```
+
+The waker is called from the posting thread after every post, by a drain
+that leaves work behind, and at once by `set_waker` itself if work is
+already waiting. It must only
+schedule the wake (`PostMessage`, `g_idle_add`, `CFRunLoopSourceSignal`,
+...), never call into the core. Headless tests just call
+`HeadlessUi::flush()`.
+
+Rust code that wants async on the UI thread uses `spawn_local(future)`: the
+future is polled there, and its waker (which is `Send`) reschedules it
+through the same queue.
+
+### Over the wire: feature `wire`
+
+With `--features wire`, every type of the vocabulary (`Op`, `AppEvent`,
+`OpError`, and the backend protocol's `Prop`, `Mutation`, `Event`, ...)
+implements serde, and `tree::wire::{encode, decode}` frame a message as the
+`PROTOCOL_VERSION` varint followed by postcard bytes.
+
+```rust
+let bytes = wire::encode(&ops)?;               // Vec<Op> → bytes
+let ops: Vec<Op> = wire::decode(&bytes)?;      // checks the version
+```
+
+Enum variants are encoded as their index in declaration order and struct
+fields in declaration order, so **order is the protocol**: variants are only
+appended; renaming is free, reordering or removing needs a new
+`PROTOCOL_VERSION`. `decode` rejects other versions (`WireError::Version`),
+trailing bytes and malformed input, and never panics. Tests pin the bytes
+of a sample of every message family and the tag of every variant of every
+enum, so a reorder fails the build. CI should build and test with
+`--features wire`.
+
+## Checklist for a binding
+
+* Allocate node ids below `NodeId::RESERVED`; never reuse a removed id.
+* Build subtrees detached, attach last.
+* `Listen` for exactly the events you handle; nothing else crosses.
+* Answer text edits with `SetText` carrying the edit's `seq`.
+* Treat `CloseRequested` as a question; answer with `CloseWindow` or nothing.
+* Touch only your own nodes and windows (`ReservedId`, `WindowNotOwned`).
+* Handle `Rejected` (log it: it is a bug in the binding).
+* From another thread, use only `UiHandle`; install a waker in the backend.
+* Pin your encoder to `PROTOCOL_VERSION` if you speak the wire format.

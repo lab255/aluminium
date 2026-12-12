@@ -1,0 +1,506 @@
+//! The tree-ops layer: the app-side seam of the core (design review §3.3).
+//!
+//! A client describes its UI as batches of plain-data [`Op`]s over node ids
+//! it allocates itself, and receives [`AppEvent`]s back. There are no
+//! closures and no thread-locals: handlers are an [`EventMask`] per node,
+//! and every failure is an [`OpError`], never a panic. The core does the
+//! rest: layout, pixel snapping, native widget creation and destruction,
+//! document order, echo suppression for text inputs, and the backend
+//! protocol ([`Mutation`] out, [`Event`] in).
+//!
+//! The Rust builders (`Column`, `Dyn`, `list_keyed`, ...) are a client of
+//! this layer: they mount, patch and reconcile through the same node
+//! operations. Other languages drive it with ops, directly through [`Ui`]
+//! or, inside a running app, through
+//! [`UiHandle::post_ops`](crate::runtime::UiHandle::post_ops) from any
+//! thread.
+//!
+//! ```
+//! use aluminium_core::runtime::tree::{AppEvent, EventMask, NodeEventKind, NodeId, NodeKind, Op, Ui, WindowOptions};
+//! use aluminium_core::{Event, Mutation, Prop, WindowId};
+//!
+//! let mut ui = Ui::new();
+//! let (root, label, button) = (NodeId(1), NodeId(2), NodeId(3));
+//! ui.apply(&[
+//!     Op::CreateNode { id: root, kind: NodeKind::Column },
+//!     Op::CreateNode { id: label, kind: NodeKind::Label },
+//!     Op::SetProp { id: label, prop: Prop::Text("0".into()) },
+//!     Op::CreateNode { id: button, kind: NodeKind::Button },
+//!     Op::SetProp { id: button, prop: Prop::Text("+1".into()) },
+//!     Op::Listen { id: button, events: EventMask::CLICKED },
+//!     Op::InsertChild { parent: root, child: label, before: None },
+//!     Op::InsertChild { parent: root, child: button, before: None },
+//!     Op::OpenWindow { window: WindowId(1), options: WindowOptions::new("Counter"), root },
+//! ])
+//! .unwrap();
+//! let batch = ui.take_mutations(); // CreateWindow, Create ×2, SetFrame ×2
+//! let widget = ui.widget(button).unwrap();
+//! let events = ui.handle_event(Event::Clicked { id: widget });
+//! assert!(matches!(events[..], [AppEvent::Node { id, kind: NodeEventKind::Clicked, .. }] if id == button));
+//! ui.apply(&[Op::SetProp { id: label, prop: Prop::Text("1".into()) }]).unwrap();
+//! # let _ = batch;
+//! ```
+
+mod apply;
+mod events;
+pub(crate) mod layout_pass;
+pub(crate) mod order;
+pub(crate) mod snapping;
+pub(crate) mod store;
+#[cfg(feature = "wire")]
+pub mod wire;
+
+#[cfg(test)]
+mod tests;
+
+use crate::protocol::{
+    Appearance, Event, Key, Modifiers, Mutation, Prop, TextMeasurer, WidgetId, WindowAppearance,
+    WindowBackground, WindowId,
+};
+use crate::style::Style;
+use crate::view::ElementKind;
+use std::fmt;
+
+pub(crate) use store::{TextOutcome, Tree};
+
+/// The version of the op and event vocabulary, and of its wire encoding.
+/// Bumped whenever a change would make an older client misread a batch.
+pub const PROTOCOL_VERSION: u32 = 1;
+
+/// A node, named by the client. Ids are allocated by the client and never
+/// reused. Ids with the top bit set are reserved for the core's own Rust
+/// builder layer; ops using them fail with [`OpError::ReservedId`].
+#[derive(Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Debug)]
+#[cfg_attr(feature = "wire", derive(serde::Serialize, serde::Deserialize))]
+pub struct NodeId(pub u64);
+
+impl NodeId {
+    /// The first id of the range reserved for the builder layer.
+    pub const RESERVED: u64 = 1 << 63;
+}
+
+/// What a node is. Containers (`Column`, `Row`) and `Spacer` take part in
+/// layout only; every other kind is a native widget.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+#[cfg_attr(feature = "wire", derive(serde::Serialize, serde::Deserialize))]
+#[non_exhaustive]
+pub enum NodeKind {
+    Column,
+    Row,
+    Spacer,
+    Label,
+    Button,
+    TextInput,
+    Checkbox,
+    Slider,
+    Scroll,
+    TextArea,
+    Image,
+    ProgressBar,
+    Select,
+    Switch,
+    RadioGroup,
+    NumberInput,
+    Divider,
+    Surface,
+    SecureInput,
+}
+
+impl NodeKind {
+    /// Every kind, in tag order.
+    pub const ALL: [NodeKind; 19] = [
+        NodeKind::Column,
+        NodeKind::Row,
+        NodeKind::Spacer,
+        NodeKind::Label,
+        NodeKind::Button,
+        NodeKind::TextInput,
+        NodeKind::Checkbox,
+        NodeKind::Slider,
+        NodeKind::Scroll,
+        NodeKind::TextArea,
+        NodeKind::Image,
+        NodeKind::ProgressBar,
+        NodeKind::Select,
+        NodeKind::Switch,
+        NodeKind::RadioGroup,
+        NodeKind::NumberInput,
+        NodeKind::Divider,
+        NodeKind::Surface,
+        NodeKind::SecureInput,
+    ];
+
+    pub(crate) fn element(self) -> ElementKind {
+        match self {
+            NodeKind::Column => ElementKind::Column,
+            NodeKind::Row => ElementKind::Row,
+            NodeKind::Spacer => ElementKind::Spacer,
+            NodeKind::Label => ElementKind::Label,
+            NodeKind::Button => ElementKind::Button,
+            NodeKind::TextInput => ElementKind::TextInput,
+            NodeKind::Checkbox => ElementKind::Checkbox,
+            NodeKind::Slider => ElementKind::Slider,
+            NodeKind::Scroll => ElementKind::Scroll,
+            NodeKind::TextArea => ElementKind::TextArea,
+            NodeKind::Image => ElementKind::Image,
+            NodeKind::ProgressBar => ElementKind::ProgressBar,
+            NodeKind::Select => ElementKind::Select,
+            NodeKind::Switch => ElementKind::Switch,
+            NodeKind::RadioGroup => ElementKind::RadioGroup,
+            NodeKind::NumberInput => ElementKind::NumberInput,
+            NodeKind::Divider => ElementKind::Divider,
+            NodeKind::Surface => ElementKind::Surface,
+            NodeKind::SecureInput => ElementKind::SecureInput,
+        }
+    }
+}
+
+/// The events a node reports to its client, set with [`Op::Listen`].
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Default)]
+#[cfg_attr(feature = "wire", derive(serde::Serialize, serde::Deserialize))]
+pub struct EventMask(pub u32);
+
+impl EventMask {
+    pub const NONE: EventMask = EventMask(0);
+    /// [`NodeEventKind::Clicked`]. On a `Surface` this also makes it
+    /// clickable (and focusable, unless `Focusable` was set).
+    pub const CLICKED: EventMask = EventMask(1 << 0);
+    /// [`NodeEventKind::TextChanged`].
+    pub const TEXT: EventMask = EventMask(1 << 1);
+    /// [`NodeEventKind::Submitted`].
+    pub const SUBMITTED: EventMask = EventMask(1 << 2);
+    /// [`NodeEventKind::Toggled`].
+    pub const TOGGLED: EventMask = EventMask(1 << 3);
+    /// [`NodeEventKind::ValueChanged`].
+    pub const VALUE: EventMask = EventMask(1 << 4);
+    /// [`NodeEventKind::SelectionChanged`].
+    pub const SELECTION: EventMask = EventMask(1 << 5);
+    /// [`NodeEventKind::HoverChanged`]. On a `Surface` this also makes it
+    /// hoverable.
+    pub const HOVER: EventMask = EventMask(1 << 6);
+    /// [`NodeEventKind::FocusChanged`].
+    pub const FOCUS: EventMask = EventMask(1 << 7);
+    /// [`NodeEventKind::KeyDown`]. On a `Surface` this also makes it
+    /// focusable, unless `Focusable` was set.
+    pub const KEY_DOWN: EventMask = EventMask(1 << 8);
+    /// Every event.
+    pub const ALL: EventMask = EventMask((1 << 9) - 1);
+
+    /// Whether every event in `other` is in `self`.
+    pub const fn contains(self, other: EventMask) -> bool {
+        self.0 & other.0 == other.0
+    }
+}
+
+impl std::ops::BitOr for EventMask {
+    type Output = EventMask;
+    fn bitor(self, rhs: EventMask) -> EventMask {
+        EventMask(self.0 | rhs.0)
+    }
+}
+
+impl fmt::Debug for EventMask {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "EventMask({:#b})", self.0)
+    }
+}
+
+/// How a window opened with [`Op::OpenWindow`] looks.
+#[derive(Clone, PartialEq, Debug)]
+#[cfg_attr(feature = "wire", derive(serde::Serialize, serde::Deserialize))]
+#[non_exhaustive]
+pub struct WindowOptions {
+    pub title: String,
+    /// Initial content-area size in logical points.
+    pub width: f32,
+    pub height: f32,
+    pub min_width: f32,
+    pub min_height: f32,
+    pub titlebar_transparent: bool,
+    pub background: WindowBackground,
+    pub movable_by_background: bool,
+    pub appearance: WindowAppearance,
+}
+
+impl WindowOptions {
+    /// A 480 × 360 window with the default chrome.
+    pub fn new(title: impl Into<String>) -> Self {
+        Self {
+            title: title.into(),
+            width: 480.0,
+            height: 360.0,
+            min_width: 200.0,
+            min_height: 150.0,
+            titlebar_transparent: false,
+            background: WindowBackground::Default,
+            movable_by_background: false,
+            appearance: WindowAppearance::System,
+        }
+    }
+
+    /// Set the initial content size.
+    pub fn size(mut self, width: f32, height: f32) -> Self {
+        self.width = width;
+        self.height = height;
+        self
+    }
+}
+
+impl From<&crate::app::Window> for WindowOptions {
+    fn from(w: &crate::app::Window) -> Self {
+        Self {
+            title: w.title.clone(),
+            width: w.width,
+            height: w.height,
+            min_width: w.min_width,
+            min_height: w.min_height,
+            titlebar_transparent: w.titlebar_transparent,
+            background: w.background,
+            movable_by_background: w.movable_by_background,
+            appearance: w.appearance,
+        }
+    }
+}
+
+/// One operation on the tree. A batch is applied in order with
+/// [`Ui::apply`].
+///
+/// Nodes start detached. A detached node can be configured (props, style,
+/// children, listeners) but has no native widget; its widgets are created
+/// when it is inserted under a node that belongs to a window (or becomes a
+/// window's root), in document order, with every prop set so far.
+#[derive(Clone, PartialEq, Debug)]
+#[cfg_attr(feature = "wire", derive(serde::Serialize, serde::Deserialize))]
+#[non_exhaustive]
+pub enum Op {
+    /// Create a detached node.
+    CreateNode { id: NodeId, kind: NodeKind },
+    /// Set a prop. An unchanged value costs nothing. `Hidden` hides the
+    /// node and its subtree: it takes no layout space and keeps its
+    /// widgets. For text inputs, prefer [`Op::SetText`].
+    SetProp { id: NodeId, prop: Prop },
+    /// Replace the node's layout style.
+    SetStyle { id: NodeId, style: Style },
+    /// Insert `child` into `parent`, before its child `before` (last when
+    /// `None`). `child` must be detached, or already a child of `parent`,
+    /// in which case it moves (its widgets get a `Reorder`). A window root
+    /// cannot be inserted.
+    InsertChild {
+        parent: NodeId,
+        child: NodeId,
+        before: Option<NodeId>,
+    },
+    /// Remove a node and its subtree for good, destroying its widgets. The
+    /// ids are retired.
+    RemoveNode { id: NodeId },
+    /// Choose which events the node reports (replacing the previous mask).
+    Listen { id: NodeId, events: EventMask },
+    /// Open a window whose content is the detached node `root`.
+    OpenWindow {
+        window: WindowId,
+        options: WindowOptions,
+        root: NodeId,
+    },
+    /// Close a window, removing its root and every node under it. The
+    /// window id is retired.
+    CloseWindow { window: WindowId },
+    /// Start a timer that reports [`AppEvent::Timer`] every `ms`
+    /// milliseconds, or once when `repeat` is false.
+    StartTimer { id: u64, ms: u64, repeat: bool },
+    /// Stop a timer. Stopping an unknown or finished timer does nothing.
+    StopTimer { id: u64 },
+    /// Set a text input's text, unless the user has edited it since the
+    /// client saw the edit numbered `seq` (the `seq` of the last
+    /// [`AppEvent::Node`] for this node the client has processed; 0 before
+    /// any). A stale write is dropped: the user's newer text stands, and
+    /// the client hears about it in the event it has not processed yet.
+    SetText { id: NodeId, text: String, seq: u64 },
+    /// Give the node's widget keyboard focus after the batch is applied.
+    Focus { id: NodeId },
+}
+
+/// Something that happened, reported to the client.
+#[derive(Clone, PartialEq, Debug)]
+#[cfg_attr(feature = "wire", derive(serde::Serialize, serde::Deserialize))]
+#[non_exhaustive]
+pub enum AppEvent {
+    /// A node the client listens to reported an event. `seq` numbers the
+    /// node's text edits: it is the count of [`NodeEventKind::TextChanged`]
+    /// events the node has had, including this one (see [`Op::SetText`]).
+    Node {
+        id: NodeId,
+        seq: u64,
+        kind: NodeEventKind,
+    },
+    /// A window opened with [`Op::OpenWindow`] reported an event.
+    Window {
+        window: WindowId,
+        kind: WindowEventKind,
+    },
+    /// A timer started with [`Op::StartTimer`] fired.
+    Timer { id: u64 },
+    /// Ops posted through a [`UiHandle`](crate::runtime::UiHandle) failed:
+    /// `error` is the first failing op's; it and the rest of its batch were
+    /// not applied.
+    Rejected { error: OpError },
+}
+
+/// What happened to a node. See the matching [`Event`] variants.
+#[derive(Clone, PartialEq, Debug)]
+#[cfg_attr(feature = "wire", derive(serde::Serialize, serde::Deserialize))]
+#[non_exhaustive]
+pub enum NodeEventKind {
+    Clicked,
+    /// The user edited the text; `composing` while an input method has
+    /// marked text.
+    TextChanged {
+        text: String,
+        composing: bool,
+    },
+    Submitted,
+    Toggled(bool),
+    ValueChanged(f64),
+    SelectionChanged(usize),
+    HoverChanged(bool),
+    FocusChanged(bool),
+    KeyDown {
+        key: Key,
+        modifiers: Modifiers,
+    },
+}
+
+/// What happened to a window. See the matching [`Event`] variants.
+#[derive(Clone, PartialEq, Debug)]
+#[cfg_attr(feature = "wire", derive(serde::Serialize, serde::Deserialize))]
+#[non_exhaustive]
+pub enum WindowEventKind {
+    /// The user asked to close the window. It stays open until the client
+    /// sends [`Op::CloseWindow`].
+    CloseRequested,
+    Resized {
+        width: f32,
+        height: f32,
+    },
+    AppearanceChanged(Appearance),
+    ScaleChanged(f32),
+}
+
+/// Why an op failed. Ops before the failing one in a batch stay applied;
+/// the failing one and those after it are not applied.
+#[derive(Clone, PartialEq, Eq, Debug)]
+#[cfg_attr(feature = "wire", derive(serde::Serialize, serde::Deserialize))]
+#[non_exhaustive]
+pub enum OpError {
+    /// No live node has this id.
+    UnknownNode(NodeId),
+    /// The id is in use, or was used before (ids are never reused).
+    DuplicateNode(NodeId),
+    /// The id is in the range reserved for the builder layer: the node, if
+    /// any, belongs to the Rust builders and ops cannot create or touch it.
+    ReservedId(NodeId),
+    /// No open window has this id.
+    UnknownWindow(WindowId),
+    /// The window id is in use, or was used before.
+    DuplicateWindow(WindowId),
+    /// `child` is attached somewhere other than `parent`, is a window root,
+    /// or is `parent` or one of its ancestors.
+    CannotInsert { parent: NodeId, child: NodeId },
+    /// `before` is not a child of `parent`.
+    NotAChild { parent: NodeId, child: NodeId },
+    /// A window root must be a detached node.
+    RootNotDetached(NodeId),
+    /// A window's root cannot be removed; close the window instead.
+    IsWindowRoot(NodeId),
+    /// A timer needs a non-zero duration.
+    ZeroDuration,
+    /// The timer id is already running.
+    DuplicateTimer(u64),
+    /// The window belongs to the Rust builders, not to the ops client.
+    WindowNotOwned(WindowId),
+    /// The app is quitting or has quit; the batch was not applied.
+    Quitting,
+}
+
+impl fmt::Display for OpError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            OpError::UnknownNode(id) => write!(f, "no node {id:?}"),
+            OpError::DuplicateNode(id) => write!(f, "node {id:?} already exists or existed"),
+            OpError::ReservedId(id) => write!(f, "node {id:?} is in the reserved range"),
+            OpError::UnknownWindow(w) => write!(f, "no open window {w:?}"),
+            OpError::DuplicateWindow(w) => write!(f, "window {w:?} already exists or existed"),
+            OpError::CannotInsert { parent, child } => {
+                write!(f, "cannot insert {child:?} into {parent:?}")
+            }
+            OpError::NotAChild { parent, child } => {
+                write!(f, "{child:?} is not a child of {parent:?}")
+            }
+            OpError::RootNotDetached(id) => write!(f, "window root {id:?} is not detached"),
+            OpError::IsWindowRoot(id) => write!(f, "{id:?} is a window root"),
+            OpError::ZeroDuration => f.write_str("timer duration must be non-zero"),
+            OpError::DuplicateTimer(id) => write!(f, "timer {id} is already running"),
+            OpError::WindowNotOwned(w) => write!(f, "window {w:?} belongs to the builders"),
+            OpError::Quitting => f.write_str("the app is quitting or has quit"),
+        }
+    }
+}
+
+impl std::error::Error for OpError {}
+
+/// A standalone tree: ops in, mutations and app events out. Embedders that
+/// run their own reactive layer (bindings, tests, record and replay) drive
+/// one directly; inside a running app, use
+/// [`UiHandle`](crate::runtime::UiHandle).
+pub struct Ui {
+    tree: Tree,
+}
+
+impl Default for Ui {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl Ui {
+    /// An empty tree using the heuristic text measurer.
+    pub fn new() -> Self {
+        Self { tree: Tree::new() }
+    }
+
+    /// Install the backend's text measurer.
+    pub fn set_measurer(&mut self, measurer: impl TextMeasurer + 'static) {
+        self.tree.measurer = std::rc::Rc::new(measurer);
+    }
+
+    /// Apply a batch of ops in order, stopping at the first that fails.
+    pub fn apply(&mut self, ops: &[Op]) -> Result<(), OpError> {
+        for op in ops {
+            self.tree.apply_client_op(op.clone())?;
+        }
+        Ok(())
+    }
+
+    /// Feed a backend event in; returns what the client should hear.
+    /// Mutations the event causes (frames after a resize, say) are returned
+    /// by the next [`Ui::take_mutations`].
+    pub fn handle_event(&mut self, event: Event) -> Vec<AppEvent> {
+        let mut out = Vec::new();
+        self.tree.client_event(event, &mut out);
+        out
+    }
+
+    /// Lay out what changed and drain the mutation batch for the backend.
+    pub fn take_mutations(&mut self) -> Vec<Mutation> {
+        self.tree.finish()
+    }
+
+    /// The widget of a node, once it has one.
+    pub fn widget(&self, id: NodeId) -> Option<WidgetId> {
+        self.tree.widget(id)
+    }
+
+    /// The node behind a widget.
+    pub fn node_of(&self, widget: WidgetId) -> Option<NodeId> {
+        self.tree.node_of(widget)
+    }
+}

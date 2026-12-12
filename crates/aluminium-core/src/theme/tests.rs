@@ -1239,6 +1239,7 @@ fn a_caught_panic_in_a_scoped_build_leaves_no_theme_behind() {
         .into()
     })));
     core.set_measurer(HeuristicMeasurer);
+    core.set_panic_policy(crate::runtime::PanicPolicy::Unwind);
     let caught = catch_unwind(AssertUnwindSafe(|| core.init()));
     assert!(caught.is_err());
     assert_eq!(use_theme().get().name, "System");
