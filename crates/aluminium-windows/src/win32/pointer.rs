@@ -26,9 +26,11 @@
 //!   destroyed widget ends it silently. Positions are logical points from
 //!   the widget's origin.
 //! * **Hit testing.** A surface that takes no pointer input (no mask, not
-//!   clickable, hoverable or focusable, no context menu, cursor or
-//!   tooltip) answers `WM_NCHITTEST` with `HTTRANSPARENT`, so presses go
-//!   to what is beneath it, as `HeadlessUi::hit_test` does.
+//!   clickable, hoverable or focusable, no context menu) lets presses go
+//!   to what is beneath it, as `HeadlessUi::hit_test` does: it answers
+//!   `WM_NCHITTEST` with `HTTRANSPARENT`, or, when it shows a cursor or a
+//!   tooltip (which need it under the pointer), hands its button and move
+//!   messages to its parent.
 //! * **Cursors** (`Prop::Cursor`). The top-level window answers
 //!   `WM_SETCURSOR` (which `DefWindowProc` passes up from the window under
 //!   the pointer) with the cursor of the nearest widget, from that window
@@ -78,18 +80,29 @@ pub(super) fn surface_message(
     lparam: LPARAM,
 ) -> Option<LRESULT> {
     let id = shared.state.borrow().widget_ids.get(&key(hwnd)).copied()?;
+    let passive = {
+        let st = shared.state.borrow();
+        let w = st.widgets.get(&id.0)?;
+        let passive = w.pointer_mask == PointerMask::NONE
+            && !w.clickable
+            && !w.hoverable
+            && !w.focusable
+            && !w.context_menu;
+        (
+            passive,
+            passive && w.cursor.is_none() && w.tooltip.is_empty(),
+        )
+    };
     match msg {
-        WM_NCHITTEST => {
-            let st = shared.state.borrow();
-            let w = st.widgets.get(&id.0)?;
-            let inert = w.pointer_mask == PointerMask::NONE
-                && !w.clickable
-                && !w.hoverable
-                && !w.focusable
-                && !w.context_menu
-                && w.cursor.is_none()
-                && w.tooltip.is_empty();
-            inert.then_some(LRESULT(HTTRANSPARENT as isize))
+        WM_NCHITTEST => passive.1.then_some(LRESULT(HTTRANSPARENT as isize)),
+        // A surface that takes no input but shows a tooltip or a cursor
+        // stays under the pointer, for those, and hands its presses and
+        // moves to its parent, as if it were transparent to them.
+        WM_LBUTTONDOWN | WM_RBUTTONDOWN | WM_MBUTTONDOWN | WM_LBUTTONUP | WM_RBUTTONUP
+        | WM_MBUTTONUP | WM_MOUSEMOVE
+            if passive.0 =>
+        {
+            Some(to_parent(hwnd, msg, wparam, lparam))
         }
         WM_LBUTTONDOWN | WM_RBUTTONDOWN | WM_MBUTTONDOWN => {
             let button = button_of(msg);
@@ -679,4 +692,25 @@ pub(super) fn cursor_for(shared: &Shared, under: HWND) -> Option<CursorKind> {
 pub(super) fn set_cursor(shared: &Shared, under: HWND) -> Option<LRESULT> {
     let kind = cursor_for(shared, under)?;
     show_cursor(kind).then_some(LRESULT(1))
+}
+
+/// Send mouse message `msg` on `hwnd` to its parent, with the position
+/// in the parent's client coordinates; the parent's answer.
+fn to_parent(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
+    use windows::Win32::Foundation::POINT;
+    use windows::Win32::Graphics::Gdi::MapWindowPoints;
+    use windows::Win32::UI::WindowsAndMessaging::{GetParent, SendMessageW};
+    // SAFETY: plain calls on live windows of this thread.
+    unsafe {
+        let Ok(parent) = GetParent(hwnd) else {
+            return LRESULT(0);
+        };
+        let mut point = [POINT {
+            x: signed_x(lparam),
+            y: signed_y(lparam),
+        }];
+        MapWindowPoints(Some(hwnd), Some(parent), &mut point);
+        let packed = (point[0].x as u16 as u32) | ((point[0].y as u16 as u32) << 16);
+        SendMessageW(parent, msg, Some(wparam), Some(LPARAM(packed as isize)))
+    }
 }

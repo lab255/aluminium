@@ -320,8 +320,20 @@ fn a_clickable_pressable_surface_reports_the_up_then_the_click() {
 /// pressable surface beneath it.
 #[test]
 fn an_inert_surface_lets_presses_through_to_what_is_beneath() {
+    presses_reach_the_parent_through(|s| s);
+}
+
+/// A tooltip or a cursor is no pointer handler: the child still hands
+/// presses to its parent.
+#[test]
+fn a_surface_with_only_a_tooltip_or_cursor_lets_presses_through() {
+    presses_reach_the_parent_through(|s| s.tooltip("help"));
+    presses_reach_the_parent_through(|s| s.cursor(CursorKind::PointingHand));
+}
+
+fn presses_reach_the_parent_through(inner: fn(Surface) -> Surface) {
     let _serial = serial();
-    let mut driver = start(window(|| {
+    let mut driver = start(window(move || {
         Column::new()
             .padding(20.0)
             .child(
@@ -330,7 +342,7 @@ fn an_inert_surface_lets_presses_through_to_what_is_beneath() {
                     .height(120.0)
                     .padding(20.0)
                     .on_pointer(|_| {})
-                    .child(Surface::new().width(80.0).height(60.0)),
+                    .child(inner(Surface::new().width(80.0).height(60.0))),
             )
             .into()
     }));
