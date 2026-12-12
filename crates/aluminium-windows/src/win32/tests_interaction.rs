@@ -1057,6 +1057,32 @@ fn a_heading_surface_is_a_heading_in_ui_automation() {
     assert_eq!(unfocused(&native), unfocused(&headless.a11y_tree()));
 }
 
+#[test]
+fn only_the_focused_widget_is_marked_focused_in_the_dump() {
+    let _serial = serial();
+    let mut driver = start(window(|| {
+        Column::new()
+            .child(
+                Surface::new()
+                    .a11y_label("Card")
+                    .child(TextInput::new().a11y_label("Inside")),
+            )
+            .into()
+    }));
+    let input = nth(&driver, WidgetKind::TextInput, 0);
+    driver.perform(input, NativeAction::Focus);
+    driver.pump(SETTLE);
+    assert_eq!(driver.focused(), Some(input));
+    let native = driver.a11y_tree().expect("UI Automation dump");
+    // The surface holds the focused input's window but is not focused.
+    assert_eq!(native.matches(" focused").count(), 1, "{native}");
+    assert!(line_of(&native, "Card").is_some(), "{native}");
+    assert!(
+        line_of(&native, "Inside").is_some_and(|l| l.ends_with(" focused")),
+        "{native}"
+    );
+}
+
 /// Invoke a widget's control through UI Automation's Invoke pattern, as a
 /// screen reader does. `Err` when the element offers no Invoke pattern.
 fn uia_invoke(hwnd: HWND) -> windows::core::Result<()> {

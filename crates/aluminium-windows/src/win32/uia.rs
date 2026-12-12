@@ -17,7 +17,8 @@
 //! * a text input's or select's value from the Value pattern, a check
 //!   box's state from the Toggle pattern, a radio group's selection from
 //!   its rows' SelectionItem pattern, `disabled` from `IsEnabled`, and
-//!   `focused` from `HasKeyboardFocus` (or focus inside the element);
+//!   `focused` on the one widget that owns the focus window (a control
+//!   inside a widget's window counts as that widget);
 //! * what UI Automation does not expose in a comparable form is read from
 //!   the control: a secure input's length (`WM_GETTEXTLENGTH`), a
 //!   placeholder (`EM_GETCUEBANNER`), slider, progress and number values in
@@ -29,6 +30,7 @@ use std::fmt::Write as _;
 use aluminium_core::protocol::{AccessibilityRole, WidgetId, WidgetKind};
 
 use super::a11y::{HEADING_CONTROL_TYPE, SWITCH_CONTROL_TYPE};
+use super::focus::focus_owner;
 use super::state::Shared;
 use super::util::key;
 
@@ -44,7 +46,7 @@ use windows::Win32::UI::Accessibility::{
 use windows::Win32::UI::Controls::EM_GETCUEBANNER;
 use windows::Win32::UI::Input::KeyboardAndMouse::GetFocus;
 use windows::Win32::UI::WindowsAndMessaging::{
-    GetWindowLongW, GetWindowTextLengthW, IsChild, SendMessageW, GWL_STYLE, WS_TABSTOP,
+    GetWindowLongW, GetWindowTextLengthW, SendMessageW, GWL_STYLE, WS_TABSTOP,
 };
 
 /// UIA control type ids (UIAutomationClient.h).
@@ -238,9 +240,10 @@ impl Dumper<'_> {
         if kind == WidgetKind::Surface && style & WS_TABSTOP.0 as i32 != 0 {
             let _ = write!(out, " focusable");
         }
-        let focus = unsafe { GetFocus() };
-        let focused = unsafe { element.CurrentHasKeyboardFocus() }?.as_bool()
-            || (!focus.0.is_null() && unsafe { IsChild(hwnd, focus) }.as_bool());
+        // Only the widget that owns the focus window (the nearest widget at
+        // or above it), as the headless tree marks only the focused
+        // widget: a Surface holding a focused input is not focused itself.
+        let focused = focus_owner(&self.shared.state.borrow(), unsafe { GetFocus() }) == Some(id);
         if focused {
             let _ = write!(out, " focused");
         }
