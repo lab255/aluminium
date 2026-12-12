@@ -114,7 +114,9 @@ impl ComGuard {
         use windows::Win32::System::Com::{CoInitializeEx, COINIT_APARTMENTTHREADED};
         // SAFETY: plain initialization of this thread's COM apartment.
         let hr = unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED) };
-        hr.is_ok().then_some(ComGuard(std::marker::PhantomData))
+        // Built only on success: a guard made and dropped on failure would
+        // uninitialize an apartment this call never joined.
+        hr.is_ok().then(|| ComGuard(std::marker::PhantomData))
     }
 }
 

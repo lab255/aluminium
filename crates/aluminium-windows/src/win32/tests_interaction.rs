@@ -891,6 +891,50 @@ fn a_dropped_session_leaves_com_uninitialized() {
 }
 
 #[test]
+fn a_session_on_a_multithreaded_apartment_thread_leaves_it_joined() {
+    use windows::Win32::System::Com::{
+        CoGetApartmentType, CoInitializeEx, CoUninitialize, APTTYPE, APTTYPEQUALIFIER,
+        APTTYPEQUALIFIER_NONE, APTTYPE_MTA, COINIT_MULTITHREADED,
+    };
+    let _serial = serial();
+    // A host thread that joined the multithreaded apartment itself: the
+    // backend's single-threaded initializations fail there
+    // (RPC_E_CHANGED_MODE) and must not be "balanced".
+    let apartment = std::thread::spawn(|| {
+        // SAFETY: initialization of this fresh thread's apartment,
+        // balanced at the end.
+        let hr = unsafe { CoInitializeEx(None, COINIT_MULTITHREADED) };
+        assert!(hr.is_ok(), "joining the MTA: {hr:?}");
+        {
+            let driver = start(window(|| {
+                Column::new()
+                    .child(Text::new("Annotated").a11y_help("annotations use COM"))
+                    .into()
+            }));
+            assert!(driver
+                .a11y_tree()
+                .expect("UI Automation dump")
+                .contains("Annotated"));
+        }
+        let (mut kind, mut qualifier) = (APTTYPE::default(), APTTYPEQUALIFIER::default());
+        // SAFETY: both outputs are valid for writes.
+        let joined = unsafe { CoGetApartmentType(&mut kind, &mut qualifier) };
+        // SAFETY: balances the successful call above.
+        unsafe { CoUninitialize() };
+        joined.map(|()| (kind, qualifier))
+    })
+    .join()
+    .expect("the apartment thread");
+    // Explicitly in the MTA still (not the implicit MTA other threads of
+    // the process may keep alive, and not uninitialized).
+    assert_eq!(
+        apartment.map_err(|e| e.code()),
+        Ok((APTTYPE_MTA, APTTYPEQUALIFIER_NONE)),
+        "the session left the thread's apartment"
+    );
+}
+
+#[test]
 fn an_open_dialog_returns_the_file_the_user_picks() {
     let _serial = serial();
     let dir = std::env::temp_dir().join(format!("alu-dialog-{}", std::process::id()));
