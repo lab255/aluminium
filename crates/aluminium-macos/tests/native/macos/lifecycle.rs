@@ -5,7 +5,7 @@ use std::process::Command;
 use std::time::{Duration, Instant};
 
 use aluminium_core::prelude::*;
-use aluminium_core::WindowId;
+use aluminium_core::{Backend, UiCore, WindowId};
 use aluminium_macos::MacosBackend;
 
 use block2::StackBlock;
@@ -43,6 +43,14 @@ pub const TESTS: &[(&str, fn())] = &[
     (
         "lifecycle::an_app_launched_behind_another_is_active_once_its_window_shows",
         an_app_launched_behind_another_is_active_once_its_window_shows,
+    ),
+    (
+        "lifecycle::a_windowless_app_runs_through_run_with_until_terminated",
+        a_windowless_app_runs_through_run_with_until_terminated,
+    ),
+    (
+        "lifecycle::a_windowless_app_runs_until_it_opens_a_window_and_quits",
+        a_windowless_app_runs_until_it_opens_a_window_and_quits,
     ),
     (
         "lifecycle::backend_run_returns_after_the_smoke_hook_quits",
@@ -184,12 +192,38 @@ fn an_app_launched_behind_another_is_active_once_its_window_shows() {
     assert!(status.success(), "the scenario exited with {status}");
 }
 
+/// `App::new().run_with(MacosBackend::new())`, an app with no windows,
+/// started as a child process: `run_with` does not refuse it, and the app
+/// does not quit at startup but runs `-[NSApplication run]` showing
+/// nothing until a system terminate (as from the Dock's Quit) ends it.
+/// The terminate exits the process with status 0 from inside AppKit, so
+/// `run` returning at all, `Ok` or `Err`, fails the scenario.
+fn a_windowless_app_runs_through_run_with_until_terminated() {
+    let status = run_scenario_process("windowless-run-with", &[], Duration::from_secs(20));
+    let status = status.expect("the windowless app was still running 20 s after it started");
+    assert!(status.success(), "the scenario exited with {status}");
+}
+
+/// An app with no windows, started as a child process through
+/// `MacosBackend::run` (what `App::run_with` calls) under the real
+/// `-[NSApplication run]`: `run` neither refuses it nor quits at startup.
+/// The app shows nothing, then opens a window posted from a background
+/// thread through its `UiHandle`, then quits from another posted closure,
+/// and `run` returns `Ok`.
+fn a_windowless_app_runs_until_it_opens_a_window_and_quits() {
+    let status = run_scenario_process("windowless-start", &[], Duration::from_secs(20));
+    let status = status.expect("the windowless app was still running 20 s after it started");
+    assert!(status.success(), "the scenario exited with {status}");
+}
+
 /// Run the scenario `name` in this process; the exit status is the result.
 pub fn run_scenario(name: &str) -> i32 {
     match name {
         "modal-quit" => modal_quit(),
         "handler-panic" => handler_panic(),
         "activate-on-launch" => activate_on_launch(),
+        "windowless-start" => windowless_start(),
+        "windowless-run-with" => windowless_run_with(),
         other => {
             eprintln!("unknown scenario {other:?}");
             2
@@ -304,9 +338,128 @@ fn activate_on_launch() -> i32 {
     }
 }
 
+/// See [`a_windowless_app_runs_through_run_with_until_terminated`]. A
+/// native timer, once `-[NSApplication run]` is going, checks that no
+/// window is visible and then sends `terminate:`, whose `TerminateNow`
+/// exits the process with status 0.
+fn windowless_run_with() -> i32 {
+    let terminate = StackBlock::new(|_timer: std::ptr::NonNull<NSTimer>| {
+        let titles = visible_titles();
+        if !titles.is_empty() {
+            eprintln!("a windowless app shows {titles:?}");
+            std::process::exit(4);
+        }
+        let mtm = MainThreadMarker::new().expect("main thread");
+        NSApplication::sharedApplication(mtm).terminate(None);
+    })
+    .copy();
+    // SAFETY: the block takes the timer, as the API requires.
+    let _timer =
+        unsafe { NSTimer::scheduledTimerWithTimeInterval_repeats_block(1.0, false, &terminate) };
+    match App::new().run_with(MacosBackend::new()) {
+        Ok(()) => {
+            eprintln!("run returned before the terminate");
+            3
+        }
+        Err(error) => {
+            eprintln!("run failed: {error}");
+            1
+        }
+    }
+}
+
+/// See [`a_windowless_app_runs_until_it_opens_a_window_and_quits`]. Native
+/// timers, once `-[NSApplication run]` is going, check
+/// that no window is visible, then post `open_window` from a background
+/// thread; later they check that the window is visible and post `quit`.
+/// Exits 0 when every check passed and `run` returned `Ok`.
+fn windowless_start() -> i32 {
+    // `App::run_with` is `backend.run(UiCore::new(app))`; the core is
+    // built here so the handle can be taken first. Nothing in a windowless
+    // app runs inside the core before `run` to take it with `ui_handle`.
+    let core = UiCore::new(App::new());
+    HANDLE.with(|slot| *slot.borrow_mut() = Some(core.handle()));
+    let post = |work: fn()| {
+        let Some(handle) = HANDLE.with(|slot| slot.borrow().clone()) else {
+            eprintln!("no UiHandle was taken at startup");
+            return false;
+        };
+        std::thread::spawn(move || handle.run_on_ui(work).is_ok())
+            .join()
+            .unwrap_or(false)
+    };
+    let open = StackBlock::new(move |_timer: std::ptr::NonNull<NSTimer>| {
+        let titles = visible_titles();
+        if !titles.is_empty() {
+            eprintln!("a windowless app shows {titles:?}");
+            return;
+        }
+        if !post(|| {
+            open_window(Window::new("Companion", || {
+                Text::new("opened later").into()
+            }));
+        }) {
+            eprintln!("the UI refused the posted open_window");
+            return;
+        }
+        STEP.set(1);
+    })
+    .copy();
+    let close = StackBlock::new(move |_timer: std::ptr::NonNull<NSTimer>| {
+        if STEP.get() != 1 {
+            return;
+        }
+        let titles = visible_titles();
+        if titles != ["Companion"] {
+            eprintln!("after the posted open_window the app shows {titles:?}");
+            return;
+        }
+        STEP.set(2);
+        if !post(quit) {
+            eprintln!("the UI refused the posted quit");
+            STEP.set(1);
+        }
+    })
+    .copy();
+    // SAFETY: the blocks take the timer, as the API requires.
+    let _timers = unsafe {
+        (
+            NSTimer::scheduledTimerWithTimeInterval_repeats_block(1.0, false, &open),
+            NSTimer::scheduledTimerWithTimeInterval_repeats_block(2.5, false, &close),
+        )
+    };
+    match MacosBackend::new().run(core) {
+        Ok(()) => match STEP.get() {
+            2 => 0,
+            step => {
+                eprintln!("run returned at step {step} of 2");
+                3
+            }
+        },
+        Err(error) => {
+            eprintln!("run failed: {error}");
+            1
+        }
+    }
+}
+
+/// Titles of this process's visible windows.
+fn visible_titles() -> Vec<String> {
+    let mtm = MainThreadMarker::new().expect("main thread");
+    NSApplication::sharedApplication(mtm)
+        .windows()
+        .iter()
+        .filter(|w| w.isVisible())
+        .map(|w| w.title().to_string())
+        .collect()
+}
+
 thread_local! {
     static ACTIVE: std::cell::Cell<Option<bool>> = const { std::cell::Cell::new(None) };
     static PRESSED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    static HANDLE: std::cell::RefCell<Option<aluminium_core::UiHandle>> =
+        const { std::cell::RefCell::new(None) };
+    static STEP: std::cell::Cell<u8> = const { std::cell::Cell::new(0) };
 }
 
 fn find_button(view: &NSView) -> Option<Retained<NSButton>> {

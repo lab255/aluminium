@@ -222,7 +222,11 @@ fn an_alert_ended_without_a_button_reports_none() {
     assert_eq!(logged(), ["alert 0: None", "alert 1: None"]);
 }
 
-/// Two sheets for one window: the second waits until the first ends.
+/// Two sheets for one window: the second waits until the first ends and
+/// AppKit has detached it, and each reports its own button. Read from the
+/// presentation record rather than from whichever alert is up when `ask`
+/// returns: where beginning a sheet runs a nested loop, the first can be
+/// answered, and the second presented, before `ask` returns.
 fn sheets_on_one_window_show_one_at_a_time_in_order() {
     let mut driver = driver(asking(|| {
         vec![
@@ -239,10 +243,13 @@ fn sheets_on_one_window_show_one_at_a_time_in_order() {
     driver.respond_to_next_alert(Some(1));
     driver.respond_to_next_alert(Some(0));
     ask(&mut driver);
-    let first = driver.last_alert().expect("the first sheet");
-    assert_eq!(first.messageText().to_string(), "First");
     pump_for(&mut driver, 2);
     assert_eq!(logged(), ["alert 0: Some(1)", "alert 1: Some(0)"]);
+    assert_eq!(
+        driver.presented_dialogs(),
+        [("First".to_string(), false), ("Second".to_string(), false)],
+        "in order, and none over another on the window"
+    );
     let second = driver.last_alert().expect("the second sheet");
     assert_eq!(second.messageText().to_string(), "Second");
 }
@@ -285,6 +292,11 @@ fn a_sheet_waits_for_its_windows_app_modal_alert() {
     ask(&mut driver);
     pump_for(&mut driver, 2);
     assert_eq!(logged(), ["modal done", "sheet done"]);
+    assert_eq!(
+        driver.presented_dialogs(),
+        [("Modal".to_string(), false), ("Sheet".to_string(), false)],
+        "the sheet was presented over the alert"
+    );
 }
 
 /// A second window shows a sheet and queues another; the app closes the
