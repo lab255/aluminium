@@ -180,6 +180,14 @@ impl Element {
         self.props.push(prop);
     }
 
+    /// Drop every setter of the prop `kind` (only its variant is used), for
+    /// setters that override a related prop (`weight` and `bold`).
+    pub(crate) fn clear_prop(&mut self, kind: Prop) {
+        let kind = discriminant(&kind);
+        self.props.retain(|p| discriminant(p) != kind);
+        self.dyn_props.retain(|d| d.kind != kind);
+    }
+
     /// Set a reactive prop, overriding earlier setters of the same prop.
     /// `kind` is any value of the prop `f` produces (only its variant is
     /// used); `f` must always produce that variant.

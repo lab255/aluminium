@@ -177,6 +177,7 @@ pub(crate) mod chrome;
 mod containers;
 mod dynamic;
 mod element;
+pub(crate) mod icons;
 mod inputs;
 mod interaction;
 mod media;
@@ -195,6 +196,7 @@ pub(crate) use element::{
     DynView, Element, ElementBuilder, ElementKind, Handlers, Interaction, KeyedDriver, KeyedView,
     Restyle, ScopedView,
 };
+pub use icons::{fallback_path, icon, IconView};
 pub use inputs::{Button, NumberInput, SecureInput, Slider, TextArea, TextInput};
 pub use media::{Divider, Image, ProgressBar};
 pub use menu::{Menu, MenuBar, MenuItem};

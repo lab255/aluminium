@@ -285,6 +285,21 @@ pub(crate) fn require(
     supported
 }
 
+/// Whether the backend of the core building (or handling an event) on this
+/// thread has the capability `has` reads, warning once when it does not.
+/// `true` outside a core, where nothing will be sent.
+pub(crate) fn supports(
+    has: fn(&crate::protocol::Capabilities) -> bool,
+    capability: &'static str,
+    what: &str,
+) -> bool {
+    crate::runtime::with_current_host(|host, _, _| {
+        let supported = has(&host.capabilities());
+        require(host, supported, capability, what)
+    })
+    .unwrap_or(true)
+}
+
 // ---------------------------------------------------------------------------
 // Window insets
 
