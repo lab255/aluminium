@@ -380,7 +380,7 @@ fn secure_input_reports_text_changed_and_submitted() {
     assert_eq!(password.get(), "hunter2");
 
     driver.perform(input, NativeAction::Focus);
-    driver.perform(input, NativeAction::Submit); // posted VK_RETURN
+    driver.perform(input, NativeAction::Submit); // Return to the input
     driver.pump(SETTLE);
     let events = driver.take_events();
     assert!(

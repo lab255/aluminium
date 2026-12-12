@@ -565,7 +565,26 @@ impl BackendTestDriver for Win32TestDriver {
                 self.type_into(hwnd, &text.replace("\r\n", "\n").replace('\n', "\r\n"));
             }
             (NativeAction::Submit, K::TextInput | K::SecureInput | K::NumberInput) => {
-                post_key(hwnd, VK_RETURN);
+                // Return as the input itself receives it. Through the
+                // queue, a Return for an input without focus is resolved
+                // by keyboard dispatch (no focused widget takes it), as the
+                // contract asks; Submit, like the headless reference, acts
+                // on the input whether or not it has focus.
+                // SAFETY: messages to a live control of this thread.
+                unsafe {
+                    SendMessageW(
+                        hwnd,
+                        WM_KEYDOWN,
+                        Some(WPARAM(VK_RETURN.0 as usize)),
+                        Some(LPARAM(1)),
+                    );
+                    SendMessageW(
+                        hwnd,
+                        WM_KEYUP,
+                        Some(WPARAM(VK_RETURN.0 as usize)),
+                        Some(LPARAM(0xC000_0001u32 as isize)),
+                    );
+                }
             }
             (NativeAction::SetValue(value), K::Slider) => {
                 let tick = if max > min {

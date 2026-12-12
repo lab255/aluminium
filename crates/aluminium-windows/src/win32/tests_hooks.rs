@@ -645,3 +645,31 @@ fn a_slider_reads_back_its_committed_value_exactly() {
     driver.pump(SETTLE);
     assert_eq!(driver.snapshot(slider).unwrap().value, Some(80.0));
 }
+
+#[test]
+fn submit_reaches_an_input_without_focus() {
+    let _serial = serial();
+    let mut driver = start(window(|| {
+        Column::new()
+            .child(
+                TextInput::new()
+                    .placeholder("What needs doing?")
+                    .on_submit(|| {}),
+            )
+            .child(Button::new("Other"))
+            .into()
+    }));
+    let input = nth(&driver, WidgetKind::TextInput, 0);
+    driver.perform(button_named(&driver, "Other"), NativeAction::Focus);
+    driver.pump(SETTLE);
+    driver.take_events();
+    driver.perform(input, NativeAction::Submit);
+    driver.pump(SETTLE);
+    let events = driver.take_events();
+    assert!(
+        events.contains(&Event::Submitted { id: input }),
+        "no Submitted in {events:?}"
+    );
+    // The action does not move focus (nor does the headless reference).
+    assert_eq!(driver.focused(), Some(button_named(&driver, "Other")));
+}
