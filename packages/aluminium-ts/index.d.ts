@@ -6,22 +6,36 @@
 //
 //   "paths": { "aluminium": ["path/to/packages/aluminium-ts/index.d.ts"] }
 //
+// The module is written once for every host: the views, the reconciler
+// and the signals are JavaScript, and the UI lives in the native core,
+// which the module drives with op batches (wire.d.ts). Signals hold their
+// values as-is, so a signal holding an object returns that same object.
+//
 // The runtime globals `alu run` provides (`console`, `setTimeout`, …) are
 // declared separately in globals.d.ts, so they never clash with the DOM or
 // Node declarations of the same names; add that file to your tsconfig's
 // `include` when targeting `alu run` alone.
+
+import type { Key, ShapePath, SystemColor } from './wire.js';
+import type { Cleanup, Scope, SignalOptions } from './reactive.js';
+
+export type { Cleanup, Scope, SignalOptions };
 
 /**
  * A reactive value. Reading it inside `effect`, `computed`, a `Dyn` builder,
  * or any reactive closure (dynamic `Text`, `enabled`, …) subscribes that
  * closure, so it re-runs when the value changes.
  *
- * Values cross the JS ↔ native boundary as JSON, so they must be
- * JSON-serializable (plain objects, arrays, strings, numbers, booleans).
+ * Values are stored as-is, never copied or serialized: a signal holding an
+ * object returns that same object on every read, and setting an equal
+ * value (by `Object.is`) notifies nobody — replace objects, don't mutate
+ * them.
  */
 export interface Signal<T> {
   /** Read the current value (and subscribe the current reactive closure). */
   get(): T;
+  /** Read the current value without subscribing. */
+  peek(): T;
   /** Replace the value and notify subscribers. */
   set(v: T): void;
   /** Replace the value with `f(current)`. */
@@ -32,10 +46,16 @@ export interface Signal<T> {
 export interface ReadonlySignal<T> {
   /** Read the current value (and subscribe the current reactive closure). */
   get(): T;
+  /** Read the current value without subscribing. */
+  peek(): T;
 }
 
-/** Create a reactive value holding `initial`. */
-export function signal<T>(initial: T): Signal<T>;
+/**
+ * Create a reactive value holding `initial`. A signal created while UI is
+ * being built (a `run` root, a `Dyn` builder) belongs to that build and
+ * dies with it; using it afterwards throws.
+ */
+export function signal<T>(initial: T, options?: SignalOptions<T>): Signal<T>;
 
 /**
  * A derived value that recomputes when its inputs change, with an equality
@@ -45,22 +65,43 @@ export function signal<T>(initial: T): Signal<T>;
  * const remaining = computed(() => todos.get().filter(t => !t.done).length);
  * ```
  */
-export function computed<T>(f: () => T): ReadonlySignal<T>;
+export function computed<T>(
+  f: (previous: T | undefined) => T,
+  options?: SignalOptions<T>,
+): ReadonlySignal<T>;
 
 /**
- * Run `f` once now and again whenever any signal it read changes.
- * Exceptions thrown by `f` are printed to stderr and do not stop the app.
+ * Run `f` once now and again whenever any signal it read changes. `f` may
+ * return a cleanup, run before the next run and on disposal. Exceptions
+ * thrown by `f` are printed to stderr and do not stop the app. Returns a
+ * disposer; an effect created while UI is being built is also disposed
+ * with that build.
  */
-export function effect(f: () => void): void;
+export function effect(f: () => void | Cleanup): () => void;
 
 /**
  * Group several signal writes; subscribers run once, after `f` returns.
- * Event handlers are batched automatically.
+ * Event handlers are batched automatically. Returns `f`'s result.
  */
-export function batch(f: () => void): void;
+export function batch<T>(f: () => T): T;
 
-/** Cross-axis alignment (flexbox `align-items` / `align-self`). */
-export type Alignment = 'start' | 'center' | 'end' | 'stretch';
+/** Run `f` without subscribing to what it reads. */
+export function untrack<T>(f: () => T): T;
+
+/** Run `f` when the current owner (an effect, a build) is disposed or re-runs. */
+export function onCleanup(f: Cleanup): void;
+
+/**
+ * A new ownership scope under the current owner. Effects, signals and
+ * cleanups created in `scope.run(f)` are disposed by `scope.dispose()`.
+ */
+export function createScope(): Scope;
+
+/**
+ * Cross-axis alignment. `baseline` (in a `Row`) moves children down so their
+ * first lines of text meet; in a `Column` it is `start`.
+ */
+export type Alignment = 'start' | 'center' | 'end' | 'stretch' | 'baseline';
 
 /** Main-axis distribution (flexbox `justify-content`). */
 export type Justification =
@@ -98,8 +139,123 @@ export type Child = View | string;
 /** Padding or margin: all edges, or `[horizontal, vertical]`. */
 export type Edges = number | [number, number];
 
-/** A hex colour, `'#rrggbb'`. */
+/** A hex colour, `'#rrggbb'` or `'#rrggbbaa'`. */
 export type HexColor = `#${string}`;
+
+/** A semantic platform colour, resolved natively (follows dark mode). */
+export type SystemColorName = Uncapitalize<SystemColor>;
+
+/** A colour: hex, or a semantic platform colour. */
+export type Color = HexColor | { system: SystemColorName };
+
+/** A platform material (vibrancy) behind a `Surface`. */
+export type Material = 'glass' | 'sidebar' | 'popover';
+
+/** The pointer shape over a view. */
+export type Cursor =
+  | 'default'
+  | 'pointingHand'
+  | 'text'
+  | 'crosshair'
+  | 'move'
+  | 'grab'
+  | 'grabbing'
+  | 'resizeHorizontal'
+  | 'resizeVertical'
+  | 'notAllowed';
+
+/** What assistive technology announces a view as. */
+export type AccessibilityRole =
+  | 'group'
+  | 'text'
+  | 'heading'
+  | 'button'
+  | 'link'
+  | 'checkbox'
+  | 'switch'
+  | 'radioGroup'
+  | 'slider'
+  | 'progressIndicator'
+  | 'popUpButton'
+  | 'textField'
+  | 'secureTextField'
+  | 'textArea'
+  | 'spinButton'
+  | 'image'
+  | 'scrollArea'
+  | 'separator'
+  | 'list'
+  | 'listItem';
+
+/** A button's semantic role: `default` answers Enter, `cancel` Escape. */
+export type ButtonRole = 'normal' | 'default' | 'cancel' | 'destructive';
+
+/** A button's visual style. */
+export type ButtonStyle = 'bordered' | 'prominent' | 'plain' | 'link';
+
+/** The platform's control size. */
+export type ControlSize = 'small' | 'regular' | 'large';
+
+/** Where a label that does not fit is cut. */
+export type Truncation = 'none' | 'end' | 'middle';
+
+/** A font family: the system font, monospace, or monospaced digits. */
+export type FontFamily = 'system' | 'mono' | 'monoDigits';
+
+/** Modifier keys held with a key. */
+export interface Modifiers {
+  shift?: boolean;
+  control?: boolean;
+  alt?: boolean;
+  meta?: boolean;
+}
+
+/**
+ * A key: a single character (`'s'`), a function key (`'F5'`), or a named
+ * key (`'enter'`, `'escape'`, `'arrowLeft'`, …).
+ */
+export type KeyName = string;
+
+/** A key press delivered to `onKeyDown`, in the wire encoding. */
+export interface KeyEvent {
+  key: Key;
+  /** Bits: shift 1, control 2, alt 4, meta 8. */
+  modifiers: number;
+}
+
+/** A drop shadow. */
+export interface Shadow {
+  color: Color;
+  x?: number;
+  y?: number;
+  blur?: number;
+}
+
+/** A stroke for a shape outline. */
+export interface Stroke {
+  color: Color;
+  width: number;
+  cap?: 'butt' | 'round' | 'square';
+  join?: 'miter' | 'round' | 'bevel';
+}
+
+/** Per-corner radii. */
+export interface CornerRadii {
+  topLeft?: number;
+  topRight?: number;
+  bottomRight?: number;
+  bottomLeft?: number;
+}
+
+/** Which pointer interactions a view receives. */
+export interface PointerEvents {
+  press?: boolean;
+  drag?: boolean;
+  hover?: boolean;
+}
+
+/** A static value, or a reactive closure re-run when what it reads changes. */
+export type Reactive<T> = T | (() => T);
 
 // ---------------------------------------------------------------------------
 // Builder method groups. Each widget's builder type composes exactly the
@@ -107,11 +263,62 @@ export type HexColor = `#${string}`;
 // would ignore — `Button('x').placeholder('y')` — is a compile error. All
 // methods mutate the builder and return it, so calls chain.
 
+/** Honoured by every view. */
+export interface BaseMethods extends View {
+  /** Hide the view (it keeps no space). */
+  hidden(b?: Reactive<boolean>): this;
+  /**
+   * Set a prop by its wire name and payload (wire.d.ts `Prop`): the escape
+   * hatch for a prop that has no method yet. Unknown names throw.
+   */
+  prop(name: string, value: unknown): this;
+}
+
+/**
+ * Interaction, presentation and accessibility, honoured by every view the
+ * platform draws: widgets, `Surface` and `Scroll`, but not the layout-only
+ * `Column`, `Row`, `Dyn` and spacers (as in the Rust API; the runtime
+ * throws if they are called there). Wrap a stack in a `Surface` to give it
+ * any of these.
+ */
+export interface ViewMethods extends View {
+  /** Hover tooltip. */
+  tooltip(s: Reactive<string>): this;
+  /** Opacity, 0 to 1. */
+  opacity(n: Reactive<number>): this;
+  /** A drop shadow, or `null` for none. */
+  shadow(s: Reactive<Shadow | null>): this;
+  /** The pointer shape over the view. */
+  cursor(c: Reactive<Cursor>): this;
+  /** Whether the view takes keyboard focus. */
+  focusable(b?: Reactive<boolean>): this;
+  /** Which pointer interactions the view receives. */
+  pointerEvents(m: Reactive<PointerEvents>): this;
+  /** Ask for a context menu on secondary click. */
+  contextMenu(b?: Reactive<boolean>): this;
+  /** The name assistive technology announces. */
+  accessibilityLabel(s: Reactive<string>): this;
+  /** Extra help assistive technology reads after the name. */
+  accessibilityHelp(s: Reactive<string>): this;
+  /** Override the role assistive technology announces. */
+  accessibilityRole(r: Reactive<AccessibilityRole>): this;
+  /** Hide the view from assistive technology. */
+  accessibilityHidden(b?: Reactive<boolean>): this;
+  /** A stable identifier for UI tests. */
+  testId(s: Reactive<string>): this;
+  /** The pointer entered (`true`) or left (`false`) the view. */
+  onHover(f: (hovered: boolean) => void): this;
+  /** The view gained (`true`) or lost (`false`) keyboard focus. */
+  onFocus(f: (focused: boolean) => void): this;
+  /** A key was pressed while the view had focus. */
+  onKeyDown(f: (event: KeyEvent) => void): this;
+}
+
 /**
  * Flexbox item layout, honoured by every view except spacers. Layout is
  * computed identically on every platform; sizes are logical points.
  */
-export interface LayoutMethods extends View {
+export interface LayoutMethods extends BaseMethods {
   /** Padding on all edges, or `[horizontal, vertical]`. */
   padding(p: Edges): this;
   /** Margin on all edges, or `[horizontal, vertical]`. */
@@ -125,7 +332,9 @@ export interface LayoutMethods extends View {
   maxWidth(n: number): this;
   maxHeight(n: number): this;
   /** Grow to fill available space along the parent's main axis. */
-  grow(): this;
+  grow(n?: number): this;
+  /** How much the view shrinks when space runs out (default 1). */
+  shrink(n: number): this;
   /** Cross-axis self-alignment, overriding the parent's `align`. */
   alignSelf(a: Alignment): this;
 }
@@ -143,41 +352,99 @@ export interface StackMethods extends LayoutMethods {
 /** Widgets whose text size can change. */
 export interface FontSizeMethod {
   /** Font size in logical points. */
-  fontSize(n: number): this;
+  fontSize(n: Reactive<number>): this;
+  /** Font family. */
+  fontFamily(f: Reactive<FontFamily>): this;
 }
 
 /** Widgets that can be disabled. */
 export interface EnabledMethod {
   /** Reactively enable or disable the widget. */
   enabled(f: () => boolean): this;
+  /** The platform's control size. */
+  controlSize(s: Reactive<ControlSize>): this;
+}
+
+/** The visual layer of a `Surface`. */
+export interface SurfaceMethods {
+  /** Fill colour. */
+  background(c: Reactive<Color>): this;
+  /** Border colour. */
+  borderColor(c: Reactive<Color>): this;
+  /** Border width in logical points. */
+  borderWidth(n: Reactive<number>): this;
+  /** One radius for every corner. */
+  cornerRadius(n: Reactive<number>): this;
+  /** A radius per corner. */
+  cornerRadii(r: Reactive<CornerRadii>): this;
+  /** A platform material behind the content, or `null` for none. */
+  material(m: Reactive<Material | null>): this;
+  /**
+   * Shape outline, fill and stroke. The core has these props but no node
+   * kind draws a shape yet, so they have no visible effect today.
+   */
+  path(p: Reactive<ShapePath>): this;
+  /** Shape fill; see `path`. */
+  fill(c: Reactive<Color | null>): this;
+  /** Shape stroke; see `path`. */
+  stroke(s: Reactive<Stroke | null>): this;
 }
 
 // ---------------------------------------------------------------------------
 // Per-widget builders.
 
-/** A `Column` or `Row`. */
+/**
+ * A `Column` or `Row`: layout only. It draws nothing, so it takes no
+ * handlers and no visual props; wrap it in a `Surface` for those.
+ */
 export interface StackBuilder extends StackMethods {}
 
+/** A `Surface`: a stack with a background, border, corners and material. */
+export interface SurfaceBuilder extends StackMethods, ViewMethods, SurfaceMethods {
+  /** Clicked. Makes the surface clickable and focusable. */
+  onClick(f: () => void): this;
+  /** Whether the surface takes clicks (set by `onClick`). */
+  clickable(b?: Reactive<boolean>): this;
+  /** Whether the surface reports hover (set by `onHover`). */
+  hoverable(b?: Reactive<boolean>): this;
+}
+
 /** A `Text` label. */
-export interface TextBuilder extends LayoutMethods, FontSizeMethod {
+export interface TextBuilder extends LayoutMethods, ViewMethods, FontSizeMethod {
   /** Bold text. */
-  bold(): this;
-  /** Text colour. */
-  color(hex: HexColor): this;
+  bold(b?: Reactive<boolean>): this;
+  /** Text colour, or `null` for the platform default. */
+  color(c: Reactive<Color | null>): this;
   /** Allow wrapping onto multiple lines. */
-  wrap(): this;
+  wrap(w?: Reactive<boolean>): this;
   /** Horizontal text alignment within the frame. */
-  textAlign(a: TextAlignment): this;
+  textAlign(a: Reactive<TextAlignment>): this;
+  /** Replace the text. */
+  text(t: Reactive<string>): this;
+  /** At most this many lines (0: no limit). */
+  lineLimit(n: Reactive<number>): this;
+  /** Where text that does not fit is cut. */
+  truncation(t: Reactive<Truncation>): this;
+  /** Let the user select and copy the text. */
+  selectable(b?: Reactive<boolean>): this;
 }
 
 /** A `Button`. */
-export interface ButtonBuilder extends LayoutMethods, FontSizeMethod, EnabledMethod {
+export interface ButtonBuilder extends LayoutMethods, ViewMethods, FontSizeMethod, EnabledMethod {
   /** Button activated (mouse or keyboard). */
   onClick(f: () => void): this;
+  /** Replace the label. */
+  text(t: Reactive<string>): this;
+  /** Semantic role: `default` answers Enter, `cancel` Escape. */
+  role(r: Reactive<ButtonRole>): this;
+  /** Visual style. */
+  buttonStyle(s: Reactive<ButtonStyle>): this;
+  /** A keyboard shortcut that clicks the button. */
+  keyEquivalent(key: KeyName, modifiers?: Modifiers): this;
 }
 
-/** A `TextInput`. */
-export interface TextInputBuilder extends LayoutMethods, FontSizeMethod, EnabledMethod {
+/** A `TextInput` or `SecureInput`. */
+export interface TextInputBuilder extends LayoutMethods, ViewMethods, FontSizeMethod, EnabledMethod {
   /** Placeholder text shown while the field is empty. */
   placeholder(s: string): this;
   /** Reactive value (one-way — pair with `onInput`, or use `bind`). */
@@ -195,7 +462,7 @@ export interface TextInputBuilder extends LayoutMethods, FontSizeMethod, Enabled
 }
 
 /** A `TextArea`. */
-export interface TextAreaBuilder extends LayoutMethods, FontSizeMethod, EnabledMethod {
+export interface TextAreaBuilder extends LayoutMethods, ViewMethods, FontSizeMethod, EnabledMethod {
   /** Reactive text content (one-way — pair with `onInput`, or use `bind`). */
   text(f: () => string): this;
   /** Two-way binding; composes with `onInput` like `TextInput.bind`. */
@@ -205,7 +472,7 @@ export interface TextAreaBuilder extends LayoutMethods, FontSizeMethod, EnabledM
 }
 
 /** A `Checkbox`. */
-export interface CheckboxBuilder extends LayoutMethods, FontSizeMethod, EnabledMethod {
+export interface CheckboxBuilder extends LayoutMethods, ViewMethods, FontSizeMethod, EnabledMethod {
   /** Reactive checked state (one-way — pair with `onToggle`). */
   checked(f: () => boolean): this;
   /** Two-way binding; composes with `onToggle`. */
@@ -215,7 +482,7 @@ export interface CheckboxBuilder extends LayoutMethods, FontSizeMethod, EnabledM
 }
 
 /** A `Switch`. */
-export interface SwitchBuilder extends LayoutMethods, EnabledMethod {
+export interface SwitchBuilder extends LayoutMethods, ViewMethods, EnabledMethod {
   /** Reactive on/off state (one-way — pair with `onToggle`). */
   checked(f: () => boolean): this;
   /** Two-way binding; composes with `onToggle`. */
@@ -225,7 +492,7 @@ export interface SwitchBuilder extends LayoutMethods, EnabledMethod {
 }
 
 /** A `Slider`. */
-export interface SliderBuilder extends LayoutMethods, EnabledMethod {
+export interface SliderBuilder extends LayoutMethods, ViewMethods, EnabledMethod {
   /** Reactive value (one-way — pair with `onChange`). */
   value(f: () => number): this;
   /** Two-way binding; composes with `onChange`. */
@@ -235,7 +502,7 @@ export interface SliderBuilder extends LayoutMethods, EnabledMethod {
 }
 
 /** A `NumberInput`. */
-export interface NumberInputBuilder extends LayoutMethods, FontSizeMethod, EnabledMethod {
+export interface NumberInputBuilder extends LayoutMethods, ViewMethods, FontSizeMethod, EnabledMethod {
   /** Arrow-click increment; the default is 1. */
   step(n: number): this;
   /** Reactive value (one-way — pair with `onChange`). */
@@ -250,7 +517,9 @@ export interface NumberInputBuilder extends LayoutMethods, FontSizeMethod, Enabl
 }
 
 /** A `Select`. */
-export interface SelectBuilder extends LayoutMethods, EnabledMethod {
+export interface SelectBuilder extends LayoutMethods, ViewMethods, EnabledMethod {
+  /** Replace the options. */
+  items(items: Reactive<string[]>): this;
   /**
    * Reactive selected index (one-way — pair with `onSelect`).
    * Out-of-range indices clamp to the item count.
@@ -266,7 +535,9 @@ export interface SelectBuilder extends LayoutMethods, EnabledMethod {
 }
 
 /** A `RadioGroup`. */
-export interface RadioGroupBuilder extends LayoutMethods, FontSizeMethod, EnabledMethod {
+export interface RadioGroupBuilder extends LayoutMethods, ViewMethods, FontSizeMethod, EnabledMethod {
+  /** Replace the options. */
+  items(items: Reactive<string[]>): this;
   /**
    * Reactive selected index (one-way — pair with `onSelect`).
    * Out-of-range indices clamp to the item count.
@@ -282,13 +553,19 @@ export interface RadioGroupBuilder extends LayoutMethods, FontSizeMethod, Enable
 }
 
 /** An `Image`. */
-export interface ImageBuilder extends LayoutMethods {
+export interface ImageBuilder extends LayoutMethods, ViewMethods {
   /** How the image scales into its frame; the default is `'contain'`. */
-  fit(mode: ImageFit): this;
+  fit(mode: Reactive<ImageFit>): this;
+  /** Replace the file path. */
+  src(path: Reactive<string>): this;
+  /** Show a platform symbol (an SF Symbol name on macOS) instead of a file. */
+  symbol(name: Reactive<string>): this;
+  /** Tint a template image or symbol. */
+  tint(c: Reactive<Color>): this;
 }
 
 /** A `ProgressBar`. */
-export interface ProgressBarBuilder extends LayoutMethods {
+export interface ProgressBarBuilder extends LayoutMethods, ViewMethods {
   /** Change the value range; the default is `[0, 1]`. */
   range(min: number, max: number): this;
   /** Reactive value within the range. */
@@ -301,10 +578,10 @@ export interface ProgressBarBuilder extends LayoutMethods {
 }
 
 /** A `Divider`. */
-export interface DividerBuilder extends LayoutMethods {}
+export interface DividerBuilder extends LayoutMethods, ViewMethods {}
 
 /** A `Scroll` viewport. */
-export interface ScrollBuilder extends LayoutMethods {}
+export interface ScrollBuilder extends LayoutMethods, ViewMethods {}
 
 /** A reactive subtree from `Dyn`, `Show` or `List`. */
 export interface DynBuilder extends LayoutMethods {}
@@ -368,6 +645,13 @@ export function NumberInput(min: number, max: number): NumberInputBuilder;
  * in a `Row`).
  */
 export function Divider(): DividerBuilder;
+/** Single-line text entry that hides what is typed. */
+export function SecureInput(): TextInputBuilder;
+/**
+ * A vertical stack with a visual layer: background, border, corners,
+ * material. Bare strings become `Text`.
+ */
+export function Surface(...children: Child[]): SurfaceBuilder;
 /** Vertical scrolling viewport around one content view. */
 export function Scroll(content: Child): ScrollBuilder;
 /** Flexible empty space that expands along the parent's main axis. */
@@ -383,10 +667,17 @@ export function Dyn(builder: () => Child): DynBuilder;
 /** Conditionally mount a view. Sugar over `Dyn`. */
 export function Show(cond: () => boolean, view: () => Child): DynBuilder;
 /**
- * One view per item of a reactive list, stacked vertically. The whole list
- * re-renders when `items()` changes. Sugar over `Dyn`.
+ * One view per item of a reactive list, stacked vertically. Every row
+ * re-renders when `items()` changes and is patched in place. Without `key`
+ * rows are matched by position; with `key(item, index)`, a row whose key
+ * survives keeps its native widgets through insertions, removals and
+ * reorders (moved rows are moved, not rebuilt).
  */
-export function List<T>(items: () => T[], render: (item: T, index: number) => Child): DynBuilder;
+export function List<T>(
+  items: () => T[],
+  render: (item: T, index: number) => Child,
+  key?: (item: T, index: number) => string | number,
+): DynBuilder;
 
 /**
  * The window's content size as a reactive value. Call while building UI
@@ -402,6 +693,9 @@ export function useWindowSize(): ReadonlySignal<{ width: number; height: number 
  */
 export function useBreakpoint(): ReadonlySignal<'compact' | 'medium' | 'expanded'>;
 
+/** The window's effective appearance as a reactive value. Call while building UI. */
+export function useAppearance(): ReadonlySignal<'light' | 'dark'>;
+
 /** Options for {@link run}. Sizes are content-area logical points. */
 export interface RunOptions {
   /** Window title (required). */
@@ -414,13 +708,26 @@ export interface RunOptions {
   minWidth?: number;
   /** Minimum content height. Default 150. */
   minHeight?: number;
+  /** Let the content extend under a transparent title bar. */
+  titlebarTransparent?: boolean;
+  /** Let a drag on the window background move the window. */
+  movableByBackground?: boolean;
+  /** Force light or dark, or follow the system (the default). */
+  appearance?: 'system' | 'light' | 'dark';
+  /** The window's backdrop: the default, a glass material, or a solid colour. */
+  background?: 'default' | 'glass' | { solid: Color };
+  /**
+   * The window's close button was pressed. Return `false` to keep the
+   * window open; anything else closes it.
+   */
+  onCloseRequested?: () => boolean | void;
 }
 
 /**
- * Declare the app's window and start it. `root` builds the window's UI; it
- * runs once at startup inside the window's reactive scope. Call `run` at
- * module top level — the runtime starts the platform event loop after the
- * module finishes evaluating, and calling `run` after startup (from a
- * handler or effect) throws.
+ * Declare a window. `root` builds the window's UI; it runs once, when the
+ * app starts, inside the window's reactive scope. Call `run` at module top
+ * level (once per window) — the runtime starts the platform event loop
+ * after the module finishes evaluating, and calling `run` after startup
+ * (from a handler or effect) throws.
  */
 export function run(options: RunOptions, root: () => Child): void;

@@ -1,0 +1,209 @@
+//! The seven TypeScript examples in `examples/`, loaded as `alu run` loads
+//! them and driven through the headless backend: each test plays a short
+//! session and checks what the user would see. CI also starts each one
+//! with `alu run --headless`; this goes past the first frame.
+
+use aluminium_core::headless::FakeWidget;
+use aluminium_core::{WidgetId, WidgetKind, WindowId};
+use aluminium_js::{load_app, ErrorLog, ScriptApp, ScriptUi};
+use std::path::Path;
+
+fn example(name: &str) -> (ScriptUi, ErrorLog) {
+    let path = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../examples")
+        .join(name);
+    let script = load_app(&path).unwrap_or_else(|e| panic!("{name}: {e}"));
+    let ScriptApp { app, errors, .. } = script;
+    (app.headless(), errors)
+}
+
+fn no_errors(errors: &ErrorLog) {
+    assert!(errors.is_empty(), "{:?}", errors.messages());
+}
+
+/// Widgets of `kind`, in creation order.
+fn all(ui: &ScriptUi, kind: WidgetKind) -> Vec<(WidgetId, &FakeWidget)> {
+    let mut hits: Vec<(WidgetId, &FakeWidget)> = ui
+        .widgets
+        .iter()
+        .filter(|(_, w)| w.kind == kind)
+        .map(|(id, w)| (*id, w))
+        .collect();
+    hits.sort_by_key(|(_, w)| w.order);
+    hits
+}
+
+fn input(ui: &ScriptUi, placeholder: &str) -> WidgetId {
+    all(ui, WidgetKind::TextInput)
+        .into_iter()
+        .find(|(_, w)| w.placeholder == placeholder)
+        .unwrap_or_else(|| panic!("no input with placeholder {placeholder:?}"))
+        .0
+}
+
+#[test]
+fn counter() {
+    let (mut ui, errors) = example("counter.ts");
+    assert!(ui.has_text("Count: 0"), "{:?}", ui.texts());
+    let reset = ui.find_by_text("Reset").expect("Reset");
+    assert!(!ui.widget(reset).enabled);
+    ui.click("+1");
+    ui.click("+1");
+    ui.click("−1");
+    assert!(ui.has_text("Count: 1"), "{:?}", ui.texts());
+    assert!(ui.widget(reset).enabled);
+    ui.click("Reset");
+    assert!(ui.has_text("Count: 0"));
+    assert!(!ui.widget(reset).enabled);
+    no_errors(&errors);
+}
+
+#[test]
+fn calc() {
+    let (mut ui, errors) = example("calc.ts");
+    for key in ["7", "×", "6", "="] {
+        ui.click(key);
+    }
+    assert!(ui.has_text("42"), "{:?}", ui.texts());
+    // `=` repeats the last operation.
+    ui.click("=");
+    assert!(ui.has_text("252"), "{:?}", ui.texts());
+    for key in ["C", "1", "÷", "0", "="] {
+        ui.click(key);
+    }
+    assert!(ui.has_text("Error"), "{:?}", ui.texts());
+    no_errors(&errors);
+}
+
+#[test]
+fn temperature() {
+    let (mut ui, errors) = example("temperature.ts");
+    let inputs = all(&ui, WidgetKind::TextInput);
+    let (celsius, fahrenheit) = (inputs[0].0, inputs[1].0);
+    ui.type_text(celsius, "100");
+    assert_eq!(ui.widget(fahrenheit).text, "212");
+    ui.type_text(fahrenheit, "abc");
+    assert!(
+        ui.texts()
+            .iter()
+            .any(|t| t.starts_with("Fahrenheit doesn't parse")),
+        "{:?}",
+        ui.texts()
+    );
+    assert_eq!(ui.widget(celsius).text, "100", "keeps its last value");
+    ui.click("-40°");
+    assert_eq!(ui.widget(celsius).text, "-40");
+    assert_eq!(ui.widget(fahrenheit).text, "-40");
+    assert!(!ui.texts().iter().any(|t| t.contains("doesn't parse")));
+    no_errors(&errors);
+}
+
+#[test]
+fn colors() {
+    let (mut ui, errors) = example("colors.ts");
+    assert!(ui.has_text("#3A7BD5"), "{:?}", ui.texts());
+    ui.click("Sky");
+    assert!(ui.has_text("#87CEEB"), "{:?}", ui.texts());
+    assert!(ui.has_text("rgb(135, 206, 235)"));
+    // The swatch is rebuilt in a Dyn with the new colour.
+    let swatch = ui
+        .widgets
+        .values()
+        .find(|w| w.text.starts_with('█'))
+        .expect("swatch");
+    let tint = swatch.text_color.expect("swatch colour");
+    assert_eq!((tint.r, tint.g, tint.b), (135, 206, 235));
+    ui.toggle("Web safe");
+    assert!(ui.has_text("#99CCFF"), "{:?}", ui.texts());
+    let red = all(&ui, WidgetKind::Slider)[0].0;
+    ui.set_slider(red, 10.0);
+    assert!(ui.has_text("#00CCFF"), "{:?}", ui.texts());
+    assert!(ui.has_text("10"), "the raw value label");
+    no_errors(&errors);
+}
+
+#[test]
+fn crud() {
+    let (mut ui, errors) = example("crud.ts");
+    let filter = input(&ui, "Surname prefix");
+    ui.type_text(filter, "must");
+    let rows: Vec<String> = all(&ui, WidgetKind::Button)
+        .iter()
+        .map(|(_, w)| w.text.clone())
+        .filter(|t| t.contains(", "))
+        .collect();
+    assert_eq!(
+        rows,
+        ["   Mustermann, Max", "   Mustermann, Erika"],
+        "{:?}",
+        ui.texts()
+    );
+    ui.click("   Mustermann, Erika");
+    assert!(ui.has_text("▸ Mustermann, Erika"), "{:?}", ui.texts());
+    assert_eq!(ui.widget(input(&ui, "Name")).text, "Erika");
+    // The layout switches at the compact breakpoint; the state survives.
+    ui.resize(WindowId(1), 400.0, 500.0);
+    assert!(ui.has_text("▸ Mustermann, Erika"), "{:?}", ui.texts());
+    assert_eq!(ui.widget(input(&ui, "Name")).text, "Erika");
+    ui.click("Delete");
+    assert!(
+        !ui.texts().iter().any(|t| t.contains("Erika")),
+        "{:?}",
+        ui.texts()
+    );
+    ui.type_text(filter, "zz");
+    assert!(ui.has_text("No contacts match the filter."));
+    no_errors(&errors);
+}
+
+#[test]
+fn tictactoe() {
+    let (mut ui, errors) = example("tictactoe.ts");
+    assert!(ui.has_text("X to move"));
+    let cells: Vec<WidgetId> = all(&ui, WidgetKind::Button)
+        .iter()
+        .filter(|(_, w)| w.text.is_empty())
+        .map(|(id, _)| *id)
+        .collect();
+    assert_eq!(cells.len(), 9);
+    for i in [0, 3, 1, 4, 2] {
+        ui.driver().click_id(cells[i]);
+        ui.settle();
+    }
+    assert!(
+        ui.texts().iter().any(|t| t.starts_with("X wins")),
+        "{:?}",
+        ui.texts()
+    );
+    assert!(ui.has_text("X 1 · O 0 · draws 0"));
+    assert!(!ui.widget(cells[8]).enabled, "the round is over");
+    ui.click("New round");
+    assert!(ui.has_text("O to move"), "the loser opens the next round");
+    assert!(ui.widget(cells[8]).enabled);
+    no_errors(&errors);
+}
+
+#[test]
+fn todo() {
+    let (mut ui, errors) = example("todo.ts");
+    let draft = input(&ui, "What needs doing?");
+    for title in ["milk", "eggs", "bread"] {
+        ui.type_text(draft, title);
+        ui.submit(draft);
+    }
+    assert_eq!(ui.widget(draft).text, "", "the binding clears the draft");
+    assert!(ui.has_text("3 left · 0 done"), "{:?}", ui.texts());
+    let eggs = ui.find_by_text("eggs").expect("eggs");
+    ui.toggle("eggs");
+    assert!(ui.has_text("2 left · 1 done"));
+    ui.click("Clear completed");
+    assert!(ui.find_by_text("eggs").is_none());
+    assert!(!ui.widgets.contains_key(&eggs), "its row was removed");
+    let titles: Vec<String> = all(&ui, WidgetKind::Checkbox)
+        .iter()
+        .map(|(_, w)| w.text.clone())
+        .collect();
+    assert_eq!(titles, ["milk", "bread"]);
+    assert!(ui.has_text("2 left · 0 done"));
+    no_errors(&errors);
+}

@@ -2,9 +2,10 @@
 
 TypeScript is a first-tier app language in Aluminium, not a binding
 afterthought. `alu run app.ts` executes your file on an embedded QuickJS
-engine and drives the exact same core as a Rust app: same signals, same
+engine and drives the exact same core as a Rust app: same node tree, same
 flexbox layout, same [backend protocol](BACKEND_CONTRACT.md), same native
-widgets. This document covers the TS runtime and the `alu` CLI; for signals
+widgets. Signals, views and the reconciler are JavaScript; the UI they
+build lives in the core (see [Architecture](#architecture-tree-ops)). This document covers the TS runtime and the `alu` CLI; for signals
 and dynamic views see [REACTIVITY.md](REACTIVITY.md), for layout and styling
 see [LAYOUT_AND_STYLE.md](LAYOUT_AND_STYLE.md), and for the per-widget
 reference see [WIDGETS.md](WIDGETS.md).
@@ -32,14 +33,15 @@ Three steps, all in-process and on the main thread:
    classes with private fields, `Object.groupBy`, … all work). Type *checking*
    is your editor's job; see [Editor setup](#editor-setup).
 2. **Execute on QuickJS.** The entry module is evaluated to completion, and
-   pending microtasks are drained. Each top-level `run(...)` call records a
+   pending microtasks are drained. Each top-level `run(...)` call declares a
    window.
-3. **Drive the core.** The recorded windows become an ordinary
-   `aluminium_core` app, mapped onto the platform's native widgets (AppKit,
-   GTK 4, Win32) — or the in-memory headless backend with `--headless`. Your
-   closures (handlers, dynamic props, `Dyn` builders) are held as persistent
-   QuickJS references and invoked by the core's effects for the app's whole
-   life.
+3. **Drive the core.** When the app starts, each window's root runs and the
+   `aluminium` module builds its view into nodes of the core's tree, sent
+   as op batches; the core maps them onto the platform's native widgets
+   (AppKit, GTK 4, Win32) — or the in-memory headless backend with
+   `--headless`. User input comes back to JavaScript as event batches; your
+   handlers run, signals change, effects re-run, and the resulting ops go
+   back to the core.
 
 Transpile errors are reported as `file:line:col: message` against your
 original source (character columns). Runtime stack traces are mapped back
@@ -82,7 +84,9 @@ $ echo $?
 ```
 
 Embedders get the same information from `aluminium_js::load_app`, which
-returns the `App` together with an `ErrorLog` to check after it runs.
+returns the app (`ScriptApp::app`: run it with `run()`, `run_with(backend)`
+or drive it with `headless()`) together with an `ErrorLog` to check after
+it runs.
 
 ## The `aluminium` module
 
@@ -95,24 +99,28 @@ that file is the reference. A summary:
 **Reactivity** — see [REACTIVITY.md](REACTIVITY.md) for the model:
 
 ```ts
-function signal<T>(initial: T): Signal<T>;        // .get() .set(v) .update(f)
-function computed<T>(f: () => T): ReadonlySignal<T>;  // derived, equality cutoff
-function effect(f: () => void): void;             // runs now + on dependency change
-function batch(f: () => void): void;              // group writes; one flush
+function signal<T>(initial: T, options?): Signal<T>;  // .get() .peek() .set(v) .update(f)
+function computed<T>(f: (prev?: T) => T, options?): ReadonlySignal<T>; // lazy, cached, cutoff
+function effect(f: () => void | Cleanup): () => void; // runs now + on change; returns a disposer
+function batch<T>(f: () => T): T;                     // group writes; one flush
+function untrack<T>(f: () => T): T;                   // read without subscribing
+function onCleanup(f: Cleanup): void;                 // when the owner is disposed or re-runs
+function createScope(): Scope;                        // .run(f) .dispose()
 ```
 
-Signals live on the Rust side as real core signals holding JSON-encoded
-values. Consequences worth knowing:
+Signals are the JavaScript reactive runtime's (`reactive.js`): values are
+stored as-is, nothing is serialized, and no read crosses into native code.
+Consequences worth knowing:
 
-* Values must be JSON-serializable. `undefined` becomes `null`; `NaN` and
-  `Infinity` become `null`; `Date` becomes an ISO string; `Map`, `Set`, and
-  functions are lost.
-* Every `get()` returns a fresh parse: no object identity across reads, and
-  mutating a returned object does **not** write back — use `set` or `update`.
+* A signal holding an object returns **that same object** on every read;
+  `Map`s, `Date`s, class instances and functions survive unchanged.
+* Equality is `Object.is` (pass `{ equals }` to change it), so mutating a
+  held object and setting it again notifies nobody — replace objects
+  instead of mutating them, as in any signal library.
 * `signal.update(f)` takes a function that **returns the new value**
   (`count.update(c => c + 1)`), unlike Rust's in-place mutation.
-* `computed`'s equality cutoff compares the JSON encoding, so object key
-  order affects whether dependents re-run.
+* The graph is glitch-free: a diamond of computed values updates each node
+  once, and no effect sees a half-updated graph.
 
 **Widgets** — see [WIDGETS.md](WIDGETS.md) for each widget's behavior:
 
@@ -124,7 +132,8 @@ Switch()              Slider(min, max)      NumberInput(min, max)
 ProgressBar()         Select(items | () => items)
 RadioGroup(items | () => items)             Image(src | () => src)
 Divider()             Spacer()              FixedSpacer(size)
-Dyn(builder)          Show(cond, view)      List(items, render)
+Surface(...children)  SecureInput()
+Dyn(builder)          Show(cond, view)      List(items, render, key?)
 ```
 
 Every factory returns a chainable builder typed for that widget — layout
@@ -132,9 +141,27 @@ Every factory returns a chainable builder typed for that widget — layout
 `Column`/`Row` (`gap`, `align`, `justify`), text styling (`fontSize` on the
 widgets that have text, plus `bold`, `color`, `wrap`, `textAlign` on
 `Text`), widget props (`placeholder`, `checked`, `value`, `text`, `fit`,
-`range`, `step`, `indeterminate`, `selected`, `enabled`, …), and handlers
-(`onClick`, `onInput`, `onSubmit`, `onToggle`, `onChange`, `onSelect`) all
-chain and return `this`. Each builder type (`TextBuilder`, `ButtonBuilder`,
+`range`, `step`, `indeterminate`, `selected`, `enabled`, `items`, `src`,
+`symbol`, `tint`, `role`, `buttonStyle`, `controlSize`, `keyEquivalent`,
+`fontFamily`, `lineLimit`, `truncation`, `selectable`, …), the visual layer
+on `Surface` (`background`, `borderColor`, `borderWidth`, `cornerRadius`,
+`cornerRadii`, `material`, and `clickable`, `hoverable`, `onClick`), what
+every drawn view has (`tooltip`, `opacity`, `shadow`, `cursor`, `focusable`,
+`pointerEvents`, `contextMenu`, `accessibilityLabel`/`Help`/`Role`/`Hidden`,
+`testId`), `hidden` on every view, and handlers (`onClick`, `onInput`,
+`onSubmit`, `onToggle`, `onChange`, `onSelect`, `onHover`, `onFocus`,
+`onKeyDown`) all chain and return `this`. `Column`, `Row` and `Dyn` are
+layout only, as in the Rust API: the platform draws nothing for them, so
+they take layout methods and `hidden` but no handlers or visual props (the
+runtime throws); wrap one in a `Surface` to make it clickable or styled. Colours are `'#rrggbb'`, `'#rrggbbaa'` or a semantic
+platform colour, `{ system: 'accent' }`. `prop(name, payload)` sets any
+prop of the core by its wire name (`wire.d.ts`), for one that has no method
+yet. The method types are hand-written in `index.d.ts`; the wire types
+(`Op`, `Prop`, `AppEvent`, …) are generated from the core into `wire.d.ts`.
+A parity test fails the build when the core gains a node kind, prop or node
+event that the package does not cover, and checks behaviour, not names: each
+builder must create its node kind, each prop method must send its prop and
+each handler must listen for its event, in the ops the package really sends. Each builder type (`TextBuilder`, `ButtonBuilder`,
 `TextInputBuilder`, …) has exactly the methods its widget honours, so
 `Button('x').placeholder('y')` or `Spacer().padding(4)` is a compile error
 rather than a silently ignored call. `Spacer()` and `FixedSpacer(n)` have no
@@ -145,8 +172,9 @@ Two rules that trip up newcomers:
 * **Dynamic props are closures, not values**: `Text(() => …)`,
   `.enabled(() => count.get() !== 0)`, `.checked(() => t.done)`,
   `.value(() => s.get())`, `.selected(() => i.get())`,
-  `.indeterminate(() => busy.get())`. Passing a plain value where a closure
-  is expected is a type error in TS and breaks view building at runtime.
+  `.indeterminate(() => busy.get())`. Passing a plain value where the types
+  ask for a closure is a type error in TS. (Most other props take either a
+  value or a closure.)
 * **Two-way binding** is `.bind(sig)` — `TextInput.bind(Signal<string>)`,
   `TextArea.bind(Signal<string>)`, `Checkbox.bind(Signal<boolean>)`,
   `Switch.bind(Signal<boolean>)`, `Slider.bind(Signal<number>)`,
@@ -162,6 +190,7 @@ builder), keep the handle, and `get()` inside any reactive closure:
 ```ts
 function useWindowSize(): ReadonlySignal<{ width: number; height: number }>;
 function useBreakpoint(): ReadonlySignal<'compact' | 'medium' | 'expanded'>;
+function useAppearance(): ReadonlySignal<'light' | 'dark'>;
 ```
 
 Breakpoints: compact < 600 pt ≤ medium < 1000 pt ≤ expanded, with a change
@@ -170,12 +199,19 @@ cutoff — dependents re-run on breakpoint changes, not every resize pixel.
 **App entry:**
 
 ```ts
-run({ title, width?, height?, minWidth?, minHeight? }, root);
+run({ title, width?, height?, minWidth?, minHeight?,
+      titlebarTransparent?, movableByBackground?, appearance?, background?,
+      onCloseRequested? }, root);
 ```
 
 `title` is required; sizes are content-area logical points, defaulting to
 480 × 360 with a 200 × 150 minimum (identical to Rust's `Window` defaults).
-`root` runs **once** at startup inside the window's reactive scope — state
+`appearance` forces `'light'` or `'dark'` (default `'system'`);
+`background` is `'default'`, `'glass'` or `{ solid: colour }`;
+`onCloseRequested` may return `false` to keep the window open. The
+defaults come from the core's exported schema, so they cannot drift from
+Rust's. `root` runs **once**, when the app starts, inside the window's
+reactive scope — state
 created there lives for the window's life, and reactivity afterwards comes
 from closures and `Dyn`, not from re-running `root`. `run` must be called at
 module top level; calling it later (from a handler or effect) throws. Each
@@ -219,7 +255,7 @@ these specifics:
   `setTimeout(f, 10, a, b)` calls `f(a, b)`. A string callback is a
   `TypeError`; there is no `eval` form.
 * Timers created while the module evaluates (top-level code) start when the
-  first window opens. A top-level `await` on a timer therefore never
+  app starts running. A top-level `await` on a timer therefore never
   settles. Await in an `async` event handler instead — the `run` root and
   `Dyn` builders must return their view synchronously, so they cannot be
   `async`:
@@ -253,14 +289,15 @@ run before control returns to the event loop. Uncaught errors go to stderr
 with an `aluminium:` prefix and are counted toward `alu run`'s exit status
 (see [the CLI](#what-alu-run-appts-does)), but the app keeps running: a
 broken root or `Dyn` builder renders an empty `Column`, a failing prop
-closure falls back to a default (`""`, `true` for enabled, `false` for
-checked, `0.0` for slider value), a failing handler, effect or timer
-callback just stops at the throw, and errors thrown inside `async` handlers
+closure leaves the prop as it was (the widget's default if it never had a
+value), a failing handler, effect or timer callback just stops at the
+throw, and errors thrown inside `async` handlers
 surface through the unhandled-rejection channel
 (`aluminium: uncaught error in promise (async handler?): …`).
 
-The `__alu_*` functions on `globalThis` are private plumbing between the
-module and the Rust host — not public API.
+`globalThis[Symbol.for('aluminium.host')]` (the host the module sends op
+batches to) and `globalThis[Symbol.for('aluminium.timers')]` are plumbing
+between the module and the QuickJS host — not public API.
 
 ## Module resolution
 
@@ -268,6 +305,8 @@ Three kinds of specifier resolve; everything else fails with `only
 'aluminium' and relative './…' or '../…' imports are supported`:
 
 * `'aluminium'` — the embedded built-in module. The only bare specifier.
+  (Its own relative imports, `./reactive.js` and `./schema.js`, resolve to
+  embedded modules too.)
 * `./x`, `../x` — resolved against the **importing module's** directory.
 * Absolute paths.
 
@@ -362,7 +401,7 @@ examples.
 
 Both languages drive the same core — same reactive runtime, same flexbox
 engine, same protocol — so the differences are surface spelling, plus the
-JSON boundary. Rust first:
+JavaScript reactive runtime. Rust first:
 
 | Aspect | Rust | TypeScript |
 |---|---|---|
@@ -373,21 +412,17 @@ JSON boundary. Rust first:
 | Dynamic content | `Text::new(s)` vs `Text::dynamic(f)` (same for `Button`, `Image`, `Select`, `RadioGroup`) | one overloaded factory: `Text(string \| () => string)`, `Image(string \| () => string)`, `Select(string[] \| () => string[])`, `RadioGroup(string[] \| () => string[])` |
 | Fixed spacer | `Spacer::fixed(8.0)` | `FixedSpacer(8)` |
 | `update` | `count.update(\|c\| *c += 1)` mutates in place | `count.update(c => c + 1)` returns the new value |
-| Signal values | any Rust type, statically typed | JSON-serializable only; round-trip through JSON |
+| Signal values | any Rust type, statically typed | any JS value, stored as-is (same object on every read) |
 | Structural views | `Dyn` / `show` / `list` | `Dyn` / `Show` / `List` |
 | Style access | full `Style` struct via `.style(...)` | the chainable methods of each widget's builder type |
 | Headless in code | `app.run_with(HeadlessBackend)` | `--headless` flag or env var only |
 
-Rust-only surface with no TS equivalent: `memo`'s typed `PartialEq` cutoff
-(TS `computed` compares JSON), `untrack`, `on_cleanup`, the scope API,
-`width_percent`, `flex_grow`/`flex_shrink` with explicit factors, and
-per-edge `Edges` values.
+Rust-only surface with no TS equivalent: `width_percent`, per-edge `Edges`
+values, and what the tree-ops vocabulary does not carry yet (see
+[Gaps](#gaps-what-the-ops-vocabulary-does-not-carry-yet)).
 
 ## Limitations
 
-* **JSON signal boundary.** Signal values must survive
-  `JSON.stringify`/`parse`; no object identity across reads; mutating a read
-  value does not write back.
 * **No host I/O.** No `fetch`, no filesystem, no networking — the
   environment is the UI runtime, the ES standard library, `console` and
   timers.
@@ -395,50 +430,67 @@ per-edge `Edges` values.
   resolve. Vendored single-file libraries imported relatively work; packages
   do not.
 * **No JSX.** Builder calls only.
-* **No keyed lists.** `List(items, render)` re-renders the whole list when
-  `items()` changes, and `Show`'s false branch mounts an empty `Column` —
-  both are sugar over `Dyn`.
+* **Rebuilds patch, keys move.** A `Dyn` re-run patches the existing
+  widgets where the new view has the same kind and props (so focus and
+  typed text survive) and rebuilds the rest. `List(items, render)` matches
+  rows by position; give it `key(item, index)` and a row whose key survives
+  keeps its widgets through insertions, removals and reorders. `Show`'s
+  false branch mounts an empty `Column`.
 * **Builder-scoped state dies on rebuild.** Signals and effects created
   inside a `Dyn`/`Show`/`List` builder are torn down on every rebuild; a
-  stale handle throws `aluminium signal #N is no longer alive …`. Create app
-  state outside builders — see [REACTIVITY.md](REACTIVITY.md).
-* **`color()` is strict**: `'#rrggbb'` only — no `#rgb` shorthand, no alpha.
+  stale handle throws `this aluminium signal is no longer alive …`. Create
+  app state outside builders — see [REACTIVITY.md](REACTIVITY.md).
+* **`color()` is strict**: `'#rrggbb'`, `'#rrggbbaa'` or
+  `{ system: name }` — no `#rgb` shorthand, no CSS names.
   `padding`/`margin` take a number or `[horizontal, vertical]`; there is no
   per-edge form in TS.
 
-## Not yet in TypeScript: the visual layer
+## Architecture: tree ops
 
-The Rust API has a visual layer that TypeScript does not expose yet:
-`Surface` (backgrounds, borders, corner radius, materials, hover and click),
-`SecureInput`, window appearance (`use_appearance`,
-`set_window_appearance`, per-window appearance options), window chrome
-(transparent titlebar, background, movable-by-background), native file
-dialogs, SF Symbol images and image tints, font families and system
-colours. A TypeScript app cannot express any of these today.
+The `aluminium` module is plain JavaScript, written once for every host:
+QuickJS under `alu run` today, Node and Bun next. It talks to the core
+through the tree-ops seam ([BINDINGS.md](BINDINGS.md)):
 
-This gap is deliberate. The current bridge walks JS descriptor objects into
-Rust builders (`crates/aluminium-js/src/descriptor.rs`), and that file is
-deleted when the bindings move onto the core's tree-ops layer (WS-8 Phase
-B, see [the design review](design/DESIGN_REVIEW.md)). The visual layer will
-be added there, with the TypeScript types generated from a schema the core
-exports so the two APIs cannot drift apart again, rather than hand-ported to
-a walker that is about to be removed.
+* **Out:** op batches (`Op[]`, typed in
+  [`wire.d.ts`](../packages/aluminium-ts/wire.d.ts)) — create a node, set a
+  prop or style, attach it, open a window, start a timer. Ops collect during
+  a turn (a startup, an event batch, a microtask) and go out as one batch.
+* **Back:** event batches (`AppEvent[]`) — a click, an edit (with the
+  sequence number a controlled input echoes), a resize, a timer tick.
+* **The vocabulary** — node kinds, props, events, enum variants, the
+  default style and window options — is exported by the core as a schema
+  (`aluminium_capi::schema`, generated into
+  [`schema.js`](../packages/aluminium-ts/schema.js) and `wire.d.ts`). The
+  module validates against it and a parity test checks the package covers
+  all of it.
 
-## The JS reactive runtime (not yet wired in)
+Hosts implement a four-function interface (`send`, `report`, `attach`,
+`teardown`, documented at the top of `index.js`). The QuickJS host decodes
+the batches with `aluminium-capi`, the same code behind its C ABI
+(`crates/aluminium-capi/include/aluminium.h`), which is what Bun's FFI and a
+Node N-API adapter will call, so no host reimplements tree logic.
 
-[`packages/aluminium-ts/reactive.js`](../packages/aluminium-ts/reactive.js)
-is a complete reactive runtime written in JavaScript, typed by
-`reactive.d.ts`: `signal` (values keep their object identity; equality is
-`Object.is` unless you pass `{ equals }`), `computed` (lazy, cached, with an
-equality cutoff), `effect` (returns a disposer; may return a cleanup),
-`batch`, `untrack`, `createScope` and `onCleanup`. It is glitch-free: a
-diamond of computed values updates each node once, and no effect ever sees
-a half-updated graph.
+### Native backends need a waker
 
-It is **not** what `import … from 'aluminium'` gives you under `alu run`
-today — those signals still live on the Rust side as JSON, with the
-limitations described above. The JS runtime is the foundation for WS-8
-Phase B, where the builders and reconciler move into JavaScript and emit
-tree ops, and the same package runs on QuickJS, Node and Bun. Its unit tests
-(`npm test`, `npm run test:bun` in `packages/aluminium-ts`) run on both Node
-and Bun.
+The JavaScript answers an event batch from inside the core's event sink,
+where it may not call into the core, so its ops are *posted* and applied in
+the core's next drain. A backend asks for that drain from its **waker**.
+The headless driver drains after every action, and every native backend
+(AppKit, GTK, Win32) installs a waker, so a native `alu run` updates after
+each click or keystroke. A backend without a waker would show the first
+frame and then not update after input until something else made it drain.
+
+## Gaps: what the ops vocabulary does not carry yet
+
+These Rust features have no ops yet, so TypeScript cannot reach them:
+
+* native file dialogs, alerts, menus and context-menu contents (a view can
+  ask for a context menu with `contextMenu()`, but its items cannot be
+  supplied);
+* changing a window's appearance after it opened (`set_window_appearance`);
+* pointer events (press, drag) for an ops client;
+* a node kind that draws shapes — the `path`, `fill` and `stroke` props
+  exist and are accepted, but nothing draws them.
+
+Each is a request to the core's owners; the JS surface will follow the
+vocabulary as it grows, checked by the parity test.

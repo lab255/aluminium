@@ -1,187 +1,731 @@
-// aluminium — the built-in module served to TypeScript/JavaScript apps by
-// `alu run`. This file is embedded into the binary (see crates/aluminium-js)
-// and executed on QuickJS, so it is plain modern JavaScript — no TS syntax.
+// aluminium — the TypeScript/JavaScript API for Aluminium apps.
 //
-// The `__alu_*` host functions are installed on globalThis by the Rust
-// runtime. Signals live on the Rust side as real aluminium-core signals
-// (JSON-encoded values), so reads inside effects, dynamic props, and Dyn
-// builders participate in the core's dependency tracking automatically.
+// Builders, a reconciler and the app runtime, written once for every host
+// (QuickJS in `alu run`, and Node and Bun later). The UI is kept in the
+// core, behind the tree-ops seam (docs/BINDINGS.md): this module turns
+// views into op batches (`Op[]` in wire.d.ts) and reacts to event batches
+// (`AppEvent[]`). State lives here, in the JavaScript reactive runtime
+// (reactive.js): signals keep object identity and reads never cross into
+// native code.
+//
+// A host installs itself on `globalThis[Symbol.for('aluminium.host')]`
+// before this module is evaluated:
+//
+//   interface Host {
+//     send(batch: string): void;               // an Op[] batch as JSON
+//     report(context: string, error: unknown): void; // an uncaught error
+//     attach(runtime: Runtime): void;          // called once, on load
+//     teardown(): void;                        // the app's last window closed
+//   }
+//   interface Runtime {
+//     loaded(): number;   // module evaluation is over: how many windows
+//                         // run() declared (later run() calls throw)
+//     start(): void;      // the app runs: build and open those windows
+//     dispatch(events: string | AppEvent[]): void; // an AppEvent[] batch
+//     stop(): void;       // the app ended with windows open (the host
+//                         // dropped it, or its backend returned): dispose
+//                         // them as a close would, sending nothing
+//   }
+//
+// Plain modern JavaScript with no TS syntax: hosts load it unchanged.
 
-/** JSON-encode a value for the host boundary. `undefined` becomes `null`. */
-function enc(v) {
-  const j = JSON.stringify(v);
-  return j === undefined ? 'null' : j;
+import {
+  signal as createSignal,
+  computed as createComputed,
+  effect as createEffect,
+  batch,
+  untrack,
+  onCleanup,
+  createScope,
+} from './reactive.js';
+import { schema } from './schema.js';
+
+export { batch, untrack, onCleanup, createScope };
+
+const HOST = Symbol.for('aluminium.host');
+const TIMERS = Symbol.for('aluminium.timers');
+
+function host() {
+  const h = globalThis[HOST];
+  if (!h) throw new Error('aluminium: no host is installed (run the app with `alu run`)');
+  return h;
 }
 
-/** A reactive value backed by a Rust signal. */
-class Signal {
-  constructor(id) {
-    this._id = id;
+/** An error about a view, reported as its message alone (no stack). */
+class ViewError {
+  constructor(message) {
+    this.message = message;
   }
-  /** Read the value; inside an effect/computed/Dyn this subscribes it. */
-  get() {
-    return JSON.parse(__alu_signal_get(this._id));
-  }
-  /** Replace the value and notify subscribers. */
-  set(v) {
-    __alu_signal_set(this._id, enc(v));
-  }
-  /** Replace the value with `f(current)`. */
-  update(f) {
-    this.set(f(this.get()));
+  toString() {
+    return this.message;
   }
 }
 
-/** Create a reactive value. Values cross the boundary as JSON. */
-export function signal(initial) {
-  return new Signal(__alu_signal_new(enc(initial)));
-}
-
-/**
- * Run `f` once now and again whenever any signal it read changes.
- * Exceptions thrown by `f` are printed to stderr and do not stop the app.
- */
-export function effect(f) {
-  __alu_effect(f);
-}
-
-/** Group several writes; subscribers run once, after `f` returns. */
-export function batch(f) {
-  __alu_batch(f);
-}
-
-/**
- * A derived value with an equality cutoff: dependents re-run only when the
- * (JSON-encoded) result actually changes, not on every input change.
- */
-export function computed(f) {
-  const out = signal(undefined);
-  let last;
-  effect(() => {
-    const j = enc(f());
-    if (j !== last) {
-      last = j;
-      __alu_signal_set(out._id, j);
-    }
-  });
-  return { get: () => out.get() };
-}
-
-/**
- * The window's content size as a reactive `{ get(): {width, height} }`.
- * Call it while building UI (inside the `run` root or a `Dyn` builder) and
- * keep the returned handle; `get()` can then be used anywhere reactive.
- */
-export function useWindowSize() {
-  const h = __alu_use_window_size();
-  return { get: () => JSON.parse(__alu_signal_get(h)) };
-}
-
-/**
- * The window's breakpoint ('compact' | 'medium' | 'expanded') with a change
- * cutoff: pixel-by-pixel resizes never re-run dependents. Call while
- * building UI, like `useWindowSize`.
- */
-export function useBreakpoint() {
-  const h = __alu_use_breakpoint();
-  return { get: () => JSON.parse(__alu_signal_get(h)) };
+/** Report an uncaught error to the host; the app keeps running. */
+function report(context, error) {
+  try {
+    host().report(context, error instanceof ViewError ? error.message : error);
+  } catch {
+    // Reporting must never throw into the runtime.
+  }
 }
 
 // ---------------------------------------------------------------------------
-// View builders. A view is a plain descriptor object the Rust runtime walks
-// into aluminium-core view builders; the chainable methods just record style,
-// props, and handlers.
+// The wire vocabulary, from the generated schema.
+
+const MASK = schema.eventMask;
+const STYLE_DEFAULT = JSON.stringify(schema.defaults.style);
+const WINDOW_DEFAULT = schema.defaults.windowOptions;
+
+/** The variant names of a wire enum. */
+function variantsOf(type) {
+  const container = schema.registry[type];
+  if (!container || !container.ENUM) return [];
+  return Object.values(container.ENUM).map((v) => Object.keys(v)[0]);
+}
+
+const enumCache = new Map();
+/**
+ * Convert an API name (`'cover'`, `'space-between'`, `'pointingHand'`) to
+ * the wire variant of `type` (`'Cover'`, `'SpaceBetween'`, ...), or throw.
+ */
+function wireEnum(type, value, what) {
+  let names = enumCache.get(type);
+  if (!names) {
+    names = new Map(variantsOf(type).map((n) => [n.toLowerCase(), n]));
+    enumCache.set(type, names);
+  }
+  const key = typeof value === 'string' ? value.replace(/-/g, '').toLowerCase() : '';
+  const found = names.get(key);
+  if (!found) {
+    const choices = [...names.values()].map((n) => `'${n[0].toLowerCase()}${n.slice(1)}'`);
+    throw new ViewError(`invalid ${what} ${JSON.stringify(value)}: expected one of ${choices.join(', ')}`);
+  }
+  return found;
+}
+
+/** A colour: '#rrggbb', '#rrggbbaa', or { system: 'accent' }. */
+function wireColor(c) {
+  if (typeof c === 'string') {
+    const m = /^#([0-9a-fA-F]{6})([0-9a-fA-F]{2})?$/.exec(c);
+    if (m) {
+      const n = parseInt(m[1], 16);
+      const a = m[2] === undefined ? 255 : parseInt(m[2], 16);
+      return { Rgba: { r: (n >> 16) & 255, g: (n >> 8) & 255, b: n & 255, a } };
+    }
+  } else if (c && typeof c === 'object' && typeof c.system === 'string') {
+    return { System: wireEnum('SystemColor', c.system, 'system color') };
+  }
+  throw new ViewError(
+    `invalid color ${typeof c === 'string' ? `'${c}'` : JSON.stringify(c)}: expected '#rrggbb', '#rrggbbaa' or { system: name }`,
+  );
+}
+
+function num(v, what) {
+  if (typeof v !== 'number' || Number.isNaN(v)) throw new ViewError(`${what} must be a number, got ${JSON.stringify(v)}`);
+  return v;
+}
+
+function dim(v) {
+  if (typeof v === 'number') return { Px: v };
+  if (typeof v === 'string' && /^\d+(\.\d+)?%$/.test(v)) return { Percent: parseFloat(v) };
+  if (v === 'auto') return 'Auto';
+  throw new ViewError(`invalid length ${JSON.stringify(v)}: expected points, 'n%' or 'auto'`);
+}
+
+function edges(e) {
+  if (typeof e === 'number') return { left: e, top: e, right: e, bottom: e };
+  if (Array.isArray(e) && e.length === 2) return { left: e[0], top: e[1], right: e[0], bottom: e[1] };
+  if (e && typeof e === 'object') {
+    return { left: e.left || 0, top: e.top || 0, right: e.right || 0, bottom: e.bottom || 0 };
+  }
+  throw new ViewError(`invalid edges ${JSON.stringify(e)}: expected n, [horizontal, vertical] or { left, top, right, bottom }`);
+}
+
+const MODIFIER_BITS = { shift: 1, control: 2, alt: 4, meta: 8 };
+
+function wireKey(key) {
+  if (typeof key === 'string' && [...key].length === 1) return { Character: key };
+  const f = /^[fF](\d{1,2})$/.exec(String(key));
+  if (f) return { F: Number(f[1]) };
+  return wireEnum('Key', key, 'key');
+}
+
+function modifierBits(mods) {
+  let bits = 0;
+  for (const [name, bit] of Object.entries(MODIFIER_BITS)) if (mods && mods[name]) bits |= bit;
+  return bits;
+}
+
+// ---------------------------------------------------------------------------
+// Signals. A signal created while UI is being built (a window root, a Dyn
+// builder) belongs to that build: when the build is torn down (the window
+// closes, the Dyn rebuilds) the signal dies, as in the Rust API, and using
+// it afterwards is an error that says why.
+
+let buildDepth = 0;
+
+class Signal {
+  constructor(initial, options) {
+    this._s = createSignal(initial, options);
+    this._alive = true;
+    if (buildDepth > 0) onCleanup(() => (this._alive = false));
+  }
+  _check() {
+    if (!this._alive) {
+      throw new Error(
+        'this aluminium signal is no longer alive: it was created inside a Dyn/Show/List ' +
+          'subtree that has since been rebuilt (or a window that closed); create app state ' +
+          'outside the builder instead',
+      );
+    }
+  }
+  /** Read the value; inside an effect, computed value or reactive prop this subscribes it. */
+  get() {
+    this._check();
+    return this._s.get();
+  }
+  /** Read the value without subscribing. */
+  peek() {
+    this._check();
+    return this._s.peek();
+  }
+  /** Replace the value (equal values, by `Object.is`, notify nobody). */
+  set(v) {
+    this._check();
+    this._s.set(v);
+  }
+  /** Replace the value with `f(current)`. */
+  update(f) {
+    this._check();
+    this._s.update(f);
+  }
+}
+
+/** Create a reactive value. A signal holding an object returns that same object. */
+export function signal(initial, options) {
+  return new Signal(initial, options);
+}
+
+/** A lazy, cached derived value with an equality cutoff (`Object.is`). */
+export function computed(f, options) {
+  return createComputed(f, options);
+}
+
+/**
+ * Run `f` now and whenever what it read changes. A thrown error is
+ * reported and the app keeps going. `f` may return a cleanup. Returns a
+ * disposer.
+ */
+export function effect(f) {
+  return createEffect(() => {
+    try {
+      return f();
+    } catch (e) {
+      report('uncaught error in effect', e);
+      return undefined;
+    }
+  });
+}
+
+// ---------------------------------------------------------------------------
+// The op queue. Ops collect during a turn (a startup, an event batch, a
+// microtask) and go to the host as one batch at the end of it.
+
+let pending = [];
+let flushQueued = false;
+let nextNode = 1;
+let nextWindow = 1;
+
+function emit(op) {
+  pending.push(op);
+  if (!flushQueued) {
+    flushQueued = true;
+    // Writes made from promise callbacks (an async handler) are sent at the
+    // end of their microtask.
+    Promise.resolve().then(flushOps);
+  }
+}
+
+function flushOps() {
+  flushQueued = false;
+  if (pending.length === 0) return;
+  const ops = pending;
+  pending = [];
+  host().send(JSON.stringify(ops));
+}
+
+// ---------------------------------------------------------------------------
+// Windows.
+
+/** The window whose UI is being built, for useWindowSize and friends. */
+let currentWindow = null;
+const windows = new Map();
+
+function withWindow(win, f) {
+  const previous = currentWindow;
+  currentWindow = win;
+  buildDepth++;
+  try {
+    return f();
+  } finally {
+    buildDepth--;
+    currentWindow = previous;
+  }
+}
+
+function needWindow(what) {
+  if (!currentWindow) {
+    throw new Error(`${what}() must be called while building UI (inside the run() root or a Dyn builder)`);
+  }
+  return currentWindow;
+}
+
+function windowOptions(o) {
+  const w = { ...WINDOW_DEFAULT, title: o.title };
+  if (o.width !== undefined) w.width = num(o.width, 'width');
+  if (o.height !== undefined) w.height = num(o.height, 'height');
+  if (o.minWidth !== undefined) w.min_width = num(o.minWidth, 'minWidth');
+  if (o.minHeight !== undefined) w.min_height = num(o.minHeight, 'minHeight');
+  if (o.titlebarTransparent !== undefined) w.titlebar_transparent = !!o.titlebarTransparent;
+  if (o.movableByBackground !== undefined) w.movable_by_background = !!o.movableByBackground;
+  if (o.appearance !== undefined) w.appearance = wireEnum('WindowAppearance', o.appearance, 'appearance');
+  if (o.background !== undefined) {
+    w.background =
+      o.background && typeof o.background === 'object' && 'solid' in o.background
+        ? { Solid: wireColor(o.background.solid) }
+        : wireEnum('WindowBackground', o.background, 'window background');
+  }
+  return w;
+}
+
+function openWindow(options, root) {
+  const id = nextWindow++;
+  const opts = windowOptions(options);
+  const win = {
+    id,
+    open: true,
+    scope: createScope(),
+    size: createSignal({ width: opts.width, height: opts.height }),
+    appearance: createSignal('light'),
+    onCloseRequested: options.onCloseRequested,
+    rootNode: null,
+  };
+  windows.set(id, win);
+  // The root is a column, as for a Rust window; the app's view goes in it.
+  const rootNode = mountDetached(new V('column'), win);
+  win.rootNode = rootNode;
+  win.scope.run(() =>
+    withWindow(win, () => {
+      let view = null;
+      try {
+        const out = root();
+        if (out && typeof out.then === 'function') {
+          throw new Error('got a Promise instead of a view: the run() root must return the view itself, not an async function');
+        }
+        view = toView(out);
+      } catch (e) {
+        report('error while building the UI root', e);
+      }
+      if (view) reconcile(rootNode, [fillWindow(view)], win);
+    }),
+  );
+  emit({ OpenWindow: { window: id, options: opts, root: rootNode.id } });
+  return win;
+}
+
+/**
+ * Make a window's root view fill the window, as Rust's `fill_window` does
+ * (DESIGN_SYSTEM.md §6.3). The window root is a column pinned to the
+ * window's content size. A column-like root view (Column, Scroll, Surface)
+ * grows along it unless the app gave it a height or a grow factor of its
+ * own, so its `justify`, Spacers and growing children act on the whole
+ * window. A Row or a single control keeps its content height. The rule
+ * passes through a Dyn (its host column fills, and so does every view it
+ * builds); a keyed List at the root is several siblings, which stack.
+ */
+function fillWindow(view) {
+  if (view.kind === 'column' || view.kind === 'scroll' || view.kind === 'surface') {
+    return filled(view);
+  }
+  if (view.kind === 'dyn') {
+    const copy = filled(view);
+    const build = view.builder;
+    copy.builder = () => {
+      const out = build();
+      // Leave anything that is not a view to the Dyn's own error report.
+      return out instanceof V ? fillWindow(out) : out;
+    };
+    return copy;
+  }
+  return view;
+}
+
+/**
+ * A copy of `view` that fills the window. The app's view is left as it
+ * was, so a view used as a root and again elsewhere lays out there as a
+ * fresh one.
+ */
+function filled(view) {
+  const copy = Object.assign(Object.create(V.prototype), view);
+  copy.style = Object.assign({}, view.style);
+  fill(copy.style);
+  return copy;
+}
+
+function fill(style) {
+  if (style.height !== undefined && style.height !== 'Auto') return;
+  // An app's own grow factor is kept.
+  if (!style.flex_grow) style.flex_grow = 1;
+  // Exactly the window's height, not at least its content's: taller content
+  // overflows as its `justify` says instead of stretching the root.
+  if (style.min_height === undefined || style.min_height === 'Auto') style.min_height = { Px: 0 };
+}
+
+function closeWindow(win) {
+  if (!win.open) return;
+  disposeWindow(win);
+  emit({ CloseWindow: { window: win.id } });
+  if (windows.size === 0) {
+    flushOps();
+    host().teardown();
+  }
+}
+
+/** Forget a window and dispose its scope, running its cleanups. */
+function disposeWindow(win) {
+  win.open = false;
+  windows.delete(win.id);
+  forget(win.rootNode);
+  try {
+    win.scope.dispose();
+  } catch (e) {
+    report('error while closing a window', e);
+  }
+}
+
+/**
+ * The app ended with windows still open: the host dropped it, or its
+ * backend returned. Each window's cleanups run and its scope is disposed,
+ * as for an explicit close. No ops are sent: the core is going away.
+ */
+function stop() {
+  // An app dropped before it ran still holds its root builders, and with
+  // them whatever they captured.
+  declared.length = 0;
+  for (const win of [...windows.values()]) disposeWindow(win);
+  pending = [];
+}
+
+/**
+ * The window's content size as a reactive `{ get(): { width, height } }`.
+ * Call it while building UI and keep the handle.
+ */
+export function useWindowSize() {
+  const win = needWindow('useWindowSize');
+  return { get: () => win.size.get(), peek: () => win.size.peek() };
+}
+
+const BP = schema.breakpoints;
+function breakpointOf(width) {
+  return width < BP.medium ? 'compact' : width < BP.expanded ? 'medium' : 'expanded';
+}
+
+/**
+ * The window's breakpoint ('compact' | 'medium' | 'expanded'), changing
+ * only when the breakpoint does. Call it while building UI.
+ */
+export function useBreakpoint() {
+  const win = needWindow('useBreakpoint');
+  return createComputed(() => breakpointOf(win.size.get().width));
+}
+
+/** The window's appearance ('light' | 'dark'). Call it while building UI. */
+export function useAppearance() {
+  const win = needWindow('useAppearance');
+  return { get: () => win.appearance.get(), peek: () => win.appearance.peek() };
+}
+
+// ---------------------------------------------------------------------------
+// Views. A view is a description (`V`); mounting turns it into a node.
+
+const KINDS = {
+  column: 'Column',
+  row: 'Row',
+  spacer: 'Spacer',
+  text: 'Label',
+  button: 'Button',
+  textInput: 'TextInput',
+  checkbox: 'Checkbox',
+  slider: 'Slider',
+  scroll: 'Scroll',
+  textArea: 'TextArea',
+  image: 'Image',
+  progressBar: 'ProgressBar',
+  select: 'Select',
+  switch: 'Switch',
+  radioGroup: 'RadioGroup',
+  numberInput: 'NumberInput',
+  divider: 'Divider',
+  surface: 'Surface',
+  secureInput: 'SecureInput',
+  // Hosts of a reactive subtree: a virtual column, as in the Rust API.
+  dyn: 'Column',
+  keyed: 'Column',
+};
+
+const EDITABLE = new Set(['textInput', 'textArea', 'secureInput']);
+
+// Layout-only views: the core lays them out but draws nothing for them, so
+// a prop other than Hidden, or a handler, would do nothing. As in the Rust
+// API they take neither; a Surface is the container that can.
+const NO_TARGET = new Set(['column', 'row', 'spacer', 'dyn', 'keyed']);
+const NO_TARGET_NAMES = { column: 'Column', row: 'Row', spacer: 'Spacer', dyn: 'Dyn', keyed: 'List' };
+
+function noTarget(view, what) {
+  return new ViewError(
+    `${what} has no effect on a ${NO_TARGET_NAMES[view.kind]}, which draws nothing: wrap it in a Surface`,
+  );
+}
+
+/** Handler slots: the event mask bit and the API name used in reports. */
+const SLOTS = {
+  click: [MASK.CLICKED, 'onClick'],
+  input: [MASK.TEXT, 'onInput'],
+  submit: [MASK.SUBMITTED, 'onSubmit'],
+  toggle: [MASK.TOGGLED, 'onToggle'],
+  change: [MASK.VALUE, 'onChange'],
+  select: [MASK.SELECTION, 'onSelect'],
+  hover: [MASK.HOVER, 'onHover'],
+  focus: [MASK.FOCUS, 'onFocus'],
+  keyDown: [MASK.KEY_DOWN, 'onKeyDown'],
+};
 
 class V {
   constructor(kind) {
     this.kind = kind;
+    // Style fields set by the app (wire field names), applied over the
+    // default style.
     this.style = {};
-    this.props = {};
-    // `on` holds the composed handlers the Rust walker reads. User
-    // handlers and bind() writebacks are tracked separately so setting
-    // one never clobbers the other, whatever the call order.
+    // Props by wire name: { value, convert }, where a function value is
+    // reactive and `convert` maps the app's value to the wire payload.
+    this.props = new Map();
+    // `on` holds the composed handlers; user handlers and bind()
+    // writebacks are tracked separately so neither clobbers the other.
     this.on = {};
     this._user = {};
     this._writeback = {};
+    this.children = [];
   }
 
-  /**
-   * Rebuild the composed handler for `slot` from the latest user handler
-   * and the bind() writeback. The signal write runs first, then the user
-   * handler — so a handler that reads the bound signal sees the new value
-   * (identical to the Rust core's order).
-   */
   _compose(slot) {
+    if (NO_TARGET.has(this.kind)) throw noTarget(this, `${SLOTS[slot][1]}()`);
     const user = this._user[slot];
     const writeback = this._writeback[slot];
+    // The writeback runs first, so a handler that reads the bound signal
+    // sees the new value (the Rust core's order).
     if (user && writeback) {
-      this.on[slot] = (v) => { writeback(v); user(v); };
+      this.on[slot] = (v) => {
+        writeback(v);
+        user(v);
+      };
     } else {
       this.on[slot] = user || writeback;
     }
   }
 
+  _set(name, value, convert, raw = false) {
+    if (!raw && name !== 'Hidden' && NO_TARGET.has(this.kind)) {
+      throw noTarget(this, `${__coverage.props[name]}()`);
+    }
+    if (typeof value !== 'function') value = convert(value); // validate now
+    else value = { reactive: value, convert };
+    this.props.set(name, value);
+    return this;
+  }
+
+  /** Set a prop by its wire name and payload (the escape hatch). */
+  prop(name, value) {
+    if (!schema.props.includes(name)) throw new ViewError(`unknown prop '${name}'`);
+    return this._set(name, value, (v) => v, true);
+  }
+
   // ---- layout ---------------------------------------------------------
-  padding(p) { this.style.padding = p; return this; }
-  margin(m) { this.style.margin = m; return this; }
-  gap(g) { this.style.gap = g; return this; }
-  width(n) { this.style.width = n; return this; }
-  height(n) { this.style.height = n; return this; }
-  minWidth(n) { this.style.minWidth = n; return this; }
-  minHeight(n) { this.style.minHeight = n; return this; }
-  maxWidth(n) { this.style.maxWidth = n; return this; }
-  maxHeight(n) { this.style.maxHeight = n; return this; }
-  grow() { this.style.grow = true; return this; }
-  align(a) { this.style.align = a; return this; }
-  justify(j) { this.style.justify = j; return this; }
-  alignSelf(a) { this.style.alignSelf = a; return this; }
+  padding(p) { this.style.padding = edges(p); return this; }
+  margin(m) { this.style.margin = edges(m); return this; }
+  gap(g) { this.style.gap = num(g, 'gap'); return this; }
+  width(n) { this.style.width = dim(n); return this; }
+  height(n) { this.style.height = dim(n); return this; }
+  minWidth(n) { this.style.min_width = dim(n); return this; }
+  minHeight(n) { this.style.min_height = dim(n); return this; }
+  maxWidth(n) { this.style.max_width = dim(n); return this; }
+  maxHeight(n) { this.style.max_height = dim(n); return this; }
+  grow(n = 1) { this.style.flex_grow = num(n, 'grow'); return this; }
+  shrink(n) { this.style.flex_shrink = num(n, 'shrink'); return this; }
+  align(a) { this.style.align_items = wireEnum('WireAlign', a, 'alignment'); return this; }
+  justify(j) { this.style.justify_content = wireEnum('WireJustify', j, 'justification'); return this; }
+  alignSelf(a) { this.style.align_self = wireEnum('WireAlign', a, 'alignment'); return this; }
 
   // ---- text -----------------------------------------------------------
-  fontSize(n) { this.style.fontSize = n; return this; }
-  bold() { this.style.bold = true; return this; }
-  color(hex) { this.style.color = hex; return this; }
-  wrap() { this.style.wrap = true; return this; }
-  textAlign(a) { this.style.textAlign = a; return this; }
+  fontSize(n) {
+    if (typeof n !== 'function') this.style.font_size = num(n, 'fontSize');
+    return this._set('FontSize', n, (v) => num(v, 'fontSize'));
+  }
+  bold(b = true) {
+    if (typeof b !== 'function') this.style.bold = !!b;
+    return this._set('Bold', b, (v) => !!v);
+  }
+  color(c) {
+    const set = this._set('TextColor', c, (v) => (v === null ? null : wireColor(v)));
+    const p = this.props.get('TextColor');
+    if (p && p.Rgba) this.style.text_color = p.Rgba;
+    return set;
+  }
+  wrap(w = true) {
+    if (typeof w !== 'function') this.style.wrap = !!w;
+    return this._set('Wrap', w, (v) => !!v);
+  }
+  textAlign(a) {
+    const set = this._set('Align', a, (v) => wireEnum('TextAlign', v, 'text alignment'));
+    const p = this.props.get('Align');
+    if (typeof p === 'string') this.style.text_align = p;
+    return set;
+  }
+  fontFamily(f) {
+    const set = this._set('FontFamily', f, (v) => wireEnum('FontFamily', v, 'font family'));
+    const p = this.props.get('FontFamily');
+    if (typeof p === 'string') this.style.font_family = p;
+    return set;
+  }
+  lineLimit(n) { return this._set('LineLimit', n, (v) => num(v, 'lineLimit')); }
+  truncation(t) { return this._set('Truncation', t, (v) => wireEnum('Truncation', v, 'truncation')); }
+  selectable(b = true) { return this._set('Selectable', b, (v) => !!v); }
 
   // ---- widget props ---------------------------------------------------
-  placeholder(s) { this.props.placeholder = s; return this; }
-  checked(f) { this.props.checked = f; return this; }
-  value(f) { this.props.value = f; return this; }
-  enabled(f) { this.props.enabled = f; return this; }
-  text(f) { this.props.text = f; return this; }
-  fit(mode) { this.props.fit = mode; return this; }
-  range(min, max) { this.min = min; this.max = max; return this; }
-  indeterminate(f) { this.props.indeterminate = f; return this; }
-  selected(f) { this.props.selected = f; return this; }
-  step(n) { this.props.step = n; return this; }
+  text(f) {
+    if (EDITABLE.has(this.kind)) return this._controlled(f);
+    return this._set('Text', f, String);
+  }
+  placeholder(s) { return this._set('Placeholder', s, String); }
+  checked(f) { return this._set('Checked', f, (v) => !!v); }
+  value(f) {
+    if (EDITABLE.has(this.kind)) return this._controlled(f);
+    return this._set('Value', f, (v) => num(v, 'value'));
+  }
+  enabled(f) { return this._set('Enabled', f, (v) => !!v); }
+  range(min, max) {
+    num(min, 'range min');
+    num(max, 'range max');
+    return this._set('Range', { min, max }, (v) => v);
+  }
+  indeterminate(f) { return this._set('Indeterminate', f, (v) => !!v); }
+  selected(f) { return this._set('Selected', f, (v) => num(v, 'selected')); }
+  items(f) { return this._set('Items', f, (v) => Array.from(v, String)); }
+  step(n) { return this._set('Step', n, (v) => num(v, 'step')); }
+  src(f) { return this._set('Source', f, String); }
+  symbol(name) { return this._set('Symbol', name, String); }
+  tint(c) { return this._set('ImageTint', c, wireColor); }
+  fit(mode) { return this._set('Fit', mode, (v) => wireEnum('ImageFit', v, 'image fit')); }
+  role(r) { return this._set('ButtonRole', r, (v) => wireEnum('ButtonRole', v, 'button role')); }
+  buttonStyle(s) { return this._set('ButtonStyle', s, (v) => wireEnum('ButtonStyle', v, 'button style')); }
+  controlSize(s) {
+    const set = this._set('ControlSize', s, (v) => wireEnum('ControlSize', v, 'control size'));
+    const p = this.props.get('ControlSize');
+    if (typeof p === 'string') this.style.control_size = p;
+    return set;
+  }
+  keyEquivalent(key, modifiers) {
+    return this._set('KeyEquivalent', { key: wireKey(key), modifiers: modifierBits(modifiers) }, (v) => v);
+  }
+
+  // ---- surfaces and the visual layer ------------------------------------
+  background(c) { return this._set('Background', c, wireColor); }
+  borderColor(c) { return this._set('BorderColor', c, wireColor); }
+  borderWidth(n) { return this._set('BorderWidth', n, (v) => num(v, 'borderWidth')); }
+  cornerRadius(n) {
+    this.props.delete('CornerRadii');
+    return this._set('CornerRadius', n, (v) => num(v, 'cornerRadius'));
+  }
+  cornerRadii(r) {
+    this.props.delete('CornerRadius');
+    return this._set('CornerRadii', r, (v) => ({
+      top_left: v.topLeft || 0,
+      top_right: v.topRight || 0,
+      bottom_right: v.bottomRight || 0,
+      bottom_left: v.bottomLeft || 0,
+    }));
+  }
+  material(m) {
+    return this._set('Material', m, (v) => (v === null ? null : wireEnum('Material', v, 'material')));
+  }
+  shadow(s) {
+    return this._set('Shadow', s, (v) =>
+      v === null
+        ? null
+        : { color: wireColor(v.color), offset_x: v.x || 0, offset_y: v.y || 0, blur: v.blur || 0 },
+    );
+  }
+  opacity(n) { return this._set('Opacity', n, (v) => num(v, 'opacity')); }
+  clickable(b = true) { return this._set('Clickable', b, (v) => !!v); }
+  hoverable(b = true) { return this._set('Hoverable', b, (v) => !!v); }
+  focusable(b = true) { return this._set('Focusable', b, (v) => !!v); }
+  cursor(c) { return this._set('Cursor', c, (v) => wireEnum('CursorKind', v, 'cursor')); }
+  pointerEvents(m) {
+    return this._set('PointerEvents', m, (v) => (v.press ? 1 : 0) | (v.drag ? 2 : 0) | (v.hover ? 4 : 0));
+  }
+  contextMenu(b = true) { return this._set('ContextMenu', b, (v) => !!v); }
+  path(p) { return this._set('Path', p, (v) => v); }
+  fill(c) { return this._set('Fill', c, (v) => (v === null ? null : wireColor(v))); }
+  stroke(s) {
+    return this._set('Stroke', s, (v) =>
+      v === null
+        ? null
+        : {
+            color: wireColor(v.color),
+            width: num(v.width, 'stroke width'),
+            cap: wireEnum('LineCap', v.cap || 'butt', 'line cap'),
+            join: wireEnum('LineJoin', v.join || 'miter', 'line join'),
+          },
+    );
+  }
+
+  // ---- presentation and accessibility -----------------------------------
+  hidden(b = true) { return this._set('Hidden', b, (v) => !!v); }
+  tooltip(s) { return this._set('Tooltip', s, String); }
+  accessibilityLabel(s) { return this._set('AccessibilityLabel', s, String); }
+  accessibilityHelp(s) { return this._set('AccessibilityHelp', s, String); }
+  accessibilityRole(r) {
+    return this._set('AccessibilityRole', r, (v) => wireEnum('AccessibilityRole', v, 'accessibility role'));
+  }
+  accessibilityHidden(b = true) { return this._set('AccessibilityHidden', b, (v) => !!v); }
+  testId(s) { return this._set('AccessibilityIdentifier', s, String); }
+
+  /** A controlled text input: programmatic writes echo the edit seq. */
+  _controlled(f) {
+    this.controlled = typeof f === 'function' ? f : () => f;
+    return this;
+  }
 
   /**
-   * Two-way binding. TextInput/TextArea ↔ Signal<string>, Checkbox/Switch ↔
-   * Signal<boolean>, Slider/NumberInput ↔ Signal<number>, Select/RadioGroup
-   * ↔ Signal<number> (the selected index). The widget shows the signal's
-   * value and user edits write back to it. The writeback composes with
-   * onInput/onToggle/onChange/onSelect in either call order: the signal is
-   * updated first, then the handler runs, so the handler sees the new value.
+   * Two-way binding. TextInput/TextArea/SecureInput ↔ Signal<string>,
+   * Checkbox/Switch ↔ Signal<boolean>, Slider/NumberInput ↔ Signal<number>,
+   * Select/RadioGroup ↔ Signal<number> (the selected index).
    */
   bind(sig) {
-    if (this.kind === 'textInput') {
-      this.props.value = () => sig.get();
-      this._writeback.input = (t) => sig.set(t);
-      this._compose('input');
-    } else if (this.kind === 'textArea') {
-      this.props.text = () => sig.get();
+    if (EDITABLE.has(this.kind)) {
+      this._controlled(() => sig.get());
       this._writeback.input = (t) => sig.set(t);
       this._compose('input');
     } else if (this.kind === 'checkbox' || this.kind === 'switch') {
-      this.props.checked = () => sig.get();
+      this.checked(() => sig.get());
       this._writeback.toggle = (v) => sig.set(v);
       this._compose('toggle');
     } else if (this.kind === 'slider' || this.kind === 'numberInput') {
-      this.props.value = () => sig.get();
+      this.value(() => sig.get());
       this._writeback.change = (v) => sig.set(v);
       this._compose('change');
     } else if (this.kind === 'select' || this.kind === 'radioGroup') {
-      this.props.selected = () => sig.get();
+      this.selected(() => sig.get());
       this._writeback.select = (i) => sig.set(i);
       this._compose('select');
     } else {
@@ -191,159 +735,119 @@ class V {
   }
 
   // ---- handlers -------------------------------------------------------
-  onClick(f) { this.on.click = f; return this; }
+  onClick(f) { this._user.click = f; this._compose('click'); return this; }
   onInput(f) { this._user.input = f; this._compose('input'); return this; }
-  onSubmit(f) { this.on.submit = f; return this; }
+  onSubmit(f) { this._user.submit = f; this._compose('submit'); return this; }
   onToggle(f) { this._user.toggle = f; this._compose('toggle'); return this; }
   onChange(f) { this._user.change = f; this._compose('change'); return this; }
   onSelect(f) { this._user.select = f; this._compose('select'); return this; }
+  onHover(f) { this._user.hover = f; this._compose('hover'); return this; }
+  onFocus(f) { this._user.focus = f; this._compose('focus'); return this; }
+  onKeyDown(f) { this._user.keyDown = f; this._compose('keyDown'); return this; }
+}
+
+/** A view child: a view, or a bare string (a Text). */
+function toView(child) {
+  if (child instanceof V) return child;
+  if (typeof child === 'string') return Text(child);
+  if (child && typeof child === 'object' && typeof child.kind === 'string') {
+    throw new ViewError(`unknown view kind '${child.kind}'`);
+  }
+  throw new ViewError(`expected a view, got ${child === null ? 'null' : typeof child}`);
+}
+
+function container(kind, children) {
+  const v = new V(kind);
+  v.children = children.map(toView);
+  return v;
 }
 
 /** Vertical stack. Children may be views or bare strings (become Text). */
-export function Column(...children) {
-  const v = new V('column');
-  v.children = children;
-  return v;
-}
+export function Column(...children) { return container('column', children); }
 
 /** Horizontal stack. Children may be views or bare strings (become Text). */
-export function Row(...children) {
-  const v = new V('row');
-  v.children = children;
-  return v;
-}
+export function Row(...children) { return container('row', children); }
+
+/**
+ * A styled container: background, border, corner radius, material, shadow,
+ * and click and hover handling. Lays its children out like a Column.
+ */
+export function Surface(...children) { return container('surface', children); }
 
 /** Static text, or reactive text when given a `() => string` closure. */
-export function Text(text) {
-  const v = new V('text');
-  v.text = text;
-  return v;
-}
+export function Text(text) { return new V('text').text(text); }
 
 /** Push button. The label may be a string or a reactive `() => string`. */
-export function Button(label) {
-  const v = new V('button');
-  v.text = label;
-  return v;
-}
+export function Button(label) { return new V('button').text(label); }
 
 /** Single-line text entry. Pair with `.bind(signal)` or `.onInput(f)`. */
-export function TextInput() {
-  return new V('textInput');
-}
+export function TextInput() { return new V('textInput'); }
 
-/** Checkbox with a built-in label. */
-export function Checkbox(label) {
-  const v = new V('checkbox');
-  v.text = label;
-  return v;
-}
-
-/** Horizontal slider over `[min, max]`. */
-export function Slider(min, max) {
-  const v = new V('slider');
-  v.min = min;
-  v.max = max;
-  return v;
-}
+/** Single-line text entry that hides what is typed. */
+export function SecureInput() { return new V('secureInput'); }
 
 /** Multi-line text entry. Pair with `.bind(signal)` or `.onInput(f)`. */
-export function TextArea() {
-  return new V('textArea');
-}
+export function TextArea() { return new V('textArea'); }
 
-/**
- * Image loaded from a file path (absolute, or relative to the process
- * working directory). The path may be a string or a reactive
- * `() => string`. A path that fails to load renders as empty.
- */
-export function Image(src) {
-  const v = new V('image');
-  v.src = src;
-  return v;
-}
+/** Checkbox with a built-in label. */
+export function Checkbox(label) { return new V('checkbox').text(label); }
+
+/** Horizontal slider over `[min, max]`. */
+export function Slider(min, max) { return new V('slider').range(min, max); }
+
+/** Image from a file path (or a reactive `() => string`). */
+export function Image(src) { return new V('image').src(src); }
 
 /** Horizontal progress bar, determinate over `[0, 1]` by default. */
-export function ProgressBar() {
-  return new V('progressBar');
-}
+export function ProgressBar() { return new V('progressBar'); }
 
-/**
- * Drop-down of exclusive options. `items` may be a string array or a
- * reactive `() => string[]`; when the list shrinks under the current
- * selection, the selection clamps to the last item without firing
- * `onSelect`.
- */
-export function Select(items) {
-  const v = new V('select');
-  v.items = items;
-  return v;
-}
+/** Drop-down of exclusive options (an array or a reactive `() => string[]`). */
+export function Select(items) { return new V('select').items(items); }
 
 /** Bare on/off toggle switch, with no built-in label. */
-export function Switch() {
-  return new V('switch');
-}
+export function Switch() { return new V('switch'); }
 
-/**
- * Vertical stack of mutually exclusive radio buttons — one logical widget.
- * `items` may be a string array or a reactive `() => string[]`; when the
- * list shrinks under the current selection, the selection clamps to the
- * last item without firing `onSelect`.
- */
-export function RadioGroup(items) {
-  const v = new V('radioGroup');
-  v.items = items;
-  return v;
-}
+/** Vertical stack of mutually exclusive radio buttons. */
+export function RadioGroup(items) { return new V('radioGroup').items(items); }
 
-/**
- * Editable numeric field with increment/decrement arrows (a spin box) over
- * `[min, max]`. Arrow clicks step the value by `.step(n)` (default 1);
- * typed edits commit on Enter or focus loss (unparseable input reverts
- * silently). Committed values are clamped to the range.
- */
-export function NumberInput(min, max) {
-  const v = new V('numberInput');
-  v.min = min;
-  v.max = max;
-  return v;
-}
+/** Editable numeric field with stepper arrows over `[min, max]`. */
+export function NumberInput(min, max) { return new V('numberInput').range(min, max); }
 
-/**
- * Thin separator line: 1pt thick along the parent stack's main axis and
- * stretched across the cross axis (full width in a Column, full height in
- * a Row).
- */
-export function Divider() {
-  return new V('divider');
-}
+/** Thin separator line along the parent stack's main axis. */
+export function Divider() { return new V('divider'); }
 
 /** Vertical scrolling viewport around one content view. */
 export function Scroll(content) {
-  const v = new V('scroll');
-  v.content = content;
+  const v = container('scroll', [content]);
+  v.style.flex_grow = 1;
+  v.style.align_self = 'Stretch';
   return v;
 }
 
 /** Flexible empty space that expands to fill the parent's main axis. */
 export function Spacer() {
-  return new V('spacer');
+  const v = new V('spacer');
+  v.style.flex_grow = 1;
+  return v;
 }
 
 /** Fixed-size empty space (logical points). */
 export function FixedSpacer(size) {
   const v = new V('spacer');
-  v.size = size;
+  v.style.width = { Px: num(size, 'size') };
+  v.style.height = { Px: size };
+  v.style.flex_shrink = 0;
   return v;
 }
 
 /**
- * A reactive subtree: `builder` re-runs when signals it reads change, and
- * the previous subtree (widgets, effects, signals created inside) is torn
- * down and rebuilt. Keep long-lived state *outside* the builder.
+ * A reactive subtree: `builder` re-runs when signals it reads change. The
+ * previous subtree's effects and signals are disposed, and its nodes are
+ * patched in place where the new views match (same kind, same props), so
+ * native widgets (and the focus and text in them) survive the rebuild.
  */
 export function Dyn(builder) {
+  if (typeof builder !== 'function') throw new TypeError('Dyn() expects a builder function');
   const v = new V('dyn');
   v.builder = builder;
   return v;
@@ -355,18 +859,527 @@ export function Show(cond, view) {
 }
 
 /**
- * One view per item of a reactive list, stacked vertically. The whole list
- * re-renders when `items()` changes. Sugar over `Dyn`.
+ * One view per item of a reactive list, stacked vertically. Without `key`
+ * the rows are reconciled by position. With `key(item, index)`, a row
+ * whose key survives keeps its nodes (and native widgets) through
+ * insertions, removals and reorders; moved rows are moved, not rebuilt.
  */
-export function List(items, render) {
-  return Dyn(() => Column(...items().map((item, i) => render(item, i))));
+export function List(items, render, key) {
+  if (!key) return Dyn(() => Column(...items().map((item, i) => render(item, i))));
+  const v = new V('keyed');
+  v.items = items;
+  v.render = render;
+  v.key = key;
+  return v;
 }
 
 /**
- * Declare the app's window and start it. `root` builds the window's UI; it
- * runs once at startup inside the window's reactive scope. Call at module
- * top level — calling after startup throws.
+ * Declare a window and its UI. `root` builds the window's view; it runs
+ * once, after the module has been evaluated, inside the window's scope.
+ * Call at module top level.
  */
 export function run(options, root) {
-  __alu_run(options, root);
+  if (started) {
+    throw new Error('run() must be called during module evaluation; windows cannot be opened after startup');
+  }
+  if (!options || typeof options.title !== 'string') {
+    throw new TypeError('run(): options.title is required and must be a string');
+  }
+  if (typeof root !== 'function') throw new TypeError('run(): root must be a function returning a view');
+  try {
+    windowOptions(options); // validate now, where the stack points at the call
+  } catch (e) {
+    throw e instanceof ViewError ? new TypeError(`run(): ${e.message}`) : e;
+  }
+  declared.push({ options, root });
 }
+
+// ---------------------------------------------------------------------------
+// Mounting and reconciling.
+//
+// A mounted node (`M`) remembers the view it shows. Everything reactive about
+// it (prop effects, a Dyn's rebuild effect) is owned by the reactive owner
+// that was current when it mounted: the window, or the Dyn run that built it.
+// When a Dyn re-runs, the reactive runtime disposes all of that first, and
+// the reconciler then patches the old nodes with the new views, recreating
+// the effects (the same strategy as the Rust core's reconciler).
+
+/** Handlers, text seqs and controlled flags by node id. */
+const nodes = new Map();
+
+class M {
+  constructor(id, view) {
+    this.id = id;
+    this.view = view;
+    this.children = [];
+    this.seq = 0;
+    this.on = view.on;
+    this.keys = null; // keyed hosts: the key of each child
+    this.mask = 0; // the events the node listens for
+  }
+}
+
+function styleJson(view) {
+  return JSON.stringify(Object.assign(JSON.parse(STYLE_DEFAULT), view.style));
+}
+
+function maskOf(view) {
+  let mask = 0;
+  for (const slot of Object.keys(view.on)) if (view.on[slot]) mask |= SLOTS[slot][0];
+  return mask;
+}
+
+/** Create, configure and (for children) populate a detached node. */
+function mountDetached(view, win) {
+  const id = nextNode++;
+  const m = new M(id, view);
+  nodes.set(id, m);
+  emit({ CreateNode: { id, kind: KINDS[view.kind] } });
+  configure(m, view, win, true);
+  return m;
+}
+
+/** Mount `view` under `parent`, before the node `before` (last when null). */
+function mountInto(parent, view, before, win) {
+  const m = mountDetached(view, win);
+  emit({ InsertChild: { parent: parent.id, child: m.id, before } });
+  return m;
+}
+
+/**
+ * Apply `view` to the node `m`: style, props, listeners and children. The
+ * tree drops prop writes that change nothing, so a patch only costs what
+ * actually changed.
+ */
+function configure(m, view, win, fresh) {
+  const style = styleJson(view);
+  if (fresh ? style !== STYLE_DEFAULT : style !== styleJson(m.view)) {
+    emit({ SetStyle: { id: m.id, style: JSON.parse(style) } });
+  }
+  m.view = view;
+  m.on = view.on;
+  for (const [name, value] of view.props) {
+    if (value && value.reactive) {
+      const { reactive, convert } = value;
+      createEffect(() => {
+        let payload;
+        try {
+          payload = convert(reactive());
+        } catch (e) {
+          report('error in reactive prop', e);
+          return;
+        }
+        emit({ SetProp: { id: m.id, prop: { [name]: payload } } });
+      });
+    } else {
+      emit({ SetProp: { id: m.id, prop: { [name]: value } } });
+    }
+  }
+  if (view.controlled) {
+    const read = view.controlled;
+    let first = fresh;
+    createEffect(() => {
+      let text;
+      try {
+        text = String(read());
+      } catch (e) {
+        report('error in reactive prop', e);
+        return;
+      }
+      if (first) {
+        first = false;
+        emit({ SetProp: { id: m.id, prop: { Text: text } } });
+      } else {
+        emit({ SetText: { id: m.id, text, seq: m.seq } });
+      }
+    });
+  }
+  // A controlled field listens for its own edits even without an onInput:
+  // the core counts every edit, and a model write must echo the latest
+  // seq or the core drops it as stale.
+  const mask = maskOf(view) | (view.controlled ? MASK.TEXT : 0);
+  if (mask !== m.mask) {
+    emit({ Listen: { id: m.id, events: mask } });
+    m.mask = mask;
+  }
+  if (view.kind === 'dyn') {
+    startDyn(m, view, win);
+  } else if (view.kind === 'keyed') {
+    startKeyed(m, view, win);
+  } else {
+    reconcile(m, view.children, win);
+  }
+}
+
+/** Whether `m` can show `view` without being remounted. */
+function patchable(m, view) {
+  const old = m.view;
+  if (old.kind !== view.kind) return false;
+  if (!!old.controlled !== !!view.controlled) return false;
+  if (old.props.size !== view.props.size) return false;
+  for (const name of old.props.keys()) if (!view.props.has(name)) return false;
+  return true;
+}
+
+/** Patch `m` to show `view`, or replace it. Returns the node now in place. */
+function patch(parent, m, view, win) {
+  if (patchable(m, view)) {
+    configure(m, view, win, false);
+    return m;
+  }
+  const fresh = mountInto(parent, view, m.id, win);
+  remove(m);
+  return fresh;
+}
+
+/** Remove a node and its subtree (the core removes the subtree). */
+function remove(m) {
+  forget(m);
+  emit({ RemoveNode: { id: m.id } });
+}
+
+/** Drop the bookkeeping of a subtree. */
+function forget(m) {
+  nodes.delete(m.id);
+  for (const child of m.children) forget(child);
+}
+
+/** Reconcile `parent`'s children with `views`, by position. */
+function reconcile(parent, views, win) {
+  const old = parent.children;
+  const next = [];
+  const shared = Math.min(old.length, views.length);
+  for (let i = 0; i < shared; i++) next.push(patch(parent, old[i], views[i], win));
+  for (let i = shared; i < old.length; i++) remove(old[i]);
+  for (let i = shared; i < views.length; i++) next.push(mountInto(parent, views[i], null, win));
+  parent.children = next;
+}
+
+function startDyn(m, view, win) {
+  const builder = view.builder;
+  createEffect(() => {
+    let child = null;
+    try {
+      child = withWindow(win, () => {
+        const out = builder();
+        if (out && typeof out.then === 'function') {
+          throw new Error('got a Promise instead of a view: a Dyn builder must return the view itself');
+        }
+        return toView(out);
+      });
+    } catch (e) {
+      report('error in Dyn builder', e);
+    }
+    untrack(() => reconcile(m, child ? [child] : [], win));
+  });
+}
+
+function startKeyed(m, view, win) {
+  createEffect(() => {
+    let items;
+    let keys;
+    let views;
+    try {
+      ({ items, keys, views } = withWindow(win, () => {
+        const items = Array.from(view.items());
+        const keys = items.map((item, i) => view.key(item, i));
+        const views = items.map((item, i) => toView(view.render(item, i)));
+        return { items, keys, views };
+      }));
+      void items;
+    } catch (e) {
+      report('error in List builder', e);
+      return;
+    }
+    untrack(() => reconcileKeyed(m, keys, views, win));
+  });
+}
+
+/**
+ * Reconcile a keyed host: rows whose key survives are patched in place,
+ * new keys mount, vanished keys are removed, and rows are moved so that
+ * only those outside the longest run that kept its order move.
+ */
+function reconcileKeyed(host, keys, views, win) {
+  const oldChildren = host.children;
+  const oldKeys = host.keys || [];
+  const pool = new Map();
+  oldKeys.forEach((k, i) => {
+    if (!pool.has(k)) pool.set(k, []);
+    pool.get(k).push(i);
+  });
+  // Old position reused by each new row, or -1.
+  const from = keys.map((k) => {
+    const free = pool.get(k);
+    return free && free.length ? free.shift() : -1;
+  });
+  const kept = new Set(from.filter((i) => i >= 0));
+  oldChildren.forEach((child, i) => {
+    if (!kept.has(i)) remove(child);
+  });
+  const stay = longestIncreasing(from);
+  const next = new Array(keys.length);
+  let before = null;
+  for (let i = keys.length - 1; i >= 0; i--) {
+    let node;
+    if (from[i] < 0) {
+      node = mountInto(host, views[i], before, win);
+    } else {
+      node = oldChildren[from[i]];
+      if (!stay.has(i)) emit({ InsertChild: { parent: host.id, child: node.id, before } });
+      node = patch(host, node, views[i], win);
+    }
+    next[i] = node;
+    before = node.id;
+  }
+  host.children = next;
+  host.keys = keys;
+}
+
+/** Indexes (into `seq`) of a longest strictly increasing run of non-negative values. */
+function longestIncreasing(seq) {
+  const tails = [];
+  const prev = new Array(seq.length).fill(-1);
+  for (let i = 0; i < seq.length; i++) {
+    if (seq[i] < 0) continue;
+    let lo = 0;
+    let hi = tails.length;
+    while (lo < hi) {
+      const mid = (lo + hi) >> 1;
+      if (seq[tails[mid]] < seq[i]) lo = mid + 1;
+      else hi = mid;
+    }
+    if (lo > 0) prev[i] = tails[lo - 1];
+    tails[lo] = i;
+  }
+  const out = new Set();
+  let i = tails.length ? tails[tails.length - 1] : -1;
+  while (i >= 0) {
+    out.add(i);
+    i = prev[i];
+  }
+  return out;
+}
+
+// ---------------------------------------------------------------------------
+// Events.
+
+function call(m, slot, value) {
+  const handler = m.on[slot];
+  if (!handler) return;
+  try {
+    handler(value);
+  } catch (e) {
+    report(`error in ${SLOTS[slot][1]} handler`, e);
+  }
+}
+
+function nodeEvent(id, seq, kind) {
+  const m = nodes.get(id);
+  if (!m) return;
+  if (kind === 'Clicked') return call(m, 'click');
+  if (kind === 'Submitted') return call(m, 'submit');
+  const [name, value] = Object.entries(kind)[0];
+  switch (name) {
+    case 'TextChanged':
+      // Record the edit's seq first: a controlled input's answer echoes it.
+      m.seq = seq;
+      return call(m, 'input', value.text);
+    case 'Toggled':
+      return call(m, 'toggle', value);
+    case 'ValueChanged':
+      return call(m, 'change', value);
+    case 'SelectionChanged':
+      return call(m, 'select', value);
+    case 'HoverChanged':
+      return call(m, 'hover', value);
+    case 'FocusChanged':
+      return call(m, 'focus', value);
+    case 'KeyDown':
+      return call(m, 'keyDown', { key: value.key, modifiers: value.modifiers });
+    default:
+      return undefined;
+  }
+}
+
+function windowEvent(id, kind) {
+  const win = windows.get(id);
+  if (!win) return;
+  if (kind === 'CloseRequested') {
+    let close = true;
+    if (win.onCloseRequested) {
+      try {
+        close = win.onCloseRequested() !== false;
+      } catch (e) {
+        report('error in onCloseRequested handler', e);
+      }
+    }
+    if (close) closeWindow(win);
+    return;
+  }
+  const [name, value] = Object.entries(kind)[0];
+  if (name === 'Resized') win.size.set({ width: value.width, height: value.height });
+  else if (name === 'AppearanceChanged') win.appearance.set(value === 'Dark' ? 'dark' : 'light');
+}
+
+function dispatch(events) {
+  if (typeof events === 'string') events = JSON.parse(events);
+  for (const event of events) {
+    // Each event is its own batch, as in the core: effects run once per
+    // event, after its handler.
+    batch(() => {
+      if (event.Node) nodeEvent(event.Node.id, event.Node.seq, event.Node.kind);
+      else if (event.Window) windowEvent(event.Window.window, event.Window.kind);
+      else if (event.Timer) {
+        const timers = globalThis[TIMERS];
+        try {
+          if (timers) timers.fire(event.Timer.id);
+        } catch (e) {
+          report('uncaught error in timer callback', e);
+        }
+      } else if (event.Rejected) {
+        report('the core rejected an op batch (a bug in aluminium)', JSON.stringify(event.Rejected.error));
+      }
+    });
+  }
+  flushOps();
+}
+
+// ---------------------------------------------------------------------------
+// Startup.
+
+const declared = [];
+let started = false;
+
+function loaded() {
+  started = true;
+  return declared.length;
+}
+
+function start() {
+  started = true;
+  // Roots build when the app runs, as Rust's window builders do.
+  for (const { options, root } of declared.splice(0)) openWindow(options, root);
+  flushOps();
+}
+
+host().attach({ loaded, start, dispatch, stop });
+
+/**
+ * Which builder or method covers each node kind, prop and node event of the core's
+ * vocabulary. The parity test checks this against the schema the core
+ * exports, so the JS API cannot silently fall behind the Rust one.
+ * @internal
+ */
+export const __coverage = {
+  kinds: {
+    Column: 'Column',
+    Row: 'Row',
+    Spacer: 'Spacer',
+    Label: 'Text',
+    Button: 'Button',
+    TextInput: 'TextInput',
+    Checkbox: 'Checkbox',
+    Slider: 'Slider',
+    Scroll: 'Scroll',
+    TextArea: 'TextArea',
+    Image: 'Image',
+    ProgressBar: 'ProgressBar',
+    Select: 'Select',
+    Switch: 'Switch',
+    RadioGroup: 'RadioGroup',
+    NumberInput: 'NumberInput',
+    Divider: 'Divider',
+    Surface: 'Surface',
+    SecureInput: 'SecureInput',
+  },
+  props: {
+    Text: 'text',
+    Placeholder: 'placeholder',
+    Checked: 'checked',
+    Value: 'value',
+    Range: 'range',
+    Enabled: 'enabled',
+    FontSize: 'fontSize',
+    Bold: 'bold',
+    TextColor: 'color',
+    Wrap: 'wrap',
+    Align: 'textAlign',
+    Source: 'src',
+    Symbol: 'symbol',
+    ImageTint: 'tint',
+    Fit: 'fit',
+    Indeterminate: 'indeterminate',
+    Items: 'items',
+    Selected: 'selected',
+    Step: 'step',
+    Background: 'background',
+    BorderColor: 'borderColor',
+    BorderWidth: 'borderWidth',
+    CornerRadius: 'cornerRadius',
+    Material: 'material',
+    FontFamily: 'fontFamily',
+    Clickable: 'clickable',
+    Hoverable: 'hoverable',
+    AccessibilityLabel: 'accessibilityLabel',
+    AccessibilityHelp: 'accessibilityHelp',
+    AccessibilityRole: 'accessibilityRole',
+    AccessibilityHidden: 'accessibilityHidden',
+    AccessibilityIdentifier: 'testId',
+    Hidden: 'hidden',
+    Focusable: 'focusable',
+    KeyEquivalent: 'keyEquivalent',
+    ButtonRole: 'role',
+    ButtonStyle: 'buttonStyle',
+    ControlSize: 'controlSize',
+    Tooltip: 'tooltip',
+    LineLimit: 'lineLimit',
+    Truncation: 'truncation',
+    Selectable: 'selectable',
+    ContextMenu: 'contextMenu',
+    PointerEvents: 'pointerEvents',
+    Cursor: 'cursor',
+    Shadow: 'shadow',
+    Opacity: 'opacity',
+    CornerRadii: 'cornerRadii',
+    Path: 'path',
+    Fill: 'fill',
+    Stroke: 'stroke',
+  },
+  events: {
+    Clicked: 'onClick',
+    TextChanged: 'onInput',
+    Submitted: 'onSubmit',
+    Toggled: 'onToggle',
+    ValueChanged: 'onChange',
+    SelectionChanged: 'onSelect',
+    HoverChanged: 'onHover',
+    FocusChanged: 'onFocus',
+    KeyDown: 'onKeyDown',
+  },
+  /** The prototype the prop methods live on. */
+  viewPrototype: V.prototype,
+  /**
+   * The op batch that mounting `view` would send, captured instead of
+   * sent: the parity test checks what each builder and setter emits.
+   */
+  render(view) {
+    const saved = pending;
+    pending = [];
+    const win = {
+      id: 0,
+      open: true,
+      scope: createScope(),
+      size: createSignal({ width: 0, height: 0 }),
+      appearance: createSignal('light'),
+      rootNode: null,
+    };
+    try {
+      win.scope.run(() => withWindow(win, () => forget(mountDetached(toView(view), win))));
+      return pending;
+    } finally {
+      pending = saved;
+      win.scope.dispose();
+    }
+  },
+};

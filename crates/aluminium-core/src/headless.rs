@@ -431,7 +431,7 @@ impl HeadlessUi {
     pub fn with_measurer(app: App, measurer: impl TextMeasurer + 'static) -> Self {
         let core = UiCore::new(app);
         core.set_measurer(measurer);
-        let mut ui = HeadlessUi::with_core(core, headless_capabilities());
+        let mut ui = HeadlessUi::from_core(core, headless_capabilities());
         let batch = ui.core.init();
         ui.apply(batch);
         ui
@@ -443,7 +443,7 @@ impl HeadlessUi {
     pub fn with_metrics(app: App, metrics: impl crate::metrics::PlatformMetrics + 'static) -> Self {
         let core = UiCore::new(app);
         core.set_metrics(metrics);
-        let mut ui = HeadlessUi::with_core(core, headless_capabilities());
+        let mut ui = HeadlessUi::from_core(core, headless_capabilities());
         let batch = ui.core.init();
         ui.apply(batch);
         ui
@@ -454,20 +454,40 @@ impl HeadlessUi {
     /// backend that lacks a feature (alerts it cannot show, say). Headless
     /// still validates every batch as usual.
     pub fn with_capabilities(app: App, capabilities: Capabilities) -> Self {
-        let mut ui = HeadlessUi::with_core(UiCore::new(app), capabilities);
+        let mut ui = HeadlessUi::from_core(UiCore::new(app), capabilities);
         let batch = ui.core.init();
         ui.apply(batch);
         ui
     }
 
+    /// The core this driver runs.
+    pub fn core(&self) -> &UiCore {
+        &self.core
+    }
+
     /// Wrap a core that has not been initialised yet, declaring
-    /// `capabilities` on it.
+    /// `capabilities` on it ([`headless_capabilities`] for the full
+    /// headless set). For embedders that prepare the core themselves, such
+    /// as an ops client that installs its app-event sink
+    /// ([`UiCore::set_app_event_sink`]) before the first batch.
+    ///
+    /// The caller initialises the core, as the other constructors do:
+    ///
+    /// ```
+    /// # use aluminium_core::{App, UiCore};
+    /// # use aluminium_core::headless::{headless_capabilities, HeadlessUi};
+    /// let core = UiCore::new(App::new());
+    /// core.set_app_event_sink(|_events| {});
+    /// let mut ui = HeadlessUi::from_core(core, headless_capabilities());
+    /// let batch = ui.core().init();
+    /// ui.apply_mutations(batch);
+    /// ```
     ///
     /// Panics in app code unwind out of the driver
     /// ([`PanicPolicy::Unwind`]): headless is the reference backend and the
     /// test harness, not a native event loop, so a test (or the headless
     /// smoke run) sees the panic itself rather than a `Quit` batch.
-    fn with_core(core: UiCore, capabilities: Capabilities) -> Self {
+    pub fn from_core(core: UiCore, capabilities: Capabilities) -> Self {
         core.set_capabilities(capabilities);
         core.set_panic_policy(PanicPolicy::Unwind);
         HeadlessUi {
@@ -2625,9 +2645,9 @@ impl Backend for HeadlessBackend {
     fn run(self, core: UiCore) -> Result<(), AluError> {
         core.set_measurer(HeuristicMeasurer);
         // Reuse the validating applier so contract violations fail even in
-        // smoke mode. Capabilities are declared (by `with_core`) before
+        // smoke mode. Capabilities are declared (by `from_core`) before
         // `init`, as the contract requires.
-        let mut ui = HeadlessUi::with_core(core, headless_capabilities());
+        let mut ui = HeadlessUi::from_core(core, headless_capabilities());
         let batch = ui.core.init();
         ui.apply(batch);
         Ok(())
@@ -2793,5 +2813,112 @@ mod tests {
         let mut s = surface();
         apply_prop(&mut s, Prop::TextColor(Some(Rgba::rgb(9, 8, 7).into())));
         assert_eq!(s.text_color, None);
+    }
+
+    /// An `App` with no builder windows runs; an ops client prepared on the
+    /// core before `init` opens its window through ops, and a click on its
+    /// button reaches the client's app-event sink.
+    #[test]
+    fn a_windowless_app_runs_and_an_ops_client_opens_its_window() {
+        use crate::runtime::tree::WindowOptions;
+        use crate::runtime::tree::{AppEvent, EventMask, NodeEventKind, NodeId, NodeKind, Op};
+        use std::cell::RefCell;
+        use std::rc::Rc;
+
+        // Through the backend entry point: no "App has no windows" refusal.
+        App::new()
+            .run_with(HeadlessBackend)
+            .expect("a windowless app runs");
+
+        let core = UiCore::new(App::new());
+        let heard: Rc<RefCell<Vec<AppEvent>>> = Rc::default();
+        let sink = heard.clone();
+        core.set_app_event_sink(move |events| sink.borrow_mut().extend(events));
+        let (root, button) = (NodeId(1), NodeId(2));
+        core.apply_ops(&[
+            Op::CreateNode {
+                id: root,
+                kind: NodeKind::Column,
+            },
+            Op::CreateNode {
+                id: button,
+                kind: NodeKind::Button,
+            },
+            Op::SetProp {
+                id: button,
+                prop: Prop::Text("Go".into()),
+            },
+            Op::Listen {
+                id: button,
+                events: EventMask::CLICKED,
+            },
+            Op::InsertChild {
+                parent: root,
+                child: button,
+                before: None,
+            },
+            Op::OpenWindow {
+                window: WindowId(7),
+                options: WindowOptions::new("Ops"),
+                root,
+            },
+        ])
+        .expect("ops apply before init");
+        let mut ui = HeadlessUi::from_core(core, headless_capabilities());
+        let batch = ui.core().init();
+        ui.apply_mutations(batch);
+        assert_eq!(ui.capabilities(), headless_capabilities());
+        assert_eq!(ui.windows[&WindowId(7)].title, "Ops");
+        // The new window reports its appearance; then only the click.
+        assert!(matches!(
+            heard.borrow()[..],
+            [AppEvent::Window {
+                window: WindowId(7),
+                ..
+            }]
+        ));
+        heard.borrow_mut().clear();
+        ui.click("Go");
+        assert!(matches!(
+            heard.borrow()[..],
+            [AppEvent::Node { id, kind: NodeEventKind::Clicked, .. }] if id == button
+        ));
+    }
+
+    /// Under the default quit policy an app that starts with zero windows
+    /// keeps running: quitting on the last close needs a window to close.
+    #[test]
+    fn an_app_starting_with_no_windows_does_not_quit_at_init() {
+        use crate::runtime::tree::{NodeId, NodeKind, Op, WindowOptions};
+
+        let mut ui = HeadlessUi::new(App::new());
+        assert!(!ui.is_quit(), "quit at init");
+        ui.flush();
+        assert!(!ui.is_quit(), "quit on the first flush");
+        assert!(ui.windows.is_empty());
+
+        // The policy still applies once a window opens and closes.
+        ui.core()
+            .apply_ops(&[
+                Op::CreateNode {
+                    id: NodeId(1),
+                    kind: NodeKind::Column,
+                },
+                Op::OpenWindow {
+                    window: WindowId(3),
+                    options: WindowOptions::new("Later"),
+                    root: NodeId(1),
+                },
+            ])
+            .unwrap();
+        ui.flush();
+        assert!(!ui.is_quit());
+        ui.core()
+            .apply_ops(&[Op::CloseWindow {
+                window: WindowId(3),
+            }])
+            .unwrap();
+        ui.flush();
+        assert!(ui.is_quit(), "closing the last window quits by default");
     }
 }
