@@ -267,6 +267,9 @@ mod style {
             // is not part of the wire format: an ops client sends points.
             // (Token lengths in ops are WS-3 Phase B's `Op::SetTheme` work.)
             tokens: _,
+            // A themed control's layout kind is builder-layer state, like
+            // the tokens: not encoded.
+            control_kind: _,
         } = style.clone();
         WireStyle {
             width: dim(width),
@@ -321,6 +324,7 @@ mod style {
             text_align: w.text_align,
             control_size: w.control_size,
             tokens: None,
+            control_kind: None,
         })
     }
 
@@ -528,6 +532,7 @@ mod tests {
             control_size: crate::protocol::ControlSize::Small,
             // Not encoded (see `serialize`).
             tokens: None,
+            control_kind: None,
         }
     }
 
