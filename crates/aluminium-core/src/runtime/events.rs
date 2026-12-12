@@ -15,9 +15,11 @@ use super::context::{CurrentCoreGuard, CurrentWindowGuard};
 use super::tree::TextOutcome;
 use super::UiCore;
 use crate::protocol::{
-    Appearance, Event, Key, Modifiers, Mutation, Size, TextEdit, WidgetId, WindowId,
+    Appearance, Environment, Event, FileDialogResult, Key, Modifiers, Mutation, PointerEvent, Size,
+    TextEdit, WidgetId, WindowId,
 };
 use crate::reactive::batch;
+use crate::view::presentation;
 use crate::view::Handlers;
 use std::path::PathBuf;
 use std::rc::Rc;
@@ -45,9 +47,14 @@ impl UiCore {
         if !self.inner.borrow().running() {
             return self.quit_batch();
         }
+        let _dispatch = self.inner.borrow_mut().presentation.enter_dispatch();
         // The legacy text event is a committed edit.
+        // The legacy file-dialog event is a result with at most one path.
         let event = match event {
             Event::TextChanged { id, text } => Event::TextEdited(TextEdit::new(id, text)),
+            Event::FileDialogCompleted { id, path } => {
+                Event::FileDialogFinished(FileDialogResult::new(id, path.into_iter().collect()))
+            }
             other => other,
         };
         // Events of an ops client's nodes, windows and timers go to it, as
@@ -84,17 +91,28 @@ impl UiCore {
             | Event::SelectionChanged { id, .. }
             | Event::TextEdited(TextEdit { id, .. })
             | Event::FocusChanged { id, .. }
-            | Event::KeyDown { id, .. } => self.window_of_widget(*id),
+            | Event::KeyDown { id, .. }
+            | Event::ContextMenuRequested { id, .. }
+            | Event::ContextMenuClosed { id, .. }
+            | Event::Pointer(PointerEvent { id, .. }) => self.window_of_widget(*id),
             Event::WindowAppearanceChanged { window, .. }
             | Event::WindowResized { window, .. }
             | Event::WindowScaleChanged { window, .. }
             | Event::WindowCloseRequested { window } => Some(*window),
-            Event::FileDialogCompleted { id, .. } => self
+            Event::FileDialogCompleted { id, .. }
+            | Event::FileDialogFinished(FileDialogResult { id, .. }) => self
                 .inner
                 .borrow()
                 .file_dialogs
                 .get(id)
                 .map(|dialog| dialog.window),
+            Event::MenuAction { item, window } => {
+                presentation::menu_action_window(&mut *self.inner.borrow_mut(), *item, *window)
+            }
+            Event::AlertCompleted { id, .. } => {
+                presentation::alert_window(&mut *self.inner.borrow_mut(), *id)
+            }
+            Event::EnvironmentChanged(_) | Event::Wake => None,
             // A timer ticks in the window that was current when it was
             // registered (M8).
             Event::Tick { id } => self.inner.borrow().timers.get(id).and_then(|t| t.window),
@@ -142,7 +160,27 @@ impl UiCore {
             Event::WindowScaleChanged { window, scale } => self.window_scale_changed(window, scale),
             Event::WindowCloseRequested { window } => self.window_close_requested(window),
             Event::Tick { id } => self.tick(id),
-            Event::FileDialogCompleted { id, path } => self.file_dialog_completed(id, path),
+            // Normalized to `FileDialogFinished` in `dispatch`.
+            Event::FileDialogCompleted { .. } => Flow::Finish,
+            Event::FileDialogFinished(FileDialogResult { id, paths, .. }) => {
+                self.file_dialog_finished(id, paths)
+            }
+            // Menus, alerts, pointer and environment (WS-1 Phase C): the
+            // logic is in `view::presentation`.
+            Event::MenuAction { item, .. } => self.menu_action(item),
+            Event::ContextMenuRequested { id, x, y } => self.context_menu_requested(id, x, y),
+            Event::ContextMenuClosed { id, opening } => self.context_menu_closed(id, opening),
+            Event::AlertCompleted { id, button } => self.alert_completed(id, button),
+            Event::Pointer(pointer) => {
+                let id = pointer.id;
+                self.call(id, |h| h.on_pointer.clone(), |f| f(pointer))
+            }
+            Event::EnvironmentChanged(environment) => self.environment_changed(environment),
+            // The same as `UiCore::wake`.
+            Event::Wake => {
+                self.drain_queue();
+                Flow::Finish
+            }
         }
     }
 
@@ -335,7 +373,7 @@ impl UiCore {
         Flow::Finish
     }
 
-    fn file_dialog_completed(&self, id: u64, path: Option<PathBuf>) -> Flow {
+    fn file_dialog_finished(&self, id: u64, paths: Vec<PathBuf>) -> Flow {
         let callback = self
             .inner
             .borrow_mut()
@@ -343,7 +381,51 @@ impl UiCore {
             .remove(&id)
             .map(|dialog| dialog.callback);
         if let Some(callback) = callback {
-            batch(|| callback(path));
+            batch(|| callback(paths));
+        }
+        Flow::Finish
+    }
+
+    fn menu_action(&self, item: crate::protocol::MenuItemId) -> Flow {
+        presentation::menu_action(&super::context::host_handle(&self.inner), item);
+        Flow::Finish
+    }
+
+    fn context_menu_requested(&self, id: WidgetId, x: f32, y: f32) -> Flow {
+        let source = self
+            .inner
+            .borrow()
+            .handlers
+            .get(&id)
+            .and_then(|h| h.context_menu.clone());
+        if let Some(source) = source {
+            let handle = super::context::host_handle(&self.inner);
+            batch(|| presentation::context_menu_requested(&handle, id, source, x, y));
+        }
+        Flow::Finish
+    }
+
+    fn context_menu_closed(&self, id: WidgetId, opening: u64) -> Flow {
+        let handle = super::context::host_handle(&self.inner);
+        presentation::context_menu_closed(&handle, id, opening);
+        Flow::Finish
+    }
+
+    fn alert_completed(&self, id: u64, button: Option<usize>) -> Flow {
+        let done = presentation::take_alert(&mut *self.inner.borrow_mut(), id, button);
+        super::context::release_parked(&self.inner);
+        if let Some((callback, button)) = done {
+            batch(|| callback(button));
+        }
+        Flow::Finish
+    }
+
+    fn environment_changed(&self, environment: Environment) -> Flow {
+        let signal = presentation::environment_signal(&mut *self.inner.borrow_mut());
+        if let Some(signal) = signal {
+            if signal.get_untracked() != environment {
+                batch(|| signal.set(environment));
+            }
         }
         Flow::Finish
     }

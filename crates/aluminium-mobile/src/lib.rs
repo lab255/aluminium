@@ -8,7 +8,7 @@
 //!
 //! Aluminium backends are thin by design: the core owns the widget tree,
 //! reactivity, and layout, and talks to the platform through the small
-//! [`Mutation`](aluminium_core::Mutation)/[`Event`](aluminium_core::Event)
+//! `aluminium_core::Mutation`/`aluminium_core::Event`
 //! protocol (`docs/BACKEND_CONTRACT.md`). Nothing in that protocol is
 //! desktop-specific, so the mobile story is *the same application code*:
 //!

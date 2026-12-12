@@ -317,9 +317,15 @@ impl UiCore {
                 timer.window = None;
             }
         }
-        inner
+        // Callbacks and the window's alerts and context menu are dropped
+        // once the core is released (their captures' `Drop` may touch the
+        // UI); see `view::presentation`.
+        let dialogs: Vec<_> = inner
             .file_dialogs
-            .retain(|_, dialog| dialog.window != window);
+            .extract_if(|_, dialog| dialog.window == window)
+            .collect();
+        inner.presentation.park(dialogs);
+        let stale = crate::view::presentation::window_closed(&mut *inner, window);
         let removed = inner.tree.close_window(window);
         inner.forget(removed);
         let _ = root;
@@ -328,6 +334,12 @@ impl UiCore {
         if inner.tree.windows.is_empty() && inner.quit_on_last_window_closed {
             inner.request_quit();
         }
+        drop(inner);
+        super::context::release_parked(&self.inner);
+        for scope in stale {
+            dispose_scope(scope);
+        }
+        super::context::release_parked(&self.inner);
         true
     }
 
