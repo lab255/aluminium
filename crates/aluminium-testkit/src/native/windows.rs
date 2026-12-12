@@ -10,7 +10,6 @@ use aluminium_core::{App, HeuristicMeasurer, WidgetId, WindowId};
 use aluminium_windows::Win32TestDriver;
 use std::time::Duration;
 use windows::Win32::Foundation::{HWND, LPARAM, RECT, WPARAM};
-use windows::Win32::UI::HiDpi::GetDpiForWindow;
 use windows::Win32::UI::WindowsAndMessaging::{
     GetClientRect, GetWindowRect, GetWindowTextLengthW, GetWindowTextW, IsWindow, IsWindowVisible,
     PostMessageW, SetWindowPos, SC_CLOSE, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOZORDER, WM_SYSCOMMAND,
@@ -40,16 +39,6 @@ impl NativeDriver {
     }
 }
 
-fn scale_of(hwnd: HWND) -> f32 {
-    // SAFETY: plain query on a live window.
-    let dpi = unsafe { GetDpiForWindow(hwnd) };
-    if dpi == 0 {
-        1.0
-    } else {
-        dpi as f32 / 96.0
-    }
-}
-
 impl BackendTestDriver for NativeDriver {
     fn pump(&mut self, max: Duration) {
         self.driver.pump(max);
@@ -73,7 +62,9 @@ impl TestDriverExt for NativeDriver {
         };
         match action {
             WindowAction::Resize { width, height } => {
-                let scale = scale_of(hwnd);
+                // The scale the backend works at (a simulated one included), not
+                // the monitor's.
+                let scale = self.driver.window_scale(window);
                 let (mut outer, mut client) = (RECT::default(), RECT::default());
                 // SAFETY: plain queries and a resize on a live window of
                 // this thread.
@@ -118,7 +109,7 @@ impl TestDriverExt for NativeDriver {
                 open: false,
             };
         };
-        let scale = scale_of(hwnd);
+        let scale = self.driver.window_scale(window);
         let mut client = RECT::default();
         // SAFETY: plain queries on a live window; the buffer is valid for
         // its length.

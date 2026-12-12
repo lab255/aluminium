@@ -724,3 +724,30 @@ fn ending_a_composition_reports_its_final_text_once() {
         "a cancel"
     );
 }
+
+#[test]
+fn a_simulated_scale_keeps_the_windows_logical_size() {
+    use windows::Win32::Foundation::RECT;
+    use windows::Win32::UI::WindowsAndMessaging::GetClientRect;
+    let _serial = serial();
+    let mut driver = start(window(|| Column::new().child(Text::new("scale")).into()));
+    let hwnd = driver.window_hwnd(WindowId(1)).unwrap();
+    let client = |h| {
+        let mut r = RECT::default();
+        // SAFETY: r is valid for writes; h is live.
+        unsafe { GetClientRect(h, &mut r) }.unwrap();
+        (r.right - r.left, r.bottom - r.top)
+    };
+    let (w, h) = client(hwnd);
+    driver.simulate_scale(WindowId(1), 1.5).unwrap();
+    let (w2, h2) = client(hwnd);
+    // The client area grows by the scale, so the content keeps its size in
+    // logical units (the frame around it is not part of the content).
+    let scaled = |v: i32| (v as f32 * 1.5).round() as i32;
+    assert!(
+        (w2 - scaled(w)).abs() <= 1 && (h2 - scaled(h)).abs() <= 1,
+        "{w}x{h} became {w2}x{h2}, not {}x{}",
+        scaled(w),
+        scaled(h)
+    );
+}

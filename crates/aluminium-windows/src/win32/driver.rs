@@ -842,12 +842,21 @@ impl Win32TestDriver {
             st.windows.get(&window.0).map_or(96, |w| w.dpi).max(1)
         };
         let rect = screen_rect(hwnd).ok_or("GetWindowRect failed")?;
+        let mut client = RECT::default();
+        // SAFETY: client is valid for writes; hwnd is live.
+        unsafe { GetClientRect(hwnd, &mut client) }.map_err(|e| e.to_string())?;
         let grow = |v: i32| (v as f32 * dpi as f32 / old as f32).round() as i32;
+        // The client area scales, so the window keeps its logical size;
+        // the frame stays as drawn, since the window's real DPI does not
+        // change in a simulation.
+        let (client_w, client_h) = (client.right - client.left, client.bottom - client.top);
+        let frame_w = (rect.right - rect.left) - client_w;
+        let frame_h = (rect.bottom - rect.top) - client_h;
         let suggested = RECT {
             left: rect.left,
             top: rect.top,
-            right: rect.left + grow(rect.right - rect.left),
-            bottom: rect.top + grow(rect.bottom - rect.top),
+            right: rect.left + frame_w + grow(client_w),
+            bottom: rect.top + frame_h + grow(client_h),
         };
         // SAFETY: lParam points at the suggested rectangle, which outlives
         // the synchronous send (the system sends it too).
