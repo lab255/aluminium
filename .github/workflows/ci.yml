@@ -13,6 +13,11 @@ name: CI
 #                 touches a backend, the test kit or CI
 #                 (.github/scripts/native-decision.sh). After labelling a
 #                 draft, re-run its CI (or push) to run them.
+#                 Also the visual snapshots on the native backend (report-only,
+#                 uploaded as visual-<image>).
+#   bench         criterion benchmarks (1,000-row list) against the base
+#                 branch, failing above +50%, and a seeded 2x slowdown that
+#                 must fail (.github/scripts/bench-compare.sh)
 #   msrv          cargo check at the workspace's declared rust-version
 #   deny          cargo deny: advisories, licenses, bans, sources
 #   typescript    tsc type-check and JS reactive tests (Node, Bun) for WS-8
@@ -24,6 +29,11 @@ name: CI
 # Windows twice, and every job at least a minute), so each OS does all of
 # its Rust work in one job (one checkout, one toolchain, one cache restore),
 # the native job reuses its binaries, and only main saves caches.
+#
+# Runner images are pinned (not -latest), so a GitHub image roll-over cannot
+# change the visual baselines under tests/visual/baselines/<image>/ or the
+# benchmark numbers without a commit here. ALUMINIUM_RUNNER_IMAGE names the
+# baseline directory; keep it equal to the matrix image.
 
 on:
   push:
@@ -63,7 +73,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [macos-latest, ubuntu-latest, windows-latest]
+        os: [macos-26, ubuntu-26.04, windows-2025]
     runs-on: ${{ matrix.os }}
     timeout-minutes: 45
     steps:
@@ -179,21 +189,37 @@ jobs:
         if: ${{ !cancelled() && runner.os == 'Linux' }}
         run: cargo test -p aluminium-core --features wire --locked
 
-      # The conformance runner is self-contained (scenarios and the
-      # expected-failure lists are compiled in), so the conformance job
-      # runs this binary without compiling.
-      - name: Collect the conformance test binary
+      # The conformance and visual runners are self-contained (scenarios,
+      # expected-failure lists and examples are compiled in; the visual
+      # baselines are read from the checkout), so the native job runs these
+      # binaries without compiling.
+      - name: Collect the conformance and visual test binaries
         if: ${{ !cancelled() }}
         shell: bash
         run: |
-          exe=$(cargo test -p aluminium-testkit --test conformance --no-run --locked \
-                  --message-format=json \
-                | jq -r 'select(.reason == "compiler-artifact" and .target.name == "conformance"
-                         and .executable != null) | .executable')
-          test -n "$exe"
-          echo "conformance binary: $exe"
           mkdir -p conformance-bin
-          cp "$exe" "conformance-bin/conformance${{ runner.os == 'Windows' && '.exe' || '' }}"
+          for test in conformance visual; do
+            exe=$(cargo test -p aluminium-testkit --test "$test" --no-run --locked \
+                    --message-format=json \
+                  | jq -r --arg t "$test" 'select(.reason == "compiler-artifact" and .target.name == $t
+                           and .executable != null) | .executable')
+            test -n "$exe"
+            echo "$test binary: $exe"
+            cp "$exe" "conformance-bin/$test${{ runner.os == 'Windows' && '.exe' || '' }}"
+          done
+
+      # The Test step ran the visual snapshots headless: every scene's
+      # layout against tests/visual/baselines/headless-<os>/. The report
+      # goes up on every run, so every pull request has one, whether or
+      # not the native jobs run.
+      - name: Upload the headless visual report
+        if: ${{ always() }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: visual-headless-${{ matrix.os }}
+          path: target/visual-report/
+          if-no-files-found: warn
+          retention-days: 14
 
       - name: Upload the conformance binary
         if: ${{ !cancelled() }}
@@ -277,7 +303,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [macos-latest, windows-latest, ubuntu-latest]
+        os: [macos-26, windows-2025, ubuntu-26.04]
     runs-on: ${{ matrix.os }}
     timeout-minutes: 30
     steps:
@@ -328,9 +354,132 @@ jobs:
             conformance-bin/conformance
           fi
 
+      # Report-only in wave 3 (decision D6): a differing scene is listed in
+      # the report, not failed. Pixels come from each backend's in-process
+      # rendering (AppKit layer caching, a GTK widget paintable, Win32
+      # PrintWindow), compared with tests/visual/baselines/<image>/.
+      - name: Visual snapshots on the native backend (report-only)
+        if: ${{ !cancelled() }}
+        shell: bash
+        env:
+          ALUMINIUM_VISUAL: native
+          ALUMINIUM_RUNNER_IMAGE: ${{ matrix.os }}
+          ALUMINIUM_VISUAL_REPORT: ${{ github.workspace }}/visual-report
+          ALUMINIUM_TEST_OPAQUE_MATERIALS: "1"
+          GSK_RENDERER: cairo
+        run: |
+          if [[ "$RUNNER_OS" == Linux ]]; then
+            dbus-run-session -- xvfb-run --auto-servernum -s "-screen 0 1920x1080x24" \
+              conformance-bin/visual
+          else
+            conformance-bin/visual
+          fi
+
+      # The tolerance calibration (docs/TESTING.md, "Visual snapshots"):
+      # ten unchanged captures must pass, a one-point padding change must
+      # fail on layout and pixels.
+      - name: Visual tolerance calibration
+        if: ${{ !cancelled() }}
+        shell: bash
+        env:
+          ALUMINIUM_VISUAL: native
+          ALUMINIUM_RUNNER_IMAGE: ${{ matrix.os }}
+          ALUMINIUM_TEST_OPAQUE_MATERIALS: "1"
+          GSK_RENDERER: cairo
+        run: |
+          if [[ "$RUNNER_OS" == Linux ]]; then
+            dbus-run-session -- xvfb-run --auto-servernum -s "-screen 0 1920x1080x24" \
+              conformance-bin/visual --tune
+          else
+            conformance-bin/visual --tune
+          fi
+
+      - name: Upload the native visual report
+        if: ${{ always() }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: visual-${{ matrix.os }}
+          path: |
+            visual-report/
+            target/visual-tune-report/
+          if-no-files-found: warn
+          retention-days: 14
+
+  # Criterion benchmarks of the core on a 1,000-row list (reconcile and
+  # layout), head against the base branch on the same runner, one after the
+  # other. A benchmark fails when it is more than 50% slower with 95%
+  # confidence, on each of three attempts (hosted runners vary by 10-30%;
+  # .github/scripts/bench-check.sh). The self-test then runs the same check
+  # with every iteration's work doubled (ALUMINIUM_BENCH_SLOWDOWN=2) against
+  # head: that must fail, or the check could not catch a 2x regression. Base has no benchmarks
+  # before WS-7 Phase C, which the comparison reports and passes.
+  bench:
+    name: bench
+    runs-on: ubuntu-26.04
+    timeout-minutes: 30
+    env:
+      CRITERION_HOME: ${{ github.workspace }}/target/criterion
+      BENCH: cargo bench -p aluminium-testkit --bench list --locked --
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Install GTK 4 (the workspace links it on Linux)
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends libgtk-4-dev
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+
+      - name: Benchmark the base
+        shell: bash
+        env:
+          BASE: ${{ github.event.pull_request.base.sha || github.event.before }}
+        run: |
+          if [[ -z "$BASE" || "$BASE" =~ ^0+$ ]] || ! git cat-file -e "$BASE^{commit}" 2>/dev/null; then
+            echo "::notice::no base commit to compare with"; exit 0
+          fi
+          git worktree add --detach ../base "$BASE"
+          if [[ ! -f ../base/crates/aluminium-testkit/benches/list.rs ]]; then
+            echo "::notice::the base has no benchmarks yet; nothing to compare"; exit 0
+          fi
+          (cd ../base && CARGO_TARGET_DIR="$GITHUB_WORKSPACE/target" $BENCH --save-baseline base)
+
+      - name: Benchmark head against the base (fails above +50%)
+        shell: bash
+        run: |
+          if [[ -d target/criterion ]] && find target/criterion -path '*/base/estimates.json' | grep -q .; then
+            .github/scripts/bench-check.sh base 3
+          else
+            $BENCH --noplot
+            echo "::notice::no base benchmarks; head measured only"
+          fi
+
+      # The same check, with the same retries, on a seeded 2x slowdown.
+      - name: Self-test, a seeded 2x slowdown must fail
+        shell: bash
+        run: |
+          rm -rf target/criterion
+          $BENCH --save-baseline head --noplot
+          # Actions runs bash with -e: capture the status instead of
+          # letting the expected failure end the step.
+          code=0
+          ALUMINIUM_BENCH_SLOWDOWN=2 .github/scripts/bench-check.sh head 3 || code=$?
+          if [[ $code -eq 0 ]]; then
+            echo "::error::a 2x slowdown passed the regression check"; exit 1
+          elif [[ $code -ne 1 ]]; then
+            echo "::error::the benchmarks did not run (exit $code)"; exit 1
+          fi
+          echo "the seeded 2x slowdown failed the check on every attempt, as it must"
+
   msrv:
     name: msrv
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-26.04
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@v4
@@ -370,7 +519,7 @@ jobs:
   # new one fails CI until it is fixed or triaged there.
   deny:
     name: cargo deny
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-26.04
     timeout-minutes: 10
     steps:
       - uses: actions/checkout@v4
@@ -384,7 +533,7 @@ jobs:
   # tree from before WS-8 Phase A, whatever the merge order.
   typescript:
     name: typescript (typecheck, node and bun tests)
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-26.04
     timeout-minutes: 10
     steps:
       - uses: actions/checkout@v4
@@ -439,8 +588,8 @@ jobs:
   ci-ok:
     name: ci-ok
     if: always()
-    needs: [check, native, msrv, deny, typescript]
-    runs-on: ubuntu-latest
+    needs: [check, native, bench, msrv, deny, typescript]
+    runs-on: ubuntu-26.04
     timeout-minutes: 5
     steps:
       - uses: actions/checkout@v4

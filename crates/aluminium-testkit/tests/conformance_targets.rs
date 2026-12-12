@@ -104,14 +104,22 @@ fn recorder_agrees_with_headless_after_every_step() {
 
 /// The generic driver runner, over the loopback driver and with its
 /// comparison on, reports exactly what the headless runner reports,
-/// accessibility dumps included.
+/// accessibility dumps and capture layouts included (neither has pixels;
+/// each says why in its own words, which is not compared).
 #[test]
 fn driver_runner_matches_headless_runner() {
+    let comparable = |mut report: aluminium_testkit::Report| {
+        for capture in &mut report.captures {
+            capture.no_image = capture.no_image.as_ref().map(|_| String::new());
+        }
+        report
+    };
     each(|scenario| {
         let mut driver = DriverTarget::new(HeadlessDriver::new(scenario.app()), scenario.app());
-        let via_driver = run(scenario, &mut driver).map_err(|e| e.to_string())?;
-        let via_headless =
-            run(scenario, &mut HeadlessTarget::new(scenario.app())).map_err(|e| e.to_string())?;
+        let via_driver = comparable(run(scenario, &mut driver).map_err(|e| e.to_string())?);
+        let via_headless = comparable(
+            run(scenario, &mut HeadlessTarget::new(scenario.app())).map_err(|e| e.to_string())?,
+        );
         if via_driver == via_headless {
             Ok(())
         } else {
@@ -156,4 +164,122 @@ fn expected_failure_lists_are_well_formed() {
             list.unknown(&names)
         );
     }
+}
+
+/// A GTK-like driver for the `pointer` scenario: positions arrive with
+/// float error, a press is followed by a Move at its position, there is
+/// no way to cancel the pointer, and (when `drop_moves`) moves are
+/// discarded.
+struct PointerDriver {
+    inner: HeadlessDriver,
+    drop_moves: bool,
+}
+
+impl aluminium_core::inspect::BackendTestDriver for PointerDriver {
+    fn pump(&mut self, max: std::time::Duration) {
+        self.inner.pump(max);
+    }
+    fn snapshot(&self, id: WidgetId) -> Option<aluminium_core::inspect::WidgetSnapshot> {
+        self.inner.snapshot(id)
+    }
+    fn perform(&mut self, id: WidgetId, action: NativeAction) {
+        self.inner.perform(id, action);
+    }
+}
+
+impl aluminium_testkit::TestDriverExt for PointerDriver {
+    fn perform_window(&mut self, window: WindowId, action: &WindowAction) {
+        self.inner.perform_window(window, action);
+    }
+    fn window(&self, window: WindowId) -> aluminium_testkit::WindowReadback {
+        self.inner.window(window)
+    }
+    fn advance(&mut self, ms: u64) {
+        self.inner.advance(ms);
+    }
+    fn input(&mut self, input: &Input) -> Result<(), String> {
+        const ERROR: f32 = 0.000_004;
+        match input.clone() {
+            Input::PointerMove { .. } if self.drop_moves => Ok(()),
+            Input::PointerMove {
+                window,
+                x,
+                y,
+                modifiers,
+            } => self.inner.input(&Input::PointerMove {
+                window,
+                x: x - ERROR,
+                y: y - ERROR,
+                modifiers,
+            }),
+            // As GTK does: a Move at the press position, with the button
+            // held, right after the Down.
+            Input::PointerDown {
+                window,
+                x,
+                y,
+                press,
+            } => {
+                self.inner.input(&Input::PointerDown {
+                    window,
+                    x: x - ERROR,
+                    y: y - ERROR,
+                    press,
+                })?;
+                self.inner.input(&Input::PointerMove {
+                    window,
+                    x: x - ERROR,
+                    y: y - ERROR,
+                    modifiers: aluminium_core::Modifiers::NONE,
+                })
+            }
+            Input::PointerCancel { .. } => aluminium_testkit::native::hooks::refuse_unified(input),
+            other => self.inner.input(&other),
+        }
+    }
+}
+
+fn pointer_failure(drop_moves: bool) -> conformance::Failure {
+    let scenario = scenarios()
+        .into_iter()
+        .find(|s| s.name == "pointer")
+        .unwrap();
+    let driver = PointerDriver {
+        inner: HeadlessDriver::new(scenario.app()),
+        drop_moves,
+    };
+    let error = run(&scenario, &mut DriverTarget::new(driver, scenario.app())).unwrap_err();
+    conformance::Failure::of_error(&error)
+}
+
+/// Astra (round 2): pointer positions are compared with a 0.01 pt
+/// tolerance, so GTK's float error passes and its entry names its first
+/// real difference (the extra Move after a press, step 2); a backend that
+/// drops a move must then fail differently from that entry instead of
+/// hiding behind it.
+#[test]
+fn the_pointer_entry_accepts_float_error_but_not_a_dropped_move() {
+    let linux = conformance::expected_failures("linux").unwrap();
+    let entry = linux.entries.get("pointer").expect("linux lists pointer");
+    let gtk_like = pointer_failure(false);
+    assert!(gtk_like.matches(entry), "{gtk_like:?} vs {entry:?}");
+    let dropped = pointer_failure(true);
+    for platform in PLATFORMS {
+        if let Some(entry) = conformance::expected_failures(platform)
+            .unwrap()
+            .entries
+            .get("pointer")
+        {
+            assert!(
+                !dropped.matches(entry),
+                "a dropped move matches {platform}'s entry: {dropped:?}"
+            );
+        }
+    }
+    assert_eq!(
+        conformance::pointer_coordinate(49.999_996_f32),
+        "50",
+        "within the tolerance"
+    );
+    assert_eq!(conformance::pointer_coordinate(49.98_f64), "49.98");
 }

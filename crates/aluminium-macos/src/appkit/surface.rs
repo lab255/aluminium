@@ -135,6 +135,15 @@ pub(super) fn apply_prop(entry: &mut WidgetEntry, prop: Prop) {
     }
 }
 
+/// Test-only: `ALUMINIUM_TEST_OPAQUE_MATERIALS=1` (set by the visual
+/// snapshot harness, docs/TESTING.md) draws materials and glass windows as
+/// their opaque fallback, as with Reduce Transparency, so captures do not
+/// depend on what is behind the window. Read when a material or window is
+/// made.
+pub(super) fn opaque_materials() -> bool {
+    std::env::var_os("ALUMINIUM_TEST_OPAQUE_MATERIALS").is_some_and(|v| v == "1")
+}
+
 /// The visual-effect material for a protocol material (Glass falls back to
 /// Popover where `NSGlassEffectView` is unavailable). `None` for a material
 /// this backend does not know.
@@ -671,6 +680,12 @@ impl SurfaceView {
 
     /// Rebuild the material's effect view for the `material` ivar and move
     /// the content into it, or back into this view without a material.
+    /// The material drawn: none under `opaque_materials`, where the
+    /// surface draws its background like a surface without one.
+    fn effective_material(&self) -> Option<aluminium_core::Material> {
+        self.ivars().material.get().filter(|_| !opaque_materials())
+    }
+
     fn update_visual(&self) {
         let content = self.content();
         // Moving the content out of the window ends any editing inside it
@@ -681,7 +696,7 @@ impl SurfaceView {
         if let Some(old) = self.ivars().effect.borrow_mut().take() {
             old.removeFromSuperview();
         }
-        match self.ivars().material.get() {
+        match self.effective_material() {
             Some(material) => {
                 let effect = make_material_view(self.mtm(), material);
                 fill(self, &effect);
@@ -719,8 +734,7 @@ impl SurfaceView {
         // With a material, the background tints the effect; with a shadow,
         // this view's layer cannot clip, so the content's layer, which
         // does, carries the background.
-        let tinted =
-            self.ivars().material.get().is_some() || self.ivars().shadow.borrow().is_some();
+        let tinted = self.effective_material().is_some() || self.ivars().shadow.borrow().is_some();
         let (own, tint) = if tinted {
             (None, background.as_deref())
         } else {

@@ -18,8 +18,9 @@ failure:
 `<n>` is the failing step's index, from 0, as the failure message prints
 it; `<kind>` is `missing-hook <hook>`, `missing-readback <field>`,
 `mismatch <subject>.<field>[,...]` (the subject is `#<widget id>` or
-`window<id>`, such as `#4.text`), `expectation`, `a11y-mismatch` or
-`refused` (see `docs/TESTING.md`). The native run prints each failure as
+`window<id>`, such as `#4.text`), `expectation`,
+`a11y-mismatch <fingerprint>` (the fingerprint of the exact differences,
+as the failure prints it; quote them in the reason) or `refused` (see `docs/TESTING.md`). The native run prints each failure as
 `failed: step <n> <kind>`, ready to copy.
 
 * A listed scenario that fails at that step with that kind is reported as

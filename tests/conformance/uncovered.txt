@@ -7,23 +7,6 @@
 
 Event::AppearanceChanged: the legacy process-wide event; the headless reference and the core's own reports use WindowAppearanceChanged, which the system-appearance scenario covers, and backends must prefer it
 
-# Added by WS-1C (#12). Temporary: each needs a scenario (menus, context
-# menus, alerts, the new file-dialog result, pointer events, the drawing
-# primitives and visual props); WS-7 adds them in a follow-up. Delete each
-# line in the PR that adds its scenario.
-Prop::ContextMenu: new in #12; context menu scenario pending (WS-7 follow-up)
-Prop::Cursor: new in #12; cursor readback scenario pending (WS-7 follow-up)
-Prop::Opacity: new in #12; visual-props scenario pending (WS-7 follow-up)
-Prop::CornerRadii: new in #12; visual-props scenario pending (WS-7 follow-up)
-Event::MenuAction: new in #12; menu scenario pending (WS-7 follow-up)
-Event::ContextMenuRequested: new in #12; context menu scenario pending (WS-7 follow-up)
-Event::ContextMenuClosed: new in #12; context menu scenario pending (WS-7 follow-up)
-Event::AlertCompleted: new in #12; alert scenario pending, needs a respond-to-alert driver hook (WS-7 follow-up)
-Event::FileDialogFinished: new in #12; the file-dialog scenarios still use the earlier result path; moving them over is a WS-7 follow-up
-Event::Pointer: new in #12; pointer scenario pending (WS-7 follow-up)
-Event::EnvironmentChanged: new in #12; environment scenario pending (WS-7 follow-up)
-Event::Wake: new in #12; a wake from another thread has no backend-neutral scenario yet (WS-7 follow-up)
-
 # Added by WS-1 Phase D. Each needs a conformance scenario, written by WS-7
 # Phase D against the BackendTestDriver names in inspect.rs. Delete each
 # line in the PR that adds its scenario.
@@ -54,12 +37,8 @@ Prop::Backdrop: new in WS-10A (#33) for form section backgrounds; a z-order scen
 # predate the inventory; each needs a scenario from WS-7. Delete each line
 # in the PR that adds its scenario.
 Mutation::SetWindowTitle: no scenario retitles an open window yet (WS-7 follow-up)
-Mutation::SetMenuBar: new in #12; menu scenario pending (WS-7 follow-up)
 Mutation::SetMenuItemState: new in #12; menu scenario pending (WS-7 follow-up)
-Mutation::ShowContextMenu: new in #12; context menu scenario pending (WS-7 follow-up)
 Mutation::CloseContextMenu: new in #12; context menu scenario pending (WS-7 follow-up)
-Mutation::ShowAlert: new in #12; alert scenario pending, needs a respond-to-alert driver hook (WS-7 follow-up)
-Mutation::Transaction: new in #12; animation scenario pending (WS-7 follow-up)
 Mutation::SetWindowSubtitle: new in WS-1D; the core has no API that changes a subtitle after the window opens yet, so nothing sends it (WS-1 follow-up, then WS-7 Phase D)
 Mutation::SetToolbar: new in WS-1D; toolbar scenario pending, uses click_toolbar_item (WS-7 Phase D)
 Mutation::SetToolbarItemState: new in WS-1D; toolbar scenario pending (WS-7 Phase D)

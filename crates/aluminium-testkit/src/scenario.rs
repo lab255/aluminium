@@ -28,7 +28,10 @@
 
 use crate::tree::{frame, NodeInfo, Tree};
 use aluminium_core::inspect::{NativeAction, WidgetSnapshot};
-use aluminium_core::{App, Appearance, Key, Modifiers, Rect, WidgetId, WidgetKind, WindowId};
+use aluminium_core::{
+    App, Appearance, Environment, Key, Modifiers, PointerButton, Rect, WidgetId, WidgetKind,
+    WindowId,
+};
 use std::fmt;
 use std::path::PathBuf;
 use std::rc::Rc;
@@ -90,6 +93,70 @@ impl Locator {
         };
         hit.map(|n| n.id)
             .ok_or_else(|| format!("no widget matches {self}"))
+    }
+
+    /// The widget and the action that perform `action` on what this
+    /// locator names, as a user would. A click goes where
+    /// [`Locator::resolve_click`] says. A toggle on a themed checkbox or
+    /// switch (a clickable surface, with its label in a label inside it)
+    /// is a click on that surface: the locator may name the surface or its
+    /// label. Any other action, and a toggle on a native checkbox or
+    /// switch, goes to [`Locator::resolve`]'s widget unchanged.
+    pub fn resolve_action(
+        &self,
+        tree: &Tree,
+        action: &NativeAction,
+    ) -> Result<(WidgetId, NativeAction), String> {
+        match action {
+            NativeAction::Click => Ok((self.resolve_click(tree)?, NativeAction::Click)),
+            NativeAction::Toggle => {
+                let id = self.resolve_click(tree)?;
+                let surface = tree.node(id).is_some_and(|n| {
+                    n.clickable
+                        && n.state
+                            .as_ref()
+                            .is_some_and(|s| s.kind == WidgetKind::Surface)
+                });
+                Ok((
+                    id,
+                    if surface {
+                        NativeAction::Click
+                    } else {
+                        NativeAction::Toggle
+                    },
+                ))
+            }
+            other => Ok((self.resolve(tree)?, other.clone())),
+        }
+    }
+
+    /// [`Locator::resolve`] for a click: a static widget (a label or an
+    /// image) inside a clickable surface resolves to the nearest clickable
+    /// ancestor, which is where a user's click lands. A themed button is
+    /// such a surface, with its title in a label inside it, so
+    /// `click("OK")` reaches the button rather than its label.
+    pub fn resolve_click(&self, tree: &Tree) -> Result<WidgetId, String> {
+        let hit = self.resolve(tree)?;
+        let is_static = |id: WidgetId| {
+            tree.node(id)
+                .and_then(|n| n.state.as_ref())
+                .is_some_and(|s| matches!(s.kind, WidgetKind::Label | WidgetKind::Image))
+        };
+        if !is_static(hit) {
+            return Ok(hit);
+        }
+        let mut node = tree.node(hit);
+        while let Some(n) = node {
+            if n.clickable {
+                return Ok(n.id);
+            }
+            node = match n.parent {
+                aluminium_core::NativeParent::SurfaceContent(p)
+                | aluminium_core::NativeParent::ScrollContent(p) => tree.node(p),
+                _ => None,
+            };
+        }
+        Ok(hit)
     }
 }
 
@@ -245,6 +312,111 @@ pub enum Step {
     /// A native target compares the platform tree with the headless one and
     /// fails on any difference.
     A11y { name: String },
+    /// Capture a window for a visual snapshot (see [`crate::visual`]): its
+    /// layout, and its pixels where the target can render. A target that
+    /// cannot render records why instead; that is not a step failure, as
+    /// visual results are compared (and reported) after the run.
+    Capture { name: String, window: WindowId },
+    /// Choose a menu bar item by its path (the menu's title, any submenu
+    /// titles, then the item's title), as the user would with `window` key.
+    /// The driver hook is WS-1D's `choose_menu_item(window, path)`.
+    ChooseMenuItem { window: WindowId, path: Vec<String> },
+    /// Arm the answer to the next context menu that opens: `Some(path)`
+    /// chooses that item (submenu titles, then the item's title), `None`
+    /// dismisses it. Used in order, like [`Step::RespondToNextFileDialog`];
+    /// a menu opened with nothing armed is dismissed. WS-1D's
+    /// `respond_to_next_context_menu`.
+    RespondToNextContextMenu(Option<Vec<String>>),
+    /// Ask for a widget's context menu with a secondary click at `(x, y)`
+    /// relative to its frame. WS-1D's `secondary_click(id, x, y)`.
+    SecondaryClick { target: Locator, x: f32, y: f32 },
+    /// Arm the answer to the next alert that opens (the front alert of
+    /// its window). Used in order; an alert opened with nothing armed is
+    /// dismissed. WS-1D's `respond_to_next_alert`.
+    RespondToNextAlert(AlertResponse),
+    /// Press a pointer button at `(x, y)` in `window`'s content
+    /// coordinates. WS-1D's `pointer_down(window, x, y, press)`.
+    PointerDown {
+        window: WindowId,
+        x: f32,
+        y: f32,
+        press: PointerPress,
+    },
+    /// Move the pointer to `(x, y)` in `window`. WS-1D's
+    /// `pointer_move(window, x, y, modifiers)`.
+    PointerMove {
+        window: WindowId,
+        x: f32,
+        y: f32,
+        modifiers: Modifiers,
+    },
+    /// Release a pointer button at `(x, y)` in `window`. WS-1D's
+    /// `pointer_up(window, x, y, press)`.
+    PointerUp {
+        window: WindowId,
+        x: f32,
+        y: f32,
+        press: PointerPress,
+    },
+    /// The system takes the pointer away (the window lost key status, a
+    /// gesture began). WS-1D's `pointer_cancel(window)`.
+    PointerCancel { window: WindowId },
+    /// The platform's accessibility or display settings change. WS-1D's
+    /// `simulate_environment`.
+    SimulateEnvironment(Environment),
+    /// Let work posted through a `UiHandle` from another thread run: the
+    /// backend's waker fires and it delivers `Event::Wake`. A native target
+    /// needs no driver hook for this, only a backend that installs a waker.
+    Wake,
+    /// Arm the answer to the next file panel with every path it returns
+    /// (`None` cancels), reported as `Event::FileDialogFinished`. Shares
+    /// one queue, in order, with [`Step::RespondToNextFileDialog`], whose
+    /// answers are reported with the legacy single-path event. WS-1D's
+    /// `respond_to_next_file_panel`.
+    RespondToNextFilePanel(Option<Vec<PathBuf>>),
+}
+
+/// A pointer press: WS-1D's `inspect::PointerPress`, mirrored until that
+/// lands in the core.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub struct PointerPress {
+    pub button: PointerButton,
+    pub modifiers: Modifiers,
+    /// 1 for a single press, 2 for the second press of a double click.
+    pub click_count: u32,
+}
+
+impl PointerPress {
+    /// A single press of `button` with no modifiers.
+    pub fn new(button: PointerButton) -> Self {
+        PointerPress {
+            button,
+            modifiers: Modifiers::NONE,
+            click_count: 1,
+        }
+    }
+
+    pub fn modifiers(mut self, modifiers: Modifiers) -> Self {
+        self.modifiers = modifiers;
+        self
+    }
+
+    pub fn click_count(mut self, click_count: u32) -> Self {
+        self.click_count = click_count;
+        self
+    }
+}
+
+/// How to answer an alert: WS-1D's `inspect::AlertResponse`, mirrored
+/// until that lands in the core (without its `Key` variant, which no
+/// scenario uses yet).
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+#[non_exhaustive]
+pub enum AlertResponse {
+    /// Click the button at this index into the alert's buttons as sent.
+    Button(usize),
+    /// Close the alert without a button.
+    Dismiss,
 }
 
 impl fmt::Display for Step {
@@ -278,6 +450,48 @@ impl fmt::Display for Step {
                 value,
             } => write!(f, "expect {target} {field} {value:?}"),
             Step::A11y { name } => write!(f, "accessibility tree {name:?}"),
+            Step::Capture { name, window } => write!(f, "capture {name:?} of window {}", window.0),
+            Step::ChooseMenuItem { window, path } => {
+                write!(f, "choose menu item {path:?} in window {}", window.0)
+            }
+            Step::RespondToNextContextMenu(None) => write!(f, "dismiss the next context menu"),
+            Step::RespondToNextContextMenu(Some(path)) => {
+                write!(f, "choose {path:?} in the next context menu")
+            }
+            Step::SecondaryClick { target, x, y } => {
+                write!(f, "secondary click on {target} at ({x}, {y})")
+            }
+            Step::RespondToNextAlert(response) => write!(f, "answer the next alert {response:?}"),
+            Step::PointerDown {
+                window,
+                x,
+                y,
+                press,
+            } => write!(
+                f,
+                "pointer down {:?} x{} at ({x}, {y}) in window {}",
+                press.button, press.click_count, window.0
+            ),
+            Step::PointerMove { window, x, y, .. } => {
+                write!(f, "pointer move to ({x}, {y}) in window {}", window.0)
+            }
+            Step::PointerUp {
+                window,
+                x,
+                y,
+                press,
+            } => write!(
+                f,
+                "pointer up {:?} at ({x}, {y}) in window {}",
+                press.button, window.0
+            ),
+            Step::PointerCancel { window } => write!(f, "pointer cancel in window {}", window.0),
+            Step::SimulateEnvironment(environment) => write!(f, "environment {environment:?}"),
+            Step::Wake => write!(f, "wake"),
+            Step::RespondToNextFilePanel(None) => write!(f, "cancel the next file panel"),
+            Step::RespondToNextFilePanel(Some(paths)) => {
+                write!(f, "choose {paths:?} in the next file panel")
+            }
         }
     }
 }
@@ -486,6 +700,97 @@ impl Scenario {
     pub fn a11y(self, name: impl Into<String>) -> Self {
         self.step(Step::A11y { name: name.into() })
     }
+
+    /// Capture the main window for a visual snapshot named `name`.
+    pub fn capture(self, name: impl Into<String>) -> Self {
+        self.step(Step::Capture {
+            name: name.into(),
+            window: MAIN_WINDOW,
+        })
+    }
+
+    /// Choose a menu bar item with the main window key (see
+    /// [`Step::ChooseMenuItem`]).
+    pub fn choose_menu_item(self, path: &[&str]) -> Self {
+        self.step(Step::ChooseMenuItem {
+            window: MAIN_WINDOW,
+            path: path.iter().map(|s| s.to_string()).collect(),
+        })
+    }
+
+    /// Arm the next context menu's answer (see
+    /// [`Step::RespondToNextContextMenu`]).
+    pub fn respond_to_next_context_menu(self, path: Option<&[&str]>) -> Self {
+        self.step(Step::RespondToNextContextMenu(
+            path.map(|p| p.iter().map(|s| s.to_string()).collect()),
+        ))
+    }
+
+    /// Secondary-click `target` at `(x, y)` relative to its frame.
+    pub fn secondary_click(self, target: impl Into<Locator>, x: f32, y: f32) -> Self {
+        self.step(Step::SecondaryClick {
+            target: target.into(),
+            x,
+            y,
+        })
+    }
+
+    /// Arm the next alert's answer (see [`Step::RespondToNextAlert`]).
+    pub fn respond_to_next_alert(self, response: AlertResponse) -> Self {
+        self.step(Step::RespondToNextAlert(response))
+    }
+
+    /// Press at `(x, y)` in the main window.
+    pub fn pointer_down(self, x: f32, y: f32, press: PointerPress) -> Self {
+        self.step(Step::PointerDown {
+            window: MAIN_WINDOW,
+            x,
+            y,
+            press,
+        })
+    }
+
+    /// Move the pointer to `(x, y)` in the main window, with no modifiers.
+    pub fn pointer_move(self, x: f32, y: f32) -> Self {
+        self.step(Step::PointerMove {
+            window: MAIN_WINDOW,
+            x,
+            y,
+            modifiers: Modifiers::NONE,
+        })
+    }
+
+    /// Release at `(x, y)` in the main window.
+    pub fn pointer_up(self, x: f32, y: f32, press: PointerPress) -> Self {
+        self.step(Step::PointerUp {
+            window: MAIN_WINDOW,
+            x,
+            y,
+            press,
+        })
+    }
+
+    /// The system takes the pointer away from the main window.
+    pub fn pointer_cancel(self) -> Self {
+        self.step(Step::PointerCancel {
+            window: MAIN_WINDOW,
+        })
+    }
+
+    pub fn simulate_environment(self, environment: Environment) -> Self {
+        self.step(Step::SimulateEnvironment(environment))
+    }
+
+    /// Let work posted from another thread run (see [`Step::Wake`]).
+    pub fn wake(self) -> Self {
+        self.step(Step::Wake)
+    }
+
+    /// Arm the next file panel's answer with every path (see
+    /// [`Step::RespondToNextFilePanel`]).
+    pub fn respond_to_next_file_panel(self, paths: Option<Vec<PathBuf>>) -> Self {
+        self.step(Step::RespondToNextFilePanel(paths))
+    }
 }
 
 /// An interaction beyond [`NativeAction`] and [`WindowAction`], with its
@@ -517,6 +822,41 @@ pub enum Input {
     },
     SystemAppearance(Appearance),
     RespondToNextFileDialog(Option<Vec<PathBuf>>),
+    ChooseMenuItem {
+        window: WindowId,
+        path: Vec<String>,
+    },
+    RespondToNextContextMenu(Option<Vec<String>>),
+    SecondaryClick {
+        id: WidgetId,
+        x: f32,
+        y: f32,
+    },
+    RespondToNextAlert(AlertResponse),
+    PointerDown {
+        window: WindowId,
+        x: f32,
+        y: f32,
+        press: PointerPress,
+    },
+    PointerMove {
+        window: WindowId,
+        x: f32,
+        y: f32,
+        modifiers: Modifiers,
+    },
+    PointerUp {
+        window: WindowId,
+        x: f32,
+        y: f32,
+        press: PointerPress,
+    },
+    PointerCancel {
+        window: WindowId,
+    },
+    SimulateEnvironment(Environment),
+    Wake,
+    RespondToNextFilePanel(Option<Vec<PathBuf>>),
 }
 
 impl Input {
@@ -529,6 +869,17 @@ impl Input {
             Input::Scale { .. } => "backing scale changes",
             Input::SystemAppearance(_) => "system appearance changes",
             Input::RespondToNextFileDialog(_) => "answering file panels",
+            Input::ChooseMenuItem { .. } => "choosing menu bar items",
+            Input::RespondToNextContextMenu(_) => "answering context menus",
+            Input::SecondaryClick { .. } => "secondary clicks",
+            Input::RespondToNextAlert(_) => "answering alerts",
+            Input::PointerDown { .. }
+            | Input::PointerMove { .. }
+            | Input::PointerUp { .. }
+            | Input::PointerCancel { .. } => "pointer events",
+            Input::SimulateEnvironment(_) => "environment changes",
+            Input::Wake => "waking for posted work",
+            Input::RespondToNextFilePanel(_) => "answering file panels with several paths",
         }
     }
 }
@@ -554,10 +905,13 @@ pub enum Field {
     ButtonStyle,
     /// `ProgressBar`: whether it shows the indeterminate animation.
     Indeterminate,
+    /// `Surface`: the opacity the platform composites it with (the native
+    /// view's alpha), two decimals.
+    Opacity,
 }
 
 impl Field {
-    pub const ALL: [Field; 7] = [
+    pub const ALL: [Field; 8] = [
         Field::Tooltip,
         Field::Selectable,
         Field::LineLimit,
@@ -565,6 +919,7 @@ impl Field {
         Field::ControlSize,
         Field::ButtonStyle,
         Field::Indeterminate,
+        Field::Opacity,
     ];
 
     pub fn name(self) -> &'static str {
@@ -576,6 +931,7 @@ impl Field {
             Field::ControlSize => "control_size",
             Field::ButtonStyle => "button_style",
             Field::Indeterminate => "indeterminate",
+            Field::Opacity => "opacity",
         }
     }
 }
@@ -638,6 +994,13 @@ pub trait ScenarioTarget {
         Err(format!("this target cannot read {field} back"))
     }
 
+    /// Render `window`'s pixels for [`Step::Capture`]. `Err` says why this
+    /// target cannot (the default: it has no pixels).
+    fn capture(&mut self, window: WindowId) -> Result<crate::visual::Image, String> {
+        let _ = window;
+        Err("this target has no pixels to capture".to_string())
+    }
+
     /// Called once before the first step, with all of them. A target that
     /// cannot run some step safely refuses here, failing the scenario
     /// before it starts. The default accepts.
@@ -660,6 +1023,8 @@ pub struct Report {
     pub snapshots: Vec<(String, String)>,
     /// `(name, accessibility tree)` for each [`Step::A11y`], in order.
     pub a11y: Vec<(String, String)>,
+    /// Each [`Step::Capture`], in order.
+    pub captures: Vec<crate::visual::Capture>,
 }
 
 /// A failed step, with the tree at the moment it failed.
@@ -682,7 +1047,7 @@ pub struct ScenarioError {
 /// [`crate::conformance`]). The text form, [`FailureKind::parse`]'s input,
 /// is the [`Display`](fmt::Display) output: `missing-hook a11y_tree`,
 /// `missing-readback tooltip`, `mismatch #4.frame,#4.text`, `expectation`,
-/// `a11y-mismatch`, `refused` or `other`.
+/// `a11y-mismatch 5c1e0f6d2b9a8e47`, `refused` or `other`.
 #[derive(Clone, PartialEq, Eq, Debug)]
 pub enum FailureKind {
     /// The driver lacks this hook (see [`crate::native::hooks`]).
@@ -699,8 +1064,11 @@ pub enum FailureKind {
     Mismatch(Vec<String>),
     /// An expectation step does not hold.
     Expectation,
-    /// The platform accessibility tree differs from the reference.
-    A11yMismatch,
+    /// The platform accessibility tree differs from the reference, in the
+    /// differences this fingerprint names ([`FailureKind::a11y_fingerprint`]
+    /// of the difference lines). A listed entry so accepts only those
+    /// differences: any other, or one more, is another failure.
+    A11yMismatch(String),
     /// The driver has the hook but refused to act.
     Refused,
     /// Anything else: a locator that matches nothing, a step the reference
@@ -754,7 +1122,16 @@ impl FailureKind {
                 Ok(FailureKind::Mismatch(fields))
             }
             "expectation" => none(FailureKind::Expectation),
-            "a11y-mismatch" => none(FailureKind::A11yMismatch),
+            "a11y-mismatch" => {
+                let print = need(arg)?;
+                if print.len() != 16 || !print.chars().all(|c| matches!(c, '0'..='9' | 'a'..='f')) {
+                    return Err(format!(
+                        "{text:?}: `a11y-mismatch` needs the 16-digit lowercase hex \
+                         fingerprint of the differences, as the failure prints it"
+                    ));
+                }
+                Ok(FailureKind::A11yMismatch(print))
+            }
             "refused" => none(FailureKind::Refused),
             "other" => none(FailureKind::Other),
             _ => Err(format!(
@@ -778,12 +1155,32 @@ impl FailureKind {
             return FailureKind::Refused;
         }
         if message.starts_with(crate::driver::A11Y_DIFFERS) {
-            return FailureKind::A11yMismatch;
+            let differences: Vec<&str> = message
+                .lines()
+                .skip(1)
+                .take_while(|line| *line != crate::driver::A11Y_PLATFORM)
+                .collect();
+            return FailureKind::A11yMismatch(FailureKind::a11y_fingerprint(&differences));
         }
         if message.starts_with("expected ") {
             return FailureKind::Expectation;
         }
         FailureKind::of_problems(&message.lines().collect::<Vec<_>>())
+    }
+
+    /// The fingerprint an `a11y-mismatch` names: 64-bit FNV-1a of the
+    /// difference lines ([`A11yTree::diff`](crate::a11y::A11yTree::diff)),
+    /// each followed by a newline, in lowercase hex.
+    pub fn a11y_fingerprint(differences: &[&str]) -> String {
+        let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
+        for byte in differences
+            .iter()
+            .flat_map(|line| line.bytes().chain(*b"\n"))
+        {
+            hash ^= u64::from(byte);
+            hash = hash.wrapping_mul(0x0100_0000_01b3);
+        }
+        format!("{hash:016x}")
     }
 
     /// Classify comparison problems: `mismatch` with every
@@ -824,7 +1221,7 @@ impl fmt::Display for FailureKind {
             FailureKind::MissingReadback(field) => write!(f, "missing-readback {field}"),
             FailureKind::Mismatch(fields) => write!(f, "mismatch {}", fields.join(",")),
             FailureKind::Expectation => f.write_str("expectation"),
-            FailureKind::A11yMismatch => f.write_str("a11y-mismatch"),
+            FailureKind::A11yMismatch(print) => write!(f, "a11y-mismatch {print}"),
             FailureKind::Refused => f.write_str("refused"),
             FailureKind::Other => f.write_str("other"),
         }
@@ -877,9 +1274,12 @@ pub fn run(scenario: &Scenario, target: &mut dyn ScenarioTarget) -> Result<Repor
             Step::Act {
                 target: locator,
                 action,
-            } => locator
-                .resolve(&target.tree())
-                .and_then(|id| target.perform(id, action)),
+            } => {
+                let tree = target.tree();
+                locator
+                    .resolve_action(&tree, action)
+                    .and_then(|(id, action)| target.perform(id, &action))
+            }
             Step::Window { window, action } => target.window_action(*window, action),
             Step::Wait { ms } => {
                 target.wait(*ms);
@@ -934,6 +1334,66 @@ pub fn run(scenario: &Scenario, target: &mut dyn ScenarioTarget) -> Result<Repor
             Step::RespondToNextFileDialog(response) => {
                 target.input(&Input::RespondToNextFileDialog(response.clone()))
             }
+            Step::ChooseMenuItem { window, path } => target.input(&Input::ChooseMenuItem {
+                window: *window,
+                path: path.clone(),
+            }),
+            Step::RespondToNextContextMenu(path) => {
+                target.input(&Input::RespondToNextContextMenu(path.clone()))
+            }
+            Step::SecondaryClick {
+                target: locator,
+                x,
+                y,
+            } => locator
+                .resolve(&target.tree())
+                .and_then(|id| target.input(&Input::SecondaryClick { id, x: *x, y: *y })),
+            Step::RespondToNextAlert(response) => {
+                target.input(&Input::RespondToNextAlert(*response))
+            }
+            Step::PointerDown {
+                window,
+                x,
+                y,
+                press,
+            } => target.input(&Input::PointerDown {
+                window: *window,
+                x: *x,
+                y: *y,
+                press: *press,
+            }),
+            Step::PointerMove {
+                window,
+                x,
+                y,
+                modifiers,
+            } => target.input(&Input::PointerMove {
+                window: *window,
+                x: *x,
+                y: *y,
+                modifiers: *modifiers,
+            }),
+            Step::PointerUp {
+                window,
+                x,
+                y,
+                press,
+            } => target.input(&Input::PointerUp {
+                window: *window,
+                x: *x,
+                y: *y,
+                press: *press,
+            }),
+            Step::PointerCancel { window } => {
+                target.input(&Input::PointerCancel { window: *window })
+            }
+            Step::SimulateEnvironment(environment) => {
+                target.input(&Input::SimulateEnvironment(*environment))
+            }
+            Step::Wake => target.input(&Input::Wake),
+            Step::RespondToNextFilePanel(paths) => {
+                target.input(&Input::RespondToNextFilePanel(paths.clone()))
+            }
             Step::ExpectField {
                 target: locator,
                 field,
@@ -951,6 +1411,33 @@ pub fn run(scenario: &Scenario, target: &mut dyn ScenarioTarget) -> Result<Repor
             Step::A11y { name } => target.a11y().map(|dump| {
                 report.a11y.push((name.clone(), dump));
             }),
+            Step::Capture { name, window } => {
+                let tree = target.tree();
+                match tree.windows.iter().find(|w| w.id == *window) {
+                    None => Err(format!("there is no window {} to capture", window.0)),
+                    Some(w) if !w.verified => Err(format!(
+                        "this target cannot read window {} back from the native window, \
+                         so capture {name:?} cannot be verified",
+                        window.0
+                    )),
+                    Some(_) => {
+                        // Capture first (the target settles the window),
+                        // then read the layout: both from the same state.
+                        let (image, no_image) = match target.capture(*window) {
+                            Ok(image) => (Some(image), None),
+                            Err(why) => (None, Some(why)),
+                        };
+                        let layout = target.tree().render_window(*window);
+                        report.captures.push(crate::visual::Capture {
+                            name: name.clone(),
+                            layout,
+                            image,
+                            no_image,
+                        });
+                        Ok(())
+                    }
+                }
+            }
             Step::ExpectAbsent { target: locator } => match locator.resolve(&target.tree()) {
                 Ok(id) => Err(format!(
                     "expected nothing to match {locator}, but {id} matches it"

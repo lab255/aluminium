@@ -41,11 +41,28 @@ mod macos;
 mod windows;
 
 #[cfg(target_os = "linux")]
-pub use gtk::{launch, NativeDriver};
+pub use gtk::{launch, launch_production, steady_for_capture, NativeDriver};
 #[cfg(target_os = "macos")]
-pub use macos::{launch, NativeDriver};
+pub use macos::{launch, launch_production, steady_for_capture, NativeDriver};
 #[cfg(target_os = "windows")]
-pub use windows::{launch, NativeDriver};
+pub use windows::{launch, launch_production, steady_for_capture, NativeDriver};
+
+/// The environment a visual capture holds: reduced motion, no accent
+/// override, normal contrast, text at 1x.
+pub fn steady_environment() -> aluminium_core::Environment {
+    let mut environment = aluminium_core::Environment::default();
+    environment.reduce_motion = true;
+    environment
+}
+
+/// The line a visual capture records about the platform's accent colour
+/// (`None`: the backend cannot read it, or the platform reports none).
+pub fn accent_line(accent: Option<aluminium_core::Rgba>) -> String {
+    match accent {
+        Some(c) => format!("platform accent #{:02X}{:02X}{:02X}", c.r, c.g, c.b),
+        None => "platform accent not reported".to_string(),
+    }
+}
 
 /// Whether this build has a native backend to run conformance against.
 pub const AVAILABLE: bool = cfg!(any(

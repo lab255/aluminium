@@ -2,11 +2,11 @@
 //! readbacks go through each window's top-level `HWND`, from
 //! [`Win32TestDriver::window_hwnd`].
 
-use super::hooks::{hooked_methods, DriverHooks};
+use super::hooks::{hooked_methods, refuse_unified, DriverHooks};
 use crate::driver::{TestDriverExt, WindowReadback};
-use crate::scenario::WindowAction;
+use crate::scenario::{AlertResponse, Input, WindowAction};
 use aluminium_core::inspect::{BackendTestDriver, NativeAction, WidgetSnapshot};
-use aluminium_core::{App, HeuristicMeasurer, WidgetId, WindowId};
+use aluminium_core::{App, HeuristicMeasurer, NativeParent, WidgetId, WindowId};
 use aluminium_windows::Win32TestDriver;
 use std::time::Duration;
 use windows::Win32::Foundation::{HWND, LPARAM, RECT, WPARAM};
@@ -15,7 +15,66 @@ use windows::Win32::UI::WindowsAndMessaging::{
     PostMessageW, SetWindowPos, SC_CLOSE, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOZORDER, WM_SYSCOMMAND,
 };
 
-impl DriverHooks for Win32TestDriver {}
+/// The adapters from the test kit's inputs to the methods
+/// `Win32TestDriver` has under other parameters (see [`super::hooks`]).
+impl DriverHooks for Win32TestDriver {
+    fn unified_input(&mut self, input: &Input) -> Result<(), String> {
+        match input {
+            Input::ChooseMenuItem { window, path } => {
+                let path: Vec<&str> = path.iter().map(String::as_str).collect();
+                self.choose_menu_item(*window, &path)
+            }
+            Input::RespondToNextContextMenu(response) => {
+                let path: Option<Vec<&str>> = response
+                    .as_ref()
+                    .map(|p| p.iter().map(String::as_str).collect());
+                self.respond_to_next_context_menu(path.as_deref());
+                Ok(())
+            }
+            Input::RespondToNextAlert(response) => {
+                self.respond_to_next_alert(match response {
+                    AlertResponse::Button(index) => Some(*index),
+                    AlertResponse::Dismiss => None,
+                });
+                Ok(())
+            }
+            Input::PointerDown {
+                window,
+                x,
+                y,
+                press,
+            } => {
+                if press.click_count > 1 {
+                    return Err("Win32TestDriver::pointer_down has no click count".into());
+                }
+                self.pointer_down(*window, (*x, *y), press.button, press.modifiers)
+            }
+            Input::PointerMove {
+                window,
+                x,
+                y,
+                modifiers,
+            } => self.pointer_move(*window, (*x, *y), *modifiers),
+            Input::PointerUp {
+                window,
+                x,
+                y,
+                press,
+            } => self.pointer_up(*window, (*x, *y), press.button, press.modifiers),
+            Input::PointerCancel { .. } => {
+                self.cancel_pointer();
+                Ok(())
+            }
+            Input::SimulateEnvironment(environment) => {
+                self.simulate_environment(Some(*environment));
+                Ok(())
+            }
+            // `SecondaryClick`: Win32's driver has no secondary click on a
+            // widget.
+            other => refuse_unified(other),
+        }
+    }
+}
 
 /// The Win32 driver, with window actions through the top-level `HWND`.
 pub struct NativeDriver {
@@ -29,6 +88,37 @@ pub fn launch(app: App) -> Result<NativeDriver, String> {
     super::start_light!(driver);
     driver.pump(super::STARTUP);
     Ok(NativeDriver { driver })
+}
+
+/// [`launch`] with production metrics: DirectWrite/GDI text measurement
+/// and the backend's measured control metrics, as the app runs for a user.
+/// Its frames differ from the headless reference's, so a target over it
+/// does not compare against a shadow (visual snapshots).
+pub fn launch_production(app: App) -> Result<NativeDriver, String> {
+    let mut driver = Win32TestDriver::new(app).map_err(|e| e.to_string())?;
+    super::start_light!(driver);
+    driver.pump(super::STARTUP);
+    Ok(NativeDriver { driver })
+}
+
+/// Make a visual capture deterministic (DESIGN_SYSTEM.md §9.2): hold the
+/// environment at reduced motion with no accent override and normal
+/// contrast. Returns the line recorded with each capture: the accent the
+/// backend actually paints with, `SystemColor::Accent` resolved through
+/// the first window's Win32 palette (the user's accent from the registry,
+/// else Windows' default; the highlight colour under a contrast theme),
+/// so a runner with another accent shows up as a layout difference.
+pub fn steady_for_capture(native: &mut NativeDriver) -> String {
+    native
+        .driver
+        .simulate_environment(Some(super::steady_environment()));
+    native.driver.pump(super::STARTUP);
+    let accent = native.driver.windows().first().and_then(|&window| {
+        native
+            .driver
+            .resolved_system_color(window, aluminium_core::protocol::SystemColor::Accent)
+    });
+    super::accent_line(accent)
 }
 
 impl NativeDriver {
@@ -52,6 +142,20 @@ impl BackendTestDriver for NativeDriver {
 }
 
 impl TestDriverExt for NativeDriver {
+    /// Every widget the backend holds. `Win32TestDriver` gives no widget's
+    /// `HWND`, so the parents are not read back: the reference's stand,
+    /// and a widget only the backend has is placed in the first window.
+    fn native_tree(&self, windows: &[WindowId]) -> Option<Vec<(WidgetId, Option<NativeParent>)>> {
+        let _ = windows;
+        Some(
+            self.driver
+                .widgets()
+                .into_iter()
+                .map(|id| (id, None))
+                .collect(),
+        )
+    }
+
     /// Resize the outer window so the client area gets the requested size
     /// (`SetWindowPos`, which sends `WM_SIZE` as a user's drag does), and
     /// close with the system menu's Close command (`WM_SYSCOMMAND` /
@@ -138,5 +242,99 @@ impl TestDriverExt for NativeDriver {
         }
     }
 
+    /// Render the client area with `PrintWindow(PW_CLIENTONLY |
+    /// PW_RENDERFULLCONTENT)` into a 32-bit DIB section: the window draws
+    /// itself into memory (DWM-composed content included), so nothing is
+    /// read back from the screen and an occluded window still captures.
+    /// The capture changes no state: focus stays where it is, and the
+    /// caret, which blinks, is hidden for the capture only.
+    fn capture(&mut self, window: WindowId) -> Result<crate::visual::Image, String> {
+        use windows::Win32::UI::WindowsAndMessaging::{HideCaret, ShowCaret};
+        let hwnd = self
+            .hwnd(window)
+            .ok_or_else(|| format!("no window {}", window.0))?;
+        let scale = self.driver.window_scale(window);
+        // This thread's caret, wherever it is; HideCaret and ShowCaret
+        // nest, so the pair leaves it as it was.
+        // SAFETY: hiding this thread's caret; an error if it has none.
+        let hidden = unsafe { HideCaret(None) }.is_ok();
+        let image = print(hwnd, scale);
+        if hidden {
+            // SAFETY: undoes the HideCaret above.
+            let _ = unsafe { ShowCaret(None) };
+        }
+        image
+    }
+
     hooked_methods!(driver);
+}
+
+/// The client area of `hwnd` printed into memory (see `capture`).
+fn print(
+    hwnd: windows::Win32::Foundation::HWND,
+    scale: f32,
+) -> Result<crate::visual::Image, String> {
+    use windows::Win32::Foundation::RECT;
+    use windows::Win32::Graphics::Gdi::{
+        CreateCompatibleDC, CreateDIBSection, DeleteDC, DeleteObject, SelectObject, BITMAPINFO,
+        BITMAPINFOHEADER, BI_RGB, DIB_RGB_COLORS,
+    };
+    use windows::Win32::Storage::Xps::{PrintWindow, PRINT_WINDOW_FLAGS, PW_CLIENTONLY};
+    use windows::Win32::UI::WindowsAndMessaging::{GetClientRect, PW_RENDERFULLCONTENT};
+    let mut client = RECT::default();
+    // SAFETY: plain query on a live window.
+    unsafe { GetClientRect(hwnd, &mut client) }.map_err(|e| e.to_string())?;
+    let (w, h) = (client.right - client.left, client.bottom - client.top);
+    if w <= 0 || h <= 0 {
+        return Err(format!("the client area is {w}x{h}"));
+    }
+    let info = BITMAPINFO {
+        bmiHeader: BITMAPINFOHEADER {
+            biSize: std::mem::size_of::<BITMAPINFOHEADER>() as u32,
+            biWidth: w,
+            // Negative: top-down rows.
+            biHeight: -h,
+            biPlanes: 1,
+            biBitCount: 32,
+            biCompression: BI_RGB.0,
+            ..Default::default()
+        },
+        ..Default::default()
+    };
+    let mut bits = std::ptr::null_mut();
+    // SAFETY: a memory DC and a DIB section owned here, selected for
+    // the one PrintWindow call and released before returning; `bits`
+    // points at `w * h * 4` bytes while the bitmap lives.
+    unsafe {
+        let dc = CreateCompatibleDC(None);
+        let bitmap = match CreateDIBSection(Some(dc), &info, DIB_RGB_COLORS, &mut bits, None, 0) {
+            Ok(bitmap) => bitmap,
+            Err(e) => {
+                let _ = DeleteDC(dc);
+                return Err(e.to_string());
+            }
+        };
+        let old = SelectObject(dc, bitmap.into());
+        let flags = PRINT_WINDOW_FLAGS(PW_CLIENTONLY.0 | PW_RENDERFULLCONTENT);
+        let printed = PrintWindow(hwnd, dc, flags).as_bool();
+        let data = std::slice::from_raw_parts(bits as *const u8, (w * h * 4) as usize);
+        // B, G, R, x: GDI leaves the fourth byte undefined, and the
+        // client area is opaque.
+        let mut pixels = Vec::with_capacity(data.len());
+        for px in data.as_chunks::<4>().0 {
+            pixels.extend_from_slice(&[px[2], px[1], px[0], 255]);
+        }
+        SelectObject(dc, old);
+        let _ = DeleteObject(bitmap.into());
+        let _ = DeleteDC(dc);
+        if !printed {
+            return Err("PrintWindow failed".into());
+        }
+        Ok(crate::visual::Image {
+            width: w as u32,
+            height: h as u32,
+            scale,
+            pixels,
+        })
+    }
 }

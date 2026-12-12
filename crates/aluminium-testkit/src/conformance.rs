@@ -21,7 +21,9 @@
 //! in `tests/conformance/uncovered.txt`.
 
 use crate::examples::Example;
-use crate::scenario::{Expect, FailureKind, Field, Locator, Scenario, ScenarioError};
+use crate::scenario::{
+    AlertResponse, Expect, FailureKind, Field, Locator, PointerPress, Scenario, ScenarioError,
+};
 use aluminium_core::prelude::*;
 use aluminium_core::{
     interval, open_file_dialog, set_window_appearance, use_appearance, Appearance,
@@ -33,6 +35,7 @@ use aluminium_core::{Image, NumberInput, ProgressBar, RadioGroup, SecureInput, S
 use std::cell::RefCell;
 use std::collections::BTreeMap;
 use std::fmt;
+use std::path::PathBuf;
 use std::rc::Rc;
 
 /// The platforms with a native conformance run, as named in the
@@ -98,8 +101,10 @@ pub fn expected_failures(platform: &str) -> Result<ExpectedFailures, String> {
 /// where `<n>` is the failing step's index (from 0, as failure messages
 /// print it) and `<kind>` a listable [`FailureKind`] in its text form
 /// (`missing-hook a11y_tree`, `missing-readback tooltip`,
-/// `mismatch #4.frame,#4.text`, `expectation`, `a11y-mismatch`, `refused`). Only
-/// that failure matches the entry: failing at another step or with
+/// `mismatch #4.frame,#4.text`, `expectation`,
+/// `a11y-mismatch 5c1e0f6d2b9a8e47`, `refused`). Only that failure matches
+/// the entry (an `a11y-mismatch` only with the same differences, which its
+/// fingerprint names): failing at another step or with
 /// another kind is an unlisted failure, and a process failure (a crash, a
 /// panic, a hang, a driver that cannot start) always fails the run. Blank
 /// lines and lines starting with `#` are ignored; a reason is required, and
@@ -310,9 +315,15 @@ impl fmt::Display for Verdict {
             match judgement {
                 Judgement::Passed => writeln!(f, "conformance {name} ... ok")?,
                 Judgement::ExpectedFailure { entry, message } => {
-                    let first = message.lines().next().unwrap_or_default();
+                    // The message up to the trees, so the log shows what
+                    // the entry accepts (an a11y fingerprint's differences).
                     writeln!(f, "conformance {name} ... expected failure ({entry})")?;
-                    writeln!(f, "    {first}")?;
+                    for line in message
+                        .lines()
+                        .take_while(|line| !matches!(*line, "platform:" | "tree:"))
+                    {
+                        writeln!(f, "    {line}")?;
+                    }
                 }
                 Judgement::UnexpectedPass { entry } => writeln!(
                     f,
@@ -413,6 +424,7 @@ pub fn scenarios() -> Vec<Scenario> {
         accessibility_props(),
         hidden(),
         focus(),
+        capture_keeps_focus(),
         key_down(),
         tab_order_after_reorder(),
         insert_before(),
@@ -433,6 +445,15 @@ pub fn scenarios() -> Vec<Scenario> {
         file_dialog_cancel(),
         file_dialog_choose(),
         gallery_accessibility(),
+        menu_bar(),
+        context_menu(),
+        alert(),
+        pointer(),
+        shapes(),
+        visual_props(),
+        environment(),
+        wake(),
+        file_panel_multiple(),
     ]
     .into_iter()
     .chain(
@@ -836,6 +857,32 @@ fn focus() -> Scenario {
     .click("Focus second")
     .expect_focused(Locator::placeholder("Second"), true)
     .expect_shown("focus log 1212")
+}
+
+/// `Step::Capture` observes without changing anything: a focused text
+/// field stays focused, with no blur reported, across a capture.
+fn capture_keeps_focus() -> Scenario {
+    Scenario::new("capture-keeps-focus", || {
+        window("Capture", || {
+            let log = signal(String::new());
+            Column::new()
+                .padding(16.0)
+                .gap(8.0)
+                .child(
+                    TextInput::new()
+                        .placeholder("Name")
+                        .on_focus(move |f| log.update(|l| l.push(if f { '+' } else { '-' }))),
+                )
+                .child(Text::dynamic(move || format!("focus log {}", log.get())))
+                .into()
+        })
+    })
+    .focus(Locator::placeholder("Name"))
+    .expect_focused(Locator::placeholder("Name"), true)
+    .expect_shown("focus log +")
+    .capture("focused-field")
+    .expect_focused(Locator::placeholder("Name"), true)
+    .expect_shown("focus log +")
 }
 
 /// A focusable surface (`Focusable`) reports `KeyDown`.
@@ -1323,6 +1370,379 @@ fn file_dialog_choose() -> Scenario {
         .expect_shown(&shown)
 }
 
+// ---- #12: menus, context menus, alerts, pointer, presentation, ... -------
+//
+// Each drives its feature through WS-1D's unified driver methods (see
+// `aluminium_testkit::native::hooks::missing_unified`), so a native run
+// fails at the first step needing one until the backends adopt the names
+// in wave 4. Each scenario arms or performs its first input at step 0, so
+// that is where a backend without the method stops.
+
+/// `SetMenuBar` and `MenuAction`: menu bar items, including one in a
+/// submenu, run their handlers.
+fn menu_bar() -> Scenario {
+    Scenario::new("menu-bar", || {
+        let saved = signal(0);
+        let exported = signal(String::from("nothing"));
+        App::new()
+            .window(
+                Window::new("Menus", move || {
+                    Column::new()
+                        .padding(16.0)
+                        .child(Text::dynamic(move || {
+                            format!("saved {} exported {}", saved.get(), exported.get())
+                        }))
+                        .into()
+                })
+                .size(420.0, 640.0),
+            )
+            .menu_bar(move || {
+                MenuBar::new().menu(
+                    Menu::new("File")
+                        .item(MenuItem::new("Save", move || saved.update(|n| *n += 1)))
+                        .item(MenuItem::new("Revert", || {}).enabled(false))
+                        .separator()
+                        .submenu(
+                            Menu::new("Export")
+                                .item(MenuItem::new("PDF", move || exported.set("pdf".into()))),
+                        ),
+                )
+            })
+    })
+    .choose_menu_item(&["File", "Save"])
+    .expect_shown("saved 1 exported nothing")
+    .choose_menu_item(&["File", "Export", "PDF"])
+    .expect_shown("saved 1 exported pdf")
+}
+
+/// `ContextMenu`, `ContextMenuRequested`, `ShowContextMenu`, a chosen
+/// item's `MenuAction`, and `ContextMenuClosed` for a dismissed menu.
+fn context_menu() -> Scenario {
+    Scenario::new("context-menu", || {
+        window("Context", || {
+            let renamed = signal(0);
+            Column::new()
+                .padding(16.0)
+                .gap(8.0)
+                .child(
+                    Surface::new()
+                        .height(40.0)
+                        .test_id("card")
+                        .a11y_label("Card")
+                        .context_menu(move || {
+                            Menu::new("")
+                                .item(MenuItem::new("Rename", move || renamed.update(|n| *n += 1)))
+                                .item(MenuItem::new("Delete", || {}).enabled(false))
+                                .separator()
+                                .item(MenuItem::role(MenuRole::Copy))
+                        }),
+                )
+                .child(Text::dynamic(move || format!("renamed {}", renamed.get())))
+                .into()
+        })
+    })
+    .respond_to_next_context_menu(Some(&["Rename"]))
+    .secondary_click(Locator::test_id("card"), 10.0, 12.0)
+    .expect_shown("renamed 1")
+    // Dismissed: the menu's end is reported, and nothing runs.
+    .respond_to_next_context_menu(None)
+    .secondary_click(Locator::test_id("card"), 10.0, 12.0)
+    .expect_shown("renamed 1")
+}
+
+/// `ShowAlert` and `AlertCompleted`: a chosen button, and an alert closed
+/// without one.
+fn alert() -> Scenario {
+    Scenario::new("alert", || {
+        window("Alerts", || {
+            let answer = signal(String::from("none yet"));
+            Column::new()
+                .padding(16.0)
+                .gap(8.0)
+                .child(Button::new("Ask").on_click(move || {
+                    show_alert(
+                        AlertOptions::new("Delete the file?")
+                            .message("This cannot be undone.")
+                            .style(AlertStyle::Warning)
+                            .button(AlertButton::new("Delete").role(ButtonRole::Destructive))
+                            .button(AlertButton::new("Cancel").role(ButtonRole::Cancel)),
+                        move |button| answer.set(format!("{button:?}")),
+                    );
+                }))
+                .child(Text::dynamic(move || format!("answer {}", answer.get())))
+                .into()
+        })
+    })
+    .respond_to_next_alert(AlertResponse::Button(0))
+    .click("Ask")
+    .expect_shown("answer Some(0)")
+    .respond_to_next_alert(AlertResponse::Dismiss)
+    .click("Ask")
+    .expect_shown("answer None")
+}
+
+/// `PointerEvents`, `Cursor` and `Pointer`: a hover move, a press that
+/// captures the pointer, a drag outside the widget, the release there, and
+/// a capture the system cancels.
+///
+/// The pad shows each event's click count as the contract
+/// (BACKEND_CONTRACT.md, "Pointer events") bounds it rather than the raw
+/// number, which is the platform's: the first `Down` (a lone click) shows
+/// its count, a later one `ok` for any count from 1 (it may be a double
+/// click), `Up` `ok` if it repeats its `Down`'s, and `Move` and `Cancel` `ok` if they report 0
+/// or the press's count (0 with no press). Anything else shows the number
+/// and fails the expectation.
+///
+/// Coordinates are compared numerically: a coordinate within
+/// [`POINTER_TOLERANCE`] of a whole point shows as that whole point (every
+/// position the scenario uses is whole), so a platform's float error in
+/// its transforms (GTK reports a move to 50 as 49.999996) passes, and
+/// anything further off shows in full and fails. Phase and button are
+/// exact.
+fn pointer() -> Scenario {
+    let primary = PointerPress::new(PointerButton::Primary);
+    Scenario::new("pointer", || {
+        window("Pointer", || {
+            let last = signal(String::from("none"));
+            let press = std::cell::Cell::new(0u32);
+            let presses = std::cell::Cell::new(0u32);
+            Column::new()
+                .padding(16.0)
+                .gap(8.0)
+                .child(
+                    Surface::new()
+                        .width(100.0)
+                        .height(100.0)
+                        .test_id("pad")
+                        .a11y_label("Pad")
+                        .cursor(CursorKind::Crosshair)
+                        .on_pointer_events(PointerMask::ALL, move |e| {
+                            let count = match e.phase {
+                                PointerPhase::Down => {
+                                    press.set(e.click_count);
+                                    presses.set(presses.get() + 1);
+                                    if presses.get() > 1 && e.click_count >= 1 {
+                                        "ok".into()
+                                    } else {
+                                        format!("x{}", e.click_count)
+                                    }
+                                }
+                                PointerPhase::Up if e.click_count == press.get() => "ok".into(),
+                                PointerPhase::Move | PointerPhase::Cancel
+                                    if e.click_count == 0 || e.click_count == press.get() =>
+                                {
+                                    "ok".into()
+                                }
+                                _ => format!("x{}", e.click_count),
+                            };
+                            if matches!(e.phase, PointerPhase::Up | PointerPhase::Cancel) {
+                                press.set(0);
+                            }
+                            last.set(format!(
+                                "{:?} {},{} {:?} {count}",
+                                e.phase,
+                                pointer_coordinate(e.x),
+                                pointer_coordinate(e.y),
+                                e.button
+                            ))
+                        }),
+                )
+                .child(Text::dynamic(move || format!("pointer {}", last.get())))
+                .into()
+        })
+    })
+    // The pad is at (16, 16) in the window, 100 pt square.
+    .pointer_move(66.0, 66.0)
+    .expect_shown("pointer Move 50,50 None ok")
+    .pointer_down(26.0, 36.0, primary)
+    .expect_shown("pointer Down 10,20 Some(Primary) x1")
+    // Captured: the drag is delivered outside the pad too.
+    .pointer_move(216.0, 316.0)
+    .expect_shown("pointer Move 200,300 Some(Primary) ok")
+    .pointer_up(216.0, 316.0, primary)
+    .expect_shown("pointer Up 200,300 Some(Primary) ok")
+    .pointer_down(26.0, 36.0, primary)
+    .pointer_cancel()
+    .expect_shown("pointer Cancel 10,20 Some(Primary) ok")
+}
+
+/// How far (in points) a reported pointer coordinate may be from the
+/// position the scenario moved to: float error, not a different position.
+pub const POINTER_TOLERANCE: f64 = 0.01;
+
+/// A pointer coordinate as the `pointer` scenario's pad shows it: the
+/// nearest whole point when within [`POINTER_TOLERANCE`] of it, else the
+/// exact value.
+pub fn pointer_coordinate(v: impl Into<f64>) -> String {
+    let v = v.into();
+    let whole = v.round();
+    if (v - whole).abs() <= POINTER_TOLERANCE {
+        format!("{}", whole as i64)
+    } else {
+        format!("{v}")
+    }
+}
+
+/// `Shape` with `Path`, `Fill` and `Stroke`, and a labelled shape.
+fn shapes() -> Scenario {
+    Scenario::new("shapes", || {
+        window("Shapes", || {
+            let triangle = PathBuilder::new(20.0, 10.0)
+                .move_to(0.0, 10.0)
+                .line_to(10.0, 0.0)
+                .quad_to(15.0, 0.0, 20.0, 10.0)
+                .close()
+                .build();
+            Column::new()
+                .padding(16.0)
+                .gap(8.0)
+                .child(Text::new("Shapes"))
+                .child(
+                    Shape::new(triangle)
+                        .fill(Rgba::rgb(255, 0, 0))
+                        .stroke(Stroke::new(Rgba::rgb(0, 0, 0), 2.0))
+                        .test_id("triangle"),
+                )
+                .child(Shape::new(PathBuilder::ellipse(8.0, 8.0)).a11y_label("Status: online"))
+                .into()
+        })
+    })
+    .expect_shown("Shapes")
+    .a11y("shapes")
+}
+
+/// `Shadow`, `CornerRadii` and `Opacity` on a surface, and a change made
+/// in `with_animation` (a `Transaction` where the backend animates). The
+/// opacity is read back from the native view (`Field::Opacity`), before
+/// and after the animated change has settled.
+fn visual_props() -> Scenario {
+    Scenario::new("visual-props", || {
+        window("Visual", || {
+            let faded = signal(false);
+            Column::new()
+                .padding(16.0)
+                .gap(8.0)
+                .child(
+                    Surface::new()
+                        .height(40.0)
+                        .test_id("card")
+                        .background(Rgba::rgb(240, 240, 250))
+                        .shadow(Shadow::new(Rgba::new(0, 0, 0, 80), 0.0, 2.0, 6.0))
+                        .corner_radii(CornerRadii::new(12.0, 12.0, 0.0, 0.0))
+                        .opacity(move || if faded.get() { 0.25 } else { 1.0 }),
+                )
+                .child(Button::new("Fade").on_click(move || {
+                    with_animation(Animation::linear(120), || faded.set(true));
+                }))
+                .child(Text::dynamic(move || format!("faded {}", faded.get())))
+                .into()
+        })
+    })
+    .expect_field(Locator::test_id("card"), Field::Opacity, Some("1.00"))
+    .click("Fade")
+    .expect_shown("faded true")
+    .expect_field(Locator::test_id("card"), Field::Opacity, Some("0.25"))
+}
+
+/// `EnvironmentChanged`: the app reads the platform's settings.
+///
+/// It simulates and shows increased contrast, which is off on every
+/// runner and by default, so the platform starts where the reference does.
+/// Reduce motion would not: hosted runners turn animations off, so a
+/// backend that reports the platform's setting at start (as it must)
+/// begins with it on, and the run would depend on the machine.
+fn environment() -> Scenario {
+    let mut contrast = Environment::default();
+    contrast.increase_contrast = true;
+    Scenario::new("environment", || {
+        window("Environment", || {
+            let environment = use_environment();
+            Column::new()
+                .padding(16.0)
+                .child(Text::dynamic(move || {
+                    format!("increase contrast {}", environment().increase_contrast)
+                }))
+                .into()
+        })
+    })
+    .simulate_environment(contrast)
+    .expect_shown("increase contrast true")
+}
+
+thread_local! {
+    /// The `wake` scenario's counter of each app built on this thread (a
+    /// native run builds the app twice, once for the shadow), by app.
+    static WAKE_COUNTERS: RefCell<BTreeMap<u64, Signal<u32>>> = const {
+        RefCell::new(BTreeMap::new())
+    };
+}
+
+/// `Wake`: work posted from another thread through a `UiHandle` runs on the
+/// UI thread when the backend's waker fires, which a backend arranges as
+/// soon as the work is posted: by the end of the step that posted it.
+fn wake() -> Scenario {
+    use std::sync::atomic::{AtomicU64, Ordering};
+    static NEXT_APP: AtomicU64 = AtomicU64::new(0);
+    Scenario::new("wake", || {
+        let app = NEXT_APP.fetch_add(1, Ordering::Relaxed);
+        window("Wake", move || {
+            let ran = signal(0u32);
+            WAKE_COUNTERS.with(|c| c.borrow_mut().insert(app, ran));
+            Column::new()
+                .padding(16.0)
+                .gap(8.0)
+                .child(Button::new("Post").on_click(move || {
+                    let handle = aluminium_core::ui_handle().expect("inside an event handler");
+                    // A signal is `!Send`: the worker posts a closure that
+                    // finds this app's counter on the UI thread.
+                    std::thread::spawn(move || {
+                        handle.run_on_ui(move || {
+                            WAKE_COUNTERS.with(|c| c.borrow()[&app].update(|n| *n += 1))
+                        })
+                    })
+                    .join()
+                    .expect("the worker thread")
+                    .expect("the UI accepts work");
+                }))
+                .child(Text::dynamic(move || format!("ran {}", ran.get())))
+                .into()
+        })
+    })
+    .click("Post")
+    .expect_shown("ran 1")
+    // An explicit wake with nothing posted changes nothing.
+    .wake()
+    .expect_shown("ran 1")
+}
+
+/// `FileDialogFinished`: a multiple-selection panel returns every path.
+fn file_panel_multiple() -> Scenario {
+    let dir = std::env::temp_dir();
+    let paths: Vec<PathBuf> = vec![dir.join("aluminium-a.txt"), dir.join("aluminium-b.txt")];
+    Scenario::new("file-panel-multiple", || {
+        window("Files", || {
+            let chosen = signal(String::from("nothing"));
+            Column::new()
+                .padding(16.0)
+                .gap(8.0)
+                .child(Button::new("Choose").on_click(move || {
+                    choose_files(
+                        FileDialogOptions::new("Add files").multiple(true),
+                        move |paths| chosen.set(format!("{} paths", paths.len())),
+                    );
+                }))
+                .child(Text::dynamic(move || format!("chose {}", chosen.get())))
+                .into()
+        })
+    })
+    .respond_to_next_file_panel(Some(paths))
+    .click("Choose")
+    .expect_shown("chose 2 paths")
+    .respond_to_next_file_panel(None)
+    .click("Choose")
+    .expect_shown("chose 0 paths")
+}
+
 /// The gallery's accessibility tree equals the headless reference (the
 /// acceptance test each backend's Phase B names).
 fn gallery_accessibility() -> Scenario {
@@ -1412,13 +1832,56 @@ mod tests {
             "mismatch #3.frame",
             "mismatch #2.hidden,#2.text,window1.size",
             "expectation",
-            "a11y-mismatch",
+            "a11y-mismatch 5c1e0f6d2b9a8e47",
             "refused",
             "other",
         ] {
             assert_eq!(FailureKind::parse(text).unwrap().to_string(), text);
         }
         assert!(!FailureKind::Other.listable());
+        for bad in [
+            "a11y-mismatch",
+            "a11y-mismatch 5C1E0F6D2B9A8E47",
+            "a11y-mismatch 5c1e",
+        ] {
+            assert!(FailureKind::parse(bad).is_err(), "{bad:?} parsed");
+        }
+    }
+
+    #[test]
+    fn an_a11y_entry_accepts_only_its_differences() {
+        let missing = "window \"Shapes\": children are [], expected [image \"Triangle\"]";
+        let renamed = "window \"Shapes\" > button \"Go\" #0: name is None, expected Some(\"Go\")";
+        let message = |lines: &[&str]| {
+            format!(
+                "{} from the reference:\n{}\nplatform:\nwindow \"Shapes\"\nreference:\n",
+                crate::driver::A11Y_DIFFERS,
+                lines.join("\n")
+            )
+        };
+        let print = FailureKind::a11y_fingerprint(&[missing]);
+        assert_eq!(
+            FailureKind::of_message(&message(&[missing])),
+            FailureKind::A11yMismatch(print.clone())
+        );
+        let listed = ExpectedFailures {
+            entries: [("s".to_string(), entry(1, &format!("a11y-mismatch {print}")))].into(),
+        };
+        let names = vec!["s".to_string()];
+        let judge = |lines: &[&str]| {
+            let kind = FailureKind::of_message(&message(lines));
+            let outcome = Outcome::Failed(Failure {
+                cause: Cause::Step { step: 1, kind },
+                message: message(lines),
+            });
+            verdict("macos", vec![("s".into(), outcome)], &listed, &names)
+        };
+        let same = judge(&[missing]);
+        assert!(same.passed(), "{same}");
+        assert!(same.to_string().contains(missing), "{same}");
+        // One more difference, or another one, is another failure.
+        assert!(!judge(&[missing, renamed]).passed());
+        assert!(!judge(&[renamed]).passed());
     }
 
     #[test]
@@ -1449,7 +1912,7 @@ mod tests {
                 // Listed, but failed at an earlier step.
                 ("e".into(), failed(1, "missing-hook a11y_tree")),
                 // Listed, but failed differently at the listed step.
-                ("f".into(), failed(2, "a11y-mismatch")),
+                ("f".into(), failed(2, "a11y-mismatch 5c1e0f6d2b9a8e47")),
                 // Listed, but the process crashed.
                 (
                     "g".into(),
@@ -1477,7 +1940,8 @@ mod tests {
             .contains("UNEXPECTED PASS: remove it from tests/conformance/expected-fail/macos.txt"));
         assert!(text.contains("lists \"gone\", which is not a scenario"));
         assert!(text.contains(
-            "lists `step 2 missing-hook a11y_tree`, but it failed with `step 2 a11y-mismatch`"
+            "lists `step 2 missing-hook a11y_tree`, but it failed with \
+             `step 2 a11y-mismatch 5c1e0f6d2b9a8e47`"
         ));
         assert!(text.contains("FAILED (process failure: crashed (exit code 42))"));
 

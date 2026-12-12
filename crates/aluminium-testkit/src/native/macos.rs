@@ -1,16 +1,87 @@
 //! AppKit: [`MacosTestDriver`] as a scenario driver.
 
-use super::hooks::{hooked_methods, DriverHooks};
+use super::hooks::{hooked_methods, refuse_unified, DriverHooks};
 use crate::driver::{TestDriverExt, WindowReadback};
-use crate::scenario::WindowAction;
+use crate::scenario::{AlertResponse, Input, WindowAction};
 use aluminium_core::inspect::{BackendTestDriver, NativeAction, WidgetSnapshot};
-use aluminium_core::{App, HeuristicMeasurer, WidgetId, WindowId};
+use aluminium_core::{
+    App, HeuristicMeasurer, Modifiers, NativeParent, WidgetId, WidgetKind, WindowId,
+};
 use aluminium_macos::MacosTestDriver;
-use objc2_app_kit::{NSAppearance, NSAppearanceNameAqua, NSApplication};
+use objc2::rc::Retained;
+use objc2_app_kit::{NSAppearance, NSAppearanceNameAqua, NSApplication, NSView, NSWindow};
 use objc2_foundation::{MainThreadMarker, NSSize};
 use std::time::Duration;
 
-impl DriverHooks for MacosTestDriver {}
+/// The adapters from the test kit's inputs and fields to the methods
+/// `MacosTestDriver` has under other names or parameters (see
+/// [`super::hooks`]).
+impl DriverHooks for MacosTestDriver {
+    /// The surface's `NSView` `alphaValue`, which AppKit composites it with.
+    fn opacity(&self, id: WidgetId) -> Result<Option<f32>, String> {
+        Ok(self.view(id).map(|view| view.alphaValue() as f32))
+    }
+
+    fn unified_input(&mut self, input: &Input) -> Result<(), String> {
+        match input {
+            // The menu bar is the application's: one for every window.
+            Input::ChooseMenuItem { path, .. } => {
+                let path: Vec<&str> = path.iter().map(String::as_str).collect();
+                self.choose_menu_item(&path)
+            }
+            Input::RespondToNextContextMenu(response) => {
+                self.respond_to_next_context_menu(response.clone());
+                Ok(())
+            }
+            Input::SecondaryClick { id, x, y } => self.context_click(*id, *x, *y, false),
+            Input::RespondToNextAlert(response) => {
+                self.respond_to_next_alert(match response {
+                    AlertResponse::Button(index) => Some(*index),
+                    AlertResponse::Dismiss => None,
+                });
+                Ok(())
+            }
+            Input::PointerDown {
+                window,
+                x,
+                y,
+                press,
+            } => self.pointer_down_with(
+                *window,
+                *x,
+                *y,
+                press.button,
+                press.modifiers,
+                press.click_count,
+            ),
+            Input::PointerMove {
+                window,
+                x,
+                y,
+                modifiers,
+            } => {
+                if *modifiers != Modifiers::NONE {
+                    return Err("MacosTestDriver::pointer_move moves with no modifiers held".into());
+                }
+                self.pointer_move(*window, *x, *y)
+            }
+            Input::PointerUp {
+                window,
+                x,
+                y,
+                press,
+                ..
+            } => self.pointer_up(*window, *x, *y, press.button),
+            Input::SimulateEnvironment(environment) => {
+                self.simulate_environment(Some(*environment));
+                Ok(())
+            }
+            // `PointerCancel`: AppKit's driver has no way to take the
+            // pointer away.
+            other => refuse_unified(other),
+        }
+    }
+}
 
 /// The AppKit driver, with window actions through the `NSWindow`.
 pub struct NativeDriver {
@@ -35,6 +106,36 @@ pub fn launch(app: App) -> Result<NativeDriver, String> {
     super::start_light!(driver);
     driver.pump(super::STARTUP);
     Ok(NativeDriver { driver })
+}
+
+/// [`launch`] with production metrics: AppKit's text measurer and the
+/// control metrics measured from AppKit controls, as the app runs for a
+/// user. Its frames differ from the headless reference's, so a target over
+/// it does not compare against a shadow (visual snapshots).
+pub fn launch_production(app: App) -> Result<NativeDriver, String> {
+    let mtm = MainThreadMarker::new().ok_or("AppKit must run on the main thread")?;
+    // SAFETY: a constant of AppKit's.
+    let aqua = NSAppearance::appearanceNamed(unsafe { NSAppearanceNameAqua });
+    NSApplication::sharedApplication(mtm).setAppearance(aqua.as_deref());
+    let mut driver = MacosTestDriver::new(app).map_err(|e| e.to_string())?;
+    super::start_light!(driver);
+    driver.pump(super::STARTUP);
+    Ok(NativeDriver { driver })
+}
+
+/// Make a visual capture deterministic (DESIGN_SYSTEM.md §9.2): hold the
+/// environment at reduced motion with no accent override and normal
+/// contrast, so no transition is caught mid-way and themed controls take
+/// the theme's own accent. Returns the line recorded with each capture:
+/// the platform's accent, which native controls still draw with, so a
+/// runner with another accent shows up as a layout difference.
+pub fn steady_for_capture(native: &mut NativeDriver) -> String {
+    let accent = native.driver.platform_environment().accent;
+    native
+        .driver
+        .simulate_environment(Some(super::steady_environment()));
+    native.driver.pump(super::STARTUP);
+    super::accent_line(accent)
 }
 
 impl BackendTestDriver for NativeDriver {
@@ -91,5 +192,329 @@ impl TestDriverExt for NativeDriver {
         self.driver.run_for(Duration::from_millis(ms));
     }
 
-    hooked_methods!(driver);
+    /// Every widget whose `NSView` is in one of `windows`, parented to the
+    /// nearest ancestor view that is another widget's (a scroll's content
+    /// when that widget is a scroll), or to the window when there is none.
+    fn native_tree(&self, windows: &[WindowId]) -> Option<Vec<(WidgetId, Option<NativeParent>)>> {
+        let views: Vec<(WidgetId, Retained<NSView>)> = self
+            .driver
+            .widget_ids()
+            .into_iter()
+            .filter_map(|id| Some((id, self.driver.view(id)?)))
+            .collect();
+        let owner = |view: &NSView| {
+            views
+                .iter()
+                .find(|(_, v)| std::ptr::eq(&**v, view))
+                .map(|(id, _)| *id)
+        };
+        let natives: Vec<(WindowId, Retained<NSWindow>)> = windows
+            .iter()
+            .filter_map(|&w| Some((w, self.driver.window(w)?)))
+            .collect();
+        let mut out = Vec::new();
+        for (id, view) in &views {
+            // SAFETY: `superview` is a weak property; every view here is
+            // retained, and nothing runs that could change the hierarchy.
+            let mut up = unsafe { view.superview() };
+            let parent = loop {
+                let Some(ancestor) = up else {
+                    let window = view.window();
+                    break natives
+                        .iter()
+                        .find(|(_, n)| window.as_deref().is_some_and(|w| std::ptr::eq(w, &**n)))
+                        .map(|(w, _)| NativeParent::Window(*w));
+                };
+                if let Some(parent) = owner(&ancestor) {
+                    // Only a widget inside one of the windows counts.
+                    let in_windows = view
+                        .window()
+                        .is_some_and(|w| natives.iter().any(|(_, n)| std::ptr::eq(&*w, &**n)));
+                    let scroll = self
+                        .driver
+                        .snapshot(parent)
+                        .is_some_and(|s| s.kind == WidgetKind::Scroll);
+                    break in_windows.then_some(if scroll {
+                        NativeParent::ScrollContent(parent)
+                    } else {
+                        NativeParent::SurfaceContent(parent)
+                    });
+                }
+                // SAFETY: as above.
+                up = unsafe { ancestor.superview() };
+            };
+            if let Some(parent) = parent {
+                out.push((*id, Some(parent)));
+            }
+        }
+        Some(out)
+    }
+
+    /// Render the window's content view in process with
+    /// `cacheDisplayInRect:toBitmapImageRep:`, at the window's backing
+    /// scale. The capture changes no state: focus stays where it is (no
+    /// first-responder change, no blur), and a focused text view's caret,
+    /// which blinks, is drawn transparent for the capture only.
+    fn capture(&mut self, window: WindowId) -> Result<crate::visual::Image, String> {
+        let native = self
+            .driver
+            .window(window)
+            .ok_or_else(|| format!("no window {}", window.0))?;
+        let responder = native.firstResponder();
+        let text = responder
+            .as_deref()
+            .and_then(|r| r.downcast_ref::<objc2_app_kit::NSTextView>());
+        let caret = text.map(|text| {
+            let colour = text.insertionPointColor();
+            text.setInsertionPointColor(Some(&objc2_app_kit::NSColor::clearColor()));
+            text.setNeedsDisplay(true);
+            colour
+        });
+        let view = native
+            .contentView()
+            .ok_or("the window has no content view")?;
+        // macOS 26's scroll edge effect (`NSScrollPocket`, under a
+        // full-size content view's title bar) is a live backdrop with
+        // portal layers; while it is active, the scroll view's content
+        // caches as nothing. Hide it for the capture only, then restore it.
+        let mut pockets = Vec::new();
+        scroll_pockets(&view, &mut pockets);
+        for pocket in &pockets {
+            pocket.setHidden(true);
+        }
+        view.displayIfNeeded();
+        let bounds = view.bounds();
+        let cached = cache_display(&view, bounds);
+        // If the content view's cache drew nothing, render the window's
+        // frame view (which holds the content view and the title bar's
+        // views) and crop it to the content.
+        let image = match cached {
+            Ok(image) if !image.is_blank() => Ok(image),
+            // SAFETY: `superview` is a weak property; the content view is
+            // in the window for the whole capture.
+            first => match unsafe { view.superview() } {
+                Some(frame) => {
+                    let rect = view.convertRect_toView(bounds, Some(&frame));
+                    cache_display(&frame, rect).or(first)
+                }
+                None => first,
+            },
+        };
+        for pocket in &pockets {
+            pocket.setHidden(false);
+        }
+        if let (Some(text), Some(colour)) = (text, caret) {
+            text.setInsertionPointColor(Some(&colour));
+            text.setNeedsDisplay(true);
+        }
+        let mut image = image?;
+        if image.is_blank() {
+            // Nothing drew: an error, not an image, with what is there.
+            let mut tree = String::new();
+            describe_views(&view, 0, &mut tree);
+            return Err(format!(
+                "AppKit drew nothing into the capture ({:.2}% one colour); the content view:\n{tree}",
+                image.dominant_share() * 100.0
+            ));
+        }
+        // No view draws the window's backdrop (the window server does), so
+        // the cached bitmap is transparent wherever the views leave it
+        // showing: a light window hides that, a dark one does not.
+        // Composite over the window's background colour, resolved in the
+        // window's effective appearance, as it appears on screen.
+        image.flatten_over(background_of(&native));
+        Ok(image)
+    }
+
+    hooked_methods!(driver, before_input = make_key_before_key_press);
+}
+
+/// The visible views of macOS 26's scroll edge effect under `view`: each
+/// scroll view's `NSScrollPocket` and its backdrop (AppKit's private
+/// classes, matched by name; none before macOS 26).
+fn scroll_pockets(
+    view: &objc2_app_kit::NSView,
+    out: &mut Vec<objc2::rc::Retained<objc2_app_kit::NSView>>,
+) {
+    for sub in view.subviews().iter() {
+        let name = sub.class().name().to_string_lossy().into_owned();
+        if name.contains("NSScrollPocket") {
+            if !sub.isHidden() {
+                out.push(sub.clone());
+            }
+        } else {
+            scroll_pockets(&sub, out);
+        }
+    }
+}
+
+/// `rect` of `view` rendered with `cacheDisplayInRect:toBitmapImageRep:`.
+fn cache_display(
+    view: &objc2_app_kit::NSView,
+    rect: objc2_foundation::NSRect,
+) -> Result<crate::visual::Image, String> {
+    let rep = view
+        .bitmapImageRepForCachingDisplayInRect(rect)
+        .ok_or("AppKit gave no bitmap for the view")?;
+    view.cacheDisplayInRect_toBitmapImageRep(rect, &rep);
+    image_of(&rep, rect.size.width as f32)
+}
+
+/// `view` and its subviews, four levels deep, one per line: class, frame,
+/// and whether hidden, its alpha and whether it has a layer.
+fn describe_views(view: &objc2_app_kit::NSView, depth: usize, out: &mut String) {
+    use std::fmt::Write as _;
+    let f = view.frame();
+    let _ = writeln!(
+        out,
+        "{:indent$}{} [{:.0},{:.0} {:.0}x{:.0}] hidden={} alpha={:.2} layer={}",
+        "",
+        view.class().name().to_string_lossy(),
+        f.origin.x,
+        f.origin.y,
+        f.size.width,
+        f.size.height,
+        view.isHidden(),
+        view.alphaValue(),
+        view.wantsLayer(),
+        indent = depth * 2
+    );
+    if depth >= 4 {
+        return;
+    }
+    for sub in view.subviews().iter() {
+        describe_views(&sub, depth + 1, out);
+    }
+}
+
+/// The window's background colour in sRGB, resolved in its effective
+/// appearance (a dynamic system colour has no components until then).
+fn background_of(window: &objc2_app_kit::NSWindow) -> [u8; 3] {
+    use objc2_app_kit::{NSAppearanceCustomization, NSColorSpace};
+    let appearance = window.effectiveAppearance();
+    // SAFETY: AppKit's current-appearance global, set and restored on the
+    // main thread around one colour conversion. The deprecated setter is
+    // the block-free form of `performAsCurrentDrawingAppearance:`.
+    #[allow(deprecated)]
+    let previous = unsafe {
+        let previous = NSAppearance::currentAppearance();
+        NSAppearance::setCurrentAppearance(Some(&appearance));
+        previous
+    };
+    let rgb = window
+        .backgroundColor()
+        .colorUsingColorSpace(&NSColorSpace::sRGBColorSpace())
+        .map(|c| {
+            let byte = |v: f64| (v.clamp(0.0, 1.0) * 255.0).round() as u8;
+            [
+                byte(c.redComponent()),
+                byte(c.greenComponent()),
+                byte(c.blueComponent()),
+            ]
+        })
+        .unwrap_or([255, 255, 255]);
+    #[allow(deprecated)]
+    unsafe {
+        NSAppearance::setCurrentAppearance(previous.as_deref());
+    }
+    rgb
+}
+
+/// Copy an 8-bit RGBA bitmap out of `rep` (whose width is `points` wide),
+/// un-premultiplying it.
+fn image_of(
+    rep: &objc2_app_kit::NSBitmapImageRep,
+    points: f32,
+) -> Result<crate::visual::Image, String> {
+    use objc2_app_kit::NSBitmapFormat;
+    let (w, h) = (rep.pixelsWide() as usize, rep.pixelsHigh() as usize);
+    let (spp, bpp, stride) = (
+        rep.samplesPerPixel() as usize,
+        rep.bitsPerPixel() as usize,
+        rep.bytesPerRow() as usize,
+    );
+    let format = rep.bitmapFormat();
+    if bpp != 32 || !(spp == 4 || spp == 3) {
+        return Err(format!(
+            "unsupported bitmap: {bpp} bits, {spp} samples per pixel"
+        ));
+    }
+    // SAFETY: the rep owns `stride * h` bytes of planar-free pixel data.
+    let data = unsafe { std::slice::from_raw_parts(rep.bitmapData(), stride * h) };
+    let alpha_first = format.contains(NSBitmapFormat::AlphaFirst);
+    let premultiplied = !format.contains(NSBitmapFormat::AlphaNonpremultiplied);
+    let mut pixels = Vec::with_capacity(w * h * 4);
+    for y in 0..h {
+        for x in 0..w {
+            let p = &data[y * stride + x * 4..y * stride + x * 4 + 4];
+            let (r, g, b, a) = match (alpha_first, spp) {
+                (_, 3) => (p[0], p[1], p[2], 255),
+                (true, _) => (p[1], p[2], p[3], p[0]),
+                (false, _) => (p[0], p[1], p[2], p[3]),
+            };
+            let un = |c: u8| {
+                if premultiplied && a > 0 && a < 255 {
+                    ((u16::from(c) * 255 + u16::from(a) / 2) / u16::from(a)).min(255) as u8
+                } else {
+                    c
+                }
+            };
+            pixels.extend_from_slice(&[un(r), un(g), un(b), a]);
+        }
+    }
+    Ok(crate::visual::Image {
+        width: w as u32,
+        height: h as u32,
+        scale: if points > 0.0 { w as f32 / points } else { 1.0 },
+        pixels,
+    })
+}
+
+/// How long each activation attempt waits for the window to become key,
+/// in order. AppKit activates asynchronously, and a machine in interactive
+/// use (or a busy CI runner) can take well over the driver's own 300 ms.
+const KEY_WINDOW_WAITS: [Duration; 4] = [
+    Duration::from_millis(300),
+    Duration::from_millis(600),
+    Duration::from_millis(1200),
+    Duration::from_millis(2400),
+];
+
+impl NativeDriver {
+    /// Before a key press, make its window key, retrying the activation
+    /// with longer waits ([`KEY_WINDOW_WAITS`]). The driver's `key_press`
+    /// tries once for 300 ms and fails with "could not become key"; that
+    /// flaked on CI's macOS runner and on a Mac in use. Never handles the
+    /// input itself: the press still goes through `key_press`, which then
+    /// finds the window key (or fails as before, after about 4.5 s).
+    fn make_key_before_key_press(&mut self, input: &crate::Input) -> Option<Result<(), String>> {
+        if let crate::Input::Key { window, .. } = input {
+            make_key(&mut self.driver, *window, &KEY_WINDOW_WAITS);
+        }
+        None
+    }
+}
+
+/// Activate the app and order `window` front as key, retrying after each
+/// wait in `waits` until it is key. Returns whether it became key.
+fn make_key(driver: &mut MacosTestDriver, window: WindowId, waits: &[Duration]) -> bool {
+    let Some(native) = driver.window(window) else {
+        return false;
+    };
+    let Some(mtm) = MainThreadMarker::new() else {
+        return false;
+    };
+    let app = NSApplication::sharedApplication(mtm);
+    for wait in waits {
+        if native.isKeyWindow() {
+            return true;
+        }
+        // Not the cooperative `activate` (macOS 14): it declines while
+        // another app is frontmost, which a test run usually has.
+        #[allow(deprecated)]
+        app.activateIgnoringOtherApps(true);
+        native.makeKeyAndOrderFront(None);
+        driver.pump(*wait);
+    }
+    native.isKeyWindow()
 }

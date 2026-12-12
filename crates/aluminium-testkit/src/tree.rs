@@ -41,6 +41,12 @@ pub struct NodeInfo {
     /// The test identifier (`AccessibilityIdentifier`), used only to
     /// locate widgets.
     pub test_id: Option<String>,
+    /// `Prop::Clickable` (a surface that takes clicks, such as a themed
+    /// button), as the reference applied it. A click located on a static
+    /// widget inside one goes to it (see [`Locator::resolve_click`]).
+    ///
+    /// [`Locator::resolve_click`]: crate::Locator::resolve_click
+    pub clickable: bool,
     /// The widget's state; `None` when a native driver has no widget for an
     /// id the reference tree contains.
     pub state: Option<WidgetSnapshot>,
@@ -128,6 +134,86 @@ impl Tree {
         out
     }
 
+    /// [`Tree::render`] for one window: its header line and its widgets,
+    /// which is what a visual snapshot's layout check compares.
+    pub fn render_window(&self, window: WindowId) -> String {
+        let mut single = self.clone();
+        single.windows.retain(|w| w.id == window);
+        single.problems.clear();
+        let reachable = single.reachable(&single.windows.clone());
+        single.nodes.retain(|n| reachable.contains(&n.id));
+        single.render()
+    }
+
+    /// Take the native structure a driver reported (see
+    /// [`crate::TestDriverExt::native_tree`]) over the reference's: each
+    /// listed widget moves to its native parent, a listed widget the tree
+    /// lacks is added with the state `snapshot` gives (skipped when it
+    /// gives none), and a widget the list lacks is not mounted natively, so
+    /// it loses its state (rendered as a missing native widget). Document
+    /// positions are then recomputed: siblings keep the reference's order,
+    /// with widgets only the native side has after them in native order.
+    pub fn adopt_native_structure(
+        &mut self,
+        native: &[(WidgetId, Option<NativeParent>)],
+        snapshot: impl Fn(WidgetId) -> Option<WidgetSnapshot>,
+    ) {
+        let index: HashMap<WidgetId, usize> = native
+            .iter()
+            .enumerate()
+            .map(|(i, (id, _))| (*id, i))
+            .collect();
+        for node in &mut self.nodes {
+            match index.get(&node.id) {
+                Some(&i) => {
+                    if let Some(parent) = native[i].1 {
+                        node.parent = parent;
+                    }
+                }
+                None => node.state = None,
+            }
+        }
+        let first_window = self.windows.iter().map(|w| w.id).min();
+        for &(id, parent) in native {
+            if self.node(id).is_some() {
+                continue;
+            }
+            let (Some(state), Some(parent)) = (
+                snapshot(id),
+                parent.or(first_window.map(NativeParent::Window)),
+            ) else {
+                continue;
+            };
+            self.nodes.push(NodeInfo {
+                id,
+                parent,
+                order: u64::MAX,
+                placeholder: String::new(),
+                test_id: None,
+                clickable: false,
+                state: Some(state),
+            });
+        }
+        let key: HashMap<WidgetId, (u64, usize)> = self
+            .nodes
+            .iter()
+            .map(|n| (n.id, (n.order, index.get(&n.id).copied().unwrap_or(0))))
+            .collect();
+        let positions = document_positions(self.windows.iter().map(|w| w.id), |parent| {
+            let mut ids: Vec<WidgetId> = self
+                .nodes
+                .iter()
+                .filter(|n| n.parent == parent)
+                .map(|n| n.id)
+                .collect();
+            ids.sort_by_key(|id| key[id]);
+            ids
+        });
+        for node in &mut self.nodes {
+            node.order = positions.get(&node.id).copied().unwrap_or(u64::MAX);
+        }
+    }
+
     fn render_children(
         &self,
         out: &mut String,
@@ -147,9 +233,15 @@ impl Tree {
     }
 
     fn reachable(&self, windows: &[WindowInfo]) -> Vec<WidgetId> {
+        let ids: Vec<WindowId> = windows.iter().map(|w| w.id).collect();
+        self.reachable_from(&ids)
+    }
+
+    /// The widgets under `windows`, through native parents.
+    pub(crate) fn reachable_from(&self, windows: &[WindowId]) -> Vec<WidgetId> {
         let mut found = Vec::new();
         let mut frontier: Vec<NativeParent> =
-            windows.iter().map(|w| NativeParent::Window(w.id)).collect();
+            windows.iter().map(|&w| NativeParent::Window(w)).collect();
         while let Some(parent) = frontier.pop() {
             for n in self.nodes.iter().filter(|n| n.parent == parent) {
                 found.push(n.id);

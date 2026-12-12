@@ -3,7 +3,15 @@
 # <n> is the failing step's index (from 0, as failure messages print it)
 # and <kind> the failure: missing-hook <hook>, missing-readback <field>,
 # mismatch <subject>.<field>[,...] (the subject #<widget id> or
-# window<id>), expectation, a11y-mismatch or refused.
+# window<id>), expectation, a11y-mismatch <fingerprint> (of the exact
+# differences, quoted in the reason) or refused.
 # Only that exact failure is accepted; anything else, a pass, or a process
 # failure (crash, panic, hang) fails CI. See tests/conformance/README.md.
 # Remove an entry in the PR that makes the scenario pass.
+
+# The #12 scenarios (WS-7 Phase C). The test kit forwards WS-1D's unified
+# BackendTestDriver inputs to the methods each backend has
+# (aluminium_testkit::native::hooks); only an input the backend has no
+# method for still fails, until the backend adopts the unified names in
+# wave 4.
+pointer: step 9 missing-hook pointer_cancel — MacosTestDriver has no way to take the pointer away, so a system cancel cannot be simulated (WS-1D's pointer_cancel; owner WS-4, wave 4)

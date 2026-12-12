@@ -3,7 +3,8 @@
 # <n> is the failing step's index (from 0, as failure messages print it)
 # and <kind> the failure: missing-hook <hook>, missing-readback <field>,
 # mismatch <subject>.<field>[,...] (the subject #<widget id> or
-# window<id>), expectation, a11y-mismatch or refused.
+# window<id>), expectation, a11y-mismatch <fingerprint> (of the exact
+# differences, quoted in the reason) or refused.
 # Only that exact failure is accepted; anything else, a pass, or a process
 # failure (crash, panic, hang) fails CI. See tests/conformance/README.md.
 # Remove an entry in the PR that makes the scenario pass.
@@ -14,3 +15,12 @@ button-styles: step 1 mismatch #2.button_style — Win32 has one push button loo
 control-sizes: step 0 mismatch #1.control_size — Win32 common controls have one size, so a Small button stays Regular (Capabilities report it)
 selectable: step 0 mismatch #1.selectable — a Win32 static label cannot select its text, so Selectable stays false (Capabilities report it)
 scale: step 0 mismatch window1.size — the Windows runner's 1024x768 screen caps the window: 640 pt at scale 1.5 needs a 960 px client, and Windows clamps a window to the screen, leaving 499.33 pt (an environment limit; a 1.5 display has the pixels)
+
+# The #12 scenarios (WS-7 Phase C). The test kit forwards WS-1D's unified
+# BackendTestDriver inputs to the methods each backend has
+# (aluminium_testkit::native::hooks); only an input the backend has no
+# method for still fails, until the backend adopts the unified names in
+# wave 4.
+context-menu: step 1 missing-hook secondary_click — Win32TestDriver has no secondary click on a widget (WS-1D's secondary_click; owner WS-5, wave 4)
+visual-props: step 0 missing-readback opacity — Win32TestDriver cannot read a surface's presented opacity back (owner WS-5, wave 4)
+alert: step 4 mismatch #2.text — this backend follows the contract: dismissing presses Escape (Win32TestDriver::respond_to_next_alert(None)), which answers with the alert's Cancel-role button, so the app gets Some(1); the headless reference still reports None (closed without a button). Reference/AppKit to follow contract (wave 4, WS-1/WS-4)

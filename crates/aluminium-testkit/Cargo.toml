@@ -13,6 +13,9 @@ aluminium-core = { workspace = true }
 # No fork/timeout machinery, which keeps the dependency tree (and CI build
 # time) small. `handle-panics` silences the panic message of every shrinking
 # step; the final report still carries it.
+# PNG compression for visual snapshots (src/visual/image.rs); already in
+# the lockfile through oxc.
+miniz_oxide = "0.9"
 proptest = { version = "1", default-features = false, features = ["std", "handle-panics"] }
 
 # The native backends, each on its own platform, for the conformance
@@ -21,15 +24,19 @@ proptest = { version = "1", default-features = false, features = ["std", "handle
 aluminium-macos = { workspace = true }
 objc2-foundation = { workspace = true }
 objc2-app-kit = { workspace = true }
+objc2 = { workspace = true }
 
 [target.'cfg(target_os = "windows")'.dependencies]
 aluminium-windows = { workspace = true }
 windows = { workspace = true, features = [
     "Win32_Foundation",
+    "Win32_Graphics_Gdi",
     "Win32_Security",
+    "Win32_Storage_Xps",
     "Win32_System_JobObjects",
     "Win32_System_Threading",
     "Win32_UI_HiDpi",
+    "Win32_UI_Input_KeyboardAndMouse",
     "Win32_UI_WindowsAndMessaging",
 ] }
 
@@ -41,4 +48,22 @@ gtk4 = { workspace = true }
 # conformance run brings its own harness.
 [[test]]
 name = "conformance"
+harness = false
+
+# Visual snapshots: captures natively (or layouts headless), compares them
+# with tests/visual/baselines/<runner image>/ and writes the HTML report.
+# Its own harness for the same reason as conformance.
+[[test]]
+name = "visual"
+harness = false
+
+[dev-dependencies]
+# Benchmarks only. No rayon or plotters: the CI comparison reads
+# criterion's JSON estimates, not its charts.
+criterion = { version = "0.5", default-features = false, features = ["cargo_bench_support"] }
+
+# Reconcile and layout of a 1,000-row list; CI compares them with the base
+# branch (.github/scripts/bench-compare.sh).
+[[bench]]
+name = "list"
 harness = false

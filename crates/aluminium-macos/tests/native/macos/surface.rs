@@ -22,6 +22,10 @@ use super::common::{driver, find_text, make_key, only, SETTLE};
 
 pub const TESTS: &[(&str, fn())] = &[
     (
+        "surface::the_test_flag_draws_materials_and_glass_opaque",
+        the_test_flag_draws_materials_and_glass_opaque,
+    ),
+    (
         "surface::a_themed_control_reports_its_state_as_the_native_control",
         a_themed_control_reports_its_state_as_the_native_control,
     ),
@@ -172,6 +176,47 @@ fn children_live_inside_the_material_view() {
                 && (actual.size.width - expected.size.width).abs() <= 0.5
                 && (actual.size.height - expected.size.height).abs() <= 0.5,
             "{material:?}: the child moved from {expected:?} to {actual:?}"
+        );
+    }
+}
+
+/// `ALUMINIUM_TEST_OPAQUE_MATERIALS=1` (the visual snapshot harness's
+/// flag) draws a glass window opaque and a surface's material as its
+/// background, with no effect view; without it they are translucent.
+fn the_test_flag_draws_materials_and_glass_opaque() {
+    let app = || {
+        App::new().window(
+            Window::new("Glass", || {
+                Surface::new()
+                    .material(Some(Material::Glass))
+                    .child(Text::new("Inside"))
+                    .into()
+            })
+            .background(WindowBackground::Glass),
+        )
+    };
+    for opaque in [false, true] {
+        if opaque {
+            std::env::set_var("ALUMINIUM_TEST_OPAQUE_MATERIALS", "1");
+        }
+        let driver = driver(app());
+        std::env::remove_var("ALUMINIUM_TEST_OPAQUE_MATERIALS");
+        let window = driver.window(WindowId(1)).expect("window");
+        assert_eq!(
+            window.isOpaque(),
+            opaque,
+            "opaque materials {opaque}: window"
+        );
+        let surface = driver
+            .view(only(&driver, WidgetKind::Surface))
+            .expect("surface view");
+        let label = driver
+            .view(only(&driver, WidgetKind::Label))
+            .expect("label view");
+        assert_eq!(
+            effect_ancestor(&label, &surface).is_none(),
+            opaque,
+            "opaque materials {opaque}: effect view"
         );
     }
 }

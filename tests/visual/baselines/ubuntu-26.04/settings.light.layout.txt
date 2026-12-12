@@ -1,0 +1,12 @@
+platform accent not reported
+window 1 "Settings" 480x360
+  Scroll #1 [0,0 480x360]
+    Label #2 "Account" [12,12 456x21]
+    Label #3 "Name" [12,48 103x16]
+    TextInput #4 "" [121,39 347x34]
+    Label #5 "Email address" [12,88 103x16]
+    TextInput #6 "" [121,79 347x34]
+    Label #7 "Website" [12,128 103x16]
+    TextInput #8 "" [121,119 347x34]
+    Checkbox #9 "Send me product news" [12,159 456x16] unchecked
+    Label #10 "Your address is never shown to other people." [12,181 456x16]

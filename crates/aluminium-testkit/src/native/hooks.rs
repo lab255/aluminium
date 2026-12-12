@@ -29,6 +29,7 @@
 //! | `fn control_size(&self, id: WidgetId) -> Option<ControlSize>` | [`Field::ControlSize`] |
 //! | `fn button_style(&self, id: WidgetId) -> Option<ButtonStyle>` | [`Field::ButtonStyle`] |
 //! | `fn indeterminate(&self, id: WidgetId) -> Option<bool>` | [`Field::Indeterminate`] |
+//! | `fn opacity(&self, id: WidgetId) -> Option<f64>` | [`Field::Opacity`] (or `f32`) |
 //!
 //! The readback hooks return `None` when the property does not apply to
 //! the widget's kind, and read the value from the native control, never
@@ -42,8 +43,25 @@
 //!
 //! When the core's `BackendTestDriver` gains these methods (a request to
 //! WS-1), this indirection goes away.
+//!
+//! The #12 inputs (menus, context menus, alerts, pointer, environment)
+//! are WS-1D's unified `BackendTestDriver` methods
+//! (`choose_menu_item(window, path)`, `respond_to_next_context_menu`,
+//! `secondary_click`, `respond_to_next_alert`, `pointer_down`/
+//! `pointer_move`/`pointer_up`/`pointer_cancel`, `simulate_environment`),
+//! which the backends adopt in wave 4. Their current methods of those
+//! names take other parameters on each backend (AppKit's
+//! `choose_menu_item(path)`, Win32's `pointer_down(window, (x, y), ...)`),
+//! so they cannot be called by name here. Instead each backend's module
+//! implements [`DriverHooks::unified_input`] for its driver, forwarding
+//! each input to the method the backend has; an input with no backend
+//! method refuses with [`missing_unified`]. A multi-path file panel
+//! (`Input::RespondToNextFilePanel`) goes to `respond_to_next_file_dialog`,
+//! which takes every path on each backend. [`Input::Wake`]
+//! needs no method: the backend's own waker delivers it while the runner
+//! pumps.
 
-use crate::scenario::Field;
+use crate::scenario::{Field, Input};
 use aluminium_core::{
     Appearance, ButtonStyle, ControlSize, Key, Modifiers, Truncation, WidgetId, WindowId,
 };
@@ -128,6 +146,23 @@ pub trait DriverHooks {
         let _ = id;
         Err(missing_readback(Field::Indeterminate))
     }
+    fn opacity(&self, id: WidgetId) -> Result<Option<f32>, String> {
+        let _ = id;
+        Err(missing_readback(Field::Opacity))
+    }
+    /// The WS-1D inputs ([`unified_signature`]): a backend's module
+    /// overrides this for its driver, forwarding each input to the method
+    /// the backend has, and refusing the rest with [`refuse_unified`].
+    fn unified_input(&mut self, input: &Input) -> Result<(), String> {
+        refuse_unified(input)
+    }
+}
+
+/// The refusal of an input the driver has no method for.
+pub fn refuse_unified(input: &Input) -> Result<(), String> {
+    Err(unified_signature(input)
+        .map(missing_unified)
+        .unwrap_or_else(|| format!("no driver method for {input:?}")))
 }
 
 const MISSING_HOOK: &str = "the test driver has no `";
@@ -137,12 +172,42 @@ fn missing(signature: &str) -> String {
     format!("{MISSING_HOOK}{signature}` (see aluminium_testkit::native::hooks)")
 }
 
+/// The error for a WS-1D input (`aluminium_core::inspect`, wave 4) that
+/// the backend has no method to forward to (see
+/// [`DriverHooks::unified_input`]).
+pub fn missing_unified(signature: &str) -> String {
+    format!(
+        "{MISSING_HOOK}{signature}` (WS-1D's unified BackendTestDriver method; \
+         the backend has no method to forward it to)"
+    )
+}
+
 /// The error of a driver that cannot read `field` back.
 pub fn missing_readback(field: Field) -> String {
     format!(
         "{MISSING_READBACK}{field}` back: it has no `{field}(&self, WidgetId)` \
          (see aluminium_testkit::native::hooks)"
     )
+}
+
+/// The WS-1D method an input needs, for the inputs that have no test-kit
+/// hook (see [`missing_unified`]).
+pub fn unified_signature(input: &crate::Input) -> Option<&'static str> {
+    use crate::Input;
+    Some(match input {
+        Input::ChooseMenuItem { .. } => "choose_menu_item(&mut self, WindowId, &[&str])",
+        Input::RespondToNextContextMenu(_) => {
+            "respond_to_next_context_menu(&mut self, Option<&[&str]>)"
+        }
+        Input::SecondaryClick { .. } => "secondary_click(&mut self, WidgetId, f32, f32)",
+        Input::RespondToNextAlert(_) => "respond_to_next_alert(&mut self, AlertResponse)",
+        Input::PointerDown { .. } => "pointer_down(&mut self, WindowId, f32, f32, PointerPress)",
+        Input::PointerMove { .. } => "pointer_move(&mut self, WindowId, f32, f32, Modifiers)",
+        Input::PointerUp { .. } => "pointer_up(&mut self, WindowId, f32, f32, PointerPress)",
+        Input::PointerCancel { .. } => "pointer_cancel(&mut self, WindowId)",
+        Input::SimulateEnvironment(_) => "simulate_environment(&mut self, Environment)",
+        _ => return None,
+    })
 }
 
 /// The hook a fallback's error names (`a11y_tree`, `key_press`, ...).
@@ -190,6 +255,16 @@ impl FieldText for Truncation {
 impl FieldText for ControlSize {
     fn field_text(&self) -> String {
         format!("{self:?}")
+    }
+}
+impl FieldText for f32 {
+    fn field_text(&self) -> String {
+        crate::headless::opacity_text(*self)
+    }
+}
+impl FieldText for f64 {
+    fn field_text(&self) -> String {
+        crate::headless::opacity_text(*self as f32)
     }
 }
 impl FieldText for ButtonStyle {
@@ -277,10 +352,16 @@ macro_rules! hooked_methods {
                     .$inner
                     .simulate_system_appearance(Some(*appearance))
                     .into_hook(),
-                Input::RespondToNextFileDialog(response) => self
+                // A multi-path panel: every backend's file dialog hook
+                // takes every path.
+                Input::RespondToNextFileDialog(response) | Input::RespondToNextFilePanel(response) => self
                     .$inner
                     .respond_to_next_file_dialog(response.clone())
                     .into_hook(),
+                // The backend's waker delivers `Wake` while the runner
+                // pumps; there is nothing to call.
+                Input::Wake => Ok(()),
+                other => $crate::native::hooks::DriverHooks::unified_input(&mut self.$inner, other),
             }
         }
 
@@ -315,6 +396,7 @@ macro_rules! hooked_methods {
                 Field::ControlSize => field_text(self.$inner.control_size(id).into_hook()),
                 Field::ButtonStyle => field_text(self.$inner.button_style(id).into_hook()),
                 Field::Indeterminate => field_text(self.$inner.indeterminate(id).into_hook()),
+                Field::Opacity => field_text(self.$inner.opacity(id).into_hook()),
             }
         }
     };
@@ -340,6 +422,7 @@ mod tests {
     #[derive(Default)]
     struct Capable {
         keys: Vec<Key>,
+        cancels: usize,
     }
     impl Capable {
         pub fn a11y_tree(&self) -> String {
@@ -364,7 +447,17 @@ mod tests {
             2.0
         }
     }
-    impl DriverHooks for Capable {}
+    impl DriverHooks for Capable {
+        fn unified_input(&mut self, input: &Input) -> Result<(), String> {
+            match input {
+                Input::PointerCancel { .. } => {
+                    self.cancels += 1;
+                    Ok(())
+                }
+                other => refuse_unified(other),
+            }
+        }
+    }
 
     /// A driver that implements none.
     struct Bare;
@@ -395,6 +488,71 @@ mod tests {
     ext_for!(Capable);
     ext_for!(Bare);
 
+    /// Every input that needs a WS-1D method, with the method's name.
+    fn unified_inputs() -> Vec<(Input, &'static str)> {
+        use crate::{AlertResponse, PointerPress};
+        use aluminium_core::{Environment, PointerButton};
+        let press = PointerPress::new(PointerButton::Primary);
+        let w = WindowId(1);
+        vec![
+            (
+                Input::ChooseMenuItem {
+                    window: w,
+                    path: vec!["File".into(), "Save".into()],
+                },
+                "choose_menu_item",
+            ),
+            (
+                Input::RespondToNextContextMenu(None),
+                "respond_to_next_context_menu",
+            ),
+            (
+                Input::SecondaryClick {
+                    id: aluminium_core::WidgetId(1),
+                    x: 1.0,
+                    y: 1.0,
+                },
+                "secondary_click",
+            ),
+            (
+                Input::RespondToNextAlert(AlertResponse::Dismiss),
+                "respond_to_next_alert",
+            ),
+            (
+                Input::PointerDown {
+                    window: w,
+                    x: 1.0,
+                    y: 1.0,
+                    press,
+                },
+                "pointer_down",
+            ),
+            (
+                Input::PointerMove {
+                    window: w,
+                    x: 1.0,
+                    y: 1.0,
+                    modifiers: Modifiers::NONE,
+                },
+                "pointer_move",
+            ),
+            (
+                Input::PointerUp {
+                    window: w,
+                    x: 1.0,
+                    y: 1.0,
+                    press,
+                },
+                "pointer_up",
+            ),
+            (Input::PointerCancel { window: w }, "pointer_cancel"),
+            (
+                Input::SimulateEnvironment(Environment::default()),
+                "simulate_environment",
+            ),
+        ]
+    }
+
     #[test]
     fn inherent_methods_win_over_the_fallbacks() {
         let mut capable = Wrap {
@@ -412,6 +570,19 @@ mod tests {
             capable.input(&Input::RespondToNextFileDialog(None)),
             Err("panels are not supported".to_string())
         );
+        // A multi-path panel goes to the same hook.
+        assert_eq!(
+            capable.input(&Input::RespondToNextFilePanel(None)),
+            Err("panels are not supported".to_string())
+        );
+        // A WS-1D input the driver forwards itself.
+        assert_eq!(
+            capable.input(&Input::PointerCancel {
+                window: WindowId(1)
+            }),
+            Ok(())
+        );
+        assert_eq!(capable.inner.cancels, 1);
         assert_eq!(capable.window_scale(WindowId(1)), 2.0);
         let id = aluminium_core::WidgetId(1);
         assert_eq!(
@@ -462,10 +633,16 @@ mod tests {
             },
             Input::SystemAppearance(Appearance::Dark),
             Input::RespondToNextFileDialog(None),
-        ] {
+            Input::RespondToNextFilePanel(None),
+        ]
+        .into_iter()
+        .chain(unified_inputs().into_iter().map(|(input, _)| input))
+        {
             let error = bare.input(&input).unwrap_err();
             assert!(missing_hook_name(&error).is_some(), "{input:?}: {error}");
         }
+        // A wake needs no hook: the backend's waker delivers it.
+        assert_eq!(bare.input(&Input::Wake), Ok(()));
         assert_eq!(bare.window_scale(WindowId(1)), 1.0);
         for field in crate::Field::ALL {
             let error = bare
@@ -500,6 +677,9 @@ mod tests {
             name(Input::RespondToNextFileDialog(None)).as_deref(),
             Some("respond_to_next_file_dialog")
         );
+        for (input, hook) in unified_inputs() {
+            assert_eq!(name(input).as_deref(), Some(hook));
+        }
         assert_eq!(missing_hook_name("the driver refused: x"), None);
         assert_eq!(missing_readback_field("expected tooltip"), None);
     }
