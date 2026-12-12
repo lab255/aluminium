@@ -20,6 +20,7 @@
 
 pub mod app;
 pub mod backend;
+pub mod components;
 pub mod error;
 pub mod headless;
 pub mod inspect;
@@ -40,6 +41,7 @@ mod layout_scaling;
 
 pub use app::{App, Window, TRANSPARENT_TITLEBAR_INSET};
 pub use backend::Backend;
+pub use components::{HStack, Inset, Page, VStack};
 pub use error::AluError;
 pub use metrics::{ControlMetrics, DefaultMetrics, PlatformMetrics};
 pub use protocol::{
@@ -60,8 +62,8 @@ pub use runtime::UiCore;
 pub use runtime::{spawn_local, ui_handle, UiHandle};
 pub use style::{Align, Dim, Edges, Justify, Style};
 pub use theme::{
-    use_control_style, use_theme, Color, ColorToken, ControlStyle, TextRole, Theme, ThemeHandle,
-    ThemeScope, ThemeSource,
+    use_control_style, use_theme, Color, ColorToken, ControlStyle, Idiom, Insets, LayoutMetrics,
+    Length, Platform, Space, TextRole, Theme, ThemeHandle, ThemeScope, ThemeSource,
 };
 pub use timer::{interval, IntervalHandle};
 pub use view::{
@@ -217,6 +219,7 @@ pub fn use_environment() -> impl Fn() -> Environment {
 /// Everything an app typically needs.
 pub mod prelude {
     pub use crate::app::{App, Window};
+    pub use crate::components::{HStack, Inset, Page, VStack};
     pub use crate::protocol::{
         AccessibilityRole, ButtonRole, ButtonStyle, ControlSize, ImageFit, Key, Modifiers, Rgba,
         Shortcut, TextAlign, Truncation,
@@ -225,7 +228,8 @@ pub mod prelude {
     pub use crate::responsive::{use_breakpoint, use_window_size, Breakpoint};
     pub use crate::style::{Align, Dim, Edges, Justify, Style};
     pub use crate::theme::{
-        use_theme, Color, ColorToken, ControlStyle, TextRole, Theme, ThemeScope, ThemeSource,
+        use_theme, Color, ColorToken, ControlStyle, Insets, Space, TextRole, Theme, ThemeScope,
+        ThemeSource,
     };
     pub use crate::view::{
         list, list_keyed, show, Button, Checkbox, Column, Divider, Dyn, FocusHandle, Image,
