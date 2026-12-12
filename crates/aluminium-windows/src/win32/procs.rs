@@ -1142,7 +1142,8 @@ pub(super) fn on_minmax(shared: &Rc<Shared>, hwnd: HWND, lparam: LPARAM) -> Opti
         let _ = AdjustWindowRectExForDpi(
             &mut rect,
             WINDOW_STYLE_TOP_LEVEL,
-            false,
+            // A menu bar takes height from the frame, not the content.
+            !windows::Win32::UI::WindowsAndMessaging::GetMenu(hwnd).is_invalid(),
             WINDOW_EX_STYLE_TOP_LEVEL,
             dpi,
         );

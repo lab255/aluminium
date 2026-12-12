@@ -520,3 +520,46 @@ fn closing_the_last_window_keeps_a_background_app_running() {
     assert!(driver.windows().is_empty());
     assert!(!driver.is_stopped(), "closing the last window quit the app");
 }
+
+/// The minimum tracking size leaves the content its minimum height below
+/// a menu bar: the bar's height is added to the frame.
+#[test]
+fn the_minimum_window_size_makes_room_for_a_menu_bar() {
+    use windows::Win32::Foundation::{LPARAM, WPARAM};
+    use windows::Win32::UI::WindowsAndMessaging::{SendMessageW, MINMAXINFO, WM_GETMINMAXINFO};
+    let _serial = serial();
+    let min_track = |bar: bool| {
+        let mut app = App::new().window(
+            Window::new("Sized", || Text::new("sized").into())
+                .size(300.0, 200.0)
+                .min_size(200.0, 120.0),
+        );
+        if bar {
+            app = app.menu_bar(|| {
+                MenuBar::new().menu(Menu::new("File").item(MenuItem::role(MenuRole::Quit)))
+            });
+        }
+        let driver = start(app);
+        let hwnd = driver.window_hwnd(WindowId(1)).unwrap();
+        let mut mmi = MINMAXINFO::default();
+        // SAFETY: the window answers into the MINMAXINFO, alive for the call.
+        unsafe {
+            SendMessageW(
+                hwnd,
+                WM_GETMINMAXINFO,
+                Some(WPARAM(0)),
+                Some(LPARAM(&mut mmi as *mut _ as isize)),
+            );
+        }
+        mmi.ptMinTrackSize
+    };
+    let plain = min_track(false);
+    let with_bar = min_track(true);
+    assert_eq!(with_bar.x, plain.x);
+    assert!(
+        with_bar.y > plain.y + 10,
+        "no room for the bar: {} without, {} with",
+        plain.y,
+        with_bar.y
+    );
+}

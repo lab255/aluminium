@@ -531,6 +531,22 @@ fn a_rounded_surface_shows_its_parent_in_the_corners() {
     assert_eq!(corner, face, "the corner is not the window's colour");
     // On the straight top edge, past the radius: filled.
     assert!(near(pixel(&driver, (80.0, 21.0)), RED));
+    // Antialiased: along the corner's diagonal, where it crosses the arc,
+    // some pixel is partly covered (strictly between the window's colour
+    // and the fill), which an aliased edge never shows.
+    let hwnd = driver.window_hwnd(W).unwrap();
+    let scale = driver.window_scale(W);
+    let (w, _, pixels) = capture(hwnd);
+    // The window's colour and the fill differ most in green.
+    let (_, face_g, _) = rgb(face);
+    let (lo, hi) = (face_g.min(RED.1), face_g.max(RED.1));
+    let partial = ((20.0 * scale) as i32..(40.0 * scale) as i32)
+        .map(|d| rgb(pixels[(d * w + d) as usize]))
+        .find(|&(_, g, _)| g > lo + 12 && g + 12 < hi);
+    assert!(
+        partial.is_some(),
+        "no partly covered pixel on the corner's edge"
+    );
 }
 
 /// Per-corner radii: only the rounded corners show the parent.
