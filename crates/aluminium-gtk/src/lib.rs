@@ -21,6 +21,7 @@
 //! | `NumberInput` | `GtkSpinButton`                                  |
 //! | `Divider`     | `GtkSeparator`                                   |
 //! | `Surface`     | canvas painting background, border and clip      |
+//! | `Shape`       | `AluminiumShape`, a path drawn with cairo        |
 //!
 //! Every native parent is a *canvas*, a small custom container that
 //! allocates each child exactly the frame the core computed and clips
@@ -57,10 +58,40 @@
 //! * **Scale.** The window's surface scale is reported with
 //!   `WindowScaleChanged`; layout stays in logical points.
 //!
-//! libadwaita is not used. Adopting it would be a cargo feature that builds
-//! windows as `AdwApplicationWindow`, follows `AdwStyleManager` for the
-//! system appearance, and re-measures the metrics against its stylesheet
-//! (the prototypes in `metrics` would pick that up unchanged).
+//! And the presentation and app-level vocabulary:
+//!
+//! * **Menus.** The app's menu bar is a `GMenu` shown by a
+//!   `GtkPopoverMenuBar` above every window's content, with each item a
+//!   window action (enabled and check state from `SetMenuItemState`) and
+//!   its shortcut an accelerator handled in the key dispatch. Role items
+//!   GTK can perform (Copy, Paste, Close Window, Quit, ...) are performed
+//!   natively. Context menus are `GtkPopoverMenu`s at the pointer, asked
+//!   for by a secondary click, a long press, the Menu key or Shift-F10.
+//! * **Alerts** are `GtkAlertDialog`s, one at a time per window, buttons in
+//!   GNOME's order. File dialogs choose several files or folders.
+//! * **Pointer.** Surfaces and shapes with a pointer mask report press,
+//!   drag (with an implicit capture) and hover, with GTK's click count;
+//!   cursors are GTK's named cursors.
+//! * **Drawing.** Shapes are filled and stroked with cairo; surfaces draw
+//!   per-corner radii, an outset shadow (painted by the parent, outside the
+//!   frame) and group opacity.
+//! * **Transactions.** Frame and animatable prop changes in a batch after
+//!   `Transaction` run on the widget's frame clock (tick callbacks) with
+//!   the requested curve.
+//! * **Threads.** The waker posts to the GLib main context, so a
+//!   `UiHandle` post from any thread reaches the core as `Event::Wake`.
+//! * **Lifecycle.** The application is held while the core runs, so an app
+//!   that keeps running with no windows keeps its timers firing and can
+//!   open windows again.
+//! * **Environment.** Reduced motion, contrast, the accent colour and the
+//!   text scale come from GTK's settings and the desktop portal, followed
+//!   live (`EnvironmentChanged`). System colours are the theme's named
+//!   colours, light or dark as the windows render.
+//!
+//! libadwaita is not used yet. The design adopts it in WS-6 Phase D (wave
+//! 4, decision D1): windows built as `AdwApplicationWindow`, the system
+//! appearance from `AdwStyleManager`, and the metrics re-measured against
+//! its stylesheet (the prototypes in `metrics` pick that up unchanged).
 //!
 //! The real implementation only compiles on Linux (the `gtk4` dependency is
 //! target-gated); on other platforms [`GtkBackend::run`] returns an
@@ -79,7 +110,9 @@ use aluminium_core::{AluError, Backend, UiCore};
 mod linux;
 
 #[cfg(target_os = "linux")]
-pub use linux::{AllocationMismatch, GtkTestDriver, CHECK_FRAMES_ENV};
+pub use linux::{
+    AllocationMismatch, Capture, GtkTestDriver, ShapeColors, SurfacePaint, CHECK_FRAMES_ENV,
+};
 
 /// The Linux (GTK 4) backend.
 ///

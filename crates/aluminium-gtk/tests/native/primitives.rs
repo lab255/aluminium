@@ -1,0 +1,1558 @@
+//! WS-6 Phase C: menus, alerts, pointer input, the presentation
+//! primitives, transactions, the waker, dynamic windows, the environment
+//! and the zero-window lifecycle, natively. Input goes through the X
+//! server (XTEST), so GTK's own popovers, dialogs and controllers run.
+
+use crate::harness::Case;
+use aluminium_core::headless::HeadlessUi;
+use aluminium_core::inspect::{BackendTestDriver, NativeAction};
+use aluminium_core::prelude::*;
+use aluminium_core::{Event, HeuristicMeasurer, WidgetId, WindowId};
+use aluminium_gtk::{GtkTestDriver, ShapeColors};
+use gtk4::prelude::*;
+use std::cell::{Cell, RefCell};
+use std::rc::Rc;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::time::{Duration, Instant};
+
+pub const CASES: &[Case] = &[
+    (
+        "a_background_thread_post_is_observed_natively",
+        a_background_thread_post_is_observed_natively,
+    ),
+    (
+        "the_app_stays_running_with_zero_windows",
+        the_app_stays_running_with_zero_windows,
+    ),
+    (
+        "the_production_loop_runs_with_zero_windows",
+        the_production_loop_runs_with_zero_windows,
+    ),
+    (
+        "the_menu_bar_shows_the_apps_menus",
+        the_menu_bar_shows_the_apps_menus,
+    ),
+    (
+        "choosing_a_menu_bar_item_runs_its_handler",
+        choosing_a_menu_bar_item_runs_its_handler,
+    ),
+    (
+        "menu_item_state_follows_the_app",
+        menu_item_state_follows_the_app,
+    ),
+    (
+        "a_menu_shortcut_chooses_its_enabled_item",
+        a_menu_shortcut_chooses_its_enabled_item,
+    ),
+    (
+        "a_dynamic_window_gets_the_menu_bar",
+        a_dynamic_window_gets_the_menu_bar,
+    ),
+    (
+        "control_w_closes_the_window_without_a_menu_bar",
+        control_w_closes_the_window_without_a_menu_bar,
+    ),
+    (
+        "a_secondary_click_opens_the_context_menu_and_runs_its_choice",
+        a_secondary_click_opens_the_context_menu_and_runs_its_choice,
+    ),
+    (
+        "escape_dismisses_the_context_menu",
+        escape_dismisses_the_context_menu,
+    ),
+    (
+        "hiding_the_widget_closes_its_context_menu",
+        hiding_the_widget_closes_its_context_menu,
+    ),
+    (
+        "shift_f10_asks_for_the_focused_widgets_context_menu",
+        shift_f10_asks_for_the_focused_widgets_context_menu,
+    ),
+    (
+        "an_alert_shows_its_buttons_and_reports_the_choice_once",
+        an_alert_shows_its_buttons_and_reports_the_choice_once,
+    ),
+    (
+        "escape_on_an_alert_chooses_its_cancel_button",
+        escape_on_an_alert_chooses_its_cancel_button,
+    ),
+    (
+        "alerts_in_one_window_are_shown_one_at_a_time",
+        alerts_in_one_window_are_shown_one_at_a_time,
+    ),
+    (
+        "closing_a_window_drops_its_alert",
+        closing_a_window_drops_its_alert,
+    ),
+    (
+        "a_pointer_drag_is_captured_outside_the_frame",
+        a_pointer_drag_is_captured_outside_the_frame,
+    ),
+    (
+        "a_second_quick_press_counts_two",
+        a_second_quick_press_counts_two,
+    ),
+    (
+        "hiding_a_captured_surface_cancels_the_pointer",
+        hiding_a_captured_surface_cancels_the_pointer,
+    ),
+    (
+        "hover_moves_need_the_hover_mask",
+        hover_moves_need_the_hover_mask,
+    ),
+    (
+        "a_driver_hover_leaves_when_the_pointer_started_inside",
+        a_driver_hover_leaves_when_the_pointer_started_inside,
+    ),
+    ("cursors_reach_gtk", cursors_reach_gtk),
+    (
+        "a_shape_is_drawn_with_its_fill",
+        a_shape_is_drawn_with_its_fill,
+    ),
+    (
+        "a_surface_shadow_is_drawn_outside_its_frame",
+        a_surface_shadow_is_drawn_outside_its_frame,
+    ),
+    (
+        "corner_radii_and_opacity_are_drawn",
+        corner_radii_and_opacity_are_drawn,
+    ),
+    (
+        "a_transaction_animates_the_frame",
+        a_transaction_animates_the_frame,
+    ),
+    (
+        "a_transaction_animates_opacity",
+        a_transaction_animates_opacity,
+    ),
+    (
+        "the_environment_follows_gtk_settings",
+        the_environment_follows_gtk_settings,
+    ),
+    (
+        "system_colors_come_from_the_theme_and_follow_the_appearance",
+        system_colors_come_from_the_theme_and_follow_the_appearance,
+    ),
+    (
+        "showing_an_a11y_hidden_widget_announces_nothing",
+        showing_an_a11y_hidden_widget_announces_nothing,
+    ),
+    (
+        "file_dialogs_choose_several_files_and_folders",
+        file_dialogs_choose_several_files_and_folders,
+    ),
+    (
+        "file_dialogs_open_gtk_in_the_requested_mode",
+        file_dialogs_open_gtk_in_the_requested_mode,
+    ),
+];
+
+const MAIN: WindowId = WindowId(1);
+const SETTLE: Duration = Duration::from_millis(400);
+
+type Log = Rc<RefCell<Vec<String>>>;
+
+fn log() -> Log {
+    Rc::default()
+}
+
+fn push(log: &Log, entry: &str) -> impl Fn() + 'static {
+    let log = log.clone();
+    let entry = entry.to_string();
+    move || log.borrow_mut().push(entry.clone())
+}
+
+fn boot(app: App) -> GtkTestDriver {
+    let mut driver = GtkTestDriver::with_measurer(app, HeuristicMeasurer).expect("GTK driver");
+    driver.pump(SETTLE);
+    driver
+}
+
+/// The widget with `test_id`, by the same ids the headless reference
+/// assigns (both build the same app).
+fn by_test_id(app: App, test_id: &str) -> WidgetId {
+    HeadlessUi::new(app)
+        .find_by_test_id(test_id)
+        .unwrap_or_else(|| panic!("no widget {test_id:?}"))
+}
+
+fn find_text(driver: &GtkTestDriver, text: &str) -> Option<WidgetId> {
+    driver
+        .widgets()
+        .into_iter()
+        .find(|(id, _)| driver.snapshot(*id).and_then(|s| s.text).as_deref() == Some(text))
+        .map(|(id, _)| id)
+}
+
+fn click_text(driver: &mut GtkTestDriver, text: &str) {
+    let id = find_text(driver, text).unwrap_or_else(|| panic!("no {text:?}"));
+    driver.perform(id, NativeAction::Click);
+    driver.pump(SETTLE);
+}
+
+fn pump_until(
+    driver: &mut GtkTestDriver,
+    max: Duration,
+    mut done: impl FnMut(&GtkTestDriver) -> bool,
+) -> bool {
+    let start = Instant::now();
+    while !done(driver) {
+        if start.elapsed() >= max {
+            return false;
+        }
+        driver.pump(Duration::from_millis(10));
+    }
+    true
+}
+
+fn has_event(driver: &GtkTestDriver, f: impl Fn(&Event) -> bool) -> bool {
+    driver.events().iter().any(f)
+}
+
+fn pointer_events(driver: &GtkTestDriver) -> Vec<PointerEvent> {
+    driver
+        .events()
+        .into_iter()
+        .filter_map(|e| match e {
+            Event::Pointer(p) => Some(p),
+            _ => None,
+        })
+        .collect()
+}
+
+// ---- threads and lifecycle -------------------------------------------------
+
+thread_local! {
+    static POSTED: RefCell<Option<Signal<String>>> = const { RefCell::new(None) };
+}
+
+fn a_background_thread_post_is_observed_natively() {
+    let mut driver = boot(
+        App::new().window(
+            Window::new("Posts", || {
+                let text = signal("waiting".to_string());
+                POSTED.with(|p| *p.borrow_mut() = Some(text));
+                Text::dynamic(move || text.get()).into()
+            })
+            .size(300.0, 120.0),
+        ),
+    );
+    assert!(find_text(&driver, "waiting").is_some());
+    driver.clear_events();
+    let handle = driver.core().handle();
+    std::thread::spawn(move || {
+        handle
+            .run_on_ui(|| {
+                POSTED.with(|p| p.borrow().unwrap().set("from a thread".to_string()));
+            })
+            .expect("the UI is running");
+    })
+    .join()
+    .unwrap();
+    assert!(
+        pump_until(&mut driver, Duration::from_secs(3), |d| find_text(
+            d,
+            "from a thread"
+        )
+        .is_some()),
+        "the label shows the post"
+    );
+    assert!(
+        has_event(&driver, |e| matches!(e, Event::Wake)),
+        "the waker delivered Event::Wake: {:?}",
+        driver.events()
+    );
+}
+
+static TICKS: AtomicUsize = AtomicUsize::new(0);
+
+fn the_app_stays_running_with_zero_windows() {
+    let mut driver = boot(
+        App::new()
+            .window(Window::new("Companion", || Text::new("hello").into()).size(300.0, 120.0))
+            .quit_on_last_window_closed(false),
+    );
+    let handle = driver.core().handle();
+    // A timer started from a background post belongs to no window.
+    let h = handle.clone();
+    std::thread::spawn(move || {
+        h.run_on_ui(|| {
+            interval(20, || {
+                TICKS.fetch_add(1, Ordering::SeqCst);
+            })
+            .detach();
+        })
+        .unwrap();
+    })
+    .join()
+    .unwrap();
+    assert!(pump_until(&mut driver, Duration::from_secs(2), |_| {
+        TICKS.load(Ordering::SeqCst) > 0
+    }));
+
+    driver.request_close(MAIN);
+    driver.pump(SETTLE);
+    assert!(
+        driver.window(MAIN).is_none_or(|w| !w.is_visible()),
+        "the window closed"
+    );
+    assert!(!driver.is_quit(), "the app keeps running with zero windows");
+    let before = TICKS.load(Ordering::SeqCst);
+    assert!(
+        pump_until(&mut driver, Duration::from_secs(2), |_| TICKS
+            .load(Ordering::SeqCst)
+            >= before + 3),
+        "timers keep firing after the last window closed"
+    );
+
+    // A background thread opens a window again.
+    std::thread::spawn(move || {
+        handle
+            .run_on_ui(|| {
+                open_window(Window::new("Again", || Text::new("back").into()).size(200.0, 80.0));
+            })
+            .unwrap();
+    })
+    .join()
+    .unwrap();
+    assert!(
+        pump_until(&mut driver, Duration::from_secs(3), |d| d
+            .window(WindowId(2))
+            .is_some_and(|w| w.is_visible())),
+        "the posted window opened"
+    );
+    let window = driver.window(WindowId(2)).unwrap();
+    assert_eq!(window.title().as_deref(), Some("Again"));
+    assert!(find_text(&driver, "back").is_some());
+}
+
+static LOOP_TICKS: AtomicUsize = AtomicUsize::new(0);
+static ZERO_WINDOW_TICKS: AtomicUsize = AtomicUsize::new(0);
+static REOPENED_SHOWN: AtomicUsize = AtomicUsize::new(0);
+
+/// The titles of this case's visible windows. Earlier cases in this
+/// process leave windows of their own, which are left out.
+fn visible_titles() -> Vec<String> {
+    gtk4::Window::list_toplevels()
+        .into_iter()
+        .filter_map(|w| w.downcast::<gtk4::Window>().ok())
+        .filter(|w| w.is_visible())
+        .filter(|w| matches!(w.title().as_deref(), Some("Launcher" | "Again")))
+        .filter_map(|w| w.title().map(|t| t.to_string()))
+        .collect()
+}
+
+/// The production loop (`GtkBackend::run`, a real `GtkApplication`): an
+/// app that keeps running with no windows is held, its timer keeps
+/// ticking, and it can open a window again. Without the hold, GTK ends
+/// the application when its last window closes.
+fn the_production_loop_runs_with_zero_windows() {
+    use aluminium_gtk::GtkBackend;
+    LOOP_TICKS.store(0, Ordering::SeqCst);
+    ZERO_WINDOW_TICKS.store(0, Ordering::SeqCst);
+    REOPENED_SHOWN.store(0, Ordering::SeqCst);
+    // A guard against a hang: the core quits by itself after this.
+    std::env::set_var("ALUMINIUM_SMOKE_MS", "8000");
+    let app = App::new()
+        .quit_on_last_window_closed(false)
+        .window(Window::new("Launcher", || {
+            // A timer that belongs to no window: started from a post.
+            let handle = aluminium_core::ui_handle().expect("a core");
+            std::thread::spawn(move || {
+                let _ = handle.run_on_ui(|| {
+                    interval(30, || {
+                        let tick = LOOP_TICKS.fetch_add(1, Ordering::SeqCst) + 1;
+                        let titles = visible_titles();
+                        match tick {
+                            // Closed as the user closes it.
+                            2 => {
+                                for w in gtk4::Window::list_toplevels() {
+                                    if let Ok(w) = w.downcast::<gtk4::Window>() {
+                                        if w.title().as_deref() == Some("Launcher") {
+                                            w.close();
+                                        }
+                                    }
+                                }
+                            }
+                            4..=13 if titles.is_empty() => {
+                                ZERO_WINDOW_TICKS.fetch_add(1, Ordering::SeqCst);
+                            }
+                            14 => {
+                                open_window(
+                                    Window::new("Again", || Text::new("again").into())
+                                        .size(200.0, 80.0),
+                                );
+                            }
+                            18 => {
+                                if titles.iter().any(|t| t == "Again") {
+                                    REOPENED_SHOWN.store(1, Ordering::SeqCst);
+                                }
+                                quit();
+                            }
+                            _ => {}
+                        }
+                    })
+                    .detach();
+                });
+            });
+            Text::new("launcher").into()
+        }));
+    let result = app.run_with(GtkBackend::new().application_id("dev.aluminium.NativeTests"));
+    std::env::remove_var("ALUMINIUM_SMOKE_MS");
+    assert!(result.is_ok(), "{result:?}");
+    // Ticks 4 to 13, less any before the close took effect.
+    assert!(
+        ZERO_WINDOW_TICKS.load(Ordering::SeqCst) >= 8,
+        "the timer ticked with zero windows ({} ticks in all)",
+        LOOP_TICKS.load(Ordering::SeqCst)
+    );
+    assert_eq!(
+        REOPENED_SHOWN.load(Ordering::SeqCst),
+        1,
+        "a window opened again"
+    );
+}
+
+// ---- menu bar --------------------------------------------------------------
+
+fn menu_app(log: &Log, checked: Signal<bool>) -> App {
+    let l = log.clone();
+    App::new()
+        .window(
+            Window::new("Menus", move || {
+                Column::new()
+                    .child(Text::new("content"))
+                    .child(Button::new("Toggle").on_click(move || checked.set(!checked.get())))
+                    .into()
+            })
+            .size(400.0, 200.0),
+        )
+        .menu_bar(move || {
+            MenuBar::new()
+                .menu(
+                    Menu::new("File")
+                        .item(
+                            MenuItem::new("Save", push(&l, "save"))
+                                .shortcut(Shortcut::primary('s')),
+                        )
+                        .item(
+                            MenuItem::new("Off", push(&l, "off"))
+                                .shortcut(Shortcut::primary('o'))
+                                .enabled(false),
+                        )
+                        .separator()
+                        .submenu(Menu::new("Export").item(MenuItem::new("PDF", push(&l, "pdf")))),
+                )
+                .menu(Menu::new("View").item(
+                    MenuItem::new("Sidebar", push(&l, "sidebar")).checked(move || checked.get()),
+                ))
+        })
+}
+
+fn the_menu_bar_shows_the_apps_menus() {
+    let log = log();
+    let driver = boot(menu_app(&log, signal(true)));
+    let lines = driver.menu_bar_lines(MAIN).expect("a menu bar");
+    assert_eq!(
+        lines,
+        [
+            "File",
+            "  Save [<Control>s]",
+            "  Off [<Control>o]",
+            "  ---",
+            "  Export",
+            "    PDF",
+            "View",
+            "  Sidebar",
+        ],
+        "{lines:#?}"
+    );
+}
+
+fn choosing_a_menu_bar_item_runs_its_handler() {
+    let log = log();
+    let mut driver = boot(menu_app(&log, signal(true)));
+    driver.choose_menu_item(MAIN, &["File", "Save"]).unwrap();
+    driver.pump(SETTLE);
+    assert_eq!(*log.borrow(), ["save"]);
+    driver
+        .choose_menu_item(MAIN, &["File", "Export", "PDF"])
+        .unwrap();
+    driver.pump(SETTLE);
+    assert_eq!(*log.borrow(), ["save", "pdf"]);
+}
+
+fn menu_item_state_follows_the_app() {
+    let log = log();
+    let mut driver = boot(menu_app(&log, signal(true)));
+    assert_eq!(
+        driver.menu_item_state(MAIN, &["File", "Save"]),
+        Some((true, None))
+    );
+    assert_eq!(
+        driver.menu_item_state(MAIN, &["File", "Off"]),
+        Some((false, None)),
+        "a disabled item's action is disabled, so GTK cannot activate it"
+    );
+    assert_eq!(
+        driver.menu_item_state(MAIN, &["View", "Sidebar"]),
+        Some((true, Some(true)))
+    );
+    click_text(&mut driver, "Toggle");
+    assert_eq!(
+        driver.menu_item_state(MAIN, &["View", "Sidebar"]),
+        Some((true, Some(false))),
+        "SetMenuItemState reached the action"
+    );
+}
+
+fn a_menu_shortcut_chooses_its_enabled_item() {
+    let log = log();
+    let mut driver = boot(menu_app(&log, signal(true)));
+    driver.key_press(MAIN, Key::Character('s'), Modifiers::PRIMARY);
+    driver.pump(SETTLE);
+    assert_eq!(*log.borrow(), ["save"]);
+    driver.key_press(MAIN, Key::Character('o'), Modifiers::PRIMARY);
+    driver.pump(SETTLE);
+    assert_eq!(
+        *log.borrow(),
+        ["save"],
+        "a disabled item's shortcut does nothing"
+    );
+}
+
+fn a_dynamic_window_gets_the_menu_bar() {
+    let log = log();
+    let mut driver = boot(
+        menu_app(&log, signal(true)).window(
+            Window::new("Opener", || {
+                Button::new("Open")
+                    .on_click(|| {
+                        open_window(
+                            Window::new("Later", || Text::new("later").into()).size(300.0, 120.0),
+                        );
+                    })
+                    .into()
+            })
+            .size(300.0, 120.0),
+        ),
+    );
+    click_text(&mut driver, "Open");
+    let later = WindowId(3);
+    assert!(driver.window(later).is_some(), "the window opened");
+    assert_eq!(
+        driver.menu_bar_lines(later),
+        driver.menu_bar_lines(MAIN),
+        "every window shows the app's menu bar"
+    );
+    driver.choose_menu_item(later, &["File", "Save"]).unwrap();
+    driver.pump(SETTLE);
+    assert_eq!(*log.borrow(), ["save"]);
+}
+
+fn control_w_closes_the_window_without_a_menu_bar() {
+    let mut driver = boot(
+        App::new().window(Window::new("Plain", || Text::new("plain").into()).size(300.0, 120.0)),
+    );
+    assert_eq!(driver.menu_bar_lines(MAIN), None, "no menu bar");
+    driver.key_press(MAIN, Key::Character('w'), Modifiers::PRIMARY);
+    driver.pump(SETTLE);
+    assert!(
+        has_event(&driver, |e| matches!(
+            e,
+            Event::WindowCloseRequested { window } if *window == MAIN
+        )),
+        "{:?}",
+        driver.events()
+    );
+    assert!(driver.is_quit(), "closing the last window quit the app");
+}
+
+// ---- context menus ---------------------------------------------------------
+
+fn context_app(log: &Log, present: Signal<bool>) -> App {
+    let l = log.clone();
+    App::new().window(
+        Window::new("Context", move || {
+            let l = l.clone();
+            Column::new()
+                .padding(20.0)
+                .gap(10.0)
+                .child({
+                    let (l, l2) = (l.clone(), l.clone());
+                    // Hidden, not destroyed: a destroyed widget's menu
+                    // ends without a report.
+                    Surface::new()
+                        .height(60.0)
+                        .background(Rgba::rgb(200, 200, 230))
+                        .test_id("card")
+                        .hidden(move || !present.get())
+                        .context_menu(move || {
+                            Menu::new("")
+                                .item(MenuItem::new("Rename", push(&l, "rename")))
+                                .item(MenuItem::new("Delete", push(&l2, "delete")).enabled(false))
+                        })
+                })
+                .child(Button::new("Hide").on_click(move || present.set(false)))
+                .into()
+        })
+        .size(400.0, 240.0),
+    )
+}
+
+fn card(log: &Log) -> WidgetId {
+    by_test_id(context_app(log, signal(true)), "card")
+}
+
+fn a_secondary_click_opens_the_context_menu_and_runs_its_choice() {
+    let log = log();
+    let mut driver = boot(context_app(&log, signal(true)));
+    let card = card(&log);
+    driver.secondary_click(card).unwrap();
+    driver.pump(SETTLE);
+    assert!(
+        has_event(
+            &driver,
+            |e| matches!(e, Event::ContextMenuRequested { id, .. } if *id == card)
+        ),
+        "{:?}",
+        driver.events()
+    );
+    let (widget, _) = driver.context_menu().expect("a context menu on screen");
+    assert_eq!(widget, card);
+    assert_eq!(driver.context_menu_lines(), ["Rename", "Delete"]);
+    driver.choose_context_menu_item(&["Rename"]).unwrap();
+    driver.pump(SETTLE);
+    assert_eq!(*log.borrow(), ["rename"]);
+    assert_eq!(driver.context_menu(), None, "choosing closed the menu");
+    assert!(
+        !has_event(&driver, |e| matches!(e, Event::ContextMenuClosed { .. })),
+        "a choice is reported as MenuAction, not ContextMenuClosed"
+    );
+}
+
+fn escape_dismisses_the_context_menu() {
+    let log = log();
+    let mut driver = boot(context_app(&log, signal(true)));
+    let card = card(&log);
+    driver.secondary_click(card).unwrap();
+    driver.pump(SETTLE);
+    let (_, opening) = driver.context_menu().expect("a context menu");
+    driver.clear_events();
+    driver.dismiss_context_menu().unwrap();
+    driver.pump(SETTLE);
+    assert_eq!(driver.context_menu(), None);
+    assert!(
+        has_event(&driver, |e| matches!(
+            e,
+            Event::ContextMenuClosed { id, opening: o } if *id == card && *o == opening
+        )),
+        "{:?}",
+        driver.events()
+    );
+    assert!(log.borrow().is_empty());
+}
+
+fn hiding_the_widget_closes_its_context_menu() {
+    let log = log();
+    let mut driver = boot(context_app(&log, signal(true)));
+    let card = card(&log);
+    driver.secondary_click(card).unwrap();
+    driver.pump(SETTLE);
+    assert!(driver.context_menu().is_some());
+    driver.clear_events();
+    // The popover is modal to the user; the app hides the card (here
+    // through the button's action, as a timer or a post would).
+    click_text(&mut driver, "Hide");
+    assert_eq!(driver.context_menu(), None);
+    assert!(
+        has_event(
+            &driver,
+            |e| matches!(e, Event::ContextMenuClosed { id, .. } if *id == card)
+        ),
+        "{:?}",
+        driver.events()
+    );
+}
+
+fn shift_f10_asks_for_the_focused_widgets_context_menu() {
+    let log = log();
+    let l = log.clone();
+    let mut driver = boot(
+        App::new().window(
+            Window::new("Keys", move || {
+                let l = l.clone();
+                Button::new("Row")
+                    .context_menu(move || {
+                        Menu::new("").item(MenuItem::new("Open", push(&l, "open")))
+                    })
+                    .into()
+            })
+            .size(300.0, 120.0),
+        ),
+    );
+    let row = find_text(&driver, "Row").unwrap();
+    driver.perform(row, NativeAction::Focus);
+    driver.pump(SETTLE);
+    driver.key_press(MAIN, Key::F(10), Modifiers::SHIFT);
+    driver.pump(SETTLE);
+    let frame = driver.frame(row).unwrap();
+    assert!(
+        has_event(&driver, |e| matches!(
+            e,
+            Event::ContextMenuRequested { id, x, y }
+                if *id == row && (*x - frame.width / 2.0).abs() < 1.0
+                    && (*y - frame.height / 2.0).abs() < 1.0
+        )),
+        "asked at the frame's centre: {:?}",
+        driver.events()
+    );
+    assert_eq!(driver.context_menu().map(|c| c.0), Some(row));
+    driver.choose_context_menu_item(&["Open"]).unwrap();
+    driver.pump(SETTLE);
+    assert_eq!(*log.borrow(), ["open"]);
+}
+
+// ---- alerts ----------------------------------------------------------------
+
+type Answers = Rc<RefCell<Vec<Option<usize>>>>;
+
+fn alert_app(answers: &Answers, times: usize) -> App {
+    let a = answers.clone();
+    App::new().window(
+        Window::new("Alerts", move || {
+            let a = a.clone();
+            Button::new("Ask")
+                .on_click(move || {
+                    for n in 0..times {
+                        let a = a.clone();
+                        show_alert(
+                            AlertOptions::new(format!("Delete {n}?"))
+                                .message("This cannot be undone.")
+                                .style(AlertStyle::Warning)
+                                .button(AlertButton::new("Delete").role(ButtonRole::Destructive))
+                                .button(AlertButton::new("Keep").role(ButtonRole::Default))
+                                .button(AlertButton::new("Cancel").role(ButtonRole::Cancel)),
+                            move |button| a.borrow_mut().push(button),
+                        );
+                    }
+                })
+                .into()
+        })
+        .size(400.0, 200.0),
+    )
+}
+
+fn an_alert_shows_its_buttons_and_reports_the_choice_once() {
+    let answers: Answers = Rc::default();
+    let mut driver = boot(alert_app(&answers, 1));
+    click_text(&mut driver, "Ask");
+    let alerts = driver.alerts();
+    assert_eq!(alerts.len(), 1, "{alerts:?}");
+    let (id, window, titles) = alerts[0].clone();
+    assert_eq!(window, MAIN);
+    assert_eq!(titles, ["Cancel", "Delete", "Keep"], "GNOME's order");
+    let dialog = driver.alert_window(id).expect("GTK's dialog");
+    assert!(dialog.is_visible());
+    assert_eq!(
+        dialog.transient_for().map(|w| w.upcast::<gtk4::Widget>()),
+        driver.window(MAIN).map(|w| w.upcast::<gtk4::Widget>()),
+        "transient for its window"
+    );
+    driver.clear_events();
+    driver.respond_to_alert(id, Some(0)).unwrap();
+    driver.pump(SETTLE);
+    assert_eq!(
+        *answers.borrow(),
+        [Some(0)],
+        "the index into the buttons as sent"
+    );
+    assert!(driver.alerts().is_empty());
+    let completions = driver
+        .events()
+        .iter()
+        .filter(|e| matches!(e, Event::AlertCompleted { .. }))
+        .count();
+    assert_eq!(completions, 1);
+}
+
+fn escape_on_an_alert_chooses_its_cancel_button() {
+    let answers: Answers = Rc::default();
+    let mut driver = boot(alert_app(&answers, 1));
+    click_text(&mut driver, "Ask");
+    let id = driver.alerts()[0].0;
+    driver.respond_to_alert(id, None).unwrap();
+    driver.pump(SETTLE);
+    assert_eq!(*answers.borrow(), [Some(2)]);
+}
+
+fn alerts_in_one_window_are_shown_one_at_a_time() {
+    let answers: Answers = Rc::default();
+    let mut driver = boot(alert_app(&answers, 2));
+    click_text(&mut driver, "Ask");
+    let alerts = driver.alerts();
+    assert_eq!(alerts.len(), 1, "the second waits: {alerts:?}");
+    driver.respond_to_alert(alerts[0].0, Some(1)).unwrap();
+    driver.pump(SETTLE);
+    let next = driver.alerts();
+    assert_eq!(next.len(), 1, "then the second shows");
+    assert_ne!(next[0].0, alerts[0].0);
+    driver.respond_to_alert(next[0].0, Some(0)).unwrap();
+    driver.pump(SETTLE);
+    assert_eq!(*answers.borrow(), [Some(1), Some(0)]);
+}
+
+fn closing_a_window_drops_its_alert() {
+    let answers: Answers = Rc::default();
+    let app = alert_app(&answers, 2)
+        .window(Window::new("Other", || Text::new("other").into()).size(200.0, 80.0));
+    let mut driver = boot(app);
+    click_text(&mut driver, "Ask");
+    assert_eq!(driver.alerts().len(), 1);
+    driver.clear_events();
+    driver.request_close(MAIN);
+    driver.pump(SETTLE);
+    assert!(driver.alerts().is_empty(), "the alert went with its window");
+    driver.pump(SETTLE);
+    assert!(answers.borrow().is_empty(), "and reported nothing");
+    assert!(!has_event(&driver, |e| matches!(
+        e,
+        Event::AlertCompleted { .. }
+    )));
+    assert!(!driver.is_quit());
+}
+
+// ---- pointer ---------------------------------------------------------------
+
+fn pointer_app(present: Signal<bool>, mask: PointerMask) -> App {
+    App::new().window(
+        Window::new("Pointer", move || {
+            Column::new()
+                .padding(20.0)
+                .gap(10.0)
+                .child(
+                    Surface::new()
+                        .width(120.0)
+                        .height(60.0)
+                        .background(Rgba::rgb(220, 220, 220))
+                        .test_id("pad")
+                        .hidden(move || !present.get())
+                        .on_pointer_events(mask, |_| {}),
+                )
+                .child(Button::new("Hide").on_click(move || present.set(false)))
+                .into()
+        })
+        .size(400.0, 240.0),
+    )
+}
+
+fn pad() -> WidgetId {
+    by_test_id(pointer_app(signal(true), PointerMask::PRESS), "pad")
+}
+
+fn a_pointer_drag_is_captured_outside_the_frame() {
+    let mut driver = boot(pointer_app(
+        signal(true),
+        PointerMask::PRESS | PointerMask::DRAG,
+    ));
+    let pad = pad();
+    driver.pointer_move(pad, 10.0, 12.0).unwrap();
+    driver.pump(SETTLE);
+    driver.clear_events();
+    driver.pointer_button(1, true).unwrap();
+    driver.pump(SETTLE);
+    assert!(driver.captured(pad), "a press captures the pointer");
+    driver.pointer_move(pad, 200.0, 30.0).unwrap();
+    driver.pump(SETTLE);
+    driver.pointer_button(1, false).unwrap();
+    driver.pump(SETTLE);
+    assert!(!driver.captured(pad));
+    let events = pointer_events(&driver);
+    let phases: Vec<PointerPhase> = events.iter().map(|e| e.phase).collect();
+    assert_eq!(phases.first(), Some(&PointerPhase::Down), "{events:?}");
+    assert_eq!(phases.last(), Some(&PointerPhase::Up), "{events:?}");
+    assert!(phases.contains(&PointerPhase::Move), "{events:?}");
+    let down = &events[0];
+    assert_eq!((down.x.round(), down.y.round()), (10.0, 12.0));
+    assert_eq!(down.button, Some(PointerButton::Primary));
+    assert_eq!(down.click_count, 1);
+    let up = events.last().unwrap();
+    assert_eq!(
+        (up.x.round(), up.y.round()),
+        (200.0, 30.0),
+        "the capture reports outside the frame"
+    );
+    assert_eq!(up.click_count, 1);
+    assert!(events.iter().all(|e| e.id == pad));
+    assert!(
+        !has_event(&driver, |e| matches!(e, Event::Clicked { .. })),
+        "released outside: no click"
+    );
+}
+
+fn a_second_quick_press_counts_two() {
+    let mut driver = boot(pointer_app(signal(true), PointerMask::PRESS));
+    let pad = pad();
+    driver.pointer_move(pad, 30.0, 30.0).unwrap();
+    driver.pump(SETTLE);
+    driver.clear_events();
+    for _ in 0..2 {
+        driver.pointer_button(1, true).unwrap();
+        driver.pointer_button(1, false).unwrap();
+        driver.pump(Duration::from_millis(30));
+    }
+    driver.pump(SETTLE);
+    let counts: Vec<(PointerPhase, u32)> = pointer_events(&driver)
+        .iter()
+        .map(|e| (e.phase, e.click_count))
+        .collect();
+    assert_eq!(
+        counts,
+        [
+            (PointerPhase::Down, 1),
+            (PointerPhase::Up, 1),
+            (PointerPhase::Down, 2),
+            (PointerPhase::Up, 2),
+        ]
+    );
+}
+
+fn hiding_a_captured_surface_cancels_the_pointer() {
+    let present = signal(true);
+    let mut driver = boot(pointer_app(present, PointerMask::PRESS | PointerMask::DRAG));
+    let pad = pad();
+    driver.pointer_move(pad, 30.0, 30.0).unwrap();
+    driver.pointer_button(1, true).unwrap();
+    driver.pump(SETTLE);
+    assert!(driver.captured(pad));
+    driver.clear_events();
+    click_text(&mut driver, "Hide");
+    driver.pointer_button(1, false).unwrap();
+    driver.pump(SETTLE);
+    let events = pointer_events(&driver);
+    assert_eq!(
+        events.iter().map(|e| e.phase).collect::<Vec<_>>(),
+        [PointerPhase::Cancel],
+        "{events:?}"
+    );
+    assert_eq!(events[0].button, Some(PointerButton::Primary));
+}
+
+fn hover_moves_need_the_hover_mask() {
+    for (mask, hover) in [
+        (PointerMask::PRESS, false),
+        (PointerMask::PRESS | PointerMask::HOVER, true),
+    ] {
+        let mut driver = boot(pointer_app(signal(true), mask));
+        let pad = pad();
+        driver.pointer_move(pad, 5.0, 5.0).unwrap();
+        driver.pump(SETTLE);
+        driver.pointer_move(pad, 40.0, 20.0).unwrap();
+        driver.pump(SETTLE);
+        let moves = pointer_events(&driver)
+            .into_iter()
+            .filter(|e| e.phase == PointerPhase::Move && e.button.is_none())
+            .count();
+        assert_eq!(moves > 0, hover, "mask {mask:?}: {:?}", driver.events());
+    }
+}
+
+/// `Hover(false)` leaves the surface even when the pointer was over it
+/// before `Hover(true)` (the driver puts the pointer back where it was,
+/// which must not be inside).
+fn a_driver_hover_leaves_when_the_pointer_started_inside() {
+    let app = || {
+        App::new().window(
+            Window::new("Hover", || {
+                let inside = signal(false);
+                Column::new()
+                    .padding(16.0)
+                    .child(
+                        Surface::new()
+                            .width(120.0)
+                            .height(60.0)
+                            .test_id("card")
+                            .on_hover(move |on| inside.set(on)),
+                    )
+                    .child(Text::dynamic(move || format!("inside {}", inside.get())))
+                    .into()
+            })
+            .size(300.0, 160.0),
+        )
+    };
+    let mut driver = boot(app());
+    let card = by_test_id(app(), "card");
+    driver.pointer_move(card, 30.0, 30.0).unwrap();
+    driver.pump(SETTLE);
+    driver.perform(card, NativeAction::Hover(true));
+    driver.pump(SETTLE);
+    assert!(find_text(&driver, "inside true").is_some());
+    driver.perform(card, NativeAction::Hover(false));
+    driver.pump(SETTLE);
+    assert!(
+        find_text(&driver, "inside false").is_some(),
+        "the pointer left the card"
+    );
+}
+
+fn cursors_reach_gtk() {
+    let driver = boot(
+        App::new().window(
+            Window::new("Cursors", || {
+                Column::new()
+                    .child(Button::new("Link").cursor(CursorKind::PointingHand))
+                    .child(Text::new("Plain"))
+                    .into()
+            })
+            .size(300.0, 120.0),
+        ),
+    );
+    let link = find_text(&driver, "Link").unwrap();
+    let plain = find_text(&driver, "Plain").unwrap();
+    assert_eq!(driver.cursor(link).as_deref(), Some("pointer"));
+    assert_eq!(driver.cursor(plain), None);
+}
+
+// ---- drawing ---------------------------------------------------------------
+
+/// `(x, y)` of widget `id` in its window content's coordinates (what
+/// `capture` reads).
+fn content_point(
+    driver: &GtkTestDriver,
+    window: WindowId,
+    id: WidgetId,
+    x: f32,
+    y: f32,
+) -> (usize, usize) {
+    let widget = driver.native_widget(id).unwrap();
+    let content = driver.window(window).unwrap().child().unwrap();
+    let p = widget
+        .compute_point(&content, &gtk4::graphene::Point::new(x, y))
+        .unwrap();
+    (p.x().floor() as usize, p.y().floor() as usize)
+}
+
+fn close(a: Rgba, b: Rgba) -> bool {
+    let d = |x: u8, y: u8| (i16::from(x) - i16::from(y)).abs() <= 8;
+    d(a.r, b.r) && d(a.g, b.g) && d(a.b, b.b) && d(a.a, b.a)
+}
+
+const RED: Rgba = Rgba::rgb(230, 20, 20);
+const BLACK: Rgba = Rgba::rgb(0, 0, 0);
+
+fn a_shape_is_drawn_with_its_fill() {
+    let app = || {
+        App::new().window(
+            Window::new("Shape", || {
+                Column::new()
+                    .padding(20.0)
+                    .child(
+                        Shape::new(
+                            PathBuilder::new(10.0, 10.0)
+                                .move_to(0.0, 0.0)
+                                .line_to(10.0, 0.0)
+                                .line_to(10.0, 10.0)
+                                .close()
+                                .build(),
+                        )
+                        .width(60.0)
+                        .height(60.0)
+                        .fill(RED)
+                        .stroke(Stroke::new(BLACK, 2.0))
+                        .test_id("tri"),
+                    )
+                    .into()
+            })
+            .size(200.0, 140.0),
+        )
+    };
+    let driver = boot(app());
+    let tri = by_test_id(app(), "tri");
+    assert_eq!(
+        driver.shape_paint(tri),
+        Some(ShapeColors {
+            fill: Some(RED),
+            stroke: Some((BLACK, 2.0)),
+        })
+    );
+    let capture = driver.capture(MAIN).expect("a capture");
+    // Above the diagonal (top right): filled. Below it: the background.
+    let (x, y) = content_point(&driver, MAIN, tri, 45.0, 15.0);
+    let inside = capture.pixel(x, y).unwrap();
+    assert!(close(inside, RED), "inside the triangle: {inside:?}");
+    let (x, y) = content_point(&driver, MAIN, tri, 15.0, 45.0);
+    let outside = capture.pixel(x, y).unwrap();
+    assert!(!close(outside, RED), "outside the triangle: {outside:?}");
+    // The stroke along the top edge.
+    let (x, y) = content_point(&driver, MAIN, tri, 30.0, 0.0);
+    let edge = capture.pixel(x, y).unwrap();
+    assert!(close(edge, BLACK), "the stroke: {edge:?}");
+}
+
+fn a_surface_shadow_is_drawn_outside_its_frame() {
+    let app = || {
+        App::new().window(
+            Window::new("Shadow", || {
+                Column::new()
+                    .padding(30.0)
+                    .child(
+                        Surface::new()
+                            .width(100.0)
+                            .height(40.0)
+                            .background(Rgba::rgb(255, 255, 255))
+                            .shadow(Shadow::new(BLACK, 0.0, 10.0, 0.0))
+                            .test_id("card"),
+                    )
+                    .into()
+            })
+            .size(200.0, 140.0),
+        )
+    };
+    let driver = boot(app());
+    let card = by_test_id(app(), "card");
+    let paint = driver.surface_paint(card).unwrap();
+    assert_eq!(paint.shadow, Some((BLACK, 0.0, 10.0, 0.0)));
+    let capture = driver.capture(MAIN).unwrap();
+    let below = capture
+        .pixel(
+            content_point(&driver, MAIN, card, 50.0, 45.0).0,
+            content_point(&driver, MAIN, card, 50.0, 45.0).1,
+        )
+        .unwrap();
+    assert!(close(below, BLACK), "the shadow under the card: {below:?}");
+    let (x, y) = content_point(&driver, MAIN, card, 50.0, 20.0);
+    let on = capture.pixel(x, y).unwrap();
+    assert!(
+        close(on, Rgba::rgb(255, 255, 255)),
+        "the card over its shadow: {on:?}"
+    );
+    let (x, y) = content_point(&driver, MAIN, card, 50.0, 56.0);
+    let clear = capture.pixel(x, y).unwrap();
+    assert!(!close(clear, BLACK), "past the shadow's offset: {clear:?}");
+}
+
+fn corner_radii_and_opacity_are_drawn() {
+    let app = || {
+        App::new().window(
+            Window::new("Corners", || {
+                Column::new()
+                    .padding(20.0)
+                    .gap(10.0)
+                    .child(
+                        Surface::new()
+                            .width(60.0)
+                            .height(60.0)
+                            .background(BLACK)
+                            .corner_radii(CornerRadii::new(24.0, 0.0, 0.0, 0.0))
+                            .test_id("corner"),
+                    )
+                    .child(
+                        Surface::new()
+                            .width(60.0)
+                            .height(30.0)
+                            .background(BLACK)
+                            .opacity(0.5)
+                            .test_id("faded"),
+                    )
+                    .into()
+            })
+            .size(200.0, 180.0),
+        )
+    };
+    let driver = boot(app());
+    let corner = by_test_id(app(), "corner");
+    let faded = by_test_id(app(), "faded");
+    assert_eq!(
+        driver.surface_paint(corner).unwrap().radii,
+        [24.0, 0.0, 0.0, 0.0]
+    );
+    // GTK keeps opacity in 8 bits.
+    let opacity = driver.opacity(faded).unwrap();
+    assert!((opacity - 0.5).abs() <= 1.0 / 255.0, "{opacity}");
+    let capture = driver.capture(MAIN).unwrap();
+    let at = |id, x, y| {
+        let (px, py) = content_point(&driver, MAIN, id, x, y);
+        capture.pixel(px, py).unwrap()
+    };
+    assert!(
+        !close(at(corner, 2.0, 2.0), BLACK),
+        "the rounded corner is cut"
+    );
+    assert!(
+        close(at(corner, 57.0, 2.0), BLACK),
+        "the square corner is not"
+    );
+    let background = at(corner, 100.0, 15.0);
+    let half = at(faded, 30.0, 15.0);
+    for (h, b) in [
+        (half.r, background.r),
+        (half.g, background.g),
+        (half.b, background.b),
+    ] {
+        let want = f32::from(b) / 2.0;
+        assert!(
+            (f32::from(h) - want).abs() <= 8.0,
+            "half over {background:?}: {half:?}"
+        );
+    }
+}
+
+// ---- transactions ----------------------------------------------------------
+
+fn growing(grown: Signal<bool>) -> App {
+    App::new().window(
+        Window::new("Grow", move || {
+            Column::new()
+                .padding(10.0)
+                .child(show(
+                    move || grown.get(),
+                    || Surface::new().width(80.0).height(100.0).into(),
+                ))
+                .child(
+                    Surface::new()
+                        .width(80.0)
+                        .height(40.0)
+                        .background(BLACK)
+                        .opacity(move || if grown.get() { 0.2 } else { 1.0 })
+                        .test_id("card"),
+                )
+                .child(Button::new("Grow").on_click(move || {
+                    with_animation(Animation::linear(600), || grown.set(true));
+                }))
+                .into()
+        })
+        .size(300.0, 260.0),
+    )
+}
+
+fn a_transaction_animates_the_frame() {
+    let mut driver = boot(growing(signal(false)));
+    let card = by_test_id(growing(signal(false)), "card");
+    let start = driver.presented_frame(card).unwrap().y;
+    let id = find_text(&driver, "Grow").unwrap();
+    driver.perform(id, NativeAction::Click);
+    let end = driver.frame(card).unwrap().y;
+    assert_eq!(end, start + 100.0, "the model jumps");
+    assert!(
+        pump_until(&mut driver, Duration::from_secs(2), |d| {
+            let y = d.presented_frame(card).unwrap().y;
+            y > start + 5.0 && y < end - 5.0
+        }),
+        "an intermediate frame was presented"
+    );
+    assert!(
+        pump_until(&mut driver, Duration::from_secs(3), |d| d
+            .presented_frame(card)
+            .unwrap()
+            .y
+            == end),
+        "the animation ends at the frame"
+    );
+    assert!(driver.allocation_mismatches().is_empty());
+}
+
+fn a_transaction_animates_opacity() {
+    let mut driver = boot(growing(signal(false)));
+    let card = by_test_id(growing(signal(false)), "card");
+    assert_eq!(driver.opacity(card), Some(1.0));
+    let id = find_text(&driver, "Grow").unwrap();
+    driver.perform(id, NativeAction::Click);
+    assert!(
+        pump_until(&mut driver, Duration::from_secs(2), |d| {
+            let o = d.opacity(card).unwrap();
+            o > 0.25 && o < 0.95
+        }),
+        "an intermediate opacity was presented"
+    );
+    assert!(pump_until(&mut driver, Duration::from_secs(3), |d| {
+        (d.opacity(card).unwrap() - 0.2).abs() < 1e-3
+    }));
+}
+
+// ---- environment -----------------------------------------------------------
+
+fn the_environment_follows_gtk_settings() {
+    let settings = gtk4::Settings::default().expect("GTK settings");
+    let was = settings.is_gtk_enable_animations();
+    settings.set_gtk_enable_animations(true);
+    let seen: Rc<Cell<bool>> = Rc::default();
+    let s = seen.clone();
+    let mut driver = boot(
+        App::new().window(
+            Window::new("Env", move || {
+                let env = use_environment();
+                let s = s.clone();
+                Text::dynamic(move || {
+                    let reduce = env().reduce_motion;
+                    s.set(reduce);
+                    format!("reduce:{reduce}")
+                })
+                .into()
+            })
+            .size(300.0, 100.0),
+        ),
+    );
+    assert!(find_text(&driver, "reduce:false").is_some());
+    driver.clear_events();
+    settings.set_gtk_enable_animations(false);
+    let changed = pump_until(&mut driver, Duration::from_secs(2), |d| {
+        find_text(d, "reduce:true").is_some()
+    });
+    let events = driver.events();
+    let reduced = seen.get();
+    settings.set_gtk_enable_animations(was);
+    assert!(changed, "reduce motion reached the app: {events:?}");
+    assert!(reduced);
+    assert!(events.iter().any(|e| matches!(
+        e,
+        Event::EnvironmentChanged(env) if env.reduce_motion
+    )));
+}
+
+// ---- system colours --------------------------------------------------------
+
+/// The first of `names` the GTK theme defines, in its light or dark variant.
+fn theme_color(names: &[&str], dark: bool) -> Rgba {
+    let settings = gtk4::Settings::default().unwrap();
+    let was = settings.is_gtk_application_prefer_dark_theme();
+    settings.set_gtk_application_prefer_dark_theme(dark);
+    let probe = gtk4::Label::new(None);
+    #[allow(deprecated)]
+    let found = names
+        .iter()
+        .find_map(|n| probe.style_context().lookup_color(n))
+        .expect("the theme names the colour");
+    settings.set_gtk_application_prefer_dark_theme(was);
+    let byte = |v: f32| (v.clamp(0.0, 1.0) * 255.0).round() as u8;
+    Rgba::new(
+        byte(found.red()),
+        byte(found.green()),
+        byte(found.blue()),
+        byte(found.alpha()),
+    )
+}
+
+fn system_colors_come_from_the_theme_and_follow_the_appearance() {
+    let app = || {
+        App::new().window(
+            Window::new("System", || {
+                Column::new()
+                    .padding(20.0)
+                    .child(
+                        Surface::new()
+                            .width(60.0)
+                            .height(40.0)
+                            .background(SystemColor::WindowBackground)
+                            .test_id("swatch"),
+                    )
+                    .into()
+            })
+            .size(200.0, 120.0),
+        )
+    };
+    let mut driver = boot(app());
+    assert!(driver.capabilities().system_colors);
+    let swatch = by_test_id(app(), "swatch");
+    let names = ["window_bg_color", "theme_bg_color"];
+    let (light, dark) = (theme_color(&names, false), theme_color(&names, true));
+    assert_ne!(light, dark, "the theme has two variants");
+
+    driver.simulate_system_appearance(Some(Appearance::Light));
+    driver.pump(SETTLE);
+    let background = |d: &GtkTestDriver| d.surface_paint(swatch).unwrap().background;
+    assert_eq!(background(&driver), Some(light), "the theme's light colour");
+    driver.simulate_system_appearance(Some(Appearance::Dark));
+    driver.pump(SETTLE);
+    assert_eq!(background(&driver), Some(dark), "followed into dark");
+    driver.simulate_system_appearance(Some(Appearance::Light));
+    driver.pump(SETTLE);
+    assert_eq!(background(&driver), Some(light), "and back");
+    driver.simulate_system_appearance(None);
+}
+
+// ---- accessibility ---------------------------------------------------------
+
+/// Widgets hidden from assistive technology, one hidden and shown by the
+/// app, one remapped with its parent.
+fn quiet_app() -> App {
+    App::new().window(
+        Window::new("Quiet", || {
+            let shown = signal(true);
+            Column::new()
+                .padding(12.0)
+                .gap(6.0)
+                .child(Button::new("Toggle").on_click(move || shown.set(!shown.get())))
+                .child(
+                    Text::new("Secret")
+                        .a11y_hidden(true)
+                        .hidden(move || !shown.get()),
+                )
+                // Remapped with its parent.
+                .child(
+                    Surface::new()
+                        .padding(4.0)
+                        .a11y_label("Box")
+                        .test_id("box")
+                        .hidden(move || !shown.get())
+                        .child(Text::new("Inner").a11y_hidden(true)),
+                )
+                .into()
+        })
+        .size(300.0, 160.0),
+    )
+}
+
+/// A widget hidden from assistive technology stays out of the AT-SPI tree
+/// while it is hidden and shown again: GTK clears the accessible `hidden`
+/// state when it maps a widget, and no transient addition (and removal)
+/// may reach the screen reader.
+fn showing_an_a11y_hidden_widget_announces_nothing() {
+    if !crate::harness::accessibility_bus_available() {
+        return;
+    }
+    let mut driver = boot(quiet_app());
+    let surface = by_test_id(quiet_app(), "box");
+    let tree = |d: &GtkTestDriver| d.a11y_tree().expect("AT-SPI tree");
+    let quiet = |t: &str| !t.contains("Secret") && !t.contains("Inner");
+    assert!(quiet(&tree(&driver)), "{}", tree(&driver));
+    let surface_path = driver.a11y_node_path(surface).expect("the box's node");
+    driver.a11y_record_tree_changes().expect("AT-SPI events");
+    for _ in 0..2 {
+        click_text(&mut driver, "Toggle");
+        driver.pump(SETTLE);
+    }
+    assert!(find_text(&driver, "Secret").is_some());
+    assert!(quiet(&tree(&driver)), "{}", tree(&driver));
+    let changes = driver.a11y_tree_changes();
+    // The box itself leaves and comes back; nothing else is announced.
+    let others: Vec<_> = changes.iter().filter(|(_, p)| *p != surface_path).collect();
+    assert!(others.is_empty(), "transient announcements: {changes:?}");
+    assert_eq!(
+        changes.iter().map(|(d, _)| d.as_str()).collect::<Vec<_>>(),
+        ["remove", "add"]
+    );
+}
+
+// ---- file dialogs ----------------------------------------------------------
+
+fn file_dialogs_choose_several_files_and_folders() {
+    let chosen: Rc<RefCell<Vec<Vec<std::path::PathBuf>>>> = Rc::default();
+    let c = chosen.clone();
+    let mut driver = boot(
+        App::new().window(
+            Window::new("Files", move || {
+                let (c1, c2) = (c.clone(), c.clone());
+                Column::new()
+                    .child(Button::new("Files").on_click(move || {
+                        let c = c1.clone();
+                        choose_files(
+                            FileDialogOptions::new("Open").multiple(true),
+                            move |paths| c.borrow_mut().push(paths),
+                        );
+                    }))
+                    .child(Button::new("Folder").on_click(move || {
+                        let c = c2.clone();
+                        choose_files(
+                            FileDialogOptions::new("Open").directories(true),
+                            move |paths| c.borrow_mut().push(paths),
+                        );
+                    }))
+                    .into()
+            })
+            .size(300.0, 120.0),
+        ),
+    );
+    let (a, b) = (
+        std::path::PathBuf::from("/tmp/a.txt"),
+        std::path::PathBuf::from("/tmp/b.txt"),
+    );
+    driver
+        .respond_to_next_file_dialog(Some(vec![a.clone(), b.clone()]))
+        .unwrap();
+    click_text(&mut driver, "Files");
+    driver.pump(SETTLE);
+    driver
+        .respond_to_next_file_dialog(Some(vec![std::path::PathBuf::from("/tmp")]))
+        .unwrap();
+    click_text(&mut driver, "Folder");
+    driver.pump(SETTLE);
+    assert_eq!(
+        *chosen.borrow(),
+        [vec![a, b], vec![std::path::PathBuf::from("/tmp")]]
+    );
+}
+
+/// The real panel opens in the mode asked for: files or folders, one or
+/// several. Without a desktop portal that is GTK's own chooser, read
+/// back; with one, the portal request's `directory` and `multiple`.
+fn file_dialogs_open_gtk_in_the_requested_mode() {
+    use gtk4::FileChooserAction as A;
+    let modes = [
+        ("One file", false, false, A::Open, false),
+        ("Files", false, true, A::Open, true),
+        ("One folder", true, false, A::SelectFolder, false),
+        ("Folders", true, true, A::SelectFolder, true),
+    ];
+    let portal = crate::review_c::PortalWatch::start();
+    let mut driver = boot(
+        App::new().window(
+            Window::new("Modes", move || {
+                let mut column = Column::new();
+                for (title, directories, multiple, _, _) in modes {
+                    column = column.child(Button::new(title).on_click(move || {
+                        choose_files(
+                            FileDialogOptions::new(title)
+                                .directories(directories)
+                                .multiple(multiple),
+                            |_| {},
+                        );
+                    }));
+                }
+                column.into()
+            })
+            .size(300.0, 200.0),
+        ),
+    );
+    for (title, directories, _, action, multiple) in modes {
+        driver.clear_events();
+        let sent = portal.requests().len();
+        click_text(&mut driver, title);
+        assert!(
+            pump_until(&mut driver, Duration::from_secs(5), |d| {
+                !d.file_choosers().is_empty() || portal.requests().len() > sent
+            }),
+            "{title}: a chooser opened (GTK's own, or the portal's)"
+        );
+        match portal.requests().get(sent) {
+            // A desktop portal owns the chooser: the request carries the
+            // mode.
+            Some(request) => {
+                assert_eq!(request.method, "OpenFile", "{title}");
+                assert_eq!(
+                    (request.directory, request.multiple),
+                    (directories, multiple),
+                    "{title}: {request:?}"
+                );
+            }
+            None => assert_eq!(driver.file_choosers(), [(action, multiple)], "{title}"),
+        }
+        driver.cancel_file_dialogs();
+        assert!(
+            pump_until(&mut driver, Duration::from_secs(3), |d| {
+                d.file_choosers().is_empty()
+                    && has_event(d, |e| matches!(e, Event::FileDialogFinished(_)))
+            }),
+            "{title}: cancelled"
+        );
+    }
+    // With an old portal (or none) on the bus, GTK warns that it cannot
+    // choose folders through it, and uses its own chooser: that warning
+    // only.
+    let unexpected: Vec<String> = crate::harness::take_warnings()
+        .into_iter()
+        .filter(|w| {
+            !w.contains("not supported by GtkFileChooserNativePortal because portal is too old")
+        })
+        .collect();
+    assert!(unexpected.is_empty(), "{unexpected:#?}");
+}

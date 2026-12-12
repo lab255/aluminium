@@ -6,8 +6,9 @@ use std::collections::{HashMap, VecDeque};
 use std::rc::Rc;
 
 use aluminium_core::protocol::{
-    AccessibilityRole, Appearance, ButtonRole, ColorValue, Event, ImageFit, NativeParent, Rect,
-    Rgba, Shortcut, Size, TextAlign, Truncation, WidgetId, WidgetKind, WindowAppearance, WindowId,
+    AccessibilityRole, Appearance, ButtonRole, ColorValue, CursorKind, Event, ImageFit,
+    NativeParent, PointerButton, PointerMask, Rect, Rgba, Shortcut, Size, TextAlign, Truncation,
+    WidgetId, WidgetKind, WindowAppearance, WindowId,
 };
 use aluminium_core::{AluError, UiCore};
 
@@ -154,6 +155,32 @@ pub(super) struct WidgetData {
     pub(super) focusable: bool,
     pub(super) clickable: bool,
     pub(super) hoverable: bool,
+    /// The app gave the widget a context menu (`Prop::ContextMenu`).
+    pub(super) context_menu: bool,
+    /// The pointer events a surface or shape reports (`pointer.rs`).
+    pub(super) pointer_mask: PointerMask,
+    /// The cursor over the widget (`Prop::Cursor`); `None` until set.
+    pub(super) cursor: Option<CursorKind>,
+    /// The button holding a pointer capture for the widget (`PRESS`),
+    /// and the last position reported, logical points.
+    pub(super) capture: Option<PointerButton>,
+    pub(super) last_pointer: (f32, f32),
+    /// The position of the last `WM_MOUSEMOVE`, reported or not, device
+    /// pixels: Windows repeats the message for a pointer that did not move.
+    pub(super) last_move: Option<(i32, i32)>,
+    /// A Surface's corner radii, shadow and opacity, and a Shape's
+    /// drawing props (`draw.rs`).
+    pub(super) radii: aluminium_core::protocol::CornerRadii,
+    pub(super) shadow: Option<aluminium_core::protocol::Shadow>,
+    pub(super) opacity: f32,
+    pub(super) shape: Option<Box<super::draw::ShapeData>>,
+    /// The frame shown while a transaction animates it (`transactions.rs`);
+    /// `frame` is already the final one.
+    pub(super) presented: Option<Rect>,
+    /// The widget has had a `SetFrame` (only those animate one).
+    pub(super) framed: bool,
+    /// Multi-click counting for the widget's presses.
+    pub(super) clicks: crate::logic::ClickCounter,
     /// The pointer is over a hoverable surface (`HoverChanged` sent).
     pub(super) hovered: bool,
     /// A clickable surface saw the button go down and has the capture.
@@ -203,6 +230,10 @@ pub(super) struct State {
     pub(super) face: [u16; 32],
     pub(super) timers: HashMap<u64, HWND>,
     pub(super) timer_hwnd: HWND,
+    /// The session's hidden top-level window, which receives the
+    /// broadcasts a message-only window does not (`lifecycle.rs`); null if
+    /// it could not be created.
+    pub(super) broadcast_hwnd: HWND,
     /// Widgets that were not created natively (unknown `NativeParent`);
     /// mutations addressed to them are dropped in `apply_batch`.
     pub(super) skipped: SkippedWidgets,
@@ -274,6 +305,10 @@ pub(super) struct Shared {
     /// Decoded images by path, shared by every `Image` showing that file
     /// and reused when a frame changes size (`images.rs`).
     pub(super) images: RefCell<HashMap<String, CachedImage>>,
+    /// The batch's transaction and the running animations.
+    pub(super) transactions: RefCell<super::transactions::Transactions>,
+    /// Direct2D, created on first use (`draw.rs`).
+    pub(super) d2d: RefCell<Option<super::draw::D2d>>,
     /// The DPI the text measurer measures at, shared with it: the DPI of the
     /// most recently created or rescaled window.
     pub(super) measure_dpi: Rc<Cell<u32>>,
@@ -308,5 +343,21 @@ pub(super) struct Shared {
     /// dialogs, in order (`None` cancels). Each dialog takes the next one,
     /// or a cancel when none is armed, and a helper thread gives it
     /// through the dialog's own controls.
-    pub(super) dialog_responses: RefCell<Option<VecDeque<Option<std::path::PathBuf>>>>,
+    pub(super) dialog_responses: RefCell<Option<VecDeque<Option<Vec<std::path::PathBuf>>>>>,
+    /// The menu bar and context menus (`menus.rs`).
+    pub(super) menus: RefCell<super::menus::MenuState>,
+    /// Test driver sessions only: the answers armed for the next context
+    /// menus, in order: the path of the item to choose, or `None` to
+    /// dismiss. A menu that opens with none armed is dismissed.
+    pub(super) context_responses: RefCell<Option<VecDeque<Option<Vec<String>>>>>,
+    /// Alerts waiting or on screen (`alerts.rs`).
+    pub(super) alerts: RefCell<super::alerts::AlertState>,
+    /// Test driver sessions only: the buttons armed for the next alerts,
+    /// in order (`None` dismisses). An alert that opens with none armed is
+    /// dismissed.
+    pub(super) alert_responses: RefCell<Option<VecDeque<Option<usize>>>>,
+    /// The environment last reported (`environment.rs`), and a test
+    /// driver's stand-in for the system's.
+    pub(super) environment: Cell<aluminium_core::protocol::Environment>,
+    pub(super) environment_override: Cell<Option<aluminium_core::protocol::Environment>>,
 }

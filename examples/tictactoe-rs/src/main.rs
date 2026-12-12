@@ -136,32 +136,35 @@ fn ui() -> View {
     };
 
     // ---- View ---------------------------------------------------------
-    Column::new()
-        .padding(16.0)
-        .gap(14.0)
-        .align(Align::Center)
-        .justify(Justify::Center)
+    Page::new()
         .child(
-            Text::dynamic(move || match outcome.get() {
-                Outcome::Playing => format!("{} to move", turn.get().mark()),
-                Outcome::Win(p, line) => format!("{} wins — {}", p.mark(), LINES[line].1),
-                Outcome::Draw => "Draw".to_string(),
-            })
-            .font_size(20.0)
-            .bold(),
-        )
-        .child(grid(board, outcome, play))
-        .child(Button::new("New round").on_click(new_round))
-        .child(
-            Text::dynamic(move || {
-                format!(
-                    "X {} · O {} · draws {}",
-                    x_wins.get(),
-                    o_wins.get(),
-                    draws.get()
+            VStack::new()
+                .grow()
+                .align(Align::Center)
+                .justify(Justify::Center)
+                .child(
+                    Text::dynamic(move || match outcome.get() {
+                        Outcome::Playing => format!("{} to move", turn.get().mark()),
+                        Outcome::Win(p, line) => {
+                            format!("{} wins — {}", p.mark(), LINES[line].1)
+                        }
+                        Outcome::Draw => "Draw".to_string(),
+                    })
+                    .text_style(TextRole::Title2),
                 )
-            })
-            .color(Rgba::rgb(130, 130, 130)),
+                .child(grid(board, outcome, play))
+                .child(Button::new("New round").on_click(new_round))
+                .child(
+                    Text::dynamic(move || {
+                        format!(
+                            "X {} · O {} · draws {}",
+                            x_wins.get(),
+                            o_wins.get(),
+                            draws.get()
+                        )
+                    })
+                    .color(ColorToken::SecondaryLabel),
+                ),
         )
         .into()
 }
@@ -171,17 +174,17 @@ fn grid(
     board: Signal<Board>,
     outcome: Memo<Outcome>,
     play: impl Fn(usize) + Copy + 'static,
-) -> Column {
-    let mut col = Column::new().gap(8.0);
-    for row in 0..3 {
-        let mut r = Row::new().gap(8.0);
-        for c in 0..3 {
-            r = r.child(cell(board, outcome, play, row * 3 + c));
-        }
-        col = col.child(r);
-    }
-    col
+) -> VStack {
+    VStack::new().children(
+        (0..3).map(|row| {
+            HStack::new().children((0..3).map(|c| cell(board, outcome, play, row * 3 + c)))
+        }),
+    )
 }
+
+/// A cell's side. A board square is sized for the game, not for text, so
+/// no control metric fits it.
+const CELL: f32 = 72.0;
 
 /// One cell: a square button whose label mirrors the board and which
 /// disables itself once taken — or once the round is over.
@@ -192,9 +195,9 @@ fn cell(
     i: usize,
 ) -> Button {
     Button::dynamic(move || board.with(|b| b[i].map_or(String::new(), |p| p.mark().to_string())))
-        .font_size(24.0)
-        .width(72.0)
-        .height(72.0)
+        .control_size(ControlSize::Large)
+        .width(CELL)
+        .height(CELL)
         .on_click(move || play(i))
         .enabled(move || outcome.get() == Outcome::Playing && board.with(|b| b[i].is_none()))
 }

@@ -1945,3 +1945,52 @@ fn driver_snapshots_for_the_scripted_form_equal_headless() {
         "the UI Automation tree differs from the headless accessibility tree"
     );
 }
+
+/// For an app-modal dialog owned by `owner` that a test leaves unanswered:
+/// a helper thread waits for it, records whether `other` is enabled while
+/// it shows, and cancels it (`IDCANCEL`). `None` when no dialog appeared.
+/// Pump the driver until the handle finishes: the dialog's modal loop runs
+/// inside the pump.
+pub(super) fn watch_modal_dialog(
+    owner: HWND,
+    other: HWND,
+) -> std::thread::JoinHandle<Option<bool>> {
+    use windows::Win32::UI::Input::KeyboardAndMouse::IsWindowEnabled;
+    use windows::Win32::UI::WindowsAndMessaging::{PostMessageW, IDCANCEL, WM_COMMAND};
+    // A handle is not Send; the helper only queries and posts.
+    let (owner, other) = (owner.0 as isize, other.0 as isize);
+    std::thread::spawn(move || {
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(15);
+        while std::time::Instant::now() < deadline {
+            if let Some(dialog) = super::dialogs::find_dialog(owner, "") {
+                // Let the dialog finish opening before observing.
+                std::thread::sleep(std::time::Duration::from_millis(300));
+                // SAFETY: a plain query and a post; both accept any handle.
+                unsafe {
+                    let enabled = IsWindowEnabled(HWND(other as *mut _)).as_bool();
+                    let _ = PostMessageW(
+                        Some(dialog),
+                        WM_COMMAND,
+                        WPARAM(IDCANCEL.0 as usize),
+                        LPARAM(0),
+                    );
+                    return Some(enabled);
+                }
+            }
+            std::thread::sleep(std::time::Duration::from_millis(50));
+        }
+        None
+    })
+}
+
+/// Pump `driver` until `handle` finishes; its result.
+pub(super) fn pump_until_joined<T>(
+    driver: &mut Win32TestDriver,
+    handle: std::thread::JoinHandle<T>,
+) -> T {
+    while !handle.is_finished() {
+        driver.pump(SETTLE);
+    }
+    driver.pump(SETTLE);
+    handle.join().unwrap()
+}
