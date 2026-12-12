@@ -169,6 +169,24 @@ vertical alignment (`GridProps::align`, `Align::Baseline` by default).
 `row_spacing` and `column_spacing` are tokens (`Space::Control`). Rows are
 packed at the top at their content's height. It runs on taffy's CSS grid.
 
+`GridItem::row_span` spans rows from the cell's own down (clamped like
+`span`). A cell spanning rows belongs to no one row's baseline alignment.
+`GridItem::behind` puts a cell behind the cells after it: they start at its
+column rather than after it and are drawn above it. Together they give a
+block of cells a background, such as a `Form` section's group surface
+behind its rows:
+
+```rust
+Grid::new()
+    .row([
+        GridItem::new(Surface::new()).span(2).row_span(2).behind()
+            .justify(Align::Stretch).align(Align::Stretch),
+        GridItem::new(Text::new("Name:")),
+        GridItem::new(TextInput::new()),
+    ])
+    .row([GridItem::new(Text::new("Email:")), GridItem::new(TextInput::new())])
+```
+
 ### Page
 
 `Page` is the content root of a window or pane. It fills what it is given

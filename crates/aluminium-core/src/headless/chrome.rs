@@ -40,6 +40,8 @@ pub struct WidgetChrome {
     pub follow_tail: bool,
     pub a11y_selected: bool,
     pub a11y_required: bool,
+    /// A surface behind its overlapping later siblings (`Prop::Backdrop`).
+    pub backdrop: bool,
 }
 
 /// Phase D state of the fake app.
@@ -134,6 +136,10 @@ pub(super) fn apply_prop(w: &mut FakeWidget, prop: Prop) {
         }
         Prop::AccessibilitySelected(selected) => w.chrome.a11y_selected = selected,
         Prop::AccessibilityRequired(required) => w.chrome.a11y_required = required,
+        Prop::Backdrop(backdrop) => {
+            expect_kind(w, "Backdrop", &[WidgetKind::Surface]);
+            w.chrome.backdrop = backdrop;
+        }
         Prop::FollowTail(follow) => {
             expect_kind(w, "FollowTail", &[WidgetKind::LogView]);
             w.chrome.follow_tail = follow;

@@ -33,10 +33,11 @@ fn all_tagged(ui: &HeadlessUi) -> Vec<WidgetId> {
     let mut ids: Vec<(u64, WidgetId)> = ui
         .widgets
         .iter()
-        .filter(|(id, w)| {
+        .filter(|(id, _)| {
             !ui.is_hidden(**id)
-                && w.a11y_identifier
-                    .as_deref()
+                && ui
+                    .core()
+                    .polish_tag(**id)
                     .is_some_and(|t| t.contains('.') || t == tags::GROUP || t == tags::LIST)
         })
         .map(|(id, w)| (w.order, *id))
@@ -53,8 +54,8 @@ fn all_tagged(ui: &HeadlessUi) -> Vec<WidgetId> {
 /// - Consecutive tagged native siblings side by side: the horizontal gap,
 ///   unless the second is pinned at its tagged container's trailing inset
 ///   (a grouped row's control), where the gap is the line's slack.
-/// - A tagged widget inside a tagged container: its leading or its
-///   trailing inset.
+/// - A tagged widget inside a tagged container that draws (a background
+///   or a border): its leading or its trailing inset.
 pub(super) fn spacing_on_scale(ui: &HeadlessUi, theme: &Theme) -> Result<(), String> {
     let scale = scale(theme);
     let tagged = all_tagged(ui);
@@ -68,16 +69,12 @@ pub(super) fn spacing_on_scale(ui: &HeadlessUi, theme: &Theme) -> Result<(), Str
             .into_iter()
             .filter(|id| tagged.contains(id))
             .collect();
-        let container = match parent {
-            NativeParent::SurfaceContent(c) | NativeParent::ScrollContent(c) => Some(c),
-            _ => None,
-        };
         // A widget pinned at its tagged container's trailing inset: the
         // space before it is the line's slack, not a gap anyone chose.
         let pinned_trailing = |id: WidgetId| {
-            container.filter(|c| tagged.contains(c)).is_some_and(|c| {
-                let (f, outer) = (ui.widgets[&id].frame, ui.widgets[&c].frame);
-                on_scale(outer.width - (f.x + f.width), &scale)
+            enclosing(ui, &tagged, id).is_some_and(|c| {
+                let (f, outer) = (ui.absolute_frame(id), ui.absolute_frame(c));
+                on_scale((outer.x + outer.width) - (f.x + f.width), &scale)
             })
         };
         for pair in siblings.windows(2) {
@@ -101,20 +98,27 @@ pub(super) fn spacing_on_scale(ui: &HeadlessUi, theme: &Theme) -> Result<(), Str
                 ));
             }
         }
-        if let Some(container) = container.filter(|c| tagged.contains(c)) {
-            let outer = ui.widgets[&container].frame;
-            for id in &siblings {
-                let f = ui.widgets[id].frame;
-                let leading = f.x;
-                let trailing = outer.width - (f.x + f.width);
-                if !on_scale(leading, &scale) && !on_scale(trailing, &scale) {
-                    failures.push(format!(
-                        "insets {leading} / {trailing} of {} in {}",
-                        describe(ui, *id),
-                        describe(ui, container)
-                    ));
-                }
-            }
+    }
+    // Insets count only inside a container that draws (a background or a
+    // border): a bare surface (a stacked or label-column section) has no
+    // edge to be inset from.
+    let draws = |c: WidgetId| {
+        let w = &ui.widgets[&c];
+        w.border_width > 0.0 || w.background.is_some_and(|b| b.a > 0)
+    };
+    for id in &tagged {
+        let Some(container) = enclosing(ui, &tagged, *id).filter(|c| draws(*c)) else {
+            continue;
+        };
+        let (f, outer) = (ui.absolute_frame(*id), ui.absolute_frame(container));
+        let leading = f.x - outer.x;
+        let trailing = (outer.x + outer.width) - (f.x + f.width);
+        if !on_scale(leading, &scale) && !on_scale(trailing, &scale) {
+            failures.push(format!(
+                "insets {leading} / {trailing} of {} in {}",
+                describe(ui, *id),
+                describe(ui, container)
+            ));
         }
     }
     if failures.is_empty() {
@@ -124,11 +128,58 @@ pub(super) fn spacing_on_scale(ui: &HeadlessUi, theme: &Theme) -> Result<(), Str
     }
 }
 
+/// The tagged container `id` is drawn in: its native parent if that is a
+/// tagged surface, else the innermost tagged surface behind it (a form
+/// section's group surface lies behind its rows rather than holding them).
+fn enclosing(ui: &HeadlessUi, tagged: &[WidgetId], id: WidgetId) -> Option<WidgetId> {
+    if let NativeParent::SurfaceContent(c) | NativeParent::ScrollContent(c) = ui.widgets[&id].parent
+    {
+        if tagged.contains(&c) {
+            return Some(c);
+        }
+    }
+    let f = ui.absolute_frame(id);
+    tagged
+        .iter()
+        .copied()
+        .filter(|c| *c != id && ui.widgets[c].kind == WidgetKind::Surface)
+        .filter(|c| ui.widgets[c].order < ui.widgets[&id].order)
+        .map(|c| (c, ui.absolute_frame(c)))
+        .filter(|(_, g)| {
+            f.x >= g.x - EPSILON
+                && f.y >= g.y - EPSILON
+                && f.x + f.width <= g.x + g.width + EPSILON
+                && f.y + f.height <= g.y + g.height + EPSILON
+        })
+        .min_by(|(_, a), (_, b)| (a.width * a.height).total_cmp(&(b.width * b.height)))
+        .map(|(c, _)| c)
+}
+
+/// How a form lays out its labels, for [`form_columns_align`].
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(super) enum FormLayout {
+    Grouped,
+    Stacked,
+    Columns,
+}
+
+impl FormLayout {
+    /// The layout `theme` gives a `context` form.
+    pub(super) fn of(theme: &Theme, context: crate::theme::FormContext) -> Self {
+        match theme.idiom.form_style_for(context) {
+            crate::theme::FormStyle::Grouped => FormLayout::Grouped,
+            crate::theme::FormStyle::Columns => FormLayout::Columns,
+            _ => FormLayout::Stacked,
+        }
+    }
+}
+
 /// `form_columns_align`: in a grouped form, every row's label sits at the
 /// same leading inset from its group and every control at the same
-/// trailing inset; in a stacked (or label-column) form, the labels share a
-/// leading edge and so do the controls.
-pub(super) fn form_columns_align(ui: &HeadlessUi, grouped: bool) -> Result<(), String> {
+/// trailing inset; in a stacked form, the labels share a leading edge and
+/// so do the controls; in a label column, the form's labels share an edge
+/// and all its controls one leading edge after them.
+pub(super) fn form_columns_align(ui: &HeadlessUi, layout: FormLayout) -> Result<(), String> {
     let labels = tagged(ui, tags::FORM_LABEL);
     let controls = tagged(ui, tags::FORM_CONTROL);
     if labels.is_empty() || controls.is_empty() {
@@ -144,25 +195,68 @@ pub(super) fn form_columns_align(ui: &HeadlessUi, grouped: bool) -> Result<(), S
         }
         Ok(first)
     };
-    if grouped {
-        let group_of = |id: WidgetId| -> Rect {
-            match ui.widgets[&id].parent {
-                NativeParent::SurfaceContent(group) => ui.absolute_frame(group),
-                _ => panic!("{} is not on a group surface", describe(ui, id)),
+    match layout {
+        FormLayout::Grouped => {
+            // The group surface behind the widget (sections' surfaces lie
+            // behind their rows rather than holding them).
+            let groups: Vec<Rect> = tagged(ui, tags::FORM_GROUP)
+                .into_iter()
+                .map(|g| ui.absolute_frame(g))
+                .collect();
+            let group_of = |id: WidgetId| -> Rect {
+                let f = ui.absolute_frame(id);
+                groups
+                    .iter()
+                    .copied()
+                    .find(|g| {
+                        f.x >= g.x
+                            && f.y >= g.y
+                            && f.x + f.width <= g.x + g.width
+                            && f.y + f.height <= g.y + g.height
+                    })
+                    .unwrap_or_else(|| panic!("{} is not on a group surface", describe(ui, id)))
+            };
+            edges(&labels, &|id| ui.absolute_frame(id).x - group_of(id).x)?;
+            edges(&controls, &|id| {
+                let (f, g) = (ui.absolute_frame(id), group_of(id));
+                (g.x + g.width) - (f.x + f.width)
+            })?;
+        }
+        FormLayout::Stacked => {
+            let label_edge = edges(&labels, &|id| ui.absolute_frame(id).x)?;
+            let control_edge = edges(&controls, &|id| ui.absolute_frame(id).x)?;
+            if (label_edge - control_edge).abs() > EPSILON {
+                return Err(format!(
+                    "stacked labels at {label_edge}, controls at {control_edge}"
+                ));
             }
-        };
-        edges(&labels, &|id| ui.absolute_frame(id).x - group_of(id).x)?;
-        edges(&controls, &|id| {
-            let (f, g) = (ui.absolute_frame(id), group_of(id));
-            (g.x + g.width) - (f.x + f.width)
-        })?;
-    } else {
-        let label_edge = edges(&labels, &|id| ui.absolute_frame(id).x)?;
-        let control_edge = edges(&controls, &|id| ui.absolute_frame(id).x)?;
-        if (label_edge - control_edge).abs() > EPSILON {
-            return Err(format!(
-                "stacked labels at {label_edge}, controls at {control_edge}"
-            ));
+        }
+        FormLayout::Columns => {
+            // One label column through the whole form: the labels share an
+            // edge (the trailing one, or the leading one where the idiom
+            // puts labels there), and every control starts at one edge
+            // after the widest label.
+            let trailing = edges(&labels, &|id| {
+                let f = ui.absolute_frame(id);
+                f.x + f.width
+            });
+            let leading = edges(&labels, &|id| ui.absolute_frame(id).x);
+            if let (Err(t), Err(l)) = (&trailing, &leading) {
+                return Err(format!("labels share no edge: {t}; {l}"));
+            }
+            let label_end = labels
+                .iter()
+                .map(|id| {
+                    let f = ui.absolute_frame(*id);
+                    f.x + f.width
+                })
+                .fold(f32::MIN, f32::max);
+            let control_edge = edges(&controls, &|id| ui.absolute_frame(id).x)?;
+            if control_edge <= label_end {
+                return Err(format!(
+                    "label column ends at {label_end}, controls start at {control_edge}"
+                ));
+            }
         }
     }
     Ok(())
@@ -212,7 +306,7 @@ fn describe(ui: &HeadlessUi, id: WidgetId) -> String {
     format!(
         "{:?} {:?} {:?}",
         w.kind,
-        w.a11y_identifier.as_deref().unwrap_or(""),
+        ui.core().polish_tag(id).unwrap_or(""),
         w.text
     )
 }
@@ -239,11 +333,11 @@ fn a_misaligned_label_fails_form_columns_align() {
             )
             .into()
     });
-    form_columns_align(&ui, false).expect("aligned as built");
+    form_columns_align(&ui, FormLayout::Stacked).expect("aligned as built");
     let mut ui = ui;
     let email = super::visible_text(&ui, "Email");
     ui.widgets.get_mut(&email).unwrap().frame.x += 2.0;
-    assert!(form_columns_align(&ui, false).is_err());
+    assert!(form_columns_align(&ui, FormLayout::Stacked).is_err());
 }
 
 /// An off-scale gap between tagged siblings fails `spacing_on_scale`.
@@ -297,8 +391,8 @@ fn an_off_scale_horizontal_gap_fails_spacing_on_scale() {
         // Seven points: no space in any table.
         Row::new()
             .gap(7.0)
-            .child(Text::new("a").test_id(tags::FORM_LABEL))
-            .child(Text::new("b").test_id(tags::FORM_CONTROL))
+            .child(Text::new("a").polish_tag(tags::FORM_LABEL))
+            .child(Text::new("b").polish_tag(tags::FORM_CONTROL))
             .into()
     });
     assert!(spacing_on_scale(&ui, &theme).is_err());
@@ -317,4 +411,21 @@ fn a_word_wider_than_its_wrapped_frame_fails_no_clipped_text() {
     frame.width = 2.0;
     frame.height = 100.0;
     assert!(no_clipped_text(&ui).is_err());
+}
+
+/// A label in a label column pushed 2pt off the shared trailing edge
+/// fails `form_columns_align`.
+#[test]
+fn a_misaligned_column_label_fails_form_columns_align() {
+    let mut ui = run(macos(), 400.0, 300.0, || {
+        Form::new()
+            .style(FormStyle::Columns)
+            .field(Field::new("Name", TextInput::new))
+            .field(Field::new("Email address", TextInput::new))
+            .into()
+    });
+    form_columns_align(&ui, FormLayout::Columns).expect("aligned as built");
+    let name = super::visible_text(&ui, "Name");
+    ui.widgets.get_mut(&name).unwrap().frame.x -= 2.0;
+    assert!(form_columns_align(&ui, FormLayout::Columns).is_err());
 }

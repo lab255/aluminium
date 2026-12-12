@@ -445,7 +445,8 @@ export type Prop =
   | { MaxLines: number }
   | { FollowTail: boolean }
   | { AccessibilitySelected: boolean }
-  | { AccessibilityRequired: boolean };
+  | { AccessibilityRequired: boolean }
+  | { Backdrop: boolean };
 
 export interface Rgba {
   r: number;

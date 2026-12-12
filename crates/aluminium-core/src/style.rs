@@ -180,13 +180,15 @@ pub(crate) struct GridTemplate {
     pub row_gap: f32,
 }
 
-/// A grid child's cell: zero-based row and column, the columns it spans,
-/// and its horizontal alignment within the cell.
+/// A grid child's cell: zero-based row and column, the columns and rows it
+/// spans, and its horizontal alignment within the cell.
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub(crate) struct GridCell {
     pub row: u16,
     pub column: u16,
     pub span: u16,
+    /// The rows it spans, from `row` down (at least one).
+    pub row_span: u16,
     /// Horizontal alignment in the cell; `None` stretches across it.
     pub justify: Option<Align>,
 }

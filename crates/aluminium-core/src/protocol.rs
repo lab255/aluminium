@@ -1125,6 +1125,14 @@ pub enum Prop {
     /// `accessibilityRequired`, ATK's `REQUIRED` state, UIA's
     /// `IsRequiredForForm`. Any native widget takes it.
     AccessibilityRequired(bool),
+    /// A `Surface` that lies behind the later siblings overlapping it (a
+    /// form section's background behind its rows). It is never focusable
+    /// and is hidden from assistive technology. Sibling order already draws
+    /// it below them where z-order follows sibling order (AppKit, GTK); a
+    /// backend whose z-order runs the other way (Win32, where the first
+    /// sibling is topmost for Tab and UI Automation order) keeps it at the
+    /// bottom of its siblings' z-order. Only `Surface` takes it.
+    Backdrop(bool),
 }
 
 /// Where a native widget is attached and what its frames are relative to.

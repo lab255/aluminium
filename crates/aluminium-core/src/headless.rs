@@ -1569,9 +1569,8 @@ impl HeadlessUi {
     ///      (Windows, GNOME), and the default button then does not fire;
     ///    * a focusable surface reports every key as `KeyDown`; a key its
     ///      handler consumed ([`UiCore::key_consumed`]) stops there (no
-    ///      click, key equivalent or button role). A surface with the
-    ///      `List` role consumes plain Return (a list activates its rows on
-    ///      Return). Otherwise plain Space then clicks it if it is clickable
+    ///      click, key equivalent or button role). Otherwise plain Space then
+    ///      clicks it if it is clickable
     ///      (a clickable surface is a button to assistive technology, so the
     ///      keyboard must activate it), and so does plain Return where the
     ///      metrics' platform gives Return to the focused control
@@ -1633,18 +1632,11 @@ impl HeadlessUi {
                     return Some(id);
                 }
                 WidgetKind::Surface if focusable => {
-                    let list = w.a11y_role == Some(AccessibilityRole::List);
                     self.event(Event::KeyDown { id, key, modifiers });
                     // The focused surface has the first claim: a key its
                     // handler consumed goes no further.
                     if self.core.key_consumed() {
                         return None;
-                    }
-                    // A focused list activates its rows on Return, so the
-                    // key is the list's: it does not reach the default
-                    // button.
-                    if list && key == Key::Enter && plain {
-                        return Some(id);
                     }
                     // The key handler runs app code: activate only if the
                     // surface still has focus and can take it (it may have

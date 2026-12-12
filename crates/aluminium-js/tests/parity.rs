@@ -64,6 +64,13 @@ const EXEMPT_PROPS: &[(&str, &str)] = &[
         "SurfaceRole",
         "the theme-look fallback is not reachable from ops",
     ),
+    // Set by the grid layout (`GridItem::behind`) on a form section's
+    // background, a builder-layer component: crate-private in the core
+    // until the components move below the seam (WS-3 Phase B).
+    (
+        "Backdrop",
+        "only the builder-layer grid sets it (Surface::backdrop is crate-private)",
+    ),
 ];
 
 /// Props the package has a method for whose sample cannot be mounted,
