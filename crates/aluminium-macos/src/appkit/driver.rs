@@ -9,8 +9,8 @@ use std::time::{Duration, Instant};
 
 use aluminium_core::inspect::{BackendTestDriver, NativeAction, WidgetSnapshot};
 use aluminium_core::protocol::{
-    Appearance, ButtonStyle, ControlSize, Event, Key, Modifiers, Mutation, Rect, TextMeasurer,
-    Truncation, WidgetId, WindowId,
+    Appearance, ButtonStyle, ControlSize, Event, Key, Modifiers, Mutation, PointerButton, Rect,
+    TextMeasurer, Truncation, WidgetId, WindowId,
 };
 use aluminium_core::{AluError, App, UiCore};
 
@@ -19,10 +19,13 @@ use objc2::runtime::AnyObject;
 use objc2::{msg_send, MainThreadMarker, Message};
 use objc2_app_kit::{
     NSAppearance, NSAppearanceNameAqua, NSAppearanceNameDarkAqua, NSApplication, NSControl,
-    NSControlSize, NSControlStateValueOn, NSEventMask, NSLineBreakMode, NSResponder, NSTextView,
-    NSView, NSWindow,
+    NSControlSize, NSControlStateValueOn, NSEvent, NSEventMask, NSEventModifierFlags, NSEventType,
+    NSLineBreakMode, NSResponder, NSTextView, NSView, NSWindow,
 };
-use objc2_foundation::{NSDate, NSDefaultRunLoopMode, NSObjectProtocol, NSRange, NSString};
+use objc2_foundation::{
+    NSDate, NSDefaultRunLoopMode, NSObjectProtocol, NSRange, NSRunLoop, NSRunLoopCommonModes,
+    NSString, NSTimer,
+};
 
 use super::app::{LaunchOptions, Shared};
 use super::keyboard;
@@ -68,6 +71,12 @@ pub struct MacosTestDriver {
     /// [`MacosTestDriver::simulate_system_appearance`] set the app's
     /// appearance; dropping the driver clears it.
     appearance_simulated: bool,
+    /// The buttons this driver's `pointer_down` holds, so `pointer_move`
+    /// drags with them.
+    held: Vec<PointerButton>,
+    /// Buttons whose release the driver already delivered inside a native
+    /// control's own tracking loop (see `send_mouse`).
+    released_in_tracking: Vec<PointerButton>,
 }
 
 impl MacosTestDriver {
@@ -113,13 +122,10 @@ impl MacosTestDriver {
                 "the AppKit test driver must run on the main thread".into(),
             ));
         };
-        if app.windows.is_empty() {
-            return Err(AluError::Setup("App has no windows".into()));
-        }
         let options = LaunchOptions {
             frame_autosave,
             platform_metrics,
-            answer_file_dialogs: true,
+            test_driver: true,
             layout_measurer,
         };
         let shared = Shared::launch(mtm, UiCore::new(app), measurer, options);
@@ -130,6 +136,8 @@ impl MacosTestDriver {
             shared,
             mtm,
             compositions: HashMap::new(),
+            held: Vec::new(),
+            released_in_tracking: Vec::new(),
             appearance_simulated: false,
         })
     }
@@ -585,10 +593,17 @@ impl MacosTestDriver {
 
     /// Arm the answer to the next file panel the app opens: `None`
     /// cancels it, as the user pressing Cancel would, and `Some(paths)`
-    /// chooses the first path. Each call arms one panel, in order. The
-    /// panel still runs modally with `runModal`, exactly as in an app, and
-    /// is answered from inside its modal session; a panel opened with no
-    /// answer armed is cancelled, so it cannot block the test.
+    /// chooses those paths (only the first, unless the panel allows
+    /// several). Each call arms one panel, in order. The panel still runs
+    /// as in an app, app-modal with `runModal` or as a sheet, and is
+    /// answered once it is on screen: with its `cancel:` action, or by
+    /// ending it with OK. An open panel's selection cannot be set
+    /// programmatically, so under the driver open panels are a subclass
+    /// whose `URLs` returns the armed paths, and the backend reads them
+    /// back from `URLs` as it does in an app; a save panel gets the
+    /// directory and name of the first path, read back from `URL`. A panel
+    /// opened with no answer armed is cancelled, so it cannot block the
+    /// test.
     pub fn respond_to_next_file_dialog(
         &mut self,
         response: Option<Vec<PathBuf>>,
@@ -602,6 +617,411 @@ impl MacosTestDriver {
         st.file_dialog_responses
             .get_or_insert_with(VecDeque::new)
             .push_back(response);
+        Ok(())
+    }
+}
+
+/// Pointer input, delivered as mouse events through
+/// `NSApplication::sendEvent` (so through the window's routing, its hit
+/// test and the views' own handling), and the read-back of cursors and
+/// shapes.
+impl MacosTestDriver {
+    /// Press `button` at `(x, y)` in `window`'s content (top-left origin,
+    /// logical points): a single click with no modifiers.
+    pub fn pointer_down(
+        &mut self,
+        window: WindowId,
+        x: f32,
+        y: f32,
+        button: PointerButton,
+    ) -> Result<(), String> {
+        self.pointer_down_with(window, x, y, button, Modifiers::NONE, 1)
+    }
+
+    /// [`pointer_down`](Self::pointer_down) with modifiers and the
+    /// platform click count (2 for the second press of a double click).
+    /// The middle button cannot be synthesized this way (an error).
+    pub fn pointer_down_with(
+        &mut self,
+        window: WindowId,
+        x: f32,
+        y: f32,
+        button: PointerButton,
+        modifiers: Modifiers,
+        click_count: u32,
+    ) -> Result<(), String> {
+        let kind = match button {
+            PointerButton::Primary => NSEventType::LeftMouseDown,
+            PointerButton::Secondary => NSEventType::RightMouseDown,
+            other => return Err(format!("cannot synthesize {other:?} presses")),
+        };
+        if self.send_mouse(window, kind, x, y, modifiers, click_count)? {
+            self.released_in_tracking.push(button);
+        } else {
+            self.held.push(button);
+        }
+        Ok(())
+    }
+
+    /// Move the pointer to `(x, y)` in `window`: a drag with the button
+    /// this driver holds, or a plain move.
+    pub fn pointer_move(&mut self, window: WindowId, x: f32, y: f32) -> Result<(), String> {
+        let kind = match self.held.last() {
+            Some(PointerButton::Primary) => NSEventType::LeftMouseDragged,
+            Some(_) => NSEventType::RightMouseDragged,
+            None => NSEventType::MouseMoved,
+        };
+        self.send_mouse(window, kind, x, y, Modifiers::NONE, 0)
+            .map(drop)
+    }
+
+    /// Release `button` at `(x, y)` in `window`.
+    pub fn pointer_up(
+        &mut self,
+        window: WindowId,
+        x: f32,
+        y: f32,
+        button: PointerButton,
+    ) -> Result<(), String> {
+        let kind = match button {
+            PointerButton::Primary => NSEventType::LeftMouseUp,
+            PointerButton::Secondary => NSEventType::RightMouseUp,
+            other => return Err(format!("cannot synthesize {other:?} releases")),
+        };
+        self.held.retain(|b| *b != button);
+        if let Some(i) = self.released_in_tracking.iter().position(|b| *b == button) {
+            // Already released inside the control's tracking loop.
+            self.released_in_tracking.remove(i);
+            return Ok(());
+        }
+        self.send_mouse(window, kind, x, y, Modifiers::NONE, 1)
+            .map(drop)
+    }
+
+    /// Deliver a mouse event through `-[NSApplication sendEvent:]`, as the
+    /// run loop does. Returns whether a press was released inside a nested
+    /// tracking loop.
+    ///
+    /// A native control (`NSButton`, `NSSlider`, ...) handles a press by
+    /// running its own event loop until the release arrives, inside
+    /// `sendEvent:`, so a press on one would wait there forever for the
+    /// release this driver sends only after it returns (some AppKit
+    /// versions give up on their own, others do not). A timer that runs in
+    /// the tracking mode posts the release into that loop, at the press's
+    /// position, as a user letting go; the later `pointer_up` is then not
+    /// sent again. A press that returns at once (a surface, a label)
+    /// leaves the timer unfired.
+    fn send_mouse(
+        &mut self,
+        window: WindowId,
+        kind: NSEventType,
+        x: f32,
+        y: f32,
+        modifiers: Modifiers,
+        click_count: u32,
+    ) -> Result<bool, String> {
+        let event = self.mouse_event(window, kind, x, y, modifiers, click_count)?;
+        let release = match kind {
+            NSEventType::LeftMouseDown => Some(NSEventType::LeftMouseUp),
+            NSEventType::RightMouseDown => Some(NSEventType::RightMouseUp),
+            _ => None,
+        };
+        let Some(release) = release else {
+            NSApplication::sharedApplication(self.mtm).sendEvent(&event);
+            return Ok(false);
+        };
+        let up = self.mouse_event(window, release, x, y, modifiers, click_count)?;
+        let released = Rc::new(Cell::new(false));
+        let flag = released.clone();
+        let block = block2::StackBlock::new(move |_timer: std::ptr::NonNull<NSTimer>| {
+            if !flag.replace(true) {
+                let mtm = MainThreadMarker::new().expect("timers fire on the main thread");
+                NSApplication::sharedApplication(mtm).postEvent_atStart(&up, true);
+            }
+        })
+        .copy();
+        // SAFETY: the block takes the timer, as the API requires.
+        let timer = unsafe { NSTimer::timerWithTimeInterval_repeats_block(0.1, false, &block) };
+        // SAFETY: the mode is an immutable NSString constant exported by
+        // Foundation, and the timer is valid.
+        unsafe { NSRunLoop::currentRunLoop().addTimer_forMode(&timer, NSRunLoopCommonModes) };
+        NSApplication::sharedApplication(self.mtm).sendEvent(&event);
+        timer.invalidate();
+        Ok(released.get())
+    }
+
+    /// A mouse event at `(x, y)` in `window`'s content (top-left origin).
+    fn mouse_event(
+        &self,
+        window: WindowId,
+        kind: NSEventType,
+        x: f32,
+        y: f32,
+        modifiers: Modifiers,
+        click_count: u32,
+    ) -> Result<Retained<NSEvent>, String> {
+        let native = self
+            .window(window)
+            .ok_or_else(|| format!("no window {}", window.0))?;
+        let root = native.contentView().ok_or("no content view")?;
+        let point = root.convertPoint_toView(super::context_menu::view_point(&root, x, y), None);
+        let mut flags = NSEventModifierFlags::empty();
+        for (modifier, flag) in [
+            (Modifiers::SHIFT, NSEventModifierFlags::Shift),
+            (Modifiers::CONTROL, NSEventModifierFlags::Control),
+            (Modifiers::ALT, NSEventModifierFlags::Option),
+            (Modifiers::META, NSEventModifierFlags::Command),
+        ] {
+            if modifiers.contains(modifier) {
+                flags |= flag;
+            }
+        }
+        let event = NSEvent::mouseEventWithType_location_modifierFlags_timestamp_windowNumber_context_eventNumber_clickCount_pressure(
+            kind,
+            point,
+            flags,
+            0.0,
+            native.windowNumber(),
+            None,
+            0,
+            click_count as isize,
+            1.0,
+        )
+        .ok_or("no mouse event")?;
+        Ok(event)
+    }
+
+    /// The cursor `Prop::Cursor` set on widget `id`.
+    pub fn cursor(&self, id: WidgetId) -> Option<Retained<objc2_app_kit::NSCursor>> {
+        self.with_entry(id, |entry| entry.cursor.as_ref().map(|c| c.owner.cursor()))
+    }
+
+    /// Deliver `cursorUpdate:` through widget `id`'s cursor tracking area,
+    /// as AppKit does when the pointer enters it. Returns whether the
+    /// widget has one with the `CursorUpdate` option on its view.
+    pub fn update_cursor(&self, id: WidgetId) -> bool {
+        let Some((view, area)) = self.with_entry(id, |entry| {
+            let cursor = entry.cursor.as_ref()?;
+            Some((entry.view().retain(), cursor.area.clone()))
+        }) else {
+            return false;
+        };
+        let installed = view.trackingAreas().iter().any(|a| {
+            a == area
+                && a.options()
+                    .contains(objc2_app_kit::NSTrackingAreaOptions::CursorUpdate)
+        });
+        if let Some(owner) = area.owner() {
+            let event: Option<&NSEvent> = None;
+            // SAFETY: the owner is a `CursorOwner`, which implements
+            // `cursorUpdate:`; it ignores the event argument.
+            let _: () = unsafe { msg_send![&*owner, cursorUpdate: event] };
+        }
+        installed
+    }
+
+    /// The `CAShapeLayer` that draws `Shape` `id`.
+    pub fn shape_layer(&self, id: WidgetId) -> Option<Retained<objc2_quartz_core::CAShapeLayer>> {
+        self.with_entry(id, |entry| match &entry.widget {
+            NativeWidget::Shape(view) => view.shape_layer(),
+            _ => None,
+        })
+    }
+
+    /// The layer of `Surface` `id`'s content view, which clips its
+    /// children while the surface has a shadow.
+    pub fn surface_content_layer(
+        &self,
+        id: WidgetId,
+    ) -> Option<Retained<objc2_quartz_core::CALayer>> {
+        self.with_entry(id, |entry| match &entry.widget {
+            NativeWidget::Surface(view) => view.content().layer(),
+            _ => None,
+        })
+    }
+}
+
+/// The environment.
+impl MacosTestDriver {
+    /// How many times the app activated itself for a shown window (see
+    /// the backend's first-window activation): 0 before any window is
+    /// shown, then 1.
+    pub fn activations(&self) -> u32 {
+        self.shared.state.borrow().activations
+    }
+
+    /// Pretend, on this thread, that AppKit lacks every API newer than the
+    /// oldest supported macOS, so the backend takes its fallbacks (the
+    /// visual-effect view for `Glass`, the global current appearance, no
+    /// destructive or tint styling). Set it before building the driver for
+    /// the fallbacks taken at creation; turn it off when done.
+    pub fn pretend_legacy_macos(on: bool) {
+        super::availability::pretend_legacy(on);
+    }
+
+    /// Report `environment` as the platform's, as a settings change would,
+    /// and hold it, ignoring the real settings, until called with `None`,
+    /// which reports the real environment again if it differs.
+    pub fn simulate_environment(&mut self, environment: Option<aluminium_core::Environment>) {
+        match environment {
+            Some(environment) => {
+                self.shared.state.borrow_mut().environment_simulated = true;
+                self.shared.send_environment(environment);
+            }
+            None => {
+                self.shared.state.borrow_mut().environment_simulated = false;
+                self.shared.report_environment();
+            }
+        }
+    }
+
+    /// The environment as this backend reads it from the platform now.
+    pub fn platform_environment(&self) -> aluminium_core::Environment {
+        super::environment::read()
+    }
+}
+
+/// Alerts and panels, answered through their own buttons.
+impl MacosTestDriver {
+    /// Arm the answer to the next alert the app shows: `Some(index)`
+    /// clicks the button at `index` in the alert's buttons as the app gave
+    /// them (`performClick:` on the native button, which ends the alert as
+    /// a click does), and `None` ends it with no button. Each call arms one
+    /// alert, in order; an alert shown with no answer armed is ended with
+    /// no button, so it cannot block the test. An index out of range also
+    /// ends it with no button.
+    pub fn respond_to_next_alert(&mut self, button: Option<usize>) {
+        self.shared
+            .state
+            .borrow_mut()
+            .alert_responses
+            .get_or_insert_with(VecDeque::new)
+            .push_back(super::dialog::AlertAnswer::Button(button));
+    }
+
+    /// Arm the answer to the next alert as a key pressed in it: a key-down
+    /// event delivered to the alert's window once it is on screen, through
+    /// `NSApplication::sendEvent`. Return chooses the default button and
+    /// Escape the cancel button; a key no button answers leaves the alert
+    /// up, so arm only keys that end it.
+    pub fn respond_to_next_alert_with_key(&mut self, key: Key) {
+        self.shared
+            .state
+            .borrow_mut()
+            .alert_responses
+            .get_or_insert_with(VecDeque::new)
+            .push_back(super::dialog::AlertAnswer::Key(key));
+    }
+
+    /// The last alert shown, for reading back its buttons, text and style.
+    pub fn last_alert(&self) -> Option<Retained<objc2_app_kit::NSAlert>> {
+        self.shared.state.borrow().last_alert.clone()
+    }
+
+    /// The last open or save panel shown (an open panel downcasts to
+    /// `NSOpenPanel`).
+    pub fn last_file_panel(&self) -> Option<Retained<objc2_app_kit::NSSavePanel>> {
+        self.shared.state.borrow().last_file_panel.clone()
+    }
+
+    /// The sheet attached to the window `id`, if one is.
+    pub fn attached_sheet(&self, id: WindowId) -> Option<Retained<NSWindow>> {
+        self.window(id)?.attachedSheet()
+    }
+}
+
+/// Menus: the bar and context menus, driven through AppKit's own menu
+/// paths.
+impl MacosTestDriver {
+    /// Choose an item of the main menu by its path (menu titles, then the
+    /// item's title), as clicking it does: AppKit validates the menu, and a
+    /// disabled item does nothing (an error). The item's action is sent the
+    /// way a click sends it (`performActionForItemAtIndex:`).
+    pub fn choose_menu_item(&mut self, path: &[&str]) -> Result<(), String> {
+        let app = NSApplication::sharedApplication(self.mtm);
+        let mut menu = app.mainMenu().ok_or("no main menu")?;
+        let (last, submenus) = path.split_last().ok_or("an empty path")?;
+        for title in submenus {
+            let item = menu
+                .itemWithTitle(&NSString::from_str(title))
+                .ok_or_else(|| format!("no menu {title:?} in {path:?}"))?;
+            menu = item
+                .submenu()
+                .ok_or_else(|| format!("{title:?} has no submenu"))?;
+        }
+        menu.update();
+        let item = menu
+            .itemWithTitle(&NSString::from_str(last))
+            .ok_or_else(|| format!("no menu item {path:?}"))?;
+        if !item.isEnabled() || item.action().is_none() {
+            return Err(format!("menu item {path:?} is disabled"));
+        }
+        menu.performActionForItemAtIndex(menu.indexOfItem(&item));
+        Ok(())
+    }
+
+    /// Arm the answer to the next context menu the app shows: `Some(path)`
+    /// chooses the item the path names (submenu titles, then the item's
+    /// title) and `None` dismisses the menu, as Escape does. Each call arms
+    /// one menu, in order. The menu still pops up and tracks in its own
+    /// loop, exactly as in an app, and is answered from inside it; a menu
+    /// shown with no answer armed is dismissed, so it cannot block the
+    /// test. A path naming a disabled item only dismisses the menu.
+    pub fn respond_to_next_context_menu(&mut self, response: Option<Vec<String>>) {
+        self.shared
+            .state
+            .borrow_mut()
+            .context_menu_responses
+            .get_or_insert_with(VecDeque::new)
+            .push_back(response);
+    }
+
+    /// The last context menu shown, kept for inspection after it closed.
+    pub fn last_context_menu(&self) -> Option<Retained<objc2_app_kit::NSMenu>> {
+        self.shared.state.borrow().last_context_menu.clone()
+    }
+
+    /// Ask for a context menu on widget `id` at `(x, y)` from its frame's
+    /// top-left corner, as a secondary click there does: a right
+    /// mouse-down event delivered through `-[NSApplication sendEvent:]`
+    /// (with `control`, a Control-click instead). Arm the answer first with
+    /// [`respond_to_next_context_menu`](Self::respond_to_next_context_menu).
+    pub fn context_click(
+        &mut self,
+        id: WidgetId,
+        x: f32,
+        y: f32,
+        control: bool,
+    ) -> Result<(), String> {
+        let view = self.view(id).ok_or_else(|| format!("no widget {id}"))?;
+        let window = view
+            .window()
+            .ok_or_else(|| format!("{id} is in no window"))?;
+        let point = view.convertPoint_toView(super::context_menu::view_point(&view, x, y), None);
+        let (kind, flags) = if control {
+            (
+                objc2_app_kit::NSEventType::LeftMouseDown,
+                objc2_app_kit::NSEventModifierFlags::Control,
+            )
+        } else {
+            (
+                objc2_app_kit::NSEventType::RightMouseDown,
+                objc2_app_kit::NSEventModifierFlags::empty(),
+            )
+        };
+        let event = objc2_app_kit::NSEvent::mouseEventWithType_location_modifierFlags_timestamp_windowNumber_context_eventNumber_clickCount_pressure(
+            kind,
+            point,
+            flags,
+            0.0,
+            window.windowNumber(),
+            None,
+            0,
+            1,
+            1.0,
+        )
+        .ok_or("no mouse event")?;
+        NSApplication::sharedApplication(self.mtm).sendEvent(&event);
         Ok(())
     }
 }
@@ -1041,7 +1461,10 @@ impl BackendTestDriver for MacosTestDriver {
             | NativeWidget::Image { .. }
             | NativeWidget::Divider(_)
             | NativeWidget::Placeholder(_)
-            | NativeWidget::Surface(_) => {}
+            | NativeWidget::Shape(_) => {}
+            // `Enabled` on a surface (a themed control) is what assistive
+            // technology is told.
+            NativeWidget::Surface(view) => snapshot.enabled = view.is_enabled(),
         }
         Some(snapshot)
     }
