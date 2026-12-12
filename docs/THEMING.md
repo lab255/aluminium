@@ -12,7 +12,7 @@ live with `cargo run -p theme-rs`.
 
 ## Themes are data
 
-A `Theme` (`aluminium::theme::Theme`) is plain data in five groups, plus
+A `Theme` (`aluminium::theme::Theme`) is plain data in seven groups, plus
 the default control tier:
 
 | Field | Type | Contents |
@@ -23,6 +23,8 @@ the default control tier:
 | `motion` | `Motion` | Short, medium and long durations and an easing curve. `motion.effective(reduce_motion)` collapses durations to zero. |
 | `components` | `Components` | Per-control style tables for the themed tier: background, foreground, border, radius, padding and shadow for each `ControlState` (rest, hover, pressed, focused, disabled, selected), and each button variant. Non-rest states inherit from rest (`ComponentStyle::resolve`). Colours are usually `ColorToken`s and lengths `MetricToken`s (see below). |
 | `control_style` | `ControlStyle` | `Auto`, `Native` or `Themed`: the tier controls use unless a control or a nearer scope chooses. |
+| `layout` | `LayoutMetrics` | The design system's spacing: what each semantic `Space` (`WindowMargin`, `Control`, `Related`, `Group`, `SectionHeader`, `Button`, the row insets) resolves to, plus row heights per `ControlSize`, `content_max_width`, the sidebar width range and the minimum hit target. Starting tables: `LayoutMetrics::macos()`, `::windows()`, `::gnome()`. See [Spacing tokens](LAYOUT_AND_STYLE.md#spacing-tokens-and-layout-primitives). |
+| `idiom` | `Idiom` | The platform's conventions, which semantic components follow: `platform`, `button_order` (`DefaultTrailing` on macOS and GNOME, `DefaultLeading` on Windows), `form_style` (`Automatic` resolves per platform and context with `form_style_for`), `label_alignment`, `menu_placement`, `settings_presentation`. `Idiom::macos()`, `::windows()`, `::gnome()`. |
 
 `ThemeMetrics` and `Components` describe the themed tier. Native controls
 are sized by the backend's [`PlatformMetrics`](LAYOUT_AND_STYLE.md#platform-metrics),
@@ -31,9 +33,11 @@ not by the theme.
 Component styles refer to the palette and the metrics instead of copying
 them. A `StateStyle`'s radius and border width are `Length`s and its
 padding is `Insets`: plain points, or a `MetricToken` (`RadiusMedium`,
-`SpacingMd`, `BorderWidth`, `ControlHeightSmall.times(0.5)`, …) read when
-the style is resolved with `Length::resolve(&theme.metrics)` /
-`Insets::resolve`, just as colour tokens resolve against `theme.colors`.
+`SpacingMd`, `BorderWidth`, `ControlHeightSmall.times(0.5)`, …) or a
+`Space` (`Space::RowInsetHorizontal`, `Space::Md`), read when the style is
+resolved with `Length::resolve(&theme)` / `Insets::resolve(&theme)`, just
+as colour tokens resolve against `theme.colors`. `theme.space(space)`
+gives one space's value.
 So editing a metric restyles every component that uses it:
 
 ```rust
@@ -52,6 +56,23 @@ Two presets:
   macOS's, scaled to the backend's body font (see [Text roles](#text-roles)).
 * **`Theme::aluminium()`** — the same look on every platform: a light and a
   dark value for every token, and a fixed 14pt-body type scale.
+
+Both presets currently carry `LayoutMetrics::macos()` and `Idiom::macos()`,
+so the headless default does not depend on the host. WS-9 Phase C adds the
+platform presets (`Theme::macos()`, `::fluent()`, `::adwaita()`) and makes
+`Theme::system()` choose one from `PlatformMetrics::platform()`. Until
+then, test another platform's spacing or idiom by setting the fields:
+
+```rust
+let gnome = Theme::system()
+    .with_layout(LayoutMetrics::gnome())
+    .with_idiom(Idiom::gnome());
+```
+
+A kit may restyle anything, but the idiom's behavioural fields
+(`button_order`, `menu_placement`, `settings_presentation`) should follow
+the platform: a branded app on macOS still puts its default button on the
+right (`DESIGN_SYSTEM.md` §2.4).
 
 Edit a theme by changing its public fields, or with the helpers:
 
@@ -239,6 +260,10 @@ Surface::new().dynamic_background(f).background(ColorToken::ControlBackground)
 
 `text_style` sets size, weight and family, so a later `font_size`
 overrides only the size; the role's weight still follows the theme.
+
+Spacing follows the same rule: `.gap(Space::Control).gap(8.0)` is 8pt,
+`.gap(8.0).gap(Space::Control)` follows the theme, and `.style(..)`
+replaces both.
 
 ## Not yet
 

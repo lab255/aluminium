@@ -10,6 +10,92 @@ styled richly, text modestly, and everything else stays native.
 All lengths are **logical points** (`f32`). Computed frames are rounded to
 whole points before they reach a backend.
 
+## Spacing tokens and layout primitives
+
+Write spacing as a token, not a number. `.gap()`, `.padding()` and
+`.margin()` accept a `Space`, which the theme in scope resolves:
+
+```rust
+use aluminium::prelude::*;
+
+let ui: View = Page::new()                   // fills the window, WindowMargin from its edges
+    .child(Text::new("Wi-Fi").text_style(TextRole::Headline))
+    .child(
+        VStack::new()                        // Space::Control between children
+            .child(Checkbox::new("Ask to join networks"))
+            .child(
+                HStack::new()
+                    .spacing(Space::Button)
+                    .child(Button::new("Cancel"))
+                    .child(Button::new("OK")),
+            ),
+    )
+    .into();
+```
+
+| `Space` | Meaning | macOS | Windows | GNOME |
+|---|---|---|---|---|
+| `WindowMargin` | Content to window edge | 20 | 24 | 12 |
+| `Control` | Between sibling controls | 8 | 8 | 6 |
+| `Related` | A label to its control | 6 | 4 | 6 |
+| `Group` | Between groups or sections | 20 | 24 | 24 |
+| `SectionHeader` | A section header to its body | 6 | 8 | 12 |
+| `Button` | Between adjacent push buttons | 12 | 8 | 6 |
+| `RowInsetHorizontal` × `RowInsetVertical` | Inside a grouped row (`Insets::ROW`) | 12 × 8 | 16 × 12 | 12 × 8 |
+| `Xxs` … `Xxl` | The spacing scale, for bespoke layouts | 2 4 8 12 16 24 32 | | |
+
+The semantic values live in `theme.layout` (`LayoutMetrics`); the
+scale steps in `theme.metrics.spacing`. The three tables are the starting
+values in `DESIGN_SYSTEM.md` §6.1, **recalled from each platform's
+guidance and not yet measured**; the backends' Phase D confirms them.
+`Theme::system()` uses the macOS table on every platform until WS-9
+Phase C selects the platform preset.
+
+A token is a reactive style value: it is resolved when the view is
+mounted, against the nearest `ThemeScope` or the app theme, and resolved
+again when that theme changes. A change moves frames (`SetFrame`) and
+recreates nothing. Plain numbers still work everywhere and cost nothing
+extra; the last spacing call wins, whether it is a number or a token, and
+`.style(..)` replaces both.
+
+```rust
+Column::new().gap(Space::Control)                 // the theme's control gap
+Column::new().padding(Space::WindowMargin)        // all four edges
+Column::new().padding((Space::Group, 4.0))        // (horizontal, vertical), mixed
+Row::new().padding(Insets::ROW)                   // a grouped row's inset
+Column::new().margin(Space::Control.times(-1.0))  // a token times a factor
+```
+
+The layout primitives in `aluminium_core::components` use tokens for every
+number (`DESIGN_SYSTEM.md` §6.3):
+
+| Primitive | What it does | Defaults |
+|---|---|---|
+| `VStack`, `HStack` | A `Column` or `Row` with semantic spacing | Gap `Space::Control`; `HStack` centres its children on the cross axis (first-baseline alignment arrives in WS-9 Phase B) |
+| `Inset` | Pads its content by a space | `Space::Md` on every edge |
+| `Page` | The content root of a window or pane | Fills, margin `Space::WindowMargin`, children `Space::Control` apart; exactly its container's height, so a growing `Scroll` inside it scrolls |
+
+Each is plain data: a public props struct (`StackProps`, `InsetProps`,
+`PageProps`) and a `content` slot, so the same component can later be
+exposed to the bindings. `Column` and `Row` keep their raw defaults (no
+gap, no padding).
+
+## The root view fills the window
+
+A window's content root is a virtual column pinned to the window's size.
+A column-like root view (`Column`, `Scroll`, `Surface`, and anything a
+`Dyn` or `ThemeScope` at the root produces) grows to fill it, unless the
+view sets its own height or grow factor. Its `justify`, `Spacer`s and
+growing children therefore act on the whole window: a centred column is
+centred in the window, a footer after a `Spacer` sits at the bottom, a
+growing `Scroll` gets the room that is left. The root is exactly the
+window's height: content taller than the window overflows as its
+`justify` says (evenly when centred) instead of stretching the root.
+
+A `Row` or a single control at the root keeps its content height, because
+a filled row would stretch its children to the window's height and native
+bezels do not stretch. Wrap it in a `Column` (or a `Page`) to place it.
+
 ## The flexbox model
 
 Every view node is a flexbox item. `Column` lays children out top-to-bottom
@@ -24,7 +110,7 @@ flexbox vocabulary applies, with Aluminium's spellings:
 | `align-self`      | `.align_self(Align)` on the child |
 | `flex-grow`       | `.grow()` / `.flex_grow(f32)` |
 | `flex-shrink`     | `.flex_shrink(f32)` (default `1.0`) |
-| `gap`             | `.gap(f32)` on the container |
+| `gap`             | `.gap(f32 or Space)` on the container |
 
 Defaults: `flex_grow` is `0.0`, `flex_shrink` is `1.0`, and when a container
 sets no `.align(...)` its children default to cross-axis **`Stretch`** — a
@@ -66,13 +152,30 @@ pub trait PlatformMetrics {
     fn control_metrics(&self, kind: WidgetKind, size: ControlSize) -> ControlMetrics;
     fn body_font(&self) -> TextStyle;
     fn system_color(&self, color: SystemColor, appearance: Appearance) -> Rgba;
+    // Provided:
+    fn platform(&self) -> Platform { Platform::current() }
+    fn layout_metrics(&self) -> LayoutMetrics { LayoutMetrics::for_platform(self.platform()) }
 }
 ```
 
 and installs it with `UiCore::set_metrics` before `init`. `ControlMetrics`
 holds the chrome around measured text, the default width and height, and
 how much a text field's default height grows per font point above the body
-size. `body_font()` is the size used for text whose style sets none.
+size. It also carries three newer fields, all "none" by default:
+`min_size` (see below), `baseline` (the first-baseline offset at the body
+font) and `alignment_insets` (how far the visible bezel is inside the
+frame); WS-9 Phase B lays out by the last two. `body_font()` is the size
+used for text whose style sets none. `platform()` and `layout_metrics()`
+say whose design system applies and what its spacing is; `DefaultMetrics`
+reports macOS and the macOS table on every host, so headless layout is the
+same everywhere.
+
+**Minimum sizes.** Flex shrink never takes a control below its
+`ControlMetrics::min_size` on an axis the app left `Auto`; an explicit
+`.min_width(..)`/`.min_height(..)` still wins. `DefaultMetrics` reports
+1×1 for a `Divider` (it stays visible in a crowded row), 54×24 for a
+`Switch` (it does not scale), 24×24 for a `Slider` (one knob), and the
+natural bezel height for text fields (24) and progress bars (12).
 `DefaultMetrics` holds the original AppKit constants listed above, so a
 backend that reports nothing lays out exactly as before. A control is
 sized from the metrics for its `.control_size(..)` (regular by default);
@@ -124,7 +227,7 @@ Container methods (on `Column` and `Row` only):
 ```rust
 pub fn child(self, child: impl Into<View>) -> Self
 pub fn children(self, children: impl IntoIterator<Item = View>) -> Self
-pub fn gap(self, gap: f32) -> Self          // between children
+pub fn gap(self, gap: impl Into<Length>) -> Self  // between children: f32 or a Space
 pub fn align(self, a: Align) -> Self        // cross axis (align-items)
 pub fn justify(self, j: Justify) -> Self    // main axis (justify-content)
 ```
@@ -190,11 +293,15 @@ Notes:
 ## Padding, margin, and Edges
 
 ```rust
-pub fn padding(self, e: impl Into<Edges>) -> Self
-pub fn margin(self, e: impl Into<Edges>) -> Self
+pub fn padding(self, e: impl Into<Insets>) -> Self
+pub fn margin(self, e: impl Into<Insets>) -> Self
 ```
 
-`Edges` converts from:
+`Insets` holds one `Length` per edge, so each edge can be points or a
+theme token (see [Spacing tokens](#spacing-tokens-and-layout-primitives)).
+It converts from a `Space`, a `MetricToken`, a `Length`, `Insets::ROW`,
+a `(horizontal, vertical)` pair of any of those, and everything `Edges`
+converts from:
 
 * `f32` — all four edges: `.padding(16.0)`
 * `(f32, f32)` — **(horizontal, vertical)**: `.padding((24.0, 12.0))` is
