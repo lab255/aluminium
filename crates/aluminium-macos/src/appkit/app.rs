@@ -166,6 +166,12 @@ pub(super) fn capabilities() -> Capabilities {
     capabilities.sheets = true;
     capabilities.menu_bar = true;
     capabilities.context_menus = true;
+    capabilities.pointer_events = true;
+    capabilities.cursors = true;
+    capabilities.surface_shadow = true;
+    capabilities.surface_opacity = true;
+    capabilities.surface_corner_radii = true;
+    capabilities.shapes = true;
     capabilities.symbol_images = true;
     capabilities.image_tint = true;
     capabilities.system_colors = true;
@@ -295,6 +301,10 @@ pub(super) struct State {
     pub(super) scale_dirty: bool,
     /// A wake (see `wake.rs`) arrived while a batch was being applied; it
     /// is dispatched after the batch.
+    /// The pointer capture, and the clickable surface holding a press
+    /// (see `pointer.rs`).
+    pub(super) pointer_capture: Option<super::pointer::Capture>,
+    pub(super) pressed_surface: Option<WidgetId>,
     pub(super) wake_pending: bool,
 }
 
@@ -312,6 +322,10 @@ pub(super) struct Shared {
     /// Whether a surface holds a `Material` until a child's composition
     /// ends (see `Shared::apply_pending_materials`).
     pub(super) materials_held: Cell<bool>,
+    /// Set while a context click hit-tests: surfaces and shapes that do
+    /// not take the pointer are not transparent then, so a press on one
+    /// still finds the nearest widget with a menu (`context_menu.rs`).
+    pub(super) hit_all: Cell<bool>,
     /// The probed control metrics the core reads, when this backend
     /// installed its own (`LaunchOptions::platform_metrics`); cleared when
     /// the system fonts change.
@@ -405,9 +419,12 @@ impl Shared {
                 scales: HashMap::new(),
                 scale_dirty: false,
                 wake_pending: false,
+                pointer_capture: None,
+                pressed_surface: None,
             }),
             field_editors: RefCell::new(HashMap::new()),
             materials_held: Cell::new(false),
+            hit_all: Cell::new(false),
             metrics,
             text_measurers,
             wake_key: Cell::new(0),
@@ -463,6 +480,7 @@ impl Shared {
                 st.mtm,
             )
         };
+        self.check_pointer();
         self.present_context_menus();
         // A removed or blurred composing child releases its parent's
         // held material.

@@ -128,7 +128,10 @@ impl Shared {
             return false;
         };
         let location = event.locationInWindow();
-        let Some(hit) = root.hitTest(frame_view.convertPoint_fromView(location, None)) else {
+        self.hit_all.set(true);
+        let hit = root.hitTest(frame_view.convertPoint_fromView(location, None));
+        self.hit_all.set(false);
+        let Some(hit) = hit else {
             return false;
         };
         let Some((id, view)) = self.context_target(&hit) else {

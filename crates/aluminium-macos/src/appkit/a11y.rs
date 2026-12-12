@@ -115,6 +115,7 @@ pub(super) fn element(widget: &NativeWidget) -> &NSView {
         NativeWidget::Divider(separator) => separator,
         NativeWidget::Surface(view) => view,
         NativeWidget::Placeholder(view) => view,
+        NativeWidget::Shape(view) => view,
     }
 }
 

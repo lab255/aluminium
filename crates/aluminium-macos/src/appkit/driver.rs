@@ -9,8 +9,8 @@ use std::time::{Duration, Instant};
 
 use aluminium_core::inspect::{BackendTestDriver, NativeAction, WidgetSnapshot};
 use aluminium_core::protocol::{
-    Appearance, ButtonStyle, ControlSize, Event, Key, Modifiers, Mutation, Rect, TextMeasurer,
-    Truncation, WidgetId, WindowId,
+    Appearance, ButtonStyle, ControlSize, Event, Key, Modifiers, Mutation, PointerButton, Rect,
+    TextMeasurer, Truncation, WidgetId, WindowId,
 };
 use aluminium_core::{AluError, App, UiCore};
 
@@ -19,8 +19,8 @@ use objc2::runtime::AnyObject;
 use objc2::{msg_send, MainThreadMarker, Message};
 use objc2_app_kit::{
     NSAppearance, NSAppearanceNameAqua, NSAppearanceNameDarkAqua, NSApplication, NSControl,
-    NSControlSize, NSControlStateValueOn, NSEventMask, NSLineBreakMode, NSResponder, NSTextView,
-    NSView, NSWindow,
+    NSControlSize, NSControlStateValueOn, NSEvent, NSEventMask, NSEventModifierFlags, NSEventType,
+    NSLineBreakMode, NSResponder, NSTextView, NSView, NSWindow,
 };
 use objc2_foundation::{NSDate, NSDefaultRunLoopMode, NSObjectProtocol, NSRange, NSString};
 
@@ -68,6 +68,9 @@ pub struct MacosTestDriver {
     /// [`MacosTestDriver::simulate_system_appearance`] set the app's
     /// appearance; dropping the driver clears it.
     appearance_simulated: bool,
+    /// The buttons this driver's `pointer_down` holds, so `pointer_move`
+    /// drags with them.
+    held: Vec<PointerButton>,
 }
 
 impl MacosTestDriver {
@@ -130,6 +133,7 @@ impl MacosTestDriver {
             shared,
             mtm,
             compositions: HashMap::new(),
+            held: Vec::new(),
             appearance_simulated: false,
         })
     }
@@ -606,6 +610,164 @@ impl MacosTestDriver {
             .get_or_insert_with(VecDeque::new)
             .push_back(response);
         Ok(())
+    }
+}
+
+/// Pointer input, delivered as mouse events through
+/// `NSApplication::sendEvent` (so through the window's routing, its hit
+/// test and the views' own handling), and the read-back of cursors and
+/// shapes.
+impl MacosTestDriver {
+    /// Press `button` at `(x, y)` in `window`'s content (top-left origin,
+    /// logical points): a single click with no modifiers.
+    pub fn pointer_down(
+        &mut self,
+        window: WindowId,
+        x: f32,
+        y: f32,
+        button: PointerButton,
+    ) -> Result<(), String> {
+        self.pointer_down_with(window, x, y, button, Modifiers::NONE, 1)
+    }
+
+    /// [`pointer_down`](Self::pointer_down) with modifiers and the
+    /// platform click count (2 for the second press of a double click).
+    /// The middle button cannot be synthesized this way (an error).
+    pub fn pointer_down_with(
+        &mut self,
+        window: WindowId,
+        x: f32,
+        y: f32,
+        button: PointerButton,
+        modifiers: Modifiers,
+        click_count: u32,
+    ) -> Result<(), String> {
+        let kind = match button {
+            PointerButton::Primary => NSEventType::LeftMouseDown,
+            PointerButton::Secondary => NSEventType::RightMouseDown,
+            other => return Err(format!("cannot synthesize {other:?} presses")),
+        };
+        self.send_mouse(window, kind, x, y, modifiers, click_count)?;
+        self.held.push(button);
+        Ok(())
+    }
+
+    /// Move the pointer to `(x, y)` in `window`: a drag with the button
+    /// this driver holds, or a plain move.
+    pub fn pointer_move(&mut self, window: WindowId, x: f32, y: f32) -> Result<(), String> {
+        let kind = match self.held.last() {
+            Some(PointerButton::Primary) => NSEventType::LeftMouseDragged,
+            Some(_) => NSEventType::RightMouseDragged,
+            None => NSEventType::MouseMoved,
+        };
+        self.send_mouse(window, kind, x, y, Modifiers::NONE, 0)
+    }
+
+    /// Release `button` at `(x, y)` in `window`.
+    pub fn pointer_up(
+        &mut self,
+        window: WindowId,
+        x: f32,
+        y: f32,
+        button: PointerButton,
+    ) -> Result<(), String> {
+        let kind = match button {
+            PointerButton::Primary => NSEventType::LeftMouseUp,
+            PointerButton::Secondary => NSEventType::RightMouseUp,
+            other => return Err(format!("cannot synthesize {other:?} releases")),
+        };
+        self.held.retain(|b| *b != button);
+        self.send_mouse(window, kind, x, y, Modifiers::NONE, 1)
+    }
+
+    fn send_mouse(
+        &mut self,
+        window: WindowId,
+        kind: NSEventType,
+        x: f32,
+        y: f32,
+        modifiers: Modifiers,
+        click_count: u32,
+    ) -> Result<(), String> {
+        let native = self
+            .window(window)
+            .ok_or_else(|| format!("no window {}", window.0))?;
+        let root = native.contentView().ok_or("no content view")?;
+        let point = root.convertPoint_toView(super::context_menu::view_point(&root, x, y), None);
+        let mut flags = NSEventModifierFlags::empty();
+        for (modifier, flag) in [
+            (Modifiers::SHIFT, NSEventModifierFlags::Shift),
+            (Modifiers::CONTROL, NSEventModifierFlags::Control),
+            (Modifiers::ALT, NSEventModifierFlags::Option),
+            (Modifiers::META, NSEventModifierFlags::Command),
+        ] {
+            if modifiers.contains(modifier) {
+                flags |= flag;
+            }
+        }
+        let event = NSEvent::mouseEventWithType_location_modifierFlags_timestamp_windowNumber_context_eventNumber_clickCount_pressure(
+            kind,
+            point,
+            flags,
+            0.0,
+            native.windowNumber(),
+            None,
+            0,
+            click_count as isize,
+            1.0,
+        )
+        .ok_or("no mouse event")?;
+        NSApplication::sharedApplication(self.mtm).sendEvent(&event);
+        Ok(())
+    }
+
+    /// The cursor `Prop::Cursor` set on widget `id`.
+    pub fn cursor(&self, id: WidgetId) -> Option<Retained<objc2_app_kit::NSCursor>> {
+        self.with_entry(id, |entry| entry.cursor.as_ref().map(|c| c.owner.cursor()))
+    }
+
+    /// Deliver `cursorUpdate:` through widget `id`'s cursor tracking area,
+    /// as AppKit does when the pointer enters it. Returns whether the
+    /// widget has one with the `CursorUpdate` option on its view.
+    pub fn update_cursor(&self, id: WidgetId) -> bool {
+        let Some((view, area)) = self.with_entry(id, |entry| {
+            let cursor = entry.cursor.as_ref()?;
+            Some((entry.view().retain(), cursor.area.clone()))
+        }) else {
+            return false;
+        };
+        let installed = view.trackingAreas().iter().any(|a| {
+            a == area
+                && a.options()
+                    .contains(objc2_app_kit::NSTrackingAreaOptions::CursorUpdate)
+        });
+        if let Some(owner) = area.owner() {
+            let event: Option<&NSEvent> = None;
+            // SAFETY: the owner is a `CursorOwner`, which implements
+            // `cursorUpdate:`; it ignores the event argument.
+            let _: () = unsafe { msg_send![&*owner, cursorUpdate: event] };
+        }
+        installed
+    }
+
+    /// The `CAShapeLayer` that draws `Shape` `id`.
+    pub fn shape_layer(&self, id: WidgetId) -> Option<Retained<objc2_quartz_core::CAShapeLayer>> {
+        self.with_entry(id, |entry| match &entry.widget {
+            NativeWidget::Shape(view) => view.shape_layer(),
+            _ => None,
+        })
+    }
+
+    /// The layer of `Surface` `id`'s content view, which clips its
+    /// children while the surface has a shadow.
+    pub fn surface_content_layer(
+        &self,
+        id: WidgetId,
+    ) -> Option<Retained<objc2_quartz_core::CALayer>> {
+        self.with_entry(id, |entry| match &entry.widget {
+            NativeWidget::Surface(view) => view.content().layer(),
+            _ => None,
+        })
     }
 }
 
@@ -1189,6 +1351,7 @@ impl BackendTestDriver for MacosTestDriver {
             | NativeWidget::Image { .. }
             | NativeWidget::Divider(_)
             | NativeWidget::Placeholder(_)
+            | NativeWidget::Shape(_)
             | NativeWidget::Surface(_) => {}
         }
         Some(snapshot)

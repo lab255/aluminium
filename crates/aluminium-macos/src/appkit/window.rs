@@ -130,6 +130,8 @@ impl Shared {
         // SAFETY: Required for windows created outside a window controller so
         // that closing does not free the object behind our back.
         unsafe { window.setReleasedWhenClosed(false) };
+        // Hover `Move`s (`pointer.rs`) come from mouse-moved events.
+        window.setAcceptsMouseMovedEvents(true);
         window.setTitle(&NSString::from_str(title));
         window.setContentMinSize(NSSize::new(f64::from(min_size.0), f64::from(min_size.1)));
         window.setMovableByWindowBackground(movable);
@@ -451,6 +453,16 @@ define_class!(
         }
 
         // SAFETY: as above.
+        #[unsafe(method(resignKeyWindow))]
+        fn resign_key_window(&self) {
+            // SAFETY: the superclass implementation takes no arguments.
+            let _: () = unsafe { msg_send![super(self), resignKeyWindow] };
+            if let Some(shared) = self.ivars().shared.upgrade() {
+                shared.window_resigned_key(self);
+            }
+        }
+
+        // SAFETY: as above.
         #[unsafe(method(becomeKeyWindow))]
         fn become_key_window(&self) {
             // SAFETY: the superclass implementation takes no arguments.
@@ -476,6 +488,7 @@ define_class!(
             if event.r#type() == NSEventType::KeyDown && !self.already_seen(event) {
                 shared.handle_key(self, event, &native);
             } else if !shared.context_click(self, event) {
+                shared.route_pointer(self, event);
                 native();
             }
             shared.event_done();

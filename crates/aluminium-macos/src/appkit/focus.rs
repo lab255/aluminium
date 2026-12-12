@@ -78,7 +78,8 @@ pub(super) fn key_views(entry: &WidgetEntry) -> Vec<Retained<NSView>> {
         | NativeWidget::Image(_)
         | NativeWidget::ProgressBar(_)
         | NativeWidget::Divider(_)
-        | NativeWidget::Placeholder(_) => Vec::new(),
+        | NativeWidget::Placeholder(_)
+        | NativeWidget::Shape(_) => Vec::new(),
     }
 }
 
@@ -179,7 +180,8 @@ impl Shared {
             | NativeWidget::Image(_)
             | NativeWidget::ProgressBar(_)
             | NativeWidget::Divider(_)
-            | NativeWidget::Placeholder(_) => false,
+            | NativeWidget::Placeholder(_)
+            | NativeWidget::Shape(_) => false,
             _ => entry.control().is_some_and(|c| c.isEnabled()),
         };
         enabled && !entry.view().isHiddenOrHasHiddenAncestor()

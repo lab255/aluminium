@@ -61,6 +61,10 @@ pub(super) fn srgb(Rgba { r, g, b, a }: Rgba) -> Retained<NSColor> {
 pub(super) enum LayerColor {
     Background,
     Border,
+    Shadow,
+    /// A `CAShapeLayer`'s fill and stroke.
+    Fill,
+    Stroke,
 }
 
 /// Set a colour property of `view`'s backing layer to `color` resolved for
@@ -82,7 +86,7 @@ pub(super) fn set_layer_color(
     };
     with_appearance_of(appearance_of, || {
         let cg = color.map(|color| color.CGColor());
-        // SAFETY: both CALayer properties take a `CGColorRef` (or NULL).
+        // SAFETY: each CALayer property takes a `CGColorRef` (or NULL).
         unsafe {
             match property {
                 LayerColor::Background => {
@@ -90,6 +94,17 @@ pub(super) fn set_layer_color(
                 }
                 LayerColor::Border => {
                     let _: () = msg_send![&*layer, setBorderColor: cg.as_deref()];
+                }
+                LayerColor::Shadow => {
+                    let _: () = msg_send![&*layer, setShadowColor: cg.as_deref()];
+                }
+                // SAFETY (also): only sent to a view backed by a
+                // `CAShapeLayer`, which has these properties.
+                LayerColor::Fill => {
+                    let _: () = msg_send![&*layer, setFillColor: cg.as_deref()];
+                }
+                LayerColor::Stroke => {
+                    let _: () = msg_send![&*layer, setStrokeColor: cg.as_deref()];
                 }
             }
         }

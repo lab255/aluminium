@@ -27,6 +27,8 @@ mod macos {
     mod menu;
     mod metrics;
     mod order;
+    mod pointer;
+    mod primitives;
     mod props;
     mod surface;
     mod text;
@@ -53,6 +55,8 @@ mod macos {
         tests.extend_from_slice(measure::TESTS);
         tests.extend_from_slice(metrics::TESTS);
         tests.extend_from_slice(order::TESTS);
+        tests.extend_from_slice(pointer::TESTS);
+        tests.extend_from_slice(primitives::TESTS);
         tests.extend_from_slice(props::TESTS);
         tests.extend_from_slice(surface::TESTS);
         tests.extend_from_slice(text::TESTS);

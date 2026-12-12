@@ -481,7 +481,7 @@ impl Shared {
         }
     }
 
-    fn surface(&self, id: WidgetId) -> Option<Retained<super::surface::SurfaceView>> {
+    pub(super) fn surface(&self, id: WidgetId) -> Option<Retained<super::surface::SurfaceView>> {
         match self.state.borrow().widgets.get(&id).map(|e| &e.widget) {
             Some(NativeWidget::Surface(surface)) => Some(surface.clone()),
             _ => None,
