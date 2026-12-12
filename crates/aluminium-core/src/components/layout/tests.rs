@@ -652,6 +652,8 @@ fn a_grid_cell_can_span_rows_behind_their_cells() {
         );
     }
     let bg = ui.widget(ui.find_by_test_id("bg").expect("the background"));
+    assert!(bg.chrome.backdrop, "a surface behind is a backdrop");
+    assert!(bg.a11y_hidden, "hidden from assistive technology");
     let (a, c, e) = (frame(&ui, "a"), frame(&ui, "c"), frame(&ui, "e"));
     let d = ui.widget(ui.find_by_text("d").expect("d")).frame;
     assert_eq!(bg.frame.x, 0.0, "from the grid's leading edge");

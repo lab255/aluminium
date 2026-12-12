@@ -152,9 +152,12 @@ impl GridItem {
 
     /// Lie behind the cells after it (see [`GridItem::behind`]): with
     /// [`GridItem::span`] and [`GridItem::row_span`], a background for a
-    /// block of cells, such as a form section's group surface.
+    /// block of cells, such as a form section's group surface. A `Surface`
+    /// cell becomes a backdrop (`Prop::Backdrop`, hidden from assistive
+    /// technology), so every backend draws it below the cells over it.
     pub fn behind(mut self) -> Self {
         self.behind = true;
+        self.content = mark_backdrop(self.content);
         self
     }
 
@@ -169,6 +172,21 @@ impl GridItem {
         self.align = Some(align);
         self
     }
+}
+
+/// `view` as a backdrop, if it is a `Surface`.
+fn mark_backdrop(mut view: View) -> View {
+    if let crate::view::ViewNode::Element(el) = &mut view.node {
+        let marked = el
+            .props
+            .iter()
+            .any(|p| matches!(p, crate::protocol::Prop::Backdrop(_)));
+        if el.kind == crate::view::ElementKind::Surface && !marked {
+            el.push_static_prop(crate::protocol::Prop::Backdrop(true));
+            el.push_static_prop(crate::protocol::Prop::AccessibilityHidden(true));
+        }
+    }
+    view
 }
 
 impl<V: Into<View>> From<V> for GridItem {

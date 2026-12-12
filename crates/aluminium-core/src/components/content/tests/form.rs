@@ -879,3 +879,34 @@ fn a_grouped_section_takes_the_themes_group_style() {
     assert_eq!(group.corner_radius, 13.0);
     assert_eq!(group.background, Some(crate::protocol::Rgba::rgb(1, 2, 3)));
 }
+
+/// A section's background is emitted as a backdrop (`Prop::Backdrop`,
+/// hidden from assistive technology) before its rows among their native
+/// siblings, so a backend draws it below them: by sibling order (AppKit,
+/// GTK) or by keeping backdrops at the bottom (Win32).
+#[test]
+fn a_sections_background_is_a_backdrop_before_its_rows() {
+    let ui = run(windows(), 560.0, 400.0, || {
+        Page::new()
+            .child(
+                Form::new().style(FormStyle::Grouped).section(
+                    Section::new("Account")
+                        .field(Field::new("Name", TextInput::new))
+                        .field(Field::new("Email", TextInput::new)),
+                ),
+            )
+            .into()
+    });
+    let group = tagged(&ui, tags::FORM_GROUP)[0];
+    let w = &ui.widgets[&group];
+    assert!(w.chrome.backdrop, "a backdrop");
+    assert!(w.a11y_hidden, "hidden from assistive technology");
+    let siblings = ui.native_children(w.parent);
+    let at = |id| siblings.iter().position(|s| *s == id).expect("a sibling");
+    for control in tagged(&ui, tags::FORM_CONTROL) {
+        assert!(
+            at(group) < at(control),
+            "the backdrop comes before the rows"
+        );
+    }
+}

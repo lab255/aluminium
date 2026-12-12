@@ -647,6 +647,9 @@ pub(super) fn apply_prop(entry: &mut WidgetEntry, prop: Prop) {
             | NativeWidget::Divider(_)
             | NativeWidget::Placeholder(_) => {}
         },
+        // Sibling order already draws a backdrop below the later siblings
+        // over it (AppKit's z-order is sibling order).
+        Prop::Backdrop(_) => {}
         other => aluminium_core::unhandled!("appkit", "Prop", &other),
     }
 }

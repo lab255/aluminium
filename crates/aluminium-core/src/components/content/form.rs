@@ -537,9 +537,9 @@ fn present_section(mut grid: Grid, section: &Section, p: Presentation, first: bo
     // The group surface's chrome while grouped, none otherwise: behind the
     // section's rows, not their parent, so the label column runs through
     // every section.
-    // Decoration only: it holds no rows, so assistive technology skips it
-    // (the section's header names the section).
-    let surface = Surface::new().a11y_hidden(true);
+    // Decoration only, behind the rows: a backdrop, which assistive
+    // technology skips (the section's header names the section).
+    let surface = Surface::new().backdrop();
     let grouped = p.grouped;
     let surface = style::paint(
         surface,

@@ -88,6 +88,16 @@ impl Surface {
         self.el.push_static_prop(Prop::CornerRadius(v));
         self
     }
+    /// Lie behind the later siblings that overlap this surface (a
+    /// background behind a block of grid cells, see
+    /// [`GridItem::behind`](crate::components::layout::GridItem::behind)):
+    /// `Prop::Backdrop`, and hidden from assistive technology, since a
+    /// backdrop is decoration.
+    pub(crate) fn backdrop(mut self) -> Self {
+        self.el.push_static_prop(Prop::Backdrop(true));
+        self.el.push_static_prop(Prop::AccessibilityHidden(true));
+        self
+    }
     /// What the surface is: a group box, sidebar, toolbar, card, banner or
     /// popover. A backend with
     /// [`Capabilities::surface_roles`](crate::Capabilities::surface_roles)
