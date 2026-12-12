@@ -176,9 +176,12 @@ same everywhere.
 
 **Minimum sizes.** Flex shrink never takes a control below its effective
 minimum, `ControlMetrics::effective_min_size` (`min_size` capped at the
-default size), on an axis where the app set neither a size nor a minimum:
-an explicit `.width(..)`/`.height(..)` or `.min_width(..)`/`.min_height(..)`
-still wins. A divider's 1pt thickness is always its minimum along its
+default size). An explicit `.width(..)`/`.height(..)` in points is the
+preferred size, not a licence to shrink to nothing: under overflow the floor
+on that axis is the smaller of it and the effective minimum, so a 10pt
+slider stays 10pt and a 200pt one shrinks to the platform minimum (24pt),
+never to 0. An explicit `.min_width(..)`/`.min_height(..)` wins outright,
+0 included, as an opt-out. A percentage size gets no floor. A divider's 1pt thickness is always its minimum along its
 stack's axis, whatever the metrics report. `DefaultMetrics` reports
 1×1 for a `Divider` (it stays visible in a crowded row), 54×24 for a
 `Switch` (it does not scale), 24×24 for a `Slider` (one knob), and the

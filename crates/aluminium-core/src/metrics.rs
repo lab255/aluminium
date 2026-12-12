@@ -35,8 +35,9 @@ pub struct ControlMetrics {
     /// the control.
     pub height_per_font_point: f32,
     /// The smallest frame layout may give the control, on each axis: flex
-    /// shrink never takes it below this, though an explicit width or height
-    /// in the app's style still wins. `None` means no platform minimum (the
+    /// shrink never takes it below this. An explicit width or height is the
+    /// preferred size, so the floor is the smaller of the two; an explicit
+    /// minimum in the app's style (0 included) wins outright. `None` means no platform minimum (the
     /// layout engine's own content-based minimum still applies).
     pub min_size: Option<Size>,
     /// The control's text inset: the distance from the top of its frame to

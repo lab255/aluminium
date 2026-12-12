@@ -319,11 +319,18 @@ pub(crate) fn to_taffy(
     style
 }
 
-/// Floor a control's automatic size at its effective minimum
-/// ([`ControlMetrics::effective_min_size`]), so flex shrink cannot take it
-/// below. Per axis, only where the app set neither a size nor a minimum:
-/// an explicit `width`/`height` or `min_width`/`min_height` wins. Only
-/// positive minimums: an explicit taffy minimum replaces flexbox's
+/// Floor a control's size under flex shrink at its effective minimum
+/// ([`ControlMetrics::effective_min_size`]). Per axis:
+///
+/// - an explicit `min_width`/`min_height` wins outright (0 opts out);
+/// - an explicit size in points is the preferred size, not a licence to
+///   shrink to nothing: the floor is the smaller of it and the effective
+///   minimum, so a 10pt slider stays 10pt and a 200pt one shrinks no
+///   further than the platform minimum;
+/// - a percentage size gets no floor (there is no length to compare);
+/// - an automatic size is floored at the effective minimum.
+///
+/// Only positive minimums: an explicit taffy minimum replaces flexbox's
 /// content-based automatic one, so a zero would let a measured control
 /// shrink further than it does today.
 fn apply_min_size(
@@ -340,12 +347,25 @@ fn apply_min_size(
     let Some(min) = m.effective_min_size(font_size, metrics.body_font().size) else {
         return;
     };
-    if s.width == Dim::Auto && s.min_width == Dim::Auto && min.width > 0.0 {
-        style.min_size.width = length(min.width);
+    if let Some(floor) = floor_for(s.width, s.min_width, min.width) {
+        style.min_size.width = length(floor);
     }
-    if s.height == Dim::Auto && s.min_height == Dim::Auto && min.height > 0.0 {
-        style.min_size.height = length(min.height);
+    if let Some(floor) = floor_for(s.height, s.min_height, min.height) {
+        style.min_size.height = length(floor);
     }
+}
+
+/// The minimum one axis gets from [`apply_min_size`], if any.
+fn floor_for(size: Dim, explicit_min: Dim, effective_min: f32) -> Option<f32> {
+    if explicit_min != Dim::Auto {
+        return None;
+    }
+    let floor = match size {
+        Dim::Auto => effective_min,
+        Dim::Px(preferred) => preferred.min(effective_min),
+        Dim::Percent(_) => return None,
+    };
+    (floor > 0.0).then_some(floor)
 }
 
 /// The taffy measure function for leaf nodes with a [`MeasureCtx`].
@@ -1176,9 +1196,9 @@ mod tests {
         );
     }
 
-    /// Astra: the min-size floor overrode explicit dimensions. Per axis, an
-    /// explicit `width` or `height` wins; the floor only guards automatic
-    /// sizes against flex shrink.
+    /// Astra: the min-size floor overrode explicit dimensions. An explicit
+    /// size is the preferred size: under overflow the floor on that axis is
+    /// the smaller of it and the effective minimum.
     #[test]
     fn an_explicit_size_beats_the_platform_minimum() {
         fn tiny() -> View {
@@ -1197,10 +1217,37 @@ mod tests {
                 .into()
         }
         let sliders = frames_of_kind(100.0, narrow, MinMetrics, WidgetKind::Slider);
-        // Flex shrink still applies to an explicit width (as in CSS); the
-        // platform floor does not lift it.
-        assert!(sliders[0].width <= 10.0, "{sliders:?}");
+        // Under overflow, the explicit 10pt keeps its 10pt (below the
+        // 150pt minimum, so the floor is the 10pt itself), never 0.
+        assert_eq!(sliders[0].width, 10.0, "{sliders:?}");
         assert_eq!(sliders[1].width, 150.0, "automatic widths keep the floor");
+        // An explicit 200pt slider in an overflowing row shrinks to the
+        // platform minimum (DefaultMetrics: 24pt), not to 0.
+        fn wide() -> View {
+            Row::new()
+                .child(crate::view::Slider::new(0.0, 1.0).width(200.0))
+                .child(crate::view::Slider::new(0.0, 1.0).width(200.0))
+                .into()
+        }
+        let sliders = frames_of_kind(40.0, wide, DefaultMetrics, WidgetKind::Slider);
+        assert!(sliders.iter().all(|f| f.width == 24.0), "{sliders:?}");
+        // An explicit minimum wins outright, 0 included: an opt-out.
+        fn opted_out() -> View {
+            Row::new()
+                .child(
+                    crate::view::Slider::new(0.0, 1.0)
+                        .width(200.0)
+                        .min_width(0.0),
+                )
+                .child(
+                    crate::view::Slider::new(0.0, 1.0)
+                        .width(200.0)
+                        .min_width(0.0),
+                )
+                .into()
+        }
+        let sliders = frames_of_kind(40.0, opted_out, DefaultMetrics, WidgetKind::Slider);
+        assert!(sliders.iter().all(|f| f.width < 24.0), "{sliders:?}");
     }
 
     #[test]
