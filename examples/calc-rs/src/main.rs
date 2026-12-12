@@ -6,8 +6,12 @@
 //!   button labels to them.
 //! * `Text::dynamic` + `align_text(TextAlign::End)` — the display
 //!   re-renders from state and right-aligns like a real calculator.
-//! * `.grow()` on every row and every button — the grid fills the window
-//!   at any size, sharing a fixed gap.
+//! * The keypad is one compact group of large native push buttons that
+//!   share each row's width. A native bezel has a fixed height, so the rows
+//!   don't stretch to fill the window: the display's area grows instead and
+//!   holds the readout just above the keys, like a desk calculator.
+//! * Spacing comes from the theme (`Page`, `VStack`, `HStack`), the display
+//!   from a text role and the keys from `ControlSize::Large`. No numbers.
 //!
 //! Run natively:            cargo run -p calc-rs
 //! Validate without a GUI:  ALUMINIUM_HEADLESS=1 cargo run -p calc-rs
@@ -57,8 +61,8 @@ fn main() -> Result<(), aluminium::AluError> {
     App::new()
         .window(
             Window::new("Calculator", ui)
-                .size(280.0, 400.0)
-                .min_size(240.0, 340.0),
+                .size(280.0, 340.0)
+                .min_size(240.0, 300.0),
         )
         .run()
 }
@@ -68,31 +72,31 @@ fn ui() -> View {
     // and the display label re-renders from whatever the state says.
     let calc = signal(Calc::default());
 
-    Column::new()
-        .padding(12.0)
-        .gap(8.0)
+    Page::new()
+        // The display's area takes the free height and keeps the readout at
+        // its bottom edge, next to the keypad, at any window size.
         .child(
-            Text::dynamic(move || calc.with(display))
-                .font_size(30.0)
-                .align_text(TextAlign::End),
+            VStack::new().grow().justify(Justify::End).child(
+                Text::dynamic(move || calc.with(display))
+                    .text_style(TextRole::LargeTitle)
+                    .align_text(TextAlign::End),
+            ),
         )
-        .children(KEYS.iter().map(|row| key_row(calc, row)))
+        .child(VStack::new().children(KEYS.iter().map(|row| key_row(calc, row))))
         .into()
 }
 
-/// One keyboard row: four buttons that each dispatch their label. Buttons
-/// grow to share the row's width; the row grows to share the grid's height.
+/// One keyboard row: four large buttons that each dispatch their label and
+/// grow to share the row's width.
 fn key_row(calc: Signal<Calc>, keys: &[&'static str; 4]) -> View {
-    let mut row = Row::new().gap(8.0).grow();
-    for &key in keys {
-        row = row.child(
+    HStack::new()
+        .children(keys.iter().map(|&key| {
             Button::new(key)
-                .font_size(18.0)
+                .control_size(ControlSize::Large)
                 .on_click(move || calc.update(|c| press(c, key)))
-                .grow(),
-        );
-    }
-    row.into()
+                .grow()
+        }))
+        .into()
 }
 
 // ---- State machine --------------------------------------------------------
