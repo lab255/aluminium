@@ -68,16 +68,16 @@ fn ui() -> View {
         draft.set(String::new());
     };
 
-    Column::new()
-        .padding(16.0)
-        .gap(12.0)
-        .child(Text::new("Todos").font_size(24.0).bold())
+    // The window's title already says "Todos", so the page opens on the
+    // entry row. The margin is the 16pt `Space::Lg` step rather than the
+    // platform's window margin while `design_base.rs` pins the footer 16pt
+    // from the window's bottom edge.
+    Page::new()
+        .margin(Space::Lg)
         // Entry row: input two-way bound to `draft`, button enabled only
         // while there is something to add.
         .child(
-            Row::new()
-                .gap(8.0)
-                .align(Align::Center)
+            HStack::new()
                 .child(
                     TextInput::new()
                         .placeholder("What needs doing?")
@@ -97,7 +97,7 @@ fn ui() -> View {
             move || todos.with(Vec::is_empty),
             || {
                 Text::new("Nothing to do yet — type above and press Enter.")
-                    .color(Rgba::rgb(130, 130, 130))
+                    .color(ColorToken::SecondaryLabel)
                     .wrap()
                     .into()
             },
@@ -111,9 +111,7 @@ fn ui() -> View {
         // Footer: live counts plus a bulk action that enables itself only
         // when it would do something.
         .child(
-            Row::new()
-                .gap(8.0)
-                .align(Align::Center)
+            HStack::new()
                 .child(Text::dynamic(move || {
                     format!("{} left · {} done", remaining.get(), completed.get())
                 }))
@@ -133,9 +131,11 @@ fn ui() -> View {
 fn todo_row(todos: Signal<Vec<Todo>>, todo: &Todo) -> View {
     let id = todo.id;
     let done = todo.done;
+    // A raw `Row`, because a stack has no padding: the 2pt `Space::Xxs`
+    // above and below each row spaces the rows of the list.
     Row::new()
-        .gap(8.0)
-        .padding((0.0, 2.0))
+        .gap(Space::Control)
+        .padding(Insets::symmetric(0.0, Space::Xxs))
         .align(Align::Center)
         .child(
             Checkbox::new(todo.title.clone())
