@@ -266,9 +266,19 @@ fn a_disposed_signal_is_ignored() {
     // The racing write is dropped on the UI thread, without a panic, and
     // does not touch whatever reuses the slot.
     let reused = signal(10);
-    core.flush();
+    let batch = core.flush();
+    assert!(
+        !batch.iter().any(|m| matches!(m, Mutation::Quit)),
+        "the stale write must not quit the app: {batch:?}"
+    );
+    assert_eq!(core.take_panic(), None);
+    assert!(core.handle().is_open());
     assert_eq!(reused.get_untracked(), 10);
     assert!(!core.has_posted_work());
+    // The core is still serving: a later valid post runs.
+    core.handle().setter(&reused).set(11);
+    core.flush();
+    assert_eq!(reused.get_untracked(), 11);
     // A setter made for an already-disposed signal is inert.
     let late = core.handle().setter(&value);
     assert_eq!(late.try_set(3), Err(SetterError::Disposed));
