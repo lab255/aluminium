@@ -1,69 +1,69 @@
-## minimum 360x320
-window 1 "Color Mixer" 360x320
-  Label #1 "R" [16,19 16x19]
-  Slider #2 [42,16 258x24] value=58
-  Label #3 "58" [310,19 34x19]
-  Label #4 "G" [16,53 16x19]
-  Slider #5 [42,50 258x24] value=123
-  Label #6 "123" [310,53 34x19]
-  Label #7 "B" [16,87 16x19]
-  Slider #8 [42,84 258x24] value=213
-  Label #9 "213" [310,87 34x19]
-  Label #10 "██████████████████\n██████████████████\n██████████████████\n██████████████████" [110,118 140x76]
-  Label #11 "#3A7BD5" [130,196 100x31]
-  Label #12 "rgb(58, 123, 213)" [114,229 133x19]
-  Button #13 "Coral" [-4,268 62x27]
-  Button #14 "Mint" [66,268 55x27]
-  Button #15 "Sky" [129,268 47x27]
-  Button #16 "Sun" [184,268 47x27]
-  Button #17 "Plum" [239,268 55x27]
-  Button #18 "Slate" [302,268 62x27]
-  Checkbox #19 "Web safe" [16,305 83x19] unchecked
-  Label #20 "snaps the mix to multiples of 51" [107,305 246x19]
+## minimum 440x380
+window 1 "Color Mixer" 440x380
+  Label #1 "R" [20,23 16x19]
+  Slider #2 [44,20 334x24] value=58
+  Label #3 "58" [386,23 34x19]
+  Label #4 "G" [20,55 16x19]
+  Slider #5 [44,52 334x24] value=123
+  Label #6 "123" [386,55 34x19]
+  Label #7 "B" [20,87 16x19]
+  Slider #8 [44,84 334x24] value=213
+  Label #9 "213" [386,87 34x19]
+  Surface #10 [20,128 400x72]
+  Label #11 "#3A7BD5" [183,206 74x24]
+  Label #12 "rgb(58, 123, 213)" [154,236 133x19]
+  Button #13 "Coral" [26,306 62x27]
+  Button #14 "Mint" [100,306 55x27]
+  Button #15 "Sky" [167,306 47x27]
+  Button #16 "Sun" [226,306 47x27]
+  Button #17 "Plum" [285,306 55x27]
+  Button #18 "Slate" [352,306 62x27]
+  Checkbox #19 "Web safe" [20,341 83x19] unchecked
+  Label #20 "snaps the mix to multiples of 51" [111,341 246x19]
 
 ## default 460x400
 window 1 "Color Mixer" 460x400
-  Label #1 "R" [16,19 16x19]
-  Slider #2 [42,16 358x24] value=58
-  Label #3 "58" [410,19 34x19]
-  Label #4 "G" [16,53 16x19]
-  Slider #5 [42,50 358x24] value=123
-  Label #6 "123" [410,53 34x19]
-  Label #7 "B" [16,87 16x19]
-  Slider #8 [42,84 358x24] value=213
-  Label #9 "213" [410,87 34x19]
-  Label #10 "██████████████████\n██████████████████\n██████████████████\n██████████████████" [160,118 140x76]
-  Label #11 "#3A7BD5" [180,196 100x31]
-  Label #12 "rgb(58, 123, 213)" [164,229 133x19]
-  Button #13 "Coral" [46,328 62x27]
-  Button #14 "Mint" [116,328 55x27]
-  Button #15 "Sky" [179,328 47x27]
-  Button #16 "Sun" [234,328 47x27]
-  Button #17 "Plum" [289,328 55x27]
-  Button #18 "Slate" [352,328 62x27]
-  Checkbox #19 "Web safe" [16,365 83x19] unchecked
-  Label #20 "snaps the mix to multiples of 51" [107,365 246x19]
+  Label #1 "R" [20,23 16x19]
+  Slider #2 [44,20 354x24] value=58
+  Label #3 "58" [406,23 34x19]
+  Label #4 "G" [20,55 16x19]
+  Slider #5 [44,52 354x24] value=123
+  Label #6 "123" [406,55 34x19]
+  Label #7 "B" [20,87 16x19]
+  Slider #8 [44,84 354x24] value=213
+  Label #9 "213" [406,87 34x19]
+  Surface #10 [20,128 420x72]
+  Label #11 "#3A7BD5" [193,206 74x24]
+  Label #12 "rgb(58, 123, 213)" [164,236 133x19]
+  Button #13 "Coral" [36,326 62x27]
+  Button #14 "Mint" [110,326 55x27]
+  Button #15 "Sky" [177,326 47x27]
+  Button #16 "Sun" [236,326 47x27]
+  Button #17 "Plum" [295,326 55x27]
+  Button #18 "Slate" [362,326 62x27]
+  Checkbox #19 "Web safe" [20,361 83x19] unchecked
+  Label #20 "snaps the mix to multiples of 51" [111,361 246x19]
 
 ## large 1280x900
 window 1 "Color Mixer" 1280x900
-  Label #1 "R" [16,19 16x19]
-  Slider #2 [42,16 1178x24] value=58
-  Label #3 "58" [1230,19 34x19]
-  Label #4 "G" [16,53 16x19]
-  Slider #5 [42,50 1178x24] value=123
-  Label #6 "123" [1230,53 34x19]
-  Label #7 "B" [16,87 16x19]
-  Slider #8 [42,84 1178x24] value=213
-  Label #9 "213" [1230,87 34x19]
-  Label #10 "██████████████████\n██████████████████\n██████████████████\n██████████████████" [570,118 140x76]
-  Label #11 "#3A7BD5" [590,196 100x31]
-  Label #12 "rgb(58, 123, 213)" [574,229 133x19]
-  Button #13 "Coral" [456,828 62x27]
-  Button #14 "Mint" [526,828 55x27]
-  Button #15 "Sky" [589,828 47x27]
-  Button #16 "Sun" [644,828 47x27]
-  Button #17 "Plum" [699,828 55x27]
-  Button #18 "Slate" [762,828 62x27]
-  Checkbox #19 "Web safe" [16,865 83x19] unchecked
-  Label #20 "snaps the mix to multiples of 51" [107,865 246x19]
+  Label #1 "R" [20,23 16x19]
+  Slider #2 [44,20 1174x24] value=58
+  Label #3 "58" [1226,23 34x19]
+  Label #4 "G" [20,55 16x19]
+  Slider #5 [44,52 1174x24] value=123
+  Label #6 "123" [1226,55 34x19]
+  Label #7 "B" [20,87 16x19]
+  Slider #8 [44,84 1174x24] value=213
+  Label #9 "213" [1226,87 34x19]
+  Surface #10 [20,128 1240x72]
+  Label #11 "#3A7BD5" [603,206 74x24]
+  Label #12 "rgb(58, 123, 213)" [574,236 133x19]
+  Button #13 "Coral" [446,826 62x27]
+  Button #14 "Mint" [520,826 55x27]
+  Button #15 "Sky" [587,826 47x27]
+  Button #16 "Sun" [646,826 47x27]
+  Button #17 "Plum" [705,826 55x27]
+  Button #18 "Slate" [772,826 62x27]
+  Checkbox #19 "Web safe" [20,861 83x19] unchecked
+  Label #20 "snaps the mix to multiples of 51" [111,861 246x19]
 
