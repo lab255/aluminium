@@ -424,6 +424,7 @@ pub fn scenarios() -> Vec<Scenario> {
         accessibility_props(),
         hidden(),
         focus(),
+        capture_keeps_focus(),
         key_down(),
         tab_order_after_reorder(),
         insert_before(),
@@ -856,6 +857,32 @@ fn focus() -> Scenario {
     .click("Focus second")
     .expect_focused(Locator::placeholder("Second"), true)
     .expect_shown("focus log 1212")
+}
+
+/// `Step::Capture` observes without changing anything: a focused text
+/// field stays focused, with no blur reported, across a capture.
+fn capture_keeps_focus() -> Scenario {
+    Scenario::new("capture-keeps-focus", || {
+        window("Capture", || {
+            let log = signal(String::new());
+            Column::new()
+                .padding(16.0)
+                .gap(8.0)
+                .child(
+                    TextInput::new()
+                        .placeholder("Name")
+                        .on_focus(move |f| log.update(|l| l.push(if f { '+' } else { '-' }))),
+                )
+                .child(Text::dynamic(move || format!("focus log {}", log.get())))
+                .into()
+        })
+    })
+    .focus(Locator::placeholder("Name"))
+    .expect_focused(Locator::placeholder("Name"), true)
+    .expect_shown("focus log +")
+    .capture("focused-field")
+    .expect_focused(Locator::placeholder("Name"), true)
+    .expect_shown("focus log +")
 }
 
 /// A focusable surface (`Focusable`) reports `KeyDown`.

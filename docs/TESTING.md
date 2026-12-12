@@ -527,8 +527,12 @@ driver can render it in process, its pixels. The AppKit driver caches the
 content view's display, composited over the window's background colour as
 resolved in its effective appearance (no view draws the backdrop). GTK
 renders the window through a `GtkWidgetPaintable` with its own renderer.
-Win32 uses `PrintWindow(PW_CLIENTONLY | PW_RENDERFULLCONTENT)`. Each first
-clears focus so no caret is drawn. The system appearance is set by the
+Win32 uses `PrintWindow(PW_CLIENTONLY | PW_RENDERFULLCONTENT)`. A capture
+changes no state: focus stays where it is and no blur fires; only the
+blinking caret is hidden for the capture (a transparent insertion point on
+AppKit, a `caret-color: transparent` style provider on GTK, `HideCaret` on
+Win32). The layout is read after the capture, from the same settled state
+(the `capture-keeps-focus` conformance scenario checks both). The system appearance is set by the
 scenario, and `ALUMINIUM_TEST_OPAQUE_MATERIALS=1` asks backends for opaque
 material fallbacks. Captures are taken at the runner's own backing scale,
 which the PNG records: a simulated `Step::Scale` relays out the core but

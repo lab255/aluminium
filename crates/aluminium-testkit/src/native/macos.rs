@@ -93,15 +93,24 @@ impl TestDriverExt for NativeDriver {
 
     /// Render the window's content view in process with
     /// `cacheDisplayInRect:toBitmapImageRep:`, at the window's backing
-    /// scale. For determinism the window first gives up its first
-    /// responder, so no caret or focus ring is drawn.
+    /// scale. The capture changes no state: focus stays where it is (no
+    /// first-responder change, no blur), and a focused text view's caret,
+    /// which blinks, is drawn transparent for the capture only.
     fn capture(&mut self, window: WindowId) -> Result<crate::visual::Image, String> {
         let native = self
             .driver
             .window(window)
             .ok_or_else(|| format!("no window {}", window.0))?;
-        native.makeFirstResponder(None);
-        self.driver.pump(Duration::from_millis(50));
+        let responder = native.firstResponder();
+        let text = responder
+            .as_deref()
+            .and_then(|r| r.downcast_ref::<objc2_app_kit::NSTextView>());
+        let caret = text.map(|text| {
+            let colour = text.insertionPointColor();
+            text.setInsertionPointColor(Some(&objc2_app_kit::NSColor::clearColor()));
+            text.setNeedsDisplay(true);
+            colour
+        });
         let view = native
             .contentView()
             .ok_or("the window has no content view")?;
@@ -111,6 +120,10 @@ impl TestDriverExt for NativeDriver {
             .bitmapImageRepForCachingDisplayInRect(bounds)
             .ok_or("AppKit gave no bitmap for the content view")?;
         view.cacheDisplayInRect_toBitmapImageRep(bounds, &rep);
+        if let (Some(text), Some(colour)) = (text, caret) {
+            text.setInsertionPointColor(Some(&colour));
+            text.setNeedsDisplay(true);
+        }
         let mut image = image_of(&rep, bounds.size.width as f32)?;
         // No view draws the window's backdrop (the window server does), so
         // the cached bitmap is transparent wherever the views leave it

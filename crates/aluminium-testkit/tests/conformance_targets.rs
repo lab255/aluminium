@@ -104,14 +104,22 @@ fn recorder_agrees_with_headless_after_every_step() {
 
 /// The generic driver runner, over the loopback driver and with its
 /// comparison on, reports exactly what the headless runner reports,
-/// accessibility dumps included.
+/// accessibility dumps and capture layouts included (neither has pixels;
+/// each says why in its own words, which is not compared).
 #[test]
 fn driver_runner_matches_headless_runner() {
+    let comparable = |mut report: aluminium_testkit::Report| {
+        for capture in &mut report.captures {
+            capture.no_image = capture.no_image.as_ref().map(|_| String::new());
+        }
+        report
+    };
     each(|scenario| {
         let mut driver = DriverTarget::new(HeadlessDriver::new(scenario.app()), scenario.app());
-        let via_driver = run(scenario, &mut driver).map_err(|e| e.to_string())?;
-        let via_headless =
-            run(scenario, &mut HeadlessTarget::new(scenario.app())).map_err(|e| e.to_string())?;
+        let via_driver = comparable(run(scenario, &mut driver).map_err(|e| e.to_string())?);
+        let via_headless = comparable(
+            run(scenario, &mut HeadlessTarget::new(scenario.app())).map_err(|e| e.to_string())?,
+        );
         if via_driver == via_headless {
             Ok(())
         } else {

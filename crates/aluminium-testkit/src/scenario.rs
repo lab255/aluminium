@@ -1416,11 +1416,13 @@ pub fn run(scenario: &Scenario, target: &mut dyn ScenarioTarget) -> Result<Repor
                         window.0
                     )),
                     Some(_) => {
-                        let layout = tree.render_window(*window);
+                        // Capture first (the target settles the window),
+                        // then read the layout: both from the same state.
                         let (image, no_image) = match target.capture(*window) {
                             Ok(image) => (Some(image), None),
                             Err(why) => (None, Some(why)),
                         };
+                        let layout = target.tree().render_window(*window);
                         report.captures.push(crate::visual::Capture {
                             name: name.clone(),
                             layout,
