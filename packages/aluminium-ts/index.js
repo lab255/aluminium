@@ -324,11 +324,45 @@ function openWindow(options, root) {
       } catch (e) {
         report('error while building the UI root', e);
       }
-      if (view) reconcile(rootNode, [view], win);
+      if (view) reconcile(rootNode, [fillWindow(view)], win);
     }),
   );
   emit({ OpenWindow: { window: id, options: opts, root: rootNode.id } });
   return win;
+}
+
+/**
+ * Make a window's root view fill the window, as Rust's `fill_window` does
+ * (DESIGN_SYSTEM.md §6.3). The window root is a column pinned to the
+ * window's content size. A column-like root view (Column, Scroll, Surface)
+ * grows along it unless the app gave it a height or a grow factor of its
+ * own, so its `justify`, Spacers and growing children act on the whole
+ * window. A Row or a single control keeps its content height. The rule
+ * passes through a Dyn (its host column fills, and so does every view it
+ * builds); a keyed List at the root is several siblings, which stack.
+ */
+function fillWindow(view) {
+  if (view.kind === 'column' || view.kind === 'scroll' || view.kind === 'surface') {
+    fill(view.style);
+  } else if (view.kind === 'dyn') {
+    fill(view.style);
+    const build = view.builder;
+    view.builder = () => {
+      const out = build();
+      // Leave anything that is not a view to the Dyn's own error report.
+      return out instanceof V ? fillWindow(out) : out;
+    };
+  }
+  return view;
+}
+
+function fill(style) {
+  if (style.height !== undefined && style.height !== 'Auto') return;
+  // An app's own grow factor is kept.
+  if (!style.flex_grow) style.flex_grow = 1;
+  // Exactly the window's height, not at least its content's: taller content
+  // overflows as its `justify` says instead of stretching the root.
+  if (style.min_height === undefined || style.min_height === 'Auto') style.min_height = { Px: 0 };
 }
 
 function closeWindow(win) {

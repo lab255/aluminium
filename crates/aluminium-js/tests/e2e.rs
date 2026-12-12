@@ -1828,3 +1828,75 @@ run({ title: 'Visual' }, () =>
     assert_eq!(save.tooltip.as_deref(), Some("saves"));
     assert!(script.errors.is_empty(), "{:?}", script.errors.messages());
 }
+
+/// The y of the label showing `text`, in window coordinates, and its height.
+fn label_y(ui: &aluminium_js::ScriptUi, text: &str) -> (f64, f64) {
+    let (id, _) = ui
+        .widgets
+        .iter()
+        .find(|(_, w)| w.text == text)
+        .unwrap_or_else(|| panic!("no label {text:?}: {:?}", ui.texts()));
+    let frame = ui.absolute_frame(*id);
+    (frame.y as f64, frame.height as f64)
+}
+
+/// The app's root view fills the window, as a Rust app's does (Rust's
+/// `fill_window`): an automatic-height column, Scroll or Surface grows to
+/// the window, through a Dyn too, while an explicit height is kept and a
+/// Row keeps its content height.
+#[test]
+fn the_root_view_fills_the_window_unless_it_has_a_height() {
+    let dir = scratch("root-fill");
+    let cases = [
+        // (root expression, label, expected y given the label height h)
+        (
+            "Column(Text('centre')).justify('center')",
+            "centre",
+            "centred",
+        ),
+        (
+            "Dyn(() => Column(Text('dyn')).justify('center'))",
+            "dyn",
+            "centred",
+        ),
+        (
+            "Surface(Text('surface')).justify('center')",
+            "surface",
+            "centred",
+        ),
+        (
+            "Column(Text('fixed')).height(100).justify('center')",
+            "fixed",
+            "in 100",
+        ),
+        (
+            "Column(Text('min')).minHeight(150).justify('center')",
+            "min",
+            "centred",
+        ),
+        ("Row(Text('row')).align('center')", "row", "top"),
+    ];
+    for (i, (root, text, expect)) in cases.into_iter().enumerate() {
+        let file = dir.join(format!("fill{i}.ts"));
+        fs::write(
+            &file,
+            format!(
+                "import {{ Column, Row, Text, Dyn, Surface, run }} from 'aluminium';\n\
+                 run({{ title: 'Fill', width: 320, height: 200 }}, () => {root});\n"
+            ),
+        )
+        .expect("write script");
+        let app = build_app(&file).expect("build_app");
+        let ui = app.headless();
+        let (y, h) = label_y(&ui, text);
+        let want = match expect {
+            "centred" => (200.0 - h) / 2.0,
+            "in 100" => (100.0 - h) / 2.0,
+            _ => 0.0,
+        };
+        assert!(
+            (y - want).abs() < 1.0,
+            "{root}: the label sits at y = {y}, expected about {want}"
+        );
+    }
+}
