@@ -195,9 +195,13 @@ mod tests {
 
     #[test]
     fn idle_drains_work_posted_before_it_starts() {
-        // The worker reports once its post is queued, so the wait starts
-        // with work pending whatever the scheduling: run_until_idle must
-        // drain it (only `flush` drains, and nothing has flushed since).
+        // The worker posts only once the UI is built (a post during
+        // `init` is drained by it), and reports once its post is queued,
+        // so the wait starts with work pending whatever the scheduling:
+        // run_until_idle must drain it (only `flush` drains, and nothing
+        // has flushed since).
+        let (go_tx, go) = std::sync::mpsc::channel::<()>();
+        let go = std::sync::Arc::new(std::sync::Mutex::new(Some(go)));
         let (posted_tx, posted) = std::sync::mpsc::channel::<()>();
         let posted_tx = std::sync::Arc::new(std::sync::Mutex::new(Some(posted_tx)));
         let app = App::new().window(Window::new("w", move || {
@@ -205,7 +209,11 @@ mod tests {
             RESULT.with(|r| r.set(Some(text)));
             let handle = ui_handle().expect("a handle while building");
             let tx = posted_tx.lock().unwrap().take();
+            let go = go.lock().unwrap().take();
             std::thread::spawn(move || {
+                if let Some(go) = go {
+                    let _ = go.recv();
+                }
                 let _ = handle.run_on_ui(|| {
                     RESULT.with(|r| r.get()).unwrap().set("done".into());
                 });
@@ -216,6 +224,7 @@ mod tests {
             Text::dynamic(move || text.get()).into()
         }));
         let mut ui = HeadlessUi::new(app);
+        go_tx.send(()).expect("the worker waits");
         posted
             .recv_timeout(Duration::from_secs(10))
             .expect("the worker posts");
