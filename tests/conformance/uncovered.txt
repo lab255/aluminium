@@ -1,0 +1,30 @@
+# Prop and Event variants no conformance scenario produces, one per line:
+#   Enum::Variant: reason
+# crates/aluminium-testkit/tests/coverage.rs fails on any variant that is
+# neither produced by a scenario nor listed here, and on a listed variant
+# that a scenario does produce. Keep this list short: a variant belongs here
+# only when no backend-neutral scenario can produce it.
+
+Event::AppearanceChanged: the legacy process-wide event; the headless reference and the core's own reports use WindowAppearanceChanged, which the system-appearance scenario covers, and backends must prefer it
+
+# Added by WS-1C (#12). Temporary: each needs a scenario (menus, context
+# menus, alerts, the new file-dialog result, pointer events, the drawing
+# primitives and visual props); WS-7 adds them in a follow-up. Delete each
+# line in the PR that adds its scenario.
+Prop::ContextMenu: new in #12; context menu scenario pending (WS-7 follow-up)
+Prop::PointerEvents: new in #12; pointer-events scenario pending (WS-7 follow-up)
+Prop::Cursor: new in #12; cursor readback scenario pending (WS-7 follow-up)
+Prop::Shadow: new in #12; visual-props scenario pending (WS-7 follow-up)
+Prop::Opacity: new in #12; visual-props scenario pending (WS-7 follow-up)
+Prop::CornerRadii: new in #12; visual-props scenario pending (WS-7 follow-up)
+Prop::Path: new in #12; drawing-primitives scenario pending (WS-7 follow-up)
+Prop::Fill: new in #12; drawing-primitives scenario pending (WS-7 follow-up)
+Prop::Stroke: new in #12; drawing-primitives scenario pending (WS-7 follow-up)
+Event::MenuAction: new in #12; menu scenario pending (WS-7 follow-up)
+Event::ContextMenuRequested: new in #12; context menu scenario pending (WS-7 follow-up)
+Event::ContextMenuClosed: new in #12; context menu scenario pending (WS-7 follow-up)
+Event::AlertCompleted: new in #12; alert scenario pending, needs a respond-to-alert driver hook (WS-7 follow-up)
+Event::FileDialogFinished: new in #12; the file-dialog scenarios still use the earlier result path; moving them over is a WS-7 follow-up
+Event::Pointer: new in #12; pointer scenario pending (WS-7 follow-up)
+Event::EnvironmentChanged: new in #12; environment scenario pending (WS-7 follow-up)
+Event::Wake: new in #12; a wake from another thread has no backend-neutral scenario yet (WS-7 follow-up)

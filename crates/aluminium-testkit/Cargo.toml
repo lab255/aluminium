@@ -14,3 +14,31 @@ aluminium-core = { workspace = true }
 # time) small. `handle-panics` silences the panic message of every shrinking
 # step; the final report still carries it.
 proptest = { version = "1", default-features = false, features = ["std", "handle-panics"] }
+
+# The native backends, each on its own platform, for the conformance
+# runner (`src/native`, `tests/conformance.rs`).
+[target.'cfg(target_os = "macos")'.dependencies]
+aluminium-macos = { workspace = true }
+objc2-foundation = { workspace = true }
+objc2-app-kit = { workspace = true }
+
+[target.'cfg(target_os = "windows")'.dependencies]
+aluminium-windows = { workspace = true }
+windows = { workspace = true, features = [
+    "Win32_Foundation",
+    "Win32_Security",
+    "Win32_System_JobObjects",
+    "Win32_System_Threading",
+    "Win32_UI_HiDpi",
+    "Win32_UI_WindowsAndMessaging",
+] }
+
+[target.'cfg(target_os = "linux")'.dependencies]
+aluminium-gtk = { workspace = true }
+gtk4 = { workspace = true }
+
+# AppKit and GTK must run on the process main thread, so the native
+# conformance run brings its own harness.
+[[test]]
+name = "conformance"
+harness = false

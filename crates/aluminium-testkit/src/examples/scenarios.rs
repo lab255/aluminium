@@ -93,7 +93,10 @@ pub fn bespoke_scenario(example: Example) -> Option<Scenario> {
             .select(Locator::nth(K::RadioGroup, 0), 2)
             .spin(Locator::nth(K::NumberInput, 0), true)
             .snapshot("interacted")
-            .resize(480.0, 700.0)
+            // Below 600 pt the sections stack. 640 pt tall fits a
+            // 1024x768 CI display (macOS runners clamp a 700 pt window to
+            // 677 pt of content).
+            .resize(480.0, 640.0)
             .snapshot("stacked"),
         "temperature-rs" => s
             .type_text(input(0), "100")
