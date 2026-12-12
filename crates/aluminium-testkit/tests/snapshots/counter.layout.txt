@@ -1,21 +1,24 @@
 ## minimum 200x150
 window 1 "Counter" 200x150
-  Label #1 "Count: 0" [38,22 125x37]
-  Button #2 "−1" [54,67 40x27]
-  Button #3 "+1" [106,67 40x27]
-  Button #4 "Reset" [69,102 62x27] disabled
+  Scroll #1 [0,0 200x150]
+    Label #2 "Count: 0" [38,22 125x37]
+    Button #3 "−1" [54,67 40x27]
+    Button #4 "+1" [106,67 40x27]
+    Button #5 "Reset" [69,102 62x27] disabled
 
 ## default 320x220
 window 1 "Counter" 320x220
-  Label #1 "Count: 0" [98,57 125x37]
-  Button #2 "−1" [114,102 40x27]
-  Button #3 "+1" [166,102 40x27]
-  Button #4 "Reset" [129,137 62x27] disabled
+  Scroll #1 [0,0 320x220]
+    Label #2 "Count: 0" [98,57 125x37]
+    Button #3 "−1" [114,102 40x27]
+    Button #4 "+1" [166,102 40x27]
+    Button #5 "Reset" [129,137 62x27] disabled
 
 ## large 1280x900
 window 1 "Counter" 1280x900
-  Label #1 "Count: 0" [578,397 125x37]
-  Button #2 "−1" [594,442 40x27]
-  Button #3 "+1" [646,442 40x27]
-  Button #4 "Reset" [609,477 62x27] disabled
+  Scroll #1 [0,0 1280x900]
+    Label #2 "Count: 0" [578,397 125x37]
+    Button #3 "−1" [594,442 40x27]
+    Button #4 "+1" [646,442 40x27]
+    Button #5 "Reset" [609,477 62x27] disabled
 

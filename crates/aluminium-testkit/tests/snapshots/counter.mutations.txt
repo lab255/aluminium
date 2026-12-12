@@ -1,33 +1,36 @@
 # Mutation stream of counter-rs: init, then its scenario.
 > init
 CreateWindow { window: WindowId(1), title: "Counter", width: 320.0, height: 220.0, min_width: 200.0, min_height: 150.0, titlebar_transparent: false, background: Default, movable_by_background: false, appearance: System }
-Create { id: WidgetId(1), kind: Label, parent: Window(WindowId(1)), props: [Text("Count: 0"), FontSize(26.0), Bold(false), FontFamily(System)], before: None }
-Create { id: WidgetId(2), kind: Button, parent: Window(WindowId(1)), props: [Text("−1")], before: None }
-Create { id: WidgetId(3), kind: Button, parent: Window(WindowId(1)), props: [Text("+1")], before: None }
-Create { id: WidgetId(4), kind: Button, parent: Window(WindowId(1)), props: [Text("Reset"), Enabled(false)], before: None }
-SetFrame { id: WidgetId(1), frame: Rect { x: 98.0, y: 57.0, width: 125.0, height: 37.0 } }
-SetFrame { id: WidgetId(2), frame: Rect { x: 114.0, y: 102.0, width: 40.0, height: 27.0 } }
-SetFrame { id: WidgetId(3), frame: Rect { x: 166.0, y: 102.0, width: 40.0, height: 27.0 } }
-SetFrame { id: WidgetId(4), frame: Rect { x: 129.0, y: 137.0, width: 62.0, height: 27.0 } }
+Create { id: WidgetId(1), kind: Scroll, parent: Window(WindowId(1)), props: [], before: None }
+Create { id: WidgetId(2), kind: Label, parent: ScrollContent(WidgetId(1)), props: [Text("Count: 0"), FontSize(26.0), Bold(false), FontFamily(System)], before: None }
+Create { id: WidgetId(3), kind: Button, parent: ScrollContent(WidgetId(1)), props: [Text("−1")], before: None }
+Create { id: WidgetId(4), kind: Button, parent: ScrollContent(WidgetId(1)), props: [Text("+1")], before: None }
+Create { id: WidgetId(5), kind: Button, parent: ScrollContent(WidgetId(1)), props: [Text("Reset"), Enabled(false)], before: None }
+SetFrame { id: WidgetId(1), frame: Rect { x: 0.0, y: 0.0, width: 320.0, height: 220.0 } }
+SetScrollContentSize { id: WidgetId(1), width: 320.0, height: 220.0 }
+SetFrame { id: WidgetId(2), frame: Rect { x: 98.0, y: 57.0, width: 125.0, height: 37.0 } }
+SetFrame { id: WidgetId(3), frame: Rect { x: 114.0, y: 102.0, width: 40.0, height: 27.0 } }
+SetFrame { id: WidgetId(4), frame: Rect { x: 166.0, y: 102.0, width: 40.0, height: 27.0 } }
+SetFrame { id: WidgetId(5), frame: Rect { x: 129.0, y: 137.0, width: 62.0, height: 27.0 } }
 > WindowAppearanceChanged { window: WindowId(1), appearance: Light }
 # step 0: expect "Reset" Enabled(false)
 # step 1: Click on "+1"
-> Clicked { id: WidgetId(3) }
-SetProp { id: WidgetId(1), prop: Text("Count: 1") }
-SetProp { id: WidgetId(4), prop: Enabled(true) }
+> Clicked { id: WidgetId(4) }
+SetProp { id: WidgetId(2), prop: Text("Count: 1") }
+SetProp { id: WidgetId(5), prop: Enabled(true) }
 # step 2: Click on "+1"
-> Clicked { id: WidgetId(3) }
-SetProp { id: WidgetId(1), prop: Text("Count: 2") }
+> Clicked { id: WidgetId(4) }
+SetProp { id: WidgetId(2), prop: Text("Count: 2") }
 # step 3: expect Label[0] Text("Count: 2")
 # step 4: expect "Reset" Enabled(true)
 # step 5: Click on "−1"
-> Clicked { id: WidgetId(2) }
-SetProp { id: WidgetId(1), prop: Text("Count: 1") }
+> Clicked { id: WidgetId(3) }
+SetProp { id: WidgetId(2), prop: Text("Count: 1") }
 # step 6: expect Label[0] Text("Count: 1")
 # step 7: snapshot "count-1"
 # step 8: Click on "Reset"
-> Clicked { id: WidgetId(4) }
-SetProp { id: WidgetId(1), prop: Text("Count: 0") }
-SetProp { id: WidgetId(4), prop: Enabled(false) }
+> Clicked { id: WidgetId(5) }
+SetProp { id: WidgetId(2), prop: Text("Count: 0") }
+SetProp { id: WidgetId(5), prop: Enabled(false) }
 # step 9: expect Label[0] Text("Count: 0")
 # step 10: expect "Reset" Enabled(false)
