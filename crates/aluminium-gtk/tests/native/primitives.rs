@@ -330,13 +330,14 @@ static LOOP_TICKS: AtomicUsize = AtomicUsize::new(0);
 static ZERO_WINDOW_TICKS: AtomicUsize = AtomicUsize::new(0);
 static REOPENED_SHOWN: AtomicUsize = AtomicUsize::new(0);
 
-/// The titles of the running application's visible windows (earlier cases
-/// in this process leave windows of their own, outside any application).
+/// The titles of this case's visible windows. Earlier cases in this
+/// process leave windows of their own, which are left out.
 fn visible_titles() -> Vec<String> {
     gtk4::Window::list_toplevels()
         .into_iter()
         .filter_map(|w| w.downcast::<gtk4::Window>().ok())
-        .filter(|w| w.is_visible() && w.application().is_some())
+        .filter(|w| w.is_visible())
+        .filter(|w| matches!(w.title().as_deref(), Some("Launcher" | "Again")))
         .filter_map(|w| w.title().map(|t| t.to_string()))
         .collect()
 }
