@@ -59,14 +59,16 @@ system theme uses each platform's own palette, metrics and type ramp.
 | `Theme::system()` | `"System"` | The preset for the platform the app runs on (below). **The default** for an app with no theme. |
 | `Theme::macos()` | `"macOS"` | AppKit: system colours for every token that has one, the NSFont type ramp at a 13pt body (scaled to the backend's body font), radii 4/6/10/16, control heights 19/24/30, `ControlStyle::Auto`. |
 | `Theme::fluent()` | `"Fluent"` | Win32 / WinUI 3 (decision D2): Segoe UI Variable ramp (body 14/20, subtitle 20/28, title 28/36, display 40/52), Fluent neutrals with the system accent, radii 2/4/8/12, control heights 24/32/40, a 2pt focus ring at 1pt offset, Fluent motion (83/167/250 ms, `(0, 0, 0, 1)`), and the contrast-theme system colours at high contrast. |
-| `Theme::adwaita()` | `"Adwaita"` | libadwaita 1.5 (decision D1): its light and dark palette, its type ramp (11pt body, scaled to the backend's; titles at weight 800, headings 700, the large title 300), radii 4/6/12/18, control heights 24/34/42 and GNOME's spacing. |
+| `Theme::adwaita()` | `"Adwaita"` | libadwaita 1.5 (decision D1): its light and dark palette, with the accent, link and focus ring following the desktop's accent (`SystemColor::Accent` and `Link`, which GTK resolves from the theme and keeps live; libadwaita's #3584E4 is only the reference value), its type ramp (11pt body, scaled to the backend's; titles at weight 800, headings 700, the large title 300), radii 4/6/12/18, control heights 24/34/42 and GNOME's spacing. |
 | `Theme::aluminium()` | `"Aluminium"` | Aluminium's own look on every platform: `DesignKit::aluminium().build()`. |
 
 `Theme::system()` asks the running core's `PlatformMetrics::platform()`
 which preset to use (`MacOS` → `macos()`, `Windows` → `fluent()`, `Linux`
 → `adwaita()`) and takes the backend's `layout_metrics()` when it reports
-some. Outside a running core (in a unit test, say) it falls back to the
-compile target. The headless backend's `DefaultMetrics` reports macOS, so
+some. Inside a computed theme (`ThemeSource::computed`) it uses the
+backend of the window the theme was put in place for, even when a signal
+written outside the core re-evaluates it. Outside a running core (in a
+unit test, say) it falls back to the compile target. The headless backend's `DefaultMetrics` reports macOS, so
 every headless golden sees `Theme::macos()` on every host. To test another
 platform, use its preset directly, or a `PlatformMetrics` that reports it:
 
@@ -178,26 +180,46 @@ value is the same at both contrasts does not re-fire.
 
 ### Checking a theme
 
-`theme.contrast_issues(platform)` checks every foreground/background pair
+`theme.contrast_report(platform)` checks every foreground/background pair
 in `CONTRAST_PAIRS` (label on window, on-accent on accent, focus ring on
-window, …) in light and dark, at standard and high contrast, and returns a
-`ContrastIssue` for each pair that falls short. System colours are measured
-with the platform's reference values (`reference_system_color`). The
-thresholds depend on the pair's `ContrastClass`:
+window, …) in light and dark, at standard and high contrast. System
+colours are measured with the platform's reference values
+(`reference_system_color`). The thresholds follow `DESIGN_SYSTEM.md` §9.1,
+by the pair's `ContrastClass`: 4.5:1 for text at body size, 3:1 only for
+large text and non-text UI.
 
 | Class | Standard | High |
 |---|---|---|
 | `Text` | 4.5:1 | 7:1 |
-| `SecondaryText` (secondary labels, links) | 3:1 | 4.5:1 |
-| `TextOnFill` (text on accent and selection) | 3:1 | 3:1 |
-| `Graphic` (focus ring, strong border) | 3:1 | 3:1 |
+| `SecondaryText` (secondary labels, links) | 4.5:1 | 4.5:1 |
+| `TextOnFill` (text on accent and selection) | 4.5:1 | 4.5:1 |
+| `LargeText` (18pt, or 14pt bold, and up) | 3:1 | 4.5:1 |
+| `Graphic` (focus ring, strong border, status glyphs) | 3:1 | 3:1 |
 
 `Warning` is exempt as a foreground (every platform's own warning colour
-is below 3:1 on white), but text on `WarningBackground` is checked. The
-classes below `Text` match what the platforms themselves ship: macOS's
-secondary label is 3.8:1 on its window background and its system blue
-carries white text at 4.0:1. Every built-in theme passes in light, dark
-and high contrast.
+is below 3:1 on white), but text on `WarningBackground` is checked.
+
+The report has two lists. `issues` are failures. `native_exceptions` are
+pairs below their minimum that a platform preset keeps on purpose, because
+it mirrors the platform's own colours, so an app that looks native has
+exactly the native contrast. Each is a documented `NativeException`
+(`kit::NATIVE_EXCEPTIONS`) with its reason:
+
+| Platform | Pair | Native value |
+|---|---|---|
+| macOS | `SecondaryLabel` on the window, control and group backgrounds | `secondaryLabelColor`, 3.8–4.0:1 in light |
+| macOS | `Link` on `WindowBackground` | `linkColor`, 4.45:1 in light |
+| macOS | `OnAccent` on `Accent` | white on system blue, 4.0:1 light, 3.65:1 dark |
+| Linux | `SecondaryLabel` on the window, control and group backgrounds | `.dim-label`, 3.2:1 in light |
+| Linux | `OnAccent` on `Accent` | white on `accent_bg_color` (#3584E4), 3.77:1 |
+
+An exception applies only to that platform's own preset
+(`theme.native_palette == Some(platform)`) and only while both colours of
+the pair are still the preset's. Edit the pair, check the preset against
+another platform, or build a kit (even one with `Accent::System` and the
+very same colours) and it is a failure. `theme.contrast_issues(platform)`
+returns the failures alone. Every built-in theme has no failures in light,
+dark and high contrast; Fluent and both built-in kits need no exceptions.
 
 ## Design kits
 
@@ -227,28 +249,46 @@ let brand = DesignKit::new("Brand")
 | `elevation` | `Flat`, `Shadow` or `Tinted` | `Elevations`. |
 | `stroke` | `Stroke { width, contrast }` | Stroke widths, and the opacity of `Separator` and `Border`. |
 | `motion` | `MotionStyle { speed, easing }` | Durations (divided by `speed`) and easing. |
-| `focus_ring` | `FocusRing { width, offset, color }` | Focus ring metrics, and its colour when set (else the accent). |
+| `focus_ring` | `FocusRing { width, offset, color, style }` | Focus ring metrics and `FocusRingStyle` (`Outline`, Fluent's `TwoTone`, `Inset`), and its colour when set (else the accent). |
 | `contrast` | `Contrast` | The built theme's `contrast`. |
 
-The kit works in OKLCH, so lightness steps look even across hues. Colours
+The kit works in OKLCH, so lightness steps look even across hues. It
+samples continuous ramps rather than fixed reference steps: each token
+sits where its contrast target lands on the ramp. Colours
 are chosen by contrast rather than copied: `OnAccent` is white or near
 black, whichever reads better on the accent, and each label is pushed away
 from every surface it sits on until it passes its contrast class. The
 high-contrast layer is generated the same way at the stricter thresholds,
 and holds only the tokens that differ. As a result, a kit with parameters
-in range builds a theme that passes `contrast_issues`.
+in range and a seed accent builds a theme with no contrast failures. A kit
+with `Accent::System` is checked against the platform's reference accent
+with white text on it, and can fail: the protocol has no system colour for
+text on the accent yet, so on a platform whose accent is light (Windows'
+high-contrast themes, 1.46:1) `validate()` reports the pair. Kits never
+claim native exceptions.
+
+The built theme's `layout.min_hit_target` is the platform's minimum
+(20pt on macOS, 32 on Windows, 34 on GNOME), never the kit's own smallest
+control.
 
 `build()` never panics. A parameter out of range (a negative radius, a NaN
-ratio) is clamped. `validate()` reports what `build()` would do:
+ratio, a font weight outside 1–1000) is clamped. `validate()` reports what
+`build()` would do, for the platform the app runs on
+(`validate_for(platform)` names one):
 
 ```rust
 for warning in kit.validate() {
     match warning {
         KitWarning::Parameter { name, value, used } => { /* clamped */ }
+        KitWarning::HitTarget { control_height, minimum, .. } => { /* controls too short */ }
         KitWarning::Contrast(issue) => eprintln!("{issue}"),   // "Label on WindowBackground (Dark) is 3.90:1, below 4.5:1"
+        _ => {}
     }
 }
 ```
+
+Aluminium's 30pt controls meet macOS's minimum but not Windows' or
+GNOME's, so `DesignKit::aluminium().validate()` reports a hit target there.
 
 Built-in kits:
 
