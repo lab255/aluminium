@@ -507,12 +507,13 @@ fn present_row(row: &FormRow, p: Presentation, last: bool) -> (View, View) {
                 &Rc::new(ControlA11y {
                     label: label.clone(),
                     description: describe(help.clone(), error.clone()),
+                    required: *required,
                 }),
             );
             let shown = if *required {
                 // The asterisk is a visual mark only: the accessible name
-                // stays the label (required-ness needs an accessibility
-                // property the protocol does not have yet).
+                // stays the label, and the control is marked required for
+                // assistive technology instead.
                 format!("{label} *")
             } else {
                 label.clone()

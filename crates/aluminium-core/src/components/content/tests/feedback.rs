@@ -258,7 +258,7 @@ fn a_progress_view_is_inline_or_labelled() {
     assert_eq!(ui.widgets[&bars[1]].value, 0.5);
     let tree = ui.a11y_tree();
     assert!(
-        tree.contains(r#"progress "Connecting" id="progress.bar" value=indeterminate"#),
+        tree.contains(r#"progress "Connecting" value=indeterminate"#),
         "{tree}"
     );
 }

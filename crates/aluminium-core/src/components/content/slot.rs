@@ -142,11 +142,12 @@ pub(crate) fn bound_text(
     }
 }
 
-/// The tags components put on the native widgets they create, as their
-/// test identifier (`AccessibilityIdentifier`), so the `polish` assertions
-/// (`DESIGN_SYSTEM.md` §9.1) can find a form's labels and controls, a
-/// list's rows, and so on, in any backend's widget tree. An identifier the
-/// app set itself always wins: a control the app tagged keeps its tag.
+/// The polish tags components put on the native widgets they create
+/// ([`polish_tag`](crate::view::Text::polish_tag)), so the `polish`
+/// assertions (`DESIGN_SYSTEM.md` §9.1) can find a form's labels and
+/// controls, a list's rows, and so on. They are core-only metadata: never
+/// sent to a backend nor read aloud, and they leave the test identifier
+/// (`test_id`) to the app. A tag the app set itself wins.
 pub mod tags {
     /// A field's visible label.
     pub const FORM_LABEL: &str = "form.label";
@@ -195,6 +196,8 @@ pub(crate) struct ControlA11y {
     pub label: String,
     /// The description, or `None` for none: the error, then the help text.
     pub description: Option<Rc<dyn Fn() -> String>>,
+    /// The field is required: the control says so to assistive technology.
+    pub required: bool,
 }
 
 /// Who holds a field's label: the first control in document order that is
@@ -361,19 +364,19 @@ fn annotate(el: &mut Element, a11y: &Rc<ControlA11y>) {
             );
         }
     }
+    if a11y.required && !has_prop(el, &Prop::AccessibilityRequired(false)) {
+        el.push_static_prop(Prop::AccessibilityRequired(true));
+    }
     tag(el, tags::FORM_CONTROL);
 }
 
-/// Give `el` the polish tag `tag` unless it already has an identifier.
-pub(crate) fn tag(el: &mut Element, tag: &str) {
-    if !has_prop(el, &Prop::AccessibilityIdentifier(String::new())) {
-        el.props
-            .push(Prop::AccessibilityIdentifier(tag.to_string()));
-    }
+/// Give `el` the polish tag `tag` unless it already has one.
+pub(crate) fn tag(el: &mut Element, tag: &'static str) {
+    el.handlers.polish_tag.get_or_insert(tag);
 }
 
 /// [`tag`] for a builder.
-pub(crate) fn tagged<B: crate::view::ElementBuilder>(mut builder: B, name: &str) -> B {
+pub(crate) fn tagged<B: crate::view::ElementBuilder>(mut builder: B, name: &'static str) -> B {
     tag(builder.el_mut(), name);
     builder
 }

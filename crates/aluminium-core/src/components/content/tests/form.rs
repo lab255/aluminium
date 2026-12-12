@@ -185,10 +185,10 @@ fn every_control_is_labelled_by_its_field_and_described_by_its_help() {
             let ui = reference_ui(theme(), context, Settings::new());
             let tree = ui.a11y_tree();
             for line in [
-                r#"text-field "Name" id="form.control" value="Notes" help="Shown in the sidebar.""#,
-                r#"pop-up-button "Text size" id="form.control" selected="Medium""#,
-                r#"switch "Open at login" id="form.control" checked help="Start in the background when you sign in.""#,
-                r#"switch "Sync over mobile data" id="form.control""#,
+                r#"text-field "Name" value="Notes" help="Shown in the sidebar.""#,
+                r#"pop-up-button "Text size" selected="Medium""#,
+                r#"switch "Open at login" checked help="Start in the background when you sign in.""#,
+                r#"switch "Sync over mobile data""#,
             ] {
                 assert!(
                     tree.lines().any(|l| l.trim() == line),
@@ -262,11 +262,25 @@ fn an_explicit_accessible_name_or_test_id_wins() {
 #[test]
 fn a_required_field_marks_its_label_but_not_its_accessible_name() {
     let ui = run(macos(), 400.0, 300.0, || {
-        Field::new("Email", TextInput::new).required(true).into()
+        Form::new()
+            .field(Field::new("Email", TextInput::new).required(true))
+            .field(Field::new("Name", TextInput::new))
+            .into()
     });
     assert!(ui.find_by_text("Email *").is_some());
-    let input = &ui.widgets[&ui.only(WidgetKind::TextInput)];
-    assert_eq!(input.a11y_label.as_deref(), Some("Email"));
+    let mut required: Vec<(u64, Option<&str>, bool)> = ui
+        .widgets
+        .values()
+        .filter(|w| w.kind == WidgetKind::TextInput)
+        .map(|w| (w.order, w.a11y_label.as_deref(), w.chrome.a11y_required))
+        .collect();
+    required.sort_by_key(|r| r.0);
+    let required: Vec<_> = required.into_iter().map(|(_, l, r)| (l, r)).collect();
+    assert_eq!(
+        required,
+        vec![(Some("Email"), true), (Some("Name"), false)],
+        "the control is marked required for assistive technology"
+    );
 }
 
 #[test]

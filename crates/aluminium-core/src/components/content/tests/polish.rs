@@ -33,10 +33,11 @@ fn all_tagged(ui: &HeadlessUi) -> Vec<WidgetId> {
     let mut ids: Vec<(u64, WidgetId)> = ui
         .widgets
         .iter()
-        .filter(|(id, w)| {
+        .filter(|(id, _)| {
             !ui.is_hidden(**id)
-                && w.a11y_identifier
-                    .as_deref()
+                && ui
+                    .core()
+                    .polish_tag(**id)
                     .is_some_and(|t| t.contains('.') || t == tags::GROUP || t == tags::LIST)
         })
         .map(|(id, w)| (w.order, *id))
@@ -266,7 +267,7 @@ fn describe(ui: &HeadlessUi, id: WidgetId) -> String {
     format!(
         "{:?} {:?} {:?}",
         w.kind,
-        w.a11y_identifier.as_deref().unwrap_or(""),
+        ui.core().polish_tag(id).unwrap_or(""),
         w.text
     )
 }
@@ -351,8 +352,8 @@ fn an_off_scale_horizontal_gap_fails_spacing_on_scale() {
         // Seven points: no space in any table.
         Row::new()
             .gap(7.0)
-            .child(Text::new("a").test_id(tags::FORM_LABEL))
-            .child(Text::new("b").test_id(tags::FORM_CONTROL))
+            .child(Text::new("a").polish_tag(tags::FORM_LABEL))
+            .child(Text::new("b").polish_tag(tags::FORM_CONTROL))
             .into()
     });
     assert!(spacing_on_scale(&ui, &theme).is_err());

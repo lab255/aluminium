@@ -255,15 +255,15 @@ fn the_list_and_its_rows_have_list_roles() {
     let tree = ui.a11y_tree();
     let lines: Vec<&str> = tree.lines().map(str::trim).collect();
     assert!(
-        lines.contains(&r#"list "Virtual machines" id="list" focusable"#),
+        lines.contains(&r#"list "Virtual machines" focusable"#),
         "{tree}"
     );
     assert!(
-        lines.contains(&r#"list-item "vm 1" id="list.row" help="Running""#),
+        lines.contains(&r#"list-item "vm 1" help="Running""#),
         "{tree}"
     );
     assert!(
-        lines.contains(&r#"list-item "vm 2" id="list.row" help="Stopped""#),
+        lines.contains(&r#"list-item "vm 2" help="Stopped""#),
         "{tree}"
     );
     // The row's own texts are folded into it.
@@ -438,7 +438,8 @@ fn work_on_a_500_row_list_is_proportional_to_what_changed() {
     let list = list_widget(&ui);
     ui.focus(list);
     // Moving the selection repaints the row it leaves and the row it
-    // enters: background, title and subtitle colour each.
+    // enters (background, title and subtitle colour, and the accessible
+    // selected state, each) and scrolls the row it enters into view.
     let down = |ui: &mut HeadlessUi, modifiers| {
         ui.deliver(Event::KeyDown {
             id: list,
@@ -450,17 +451,17 @@ fn work_on_a_500_row_list_is_proportional_to_what_changed() {
     assert_eq!(selection.get(), vec![1]);
     let moved = down(&mut ui, Modifiers::NONE);
     assert_eq!(selection.get(), vec![2]);
-    assert!(moved <= 6, "moving the selection: {moved} mutations");
+    assert!(moved <= 2 * 4 + 1, "moving the selection: {moved} mutations");
     let extended = down(&mut ui, Modifiers::SHIFT);
     assert_eq!(selection.get(), vec![2, 3]);
-    assert!(extended <= 3, "extending it by a row: {extended} mutations");
-    // Select all, and every row repaints once.
+    assert!(extended <= 4 + 1, "extending it by a row: {extended} mutations");
+    // Select all, and every row repaints once (four props).
     let all = ui.deliver(Event::KeyDown {
         id: list,
         key: Key::Character('a'),
         modifiers: Modifiers::PRIMARY,
     });
-    assert!(all <= 3 * ROWS as usize, "select all: {all}");
+    assert!(all <= 4 * ROWS as usize, "select all: {all}");
 }
 
 #[test]
@@ -990,4 +991,54 @@ fn a_list_rebuilt_empty_needs_a_fresh_click() {
     click(&mut ui, "vm 2", Modifiers::NONE, 1);
     key(&mut ui, Key::Enter, Modifiers::NONE);
     assert_eq!(calls.get(), vec![vec![2]]);
+}
+
+/// Rows tell assistive technology which of them are selected, and follow
+/// the selection.
+#[test]
+fn rows_report_their_selected_state() {
+    let selection = signal(vec![2_u32]);
+    let mut ui = ui_for(Theme::system(), move || {
+        multi_list(signal(vms(3)), selection, Shared::default())
+    });
+    let selected = |ui: &HeadlessUi| -> Vec<bool> {
+        ["vm 1", "vm 2", "vm 3"]
+            .iter()
+            .map(|t| ui.widgets[&row_widget(ui, t)].chrome.a11y_selected)
+            .collect()
+    };
+    assert_eq!(selected(&ui), vec![false, true, false]);
+    selection.set(vec![1, 3]);
+    ui.flush();
+    assert_eq!(selected(&ui), vec![true, false, true]);
+}
+
+/// A keyboard move scrolls the row it moves to into view; a click does
+/// not ask for a scroll.
+#[test]
+fn a_keyboard_move_scrolls_its_row_into_view() {
+    let selection = signal(None);
+    let mut ui = ui_for(Theme::system(), move || {
+        single_list(signal(vms(40)), selection, Shared::default())
+    });
+    click(&mut ui, "vm 1", Modifiers::NONE, 1);
+    assert!(ui.chrome.scrolled_into_view.is_empty(), "a click scrolls nothing");
+    key(&mut ui, Key::End, Modifiers::NONE);
+    assert_eq!(ui.chrome.scrolled_into_view, vec![row_widget(&ui, "vm 40")]);
+    key(&mut ui, Key::ArrowUp, Modifiers::NONE);
+    assert_eq!(ui.chrome.scrolled_into_view.last(), Some(&row_widget(&ui, "vm 39")));
+}
+
+/// Component tags are polish tags: core-only, never an accessibility
+/// identifier, so an app's own test identifier is the only one.
+#[test]
+fn component_tags_leave_the_test_identifier_to_the_app() {
+    let ui = ui_for(Theme::system(), || {
+        List::new(|| vms(1), |v| v.id, |v| ListRow::new(v.name.clone()))
+            .into()
+    });
+    let row = row_widget(&ui, "vm 1");
+    assert_eq!(ui.core().polish_tag(row), Some(tags::LIST_ROW));
+    assert_eq!(ui.widgets[&row].a11y_identifier, None);
+    assert!(!ui.a11y_tree().contains("list.row"), "never exposed");
 }

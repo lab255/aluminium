@@ -23,7 +23,7 @@ use crate::view::{
     list_keyed, Column, ElementBuilder, Image, Menu, Row, Scroll, Surface, Text, View,
 };
 use std::cell::{Cell, RefCell};
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::hash::Hash;
 use std::rc::Rc;
 
@@ -370,6 +370,9 @@ struct State<K: 'static> {
     /// adopt: this build started with no rows.
     memory_expired: Cell<bool>,
     focus: FocusHandle,
+    /// Each drawn row's handle, so a keyboard move can scroll its row into
+    /// view.
+    rows: RefCell<HashMap<K, FocusHandle>>,
     on_activate: Option<Rc<dyn Fn(Vec<K>)>>,
 }
 
@@ -580,16 +583,25 @@ impl<K: Eq + Hash + Clone + 'static> State<K> {
                     let anchor_key = untrack(|| self.keys.with(|k| k[anchor].clone()));
                     self.anchor.set(Some(anchor_key));
                     self.select(self.range(anchor, next));
+                    self.reveal(&next_key);
                     self.cursor.set(Some(next_key));
                     true
                 } else if modifiers.is_empty() {
                     self.select_only(&next_key);
+                    self.reveal(&next_key);
                     true
                 } else {
                     false
                 }
             }
             _ => false,
+        }
+    }
+
+    /// Scroll the row `key` into view, as the keyboard moves to it.
+    fn reveal(&self, key: &K) {
+        if let Some(handle) = self.rows.borrow().get(key) {
+            handle.scroll_to_visible();
         }
     }
 
@@ -790,6 +802,7 @@ fn mount<T: 'static, K: Eq + Hash + Clone + 'static>(
         focus_synced: Cell::new(false),
         memory_expired: Cell::new(false),
         focus: FocusHandle::default(),
+        rows: RefCell::new(HashMap::new()),
         on_activate,
     });
 
@@ -1064,6 +1077,19 @@ fn row_view<K: Eq + Hash + Clone + 'static>(
     };
     if let Some(subtitle) = props.subtitle {
         surface = surface.a11y_help(subtitle);
+    }
+    {
+        let (state, key) = (state.clone(), key.clone());
+        surface = surface.a11y_selected(move || state.is_selected(&key));
+    }
+    {
+        let handle = FocusHandle::default();
+        surface = surface.focus_handle(&handle);
+        state.rows.borrow_mut().insert(key.clone(), handle);
+        let (state, key) = (state.clone(), key.clone());
+        on_cleanup(move || {
+            state.rows.borrow_mut().remove(&key);
+        });
     }
     {
         let (state, key) = (state.clone(), key.clone());

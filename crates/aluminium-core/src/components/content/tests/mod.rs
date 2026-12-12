@@ -57,7 +57,7 @@ pub(super) fn tagged(ui: &HeadlessUi, tag: &str) -> Vec<WidgetId> {
     let mut hits: Vec<(u64, WidgetId)> = ui
         .widgets
         .iter()
-        .filter(|(id, w)| w.a11y_identifier.as_deref() == Some(tag) && !ui.is_hidden(**id))
+        .filter(|(id, _)| ui.core().polish_tag(**id) == Some(tag) && !ui.is_hidden(**id))
         .map(|(id, w)| (w.order, *id))
         .collect();
     hits.sort();
