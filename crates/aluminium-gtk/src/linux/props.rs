@@ -653,20 +653,48 @@ fn refresh_pointer(shared: &Rc<Shared>, id: WidgetId, entry: &mut WidgetEntry) {
     }
     // A shape takes pointer input only while it reports pointer events.
     if entry.kind == WidgetKind::Shape {
-        root.set_can_target(mask != PointerMask::NONE);
+        root.set_can_target(mask != PointerMask::NONE || entry.state.context_menu);
     }
     if entry.kind == WidgetKind::Surface {
         set_clickable(shared, id, entry, clickable, mask.is_empty());
     }
 }
 
+/// Object data marking a widget's native root as having a context menu.
+const CONTEXT_MENU_KEY: &str = "alu-context-menu";
+
+/// Whether a widget inside `root` (not `root` itself) under `(x, y)` has a
+/// context menu of its own: the innermost menu wins.
+fn inner_context_menu(root: &gtk4::Widget, x: f64, y: f64) -> bool {
+    let mut current = root.pick(x, y, gtk4::PickFlags::DEFAULT);
+    while let Some(widget) = current {
+        if &widget == root {
+            return false;
+        }
+        // SAFETY: the key only ever holds a `bool`.
+        if unsafe { widget.data::<bool>(CONTEXT_MENU_KEY) }.is_some_and(|p| unsafe { *p.as_ref() })
+        {
+            return true;
+        }
+        current = widget.parent();
+    }
+    false
+}
+
 /// `Prop::ContextMenu`: a secondary click (or a touch long press) asks the
 /// core for the widget's menu, in place of any menu GTK would show. The
 /// gesture runs in the capture phase and claims the press, so a control's
-/// own context menu (an entry's) never opens.
+/// own context menu (an entry's) never opens; it leaves the press to a
+/// widget inside with a menu of its own, so the innermost menu wins.
 fn set_context_menu(shared: &Rc<Shared>, id: WidgetId, entry: &mut WidgetEntry, on: bool) {
     entry.state.context_menu = on;
     let root = entry.native.root();
+    // SAFETY: the key only ever holds a `bool`.
+    unsafe { root.set_data(CONTEXT_MENU_KEY, on) };
+    if entry.kind == WidgetKind::Shape {
+        // A shape is not a target by default (see `shape`).
+        root.set_can_target(on || entry.state.pointer_mask != PointerMask::NONE);
+    }
     match (on, entry.context_gesture.take()) {
         (true, Some(existing)) => entry.context_gesture = Some(existing),
         (true, None) => {
@@ -675,6 +703,13 @@ fn set_context_menu(shared: &Rc<Shared>, id: WidgetId, entry: &mut WidgetEntry, 
             click.set_propagation_phase(gtk4::PropagationPhase::Capture);
             let weak = Rc::downgrade(shared);
             click.connect_pressed(move |gesture, _, x, y| {
+                let inner = gesture
+                    .widget()
+                    .is_some_and(|w| inner_context_menu(&w, x, y));
+                if inner {
+                    gesture.set_state(gtk4::EventSequenceState::Denied);
+                    return;
+                }
                 gesture.set_state(gtk4::EventSequenceState::Claimed);
                 if let Some(shared) = weak.upgrade() {
                     dispatch(
@@ -692,6 +727,13 @@ fn set_context_menu(shared: &Rc<Shared>, id: WidgetId, entry: &mut WidgetEntry, 
             press.set_propagation_phase(gtk4::PropagationPhase::Capture);
             let weak = Rc::downgrade(shared);
             press.connect_pressed(move |gesture, x, y| {
+                let inner = gesture
+                    .widget()
+                    .is_some_and(|w| inner_context_menu(&w, x, y));
+                if inner {
+                    gesture.set_state(gtk4::EventSequenceState::Denied);
+                    return;
+                }
                 gesture.set_state(gtk4::EventSequenceState::Claimed);
                 if let Some(shared) = weak.upgrade() {
                     dispatch(

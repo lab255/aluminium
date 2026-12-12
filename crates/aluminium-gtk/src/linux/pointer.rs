@@ -6,7 +6,9 @@
 //! GTK delivers to the widget and its content:
 //!
 //! * **Press.** A button press (1 to 3) over the widget, with `PRESS` or
-//!   `Clickable`, starts a capture and is consumed, so it goes to the
+//!   `Clickable`, starts a capture and is consumed (unless a focusable
+//!   native control inside the widget, a button or a field, is under the
+//!   pointer: that control owns the press), so it goes to the
 //!   topmost widget that takes it and no further. GTK grabs the pointer
 //!   implicitly for the pressed widget, so every motion and the release
 //!   reach it wherever the pointer is, outside the window included.
@@ -180,6 +182,38 @@ const BUTTONS_DOWN: gdk::ModifierType = gdk::ModifierType::BUTTON1_MASK
     .union(gdk::ModifierType::BUTTON4_MASK)
     .union(gdk::ModifierType::BUTTON5_MASK);
 
+/// Whether `button`'s mask is in `state`.
+fn button_held(state: gdk::ModifierType, button: u32) -> bool {
+    let mask = match button {
+        1 => gdk::ModifierType::BUTTON1_MASK,
+        2 => gdk::ModifierType::BUTTON2_MASK,
+        3 => gdk::ModifierType::BUTTON3_MASK,
+        _ => return true,
+    };
+    state.contains(mask)
+}
+
+/// Whether the widget under `(x, y)` (in the controller widget's
+/// coordinates) is inside a focusable native control below the controller
+/// widget: that control owns the press. Labels and canvases are not
+/// focusable, so a press on a surface's text stays the surface's.
+fn owned_by_native_child(controller: &gtk4::EventControllerLegacy, x: f64, y: f64) -> bool {
+    let Some(widget) = controller.widget() else {
+        return false;
+    };
+    let mut current = widget.pick(x, y, gtk4::PickFlags::DEFAULT);
+    while let Some(w) = current {
+        if w == widget {
+            return false;
+        }
+        if w.is_focusable() && w.is_sensitive() {
+            return true;
+        }
+        current = w.parent();
+    }
+    false
+}
+
 impl PointerState {
     /// The event's position in the widget's coordinates (its frame's).
     fn position(
@@ -244,6 +278,11 @@ impl PointerState {
                 let Some((x, y)) = Self::position(controller, event) else {
                     return glib::Propagation::Proceed;
                 };
+                if owned_by_native_child(controller, x, y) {
+                    // A control inside the surface (a button, a field)
+                    // owns the press; the surface does not capture it.
+                    return glib::Propagation::Proceed;
+                }
                 let clicks = self.count_click(event.time(), x, y, button);
                 let at = (x as f32, y as f32);
                 self.capture.set(Some(Capture {
@@ -258,6 +297,12 @@ impl PointerState {
             }
             gdk::EventType::MotionNotify => {
                 match self.capture.get() {
+                    Some(capture) if !button_held(event.modifier_state(), capture.button) => {
+                        // The release went elsewhere (a control took the
+                        // sequence): the capture cannot continue.
+                        self.cancel_now();
+                        glib::Propagation::Proceed
+                    }
                     Some(mut capture) => {
                         if mask.contains(PointerMask::DRAG) {
                             if let Some((x, y)) = Self::position(controller, event) {
