@@ -16,26 +16,25 @@ use crate::{App, Window};
 /// An idiom's name and its test theme.
 pub(super) type Idiomatic = (&'static str, fn() -> Theme);
 
-/// A theme for each idiom: the headless default's tokens with that
-/// platform's layout table and conventions (the full presets arrive with
-/// WS-9 Phase C).
+/// A theme for each idiom: the headless default's tokens (`Theme::macos()`,
+/// whatever the host) with that platform's layout table and conventions.
 pub(super) const IDIOMS: [Idiomatic; 3] =
     [("macos", macos), ("windows", windows), ("gnome", gnome)];
 
 pub(super) fn macos() -> Theme {
-    Theme::system()
+    Theme::macos()
         .with_layout(LayoutMetrics::macos())
         .with_idiom(Idiom::macos())
 }
 
 pub(super) fn windows() -> Theme {
-    Theme::system()
+    Theme::macos()
         .with_layout(LayoutMetrics::windows())
         .with_idiom(Idiom::windows())
 }
 
 pub(super) fn gnome() -> Theme {
-    Theme::system()
+    Theme::macos()
         .with_layout(LayoutMetrics::gnome())
         .with_idiom(Idiom::gnome())
 }
