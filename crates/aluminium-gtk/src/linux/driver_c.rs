@@ -17,7 +17,8 @@ use std::time::Duration;
 /// A window's pixels, read back from GTK's renderer.
 #[derive(Clone, Debug)]
 pub struct Capture {
-    /// In logical pixels at scale 1 (device pixels otherwise).
+    /// In device pixels: the content's logical size times the window's
+    /// scale.
     pub width: usize,
     pub height: usize,
     /// Unpremultiplied RGBA, row by row.
@@ -325,6 +326,27 @@ impl GtkTestDriver {
         }
     }
 
+    // ---- file dialogs -----------------------------------------------------
+
+    /// GTK's own file choosers on screen (used when there is no file
+    /// chooser portal): each one's action (open, save, select folder) and
+    /// whether it lets the user choose several items. A portal's chooser is
+    /// another process and is not listed.
+    pub fn file_choosers(&self) -> Vec<(gtk4::FileChooserAction, bool)> {
+        gtk4::Window::list_toplevels()
+            .into_iter()
+            .filter(|w| w.is_visible())
+            .filter_map(|w| {
+                // GTK 4.10 deprecated GtkFileChooser for applications; it
+                // is still what GtkFileDialog shows without a portal.
+                #[allow(deprecated)]
+                let chooser = w.dynamic_cast_ref::<gtk4::FileChooser>()?;
+                #[allow(deprecated)]
+                Some((chooser.action(), chooser.selects_multiple()))
+            })
+            .collect()
+    }
+
     // ---- pointer ----------------------------------------------------------
 
     /// Move the real pointer to `(x, y)` in widget `id`'s coordinates (its
@@ -382,6 +404,21 @@ impl GtkTestDriver {
         entry.container.frame_of(&entry.native.root())
     }
 
+    /// Present widget `id` `dx` points right of its frame, as a canvas bug
+    /// would (the core's frame is unchanged). For testing the frame check:
+    /// [`GtkTestDriver::allocation_mismatches`] must report it.
+    pub fn displace(&mut self, id: WidgetId, dx: f32) {
+        let state = self.shared.state.borrow();
+        let Some(entry) = state.widgets.get(&id) else {
+            return;
+        };
+        let root = entry.native.root();
+        if let Some(mut frame) = entry.container.frame_of(&root) {
+            frame.x += dx;
+            entry.container.set_frame(&root, frame);
+        }
+    }
+
     /// The opacity GTK presents widget `id` at.
     pub fn opacity(&self, id: WidgetId) -> Option<f64> {
         Some(self.native_widget(id)?.opacity())
@@ -424,7 +461,9 @@ impl GtkTestDriver {
             let entry = state.windows.get(&window)?;
             (entry.root.clone(), entry.window.clone())
         };
-        let (width, height) = (root.width(), root.height());
+        // Device pixels: the content at the window's scale.
+        let scale = gtk_window.scale_factor().max(1);
+        let (width, height) = (root.width() * scale, root.height() * scale);
         if width <= 0 || height <= 0 {
             return None;
         }

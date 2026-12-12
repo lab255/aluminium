@@ -13,11 +13,12 @@
 //! names under none of them keeps the core's placeholder.
 //!
 //! Widgets paint system colours for the appearance they render (see
-//! [`set_dark`]); when it flips, the backend re-applies every prop that
-//! holds one, so they follow the system as the contract requires.
+//! [`refresh`]); when it flips, or the theme changes, the backend re-reads
+//! that variant and re-applies every prop that holds one, so they follow
+//! the system as the contract requires.
 //!
-//! The palette is read once per run: a theme change while running keeps
-//! the startup palette (as it keeps the startup metrics).
+//! `PlatformMetrics::system_color` keeps the startup palette: the core
+//! cannot take new metrics after `init` yet.
 
 use aluminium_core::protocol::{Appearance, ColorValue, Prop, Rgba, SystemColor};
 use gtk4::prelude::*;
@@ -160,9 +161,28 @@ pub(crate) fn install(palette: Palette) {
     PALETTE.with(|p| p.set(Some(palette)));
 }
 
-/// Paint the dark (or light) variant from now on; whether that changed.
-pub(crate) fn set_dark(dark: bool) -> bool {
-    DARK.with(|d| d.replace(dark)) != dark
+/// Paint the dark (or light) variant from now on, re-reading it from the
+/// theme as it is loaded now (it is the variant GTK renders, so no flip is
+/// needed): a live theme change within one appearance (Adwaita to
+/// HighContrast, say) is picked up too. Whether what widgets paint
+/// changed.
+pub(crate) fn refresh(dark: bool) -> bool {
+    let flipped = DARK.with(|d| d.replace(dark)) != dark;
+    let table = read_table();
+    PROBE.with(|p| p.borrow_mut().take());
+    let reread = PALETTE.with(|p| {
+        let mut palette = p.get().unwrap_or_else(Palette::placeholders);
+        let slot = if dark {
+            &mut palette.dark
+        } else {
+            &mut palette.light
+        };
+        let changed = *slot != table;
+        *slot = table;
+        p.set(Some(palette));
+        changed
+    });
+    flipped || reread
 }
 
 /// `color` as widgets paint it now.

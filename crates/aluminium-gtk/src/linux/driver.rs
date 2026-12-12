@@ -129,7 +129,9 @@ impl GtkTestDriver {
 
     /// Every mapped widget whose allocation differs from its last frame.
     pub fn allocation_mismatches(&self) -> Vec<AllocationMismatch> {
-        check::mismatches(self.shared.state.borrow().widgets.iter())
+        check::mismatches(self.shared.state.borrow().widgets.iter(), |id| {
+            check::animating_frame(&self.shared, id)
+        })
     }
 
     /// The pixel size of the font a text widget's first run is drawn with,
