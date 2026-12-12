@@ -480,3 +480,30 @@ fn a_click_on_a_label_inside_a_clickable_surface_reaches_the_surface() {
     run(&scenario, &mut HeadlessTarget::new(scenario.app())).expect("headless");
     run(&scenario, &mut RecordingTarget::new(scenario.app())).expect("recorder");
 }
+
+#[test]
+fn a_toggle_on_a_themed_checkbox_clicks_its_surface() {
+    // A themed checkbox: a clickable surface that flips on click, with its
+    // label in a label inside it.
+    fn app() -> App {
+        let on = signal(false);
+        App::new().window(Window::new("w", move || {
+            Column::new()
+                .child(
+                    Surface::new()
+                        .test_id("remember")
+                        .on_click(move || on.set(!on.get()))
+                        .child(Text::new("Remember me")),
+                )
+                .child(Text::dynamic(move || format!("on {}", on.get())))
+                .into()
+        }))
+    }
+    let scenario = Scenario::new("themed-checkbox", app)
+        .toggle("Remember me")
+        .expect_text(Locator::nth(WidgetKind::Label, 1), "on true")
+        .toggle(Locator::test_id("remember"))
+        .expect_text(Locator::nth(WidgetKind::Label, 1), "on false");
+    run(&scenario, &mut HeadlessTarget::new(scenario.app())).expect("headless");
+    run(&scenario, &mut RecordingTarget::new(scenario.app())).expect("recorder");
+}

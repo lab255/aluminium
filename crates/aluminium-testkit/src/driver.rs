@@ -166,6 +166,10 @@ pub(crate) const REFUSED: &str = "the driver refused: ";
 /// ([`FailureKind::A11yMismatch`](crate::FailureKind)).
 pub(crate) const A11Y_DIFFERS: &str = "the platform accessibility tree differs";
 
+/// The line that ends an accessibility-tree difference's list of
+/// differences (the platform's rendering follows).
+pub(crate) const A11Y_PLATFORM: &str = "platform:";
+
 /// What a comparison problem from [`DriverTarget`] is about, as
 /// `<subject>.<field>`: the subject is a widget (`#4`) or a window
 /// (`window1`), the field a snapshot field (`text`, `frame`, ...), a
@@ -536,7 +540,7 @@ impl<D: TestDriverExt> ScenarioTarget for DriverTarget<D> {
             Ok(native.render())
         } else {
             Err(format!(
-                "{A11Y_DIFFERS} from the reference:\n{}\nplatform:\n{}reference:\n{}",
+                "{A11Y_DIFFERS} from the reference:\n{}\n{A11Y_PLATFORM}\n{}reference:\n{}",
                 differences.join("\n"),
                 native.render(),
                 reference.render()

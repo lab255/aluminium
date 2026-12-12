@@ -271,8 +271,17 @@ fn a_different_accessibility_tree_is_caught_and_shown() {
         "{}",
         error.message
     );
-    assert_eq!(error.kind.to_string(), "a11y-mismatch");
-    assert!(error.to_string().contains("[a11y-mismatch]"), "{error}");
+    let print = aluminium_testkit::FailureKind::a11y_fingerprint(&[
+        "window \"Counter\": children are [text \"count 1\", button \"Hide\", button \"Add\"], \
+         expected [text \"count 1\", button \"Add\", button \"Hide\"]",
+    ]);
+    assert_eq!(error.kind.to_string(), format!("a11y-mismatch {print}"));
+    assert!(
+        error
+            .to_string()
+            .contains(&format!("[a11y-mismatch {print}]")),
+        "{error}"
+    );
 }
 
 #[test]

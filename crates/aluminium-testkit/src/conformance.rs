@@ -101,8 +101,10 @@ pub fn expected_failures(platform: &str) -> Result<ExpectedFailures, String> {
 /// where `<n>` is the failing step's index (from 0, as failure messages
 /// print it) and `<kind>` a listable [`FailureKind`] in its text form
 /// (`missing-hook a11y_tree`, `missing-readback tooltip`,
-/// `mismatch #4.frame,#4.text`, `expectation`, `a11y-mismatch`, `refused`). Only
-/// that failure matches the entry: failing at another step or with
+/// `mismatch #4.frame,#4.text`, `expectation`,
+/// `a11y-mismatch 5c1e0f6d2b9a8e47`, `refused`). Only that failure matches
+/// the entry (an `a11y-mismatch` only with the same differences, which its
+/// fingerprint names): failing at another step or with
 /// another kind is an unlisted failure, and a process failure (a crash, a
 /// panic, a hang, a driver that cannot start) always fails the run. Blank
 /// lines and lines starting with `#` are ignored; a reason is required, and
@@ -313,9 +315,15 @@ impl fmt::Display for Verdict {
             match judgement {
                 Judgement::Passed => writeln!(f, "conformance {name} ... ok")?,
                 Judgement::ExpectedFailure { entry, message } => {
-                    let first = message.lines().next().unwrap_or_default();
+                    // The message up to the trees, so the log shows what
+                    // the entry accepts (an a11y fingerprint's differences).
                     writeln!(f, "conformance {name} ... expected failure ({entry})")?;
-                    writeln!(f, "    {first}")?;
+                    for line in message
+                        .lines()
+                        .take_while(|line| !matches!(*line, "platform:" | "tree:"))
+                    {
+                        writeln!(f, "    {line}")?;
+                    }
                 }
                 Judgement::UnexpectedPass { entry } => writeln!(
                     f,
@@ -1449,11 +1457,21 @@ fn alert() -> Scenario {
 /// `PointerEvents`, `Cursor` and `Pointer`: a hover move, a press that
 /// captures the pointer, a drag outside the widget, the release there, and
 /// a capture the system cancels.
+///
+/// The pad shows each event's click count as the contract
+/// (BACKEND_CONTRACT.md, "Pointer events") bounds it rather than the raw
+/// number, which is the platform's: the first `Down` (a lone click) shows
+/// its count, a later one `ok` for any count from 1 (it may be a double
+/// click), `Up` `ok` if it repeats its `Down`'s, and `Move` and `Cancel` `ok` if they report 0
+/// or the press's count (0 with no press). Anything else shows the number
+/// and fails the expectation.
 fn pointer() -> Scenario {
     let primary = PointerPress::new(PointerButton::Primary);
     Scenario::new("pointer", || {
         window("Pointer", || {
             let last = signal(String::from("none"));
+            let press = std::cell::Cell::new(0u32);
+            let presses = std::cell::Cell::new(0u32);
             Column::new()
                 .padding(16.0)
                 .gap(8.0)
@@ -1465,9 +1483,30 @@ fn pointer() -> Scenario {
                         .a11y_label("Pad")
                         .cursor(CursorKind::Crosshair)
                         .on_pointer_events(PointerMask::ALL, move |e| {
+                            let count = match e.phase {
+                                PointerPhase::Down => {
+                                    press.set(e.click_count);
+                                    presses.set(presses.get() + 1);
+                                    if presses.get() > 1 && e.click_count >= 1 {
+                                        "ok".into()
+                                    } else {
+                                        format!("x{}", e.click_count)
+                                    }
+                                }
+                                PointerPhase::Up if e.click_count == press.get() => "ok".into(),
+                                PointerPhase::Move | PointerPhase::Cancel
+                                    if e.click_count == 0 || e.click_count == press.get() =>
+                                {
+                                    "ok".into()
+                                }
+                                _ => format!("x{}", e.click_count),
+                            };
+                            if matches!(e.phase, PointerPhase::Up | PointerPhase::Cancel) {
+                                press.set(0);
+                            }
                             last.set(format!(
-                                "{:?} {},{} {:?} x{}",
-                                e.phase, e.x, e.y, e.button, e.click_count
+                                "{:?} {},{} {:?} {count}",
+                                e.phase, e.x, e.y, e.button
                             ))
                         }),
                 )
@@ -1477,17 +1516,17 @@ fn pointer() -> Scenario {
     })
     // The pad is at (16, 16) in the window, 100 pt square.
     .pointer_move(66.0, 66.0)
-    .expect_shown("pointer Move 50,50 None x0")
+    .expect_shown("pointer Move 50,50 None ok")
     .pointer_down(26.0, 36.0, primary)
     .expect_shown("pointer Down 10,20 Some(Primary) x1")
     // Captured: the drag is delivered outside the pad too.
     .pointer_move(216.0, 316.0)
-    .expect_shown("pointer Move 200,300 Some(Primary) x0")
+    .expect_shown("pointer Move 200,300 Some(Primary) ok")
     .pointer_up(216.0, 316.0, primary)
-    .expect_shown("pointer Up 200,300 Some(Primary) x1")
+    .expect_shown("pointer Up 200,300 Some(Primary) ok")
     .pointer_down(26.0, 36.0, primary)
     .pointer_cancel()
-    .expect_shown("pointer Cancel 10,20 Some(Primary) x0")
+    .expect_shown("pointer Cancel 10,20 Some(Primary) ok")
 }
 
 /// `Shape` with `Path`, `Fill` and `Stroke`, and a labelled shape.
@@ -1729,13 +1768,56 @@ mod tests {
             "mismatch #3.frame",
             "mismatch #2.hidden,#2.text,window1.size",
             "expectation",
-            "a11y-mismatch",
+            "a11y-mismatch 5c1e0f6d2b9a8e47",
             "refused",
             "other",
         ] {
             assert_eq!(FailureKind::parse(text).unwrap().to_string(), text);
         }
         assert!(!FailureKind::Other.listable());
+        for bad in [
+            "a11y-mismatch",
+            "a11y-mismatch 5C1E0F6D2B9A8E47",
+            "a11y-mismatch 5c1e",
+        ] {
+            assert!(FailureKind::parse(bad).is_err(), "{bad:?} parsed");
+        }
+    }
+
+    #[test]
+    fn an_a11y_entry_accepts_only_its_differences() {
+        let missing = "window \"Shapes\": children are [], expected [image \"Triangle\"]";
+        let renamed = "window \"Shapes\" > button \"Go\" #0: name is None, expected Some(\"Go\")";
+        let message = |lines: &[&str]| {
+            format!(
+                "{} from the reference:\n{}\nplatform:\nwindow \"Shapes\"\nreference:\n",
+                crate::driver::A11Y_DIFFERS,
+                lines.join("\n")
+            )
+        };
+        let print = FailureKind::a11y_fingerprint(&[missing]);
+        assert_eq!(
+            FailureKind::of_message(&message(&[missing])),
+            FailureKind::A11yMismatch(print.clone())
+        );
+        let listed = ExpectedFailures {
+            entries: [("s".to_string(), entry(1, &format!("a11y-mismatch {print}")))].into(),
+        };
+        let names = vec!["s".to_string()];
+        let judge = |lines: &[&str]| {
+            let kind = FailureKind::of_message(&message(lines));
+            let outcome = Outcome::Failed(Failure {
+                cause: Cause::Step { step: 1, kind },
+                message: message(lines),
+            });
+            verdict("macos", vec![("s".into(), outcome)], &listed, &names)
+        };
+        let same = judge(&[missing]);
+        assert!(same.passed(), "{same}");
+        assert!(same.to_string().contains(missing), "{same}");
+        // One more difference, or another one, is another failure.
+        assert!(!judge(&[missing, renamed]).passed());
+        assert!(!judge(&[renamed]).passed());
     }
 
     #[test]
@@ -1766,7 +1848,7 @@ mod tests {
                 // Listed, but failed at an earlier step.
                 ("e".into(), failed(1, "missing-hook a11y_tree")),
                 // Listed, but failed differently at the listed step.
-                ("f".into(), failed(2, "a11y-mismatch")),
+                ("f".into(), failed(2, "a11y-mismatch 5c1e0f6d2b9a8e47")),
                 // Listed, but the process crashed.
                 (
                     "g".into(),
@@ -1794,7 +1876,8 @@ mod tests {
             .contains("UNEXPECTED PASS: remove it from tests/conformance/expected-fail/macos.txt"));
         assert!(text.contains("lists \"gone\", which is not a scenario"));
         assert!(text.contains(
-            "lists `step 2 missing-hook a11y_tree`, but it failed with `step 2 a11y-mismatch`"
+            "lists `step 2 missing-hook a11y_tree`, but it failed with \
+             `step 2 a11y-mismatch 5c1e0f6d2b9a8e47`"
         ));
         assert!(text.contains("FAILED (process failure: crashed (exit code 42))"));
 

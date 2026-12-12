@@ -95,6 +95,41 @@ impl Locator {
             .ok_or_else(|| format!("no widget matches {self}"))
     }
 
+    /// The widget and the action that perform `action` on what this
+    /// locator names, as a user would. A click goes where
+    /// [`Locator::resolve_click`] says. A toggle on a themed checkbox or
+    /// switch (a clickable surface, with its label in a label inside it)
+    /// is a click on that surface: the locator may name the surface or its
+    /// label. Any other action, and a toggle on a native checkbox or
+    /// switch, goes to [`Locator::resolve`]'s widget unchanged.
+    pub fn resolve_action(
+        &self,
+        tree: &Tree,
+        action: &NativeAction,
+    ) -> Result<(WidgetId, NativeAction), String> {
+        match action {
+            NativeAction::Click => Ok((self.resolve_click(tree)?, NativeAction::Click)),
+            NativeAction::Toggle => {
+                let id = self.resolve_click(tree)?;
+                let surface = tree.node(id).is_some_and(|n| {
+                    n.clickable
+                        && n.state
+                            .as_ref()
+                            .is_some_and(|s| s.kind == WidgetKind::Surface)
+                });
+                Ok((
+                    id,
+                    if surface {
+                        NativeAction::Click
+                    } else {
+                        NativeAction::Toggle
+                    },
+                ))
+            }
+            other => Ok((self.resolve(tree)?, other.clone())),
+        }
+    }
+
     /// [`Locator::resolve`] for a click: a static widget (a label or an
     /// image) inside a clickable surface resolves to the nearest clickable
     /// ancestor, which is where a user's click lands. A themed button is
@@ -1007,7 +1042,7 @@ pub struct ScenarioError {
 /// [`crate::conformance`]). The text form, [`FailureKind::parse`]'s input,
 /// is the [`Display`](fmt::Display) output: `missing-hook a11y_tree`,
 /// `missing-readback tooltip`, `mismatch #4.frame,#4.text`, `expectation`,
-/// `a11y-mismatch`, `refused` or `other`.
+/// `a11y-mismatch 5c1e0f6d2b9a8e47`, `refused` or `other`.
 #[derive(Clone, PartialEq, Eq, Debug)]
 pub enum FailureKind {
     /// The driver lacks this hook (see [`crate::native::hooks`]).
@@ -1024,8 +1059,11 @@ pub enum FailureKind {
     Mismatch(Vec<String>),
     /// An expectation step does not hold.
     Expectation,
-    /// The platform accessibility tree differs from the reference.
-    A11yMismatch,
+    /// The platform accessibility tree differs from the reference, in the
+    /// differences this fingerprint names ([`FailureKind::a11y_fingerprint`]
+    /// of the difference lines). A listed entry so accepts only those
+    /// differences: any other, or one more, is another failure.
+    A11yMismatch(String),
     /// The driver has the hook but refused to act.
     Refused,
     /// Anything else: a locator that matches nothing, a step the reference
@@ -1079,7 +1117,16 @@ impl FailureKind {
                 Ok(FailureKind::Mismatch(fields))
             }
             "expectation" => none(FailureKind::Expectation),
-            "a11y-mismatch" => none(FailureKind::A11yMismatch),
+            "a11y-mismatch" => {
+                let print = need(arg)?;
+                if print.len() != 16 || !print.chars().all(|c| matches!(c, '0'..='9' | 'a'..='f')) {
+                    return Err(format!(
+                        "{text:?}: `a11y-mismatch` needs the 16-digit lowercase hex \
+                         fingerprint of the differences, as the failure prints it"
+                    ));
+                }
+                Ok(FailureKind::A11yMismatch(print))
+            }
             "refused" => none(FailureKind::Refused),
             "other" => none(FailureKind::Other),
             _ => Err(format!(
@@ -1103,12 +1150,32 @@ impl FailureKind {
             return FailureKind::Refused;
         }
         if message.starts_with(crate::driver::A11Y_DIFFERS) {
-            return FailureKind::A11yMismatch;
+            let differences: Vec<&str> = message
+                .lines()
+                .skip(1)
+                .take_while(|line| *line != crate::driver::A11Y_PLATFORM)
+                .collect();
+            return FailureKind::A11yMismatch(FailureKind::a11y_fingerprint(&differences));
         }
         if message.starts_with("expected ") {
             return FailureKind::Expectation;
         }
         FailureKind::of_problems(&message.lines().collect::<Vec<_>>())
+    }
+
+    /// The fingerprint an `a11y-mismatch` names: 64-bit FNV-1a of the
+    /// difference lines ([`A11yTree::diff`](crate::a11y::A11yTree::diff)),
+    /// each followed by a newline, in lowercase hex.
+    pub fn a11y_fingerprint(differences: &[&str]) -> String {
+        let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
+        for byte in differences
+            .iter()
+            .flat_map(|line| line.bytes().chain([b'\n']))
+        {
+            hash ^= u64::from(byte);
+            hash = hash.wrapping_mul(0x0100_0000_01b3);
+        }
+        format!("{hash:016x}")
     }
 
     /// Classify comparison problems: `mismatch` with every
@@ -1149,7 +1216,7 @@ impl fmt::Display for FailureKind {
             FailureKind::MissingReadback(field) => write!(f, "missing-readback {field}"),
             FailureKind::Mismatch(fields) => write!(f, "mismatch {}", fields.join(",")),
             FailureKind::Expectation => f.write_str("expectation"),
-            FailureKind::A11yMismatch => f.write_str("a11y-mismatch"),
+            FailureKind::A11yMismatch(print) => write!(f, "a11y-mismatch {print}"),
             FailureKind::Refused => f.write_str("refused"),
             FailureKind::Other => f.write_str("other"),
         }
@@ -1204,12 +1271,9 @@ pub fn run(scenario: &Scenario, target: &mut dyn ScenarioTarget) -> Result<Repor
                 action,
             } => {
                 let tree = target.tree();
-                let id = if *action == NativeAction::Click {
-                    locator.resolve_click(&tree)
-                } else {
-                    locator.resolve(&tree)
-                };
-                id.and_then(|id| target.perform(id, action))
+                locator
+                    .resolve_action(&tree, action)
+                    .and_then(|(id, action)| target.perform(id, &action))
             }
             Step::Window { window, action } => target.window_action(*window, action),
             Step::Wait { ms } => {

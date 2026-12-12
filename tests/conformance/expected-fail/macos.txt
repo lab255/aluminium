@@ -15,7 +15,6 @@ menu-bar: step 0 missing-hook choose_menu_item — needs the menu bar (SetMenuBa
 context-menu: step 0 missing-hook respond_to_next_context_menu — needs context menus (ShowContextMenu) and the unified respond_to_next_context_menu and secondary_click driver methods (WS-1D adoption by WS-4/WS-5/WS-6, wave 4)
 alert: step 0 missing-hook respond_to_next_alert — needs native alerts (ShowAlert) and the unified respond_to_next_alert driver method (WS-1D adoption by WS-4/WS-5/WS-6, wave 4)
 pointer: step 0 missing-hook pointer_move — needs PointerEvents and the unified pointer_move/pointer_down/pointer_up/pointer_cancel driver methods (WS-1D adoption by WS-4/WS-5/WS-6, wave 4)
-shapes: step 1 a11y-mismatch — the backend draws no Shape (an empty placeholder view), so the labelled shape is missing from the accessibility tree (WS-4/WS-5/WS-6, wave 4)
+shapes: step 1 a11y-mismatch 7cc2fbb120a7743e — the backend draws no Shape (an empty placeholder view), so the labelled shape is missing from the accessibility tree: window "Shapes": children are [text "Shapes"], expected [text "Shapes", image "Status: online"] (WS-4/WS-5/WS-6, wave 4; drop when #20 lands its Shape fix)
 environment: step 0 missing-hook simulate_environment — needs EnvironmentChanged reports and the unified simulate_environment driver method (WS-1D adoption by WS-4/WS-5/WS-6, wave 4)
-wake: step 0 mismatch #2.text — the backend installs no UiCore waker, so work posted from another thread does not run when posted (WS-4, wave 4)
 file-panel-multiple: step 0 missing-hook respond_to_next_file_panel — needs the unified respond_to_next_file_panel driver method, answering a panel with every path (WS-1D adoption by WS-4/WS-5/WS-6, wave 4)
