@@ -265,20 +265,17 @@ impl Win32TestDriver {
     /// and a dialog that opens with none armed is cancelled. The dialog
     /// opens for real, modally inside [`BackendTestDriver::pump`], and a
     /// helper thread answers it through its own controls, as a user would.
-    /// Win32 dialogs return one path, so `Some` must hold exactly one.
+    /// `Some` holds at least one path; several (for a dialog with
+    /// `multiple`) must share a folder, which the dialog shows.
     pub fn respond_to_next_file_dialog(
         &mut self,
         paths: Option<Vec<std::path::PathBuf>>,
     ) -> Result<(), String> {
         let response = match paths {
-            None => None,
-            Some(mut paths) if paths.len() == 1 => paths.pop(),
-            Some(paths) => {
-                return Err(format!(
-                    "a Win32 file dialog returns one path, not {}",
-                    paths.len()
-                ))
+            Some(paths) if paths.is_empty() => {
+                return Err("an answer that chooses holds at least one path".into())
             }
+            response => response,
         };
         self.session
             .shared

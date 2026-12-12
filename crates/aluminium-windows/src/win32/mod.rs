@@ -196,6 +196,8 @@ fn capabilities() -> Capabilities {
     c.pointer_events = true;
     c.cursors = true;
     c.environment = true;
+    c.file_dialog_multiple = true;
+    c.file_dialog_directories = true;
     c
 }
 

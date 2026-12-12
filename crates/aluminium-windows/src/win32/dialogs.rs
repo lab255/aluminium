@@ -18,24 +18,35 @@
 //! "Allowed files" filter), and a save dialog starts with
 //! `default_filename` and appends the first allowed extension when the user
 //! types none. Paths are file-system paths (`FOS_FORCEFILESYSTEM`).
+//!
+//! An open dialog with `multiple` allows several files
+//! (`FOS_ALLOWMULTISELECT`, read back with `GetResults`); with
+//! `directories` it picks folders (`FOS_PICKFOLDERS`, no filter). Such a
+//! dialog completes with `FileDialogFinished` and every path in the
+//! dialog's order; the others keep reporting `FileDialogCompleted`, which
+//! the contract treats the same for zero or one path.
 
 use std::path::PathBuf;
 use std::rc::Rc;
 use std::sync::OnceLock;
 
-use aluminium_core::protocol::{Event, FileDialogKind, FileDialogOptions, WindowId};
+use aluminium_core::protocol::{
+    Event, FileDialogKind, FileDialogOptions, FileDialogResult, WindowId,
+};
 
 use super::dispatch::dispatch_event;
 use super::state::Shared;
 use super::util::{wide, ComGuard};
 
+use windows::core::Interface;
 use windows::core::PCWSTR;
 use windows::Win32::Foundation::{HWND, LPARAM, WPARAM};
 use windows::Win32::System::Com::{CoCreateInstance, CoTaskMemFree, CLSCTX_INPROC_SERVER};
 use windows::Win32::UI::Shell::Common::COMDLG_FILTERSPEC;
 use windows::Win32::UI::Shell::{
-    FileOpenDialog, FileSaveDialog, IFileDialog, FOS_FILEMUSTEXIST, FOS_FORCEFILESYSTEM,
-    FOS_OVERWRITEPROMPT, FOS_PATHMUSTEXIST, SIGDN_FILESYSPATH,
+    FileOpenDialog, FileSaveDialog, IFileDialog, IFileOpenDialog, IShellItem, FOS_ALLOWMULTISELECT,
+    FOS_FILEMUSTEXIST, FOS_FORCEFILESYSTEM, FOS_OVERWRITEPROMPT, FOS_PATHMUSTEXIST,
+    FOS_PICKFOLDERS, SIGDN_FILESYSPATH,
 };
 use windows::Win32::UI::WindowsAndMessaging::{PostMessageW, RegisterWindowMessageW, WM_NULL};
 
@@ -143,40 +154,54 @@ fn show_queued(shared: &Rc<Shared>) {
             .borrow_mut()
             .as_mut()
             .map(|armed| armed.pop_front().flatten());
-        let armed_path = response.clone().flatten();
+        let armed_paths = response.clone().flatten().unwrap_or_default();
         if let Some(response) = response {
+            let folders = dialog.kind != FileDialogKind::Save && dialog.options.directories;
             answer_dialog(
                 Some(owner),
                 &dialog.options.title,
                 response,
+                folders,
                 DRIVER_ANSWER_TIMEOUT,
             );
         }
-        let path = show(&dialog, Some(owner), armed_path.is_some())
-            .ok()
-            .flatten();
+        let paths = show(&dialog, Some(owner), !armed_paths.is_empty()).unwrap_or_default();
         // A driver's armed path is reported as given when the dialog
         // accepted that same file, as a test states it (the shell returns
         // long names, where a temporary directory may be spelt in its 8.3
         // form). A different file (a save dialog's default extension
         // added, say) is reported as the dialog returned it.
-        let path = match (path, armed_path) {
-            (Some(got), Some(armed)) if same_file(&got, &armed) => Some(armed),
-            (path, _) => path,
-        };
+        let paths: Vec<PathBuf> = paths
+            .into_iter()
+            .map(|got| {
+                armed_paths
+                    .iter()
+                    .find(|armed| same_file(&got, armed))
+                    .cloned()
+                    .unwrap_or(got)
+            })
+            .collect();
         if owner_of(shared, &dialog).is_none() {
             // The window closed while the dialog showed (destroying the
             // owner destroys the dialog): report nothing.
             continue;
         }
-        dispatch_event(
-            shared,
+        let event = if reports_finished(&dialog) {
+            Event::FileDialogFinished(FileDialogResult::new(dialog.id, paths))
+        } else {
             Event::FileDialogCompleted {
                 id: dialog.id,
-                path,
-            },
-        );
+                path: paths.into_iter().next(),
+            }
+        };
+        dispatch_event(shared, event);
     }
+}
+
+/// Whether `dialog` uses the Phase C options, and so completes with
+/// `FileDialogFinished`.
+fn reports_finished(dialog: &PendingDialog) -> bool {
+    dialog.kind != FileDialogKind::Save && (dialog.options.multiple || dialog.options.directories)
 }
 
 /// Whether two spellings of a path name one file, which need not exist:
@@ -198,8 +223,8 @@ fn owner_of(shared: &Shared, dialog: &PendingDialog) -> Option<HWND> {
         .map(|w| w.hwnd)
 }
 
-/// Show one dialog modally, owned by `owner`; `Ok(None)` when the user
-/// cancels. `armed` (a test driver answers with a path it chose) lets an
+/// Show one dialog modally, owned by `owner`: the chosen paths, none
+/// when the user cancels. `armed` (a test driver answers with a path it chose) lets an
 /// Open dialog accept a file that doesn't exist: the shell would
 /// otherwise answer Open with a "file not found" box and keep its modal
 /// loop running, where a test states a path rather than creates it.
@@ -207,7 +232,7 @@ fn show(
     dialog: &PendingDialog,
     owner: Option<HWND>,
     armed: bool,
-) -> windows::core::Result<Option<PathBuf>> {
+) -> windows::core::Result<Vec<PathBuf>> {
     // Declared first, so dropped after every interface below.
     let _com = ComGuard::init();
     // SAFETY: COM on the one UI thread; every interface is used on this
@@ -223,13 +248,20 @@ fn show(
             FileDialogKind::Save => FOS_OVERWRITEPROMPT | FOS_PATHMUSTEXIST,
             _ => FOS_FILEMUSTEXIST | FOS_PATHMUSTEXIST,
         };
-        if armed && dialog.kind != FileDialogKind::Save {
+        let opts = &dialog.options;
+        let open = dialog.kind != FileDialogKind::Save;
+        if armed && open {
             // An Open dialog's defaults include it: clear it, not just
             // leave it out.
             options &= !FOS_FILEMUSTEXIST;
         }
+        if open && opts.multiple {
+            options |= FOS_ALLOWMULTISELECT;
+        }
+        if open && opts.directories {
+            options |= FOS_PICKFOLDERS;
+        }
         fd.SetOptions(options)?;
-        let opts = &dialog.options;
         if !opts.title.is_empty() {
             let title = wide(&opts.title);
             fd.SetTitle(PCWSTR(title.as_ptr()))?;
@@ -249,7 +281,7 @@ fn show(
                 .collect::<Vec<_>>()
                 .join(";"),
         );
-        if !extensions.is_empty() {
+        if !extensions.is_empty() && !(open && opts.directories) {
             fd.SetFileTypes(&[COMDLG_FILTERSPEC {
                 pszName: PCWSTR(name.as_ptr()),
                 pszSpec: PCWSTR(spec.as_ptr()),
@@ -268,15 +300,31 @@ fn show(
         if let Err(e) = fd.Show(owner) {
             // HRESULT_FROM_WIN32(ERROR_CANCELLED)
             if e.code().0 as u32 == 0x8007_04C7 {
-                return Ok(None);
+                return Ok(Vec::new());
             }
             return Err(e);
         }
-        let item = fd.GetResult()?;
-        let raw = item.GetDisplayName(SIGDN_FILESYSPATH)?;
+        if !open {
+            return Ok(path_of(&fd.GetResult()?).into_iter().collect());
+        }
+        let items = fd.cast::<IFileOpenDialog>()?.GetResults()?;
+        let mut paths = Vec::new();
+        for i in 0..items.GetCount()? {
+            paths.extend(path_of(&items.GetItemAt(i)?));
+        }
+        Ok(paths)
+    }
+}
+
+/// A shell item's file-system path.
+fn path_of(item: &IShellItem) -> Option<PathBuf> {
+    // SAFETY: COM on the UI thread; the returned string is freed once
+    // copied.
+    unsafe {
+        let raw = item.GetDisplayName(SIGDN_FILESYSPATH).ok()?;
         let path = raw.to_string();
         CoTaskMemFree(Some(raw.0 as *const _));
-        Ok(path.ok().map(PathBuf::from))
+        path.ok().map(PathBuf::from)
     }
 }
 
@@ -284,21 +332,34 @@ fn show(
 const DRIVER_ANSWER_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(20);
 
 /// Answer the next file dialog owned by `owner` (and titled `title`,
-/// unless empty) from another thread, as a user would: type `path` into
-/// its file name box and press Open/Save, or press Cancel for `None`.
+/// unless empty) from another thread, as a user would: type the paths
+/// into its file name box (one as it is, several quoted and separated by
+/// spaces, as the dialog shows a multiple selection) and press
+/// Open/Save, or press Cancel for `None`. A folder picker (`folders`)
+/// navigates into a folder typed there, so the helper then presses Select
+/// Folder again with the box empty, which picks the folder shown.
 /// Gives up after `timeout`. Returns whether the dialog was found and
 /// answered. For tests: the dialog runs a modal loop on the UI thread, so
 /// only another thread can drive it.
 pub(super) fn answer_dialog(
     owner: Option<HWND>,
     title: &str,
-    path: Option<PathBuf>,
+    paths: Option<Vec<PathBuf>>,
+    folders: bool,
     timeout: std::time::Duration,
 ) -> std::thread::JoinHandle<bool> {
     let title = title.to_string();
     // A handle is not Send; the helper only compares it.
     let owner = owner.map_or(0, |h| h.0 as isize);
-    std::thread::spawn(move || answer(owner, &title, path.as_deref(), timeout))
+    let text = paths.map(|paths| match paths.as_slice() {
+        [one] => one.to_string_lossy().into_owned(),
+        several => several
+            .iter()
+            .map(|p| format!("\"{}\"", p.to_string_lossy()))
+            .collect::<Vec<_>>()
+            .join(" "),
+    });
+    std::thread::spawn(move || answer(owner, &title, text.as_deref(), folders, timeout))
 }
 
 /// The visible file dialog (`#32770`) of this process owned by `owner`
@@ -364,7 +425,8 @@ pub(super) fn find_dialog(owner: isize, title: &str) -> Option<HWND> {
 fn answer(
     owner: isize,
     title: &str,
-    path: Option<&std::path::Path>,
+    path: Option<&str>,
+    folders: bool,
     timeout: std::time::Duration,
 ) -> bool {
     use windows::Win32::UI::Controls::EM_SETSEL;
@@ -400,6 +462,8 @@ fn answer(
     // explicitly in case it is showing).
     struct Search {
         edit: Option<HWND>,
+        /// A folder picker's box is a plain Edit, not one in a ComboBox.
+        any_parent: bool,
     }
     fn class_of(hwnd: HWND) -> String {
         let mut buf = [0u16; 64];
@@ -416,10 +480,10 @@ fn answer(
             return true.into();
         }
         let mut parent = unsafe { GetParent(hwnd) }.unwrap_or_default();
-        if class_of(parent) != "ComboBox" {
+        if class_of(parent) != "ComboBox" && !search.any_parent {
             return true.into();
         }
-        for _ in 0..4 {
+        for _ in 0..6 {
             parent = unsafe { GetParent(parent) }.unwrap_or_default();
             if parent.0.is_null() {
                 break;
@@ -434,7 +498,10 @@ fn answer(
         search.edit = Some(hwnd);
         false.into()
     }
-    let mut search = Search { edit: None };
+    let mut search = Search {
+        edit: None,
+        any_parent: folders,
+    };
     // Wait for the dialog to finish populating.
     while search.edit.is_none() {
         // SAFETY: the callback only reads window state; `search` outlives
@@ -472,10 +539,28 @@ fn answer(
     // SAFETY: cross-thread messages to the dialog's live windows.
     unsafe {
         SendMessageW(edit, EM_SETSEL, Some(WPARAM(0)), Some(LPARAM(-1)));
-        for unit in path.to_string_lossy().encode_utf16() {
+        for unit in path.encode_utf16() {
             let _ = PostMessageW(Some(edit), WM_CHAR, WPARAM(usize::from(unit)), LPARAM(1));
         }
         let _ = PostMessageW(Some(dialog), WM_COMMAND, WPARAM(IDOK.0 as usize), LPARAM(0));
+    }
+    if folders {
+        use windows::Win32::UI::WindowsAndMessaging::IsWindow;
+        // Let the picker navigate, then pick the folder it shows.
+        let settle = std::time::Instant::now() + std::time::Duration::from_secs(3);
+        while std::time::Instant::now() < settle {
+            std::thread::sleep(std::time::Duration::from_millis(250));
+            // SAFETY: plain query; cross-thread messages to the dialog's
+            // live windows, handled in order by its thread.
+            unsafe {
+                if !IsWindow(Some(dialog)).as_bool() {
+                    return true;
+                }
+                SendMessageW(edit, EM_SETSEL, Some(WPARAM(0)), Some(LPARAM(-1)));
+                let _ = PostMessageW(Some(edit), WM_CHAR, WPARAM(0x08), LPARAM(1));
+                let _ = PostMessageW(Some(dialog), WM_COMMAND, WPARAM(IDOK.0 as usize), LPARAM(0));
+            }
+        }
     }
     closes_or_cancel(dialog, deadline)
 }

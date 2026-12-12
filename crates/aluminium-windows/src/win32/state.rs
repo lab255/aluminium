@@ -328,7 +328,7 @@ pub(super) struct Shared {
     /// dialogs, in order (`None` cancels). Each dialog takes the next one,
     /// or a cancel when none is armed, and a helper thread gives it
     /// through the dialog's own controls.
-    pub(super) dialog_responses: RefCell<Option<VecDeque<Option<std::path::PathBuf>>>>,
+    pub(super) dialog_responses: RefCell<Option<VecDeque<Option<Vec<std::path::PathBuf>>>>>,
     /// The menu bar and context menus (`menus.rs`).
     pub(super) menus: RefCell<super::menus::MenuState>,
     /// Test driver sessions only: the answers armed for the next context
