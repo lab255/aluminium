@@ -50,6 +50,12 @@ pub enum Fault {
     /// The page margin one point wider than the theme's: the visual
     /// tolerance's calibration change (`tests/visual.rs --tune`).
     OnePointPadding,
+    /// One stacked field's control pushed 2pt in from its label's edge
+    /// (`form_columns_align`, stacked style).
+    StackedControlOffset,
+    /// The grouped section's row insets replaced by a literal 7pt
+    /// (`spacing_on_scale`, inset in a tagged container).
+    OffScaleInset,
 }
 
 /// The fields of the settings form: `(label, placeholder)`.
@@ -255,5 +261,69 @@ pub fn grouped(fault: Fault) -> impl Fn() -> View + Clone + 'static {
             );
         }
         Page::new().child(group).into()
+    }
+}
+
+/// A stacked form as the content components build it (`Form` with
+/// `FormStyle::Stacked`, WS-10A): each label above its control, with the
+/// components' own ungrouped tags `form.label` and `form.control`.
+pub fn content_stacked(fault: Fault) -> impl Fn() -> View + Clone + 'static {
+    move || {
+        let mut form = VStack::new().spacing(Space::Related).align(Align::Stretch);
+        for (i, (label, placeholder)) in FIELDS.into_iter().enumerate() {
+            let control = TextInput::new()
+                .placeholder(placeholder)
+                .test_id("form.control");
+            // The seeded defect, a literal on purpose.
+            let control = if fault == Fault::StackedControlOffset && i == 1 {
+                control.margin(Insets {
+                    left: 2.0.into(),
+                    ..Insets::all(0.0)
+                })
+            } else {
+                control
+            };
+            form = form.child(
+                VStack::new()
+                    .spacing(Space::Xxs)
+                    .align(Align::Stretch)
+                    .child(Text::new(label).test_id("form.label"))
+                    .child(control),
+            );
+        }
+        Page::new().child(form).into()
+    }
+}
+
+/// A grouped form section as the content components build it
+/// (`FormStyle::Grouped`): the rows sit directly on one painted surface
+/// tagged `form.group`, each label at the leading row inset and each
+/// control at the trailing one.
+pub fn content_grouped(fault: Fault) -> impl Fn() -> View + Clone + 'static {
+    move || {
+        let rows = [("Show sidebar", true), ("Open new windows in tabs", false)];
+        let mut section = VStack::new().spacing(Space::Related);
+        for (label, on) in rows {
+            section = section.child(
+                HStack::new()
+                    .child(Text::new(label).grow().test_id("form.label"))
+                    .child(Switch::new().checked(move || on).test_id("form.control")),
+            );
+        }
+        let inset = if fault == Fault::OffScaleInset {
+            // The seeded defect, a literal on purpose.
+            Insets::all(7.0)
+        } else {
+            Insets::symmetric(Space::RowInsetHorizontal, Space::RowInsetVertical)
+        };
+        Page::new()
+            .child(
+                Surface::new()
+                    .background(ColorToken::ControlBackground)
+                    .padding(inset)
+                    .test_id("form.group")
+                    .child(section),
+            )
+            .into()
     }
 }

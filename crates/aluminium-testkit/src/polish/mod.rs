@@ -55,7 +55,7 @@ pub use contrast::{contrast_ratio, relative_luminance, theme_contrast, ContrastP
 pub use model::{mount, mount_with, Layout, MountOptions, Node, PresetMetrics, WindowLayout};
 
 use aluminium_core::theme::{ButtonOrder, Idiom, LabelAlignment, LayoutMetrics, Space, Theme};
-use aluminium_core::{ButtonRole, Rect, TextAlign, TextStyle, WidgetKind, WindowId};
+use aluminium_core::{ButtonRole, NativeParent, Rect, TextAlign, TextStyle, WidgetKind, WindowId};
 use aluminium_core::{HeuristicMeasurer, TextMeasurer};
 use std::fmt;
 
@@ -144,8 +144,13 @@ pub fn tag(component_part: &str, group: &str) -> String {
     }
 }
 
-/// One parsed tag of a node: `component.part` and its group (empty when
-/// it has none).
+/// The tags without a part: a component's own container surface (the
+/// content components' `tags::GROUP`, `tags::LIST` and `tags::BANNER`). Any
+/// other word without a dot is an ordinary test identifier, not a tag.
+pub const CONTAINER_TAGS: [&str; 3] = ["group", "list", "banner"];
+
+/// One parsed tag of a node: `component.part` (or a bare container tag,
+/// [`CONTAINER_TAGS`]) and its group (empty when it has none).
 #[derive(Clone, PartialEq, Eq, Debug)]
 pub struct Tag {
     pub name: String,
@@ -159,8 +164,11 @@ impl Tag {
             .split_whitespace()
             .filter_map(|word| {
                 let (name, group) = word.split_once(':').unwrap_or((word, ""));
-                let (component, part) = name.split_once('.')?;
-                (!component.is_empty() && !part.is_empty()).then(|| Tag {
+                let valid = match name.split_once('.') {
+                    Some((component, part)) => !component.is_empty() && !part.is_empty(),
+                    None => CONTAINER_TAGS.contains(&name),
+                };
+                valid.then(|| Tag {
                     name: name.to_string(),
                     group: group.to_string(),
                 })
@@ -169,7 +177,9 @@ impl Tag {
     }
 
     pub fn component(&self) -> &str {
-        self.name.split_once('.').map_or("", |(c, _)| c)
+        self.name
+            .split_once('.')
+            .map_or(self.name.as_str(), |(c, _)| c)
     }
 }
 
@@ -283,6 +293,39 @@ pub fn spacing_on_scale(layout: &Layout) -> Vec<Violation> {
             }
         }
     }
+    // A tagged widget inside a tagged container (a surface or scroll
+    // view): its leading or its trailing inset is on the scale.
+    for node in layout
+        .nodes
+        .iter()
+        .filter(|n| n.visible && !n.tags.is_empty())
+    {
+        let container = match node.parent {
+            NativeParent::SurfaceContent(c) | NativeParent::ScrollContent(c) => layout.by_id(c),
+            _ => None,
+        };
+        let Some(container) = container.filter(|c| !c.tags.is_empty()) else {
+            continue;
+        };
+        let leading = node.frame.x - container.frame.x;
+        let trailing =
+            container.frame.x + container.frame.width - (node.frame.x + node.frame.width);
+        // Strictly on the scale: a wide inset is no flexible space here,
+        // since only one of the two sides has to fit.
+        let fits = |inset: f32| {
+            inset.abs() < EPSILON || values.iter().any(|v| (inset - v).abs() < EPSILON)
+        };
+        if !fits(leading) && !fits(trailing) {
+            out.push(violation(
+                "spacing_on_scale",
+                format!(
+                    "{} is inset {leading} / {trailing} in {}: neither is on the scale {values:?}",
+                    layout.describe(node),
+                    layout.describe(container)
+                ),
+            ));
+        }
+    }
     out
 }
 
@@ -385,33 +428,42 @@ fn union(frames: impl Iterator<Item = Rect>) -> Option<Rect> {
 // form_columns_align
 
 /// **`form_columns_align`**: for each form (the group of its
-/// `form.label`, `form.control` and `form.row` tags):
+/// `form.label`, `form.control`, `form.row` and `form.group` tags):
 ///
-/// * **Grouped** (it has `form.row`s): every row insets its label from its
-///   leading edge by the same amount, and its control from its trailing
-///   edge by the same amount.
-/// * **Column** (no rows): the labels' alignment edges coincide (the
-///   trailing edge of their text under [`LabelAlignment::Trailing`], the
-///   leading edge otherwise) and the controls' leading alignment edges
-///   coincide.
+/// * **Grouped** (it has `form.row`s, or a painted `form.group` surface,
+///   the content components' grouped style): every row container insets
+///   its labels from its leading edge by the same amount, and its controls
+///   from its trailing edge by the same amount.
+/// * **Stacked** (each label sits above its control): labels and controls
+///   share one leading alignment edge.
+/// * **Column** (labels beside controls): the labels' alignment edges
+///   coincide (the trailing edge of their text under
+///   [`LabelAlignment::Trailing`], the leading edge otherwise) and the
+///   controls' leading alignment edges coincide.
 pub fn form_columns_align(layout: &Layout) -> Vec<Violation> {
     let mut out = Vec::new();
     for form in layout.groups_of("form.") {
         let tagged = |name: &str| layout.tagged(name, &form);
-        let (labels, controls, rows) = (
-            tagged("form.label"),
-            tagged("form.control"),
-            tagged("form.row"),
-        );
+        let (labels, controls) = (tagged("form.label"), tagged("form.control"));
+        let mut rows = tagged("form.row");
+        if rows.is_empty() {
+            // The content components' grouped style: rows sit directly on
+            // a painted `form.group` surface (it is there, unpainted, in
+            // the other styles too).
+            rows = tagged("form.group")
+                .into_iter()
+                .filter(|g| g.background.is_some())
+                .collect();
+        }
         if !rows.is_empty() {
             let mut leading = Vec::new();
             let mut trailing = Vec::new();
             for row in &rows {
                 let inside = |n: &&&Node| contains(&row.frame, &n.frame);
-                if let Some(label) = labels.iter().find(inside) {
+                for label in labels.iter().filter(inside) {
                     leading.push((label.text_box().x - row.frame.x, *label));
                 }
-                if let Some(control) = controls.iter().find(inside) {
+                for control in controls.iter().filter(inside) {
                     let edge = control.alignment_rect();
                     trailing.push((
                         row.frame.x + row.frame.width - (edge.x + edge.width),
@@ -430,6 +482,29 @@ pub fn form_columns_align(layout: &Layout) -> Vec<Violation> {
                 "form_columns_align",
                 &format!("form {form:?}: the control inset from each row's trailing edge"),
                 &trailing,
+            ));
+            continue;
+        }
+        let (mut sorted_labels, mut sorted_controls) = (labels.clone(), controls.clone());
+        sorted_labels.sort_by(|a, b| a.frame.y.total_cmp(&b.frame.y));
+        sorted_controls.sort_by(|a, b| a.frame.y.total_cmp(&b.frame.y));
+        let stacked = !labels.is_empty()
+            && labels.len() == controls.len()
+            && sorted_labels
+                .iter()
+                .zip(&sorted_controls)
+                .all(|(l, c)| c.frame.y >= l.frame.y + l.frame.height - EPSILON);
+        if stacked {
+            let edges: Vec<(f32, &Node)> = sorted_labels
+                .iter()
+                .map(|l| (l.alignment_rect().x, *l))
+                .chain(sorted_controls.iter().map(|c| (c.alignment_rect().x, *c)))
+                .collect();
+            out.extend(all_equal(
+                layout,
+                "form_columns_align",
+                &format!("form {form:?} (stacked): the labels' and controls' leading edges"),
+                &edges,
             ));
             continue;
         }

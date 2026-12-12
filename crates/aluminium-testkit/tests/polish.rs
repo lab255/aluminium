@@ -20,11 +20,20 @@ fn scene(name: &str) -> Box<dyn Fn(Fault) -> Box<dyn Fn() -> View>> {
         "confirm" => Box::new(|f| Box::new(scenes::confirm(f))),
         "stack" => Box::new(|f| Box::new(scenes::stack(f))),
         "grouped" => Box::new(|f| Box::new(scenes::grouped(f))),
+        "content_stacked" => Box::new(|f| Box::new(scenes::content_stacked(f))),
+        "content_grouped" => Box::new(|f| Box::new(scenes::content_grouped(f))),
         other => panic!("no scene {other}"),
     }
 }
 
-const SCENES: [&str; 4] = ["settings", "confirm", "stack", "grouped"];
+const SCENES: [&str; 6] = [
+    "settings",
+    "confirm",
+    "stack",
+    "grouped",
+    "content_stacked",
+    "content_grouped",
+];
 
 /// Run every assertion on a scene.
 fn check(preset: Preset, name: &str, fault: Fault) -> Vec<Violation> {
@@ -105,7 +114,7 @@ fn the_reference_scenes_pass_every_assertion_under_every_preset() {
 
 /// Each fault, the scene it is seeded in, and the assertion that must
 /// catch it.
-const FAULTS: [(Fault, &str, &str); 11] = [
+const FAULTS: [(Fault, &str, &str); 13] = [
     (Fault::OffScaleGap(7), "settings", "spacing_on_scale"),
     (Fault::OffScaleGap(10), "settings", "spacing_on_scale"),
     (Fault::LiteralMargin, "settings", "window_margin"),
@@ -117,6 +126,14 @@ const FAULTS: [(Fault, &str, &str); 11] = [
     (Fault::SwappedButtons, "confirm", "button_order"),
     (Fault::NoCancel, "confirm", "button_order"),
     (Fault::FaintText, "settings", "contrast"),
+    // The faults of WS-10A's local assertions (#28), on scenes built and
+    // tagged as its content components are.
+    (
+        Fault::StackedControlOffset,
+        "content_stacked",
+        "form_columns_align",
+    ),
+    (Fault::OffScaleInset, "content_grouped", "spacing_on_scale"),
 ];
 
 #[test]
@@ -326,6 +343,11 @@ fn tags_parse_from_test_identifiers() {
     assert_eq!(tags[1].component(), "form");
     assert!(Tag::parse_all("name").is_empty());
     assert!(Tag::parse_all(".x a.").is_empty());
+    // The content components' bare container tags (WS-10A, #28).
+    let containers = Tag::parse_all("group list banner groups");
+    let names: Vec<&str> = containers.iter().map(|t| t.name.as_str()).collect();
+    assert_eq!(names, ["group", "list", "banner"]);
+    assert_eq!(containers[0].component(), "group");
     assert_eq!(
         polish::tag("dialog.button", "confirm"),
         "dialog.button:confirm"
