@@ -786,6 +786,7 @@ struct JsRuntime {
     loaded: Persistent<Function<'static>>,
     start: Persistent<Function<'static>>,
     dispatch: Persistent<Function<'static>>,
+    stop: Persistent<Function<'static>>,
 }
 
 /// Build an app from a TypeScript or JavaScript entry file.
@@ -864,12 +865,22 @@ fn load_windows(engine: &Rc<Engine>, path: &Path) -> Result<(), AluError> {
 /// loading fails, it drops on the early return instead.
 /// Closing the last window is not the only way an app ends (a backend can
 /// return with windows still open), and the engine is pinned for the
-/// thread's life, so this is what releases the timers then.
+/// thread's life, so this is what ends the app then: windows still open
+/// run their cleanups and dispose their scopes (the JS runtime's `stop`),
+/// and the timers are released.
 struct AppTeardown(Weak<Engine>);
 
 impl Drop for AppTeardown {
     fn drop(&mut self) {
         if let Some(engine) = self.0.upgrade() {
+            // Windows still open run their cleanups first, as an explicit
+            // close would; a cleanup may stop its timers.
+            let stop = engine.runtime.borrow().as_ref().map(|r| r.stop.clone());
+            if let Some(stop) = stop {
+                if let Err(message) = engine.call_js::<(), ()>(&stop, ()) {
+                    engine.report("error while closing the windows", &message);
+                }
+            }
             engine.teardown_timers();
             engine.handle.borrow_mut().take();
         }
@@ -985,13 +996,15 @@ fn install_host_functions<'js>(ctx: &Ctx<'js>, weak: Weak<Engine>) -> rquickjs::
             move |ctx: Ctx<'js>,
                   loaded: Function<'js>,
                   start: Function<'js>,
-                  dispatch: Function<'js>|
+                  dispatch: Function<'js>,
+                  stop: Function<'js>|
                   -> rquickjs::Result<()> {
                 let engine = engine_of(&w, &ctx)?;
                 *engine.runtime.borrow_mut() = Some(JsRuntime {
                     loaded: Persistent::save(&ctx, loaded),
                     start: Persistent::save(&ctx, start),
                     dispatch: Persistent::save(&ctx, dispatch),
+                    stop: Persistent::save(&ctx, stop),
                 });
                 Ok(())
             },

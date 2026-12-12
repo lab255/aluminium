@@ -22,6 +22,9 @@
 //                         // run() declared (later run() calls throw)
 //     start(): void;      // the app runs: build and open those windows
 //     dispatch(events: string | AppEvent[]): void; // an AppEvent[] batch
+//     stop(): void;       // the app ended with windows open (the host
+//                         // dropped it, or its backend returned): dispose
+//                         // them as a close would, sending nothing
 //   }
 //
 // Plain modern JavaScript with no TS syntax: hosts load it unchanged.
@@ -367,6 +370,16 @@ function fill(style) {
 
 function closeWindow(win) {
   if (!win.open) return;
+  disposeWindow(win);
+  emit({ CloseWindow: { window: win.id } });
+  if (windows.size === 0) {
+    flushOps();
+    host().teardown();
+  }
+}
+
+/** Forget a window and dispose its scope, running its cleanups. */
+function disposeWindow(win) {
   win.open = false;
   windows.delete(win.id);
   forget(win.rootNode);
@@ -375,11 +388,16 @@ function closeWindow(win) {
   } catch (e) {
     report('error while closing a window', e);
   }
-  emit({ CloseWindow: { window: win.id } });
-  if (windows.size === 0) {
-    flushOps();
-    host().teardown();
-  }
+}
+
+/**
+ * The app ended with windows still open: the host dropped it, or its
+ * backend returned. Each window's cleanups run and its scope is disposed,
+ * as for an explicit close. No ops are sent: the core is going away.
+ */
+function stop() {
+  for (const win of [...windows.values()]) disposeWindow(win);
+  pending = [];
 }
 
 /**
@@ -1212,7 +1230,7 @@ function start() {
   flushOps();
 }
 
-host().attach({ loaded, start, dispatch });
+host().attach({ loaded, start, dispatch, stop });
 
 /**
  * Which builder or method covers each node kind, prop and node event of the core's

@@ -16,7 +16,7 @@
 //                                    and teardown
 //   __alu_host_send(json)            an Op[] batch, as JSON
 //   __alu_host_report(context, error)
-//   __alu_host_attach(loaded, start, dispatch)
+//   __alu_host_attach(loaded, start, dispatch, stop)
 //   __alu_host_teardown()            the app's last window closed
 (() => {
   'use strict';
@@ -50,7 +50,7 @@
     value: Object.freeze({
       send: (batch) => hostSend(String(batch)),
       report: (context, error) => hostReport(String(context), error),
-      attach: ({ loaded, start, dispatch }) => hostAttach(loaded, start, dispatch),
+      attach: ({ loaded, start, dispatch, stop }) => hostAttach(loaded, start, dispatch, stop),
       teardown: () => hostTeardown(),
     }),
     writable: false,

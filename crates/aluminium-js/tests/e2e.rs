@@ -1935,3 +1935,45 @@ run({ title: 'Reset', width: 320, height: 200 }, () => {
         "the model reset reaches the field"
     );
 }
+
+/// Dropping a running script with a window open ends that window as an
+/// explicit close does: its scope is disposed (an effect owned by it runs
+/// its cleanup) and its `onCleanup`s run.
+#[test]
+fn dropping_a_running_script_runs_the_open_windows_cleanups() {
+    let dir = scratch("drop-cleanups");
+    fs::write(
+        dir.join("drop.ts"),
+        r#"
+import { effect, onCleanup, Column, Text, run } from 'aluminium';
+
+let effectDisposed = false;
+run({ title: 'Drop', width: 320, height: 200 }, () => {
+  effect(() => {
+    onCleanup(() => {
+      effectDisposed = true;
+    });
+  });
+  // A scope disposes what it owns before running its own cleanups.
+  onCleanup(() => {
+    throw new Error(`window cleanup ran; effect disposed: ${effectDisposed}`);
+  });
+  return Column(Text('open'));
+});
+"#,
+    )
+    .expect("write drop.ts");
+    let script = aluminium_js::load_app(&dir.join("drop.ts")).expect("load_app");
+    let errors = script.errors.clone();
+    let ui = script.app.headless();
+    assert!(ui.has_text("open"));
+    assert!(errors.is_empty(), "{:?}", errors.messages());
+    drop(ui);
+    let messages = errors.messages();
+    assert!(
+        messages
+            .iter()
+            .any(|m| m.contains("window cleanup ran; effect disposed: true")),
+        "the window's scope was disposed and its onCleanup ran on drop: {messages:?}"
+    );
+}
