@@ -196,7 +196,11 @@ Queued work runs when the core drains its queue, in posting order: in
 `UiCore::wake()` and `UiCore::flush()`, and after every event
 `UiCore::handle_event` processes (a tick, input, a window event), so a
 backend whose waker fires late does not strand posts while it is busy with
-other events. One drain runs at most 64 queued items
+other events. Only the outermost entry point drains: when a handler calls
+back into the core (a nested `handle_event` or `flush`), the queue waits
+until the outer call finishes, which drains it once, with no current
+window, and returns the result (or `[Quit]` if posted work panicked) to
+the backend. One drain runs at most 64 queued items
 (posted batches, closures, task polls) so the event loop keeps turning under
 a flood; if work remains it calls the waker again, and the next wake carries
 on. `UiCore::has_posted_work()` reports whether anything is waiting. A backend makes that prompt by
@@ -224,14 +228,17 @@ building) is a typed shortcut for one kind of closure post: `set(value)`
 and `update(f)` write one signal from any thread, and do nothing once the
 signal is disposed (see [REACTIVITY.md](REACTIVITY.md#background-data)).
 
-**The same shape in JavaScript.** A JS binding has one UI isolate, which
+**The same shape in JavaScript** *(a proposal for WS-8, not yet an API)*.
+A JS binding has one UI isolate, which
 owns the reactive graph, and does background work in a `Worker` (or a Node
 `worker_threads` worker), which cannot touch it. The worker → setter → UI
 pattern maps onto message passing:
 
-* The UI side creates the signal and hands the worker a port whose
-  messages are writes to it: `const setJobs = jobs.setter()` returns a
-  transferable `MessagePort` (or a `{ id }` token the binding routes).
+* The UI side creates the signal and hands the worker something it can
+  transfer: a raw `MessagePort` whose messages are writes, or a `{ id }`
+  token the binding routes. On the worker side, a small binding wrapper
+  around that port or token provides `.set()`, `.update()`-style patches
+  and `.isAlive()`; a bare `MessagePort` has none of these.
 * The worker calls `setJobs.set(value)`, which `postMessage`s the
   structured-cloned value. Like `T: Send`, the value must be cloneable;
   closures cannot cross, so `update(f)` becomes either a whole-value `set`

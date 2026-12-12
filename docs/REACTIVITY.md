@@ -411,12 +411,18 @@ List(
   that one rebuild degrades to the positional pass before keying resumes.
 * `list_keyed_with(items, key, |row: Memo<T>| view)` (Rust only for now):
   keyed like `list_keyed`, but each row gets its item as a `Memo<T>`, in
-  the style of Solid's `<For>`. `render` runs once per key; when an item's
-  value changes and its key does not, only that row's memo updates, so only
-  what reads it re-renders. Changing one field of one item in a 500-row
-  list costs a single `SetProp`, where `list_keyed` re-renders all 500 rows
-  to find it. Keys arriving, leaving or moving behave exactly as in
-  `list_keyed`. Needs `T: Clone + PartialEq`.
+  the style of Solid's `<For>`. When an item's value changes and its key
+  does not, only that row's memo updates, so only what reads it
+  re-renders. Each row is its own `Dyn`: a row that reads the memo while it
+  builds (`Text::new(row.get().name)`) is rebuilt alone, and a reactive
+  prop (`Text::dynamic(move || row.get().name)`) just updates. Changing one
+  field of one item in a 500-row list costs a single `SetProp` either way,
+  where `list_keyed` re-renders all 500 rows to find it. Keys arriving,
+  leaving or moving behave as in `list_keyed`: new keys always mount fresh
+  rows, and `render` runs again for the rows that stay, so keep state that
+  must survive that outside `render`. A removed row's memo lives until its
+  views are torn down, so its cleanups may still read it. Needs
+  `T: Clone + PartialEq`.
 
 `Dyn` itself takes no style methods except `container_style(Style)` and
 `grow()` (which sets both `flex_grow = 1.0` and `align_self: Stretch` on the
@@ -533,7 +539,9 @@ watcher) arrives on a worker thread, and the UI that shows it lives in
 signals on the UI thread. The pattern is **worker → setter → UI**:
 
 1. While building, make the signal and a `SignalSetter` for it:
-   `signal.setter()` (or `ui_handle().unwrap().setter(&signal)`).
+   `signal.setter()` (or `ui_handle().unwrap().setter(&signal)`). Setters
+   are made on the UI thread only; `UiHandle::setter` panics anywhere
+   else, since a signal from another thread could never be written.
 2. Move the setter into the worker. It is `Send + Sync + Clone` whenever
    `T: Send`; the signal itself stays behind (it cannot cross, and the
    compiler says so).
@@ -587,8 +595,9 @@ The rules:
   the queue.
 * **When.** Writes apply the next time the core drains its queue: when the
   backend's waker fires, and also after every other event the core handles
-  (a timer tick, input, a resize). A burst is applied in chunks of 64 so
-  the event loop keeps turning; the rest follows on the next turn.
+  (a timer tick, input, a resize), once that event's handlers have
+  finished. A burst is applied in chunks of 64 so the event loop keeps
+  turning; the rest follows on the next turn.
 * **Lifetime.** A setter does not keep its signal alive. Once the signal's
   scope is disposed (its window closed, an enclosing `Dyn` rebuilt), writes
   do nothing. `try_set` and `try_update` say why a write cannot happen:
