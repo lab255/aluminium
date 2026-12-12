@@ -162,8 +162,8 @@ and installs it with `UiCore::set_metrics` before `init`. `ControlMetrics`
 holds the chrome around measured text, the default width and height, and
 how much a text field's default height grows per font point above the body
 size. It also carries three newer fields, all "none" by default:
-`min_size` (see below), `baseline` (the text inset: from the top of the
-frame to the top of the first line's text box) and `alignment_insets` (how
+`min_size` (see below), `text_inset` (from the top of the frame to the
+top of the first line's text box) and `alignment_insets` (how
 far the visible bezel is inside the frame); WS-9 Phase B lays out by the
 last two. A control's first baseline is its text inset plus the font's
 ascent, `ControlMetrics::first_baseline(&FontMetrics)`, where

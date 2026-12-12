@@ -37,15 +37,16 @@ pub struct ControlMetrics {
     /// The smallest frame layout may give the control, on each axis: flex
     /// shrink never takes it below this. An explicit width or height is the
     /// preferred size, so the floor is the smaller of the two; an explicit
-    /// minimum in the app's style (0 included) wins outright. `None` means no platform minimum (the
-    /// layout engine's own content-based minimum still applies).
+    /// minimum in the app's style (0 included) wins outright. `None` means
+    /// no platform minimum (the layout engine's own content-based minimum
+    /// still applies).
     pub min_size: Option<Size>,
     /// The control's text inset: the distance from the top of its frame to
     /// the top of its first line's text box. `None` when the kind has no
     /// text or the backend does not report it. The first baseline is this
     /// plus the font's ascent ([`ControlMetrics::first_baseline`]), so the
-    /// inset holds at any font, which a baseline offset would not.
-    pub baseline: Option<f32>,
+    /// inset holds at any font size, which a baseline offset would not.
+    pub text_inset: Option<f32>,
     /// How far the visible edge of the control (its bezel or glyph) is
     /// inside its frame, per edge: AppKit's alignment-rect insets. Zero
     /// means the visible edge is the frame.
@@ -61,7 +62,7 @@ impl ControlMetrics {
             default_height: None,
             height_per_font_point: 0.0,
             min_size: None,
-            baseline: None,
+            text_inset: None,
             alignment_insets: Edges::all(0.0),
         }
     }
@@ -74,7 +75,7 @@ impl ControlMetrics {
             default_height: Some(height),
             height_per_font_point: 0.0,
             min_size: None,
-            baseline: None,
+            text_inset: None,
             alignment_insets: Edges::all(0.0),
         }
     }
@@ -104,9 +105,9 @@ impl ControlMetrics {
         self
     }
 
-    /// Replace the text inset (see [`ControlMetrics::baseline`]).
-    pub const fn with_baseline(mut self, text_inset: f32) -> Self {
-        self.baseline = Some(text_inset);
+    /// Replace the text inset (see [`ControlMetrics::text_inset`]).
+    pub const fn with_text_inset(mut self, text_inset: f32) -> Self {
+        self.text_inset = Some(text_inset);
         self
     }
 
@@ -114,7 +115,7 @@ impl ControlMetrics {
     /// text with `font`'s metrics: the text inset plus the ascent. `None`
     /// when the control reports no text inset.
     pub fn first_baseline(&self, font: &FontMetrics) -> Option<f32> {
-        self.baseline.map(|inset| inset + font.ascent)
+        self.text_inset.map(|inset| inset + font.ascent)
     }
 
     /// Replace the alignment-rect insets.
@@ -199,20 +200,20 @@ impl PlatformMetrics for DefaultMetrics {
             // Native label cells pad the text horizontally (AppKit's
             // NSTextFieldCell insets 2pt per side); without this, labels
             // clip their last glyph.
-            // Text insets (`baseline`): the text box is centred in the
+            // Text insets: the text box is centred in the
             // vertical chrome, so each inset is half of it.
-            WidgetKind::Label => ControlMetrics::chrome(4.0, 0.0).with_baseline(0.0),
+            WidgetKind::Label => ControlMetrics::chrome(4.0, 0.0).with_text_inset(0.0),
             // AppKit's push-button fitting size is text + 24pt wide, text +
             // 8pt tall (24pt bezel at the 13pt default font); the bezel does
             // not stretch, so wider insets only add dead space around it.
-            WidgetKind::Button => ControlMetrics::chrome(24.0, 8.0).with_baseline(4.0),
+            WidgetKind::Button => ControlMetrics::chrome(24.0, 8.0).with_text_inset(4.0),
             // A RadioGroup row carries the same glyph + spacing chrome as a
             // Checkbox; its height inset applies per row. The native glyph
             // rides within the text's line box, so the vertical inset is
             // zero: a row is exactly one line tall (AppKit fitting: text +
             // 22pt × 16pt).
             WidgetKind::Checkbox | WidgetKind::RadioGroup => {
-                ControlMetrics::chrome(22.0, 0.0).with_baseline(0.0)
+                ControlMetrics::chrome(22.0, 0.0).with_text_inset(0.0)
             }
             // Text fields: 180pt wide by default (NumberInput adds 20pt for
             // the arrows). At the 13pt body font they are the natural AppKit
@@ -224,17 +225,17 @@ impl PlatformMetrics for DefaultMetrics {
                 .with_chrome(12.0, 10.0)
                 .with_height_per_font_point(1.2)
                 .with_min_size(0.0, 24.0)
-                .with_baseline(5.0),
+                .with_text_inset(5.0),
             WidgetKind::NumberInput => ControlMetrics::fixed(200.0, 24.0)
                 .with_chrome(12.0, 10.0)
                 .with_height_per_font_point(1.2)
                 .with_min_size(0.0, 24.0)
-                .with_baseline(5.0),
+                .with_text_inset(5.0),
             // Bezel, chevron control, and cell margins around the widest
             // item title (measured on AppKit). No fixed default: a Select is
             // text-measured, so a long option list never truncates to an
             // arbitrary width.
-            WidgetKind::Select => ControlMetrics::chrome(32.0, 8.0).with_baseline(4.0),
+            WidgetKind::Select => ControlMetrics::chrome(32.0, 8.0).with_text_inset(4.0),
             // At least one knob wide (AppKit's regular knob is about 21pt),
             // and the knob's height.
             WidgetKind::Slider => ControlMetrics::fixed(180.0, 24.0).with_min_size(24.0, 24.0),
