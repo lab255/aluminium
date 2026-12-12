@@ -1,0 +1,1008 @@
+//! The node store: logical nodes, their taffy nodes and native widgets, and
+//! the primitive operations every client (ops or builders) goes through.
+
+use super::{EventMask, NodeId, OpError};
+use crate::layout::{self, MeasureCtx};
+use crate::metrics::{DefaultMetrics, PlatformMetrics};
+use crate::protocol::{
+    FontFamily, HeuristicMeasurer, Mutation, NativeParent, Prop, Rect, Size, TextMeasurer,
+    Truncation, WidgetId, WidgetKind, WindowId,
+};
+use crate::style::Style;
+use crate::view::ElementKind;
+use slotmap::{new_key_type, SlotMap};
+use std::collections::{HashMap, HashSet};
+use std::rc::Rc;
+
+new_key_type! {
+    pub(crate) struct LKey;
+}
+
+/// A node in the logical tree. Every node has a taffy node; only native
+/// kinds also get a `WidgetId`, once the node is attached to a window.
+pub(crate) struct Node {
+    pub id: NodeId,
+    /// The logical parent; `None` for a window root and a detached node.
+    pub parent: Option<LKey>,
+    pub children: Vec<LKey>,
+    pub taffy: taffy::NodeId,
+    pub kind: ElementKind,
+    pub widget: Option<WidgetId>,
+    /// Where the node's widgets go natively; `None` while detached.
+    pub native_parent: Option<NativeParent>,
+    /// The window the node belongs to; `None` while detached.
+    pub window: Option<WindowId>,
+    /// The user left `min_height` at `Auto`, so the pre-layout pass may
+    /// toggle this node's minimum between min-content and 0 depending on
+    /// whether a `Scroll` currently lives below it. An explicit user
+    /// minimum (even an explicit 0) is never touched.
+    pub relax_min_height: bool,
+    /// Last value applied per prop discriminant, so a reactive re-fire that
+    /// recomputes an identical value is a no-op (see [`Tree::set_prop`]).
+    pub applied_props: Vec<Prop>,
+    /// The node is hidden (`Prop::Hidden` or `.hidden(..)`).
+    pub hidden: bool,
+    /// The style the node was given, kept for re-deriving its taffy style
+    /// when it is attached (a `Divider` depends on its parent's axis).
+    pub style: Style,
+    /// Props of a native node that is not created yet: sent in its
+    /// `Create` when it is attached.
+    pub create_props: Vec<Prop>,
+    /// Events reported to the ops client.
+    pub listen: EventMask,
+    /// Text edits so far (see `AppEvent::Node::seq`).
+    pub text_seq: u64,
+    /// The node is a window's root.
+    pub is_root: bool,
+    /// `Focusable` as the ops client set it; `None` lets its listeners
+    /// decide (see `Op::Listen`).
+    pub explicit_focusable: Option<bool>,
+}
+
+/// What a window's layout needs.
+pub(crate) struct TreeWindow {
+    pub id: WindowId,
+    pub root: LKey,
+    pub size: (f32, f32),
+    /// Size the root style was last pinned to; skips the per-relayout root
+    /// `set_style` (which would invalidate taffy's root cache) when
+    /// unchanged.
+    pub last_layout_size: Option<(f32, f32)>,
+    /// Backing scale factor; frame edges snap to multiples of `1 / scale`.
+    pub scale: f32,
+    /// Opened by the ops client (it hears the window's events).
+    pub client: bool,
+}
+
+/// IME state of one composing text input, from `TextEdit::composing`.
+#[derive(Default)]
+pub(crate) struct Composition {
+    /// Programmatic text was held back while composing; the edit that ends
+    /// the composition is answered with the wanted text.
+    pub held: bool,
+}
+
+/// What a user's text edit means for the app, after the core applied the
+/// IME rules (see [`Tree::text_edited`]).
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(crate) enum TextOutcome {
+    /// An ordinary user edit: deliver it to bindings, handlers or the
+    /// client.
+    Edit,
+    /// A cancelled composition over a held write: not a user edit. The
+    /// input must get the wanted text back (and a binding the model value
+    /// it held before the composition's provisional edits).
+    CancelledOverHeld,
+}
+
+/// Label text policies that change measurement.
+#[derive(Clone, Copy, PartialEq, Debug, Default)]
+pub(crate) struct TextPolicy {
+    /// `0` means no limit.
+    pub line_limit: u32,
+    pub truncation: Truncation,
+}
+
+/// What [`Tree::remove`] took out, for clients that keep per-node or
+/// per-widget state of their own.
+#[derive(Default)]
+pub(crate) struct Removed {
+    pub nodes: Vec<NodeId>,
+    pub widgets: Vec<WidgetId>,
+}
+
+/// A timer started by the ops client.
+pub(crate) struct ClientTimer {
+    pub client_id: u64,
+    pub repeat: bool,
+}
+
+pub(crate) struct Tree {
+    pub taffy: taffy::TaffyTree<MeasureCtx>,
+    pub nodes: SlotMap<LKey, Node>,
+    pub ids: HashMap<NodeId, LKey>,
+    pub widget_lookup: HashMap<WidgetId, LKey>,
+    pub windows: Vec<TreeWindow>,
+    /// Every window id ever opened; ids are never reused.
+    pub used_windows: HashSet<WindowId>,
+    /// Client node ids that were removed; ids are never reused.
+    pub retired: HashSet<NodeId>,
+    pub mutations: Vec<Mutation>,
+    /// Index into `mutations` of each still-pending `Create`, so mount-time
+    /// `set_prop` calls merge into it in O(1). Cleared when a batch drains.
+    pub pending_creates: HashMap<WidgetId, usize>,
+    pub layout_dirty: bool,
+    pub measurer: Rc<dyn TextMeasurer>,
+    pub metrics: Rc<dyn PlatformMetrics>,
+    pub next_widget: u64,
+    pub next_timer: u64,
+    /// Timers of the ops client, by protocol timer id.
+    pub client_timers: HashMap<u64, ClientTimer>,
+    /// Last text value known to be in the native widget (from either
+    /// direction), used to suppress caret-destroying echo writes.
+    pub native_text: HashMap<WidgetId, String>,
+    /// Text inputs whose input method has marked text.
+    pub composition: HashMap<WidgetId, Composition>,
+    /// The latest programmatic text of each editable input: what the app
+    /// wants it to show, whether that value was sent, held back during a
+    /// composition, or suppressed as an echo of what the input already has.
+    pub wanted_text: HashMap<WidgetId, String>,
+    pub frames: HashMap<WidgetId, Rect>,
+    pub scroll_content: HashMap<WidgetId, Size>,
+    /// The `Hidden` value last sent for each widget (absent means visible).
+    pub hidden_applied: HashMap<WidgetId, bool>,
+    /// `LineLimit` and `Truncation` of labels, keyed by taffy node, which
+    /// the measure pass applies on top of `layout::measure`.
+    pub text_policies: HashMap<taffy::NodeId, TextPolicy>,
+    /// Focus requests to append after the batch's layout.
+    pub pending_focus: Vec<WidgetId>,
+    /// The widget with keyboard focus, as last reported by the backend.
+    pub focused: Option<WidgetId>,
+}
+
+/// The native widget kind of an element kind, if it has one.
+pub(crate) fn native_kind(kind: ElementKind) -> Option<WidgetKind> {
+    match kind {
+        ElementKind::Label => Some(WidgetKind::Label),
+        ElementKind::Button => Some(WidgetKind::Button),
+        ElementKind::TextInput => Some(WidgetKind::TextInput),
+        ElementKind::Checkbox => Some(WidgetKind::Checkbox),
+        ElementKind::Slider => Some(WidgetKind::Slider),
+        ElementKind::Scroll => Some(WidgetKind::Scroll),
+        ElementKind::TextArea => Some(WidgetKind::TextArea),
+        ElementKind::Image => Some(WidgetKind::Image),
+        ElementKind::ProgressBar => Some(WidgetKind::ProgressBar),
+        ElementKind::Select => Some(WidgetKind::Select),
+        ElementKind::Switch => Some(WidgetKind::Switch),
+        ElementKind::RadioGroup => Some(WidgetKind::RadioGroup),
+        ElementKind::NumberInput => Some(WidgetKind::NumberInput),
+        ElementKind::Divider => Some(WidgetKind::Divider),
+        ElementKind::Surface => Some(WidgetKind::Surface),
+        ElementKind::SecureInput => Some(WidgetKind::SecureInput),
+        ElementKind::Shape => Some(WidgetKind::Shape),
+        ElementKind::Column | ElementKind::Row | ElementKind::Spacer => None,
+    }
+}
+
+fn is_measured(kind: WidgetKind) -> bool {
+    matches!(
+        kind,
+        WidgetKind::Label
+            | WidgetKind::Button
+            | WidgetKind::Checkbox
+            | WidgetKind::RadioGroup
+            | WidgetKind::Select
+            | WidgetKind::Shape
+    )
+}
+
+pub(crate) fn is_editable(kind: ElementKind) -> bool {
+    matches!(
+        kind,
+        ElementKind::TextInput | ElementKind::SecureInput | ElementKind::TextArea
+    )
+}
+
+/// Does this prop change the widget's intrinsic size?
+fn affects_measure(prop: &Prop) -> bool {
+    matches!(
+        prop,
+        Prop::Text(_)
+            | Prop::Path(_)
+            | Prop::FontSize(_)
+            | Prop::Bold(_)
+            | Prop::Wrap(_)
+            | Prop::Items(_)
+            | Prop::FontFamily(_)
+            | Prop::ControlSize(_)
+    )
+}
+
+/// The taffy display mode of a node (every element is a flex container).
+pub(crate) fn display_for(hidden: bool) -> taffy::Display {
+    if hidden {
+        taffy::Display::None
+    } else {
+        taffy::Display::Flex
+    }
+}
+
+impl Tree {
+    pub(crate) fn new() -> Self {
+        Tree {
+            taffy: {
+                // The layout pass snaps edges to device pixels itself, at
+                // each window's scale, so taffy must not pre-round to whole
+                // points.
+                let mut taffy = taffy::TaffyTree::new();
+                taffy.disable_rounding();
+                taffy
+            },
+            nodes: SlotMap::with_key(),
+            ids: HashMap::new(),
+            widget_lookup: HashMap::new(),
+            windows: Vec::new(),
+            used_windows: HashSet::new(),
+            retired: HashSet::new(),
+            mutations: Vec::new(),
+            pending_creates: HashMap::new(),
+            layout_dirty: false,
+            measurer: Rc::new(HeuristicMeasurer),
+            metrics: Rc::new(DefaultMetrics),
+            next_widget: 1,
+            next_timer: 1,
+            client_timers: HashMap::new(),
+            native_text: HashMap::new(),
+            composition: HashMap::new(),
+            wanted_text: HashMap::new(),
+            frames: HashMap::new(),
+            scroll_content: HashMap::new(),
+            hidden_applied: HashMap::new(),
+            text_policies: HashMap::new(),
+            pending_focus: Vec::new(),
+            focused: None,
+        }
+    }
+
+    pub(crate) fn key(&self, id: NodeId) -> Result<LKey, OpError> {
+        self.ids.get(&id).copied().ok_or(OpError::UnknownNode(id))
+    }
+
+    pub(crate) fn widget(&self, id: NodeId) -> Option<WidgetId> {
+        self.ids.get(&id).and_then(|k| self.nodes[*k].widget)
+    }
+
+    pub(crate) fn node_of(&self, widget: WidgetId) -> Option<NodeId> {
+        self.widget_lookup.get(&widget).map(|k| self.nodes[*k].id)
+    }
+
+    pub(crate) fn kind(&self, id: NodeId) -> Option<ElementKind> {
+        self.ids.get(&id).map(|k| self.nodes[*k].kind)
+    }
+
+    pub(crate) fn window_of(&self, id: NodeId) -> Option<WindowId> {
+        self.ids.get(&id).and_then(|k| self.nodes[*k].window)
+    }
+
+    pub(crate) fn children(&self, id: NodeId) -> Vec<NodeId> {
+        self.ids
+            .get(&id)
+            .map(|k| {
+                self.nodes[*k]
+                    .children
+                    .iter()
+                    .map(|c| self.nodes[*c].id)
+                    .collect()
+            })
+            .unwrap_or_default()
+    }
+
+    pub(crate) fn applied_props(&self, id: NodeId) -> &[Prop] {
+        self.ids
+            .get(&id)
+            .map(|k| self.nodes[*k].applied_props.as_slice())
+            .unwrap_or(&[])
+    }
+
+    pub(crate) fn window(&self, window: WindowId) -> Option<&TreeWindow> {
+        self.windows.iter().find(|w| w.id == window)
+    }
+
+    pub(crate) fn window_mut(&mut self, window: WindowId) -> Option<&mut TreeWindow> {
+        self.windows.iter_mut().find(|w| w.id == window)
+    }
+
+    pub(crate) fn alloc_timer(&mut self) -> u64 {
+        let id = self.next_timer;
+        self.next_timer += 1;
+        id
+    }
+
+    /// Create a detached node with initial props. `props` go to the native
+    /// widget's `Create` verbatim, in order (static `FontFamily` values may
+    /// repeat as a fallback list); later props go through
+    /// [`Tree::set_prop`]. `reserve_bold` and `min_lines` are measurement
+    /// policies of the builder layer.
+    pub(crate) fn create(
+        &mut self,
+        id: NodeId,
+        kind: ElementKind,
+        style: &Style,
+        props: Vec<Prop>,
+        reserve_bold: bool,
+        min_lines: usize,
+    ) -> Result<LKey, OpError> {
+        if self.ids.contains_key(&id) {
+            return Err(OpError::DuplicateNode(id));
+        }
+        let mut taffy_style = layout::to_taffy(kind, style, &*self.metrics);
+        if kind == ElementKind::Scroll {
+            // Reserve the platform's permanent scrollbar gutter (0 on
+            // overlay-scroller platforms) so content never lays out under
+            // the bar.
+            taffy_style.scrollbar_width = self.measurer.scrollbar_inset();
+        }
+        if kind == ElementKind::Divider {
+            layout::divider_axis(&mut taffy_style, style, false);
+        }
+        let taffy_node = self.taffy.new_leaf(taffy_style).expect("taffy new_leaf");
+        let wkind = native_kind(kind);
+        // Seed the per-prop cutoff with the initial props (last occurrence
+        // wins, matching backend apply order) so a reactive re-fire
+        // recomputing an identical value is a no-op, and so the reconciler
+        // knows exactly what this node has applied. Editable-text `Text`
+        // stays out: `native_text` is authoritative for it.
+        let mut seeded: Vec<Prop> = Vec::with_capacity(props.len());
+        for p in &props {
+            if is_editable(kind) && matches!(p, Prop::Text(_)) {
+                continue;
+            }
+            match seeded
+                .iter_mut()
+                .find(|q| std::mem::discriminant(&**q) == std::mem::discriminant(p))
+            {
+                Some(q) => *q = p.clone(),
+                None => seeded.push(p.clone()),
+            }
+        }
+        let key = self.nodes.insert(Node {
+            id,
+            parent: None,
+            children: Vec::new(),
+            taffy: taffy_node,
+            kind,
+            widget: None,
+            native_parent: None,
+            window: None,
+            relax_min_height: style.min_height == crate::style::Dim::Auto,
+            applied_props: if wkind.is_some() { seeded } else { Vec::new() },
+            hidden: false,
+            style: style.clone(),
+            create_props: Vec::new(),
+            listen: EventMask::NONE,
+            text_seq: 0,
+            is_root: false,
+            explicit_focusable: None,
+        });
+        self.ids.insert(id, key);
+        if let Some(wkind) = wkind {
+            // Attach measurement context for text-sized widgets.
+            if is_measured(wkind) {
+                let text = props
+                    .iter()
+                    .find_map(|p| match p {
+                        Prop::Text(t) => Some(t.clone()),
+                        _ => None,
+                    })
+                    .unwrap_or_default();
+                let items = props
+                    .iter()
+                    .find_map(|p| match p {
+                        Prop::Items(i) => Some(i.clone()),
+                        _ => None,
+                    })
+                    .unwrap_or_default();
+                let mut text_style = style.text_style(&*self.metrics);
+                text_style.bold |= reserve_bold;
+                // The backend applies the create props in order and skips
+                // families it does not support (see set_prop), so the font
+                // on screen is the last supported family, else its default.
+                text_style.family = props
+                    .iter()
+                    .rev()
+                    .find_map(|p| match p {
+                        Prop::FontFamily(f) if self.measurer.supports_family(*f) => Some(*f),
+                        _ => None,
+                    })
+                    .unwrap_or(FontFamily::System);
+                // A Shape's natural size is its path's view box.
+                let view_box = props.iter().rev().find_map(|p| match p {
+                    Prop::Path(path) => Some(path.view_box),
+                    _ => None,
+                });
+                let ctx = MeasureCtx {
+                    view_box,
+                    kind: wkind,
+                    text,
+                    items,
+                    text_style,
+                    wrap: style.wrap,
+                    reserve_bold,
+                    min_lines,
+                    word_floor: Default::default(),
+                    control_size: style.control_size,
+                };
+                self.taffy
+                    .set_node_context(taffy_node, Some(ctx))
+                    .expect("taffy set_node_context");
+                for p in &props {
+                    self.update_text_policy(key, p);
+                }
+            }
+            self.nodes[key].create_props = props;
+        }
+        Ok(key)
+    }
+
+    /// Insert the detached node `child` into `parent` at child position
+    /// `at` (appended when `None`), creating its widgets if `parent` is
+    /// attached to a window.
+    pub(crate) fn insert(&mut self, parent: LKey, child: LKey, at: Option<usize>) {
+        let parent_is_row = self.nodes[parent].kind == ElementKind::Row;
+        let child_node = &self.nodes[child];
+        if child_node.kind == ElementKind::Divider {
+            // 1pt thick along the parent stack's main axis, stretched across
+            // the cross axis.
+            let mut taffy_style =
+                layout::to_taffy(ElementKind::Divider, &child_node.style, &*self.metrics);
+            layout::divider_axis(&mut taffy_style, &child_node.style, parent_is_row);
+            taffy_style.display = display_for(child_node.hidden);
+            self.taffy
+                .set_style(child_node.taffy, taffy_style)
+                .expect("taffy set_style");
+        }
+        let index = at.unwrap_or(self.nodes[parent].children.len());
+        let (parent_taffy, child_taffy) = (self.nodes[parent].taffy, self.nodes[child].taffy);
+        self.taffy
+            .insert_child_at_index(parent_taffy, index, child_taffy)
+            .expect("taffy insert_child_at_index");
+        self.nodes[child].parent = Some(parent);
+        self.nodes[parent].children.insert(index, child);
+        self.layout_dirty = true;
+        let p = &self.nodes[parent];
+        if let (Some(native_parent), Some(window)) = (p.native_parent, p.window) {
+            let native_parent = match (p.kind, p.widget) {
+                (ElementKind::Scroll, Some(w)) => NativeParent::ScrollContent(w),
+                (ElementKind::Surface, Some(w)) => NativeParent::SurfaceContent(w),
+                _ => native_parent,
+            };
+            self.attach(child, native_parent, window);
+        }
+    }
+
+    /// Give a detached subtree its window: create its widgets in document
+    /// order, each `Create` carrying the props set so far.
+    pub(crate) fn attach(&mut self, key: LKey, native_parent: NativeParent, window: WindowId) {
+        let node = &mut self.nodes[key];
+        node.native_parent = Some(native_parent);
+        node.window = Some(window);
+        let kind = node.kind;
+        if let Some(wkind) = native_kind(kind) {
+            let id = WidgetId(self.next_widget);
+            self.next_widget += 1;
+            let props = std::mem::take(&mut self.nodes[key].create_props);
+            self.nodes[key].widget = Some(id);
+            self.widget_lookup.insert(id, key);
+            if is_editable(kind) {
+                if let Some(Prop::Text(t)) = props.iter().find(|p| matches!(p, Prop::Text(_))) {
+                    self.native_text.insert(id, t.clone());
+                }
+            }
+            let before = super::order::next_widget_after(&self.nodes, key);
+            let create_index = self.mutations.len();
+            self.mutations.push(Mutation::Create {
+                id,
+                kind: wkind,
+                parent: native_parent,
+                props,
+                before,
+            });
+            self.pending_creates.insert(id, create_index);
+            self.layout_dirty = true;
+        }
+        let node = &self.nodes[key];
+        let child_parent = match (node.kind, node.widget) {
+            (ElementKind::Scroll, Some(w)) => NativeParent::ScrollContent(w),
+            (ElementKind::Surface, Some(w)) => NativeParent::SurfaceContent(w),
+            _ => native_parent,
+        };
+        for child in node.children.clone() {
+            self.attach(child, child_parent, window);
+        }
+    }
+
+    /// Remove the children of `key` from index `start` on.
+    pub(crate) fn remove_children_from(&mut self, key: LKey, start: usize) -> Removed {
+        let mut removed = Removed::default();
+        let node = &mut self.nodes[key];
+        if start >= node.children.len() {
+            return removed;
+        }
+        let gone = node.children.split_off(start);
+        for child in gone {
+            self.remove_subtree(child, &mut removed);
+        }
+        // Any removal reshapes the taffy tree, whether or not a native
+        // widget was involved (virtual columns and spacers still occupy
+        // layout space).
+        self.layout_dirty = true;
+        removed
+    }
+
+    /// Remove a node and its subtree, detaching it from its parent.
+    pub(crate) fn remove(&mut self, key: LKey) -> Removed {
+        let mut removed = Removed::default();
+        if let Some(parent) = self.nodes[key].parent {
+            self.nodes[parent].children.retain(|c| *c != key);
+        }
+        self.remove_subtree(key, &mut removed);
+        self.layout_dirty = true;
+        removed
+    }
+
+    /// Destroy native widgets leaf-first, drop logical and taffy nodes, and
+    /// clear lookup entries. The caller has unlinked `key` from its parent.
+    pub(crate) fn remove_subtree(&mut self, key: LKey, removed: &mut Removed) {
+        let Some(node) = self.nodes.get_mut(key) else {
+            return;
+        };
+        let children = std::mem::take(&mut node.children);
+        for child in children {
+            self.remove_subtree(child, removed);
+        }
+        let node = self.nodes.remove(key).expect("node exists");
+        self.ids.remove(&node.id);
+        removed.nodes.push(node.id);
+        if node.id.0 < NodeId::RESERVED {
+            self.retired.insert(node.id);
+        }
+        if let Some(id) = node.widget {
+            self.mutations.push(Mutation::Destroy { id });
+            self.widget_lookup.remove(&id);
+            self.native_text.remove(&id);
+            self.frames.remove(&id);
+            self.scroll_content.remove(&id);
+            self.hidden_applied.remove(&id);
+            self.composition.remove(&id);
+            self.wanted_text.remove(&id);
+            self.pending_focus.retain(|w| *w != id);
+            if self.focused == Some(id) {
+                self.focused = None;
+            }
+            removed.widgets.push(id);
+        }
+        self.text_policies.remove(&node.taffy);
+        // Detach from the taffy parent then drop the taffy node. Children
+        // were already removed recursively above, so this removes a leaf.
+        // taffy's `remove` does not invalidate the parent's cached layout
+        // (unlike `remove_child`), so dirty the parent here: otherwise every
+        // ancestor keeps the removed node's space.
+        let parent = self.taffy.parent(node.taffy);
+        let _ = self.taffy.remove(node.taffy);
+        if let Some(parent) = parent {
+            self.taffy.mark_dirty(parent).expect("taffy mark_dirty");
+            self.layout_dirty = true;
+        }
+    }
+
+    /// Apply a prop change to a node: the unchanged-value cutoff, echo
+    /// suppression and IME holding for editable text, measurement upkeep,
+    /// and the `SetProp` (or a merge into the node's pending `Create`).
+    pub(crate) fn set_prop(&mut self, key: LKey, prop: Prop) {
+        let kind = self.nodes[key].kind;
+        if native_kind(kind).is_none() {
+            return; // virtual nodes have no props
+        }
+        let widget = self.nodes[key].widget;
+        let editable_text = is_editable(kind) && matches!(prop, Prop::Text(_));
+
+        // Controlled-input echo suppression: don't push a text value the
+        // native widget already has (it would reset the caret).
+        if editable_text {
+            if let (Prop::Text(t), Some(id)) = (&prop, widget) {
+                // IME: while the user composes, hold programmatic text
+                // back; the edit that ends the composition decides it.
+                if let Some(composition) = self.composition.get_mut(&id) {
+                    // A binding echoing the provisional text is no write,
+                    // and must not replace the value a cancel restores.
+                    if self.native_text.get(&id) != Some(t) {
+                        composition.held = true;
+                        self.wanted_text.insert(id, t.clone());
+                    }
+                    return;
+                }
+                self.wanted_text.insert(id, t.clone());
+                if self.native_text.get(&id) == Some(t) {
+                    return;
+                }
+                self.native_text.insert(id, t.clone());
+            }
+        } else {
+            // Unchanged-prop cutoff: reactive re-fires routinely recompute
+            // an identical value (a timer tick re-rendering a static
+            // label); an equal prop must cost nothing — no re-measure, no
+            // relayout, no mutation. Editable-text `Text` is excluded
+            // because the native value drifts under user edits;
+            // `native_text` above is authoritative for it.
+            let applied = &mut self.nodes[key].applied_props;
+            match applied
+                .iter_mut()
+                .find(|p| std::mem::discriminant(&**p) == std::mem::discriminant(&prop))
+            {
+                Some(p) if *p == prop => return,
+                Some(p) => *p = prop.clone(),
+                None => applied.push(prop.clone()),
+            }
+        }
+
+        // Keep the measurement context in sync for size-affecting props. A
+        // family the backend does not render leaves the native font, and so
+        // the measured one, unchanged; the prop is still sent so the
+        // backend can report it.
+        let unsupported_family =
+            matches!(prop, Prop::FontFamily(f) if !self.measurer.supports_family(f));
+        if affects_measure(&prop) && !unsupported_family {
+            let taffy_node = self.nodes[key].taffy;
+            if let Some(ctx) = self.taffy.get_node_context_mut(taffy_node) {
+                // A new path re-measures only when its view box changed.
+                let same_box = matches!(&prop, Prop::Path(p) if ctx.view_box == Some(p.view_box));
+                match &prop {
+                    Prop::Path(path) => ctx.view_box = Some(path.view_box),
+                    Prop::Text(t) => ctx.text = t.clone(),
+                    Prop::FontSize(s) => ctx.text_style.size = *s,
+                    Prop::Bold(b) => ctx.text_style.bold = *b || ctx.reserve_bold,
+                    Prop::FontFamily(f) => ctx.text_style.family = *f,
+                    Prop::Wrap(w) => ctx.wrap = *w,
+                    Prop::Items(i) => ctx.items = i.clone(),
+                    Prop::ControlSize(s) => ctx.control_size = *s,
+                    _ => {}
+                }
+                if !same_box {
+                    self.taffy.mark_dirty(taffy_node).expect("taffy mark_dirty");
+                    self.layout_dirty = true;
+                }
+            }
+        }
+
+        // Line limits and truncation change a label's measured size.
+        if self.update_text_policy(key, &prop) {
+            let taffy_node = self.nodes[key].taffy;
+            self.taffy.mark_dirty(taffy_node).expect("taffy mark_dirty");
+            self.layout_dirty = true;
+        }
+
+        // A backend clamps a selection to the items it has when the
+        // selection arrives, and keeps (or clamps again) when the items
+        // change. So new items are always followed by the selection the app
+        // wants, exactly as in a fresh `Create`, where `Selected` comes
+        // after `Items`: otherwise a patched widget would keep a selection
+        // clamped to its old items while a fresh mount of the same view
+        // clamps to the new ones.
+        let reselect = match (&prop, kind) {
+            (Prop::Items(_), ElementKind::Select | ElementKind::RadioGroup) => self.nodes[key]
+                .applied_props
+                .iter()
+                .find(|p| matches!(p, Prop::Selected(_)))
+                .cloned(),
+            _ => None,
+        };
+
+        let merge = |props: &mut Vec<Prop>, prop: Prop, reselect: Option<Prop>| {
+            props.retain(|p| std::mem::discriminant(p) != std::mem::discriminant(&prop));
+            props.push(prop);
+            if let Some(selected) = reselect {
+                props.retain(|p| !matches!(p, Prop::Selected(_)));
+                props.push(selected);
+            }
+        };
+        let Some(id) = widget else {
+            // Not created yet: the prop goes into the `Create`.
+            merge(&mut self.nodes[key].create_props, prop, reselect);
+            return;
+        };
+        // Merge into a pending Create for the same widget if one is in
+        // flight (initial mount): backends then see a single
+        // fully-specified Create.
+        if let Some(&idx) = self.pending_creates.get(&id) {
+            if let Mutation::Create { props, .. } = &mut self.mutations[idx] {
+                merge(props, prop, reselect);
+                return;
+            }
+        }
+        self.mutations.push(Mutation::SetProp { id, prop });
+        if let Some(selected) = reselect {
+            self.mutations
+                .push(Mutation::SetProp { id, prop: selected });
+        }
+    }
+
+    /// Record a `LineLimit` or `Truncation` for the measure pass. Returns
+    /// whether the label's measurement changed.
+    fn update_text_policy(&mut self, key: LKey, prop: &Prop) -> bool {
+        let taffy_node = self.nodes[key].taffy;
+        let mut policy = self
+            .text_policies
+            .get(&taffy_node)
+            .copied()
+            .unwrap_or_default();
+        match prop {
+            Prop::LineLimit(lines) => policy.line_limit = *lines,
+            Prop::Truncation(truncation) => policy.truncation = *truncation,
+            _ => return false,
+        }
+        let previous = if policy == TextPolicy::default() {
+            self.text_policies.remove(&taffy_node)
+        } else {
+            self.text_policies.insert(taffy_node, policy)
+        };
+        previous.unwrap_or_default() != policy
+    }
+
+    /// Show or hide a node. A hidden node gets `display: none`, so it and
+    /// its subtree take no layout space; the layout pass emits
+    /// `Prop::Hidden` for the native widgets this hides and stops sending
+    /// them frames.
+    pub(crate) fn set_hidden(&mut self, key: LKey, hidden: bool) {
+        let node = &mut self.nodes[key];
+        if node.hidden == hidden {
+            return;
+        }
+        node.hidden = hidden;
+        let mut style = self.taffy.style(node.taffy).expect("taffy style").clone();
+        style.display = display_for(hidden);
+        self.taffy
+            .set_style(node.taffy, style)
+            .expect("taffy set_style");
+        self.layout_dirty = true;
+    }
+
+    /// Update the style of an existing node, calling taffy's `set_style`
+    /// (which invalidates its caches for the subtree) only on an actual
+    /// change. `kind` is the kind the style is derived for (a `Dyn` host is
+    /// a virtual column).
+    pub(crate) fn set_style(&mut self, key: LKey, kind: ElementKind, style: &Style) {
+        let parent_is_row = self.nodes[key]
+            .parent
+            .is_some_and(|p| self.nodes[p].kind == ElementKind::Row);
+        let Tree {
+            taffy,
+            nodes,
+            measurer,
+            metrics,
+            layout_dirty,
+            ..
+        } = self;
+        let mut new_style = layout::to_taffy(kind, style, &**metrics);
+        if kind == ElementKind::Scroll {
+            new_style.scrollbar_width = measurer.scrollbar_inset();
+        }
+        if kind == ElementKind::Divider {
+            layout::divider_axis(&mut new_style, style, parent_is_row);
+        }
+        let node = &mut nodes[key];
+        // Visibility is not part of the style: keep a hidden node hidden.
+        new_style.display = display_for(node.hidden);
+        let new_relax = style.min_height == crate::style::Dim::Auto;
+        let needs_update = {
+            let current = taffy.style(node.taffy).expect("taffy style");
+            // The pre-layout scroll pass may have relaxed this node's auto
+            // minimum height to 0; keep whatever it decided (it re-decides
+            // on every relayout) so an unchanged style compares equal here.
+            if node.relax_min_height
+                && new_relax
+                && matches!(kind, ElementKind::Column | ElementKind::Row)
+            {
+                new_style.min_size.height = current.min_size.height;
+            }
+            *current != new_style
+        };
+        node.relax_min_height = new_relax;
+        node.style = style.clone();
+        let is_root = node.is_root;
+        if needs_update {
+            taffy
+                .set_style(node.taffy, new_style)
+                .expect("taffy set_style");
+            *layout_dirty = true;
+            // The new style dropped the window's size pin: pin it again.
+            if is_root {
+                for window in self.windows.iter_mut().filter(|w| w.root == key) {
+                    window.last_layout_size = None;
+                }
+            }
+        }
+    }
+
+    /// Record a value the user set on a control (a toggle, a slider, a
+    /// selection), so the app's answer is compared with what the control
+    /// now shows: writing back the old value is a change and is sent.
+    pub(crate) fn user_changed(&mut self, widget: WidgetId, prop: Prop) {
+        let Some(key) = self.widget_lookup.get(&widget).copied() else {
+            return;
+        };
+        let applied = &mut self.nodes[key].applied_props;
+        match applied
+            .iter_mut()
+            .find(|p| std::mem::discriminant(&**p) == std::mem::discriminant(&prop))
+        {
+            Some(p) => *p = prop,
+            None => applied.push(prop),
+        }
+    }
+
+    /// Keep the builder layer's measurement-only text policies in sync when
+    /// a label is reused. These never reach a backend; they affect only
+    /// intrinsic size.
+    pub(crate) fn set_measure_policy(&mut self, key: LKey, reserve_bold: bool, min_lines: usize) {
+        let live_bold = self.nodes[key]
+            .applied_props
+            .iter()
+            .find_map(|prop| match prop {
+                Prop::Bold(value) => Some(*value),
+                _ => None,
+            })
+            .unwrap_or(false);
+        let taffy_node = self.nodes[key].taffy;
+        let Some(ctx) = self.taffy.get_node_context_mut(taffy_node) else {
+            return;
+        };
+        let measured_bold = live_bold || reserve_bold;
+        if ctx.reserve_bold == reserve_bold
+            && ctx.min_lines == min_lines
+            && ctx.text_style.bold == measured_bold
+        {
+            return;
+        }
+        ctx.reserve_bold = reserve_bold;
+        ctx.min_lines = min_lines;
+        ctx.text_style.bold = measured_bold;
+        self.taffy.mark_dirty(taffy_node).expect("taffy mark_dirty");
+        self.layout_dirty = true;
+    }
+
+    /// Put `host`'s surviving children in a new order (`order`, a
+    /// permutation of its current children) and emit the `Reorder`s that
+    /// move their widgets to match. `old_index[i]` is the position
+    /// `order[i]` had before.
+    pub(crate) fn reorder_children(&mut self, host: LKey, order: Vec<LKey>, old_index: &[usize]) {
+        if self.nodes[host].children != order {
+            let taffy_children: Vec<taffy::NodeId> =
+                order.iter().map(|k| self.nodes[*k].taffy).collect();
+            let host_taffy = self.nodes[host].taffy;
+            self.taffy
+                .set_children(host_taffy, &taffy_children)
+                .expect("taffy set_children");
+            self.nodes[host].children = order;
+            self.layout_dirty = true;
+        }
+        super::order::emit_reorders(self, host, old_index);
+    }
+
+    /// Move the attached child at index `from` of `parent` to index `to`
+    /// (an index into the list without it) and move its widgets natively.
+    pub(crate) fn move_child(&mut self, parent: LKey, from: usize, to: usize) {
+        let child = self.nodes[parent].children.remove(from);
+        self.nodes[parent].children.insert(to, child);
+        let taffy_children: Vec<taffy::NodeId> = self.nodes[parent]
+            .children
+            .iter()
+            .map(|k| self.nodes[*k].taffy)
+            .collect();
+        let parent_taffy = self.nodes[parent].taffy;
+        self.taffy
+            .set_children(parent_taffy, &taffy_children)
+            .expect("taffy set_children");
+        self.layout_dirty = true;
+        if self.nodes[child].window.is_none() {
+            return;
+        }
+        let anchor = super::order::next_widget_after(&self.nodes, child);
+        let mut widgets = Vec::new();
+        super::order::widgets_in(&self.nodes, child, &mut widgets);
+        for id in widgets {
+            self.mutations
+                .push(Mutation::Reorder { id, before: anchor });
+        }
+    }
+
+    /// Register a window whose content is the detached node `root`, and
+    /// create its widgets. Emits `CreateWindow` first.
+    pub(crate) fn open_window(
+        &mut self,
+        window: WindowId,
+        options: &super::WindowOptions,
+        root: LKey,
+        client: bool,
+    ) {
+        self.used_windows.insert(window);
+        self.mutations.push(Mutation::CreateWindow {
+            window,
+            title: options.title.clone(),
+            width: options.width,
+            height: options.height,
+            min_width: options.min_width,
+            min_height: options.min_height,
+            titlebar_transparent: options.titlebar_transparent,
+            background: options.background,
+            movable_by_background: options.movable_by_background,
+            appearance: options.appearance,
+        });
+        self.nodes[root].is_root = true;
+        self.windows.push(TreeWindow {
+            id: window,
+            root,
+            size: (options.width, options.height),
+            last_layout_size: None,
+            scale: 1.0,
+            client,
+        });
+        self.attach(root, NativeParent::Window(window), window);
+        self.layout_dirty = true;
+    }
+
+    /// Remove a window and its root (which should have no children left
+    /// when the caller wants their teardown ordered first) and emit
+    /// `CloseWindow`.
+    pub(crate) fn close_window(&mut self, window: WindowId) -> Removed {
+        let Some(index) = self.windows.iter().position(|w| w.id == window) else {
+            return Removed::default();
+        };
+        let root = self.windows.remove(index).root;
+        let removed = self.remove(root);
+        self.mutations.push(Mutation::CloseWindow { window });
+        removed
+    }
+
+    /// Relayout if needed, append focus requests, and drain the batch.
+    pub(crate) fn finish(&mut self) -> Vec<Mutation> {
+        self.relayout_if_dirty();
+        // Focus requests go last, after the frames that place their targets.
+        let focus = std::mem::take(&mut self.pending_focus);
+        for id in focus {
+            if self.widget_lookup.contains_key(&id) {
+                self.mutations.push(Mutation::Focus { id });
+            }
+        }
+        self.pending_creates.clear();
+        std::mem::take(&mut self.mutations)
+    }
+
+    /// The native widgets of every open window in document order, grouped
+    /// by native parent (parents with no native children are left out).
+    pub(crate) fn document_order(&self) -> Vec<(NativeParent, Vec<WidgetId>)> {
+        fn walk(
+            nodes: &SlotMap<LKey, Node>,
+            key: LKey,
+            index: &mut HashMap<NativeParent, usize>,
+            out: &mut Vec<(NativeParent, Vec<WidgetId>)>,
+        ) {
+            let node = &nodes[key];
+            if let (Some(id), Some(parent)) = (node.widget, node.native_parent) {
+                let slot = *index.entry(parent).or_insert_with(|| {
+                    out.push((parent, Vec::new()));
+                    out.len() - 1
+                });
+                out[slot].1.push(id);
+            }
+            for &child in &node.children {
+                walk(nodes, child, index, out);
+            }
+        }
+        let mut out = Vec::new();
+        let mut index = HashMap::new();
+        for window in &self.windows {
+            walk(&self.nodes, window.root, &mut index, &mut out);
+        }
+        out
+    }
+}

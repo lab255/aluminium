@@ -17,29 +17,30 @@
 //! the main thread and apply the returned batch before the next event.
 
 use crate::app::App;
-use crate::layout::{self, MeasureCtx};
-use crate::metrics::{DefaultMetrics, PlatformMetrics};
+use crate::metrics::PlatformMetrics;
 use crate::protocol::{
-    Appearance, Capabilities, HeuristicMeasurer, Mutation, NativeParent, Prop, Rect, Size,
-    TextMeasurer, WidgetId, WindowId,
+    Appearance, Capabilities, Mutation, NativeParent, Size, TextMeasurer, WidgetId, WindowId,
 };
-use crate::reactive::{create_scope, run_in_scope, Scope, Signal};
-use crate::style::Style;
-use crate::view::{ElementKind, Handlers};
-use slotmap::{new_key_type, SlotMap};
+use crate::reactive::{dispose_scope, Scope, Signal};
+use crate::view::Handlers;
 use std::cell::RefCell;
 use std::collections::HashMap;
 use std::path::PathBuf;
-use std::rc::Rc;
+use std::rc::{Rc, Weak};
 
-new_key_type! {
-    struct LKey;
-}
+#[path = "../tree/mod.rs"]
+pub mod tree;
 
-/// What a logical node hosts. Reconciliation must never pair a plain
-/// `Column` element with a `Dyn`/keyed host (all three share
-/// `ElementKind::Column`): a host's children belong to its rebuild effect,
-/// not to the surrounding element tree.
+#[path = "../handle.rs"]
+pub mod handle;
+
+pub use handle::{spawn_local, SpawnError, UiClosed, UiHandle};
+use tree::{AppEvent, NodeId, Tree};
+
+/// What a builder-layer node hosts. Reconciliation must never pair a plain
+/// `Column` element with a `Dyn`/keyed host (all three are virtual
+/// columns): a host's children belong to its rebuild effect, not to the
+/// surrounding element tree.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 enum HostRole {
     /// A regular element node.
@@ -50,114 +51,151 @@ enum HostRole {
     Keyed,
 }
 
-/// A node in the logical tree. Every view element gets one; only native
-/// element kinds also own a `WidgetId`.
-struct LNode {
-    /// The logical parent; `None` for a window root.
-    parent: Option<LKey>,
-    children: Vec<LKey>,
-    taffy: taffy::NodeId,
-    kind: ElementKind,
-    widget: Option<WidgetId>,
-    native_parent: NativeParent,
-    window: WindowId,
-    /// For `Dyn`/keyed hosts: the reactive scope owning the current subtree.
-    dyn_scope: Option<Scope>,
-    host_role: HostRole,
-    /// The user left `min_height` at `Auto`, so the pre-layout pass may
-    /// toggle this node's minimum between min-content and 0 depending on
-    /// whether a `Scroll` currently lives below it. An explicit user
-    /// minimum (even an explicit 0) is never touched.
-    relax_min_height: bool,
-    /// Last value applied per prop discriminant, so a reactive re-fire that
-    /// recomputes an identical value is a no-op (see [`set_prop`]).
-    applied_props: Vec<Prop>,
-    /// `.hidden(..)` is currently true for this node (see `interaction.rs`).
-    hidden: bool,
+/// Builder-layer state of a `Dyn` or keyed host node. The tree knows
+/// nothing of hosts; the builder keeps this beside it, by node id.
+struct Host {
+    role: HostRole,
+    /// The reactive scope owning the host's current subtree.
+    scope: Option<Scope>,
 }
 
+/// The builder layer's state for one of its windows. Geometry (size,
+/// scale) lives in the tree.
 struct WindowState {
     id: WindowId,
-    root: LKey,
-    size: (f32, f32),
-    /// Size the root style was last pinned to; skips the per-relayout root
-    /// `set_style` (which would invalidate taffy's root cache) when unchanged.
-    last_layout_size: Option<(f32, f32)>,
+    root: NodeId,
     size_signal: Signal<Size>,
     appearance_signal: Signal<Appearance>,
     scope: Scope,
+    /// Cleared when the window starts closing.
     open: bool,
-    /// Backing scale factor; frame edges snap to multiples of `1 / scale`.
-    scale: f32,
+    /// Consulted when the user asks to close the window (see
+    /// `on_close_requested`), with the registration that installed it.
+    close_handler: Option<(u64, Rc<dyn Fn() -> CloseDecision>)>,
 }
 
 struct CoreInner {
-    taffy: taffy::TaffyTree<MeasureCtx>,
-    nodes: SlotMap<LKey, LNode>,
-    widget_lookup: HashMap<WidgetId, LKey>,
+    /// The node tree, layout and native emission. The builder layer below
+    /// is its client.
+    tree: Tree,
+    /// Builder-layer hosts (`Dyn`, keyed lists), by node.
+    hosts: HashMap<NodeId, Host>,
+    /// The next builder-layer node id (in the reserved range).
+    next_node: u64,
     handlers: HashMap<WidgetId, Handlers>,
     windows: Vec<WindowState>,
-    mutations: Vec<Mutation>,
-    /// Index into `mutations` of each still-pending `Create`, so mount-time
-    /// `set_prop` calls merge into it in O(1). Cleared when a batch drains.
-    pending_creates: HashMap<WidgetId, usize>,
-    layout_dirty: bool,
-    measurer: Rc<dyn TextMeasurer>,
-    metrics: Rc<dyn PlatformMetrics>,
-    next_widget: u64,
-    next_timer: u64,
-    timers: HashMap<u64, Rc<RefCell<dyn FnMut()>>>,
+    timers: HashMap<u64, Timer>,
     next_file_dialog: u64,
     file_dialogs: HashMap<u64, PendingFileDialog>,
-    /// Last text value known to be in the native widget (from either
-    /// direction), used to suppress caret-destroying echo writes.
-    native_text: HashMap<WidgetId, String>,
-    frames: HashMap<WidgetId, Rect>,
-    scroll_content: HashMap<WidgetId, Size>,
-    quitting: bool,
+    /// Running, quitting, or ended; see [`Lifecycle`].
+    lifecycle: Lifecycle,
     capabilities: Capabilities,
     /// The timer armed by `ALUMINIUM_SMOKE_MS`, whose tick closes every
     /// window.
     smoke_timer: Option<u64>,
     /// When the smoke timer was armed, for the tick's acknowledgment line.
     smoke_armed_at: Option<std::time::Instant>,
-    /// The `Hidden` value last sent for each widget (absent means visible).
-    hidden_applied: HashMap<WidgetId, bool>,
-    /// `LineLimit` and `Truncation` of labels, keyed by taffy node, which
-    /// the measure pass applies on top of `layout::measure`.
-    text_policies: HashMap<taffy::NodeId, TextPolicy>,
-    /// Focus requests to append after the batch's layout (`.autofocus()`,
-    /// `FocusHandle::focus`).
-    pending_focus: Vec<WidgetId>,
-    /// The widget with keyboard focus, as last reported by the backend.
-    focused: Option<WidgetId>,
     /// Focus handles bound to mounted widgets, unbound on unmount.
     focus_handles: HashMap<WidgetId, FocusHandle>,
-    /// Text inputs whose input method has marked text.
-    composition: HashMap<WidgetId, Composition>,
-    /// The latest programmatic text of each editable input: what the app
-    /// wants it to show, whether that value was sent, held back during a
-    /// composition, or suppressed as an echo of what the input already has.
-    wanted_text: HashMap<WidgetId, String>,
+    /// The app this core was made from (for its theme). Weak: effects
+    /// keep this state alive until the thread's locals are destroyed, and
+    /// the app (whose builders own embedders' teardown) must drop with the
+    /// last `UiCore` instead.
+    app: Weak<App>,
+    /// The id the next window gets; ids are never reused.
+    next_window: u32,
+    /// Windows to close when the current batch finishes
+    /// ([`WindowHandle::close`]).
+    pending_closes: Vec<WindowId>,
+    /// Quit when the last open window closes (the default).
+    quit_on_last_window_closed: bool,
+    /// Counter for close-handler registrations.
+    next_close_handler: u64,
+    /// Events for the ops client (see `handle.rs`), until delivered.
+    /// See [`PanicPolicy`].
+    panic_policy: PanicPolicy,
+    /// The message of the panic that stopped the core, until taken.
+    panic: Option<String>,
+    /// The queue [`UiHandle`]s post to.
+    shared: std::sync::Arc<handle::Shared>,
+    /// Local tasks (see [`spawn_local`]), by id.
+    tasks: HashMap<u64, handle::TaskSlot>,
+    next_task: u64,
+    /// Events for the ops client, held until the batch finishes.
+    app_events: Vec<AppEvent>,
+    /// Where finished batches' app events go; `None` keeps them for
+    /// [`UiCore::take_app_events`].
+    app_event_sink: Option<AppEventSink>,
     /// Menus, alerts, the environment and animation (WS-1 Phase C); the
     /// logic lives in `view::presentation`.
     presentation: crate::view::presentation::PresentationState,
 }
 
-/// IME state of one composing text input, from `TextEdit::composing`.
-#[derive(Default)]
-struct Composition {
-    /// Programmatic text was held back while composing; the edit that ends
-    /// the composition is answered with the wanted text.
-    held: bool,
+impl CoreInner {
+    /// A fresh node id for the builder layer.
+    fn alloc_node(&mut self) -> NodeId {
+        let id = NodeId(self.next_node);
+        self.next_node += 1;
+        id
+    }
+
+    /// Forget builder-layer state for nodes and widgets the tree removed.
+    fn forget(&mut self, removed: tree::store::Removed) {
+        for node in removed.nodes {
+            self.hosts.remove(&node);
+        }
+        for id in removed.widgets {
+            // App closures (and what they capture) are dropped once the
+            // core is released: their `Drop` may touch the UI.
+            let handlers = self.handlers.remove(&id);
+            self.presentation.park(handlers);
+            if let Some(handle) = self.focus_handles.remove(&id) {
+                focus::unbind(&handle, id);
+            }
+        }
+    }
 }
 
-/// Label text policies that change measurement.
-#[derive(Clone, Copy, PartialEq, Debug, Default)]
-struct TextPolicy {
-    /// `0` means no limit.
-    line_limit: u32,
-    truncation: crate::protocol::Truncation,
+/// Where a core is in its life. Every state but `Running` is terminal:
+/// new work is refused (`open_window`, `spawn_local`, `apply_ops`, posts
+/// through a `UiHandle`, timers) and every `WindowHandle` reports closed.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum Lifecycle {
+    Running,
+    /// The app asked to quit (`quit()`, or the last window closed under
+    /// the policy); the batch in progress ends with `Quit`, then the core
+    /// tears down.
+    Quitting,
+    /// Teardown has begun: `Quit` was sent, a panic was contained, or the
+    /// last `UiCore` clone dropped. Later calls return nothing.
+    Ended,
+}
+
+impl CoreInner {
+    /// Whether the core still accepts new work.
+    fn running(&self) -> bool {
+        self.lifecycle == Lifecycle::Running
+    }
+
+    /// Ask to quit when the current batch ends. Posts are refused from now
+    /// on; what is queued is dropped at teardown.
+    fn request_quit(&mut self) {
+        if self.lifecycle == Lifecycle::Running {
+            self.lifecycle = Lifecycle::Quitting;
+            self.shared.refuse_posts();
+        }
+    }
+}
+
+/// A registered timer: its callback, and the window that was current when
+/// it was registered, which is current again while it ticks (M8).
+struct Timer {
+    window: Option<WindowId>,
+    /// Whether a reactive scope owned the timer when it was registered.
+    /// A scope stops its timers when disposed; a timer with no owner (one
+    /// started in a handler) stops with its window instead.
+    scoped: bool,
+    callback: Rc<RefCell<dyn FnMut()>>,
 }
 
 struct PendingFileDialog {
@@ -166,98 +204,120 @@ struct PendingFileDialog {
     callback: Box<dyn FnOnce(Vec<PathBuf>)>,
 }
 
+mod client;
 mod context;
 mod events;
 mod focus;
 mod interaction;
-mod layout_pass;
 mod mount;
-mod order;
+mod panic;
 mod props;
 mod reconcile;
-mod snapping;
+mod windows;
 
 pub use focus::FocusHandle;
+pub use panic::PanicPolicy;
+pub use windows::{
+    on_close_requested, open_window, quit, quit_on_last_window_closed, try_open_window,
+    CloseDecision, OpenWindowError, WindowHandle,
+};
+
+pub use crate::timer::try_interval;
+use context::CURRENT_CORE;
+pub(crate) use context::{
+    current_appearance, current_window_appearance_setter, current_window_size, register_timer,
+    request_file_dialog, set_current_window_appearance, with_current_host, TimerRegistration,
+};
 
 /// Steps the frame-snapping contact search has taken on this thread. Not
 /// part of the API: complexity tests compare it at two tree sizes instead of
 /// timing the layout pass.
 #[cfg(test)]
 pub(crate) fn __snapping_operations() -> u64 {
-    snapping::operation_count()
+    tree::snapping::operation_count()
 }
-
-pub(crate) use context::{
-    current_appearance, current_window_appearance_setter, current_window_size, register_timer,
-    request_file_dialog, set_current_window_appearance, with_current_host, TimerRegistration,
+pub use context::{
+    try_open_file_dialog, try_save_file_dialog, try_set_window_appearance, try_use_appearance,
+    try_use_appearance_setter, try_use_window_size, ui_handle, ContextError, TimerError,
 };
-use context::{CurrentWindowGuard, CURRENT_APPEARANCE, CURRENT_CORE, CURRENT_WINDOW};
-use layout_pass::relayout_if_dirty;
-use mount::mount_view;
+use std::any::Any;
+use std::panic::{catch_unwind, AssertUnwindSafe};
+
+type AppEventSink = Rc<RefCell<dyn FnMut(Vec<AppEvent>)>>;
 
 /// The platform-agnostic UI engine a backend drives. Cheap to clone.
 #[derive(Clone)]
 pub struct UiCore {
+    /// Closes the handle queue and tears the core down when the last clone
+    /// drops (effects may keep `inner` alive past that). First, so it drops
+    /// while `inner` and `app` are still alive.
+    _queue: Rc<client::QueueOwner>,
     inner: Rc<RefCell<CoreInner>>,
     app: Rc<App>,
 }
 
 impl UiCore {
     pub fn new(app: App) -> Self {
+        let app = Rc::new(app);
+        let shared = handle::Shared::new();
+        let inner = Rc::new(RefCell::new(CoreInner {
+            tree: Tree::new(),
+            hosts: HashMap::new(),
+            next_node: NodeId::RESERVED,
+            handlers: HashMap::new(),
+            windows: Vec::new(),
+            timers: HashMap::new(),
+            next_file_dialog: 1,
+            file_dialogs: HashMap::new(),
+            lifecycle: Lifecycle::Running,
+            capabilities: Capabilities::default(),
+            smoke_timer: None,
+            smoke_armed_at: None,
+            focus_handles: HashMap::new(),
+            app: Rc::downgrade(&app),
+            next_window: 1,
+            pending_closes: Vec::new(),
+            quit_on_last_window_closed: !app.keep_running_without_windows,
+            next_close_handler: 1,
+            panic_policy: PanicPolicy::default(),
+            panic: None,
+            shared: shared.clone(),
+            tasks: HashMap::new(),
+            next_task: 1,
+            app_events: Vec::new(),
+            app_event_sink: None,
+            presentation: Default::default(),
+        }));
         UiCore {
-            inner: Rc::new(RefCell::new(CoreInner {
-                taffy: {
-                    // The layout pass snaps edges to device pixels itself,
-                    // at each window's scale, so taffy must not pre-round
-                    // to whole points.
-                    let mut taffy = taffy::TaffyTree::new();
-                    taffy.disable_rounding();
-                    taffy
-                },
-                nodes: SlotMap::with_key(),
-                widget_lookup: HashMap::new(),
-                handlers: HashMap::new(),
-                windows: Vec::new(),
-                mutations: Vec::new(),
-                pending_creates: HashMap::new(),
-                layout_dirty: false,
-                measurer: Rc::new(HeuristicMeasurer),
-                metrics: Rc::new(DefaultMetrics),
-                next_widget: 1,
-                next_timer: 1,
-                timers: HashMap::new(),
-                next_file_dialog: 1,
-                file_dialogs: HashMap::new(),
-                native_text: HashMap::new(),
-                frames: HashMap::new(),
-                scroll_content: HashMap::new(),
-                quitting: false,
-                capabilities: Capabilities::default(),
-                smoke_timer: None,
-                smoke_armed_at: None,
-                hidden_applied: HashMap::new(),
-                text_policies: HashMap::new(),
-                pending_focus: Vec::new(),
-                focused: None,
-                focus_handles: HashMap::new(),
-                composition: HashMap::new(),
-                wanted_text: HashMap::new(),
-                presentation: Default::default(),
-            })),
-            app: Rc::new(app),
+            _queue: Rc::new(client::QueueOwner {
+                shared,
+                inner: Rc::downgrade(&inner),
+            }),
+            inner,
+            app,
         }
     }
 
     /// Install the backend's text measurer. Call before [`UiCore::init`].
     pub fn set_measurer(&self, measurer: impl TextMeasurer + 'static) {
-        self.inner.borrow_mut().measurer = Rc::new(measurer);
+        self.inner.borrow_mut().tree.measurer = Rc::new(measurer);
     }
 
     /// Install the backend's platform metrics (control sizes, body font,
     /// system colours). Call before [`UiCore::init`]. Until a backend calls
-    /// this, layout uses [`DefaultMetrics`].
+    /// this, layout uses [`DefaultMetrics`](crate::metrics::DefaultMetrics).
     pub fn set_metrics(&self, metrics: impl PlatformMetrics + 'static) {
-        self.inner.borrow_mut().metrics = Rc::new(metrics);
+        self.inner.borrow_mut().tree.metrics = Rc::new(metrics);
+    }
+
+    /// The native widgets of every open window in document order, grouped
+    /// by native parent (parents with no native children are left out).
+    ///
+    /// The contract requires native sibling order to equal this order after
+    /// every batch; the headless backend asserts it, and native test drivers
+    /// can compare their own trees against it.
+    pub fn document_order(&self) -> Vec<(NativeParent, Vec<WidgetId>)> {
+        self.inner.borrow().tree.document_order()
     }
 
     /// Declare what the backend supports. Call before [`UiCore::init`].
@@ -275,87 +335,17 @@ impl UiCore {
     /// Build all windows and their initial widget trees. Returns the initial
     /// mutation batch (window creations, widget creations, first layout).
     pub fn init(&self) -> Vec<Mutation> {
+        self.contain(|| self.init_windows())
+    }
+
+    fn init_windows(&self) -> Vec<Mutation> {
         let _dispatch = self.inner.borrow_mut().presentation.enter_dispatch();
         crate::view::presentation::init_app(&mut *self.inner.borrow_mut());
-        for (i, spec) in self.app.windows.iter().enumerate() {
-            let window = WindowId(i as u32 + 1);
-            let root_style = Style::default();
-            let root_key = {
-                let mut inner = self.inner.borrow_mut();
-                inner.mutations.push(Mutation::CreateWindow {
-                    window,
-                    title: spec.title.clone(),
-                    width: spec.width,
-                    height: spec.height,
-                    min_width: spec.min_width,
-                    min_height: spec.min_height,
-                    titlebar_transparent: spec.titlebar_transparent,
-                    background: spec.background,
-                    movable_by_background: spec.movable_by_background,
-                    appearance: spec.appearance,
-                });
-                let root_taffy_style =
-                    layout::to_taffy(ElementKind::Column, &root_style, &*inner.metrics);
-                let taffy_root = inner
-                    .taffy
-                    .new_leaf(root_taffy_style)
-                    .expect("taffy new_leaf");
-                inner.nodes.insert(LNode {
-                    parent: None,
-                    children: Vec::new(),
-                    taffy: taffy_root,
-                    kind: ElementKind::Column,
-                    widget: None,
-                    native_parent: NativeParent::Window(window),
-                    window,
-                    dyn_scope: None,
-                    host_role: HostRole::None,
-                    relax_min_height: true,
-                    applied_props: Vec::new(),
-                    hidden: false,
-                })
-            };
-            // The window scope owns everything created while building this
-            // window's UI, including the size signal. Register the window
-            // state BEFORE mounting: `Dyn` effects run during the mount and
-            // may look the window up (e.g. `use_breakpoint`).
-            let (scope, (size_signal, appearance_signal)) = create_scope(|| {
-                (
-                    crate::reactive::signal(Size::new(spec.width, spec.height)),
-                    crate::reactive::signal(Appearance::Light),
-                )
-            });
-            {
-                let mut inner = self.inner.borrow_mut();
-                inner.windows.push(WindowState {
-                    id: window,
-                    root: root_key,
-                    size: (spec.width, spec.height),
-                    last_layout_size: None,
-                    size_signal,
-                    appearance_signal,
-                    scope,
-                    open: true,
-                    scale: 1.0,
-                });
-                inner.layout_dirty = true;
-            }
-            let builder = spec.builder.clone();
-            let rc = self.inner.clone();
-            run_in_scope(scope, || {
-                let _current_window = CurrentWindowGuard::enter(Some(window));
-                CURRENT_WINDOW.with(|w| *w.borrow_mut() = Some(size_signal));
-                CURRENT_APPEARANCE.with(|w| *w.borrow_mut() = Some(appearance_signal));
-                CURRENT_CORE.with(|w| *w.borrow_mut() = Some(Rc::downgrade(&self.inner)));
-                crate::theme::provide_app_theme(&self.app);
-                let view = builder();
-                mount_view(&rc, view, root_key);
-                CURRENT_WINDOW.with(|w| *w.borrow_mut() = None);
-                CURRENT_APPEARANCE.with(|w| *w.borrow_mut() = None);
-                CURRENT_CORE.with(|w| *w.borrow_mut() = None);
-            });
+        let app = self.app.clone();
+        for spec in &app.windows {
+            self.build_window(spec);
         }
-        if let Some(builder) = self.app.menu_bar.clone() {
+        if let Some(builder) = app.menu_bar.clone() {
             crate::view::presentation::install_menu_bar(context::host_handle(&self.inner), builder);
         }
         if let Some(ms) = smoke_ms_from_env() {
@@ -367,12 +357,28 @@ impl UiCore {
     /// Drain the mutations caused by signal writes made outside
     /// [`UiCore::handle_event`] (from a callback the app owns, or a test),
     /// after relayout. Returns nothing once the core is quitting.
+    ///
+    /// Work posted through a [`UiHandle`] runs first, as in
+    /// [`UiCore::wake`].
     pub fn flush(&self) -> Vec<Mutation> {
-        context::release_parked(&self.inner);
-        if self.inner.borrow().quitting {
+        self.contain(|| {
+            context::release_parked(&self.inner);
+            if !self.inner.borrow().running() {
+                return self.quit_batch();
+            }
+            let _dispatch = self.inner.borrow_mut().presentation.enter_dispatch();
+            self.drain_queue();
+            self.finish()
+        })
+    }
+
+    /// For a call made while quitting: `[Quit]` (after what is pending) if
+    /// quitting began outside a call, as [`UiCore::apply_ops`] can, and
+    /// nothing once `Quit` was sent.
+    fn quit_batch(&self) -> Vec<Mutation> {
+        if self.inner.borrow().lifecycle == Lifecycle::Ended {
             return Vec::new();
         }
-        let _dispatch = self.inner.borrow_mut().presentation.enter_dispatch();
         self.finish()
     }
 
@@ -391,7 +397,7 @@ impl UiCore {
             let Some((window, complete)) = next else {
                 break;
             };
-            let _current_window = CurrentWindowGuard::enter(Some(window));
+            let _current_window = context::CurrentWindowGuard::enter(Some(window));
             crate::reactive::batch(complete);
         }
     }
@@ -399,30 +405,141 @@ impl UiCore {
     /// Relayout if needed and drain pending mutations.
     fn finish(&self) -> Vec<Mutation> {
         self.run_owed_completions();
+        self.close_pending_windows();
         context::release_parked(&self.inner);
-        relayout_if_dirty(&self.inner);
         let mut inner = self.inner.borrow_mut();
-        // Focus requests go last, after the frames that place their targets.
-        let focus = std::mem::take(&mut inner.pending_focus);
-        for id in focus {
-            if inner.widget_lookup.contains_key(&id) {
-                inner.mutations.push(Mutation::Focus { id });
-            }
-        }
+        let mut out = inner.tree.finish();
         // The batch's animation, if any, covers the whole batch.
         if let Some(animation) = inner.presentation.take_batch_animation() {
-            if !inner.mutations.is_empty() {
-                let transaction = crate::view::presentation::transaction(animation);
-                inner.mutations.insert(0, transaction);
+            if !out.is_empty() {
+                out.insert(0, crate::view::presentation::transaction(animation));
             }
         }
-        let mut out = std::mem::take(&mut inner.mutations);
-        inner.pending_creates.clear();
-        if inner.quitting {
+        let quitting = inner.lifecycle == Lifecycle::Quitting;
+        if quitting {
             out.push(Mutation::Quit);
+        }
+        drop(inner);
+        self.deliver_app_events();
+        if quitting {
+            self.dispose_after_quit();
         }
         out
     }
+
+    /// The app has quit: dispose every window's reactive scope (running its
+    /// cleanups) and drop the local tasks now, rather than whenever the
+    /// last reference to the core's state goes (effects can keep it alive
+    /// until the thread exits). The tree is left as the backend last saw
+    /// it; the backend is stopping, so mutations the teardown causes are
+    /// dropped.
+    fn dispose_after_quit(&self) {
+        let panicked = teardown(&self.inner);
+        self.drop_pending_mutations();
+        if let Some(payload) = panicked {
+            if self.inner.borrow().panic_policy == PanicPolicy::Unwind {
+                std::panic::resume_unwind(payload);
+            }
+            let message = panic::message(&*payload);
+            self.inner.borrow_mut().panic.get_or_insert(message);
+        }
+    }
+
+    /// The backend is stopping: nothing the teardown caused is sent.
+    fn drop_pending_mutations(&self) {
+        let mut inner = self.inner.borrow_mut();
+        inner.tree.mutations.clear();
+        inner.tree.pending_creates.clear();
+        inner.tree.pending_focus.clear();
+    }
+}
+
+/// Tear the core down, once: at quit, after a contained panic, or when the
+/// last [`UiCore`] clone drops (never on a clone). The core is `Ended`
+/// from the first step, so nothing the teardown runs can add work. The
+/// order is fixed:
+///
+/// 1. dispose every open window's reactive scope, running its cleanups
+///    with that window current;
+/// 2. shut down app-level state (`shutdown_app_state`);
+/// 3. cancel the local tasks (drop their futures) and drop the closures
+///    still queued by `UiHandle`s;
+/// 4. release deferred drops.
+///
+/// Every step runs outside any `CoreInner` borrow, and each window's
+/// cleanups and each dropped task or closure under its own `catch_unwind`,
+/// so one panic cannot skip the rest. Returns the first panic's payload.
+fn teardown(inner: &Rc<RefCell<CoreInner>>) -> Option<Box<dyn Any + Send>> {
+    let (scopes, shared) = {
+        let Ok(mut core) = inner.try_borrow_mut() else {
+            return None;
+        };
+        if core.lifecycle == Lifecycle::Ended {
+            return None;
+        }
+        core.lifecycle = Lifecycle::Ended;
+        let scopes: Vec<(WindowId, Scope)> = core
+            .windows
+            .iter_mut()
+            .filter(|w| w.open)
+            .map(|w| {
+                w.open = false;
+                (w.id, w.scope)
+            })
+            .collect();
+        (scopes, core.shared.clone())
+    };
+    let queued = shared.close();
+    let mut first: Option<Box<dyn Any + Send>> = None;
+    let mut guarded = |f: &mut dyn FnMut()| {
+        if let Err(payload) = catch_unwind(AssertUnwindSafe(f)) {
+            first.get_or_insert(payload);
+        }
+    };
+    // Teardown code sees this core as current, so what it calls is refused
+    // as "ended" rather than "no core".
+    let _core = context::CurrentCoreGuard::enter(inner);
+    for (window, scope) in scopes {
+        // Cleanups run as when the user closes a window, so window-scoped
+        // setters keep working.
+        let _window = context::CurrentWindowGuard::enter(Some(window));
+        guarded(&mut || dispose_scope(scope));
+    }
+    guarded(&mut || shutdown_app_state(inner));
+    let tasks = inner
+        .try_borrow_mut()
+        .map(|mut core| std::mem::take(&mut core.tasks))
+        .unwrap_or_default();
+    for task in tasks.into_values() {
+        let mut task = Some(task);
+        guarded(&mut || drop(task.take()));
+    }
+    for message in queued {
+        let mut message = Some(message);
+        guarded(&mut || drop(message.take()));
+    }
+    guarded(&mut || release_deferred_drops(inner));
+    first
+}
+
+/// Teardown step 2: app-level state that outlives any one window (menu-bar
+/// scope, environment signal, pending alert, context-menu and owed
+/// callbacks), torn down by `presentation::shutdown` with the core
+/// released.
+fn shutdown_app_state(inner: &Rc<RefCell<CoreInner>>) {
+    let state = inner
+        .try_borrow_mut()
+        .map(|mut core| core.presentation.take_for_shutdown());
+    if let Ok(mut state) = state {
+        crate::view::presentation::shutdown(&mut state);
+    }
+}
+
+/// Teardown step 4: values whose drop was deferred until no `CoreInner`
+/// borrow is held: the bin is taken under a short borrow and dropped
+/// after it ends.
+fn release_deferred_drops(inner: &Rc<RefCell<CoreInner>>) {
+    context::release_parked(inner);
 }
 
 /// The platform metrics of the core that is building a window or handling
@@ -430,7 +547,7 @@ impl UiCore {
 /// borrowed, which callers treat like "no core".
 pub(crate) fn current_metrics() -> Option<Rc<dyn PlatformMetrics>> {
     let core = CURRENT_CORE.with(|slot| slot.borrow().clone())?.upgrade()?;
-    let metrics = core.try_borrow().ok()?.metrics.clone();
+    let metrics = core.try_borrow().ok()?.tree.metrics.clone();
     Some(metrics)
 }
 
@@ -469,10 +586,12 @@ impl UiCore {
     /// Start the smoke-hook timer (see [`SMOKE_ENV`]).
     fn arm_smoke_timer(&self, ms: u64) {
         let mut inner = self.inner.borrow_mut();
-        let id = inner.next_timer;
-        inner.next_timer += 1;
+        let id = inner.tree.alloc_timer();
         inner.smoke_timer = Some(id);
         inner.smoke_armed_at = Some(std::time::Instant::now());
-        inner.mutations.push(Mutation::StartTimer { id, ms });
+        inner.tree.mutations.push(Mutation::StartTimer { id, ms });
     }
 }
+
+#[cfg(test)]
+mod tests;

@@ -254,7 +254,6 @@ fn the_menu_builder_is_released_when_the_app_quits_and_the_ui_drops() {
 }
 
 #[test]
-#[ignore = "needs WS-3A last-handle teardown"]
 fn dropping_a_running_ui_releases_the_menu_builder() {
     let token = Rc::new(());
     let weak: Weak<()> = Rc::downgrade(&token);
@@ -613,8 +612,9 @@ fn an_owed_completion_whose_window_an_earlier_one_closed_does_not_run() {
 
 // ---- the bin drains on every exit -------------------------------------------
 
-#[test]
-fn a_panicking_cleanup_at_quit_still_releases_what_the_core_held() {
+/// A session whose menu-bar cleanup panics at quit, holding a token in a
+/// pending alert's callback. Returns the core and a weak ref to the token.
+fn panicking_quit_session() -> (UiCore, Rc<RefCell<Weak<()>>>) {
     let held = Rc::new(RefCell::new(Weak::new()));
     let h = held.clone();
     let core = UiCore::new(
@@ -638,6 +638,32 @@ fn a_panicking_cleanup_at_quit_still_releases_what_the_core_held() {
     let ask = find_button(&core.init(), "Ask");
     core.handle_event(Event::Clicked { id: ask });
     assert!(held.borrow().upgrade().is_some());
+    (core, held)
+}
+
+#[test]
+fn a_panicking_cleanup_at_quit_still_releases_what_the_core_held() {
+    // The default policy contains the panic and reports it.
+    let (core, held) = panicking_quit_session();
+    let batch = core.handle_event(Event::WindowCloseRequested {
+        window: WindowId(1),
+    });
+    assert_eq!(batch.last(), Some(&Mutation::Quit));
+    assert!(
+        core.take_panic()
+            .is_some_and(|m| m.contains("menu cleanup panic")),
+        "the cleanup panicked"
+    );
+    assert!(
+        held.borrow().upgrade().is_none(),
+        "released despite the panic"
+    );
+}
+
+#[test]
+fn a_panicking_cleanup_at_quit_still_releases_what_the_core_held_when_unwinding() {
+    let (core, held) = panicking_quit_session();
+    core.set_panic_policy(aluminium_core::runtime::PanicPolicy::Unwind);
     let quit = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
         core.handle_event(Event::WindowCloseRequested {
             window: WindowId(1),

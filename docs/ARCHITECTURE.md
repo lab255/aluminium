@@ -100,10 +100,11 @@ open):
   scope lives inside the scope that built its widget, so removing the
   widget disposes the menu's reactive state; each showing has an
   `opening` id so stale reports cannot reach a newer one. The app scope
-  (menu bar, environment) is disposed by `presentation::shutdown` when the
-  last window closes. Teardown when the last `UiCore` handle is dropped
-  belongs to the runtime's last-handle hook, which calls the same
-  function.
+  (menu bar, environment, pending alerts and owed completions) is torn
+  down by `presentation::shutdown`, called from the runtime's teardown
+  (`shutdown_app_state`, step 2): at quit, after a contained panic, or
+  when the last `UiCore` clone drops, never on a clone. The bin is
+  drained last (`release_deferred_drops`).
 * **Requests a backend cannot answer** (alerts, file dialogs without the
   capability) are completed by the core itself when the outermost
   dispatch finishes, each in its window if that window is still open, so

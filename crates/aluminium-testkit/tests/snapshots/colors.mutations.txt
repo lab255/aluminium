@@ -59,7 +59,6 @@ SetProp { id: WidgetId(12), prop: Text("rgb(255, 127, 80)") }
 SetProp { id: WidgetId(10), prop: TextColor(Some(Rgba(Rgba { r: 255, g: 102, b: 102, a: 255 }))) }
 SetProp { id: WidgetId(11), prop: Text("#FF6666") }
 SetProp { id: WidgetId(12), prop: Text("rgb(255, 102, 102)") }
-SetProp { id: WidgetId(19), prop: Checked(true) }
 SetFrame { id: WidgetId(12), frame: Rect { x: 160.0, y: 229.0, width: 140.0, height: 19.0 } }
 # step 3: expect "Web safe" Checked(true)
 # step 4: SetValue(255.0) on Slider[0]

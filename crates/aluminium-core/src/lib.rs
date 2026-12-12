@@ -55,7 +55,9 @@ pub use protocol::{
 };
 pub use reactive::{batch, effect, memo, on_cleanup, signal, untrack, Memo, Signal};
 pub use responsive::{use_breakpoint, use_window_size, Breakpoint};
+pub use runtime::tree;
 pub use runtime::UiCore;
+pub use runtime::{spawn_local, ui_handle, UiHandle};
 pub use style::{Align, Dim, Edges, Justify, Style};
 pub use theme::{
     use_control_style, use_theme, Color, ColorToken, ControlStyle, TextRole, Theme, ThemeHandle,
@@ -231,6 +233,14 @@ pub mod prelude {
         Slider, Spacer, Surface, Switch, Text, TextArea, TextInput, View,
     };
     pub use crate::view::{Animation, Menu, MenuBar, MenuItem, PathBuilder, Shape};
+    // Windows, quitting, and the non-panicking forms of the window-scoped
+    // functions (WS-3A).
+    pub use crate::runtime::{
+        on_close_requested, open_window, quit, quit_on_last_window_closed, try_interval,
+        try_open_file_dialog, try_open_window, try_save_file_dialog, try_set_window_appearance,
+        try_use_appearance, try_use_appearance_setter, try_use_window_size, CloseDecision,
+        ContextError, OpenWindowError, TimerError, WindowHandle,
+    };
     pub use crate::{
         choose_files, interval, open_file_dialog, save_file_dialog, set_window_appearance,
         show_alert, use_appearance, use_appearance_setter, use_environment, with_animation,

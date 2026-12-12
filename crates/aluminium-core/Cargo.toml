@@ -11,3 +11,10 @@ rust-version.workspace = true
 taffy = { workspace = true }
 slotmap = { workspace = true }
 thiserror = { workspace = true }
+serde = { version = "1", features = ["derive"], optional = true }
+postcard = { version = "1", default-features = false, features = ["alloc"], optional = true }
+
+[features]
+# Serde derives and a compact binary encoding for the tree ops and the
+# backend protocol (`aluminium_core::runtime::tree::wire`).
+wire = ["dep:serde", "dep:postcard"]

@@ -64,7 +64,7 @@ fn count(_steps: u64) {
 /// The contact-search steps taken on this thread so far (see
 /// [`OPERATIONS`]). For complexity tests only.
 #[cfg(test)]
-pub(super) fn operation_count() -> u64 {
+pub(crate) fn operation_count() -> u64 {
     OPERATIONS.with(std::cell::Cell::get)
 }
 

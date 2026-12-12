@@ -23,7 +23,7 @@ use crate::protocol::{
     TextEdit, TextMeasurer, Truncation, WidgetId, WidgetKind, WindowAppearance, WindowBackground,
     WindowId,
 };
-use crate::runtime::UiCore;
+use crate::runtime::{PanicPolicy, UiCore};
 use std::collections::{HashMap, HashSet};
 use std::fmt::Write as _;
 use std::path::PathBuf;
@@ -413,8 +413,14 @@ impl HeadlessUi {
 
     /// Wrap a core that has not been initialised yet, declaring
     /// `capabilities` on it.
+    ///
+    /// Panics in app code unwind out of the driver
+    /// ([`PanicPolicy::Unwind`]): headless is the reference backend and the
+    /// test harness, not a native event loop, so a test (or the headless
+    /// smoke run) sees the panic itself rather than a `Quit` batch.
     fn with_core(core: UiCore, capabilities: Capabilities) -> Self {
         core.set_capabilities(capabilities);
+        core.set_panic_policy(PanicPolicy::Unwind);
         HeadlessUi {
             core,
             widgets: HashMap::new(),
@@ -1088,15 +1094,16 @@ impl HeadlessUi {
     /// Simulate the input method committing its composition as `text`. Any
     /// `Text` held during the composition is discarded, and the core
     /// receives a `TextEdited` with `composing: false` (and
-    /// `discarded_text` when a `Text` was discarded); its answer carries the
-    /// text the app wants.
+    /// `discarded_text` when a `Text` was discarded). The commit beats any
+    /// held write, so the input keeps `text` unless the commit's own
+    /// handlers write something else.
     pub fn commit_text(&mut self, id: WidgetId, text: &str) {
         self.end_composition(id, Some(text));
     }
 
     /// Simulate the user cancelling the composition (Escape in most input
     /// methods): the input reverts to its text before the composition
-    /// began, and the core is told exactly as for a commit.
+    /// began, and the core is told as for a commit, with `cancelled` set.
     pub fn cancel_composition(&mut self, id: WidgetId) {
         self.end_composition(id, None);
     }
@@ -1113,7 +1120,9 @@ impl HeadlessUi {
         let discarded = w.deferred_text.take().is_some();
         let text = w.text.clone();
         self.event(Event::TextEdited(
-            TextEdit::new(id, text).discarded_text(discarded),
+            TextEdit::new(id, text)
+                .discarded_text(discarded)
+                .cancelled(committed.is_none()),
         ));
     }
 

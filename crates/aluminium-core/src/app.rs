@@ -82,6 +82,9 @@ pub struct App {
     pub(crate) theme: Option<crate::theme::ThemeSource>,
     /// Builds the menu bar, set with [`App::menu_bar`].
     pub(crate) menu_bar: Option<Rc<dyn Fn() -> MenuBar>>,
+    /// Keep running with no windows, set with
+    /// [`App::quit_on_last_window_closed`].
+    pub(crate) keep_running_without_windows: bool,
 }
 
 impl App {
@@ -103,6 +106,17 @@ impl App {
     /// GTK apps have none by default).
     pub fn menu_bar(mut self, build: impl Fn() -> MenuBar + 'static) -> Self {
         self.menu_bar = Some(Rc::new(build));
+        self
+    }
+
+    /// Whether the app quits when its last open window closes (the
+    /// default, `true`). With `false` it keeps running with no windows
+    /// until it calls [`quit`](crate::runtime::quit) or opens another
+    /// window. The same as calling
+    /// [`quit_on_last_window_closed`](crate::runtime::quit_on_last_window_closed)
+    /// while the app runs.
+    pub fn quit_on_last_window_closed(mut self, quit: bool) -> Self {
+        self.keep_running_without_windows = !quit;
         self
     }
 

@@ -28,6 +28,28 @@ fn run(self, core: UiCore) -> Result<(), AluError>
 5. When a batch contains `Mutation::Quit` (always last in its batch), exit
    the event loop and return `Ok(())`.
 
+**Lifecycle and quit policy.** The app, not the backend, decides when to
+quit:
+
+* **Zero windows is a valid running state.** Closing the last window is just
+  a `CloseWindow`; keep the event loop running. The core itself emits `Quit`
+  when the app's quit-on-last-window-closed policy (on by default) says so.
+  Do not end the loop because the window count reached zero, and do not
+  apply platform defaults that do (for example AppKit's
+  `applicationShouldTerminateAfterLastWindowClosed` must return false, and
+  a GTK `Application` must be held so it does not exit with no windows).
+* **Explicit termination still works.** The platform's own quit request
+  (Cmd-Q, the app menu's Quit, `WM_ENDSESSION`, a GTK `quit` action) ends
+  the loop as before, whether or not windows are open.
+* **Timers stop only when the core says so.** Stop a timer for its
+  `StopTimer`, or all of them on `Quit`, and never because a window closed:
+  the core sends `StopTimer` itself for the timers that die with a window.
+  With the quit-on-last-window-closed policy off, app-owned timers
+  therefore keep firing while no window is open; with it on, the batch
+  that closes the last window ends with `Quit`.
+* On `Quit` the core has already disposed every window's reactive state;
+  destroy the native windows and widgets and return.
+
 `UiCore` is `!Send`; everything happens on the main thread.
 
 ## Coordinates and units
@@ -322,7 +344,7 @@ always hold the effective concrete `Rgba`.
 * `SelectionChanged { index }` — the **user** picked an option in a select
   or radio group. Never emitted for `Items`/`Selected` prop applications or
   the clamping they cause.
-* `TextEdited(TextEdit { id, text, composing, discarded_text })` — the IME-aware form of
+* `TextEdited(TextEdit { id, text, composing, discarded_text, cancelled })` — the IME-aware form of
   `TextChanged`; see [Text input and IME composition](#text-input-and-ime-composition).
 * `FocusChanged { id, focused }` and `KeyDown { id, key, modifiers }` — see
   [Focus and keyboard](#focus-and-keyboard).
@@ -342,6 +364,12 @@ always hold the effective concrete `Rgba`.
 * `AlertCompleted` — see [Alerts](#alerts).
 * `Pointer(PointerEvent)` — see [Pointer events](#pointer-events).
 * `EnvironmentChanged(Environment)` — see [Environment](#environment).
+* `Wake` — the waker installed with `UiCore::set_waker` fired and the
+  backend is back on the main thread: the core runs the work posted
+  through `UiHandle`s and returns its batch. The same as calling
+  `UiCore::wake()`; a backend whose event loop already dispatches
+  through `handle_event` can send this instead. See
+  [BINDINGS.md](BINDINGS.md).
 
 Every event → `handle_event` → apply returned batch, synchronously, on the
 main thread.
@@ -487,14 +515,16 @@ is the reference key-view loop.
 
 ## Text input and IME composition
 
-`Event::TextEdited(TextEdit { id, text, composing, discarded_text })`
+`Event::TextEdited(TextEdit { id, text, composing, discarded_text, cancelled })`
 reports every user edit of a text input, secure input or text area. `text`
 is the widget's full native text, including any marked (uncommitted)
-input-method text, and `composing` is true while marked text exists. Build
-it with `TextEdit::new(id, text).composing(flag).discarded_text(flag)`; the
-struct is `#[non_exhaustive]` so fields (a sequence number, say) can be
-added without breaking backends. The legacy `TextChanged { id, text }` is
-still accepted and means `composing: false, discarded_text: false`.
+input-method text, and `composing` is true while marked text exists.
+`cancelled` is set only on the edit that ends a composition, when the input
+method cancelled it rather than committing. Build it with
+`TextEdit::new(id, text).composing(flag).discarded_text(flag).cancelled(flag)`;
+the struct is `#[non_exhaustive]` so fields can be added without breaking
+backends. The legacy `TextChanged { id, text }` is still accepted and means
+`composing: false, discarded_text: false, cancelled: false`.
 
 **A backend must not apply a programmatic `Text` while the input method has
 marked text.** Replacing the text mid-composition would cancel or corrupt the
@@ -518,24 +548,35 @@ by the backend; the core decides what the input shows once composition ends.
    `Text` and send one `TextEdited` with `composing: false` and the input's
    text after the end: the committed text, or, after a cancel, whatever the
    input method restored. Set `discarded_text: true` if you discarded a held
-   `Text`.
-4. **The core's reply.** If a write was held back on either side (by the core
-   in step 1, or by the backend as `discarded_text` reports) and the wanted
-   text differs from the input's text after the commit handlers ran, the reply
-   contains `Text(wanted)`. Apply it as usual. A one-way input therefore ends
-   up showing the app's latest value. A bound input keeps the committed text,
-   because the binding wrote it into the model and made it the wanted text. A
-   write made by the commit's own handlers is sent normally and supersedes
-   anything held.
-5. **Nothing discarded**: when the end of a composition reports nothing
-   discarded and the core held nothing, the committed text stands, exactly as
-   after typing. This happens when an earlier `Text` was applied and the user
-   then composed on top of it. Do not set `discarded_text` in that case.
+   `Text`, and `cancelled: true` if the input method cancelled the
+   composition (AppKit: `unmarkText` without `insertText`, or the marked text
+   removed; GTK: `preedit-end` with no `commit`; Win32/TSF: the composition
+   ended with its range emptied or reverted).
+4. **The core's reply to a commit** (`cancelled: false`). The user's commit
+   wins over any write held on either side: it is delivered to bindings and
+   handlers as a user edit, a bound input writes it into the model, and the
+   held write is dropped. No `Text` follows unless the commit's own handlers
+   write one, which is sent normally.
+5. **The core's reply to a cancel** (`cancelled: true`). If a write was held
+   back on either side (by the core in step 1, or by the backend as
+   `discarded_text` reports), the restored text is **not** delivered to
+   bindings or handlers as a user edit: the app's value stands. A binding
+   whose model the composition's provisional edits wrote gets the app's
+   value back, and the reply contains `Text(wanted)` whenever it differs
+   from the restored text. Apply it as usual, so the model and the widget
+   both end with the programmatic value. A binding echoing a provisional
+   edit is not a programmatic write and never replaces that value. If nothing was held, the restored text is delivered as an ordinary
+   edit, exactly as after typing.
+6. **Nothing discarded**: when an earlier `Text` was applied and the user
+   then composed on top of it, nothing is held anywhere; do not set
+   `discarded_text`. The committed (or restored) text stands as in steps 4
+   and 5.
 
 A backend that cannot observe composition sends `composing: false` (or
 `TextChanged`), never holds a `Text`, and leaves
 `Capabilities::ime_composition` false. `HeadlessUi::compose_text`,
-`commit_text` and `cancel_composition` are the reference.
+`commit_text` and `cancel_composition` are the reference (a cancel reports
+`cancelled: true`).
 
 ## Scale and pixel snapping
 
@@ -757,8 +798,9 @@ construction, so effects and timers can enqueue the same mutation safely.
 serialized main-thread
 event cycle. IDs are core-owned; a late tick after scope disposal is a no-op.
 Starting an existing timer ID replaces it. Stopping an absent ID is a no-op.
-Backends invalidate every remaining timer when their last window is torn down
-and on `Quit`. Effective appearance is reported per window after initial native
+Backends stop a timer only for its `StopTimer`, and every remaining timer on
+`Quit`; closing the last window does not stop timers (see
+[Control flow](#control-flow)). Effective appearance is reported per window after initial native
 window creation and thereafter only when the effective Light/Dark value changes;
 per-window overrides participate in the same effective-appearance path.
 

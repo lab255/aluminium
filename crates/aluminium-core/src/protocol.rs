@@ -21,10 +21,12 @@ use std::path::PathBuf;
 
 /// Identifies a native widget. Allocated by the core; never reused.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Debug)]
+#[cfg_attr(feature = "wire", derive(serde::Serialize, serde::Deserialize))]
 pub struct WidgetId(pub u64);
 
 /// Identifies a window. Allocated by the core; never reused.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Debug)]
+#[cfg_attr(feature = "wire", derive(serde::Serialize, serde::Deserialize))]
 pub struct WindowId(pub u32);
 
 impl fmt::Display for WidgetId {
@@ -36,6 +38,7 @@ impl fmt::Display for WidgetId {
 /// The set of native widgets a backend must provide. Deliberately small: each
 /// maps to a first-class control on every target platform.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
+#[cfg_attr(feature = "wire", derive(serde::Serialize, serde::Deserialize))]
 #[non_exhaustive]
 pub enum WidgetKind {
     /// Static text. AppKit: `NSTextField` (label config). GTK: `GtkLabel`.
@@ -101,6 +104,7 @@ pub enum WidgetKind {
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
+#[cfg_attr(feature = "wire", derive(serde::Serialize, serde::Deserialize))]
 #[non_exhaustive]
 pub enum Material {
     Glass,
@@ -109,6 +113,7 @@ pub enum Material {
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
+#[cfg_attr(feature = "wire", derive(serde::Serialize, serde::Deserialize))]
 #[non_exhaustive]
 pub enum WindowBackground {
     #[default]
@@ -118,6 +123,7 @@ pub enum WindowBackground {
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
+#[cfg_attr(feature = "wire", derive(serde::Serialize, serde::Deserialize))]
 #[non_exhaustive]
 pub enum WindowAppearance {
     #[default]
@@ -127,6 +133,7 @@ pub enum WindowAppearance {
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
+#[cfg_attr(feature = "wire", derive(serde::Serialize, serde::Deserialize))]
 #[non_exhaustive]
 pub enum Appearance {
     #[default]
@@ -135,6 +142,7 @@ pub enum Appearance {
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug, Default)]
+#[cfg_attr(feature = "wire", derive(serde::Serialize, serde::Deserialize))]
 #[non_exhaustive]
 pub enum FontFamily {
     #[default]
@@ -146,6 +154,7 @@ pub enum FontFamily {
 
 /// How an [`WidgetKind::Image`] scales into its frame.
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
+#[cfg_attr(feature = "wire", derive(serde::Serialize, serde::Deserialize))]
 #[non_exhaustive]
 pub enum ImageFit {
     /// Scale preserving aspect ratio so the whole image fits (letterboxed).
@@ -159,6 +168,7 @@ pub enum ImageFit {
 
 /// Which native file panel to present.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
+#[cfg_attr(feature = "wire", derive(serde::Serialize, serde::Deserialize))]
 #[non_exhaustive]
 pub enum FileDialogKind {
     Open,
@@ -167,6 +177,7 @@ pub enum FileDialogKind {
 
 /// Options shared by native open and save panels.
 #[derive(Clone, PartialEq, Eq, Debug, Default)]
+#[cfg_attr(feature = "wire", derive(serde::Serialize, serde::Deserialize))]
 #[non_exhaustive]
 pub struct FileDialogOptions {
     pub title: String,
@@ -228,6 +239,7 @@ impl FileDialogOptions {
 
 /// Horizontal text alignment within a label's frame.
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
+#[cfg_attr(feature = "wire", derive(serde::Serialize, serde::Deserialize))]
 pub enum TextAlign {
     #[default]
     Start,
@@ -237,6 +249,7 @@ pub enum TextAlign {
 
 /// 8-bit RGBA color.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
+#[cfg_attr(feature = "wire", derive(serde::Serialize, serde::Deserialize))]
 pub struct Rgba {
     pub r: u8,
     pub g: u8,
@@ -256,6 +269,7 @@ impl Rgba {
 /// A platform colour that the backend resolves itself, so it follows the
 /// system's light/dark appearance, accent colour and contrast settings.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+#[cfg_attr(feature = "wire", derive(serde::Serialize, serde::Deserialize))]
 #[non_exhaustive]
 pub enum SystemColor {
     /// Primary text.
@@ -306,6 +320,7 @@ impl SystemColor {
 /// [`SystemColor`] the backend resolves. Existing `Rgba` call sites convert
 /// through `From<Rgba>`.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
+#[cfg_attr(feature = "wire", derive(serde::Serialize, serde::Deserialize))]
 #[non_exhaustive]
 pub enum ColorValue {
     Rgba(Rgba),
@@ -339,6 +354,7 @@ impl From<SystemColor> for ColorValue {
 /// backends map it to the platform's control sizes (`NSControlSize` on
 /// AppKit, CSS classes on GTK); the themed tier picks metrics by it.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug, Default)]
+#[cfg_attr(feature = "wire", derive(serde::Serialize, serde::Deserialize))]
 #[non_exhaustive]
 pub enum ControlSize {
     Small,
@@ -351,6 +367,7 @@ pub enum ControlSize {
 /// platform's own button styles; the themed tier maps it to a component
 /// variant.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug, Default)]
+#[cfg_attr(feature = "wire", derive(serde::Serialize, serde::Deserialize))]
 #[non_exhaustive]
 pub enum ButtonStyle {
     /// The platform's standard bordered push button.
@@ -366,6 +383,7 @@ pub enum ButtonStyle {
 
 /// What a push button does in its window's keyboard model.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug, Default)]
+#[cfg_attr(feature = "wire", derive(serde::Serialize, serde::Deserialize))]
 #[non_exhaustive]
 pub enum ButtonRole {
     /// An ordinary button.
@@ -385,6 +403,7 @@ pub enum ButtonRole {
 /// Where a single-line label that does not fit its frame is cut, with an
 /// ellipsis.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug, Default)]
+#[cfg_attr(feature = "wire", derive(serde::Serialize, serde::Deserialize))]
 #[non_exhaustive]
 pub enum Truncation {
     /// Do not truncate: text that does not fit is clipped.
@@ -406,6 +425,7 @@ pub enum Truncation {
 /// roles on AppKit, UI Automation control types on Win32, `GtkAccessibleRole`
 /// on GTK).
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+#[cfg_attr(feature = "wire", derive(serde::Serialize, serde::Deserialize))]
 #[non_exhaustive]
 pub enum AccessibilityRole {
     /// A container that groups its children and has no semantics of its own.
@@ -512,6 +532,7 @@ impl WidgetKind {
 
 /// A key, as reported by [`Event::KeyDown`] and named by a [`Shortcut`].
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+#[cfg_attr(feature = "wire", derive(serde::Serialize, serde::Deserialize))]
 #[non_exhaustive]
 pub enum Key {
     /// A key that produces a character. Letters are reported lower-case
@@ -542,6 +563,7 @@ pub enum Key {
 ///
 /// Combine flags with `|`: `Modifiers::SHIFT | Modifiers::PRIMARY`.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug, Default)]
+#[cfg_attr(feature = "wire", derive(serde::Serialize, serde::Deserialize))]
 pub struct Modifiers(u8);
 
 impl Modifiers {
@@ -613,6 +635,7 @@ impl std::ops::BitOrAssign for Modifiers {
 /// assert_eq!((save.key, save.modifiers), (Key::Character('s'), Modifiers::PRIMARY));
 /// ```
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+#[cfg_attr(feature = "wire", derive(serde::Serialize, serde::Deserialize))]
 #[non_exhaustive]
 pub struct Shortcut {
     pub key: Key,
@@ -635,6 +658,7 @@ impl Shortcut {
 /// [`Event::TextEdited`]. Build one with [`TextEdit::new`]; new fields
 /// (such as a sequence number) may be added without breaking backends.
 #[derive(Clone, PartialEq, Eq, Debug)]
+#[cfg_attr(feature = "wire", derive(serde::Serialize, serde::Deserialize))]
 #[non_exhaustive]
 pub struct TextEdit {
     pub id: WidgetId,
@@ -650,6 +674,13 @@ pub struct TextEdit {
     /// to show, so a write the core sent before it learnt about the
     /// composition is not lost.
     pub discarded_text: bool,
+    /// Set on the edit that ends a composition (`composing: false`) when the
+    /// input method cancelled it rather than committing it: `text` is what
+    /// the input shows after the cancel (normally its text from before the
+    /// composition). A cancel is not a user edit: if the app wrote text
+    /// while the user composed, the core applies that write instead of
+    /// reporting the restored text. Leave it false on a commit.
+    pub cancelled: bool,
 }
 
 impl TextEdit {
@@ -660,6 +691,7 @@ impl TextEdit {
             text: text.into(),
             composing: false,
             discarded_text: false,
+            cancelled: false,
         }
     }
 
@@ -675,6 +707,13 @@ impl TextEdit {
         self.discarded_text = discarded;
         self
     }
+
+    /// Set whether this edit ends a composition the input method cancelled
+    /// (see [`TextEdit::cancelled`]).
+    pub fn cancelled(mut self, cancelled: bool) -> Self {
+        self.cancelled = cancelled;
+        self
+    }
 }
 
 /// What a backend supports beyond the base protocol. A backend declares it
@@ -683,6 +722,7 @@ impl TextEdit {
 /// [`UiCore::capabilities`](crate::UiCore::capabilities). Every field
 /// defaults to `false`, so a backend that declares nothing claims nothing.
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
+#[cfg_attr(feature = "wire", derive(serde::Serialize, serde::Deserialize))]
 #[non_exhaustive]
 pub struct Capabilities {
     /// Reports each window's effective light/dark appearance with
@@ -822,6 +862,7 @@ pub struct Capabilities {
 ///
 /// Backends must ignore props that don't apply to a widget's kind.
 #[derive(Clone, PartialEq, Debug)]
+#[cfg_attr(feature = "wire", derive(serde::Serialize, serde::Deserialize))]
 #[non_exhaustive]
 pub enum Prop {
     /// Label/button/checkbox text, or the text input/area's current value.
@@ -954,6 +995,7 @@ pub enum Prop {
 
 /// Where a native widget is attached and what its frames are relative to.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+#[cfg_attr(feature = "wire", derive(serde::Serialize, serde::Deserialize))]
 #[non_exhaustive]
 pub enum NativeParent {
     /// Direct child of the window's content area. Frames are relative to the
@@ -969,6 +1011,7 @@ pub enum NativeParent {
 /// A rectangle in logical points, y-down, relative to the widget's
 /// [`NativeParent`] coordinate space.
 #[derive(Clone, Copy, PartialEq, Debug, Default)]
+#[cfg_attr(feature = "wire", derive(serde::Serialize, serde::Deserialize))]
 pub struct Rect {
     pub x: f32,
     pub y: f32,
@@ -989,6 +1032,7 @@ impl Rect {
 
 /// A size in logical points.
 #[derive(Clone, Copy, PartialEq, Debug, Default)]
+#[cfg_attr(feature = "wire", derive(serde::Serialize, serde::Deserialize))]
 pub struct Size {
     pub width: f32,
     pub height: f32,
@@ -1003,6 +1047,7 @@ impl Size {
 /// An instruction from the core to the backend. Backends apply each batch in
 /// order, then return control to the event loop.
 #[derive(Clone, PartialEq, Debug)]
+#[cfg_attr(feature = "wire", derive(serde::Serialize, serde::Deserialize))]
 #[non_exhaustive]
 pub enum Mutation {
     /// Create a top-level window. Emitted before any `Create` targeting it.
@@ -1163,6 +1208,7 @@ pub enum Mutation {
 /// Backends deliver events one at a time from the main thread and apply the
 /// returned mutation batch before delivering the next event.
 #[derive(Clone, PartialEq, Debug)]
+#[cfg_attr(feature = "wire", derive(serde::Serialize, serde::Deserialize))]
 #[non_exhaustive]
 pub enum Event {
     /// The window's content area changed size (logical points). Also deliver
@@ -1293,10 +1339,17 @@ pub enum Event {
     /// `Environment::default()`, and on every change after that, always
     /// with every field.
     EnvironmentChanged(Environment),
+    /// The waker the backend installed with
+    /// [`UiCore::set_waker`](crate::UiCore::set_waker) fired, and the
+    /// backend is back on the UI thread: run the work posted through
+    /// [`UiHandle`](crate::UiHandle)s. Same as
+    /// [`UiCore::wake`](crate::UiCore::wake); a backend may call either.
+    Wake,
 }
 
 /// Font parameters that affect text measurement.
 #[derive(Clone, PartialEq, Debug)]
+#[cfg_attr(feature = "wire", derive(serde::Serialize, serde::Deserialize))]
 pub struct TextStyle {
     /// Size in logical units, the same units as geometry.
     pub size: f32,
@@ -1401,6 +1454,7 @@ impl TextMeasurer for HeuristicMeasurer {
 /// replaced gets new ids, so an action reported for an old id is stale and
 /// the core ignores it.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Debug)]
+#[cfg_attr(feature = "wire", derive(serde::Serialize, serde::Deserialize))]
 pub struct MenuItemId(pub u64);
 
 /// A standard menu item whose behaviour the platform defines. The core
@@ -1412,6 +1466,7 @@ pub struct MenuItemId(pub u64);
 /// [`NativeMenuItem::action`]; see "Menus" in `docs/BACKEND_CONTRACT.md`.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 #[non_exhaustive]
+#[cfg_attr(feature = "wire", derive(serde::Serialize, serde::Deserialize))]
 pub enum MenuRole {
     /// Show the app's About panel. Without an app action, the platform's
     /// standard panel (AppKit `orderFrontStandardAboutPanel:`).
@@ -1525,6 +1580,7 @@ impl MenuRole {
 /// A submenu the platform gives special treatment.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 #[non_exhaustive]
+#[cfg_attr(feature = "wire", derive(serde::Serialize, serde::Deserialize))]
 pub enum SubmenuRole {
     /// The Window menu: AppKit lists the open windows in it
     /// (`setWindowsMenu:`).
@@ -1536,6 +1592,7 @@ pub enum SubmenuRole {
 /// One item of a [`NativeMenu`].
 #[derive(Clone, PartialEq, Debug)]
 #[non_exhaustive]
+#[cfg_attr(feature = "wire", derive(serde::Serialize, serde::Deserialize))]
 pub struct NativeMenuItem {
     pub id: MenuItemId,
     pub title: String,
@@ -1572,6 +1629,7 @@ impl NativeMenuItem {
 /// An entry of a [`NativeMenu`].
 #[derive(Clone, PartialEq, Debug)]
 #[non_exhaustive]
+#[cfg_attr(feature = "wire", derive(serde::Serialize, serde::Deserialize))]
 pub enum NativeMenuEntry {
     Item(NativeMenuItem),
     Submenu(NativeMenu),
@@ -1582,6 +1640,7 @@ pub enum NativeMenuEntry {
 /// state. A menu bar is a list of these, one per top-level menu.
 #[derive(Clone, PartialEq, Debug, Default)]
 #[non_exhaustive]
+#[cfg_attr(feature = "wire", derive(serde::Serialize, serde::Deserialize))]
 pub struct NativeMenu {
     /// The menu's title in the menu bar or its parent menu. Ignored for a
     /// context menu.
@@ -1621,6 +1680,7 @@ impl NativeMenu {
 /// it (`NSAlertStyle`, the task-dialog icon, the GTK message type).
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug, Default)]
 #[non_exhaustive]
+#[cfg_attr(feature = "wire", derive(serde::Serialize, serde::Deserialize))]
 pub enum AlertStyle {
     #[default]
     Informational,
@@ -1632,6 +1692,7 @@ pub enum AlertStyle {
 /// One button of an alert. Build it with [`AlertButton::new`].
 #[derive(Clone, PartialEq, Eq, Debug)]
 #[non_exhaustive]
+#[cfg_attr(feature = "wire", derive(serde::Serialize, serde::Deserialize))]
 pub struct AlertButton {
     pub title: String,
     /// `Default` answers Return, `Cancel` answers Escape (and closing the
@@ -1657,6 +1718,7 @@ impl AlertButton {
 /// Where a dialog appears.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug, Default)]
 #[non_exhaustive]
+#[cfg_attr(feature = "wire", derive(serde::Serialize, serde::Deserialize))]
 pub enum DialogPresentation {
     /// App-modal, centred on its window.
     #[default]
@@ -1671,6 +1733,7 @@ pub enum DialogPresentation {
 /// into a [`Mutation::ShowAlert`].
 #[derive(Clone, PartialEq, Eq, Debug, Default)]
 #[non_exhaustive]
+#[cfg_attr(feature = "wire", derive(serde::Serialize, serde::Deserialize))]
 pub struct AlertOptions {
     pub style: AlertStyle,
     pub title: String,
@@ -1717,6 +1780,7 @@ impl AlertOptions {
 /// [`FileDialogResult::cancelled`].
 #[derive(Clone, PartialEq, Eq, Debug)]
 #[non_exhaustive]
+#[cfg_attr(feature = "wire", derive(serde::Serialize, serde::Deserialize))]
 pub struct FileDialogResult {
     pub id: u64,
     /// The chosen paths, empty when the user cancelled. At most one for a
@@ -1739,6 +1803,7 @@ impl FileDialogResult {
 /// Which pointer events a widget receives, carried by
 /// [`Prop::PointerEvents`]. Combine flags with `|`.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug, Default)]
+#[cfg_attr(feature = "wire", derive(serde::Serialize, serde::Deserialize))]
 pub struct PointerMask(u8);
 
 impl PointerMask {
@@ -1783,6 +1848,7 @@ impl std::ops::BitOr for PointerMask {
 /// The stage of a pointer interaction.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 #[non_exhaustive]
+#[cfg_attr(feature = "wire", derive(serde::Serialize, serde::Deserialize))]
 pub enum PointerPhase {
     /// A button was pressed over the widget, which now holds the capture.
     Down,
@@ -1799,6 +1865,7 @@ pub enum PointerPhase {
 /// A pointer button.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 #[non_exhaustive]
+#[cfg_attr(feature = "wire", derive(serde::Serialize, serde::Deserialize))]
 pub enum PointerButton {
     /// The main button (left, or the only one).
     Primary,
@@ -1814,6 +1881,7 @@ pub enum PointerButton {
 /// without breaking backends.
 #[derive(Clone, Copy, PartialEq, Debug)]
 #[non_exhaustive]
+#[cfg_attr(feature = "wire", derive(serde::Serialize, serde::Deserialize))]
 pub struct PointerEvent {
     pub id: WidgetId,
     pub phase: PointerPhase,
@@ -1863,6 +1931,7 @@ impl PointerEvent {
 /// The pointer's appearance over a widget, carried by [`Prop::Cursor`].
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug, Default)]
 #[non_exhaustive]
+#[cfg_attr(feature = "wire", derive(serde::Serialize, serde::Deserialize))]
 pub enum CursorKind {
     /// The platform's default arrow.
     #[default]
@@ -1893,6 +1962,7 @@ pub enum CursorKind {
 /// ancestor surfaces that clip their content clip it as usual.
 #[derive(Clone, Copy, PartialEq, Debug)]
 #[non_exhaustive]
+#[cfg_attr(feature = "wire", derive(serde::Serialize, serde::Deserialize))]
 pub struct Shadow {
     pub color: ColorValue,
     /// Offset in logical points, y-down.
@@ -1925,6 +1995,7 @@ impl Shadow {
 /// A radius per corner, in logical points, carried by
 /// [`Prop::CornerRadii`].
 #[derive(Clone, Copy, PartialEq, Debug, Default)]
+#[cfg_attr(feature = "wire", derive(serde::Serialize, serde::Deserialize))]
 pub struct CornerRadii {
     pub top_left: f32,
     pub top_right: f32,
@@ -1968,6 +2039,7 @@ impl CornerRadii {
 /// One drawing command of a [`ShapePath`], in view-box coordinates.
 #[derive(Clone, Copy, PartialEq, Debug)]
 #[non_exhaustive]
+#[cfg_attr(feature = "wire", derive(serde::Serialize, serde::Deserialize))]
 pub enum PathCommand {
     /// Start a new subpath.
     MoveTo {
@@ -2001,6 +2073,7 @@ pub enum PathCommand {
 /// Which areas of a self-intersecting path are inside.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug, Default)]
 #[non_exhaustive]
+#[cfg_attr(feature = "wire", derive(serde::Serialize, serde::Deserialize))]
 pub enum FillRule {
     #[default]
     NonZero,
@@ -2016,6 +2089,7 @@ pub enum FillRule {
 /// the frame's logical points.
 #[derive(Clone, PartialEq, Debug)]
 #[non_exhaustive]
+#[cfg_attr(feature = "wire", derive(serde::Serialize, serde::Deserialize))]
 pub struct ShapePath {
     pub view_box: Size,
     pub commands: Vec<PathCommand>,
@@ -2079,6 +2153,7 @@ impl ShapePath {
 /// How the ends of an open stroke are drawn.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug, Default)]
 #[non_exhaustive]
+#[cfg_attr(feature = "wire", derive(serde::Serialize, serde::Deserialize))]
 pub enum LineCap {
     #[default]
     Butt,
@@ -2089,6 +2164,7 @@ pub enum LineCap {
 /// How the corners of a stroke are drawn.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug, Default)]
 #[non_exhaustive]
+#[cfg_attr(feature = "wire", derive(serde::Serialize, serde::Deserialize))]
 pub enum LineJoin {
     #[default]
     Miter,
@@ -2099,6 +2175,7 @@ pub enum LineJoin {
 /// The outline of a shape, carried by [`Prop::Stroke`].
 #[derive(Clone, Copy, PartialEq, Debug)]
 #[non_exhaustive]
+#[cfg_attr(feature = "wire", derive(serde::Serialize, serde::Deserialize))]
 pub struct Stroke {
     pub color: ColorValue,
     /// Width in the frame's logical points (not scaled with the view box),
@@ -2137,6 +2214,7 @@ impl Stroke {
 /// The timing curve of an animation.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug, Default)]
 #[non_exhaustive]
+#[cfg_attr(feature = "wire", derive(serde::Serialize, serde::Deserialize))]
 pub enum AnimationCurve {
     Linear,
     EaseIn,
@@ -2153,6 +2231,7 @@ pub enum AnimationCurve {
 /// breaking backends.
 #[derive(Clone, Copy, PartialEq, Debug)]
 #[non_exhaustive]
+#[cfg_attr(feature = "wire", derive(serde::Serialize, serde::Deserialize))]
 pub struct Environment {
     /// The user asked for less motion. The core then sends no
     /// [`Mutation::Transaction`], so every change is immediate.
