@@ -943,7 +943,10 @@ function configure(m, view, win, fresh) {
       }
     });
   }
-  const mask = maskOf(view);
+  // A controlled field listens for its own edits even without an onInput:
+  // the core counts every edit, and a model write must echo the latest
+  // seq or the core drops it as stale.
+  const mask = maskOf(view) | (view.controlled ? MASK.TEXT : 0);
   if (mask !== m.mask) {
     emit({ Listen: { id: m.id, events: mask } });
     m.mask = mask;

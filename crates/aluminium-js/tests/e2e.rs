@@ -1900,3 +1900,38 @@ fn the_root_view_fills_the_window_unless_it_has_a_height() {
         );
     }
 }
+
+/// A controlled field with no input handler still takes model writes after
+/// the user edits it: it listens for its own edits, so its writes echo the
+/// core's latest edit seq instead of being dropped as stale.
+#[test]
+fn a_controlled_field_without_a_handler_takes_a_model_reset_after_an_edit() {
+    let dir = scratch("controlled-reset");
+    fs::write(
+        dir.join("reset.ts"),
+        r#"
+import { signal, Column, TextInput, Button, run } from 'aluminium';
+
+run({ title: 'Reset', width: 320, height: 200 }, () => {
+  const model = signal('start');
+  return Column(
+    TextInput().value(() => model.get()),
+    Button('reset').onClick(() => model.set('reset')),
+  );
+});
+"#,
+    )
+    .expect("write reset.ts");
+    let app = build_app(&dir.join("reset.ts")).expect("build_app");
+    let mut ui = app.headless();
+    let input = ui.only(WidgetKind::TextInput);
+    assert_eq!(ui.widget(input).text, "start");
+    ui.type_text(input, "typed");
+    assert_eq!(ui.widget(input).text, "typed");
+    ui.click("reset");
+    assert_eq!(
+        ui.widget(input).text,
+        "reset",
+        "the model reset reaches the field"
+    );
+}
