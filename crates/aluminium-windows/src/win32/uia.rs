@@ -233,7 +233,17 @@ impl Dumper<'_> {
         if !unsafe { element.CurrentIsEnabled() }?.as_bool() {
             let _ = write!(out, " disabled");
         }
-        if kind == WidgetKind::Surface && style & WS_TABSTOP.0 as i32 != 0 {
+        // A surface the app gave an interactive role (a themed control)
+        // is focusable as that control is; only a plain surface says so.
+        let control_role = self
+            .shared
+            .state
+            .borrow()
+            .widgets
+            .get(&id.0)
+            .and_then(|w| w.a11y.role)
+            .is_some_and(|r| r.is_interactive());
+        if kind == WidgetKind::Surface && !control_role && style & WS_TABSTOP.0 as i32 != 0 {
             let _ = write!(out, " focusable");
         }
         // Only the widget that owns the focus window (the nearest widget at

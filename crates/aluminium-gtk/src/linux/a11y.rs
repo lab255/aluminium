@@ -409,6 +409,10 @@ pub(crate) mod atspi {
         control: Control,
         has_label: bool,
         has_help: bool,
+        /// Whether the app gave this surface an interactive role (a
+        /// themed control): it is focusable as that control is, so the
+        /// dump does not say `focusable`.
+        control_role: bool,
         /// The test identifier, when the native widget carries it.
         identifier: Option<String>,
         /// A scroll's or surface's content.
@@ -447,6 +451,7 @@ pub(crate) mod atspi {
                     control,
                     has_label: entry.state.a11y_label.is_some(),
                     has_help: entry.state.a11y_help.is_some(),
+                    control_role: entry.state.a11y_role.is_some_and(|r| r.is_interactive()),
                     identifier,
                     content,
                 })
@@ -822,7 +827,7 @@ pub(crate) mod atspi {
             if !has(states, SENSITIVE) {
                 let _ = write!(out, " disabled");
             }
-            if item.kind == WidgetKind::Surface && has(states, FOCUSABLE) {
+            if item.kind == WidgetKind::Surface && !item.control_role && has(states, FOCUSABLE) {
                 let _ = write!(out, " focusable");
             }
             if has(states, FOCUSED) {

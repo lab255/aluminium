@@ -272,11 +272,12 @@ impl Shared {
         if !enabled {
             let _ = write!(out, " disabled");
         }
-        // A focusable surface, whatever its role (a clickable one is a
-        // button). Read from the surface, not from whether AppKit lets
+        // A focusable surface (a clickable one is a button). Read from the surface, not from whether AppKit lets
         // `AXFocused` be set, which depends on the user's keyboard
         // navigation setting.
-        if surface.is_some_and(SurfaceView::is_focusable) {
+        // A surface the app gave an interactive role (a themed control)
+        // is focusable as that control is; only a plain surface says so.
+        if surface.is_some_and(|s| s.is_focusable() && !s.has_control_role()) {
             let _ = write!(out, " focusable");
         }
         if focused {

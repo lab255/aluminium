@@ -415,6 +415,15 @@ impl SurfaceView {
         })
     }
 
+    /// Whether the app gave this surface an interactive role (a themed
+    /// control).
+    pub(super) fn has_control_role(&self) -> bool {
+        self.ivars()
+            .explicit_role
+            .get()
+            .is_some_and(|r| r.is_interactive())
+    }
+
     pub(super) fn set_explicit_role(&self, role: Option<AccessibilityRole>) {
         self.ivars().explicit_role.set(role);
     }
