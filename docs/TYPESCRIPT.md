@@ -475,13 +475,10 @@ Node N-API adapter will call, so no host reimplements tree logic.
 The JavaScript answers an event batch from inside the core's event sink,
 where it may not call into the core, so its ops are *posted* and applied in
 the core's next drain. A backend asks for that drain from its **waker**.
-The headless driver drains after every action. The GTK and Win32
-backends install a waker (WS-6C and WS-5C), so a native `alu run` updates
-after each click or keystroke there. The AppKit backend gains its waker in
-WS-4C (#20); until then, under a native `alu run` on macOS the UI shows
-its first frame but does not update after input until something else
-makes the backend drain, so use `--headless` (and the e2e suite) to
-exercise interaction on macOS.
+The headless driver drains after every action, and every native backend
+(AppKit, GTK, Win32) installs a waker, so a native `alu run` updates after
+each click or keystroke. A backend without a waker would show the first
+frame and then not update after input until something else made it drain.
 
 ## Gaps: what the ops vocabulary does not carry yet
 
