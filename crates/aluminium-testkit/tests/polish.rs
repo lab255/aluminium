@@ -54,23 +54,33 @@ const KNOWN: &[(&str, &str, &str, &str)] = &[
         "macos",
         "settings",
         "hit_targets",
-        "Checkbox #8 \"Send me product news\"",
+        "\"Send me product news\"",
     ),
-    (
-        "macos",
-        "stack",
-        "hit_targets",
-        "Checkbox #2 \"Show previews\"",
-    ),
+    ("macos", "stack", "hit_targets", "\"Show previews\""),
     // Secondary text uses `ColorToken::SecondaryLabel` (B5), which
     // `Theme::system()` maps to the system secondary label colour; its
     // static stand-in (macOS's, black at 50%) is 3.84:1 on the window
     // background, under WCAG AA's 4.5:1. Natively the backend resolves the
     // real colour, which on macOS is the same. WS-9 Phase C (presets) /
     // WS-2.
-    ("macos", "settings", "contrast", "Label #9"),
-    ("windows", "settings", "contrast", "Label #9"),
-    ("gnome", "settings", "contrast", "Label #9"),
+    (
+        "macos",
+        "settings",
+        "contrast",
+        "\"Your address is never shown",
+    ),
+    (
+        "windows",
+        "settings",
+        "contrast",
+        "\"Your address is never shown",
+    ),
+    (
+        "gnome",
+        "settings",
+        "contrast",
+        "\"Your address is never shown",
+    ),
 ];
 
 fn assert_matches_known(preset: Preset, name: &str, violations: &[Violation]) {
@@ -191,6 +201,13 @@ fn a_two_point_label_misalignment_is_reported_with_both_edges() {
         let content = scenes::settings(Fault::MisalignedLabel);
         let layout = mount(preset, scenes::SIZE, content);
         let v = polish::form_columns_align(&layout);
+        let third = layout
+            .nodes
+            .iter()
+            .filter(|n| n.has_tag("form.control", "prefs"))
+            .nth(2)
+            .expect("three form controls");
+        let third = format!("TextInput #{}", third.id.0);
         // The control beside the label moves with it. Under the macOS
         // idiom labels are trailing-aligned, so the label's text edge moves
         // too; leading-aligned labels keep their text edge.
@@ -198,8 +215,7 @@ fn a_two_point_label_misalignment_is_reported_with_both_edges() {
         assert_eq!(v.len(), if trailing { 2 } else { 1 }, "{preset}: {v:#?}");
         let control = v.last().unwrap();
         assert!(
-            control.message.contains("controls' leading edges")
-                && control.message.contains("TextInput #7"),
+            control.message.contains("controls' leading edges") && control.message.contains(&third),
             "{control}"
         );
         if trailing {
@@ -240,8 +256,13 @@ fn window_margin_matches_each_preset_exactly() {
     for preset in Preset::ALL {
         let layout = mount(preset, scenes::SIZE, scenes::settings(Fault::None));
         let margin = preset.layout_metrics().window_margin;
-        let first = &layout.nodes[0];
-        assert_eq!((first.frame.x, first.frame.y), (margin, margin), "{preset}");
+        let title = layout
+            .nodes
+            .iter()
+            .find(|n| n.text == "Account")
+            .expect("the title");
+        let edge = title.alignment_rect();
+        assert_eq!((edge.x, edge.y), (margin, margin), "{preset}");
         assert_eq!(polish::window_margin(&layout), [], "{preset}");
     }
 }

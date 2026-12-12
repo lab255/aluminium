@@ -55,7 +55,9 @@ pub use contrast::{contrast_ratio, relative_luminance, theme_contrast, ContrastP
 pub use model::{mount, mount_with, Layout, MountOptions, Node, PresetMetrics, WindowLayout};
 
 use aluminium_core::theme::{ButtonOrder, Idiom, LabelAlignment, LayoutMetrics, Space, Theme};
-use aluminium_core::{ButtonRole, NativeParent, Rect, TextAlign, TextStyle, WidgetKind, WindowId};
+use aluminium_core::{
+    ButtonRole, NativeParent, Rect, TextAlign, TextStyle, WidgetId, WidgetKind, WindowId,
+};
 use aluminium_core::{HeuristicMeasurer, TextMeasurer};
 use std::fmt;
 
@@ -362,9 +364,12 @@ fn bands(nodes: &[&Node], span: impl Fn(&Rect) -> (f32, f32)) -> Vec<Band> {
 // window_margin
 
 /// **`window_margin`**: in a window holding a `page.*` tag, the content
-/// (every visible widget placed directly in the window) starts exactly
+/// (every visible widget placed directly in the window, or directly in a
+/// scrolling page's scroll view, which fills the window) starts exactly
 /// [`Space::WindowMargin`] from the leading and top edges and ends at
-/// least that far from the trailing and bottom ones.
+/// least that far from the trailing and bottom ones. It measures visible
+/// edges ([`Node::alignment_rect`]): a label's frame stands out by its
+/// text inset so its glyphs align with the margin.
 pub fn window_margin(layout: &Layout) -> Vec<Violation> {
     let margin = layout.theme.space(Space::WindowMargin);
     let mut out = Vec::new();
@@ -376,12 +381,32 @@ pub fn window_margin(layout: &Layout) -> Vec<Violation> {
         if !is_page {
             continue;
         }
-        let top: Vec<&Node> = layout
+        let fills_window = |n: &Node| {
+            n.frame.x.abs() < EPSILON
+                && n.frame.y.abs() < EPSILON
+                && (n.frame.width - window.width).abs() < EPSILON
+                && (n.frame.height - window.height).abs() < EPSILON
+        };
+        // A scrolling page is a scroll view filling the window with the
+        // margin inside it: its content stands in for it.
+        let page_scroll: Vec<WidgetId> = layout
             .nodes
             .iter()
             .filter(|n| n.window == window.id && n.top_level && n.visible)
+            .filter(|n| n.kind == WidgetKind::Scroll && fills_window(n))
+            .map(|n| n.id)
             .collect();
-        let Some(bounds) = union(top.iter().map(|n| n.frame)) else {
+        let top: Vec<&Node> = layout
+            .nodes
+            .iter()
+            .filter(|n| n.window == window.id && n.visible)
+            .filter(|n| match n.parent {
+                NativeParent::Window(_) => !page_scroll.contains(&n.id),
+                NativeParent::ScrollContent(p) => page_scroll.contains(&p),
+                _ => false,
+            })
+            .collect();
+        let Some(bounds) = union(top.iter().map(|n| n.alignment_rect())) else {
             continue;
         };
         let (right, bottom) = (bounds.x + bounds.width, bounds.y + bounds.height);
