@@ -6,8 +6,8 @@ use aluminium_core::headless::{headless_capabilities, HEADLESS_TITLEBAR_INSETS};
 use aluminium_core::protocol::{NativeToolbar, ToolbarItemId};
 use aluminium_core::view::fallback_path;
 use aluminium_core::{
-    icon, Capabilities, FontWeight, Icon, Rgba, SafeArea, Size, SurfaceRole, TextMeasurer,
-    TextStyle, Toolbar, ToolbarItem, WindowInsets, WindowStyle,
+    icon, Capabilities, FontWeight, Icon, Pane, Rgba, SafeArea, Size, SplitView, SurfaceRole,
+    TextMeasurer, TextStyle, Toolbar, ToolbarItem, WindowInsets, WindowStyle,
 };
 use common::*;
 use std::cell::{Cell, RefCell};
@@ -460,4 +460,138 @@ fn line_height_scales_a_labels_measured_height() {
         "{} vs {plain}",
         tall.frame.height
     );
+}
+
+// ---- split views -----------------------------------------------------------
+
+fn split_app(changes: Rc<RefCell<Vec<aluminium_core::SplitChange>>>) -> HeadlessUi {
+    HeadlessUi::new(
+        App::new().window(
+            Window::new("Split", move || {
+                let changes = changes.clone();
+                SplitView::new()
+                    .pane(
+                        Pane::new(TextInput::new().test_id("search"))
+                            .size(220.0)
+                            .limits(150.0, 400.0)
+                            .collapsible(),
+                    )
+                    .pane(
+                        Pane::new(Text::new("content").test_id("content"))
+                            .limits(200.0, f32::INFINITY),
+                    )
+                    .collapse_below(600.0)
+                    .autosave("main")
+                    .on_change(move |c| changes.borrow_mut().push(c))
+                    .test_id("split")
+                    .into()
+            })
+            .size(800.0, 500.0),
+        ),
+    )
+}
+
+#[test]
+fn split_panes_are_native_containers_laid_out_side_by_side() {
+    let ui = split_app(Rc::default());
+    let split = ui.find_by_test_id("split").unwrap();
+    let w = &ui.widgets[&split];
+    assert_eq!(w.kind, WidgetKind::SplitView);
+    assert_eq!(w.frame.width, 800.0);
+    assert_eq!(w.chrome.split_autosave, "main");
+    assert_eq!(w.chrome.split_panes.len(), 2);
+    assert_eq!(w.chrome.split_panes[0].size, 220.0);
+    assert_eq!(w.chrome.split_panes[0].min, 150.0);
+    assert!(w.chrome.split_panes[0].collapsible);
+
+    let search = ui.find_by_test_id("search").unwrap();
+    let content = ui.find_by_test_id("content").unwrap();
+    assert_eq!(
+        ui.widgets[&search].parent,
+        NativeParent::SplitPane { split, pane: 0 }
+    );
+    assert_eq!(
+        ui.widgets[&content].parent,
+        NativeParent::SplitPane { split, pane: 1 }
+    );
+    // Frames are relative to each pane; the second pane starts after the
+    // first and the divider.
+    assert_eq!(ui.widgets[&content].frame.x, 0.0);
+    assert_eq!(ui.absolute_frame(content).x, 221.0);
+    let search_frame = ui.absolute_frame(search);
+    assert_eq!(search_frame.x, 0.0);
+    assert!(
+        search_frame.width <= 220.0,
+        "{search_frame:?} inside the sidebar"
+    );
+}
+
+#[test]
+fn dragging_a_divider_resizes_the_panes_within_their_limits() {
+    let changes = Rc::new(RefCell::new(Vec::new()));
+    let mut ui = split_app(changes.clone());
+    let split = ui.find_by_test_id("split").unwrap();
+    let content = ui.find_by_test_id("content").unwrap();
+    aluminium_core::inspect::BackendTestDriver::drag_split_divider(&mut ui, split, 0, 300.0)
+        .unwrap();
+    assert_eq!(ui.widgets[&split].chrome.split_panes[0].size, 300.0);
+    assert_eq!(ui.absolute_frame(content).x, 301.0);
+    assert_eq!(changes.borrow().len(), 1);
+    assert_eq!(changes.borrow()[0].sizes[0], 300.0);
+
+    // Past the maximum: held at it.
+    ui.drag_divider(split, 0, 700.0).unwrap();
+    assert_eq!(ui.widgets[&split].chrome.split_panes[0].size, 400.0);
+    assert_eq!(ui.absolute_frame(content).x, 401.0);
+}
+
+#[test]
+fn a_split_view_collapses_its_sidebar_at_a_set_width_and_restores_the_divider() {
+    let mut ui = split_app(Rc::default());
+    let window = WindowId(1);
+    let split = ui.find_by_test_id("split").unwrap();
+    let search = ui.find_by_test_id("search").unwrap();
+    let content = ui.find_by_test_id("content").unwrap();
+    ui.drag_divider(split, 0, 300.0).unwrap();
+    ui.type_text(search, "abc");
+
+    ui.resize(window, 500.0, 500.0);
+    let pane = ui.widgets[&split].chrome.split_panes[0];
+    assert!(pane.collapsed);
+    assert_eq!(pane.size, 0.0);
+    assert!(
+        ui.is_hidden(search),
+        "the collapsed pane's widgets are hidden"
+    );
+    assert_eq!(ui.find_by_test_id("search"), Some(search), "not destroyed");
+    assert_eq!(ui.absolute_frame(content).x, 0.0);
+    assert_eq!(ui.widgets[&content].frame.width, 500.0);
+
+    ui.resize(window, 800.0, 500.0);
+    let pane = ui.widgets[&split].chrome.split_panes[0];
+    assert!(!pane.collapsed);
+    assert_eq!(pane.size, 300.0, "the same divider position");
+    assert!(!ui.is_hidden(search));
+    assert_eq!(ui.find_by_test_id("search"), Some(search));
+    assert_eq!(ui.widgets[&search].text, "abc", "state kept");
+    assert_eq!(ui.absolute_frame(content).x, 301.0);
+}
+
+#[test]
+fn a_pane_the_user_collapsed_stays_collapsed_when_the_window_widens() {
+    let changes = Rc::new(RefCell::new(Vec::new()));
+    let mut ui = split_app(changes.clone());
+    let split = ui.find_by_test_id("split").unwrap();
+    let search = ui.find_by_test_id("search").unwrap();
+    // Dragged below half the minimum: collapsed.
+    ui.drag_divider(split, 0, 40.0).unwrap();
+    assert!(ui.widgets[&split].chrome.split_panes[0].collapsed);
+    assert!(ui.is_hidden(search));
+    assert_eq!(changes.borrow().last().unwrap().collapsed, [true, false]);
+    ui.resize(WindowId(1), 900.0, 500.0);
+    assert!(ui.widgets[&split].chrome.split_panes[0].collapsed);
+    // Dragged out again: back at its kept size.
+    ui.drag_divider(split, 0, 220.0).unwrap();
+    assert!(!ui.is_hidden(search));
+    assert_eq!(ui.widgets[&split].chrome.split_panes[0].size, 220.0);
 }

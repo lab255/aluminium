@@ -180,7 +180,31 @@ pub(crate) fn native_kind(kind: ElementKind) -> Option<WidgetKind> {
         ElementKind::Surface => Some(WidgetKind::Surface),
         ElementKind::SecureInput => Some(WidgetKind::SecureInput),
         ElementKind::Shape => Some(WidgetKind::Shape),
+        ElementKind::SplitView => Some(WidgetKind::SplitView),
+        ElementKind::WebView => Some(WidgetKind::WebView),
+        ElementKind::LogView => Some(WidgetKind::LogView),
         ElementKind::Column | ElementKind::Row | ElementKind::Spacer => None,
+    }
+}
+
+/// The native parent of child `index` of a node of `kind` (whose widget is
+/// `widget`, and whose own native parent is `own`): a scroll view's or
+/// surface's content, a split view's pane (each child is one pane), or
+/// `own` for virtual containers and leaves.
+fn content_parent(
+    kind: ElementKind,
+    widget: Option<WidgetId>,
+    index: usize,
+    own: NativeParent,
+) -> NativeParent {
+    match (kind, widget) {
+        (ElementKind::Scroll, Some(w)) => NativeParent::ScrollContent(w),
+        (ElementKind::Surface, Some(w)) => NativeParent::SurfaceContent(w),
+        (ElementKind::SplitView, Some(w)) => NativeParent::SplitPane {
+            split: w,
+            pane: index as u32,
+        },
+        _ => own,
     }
 }
 
@@ -499,11 +523,7 @@ impl Tree {
         self.layout_dirty = true;
         let p = &self.nodes[parent];
         if let (Some(native_parent), Some(window)) = (p.native_parent, p.window) {
-            let native_parent = match (p.kind, p.widget) {
-                (ElementKind::Scroll, Some(w)) => NativeParent::ScrollContent(w),
-                (ElementKind::Surface, Some(w)) => NativeParent::SurfaceContent(w),
-                _ => native_parent,
-            };
+            let native_parent = content_parent(p.kind, p.widget, index, native_parent);
             self.attach(child, native_parent, window);
         }
     }
@@ -539,12 +559,9 @@ impl Tree {
             self.layout_dirty = true;
         }
         let node = &self.nodes[key];
-        let child_parent = match (node.kind, node.widget) {
-            (ElementKind::Scroll, Some(w)) => NativeParent::ScrollContent(w),
-            (ElementKind::Surface, Some(w)) => NativeParent::SurfaceContent(w),
-            _ => native_parent,
-        };
-        for child in node.children.clone() {
+        let (kind, widget) = (node.kind, node.widget);
+        for (index, child) in node.children.clone().into_iter().enumerate() {
+            let child_parent = content_parent(kind, widget, index, native_parent);
             self.attach(child, child_parent, window);
         }
     }

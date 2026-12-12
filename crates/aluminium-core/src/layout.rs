@@ -113,6 +113,9 @@ fn widget_kind(kind: ElementKind) -> Option<WidgetKind> {
         ElementKind::Surface => WidgetKind::Surface,
         ElementKind::SecureInput => WidgetKind::SecureInput,
         ElementKind::Shape => WidgetKind::Shape,
+        ElementKind::SplitView => WidgetKind::SplitView,
+        ElementKind::WebView => WidgetKind::WebView,
+        ElementKind::LogView => WidgetKind::LogView,
         ElementKind::Column | ElementKind::Row | ElementKind::Spacer => return None,
     })
 }
@@ -260,7 +263,8 @@ pub(crate) fn to_taffy(
     let mut style = taffy::Style {
         display: Display::Flex,
         flex_direction: match kind {
-            ElementKind::Row => FlexDirection::Row,
+            // A split view lays its panes out side by side.
+            ElementKind::Row | ElementKind::SplitView => FlexDirection::Row,
             _ => FlexDirection::Column,
         },
         size: taffy::Size { width, height },
@@ -310,7 +314,7 @@ pub(crate) fn to_taffy(
     // what stack layouts do on every native platform.
     if matches!(
         kind,
-        ElementKind::Column | ElementKind::Row | ElementKind::Surface
+        ElementKind::Column | ElementKind::Row | ElementKind::Surface | ElementKind::SplitView
     ) && style.align_items.is_none()
     {
         style.align_items = Some(AlignItems::STRETCH);

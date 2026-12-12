@@ -30,6 +30,10 @@ pub(crate) enum ElementKind {
     Surface,
     SecureInput,
     Shape,
+    /// WS-1 Phase D: each child is a pane (see `NativeParent::SplitPane`).
+    SplitView,
+    WebView,
+    LogView,
 }
 
 // `Rc`, not `Box`: the runtime's reconciler clones each closure into its

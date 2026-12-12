@@ -184,6 +184,7 @@ mod media;
 pub(crate) mod menu;
 pub(crate) mod presentation;
 mod primitives;
+pub(crate) mod split;
 mod text;
 mod value;
 
@@ -202,5 +203,6 @@ pub use media::{Divider, Image, ProgressBar};
 pub use menu::{Menu, MenuBar, MenuItem};
 pub use presentation::Animation;
 pub use primitives::{PathBuilder, Shape};
+pub use split::{Pane, SplitView};
 pub use text::Text;
 pub use value::{IntoReactive, Reactive};
