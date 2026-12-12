@@ -232,6 +232,10 @@ pub(super) struct State {
     /// The last alert and file panel presented, for the test driver.
     pub(super) last_alert: Option<Retained<objc2_app_kit::NSAlert>>,
     pub(super) last_file_panel: Option<Retained<objc2_app_kit::NSSavePanel>>,
+    /// Every dialog presented, in order, for the test driver: its title
+    /// and whether another dialog was still up on its window (or, for an
+    /// app-modal one, anywhere) as it was presented.
+    pub(super) presented_dialogs: Vec<(String, bool)>,
     /// The test driver's armed answers to the next file panels, in order
     /// (`None` outside the driver): `None` cancels, `Some(paths)` chooses.
     /// See `MacosTestDriver::respond_to_next_file_dialog`.
@@ -405,6 +409,7 @@ impl Shared {
                 alert_responses: options.test_driver.then(VecDeque::new),
                 last_alert: None,
                 last_file_panel: None,
+                presented_dialogs: Vec::new(),
                 file_dialog_responses: options.test_driver.then(VecDeque::new),
                 modal_depth: 0,
                 test_driver: options.test_driver,
