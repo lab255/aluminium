@@ -5,10 +5,11 @@ use crate::headless::HeadlessUi;
 use crate::prelude::*;
 use crate::protocol::{Event, Mutation, Prop, WidgetId};
 use crate::reactive::{create_scope, dispose_scope};
+use crate::runtime::tree::Op;
 use crate::runtime::{SetterError, UiCore};
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::Arc;
 
 /// A setter crosses threads whenever its value type can.
@@ -466,3 +467,153 @@ fn duplicate_keys_pair_up_in_order() {
     assert!(ui.has_text("x"));
     assert_eq!(renders.get(), 2);
 }
+
+// ---------------------------------------------------------------------------
+// Review reproductions (Astra review of 23714d8)
+
+/// The button labelled "go" in a batch.
+fn go_button(batch: &[Mutation]) -> WidgetId {
+    created_with_text(batch, "go")
+}
+
+/// A window whose "go" button runs `on_click` with the live core at hand,
+/// for handlers that dispatch a nested event.
+fn nesting_app(live: Rc<RefCell<Option<UiCore>>>, on_click: impl Fn(&UiCore) + 'static) -> App {
+    let on_click = Rc::new(on_click);
+    App::new().window(Window::new("main", move || {
+        let (live, on_click) = (live.clone(), on_click.clone());
+        Button::new("go")
+            .on_click(move || {
+                let core = live.borrow().clone().expect("the live core");
+                on_click(&core);
+            })
+            .into()
+    }))
+}
+
+/// Finding 4: a nested dispatch does not drain, so an accepted setter
+/// write is not lost while the outer handler borrows the signal.
+#[test]
+fn a_nested_dispatch_preserves_an_accepted_setter_write() {
+    let s = signal(0);
+    let live: Rc<RefCell<Option<UiCore>>> = Rc::default();
+    let core = UiCore::new(nesting_app(live.clone(), move |core| {
+        s.update(|v| {
+            *v = 1;
+            let _ = core.handle_event(Event::Tick { id: 999 });
+        });
+    }));
+    let id = go_button(&core.init());
+    *live.borrow_mut() = Some(core.clone());
+    core.handle().setter(&s).try_set(2).unwrap();
+    let _ = core.handle_event(Event::Clicked { id });
+    live.borrow_mut().take();
+    assert_eq!(s.get_untracked(), 2);
+    assert_eq!(core.take_panic(), None);
+}
+
+/// Finding 4: posted work run after a nested ops-client event has no
+/// window, not the outer click's.
+#[test]
+fn a_nested_client_dispatch_does_not_lend_posts_the_outer_window() {
+    let live: Rc<RefCell<Option<UiCore>>> = Rc::default();
+    let timer = Rc::new(Cell::new(0u64));
+    let saw_window = Arc::new(AtomicBool::new(false));
+    let core = UiCore::new(nesting_app(live.clone(), {
+        let (timer, saw) = (timer.clone(), saw_window.clone());
+        move |core| {
+            let saw = saw.clone();
+            core.handle()
+                .run_on_ui(move || {
+                    saw.store(
+                        try_set_window_appearance(WindowAppearance::Dark).is_ok(),
+                        Ordering::SeqCst,
+                    );
+                })
+                .unwrap();
+            let _ = core.handle_event(Event::Tick { id: timer.get() });
+        }
+    }));
+    let id = go_button(&core.init());
+    *live.borrow_mut() = Some(core.clone());
+    core.apply_ops(&[Op::StartTimer {
+        id: 123,
+        ms: 100,
+        repeat: true,
+    }])
+    .unwrap();
+    timer.set(started_timer(&core.flush()));
+    let _ = core.handle_event(Event::Clicked { id });
+    live.borrow_mut().take();
+    assert!(!saw_window.load(Ordering::SeqCst));
+}
+
+/// A post that panics during a click's drain quits, and the work behind it
+/// is dropped.
+#[test]
+fn a_posted_panic_on_click_quits_and_drops_the_remaining_work() {
+    let core = UiCore::new(App::new().window(Window::new("main", || Button::new("go").into())));
+    let id = go_button(&core.init());
+    let ran = Arc::new(AtomicUsize::new(0));
+    core.handle()
+        .run_on_ui(|| panic!("posted failure"))
+        .unwrap();
+    {
+        let ran = ran.clone();
+        core.handle()
+            .run_on_ui(move || {
+                ran.fetch_add(1, Ordering::SeqCst);
+            })
+            .unwrap();
+    }
+    let batch = core.handle_event(Event::Clicked { id });
+    assert!(matches!(batch.as_slice(), [Mutation::Quit]), "{batch:?}");
+    assert_eq!(core.take_panic().as_deref(), Some("posted failure"));
+    assert!(!core.handle().is_open());
+    assert_eq!(ran.load(Ordering::SeqCst), 0);
+}
+
+/// Finding 4: a nested event does not spend a second budget in one backend
+/// turn.
+#[test]
+fn a_nested_tick_does_not_spend_a_second_budget() {
+    let live: Rc<RefCell<Option<UiCore>>> = Rc::default();
+    let core = UiCore::new(nesting_app(live.clone(), |core| {
+        let _ = core.handle_event(Event::Tick { id: 999 });
+    }));
+    let id = go_button(&core.init());
+    *live.borrow_mut() = Some(core.clone());
+    let ran = Arc::new(AtomicUsize::new(0));
+    for _ in 0..150 {
+        let ran = ran.clone();
+        core.handle()
+            .run_on_ui(move || {
+                ran.fetch_add(1, Ordering::SeqCst);
+            })
+            .unwrap();
+    }
+    let _ = core.handle_event(Event::Clicked { id });
+    live.borrow_mut().take();
+    assert_eq!(ran.load(Ordering::SeqCst), 64);
+}
+
+/// Finding 4: a panicking post reaches the backend-facing caller as
+/// `[Quit]`, not a nested caller that discards it.
+#[test]
+fn a_nested_tick_cannot_hide_a_panicking_post_from_the_backend() {
+    let live: Rc<RefCell<Option<UiCore>>> = Rc::default();
+    let core = UiCore::new(nesting_app(live.clone(), |core| {
+        let _ = core.handle_event(Event::Tick { id: 999 });
+    }));
+    let id = go_button(&core.init());
+    *live.borrow_mut() = Some(core.clone());
+    core.handle().run_on_ui(|| panic!("queued panic")).unwrap();
+    let batch = core.handle_event(Event::Clicked { id });
+    live.borrow_mut().take();
+    assert_eq!(core.take_panic().as_deref(), Some("queued panic"));
+    assert!(
+        batch.iter().any(|m| matches!(m, Mutation::Quit)),
+        "outer batch: {batch:?}"
+    );
+}
+

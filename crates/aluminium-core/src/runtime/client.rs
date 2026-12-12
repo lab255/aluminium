@@ -1,7 +1,7 @@
 //! The core as a host for ops clients and for work from other threads:
 //! the [`UiHandle`] queue, app-event delivery, and local tasks.
 
-use super::context::CurrentCoreGuard;
+use super::context::{CurrentCoreGuard, CurrentWindowGuard};
 use super::handle::{Message, Shared, TaskSlot, UiHandle};
 use super::tree::{AppEvent, NodeId, Op, OpError};
 use super::UiCore;
@@ -136,10 +136,20 @@ impl UiCore {
     /// the budget allows; otherwise the waker asks the backend for another
     /// turn, so a self-waking task cannot keep the event loop from running.
     ///
-    /// Runs after every event as well as on a wake. Returns whether any
-    /// message ran.
+    /// Runs after every event as well as on a wake, but only at the
+    /// outermost entry point: a handler that calls back into the core
+    /// (a nested `handle_event` or `flush`) must not see posted work run
+    /// while it is still running, holding borrows of the signals that work
+    /// may write. The outermost call drains once, with one budget, and is
+    /// the one whose batch carries the result (or `[Quit]` if posted work
+    /// panics). Posted work belongs to no window, so none is current while
+    /// it runs. Returns whether any message ran.
     pub(super) fn drain_queue(&self) -> bool {
+        if !self.inner.borrow().presentation.is_outermost_dispatch() {
+            return false;
+        }
         let _current_core = CurrentCoreGuard::enter(&self.inner);
+        let _no_window = CurrentWindowGuard::enter(None);
         let mut ran = false;
         for _ in 0..DRAIN_BUDGET {
             if !self.inner.borrow().running() {

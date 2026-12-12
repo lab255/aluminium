@@ -80,12 +80,9 @@ impl UiCore {
         // Work posted through `UiHandle`s runs after every event, not only
         // after `Wake`: a backend whose waker fires late (or not at all)
         // must not strand posts while timers and input keep it busy. Same
-        // budget as a wake; the rest gets a rewake. With no current window,
-        // as in a wake: posted work does not belong to this event's window.
-        let drained = {
-            let _no_window = CurrentWindowGuard::enter(None);
-            self.drain_queue()
-        };
+        // budget as a wake; the rest gets a rewake. Only at the outermost
+        // dispatch, with no current window (see `drain_queue`).
+        let drained = self.drain_queue();
         match flow {
             Flow::Skip if !drained => Vec::new(),
             Flow::Finish | Flow::Skip => self.finish(),
