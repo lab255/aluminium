@@ -485,9 +485,7 @@ fn answer(
 /// dismiss the message box and cancel the dialog, so the UI thread's modal
 /// loop always ends; returns whether the answer closed it.
 fn closes_or_cancel(dialog: HWND, deadline: std::time::Instant) -> bool {
-    use windows::Win32::UI::WindowsAndMessaging::{
-        GetLastActivePopup, IsWindow, IDCANCEL, IDNO, IDOK, WM_COMMAND,
-    };
+    use windows::Win32::UI::WindowsAndMessaging::{IsWindow, IDCANCEL, IDNO, IDOK, WM_COMMAND};
     let deadline = deadline.max(std::time::Instant::now() + std::time::Duration::from_secs(5));
     // SAFETY (loop and below): plain queries and posted commands to the
     // dialog's windows, processed by their own thread.
@@ -507,11 +505,9 @@ fn closes_or_cancel(dialog: HWND, deadline: std::time::Instant) -> bool {
             if !IsWindow(Some(dialog)).as_bool() {
                 break;
             }
-            let popup = GetLastActivePopup(dialog);
-            let (target, command) = if popup != dialog {
-                (popup, dismiss[round % dismiss.len()])
-            } else {
-                (dialog, IDCANCEL)
+            let (target, command) = match owned_popup(dialog) {
+                Some(popup) => (popup, dismiss[round % dismiss.len()]),
+                None => (dialog, IDCANCEL),
             };
             let _ = PostMessageW(
                 Some(target),
@@ -523,4 +519,46 @@ fn closes_or_cancel(dialog: HWND, deadline: std::time::Instant) -> bool {
         std::thread::sleep(std::time::Duration::from_millis(200));
     }
     false
+}
+
+/// A visible window that `dialog` owns (an error or confirmation box),
+/// found among its thread's windows. `GetLastActivePopup` would miss a
+/// box that never became active, as on a machine where the test process
+/// doesn't hold the foreground.
+fn owned_popup(dialog: HWND) -> Option<HWND> {
+    use windows::Win32::UI::WindowsAndMessaging::{
+        EnumThreadWindows, GetWindow, GetWindowThreadProcessId, IsWindowVisible, GW_OWNER,
+    };
+    struct Search {
+        owner: HWND,
+        found: Option<HWND>,
+    }
+    unsafe extern "system" fn visit(hwnd: HWND, data: LPARAM) -> windows::core::BOOL {
+        // SAFETY: data is the &mut Search passed below, alive for the
+        // call; the rest are plain queries.
+        unsafe {
+            let search = &mut *(data.0 as *mut Search);
+            if IsWindowVisible(hwnd).as_bool()
+                && GetWindow(hwnd, GW_OWNER).unwrap_or_default() == search.owner
+            {
+                search.found = Some(hwnd);
+                return false.into();
+            }
+        }
+        true.into()
+    }
+    let mut search = Search {
+        owner: dialog,
+        found: None,
+    };
+    // SAFETY: plain queries; `search` outlives the call.
+    unsafe {
+        let thread = GetWindowThreadProcessId(dialog, None);
+        let _ = EnumThreadWindows(
+            thread,
+            Some(visit),
+            LPARAM(&mut search as *mut Search as isize),
+        );
+    }
+    search.found
 }
