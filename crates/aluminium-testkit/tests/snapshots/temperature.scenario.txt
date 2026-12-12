@@ -1,11 +1,12 @@
 ## minus-forty
 window 1 "Temperature" 440x180
-  TextInput #1 "-40" [20,20 112x24]
-  Label #2 "Celsius =" [140,23 72x19]
-  TextInput #3 "-40" [220,20 112x24]
-  Label #4 "Fahrenheit" [340,23 80x19]
-  Button #5 "0 °C" [20,52 55x27]
-  Button #6 "100 °C" [87,52 70x27]
-  Button #7 "98.6 °F" [169,52 77x27]
-  Button #8 "-40°" [258,52 55x27]
+  Scroll #1 [0,0 440x180]
+    TextInput #2 "-40" [20,20 112x24]
+    Label #3 "Celsius =" [140,24 72x19]
+    TextInput #4 "-40" [220,20 112x24]
+    Label #5 "Fahrenheit" [340,24 80x19]
+    Button #6 "0 °C" [20,52 55x27]
+    Button #7 "100 °C" [87,52 70x27]
+    Button #8 "98.6 °F" [169,52 77x27]
+    Button #9 "-40°" [258,52 55x27]
 

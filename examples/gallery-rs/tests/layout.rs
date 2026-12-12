@@ -7,7 +7,7 @@ mod gallery;
 
 use aluminium::headless::HeadlessUi;
 use aluminium::prelude::*;
-use aluminium::{NativeParent, WindowId};
+use aluminium::{DefaultMetrics, NativeParent, PlatformMetrics, WindowId};
 
 #[test]
 fn the_header_fits_the_minimum_window_width() {
@@ -25,15 +25,25 @@ fn the_header_fits_the_minimum_window_width() {
         .find_by_text("320 × 400 pt · Compact")
         .expect("the size readout");
     let margin = Theme::system().layout.window_margin;
-    // Everything placed directly in the window (the header, the hint and
-    // the scroll view; not the scrolled sections) stays inside the page's
-    // margins.
+    // Everything placed directly in the page's scroll content (the header,
+    // the hint and the sections' scroll view; not the scrolled sections)
+    // stays inside the page's margins. A label is measured by its visible
+    // text, which is inside its frame by its alignment insets.
+    let root = ui.native_children(NativeParent::Window(WindowId(1)));
+    let [page] = root[..] else {
+        panic!("one root view, got {root:?}")
+    };
     let mut checked = 0;
     for (id, widget) in &ui.widgets {
-        if widget.parent != NativeParent::Window(WindowId(1)) {
+        if widget.parent != NativeParent::ScrollContent(page) {
             continue;
         }
-        let f = widget.frame;
+        let insets = DefaultMetrics
+            .control_metrics(widget.kind, widget.control_size)
+            .alignment_insets;
+        let mut f = widget.frame;
+        f.x += insets.left;
+        f.width -= insets.left + insets.right;
         assert!(
             f.x >= margin && f.x + f.width <= w - margin,
             "{:?} {:?} {f:?} runs past the page's margins at {w}pt",
