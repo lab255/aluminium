@@ -11,7 +11,9 @@ use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::rc::Rc;
 use std::sync::OnceLock;
 
-use aluminium_core::protocol::{Event, NativeParent, TextEdit, WidgetId, WidgetKind, WindowId};
+use aluminium_core::protocol::{
+    Event, NativeParent, Rgba, TextEdit, WidgetId, WidgetKind, WindowId,
+};
 
 use super::appearance::{
     dark_control_colorref, default_text, on_setting_change, Palette, DARK_TEXT,
@@ -41,17 +43,18 @@ use windows::Win32::UI::Controls::{NMHDR, NMUPDOWN, UDN_DELTAPOS};
 use windows::Win32::UI::HiDpi::AdjustWindowRectExForDpi;
 use windows::Win32::UI::Input::KeyboardAndMouse::{GetFocus, IsWindowEnabled, SetFocus};
 use windows::Win32::UI::WindowsAndMessaging::{
-    DefWindowProcW, GetAncestor, GetClientRect, GetScrollInfo, GetWindowLongPtrW, GetWindowRect,
-    IsChild, IsWindow, PostMessageW, RegisterWindowMessageW, SendMessageW, SetWindowLongPtrW,
-    SetWindowPos, SystemParametersInfoW, WindowFromPoint, BM_GETCHECK, BN_CLICKED, CBN_SELCHANGE,
-    CB_GETCURSEL, CREATESTRUCTW, EN_CHANGE, EN_KILLFOCUS, GA_ROOT, GWLP_USERDATA, MINMAXINFO,
-    SB_BOTTOM, SB_LINEDOWN, SB_LINEUP, SB_PAGEDOWN, SB_PAGEUP, SB_THUMBPOSITION, SB_THUMBTRACK,
-    SB_TOP, SB_VERT, SCROLLBAR_COMMAND, SCROLLINFO, SIF_TRACKPOS, SIZE_MINIMIZED,
-    SPI_GETWHEELSCROLLLINES, SWP_NOACTIVATE, SWP_NOZORDER, SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS,
-    WA_INACTIVE, WM_ACTIVATE, WM_CLOSE, WM_COMMAND, WM_CTLCOLORBTN, WM_CTLCOLOREDIT,
-    WM_CTLCOLORLISTBOX, WM_CTLCOLORSTATIC, WM_DPICHANGED, WM_ERASEBKGND, WM_GETMINMAXINFO,
-    WM_GETOBJECT, WM_HSCROLL, WM_KILLFOCUS, WM_MOUSEWHEEL, WM_NCCREATE, WM_NCDESTROY, WM_NOTIFY,
-    WM_NULL, WM_PAINT, WM_SETFOCUS, WM_SETTINGCHANGE, WM_SIZE, WM_TIMER, WM_VSCROLL,
+    DefWindowProcW, GetAncestor, GetClientRect, GetParent, GetScrollInfo, GetWindowLongPtrW,
+    GetWindowRect, IsChild, IsWindow, PostMessageW, RegisterWindowMessageW, SendMessageW,
+    SetWindowLongPtrW, SetWindowPos, SystemParametersInfoW, WindowFromPoint, BM_GETCHECK,
+    BN_CLICKED, CBN_SELCHANGE, CB_GETCURSEL, CREATESTRUCTW, EN_CHANGE, EN_KILLFOCUS, GA_ROOT,
+    GWLP_USERDATA, HTCLIENT, MINMAXINFO, SB_BOTTOM, SB_LINEDOWN, SB_LINEUP, SB_PAGEDOWN, SB_PAGEUP,
+    SB_THUMBPOSITION, SB_THUMBTRACK, SB_TOP, SB_VERT, SCROLLBAR_COMMAND, SCROLLINFO, SIF_TRACKPOS,
+    SIZE_MINIMIZED, SPI_GETWHEELSCROLLLINES, SWP_NOACTIVATE, SWP_NOZORDER,
+    SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS, WA_INACTIVE, WM_ACTIVATE, WM_CLOSE, WM_COMMAND,
+    WM_CONTEXTMENU, WM_CTLCOLORBTN, WM_CTLCOLOREDIT, WM_CTLCOLORLISTBOX, WM_CTLCOLORSTATIC,
+    WM_DPICHANGED, WM_ERASEBKGND, WM_GETMINMAXINFO, WM_GETOBJECT, WM_HSCROLL, WM_KILLFOCUS,
+    WM_MOUSEWHEEL, WM_NCCREATE, WM_NCDESTROY, WM_NOTIFY, WM_NULL, WM_PAINT, WM_SETCURSOR,
+    WM_SETFOCUS, WM_SETTINGCHANGE, WM_SIZE, WM_TIMER, WM_VSCROLL,
 };
 
 // ---------------------------------------------------------------------------
@@ -334,6 +337,30 @@ fn background_brush(st: &State, hwnd: HWND) -> HBRUSH {
     unsafe { GetSysColorBrush(COLOR_BTNFACE) }
 }
 
+/// The colour `background_brush` paints for `hwnd`.
+fn background_color(st: &State, hwnd: HWND) -> Rgba {
+    let mut id = st.widget_ids.get(&key(hwnd)).copied();
+    while let Some(w) = id.and_then(|id| st.widgets.get(&id.0)) {
+        if w.kind == WidgetKind::Surface && !w.surface_brush.0.is_null() {
+            if let Some(fill) = w.surface_fill {
+                return fill;
+            }
+        }
+        id = match w.parent {
+            NativeParent::SurfaceContent(p) | NativeParent::ScrollContent(p) => Some(p),
+            _ => None,
+        };
+    }
+    palette_at(st, hwnd).face()
+}
+
+/// The colour behind child window `hwnd`: what its parent paints.
+fn color_behind(st: &State, hwnd: HWND) -> Rgba {
+    // SAFETY: plain window-manager query.
+    let parent = unsafe { GetParent(hwnd) }.unwrap_or_default();
+    background_color(st, parent)
+}
+
 /// The palette of the top-level window holding `hwnd` (or being it).
 fn palette_at(st: &State, hwnd: HWND) -> Palette {
     // SAFETY: plain window-manager query.
@@ -346,13 +373,19 @@ fn palette_at(st: &State, hwnd: HWND) -> Palette {
 /// Fill a container's client area with its background brush on
 /// `WM_ERASEBKGND` (the class brush would always be the window face).
 fn erase_with_background(shared: &Rc<Shared>, hwnd: HWND, wparam: WPARAM) -> Option<LRESULT> {
-    let brush = background_brush(&shared.state.borrow(), hwnd);
+    let (brush, behind) = {
+        let st = shared.state.borrow();
+        (background_brush(&st, hwnd), background_color(&st, hwnd))
+    };
     let hdc = HDC(wparam.0 as *mut c_void);
     let mut rect = RECT::default();
     // SAFETY: hdc is the DC this WM_ERASEBKGND hands over; hwnd is live.
     unsafe {
         let _ = GetClientRect(hwnd, &mut rect);
-        FillRect(hdc, &rect, brush);
+        // Children's shadows are drawn by their parent, here.
+        if !super::draw::paint_background_with_shadows(shared, hwnd, hdc, &rect, behind) {
+            FillRect(hdc, &rect, brush);
+        }
     }
     Some(LRESULT(1))
 }
@@ -415,6 +448,20 @@ pub(super) fn handle_surface_message(
         }
         WM_SIZE => {
             invalidate_border_strips(shared, hwnd, loword_l(lparam), hiword_l(lparam));
+            let scaled = {
+                let st = shared.state.borrow();
+                st.widget_ids
+                    .get(&key(hwnd))
+                    .and_then(|id| st.widgets.get(&id.0))
+                    .is_some_and(super::draw::paints_with_d2d)
+            };
+            if scaled {
+                // Rounded corners and shapes scale with the size.
+                // SAFETY: hwnd is live.
+                unsafe {
+                    let _ = InvalidateRect(Some(hwnd), None, false);
+                }
+            }
             None
         }
         _ => control_message(shared, hwnd, msg, wparam, lparam),
@@ -493,6 +540,9 @@ fn invalidate_border_strips(shared: &Rc<Shared>, hwnd: HWND, width: i32, height:
 /// GDI fallback for Surface: a solid fill plus an inset border. Corner
 /// radius and materials are not drawn (`Capabilities` says so).
 fn paint_surface(shared: &Rc<Shared>, hwnd: HWND) {
+    if paint_with_d2d(shared, hwnd) {
+        return;
+    }
     let (fill, border, width, dpi, face) = {
         let st = shared.state.borrow();
         let face = palette_at(&st, hwnd).face();
@@ -534,6 +584,99 @@ fn paint_surface(shared: &Rc<Shared>, hwnd: HWND) {
         }
         let _ = EndPaint(hwnd, &paint);
     }
+}
+
+/// Paint a rounded surface, a shape, or a surface whose children cast
+/// shadows, with Direct2D (`draw.rs`); false leaves it to GDI.
+fn paint_with_d2d(shared: &Rc<Shared>, hwnd: HWND) -> bool {
+    enum Job {
+        Surface(super::draw::SurfacePaint),
+        Shape {
+            behind: Rgba,
+            path: Option<aluminium_core::protocol::ShapePath>,
+            fill: Option<Rgba>,
+            stroke: Option<(
+                Rgba,
+                f32,
+                aluminium_core::protocol::LineCap,
+                aluminium_core::protocol::LineJoin,
+            )>,
+            opacity: f32,
+        },
+    }
+    let has_shadows = !super::draw::child_shadows(shared, hwnd).is_empty();
+    let job = {
+        let st = shared.state.borrow();
+        let Some(w) = st
+            .widget_ids
+            .get(&key(hwnd))
+            .and_then(|id| st.widgets.get(&id.0))
+        else {
+            return false;
+        };
+        if !super::draw::paints_with_d2d(w) && !has_shadows {
+            return false;
+        }
+        let palette = super::appearance::Palette::of(&st, w.window);
+        let dpi = st.windows.get(&w.window.0).map_or(96, |d| d.dpi);
+        let behind = color_behind(&st, hwnd);
+        match w.shape.as_deref() {
+            Some(shape) => Job::Shape {
+                behind,
+                path: shape.path.clone(),
+                fill: shape.fill.map(|c| super::appearance::resolve(c, palette)),
+                stroke: super::draw::stroke_px(shape.stroke, palette, dpi),
+                opacity: w.opacity,
+            },
+            None => Job::Surface(super::draw::SurfacePaint {
+                behind,
+                fill: w.surface_fill.unwrap_or(palette.face()),
+                border: (w.border_width > 0.0).then(|| {
+                    (
+                        w.border_color.unwrap_or(Rgba::rgb(128, 128, 128)),
+                        (w.border_width * dpi as f32 / 96.0).max(1.0),
+                    )
+                }),
+                radii: w.radii,
+                dpi,
+            }),
+        }
+    };
+    let mut paint = PAINTSTRUCT::default();
+    // SAFETY: hwnd is live and this is its WM_PAINT.
+    unsafe {
+        let hdc = BeginPaint(hwnd, &mut paint);
+        let mut rect = RECT::default();
+        let _ = GetClientRect(hwnd, &mut rect);
+        let painted = match &job {
+            Job::Surface(p) => super::draw::paint_rounded_surface(shared, hwnd, hdc, &rect, p),
+            Job::Shape {
+                behind,
+                path,
+                fill,
+                stroke,
+                opacity,
+            } => super::draw::paint_shape(
+                shared,
+                hdc,
+                &rect,
+                *behind,
+                path.as_ref(),
+                *fill,
+                *stroke,
+                *opacity,
+            ),
+        };
+        if painted && matches!(job, Job::Surface(_)) && GetFocus() == hwnd {
+            let _ = DrawFocusRect(hdc, &rect);
+        }
+        let _ = EndPaint(hwnd, &paint);
+        if !painted {
+            // Direct2D failed: GDI paints the next time round.
+            return false;
+        }
+    }
+    true
 }
 
 /// Radio-group container messages: row clicks and row backgrounds. Rows are
@@ -598,9 +741,37 @@ pub(super) fn handle_top_level(
     wparam: WPARAM,
     lparam: LPARAM,
 ) -> Option<LRESULT> {
+    let broadcast = shared.state.borrow().broadcast_hwnd;
+    if hwnd == broadcast {
+        if let Some(result) = super::lifecycle::broadcast_message(shared, msg, wparam) {
+            return Some(result);
+        }
+    }
     match msg {
         m if m == dialog_message() => {
             show_pending(shared);
+            Some(LRESULT(0))
+        }
+        m if m == super::alerts::alert_message() => {
+            super::alerts::show_pending(shared);
+            Some(LRESULT(0))
+        }
+        m if m == super::menus::context_message() => {
+            super::menus::open_pending(shared);
+            Some(LRESULT(0))
+        }
+        // The cursor of the widget under the pointer, passed up by the
+        // default procedure of each window from it to here.
+        WM_SETCURSOR if loword_l(lparam) as u32 == HTCLIENT => {
+            super::pointer::set_cursor(shared, HWND(wparam.0 as *mut _))
+        }
+        // A menu bar item (lParam 0, notification code 0).
+        WM_COMMAND if lparam.0 == 0 && hiword_w(wparam) == 0 => {
+            super::menus::bar_command(shared, hwnd, loword_w(wparam) as u16);
+            Some(LRESULT(0))
+        }
+        m if m == super::lifecycle::posted_work_message() => {
+            super::lifecycle::on_posted_work(shared);
             Some(LRESULT(0))
         }
         WM_ERASEBKGND => erase_with_background(shared, hwnd, wparam),
@@ -664,6 +835,7 @@ fn is_live_child(window: HWND, child: HWND) -> bool {
 fn on_activate(shared: &Rc<Shared>, hwnd: HWND, wparam: WPARAM) -> Option<LRESULT> {
     let id = shared.state.borrow().window_ids.get(&key(hwnd)).copied()?;
     if loword_w(wparam) == WA_INACTIVE {
+        super::pointer::window_deactivated(shared, hwnd);
         // SAFETY: plain query.
         let focus = unsafe { GetFocus() };
         if is_live_child(hwnd, focus) {
@@ -767,9 +939,10 @@ pub(super) fn control_message(
     lparam: LPARAM,
 ) -> Option<LRESULT> {
     match msg {
+        WM_CONTEXTMENU => super::menus::on_context_request(shared, wparam, lparam),
         WM_COMMAND => {
             if lparam.0 == 0 {
-                return None; // menu/accelerator; we install neither
+                return None; // a menu bar item reaches only top-level windows
             }
             let control = HWND(lparam.0 as *mut c_void);
             let (id, kind) = {
@@ -969,7 +1142,8 @@ pub(super) fn on_minmax(shared: &Rc<Shared>, hwnd: HWND, lparam: LPARAM) -> Opti
         let _ = AdjustWindowRectExForDpi(
             &mut rect,
             WINDOW_STYLE_TOP_LEVEL,
-            false,
+            // A menu bar takes height from the frame, not the content.
+            !windows::Win32::UI::WindowsAndMessaging::GetMenu(hwnd).is_invalid(),
             WINDOW_EX_STYLE_TOP_LEVEL,
             dpi,
         );

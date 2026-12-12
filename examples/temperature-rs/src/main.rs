@@ -111,15 +111,12 @@ fn ui() -> View {
         });
     };
 
-    Column::new()
-        .padding(16.0)
-        .gap(12.0)
-        .child(Text::new("Temperature converter").font_size(22.0).bold())
+    // The window's title names the app, so the page starts with the
+    // converter itself.
+    Page::new()
         // The converter row, straight from the 7GUIs spec.
         .child(
-            Row::new()
-                .gap(8.0)
-                .align(Align::Center)
+            HStack::new()
                 .child(
                     TextInput::new()
                         .bind(celsius)
@@ -138,8 +135,8 @@ fn ui() -> View {
         // Presets: 98.6 °F is body temperature (37 °C); −40 is where the
         // scales cross.
         .child(
-            Row::new()
-                .gap(8.0)
+            HStack::new()
+                .spacing(Space::Button)
                 .child(Button::new("0 °C").on_click(move || preset(0.0)))
                 .child(Button::new("100 °C").on_click(move || preset(100.0)))
                 .child(Button::new("98.6 °F").on_click(move || preset(37.0)))
@@ -157,7 +154,7 @@ fn ui() -> View {
                     ),
                     None => String::new(),
                 })
-                .color(Rgba::rgb(178, 108, 0))
+                .color(ColorToken::Warning)
                 .wrap()
                 .into()
             },

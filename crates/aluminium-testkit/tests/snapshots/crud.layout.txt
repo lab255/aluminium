@@ -1,54 +1,54 @@
 ## minimum 340x380
 window 1 "Contacts" 340x380
-  Label #1 "Filter:" [16,19 57x19]
-  TextInput #2 "" [81,16 243x24]
-  Scroll #3 [16,52 308x139]
-    Button #4 "   Hans, Emil" [0,4 308x27]
-    Button #5 "   Mustermann, Max" [0,31 308x27]
-    Button #6 "   Tisch, Roman" [0,58 308x27]
-    Button #7 "   Mustermann, Erika" [0,85 308x27]
-    Button #8 "   Doe, John" [0,112 308x27]
-  Label #9 "Name" [16,203 308x19]
-  TextInput #10 "" [16,228 180x24]
-  Label #11 "Surname" [16,258 308x19]
-  TextInput #12 "" [16,283 180x24]
-  Button #13 "Create" [16,337 70x27] disabled
-  Button #14 "Update" [94,337 70x27] disabled
-  Button #15 "Delete" [172,337 70x27] disabled
+  Label #1 "Filter:" [20,23 57x19]
+  TextInput #2 "" [85,20 235x24]
+  Scroll #3 [20,52 300x139]
+    Button #4 "   Hans, Emil" [0,4 300x27]
+    Button #5 "   Mustermann, Max" [0,31 300x27]
+    Button #6 "   Tisch, Roman" [0,58 300x27]
+    Button #7 "   Mustermann, Erika" [0,85 300x27]
+    Button #8 "   Doe, John" [0,112 300x27]
+  Label #9 "Name" [20,211 300x19]
+  TextInput #10 "" [20,236 180x24]
+  Label #11 "Surname" [20,268 300x19]
+  TextInput #12 "" [20,293 180x24]
+  Button #13 "Create" [20,333 70x27] disabled
+  Button #14 "Update" [102,333 70x27] disabled
+  Button #15 "Delete" [184,333 70x27] disabled
 
 ## default 560x420
 window 1 "Contacts" 560x420
-  Label #1 "Filter:" [16,19 57x19]
-  TextInput #2 "" [81,16 463x24]
-  Scroll #3 [16,52 528x139]
-    Button #4 "   Hans, Emil" [0,4 528x27]
-    Button #5 "   Mustermann, Max" [0,31 528x27]
-    Button #6 "   Tisch, Roman" [0,58 528x27]
-    Button #7 "   Mustermann, Erika" [0,85 528x27]
-    Button #8 "   Doe, John" [0,112 528x27]
-  Label #9 "Name" [16,203 528x19]
-  TextInput #10 "" [16,228 180x24]
-  Label #11 "Surname" [16,258 528x19]
-  TextInput #12 "" [16,283 180x24]
-  Button #13 "Create" [16,377 70x27] disabled
-  Button #14 "Update" [94,377 70x27] disabled
-  Button #15 "Delete" [172,377 70x27] disabled
+  Label #1 "Filter:" [20,23 57x19]
+  TextInput #2 "" [85,20 455x24]
+  Scroll #3 [20,52 520x139]
+    Button #4 "   Hans, Emil" [0,4 520x27]
+    Button #5 "   Mustermann, Max" [0,31 520x27]
+    Button #6 "   Tisch, Roman" [0,58 520x27]
+    Button #7 "   Mustermann, Erika" [0,85 520x27]
+    Button #8 "   Doe, John" [0,112 520x27]
+  Label #9 "Name" [20,211 520x19]
+  TextInput #10 "" [20,236 180x24]
+  Label #11 "Surname" [20,268 520x19]
+  TextInput #12 "" [20,293 180x24]
+  Button #13 "Create" [20,373 70x27] disabled
+  Button #14 "Update" [102,373 70x27] disabled
+  Button #15 "Delete" [184,373 70x27] disabled
 
 ## large 1280x900
 window 1 "Contacts" 1280x900
-  Label #1 "Filter:" [16,19 57x19]
-  TextInput #2 "" [81,16 1183x24]
-  Scroll #16 [16,52 1012x139]
-    Button #17 "   Hans, Emil" [0,4 1012x27]
-    Button #18 "   Mustermann, Max" [0,31 1012x27]
-    Button #19 "   Tisch, Roman" [0,58 1012x27]
-    Button #20 "   Mustermann, Erika" [0,85 1012x27]
-    Button #21 "   Doe, John" [0,112 1012x27]
-  Label #22 "Name" [1044,52 220x19]
-  TextInput #23 "" [1044,77 180x24]
-  Label #24 "Surname" [1044,107 220x19]
-  TextInput #25 "" [1044,132 180x24]
-  Button #13 "Create" [16,857 70x27] disabled
-  Button #14 "Update" [94,857 70x27] disabled
-  Button #15 "Delete" [172,857 70x27] disabled
+  Label #1 "Filter:" [20,23 57x19]
+  TextInput #2 "" [85,20 1175x24]
+  Scroll #16 [20,52 1000x139]
+    Button #17 "   Hans, Emil" [0,4 1000x27]
+    Button #18 "   Mustermann, Max" [0,31 1000x27]
+    Button #19 "   Tisch, Roman" [0,58 1000x27]
+    Button #20 "   Mustermann, Erika" [0,85 1000x27]
+    Button #21 "   Doe, John" [0,112 1000x27]
+  Label #22 "Name" [1040,52 220x19]
+  TextInput #23 "" [1040,77 180x24]
+  Label #24 "Surname" [1040,109 220x19]
+  TextInput #25 "" [1040,134 180x24]
+  Button #13 "Create" [20,853 70x27] disabled
+  Button #14 "Update" [102,853 70x27] disabled
+  Button #15 "Delete" [184,853 70x27] disabled
 
