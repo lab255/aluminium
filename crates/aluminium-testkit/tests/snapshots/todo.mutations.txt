@@ -12,10 +12,10 @@ SetFrame { id: WidgetId(1), frame: Rect { x: 16.0, y: 16.0, width: 348.0, height
 SetFrame { id: WidgetId(2), frame: Rect { x: 16.0, y: 64.0, width: 293.0, height: 24.0 } }
 SetFrame { id: WidgetId(3), frame: Rect { x: 317.0, y: 62.0, width: 47.0, height: 27.0 } }
 SetFrame { id: WidgetId(4), frame: Rect { x: 16.0, y: 101.0, width: 348.0, height: 38.0 } }
-SetFrame { id: WidgetId(5), frame: Rect { x: 16.0, y: 151.0, width: 348.0, height: 0.0 } }
-SetScrollContentSize { id: WidgetId(5), width: 348.0, height: 0.0 }
-SetFrame { id: WidgetId(6), frame: Rect { x: 16.0, y: 167.0, width: 118.0, height: 19.0 } }
-SetFrame { id: WidgetId(7), frame: Rect { x: 226.0, y: 163.0, width: 138.0, height: 27.0 } }
+SetFrame { id: WidgetId(5), frame: Rect { x: 16.0, y: 151.0, width: 348.0, height: 314.0 } }
+SetScrollContentSize { id: WidgetId(5), width: 348.0, height: 314.0 }
+SetFrame { id: WidgetId(6), frame: Rect { x: 16.0, y: 481.0, width: 118.0, height: 19.0 } }
+SetFrame { id: WidgetId(7), frame: Rect { x: 226.0, y: 477.0, width: 138.0, height: 27.0 } }
 > WindowAppearanceChanged { window: WindowId(1), appearance: Light }
 # step 0: SetText("Buy milk") on placeholder "What needs doing?"
 > TextChanged { id: WidgetId(2), text: "Buy milk" }
@@ -28,12 +28,10 @@ Destroy { id: WidgetId(4) }
 Create { id: WidgetId(8), kind: Checkbox, parent: ScrollContent(WidgetId(5)), props: [Text("Buy milk"), Checked(false)], before: None }
 Create { id: WidgetId(9), kind: Button, parent: ScrollContent(WidgetId(5)), props: [Text("✕")], before: None }
 SetProp { id: WidgetId(6), prop: Text("1 left · 0 done") }
-SetFrame { id: WidgetId(5), frame: Rect { x: 16.0, y: 113.0, width: 348.0, height: 31.0 } }
-SetScrollContentSize { id: WidgetId(5), width: 348.0, height: 31.0 }
+SetFrame { id: WidgetId(5), frame: Rect { x: 16.0, y: 113.0, width: 348.0, height: 352.0 } }
+SetScrollContentSize { id: WidgetId(5), width: 348.0, height: 352.0 }
 SetFrame { id: WidgetId(8), frame: Rect { x: 0.0, y: 6.0, width: 83.0, height: 19.0 } }
 SetFrame { id: WidgetId(9), frame: Rect { x: 316.0, y: 2.0, width: 32.0, height: 27.0 } }
-SetFrame { id: WidgetId(6), frame: Rect { x: 16.0, y: 160.0, width: 118.0, height: 19.0 } }
-SetFrame { id: WidgetId(7), frame: Rect { x: 226.0, y: 156.0, width: 138.0, height: 27.0 } }
 # step 2: SetText("Walk") on placeholder "What needs doing?"
 > TextChanged { id: WidgetId(2), text: "Walk" }
 SetProp { id: WidgetId(3), prop: Enabled(true) }
@@ -44,12 +42,8 @@ SetProp { id: WidgetId(3), prop: Enabled(false) }
 Create { id: WidgetId(10), kind: Checkbox, parent: ScrollContent(WidgetId(5)), props: [Text("Walk"), Checked(false)], before: None }
 Create { id: WidgetId(11), kind: Button, parent: ScrollContent(WidgetId(5)), props: [Text("✕")], before: None }
 SetProp { id: WidgetId(6), prop: Text("2 left · 0 done") }
-SetFrame { id: WidgetId(5), frame: Rect { x: 16.0, y: 113.0, width: 348.0, height: 62.0 } }
-SetScrollContentSize { id: WidgetId(5), width: 348.0, height: 62.0 }
 SetFrame { id: WidgetId(10), frame: Rect { x: 0.0, y: 37.0, width: 53.0, height: 19.0 } }
 SetFrame { id: WidgetId(11), frame: Rect { x: 316.0, y: 33.0, width: 32.0, height: 27.0 } }
-SetFrame { id: WidgetId(6), frame: Rect { x: 16.0, y: 191.0, width: 118.0, height: 19.0 } }
-SetFrame { id: WidgetId(7), frame: Rect { x: 226.0, y: 187.0, width: 138.0, height: 27.0 } }
 # step 4: snapshot "two-todos"
 # step 5: Toggle on "Buy milk"
 > Toggled { id: WidgetId(8), value: true }
@@ -63,10 +57,6 @@ Destroy { id: WidgetId(10) }
 Destroy { id: WidgetId(11) }
 SetProp { id: WidgetId(6), prop: Text("1 left · 0 done") }
 SetProp { id: WidgetId(7), prop: Enabled(false) }
-SetFrame { id: WidgetId(5), frame: Rect { x: 16.0, y: 113.0, width: 348.0, height: 31.0 } }
-SetScrollContentSize { id: WidgetId(5), width: 348.0, height: 31.0 }
 SetFrame { id: WidgetId(8), frame: Rect { x: 0.0, y: 6.0, width: 53.0, height: 19.0 } }
-SetFrame { id: WidgetId(6), frame: Rect { x: 16.0, y: 160.0, width: 118.0, height: 19.0 } }
-SetFrame { id: WidgetId(7), frame: Rect { x: 226.0, y: 156.0, width: 138.0, height: 27.0 } }
 # step 7: expect no "Buy milk"
 # step 8: snapshot "cleared"

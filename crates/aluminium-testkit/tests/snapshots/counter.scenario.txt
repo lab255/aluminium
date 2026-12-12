@@ -1,7 +1,7 @@
 ## count-1
 window 1 "Counter" 320x220
-  Label #1 "Count: 1" [89,20 143x40]
-  Button #2 "−1" [116,72 40x27]
-  Button #3 "+1" [164,72 40x27]
-  Button #4 "Reset" [129,111 62x27]
+  Label #1 "Count: 1" [89,51 143x40]
+  Button #2 "−1" [116,103 40x27]
+  Button #3 "+1" [164,103 40x27]
+  Button #4 "Reset" [129,142 62x27]
 

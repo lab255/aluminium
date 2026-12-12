@@ -9,9 +9,9 @@ window 1 "Contacts" 560x420
   TextInput #10 "" [16,147 180x24]
   Label #11 "Surname" [16,177 528x19]
   TextInput #12 "" [16,202 180x24]
-  Button #13 "Create" [16,238 70x27] disabled
-  Button #14 "Update" [94,238 70x27] disabled
-  Button #15 "Delete" [172,238 70x27] disabled
+  Button #13 "Create" [16,377 70x27] disabled
+  Button #14 "Update" [94,377 70x27] disabled
+  Button #15 "Delete" [172,377 70x27] disabled
 
 ## created
 window 1 "Contacts" 560x420
@@ -28,9 +28,9 @@ window 1 "Contacts" 560x420
   TextInput #10 "Ada" [16,255 180x24]
   Label #11 "Surname" [16,285 528x19]
   TextInput #12 "Lovelace" [16,310 180x24]
-  Button #13 "Create" [16,346 70x27]
-  Button #14 "Update" [94,346 70x27]
-  Button #15 "Delete" [172,346 70x27]
+  Button #13 "Create" [16,377 70x27]
+  Button #14 "Update" [94,377 70x27]
+  Button #15 "Delete" [172,377 70x27]
 
 ## deleted
 window 1 "Contacts" 560x420
@@ -46,7 +46,7 @@ window 1 "Contacts" 560x420
   TextInput #10 "" [16,228 180x24]
   Label #11 "Surname" [16,258 528x19]
   TextInput #12 "" [16,283 180x24]
-  Button #13 "Create" [16,319 70x27] disabled
-  Button #14 "Update" [94,319 70x27] disabled
-  Button #15 "Delete" [172,319 70x27] disabled
+  Button #13 "Create" [16,377 70x27] disabled
+  Button #14 "Update" [94,377 70x27] disabled
+  Button #15 "Delete" [172,377 70x27] disabled
 

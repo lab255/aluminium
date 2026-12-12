@@ -8,8 +8,11 @@
 //! Backends that report nothing get [`DefaultMetrics`], which holds the
 //! original constants, so their geometry does not move.
 
-use crate::protocol::{Appearance, ControlSize, Rgba, Size, SystemColor, TextStyle, WidgetKind};
-use crate::style::DEFAULT_FONT_SIZE;
+use crate::protocol::{
+    Appearance, ControlSize, FontMetrics, Rgba, Size, SystemColor, TextStyle, WidgetKind,
+};
+use crate::style::{Edges, DEFAULT_FONT_SIZE};
+use crate::theme::{LayoutMetrics, Platform};
 
 /// How a native control of one kind sizes itself, in logical points.
 #[derive(Clone, Copy, PartialEq, Debug, Default)]
@@ -31,6 +34,23 @@ pub struct ControlMetrics {
     /// font gets a taller bezel; a font smaller than the body never shrinks
     /// the control.
     pub height_per_font_point: f32,
+    /// The smallest frame layout may give the control, on each axis: flex
+    /// shrink never takes it below this. An explicit width or height is the
+    /// preferred size, so the floor is the smaller of the two; an explicit
+    /// minimum in the app's style (0 included) wins outright. `None` means
+    /// no platform minimum (the layout engine's own content-based minimum
+    /// still applies).
+    pub min_size: Option<Size>,
+    /// The control's text inset: the distance from the top of its frame to
+    /// the top of its first line's text box. `None` when the kind has no
+    /// text or the backend does not report it. The first baseline is this
+    /// plus the font's ascent ([`ControlMetrics::first_baseline`]), so the
+    /// inset holds at any font size, which a baseline offset would not.
+    pub text_inset: Option<f32>,
+    /// How far the visible edge of the control (its bezel or glyph) is
+    /// inside its frame, per edge: AppKit's alignment-rect insets. Zero
+    /// means the visible edge is the frame.
+    pub alignment_insets: Edges,
 }
 
 impl ControlMetrics {
@@ -41,6 +61,9 @@ impl ControlMetrics {
             default_width: None,
             default_height: None,
             height_per_font_point: 0.0,
+            min_size: None,
+            text_inset: None,
+            alignment_insets: Edges::all(0.0),
         }
     }
 
@@ -51,6 +74,9 @@ impl ControlMetrics {
             default_width: Some(width),
             default_height: Some(height),
             height_per_font_point: 0.0,
+            min_size: None,
+            text_inset: None,
+            alignment_insets: Edges::all(0.0),
         }
     }
 
@@ -71,6 +97,47 @@ impl ControlMetrics {
     pub const fn with_height_per_font_point(mut self, value: f32) -> Self {
         self.height_per_font_point = value;
         self
+    }
+
+    /// Replace the minimum frame size.
+    pub const fn with_min_size(mut self, width: f32, height: f32) -> Self {
+        self.min_size = Some(Size::new(width, height));
+        self
+    }
+
+    /// Replace the text inset (see [`ControlMetrics::text_inset`]).
+    pub const fn with_text_inset(mut self, text_inset: f32) -> Self {
+        self.text_inset = Some(text_inset);
+        self
+    }
+
+    /// The distance from the top of the frame to the first baseline, for
+    /// text with `font`'s metrics: the text inset plus the ascent. `None`
+    /// when the control reports no text inset.
+    pub fn first_baseline(&self, font: &FontMetrics) -> Option<f32> {
+        self.text_inset.map(|inset| inset + font.ascent)
+    }
+
+    /// Replace the alignment-rect insets.
+    pub const fn with_alignment_insets(mut self, insets: Edges) -> Self {
+        self.alignment_insets = insets;
+        self
+    }
+
+    /// The minimum layout actually enforces for text at `font_size` (the
+    /// platform body size being `body_size`): [`ControlMetrics::min_size`]
+    /// capped on each axis at the control's default size. A backend that
+    /// builds its metrics from [`DefaultMetrics`] and reports a smaller
+    /// natural size (AppKit's 16pt slider) is therefore not stretched by a
+    /// minimum it inherited. Polish checks should read this, not
+    /// `min_size`, so they agree with layout.
+    pub fn effective_min_size(&self, font_size: f32, body_size: f32) -> Option<Size> {
+        let min = self.min_size?;
+        let cap = |min: f32, default: Option<f32>| default.map_or(min, |d| min.min(d));
+        Some(Size::new(
+            cap(min.width, self.default_width),
+            cap(min.height, self.default_height_for(font_size, body_size)),
+        ))
     }
 
     /// The default height for text at `font_size`, given the platform body
@@ -100,6 +167,20 @@ pub trait PlatformMetrics {
     /// places where the core needs a number rather than a colour the
     /// backend resolves (blending, contrast checks, themed-tier fills).
     fn system_color(&self, color: SystemColor, appearance: Appearance) -> Rgba;
+
+    /// The platform whose design system applies. Defaults to the platform
+    /// the binary was compiled for ([`Platform::current`]).
+    fn platform(&self) -> Platform {
+        Platform::current()
+    }
+
+    /// The platform's spacing conventions, for `Theme::system()`. Defaults
+    /// to the starting table for [`PlatformMetrics::platform`]
+    /// ([`LayoutMetrics::for_platform`]); a backend that measures its own
+    /// containers overrides it.
+    fn layout_metrics(&self) -> LayoutMetrics {
+        LayoutMetrics::for_platform(self.platform())
+    }
 }
 
 /// The metrics the core used before backends could report their own: AppKit
@@ -107,7 +188,9 @@ pub trait PlatformMetrics {
 /// them, and so does any backend that never calls
 /// [`UiCore::set_metrics`](crate::UiCore::set_metrics).
 ///
-/// `ControlSize` is ignored: every size gets the regular metrics.
+/// `ControlSize` is ignored: every size gets the regular metrics. It
+/// reports [`Platform::MacOS`] and the macOS starting layout metrics on
+/// every host, so headless layout is the same everywhere.
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
 pub struct DefaultMetrics;
 
@@ -117,41 +200,56 @@ impl PlatformMetrics for DefaultMetrics {
             // Native label cells pad the text horizontally (AppKit's
             // NSTextFieldCell insets 2pt per side); without this, labels
             // clip their last glyph.
-            WidgetKind::Label => ControlMetrics::chrome(4.0, 0.0),
+            // Text insets: the text box is centred in the
+            // vertical chrome, so each inset is half of it.
+            WidgetKind::Label => ControlMetrics::chrome(4.0, 0.0).with_text_inset(0.0),
             // AppKit's push-button fitting size is text + 24pt wide, text +
             // 8pt tall (24pt bezel at the 13pt default font); the bezel does
             // not stretch, so wider insets only add dead space around it.
-            WidgetKind::Button => ControlMetrics::chrome(24.0, 8.0),
+            WidgetKind::Button => ControlMetrics::chrome(24.0, 8.0).with_text_inset(4.0),
             // A RadioGroup row carries the same glyph + spacing chrome as a
             // Checkbox; its height inset applies per row. The native glyph
             // rides within the text's line box, so the vertical inset is
             // zero: a row is exactly one line tall (AppKit fitting: text +
             // 22pt × 16pt).
-            WidgetKind::Checkbox | WidgetKind::RadioGroup => ControlMetrics::chrome(22.0, 0.0),
+            WidgetKind::Checkbox | WidgetKind::RadioGroup => {
+                ControlMetrics::chrome(22.0, 0.0).with_text_inset(0.0)
+            }
             // Text fields: 180pt wide by default (NumberInput adds 20pt for
             // the arrows). At the 13pt body font they are the natural AppKit
             // control height (24pt bezel), and each point of font size above
             // that adds 1.2pt, rounded: an approximation of how the bezel
             // grows around taller text.
+            // The bezel never draws shorter than its natural 24pt.
             WidgetKind::TextInput | WidgetKind::SecureInput => ControlMetrics::fixed(180.0, 24.0)
                 .with_chrome(12.0, 10.0)
-                .with_height_per_font_point(1.2),
+                .with_height_per_font_point(1.2)
+                .with_min_size(0.0, 24.0)
+                .with_text_inset(5.0),
             WidgetKind::NumberInput => ControlMetrics::fixed(200.0, 24.0)
                 .with_chrome(12.0, 10.0)
-                .with_height_per_font_point(1.2),
+                .with_height_per_font_point(1.2)
+                .with_min_size(0.0, 24.0)
+                .with_text_inset(5.0),
             // Bezel, chevron control, and cell margins around the widest
             // item title (measured on AppKit). No fixed default: a Select is
             // text-measured, so a long option list never truncates to an
             // arbitrary width.
-            WidgetKind::Select => ControlMetrics::chrome(32.0, 8.0),
-            WidgetKind::Slider => ControlMetrics::fixed(180.0, 24.0),
+            WidgetKind::Select => ControlMetrics::chrome(32.0, 8.0).with_text_inset(4.0),
+            // At least one knob wide (AppKit's regular knob is about 21pt),
+            // and the knob's height.
+            WidgetKind::Slider => ControlMetrics::fixed(180.0, 24.0).with_min_size(24.0, 24.0),
             WidgetKind::TextArea => ControlMetrics::fixed(240.0, 96.0),
             WidgetKind::Image => ControlMetrics::fixed(100.0, 100.0),
-            WidgetKind::ProgressBar => ControlMetrics::fixed(180.0, 12.0),
+            WidgetKind::ProgressBar => ControlMetrics::fixed(180.0, 12.0).with_min_size(0.0, 12.0),
             // NSSwitch's natural 54×24 footprint; backends may centre the
             // native control inside this frame.
-            WidgetKind::Switch => ControlMetrics::fixed(54.0, 24.0),
-            WidgetKind::Scroll | WidgetKind::Divider | WidgetKind::Surface | WidgetKind::Shape => {
+            // NSSwitch does not scale, so its footprint is also its minimum.
+            WidgetKind::Switch => ControlMetrics::fixed(54.0, 24.0).with_min_size(54.0, 24.0),
+            // A divider is drawn 1pt thick and must stay visible however
+            // crowded its stack is.
+            WidgetKind::Divider => ControlMetrics::default().with_min_size(1.0, 1.0),
+            WidgetKind::Scroll | WidgetKind::Surface | WidgetKind::Shape => {
                 ControlMetrics::default()
             }
         }
@@ -169,6 +267,14 @@ impl PlatformMetrics for DefaultMetrics {
             Appearance::Dark => dark_system_color(color),
             _ => color.placeholder_rgba(),
         }
+    }
+
+    fn platform(&self) -> Platform {
+        Platform::MacOS
+    }
+
+    fn layout_metrics(&self) -> LayoutMetrics {
+        LayoutMetrics::macos()
     }
 }
 

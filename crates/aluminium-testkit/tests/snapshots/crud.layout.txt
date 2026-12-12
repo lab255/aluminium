@@ -12,9 +12,9 @@ window 1 "Contacts" 340x380
   TextInput #10 "" [16,228 180x24]
   Label #11 "Surname" [16,258 308x19]
   TextInput #12 "" [16,283 180x24]
-  Button #13 "Create" [16,319 70x27] disabled
-  Button #14 "Update" [94,319 70x27] disabled
-  Button #15 "Delete" [172,319 70x27] disabled
+  Button #13 "Create" [16,337 70x27] disabled
+  Button #14 "Update" [94,337 70x27] disabled
+  Button #15 "Delete" [172,337 70x27] disabled
 
 ## default 560x420
 window 1 "Contacts" 560x420
@@ -30,9 +30,9 @@ window 1 "Contacts" 560x420
   TextInput #10 "" [16,228 180x24]
   Label #11 "Surname" [16,258 528x19]
   TextInput #12 "" [16,283 180x24]
-  Button #13 "Create" [16,319 70x27] disabled
-  Button #14 "Update" [94,319 70x27] disabled
-  Button #15 "Delete" [172,319 70x27] disabled
+  Button #13 "Create" [16,377 70x27] disabled
+  Button #14 "Update" [94,377 70x27] disabled
+  Button #15 "Delete" [172,377 70x27] disabled
 
 ## large 1280x900
 window 1 "Contacts" 1280x900
@@ -48,7 +48,7 @@ window 1 "Contacts" 1280x900
   TextInput #23 "" [1044,77 180x24]
   Label #24 "Surname" [1044,107 220x19]
   TextInput #25 "" [1044,132 180x24]
-  Button #13 "Create" [16,203 70x27] disabled
-  Button #14 "Update" [94,203 70x27] disabled
-  Button #15 "Delete" [172,203 70x27] disabled
+  Button #13 "Create" [16,857 70x27] disabled
+  Button #14 "Update" [94,857 70x27] disabled
+  Button #15 "Delete" [172,857 70x27] disabled
 

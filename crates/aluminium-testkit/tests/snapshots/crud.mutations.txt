@@ -29,9 +29,9 @@ SetFrame { id: WidgetId(9), frame: Rect { x: 16.0, y: 203.0, width: 528.0, heigh
 SetFrame { id: WidgetId(10), frame: Rect { x: 16.0, y: 228.0, width: 180.0, height: 24.0 } }
 SetFrame { id: WidgetId(11), frame: Rect { x: 16.0, y: 258.0, width: 528.0, height: 19.0 } }
 SetFrame { id: WidgetId(12), frame: Rect { x: 16.0, y: 283.0, width: 180.0, height: 24.0 } }
-SetFrame { id: WidgetId(13), frame: Rect { x: 16.0, y: 319.0, width: 70.0, height: 27.0 } }
-SetFrame { id: WidgetId(14), frame: Rect { x: 94.0, y: 319.0, width: 70.0, height: 27.0 } }
-SetFrame { id: WidgetId(15), frame: Rect { x: 172.0, y: 319.0, width: 70.0, height: 27.0 } }
+SetFrame { id: WidgetId(13), frame: Rect { x: 16.0, y: 377.0, width: 70.0, height: 27.0 } }
+SetFrame { id: WidgetId(14), frame: Rect { x: 94.0, y: 377.0, width: 70.0, height: 27.0 } }
+SetFrame { id: WidgetId(15), frame: Rect { x: 172.0, y: 377.0, width: 70.0, height: 27.0 } }
 > WindowAppearanceChanged { window: WindowId(1), appearance: Light }
 # step 0: SetText("Muster") on placeholder "Surname prefix"
 > TextChanged { id: WidgetId(2), text: "Muster" }
@@ -46,9 +46,6 @@ SetFrame { id: WidgetId(9), frame: Rect { x: 16.0, y: 122.0, width: 528.0, heigh
 SetFrame { id: WidgetId(10), frame: Rect { x: 16.0, y: 147.0, width: 180.0, height: 24.0 } }
 SetFrame { id: WidgetId(11), frame: Rect { x: 16.0, y: 177.0, width: 528.0, height: 19.0 } }
 SetFrame { id: WidgetId(12), frame: Rect { x: 16.0, y: 202.0, width: 180.0, height: 24.0 } }
-SetFrame { id: WidgetId(13), frame: Rect { x: 16.0, y: 238.0, width: 70.0, height: 27.0 } }
-SetFrame { id: WidgetId(14), frame: Rect { x: 94.0, y: 238.0, width: 70.0, height: 27.0 } }
-SetFrame { id: WidgetId(15), frame: Rect { x: 172.0, y: 238.0, width: 70.0, height: 27.0 } }
 # step 1: expect no "   Doe, John"
 # step 2: snapshot "filtered"
 # step 3: SetText("") on placeholder "Surname prefix"
@@ -67,9 +64,6 @@ SetFrame { id: WidgetId(9), frame: Rect { x: 16.0, y: 203.0, width: 528.0, heigh
 SetFrame { id: WidgetId(10), frame: Rect { x: 16.0, y: 228.0, width: 180.0, height: 24.0 } }
 SetFrame { id: WidgetId(11), frame: Rect { x: 16.0, y: 258.0, width: 528.0, height: 19.0 } }
 SetFrame { id: WidgetId(12), frame: Rect { x: 16.0, y: 283.0, width: 180.0, height: 24.0 } }
-SetFrame { id: WidgetId(13), frame: Rect { x: 16.0, y: 319.0, width: 70.0, height: 27.0 } }
-SetFrame { id: WidgetId(14), frame: Rect { x: 94.0, y: 319.0, width: 70.0, height: 27.0 } }
-SetFrame { id: WidgetId(15), frame: Rect { x: 172.0, y: 319.0, width: 70.0, height: 27.0 } }
 # step 4: SetText("Ada") on placeholder "Name"
 > TextChanged { id: WidgetId(10), text: "Ada" }
 # step 5: SetText("Lovelace") on placeholder "Surname"
@@ -88,9 +82,6 @@ SetFrame { id: WidgetId(9), frame: Rect { x: 16.0, y: 230.0, width: 528.0, heigh
 SetFrame { id: WidgetId(10), frame: Rect { x: 16.0, y: 255.0, width: 180.0, height: 24.0 } }
 SetFrame { id: WidgetId(11), frame: Rect { x: 16.0, y: 285.0, width: 528.0, height: 19.0 } }
 SetFrame { id: WidgetId(12), frame: Rect { x: 16.0, y: 310.0, width: 180.0, height: 24.0 } }
-SetFrame { id: WidgetId(13), frame: Rect { x: 16.0, y: 346.0, width: 70.0, height: 27.0 } }
-SetFrame { id: WidgetId(14), frame: Rect { x: 94.0, y: 346.0, width: 70.0, height: 27.0 } }
-SetFrame { id: WidgetId(15), frame: Rect { x: 172.0, y: 346.0, width: 70.0, height: 27.0 } }
 # step 8: snapshot "created"
 # step 9: Click on "   Doe, John"
 > Clicked { id: WidgetId(18) }
@@ -114,8 +105,5 @@ SetFrame { id: WidgetId(9), frame: Rect { x: 16.0, y: 203.0, width: 528.0, heigh
 SetFrame { id: WidgetId(10), frame: Rect { x: 16.0, y: 228.0, width: 180.0, height: 24.0 } }
 SetFrame { id: WidgetId(11), frame: Rect { x: 16.0, y: 258.0, width: 528.0, height: 19.0 } }
 SetFrame { id: WidgetId(12), frame: Rect { x: 16.0, y: 283.0, width: 180.0, height: 24.0 } }
-SetFrame { id: WidgetId(13), frame: Rect { x: 16.0, y: 319.0, width: 70.0, height: 27.0 } }
-SetFrame { id: WidgetId(14), frame: Rect { x: 94.0, y: 319.0, width: 70.0, height: 27.0 } }
-SetFrame { id: WidgetId(15), frame: Rect { x: 172.0, y: 319.0, width: 70.0, height: 27.0 } }
 # step 12: expect no "   Doe, John"
 # step 13: snapshot "deleted"
