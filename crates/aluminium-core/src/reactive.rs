@@ -27,6 +27,8 @@ use std::collections::BTreeMap;
 use std::fmt;
 use std::marker::PhantomData;
 use std::rc::Rc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Arc;
 
 new_key_type! {
     pub(crate) struct SignalKey;
@@ -48,6 +50,10 @@ struct SignalState {
     /// common repeat-read within one run dedups in O(1) instead of a linear
     /// `contains` scan over `subscribers`.
     last_tracked: Option<(EffectKey, u64)>,
+    /// Cleared when the signal is disposed. Created on demand for a
+    /// [`SignalSetter`](crate::runtime::handle::SignalSetter), which reads it
+    /// from other threads to refuse posts to a signal that is gone.
+    alive: Option<Arc<AtomicBool>>,
 }
 
 struct EffectState {
@@ -210,6 +216,7 @@ pub fn signal<T: 'static>(value: T) -> Signal<T> {
             value: Rc::new(RefCell::new(value)),
             subscribers: Vec::new(),
             last_tracked: None,
+            alive: None,
         });
         if let Some(scope) = rt.current_scope {
             if let Some(state) = rt.scopes.get_mut(scope) {
@@ -341,6 +348,34 @@ impl<T: 'static> Signal<T> {
                 .expect("signal type mismatch (internal error)") = value;
         }
     }
+
+    /// The flag a [`SignalSetter`](crate::runtime::handle::SignalSetter)
+    /// shares with other threads: true until the signal is disposed. `None`
+    /// once it already is.
+    pub(crate) fn key(&self) -> SignalKey {
+        self.key
+    }
+
+    /// The handle for `key`, which must have come from a `Signal<T>` (of
+    /// this `T`) created on this thread.
+    pub(crate) fn from_key(key: SignalKey) -> Self {
+        Signal {
+            key,
+            _marker: PhantomData,
+        }
+    }
+
+    pub(crate) fn liveness(&self) -> Option<Arc<AtomicBool>> {
+        with_rt(|rt| {
+            let state = rt.signals.get_mut(self.key)?;
+            Some(
+                state
+                    .alive
+                    .get_or_insert_with(|| Arc::new(AtomicBool::new(true)))
+                    .clone(),
+            )
+        })
+    }
 }
 
 /// A derived reactive value with equality cutoff: dependents re-run only when
@@ -366,6 +401,13 @@ impl<T> Clone for Memo<T> {
 impl<T> Copy for Memo<T> {}
 
 impl<T: 'static> Memo<T> {
+    /// A memo backed by `inner`, which the caller keeps current (writing it
+    /// only when the value changes, as [`memo`] does). `None` must never be
+    /// observable: set it to `Some` before handing the memo out.
+    pub(crate) fn from_signal(inner: Signal<Option<T>>) -> Self {
+        Memo { inner }
+    }
+
     pub fn get(&self) -> T
     where
         T: Clone,
@@ -686,6 +728,9 @@ pub fn dispose_scope(scope: Scope) {
             }
             for skey in std::mem::take(&mut state.signals) {
                 if let Some(signal) = rt.signals.remove(skey) {
+                    if let Some(alive) = &signal.alive {
+                        alive.store(false, Ordering::Release);
+                    }
                     retired.push(Box::new(signal.value));
                 }
             }

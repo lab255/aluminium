@@ -1,6 +1,7 @@
 //! Runtime tests that need crate-private state (the reactive runtime's
 //! per-call state, the build context) or a core driven directly.
 
+mod background;
 mod controlled;
 mod handle;
 mod ime;

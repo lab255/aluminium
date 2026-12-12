@@ -192,8 +192,15 @@ window's cleanups and each dropped task or closure under its own
 `catch_unwind`: a panic there never skips the rest, never unwinds out of a
 drop, and the first one is kept for `UiCore::take_panic`.
 
-Queued work runs when the core drains its queue: in `UiCore::wake()` and
-`UiCore::flush()`, in posting order. One drain runs at most 64 queued items
+Queued work runs when the core drains its queue, in posting order: in
+`UiCore::wake()` and `UiCore::flush()`, and after every event
+`UiCore::handle_event` processes (a tick, input, a window event), so a
+backend whose waker fires late does not strand posts while it is busy with
+other events. Only the outermost entry point drains: when a handler calls
+back into the core (a nested `handle_event` or `flush`), the queue waits
+until the outer call finishes, which drains it once, with no current
+window, and returns the result (or `[Quit]` if posted work panicked) to
+the backend. One drain runs at most 64 queued items
 (posted batches, closures, task polls) so the event loop keeps turning under
 a flood; if work remains it calls the waker again, and the next wake carries
 on. `UiCore::has_posted_work()` reports whether anything is waiting. A backend makes that prompt by
@@ -215,6 +222,38 @@ schedule the wake (`PostMessage`, `g_idle_add`, `CFRunLoopSourceSignal`,
 Rust code that wants async on the UI thread uses `spawn_local(future)`: the
 future is polled there, and its waker (which is `Send`) reschedules it
 through the same queue.
+
+A `SignalSetter<T>` (`handle.setter(&signal)`, or `signal.setter()` while
+building) is a typed shortcut for one kind of closure post: `set(value)`
+and `update(f)` write one signal from any thread, and do nothing once the
+signal is disposed (see [REACTIVITY.md](REACTIVITY.md#background-data)).
+
+**The same shape in JavaScript** *(a proposal for WS-8, not yet an API)*.
+A JS binding has one UI isolate, which
+owns the reactive graph, and does background work in a `Worker` (or a Node
+`worker_threads` worker), which cannot touch it. The worker → setter → UI
+pattern maps onto message passing:
+
+* The UI side creates the signal and hands the worker something it can
+  transfer: a raw `MessagePort` whose messages are writes, or a `{ id }`
+  token the binding routes. On the worker side, a small binding wrapper
+  around that port or token provides `.set()`, `.update()`-style patches
+  and `.isAlive()`; a bare `MessagePort` has none of these.
+* The worker calls `setJobs.set(value)`, which `postMessage`s the
+  structured-cloned value. Like `T: Send`, the value must be cloneable;
+  closures cannot cross, so `update(f)` becomes either a whole-value `set`
+  or a named patch (`append`, `patch(index, fields)`) applied on the UI
+  side.
+* The UI isolate's message handler applies the write inside a batch, in
+  arrival order per port, which is the same per-sender ordering
+  `SignalSetter` gives. A write to a disposed signal is dropped, and
+  `isAlive()` turns false so the worker can stop polling.
+* Pair it with the binding's `ListKeyedWith(items, key, row => ...)` so a
+  poll that changes one record updates one row.
+
+An ops-only binding that keeps its state on its own thread needs none of
+this: it posts `SetProp` ops through `post_ops`, and the drain applies them
+the same way.
 
 ### Over the wire: feature `wire`
 

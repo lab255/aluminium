@@ -82,6 +82,7 @@ fn try_patch(rc: &Rc<RefCell<CoreInner>>, key: NodeId, view: View) -> Result<(),
                     node: ViewNode::Scoped(ScopedView {
                         build: Box::new(move || *child),
                         scope: Some(scope),
+                        control: None,
                     }),
                 })
             })
@@ -213,15 +214,21 @@ fn patch_style(rc: &Rc<RefCell<CoreInner>>, key: NodeId, kind: ElementKind, styl
 /// for the widgets that change position), so native sibling order follows
 /// document order without recreating anything. New slots are mounted
 /// directly at their position, so their `Create`s carry the right `before`.
+///
+/// `first_plan` is true for a driver's first plan, the only one that can
+/// lack key memory.
 pub(super) fn keyed_reconcile(
     rc: &Rc<RefCell<CoreInner>>,
     host: NodeId,
     plan: Vec<(Option<usize>, View)>,
+    first_plan: bool,
 ) {
     let old: Vec<NodeId> = rc.borrow().tree.children(host);
-    // No key memory at all (first run, or a fresh driver after an ancestor
-    // rebuilt this host): the positional pass is the soundest reuse.
-    if !old.is_empty() && plan.iter().all(|(from, _)| from.is_none()) {
+    // No key memory at all (a fresh driver after an ancestor rebuilt this
+    // host): the positional pass is the soundest reuse. A driver that has
+    // planned before and matched nothing saw every old key leave, so its
+    // new items mount fresh (below) and the old rows are destroyed.
+    if first_plan && !old.is_empty() && plan.iter().all(|(from, _)| from.is_none()) {
         let views = plan.into_iter().map(|(_, view)| view).collect();
         return reconcile_children(rc, host, views);
     }

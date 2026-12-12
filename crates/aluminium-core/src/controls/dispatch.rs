@@ -16,8 +16,10 @@ pub(crate) fn dispatch(el: Element, explicit: Option<ControlStyle>, kind: Contro
     if explicit == Some(ControlStyle::Native) && kind.has_native() {
         return element_view(el);
     }
+    let control = Some((el.kind, el.style.width));
     View {
         node: ViewNode::Scoped(ScopedView {
+            control,
             build: Box::new(move || {
                 // Untracked: a rebuild that reads the theme would otherwise
                 // make the enclosing `Dyn` rebuild on every theme change.

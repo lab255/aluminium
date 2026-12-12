@@ -217,7 +217,7 @@ mod value;
 pub use crate::runtime::FocusHandle;
 pub use choice::{Checkbox, RadioGroup, Select, Switch};
 pub use containers::{Column, Row, Scroll, Spacer, Surface};
-pub use dynamic::{list, list_keyed, show, Dyn};
+pub use dynamic::{list, list_keyed, list_keyed_with, show, Dyn};
 pub(crate) use element::{
     DynProp, DynView, Element, ElementBuilder, ElementKind, Handlers, Interaction, KeyedDriver,
     KeyedView, ScopedView,

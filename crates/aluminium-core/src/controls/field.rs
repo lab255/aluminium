@@ -368,6 +368,7 @@ pub(super) fn scoped(build: impl FnOnce() -> View + 'static) -> View {
         node: ViewNode::Scoped(ScopedView {
             build: Box::new(build),
             scope: None,
+            control: None,
         }),
     }
 }

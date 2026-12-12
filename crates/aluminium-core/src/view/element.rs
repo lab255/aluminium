@@ -214,6 +214,12 @@ pub(crate) struct ScopedView {
     /// reconciler hands the child back for a fresh mount when it cannot
     /// reuse a node); `None` creates one.
     pub scope: Option<crate::reactive::Scope>,
+    /// The control this view builds, when it is a control resolved at
+    /// mount (a themed or native control: `controls::dispatch`): its
+    /// element kind and the width the app gave it, so a container can lay
+    /// it out by kind before it is built (a stacked form stretches a text
+    /// entry).
+    pub control: Option<(ElementKind, crate::style::Dim)>,
 }
 
 pub(crate) struct KeyedView {
@@ -227,6 +233,12 @@ pub(crate) struct KeyedView {
 /// key types never cross into the untyped runtime.
 pub(crate) trait KeyedDriver {
     fn plan(&mut self) -> Vec<(Option<usize>, View)>;
+
+    /// Each planned row is a rebuild boundary only, to be laid out as if
+    /// absent (`list_keyed_with`).
+    fn rows_are_boundaries(&self) -> bool {
+        false
+    }
 }
 
 /// Access to the [`Element`] behind a builder. Every element-backed builder
