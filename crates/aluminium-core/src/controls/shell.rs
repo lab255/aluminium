@@ -104,17 +104,20 @@ impl Shell {
                     }
                 });
             }
-            // The focused control has the first claim on a key: Return
-            // presses it (and is consumed, so the window's default button
-            // does not also fire), the control's own keys are consumed when
-            // used, and anything else continues. Space presses through the
-            // click the backend reports for it.
+            // The focused control has the first claim on a key. Where the
+            // platform's focused button takes Return (Windows, GTK), Return
+            // presses it and is consumed, so the window's default button does
+            // not also fire; on macOS Return goes on to the default button.
+            // The control's own keys are consumed when used, and anything
+            // else continues. Space presses through the click the backend
+            // reports for it, on every platform.
+            let return_presses = return_presses_focused_button();
             let m = machine.clone();
             surface = surface.on_key_press(move |key, modifiers| {
                 if !m.is_enabled() {
                     return false;
                 }
-                if key == Key::Enter && modifiers.is_empty() {
+                if return_presses && key == Key::Enter && modifiers.is_empty() {
                     if let Some(activate) = &activate {
                         activate();
                         return true;
@@ -158,6 +161,16 @@ impl Shell {
         common.apply_props(el);
         surface
     }
+}
+
+/// Whether Return presses the focused button on the platform whose idiom
+/// applies: yes on Windows and GTK/libadwaita, no on macOS (Return is the
+/// default button's there; Space presses the focused control).
+fn return_presses_focused_button() -> bool {
+    use crate::theme::Platform;
+    let platform =
+        crate::runtime::with_current_host(|host, _, _| host.platform()).unwrap_or(Platform::MacOS);
+    matches!(platform, Platform::Windows | Platform::Linux)
 }
 
 /// The native control a themed control with accessibility role `role`

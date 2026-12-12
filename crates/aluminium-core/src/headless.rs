@@ -437,6 +437,18 @@ impl HeadlessUi {
         ui
     }
 
+    /// Build and initialise `app` with the core laid out and styled by
+    /// `metrics` (another platform's control sizes or idiom, say) and the
+    /// headless capabilities.
+    pub fn with_metrics(app: App, metrics: impl crate::metrics::PlatformMetrics + 'static) -> Self {
+        let core = UiCore::new(app);
+        core.set_metrics(metrics);
+        let mut ui = HeadlessUi::with_core(core, headless_capabilities());
+        let batch = ui.core.init();
+        ui.apply(batch);
+        ui
+    }
+
     /// Build and initialise `app` with the core told that the backend
     /// supports only `capabilities`, to test what the core does for a
     /// backend that lacks a feature (alerts it cannot show, say). Headless

@@ -21,6 +21,39 @@ fn ui(view: impl Fn() -> View + 'static) -> HeadlessUi {
     HeadlessUi::new(App::new().window(Window::new("t", view)))
 }
 
+/// Headless metrics reporting `platform`'s idiom.
+struct PlatformAs(crate::theme::Platform);
+
+impl crate::metrics::PlatformMetrics for PlatformAs {
+    fn control_metrics(
+        &self,
+        kind: WidgetKind,
+        size: crate::protocol::ControlSize,
+    ) -> crate::metrics::ControlMetrics {
+        crate::metrics::DefaultMetrics.control_metrics(kind, size)
+    }
+    fn body_font(&self) -> crate::protocol::TextStyle {
+        crate::metrics::DefaultMetrics.body_font()
+    }
+    fn system_color(
+        &self,
+        color: crate::protocol::SystemColor,
+        appearance: crate::protocol::Appearance,
+    ) -> crate::protocol::Rgba {
+        crate::metrics::DefaultMetrics.system_color(color, appearance)
+    }
+    fn platform(&self) -> crate::theme::Platform {
+        self.0
+    }
+}
+
+fn ui_on(platform: crate::theme::Platform, view: impl Fn() -> View + 'static) -> HeadlessUi {
+    HeadlessUi::with_metrics(
+        App::new().window(Window::new("t", view)),
+        PlatformAs(platform),
+    )
+}
+
 fn ui_with(caps: Capabilities, view: impl Fn() -> View + 'static) -> HeadlessUi {
     HeadlessUi::with_capabilities(App::new().window(Window::new("t", view)), caps)
 }
@@ -174,17 +207,34 @@ fn a_themed_button_fires_on_a_pointer_click() {
     assert_eq!(t.clicks.get(), 1);
 }
 
+/// Space presses a focused themed button everywhere; Return presses it
+/// where the platform's focused button takes Return (Windows, GTK), not on
+/// macOS.
 #[test]
-fn a_themed_button_fires_on_space_and_enter() {
-    let mut t = themed_button(true);
-    let window = t.ui.window_of(t.id);
-    t.ui.tab(window, true);
-    t.ui.tab(window, true);
-    assert_eq!(t.ui.focused(), Some(t.id), "the themed button takes focus");
-    t.ui.key_down(t.id, Key::Space, Modifiers::NONE);
-    assert_eq!(t.clicks.get(), 1);
-    t.ui.key_down(t.id, Key::Enter, Modifiers::NONE);
-    assert_eq!(t.clicks.get(), 2);
+fn a_themed_button_fires_on_space_everywhere_and_on_return_per_platform() {
+    use crate::theme::Platform;
+    for (platform, returns) in [
+        (Platform::Windows, true),
+        (Platform::Linux, true),
+        (Platform::MacOS, false),
+    ] {
+        let clicks = Rc::new(Cell::new(0));
+        let c = clicks.clone();
+        let mut ui = ui_on(platform, move || {
+            let c = c.clone();
+            Button::new("Save")
+                .on_click(move || c.set(c.get() + 1))
+                .test_id("save")
+                .control_style(ControlStyle::Themed)
+                .into()
+        });
+        let id = ui.find_by_test_id("save").unwrap();
+        focus(&mut ui, id);
+        ui.key_down(id, Key::Space, Modifiers::NONE);
+        assert_eq!(clicks.get(), 1, "{platform:?}: Space");
+        ui.key_down(id, Key::Enter, Modifiers::NONE);
+        assert_eq!(clicks.get(), 1 + u32::from(returns), "{platform:?}: Return");
+    }
 }
 
 #[test]
@@ -671,41 +721,51 @@ fn counter() -> (Rc<Cell<u32>>, impl Fn() + Clone + 'static) {
     (n, move || c.set(c.get() + 1))
 }
 
-/// Return has one owner: a focused themed button takes it, and the
-/// window's native default button does not also fire.
+/// Return has one owner per press. Where the focused button takes Return
+/// (Windows, GTK) the focused themed button does, and the window's native
+/// default button does not also fire; on macOS Return is the default
+/// button's alone.
 #[test]
-fn return_on_a_focused_themed_button_does_not_also_fire_the_default_button() {
+fn return_has_one_owner_a_focused_themed_button_or_the_default_button() {
     use crate::protocol::ButtonRole;
-    let (preview, on_preview) = counter();
-    let (submit, on_submit) = counter();
-    let mut ui = ui(move || {
-        Column::new()
-            .child(
-                Button::new("Preview")
-                    .on_click(on_preview.clone())
-                    .test_id("preview")
-                    .control_style(ControlStyle::Themed),
-            )
-            .child(
-                Button::new("Submit")
-                    .role(ButtonRole::Default)
-                    .on_click(on_submit.clone()),
-            )
-            .into()
-    });
-    let id = ui.find_by_test_id("preview").unwrap();
-    focus(&mut ui, id);
-    let window = ui.window_of(id);
-    ui.press_key(window, Key::Enter, Modifiers::NONE);
-    assert_eq!((preview.get(), submit.get()), (1, 0));
-    // An independent accessibility press right after still works (no
-    // flag swallows it).
-    ui.click_id(id);
-    assert_eq!(preview.get(), 2);
-    // With focus elsewhere, Return reaches the default button.
-    ui.blur();
-    ui.press_key(window, Key::Enter, Modifiers::NONE);
-    assert_eq!((preview.get(), submit.get()), (2, 1));
+    use crate::theme::Platform;
+    for (platform, focused_takes_it) in [
+        (Platform::Windows, true),
+        (Platform::Linux, true),
+        (Platform::MacOS, false),
+    ] {
+        let (preview, on_preview) = counter();
+        let (submit, on_submit) = counter();
+        let mut ui = ui_on(platform, move || {
+            Column::new()
+                .child(
+                    Button::new("Preview")
+                        .on_click(on_preview.clone())
+                        .test_id("preview")
+                        .control_style(ControlStyle::Themed),
+                )
+                .child(
+                    Button::new("Submit")
+                        .role(ButtonRole::Default)
+                        .on_click(on_submit.clone()),
+                )
+                .into()
+        });
+        let id = ui.find_by_test_id("preview").unwrap();
+        focus(&mut ui, id);
+        let window = ui.window_of(id);
+        ui.press_key(window, Key::Enter, Modifiers::NONE);
+        let expected = if focused_takes_it { (1, 0) } else { (0, 1) };
+        assert_eq!((preview.get(), submit.get()), expected, "{platform:?}");
+        // An independent accessibility press right after still works (no
+        // flag swallows it).
+        ui.click_id(id);
+        assert_eq!(preview.get(), expected.0 + 1, "{platform:?}");
+        // With focus elsewhere, Return reaches the default button.
+        ui.blur();
+        ui.press_key(window, Key::Enter, Modifiers::NONE);
+        assert_eq!(submit.get(), expected.1 + 1, "{platform:?}");
+    }
 }
 
 /// A surface's `on_key_press` claims a key by returning `true`;

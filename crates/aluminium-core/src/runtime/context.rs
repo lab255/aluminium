@@ -184,6 +184,10 @@ impl PresentationHost for CoreInner {
     fn widget_frame(&self, id: WidgetId) -> Option<crate::protocol::Rect> {
         self.tree.frames.get(&id).copied()
     }
+
+    fn platform(&self) -> crate::theme::Platform {
+        self.tree.metrics.platform()
+    }
 }
 
 /// Drop what was parked while the core was borrowed (see
