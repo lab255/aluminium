@@ -509,19 +509,25 @@ consumes it ends dispatch. "Plain" means no modifiers.
    matches is chosen (see
    [Menu shortcuts in keyboard dispatch](#menu-shortcuts-in-keyboard-dispatch)).
 4. **Button roles.** Plain Return clicks the window's first visible, enabled
-   `Default` button, and plain Escape its `Cancel` button. A focused push
-   button does not take Return: on Win32 the backend keeps the declared
-   default button as the dialog default instead of moving `BS_DEFPUSHBUTTON`
-   to the focused button.
+   `Default` button, and plain Escape its `Cancel` button, unless the
+   focused widget took the key in step 2 (see "Who owns Return" below).
+   Where the platform gives Return to the focused control
+   (`ReturnKey::FocusedControl`: Windows, GNOME), a focused push button
+   takes plain Return in step 2: it emits `Clicked`, and the default button
+   does not fire. On Win32 the focused push button takes the default
+   emphasis (`BS_DEFPUSHBUTTON`) while it has focus, which is standard
+   dialog behaviour. On macOS (`ReturnKey::DefaultButton`) a focused push
+   button does not take Return; Space presses it. The default button fires
+   only when focus is on a widget that does not handle Return.
 
 **Who owns Return.** Each press of Return has exactly one owner. The
 focused widget gets the first claim. If it handles Return, it consumes the
 key and the window's default button does not fire. Otherwise the default
 button, if any, fires (step 4). Whether a focused clickable surface handles
-Return follows the platform's idiom, `ReturnKey::for_platform`:
+Return (and so does a focused native push button) follows the platform's idiom, `ReturnKey::for_platform`:
 
-| Platform | Focused clickable surface (and themed buttons built on one) |
-|----------|--------------------------------------------------------------|
+| Platform | Focused push button or clickable surface (and themed buttons built on one) |
+|----------|-----------------------------------------------------------------------------|
 | Windows, GNOME | Plain Return emits `Clicked` and is consumed (`ReturnKey::FocusedControl`). |
 | macOS | Return is not taken; it goes to the default button. Space presses the focused control (`ReturnKey::DefaultButton`). |
 
@@ -537,7 +543,6 @@ Return follows the platform's idiom, `ReturnKey::for_platform`:
   controls look, not how the keyboard behaves.
 * The headless reference follows the platform of its metrics
   (`HeadlessUi::with_metrics`). Its default metrics report macOS.
-* Native push buttons keep the rule in step 4.
 
 `HeadlessUi::press_key(window, key, modifiers)` is the reference for this
 order, and `key_down(id, …)` runs it with `id` focused. `HeadlessUi::tab`

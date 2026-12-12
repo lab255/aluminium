@@ -1493,7 +1493,9 @@ impl HeadlessUi {
     ///    * a text input or secure input reports plain Return as
     ///      `Submitted` and lets it continue;
     ///    * plain Space clicks a focused button and toggles a focused
-    ///      checkbox or switch;
+    ///      checkbox or switch; plain Return clicks a focused button too
+    ///      where the metrics' platform gives Return to the focused control
+    ///      (Windows, GNOME), and the default button then does not fire;
     ///    * a focusable surface reports every key as `KeyDown`, and plain
     ///      Space then clicks it if it is clickable (a clickable surface is
     ///      a button to assistive technology, so the keyboard must activate
@@ -1540,7 +1542,13 @@ impl HeadlessUi {
                 WidgetKind::TextInput | WidgetKind::SecureInput if key == Key::Enter && plain => {
                     self.event(Event::Submitted { id });
                 }
-                WidgetKind::Button if key == Key::Space && plain => {
+                WidgetKind::Button
+                    if plain
+                        && (key == Key::Space
+                            || (key == Key::Enter
+                                && self.core.return_key()
+                                    == crate::theme::ReturnKey::FocusedControl)) =>
+                {
                     self.event(Event::Clicked { id });
                     return Some(id);
                 }

@@ -1163,3 +1163,40 @@ fn return_key_is_readable_while_building() {
     );
     assert_eq!(seen.get(), Some(aluminium_core::ReturnKey::FocusedControl));
 }
+
+#[test]
+fn a_focused_push_button_owns_return_where_the_platform_gives_it_return() {
+    use aluminium_core::theme::Platform;
+    for (platform, expected) in [
+        (Platform::Windows, "other"),
+        (Platform::Linux, "other"),
+        (Platform::MacOS, "default"),
+    ] {
+        let log = log();
+        let (a, b) = (log.clone(), log.clone());
+        let mut ui = HeadlessUi::with_metrics(
+            App::new().window(Window::new("Dialog", move || {
+                let (a, b) = (a.clone(), b.clone());
+                Row::new()
+                    .child(
+                        Button::new("Other").on_click(move || a.borrow_mut().push("other".into())),
+                    )
+                    .child(
+                        Button::new("OK")
+                            .role(ButtonRole::Default)
+                            .on_click(move || b.borrow_mut().push("default".into())),
+                    )
+                    .into()
+            })),
+            On(platform),
+        );
+        let other = ui.find_by_text("Other").unwrap();
+        ui.focus(other);
+        ui.press_key(WindowId(1), Key::Enter, Modifiers::NONE);
+        assert_eq!(
+            *log.borrow(),
+            [expected],
+            "exactly one owner on {platform:?}"
+        );
+    }
+}
