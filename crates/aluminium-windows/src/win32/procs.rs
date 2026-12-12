@@ -835,6 +835,7 @@ fn is_live_child(window: HWND, child: HWND) -> bool {
 fn on_activate(shared: &Rc<Shared>, hwnd: HWND, wparam: WPARAM) -> Option<LRESULT> {
     let id = shared.state.borrow().window_ids.get(&key(hwnd)).copied()?;
     if loword_w(wparam) == WA_INACTIVE {
+        super::pointer::window_deactivated(shared, hwnd);
         // SAFETY: plain query.
         let focus = unsafe { GetFocus() };
         if is_live_child(hwnd, focus) {

@@ -55,11 +55,12 @@ use windows::Win32::UI::Input::KeyboardAndMouse::{
     TrackMouseEvent, TME_LEAVE, TRACKMOUSEEVENT, VK_LWIN, VK_MENU, VK_RWIN,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
-    GetClientRect, GetCursorPos, GetMessageTime, GetParent, GetSystemMetrics, GetWindowRect,
-    IsWindowVisible, KillTimer, LoadCursorW, SetCursor, SetTimer, HTTRANSPARENT, IDC_ARROW,
-    IDC_CROSS, IDC_HAND, IDC_IBEAM, IDC_NO, IDC_SIZEALL, IDC_SIZENS, IDC_SIZEWE, SM_CXDOUBLECLK,
-    SM_CYDOUBLECLK, WM_CAPTURECHANGED, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MBUTTONDOWN, WM_MBUTTONUP,
-    WM_MOUSEMOVE, WM_NCHITTEST, WM_RBUTTONDOWN, WM_RBUTTONUP, WM_TIMER,
+    GetAncestor, GetClientRect, GetCursorPos, GetMessageTime, GetParent, GetSystemMetrics,
+    GetWindowRect, IsWindowVisible, KillTimer, LoadCursorW, SetCursor, SetTimer, GA_ROOT,
+    HTTRANSPARENT, IDC_ARROW, IDC_CROSS, IDC_HAND, IDC_IBEAM, IDC_NO, IDC_SIZEALL, IDC_SIZENS,
+    IDC_SIZEWE, SM_CXDOUBLECLK, SM_CYDOUBLECLK, WM_CAPTURECHANGED, WM_LBUTTONDOWN, WM_LBUTTONUP,
+    WM_MBUTTONDOWN, WM_MBUTTONUP, WM_MOUSEMOVE, WM_NCHITTEST, WM_RBUTTONDOWN, WM_RBUTTONUP,
+    WM_TIMER,
 };
 
 /// Timer id (per surface window) of the hover-leave poll.
@@ -553,6 +554,26 @@ fn cancel_capture(shared: &Rc<Shared>, id: WidgetId) {
 /// After a `Hidden(true)`: end the press and capture of every widget no
 /// longer visible (itself or an ancestor hidden), with `Cancel`.
 pub(super) fn capture_hidden(shared: &Rc<Shared>) {
+    // SAFETY: plain query on a live window.
+    end_held(shared, |_, hwnd| {
+        !unsafe { IsWindowVisible(hwnd) }.as_bool()
+    });
+}
+
+/// Top-level `window` was deactivated: end the press and capture of every
+/// widget in it, with `Cancel`. Windows keeps a capture across activating
+/// another window of the same thread, which would leave a drag running
+/// that the user can no longer end with the button they hold.
+pub(super) fn window_deactivated(shared: &Rc<Shared>, window: HWND) {
+    end_held(shared, |_, hwnd| {
+        // SAFETY: a plain query on live windows.
+        unsafe { GetAncestor(hwnd, GA_ROOT) == window }
+    });
+}
+
+/// End the press and capture, with `Cancel`, of every widget holding one
+/// for which `end` says so.
+fn end_held(shared: &Rc<Shared>, end: impl Fn(WidgetId, HWND) -> bool) {
     let held: Vec<(WidgetId, HWND)> = shared
         .state
         .borrow()
@@ -562,8 +583,7 @@ pub(super) fn capture_hidden(shared: &Rc<Shared>) {
         .map(|(id, w)| (WidgetId(*id), w.hwnd))
         .collect();
     for (id, hwnd) in held {
-        // SAFETY: plain query on a live window.
-        if unsafe { IsWindowVisible(hwnd) }.as_bool() {
+        if !end(id, hwnd) {
             continue;
         }
         let ended = {

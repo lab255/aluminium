@@ -1008,3 +1008,64 @@ fn every_curve_finishes_at_the_end_of_its_duration() {
         );
     }
 }
+
+/// Activating another window ends a drag in the deactivated one: the
+/// capture is released and the widget gets `Cancel`, no `Up`.
+#[test]
+fn deactivating_the_window_cancels_a_captured_drag() {
+    let _serial = serial();
+    use windows::Win32::UI::WindowsAndMessaging::{GetForegroundWindow, SetForegroundWindow};
+    let app = App::new()
+        .window(
+            Window::new("Main", || {
+                Column::new()
+                    .padding(20.0)
+                    .child(
+                        Surface::new()
+                            .width(100.0)
+                            .height(100.0)
+                            .on_pointer_events(PointerMask::PRESS | PointerMask::DRAG, |_| {}),
+                    )
+                    .into()
+            })
+            .size(200.0, 200.0),
+        )
+        .window(Window::new("Other", || Text::new("other").into()).size(200.0, 100.0));
+    let mut driver = start(app);
+    let main = driver.window_hwnd(W).unwrap();
+    let other = driver.window_hwnd(WindowId(2)).unwrap();
+    // SAFETY: plain calls on this thread's windows.
+    unsafe {
+        let _ = SetForegroundWindow(main);
+    }
+    driver.pump(SETTLE);
+    driver.take_events();
+    driver
+        .pointer_down(W, (40.0, 40.0), PointerButton::Primary, Modifiers::NONE)
+        .unwrap();
+    // SAFETY: as above.
+    assert!(
+        !unsafe { GetCapture() }.0.is_null(),
+        "the press did not capture"
+    );
+    unsafe {
+        let _ = SetForegroundWindow(other);
+    }
+    driver.pump(SETTLE);
+    assert_eq!(
+        unsafe { GetForegroundWindow() },
+        other,
+        "the other window was not activated"
+    );
+    assert!(
+        unsafe { GetCapture() }.0.is_null(),
+        "the capture outlived the deactivation"
+    );
+    assert_eq!(
+        summary(&pointer_events(&driver.take_events())),
+        vec![
+            (PointerPhase::Down, P, 20, 20, 1),
+            (PointerPhase::Cancel, P, 20, 20, 0),
+        ]
+    );
+}
