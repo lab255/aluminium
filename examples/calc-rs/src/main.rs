@@ -58,13 +58,17 @@ struct Calc {
 }
 
 fn main() -> Result<(), aluminium::AluError> {
-    App::new()
-        .window(
-            Window::new("Calculator", ui)
-                .size(280.0, 340.0)
-                .min_size(240.0, 300.0),
-        )
-        .run()
+    app().run()
+}
+
+/// The app `main` runs. Public so the layout tests (`tests/layout.rs`)
+/// can build exactly this app headlessly.
+pub fn app() -> App {
+    App::new().window(
+        Window::new("Calculator", ui)
+            .size(280.0, 340.0)
+            .min_size(240.0, 300.0),
+    )
 }
 
 fn ui() -> View {
