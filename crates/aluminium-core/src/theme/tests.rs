@@ -146,7 +146,7 @@ fn switching_the_app_theme_changes_token_colours_through_set_prop_only() {
         id: created(&init, "switch"),
     });
     assert_only_set_props(&batch);
-    let system = Theme::system();
+    let system = Theme::macos();
     assert_eq!(
         set_props(&batch, label),
         [Prop::TextColor(Some(SystemColor::Label.into()))]
@@ -261,7 +261,7 @@ fn system_theme_tokens_pass_through_and_ignore_appearance_flips() {
     assert_eq!(
         set_props(&batch, status),
         [Prop::TextColor(Some(dark(
-            &Theme::system(),
+            &Theme::macos(),
             ColorToken::Danger
         )))]
     );
@@ -470,7 +470,7 @@ fn build_time_reads_see_the_scope_when_built_inside_it() {
                     }))
                     .into()
             }))
-            .theme(Theme::system().with_control_style(ControlStyle::Native)),
+            .theme(Theme::macos().with_control_style(ControlStyle::Native)),
     );
     for text in [
         "app Native",
@@ -545,13 +545,13 @@ fn the_last_app_theme_call_wins() {
         App::new()
             .window(label("a"))
             .theme(Theme::aluminium())
-            .theme(Theme::system())
+            .theme(Theme::macos())
     };
     assert_eq!(colour(app(), "a"), system);
     let app = || {
         App::new()
             .window(label("a"))
-            .theme(Theme::system())
+            .theme(Theme::macos())
             .theme(Theme::aluminium())
     };
     assert_eq!(colour(app(), "a"), aluminium);
@@ -561,7 +561,7 @@ fn the_last_app_theme_call_wins() {
     // Windows added before and after a call both read the last theme.
     let app = || {
         App::new()
-            .theme(Theme::system())
+            .theme(Theme::macos())
             .window(label("a"))
             .theme(Theme::aluminium())
             .window(label("b"))
@@ -842,7 +842,7 @@ fn a_nested_scope_follows_the_scope_around_it() {
                     .child(Button::new("rebuild").on_click(move || n.set(1)))
                     .into()
             }))
-            .theme(Theme::system()),
+            .theme(Theme::macos()),
     );
     let red = Prop::TextColor(Some(RED.into()));
     let blue = Prop::TextColor(Some(BLUE.into()));
@@ -908,7 +908,7 @@ fn effects_built_in_a_scope_belong_to_it() {
                 pane.borrow_mut().take().expect("built once")
             }))
             .window(Window::new("other", || Text::new("other").into()))
-            .theme(Theme::system()),
+            .theme(Theme::macos()),
     );
     core.set_measurer(HeuristicMeasurer);
     core.init();
@@ -1010,7 +1010,7 @@ fn a_nested_scope_builds_against_the_scope_around_it() {
                 )
                 .into()
             }))
-            .theme(Theme::system()),
+            .theme(Theme::macos()),
     );
     assert!(ui.has_text("Outer Themed"), "{:?}", ui.texts());
 }
@@ -1067,7 +1067,7 @@ fn reactive_visibility_inside_a_scope_reads_the_scope_theme() {
                     .child(Text::new("outside").hidden(|| use_theme().get().name == "Hide"))
                     .into()
             }))
-            .theme(Theme::system()),
+            .theme(Theme::macos()),
     );
     assert!(ui.widget(ui.find_by_text("inside").unwrap()).hidden);
     assert!(!ui.widget(ui.find_by_text("outside").unwrap()).hidden);
@@ -1093,7 +1093,7 @@ fn an_unchanged_rebuild_of_a_scoped_surface_emits_nothing() {
                     .child(Button::new("go").on_click(move || n.set(n.get() + 1)))
                     .into()
             }))
-            .theme(Theme::system()),
+            .theme(Theme::macos()),
     );
     let batch = core.handle_event(Event::Clicked {
         id: created(&init, "go"),
@@ -1284,7 +1284,7 @@ fn text_roles_come_from_the_theme_and_the_platform_body_font() {
     let props = role_props(Theme::aluminium(), None, title);
     assert!(props.contains(&Prop::FontSize(20.0)));
     assert!(props.contains(&Prop::Bold(true)));
-    let props = role_props(Theme::system(), None, title);
+    let props = role_props(Theme::macos(), None, title);
     assert!(
         props.contains(&Prop::FontSize(17.0)),
         "macOS Title2 at 13pt"
@@ -1292,7 +1292,7 @@ fn text_roles_come_from_the_theme_and_the_platform_body_font() {
     assert!(props.contains(&Prop::Bold(false)));
     // The system scale starts from the platform body font: twice the body,
     // twice the title.
-    let props = role_props(Theme::system(), Some(26.0), title);
+    let props = role_props(Theme::macos(), Some(26.0), title);
     assert!(props.contains(&Prop::FontSize(34.0)));
     // A fixed scale ignores the platform body.
     let props = role_props(Theme::aluminium(), Some(26.0), title);
@@ -1401,27 +1401,27 @@ fn exactly_max_token_aliases_resolve() {
     let first = ColorToken::ALL[0];
     let at_limit = chain(MAX_TOKEN_ALIASES);
     assert_eq!(at_limit.resolve(first, Appearance::Light), RED.into());
-    assert!(!Color::from(first).reads_appearance(&at_limit));
+    assert!(!Color::from(first).reads_appearance(&at_limit, false));
     let over = chain(MAX_TOKEN_ALIASES + 1);
     assert_eq!(
         over.resolve(first, Appearance::Light),
-        Theme::system().resolve(first, Appearance::Light),
-        "one alias too many falls back to the system colour"
+        Theme::macos().resolve(first, Appearance::Light),
+        "one alias too many falls back to the macOS colour"
     );
 }
 
 #[test]
 fn appearance_is_tracked_only_when_it_can_change_the_result() {
-    let system = Theme::system();
-    assert!(!Color::from(ColorToken::Label).reads_appearance(&system));
-    assert!(Color::from(ColorToken::Danger).reads_appearance(&system));
-    assert!(Color::adaptive(RED, BLUE).reads_appearance(&system));
-    assert!(!Color::from(RED).reads_appearance(&system));
+    let system = Theme::macos();
+    assert!(!Color::from(ColorToken::Label).reads_appearance(&system, false));
+    assert!(Color::from(ColorToken::Danger).reads_appearance(&system, false));
+    assert!(Color::adaptive(RED, BLUE).reads_appearance(&system, false));
+    assert!(!Color::from(RED).reads_appearance(&system, false));
 }
 
 #[test]
 fn system_preset_maps_tokens_to_system_colours() {
-    let theme = Theme::system();
+    let theme = Theme::macos();
     let expect = [
         (ColorToken::Label, SystemColor::Label),
         (ColorToken::SecondaryLabel, SystemColor::SecondaryLabel),

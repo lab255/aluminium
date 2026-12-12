@@ -67,7 +67,7 @@ It took about 50 lines of helper code and more than a dozen hand-tuned numbers (
 | Menus, alerts, pointer, `Shape`, shadow, opacity, transactions, environment (#12) | In the core and headless only. **No native backend implements any of them** or sets any of the 14 capabilities; each hits its `unhandled!` arm. No backend implements the waker. |
 | Window chrome | macOS honours all six options. Win32 ignores `titlebar_transparent`, `movable_by_background` and `Solid`; Mica reaches the title bar only, because the client area paints opaque. GTK ignores all three. |
 | Windows drawing | GDI only. No Direct2D, DirectComposition, corner radius or alpha. comctl32 v6 is activated; dark title bar and dark common-control themes are in. |
-| Linux | GTK 4.10, no libadwaita, no header-bar customisation, system colours are static placeholders. |
+| Linux | GTK 4.10, no libadwaita, no header-bar customisation. System colours come from the GTK theme's named colours (libadwaita names first, then the classic `theme_*` ones), are read for light and dark at startup, and are re-applied when the appearance or theme changes (WS-6 Phase C); `PlatformMetrics::system_color` keeps the startup palette. |
 | Widget kinds | 17. No list, table, tabs, split view, toolbar, search field, segmented control or popover. |
 | Tests | Headless goldens (layout, mutations, scenarios), 30 native conformance scenarios, accessibility dumps. **No pixel goldens.** CI runs on `-latest` runner images. |
 
@@ -243,8 +243,8 @@ A kit is small on purpose. Each parameter drives one token group, and each group
 
 | Parameter | Type | Derives | Status of the token group |
 |---|---|---|---|
-| **Accent** | a seed colour, or `Accent::System` | `accent`, `on_accent`, `focus_ring`, `link`, selected fills; a 10-step accent ramp | exists; add `Link`, `SelectedBackground`, `SelectedLabel` tokens |
-| **Neutral ramp** | hue, chroma and contrast | a 12-step neutral ramp per appearance, mapped to labels, backgrounds, separators and state fills | exists; add `GroupBackground`, `SidebarBackground`, `Placeholder`, `Scrim` |
+| **Accent** | a seed colour, or `Accent::System` | `accent`, `on_accent`, `focus_ring`, `link`, selected fills, each moved along the seed's OKLCH lightness to its contrast target | exists; add `Link`, `SelectedBackground`, `SelectedLabel` tokens |
+| **Neutral ramp** | hue, chroma and contrast | a continuous OKLCH neutral ramp per appearance, sampled for labels, backgrounds, separators and state fills | exists; add `GroupBackground`, `SidebarBackground`, `Placeholder`, `Scrim` |
 | **Status colours** | optional seeds | `danger`, `warning`, `success`, `info`, plus a subtle background for each | exists; add `Info` and the subtle variants |
 | **Radius scale** | base radius and a style (`Sharp`, `Rounded`, `Pill`) | `none`, `small`, `medium`, `large`, `xl`, `full` | extend `Radii` from 3 steps to 6 |
 | **Density** | `Compact`, `Regular`, `Comfortable`, or a factor | the spacing scale, control heights, row heights, `LayoutMetrics` | spacing and heights exist; `LayoutMetrics` is new |
@@ -255,7 +255,7 @@ A kit is small on purpose. Each parameter drives one token group, and each group
 | **Focus ring** | width, offset, colour, style | focus tokens used by every themed control | exists |
 | **Contrast** | `Standard`, `High`, or follow the system | stronger strokes and label colours | new, driven by `EnvironmentChanged` |
 
-Colour ramps are generated in a perceptual space (OKLCH) so that steps are even and the light and dark ramps mirror each other. `on_accent` is chosen by contrast, not assumed white.
+Colour ramps are continuous curves in a perceptual space (OKLCH), so that lightness changes evenly and the light and dark ramps mirror each other. There are no fixed reference steps. Each token samples its ramp where its contrast target lands, so every text colour passes by construction. `on_accent` is chosen by contrast, not assumed white.
 
 ### 4.2 How a preset is defined
 
@@ -288,7 +288,7 @@ Built-in kits: `DesignKit::aluminium()` (the house style; `Theme::aluminium()` b
 
 ```
  DesignKit parameters
-   → reference ramps          accent 1–10, neutral 1–12, per appearance
+   → OKLCH ramps              continuous neutral ramp and accent/status seeds, per appearance
    → semantic tokens          Palette, TypeScale, ThemeMetrics, Elevation, Motion    (Theme)
    → component styles         Components: per control, per variant, per state        (Theme)
    → themed controls          state machines in controls/** read the resolved style
