@@ -114,7 +114,11 @@ fn switching_the_app_theme_changes_token_colours_through_set_prop_only() {
                     .child(Image::symbol("star").tint(ColorToken::Accent))
                     .child(Text::new("fixed").color(Rgba::rgb(1, 2, 3)))
                     .child(Text::new("dynamic").dynamic_color(|| ColorToken::Danger))
-                    .child(Button::new("switch").on_click(move || theme.set(Theme::system())))
+                    .child(
+                        Button::new("switch")
+                            .control_style(ControlStyle::Native)
+                            .on_click(move || theme.set(Theme::system())),
+                    )
                     .into()
             }))
             .theme(theme),
@@ -308,8 +312,16 @@ fn theme_scope_overrides_tokens_in_its_subtree_including_dyn_rebuilds() {
                         )
                         .into()
                     }))
-                    .child(Button::new("bump").on_click(move || n.update(|v| *v += 1)))
-                    .child(Button::new("system").on_click(move || app_theme.set(Theme::system())))
+                    .child(
+                        Button::new("bump")
+                            .control_style(ControlStyle::Native)
+                            .on_click(move || n.update(|v| *v += 1)),
+                    )
+                    .child(
+                        Button::new("system")
+                            .control_style(ControlStyle::Native)
+                            .on_click(move || app_theme.set(Theme::system())),
+                    )
                     .into()
             }))
             .theme(app_theme),
@@ -381,7 +393,11 @@ fn theme_scope_with_its_own_signal_switches_only_its_subtree() {
                 scoped,
                 Text::new("inside").color(ColorToken::Label),
             ))
-            .child(Button::new("go").on_click(move || scoped.set(Theme::system())))
+            .child(
+                Button::new("go")
+                    .control_style(ControlStyle::Native)
+                    .on_click(move || scoped.set(Theme::system())),
+            )
             .into()
     })));
     let inside = created(&init, "inside");
@@ -418,12 +434,9 @@ fn theme_scope_does_not_change_layout() {
                         .width(400.0)
                         .child(wrap(Text::new("half").width_percent(50.0).into())),
                 )
-                .child(
-                    Row::new()
-                        .height(80.0)
-                        .child(Text::new("left"))
-                        .child(wrap(Divider::new().into())),
-                )
+                .child(Row::new().height(80.0).child(Text::new("left")).child(wrap(
+                    Divider::new().control_style(ControlStyle::Native).into(),
+                )))
                 .child(wrap(
                     Dyn::new(|| Text::new("rebuilt").width_percent(25.0).into()).into(),
                 ))
@@ -496,7 +509,11 @@ fn a_dynamic_colour_tracks_appearance_even_if_it_starts_fixed() {
         Column::new()
             .child(Text::new("text").dynamic_color(pick))
             .child(Surface::new().dynamic_background(pick))
-            .child(Button::new("go").on_click(move || adaptive.set(true)))
+            .child(
+                Button::new("go")
+                    .control_style(ControlStyle::Native)
+                    .on_click(move || adaptive.set(true)),
+            )
             .into()
     })));
     let text = created(&init, "text");
@@ -634,8 +651,16 @@ fn builder_setters_follow_one_order_the_last_call_wins() {
                             .dynamic_background(|| ColorToken::Accent)
                             .background(BLUE),
                     )
-                    .child(Button::new("theme").on_click(move || theme.set(Theme::system())))
-                    .child(Button::new("size").on_click(move || size.set(50.0)))
+                    .child(
+                        Button::new("theme")
+                            .control_style(ControlStyle::Native)
+                            .on_click(move || theme.set(Theme::system())),
+                    )
+                    .child(
+                        Button::new("size")
+                            .control_style(ControlStyle::Native)
+                            .on_click(move || size.set(50.0)),
+                    )
                     .into()
             }))
             .theme(theme),
@@ -974,7 +999,11 @@ fn a_scope_built_in_a_dyn_rebuilds_once_per_change() {
                         )
                         .into()
                     }))
-                    .child(Button::new("go").on_click(move || n.set(n.get() + 1)))
+                    .child(
+                        Button::new("go")
+                            .control_style(ControlStyle::Native)
+                            .on_click(move || n.set(n.get() + 1)),
+                    )
                     .into()
             }))
             .theme(Theme::aluminium()),
@@ -1090,7 +1119,11 @@ fn an_unchanged_rebuild_of_a_scoped_surface_emits_nothing() {
                         })
                         .into()
                     }))
-                    .child(Button::new("go").on_click(move || n.set(n.get() + 1)))
+                    .child(
+                        Button::new("go")
+                            .control_style(ControlStyle::Native)
+                            .on_click(move || n.set(n.get() + 1)),
+                    )
                     .into()
             }))
             .theme(Theme::macos()),
@@ -1307,7 +1340,11 @@ fn switching_type_scale_re_measures_role_text_in_place() {
             .window(Window::new("t", move || {
                 Column::new()
                     .child(Text::new("Heading").text_style(TextRole::LargeTitle))
-                    .child(Button::new("switch").on_click(move || theme.set(Theme::system())))
+                    .child(
+                        Button::new("switch")
+                            .control_style(ControlStyle::Native)
+                            .on_click(move || theme.set(Theme::system())),
+                    )
                     .into()
             }))
             .theme(theme),
@@ -1340,7 +1377,11 @@ fn use_theme_is_reactive_in_dynamic_props() {
                     .child(Text::dynamic(move || {
                         format!("theme {}", current.with(|t| t.name.clone()))
                     }))
-                    .child(Button::new("switch").on_click(move || theme.set(Theme::system())))
+                    .child(
+                        Button::new("switch")
+                            .control_style(ControlStyle::Native)
+                            .on_click(move || theme.set(Theme::system())),
+                    )
                     .into()
             }))
             .theme(theme),

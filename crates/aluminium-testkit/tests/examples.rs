@@ -8,8 +8,8 @@ use aluminium_core::inspect::NativeAction;
 use aluminium_core::{WidgetId, WindowId};
 use aluminium_testkit::examples::{bespoke_scenario, scenario, Example, ALL};
 use aluminium_testkit::{
-    check_golden, run, DriverTarget, HeadlessDriver, HeadlessTarget, RecordingTarget, Scenario,
-    ScenarioTarget, Tree, WindowAction,
+    check_golden, run, DriverTarget, HeadlessDriver, HeadlessTarget, Input, RecordingTarget,
+    Scenario, ScenarioTarget, Tree, WindowAction,
 };
 
 fn scenario_for(example: &Example) -> Scenario {
@@ -157,6 +157,11 @@ impl<A: ScenarioTarget, B: ScenarioTarget> ScenarioTarget for Lockstep<A, B> {
     fn wait(&mut self, ms: u64) {
         self.a.wait(ms);
         self.b.wait(ms);
+    }
+    fn input(&mut self, input: &Input) -> Result<(), String> {
+        self.a.input(input)?;
+        self.b.input(input)?;
+        self.agree(&format!("{input:?}"))
     }
 }
 

@@ -98,6 +98,7 @@ impl From<ControlSizeScope> for View {
                     }
                 }),
                 scope: None,
+                control: None,
             }),
         }
     }

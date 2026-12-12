@@ -172,6 +172,35 @@ macro_rules! into_view {
     };
 }
 
+/// `From<X> for View` with tier dispatch, and `.control_style(..)`, for a
+/// control builder with `el` and `tier` fields: the control mounts as its
+/// native widget or as the themed composite, as `crate::controls`
+/// resolves it.
+macro_rules! control_view {
+    ($ty:ident, $kind:ident) => {
+        impl $ty {
+            /// Which tier draws this control: the platform's own widget
+            /// ([`ControlStyle::Native`](crate::theme::ControlStyle::Native)),
+            /// the themed composition
+            /// ([`ControlStyle::Themed`](crate::theme::ControlStyle::Themed)),
+            /// or whatever the theme in scope picks (`Auto`, the default).
+            /// Overrides the theme and any enclosing
+            /// [`ThemeScope`](crate::theme::ThemeScope). The tier is
+            /// resolved when the control is mounted; see
+            /// [`controls`](crate::controls).
+            pub fn control_style(mut self, style: $crate::theme::ControlStyle) -> Self {
+                self.tier = Some(style);
+                self
+            }
+        }
+        impl From<$ty> for View {
+            fn from(b: $ty) -> View {
+                $crate::controls::dispatch(b.el, b.tier, $crate::controls::ControlKind::$kind)
+            }
+        }
+    };
+}
+
 mod choice;
 mod containers;
 mod dynamic;
@@ -190,8 +219,8 @@ pub use choice::{Checkbox, RadioGroup, Select, Switch};
 pub use containers::{Column, Row, Scroll, Spacer, Surface};
 pub use dynamic::{list, list_keyed, list_keyed_with, show, Dyn};
 pub(crate) use element::{
-    DynView, Element, ElementBuilder, ElementKind, Handlers, Interaction, KeyedDriver, KeyedView,
-    ScopedView,
+    DynProp, DynView, Element, ElementBuilder, ElementKind, Handlers, Interaction, KeyedDriver,
+    KeyedView, ScopedView,
 };
 pub use inputs::{Button, NumberInput, SecureInput, Slider, TextArea, TextInput};
 pub use media::{Divider, Image, ProgressBar};

@@ -72,7 +72,7 @@ pub(super) fn host_role(inner: &CoreInner, node: NodeId) -> HostRole {
 /// the one an earlier attempt created, else a new child of the current
 /// scope. The child is built inside the scope. Returns the scope.
 pub(super) fn in_view_scope<R>(sv: ScopedView, f: impl FnOnce(View) -> R) -> (Scope, R) {
-    let ScopedView { build, scope } = sv;
+    let ScopedView { build, scope, .. } = sv;
     match scope.filter(|s| crate::reactive::scope_is_alive(*s)) {
         Some(scope) => (scope, run_in_scope(scope, || f(build()))),
         None => create_scope(|| f(build())),

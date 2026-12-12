@@ -377,6 +377,7 @@ pub(crate) fn scoped(build: impl FnOnce() -> View + 'static) -> View {
         node: ViewNode::Scoped(ScopedView {
             build: Box::new(build),
             scope: None,
+            control: None,
         }),
     }
 }
@@ -580,19 +581,39 @@ fn error_text(error: &Rc<dyn Fn() -> String>) -> View {
 /// no width: under a stacked label it spans the form, as data-entry forms
 /// do on every platform. Other controls keep their own size.
 fn is_stretchy_entry(view: &View) -> bool {
-    matches!(&view.node, ViewNode::Element(el)
-        if matches!(el.kind, ElementKind::TextInput | ElementKind::SecureInput | ElementKind::TextArea)
-            && el.style.width == Dim::Auto)
+    let entry = |kind: ElementKind, width: Dim| {
+        matches!(
+            kind,
+            ElementKind::TextInput | ElementKind::SecureInput | ElementKind::TextArea
+        ) && width == Dim::Auto
+    };
+    match &view.node {
+        ViewNode::Element(el) => entry(el.kind, el.style.width),
+        // A control whose tier is resolved at mount says what it is.
+        ViewNode::Scoped(sv) => sv.control.is_some_and(|(kind, width)| entry(kind, width)),
+        _ => false,
+    }
 }
 
 /// Give a stretchy text entry (see [`is_stretchy_entry`]) all of its
 /// column's width.
 fn stretch(mut view: View) -> View {
-    if let ViewNode::Element(el) = &mut view.node {
+    match &mut view.node {
         // All of the column's width: a proportion, not a size.
-        el.style.width = Dim::Percent(100.0);
+        ViewNode::Element(el) => el.style.width = Dim::Percent(100.0),
+        // A control resolved at mount: stretch whatever it builds (the
+        // native entry, or the themed chrome around it).
+        ViewNode::Scoped(sv) => {
+            let build = std::mem::replace(&mut sv.build, Box::new(unreachable_entry));
+            sv.build = Box::new(move || stretch(build()));
+        }
+        _ => {}
     }
     view
+}
+
+fn unreachable_entry() -> View {
+    unreachable!("a scoped view is built once")
 }
 
 /// `column` growing from nothing rather than from its content, so columns

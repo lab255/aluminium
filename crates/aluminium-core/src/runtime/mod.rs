@@ -129,6 +129,9 @@ struct CoreInner {
     /// Menus, alerts, the environment and animation (WS-1 Phase C); the
     /// logic lives in `view::presentation`.
     presentation: crate::view::presentation::PresentationState,
+    /// Whether the last `KeyDown` the core handled was consumed by its
+    /// handler ([`UiCore::key_consumed`]).
+    key_consumed: bool,
 }
 
 impl CoreInner {
@@ -225,9 +228,11 @@ pub use windows::{
 pub use crate::timer::try_interval;
 use context::CURRENT_CORE;
 pub(crate) use context::{
-    current_appearance, current_window_appearance_setter, current_window_size, register_timer,
-    request_file_dialog, set_current_window_appearance, with_current_host, TimerRegistration,
+    after_batch, core_context, current_appearance, current_window_appearance_setter,
+    current_window_size, register_timer, request_file_dialog, set_current_window_appearance,
+    with_current_host, TimerRegistration,
 };
+pub(crate) use reconcile::reused_editor_text;
 
 /// Steps the frame-snapping contact search has taken on this thread. Not
 /// part of the API: complexity tests compare it at two tree sizes instead of
@@ -287,6 +292,7 @@ impl UiCore {
             app_events: Vec::new(),
             app_event_sink: None,
             presentation: Default::default(),
+            key_consumed: false,
         }));
         UiCore {
             _queue: Rc::new(client::QueueOwner {
@@ -333,6 +339,20 @@ impl UiCore {
     /// Until a backend calls this, every capability reads as unsupported.
     pub fn set_capabilities(&self, capabilities: Capabilities) {
         self.inner.borrow_mut().capabilities = capabilities;
+    }
+
+    /// Whether the handler of the last [`Event::KeyDown`] the core handled
+    /// consumed the key (a surface's `on_key_press` returned `true`).
+    ///
+    /// Read it right after delivering the `KeyDown`. A consumed key has one
+    /// owner, the focused surface: the backend does nothing more with it
+    /// (Space does not click the surface, Return does not fire the window's
+    /// default button, Escape not its cancel button, and no key equivalent
+    /// matches). See "Keyboard dispatch" in `docs/BACKEND_CONTRACT.md`.
+    ///
+    /// [`Event::KeyDown`]: crate::protocol::Event::KeyDown
+    pub fn key_consumed(&self) -> bool {
+        self.inner.borrow().key_consumed
     }
 
     /// The capabilities the backend declared with

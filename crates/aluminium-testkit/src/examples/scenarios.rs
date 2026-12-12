@@ -4,7 +4,7 @@
 
 use super::Example;
 use crate::scenario::{Expect, Locator, Scenario};
-use aluminium_core::WidgetKind as K;
+use aluminium_core::{Key, WidgetKind as K};
 
 /// The scenario for `example`: its bespoke one, or, for an example nobody
 /// has written one for yet, [`default_scenario`]. A new example is
@@ -114,18 +114,27 @@ pub fn bespoke_scenario(example: Example) -> Option<Scenario> {
             .snapshot("x-wins")
             .click("New round")
             .expect_text(button(0), ""),
-        // Theme 0 is the app theme picker, 1 the appearance picker. The
-        // accent swatch describes its resolved colour: the rose accent is
-        // #D6336C in light and #FF78A0 in dark.
+        // The pickers start on Aluminium, whose kit draws controls in the
+        // themed tier, so they are themed pop-up buttons (a surface with
+        // the PopUpButton role), picked from with the keyboard: arrows
+        // step, Home and End jump. The accent swatch describes its
+        // resolved colour: the rose accent is #D6336C in light and #FF78A0
+        // in dark.
         "theme-rs" => s
             .snapshot("aluminium")
-            .select(Locator::nth(K::Select, 0), 2)
+            // Aluminium (1) to Aluminium, rose (2).
+            .focus(Locator::test_id("theme-picker"))
+            .key(Key::ArrowDown)
             .expect_shown("#D6336C")
             .snapshot("rose")
-            .select(Locator::nth(K::Select, 1), 2)
+            // Follow system (0) to Dark (2).
+            .focus(Locator::test_id("appearance-picker"))
+            .key(Key::End)
             .expect_shown("#FF78A0")
             .snapshot("rose-dark")
-            .select(Locator::nth(K::Select, 0), 0)
+            // Back to System (0).
+            .focus(Locator::test_id("theme-picker"))
+            .key(Key::Home)
             .expect_absent("#FF78A0")
             .snapshot("system-dark"),
         "todo-rs" => s

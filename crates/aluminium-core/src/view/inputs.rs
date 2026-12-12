@@ -4,25 +4,28 @@ use super::{Element, ElementBuilder, ElementKind, IntoReactive, View, ViewNode};
 use crate::protocol::{FontFamily, Prop};
 use crate::reactive::Signal;
 use crate::style::{Align, Dim, Style};
+use crate::theme::ControlStyle;
 use std::rc::Rc;
 
 /// Push button.
 pub struct Button {
     el: Element,
+    /// The tier `.control_style(..)` asked for.
+    tier: Option<ControlStyle>,
 }
 
 impl Button {
     pub fn new(label: impl Into<String>) -> Self {
         let mut el = Element::new(ElementKind::Button);
         el.push_static_prop(Prop::Text(label.into()));
-        Self { el }
+        Self { el, tier: None }
     }
 
     /// A button whose label re-renders reactively.
     pub fn dynamic(f: impl Fn() -> String + 'static) -> Self {
         let mut el = Element::new(ElementKind::Button);
         el.push_dynamic(Prop::Text, f);
-        Self { el }
+        Self { el, tier: None }
     }
 
     pub fn on_click(mut self, f: impl Fn() + 'static) -> Self {
@@ -43,11 +46,13 @@ impl Button {
 }
 element_builder!(Button);
 style_methods!(Button);
-into_view!(Button);
+control_view!(Button, Button);
 
 /// Single-line text input.
 pub struct TextInput {
     el: Element,
+    /// The tier `.control_style(..)` asked for.
+    tier: Option<ControlStyle>,
 }
 
 impl TextInput {
@@ -55,6 +60,7 @@ impl TextInput {
     pub fn new() -> Self {
         Self {
             el: Element::new(ElementKind::TextInput),
+            tier: None,
         }
     }
 
@@ -103,17 +109,20 @@ impl TextInput {
 }
 element_builder!(TextInput);
 style_methods!(TextInput);
-into_view!(TextInput);
+control_view!(TextInput, TextInput);
 
 /// Password entry with the same controlled-input API as [`TextInput`].
 pub struct SecureInput {
     el: Element,
+    /// The tier `.control_style(..)` asked for.
+    tier: Option<ControlStyle>,
 }
 impl SecureInput {
     #[allow(clippy::new_without_default)]
     pub fn new() -> Self {
         Self {
             el: Element::new(ElementKind::SecureInput),
+            tier: None,
         }
     }
     pub fn bind(mut self, s: Signal<String>) -> Self {
@@ -156,18 +165,20 @@ impl SecureInput {
 }
 element_builder!(SecureInput);
 style_methods!(SecureInput);
-into_view!(SecureInput);
+control_view!(SecureInput, SecureInput);
 
 /// Horizontal slider over a continuous range.
 pub struct Slider {
     el: Element,
+    /// The tier `.control_style(..)` asked for.
+    tier: Option<ControlStyle>,
 }
 
 impl Slider {
     pub fn new(min: f64, max: f64) -> Self {
         let mut el = Element::new(ElementKind::Slider);
         el.push_static_prop(Prop::Range { min, max });
-        Self { el }
+        Self { el, tier: None }
     }
 
     /// Two-way bind to an f64 signal. Composes with `on_change` in either
@@ -195,7 +206,7 @@ impl Slider {
 }
 element_builder!(Slider);
 style_methods!(Slider);
-into_view!(Slider);
+control_view!(Slider, Slider);
 
 /// Multi-line editable text.
 pub struct TextArea {
@@ -252,6 +263,8 @@ into_view!(TextArea);
 /// Enter or focus loss (unparseable input reverts silently).
 pub struct NumberInput {
     el: Element,
+    /// The tier `.control_style(..)` asked for.
+    tier: Option<ControlStyle>,
 }
 
 impl NumberInput {
@@ -259,7 +272,7 @@ impl NumberInput {
         let mut el = Element::new(ElementKind::NumberInput);
         el.push_static_prop(Prop::Range { min, max });
         el.push_static_prop(Prop::Step(1.0));
-        Self { el }
+        Self { el, tier: None }
     }
 
     /// Change the arrow-click increment (static; the default is 1).
@@ -302,4 +315,4 @@ impl NumberInput {
 }
 element_builder!(NumberInput);
 style_methods!(NumberInput);
-into_view!(NumberInput);
+control_view!(NumberInput, NumberInput);

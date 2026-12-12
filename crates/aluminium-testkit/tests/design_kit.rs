@@ -4,7 +4,9 @@
 //! (and the scroll content size that follows frames) where metrics differ,
 //! and never creates or destroys one.
 
-use aluminium_core::{Event, HeuristicMeasurer, Mutation, UiCore, WidgetKind};
+use aluminium_core::{
+    AccessibilityRole, Event, HeuristicMeasurer, Key, Modifiers, Mutation, Prop, UiCore, WidgetKind,
+};
 use aluminium_testkit::examples::Example;
 
 #[test]
@@ -12,22 +14,40 @@ fn switching_kits_in_theme_rs_patches_props_and_frames_only() {
     let core = UiCore::new(Example::named("theme-rs").app());
     core.set_measurer(HeuristicMeasurer);
     let init = core.init();
-    // The first Select is the theme picker: System, Aluminium, Aluminium
-    // rose. The app starts on Aluminium.
+    // The theme picker: System, Aluminium, Aluminium rose. The app starts
+    // on Aluminium, whose kit draws controls in the themed tier, so the
+    // picker is a pop-up button surface, picked from with the keyboard.
     let picker = init
         .iter()
         .find_map(|m| match m {
             Mutation::Create {
                 id,
-                kind: WidgetKind::Select,
+                kind: WidgetKind::Surface,
+                props,
                 ..
-            } => Some(*id),
+            } if props.contains(&Prop::AccessibilityIdentifier("theme-picker".into()))
+                && props.contains(&Prop::AccessibilityRole(AccessibilityRole::PopUpButton)) =>
+            {
+                Some(*id)
+            }
             _ => None,
         })
         .expect("the theme picker");
     let (mut props, mut frames, mut scroll_sizes) = (0, 0, 0);
-    for index in [0, 2, 0, 1, 2, 1] {
-        let batch = core.handle_event(Event::SelectionChanged { id: picker, index });
+    // From Aluminium (1): System, rose, System, Aluminium, rose, Aluminium.
+    for (index, key) in [
+        (0, Key::Home),
+        (2, Key::End),
+        (0, Key::Home),
+        (1, Key::ArrowDown),
+        (2, Key::ArrowDown),
+        (1, Key::ArrowUp),
+    ] {
+        let batch = core.handle_event(Event::KeyDown {
+            id: picker,
+            key,
+            modifiers: Modifiers::NONE,
+        });
         assert!(!batch.is_empty(), "theme {index} changed nothing");
         for m in &batch {
             match m {
