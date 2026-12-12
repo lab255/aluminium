@@ -1069,13 +1069,11 @@ fn the_core_holds_text_while_composing() {
         core.flush().is_empty(),
         "no Text is sent while the input is composing"
     );
+    // The user's commit beats the held write, which is dropped.
     let batch = core.handle_event(Event::TextEdited(aluminium_core::TextEdit::new(
         input, "か",
     )));
-    assert_eq!(
-        set_props(&batch, input),
-        vec![Prop::Text("from a timer".into())]
-    );
+    assert_eq!(set_props(&batch, input), vec![]);
 }
 
 /// A one-way input whose text a timer sets.
@@ -1089,11 +1087,11 @@ fn timer_driven_input() -> (HeadlessUi, WidgetId, Signal<String>) {
 /// Astra's reproduction: the timer's write reaches the backend before the
 /// core learns that the input method already has marked text. Only the
 /// backend can hold it; when the composition commits, the backend discards
-/// it and says so, and the core re-sends the text the app wants. This also
-/// pins the headless marked-text guard: without it the write lands on the
-/// marked text mid-composition.
+/// it and says so, and the user's commit beats it. This also pins the
+/// headless marked-text guard: without it the write lands on the marked
+/// text mid-composition.
 #[test]
-fn a_write_only_the_backend_held_is_resent_when_the_composition_commits() {
+fn a_write_only_the_backend_held_loses_to_the_commit() {
     let (mut ui, input, value) = timer_driven_input();
     value.set("from a timer".into());
     // The input method was already composing when the write arrived.
@@ -1105,7 +1103,7 @@ fn a_write_only_the_backend_held_is_resent_when_the_composition_commits() {
     );
     ui.commit_text(input, "か");
     assert_eq!(ui.widget(input).deferred_text, None);
-    assert_eq!(ui.widget(input).text, "from a timer");
+    assert_eq!(ui.widget(input).text, "か");
 }
 
 #[test]
@@ -1128,7 +1126,7 @@ fn a_write_held_by_either_side_is_resent_when_the_composition_is_cancelled() {
 }
 
 #[test]
-fn the_core_answers_a_commit_that_discarded_text_with_the_wanted_text() {
+fn the_core_lets_a_commit_that_discarded_text_stand() {
     let wanted = signal("initial".to_owned());
     let core = UiCore::new(App::new().window(Window::new("t", move || {
         TextInput::new().text(move || wanted.get()).into()
@@ -1146,10 +1144,8 @@ fn the_core_answers_a_commit_that_discarded_text_with_the_wanted_text() {
     let reply = core.handle_event(Event::TextEdited(
         aluminium_core::TextEdit::new(input, "か").discarded_text(true),
     ));
-    assert_eq!(
-        set_props(&reply, input),
-        vec![Prop::Text("from a timer".into())]
-    );
+    // The user's commit beats the discarded write.
+    assert_eq!(set_props(&reply, input), vec![]);
 }
 
 /// The other reading of the same core-side sequence: the backend applied

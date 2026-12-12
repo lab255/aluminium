@@ -1,0 +1,428 @@
+//! Window lifecycle: opening windows at any time, closing them from code,
+//! vetoing a user's close request, and the quit-on-last-close policy.
+
+use super::context::{BuildContextGuard, CurrentWindowGuard, CURRENT_CORE, CURRENT_WINDOW_ID};
+use super::mount::{mount_view, unmount_children};
+use super::tree::WindowOptions;
+use super::{CoreInner, UiCore, WindowState};
+use crate::app::Window;
+use crate::protocol::{Appearance, Mutation, Size, WindowId};
+use crate::reactive::{batch, create_scope, dispose_scope, on_cleanup, run_in_scope};
+use crate::style::Style;
+use crate::view::ElementKind;
+use std::cell::RefCell;
+use std::rc::{Rc, Weak};
+
+/// The answer to a user's request to close a window (see
+/// [`on_close_requested`]).
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
+#[non_exhaustive]
+pub enum CloseDecision {
+    /// Close the window.
+    #[default]
+    Close,
+    /// Keep the window open (for example, to ask about unsaved changes).
+    Cancel,
+}
+
+/// A window opened with [`open_window`], or the window being built (see
+/// [`WindowHandle::current`]). Cheap to clone; it does not keep the window
+/// open.
+#[derive(Clone)]
+pub struct WindowHandle {
+    id: WindowId,
+    core: Weak<RefCell<CoreInner>>,
+}
+
+impl std::fmt::Debug for WindowHandle {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_tuple("WindowHandle").field(&self.id).finish()
+    }
+}
+
+impl WindowHandle {
+    /// The window being built, or whose event is being handled; `None`
+    /// outside both.
+    pub fn current() -> Option<WindowHandle> {
+        let id = CURRENT_WINDOW_ID.with(|slot| *slot.borrow())?;
+        let core = CURRENT_CORE.with(|slot| slot.borrow().clone())?;
+        Some(WindowHandle { id, core })
+    }
+
+    /// The window's protocol id.
+    pub fn id(&self) -> WindowId {
+        self.id
+    }
+
+    /// Whether the window is still open (a close requested with
+    /// [`WindowHandle::close`] takes effect when the current batch ends).
+    ///
+    /// Every window reports closed once the app is quitting or has quit.
+    pub fn is_open(&self) -> bool {
+        self.core.upgrade().is_some_and(|core| {
+            let inner = core.borrow();
+            inner.running()
+                && inner.windows.iter().any(|w| w.id == self.id && w.open)
+                && !inner.pending_closes.contains(&self.id)
+        })
+    }
+
+    /// Close the window, without consulting its close handler. The window,
+    /// its widgets and its reactive state are torn down when the current
+    /// event (or flush) finishes, so a handler can close its own window and
+    /// keep running. Closing an already closed window does nothing.
+    pub fn close(&self) {
+        let Some(core) = self.core.upgrade() else {
+            return;
+        };
+        let mut inner = core.borrow_mut();
+        if inner.windows.iter().any(|w| w.id == self.id) && !inner.pending_closes.contains(&self.id)
+        {
+            inner.pending_closes.push(self.id);
+        }
+    }
+}
+
+/// Why a window could not be opened.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+#[non_exhaustive]
+pub enum OpenWindowError {
+    /// Called outside a window build and outside event handling, where
+    /// there is no core to open the window in. Use [`UiCore::open_window`].
+    NoCore,
+    /// The app is quitting or has quit.
+    Quitting,
+}
+
+impl std::fmt::Display for OpenWindowError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(match self {
+            OpenWindowError::NoCore => {
+                "open_window() must be called while building a window or handling an event"
+            }
+            OpenWindowError::Quitting => "the app is quitting",
+        })
+    }
+}
+
+impl std::error::Error for OpenWindowError {}
+
+/// Open a window now, from an event handler, effect, timer or window
+/// builder. Its `CreateWindow`, widgets and first layout are part of the
+/// current batch.
+///
+/// Once the app is quitting or has quit (from a cleanup during teardown,
+/// say) this does nothing and returns a handle that is never open.
+///
+/// # Panics
+///
+/// Outside a window build and outside event handling (see
+/// [`try_open_window`]).
+pub fn open_window(window: Window) -> WindowHandle {
+    match try_open_window(window) {
+        Ok(handle) => handle,
+        Err(OpenWindowError::Quitting) => WindowHandle {
+            id: WindowId(0),
+            core: Weak::new(),
+        },
+        Err(e) => panic!("{e}"),
+    }
+}
+
+/// [`open_window`], returning an error instead of panicking.
+pub fn try_open_window(window: Window) -> Result<WindowHandle, OpenWindowError> {
+    let core = CURRENT_CORE
+        .with(|slot| slot.borrow().clone())
+        .and_then(|core| core.upgrade())
+        .ok_or(OpenWindowError::NoCore)?;
+    UiCore::open_in(&core, &window)
+}
+
+/// Decide what happens when the user asks to close the window being built
+/// (its close button, Cmd-W, Alt-F4). `decide` runs as an event handler,
+/// with the window current; returning [`CloseDecision::Cancel`] keeps the
+/// window open. A later call replaces the handler, and the handler is
+/// removed when the scope that installed it is disposed (a `Dyn` rebuild,
+/// for example). Closing from code ([`WindowHandle::close`]) does not
+/// consult it.
+///
+/// Does nothing outside a window build or event handling.
+pub fn on_close_requested(decide: impl Fn() -> CloseDecision + 'static) {
+    let Some(handle) = WindowHandle::current() else {
+        return;
+    };
+    let Some(core) = handle.core.upgrade() else {
+        return;
+    };
+    let registration = {
+        let mut inner = core.borrow_mut();
+        let registration = inner.next_close_handler;
+        inner.next_close_handler += 1;
+        let Some(w) = inner.windows.iter_mut().find(|w| w.id == handle.id) else {
+            return;
+        };
+        w.close_handler = Some((registration, Rc::new(decide)));
+        registration
+    };
+    let weak = handle.core.clone();
+    on_cleanup(move || {
+        let Some(core) = weak.upgrade() else { return };
+        let Ok(mut inner) = core.try_borrow_mut() else {
+            return;
+        };
+        if let Some(w) = inner.windows.iter_mut().find(|w| w.id == handle.id) {
+            if w.close_handler
+                .as_ref()
+                .is_some_and(|(r, _)| *r == registration)
+            {
+                w.close_handler = None;
+            }
+        }
+    });
+}
+
+/// Choose whether the app quits when its last open window closes (the
+/// default) from inside a window build or event handler. With `false`, the
+/// app keeps running with no windows until it calls [`quit`] or opens
+/// another window. See also [`UiCore::set_quit_on_last_window_closed`].
+pub fn quit_on_last_window_closed(quit: bool) {
+    if let Some(core) = CURRENT_CORE
+        .with(|slot| slot.borrow().clone())
+        .and_then(|c| c.upgrade())
+    {
+        core.borrow_mut().quit_on_last_window_closed = quit;
+    }
+}
+
+/// Quit the app when the current event (or flush) finishes: the batch ends
+/// with `Quit`. Does nothing outside a window build or event handling.
+pub fn quit() {
+    if let Some(core) = CURRENT_CORE
+        .with(|slot| slot.borrow().clone())
+        .and_then(|c| c.upgrade())
+    {
+        core.borrow_mut().request_quit();
+    }
+}
+
+impl UiCore {
+    /// Open a window from outside the core's callbacks (a backend, a test,
+    /// or a [`UiHandle::run_on_ui`](crate::runtime::UiHandle::run_on_ui)
+    /// closure holding the core). The mutations are returned by the next
+    /// [`UiCore::flush`].
+    pub fn open_window(&self, window: Window) -> Result<WindowHandle, OpenWindowError> {
+        Self::open_in(&self.inner, &window)
+    }
+
+    /// Choose whether the app quits when its last open window closes. The
+    /// default is `true`.
+    pub fn set_quit_on_last_window_closed(&self, quit: bool) {
+        self.inner.borrow_mut().quit_on_last_window_closed = quit;
+    }
+
+    fn open_in(
+        core: &Rc<RefCell<CoreInner>>,
+        window: &Window,
+    ) -> Result<WindowHandle, OpenWindowError> {
+        if !core.borrow().running() {
+            return Err(OpenWindowError::Quitting);
+        }
+        let id = build_window_in(core, window, true);
+        Ok(WindowHandle {
+            id,
+            core: Rc::downgrade(core),
+        })
+    }
+
+    /// Create a window and build its UI (at `init`, and for every window
+    /// opened later).
+    pub(super) fn build_window(&self, spec: &Window) -> WindowId {
+        build_window_in(&self.inner, spec, false)
+    }
+
+    /// Close the windows [`WindowHandle::close`] asked to close.
+    pub(super) fn close_pending_windows(&self) {
+        loop {
+            let next = {
+                let mut inner = self.inner.borrow_mut();
+                if inner.pending_closes.is_empty() {
+                    break;
+                }
+                inner.pending_closes.remove(0)
+            };
+            let _current = CurrentWindowGuard::enter(Some(next));
+            self.close_window(next);
+        }
+    }
+
+    /// A user's request to close `window`: ask its close handler, then close
+    /// it unless the handler cancels. Returns whether the window closed.
+    pub(super) fn request_close(&self, window: WindowId) -> bool {
+        let handler = {
+            let inner = self.inner.borrow();
+            let Some(w) = inner.windows.iter().find(|w| w.id == window) else {
+                return false;
+            };
+            w.close_handler.as_ref().map(|(_, h)| h.clone())
+        };
+        if let Some(handler) = handler {
+            if batch(|| handler()) == CloseDecision::Cancel {
+                return false;
+            }
+        }
+        self.close_window(window)
+    }
+
+    /// Close an open window: tear down its widgets and reactive state, stop
+    /// the timers registered while building or handling it, emit
+    /// `CloseWindow`, and start quitting when it was the last open window
+    /// and the policy says so. Returns `false` (and does nothing) when the
+    /// window is unknown or already closed.
+    pub(super) fn close_window(&self, window: WindowId) -> bool {
+        let (scope, root) = {
+            let mut inner = self.inner.borrow_mut();
+            let Some(w) = inner.windows.iter_mut().find(|w| w.id == window && w.open) else {
+                return false;
+            };
+            w.open = false;
+            (w.scope, w.root)
+        };
+        // Tear down the window's reactive state and widgets. Cleanups run
+        // here (cancelling intervals, for example), with the window still
+        // listed so window-scoped setters keep working.
+        unmount_children(&self.inner, root);
+        dispose_scope(scope);
+        let mut inner = self.inner.borrow_mut();
+        // Unowned timers registered in this window (an interval started
+        // in a handler, say) stop with it. A timer some scope owns stops
+        // with that scope, which can outlive the window: `alu` starts its
+        // app-wide JS timers under its own root while the first window
+        // builds.
+        let mut orphans: Vec<u64> = inner
+            .timers
+            .iter()
+            .filter(|(_, t)| t.window == Some(window) && !t.scoped)
+            .map(|(id, _)| *id)
+            .collect();
+        orphans.sort_unstable();
+        for id in orphans {
+            inner.timers.remove(&id);
+            inner.tree.mutations.push(Mutation::StopTimer { id });
+        }
+        // The survivors (owned by a scope outside the window) tick on with
+        // no window: window-scoped calls from them now report `NoWindow`
+        // instead of reaching a closed window.
+        for timer in inner.timers.values_mut() {
+            if timer.window == Some(window) {
+                timer.window = None;
+            }
+        }
+        inner
+            .file_dialogs
+            .retain(|_, dialog| dialog.window != window);
+        let removed = inner.tree.close_window(window);
+        inner.forget(removed);
+        let _ = root;
+        inner.windows.retain(|w| w.id != window);
+        inner.pending_closes.retain(|w| *w != window);
+        if inner.tree.windows.is_empty() && inner.quit_on_last_window_closed {
+            inner.request_quit();
+        }
+        true
+    }
+
+    /// The `ALUMINIUM_SMOKE_MS` tick: stop the smoke timer and close every
+    /// open window, exactly as if the user had closed each one and every
+    /// close handler agreed, which ends in a clean `Quit`.
+    pub(super) fn smoke_close_all_windows(&self, timer: u64) {
+        let open: Vec<WindowId> = {
+            let mut inner = self.inner.borrow_mut();
+            inner.smoke_timer = None;
+            if let Some(armed) = inner.smoke_armed_at.take() {
+                eprintln!("{}={}", super::SMOKE_ELAPSED, armed.elapsed().as_millis());
+            }
+            inner.tree.mutations.push(Mutation::StopTimer { id: timer });
+            inner.quit_on_last_window_closed = true;
+            inner.windows.iter().map(|w| w.id).collect()
+        };
+        for window in open {
+            // Tick carries no window, so cleanups that call window-scoped
+            // setters (set_window_appearance, ...) need the window entered.
+            let _current = CurrentWindowGuard::enter(Some(window));
+            self.close_window(window);
+        }
+    }
+}
+
+/// Create the window `spec` in `core` and build its UI. With `root_scope`,
+/// the window's reactive scope has no parent: a window opened from a `Dyn`
+/// or an effect must outlive the scope that opened it. Windows built at
+/// `init` keep the caller's scope as their parent, so an embedder that
+/// builds a core inside a scope of its own frees everything by disposing
+/// it.
+fn build_window_in(rc: &Rc<RefCell<CoreInner>>, spec: &Window, root_scope: bool) -> WindowId {
+    let (window, root_key) = {
+        let mut inner = rc.borrow_mut();
+        let mut window = WindowId(inner.next_window);
+        // Skip ids an ops client has used.
+        while inner.tree.used_windows.contains(&window) {
+            window = WindowId(window.0 + 1);
+        }
+        inner.next_window = window.0 + 1;
+        let root = inner.alloc_node();
+        let tree = &mut inner.tree;
+        let key = tree
+            .create(
+                root,
+                ElementKind::Column,
+                &Style::default(),
+                Vec::new(),
+                false,
+                0,
+            )
+            .expect("fresh builder node id");
+        tree.open_window(window, &WindowOptions::from(spec), key, false);
+        (window, root)
+    };
+    // The window scope owns everything created while building this window's
+    // UI, including the size signal. Register the window state BEFORE
+    // mounting: `Dyn` effects run during the mount and may look the window
+    // up (e.g. `use_breakpoint`).
+    let make = || {
+        create_scope(|| {
+            (
+                crate::reactive::signal(Size::new(spec.width, spec.height)),
+                crate::reactive::signal(Appearance::Light),
+            )
+        })
+    };
+    let (scope, (size_signal, appearance_signal)) = if root_scope {
+        crate::reactive::without_scope(make)
+    } else {
+        make()
+    };
+    {
+        let mut inner = rc.borrow_mut();
+        inner.windows.push(WindowState {
+            id: window,
+            root: root_key,
+            size_signal,
+            appearance_signal,
+            scope,
+            open: true,
+            close_handler: None,
+        });
+    }
+    let builder = spec.builder.clone();
+    run_in_scope(scope, || {
+        let _context =
+            BuildContextGuard::enter(rc, window, Some(size_signal), Some(appearance_signal));
+        let app = rc.borrow().app.upgrade();
+        if let Some(app) = app {
+            crate::theme::provide_app_theme(&app);
+        }
+        let view = builder();
+        mount_view(rc, view, root_key);
+    });
+    window
+}
