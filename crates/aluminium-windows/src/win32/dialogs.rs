@@ -31,7 +31,7 @@ use std::rc::Rc;
 use std::sync::OnceLock;
 
 use aluminium_core::protocol::{
-    Event, FileDialogKind, FileDialogOptions, FileDialogResult, WindowId,
+    DialogPresentation, Event, FileDialogKind, FileDialogOptions, FileDialogResult, WindowId,
 };
 
 use super::dispatch::dispatch_event;
@@ -165,7 +165,15 @@ fn show_queued(shared: &Rc<Shared>) {
                 DRIVER_ANSWER_TIMEOUT,
             );
         }
+        // App-modal (the default): the app's other windows are disabled
+        // while the dialog shows; a sheet is modal to its owner only.
+        let disabled = if dialog.options.presentation == DialogPresentation::Modal {
+            super::alerts::disable_other_windows(shared, owner)
+        } else {
+            Vec::new()
+        };
         let paths = show(&dialog, Some(owner), !armed_paths.is_empty()).unwrap_or_default();
+        super::alerts::enable_again(disabled);
         // A driver's armed path is reported as given when the dialog
         // accepted that same file, as a test states it (the shell returns
         // long names, where a temporary directory may be spelt in its 8.3

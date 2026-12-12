@@ -338,6 +338,15 @@ impl Win32TestDriver {
             .push_back(button);
     }
 
+    /// For this crate's tests: leave the next file dialogs and alerts
+    /// nobody armed an answer for open, as a user would see them, for a
+    /// helper thread to observe and close.
+    #[cfg(test)]
+    pub(super) fn leave_unarmed_dialogs_open(&mut self) {
+        *self.session.shared.dialog_responses.borrow_mut() = None;
+        *self.session.shared.alert_responses.borrow_mut() = None;
+    }
+
     /// The task dialog of the alert on screen, if one is.
     pub fn alert_dialog(&self) -> Option<HWND> {
         self.session.shared.alerts.borrow().dialog

@@ -13,7 +13,7 @@ use aluminium_core::protocol::{
 use aluminium_core::show_alert;
 
 use super::alerts::{display_order, reported_button};
-use super::tests::{nth, serial, start, SETTLE};
+use super::tests::{nth, pump_until_joined, serial, start, watch_modal_dialog, SETTLE};
 
 type Results = Rc<RefCell<Vec<Option<usize>>>>;
 
@@ -179,11 +179,23 @@ fn a_modal_alert_completes_and_enables_the_other_windows_again() {
             .window(Window::new("Other", || Text::new("other").into()).size(200.0, 100.0))
     };
     let mut driver = start(app);
+    let main = driver.window_hwnd(WindowId(1)).unwrap();
     let other = driver.window_hwnd(WindowId(2)).unwrap();
     driver.respond_to_next_alert(Some(1));
     driver.perform(nth(&driver, WidgetKind::Button, 0), NativeAction::Click);
     driver.pump(SETTLE * 4);
     assert_eq!(*seen.borrow(), Some(Some(1)));
+    // Left unanswered, the alert stays open while a helper looks at the
+    // other window, then cancels it.
+    driver.leave_unarmed_dialogs_open();
+    let watcher = watch_modal_dialog(main, other);
+    driver.perform(nth(&driver, WidgetKind::Button, 0), NativeAction::Click);
+    assert_eq!(
+        pump_until_joined(&mut driver, watcher),
+        Some(false),
+        "the other window is disabled while the alert shows"
+    );
+    assert_eq!(*seen.borrow(), Some(Some(2)), "cancelled");
     // SAFETY: plain query.
     assert!(
         unsafe { IsWindowEnabled(other) }.as_bool(),

@@ -8,7 +8,7 @@ use aluminium_core::inspect::{BackendTestDriver, NativeAction};
 use aluminium_core::prelude::*;
 use aluminium_core::protocol::{Event, TextEdit, WidgetKind, WindowId};
 
-use super::tests::{nth, serial, start, window, SETTLE};
+use super::tests::{nth, pump_until_joined, serial, start, watch_modal_dialog, window, SETTLE};
 use super::tests_interaction::{
     button_named, completed_paths, dialog_app, keyboard_form, log_text, pump_until_dialog_completes,
 };
@@ -939,4 +939,52 @@ fn a_directories_dialog_returns_the_folder_chosen() {
     assert_eq!(canonical(&finished[0]), canonical(&[folder]));
     assert!(driver.take_error().is_none());
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn an_app_modal_file_dialog_disables_the_other_windows_while_it_shows() {
+    let _serial = serial();
+    use windows::Win32::UI::Input::KeyboardAndMouse::IsWindowEnabled;
+    let app = App::new()
+        .window(
+            Window::new("Main", || {
+                Button::new("Open")
+                    .on_click(|| {
+                        choose_files(
+                            FileDialogOptions::new("Aluminium test: modal")
+                                .presentation(DialogPresentation::Modal),
+                            |_| {},
+                        )
+                    })
+                    .into()
+            })
+            .size(200.0, 100.0),
+        )
+        .window(Window::new("Other", || Text::new("other").into()).size(200.0, 100.0));
+    let mut driver = start(app);
+    let main = driver.window_hwnd(WindowId(1)).unwrap();
+    let other = driver.window_hwnd(WindowId(2)).unwrap();
+    // Nothing armed: the dialog stays open until the helper cancels it.
+    driver.leave_unarmed_dialogs_open();
+    let watcher = watch_modal_dialog(main, other);
+    driver.perform(button_named(&driver, "Open"), NativeAction::Click);
+    assert_eq!(
+        pump_until_joined(&mut driver, watcher),
+        Some(false),
+        "the other window is disabled while the dialog shows"
+    );
+    driver.pump(SETTLE);
+    assert!(
+        driver
+            .take_events()
+            .iter()
+            .any(|e| matches!(e, Event::FileDialogCompleted { path: None, .. })),
+        "cancelled"
+    );
+    // SAFETY: plain query.
+    assert!(
+        unsafe { IsWindowEnabled(other) }.as_bool(),
+        "enabled again afterwards"
+    );
+    assert!(unsafe { IsWindowEnabled(main) }.as_bool());
 }

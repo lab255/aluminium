@@ -281,38 +281,51 @@ fn show(shared: &Rc<Shared>, alert: &PendingAlert, owner: HWND) -> Option<usize>
     config.Anonymous1.pszMainIcon = PCWSTR(icon as u16 as usize as *const u16);
     // App-modal: the app's other windows are disabled while it shows.
     let disabled: Vec<HWND> = if alert.presentation == DialogPresentation::Modal {
-        let others: Vec<HWND> = shared
-            .state
-            .borrow()
-            .windows
-            .values()
-            .map(|w| w.hwnd)
-            .filter(|h| *h != owner)
-            .collect();
-        others
-            .into_iter()
-            // SAFETY: plain calls on live windows of this thread.
-            .filter(|h| unsafe { IsWindowEnabled(*h) }.as_bool())
-            .inspect(|h| unsafe {
-                let _ = EnableWindow(*h, false);
-            })
-            .collect()
+        disable_other_windows(shared, owner)
     } else {
         Vec::new()
     };
     // SAFETY: every pointer in `config` (strings, buttons, callback data)
     // outlives the call, which runs the dialog's modal loop on this thread.
     let result = unsafe { comctl32().task_dialog_indirect(&config) };
+    enable_again(disabled);
+    match result {
+        Some((hr, pressed)) if hr.is_ok() => reported_button(&alert.buttons, pressed),
+        _ => None,
+    }
+}
+
+/// For app-modal native UI (alerts, file dialogs) owned by `owner`:
+/// disable the app's other enabled windows, and return them for
+/// [`enable_again`].
+pub(super) fn disable_other_windows(shared: &Shared, owner: HWND) -> Vec<HWND> {
+    let others: Vec<HWND> = shared
+        .state
+        .borrow()
+        .windows
+        .values()
+        .map(|w| w.hwnd)
+        .filter(|h| *h != owner)
+        .collect();
+    others
+        .into_iter()
+        // SAFETY: plain calls on live windows of this thread.
+        .filter(|h| unsafe { IsWindowEnabled(*h) }.as_bool())
+        .inspect(|h| unsafe {
+            let _ = EnableWindow(*h, false);
+        })
+        .collect()
+}
+
+/// Enable again the windows [`disable_other_windows`] disabled, if they
+/// still exist.
+pub(super) fn enable_again(disabled: Vec<HWND>) {
     for hwnd in disabled {
-        // SAFETY: a window this alert disabled, if it still exists.
+        // SAFETY: a window disabled for modal UI, if it still exists.
         unsafe {
             if windows::Win32::UI::WindowsAndMessaging::IsWindow(Some(hwnd)).as_bool() {
                 let _ = EnableWindow(hwnd, true);
             }
         }
-    }
-    match result {
-        Some((hr, pressed)) if hr.is_ok() => reported_button(&alert.buttons, pressed),
-        _ => None,
     }
 }
