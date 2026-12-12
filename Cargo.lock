@@ -49,6 +49,7 @@ name = "aluminium-gtk"
 version = "0.1.0"
 dependencies = [
  "aluminium-core",
+ "aluminium-testkit",
  "gtk4",
 ]
 

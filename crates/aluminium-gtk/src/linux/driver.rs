@@ -2,11 +2,15 @@
 
 use super::check::{self, AllocationMismatch, FrameCheck};
 use super::native::{self, Native};
-use super::{dispatch, props, stop_timers, sync_appearance, xtest, Shared, WidgetEntry};
+use super::{
+    a11y, dispatch, focus, props, stop_timers, sync_appearance, test_im, window_scale, xtest,
+    Shared, WidgetEntry,
+};
 use aluminium_core::inspect::{BackendTestDriver, NativeAction, WidgetSnapshot};
+use aluminium_core::metrics::ControlMetrics;
 use aluminium_core::protocol::{
-    Appearance, Capabilities, Event, Rect, Size, TextMeasurer, TextStyle, WidgetId, WidgetKind,
-    WindowId,
+    Appearance, ButtonStyle, Capabilities, ControlSize, Event, Key, Modifiers, Rect, Size,
+    TextMeasurer, TextStyle, Truncation, WidgetId, WidgetKind, WindowId,
 };
 use aluminium_core::{AluError, App, UiCore};
 use gtk4::gio;
@@ -32,6 +36,12 @@ const SETTLE: Duration = Duration::from_millis(50);
 /// display (an X11 server such as Xvfb, or Wayland).
 pub struct GtkTestDriver {
     shared: Rc<Shared>,
+    /// Records AT-SPI children-changed events, once started.
+    a11y_recorder: Option<a11y::atspi::Recorder>,
+    /// The surface a driver hover moved the real pointer onto, and where
+    /// the pointer was before; un-hovering (or dropping the driver) moves
+    /// it back.
+    hover_return: Option<(WidgetId, Option<(i32, i32)>)>,
 }
 
 impl GtkTestDriver {
@@ -53,6 +63,7 @@ impl GtkTestDriver {
 
     fn build(app: App, measurer: Option<Rc<dyn TextMeasurer>>) -> Result<Self, AluError> {
         gtk4::init().map_err(|e| AluError::Backend(format!("GTK could not start: {e}")))?;
+        test_im::install();
         let shared = Shared::new(
             UiCore::new(app),
             None,
@@ -61,7 +72,11 @@ impl GtkTestDriver {
         );
         shared.event_log.replace(Some(Vec::new()));
         shared.boot();
-        Ok(GtkTestDriver { shared })
+        Ok(GtkTestDriver {
+            shared,
+            a11y_recorder: None,
+            hover_return: None,
+        })
     }
 
     /// The core this driver feeds.
@@ -168,6 +183,384 @@ impl GtkTestDriver {
         None
     }
 
+    /// The widget that has keyboard focus, as GTK reports it: the focus
+    /// widget of the active window (or of the window whose focus was last
+    /// reported), mapped to its core widget.
+    pub fn focused(&self) -> Option<WidgetId> {
+        focus::current(&self.shared)
+    }
+
+    /// Press `key` with `modifiers` in `window` as a user would: real X
+    /// key events (XTEST), delivered by the server to the window and run
+    /// through GTK's controllers. The pointer is moved into the window
+    /// first, because without a window manager the focus follows it.
+    ///
+    /// # Panics
+    /// If the display is not X11 with XTEST (Wayland takes no injected
+    /// input), or the keymap has no key for `key`.
+    pub fn key_press(&mut self, window: WindowId, key: Key, modifiers: Modifiers) {
+        let root: gtk4::Widget = {
+            let state = self.shared.state.borrow();
+            let entry = state
+                .windows
+                .get(&window)
+                .unwrap_or_else(|| panic!("key_press in unknown window {window:?}"));
+            entry.root.clone().upcast()
+        };
+        let display = root.display();
+        assert_eq!(
+            display.type_().name(),
+            "GdkX11Display",
+            "key_press needs an X11 display with XTEST"
+        );
+        let input = xtest::Pointer::open(&display.name()).expect("the X display has XTEST");
+        move_pointer_to(&input, &root);
+        let mut held = Vec::new();
+        for (flag, keysym) in [
+            (Modifiers::SHIFT, keysym::SHIFT_L),
+            (Modifiers::CONTROL, keysym::CONTROL_L),
+            (Modifiers::ALT, keysym::ALT_L),
+            (Modifiers::META, keysym::SUPER_L),
+        ] {
+            if modifiers.contains(flag) {
+                let code = input
+                    .keycode(keysym)
+                    .unwrap_or_else(|| panic!("no keycode for modifier {flag:?}"));
+                input.key(code, true);
+                held.push(code);
+            }
+        }
+        let code = input
+            .keycode(keysym::of(key))
+            .unwrap_or_else(|| panic!("no keycode for {key:?}"));
+        input.key(code, true);
+        input.key(code, false);
+        for code in held.into_iter().rev() {
+            input.key(code, false);
+        }
+        deliver(&display);
+    }
+
+    /// Press Tab (Shift-Tab when `forward` is false) in `window`, with real
+    /// key events.
+    pub fn tab(&mut self, window: WindowId, forward: bool) {
+        let modifiers = if forward {
+            Modifiers::NONE
+        } else {
+            Modifiers::SHIFT
+        };
+        self.key_press(window, Key::Tab, modifiers);
+    }
+
+    /// The core widgets of `window` in native sibling order, depth first
+    /// (scroll and surface content after their container), skipping
+    /// hidden ones.
+    pub fn document_order(&self, window: WindowId) -> Vec<WidgetId> {
+        focus::document_order(&self.shared, window, true)
+    }
+
+    /// The accessibility tree of every open window as assistive technology
+    /// reads it, over AT-SPI, normalized to the form of
+    /// [`HeadlessUi::a11y_tree`](aluminium_core::headless::HeadlessUi::a11y_tree)
+    /// (GTK's role names mapped to the protocol's, and names GTK computes
+    /// where the contract computes none left out).
+    /// Needs a D-Bus session bus with the AT-SPI bus (`at-spi2-core`).
+    pub fn a11y_tree(&self) -> Result<String, String> {
+        a11y::atspi::dump(&self.shared)
+    }
+
+    /// The object path of `id`'s node on the accessibility bus.
+    pub fn a11y_node_path(&self, id: WidgetId) -> Result<String, String> {
+        a11y::atspi::node_path(&self.shared, id)
+    }
+
+    /// Start recording the objects GTK announces to assistive technology
+    /// over AT-SPI as added to or removed from its tree (including for
+    /// `AccessibilityHidden`). Replaces any earlier recording.
+    pub fn a11y_record_tree_changes(&mut self) -> Result<(), String> {
+        self.a11y_recorder = None;
+        self.a11y_recorder = Some(a11y::atspi::Recorder::start()?);
+        Ok(())
+    }
+
+    /// The announcements recorded so far, as `("add" | "remove", object
+    /// path)`. Pump first to receive them.
+    pub fn a11y_tree_changes(&self) -> Vec<(String, String)> {
+        self.a11y_recorder
+            .as_ref()
+            .map(|r| r.events())
+            .unwrap_or_default()
+    }
+
+    /// The names of the actions AT-SPI offers on `id`.
+    pub fn a11y_actions(&self, id: WidgetId) -> Result<Vec<String>, String> {
+        a11y::atspi::actions(&self.shared, id)
+    }
+
+    /// Perform AT-SPI action `index` on `id` over the accessibility bus, as
+    /// a screen reader does; whether AT-SPI says it was performed. Pump
+    /// afterwards to see the events it caused.
+    pub fn a11y_do_action(&mut self, id: WidgetId, index: i32) -> Result<bool, String> {
+        a11y::atspi::do_action(&self.shared, id, index)
+    }
+
+    /// The control metrics this backend gave the core, per kind and
+    /// control size: measured from prototype GTK widgets, or the core's
+    /// defaults when the driver was built with a substitute measurer.
+    pub fn control_metrics(&self) -> Vec<(WidgetKind, ControlSize, ControlMetrics)> {
+        self.shared.metrics.table()
+    }
+
+    /// GTK's minimum size for `id`'s native root, as its parent measures
+    /// it (width, then height for that width).
+    pub fn minimum_size(&self, id: WidgetId) -> Option<Size> {
+        let root = self.native_widget(id)?;
+        let (min_w, ..) = root.measure(gtk4::Orientation::Horizontal, -1);
+        let (min_h, ..) = root.measure(gtk4::Orientation::Vertical, min_w);
+        Some(Size::new(min_w as f32, min_h as f32))
+    }
+
+    /// Report `window`'s backing scale as `scale`, as a monitor change
+    /// would, and lay out again. GTK on X11 fixes a surface's scale when
+    /// the display opens (`GDK_SCALE`), so this replaces the surface's
+    /// scale in what the backend reports; the real path is tested with
+    /// `GDK_SCALE=2` (`tests/native_hidpi.rs`).
+    pub fn simulate_scale(&mut self, window: WindowId, scale: f32) {
+        if let Some(entry) = self.shared.state.borrow_mut().windows.get_mut(&window) {
+            entry.simulated_scale = Some(scale);
+        }
+        super::sync_scales(&self.shared);
+    }
+
+    /// The scale the window's surface renders at (2 under `GDK_SCALE=2`;
+    /// fractional where the compositor supports it).
+    pub fn scale(&self, window: WindowId) -> Option<f32> {
+        let state = self.shared.state.borrow();
+        let entry = state.windows.get(&window)?;
+        Some(
+            entry
+                .simulated_scale
+                .unwrap_or_else(|| window_scale(&entry.window)),
+        )
+    }
+
+    /// The backing scale the backend last reported to the core for
+    /// `window` (`WindowScaleChanged`); 1 before any report, and for an
+    /// unknown window.
+    pub fn window_scale(&self, window: WindowId) -> f32 {
+        self.shared
+            .state
+            .borrow()
+            .windows
+            .get(&window)
+            .map_or(1.0, |entry| entry.scale)
+    }
+
+    /// Whether progress bar `id` is indeterminate: its native bar is
+    /// pulsing. `None` for anything else.
+    pub fn indeterminate(&self, id: WidgetId) -> Option<bool> {
+        let state = self.shared.state.borrow();
+        match &state.widgets.get(&id)?.native {
+            Native::Progress { pulse, .. } => Some(pulse.is_some()),
+            _ => None,
+        }
+    }
+
+    /// Activate `window` as a window manager does when the user switches
+    /// to it: the X server moves its input focus there (X11 only) and GTK
+    /// sees FocusOut and FocusIn. Pump afterwards.
+    pub fn activate_window(&mut self, window: WindowId) {
+        let gtk_window = self.window(window).expect("an open window");
+        let display = WidgetExt::display(&gtk_window);
+        let pointer = xtest::Pointer::open(&display.name()).expect("an X display");
+        let surface = gtk_window.surface().expect("a mapped window");
+        let xid = xtest::xid(&surface).expect("an X11 surface");
+        pointer.activate(xid);
+    }
+
+    /// Script the next file panel: it completes with the first of `paths`
+    /// (the protocol reports one), or is cancelled for `None`. Each call
+    /// arms one response, used in order. Once a response has been armed,
+    /// a panel opened with none left is cancelled; before the first call,
+    /// panels are real GTK panels.
+    pub fn respond_to_next_file_dialog(
+        &mut self,
+        paths: Option<Vec<std::path::PathBuf>>,
+    ) -> Result<(), String> {
+        self.shared
+            .dialog_script
+            .borrow_mut()
+            .get_or_insert_with(Default::default)
+            .push_back(paths);
+        Ok(())
+    }
+
+    /// Set the input method's marked (preedit) text in text input `id` so
+    /// that the input reads `text`: the input's text with the preedit at
+    /// the caret. Starts a composition if none is open; the caret is first
+    /// placed where `text` fits the input's text. Goes through the
+    /// driver's input method (see `test_im`), which GTK delivers to the
+    /// widget as any input method's preedit. The input must have had
+    /// focus, which is when GTK attaches its input method.
+    pub fn compose_text(&mut self, id: WidgetId, text: &str) -> Result<(), String> {
+        let (widget, im) = self.input_method(id)?;
+        let composing = !im.preedit().is_empty();
+        let preedit = preedit_for(&widget, text, !composing)
+            .ok_or_else(|| format!("{text:?} does not extend the text of {id}"))?;
+        if preedit.is_empty() {
+            return Err(format!("{text:?} adds no marked text to {id}"));
+        }
+        im.set_preedit(&preedit);
+        self.pump(SETTLE * 2);
+        Ok(())
+    }
+
+    /// Commit the open composition in `id` so that the input reads `text`,
+    /// as `GtkIMContextSimple` does: the preedit is cleared, then the
+    /// commit is inserted at the caret.
+    pub fn commit_composition(&mut self, id: WidgetId, text: &str) -> Result<(), String> {
+        self.commit(id, text, false)
+    }
+
+    /// [`GtkTestDriver::commit_composition`] in IBus's order: the commit
+    /// is inserted before the preedit is cleared.
+    pub fn commit_composition_before_clearing(
+        &mut self,
+        id: WidgetId,
+        text: &str,
+    ) -> Result<(), String> {
+        self.commit(id, text, true)
+    }
+
+    fn commit(&mut self, id: WidgetId, text: &str, commit_first: bool) -> Result<(), String> {
+        let (widget, im) = self.input_method(id)?;
+        if im.preedit().is_empty() {
+            return Err(format!("no composition is open in {id}"));
+        }
+        let commit = preedit_for(&widget, text, false)
+            .ok_or_else(|| format!("{text:?} does not extend the text of {id}"))?;
+        im.commit(&commit, commit_first);
+        self.pump(SETTLE * 2);
+        Ok(())
+    }
+
+    /// Cancel the open composition in `id`, as Escape does in most input
+    /// methods: the marked text goes and nothing is committed.
+    pub fn cancel_composition(&mut self, id: WidgetId) -> Result<(), String> {
+        let (_, im) = self.input_method(id)?;
+        if im.preedit().is_empty() {
+            return Err(format!("no composition is open in {id}"));
+        }
+        im.cancel();
+        self.pump(SETTLE * 2);
+        Ok(())
+    }
+
+    /// The text widget GTK's input method types into for input `id`, and
+    /// the driver's input method attached to it.
+    fn input_method(&self, id: WidgetId) -> Result<(gtk4::Widget, test_im::TestIm), String> {
+        let widget: gtk4::Widget = {
+            let state = self.shared.state.borrow();
+            let entry = state
+                .widgets
+                .get(&id)
+                .ok_or_else(|| format!("no widget {id}"))?;
+            match &entry.native {
+                Native::Entry(e) => e.delegate().map(|d| d.upcast()),
+                Native::Password(e) => e.delegate().map(|d| d.upcast()),
+                Native::TextArea { view, .. } => Some(view.clone().upcast()),
+                _ => None,
+            }
+            .ok_or_else(|| format!("{id} is not a text input"))?
+        };
+        let im = test_im::TestIm::for_widget(&widget).ok_or_else(|| {
+            format!(
+                "{id} has no input method: it never had focus, or GTK_IM_MODULE \
+                 overrides the driver's"
+            )
+        })?;
+        Ok((widget, im))
+    }
+
+    /// The tooltip GTK shows for `id`, read from the widget.
+    pub fn tooltip(&self, id: WidgetId) -> Option<String> {
+        self.native_widget(id)?
+            .tooltip_text()
+            .map(|t| t.to_string())
+    }
+
+    /// Whether `id`'s text can be selected, read from the label; `None` for
+    /// other kinds.
+    pub fn selectable(&self, id: WidgetId) -> Option<bool> {
+        Some(self.label(id)?.is_selectable())
+    }
+
+    /// The label's line limit as GTK applies it (0: no limit): GTK's
+    /// `lines`, which it enforces while ellipsizing and the canvas
+    /// enforces otherwise; `None` for other kinds.
+    pub fn line_limit(&self, id: WidgetId) -> Option<u32> {
+        // GTK keeps `lines` while ellipsizing; otherwise the canvas clips a
+        // wrapping label after that many lines (`canvas::paint_height`),
+        // and an unwrapped one is a single line anyway.
+        Some(self.label(id)?.lines().max(0) as u32)
+    }
+
+    /// The label's truncation, read from its ellipsizing mode; `None` for
+    /// other kinds.
+    pub fn truncation(&self, id: WidgetId) -> Option<Truncation> {
+        Some(match self.label(id)?.ellipsize() {
+            pango::EllipsizeMode::Middle => Truncation::Middle,
+            pango::EllipsizeMode::None => Truncation::None,
+            _ => Truncation::End,
+        })
+    }
+
+    /// The control size, read from the size class on the native control;
+    /// `None` for kinds without control sizes.
+    pub fn control_size(&self, id: WidgetId) -> Option<ControlSize> {
+        let kind = self.shared.state.borrow().widgets.get(&id)?.kind;
+        if matches!(
+            kind,
+            WidgetKind::Label
+                | WidgetKind::Image
+                | WidgetKind::Scroll
+                | WidgetKind::Surface
+                | WidgetKind::Divider
+        ) {
+            return None;
+        }
+        let root = self.native_widget(id)?;
+        Some(if root.has_css_class(props::SMALL_CLASS) {
+            ControlSize::Small
+        } else if root.has_css_class(props::LARGE_CLASS) {
+            ControlSize::Large
+        } else {
+            ControlSize::Regular
+        })
+    }
+
+    /// The button style, read from the button's style classes; `None` for
+    /// other kinds.
+    pub fn button_style(&self, id: WidgetId) -> Option<ButtonStyle> {
+        let button = self.native_widget(id)?.downcast::<gtk4::Button>().ok()?;
+        Some(if button.has_css_class("link") {
+            ButtonStyle::Link
+        } else if button.has_css_class("flat") {
+            ButtonStyle::Plain
+        } else if button.has_css_class("alu-prominent") {
+            ButtonStyle::Prominent
+        } else {
+            ButtonStyle::Bordered
+        })
+    }
+
+    fn label(&self, id: WidgetId) -> Option<gtk4::Label> {
+        match &self.shared.state.borrow().widgets.get(&id)?.native {
+            Native::Label(label) => Some(label.clone()),
+            _ => None,
+        }
+    }
+
     /// The native window for `id`.
     pub fn window(&self, id: WindowId) -> Option<gtk4::ApplicationWindow> {
         Some(self.shared.state.borrow().windows.get(&id)?.window.clone())
@@ -246,14 +639,38 @@ impl BackendTestDriver for GtkTestDriver {
         let state = self.shared.state.borrow();
         let entry = state.widgets.get(&id)?;
         let root = entry.native.root();
-        let frame = check::allocation(entry)
-            .or_else(|| entry.container.frame_of(&root))
-            .unwrap_or_default();
+        // GTK allocates whole pixels at an exact (possibly fractional)
+        // origin. When the allocation is exactly what the last frame
+        // produces, report that frame, so snapshots compare with the
+        // headless backend's; otherwise the allocation as GTK has it.
+        let frame = match (check::allocation(entry), entry.frame) {
+            (Some(allocation), Some(frame))
+                if check::allocation_matches(
+                    frame,
+                    allocation,
+                    root.root()
+                        .and_then(|r| r.downcast::<gtk4::Window>().ok())
+                        .map_or(1.0, |w| check::window_surface_scale(&w)),
+                ) =>
+            {
+                frame
+            }
+            (Some(allocation), _) => allocation,
+            (None, _) => entry.container.frame_of(&root).unwrap_or_default(),
+        };
         let mut snapshot = WidgetSnapshot::new(entry.kind, frame);
         snapshot.enabled = root.is_sensitive();
-        snapshot.hidden = !root.is_visible();
-        snapshot.focused = root.state_flags().contains(gtk4::StateFlags::FOCUS_WITHIN);
-        snapshot.a11y_role = Some(format!("{:?}", root.accessible_role()));
+        snapshot.hidden = hidden_in_window(&root);
+        snapshot.focused = focus::current(&self.shared) == Some(id);
+        snapshot.a11y_role = Some(format!("{:?}", a11y::node(&entry.native).accessible_role()));
+        snapshot.a11y_label = entry.state.a11y_label.clone().or_else(|| {
+            let text = match &entry.native {
+                Native::Label(label) => label.text(),
+                Native::Button { label, .. } | Native::Check { label, .. } => label.text(),
+                _ => return None,
+            };
+            (!text.is_empty()).then(|| text.to_string())
+        });
         match &entry.native {
             Native::Label(label) => snapshot.text = Some(label.text().into()),
             Native::Button { label, .. } => snapshot.text = Some(label.text().into()),
@@ -261,12 +678,30 @@ impl BackendTestDriver for GtkTestDriver {
                 snapshot.text = Some(label.text().into());
                 snapshot.checked = Some(check.is_active());
             }
-            Native::Entry(input) => snapshot.text = Some(input.text().into()),
-            Native::Password(input) => snapshot.text = Some(input.text().into()),
+            // A text input's text includes the input method's marked text,
+            // which GTK keeps out of the buffer.
+            Native::Entry(input) => {
+                snapshot.text = Some(with_preedit(
+                    input.delegate().map(|d| d.upcast()),
+                    input.text().into(),
+                    input.position(),
+                ))
+            }
+            Native::Password(input) => {
+                snapshot.text = Some(with_preedit(
+                    input.delegate().map(|d| d.upcast()),
+                    input.text().into(),
+                    input.position(),
+                ))
+            }
             Native::TextArea { view, .. } => {
                 let buffer = view.buffer();
                 let (start, end) = buffer.bounds();
-                snapshot.text = Some(buffer.text(&start, &end, true).into());
+                snapshot.text = Some(with_preedit(
+                    Some(view.clone().upcast()),
+                    buffer.text(&start, &end, true).into(),
+                    buffer.cursor_position(),
+                ));
                 snapshot.enabled = view.is_editable();
             }
             Native::Scale { scale, .. } => snapshot.value = Some(scale.value()),
@@ -321,8 +756,11 @@ impl BackendTestDriver for GtkTestDriver {
             ) => {
                 // A real primary-button click at the centre, delivered by
                 // GTK; emulated only where the display takes no injected
-                // input.
-                if !click_with_real_input(&root) {
+                // input. The pointer goes back where it was, unless a
+                // driver hover put it on this surface: then it stays, and
+                // the surface stays hovered.
+                let hovered = self.hover_return.is_some_and(|(on, _)| on == id);
+                if !click_with_real_input(&root, !hovered) {
                     click_by_signals(&click, &root);
                 }
             }
@@ -368,37 +806,139 @@ impl BackendTestDriver for GtkTestDriver {
                     ..
                 },
             ) => {
-                if hovered {
-                    motion.emit_by_name::<()>("enter", &[&1.0f64, &1.0f64]);
-                } else {
-                    motion.emit_by_name::<()>("leave", &[]);
+                // The real pointer moves onto the surface and back, so GTK
+                // delivers the crossings; emulated only where the display
+                // takes no injected input.
+                if !self.hover_with_real_input(id, &root, hovered) {
+                    if hovered {
+                        motion.emit_by_name::<()>("enter", &[&1.0f64, &1.0f64]);
+                    } else {
+                        motion.emit_by_name::<()>("leave", &[]);
+                    }
                 }
             }
             (NativeAction::Focus, _) => {
-                root.grab_focus();
+                // The control inside the wrapper takes focus, as a click
+                // or Tab would give it.
+                focus::request(&self.shared, id);
+                focus::sync(&self.shared);
+                let _ = root;
             }
             (action, _) => panic!("{action:?} is not supported on widget {id}"),
         }
     }
 }
 
+/// The XTEST pointer of `widget`'s display; `None` when the display is not
+/// X11, has no XTEST or no pointer.
+fn real_pointer(widget: &gtk4::Widget) -> Option<xtest::Pointer> {
+    let display = widget.display();
+    if display.type_().name() != "GdkX11Display" {
+        return None;
+    }
+    let pointer = xtest::Pointer::open(&display.name())?;
+    display.default_seat().and_then(|seat| seat.pointer())?;
+    Some(pointer)
+}
+
 /// Click the primary button at the centre of `widget` with real X input
 /// (XTEST), so GTK picks the target and runs every controller in its
 /// propagation phases as for a user's click; `false` when the display is
-/// not X11 or has no XTEST.
-fn click_with_real_input(widget: &gtk4::Widget) -> bool {
+/// not X11 or has no XTEST. With `restore`, the pointer then goes back
+/// where it was: a driver click is a click, not a hover.
+fn click_with_real_input(widget: &gtk4::Widget, restore: bool) -> bool {
+    let Some(pointer) = real_pointer(widget) else {
+        return false;
+    };
     let display = widget.display();
-    if display.type_().name() != "GdkX11Display" {
-        return false;
+    let before = pointer.position();
+    move_pointer_to(&pointer, widget);
+    pointer.button(1, true);
+    pointer.button(1, false);
+    deliver(&display);
+    if let (true, Some((x, y))) = (restore, before) {
+        pointer.move_to(x, y);
+        deliver(&display);
     }
-    let Some(pointer) = xtest::Pointer::open(&display.name()) else {
-        return false;
-    };
-    let Some(device) = display.default_seat().and_then(|seat| seat.pointer()) else {
-        return false;
-    };
-    let native = widget.native().expect("a clicked widget is in a window");
-    let surface = native.surface().expect("a clicked widget is realized");
+    true
+}
+
+impl GtkTestDriver {
+    /// Hover (or un-hover) surface `id` with the real pointer; `false` when
+    /// the display takes no injected input.
+    fn hover_with_real_input(&mut self, id: WidgetId, widget: &gtk4::Widget, on: bool) -> bool {
+        let Some(pointer) = real_pointer(widget) else {
+            return false;
+        };
+        if on {
+            let before = match self.hover_return.take() {
+                Some((_, before)) => before,
+                None => pointer.position(),
+            };
+            move_pointer_to(&pointer, widget);
+            self.hover_return = Some((id, before));
+        } else {
+            match self.hover_return {
+                Some((on, before)) if on == id => {
+                    self.hover_return = None;
+                    if let Some((x, y)) = before {
+                        pointer.move_to(x, y);
+                    }
+                }
+                // Not hovered by the driver: nothing to leave.
+                _ => return true,
+            }
+        }
+        deliver(&widget.display());
+        true
+    }
+
+    /// Put the pointer back where it was before a driver hover.
+    fn end_hover(&mut self) {
+        let Some((id, before)) = self.hover_return.take() else {
+            return;
+        };
+        let Some((x, y)) = before else {
+            return;
+        };
+        let root = self
+            .shared
+            .state
+            .borrow()
+            .widgets
+            .get(&id)
+            .map(|entry| entry.native.root());
+        if let Some(pointer) = root.as_ref().and_then(real_pointer) {
+            pointer.move_to(x, y);
+            if let Some(root) = root {
+                deliver(&root.display());
+            }
+        }
+    }
+}
+
+/// Dispatch every event the server generated for input sent so far: a
+/// round trip on GDK's own connection means the server sent them before
+/// its reply, so after it they are all queued.
+fn deliver(display: &gtk4::gdk::Display) {
+    display.sync();
+    let context = glib::MainContext::default();
+    while context.pending() {
+        context.iteration(false);
+    }
+}
+
+/// Move the X pointer to the centre of `widget`, checking where GDK sees
+/// it: without a window manager a toplevel sits at the root origin, and any
+/// other placement is corrected from GDK's reading.
+fn move_pointer_to(pointer: &xtest::Pointer, widget: &gtk4::Widget) {
+    let display = widget.display();
+    let device = display
+        .default_seat()
+        .and_then(|seat| seat.pointer())
+        .expect("the display has a pointer");
+    let native = widget.native().expect("the widget is in a window");
+    let surface = native.surface().expect("the widget is realized");
     let centre =
         gtk4::graphene::Point::new(widget.width() as f32 / 2.0, widget.height() as f32 / 2.0);
     let point = widget
@@ -408,8 +948,6 @@ fn click_with_real_input(widget: &gtk4::Widget) -> bool {
     let target = (f64::from(point.x()) + dx, f64::from(point.y()) + dy);
     let scale = f64::from(surface.scale_factor());
     let device_px = |logical: f64| (logical * scale).round() as i32;
-    // Without a window manager a toplevel sits at the root origin; any
-    // other placement is corrected by asking GDK where the pointer is.
     pointer.move_to(device_px(target.0), device_px(target.1));
     let mut on_target = false;
     for _ in 0..4 {
@@ -425,19 +963,57 @@ fn click_with_real_input(widget: &gtk4::Widget) -> bool {
     }
     assert!(
         on_target,
-        "cannot move the pointer to {target:?} in the clicked widget's window"
+        "cannot move the pointer to {target:?} in the widget's window"
     );
-    pointer.button(1, true);
-    pointer.button(1, false);
-    // A round trip on GDK's own connection: the server sent every event
-    // the click generated before this reply, so after it they are all
-    // queued, and dispatching what is pending delivers them.
-    display.sync();
-    let context = glib::MainContext::default();
-    while context.pending() {
-        context.iteration(false);
+}
+
+/// Whether `widget` or a native ancestor below its window is hidden.
+fn hidden_in_window(widget: &gtk4::Widget) -> bool {
+    let mut current = Some(widget.clone());
+    while let Some(w) = current {
+        if w.is::<gtk4::Window>() {
+            return false;
+        }
+        if !w.is_visible() {
+            return true;
+        }
+        current = w.parent();
     }
-    true
+    false
+}
+
+/// X keysyms (`X11/keysymdef.h`).
+mod keysym {
+    use aluminium_core::protocol::Key;
+
+    pub(super) const SHIFT_L: u32 = 0xffe1;
+    pub(super) const CONTROL_L: u32 = 0xffe3;
+    pub(super) const ALT_L: u32 = 0xffe9;
+    pub(super) const SUPER_L: u32 = 0xffeb;
+
+    /// The keysym of the key that produces `key` without Shift.
+    pub(super) fn of(key: Key) -> u32 {
+        match key {
+            // Latin-1 keysyms equal their code points.
+            Key::Character(c) => c.to_ascii_lowercase() as u32,
+            Key::Enter => 0xff0d,
+            Key::Tab => 0xff09,
+            Key::Space => 0x20,
+            Key::Escape => 0xff1b,
+            Key::Backspace => 0xff08,
+            Key::Delete => 0xffff,
+            Key::Home => 0xff50,
+            Key::ArrowLeft => 0xff51,
+            Key::ArrowUp => 0xff52,
+            Key::ArrowRight => 0xff53,
+            Key::ArrowDown => 0xff54,
+            Key::PageUp => 0xff55,
+            Key::PageDown => 0xff56,
+            Key::End => 0xff57,
+            Key::F(n) => 0xffbe + u32::from(n.clamp(1, 35)) - 1,
+            other => panic!("no X keysym for {other:?}"),
+        }
+    }
 }
 
 /// Where input cannot be injected (Wayland), emulate GTK's delivery of a
@@ -520,6 +1096,7 @@ impl NativeHandles {
 
 impl Drop for GtkTestDriver {
     fn drop(&mut self) {
+        self.end_hover();
         let shared = &self.shared;
         stop_timers(shared);
         // Close every open window through the core while its native widgets
@@ -563,5 +1140,68 @@ impl Drop for GtkTestDriver {
         while context.pending() {
             context.iteration(false);
         }
+    }
+}
+
+/// The text to insert at the caret of `widget` (a `GtkText` or
+/// `GtkTextView`) so that it reads `text`. With `place_caret`, the caret
+/// is first moved where that is possible (and any selection dropped).
+fn preedit_for(widget: &gtk4::Widget, text: &str, place_caret: bool) -> Option<String> {
+    let (current, caret) = if let Some(editable) = widget.dynamic_cast_ref::<gtk4::Editable>() {
+        (editable.text().to_string(), editable.position())
+    } else {
+        let view = widget.downcast_ref::<gtk4::TextView>()?;
+        let buffer = view.buffer();
+        let (start, end) = buffer.bounds();
+        (
+            buffer.text(&start, &end, true).to_string(),
+            buffer.cursor_position(),
+        )
+    };
+    let chars: Vec<char> = current.chars().collect();
+    let fits = |at: usize| {
+        let before: String = chars[..at].iter().collect();
+        let after: String = chars[at..].iter().collect();
+        (text.len() >= before.len() + after.len()
+            && text.starts_with(&before)
+            && text.ends_with(&after))
+        .then(|| text[before.len()..text.len() - after.len()].to_string())
+    };
+    let caret = (caret.max(0) as usize).min(chars.len());
+    if let Some(insert) = fits(caret) {
+        if place_caret {
+            set_caret(widget, caret as i32);
+        }
+        return Some(insert);
+    }
+    if !place_caret {
+        return None;
+    }
+    let at = (0..=chars.len()).rev().find(|&at| fits(at).is_some())?;
+    set_caret(widget, at as i32);
+    fits(at)
+}
+
+fn set_caret(widget: &gtk4::Widget, at: i32) {
+    if let Some(editable) = widget.dynamic_cast_ref::<gtk4::Editable>() {
+        editable.select_region(at, at);
+    } else if let Some(view) = widget.downcast_ref::<gtk4::TextView>() {
+        let buffer = view.buffer();
+        let iter = buffer.iter_at_offset(at);
+        buffer.place_cursor(&iter);
+    }
+}
+
+/// `text` (a text widget's buffer) with the marked text of the input method
+/// attached to `widget` at `caret`, as the widget shows it.
+fn with_preedit(widget: Option<gtk4::Widget>, text: String, caret: i32) -> String {
+    let preedit = widget
+        .and_then(|w| test_im::TestIm::for_widget(&w))
+        .map(|im| im.preedit_string().0.to_string())
+        .unwrap_or_default();
+    if preedit.is_empty() {
+        text
+    } else {
+        super::ime::splice(&text, caret, &preedit)
     }
 }

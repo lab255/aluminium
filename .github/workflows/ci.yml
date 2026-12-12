@@ -52,7 +52,7 @@ jobs:
         if: runner.os == 'Linux'
         run: |
           sudo apt-get update
-          sudo apt-get install -y --no-install-recommends libgtk-4-dev xvfb
+          sudo apt-get install -y --no-install-recommends libgtk-4-dev xvfb at-spi2-core dbus
 
       - uses: dtolnay/rust-toolchain@stable
         with:
@@ -95,9 +95,15 @@ jobs:
       # it cannot.
       - name: Test
         if: ${{ !cancelled() }}
+        shell: bash
         env:
           ALUMINIUM_GTK_REQUIRE_DISPLAY: ${{ runner.os == 'Linux' && '1' || '' }}
-        run: cargo test --workspace --locked
+        run: |
+          if [[ "$RUNNER_OS" == Linux ]]; then
+            dbus-run-session -- cargo test --workspace --locked
+          else
+            cargo test --workspace --locked
+          fi
 
       # The smoke runner's own tests (stub examples, a few seconds): an
       # immediate successful exit in native mode must fail, as must a

@@ -4,7 +4,7 @@
 use super::canvas::Canvas;
 use super::font::FontState;
 use super::number::NumberField;
-use super::{dispatch, props, Shared, WidgetEntry};
+use super::{dispatch, props, Shared, WidgetEntry, WidgetState};
 use aluminium_core::layout::RADIO_ROW_GAP;
 use aluminium_core::protocol::{Event, NativeParent, Prop, Rect, WidgetId, WidgetKind};
 use gtk4::glib;
@@ -146,6 +146,7 @@ pub(super) fn create(
     kind: WidgetKind,
     parent: NativeParent,
     props: Vec<Prop>,
+    before: Option<WidgetId>,
 ) {
     debug_assert!(
         !shared.state.borrow().widgets.contains_key(&id),
@@ -174,8 +175,20 @@ pub(super) fn create(
         }
     };
 
-    let native = build(shared, id, kind);
-    container.put(&native.root(), Rect::default());
+    // GTK fixes a widget's accessible role when it is constructed, so the
+    // role a surface or image is created with comes from its props.
+    let role = super::a11y::initial_role(kind, &props);
+    let native = build(shared, id, kind, role);
+    super::ime::track(shared, id, &native);
+    let before_widget = before.and_then(|b| {
+        let state = shared.state.borrow();
+        let found = state.widgets.get(&b).map(|e| e.native.root());
+        debug_assert!(found.is_some(), "widget {id} created before unknown {b}");
+        found
+    });
+    let root = native.root();
+    container.put_before(&root, Rect::default(), before_widget.as_ref());
+    shared.state.borrow_mut().roots.insert(root, id);
     let mut entry = WidgetEntry {
         kind,
         native,
@@ -183,6 +196,7 @@ pub(super) fn create(
         font: FontState::default(),
         font_applied: None,
         frame: None,
+        state: WidgetState::default(),
     };
     // Apply `Value` last: `set_range` clamps the current value, so a value
     // applied before its range would be clipped to the placeholder range.
@@ -197,7 +211,31 @@ pub(super) fn create(
     shared.state.borrow_mut().widgets.insert(id, entry);
 }
 
-fn build(shared: &Rc<Shared>, id: WidgetId, kind: WidgetKind) -> Native {
+/// Move an existing widget within its native parent (`Mutation::Reorder`).
+pub(super) fn reorder(shared: &Shared, id: WidgetId, before: Option<WidgetId>) {
+    let state = shared.state.borrow();
+    let Some(entry) = state.widgets.get(&id) else {
+        debug_assert!(false, "Reorder for unknown widget {id}");
+        return;
+    };
+    let before = before.and_then(|b| {
+        let found = state.widgets.get(&b).map(|e| e.native.root());
+        debug_assert!(found.is_some(), "Reorder of {id} before unknown {b}");
+        found
+    });
+    entry
+        .container
+        .reorder(&entry.native.root(), before.as_ref());
+    // The first `Default` button in document order may have changed.
+    shared.defaults_dirty.set(true);
+}
+
+fn build(
+    shared: &Rc<Shared>,
+    id: WidgetId,
+    kind: WidgetKind,
+    role: Option<gtk4::AccessibleRole>,
+) -> Native {
     match kind {
         WidgetKind::Label => {
             let label = gtk4::Label::new(None);
@@ -206,8 +244,8 @@ fn build(shared: &Rc<Shared>, id: WidgetId, kind: WidgetKind) -> Native {
             // measurer lays text out; it only takes effect once `Wrap`
             // turns wrapping on.
             label.set_wrap_mode(pango::WrapMode::Word);
-            // A label that does not wrap and does not fit ends in "…".
-            label.set_ellipsize(pango::EllipsizeMode::End);
+            // `Truncation::None`, the protocol default: text that does not
+            // fit is clipped at the frame (`props::update_label_layout`).
             // TextAlign::Start is the protocol default.
             label.set_xalign(0.0);
             Native::Label(label)
@@ -311,6 +349,9 @@ fn build(shared: &Rc<Shared>, id: WidgetId, kind: WidgetKind) -> Native {
             let weak = Rc::downgrade(shared);
             view.buffer().connect_changed(move |buffer| {
                 if let Some(shared) = weak.upgrade() {
+                    if super::ime::absorb_edit(&shared, id) {
+                        return;
+                    }
                     let (start, end) = buffer.bounds();
                     dispatch(
                         &shared,
@@ -328,7 +369,12 @@ fn build(shared: &Rc<Shared>, id: WidgetId, kind: WidgetKind) -> Native {
             }
         }
         WidgetKind::Image => {
-            let picture = gtk4::Picture::new();
+            let picture: gtk4::Picture = match role {
+                Some(role) => glib::Object::builder()
+                    .property("accessible-role", role)
+                    .build(),
+                None => gtk4::Picture::new(),
+            };
             // GtkPicture's default content-fit is already `Contain`, the
             // protocol default. `Overflow::Hidden` keeps `Cover`'s
             // aspect-preserving overshoot clipped to the frame.
@@ -348,6 +394,7 @@ fn build(shared: &Rc<Shared>, id: WidgetId, kind: WidgetKind) -> Native {
             // No expression: `GtkDropDown` renders `GtkStringList` items
             // directly.
             let drop_down = gtk4::DropDown::new(Some(model.clone()), gtk4::Expression::NONE);
+            drop_down.add_css_class("alu-select");
             let weak = Rc::downgrade(shared);
             // `notify::selected` also fires for programmatic `set_selected`
             // and model splices, but those happen under `suppress`, so only
@@ -397,7 +444,7 @@ fn build(shared: &Rc<Shared>, id: WidgetId, kind: WidgetKind) -> Native {
         // The rows themselves are (re)built by `Items`, which the contract
         // guarantees among the create props, before `Selected`.
         WidgetKind::RadioGroup => Native::Radio {
-            canvas: Canvas::new(),
+            canvas: Canvas::with_role(gtk4::AccessibleRole::RadioGroup),
             anchor: gtk4::CheckButton::new(),
             rows: Vec::new(),
         },
@@ -415,7 +462,7 @@ fn build(shared: &Rc<Shared>, id: WidgetId, kind: WidgetKind) -> Native {
             Native::Separator(gtk4::Separator::new(gtk4::Orientation::Horizontal))
         }
         WidgetKind::Surface => {
-            let canvas = Canvas::new();
+            let canvas = Canvas::with_role(role.unwrap_or(gtk4::AccessibleRole::Group));
             let style = super::canvas::SurfaceStyle::default();
             canvas.set_surface_style(style);
             Native::Surface {
@@ -434,11 +481,15 @@ fn build(shared: &Rc<Shared>, id: WidgetId, kind: WidgetKind) -> Native {
     }
 }
 
-/// `TextChanged` after every user edit of an entry or password entry.
+/// `TextChanged` after every user edit of an entry or password entry,
+/// except a composition's commit, which `ime` reports.
 fn connect_editable(shared: &Rc<Shared>, id: WidgetId, editable: &impl IsA<gtk4::Editable>) {
     let weak = Rc::downgrade(shared);
     editable.connect_changed(move |editable| {
         if let Some(shared) = weak.upgrade() {
+            if super::ime::absorb_edit(&shared, id) {
+                return;
+            }
             dispatch(
                 &shared,
                 Event::TextChanged {
@@ -494,18 +545,26 @@ pub(super) fn frame_changed(shared: &Shared, entry: &WidgetEntry, frame: Rect) {
 }
 
 /// Place a radio group's rows per contract (finding M2): row `i` starts at
-/// `i × (row_h + RADIO_ROW_GAP)`, where `row_h` is the text line height the
-/// core measured the group with. Each check button sits at its natural size,
-/// centred in its row on an integer offset and left-aligned. Rows are
-/// top-aligned: slack in a taller frame stays at the bottom.
+/// `i × (row_h + RADIO_ROW_GAP)`, where `row_h` is the row height the core
+/// measured the group with (the text line plus the per-row chrome from the
+/// platform metrics). Each check button sits at its natural size, centred
+/// in its row on an integer offset and left-aligned. Rows are top-aligned:
+/// slack in a taller frame stays at the bottom.
 pub(super) fn place_radio_rows(shared: &Shared, entry: &WidgetEntry) {
+    use aluminium_core::metrics::PlatformMetrics;
     let Native::Radio { canvas, rows, .. } = &entry.native else {
         return;
     };
-    let row_h = shared
+    let line_h = shared
         .layout_measurer
         .measure("", &entry.font.text_style(), None)
         .height;
+    let chrome_h = shared
+        .metrics
+        .control_metrics(WidgetKind::RadioGroup, entry.state.control_size)
+        .chrome
+        .height;
+    let row_h = line_h + chrome_h;
     for (index, (row, _)) in rows.iter().enumerate() {
         let (_, width, _, _) = row.measure(gtk4::Orientation::Horizontal, -1);
         let (_, height, _, _) = row.measure(gtk4::Orientation::Vertical, -1);
