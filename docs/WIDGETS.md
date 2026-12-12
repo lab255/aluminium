@@ -11,9 +11,11 @@ via `.into()`, or implicitly when passed to `.child(...)`. Plain strings
 convert too: `From<&str>` and `From<String>` turn a string into a `Text`
 (in TypeScript, bare strings anywhere a child is expected become `Text`).
 
-Only sixteen widget kinds exist natively: **Label, Button, TextInput,
+Only twenty widget kinds exist natively: **Label, Button, TextInput,
 SecureInput, TextArea, Checkbox, Switch, RadioGroup, Slider, NumberInput,
-ProgressBar, Select, Image, Divider, Scroll, Surface**. Everything else —
+ProgressBar, Select, Image, Divider, Scroll, Surface, Shape, SplitView,
+WebView, LogView** (the last four only on backends that declare them; the
+core falls back otherwise). Everything else —
 `Column`, `Row`, `Spacer`, and the container hosting a `Dyn` subtree — is
 *virtual*: it participates in layout but creates no native widget on any
 platform. Native trees stay flat.
@@ -1219,3 +1221,137 @@ asked for reduced motion, nothing animates and every change is immediate.
 let env = use_environment();
 Text::dynamic(move || if env().increase_contrast { "High contrast" } else { "" }.into())
 ```
+
+# Chrome, overlays and app-level views
+
+WS-1 Phase D. Each feature uses the platform's own control when the backend
+declares the capability (see "Chrome, icons and overlays" in the
+[backend contract](BACKEND_CONTRACT.md)). Otherwise the core composes a
+fallback from ordinary widgets. A debug build warns once per missing
+capability.
+
+## Window chrome
+
+```rust
+Window::new("Library", || SafeArea::new(content()).into())
+    .style(WindowStyle::FullSizeContent)
+    .subtitle("12 items")
+    .toolbar(|| {
+        Toolbar::new()
+            .item(ToolbarItem::button("Add").icon(Icon::Add).on_action(add))
+            .item(ToolbarItem::flexible_space())
+            .item(ToolbarItem::search("Search").on_change(search))
+    })
+```
+
+* `WindowStyle::Plain | Unified | FullSizeContent`. A full-size-content
+  window extends the content under the title bar.
+* `use_window_insets()` returns a reactive reader of the area the title bar
+  covers. `SafeArea::new(child)` pads its child by those insets.
+* A toolbar item's `enabled` can be a signal. Disabled items do nothing.
+  Without native toolbars, the toolbar is drawn as a row of widgets above
+  the content.
+
+## SplitView
+
+```rust
+SplitView::new()
+    .pane(Pane::new(sidebar()).size(220.0).limits(150.0, 400.0).collapsible())
+    .pane(Pane::new(content()).limits(300.0, f32::INFINITY))
+    .collapse_below(600.0)
+    .autosave("main")
+```
+
+Two or three panes with native dividers (AppKit `NSSplitView`, GTK
+`GtkPaned`). Each pane but the last keeps its size; the last takes the
+rest. `collapse_below(width)` collapses the first collapsible pane while
+the window is narrower than `width`, and restores it afterwards. A
+collapsed pane's widgets are hidden, not destroyed, so their state
+survives. `on_change` reports drags and collapses.
+
+## Overlays and popovers
+
+```rust
+let anchor = FocusHandle::new();
+let a = anchor.clone();
+Button::new("Info").focus_handle(&anchor).on_click(move || {
+    Popover::new(|| Text::new("Details").into())
+        .anchor(&a)
+        .edge(Edge::Bottom)
+        .on_dismiss(|| {})
+        .show();
+})
+```
+
+* `show_overlay(placement, content)` shows a view on the window's overlay
+  layer and returns an `OverlayHandle` (`close()`, `is_open()`).
+  `OverlayPlacement` is one of `Center`, `Top`, `Bottom`, `Fill` or
+  `Anchored { anchor, edge }`.
+* Overlays are laid out against the whole window and take no space in the
+  content's layout. They sit above the content and get pointer events
+  first.
+* A `Popover` shows its content in a popover surface next to its anchor,
+  flipping to the other side when there is no room. A click outside it,
+  Escape or `close()` dismisses it, and `on_dismiss` runs once.
+* Call both while building a window or handling one of its events.
+
+## Surface roles and icons
+
+* `Surface::new().role(SurfaceRole::Sidebar)` paints the platform's own
+  background for a group, sidebar, toolbar, card, banner or popover.
+  Without the capability, it uses the theme's colours, border and radius.
+* `icon(Icon::Search).size(16.0).color(...)` shows a semantic icon from the
+  platform's set (SF Symbols, Adwaita, Segoe Fluent Icons). Without the
+  capability, it draws the bundled Lucide drawing as a `Shape`. There are
+  about 80 names.
+
+## Text weight and line height
+
+`Text::new("Title").weight(FontWeight::SEMIBOLD)` sets a numeric weight; a
+backend without weights renders 600 and above bold.
+`.line_height(1.4)` sets a multiple of the natural line height.
+Measurement uses both.
+
+## WebView
+
+```rust
+let page = WebViewHandle::new();
+WebView::new("https://example.com")
+    .handle(&page)
+    .on_navigation(|request| request.url.starts_with("https://example.com"))
+    .on_title_changed(|title| println!("{title}"))
+    .on_message(|message| println!("{message}"))
+```
+
+* The app decides every navigation it did not start itself. Requests for a
+  new window are denied unless `on_navigation` allows them, and then the
+  page loads in the same view.
+* `page.post_message(text)` calls `window.aluminium.onmessage` in the
+  page; the page calls `window.aluminium.postMessage(text)` to send back.
+* Without the capability, the URL is shown as text.
+
+## LogView
+
+```rust
+let log = LogHandle::new();
+LogView::new(&log).max_lines(10_000).follow_tail(true);
+log.append("server started\n");
+```
+
+* Appends cross the protocol once. Text already shown is never resent.
+* The oldest lines beyond `max_lines` are dropped.
+* `follow_tail` keeps the end in view unless the user has scrolled up.
+
+## App-level operations
+
+* `App::status_item(|| StatusItem::new(..))` puts an item in the menu bar
+  or system tray, with a menu or a click handler. `App::activation_policy(ActivationPolicy::Accessory)`
+  hides the Dock icon, and `App::on_reopen(f)` handles Dock-icon clicks.
+* `set_clipboard_text(text)` and `open_url(url)` return `false` when the
+  backend cannot do them.
+* `request_quit()` asks every window to close, as the platform's Quit
+  command does, and quits if none refuses.
+* `FocusHandle::scroll_to_visible()` scrolls a widget into view.
+  `.a11y_selected(..)` and `.a11y_required(..)` set the accessibility
+  states. `.polish_tag("form.label")` tags a widget for polish checks; the
+  tag is core-only metadata and never reaches the platform.

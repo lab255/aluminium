@@ -41,7 +41,7 @@ Consequences:
 
 * Every platform lays out identically (same flexbox engine, same
   device-pixel edge snapping at each window's scale).
-* A new backend is a bounded job, not a re-architecture: 17 widget kinds
+* A new backend is a bounded job, not a re-architecture: 20 widget kinds
   and a short list of mutations and events (see `docs/BACKEND_CONTRACT.md`),
   with `Capabilities` flags so features can land one at a time.
 * The whole UI logic is testable without a display — the headless backend
