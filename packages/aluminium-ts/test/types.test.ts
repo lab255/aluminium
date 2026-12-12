@@ -213,7 +213,17 @@ Text('t').fontFamily('mono').lineLimit(2).truncation('middle').selectable().colo
 Button('Save').role('default').buttonStyle('prominent').controlSize('large').keyEquivalent('s', { meta: true });
 Image('a.png').symbol('star').tint({ system: 'accent' });
 SecureInput().placeholder('password').bind(text);
-Column().tooltip('tip').accessibilityRole('group').testId('col').onHover((h: boolean) => h).cursor('pointingHand');
+Surface(Column()).tooltip('tip').accessibilityRole('group').testId('col').onHover((h: boolean) => h).cursor('pointingHand');
+Scroll(Column()).tooltip('tip').testId('scroll');
+Column().hidden(() => false).prop('Tooltip', 'escape hatch').gap(4);
+// @ts-expect-error — a stack draws nothing, so it takes no clicks: use a Surface.
+Column().onClick(() => {});
+// @ts-expect-error — a stack takes no visual props.
+Row().tooltip('tip');
+// @ts-expect-error — clickable belongs to Surface.
+Row().clickable();
+// @ts-expect-error — a Dyn host is a stack.
+Dyn(() => Text('x')).onHover(() => {});
 TextInput().onKeyDown((e) => e.modifiers & 8);
 List(
   () => [{ id: 1 }],

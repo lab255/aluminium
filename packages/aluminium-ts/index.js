@@ -459,6 +459,18 @@ const KINDS = {
 
 const EDITABLE = new Set(['textInput', 'textArea', 'secureInput']);
 
+// Layout-only views: the core lays them out but draws nothing for them, so
+// a prop other than Hidden, or a handler, would do nothing. As in the Rust
+// API they take neither; a Surface is the container that can.
+const NO_TARGET = new Set(['column', 'row', 'spacer', 'dyn', 'keyed']);
+const NO_TARGET_NAMES = { column: 'Column', row: 'Row', spacer: 'Spacer', dyn: 'Dyn', keyed: 'List' };
+
+function noTarget(view, what) {
+  return new ViewError(
+    `${what} has no effect on a ${NO_TARGET_NAMES[view.kind]}, which draws nothing: wrap it in a Surface`,
+  );
+}
+
 /** Handler slots: the event mask bit and the API name used in reports. */
 const SLOTS = {
   click: [MASK.CLICKED, 'onClick'],
@@ -490,6 +502,7 @@ class V {
   }
 
   _compose(slot) {
+    if (NO_TARGET.has(this.kind)) throw noTarget(this, `${SLOTS[slot][1]}()`);
     const user = this._user[slot];
     const writeback = this._writeback[slot];
     // The writeback runs first, so a handler that reads the bound signal
@@ -504,7 +517,10 @@ class V {
     }
   }
 
-  _set(name, value, convert) {
+  _set(name, value, convert, raw = false) {
+    if (!raw && name !== 'Hidden' && NO_TARGET.has(this.kind)) {
+      throw noTarget(this, `${__coverage.props[name]}()`);
+    }
     if (typeof value !== 'function') value = convert(value); // validate now
     else value = { reactive: value, convert };
     this.props.set(name, value);
@@ -514,7 +530,7 @@ class V {
   /** Set a prop by its wire name and payload (the escape hatch). */
   prop(name, value) {
     if (!schema.props.includes(name)) throw new ViewError(`unknown prop '${name}'`);
-    return this._set(name, value, (v) => v);
+    return this._set(name, value, (v) => v, true);
   }
 
   // ---- layout ---------------------------------------------------------
@@ -1326,4 +1342,27 @@ export const __coverage = {
   },
   /** The prototype the prop methods live on. */
   viewPrototype: V.prototype,
+  /**
+   * The op batch that mounting `view` would send, captured instead of
+   * sent: the parity test checks what each builder and setter emits.
+   */
+  render(view) {
+    const saved = pending;
+    pending = [];
+    const win = {
+      id: 0,
+      open: true,
+      scope: createScope(),
+      size: createSignal({ width: 0, height: 0 }),
+      appearance: createSignal('light'),
+      rootNode: null,
+    };
+    try {
+      win.scope.run(() => withWindow(win, () => forget(mountDetached(toView(view), win))));
+      return pending;
+    } finally {
+      pending = saved;
+      win.scope.dispose();
+    }
+  },
 };

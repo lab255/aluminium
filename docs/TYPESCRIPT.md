@@ -145,16 +145,23 @@ widgets that have text, plus `bold`, `color`, `wrap`, `textAlign` on
 `symbol`, `tint`, `role`, `buttonStyle`, `controlSize`, `keyEquivalent`,
 `fontFamily`, `lineLimit`, `truncation`, `selectable`, …), the visual layer
 on `Surface` (`background`, `borderColor`, `borderWidth`, `cornerRadius`,
-`cornerRadii`, `material`), what every view has (`hidden`, `tooltip`,
-`opacity`, `shadow`, `cursor`, `focusable`, `clickable`, `hoverable`,
+`cornerRadii`, `material`, and `clickable`, `hoverable`, `onClick`), what
+every drawn view has (`tooltip`, `opacity`, `shadow`, `cursor`, `focusable`,
 `pointerEvents`, `contextMenu`, `accessibilityLabel`/`Help`/`Role`/`Hidden`,
-`testId`), and handlers (`onClick`, `onInput`, `onSubmit`, `onToggle`,
-`onChange`, `onSelect`, `onHover`, `onFocus`, `onKeyDown`) all chain and
-return `this`. Colours are `'#rrggbb'`, `'#rrggbbaa'` or a semantic
+`testId`), `hidden` on every view, and handlers (`onClick`, `onInput`,
+`onSubmit`, `onToggle`, `onChange`, `onSelect`, `onHover`, `onFocus`,
+`onKeyDown`) all chain and return `this`. `Column`, `Row` and `Dyn` are
+layout only, as in the Rust API: the platform draws nothing for them, so
+they take layout methods and `hidden` but no handlers or visual props (the
+runtime throws); wrap one in a `Surface` to make it clickable or styled. Colours are `'#rrggbb'`, `'#rrggbbaa'` or a semantic
 platform colour, `{ system: 'accent' }`. `prop(name, payload)` sets any
 prop of the core by its wire name (`wire.d.ts`), for one that has no method
-yet. A parity test fails the build when the core gains a node kind, prop or
-node event that the package does not cover. Each builder type (`TextBuilder`, `ButtonBuilder`,
+yet. The method types are hand-written in `index.d.ts`; the wire types
+(`Op`, `Prop`, `AppEvent`, …) are generated from the core into `wire.d.ts`.
+A parity test fails the build when the core gains a node kind, prop or node
+event that the package does not cover, and checks behaviour, not names: each
+builder must create its node kind, each prop method must send its prop and
+each handler must listen for its event, in the ops the package really sends. Each builder type (`TextBuilder`, `ButtonBuilder`,
 `TextInputBuilder`, …) has exactly the methods its widget honours, so
 `Button('x').placeholder('y')` or `Spacer().padding(4)` is a compile error
 rather than a silently ignored call. `Spacer()` and `FixedSpacer(n)` have no

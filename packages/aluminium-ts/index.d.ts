@@ -260,13 +260,25 @@ export type Reactive<T> = T | (() => T);
 // would ignore — `Button('x').placeholder('y')` — is a compile error. All
 // methods mutate the builder and return it, so calls chain.
 
-/**
- * Interaction, presentation and accessibility, honoured by every view
- * except spacers (the Rust API's view extensions).
- */
-export interface ViewMethods extends View {
+/** Honoured by every view. */
+export interface BaseMethods extends View {
   /** Hide the view (it keeps no space). */
   hidden(b?: Reactive<boolean>): this;
+  /**
+   * Set a prop by its wire name and payload (wire.d.ts `Prop`): the escape
+   * hatch for a prop that has no method yet. Unknown names throw.
+   */
+  prop(name: string, value: unknown): this;
+}
+
+/**
+ * Interaction, presentation and accessibility, honoured by every view the
+ * platform draws: widgets, `Surface` and `Scroll`, but not the layout-only
+ * `Column`, `Row`, `Dyn` and spacers (as in the Rust API; the runtime
+ * throws if they are called there). Wrap a stack in a `Surface` to give it
+ * any of these.
+ */
+export interface ViewMethods extends View {
   /** Hover tooltip. */
   tooltip(s: Reactive<string>): this;
   /** Opacity, 0 to 1. */
@@ -277,10 +289,6 @@ export interface ViewMethods extends View {
   cursor(c: Reactive<Cursor>): this;
   /** Whether the view takes keyboard focus. */
   focusable(b?: Reactive<boolean>): this;
-  /** Make a container clickable (it then fires `onClick`). */
-  clickable(b?: Reactive<boolean>): this;
-  /** Make a container report hover (it then fires `onHover`). */
-  hoverable(b?: Reactive<boolean>): this;
   /** Which pointer interactions the view receives. */
   pointerEvents(m: Reactive<PointerEvents>): this;
   /** Ask for a context menu on secondary click. */
@@ -301,18 +309,13 @@ export interface ViewMethods extends View {
   onFocus(f: (focused: boolean) => void): this;
   /** A key was pressed while the view had focus. */
   onKeyDown(f: (event: KeyEvent) => void): this;
-  /**
-   * Set a prop by its wire name and payload (wire.d.ts `Prop`): the escape
-   * hatch for a prop that has no method yet. Unknown names throw.
-   */
-  prop(name: string, value: unknown): this;
 }
 
 /**
  * Flexbox item layout, honoured by every view except spacers. Layout is
  * computed identically on every platform; sizes are logical points.
  */
-export interface LayoutMethods extends ViewMethods {
+export interface LayoutMethods extends BaseMethods {
   /** Padding on all edges, or `[horizontal, vertical]`. */
   padding(p: Edges): this;
   /** Margin on all edges, or `[horizontal, vertical]`. */
@@ -387,20 +390,24 @@ export interface SurfaceMethods {
 // ---------------------------------------------------------------------------
 // Per-widget builders.
 
-/** A `Column` or `Row`. */
-export interface StackBuilder extends StackMethods {
-  /** Clicked; needs `clickable()`. */
-  onClick(f: () => void): this;
-}
+/**
+ * A `Column` or `Row`: layout only. It draws nothing, so it takes no
+ * handlers and no visual props; wrap it in a `Surface` for those.
+ */
+export interface StackBuilder extends StackMethods {}
 
 /** A `Surface`: a stack with a background, border, corners and material. */
-export interface SurfaceBuilder extends StackMethods, SurfaceMethods {
-  /** Clicked; needs `clickable()`. */
+export interface SurfaceBuilder extends StackMethods, ViewMethods, SurfaceMethods {
+  /** Clicked. Makes the surface clickable and focusable. */
   onClick(f: () => void): this;
+  /** Whether the surface takes clicks (set by `onClick`). */
+  clickable(b?: Reactive<boolean>): this;
+  /** Whether the surface reports hover (set by `onHover`). */
+  hoverable(b?: Reactive<boolean>): this;
 }
 
 /** A `Text` label. */
-export interface TextBuilder extends LayoutMethods, FontSizeMethod {
+export interface TextBuilder extends LayoutMethods, ViewMethods, FontSizeMethod {
   /** Bold text. */
   bold(b?: Reactive<boolean>): this;
   /** Text colour, or `null` for the platform default. */
@@ -420,7 +427,7 @@ export interface TextBuilder extends LayoutMethods, FontSizeMethod {
 }
 
 /** A `Button`. */
-export interface ButtonBuilder extends LayoutMethods, FontSizeMethod, EnabledMethod {
+export interface ButtonBuilder extends LayoutMethods, ViewMethods, FontSizeMethod, EnabledMethod {
   /** Button activated (mouse or keyboard). */
   onClick(f: () => void): this;
   /** Replace the label. */
@@ -434,7 +441,7 @@ export interface ButtonBuilder extends LayoutMethods, FontSizeMethod, EnabledMet
 }
 
 /** A `TextInput` or `SecureInput`. */
-export interface TextInputBuilder extends LayoutMethods, FontSizeMethod, EnabledMethod {
+export interface TextInputBuilder extends LayoutMethods, ViewMethods, FontSizeMethod, EnabledMethod {
   /** Placeholder text shown while the field is empty. */
   placeholder(s: string): this;
   /** Reactive value (one-way — pair with `onInput`, or use `bind`). */
@@ -452,7 +459,7 @@ export interface TextInputBuilder extends LayoutMethods, FontSizeMethod, Enabled
 }
 
 /** A `TextArea`. */
-export interface TextAreaBuilder extends LayoutMethods, FontSizeMethod, EnabledMethod {
+export interface TextAreaBuilder extends LayoutMethods, ViewMethods, FontSizeMethod, EnabledMethod {
   /** Reactive text content (one-way — pair with `onInput`, or use `bind`). */
   text(f: () => string): this;
   /** Two-way binding; composes with `onInput` like `TextInput.bind`. */
@@ -462,7 +469,7 @@ export interface TextAreaBuilder extends LayoutMethods, FontSizeMethod, EnabledM
 }
 
 /** A `Checkbox`. */
-export interface CheckboxBuilder extends LayoutMethods, FontSizeMethod, EnabledMethod {
+export interface CheckboxBuilder extends LayoutMethods, ViewMethods, FontSizeMethod, EnabledMethod {
   /** Reactive checked state (one-way — pair with `onToggle`). */
   checked(f: () => boolean): this;
   /** Two-way binding; composes with `onToggle`. */
@@ -472,7 +479,7 @@ export interface CheckboxBuilder extends LayoutMethods, FontSizeMethod, EnabledM
 }
 
 /** A `Switch`. */
-export interface SwitchBuilder extends LayoutMethods, EnabledMethod {
+export interface SwitchBuilder extends LayoutMethods, ViewMethods, EnabledMethod {
   /** Reactive on/off state (one-way — pair with `onToggle`). */
   checked(f: () => boolean): this;
   /** Two-way binding; composes with `onToggle`. */
@@ -482,7 +489,7 @@ export interface SwitchBuilder extends LayoutMethods, EnabledMethod {
 }
 
 /** A `Slider`. */
-export interface SliderBuilder extends LayoutMethods, EnabledMethod {
+export interface SliderBuilder extends LayoutMethods, ViewMethods, EnabledMethod {
   /** Reactive value (one-way — pair with `onChange`). */
   value(f: () => number): this;
   /** Two-way binding; composes with `onChange`. */
@@ -492,7 +499,7 @@ export interface SliderBuilder extends LayoutMethods, EnabledMethod {
 }
 
 /** A `NumberInput`. */
-export interface NumberInputBuilder extends LayoutMethods, FontSizeMethod, EnabledMethod {
+export interface NumberInputBuilder extends LayoutMethods, ViewMethods, FontSizeMethod, EnabledMethod {
   /** Arrow-click increment; the default is 1. */
   step(n: number): this;
   /** Reactive value (one-way — pair with `onChange`). */
@@ -507,7 +514,7 @@ export interface NumberInputBuilder extends LayoutMethods, FontSizeMethod, Enabl
 }
 
 /** A `Select`. */
-export interface SelectBuilder extends LayoutMethods, EnabledMethod {
+export interface SelectBuilder extends LayoutMethods, ViewMethods, EnabledMethod {
   /** Replace the options. */
   items(items: Reactive<string[]>): this;
   /**
@@ -525,7 +532,7 @@ export interface SelectBuilder extends LayoutMethods, EnabledMethod {
 }
 
 /** A `RadioGroup`. */
-export interface RadioGroupBuilder extends LayoutMethods, FontSizeMethod, EnabledMethod {
+export interface RadioGroupBuilder extends LayoutMethods, ViewMethods, FontSizeMethod, EnabledMethod {
   /** Replace the options. */
   items(items: Reactive<string[]>): this;
   /**
@@ -543,7 +550,7 @@ export interface RadioGroupBuilder extends LayoutMethods, FontSizeMethod, Enable
 }
 
 /** An `Image`. */
-export interface ImageBuilder extends LayoutMethods {
+export interface ImageBuilder extends LayoutMethods, ViewMethods {
   /** How the image scales into its frame; the default is `'contain'`. */
   fit(mode: Reactive<ImageFit>): this;
   /** Replace the file path. */
@@ -555,7 +562,7 @@ export interface ImageBuilder extends LayoutMethods {
 }
 
 /** A `ProgressBar`. */
-export interface ProgressBarBuilder extends LayoutMethods {
+export interface ProgressBarBuilder extends LayoutMethods, ViewMethods {
   /** Change the value range; the default is `[0, 1]`. */
   range(min: number, max: number): this;
   /** Reactive value within the range. */
@@ -568,10 +575,10 @@ export interface ProgressBarBuilder extends LayoutMethods {
 }
 
 /** A `Divider`. */
-export interface DividerBuilder extends LayoutMethods {}
+export interface DividerBuilder extends LayoutMethods, ViewMethods {}
 
 /** A `Scroll` viewport. */
-export interface ScrollBuilder extends LayoutMethods {}
+export interface ScrollBuilder extends LayoutMethods, ViewMethods {}
 
 /** A reactive subtree from `Dyn`, `Show` or `List`. */
 export interface DynBuilder extends LayoutMethods {}
