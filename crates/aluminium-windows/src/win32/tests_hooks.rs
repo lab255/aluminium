@@ -451,6 +451,46 @@ fn tab_during_a_composition_keeps_focus_in_the_input() {
 }
 
 #[test]
+fn return_during_a_composition_does_not_submit() {
+    let _serial = serial();
+    let mut driver = start(window(|| {
+        Column::new()
+            .child(TextInput::new().on_submit(|| {}))
+            .into()
+    }));
+    let input = nth(&driver, WidgetKind::TextInput, 0);
+    driver.perform(input, NativeAction::Focus);
+    driver.pump(SETTLE);
+    driver.compose_text(input, "か").unwrap();
+    driver.take_events();
+    driver
+        .key_press(WindowId(1), Key::Enter, Modifiers::NONE)
+        .unwrap();
+    driver.pump(SETTLE);
+    let submitted = |events: &[Event]| {
+        events
+            .iter()
+            .filter(|e| matches!(e, Event::Submitted { .. }))
+            .count()
+    };
+    let events = driver.take_events();
+    assert_eq!(
+        submitted(&events),
+        0,
+        "Return submitted a composing input: {events:?}"
+    );
+    assert_eq!(driver.focused(), Some(input));
+    driver.commit_composition(input, "漢").unwrap();
+    driver.take_events();
+    // Not composing any more: Return submits as usual.
+    driver
+        .key_press(WindowId(1), Key::Enter, Modifiers::NONE)
+        .unwrap();
+    driver.pump(SETTLE);
+    assert_eq!(submitted(&driver.take_events()), 1);
+}
+
+#[test]
 fn a_line_limit_with_end_truncation_ends_its_last_line_with_an_ellipsis() {
     let _serial = serial();
     const TEXT: &str = "The quick brown fox jumps over the lazy dog, again and again, \

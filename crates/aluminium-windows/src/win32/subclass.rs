@@ -41,6 +41,16 @@ use windows::Win32::UI::WindowsAndMessaging::{
     WM_IME_STARTCOMPOSITION, WM_KEYDOWN, WM_NCDESTROY,
 };
 
+/// Whether widget `id`'s input method has marked text.
+fn is_composing(shared: &Shared, id: WidgetId) -> bool {
+    shared
+        .state
+        .borrow()
+        .widgets
+        .get(&id.0)
+        .is_some_and(|w| w.composing)
+}
+
 /// Whether a `WM_GETDLGCODE` query is about the Enter key: `lparam` points
 /// at the message being considered (null for a plain capability query).
 fn queries_enter(lparam: LPARAM) -> bool {
@@ -135,6 +145,15 @@ unsafe fn edit_subclass(
                 } else {
                     code
                 }
+            }
+            WM_KEYDOWN
+                if wparam.0 as u16 == VK_RETURN.0
+                    && shared.as_deref().is_some_and(|s| is_composing(s, id)) =>
+            {
+                // The input method has every key while text is marked
+                // (Return accepts a candidate there): no submit.
+                // SAFETY: standard forwarding along the subclass chain.
+                unsafe { comctl.def_subclass_proc(hwnd, msg, wparam, lparam) }
             }
             WM_KEYDOWN if wparam.0 as u16 == VK_RETURN.0 && enter.is_some() => {
                 if let (Some(shared), Some(f)) = (&shared, enter) {
