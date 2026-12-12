@@ -13,7 +13,7 @@ use super::slot::{self, tagged, tags, Bound, Slot};
 use super::style;
 use crate::protocol::{
     AccessibilityRole, ColorValue, ControlSize, Key, Modifiers, PointerButton, PointerEvent,
-    PointerPhase, Prop, WidgetId,
+    PointerPhase, Prop,
 };
 use crate::reactive::{effect, memo, on_cleanup, signal, untrack, Memo, Signal};
 use crate::runtime::FocusHandle;
@@ -22,7 +22,6 @@ use crate::theme::{use_theme, Color, ColorToken, ControlState, Space, TextRole, 
 use crate::view::{
     list_keyed, Column, ElementBuilder, Image, Menu, Row, Scroll, Surface, Text, View,
 };
-use std::any::Any;
 use std::cell::{Cell, RefCell};
 use std::collections::HashSet;
 use std::hash::Hash;
@@ -504,9 +503,14 @@ impl<K: Eq + Hash + Clone + 'static> State<K> {
         }
     }
 
-    fn activate(&self, targets: Vec<K>) {
-        if let (Some(f), false) = (&self.on_activate, targets.is_empty()) {
-            f(targets);
+    /// Activate `targets`. Returns whether anything was activated.
+    fn activate(&self, targets: Vec<K>) -> bool {
+        match (&self.on_activate, targets.is_empty()) {
+            (Some(f), false) => {
+                f(targets);
+                true
+            }
+            _ => false,
         }
     }
 
@@ -520,8 +524,10 @@ impl<K: Eq + Hash + Clone + 'static> State<K> {
             .and_then(|k| self.index_of(&k))
     }
 
-    /// A key pressed while the list has focus.
-    fn key_down(&self, key: Key, modifiers: Modifiers) {
+    /// A key pressed while the list has focus. Returns whether the list
+    /// handled it, so the key goes no further: Return only when it
+    /// activated rows (otherwise the window's default button has it).
+    fn key_down(&self, key: Key, modifiers: Modifiers) -> bool {
         let count = untrack(|| self.keys.with(Vec::len));
         let mode = self.mode();
         match key {
@@ -535,12 +541,14 @@ impl<K: Eq + Hash + Clone + 'static> State<K> {
                         .collect(),
                     _ => self.targets(),
                 };
-                self.activate(targets);
+                self.activate(targets)
             }
             Key::Character('a') if modifiers == Modifiers::PRIMARY => {
-                if mode == SelectionMode::Multiple {
+                let multiple = mode == SelectionMode::Multiple;
+                if multiple {
                     self.select(untrack(|| self.keys.get()));
                 }
+                multiple
             }
             Key::ArrowUp | Key::ArrowDown | Key::Home | Key::End
                 if count > 0 && mode != SelectionMode::None =>
@@ -570,11 +578,15 @@ impl<K: Eq + Hash + Clone + 'static> State<K> {
                     self.anchor.set(Some(anchor_key));
                     self.select(self.range(anchor, next));
                     self.cursor.set(Some(next_key));
+                    true
                 } else if modifiers.is_empty() {
                     self.select_only(&next_key);
+                    true
+                } else {
+                    false
                 }
             }
-            _ => {}
+            _ => false,
         }
     }
 
@@ -614,34 +626,28 @@ impl<K: Eq + Hash + Clone + 'static> State<K> {
     /// Pick up the cursor and anchor a previous build of this list left
     /// for its widget (see [`Memory`]).
     fn adopt_memory(&self) {
-        let Some(id) = self.focus.widget() else {
+        let Some(memory) = self.focus.carried() else {
             return;
         };
-        let Some(memory) = Memory::take(id) else {
+        let Ok(memory) = memory.downcast::<Memory<K>>() else {
             return;
         };
-        if let Ok(memory) = memory.downcast::<(Option<K>, Option<K>)>() {
-            let (cursor, anchor) = *memory;
-            let present = |k: &Option<K>| k.as_ref().is_some_and(|k| self.index_of(k).is_some());
-            if present(&cursor) && untrack(|| self.cursor.get()).is_none() {
-                self.cursor.set(cursor);
-            }
-            if present(&anchor) && untrack(|| self.anchor.get()).is_none() {
-                self.anchor.set(anchor);
-            }
+        let (cursor, anchor) = memory.borrow().clone();
+        let present = |k: &Option<K>| k.as_ref().is_some_and(|k| self.index_of(k).is_some());
+        if present(&cursor) && untrack(|| self.cursor.get()).is_none() {
+            self.cursor.set(cursor);
+        }
+        if present(&anchor) && untrack(|| self.anchor.get()).is_none() {
+            self.anchor.set(anchor);
         }
     }
 
     /// Leave the cursor and anchor for the next build of this list's
     /// widget (see [`Memory`]).
     fn leave_memory(&self) {
-        let Some(id) = self.focus.widget() else {
-            return;
-        };
-        let (cursor, anchor) = untrack(|| (self.cursor.get(), self.anchor.get()));
-        if cursor.is_some() || anchor.is_some() {
-            Memory::put(id, Box::new((cursor, anchor)));
-        }
+        let remembered = untrack(|| (self.cursor.get(), self.anchor.get()));
+        let memory: Rc<Memory<K>> = Rc::new(RefCell::new(remembered));
+        self.focus.set_carried(memory);
     }
 
     /// Drop selected keys, the anchor and the cursor when their rows leave
@@ -677,43 +683,13 @@ impl<K: Eq + Hash + Clone + 'static> State<K> {
     }
 }
 
-/// Where a list's cursor and anchor wait while an ancestor rebuilds the
-/// list. The rebuilt list reuses the same native widget but is a new list
-/// with new state; the row last clicked (which Return activates when the
-/// list does not select) must survive. A list leaves its memory under its
-/// widget's id when its build is disposed, and the next build of that
-/// widget takes it once its rows mount (the old build is always disposed
-/// before the new one runs).
-struct Memory;
-
-/// Memories kept at most: entries left by lists that were unmounted
-/// rather than rebuilt are never taken, so the oldest are dropped.
-const MEMORY_CAPACITY: usize = 16;
-
-thread_local! {
-    static MEMORY: RefCell<Vec<(WidgetId, Box<dyn Any>)>> = const { RefCell::new(Vec::new()) };
-}
-
-impl Memory {
-    fn put(id: WidgetId, memory: Box<dyn Any>) {
-        MEMORY.with(|m| {
-            let mut m = m.borrow_mut();
-            m.retain(|(other, _)| *other != id);
-            m.push((id, memory));
-            if m.len() > MEMORY_CAPACITY {
-                m.remove(0);
-            }
-        });
-    }
-
-    fn take(id: WidgetId) -> Option<Box<dyn Any>> {
-        MEMORY.with(|m| {
-            let mut m = m.borrow_mut();
-            let at = m.iter().position(|(other, _)| *other == id)?;
-            Some(m.remove(at).1)
-        })
-    }
-}
+/// What a list remembers for its widget across rebuilds: the row last
+/// clicked or moved to (the cursor) and the range anchor. An ancestor
+/// rebuilding the list reuses its native widget but makes a new list with
+/// new state, so the list leaves these on its focus handle, which hands
+/// them to the next handle bound to the same widget
+/// ([`FocusHandle::set_carried`]); they are dropped with the widget.
+type Memory<K> = RefCell<(Option<K>, Option<K>)>;
 
 // ---------------------------------------------------------------------------
 // Presentation
@@ -869,14 +845,14 @@ fn mount<T: 'static, K: Eq + Hash + Clone + 'static>(
     }
     {
         let state = state.clone();
-        surface = surface.on_key_down(move |key, modifiers| state.key_down(key, modifiers));
+        surface = surface.on_key_press(move |key, modifiers| state.key_down(key, modifiers));
     }
     if let Some(menu) = context_menu {
         let state = state.clone();
         surface = surface.context_menu(move || menu(state.targets()));
     }
     tagged(
-        style::paint(surface, |c| c.list, || ControlState::Rest, None),
+        style::paint(surface, |c| c.list, || ControlState::Rest),
         tags::LIST,
     )
     .into()
@@ -939,7 +915,7 @@ impl RowLook {
             inset_vertical: spaces.1,
             gap: spaces.2,
             rest: paint(ControlState::Rest, ColorToken::SecondaryLabel),
-            selected: paint(ControlState::Selected, ColorToken::OnAccent),
+            selected: paint(ControlState::Selected, ColorToken::SelectedLabel),
             unfocused: paint(ControlState::Pressed, ColorToken::SecondaryLabel),
         }
     }

@@ -63,10 +63,11 @@ A **field** is a label, a control, optional help text, an optional error, and a 
 |---|---|---|
 | Grouped rows | Each section's rows share one group surface, with dividers between rows inset at the leading edge. The label (and help and error under it) sits at the leading row inset; a control keeps its own size at the trailing one, and a text field shares the row evenly with its label. Labels wrap, so a long label takes more lines rather than the control's width. Content is centred in rows taller than it. | `Space::RowInsetHorizontal` × `Space::RowInsetVertical` inside each row; rows at least `layout.row_height`; `Space::Control` between label and control; `Space::SectionHeader` under the header; `Space::Group` between sections. |
 | Stacked labels | Each label above its control; help and error under the control. Text fields, secure fields and text areas span the form; other controls keep their own width. | `Space::Related` from label to control and control to help; `Space::Control` between fields. |
+| Label column | Each section is a `Grid`: its labels in a column as wide as the widest, at that column's trailing edge, and the controls beside them, text entries spanning the rest; help and error under the control. | `Space::Control` from the label column to the controls; `Space::Related` from control to help; `Space::Control` between fields. |
 
-`FormStyle::Columns`, the label column, presents as stacked labels until WS-9 Phase B's `Grid` lands; then it becomes a grid whose first column is as wide as the widest label.
+Each section has its own label column.
 
-**Re-presentation.** A form is built once. What differs between presenters (the label beside or above the control, the row insets and dividers, the group surface's chrome) is shown, hidden or restyled reactively, so when the idiom changes (a theme switch, a `ThemeScope`) no control is rebuilt: each keeps its native widget, its value (bound to a signal or not, so an unsaved edit survives) and its keyboard focus. Each label, help text and error has a place in both presenters; one of the two is hidden. A theme change that keeps the presenter only moves frames.
+**Re-presentation.** A form is built once. What differs between presenters (the label beside or above the control, the row insets and dividers, the group surface's chrome) is shown, hidden or restyled reactively, so when the idiom changes (a theme switch, a `ThemeScope`) no control is rebuilt: each keeps its native widget, its value (bound to a signal or not, so an unsaved edit survives) and its keyboard focus. Each label, help text and error has a place in every presenter (the label column's cell, the grouped row's leading column, the line above the control); all but one are hidden. The label column's cells sit in a grid column that is empty, and so takes no width, in the other presenters. A theme change that keeps the presenter only moves frames.
 
 A `Field` or `LabeledContent` used on its own presents as a one-row form.
 
@@ -109,15 +110,15 @@ let list: View = List::new(move || vms.get(), |vm| vm.id, |vm| {
 | ⌘A (Ctrl+A) | | select every row |
 | Return, double click | activate | activate the selection |
 
-The keyboard starts from the row last clicked or moved to while it is still selected, and otherwise from the selection the app set. A modified double click (⌘ or Shift) edits the selection and activates nothing. In a list that does not select, Return and a double click activate the row last clicked. The row last clicked and the range anchor survive an ancestor rebuilding the list in place (the list keeps its widget, so it keeps its place).
+The keyboard starts from the row last clicked or moved to while it is still selected, and otherwise from the selection the app set. A modified double click (⌘ or Shift) edits the selection and activates nothing. In a list that does not select, Return and a double click activate the row last clicked. The row last clicked and the range anchor survive an ancestor rebuilding the list in place: the list keeps its widget, and carries them on its focus handle to the next build of that widget; they are dropped with the widget.
 
 Actions only ever receive keys whose rows are in the list: a key the app put in the selection before its row arrived stays selected but is not passed to `on_activate` or the context menu.
 
-Return in a focused list is the list's: it activates and does not also press the window's default button. The headless reference implements this (a focused surface with the `List` role consumes plain Return); the AppKit, GTK and Win32 keyboard dispatch must follow (WS-4C, WS-5C and WS-6C).
+Return has one owner per press. A focused list claims it (with `Surface::on_key_press`) only when it activates rows; then the window's default button does not fire. With nothing to activate (no selection, no `on_activate`, or no row clicked in a list that does not select), Return goes on to the default button. The list also claims the arrow keys, Home and End it moves by, and ⌘A (Ctrl+A) in a multiple-selection list.
 
-**Native pointer input.** A row selects on a primary press delivered as a pointer event, which the native backends turn on in WS-4C, WS-5C and WS-6C. Until those land, clicking a row on a native backend does not select it (the headless backend and the keyboard work today).
+**Native pointer input.** A row selects on a primary press delivered as a pointer event, which the AppKit, Win32 and GTK backends deliver since WS-4C, WS-5C and WS-6C.
 
-A click focuses the list. On macOS a Control-click is left to the context menu, as AppKit does. The list itself takes keyboard focus, not each row, so Tab moves past it in one stop. The focused list draws its selection in the accent colour; a list without focus draws it in the pressed fill.
+A click focuses the list. On macOS a Control-click is left to the context menu, as AppKit does. The list itself takes keyboard focus, not each row, so Tab moves past it in one stop. The focused list draws its selection in the selected-content colours (`ColorToken::SelectedBackground`, `SelectedLabel`); a list without focus draws it in the list row style's pressed fill.
 
 **Context menu.** The hook is called with the keys the menu acts on:
 
@@ -156,7 +157,7 @@ show(move || offline.get(), move || {
 })
 ```
 
-A persistent inline message on the banner surface, bordered in its severity's colour (`Info` uses the accent until the token groups gain an info colour). It has an optional icon, an optional action button, and a dismiss button when there is an `on_dismiss` handler. The app owns the banner's visibility. The dismiss button's title is "Dismiss" unless set with `.dismiss_title(..)`, so apps can localise it.
+A persistent inline message on the banner surface, filled with its severity's subtle background (`InfoBackground`, `SuccessBackground`, `WarningBackground`, `DangerBackground`) and bordered and iconed in its colour (`Info`, `Success`, `Warning`, `Danger`). It has an optional icon, an optional action button, and a dismiss button when there is an `on_dismiss` handler. The app owns the banner's visibility. The dismiss button's title is "Dismiss" unless set with `.dismiss_title(..)`, so apps can localise it.
 
 ## ProgressView
 
@@ -189,4 +190,4 @@ What WS-3 Phase B encodes for the bindings. `Bound<T>` is a value, or a signal t
 
 ## Container styles
 
-The composed surfaces (a grouped section, a group, a list, its rows, a banner) take their background, border and radius from `ContentStyles`: per-state `ComponentStyle`s written against tokens. They are local defaults until WS-2 Phase B adds container styles to `Theme::components`, and they are replaced by `SurfaceRole` backgrounds, which backends paint natively, in WS-10 Phase B.
+The composed surfaces (a grouped section, a group, a list, its rows, a banner) take their background, border and radius from the theme's component table (`theme.components.group`, `list`, `list_row`, `banner`), so every theme and design kit restyles them through its tokens. The content components only override a focused selection's colours and a banner's severity colours. They are replaced by `SurfaceRole` backgrounds, which backends paint natively, in WS-10 Phase B.

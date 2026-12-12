@@ -16,6 +16,7 @@
 
 use super::slot::{self, label_control, tagged, tags, Bound, ControlA11y, Slot};
 use super::style::{self, ContentStyles};
+use crate::components::layout::{Grid, GridColumn, GridItem};
 use crate::protocol::ControlSize;
 use crate::reactive::{memo, Memo, Signal};
 use crate::style::{Align, Dim};
@@ -342,11 +343,13 @@ impl LabeledContent {
 pub(crate) enum Presenter {
     Grouped,
     Stacked,
+    /// A label column: labels at the trailing edge of a column as wide as
+    /// the widest, controls beside them.
+    Columns,
 }
 
 impl Presenter {
-    /// The presenter for a form with `props` under `theme`. A label column
-    /// (`Columns`) presents as stacked labels until WS-9 Phase B's `Grid`.
+    /// The presenter for a form with `props` under `theme`.
     pub(crate) fn resolve(props: FormProps, theme: &Theme) -> Self {
         let style = match props.style {
             FormStyle::Automatic => theme.idiom.form_style_for(props.context),
@@ -354,6 +357,7 @@ impl Presenter {
         };
         match style {
             FormStyle::Grouped => Presenter::Grouped,
+            FormStyle::Columns => Presenter::Columns,
             _ => Presenter::Stacked,
         }
     }
@@ -364,8 +368,10 @@ impl Presenter {
 /// presenters, so nothing is rebuilt.
 #[derive(Clone, Copy)]
 struct Presentation {
-    /// Grouped rows (else stacked labels).
+    /// Grouped rows.
     grouped: Memo<bool>,
+    /// A label column (neither grouped nor stacked).
+    columns: Memo<bool>,
     /// A grouped row's minimum height.
     row_height: Memo<f32>,
 }
@@ -387,11 +393,13 @@ impl From<Form> for View {
         scoped(move || {
             let theme = use_theme();
             let props = form.props;
+            let presenter = {
+                let theme = theme.clone();
+                memo(move || theme.with(|t| Presenter::resolve(props, t)))
+            };
             let p = Presentation {
-                grouped: {
-                    let theme = theme.clone();
-                    memo(move || theme.with(|t| Presenter::resolve(props, t) == Presenter::Grouped))
-                },
+                grouped: memo(move || presenter.get() == Presenter::Grouped),
+                columns: memo(move || presenter.get() == Presenter::Columns),
                 row_height: memo(move || theme.with(|t| t.layout.row_height(ControlSize::Regular))),
             };
             present_form(&form, p)
@@ -433,16 +441,22 @@ fn present_section(section: &Section, p: Presentation) -> View {
         ));
     }
     let count = section.rows.len();
-    let rows = section
-        .rows
-        .iter()
-        .enumerate()
-        .map(|(i, row)| present_row(row, p, i + 1 == count));
-    let mut surface = Surface::new().children(rows);
+    // One grid row per form row: the label column's cell (shown only in
+    // that presenter, so the column is empty, and takes no width, in the
+    // others) and the row itself. The control never changes parent, so
+    // switching presenter rebuilds nothing.
+    let mut grid = Grid::new()
+        .columns([GridColumn::fit().align(Align::End), GridColumn::fill()])
+        .spacing(Length::Points(0.0));
+    for (i, row) in section.rows.iter().enumerate() {
+        let (label, body) = present_row(row, p, i + 1 == count);
+        grid = grid.row([GridItem::new(label), GridItem::new(body)]);
+    }
+    let mut surface = Surface::new().child(grid);
     if let Some(title) = &section.props.title {
         surface = surface.a11y_label(title.clone());
     }
-    // The group surface's chrome while grouped; none while stacked.
+    // The group surface's chrome while grouped; none otherwise.
     let grouped = p.grouped;
     let surface = style::paint(
         surface,
@@ -454,7 +468,6 @@ fn present_section(section: &Section, p: Presentation) -> View {
             }
         },
         || ControlState::Rest,
-        None,
     );
     column = column.child(tagged(surface, tags::FORM_GROUP));
     if let Some(footer) = &section.props.footer {
@@ -477,7 +490,8 @@ struct Line<'a> {
     error: Option<Rc<dyn Fn() -> String>>,
 }
 
-fn present_row(row: &FormRow, p: Presentation, last: bool) -> View {
+/// A form row's two grid cells: its label-column cell and the row.
+fn present_row(row: &FormRow, p: Presentation, last: bool) -> (View, View) {
     match row {
         FormRow::Field(field) => {
             let FieldProps {
@@ -641,6 +655,17 @@ fn edge(left: Length, top: Length, right: Length, bottom: Length) -> Insets {
     }
 }
 
+/// The label column's cell for `label`: shown only in that presenter,
+/// `Space::Control` before the control.
+fn label_cell(label: &str, columns: Memo<bool>) -> View {
+    let zero = Length::Points(0.0);
+    Column::new()
+        .margin(edge(zero, zero, Space::Control.into(), zero))
+        .hidden(move || !columns.get())
+        .child(label_text(label))
+        .into()
+}
+
 /// One form row. Built once: switching presenter only hides and shows
 /// nodes, so the control is never rebuilt and keeps its native widget, its
 /// text (bound or not), and its focus.
@@ -664,8 +689,8 @@ fn edge(left: Length, top: Length, right: Length, bottom: Length) -> Insets {
 ///   Divider          grouped, between rows
 ///   spacer           stacked, between rows: Space::Control
 /// ```
-fn present_line(line: Line<'_>, control: View, p: Presentation, last: bool) -> View {
-    let grouped = p.grouped;
+fn present_line(line: Line<'_>, control: View, p: Presentation, last: bool) -> (View, View) {
+    let (grouped, columns) = (p.grouped, p.columns);
     let stacked = move || !grouped.get();
     let zero = Length::Points(0.0);
     let Line { label, help, error } = line;
@@ -682,7 +707,7 @@ fn present_line(line: Line<'_>, control: View, p: Presentation, last: bool) -> V
         .children(error.as_ref().map(error_text));
     let above = Column::new()
         .margin(edge(zero, zero, zero, Space::Related.into()))
-        .hidden(move || grouped.get())
+        .hidden(move || grouped.get() || columns.get())
         .child(label_text(&label));
     let below = {
         let has_help = help.is_some();
@@ -760,5 +785,5 @@ fn present_line(line: Line<'_>, control: View, p: Presentation, last: bool) -> V
                     .hidden(move || grouped.get()),
             );
     }
-    outer.into()
+    (label_cell(&label, columns), outer.into())
 }

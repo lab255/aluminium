@@ -1,6 +1,6 @@
 //! `Form`, `Section`, `Field`, `LabeledContent` and `Group`.
 
-use super::polish::{form_columns_align, no_clipped_text, spacing_on_scale};
+use super::polish::{form_columns_align, no_clipped_text, spacing_on_scale, FormLayout};
 use super::{frame_of, gnome, macos, run, tagged, visible_text, windows, IDIOMS};
 use crate::components::content::{tags, Field, Form, Group, LabeledContent, Section};
 use crate::components::Page;
@@ -62,22 +62,17 @@ fn reference_ui(theme: Theme, context: FormContext, s: Settings) -> HeadlessUi {
     })
 }
 
-/// Whether `theme` presents a `context` form as grouped rows.
-fn grouped(theme: &Theme, context: FormContext) -> bool {
-    theme.idiom.form_style_for(context) == FormStyle::Grouped
-}
-
 #[test]
 fn the_reference_form_passes_the_polish_assertions_under_every_idiom() {
     for (name, theme) in IDIOMS {
         for context in [FormContext::Page, FormContext::Dialog] {
             let theme = theme();
             let ui = reference_ui(theme.clone(), context, Settings::new());
-            let grouped = grouped(&theme, context);
-            let what = format!("{name} {context:?} (grouped: {grouped})");
+            let layout = FormLayout::of(&theme, context);
+            let what = format!("{name} {context:?} ({layout:?})");
             assert_eq!(tagged(&ui, tags::FORM_LABEL).len(), 4, "{what}");
             assert_eq!(tagged(&ui, tags::FORM_CONTROL).len(), 4, "{what}");
-            form_columns_align(&ui, grouped).unwrap_or_else(|e| panic!("{what}: {e}"));
+            form_columns_align(&ui, layout).unwrap_or_else(|e| panic!("{what}: {e}"));
             spacing_on_scale(&ui, &theme).unwrap_or_else(|e| panic!("{what}: {e}"));
             no_clipped_text(&ui).unwrap_or_else(|e| panic!("{what}: {e}"));
         }
@@ -86,32 +81,34 @@ fn the_reference_form_passes_the_polish_assertions_under_every_idiom() {
 
 #[test]
 fn automatic_follows_the_idiom_for_pages_and_dialogs() {
-    // D5: grouped on every page; a label column (stacked until `Grid`) in
-    // macOS dialogs, stacked in Windows dialogs, grouped in GNOME's.
+    // D5: grouped on every page; a label column in macOS dialogs, stacked
+    // in Windows dialogs, grouped in GNOME's.
+    use FormLayout::{Columns, Grouped, Stacked};
     let cases = [
-        (macos(), FormContext::Page, true),
-        (macos(), FormContext::Dialog, false),
-        (windows(), FormContext::Page, true),
-        (windows(), FormContext::Dialog, false),
-        (gnome(), FormContext::Page, true),
-        (gnome(), FormContext::Dialog, true),
+        (macos(), FormContext::Page, Grouped),
+        (macos(), FormContext::Dialog, Columns),
+        (windows(), FormContext::Page, Grouped),
+        (windows(), FormContext::Dialog, Stacked),
+        (gnome(), FormContext::Page, Grouped),
+        (gnome(), FormContext::Dialog, Grouped),
     ];
-    for (theme, context, expect_grouped) in cases {
+    for (theme, context, expect) in cases {
         let what = format!("{:?} {context:?}", theme.idiom.platform);
         let ui = reference_ui(theme, context, Settings::new());
         let groups = tagged(&ui, tags::FORM_GROUP);
         assert_eq!(groups.len(), 2, "{what}");
         let group = &ui.widgets[&groups[0]];
         // Only a grouped section paints its surface.
-        assert_eq!(group.corner_radius > 0.0, expect_grouped, "{what}");
-        assert_eq!(group.border_width > 0.0, expect_grouped, "{what}");
+        assert_eq!(group.corner_radius > 0.0, expect == Grouped, "{what}");
+        assert_eq!(group.border_width > 0.0, expect == Grouped, "{what}");
         let label = frame_of(&ui, "Name");
         let control = ui.absolute_frame(tagged(&ui, tags::FORM_CONTROL)[0]);
-        if expect_grouped {
-            assert!(control.x > label.x + label.width, "{what}: beside");
-        } else {
+        if expect == Stacked {
             assert!(control.y >= label.y + label.height, "{what}: above");
+        } else {
+            assert!(control.x > label.x + label.width, "{what}: beside");
         }
+        form_columns_align(&ui, expect).unwrap_or_else(|e| panic!("{what}: {e}"));
     }
 }
 
@@ -314,7 +311,7 @@ fn switching_idiom_re_presents_without_losing_values_or_focus() {
         let input = ui.absolute_frame(input);
         input.x > label.x + label.width
     };
-    assert!(!label_beside(&ui), "macOS dialogs stack the labels");
+    assert!(label_beside(&ui), "macOS dialogs have a label column");
     for (step, next) in [
         ("gnome", gnome()),
         ("windows", windows()),
@@ -331,9 +328,13 @@ fn switching_idiom_re_presents_without_losing_values_or_focus() {
         assert_eq!(ui.focused(), Some(input), "{step}: focus kept");
         assert_eq!(ui.widgets[&input].text, "Notes and more", "{step}");
         assert_eq!(ui.widgets[&select].selected, 1, "{step}");
-        assert_eq!(label_beside(&ui), step == "gnome", "{step}: presenter");
-        let grouped = step == "gnome";
-        form_columns_align(&ui, grouped).unwrap_or_else(|e| panic!("{step}: {e}"));
+        assert_eq!(label_beside(&ui), step != "windows", "{step}: presenter");
+        let layout = match step {
+            "gnome" => FormLayout::Grouped,
+            "windows" => FormLayout::Stacked,
+            _ => FormLayout::Columns,
+        };
+        form_columns_align(&ui, layout).unwrap_or_else(|e| panic!("{step}: {e}"));
     }
     // Typing still reaches the same signal.
     ui.type_text(input, "Notes and more!");
@@ -385,14 +386,15 @@ fn form_props_are_plain_data() {
     let section = Section::new("S").footer("f");
     assert_eq!(section.props.title.as_deref(), Some("S"));
     assert_eq!(section.props.footer.as_deref(), Some("f"));
-    // A label column presents as stacked labels until `Grid` lands.
+    // A label column: labels in a column of their own, controls beside.
     let ui = run(macos(), 400.0, 300.0, || {
         Form::new()
             .style(FormStyle::Columns)
             .field(Field::new("Name", TextInput::new))
+            .field(Field::new("Email address", TextInput::new))
             .into()
     });
-    form_columns_align(&ui, false).unwrap();
+    form_columns_align(&ui, FormLayout::Columns).unwrap();
 }
 
 #[test]

@@ -757,3 +757,88 @@ fn the_last_clicked_row_survives_an_ancestor_rebuild() {
     key(&mut ui, Key::Enter, Modifiers::NONE);
     assert_eq!(calls.get(), vec![2]);
 }
+
+/// Return in a focused list that has nothing to activate is not the
+/// list's: the window's default button gets it (one owner per press).
+#[test]
+fn return_with_nothing_to_activate_presses_the_default_button() {
+    use crate::protocol::ButtonRole;
+    use crate::view::{Button, Column};
+    type MakeList = fn(Signal<Vec<Vm>>, Shared) -> View;
+    let cases: [(&str, MakeList); 3] = [
+        ("an empty selection", |items, log| {
+            single_list(items, signal(None), log)
+        }),
+        ("no activate handler", |items, _| {
+            List::new(move || items.get(), |vm| vm.id, row)
+                .selection(signal(Some(1)))
+                .into()
+        }),
+        (
+            "a list that does not select, nothing clicked",
+            |items, log| {
+                List::new(move || items.get(), |vm| vm.id, row)
+                    .on_activate(move |ids| log.borrow_mut().activated.push(ids))
+                    .into()
+            },
+        ),
+    ];
+    for (what, list) in cases {
+        let items = signal(vms(2));
+        let log = Shared::default();
+        let l = log.clone();
+        let submits = signal(0_u32);
+        let mut ui = ui_for(Theme::system(), move || {
+            Column::new()
+                .child(list(items, l.clone()))
+                .child(
+                    Button::new("Submit")
+                        .role(ButtonRole::Default)
+                        .on_click(move || submits.update(|n| *n += 1)),
+                )
+                .into()
+        });
+        let id = list_widget(&ui);
+        ui.focus(id);
+        key(&mut ui, Key::Enter, Modifiers::NONE);
+        assert!(log.borrow().activated.is_empty(), "{what}");
+        assert_eq!(submits.get(), 1, "{what}: the default button has it");
+    }
+}
+
+/// A focused list's selected row takes the selected-content colours, and
+/// the list, its rows and groups take the theme's component styles.
+#[test]
+fn a_selected_row_takes_the_selected_content_colours() {
+    for (name, theme) in IDIOMS {
+        let theme = theme();
+        let items = signal(vms(3));
+        let selection = signal(Some(2));
+        let mut ui = ui_for(theme.clone(), move || {
+            single_list(items, selection, Shared::default())
+        });
+        let list = list_widget(&ui);
+        ui.focus(list);
+        ui.flush();
+        let appearance = crate::protocol::Appearance::default();
+        let resolve = |token| {
+            theme
+                .resolve(crate::theme::Color::Token(token), appearance)
+                .placeholder_rgba()
+        };
+        let row = &ui.widgets[&row_widget(&ui, "vm 2")];
+        assert_eq!(
+            row.background,
+            Some(resolve(crate::theme::ColorToken::SelectedBackground)),
+            "{name}"
+        );
+        let list = &ui.widgets[&list];
+        let expected = theme
+            .components
+            .list
+            .rest
+            .background
+            .map(|c| theme.resolve(c, appearance).placeholder_rgba());
+        assert_eq!(list.background, expected, "{name}: the theme's list style");
+    }
+}

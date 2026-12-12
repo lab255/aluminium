@@ -2,7 +2,7 @@
 
 use super::form::scoped;
 use super::slot::{bound_text, tagged, tags, Bound};
-use super::style;
+use super::style::{self, ContentStyles};
 use crate::protocol::{ButtonStyle, TextAlign};
 use crate::reactive::memo;
 use crate::style::{Align, Justify};
@@ -146,14 +146,23 @@ pub enum Severity {
 }
 
 impl Severity {
-    /// The colour token for this severity. (Info uses the accent until the
-    /// token groups gain an `Info` colour in WS-9 Phase C.)
+    /// The colour token for this severity: a banner's border and icon.
     pub const fn color(self) -> ColorToken {
         match self {
-            Severity::Info => ColorToken::Accent,
+            Severity::Info => ColorToken::Info,
             Severity::Success => ColorToken::Success,
             Severity::Warning => ColorToken::Warning,
             Severity::Error => ColorToken::Danger,
+        }
+    }
+
+    /// The subtle background token for this severity: a banner's fill.
+    pub const fn background(self) -> ColorToken {
+        match self {
+            Severity::Info => ColorToken::InfoBackground,
+            Severity::Success => ColorToken::SuccessBackground,
+            Severity::Warning => ColorToken::WarningBackground,
+            Severity::Error => ColorToken::DangerBackground,
         }
     }
 }
@@ -288,9 +297,16 @@ impl From<Banner> for View {
             .padding(Insets::ROW)
             .a11y_label(props.title)
             .child(row);
-        let border: Rc<dyn Fn() -> Color> = Rc::new(move || Color::Token(severity));
+        // The theme's banner, filled and bordered in the severity's colours.
+        let background = props.severity.background();
+        let tinted = move |c: &ContentStyles| {
+            let mut style = c.banner;
+            style.rest.background = Some(Color::Token(background));
+            style.rest.border = Some(Color::Token(severity));
+            style
+        };
         tagged(
-            style::paint(surface, |c| c.banner, || ControlState::Rest, Some(border)),
+            style::paint(surface, tinted, || ControlState::Rest),
             tags::BANNER,
         )
         .into()

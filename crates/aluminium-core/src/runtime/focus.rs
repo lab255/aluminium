@@ -37,6 +37,9 @@ struct FocusSlot {
     target: RefCell<Option<(WidgetId, Weak<RefCell<CoreInner>>)>>,
     /// `focus()` was called while unbound: request focus on binding.
     pending: Cell<bool>,
+    /// State a component keeps for the widget across rebuilds (see
+    /// [`FocusHandle::carried`]).
+    carry: RefCell<Option<Rc<dyn std::any::Any>>>,
 }
 
 impl std::fmt::Debug for FocusHandle {
@@ -82,6 +85,20 @@ impl FocusHandle {
         self.slot.target.borrow().as_ref().map(|(id, _)| *id)
     }
 
+    /// Keep `state` for the bound widget across rebuilds: when a rebuild
+    /// binds a new handle to the same widget (the reconciler reused it),
+    /// the new handle carries the old one's state; it is dropped with the
+    /// widget. For components whose widget outlives their build, such as a
+    /// list that remembers the row last clicked.
+    pub(crate) fn set_carried(&self, state: Rc<dyn std::any::Any>) {
+        *self.slot.carry.borrow_mut() = Some(state);
+    }
+
+    /// The state this handle carries (see [`FocusHandle::set_carried`]).
+    pub(crate) fn carried(&self) -> Option<Rc<dyn std::any::Any>> {
+        self.slot.carry.borrow().clone()
+    }
+
     fn same(&self, other: &FocusHandle) -> bool {
         Rc::ptr_eq(&self.slot, &other.slot)
     }
@@ -107,6 +124,11 @@ pub(super) fn bind(core: &Rc<RefCell<CoreInner>>, id: WidgetId, handle: Option<F
             return;
         }
         unbind(&previous, id);
+        // The widget outlives the build that bound `previous`: its
+        // component state carries over to the new handle.
+        if let (Some(handle), Some(state)) = (&handle, previous.slot.carry.borrow_mut().take()) {
+            *handle.slot.carry.borrow_mut() = Some(state);
+        }
     }
     if let Some(handle) = handle {
         *handle.slot.target.borrow_mut() = Some((id, Rc::downgrade(core)));

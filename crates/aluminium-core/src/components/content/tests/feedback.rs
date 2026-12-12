@@ -142,7 +142,26 @@ fn a_banner_shows_its_severity_and_reports_its_events() {
             let ui = run(theme.clone(), 480.0, 200.0, move || -> View {
                 Banner::new(severity, "t").into()
             });
-            ui.widgets[&tagged(&ui, tags::BANNER)[0]].border_color
+            let w = &ui.widgets[&tagged(&ui, tags::BANNER)[0]];
+            // Filled with the severity's subtle background, bordered in its
+            // colour (the design kit's tokens).
+            let appearance = crate::protocol::Appearance::default();
+            let resolve = |token| {
+                theme
+                    .resolve(crate::theme::Color::Token(token), appearance)
+                    .placeholder_rgba()
+            };
+            assert_eq!(
+                w.background,
+                Some(resolve(severity.background())),
+                "{name} {severity:?}"
+            );
+            assert_eq!(
+                w.border_color,
+                Some(resolve(severity.color())),
+                "{name} {severity:?}"
+            );
+            w.border_color
         })
         .collect();
         assert_eq!(colors[2], border, "{name}");
