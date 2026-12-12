@@ -229,3 +229,48 @@ fn a_window_created_dark_reports_and_paints_dark() {
     );
     assert!(driver.take_error().is_none());
 }
+
+/// Windows sends `WM_SETTINGCHANGE` with short area names too ("intl" for
+/// a locale change). Placed against an inaccessible page, such a string
+/// must be read no further than its terminator.
+#[test]
+fn a_short_setting_name_is_read_no_further_than_its_terminator() {
+    use super::appearance::{is_immersive_color_set, matches_wide};
+    use windows::Win32::Foundation::LPARAM;
+    use windows::Win32::System::Memory::{
+        VirtualAlloc, VirtualFree, VirtualProtect, MEM_COMMIT, MEM_RELEASE, MEM_RESERVE,
+        PAGE_NOACCESS, PAGE_PROTECTION_FLAGS, PAGE_READWRITE,
+    };
+    const PAGE: usize = 4096;
+    // SAFETY: two fresh pages, the second made inaccessible; each string is
+    // written to end exactly at the boundary and read only through the
+    // functions under test; the pages are freed at the end.
+    unsafe {
+        let base =
+            VirtualAlloc(None, 2 * PAGE, MEM_COMMIT | MEM_RESERVE, PAGE_READWRITE) as *mut u8;
+        assert!(!base.is_null(), "VirtualAlloc");
+        let mut old = PAGE_PROTECTION_FLAGS(0);
+        VirtualProtect(base.add(PAGE) as *const _, PAGE, PAGE_NOACCESS, &mut old)
+            .expect("VirtualProtect");
+        let at_boundary = |text: &str| -> *const u16 {
+            let units: Vec<u16> = text.encode_utf16().chain(std::iter::once(0)).collect();
+            let start = base.add(PAGE - units.len() * 2) as *mut u16;
+            std::ptr::copy_nonoverlapping(units.as_ptr(), start, units.len());
+            start
+        };
+        assert!(!is_immersive_color_set(
+            LPARAM(at_boundary("intl") as isize)
+        ));
+        assert!(!is_immersive_color_set(LPARAM(at_boundary("") as isize)));
+        // A prefix of the name, then its terminator.
+        assert!(!matches_wide(at_boundary("Immersive"), "ImmersiveColorSet"));
+        assert!(is_immersive_color_set(LPARAM(
+            at_boundary("ImmersiveColorSet") as isize
+        )));
+        assert!(!matches_wide(
+            at_boundary("ImmersiveColorSetX"),
+            "ImmersiveColorSet"
+        ));
+        let _ = VirtualFree(base as *mut _, 0, MEM_RELEASE);
+    }
+}

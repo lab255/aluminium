@@ -55,7 +55,7 @@ use aluminium_core::protocol::{
 
 use super::dispatch::dispatch_event;
 use super::state::{Shared, State};
-use super::util::{colorref, key, wide};
+use super::util::{colorref, key};
 
 use windows::core::BOOL;
 use windows::core::{w, PCWSTR};
@@ -377,16 +377,34 @@ pub(super) fn on_setting_change(shared: &Rc<Shared>, hwnd: HWND, action: u32, ar
     }
 }
 
-fn is_immersive_color_set(area: LPARAM) -> bool {
+pub(super) fn is_immersive_color_set(area: LPARAM) -> bool {
     if area.0 == 0 {
         return false;
     }
-    let expected = wide("ImmersiveColorSet");
     // SAFETY: for WM_SETTINGCHANGE a non-null lParam is a NUL-terminated
-    // string; read at most the expected length plus its terminator.
-    let actual = unsafe { std::slice::from_raw_parts(area.0 as *const u16, expected.len()) };
-    let len = actual.iter().position(|c| *c == 0).unwrap_or(actual.len());
-    actual[..len] == expected[..expected.len() - 1]
+    // UTF-16 string. Units are read one at a time, and unit `i` only after
+    // units `0..i` matched non-NUL units, so no read passes the string's
+    // terminator however short it is ("intl", say).
+    unsafe { matches_wide(area.0 as *const u16, "ImmersiveColorSet") }
+}
+
+/// Whether the NUL-terminated UTF-16 string at `ptr` is exactly `expected`,
+/// reading no unit past its terminator or its first mismatch.
+///
+/// # Safety
+/// `ptr` must point at a NUL-terminated UTF-16 string.
+pub(super) unsafe fn matches_wide(ptr: *const u16, expected: &str) -> bool {
+    let mut i = 0;
+    for unit in expected.encode_utf16() {
+        // SAFETY: units 0..i matched non-NUL units of `expected`, so unit
+        // `i` is within the string (at worst its terminator).
+        if unsafe { *ptr.add(i) } != unit {
+            return false;
+        }
+        i += 1;
+    }
+    // SAFETY: as above.
+    unsafe { *ptr.add(i) == 0 }
 }
 
 /// Apply `palette` to window `window`: title bar, control themes, every
