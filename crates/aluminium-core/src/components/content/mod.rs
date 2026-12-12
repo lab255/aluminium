@@ -19,6 +19,7 @@
 //! tag the widgets they create for the `polish` assertions ([`tags`]).
 //! See `docs/COMPONENTS.md`.
 
+mod feedback;
 mod form;
 mod group;
 mod slot;
@@ -27,6 +28,9 @@ mod style;
 #[cfg(test)]
 mod tests;
 
+pub use feedback::{
+    Banner, BannerProps, EmptyState, EmptyStateProps, ProgressView, ProgressViewProps, Severity,
+};
 pub use form::{
     Field, FieldProps, Form, FormProps, FormRow, LabeledContent, Section, SectionProps,
 };

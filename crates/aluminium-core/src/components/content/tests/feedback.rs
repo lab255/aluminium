@@ -1,0 +1,226 @@
+//! `EmptyState`, `Banner` and `ProgressView`.
+
+use super::polish::{no_clipped_text, spacing_on_scale};
+use super::{frame_of, run, tagged, IDIOMS};
+use crate::components::content::{tags, Banner, EmptyState, ProgressView, Severity};
+use crate::components::Page;
+use crate::headless::HeadlessUi;
+use crate::protocol::{Rect, WidgetKind};
+use crate::reactive::signal;
+use crate::view::{Column, Row, Text, View};
+use std::cell::Cell;
+use std::rc::Rc;
+
+/// The bounding box of the visible widgets in `ids`.
+fn union(ui: &HeadlessUi, ids: &[crate::protocol::WidgetId]) -> Rect {
+    let frames: Vec<Rect> = ids.iter().map(|id| ui.absolute_frame(*id)).collect();
+    let x0 = frames.iter().map(|f| f.x).fold(f32::MAX, f32::min);
+    let y0 = frames.iter().map(|f| f.y).fold(f32::MAX, f32::min);
+    let x1 = frames
+        .iter()
+        .map(|f| f.x + f.width)
+        .fold(f32::MIN, f32::max);
+    let y1 = frames
+        .iter()
+        .map(|f| f.y + f.height)
+        .fold(f32::MIN, f32::max);
+    Rect::new(x0, y0, x1 - x0, y1 - y0)
+}
+
+fn empty() -> EmptyState {
+    EmptyState::new("No Contacts")
+        .icon("person.crop.circle")
+        .message("Contacts you add appear here.")
+        .action("New Contact", || {})
+}
+
+#[test]
+fn an_empty_state_is_centred_in_its_container_at_three_window_sizes() {
+    for (name, theme) in IDIOMS {
+        for (w, h) in [(320.0, 240.0), (640.0, 480.0), (1280.0, 900.0)] {
+            let mut ui = run(theme(), w, h, || empty().into());
+            let what = format!("{name} {w}x{h}");
+            let content: Vec<_> = ui.widgets.keys().copied().collect();
+            let block = union(&ui, &content);
+            assert!(
+                (block.x + block.width / 2.0 - w / 2.0).abs() <= 1.0,
+                "{what}: centred across, {block:?}"
+            );
+            assert!(
+                (block.y + block.height / 2.0 - h / 2.0).abs() <= 1.0,
+                "{what}: centred down, {block:?}"
+            );
+            let title = frame_of(&ui, "No Contacts");
+            let message = frame_of(&ui, "Contacts you add appear here.");
+            assert!(
+                message.y > title.y + title.height,
+                "{what}: message under title"
+            );
+            no_clipped_text(&ui).unwrap_or_else(|e| panic!("{what}: {e}"));
+            // And inside a container beside other content.
+            ui = run(theme(), w, h, || {
+                Row::new()
+                    .child(Text::new("Sidebar"))
+                    .child(Column::new().grow().child(empty()))
+                    .into()
+            });
+            let sidebar = frame_of(&ui, "Sidebar");
+            let content: Vec<_> = ui
+                .widgets
+                .iter()
+                .filter(|(_, wd)| wd.text != "Sidebar")
+                .map(|(id, _)| *id)
+                .collect();
+            let block = union(&ui, &content);
+            let left = sidebar.x + sidebar.width;
+            assert!(
+                (block.x + block.width / 2.0 - (left + (w - left) / 2.0)).abs() <= 1.0,
+                "{what}: centred in its column, {block:?}"
+            );
+        }
+    }
+}
+
+#[test]
+fn an_empty_state_uses_the_theme_for_its_type_and_icon() {
+    let ui = run(super::macos(), 400.0, 300.0, || empty().into());
+    let theme = crate::theme::Theme::system();
+    let title = &ui.widgets[&tagged(&ui, tags::EMPTY_TITLE)[0]];
+    assert_eq!(title.font_size, Some(theme.type_scale.title2.size));
+    let icon = ui.widgets[&ui.only(WidgetKind::Image)].frame;
+    assert_eq!(icon.width, theme.type_scale.large_title.size * 2.0);
+    assert!(ui.has_text("New Contact"));
+}
+
+#[test]
+fn a_banner_shows_its_severity_and_reports_its_events() {
+    for (name, theme) in IDIOMS {
+        let theme = theme();
+        let open = signal(true);
+        let acted = Rc::new(Cell::new(0));
+        let a = acted.clone();
+        let mut ui = run(theme.clone(), 480.0, 300.0, move || {
+            let a = a.clone();
+            Page::new()
+                .child(crate::view::show(
+                    move || open.get(),
+                    move || {
+                        let a = a.clone();
+                        Banner::new(Severity::Warning, "You're offline")
+                            .message("Changes are saved here until you reconnect.")
+                            .action("Retry", move || a.set(a.get() + 1))
+                            .on_dismiss(move || open.set(false))
+                            .into()
+                    },
+                ))
+                .into()
+        });
+        let banner = &ui.widgets[&tagged(&ui, tags::BANNER)[0]];
+        assert_eq!(
+            banner.a11y_label.as_deref(),
+            Some("You're offline"),
+            "{name}"
+        );
+        assert!(banner.border_width > 0.0, "{name}");
+        assert_eq!(banner.corner_radius, theme.metrics.radius.medium, "{name}");
+        let border = banner.border_color;
+        no_clipped_text(&ui).unwrap_or_else(|e| panic!("{name}: {e}"));
+        ui.click("Retry");
+        assert_eq!(acted.get(), 1, "{name}");
+        ui.click("Dismiss");
+        assert!(!ui.has_text("You're offline"), "{name}: dismissed");
+        // Each severity has its own border colour.
+        let colors: Vec<_> = [
+            Severity::Info,
+            Severity::Success,
+            Severity::Warning,
+            Severity::Error,
+        ]
+        .into_iter()
+        .map(|severity| {
+            let ui = run(theme.clone(), 480.0, 200.0, move || -> View {
+                Banner::new(severity, "t").into()
+            });
+            ui.widgets[&tagged(&ui, tags::BANNER)[0]].border_color
+        })
+        .collect();
+        assert_eq!(colors[2], border, "{name}");
+        for (i, a) in colors.iter().enumerate() {
+            for b in &colors[i + 1..] {
+                assert_ne!(a, b, "{name}: severities differ");
+            }
+        }
+    }
+}
+
+#[test]
+fn a_banner_is_on_the_spacing_scale() {
+    for (name, theme) in IDIOMS {
+        let theme = theme();
+        let ui = run(theme.clone(), 480.0, 200.0, || {
+            Banner::new(Severity::Info, "Update available").into()
+        });
+        let banner = ui.absolute_frame(tagged(&ui, tags::BANNER)[0]);
+        let title = frame_of(&ui, "Update available");
+        assert_eq!(
+            title.x - banner.x,
+            theme.layout.row_inset_horizontal,
+            "{name}"
+        );
+        assert_eq!(
+            title.y - banner.y,
+            theme.layout.row_inset_vertical,
+            "{name}"
+        );
+        spacing_on_scale(&ui, &theme).unwrap_or_else(|e| panic!("{name}: {e}"));
+    }
+}
+
+#[test]
+fn a_progress_view_is_inline_or_labelled() {
+    let done = signal(0.25);
+    let mut ui = run(super::macos(), 400.0, 200.0, move || {
+        Column::new()
+            .child(ProgressView::new(move || done.get()))
+            .child(
+                ProgressView::new(move || done.get())
+                    .label("Downloading")
+                    .value_label(move || format!("{:.0}%", done.get() * 100.0)),
+            )
+            .child(ProgressView::indeterminate().label("Connecting"))
+            .into()
+    });
+    let bars: Vec<_> = {
+        let mut bars: Vec<_> = ui
+            .widgets
+            .iter()
+            .filter(|(_, w)| w.kind == WidgetKind::ProgressBar)
+            .map(|(id, w)| (w.order, *id))
+            .collect();
+        bars.sort();
+        bars.into_iter().map(|(_, id)| id).collect()
+    };
+    assert_eq!(bars.len(), 3);
+    assert_eq!(ui.widgets[&bars[0]].value, 0.25);
+    assert_eq!(
+        ui.widgets[&bars[1]].a11y_label.as_deref(),
+        Some("Downloading")
+    );
+    assert!(ui.widgets[&bars[2]].indeterminate);
+    assert!(ui.has_text("25%"));
+    let label = frame_of(&ui, "Downloading");
+    let bar = ui.absolute_frame(bars[1]);
+    assert_eq!(
+        bar.y - (label.y + label.height),
+        super::macos().layout.related
+    );
+    done.set(0.5);
+    ui.flush();
+    assert!(ui.has_text("50%"));
+    assert_eq!(ui.widgets[&bars[1]].value, 0.5);
+    let tree = ui.a11y_tree();
+    assert!(
+        tree.contains(r#"progress "Connecting" value=indeterminate"#),
+        "{tree}"
+    );
+}
