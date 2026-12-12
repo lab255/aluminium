@@ -381,6 +381,29 @@ fn an_open_dialog_reports_an_armed_path_that_does_not_exist_as_given() {
 }
 
 #[test]
+fn a_dialog_stuck_behind_an_error_box_is_cancelled() {
+    let _serial = serial();
+    // A folder that doesn't exist: the dialog answers Open with an error
+    // box, and stays open under it. The helper's watchdog dismisses the
+    // box, then cancels the dialog, rather than leave the modal loop
+    // running.
+    let file = std::env::temp_dir()
+        .join(format!("alu-no-such-dir-{}", std::process::id()))
+        .join("absent.txt");
+    let mut driver = start(dialog_app());
+    driver
+        .respond_to_next_file_dialog(Some(vec![file]))
+        .unwrap();
+    let started = std::time::Instant::now();
+    driver.perform(button_named(&driver, "Open"), NativeAction::Click);
+    assert_eq!(
+        completed_paths(&pump_until_dialog_completes(&mut driver)),
+        vec![None]
+    );
+    assert!(started.elapsed() < std::time::Duration::from_secs(60));
+}
+
+#[test]
 fn a_dialog_answer_holds_exactly_one_path() {
     let _serial = serial();
     let mut driver = start(dialog_app());

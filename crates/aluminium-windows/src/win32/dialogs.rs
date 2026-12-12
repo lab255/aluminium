@@ -221,9 +221,13 @@ fn show(
         let mut options = fd.GetOptions()? | FOS_FORCEFILESYSTEM;
         options |= match dialog.kind {
             FileDialogKind::Save => FOS_OVERWRITEPROMPT | FOS_PATHMUSTEXIST,
-            _ if armed => FOS_PATHMUSTEXIST,
             _ => FOS_FILEMUSTEXIST | FOS_PATHMUSTEXIST,
         };
+        if armed && dialog.kind != FileDialogKind::Save {
+            // An Open dialog's defaults include it: clear it, not just
+            // leave it out.
+            options &= !FOS_FILEMUSTEXIST;
+        }
         fd.SetOptions(options)?;
         let opts = &dialog.options;
         if !opts.title.is_empty() {
@@ -482,7 +486,7 @@ fn answer(
 /// loop always ends; returns whether the answer closed it.
 fn closes_or_cancel(dialog: HWND, deadline: std::time::Instant) -> bool {
     use windows::Win32::UI::WindowsAndMessaging::{
-        GetLastActivePopup, IsWindow, IDCANCEL, WM_COMMAND,
+        GetLastActivePopup, IsWindow, IDCANCEL, IDNO, IDOK, WM_COMMAND,
     };
     let deadline = deadline.max(std::time::Instant::now() + std::time::Duration::from_secs(5));
     // SAFETY (loop and below): plain queries and posted commands to the
@@ -493,20 +497,26 @@ fn closes_or_cancel(dialog: HWND, deadline: std::time::Instant) -> bool {
         }
         std::thread::sleep(std::time::Duration::from_millis(50));
     }
-    // Cancel whatever the dialog shows on top first (a message box runs
+    // Dismiss whatever the dialog shows on top first (an error box runs
     // its own modal loop, and the dialog ignores commands under it), then
-    // the dialog; a few rounds, so a box that closes late is covered too.
-    for _ in 0..10 {
+    // cancel the dialog. A box may lack Cancel (an OK-only task dialog
+    // ignores it), so its other dismissing buttons are tried in turn.
+    let dismiss = [IDCANCEL, IDNO, IDOK];
+    for round in 0..15 {
         unsafe {
             if !IsWindow(Some(dialog)).as_bool() {
                 break;
             }
             let popup = GetLastActivePopup(dialog);
-            let target = if popup != dialog { popup } else { dialog };
+            let (target, command) = if popup != dialog {
+                (popup, dismiss[round % dismiss.len()])
+            } else {
+                (dialog, IDCANCEL)
+            };
             let _ = PostMessageW(
                 Some(target),
                 WM_COMMAND,
-                WPARAM(IDCANCEL.0 as usize),
+                WPARAM(command.0 as usize),
                 LPARAM(0),
             );
         }
