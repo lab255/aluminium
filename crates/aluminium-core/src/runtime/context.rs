@@ -181,7 +181,8 @@ impl PresentationHost for CoreInner {
     fn capabilities(&self) -> crate::protocol::Capabilities {
         self.capabilities
     }
-    fn widget_rect(&self, id: WidgetId) -> Option<crate::protocol::Rect> {
+    fn widget_rect(&mut self, id: WidgetId) -> Option<crate::protocol::Rect> {
+        self.tree.relayout_if_dirty();
         self.tree.window_rect(id)
     }
     fn window_size(&self, window: WindowId) -> Option<crate::protocol::Size> {
@@ -189,6 +190,12 @@ impl PresentationHost for CoreInner {
             .iter()
             .find(|w| w.id == window && w.open)
             .map(|w| w.size_signal.get_untracked())
+    }
+    fn window_size_signal(&self, window: WindowId) -> Option<Signal<crate::protocol::Size>> {
+        self.windows
+            .iter()
+            .find(|w| w.id == window && w.open)
+            .map(|w| w.size_signal)
     }
 
     fn widget_frame(&self, id: WidgetId) -> Option<crate::protocol::Rect> {

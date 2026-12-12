@@ -100,6 +100,8 @@ impl UiCore {
                 inner.request_quit();
             }
         }
+        // A close may be the answer to a pending quit.
+        inner.settle_client_quit(false);
         Ok(())
     }
 
@@ -148,6 +150,17 @@ impl UiCore {
         if !self.inner.borrow().presentation.is_outermost_dispatch() {
             return false;
         }
+        let ran = self.drain_messages();
+        // The client answered a quit's close requests from its sink, which
+        // posts: once those posts have run, a window still open refused.
+        let mut inner = self.inner.borrow_mut();
+        if inner.running() && !inner.shared.has_pending() {
+            inner.settle_client_quit(true);
+        }
+        ran
+    }
+
+    fn drain_messages(&self) -> bool {
         let _current_core = CurrentCoreGuard::enter(&self.inner);
         let _no_window = CurrentWindowGuard::enter(None);
         let mut ran = false;

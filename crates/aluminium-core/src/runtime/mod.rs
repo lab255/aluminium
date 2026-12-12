@@ -110,6 +110,9 @@ struct CoreInner {
     /// [`request_quit`] was called: ask every window to close, then quit,
     /// when the current batch finishes (WS-1 Phase D).
     quit_request_pending: bool,
+    /// A quit waiting for the ops client's windows to answer their close
+    /// requests (see `quit_requested`).
+    client_quit: Option<ClientQuit>,
     /// Quit when the last open window closes (the default).
     quit_on_last_window_closed: bool,
     /// Counter for close-handler registrations.
@@ -189,6 +192,36 @@ impl CoreInner {
         if self.lifecycle == Lifecycle::Running {
             self.lifecycle = Lifecycle::Quitting;
             self.shared.refuse_posts();
+        }
+    }
+}
+
+/// A quit asked of the ops client's windows: it happens once every one of
+/// them has closed, and is refused if one is still open once the client's
+/// answers have run.
+struct ClientQuit {
+    /// The client windows asked to close.
+    waiting: Vec<WindowId>,
+    /// Their `CloseRequested` events have gone to the client, so the next
+    /// drain runs its answers.
+    delivered: bool,
+}
+
+impl CoreInner {
+    /// Settle a pending client quit after the client's ops ran: quit once
+    /// every asked window has closed; with `final_answer`, a window still
+    /// open refuses it.
+    fn settle_client_quit(&mut self, final_answer: bool) {
+        let Some(pending) = &mut self.client_quit else {
+            return;
+        };
+        let tree = &self.tree;
+        pending.waiting.retain(|w| tree.window(*w).is_some());
+        if pending.waiting.is_empty() {
+            self.client_quit = None;
+            self.request_quit();
+        } else if final_answer && pending.delivered {
+            self.client_quit = None;
         }
     }
 }
@@ -287,6 +320,7 @@ impl UiCore {
             next_window: 1,
             pending_closes: Vec::new(),
             quit_request_pending: false,
+            client_quit: None,
             quit_on_last_window_closed: !app.keep_running_without_windows,
             next_close_handler: 1,
             panic_policy: PanicPolicy::default(),
@@ -374,7 +408,12 @@ impl UiCore {
     pub fn set_capabilities(&self, capabilities: Capabilities) {
         let mut inner = self.inner.borrow_mut();
         inner.capabilities = capabilities;
-        inner.tree.window_styles = capabilities.window_styles;
+        if inner.tree.capabilities != capabilities {
+            inner.tree.capabilities = capabilities;
+            // Text an ops client prepared before the backend declared its
+            // capabilities is re-measured as the backend will show it.
+            inner.tree.refresh_metrics();
+        }
     }
 
     /// Whether the handler of the last [`Event::KeyDown`] the core handled
@@ -499,6 +538,9 @@ impl UiCore {
         let quitting = inner.lifecycle == Lifecycle::Quitting;
         if quitting {
             out.push(Mutation::Quit);
+        }
+        if let Some(pending) = &mut inner.client_quit {
+            pending.delivered = true;
         }
         drop(inner);
         self.deliver_app_events();

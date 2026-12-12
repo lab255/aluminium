@@ -127,9 +127,11 @@ pub(crate) struct Tree {
     pub windows: Vec<TreeWindow>,
     /// Every window id ever opened; ids are never reused.
     pub used_windows: HashSet<WindowId>,
-    /// The backend declared `Capabilities::window_styles`. Without it a
-    /// window opens `Plain` with no subtitle (WS-1 Phase D).
-    pub window_styles: bool,
+    /// What the backend declared (mirrored from `set_capabilities`).
+    /// Without `window_styles` a window opens `Plain` with no subtitle;
+    /// a client's numeric weight or line height is lowered without
+    /// `font_weights` or `line_height`.
+    pub capabilities: crate::protocol::Capabilities,
     /// Client node ids that were removed; ids are never reused.
     pub retired: HashSet<NodeId>,
     pub mutations: Vec<Mutation>,
@@ -275,6 +277,99 @@ fn live_weight(props: &[Prop], fallback: FontWeight, reserve_bold: bool) -> Font
     }
 }
 
+/// The weight a backend with `caps` shows for `weight`: itself with
+/// numeric weights, else bold from semibold up (the builders' fallback).
+fn shown_weight(caps: &crate::protocol::Capabilities, weight: FontWeight) -> FontWeight {
+    if caps.font_weights {
+        weight
+    } else if weight.is_bold() {
+        FontWeight::BOLD
+    } else {
+        FontWeight::REGULAR
+    }
+}
+
+/// The line height a backend with `caps` shows: none without the
+/// capability (the font's own).
+fn shown_line_height(
+    caps: &crate::protocol::Capabilities,
+    line_height: Option<f32>,
+) -> Option<f32> {
+    line_height.filter(|_| caps.line_height)
+}
+
+/// `prop` as a backend with `caps` receives it: a numeric weight becomes
+/// `Bold` without `font_weights`, and a line height is dropped without
+/// `line_height`. An ops client sends them whatever the backend, and its
+/// ops may run before the backend declares its capabilities, so this is
+/// applied as each batch's mutations leave the tree.
+fn lower_prop(caps: &crate::protocol::Capabilities, prop: Prop) -> Option<Prop> {
+    match prop {
+        Prop::FontWeight(weight) if !caps.font_weights => Some(Prop::Bold(weight.is_bold())),
+        Prop::LineHeight(_) if !caps.line_height => None,
+        prop => Some(prop),
+    }
+}
+
+/// `mutation` as a backend with `caps` receives it (see [`lower_prop`]);
+/// without `window_styles` a window opens `Plain` with no subtitle.
+fn lower_mutation(caps: &crate::protocol::Capabilities, mutation: Mutation) -> Option<Mutation> {
+    Some(match mutation {
+        Mutation::SetProp { id, prop } => Mutation::SetProp {
+            id,
+            prop: lower_prop(caps, prop)?,
+        },
+        Mutation::Create {
+            id,
+            kind,
+            parent,
+            props,
+            before,
+        } => Mutation::Create {
+            id,
+            kind,
+            parent,
+            props: props
+                .into_iter()
+                .filter_map(|p| lower_prop(caps, p))
+                .collect(),
+            before,
+        },
+        Mutation::CreateWindow {
+            window,
+            title,
+            width,
+            height,
+            min_width,
+            min_height,
+            titlebar_transparent,
+            background,
+            movable_by_background,
+            appearance,
+            style,
+            subtitle,
+        } if !caps.window_styles
+            && (style != crate::protocol::WindowStyle::Plain || !subtitle.is_empty()) =>
+        {
+            Mutation::CreateWindow {
+                window,
+                title,
+                width,
+                height,
+                min_width,
+                min_height,
+                titlebar_transparent,
+                background,
+                movable_by_background,
+                appearance,
+                style: crate::protocol::WindowStyle::Plain,
+                subtitle: String::new(),
+            }
+        }
+        other => other,
+    })
+}
+
 /// The taffy display mode of a node with `style`: none when hidden, else
 /// the style's own (a flex container, or a grid for a `Grid` primitive).
 pub(crate) fn display_for(hidden: bool, style: &Style) -> taffy::Display {
@@ -301,7 +396,7 @@ impl Tree {
             widget_lookup: HashMap::new(),
             windows: Vec::new(),
             used_windows: HashSet::new(),
-            window_styles: false,
+            capabilities: crate::protocol::Capabilities::default(),
             retired: HashSet::new(),
             mutations: Vec::new(),
             pending_creates: HashMap::new(),
@@ -482,7 +577,12 @@ impl Tree {
                     })
                     .unwrap_or_default();
                 let mut text_style = style.text_style(&*self.metrics);
-                text_style.weight = live_weight(&props, text_style.weight, reserve_bold);
+                text_style.weight = shown_weight(
+                    &self.capabilities,
+                    live_weight(&props, text_style.weight, reserve_bold),
+                );
+                text_style.line_height =
+                    shown_line_height(&self.capabilities, text_style.line_height);
                 // The backend applies the create props in order and skips
                 // families it does not support (see set_prop), so the font
                 // on screen is the last supported family, else its default.
@@ -738,6 +838,7 @@ impl Tree {
         let unsupported_family =
             matches!(prop, Prop::FontFamily(f) if !self.measurer.supports_family(f));
         if affects_measure(&prop) && !unsupported_family {
+            let caps = self.capabilities;
             let taffy_node = self.nodes[key].taffy;
             if let Some(ctx) = self.taffy.get_node_context_mut(taffy_node) {
                 // A new path re-measures only when its view box changed.
@@ -748,10 +849,14 @@ impl Tree {
                     Prop::FontSize(s) => ctx.text_style.size = *s,
                     Prop::Bold(_) | Prop::FontWeight(_) => {
                         let applied = &self.nodes[key].applied_props;
-                        ctx.text_style.weight =
-                            live_weight(applied, ctx.text_style.weight, ctx.reserve_bold);
+                        ctx.text_style.weight = shown_weight(
+                            &caps,
+                            live_weight(applied, ctx.text_style.weight, ctx.reserve_bold),
+                        );
                     }
-                    Prop::LineHeight(l) => ctx.text_style.line_height = *l,
+                    Prop::LineHeight(l) => {
+                        ctx.text_style.line_height = shown_line_height(&caps, *l);
+                    }
                     Prop::FontFamily(f) => ctx.text_style.family = *f,
                     Prop::Wrap(w) => ctx.wrap = *w,
                     Prop::Items(i) => ctx.items = i.clone(),
@@ -1020,6 +1125,31 @@ impl Tree {
                 (node.kind, node.style.clone())
             };
             self.set_style(key, kind, &style);
+            // The weight and line height measured follow the backend's
+            // capabilities, which may have arrived after the props.
+            let caps = self.capabilities;
+            let taffy_node = self.nodes[key].taffy;
+            let node = &self.nodes[key];
+            let props: Vec<&Prop> = node
+                .create_props
+                .iter()
+                .chain(&node.applied_props)
+                .collect();
+            let line_height = props
+                .iter()
+                .rev()
+                .find_map(|p| match p {
+                    Prop::LineHeight(l) => Some(*l),
+                    _ => None,
+                })
+                .unwrap_or(style.line_height);
+            let owned: Vec<Prop> = props.into_iter().cloned().collect();
+            if let Some(ctx) = self.taffy.get_node_context_mut(taffy_node) {
+                let fallback = style.text_style(&*self.metrics).weight;
+                ctx.text_style.weight =
+                    shown_weight(&caps, live_weight(&owned, fallback, ctx.reserve_bold));
+                ctx.text_style.line_height = shown_line_height(&caps, line_height);
+            }
             let explicit_size = style.font_size.is_some()
                 || self.nodes[key]
                     .applied_props
@@ -1070,7 +1200,10 @@ impl Tree {
         let Some(ctx) = self.taffy.get_node_context_mut(taffy_node) else {
             return;
         };
-        let measured = live_weight(applied, FontWeight::REGULAR, reserve_bold);
+        let measured = shown_weight(
+            &self.capabilities,
+            live_weight(applied, FontWeight::REGULAR, reserve_bold),
+        );
         if ctx.reserve_bold == reserve_bold
             && ctx.min_lines == min_lines
             && ctx.text_style.weight == measured
@@ -1139,11 +1272,8 @@ impl Tree {
         client: bool,
     ) {
         self.used_windows.insert(window);
-        let (style, subtitle) = if self.window_styles {
-            (options.style, options.subtitle.clone())
-        } else {
-            (crate::protocol::WindowStyle::Plain, String::new())
-        };
+        // Lowered for a backend without `window_styles` in `finish`.
+        let (style, subtitle) = (options.style, options.subtitle.clone());
         self.mutations.push(Mutation::CreateWindow {
             window,
             title: options.title.clone(),
@@ -1195,7 +1325,11 @@ impl Tree {
             }
         }
         self.pending_creates.clear();
+        let caps = self.capabilities;
         std::mem::take(&mut self.mutations)
+            .into_iter()
+            .filter_map(|m| lower_mutation(&caps, m))
+            .collect()
     }
 
     /// The native widgets of every open window in document order, grouped

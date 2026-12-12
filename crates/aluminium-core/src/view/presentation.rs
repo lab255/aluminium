@@ -29,10 +29,14 @@ pub(crate) trait PresentationHost {
     fn window_is_open(&self, window: WindowId) -> bool;
     /// What the backend declared it supports.
     fn capabilities(&self) -> Capabilities;
-    /// A live widget's box in window coordinates, from the last layout.
-    fn widget_rect(&self, id: WidgetId) -> Option<crate::protocol::Rect>;
+    /// A live widget's box in window coordinates, laying the tree out
+    /// first if it changed (a resize in this batch, say).
+    fn widget_rect(&mut self, id: WidgetId) -> Option<crate::protocol::Rect>;
     /// An open window's content size.
     fn window_size(&self, window: WindowId) -> Option<crate::protocol::Size>;
+    /// An open window's content-size signal (it changes as the window
+    /// resizes).
+    fn window_size_signal(&self, window: WindowId) -> Option<crate::Signal<crate::protocol::Size>>;
     /// The frame the core last laid a live widget out at, relative to its
     /// native parent; `None` before its first layout or once it is
     /// destroyed. Themed controls read it to turn a pointer position into

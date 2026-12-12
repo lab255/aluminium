@@ -2924,6 +2924,75 @@ pub fn split_pane_offsets(panes: &[SplitPane]) -> Vec<f32> {
         .collect()
 }
 
+/// The sizes a split view `extent` points long shows its panes at. Each
+/// visible pane but the last shows its `size` while every pane fits; when
+/// they do not (the window shrank), they shrink as flexbox shrinks them, in
+/// proportion to their sizes and never below their minimums, so the last
+/// pane keeps at least its minimum inside the split view. The panes' `size`
+/// is the preferred size, kept for when the split view grows again: a
+/// backend shows these sizes without reporting them as a change. A
+/// collapsed pane shows 0; the last visible pane's entry is the rest.
+pub fn split_shown_sizes(panes: &[SplitPane], extent: f32) -> Vec<f32> {
+    let visible: Vec<usize> = (0..panes.len()).filter(|&i| !panes[i].collapsed).collect();
+    let mut shown = vec![0.0; panes.len()];
+    let Some((&last, fixed)) = visible.split_last() else {
+        return shown;
+    };
+    for &i in fixed {
+        shown[i] = panes[i].size;
+    }
+    let dividers = SPLIT_DIVIDER_THICKNESS * fixed.len() as f32;
+    let room = extent - dividers - panes[last].min;
+    let mut frozen = vec![false; panes.len()];
+    // Flexbox's shrink loop: share the overflow by size, freezing a pane
+    // that would go below its minimum at the minimum, until it fits.
+    loop {
+        let used: f32 = fixed.iter().map(|&i| shown[i]).sum();
+        let over = used - room;
+        let free: Vec<usize> = fixed.iter().copied().filter(|&i| !frozen[i]).collect();
+        let basis: f32 = free.iter().map(|&i| panes[i].size).sum();
+        if over <= 0.0 || free.is_empty() || basis <= 0.0 {
+            break;
+        }
+        let mut froze = false;
+        for &i in &free {
+            let target = shown[i] - over * panes[i].size / basis;
+            if target <= panes[i].min {
+                shown[i] = panes[i].min;
+                frozen[i] = true;
+                froze = true;
+            }
+        }
+        if !froze {
+            for &i in &free {
+                shown[i] -= over * panes[i].size / basis;
+            }
+            break;
+        }
+    }
+    let used: f32 = fixed.iter().map(|&i| shown[i]).sum();
+    shown[last] = (extent - dividers - used).max(panes[last].min);
+    shown
+}
+
+/// [`split_pane_offsets`] for the sizes the panes show in a split view
+/// `extent` points long ([`split_shown_sizes`]).
+pub fn split_pane_offsets_in(panes: &[SplitPane], extent: f32) -> Vec<f32> {
+    let shown = split_shown_sizes(panes, extent);
+    let mut at = 0.0;
+    panes
+        .iter()
+        .zip(shown)
+        .map(|(pane, size)| {
+            let offset = at;
+            if !pane.collapsed {
+                at += size + SPLIT_DIVIDER_THICKNESS;
+            }
+            offset
+        })
+        .collect()
+}
+
 /// What the user did to a split view, reported by [`Event::SplitChanged`]:
 /// every pane's new size and collapsed state, in order. Build it with
 /// [`SplitChange::new`].

@@ -1425,9 +1425,17 @@ pane, and their frames are relative to that pane.
 
 * `Prop::SplitPanes(Vec<SplitPane>)` gives each pane's size, minimum,
   maximum, whether it can collapse, and whether it is collapsed. The core
-  owns the sizes. Each pane but the last is laid out at its size, the last
-  takes the rest, and dividers are `SPLIT_DIVIDER_THICKNESS` wide
-  (`split_pane_offsets` gives the pane origins).
+  owns the sizes, which are the panes' *preferred* sizes. Each pane but
+  the last is shown at its size, the last takes the rest, and dividers are
+  `SPLIT_DIVIDER_THICKNESS` wide. When the split view is too short for
+  every pane at its size (the window shrank), the backend shows the panes
+  shrunk as flexbox shrinks them, in proportion to their sizes and never
+  below their minimums, so the last pane keeps its minimum inside the
+  split view. That clamp is display only: the backend does not report it,
+  and the preferred sizes return when the split view grows again.
+  `split_shown_sizes(panes, extent)` and `split_pane_offsets_in(panes,
+  extent)` compute the shown sizes and pane origins; the core lays the
+  panes' content out the same way.
 * The backend draws the dividers. When the user drags one, the backend
   clamps the new size to the pane's limits and to the room the later panes
   leave (each later fixed pane at its laid-out size, the last at its
@@ -1476,6 +1484,8 @@ focus). The second is a focused `SurfaceRole::Popover` surface placed on
 the anchor's preferred edge. It flips to the opposite edge when that side
 has less than a third of the window and the opposite side has more, and it
 is kept inside the window (less an 8-point margin) along the other axis.
+While it is open it follows its anchor when the window resizes, on the
+edge it opened on, without rebuilding its content.
 
 ## Surface roles
 
@@ -1485,7 +1495,8 @@ paints the platform's own background, border and corner radius for the
 role (AppKit `NSVisualEffectView` materials and box styles, libadwaita
 style classes, Fluent layers). Without the capability, the core sends the
 theme's background, border and radius for the role as ordinary Surface
-props instead.
+props instead: `GroupBackground` for `Group`, `SidebarBackground` for
+`Sidebar`, read from the surface's own theme scope.
 
 ## Icons
 
@@ -1509,6 +1520,12 @@ stroke 2/24 of the icon's size wide.
   the core sends nothing.
 * Measurement must use the same weight and line height that the label
   draws with.
+
+An ops client sends `FontWeight` and `LineHeight` whatever the backend, and
+its ops may run before the backend declares its capabilities. The core
+lowers them as each batch's mutations leave it (and measures accordingly),
+as it does a window's style and subtitle without `window_styles`, so a
+backend never receives a prop it did not declare.
 
 ## Web views
 
@@ -1577,6 +1594,13 @@ without `Quit` means the app refused. This is the batched form of the
 
 `request_quit()` and `UiHandle::request_quit()` let the app start the same
 sequence itself.
+
+The builder layer's windows answer at once. Then each open window of the
+ops client gets `CloseRequested`, as for a user's close, and the quit
+waits for its answers: it happens in the batch where the last of them
+closes (`Op::CloseWindow`), and is refused if one is still open once the
+client's answers to those events have run (the next drain of posted work:
+a client answers from its app-event sink, or before the next event).
 
 ## Clipboard and URLs
 

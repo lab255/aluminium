@@ -16,7 +16,7 @@
 // Node declarations of the same names; add that file to your tsconfig's
 // `include` when targeting `alu run` alone.
 
-import type { Icon, Key, ShapePath, SplitPane, SurfaceRole, SystemColor } from './wire.js';
+import type { Key, ShapePath, SystemColor } from './wire.js';
 import type { Cleanup, Scope, SignalOptions } from './reactive.js';
 
 export type { Cleanup, Scope, SignalOptions };
@@ -310,24 +310,6 @@ export interface ViewMethods extends View {
   accessibilitySelected(b?: Reactive<boolean>): this;
   /** Tell assistive technology the field must be filled in. */
   accessibilityRequired(b?: Reactive<boolean>): this;
-  /** A numeric font weight, 1 to 1000 (400 regular, 700 bold). */
-  fontWeight(n: Reactive<number>): this;
-  /** Line height in points, or `null` for the font's own. */
-  lineHeight(n: Reactive<number | null>): this;
-  /** A named icon (a bundled shape where the platform has none), or `null`. */
-  icon(i: Reactive<Icon | null>): this;
-  /** A platform surface role (sidebar, card, ...), or `null` for none. */
-  surfaceRole(r: Reactive<SurfaceRole | null>): this;
-  /** A split view's panes. Split views are not ops node kinds yet. */
-  splitPanes(p: Reactive<SplitPane[]>): this;
-  /** The key a split view saves its divider positions under. */
-  splitAutosave(s: Reactive<string>): this;
-  /** A web view's URL. Web views are not ops node kinds yet. */
-  url(s: Reactive<string>): this;
-  /** The most lines a log view keeps. Log views are not ops node kinds yet. */
-  maxLines(n: Reactive<number>): this;
-  /** Whether a log view scrolls to new text. */
-  followTail(b?: Reactive<boolean>): this;
   /** The pointer entered (`true`) or left (`false`) the view. */
   onHover(f: (hovered: boolean) => void): this;
   /** The view gained (`true`) or lost (`false`) keyboard focus. */
@@ -449,6 +431,17 @@ export interface TextBuilder extends LayoutMethods, ViewMethods, FontSizeMethod 
   truncation(t: Reactive<Truncation>): this;
   /** Let the user select and copy the text. */
   selectable(b?: Reactive<boolean>): this;
+  /**
+   * A numeric font weight, 1 to 1000 (400 regular, 600 semibold, 700
+   * bold). A backend without numeric weights shows bold from 600 up.
+   */
+  fontWeight(n: Reactive<number>): this;
+  /**
+   * Line height as a multiple of the font's natural line height (`1.5`
+   * spaces lines half again as far apart), or `null` for the natural one.
+   * A backend without line heights keeps the natural one.
+   */
+  lineHeight(n: Reactive<number | null>): this;
 }
 
 /** A `Button`. */

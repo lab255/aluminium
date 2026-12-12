@@ -118,6 +118,11 @@ pub(crate) fn anchored(anchor: Rect, size: Size, edge: Edge) -> Anchored {
         Edge::Leading if before < size.width / 3.0 && after > before => Edge::Trailing,
         other => other,
     };
+    anchored_on(anchor, size, edge)
+}
+
+/// The region for a popover on `edge` of `anchor`, without flipping.
+fn anchored_on(anchor: Rect, size: Size, edge: Edge) -> Anchored {
     let m = Some(EDGE_MARGIN);
     let (insets, lead) = match edge {
         Edge::Bottom => (
@@ -144,10 +149,17 @@ pub(crate) fn anchored(anchor: Rect, size: Size, edge: Edge) -> Anchored {
     }
 }
 
+/// Recomputes an anchored overlay's region, on the edge it opened on, from
+/// the layout as of now; paired with the window's size signal, whose
+/// changes re-run it.
+type Regeometry = (crate::Signal<Size>, Rc<dyn Fn() -> Option<Anchored>>);
+
 /// `panel` placed in its region: after a spacer of `lead` along the free
 /// axis that shrinks when the panel would otherwise leave the region, and
-/// against the anchor along the other.
-fn place_anchored(panel: View, at: &Anchored) -> View {
+/// against the anchor along the other. With `regeometry`, the region and
+/// the lead follow the anchor when the window resizes; the panel and its
+/// content stay as they are.
+fn place_anchored(panel: View, at: &Anchored, regeometry: Option<Regeometry>) -> View {
     let horizontal = matches!(at.edge, Edge::Top | Edge::Bottom);
     let mut spacer = Column::new();
     {
@@ -160,6 +172,26 @@ fn place_anchored(panel: View, at: &Anchored) -> View {
             s.height = Dim::Px(at.lead);
             s.min_height = Dim::Px(0.0);
         }
+    }
+    if let Some(regeometry) = &regeometry {
+        let (size, regeometry) = regeometry.clone();
+        // The first run is the mount, already placed (and mid-mount, so no
+        // time to lay the tree out); later runs follow a resize. Every run
+        // reads the size, so each resize re-runs it.
+        let mounted = Cell::new(false);
+        spacer.el_mut().interaction.restyle = Some(Rc::new(move |s| {
+            let _ = size.get();
+            if !mounted.replace(true) {
+                return;
+            }
+            if let Some(at) = regeometry() {
+                if horizontal {
+                    s.width = Dim::Px(at.lead);
+                } else {
+                    s.height = Dim::Px(at.lead);
+                }
+            }
+        }));
     }
     let mut panel_box = Column::new().child(panel);
     panel_box.el_mut().style.flex_shrink = 0.0;
@@ -178,11 +210,29 @@ fn place_anchored(panel: View, at: &Anchored) -> View {
         Edge::Trailing => style.align_items = Some(Align::Start),
     }
     region.el_mut().style = style;
+    if let Some((size, regeometry)) = regeometry {
+        let mounted = Cell::new(false);
+        region.el_mut().interaction.restyle = Some(Rc::new(move |s| {
+            let _ = size.get();
+            if !mounted.replace(true) {
+                return;
+            }
+            if let Some(at) = regeometry() {
+                s.absolute = Some(at.insets);
+            }
+        }));
+    }
     region.into()
 }
 
-/// `content` placed in the window for `placement`.
-fn place(content: View, placement: &OverlayPlacement, window: WindowId) -> View {
+/// `content` placed in the window for `placement`. An anchored overlay
+/// follows its anchor when `size` (the window's size signal) changes.
+fn place(
+    content: View,
+    placement: &OverlayPlacement,
+    window: WindowId,
+    size: Option<crate::Signal<Size>>,
+) -> View {
     let mut style = fill();
     match placement {
         OverlayPlacement::Fill => style.align_items = Some(Align::Stretch),
@@ -202,7 +252,14 @@ fn place(content: View, placement: &OverlayPlacement, window: WindowId) -> View 
         }
         OverlayPlacement::Anchored { anchor, edge } => {
             if let Some(at) = anchor_geometry(anchor, window, *edge) {
-                return place_anchored(content, &at);
+                let regeometry = size.map(|size| -> Regeometry {
+                    let (anchor, edge) = (anchor.clone(), at.edge);
+                    (
+                        size,
+                        Rc::new(move || anchor_geometry_on(&anchor, window, edge)),
+                    )
+                });
+                return place_anchored(content, &at, regeometry);
             }
             // Not mounted, or no layout yet (shown while the window is
             // built): centred.
@@ -216,12 +273,25 @@ fn place(content: View, placement: &OverlayPlacement, window: WindowId) -> View 
 }
 
 fn anchor_geometry(anchor: &FocusHandle, window: WindowId, edge: Edge) -> Option<Anchored> {
+    anchor_rect(anchor, window).map(|(rect, size)| anchored(rect, size, edge))
+}
+
+/// [`anchor_geometry`] on `edge`, without flipping.
+fn anchor_geometry_on(anchor: &FocusHandle, window: WindowId, edge: Edge) -> Option<Anchored> {
+    anchor_rect(anchor, window).map(|(rect, size)| anchored_on(rect, size, edge))
+}
+
+/// The anchor's box and the window's size, laid out as of now.
+fn anchor_rect(anchor: &FocusHandle, window: WindowId) -> Option<(Rect, Size)> {
     let id = anchor.widget()?;
     crate::runtime::with_current_host(|host, _, _| {
         Some((host.widget_rect(id)?, host.window_size(window)?))
     })
     .flatten()
-    .map(|(rect, size)| anchored(rect, size, edge))
+}
+
+fn window_size_signal(window: WindowId) -> Option<crate::Signal<Size>> {
+    crate::runtime::with_current_host(|host, _, _| host.window_size_signal(window)).flatten()
 }
 
 fn current_window() -> Option<WindowId> {
@@ -240,7 +310,8 @@ pub fn show_overlay(
 ) -> OverlayHandle {
     let window = current_window()
         .expect("show_overlay() must be called while building a window or handling its events");
-    let body: Rc<dyn Fn() -> View> = Rc::new(move || place(content(), &placement, window));
+    let size = window_size_signal(window);
+    let body: Rc<dyn Fn() -> View> = Rc::new(move || place(content(), &placement, window, size));
     let mount = mount_overlay(fill(), body).expect("the window has an overlay layer");
     OverlayHandle {
         mount,
@@ -312,6 +383,7 @@ impl Popover {
         let window = current_window().expect(
             "Popover::show() must be called while building a window or handling its events",
         );
+        let size = window_size_signal(window);
         let placement = match anchor {
             Some(anchor) => OverlayPlacement::Anchored { anchor, edge },
             None => OverlayPlacement::Center,
@@ -368,7 +440,7 @@ impl Popover {
             Column::new()
                 .grow()
                 .child(scrim)
-                .child(place(panel.into(), &placement, window))
+                .child(place(panel.into(), &placement, window, size))
                 .into()
         });
         let mount = mount_overlay(fill(), body).expect("the window has an overlay layer");

@@ -349,6 +349,48 @@ fn a_group_surface_without_the_capability_reads_its_own_theme_scope() {
     assert_eq!(border_width, 2.5, "the scope's border width");
 }
 
+/// A surface with `role` inside a theme whose role colours are all
+/// distinct, without the surface-role capability: its background and
+/// border.
+fn role_colours(role: SurfaceRole) -> (Option<Rgba>, Option<Rgba>) {
+    use aluminium_core::theme::ColorToken;
+    let ui = HeadlessUi::with_capabilities(
+        App::new()
+            .theme(Theme::aluminium())
+            .window(Window::new("Main", move || {
+                ThemeScope::modify(
+                    |t| {
+                        *t = t
+                            .clone()
+                            .with_color(ColorToken::GroupBackground, Rgba::rgb(1, 2, 3))
+                            .with_color(ColorToken::SidebarBackground, Rgba::rgb(4, 5, 6))
+                            .with_color(ColorToken::ControlBackground, Rgba::rgb(7, 8, 9))
+                            .with_color(ColorToken::Separator, Rgba::rgb(10, 11, 12));
+                    },
+                    Surface::new().role(role).child(Text::new("inside")),
+                )
+                .into()
+            })),
+        headless_capabilities(),
+    );
+    let w = &ui.widgets[&ui.only(WidgetKind::Surface)];
+    (w.background, w.border_color)
+}
+
+#[test]
+fn group_and_sidebar_fallbacks_use_their_own_theme_colours() {
+    assert_eq!(
+        role_colours(SurfaceRole::Group),
+        (Some(Rgba::rgb(1, 2, 3)), Some(Rgba::rgb(10, 11, 12))),
+        "Group: GroupBackground with a Separator border"
+    );
+    assert_eq!(
+        role_colours(SurfaceRole::Sidebar),
+        (Some(Rgba::rgb(4, 5, 6)), None),
+        "Sidebar: SidebarBackground, no border"
+    );
+}
+
 #[test]
 fn a_group_surface_with_the_capability_sends_only_the_role() {
     let look = group_surface(caps(|c| c.surface_roles = true));
@@ -1501,6 +1543,43 @@ fn dragging_a_divider_never_pushes_a_pane_out_of_a_three_pane_split() {
 }
 
 #[test]
+fn shrinking_the_window_keeps_every_pane_on_screen_and_widening_restores_them() {
+    let mut ui = HeadlessUi::new(
+        App::new().window(
+            Window::new("Resize", || {
+                SplitView::new()
+                    .pane(
+                        Pane::new(Text::new("a").test_id("a"))
+                            .size(450.0)
+                            .limits(80.0, 600.0),
+                    )
+                    .pane(Pane::new(Text::new("b").test_id("b")).limits(100.0, f32::INFINITY))
+                    .into()
+            })
+            .size(650.0, 300.0),
+        ),
+    );
+    let pane = |ui: &HeadlessUi, id: &str| {
+        let text = ui.find_by_test_id(id).unwrap();
+        ui.absolute_frame(text)
+    };
+    assert_eq!(pane(&ui, "a").x, 0.0);
+    let b_at_650 = pane(&ui, "b").x;
+    assert!(b_at_650 > 450.0, "a at its preferred 450: b at {b_at_650}");
+
+    ui.resize(WindowId(1), 350.0, 300.0);
+    let b = pane(&ui, "b");
+    assert!(
+        b.x + 100.0 <= 350.0,
+        "the last pane keeps its 100-point minimum inside a 350-point window: starts at {}",
+        b.x
+    );
+
+    ui.resize(WindowId(1), 650.0, 300.0);
+    assert_eq!(pane(&ui, "b").x, b_at_650, "the preferred size is restored");
+}
+
+#[test]
 fn adding_a_pane_mounts_a_new_split_view_instead_of_panicking() {
     let inspector = signal(false);
     let mut ui = HeadlessUi::new(App::new().window(Window::new("Grow", move || {
@@ -1665,6 +1744,60 @@ fn a_wide_popover_near_the_window_edge_stays_inside_it() {
         f.x >= 0.0 && f.x + f.width <= 400.0,
         "{f:?} leaves the 400-point window"
     );
+}
+
+#[test]
+fn an_open_popover_follows_its_anchor_when_the_window_resizes() {
+    let built = Rc::new(Cell::new(0));
+    let b = built.clone();
+    let mut ui = HeadlessUi::new(
+        App::new().window(
+            Window::new("Resize", move || {
+                let anchor = FocusHandle::new();
+                let (a, b) = (anchor.clone(), b.clone());
+                Row::new()
+                    .child(Spacer::new())
+                    .child(Button::new("More").focus_handle(&anchor).on_click(move || {
+                        let b = b.clone();
+                        aluminium_core::Popover::new(move || {
+                            b.set(b.get() + 1);
+                            let count = signal(0);
+                            Surface::new()
+                                .test_id("inside")
+                                .child(Text::dynamic(move || format!("n{}", count.get())))
+                                .child(
+                                    Button::new("inc").on_click(move || count.update(|n| *n += 1)),
+                                )
+                                .into()
+                        })
+                        .anchor(&a)
+                        .show();
+                    }))
+                    .into()
+            })
+            .size(400.0, 300.0),
+        ),
+    );
+    ui.click("More");
+    ui.click("inc");
+    let more = ui.find_by_text("More").unwrap();
+    let inside = ui.find_by_test_id("inside").unwrap();
+    let offset = |ui: &HeadlessUi| {
+        let (a, p) = (ui.absolute_frame(more), ui.absolute_frame(inside));
+        (p.x + p.width) - (a.x + a.width)
+    };
+    let before = offset(&ui);
+
+    ui.resize(WindowId(1), 800.0, 300.0);
+    assert_eq!(
+        offset(&ui),
+        before,
+        "the popover moved with its right-aligned anchor"
+    );
+    let p = ui.absolute_frame(inside);
+    assert!(p.x + p.width <= 800.0);
+    assert!(ui.has_text("n1"), "its content kept its state");
+    assert_eq!(built.get(), 1, "and was not rebuilt");
 }
 
 #[test]

@@ -257,7 +257,12 @@ impl From<SplitView> for View {
                 pane_el.style.flex_basis = Dim::Px(0.0);
                 pane_el.style.min_width = Dim::Px(specs[i].0);
             } else {
-                pane_el.style.flex_shrink = 0.0;
+                // The preferred size is the basis; a window too narrow for
+                // every pane at its preferred size shrinks the panes toward
+                // their minimums, so none leaves the window, and widening
+                // it again restores the preferred sizes (kept in `state`).
+                pane_el.style.flex_shrink = 1.0;
+                pane_el.style.min_width = Dim::Px(specs[i].0);
                 pane_el.interaction.restyle = Some(Rc::new(move |style| {
                     let size = state.with(|s| s[i].size);
                     style.width = Dim::Px(size);

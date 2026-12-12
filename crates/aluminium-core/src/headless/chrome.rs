@@ -367,8 +367,8 @@ impl HeadlessUi {
     pub(super) fn content_origin(&self, parent: NativeParent) -> (f32, f32) {
         match parent {
             NativeParent::SplitPane { split, pane } => {
-                let panes = &self.widgets[&split].chrome.split_panes;
-                let offsets = split_pane_offsets(panes);
+                let w = &self.widgets[&split];
+                let offsets = split_pane_offsets_in(&w.chrome.split_panes, w.frame.width);
                 (offsets.get(pane as usize).copied().unwrap_or(0.0), 0.0)
             }
             _ => (0.0, 0.0),
@@ -473,8 +473,9 @@ impl HeadlessUi {
         if divider + 1 >= panes.len() {
             return Err(format!("{id} has no divider {divider}"));
         }
-        let offsets = split_pane_offsets(&panes);
         let total = w.frame.width;
+        let offsets = split_pane_offsets_in(&panes, total);
+        let shown = split_shown_sizes(&panes, total);
         let start = offsets[divider];
         let wanted = (position - start).max(0.0);
         let pane = &mut panes[divider];
@@ -495,7 +496,7 @@ impl HeadlessUi {
                     } else if divider + 1 + k == last {
                         p.min + SPLIT_DIVIDER_THICKNESS
                     } else {
-                        p.size + SPLIT_DIVIDER_THICKNESS
+                        shown[divider + 1 + k] + SPLIT_DIVIDER_THICKNESS
                     }
                 })
                 .sum();

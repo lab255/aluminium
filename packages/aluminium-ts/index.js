@@ -702,12 +702,11 @@ class V {
   accessibilitySelected(b = true) { return this._set('AccessibilitySelected', b, (v) => !!v); }
   accessibilityRequired(b = true) { return this._set('AccessibilityRequired', b, (v) => !!v); }
 
-  // ---- chrome (WS-1 Phase D) --------------------------------------------
-  // The prop goes to the node as is: a backend honours it on the kinds the
-  // backend contract lists, and a backend without the capability falls
-  // back. Web, log and split views are not ops node kinds yet, so their
-  // props are here for parity with the core's vocabulary.
+  // ---- text (WS-1 Phase D) ----------------------------------------------
+  // The core lowers these for a backend without the capability: a numeric
+  // weight becomes bold or regular, and a line height is dropped.
   fontWeight(n) {
+    if (this.kind !== 'text') throw new ViewError(`fontWeight() is for Text, not ${this.kind}`);
     return this._set('FontWeight', n, (v) => {
       const w = num(v, 'fontWeight');
       if (!Number.isInteger(w) || w < 1 || w > 1000) {
@@ -716,16 +715,15 @@ class V {
       return w;
     });
   }
-  lineHeight(n) { return this._set('LineHeight', n, (v) => (v === null ? null : num(v, 'lineHeight'))); }
-  icon(i) { return this._set('Icon', i, (v) => (v === null ? null : wireEnum('Icon', v, 'icon'))); }
-  surfaceRole(r) {
-    return this._set('SurfaceRole', r, (v) => (v === null ? null : wireEnum('SurfaceRole', v, 'surface role')));
+  lineHeight(n) {
+    if (this.kind !== 'text') throw new ViewError(`lineHeight() is for Text, not ${this.kind}`);
+    return this._set('LineHeight', n, (v) => {
+      if (v === null) return null;
+      const m = num(v, 'lineHeight');
+      if (!(m > 0)) throw new ViewError(`invalid lineHeight ${v}: expected a positive multiple`);
+      return m;
+    });
   }
-  splitPanes(p) { return this._set('SplitPanes', p, (v) => v); }
-  splitAutosave(s) { return this._set('SplitAutosave', s, String); }
-  url(s) { return this._set('Url', s, String); }
-  maxLines(n) { return this._set('MaxLines', n, (v) => num(v, 'maxLines')); }
-  followTail(b = true) { return this._set('FollowTail', b, (v) => !!v); }
 
   /** A controlled text input: programmatic writes echo the edit seq. */
   _controlled(f) {
@@ -1374,13 +1372,6 @@ export const __coverage = {
     Stroke: 'stroke',
     FontWeight: 'fontWeight',
     LineHeight: 'lineHeight',
-    Icon: 'icon',
-    SurfaceRole: 'surfaceRole',
-    SplitPanes: 'splitPanes',
-    SplitAutosave: 'splitAutosave',
-    Url: 'url',
-    MaxLines: 'maxLines',
-    FollowTail: 'followTail',
     AccessibilitySelected: 'accessibilitySelected',
     AccessibilityRequired: 'accessibilityRequired',
   },

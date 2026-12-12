@@ -571,7 +571,17 @@ impl UiCore {
     /// close, in id order, as for `WindowCloseRequested`. If none refuses,
     /// the batch ends with `Quit` whatever the last-window policy; a batch
     /// without `Quit` means the app refused.
+    ///
+    /// The builder layer's windows answer at once. Then each open window
+    /// of the ops client gets `CloseRequested`, as for a user's close, and
+    /// the quit waits for its answers: it happens in the batch where the
+    /// last of them closes, and is refused if one is still open once the
+    /// client's answers to those events have been applied (the next drain:
+    /// a client answers from its sink, or before the next event).
     pub(super) fn quit_requested(&self) {
+        if self.inner.borrow().client_quit.is_some() {
+            return; // already asked; waiting for the client
+        }
         let open: Vec<WindowId> = {
             let inner = self.inner.borrow();
             let mut open: Vec<WindowId> = inner
@@ -589,7 +599,29 @@ impl UiCore {
                 return;
             }
         }
-        self.inner.borrow_mut().request_quit();
+        let mut inner = self.inner.borrow_mut();
+        let mut clients: Vec<WindowId> = inner
+            .tree
+            .windows
+            .iter()
+            .filter(|w| w.client)
+            .map(|w| w.id)
+            .collect();
+        clients.sort();
+        if clients.is_empty() {
+            inner.request_quit();
+            return;
+        }
+        for &window in &clients {
+            inner.app_events.push(crate::tree::AppEvent::Window {
+                window,
+                kind: crate::tree::WindowEventKind::CloseRequested,
+            });
+        }
+        inner.client_quit = Some(super::ClientQuit {
+            waiting: clients,
+            delivered: false,
+        });
     }
 
     fn environment_changed(&self, environment: Environment) -> Flow {

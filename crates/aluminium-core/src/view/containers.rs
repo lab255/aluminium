@@ -164,8 +164,8 @@ fn role_look(role: SurfaceRole) -> RoleLook {
         radius,
     };
     match role {
-        SurfaceRole::Group => look(ColorToken::ControlBackground, true, RoleRadius::Medium),
-        SurfaceRole::Sidebar => look(ColorToken::ControlBackground, false, RoleRadius::None),
+        SurfaceRole::Group => look(ColorToken::GroupBackground, true, RoleRadius::Medium),
+        SurfaceRole::Sidebar => look(ColorToken::SidebarBackground, false, RoleRadius::None),
         SurfaceRole::Toolbar => look(ColorToken::WindowBackground, true, RoleRadius::None),
         SurfaceRole::Card => look(ColorToken::ElevatedBackground, true, RoleRadius::Large),
         SurfaceRole::Banner => look(ColorToken::ElevatedBackground, true, RoleRadius::Medium),
