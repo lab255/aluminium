@@ -274,3 +274,46 @@ fn a_short_setting_name_is_read_no_further_than_its_terminator() {
         let _ = VirtualFree(base as *mut _, 0, MEM_RELEASE);
     }
 }
+
+#[test]
+fn a_new_accent_colour_restyles_while_the_palette_stays() {
+    use super::appearance::ACCENT_OVERRIDE;
+    use super::util::wide;
+    use windows::Win32::UI::WindowsAndMessaging::WM_SETTINGCHANGE;
+    let _serial = serial();
+    if high_contrast() {
+        eprintln!("high contrast is on: the accent is the highlight colour");
+        return;
+    }
+    let mut driver = Win32TestDriver::new(appearance_app(Window::new("accent", || {
+        Column::new()
+            .child(Text::new("accented").color(SystemColor::Accent))
+            .into()
+    })))
+    .expect("start the backend");
+    driver.pump(SETTLE);
+    let label = driver.hwnd(nth(&driver, WidgetKind::Label, 0)).unwrap();
+    let window = driver.window_hwnd(WindowId(1)).unwrap();
+    let before = ctl_colors(label, WM_CTLCOLORSTATIC).1;
+    // An accent no user picks, so it differs from the real one.
+    let accent = Rgba::rgb(1, 2, 3);
+    ACCENT_OVERRIDE.with(|a| a.set(Some(accent)));
+    // What Windows sends when the accent colour changes; the app mode and
+    // so the palette stay the same.
+    let area = wide("ImmersiveColorSet");
+    // SAFETY: a live window of this thread; the string outlives the call.
+    unsafe {
+        SendMessageW(
+            window,
+            WM_SETTINGCHANGE,
+            Some(WPARAM(0)),
+            Some(LPARAM(area.as_ptr() as isize)),
+        );
+    }
+    driver.pump(SETTLE);
+    let after = ctl_colors(label, WM_CTLCOLORSTATIC).1;
+    ACCENT_OVERRIDE.with(|a| a.set(None));
+    assert_ne!(before, cref(accent));
+    assert_eq!(after, cref(accent), "the label kept the old accent");
+    assert!(appearance_events(&driver.take_events()).len() <= 1);
+}

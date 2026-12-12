@@ -39,7 +39,9 @@
 //! user's accent colour (`AccentColor` under `HKCU\...\DWM`), and the
 //! `GetSysColor` colours under high contrast. Colours with alpha are
 //! composited over the window colour, since GDI draws opaque text. They
-//! are re-resolved when the window's appearance changes.
+//! are re-resolved when the window's appearance changes and on every
+//! colour setting change (a new accent colour or high-contrast scheme
+//! keeps the palette but changes the colours).
 //!
 //! **Backdrop.** `WindowBackground::Glass` asks for Mica
 //! (`DWMWA_SYSTEMBACKDROP_TYPE`, Windows 11 22H2 and later; ignored
@@ -164,8 +166,19 @@ fn sys_color(index: SYS_COLOR_INDEX) -> Rgba {
     )
 }
 
+#[cfg(test)]
+thread_local! {
+    /// Tests: an accent colour standing in for the user's.
+    pub(super) static ACCENT_OVERRIDE: std::cell::Cell<Option<Rgba>> =
+        const { std::cell::Cell::new(None) };
+}
+
 /// The user's accent colour.
 fn accent() -> Rgba {
+    #[cfg(test)]
+    if let Some(accent) = ACCENT_OVERRIDE.with(|a| a.get()) {
+        return accent;
+    }
     // AccentColor is 0xAABBGGRR.
     registry_dword(w!("Software\\Microsoft\\Windows\\DWM"), w!("AccentColor"))
         .map(|c| {
@@ -335,6 +348,12 @@ pub(super) fn update_window(
     window: WindowId,
     requested: Option<WindowAppearance>,
 ) {
+    update(shared, window, requested, false);
+}
+
+/// `update_window`, restyling even when the palette is unchanged if
+/// `force` (the colours behind it may have changed).
+fn update(shared: &Rc<Shared>, window: WindowId, requested: Option<WindowAppearance>, force: bool) {
     let (hwnd, requested, reported, old_palette) = {
         let mut st = shared.state.borrow_mut();
         let Some(w) = st.windows.get_mut(&window.0) else {
@@ -347,7 +366,7 @@ pub(super) fn update_window(
     };
     let appearance = effective(shared, requested);
     let palette = palette_for(appearance);
-    if reported.is_none() || palette != old_palette {
+    if force || reported.is_none() || palette != old_palette {
         if let Some(w) = shared.state.borrow_mut().windows.get_mut(&window.0) {
             w.palette = palette;
         }
@@ -373,7 +392,10 @@ pub(super) fn on_setting_change(shared: &Rc<Shared>, hwnd: HWND, action: u32, ar
     }
     let window = shared.state.borrow().window_ids.get(&key(hwnd)).copied();
     if let Some(window) = window {
-        update_window(shared, window, None);
+        // Restyle even if the palette stays: the accent colour (also an
+        // ImmersiveColorSet change) or the high-contrast scheme's colours
+        // may have changed under it, and system colours re-resolve.
+        update(shared, window, None, true);
     }
 }
 
