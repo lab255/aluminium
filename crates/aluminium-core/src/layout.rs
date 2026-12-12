@@ -57,10 +57,13 @@ pub(crate) fn fill_window(view: View) -> View {
 }
 
 fn fill(style: &mut Style) {
-    if style.height != Dim::Auto || style.flex_grow != 0.0 {
+    if style.height != Dim::Auto {
         return;
     }
-    style.flex_grow = 1.0;
+    // An app's own grow factor is kept.
+    if style.flex_grow == 0.0 {
+        style.flex_grow = 1.0;
+    }
     // Exactly the window's height, not at least its content's: content
     // taller than the window then overflows as its `justify` says (evenly
     // when centred) instead of stretching the root past the window, and a
@@ -965,6 +968,29 @@ mod tests {
         let ui = frames_in(300.0, 300.0, fixed);
         let f = frame(&ui, "end");
         assert_eq!(f.y + f.height, 100.0);
+    }
+
+    /// Astra: `.grow()` on a root column skipped the zero minimum height,
+    /// so overflowing content grew the column past the window instead of
+    /// overflowing as its `justify` says.
+    #[test]
+    fn a_growing_root_column_overflows_as_its_justify_says() {
+        // As `content_taller_than_the_window_overflows_as_its_justify_says`:
+        // 177pt of content in 100pt, centred, overflows evenly.
+        fn grown() -> View {
+            Column::new()
+                .grow()
+                .gap(60.0)
+                .justify(crate::Justify::Center)
+                .child(Text::new("a"))
+                .child(Text::new("b"))
+                .child(Text::new("c"))
+                .into()
+        }
+        let ui = frames_in(100.0, 100.0, grown);
+        let (a, c) = (frame(&ui, "a"), frame(&ui, "c"));
+        assert!(a.y < 0.0, "the content overflows the top: {a:?}");
+        assert_eq!(a.y, -(c.y + c.height - 100.0), "even overflow");
     }
 
     #[test]
