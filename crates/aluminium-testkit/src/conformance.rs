@@ -1587,22 +1587,28 @@ fn visual_props() -> Scenario {
 }
 
 /// `EnvironmentChanged`: the app reads the platform's settings.
+///
+/// It simulates and shows increased contrast, which is off on every
+/// runner and by default, so the platform starts where the reference does.
+/// Reduce motion would not: hosted runners turn animations off, so a
+/// backend that reports the platform's setting at start (as it must)
+/// begins with it on, and the run would depend on the machine.
 fn environment() -> Scenario {
-    let mut reduced = Environment::default();
-    reduced.reduce_motion = true;
+    let mut contrast = Environment::default();
+    contrast.increase_contrast = true;
     Scenario::new("environment", || {
         window("Environment", || {
             let environment = use_environment();
             Column::new()
                 .padding(16.0)
                 .child(Text::dynamic(move || {
-                    format!("reduce motion {}", environment().reduce_motion)
+                    format!("increase contrast {}", environment().increase_contrast)
                 }))
                 .into()
         })
     })
-    .simulate_environment(reduced)
-    .expect_shown("reduce motion true")
+    .simulate_environment(contrast)
+    .expect_shown("increase contrast true")
 }
 
 thread_local! {

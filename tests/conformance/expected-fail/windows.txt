@@ -23,5 +23,5 @@ menu-bar: step 0 missing-hook choose_menu_item — needs the menu bar (SetMenuBa
 context-menu: step 0 missing-hook respond_to_next_context_menu — needs context menus (ShowContextMenu) and the unified respond_to_next_context_menu and secondary_click driver methods (WS-1D adoption by WS-4/WS-5/WS-6, wave 4)
 alert: step 0 missing-hook respond_to_next_alert — needs native alerts (ShowAlert) and the unified respond_to_next_alert driver method (WS-1D adoption by WS-4/WS-5/WS-6, wave 4)
 pointer: step 0 missing-hook pointer_move — needs PointerEvents and the unified pointer_move/pointer_down/pointer_up/pointer_cancel driver methods (WS-1D adoption by WS-4/WS-5/WS-6, wave 4)
-environment: step 0 mismatch #1.text — the Windows runner has animations turned off, so the app starts with reduce motion on while the reference starts from the default, and without the unified simulate_environment driver method nothing aligns them (WS-1D adoption by WS-5, wave 4)
+environment: step 0 missing-hook simulate_environment — needs EnvironmentChanged reports and the unified simulate_environment driver method (WS-1D adoption by WS-4/WS-5/WS-6, wave 4)
 file-panel-multiple: step 0 missing-hook respond_to_next_file_panel — needs the unified respond_to_next_file_panel driver method, answering a panel with every path (WS-1D adoption by WS-4/WS-5/WS-6, wave 4)
