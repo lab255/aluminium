@@ -73,6 +73,14 @@ pub enum Align {
     Center,
     End,
     Stretch,
+    /// In a `Row` (and a `Grid` row), move children down so that their
+    /// first baselines meet. A control's first baseline is where it draws
+    /// its first line of text ([`ControlMetrics::first_baseline_in`]); a
+    /// container's is its first child's; anything without text aligns its
+    /// bottom edge. Children are not stretched. In a `Column` it is `Start`.
+    ///
+    /// [`ControlMetrics::first_baseline_in`]: crate::metrics::ControlMetrics::first_baseline_in
+    Baseline,
 }
 
 /// Main-axis distribution (maps to flexbox `justify-content`).
@@ -137,6 +145,42 @@ pub struct Style {
     /// whatever they held before. Boxed, and `None` when nothing is a
     /// token, so a plain style stays small (views carry styles by value).
     pub(crate) tokens: Option<Box<LayoutTokens>>,
+    /// Layout semantics the layout primitives set (alignment rects, grid
+    /// tracks and cells). Boxed and `None` for raw flexbox, like `tokens`.
+    pub(crate) semantics: Option<Box<LayoutSemantics>>,
+}
+
+/// What the layout primitives add to raw flexbox. None of it is on the
+/// tree-ops wire yet (WS-3 Phase B moves the components below the seam).
+#[derive(Clone, PartialEq, Debug, Default)]
+pub(crate) struct LayoutSemantics {
+    /// Align the visible edges of this container's controls rather than
+    /// their frames, using each control's
+    /// [`ControlMetrics::alignment_insets`](crate::metrics::ControlMetrics::alignment_insets).
+    pub alignment_rects: bool,
+    /// This container is a grid with these columns.
+    pub grid: Option<GridTemplate>,
+    /// Where this child sits in its parent grid.
+    pub cell: Option<GridCell>,
+}
+
+/// A grid container's columns and row gap.
+#[derive(Clone, PartialEq, Debug, Default)]
+pub(crate) struct GridTemplate {
+    pub columns: Vec<crate::components::layout::GridColumn>,
+    /// The gap between rows, in points (the column gap is `Style::gap`).
+    pub row_gap: f32,
+}
+
+/// A grid child's cell: zero-based row and column, the columns it spans,
+/// and its horizontal alignment within the cell.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub(crate) struct GridCell {
+    pub row: u16,
+    pub column: u16,
+    pub span: u16,
+    /// Horizontal alignment in the cell; `None` stretches across it.
+    pub justify: Option<Align>,
 }
 
 /// The spacing fields of a [`Style`] that were set with theme tokens.
@@ -148,6 +192,47 @@ pub(crate) struct LayoutTokens {
     /// Sizes read from the theme in scope (a themed control's height and
     /// padding from its component style), applied after the spacing.
     pub sizer: Option<Sizer>,
+    /// A grid's row gap (resolved into [`GridTemplate::row_gap`]).
+    pub row_gap: Option<Length>,
+    /// A maximum width from the theme's layout metrics.
+    pub max_width: Option<WidthToken>,
+    /// A minimum height from the theme's layout metrics.
+    pub min_height: Option<HeightToken>,
+}
+
+/// A height the theme's [`LayoutMetrics`](crate::theme::LayoutMetrics)
+/// defines.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(crate) enum HeightToken {
+    /// The least a list in a scrolling page keeps: three regular rows.
+    ListFloor,
+}
+
+impl HeightToken {
+    fn resolve(self, theme: &Theme) -> Dim {
+        match self {
+            // Three rows: enough to show it is a list and scroll it. No
+            // layout metric names this, so the count is written here.
+            HeightToken::ListFloor => Dim::Px(theme.layout.row_height_regular * 3.0),
+        }
+    }
+}
+
+/// A width the theme's [`LayoutMetrics`](crate::theme::LayoutMetrics)
+/// defines.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(crate) enum WidthToken {
+    /// [`LayoutMetrics::content_max_width`](crate::theme::LayoutMetrics::content_max_width);
+    /// none means no maximum.
+    ContentMax,
+}
+
+impl WidthToken {
+    fn resolve(self, theme: &Theme) -> Dim {
+        match self {
+            WidthToken::ContentMax => theme.layout.content_max_width.map_or(Dim::Auto, Dim::Px),
+        }
+    }
 }
 
 impl LayoutTokens {
@@ -155,6 +240,9 @@ impl LayoutTokens {
         self.gap.is_none()
             && self.padding.is_none()
             && self.margin.is_none()
+            && self.row_gap.is_none()
+            && self.max_width.is_none()
+            && self.min_height.is_none()
             && self.sizer.is_none()
     }
 }
@@ -207,6 +295,7 @@ impl Default for Style {
             control_size: ControlSize::Regular,
             control_kind: None,
             tokens: None,
+            semantics: None,
         }
     }
 }
@@ -268,6 +357,47 @@ impl Style {
         self.edit_tokens(false, |t| t.sizer = Some(Sizer(Arc::new(sizer))));
     }
 
+    /// Set a grid's row gap (see [`Style::set_gap`]). Only meaningful on a
+    /// grid container.
+    pub(crate) fn set_row_gap(&mut self, gap: Length) {
+        let token = match gap.as_points() {
+            Some(points) => {
+                self.grid_mut().row_gap = points;
+                None
+            }
+            None => Some(gap),
+        };
+        self.edit_tokens(token.is_none(), |t| t.row_gap = token);
+    }
+
+    /// Set the maximum width to a theme width, resolved like token spacing.
+    pub(crate) fn set_max_width_token(&mut self, width: WidthToken) {
+        self.edit_tokens(false, |t| t.max_width = Some(width));
+    }
+
+    /// Set the minimum height to a theme height, resolved like token
+    /// spacing.
+    pub(crate) fn set_min_height_token(&mut self, height: HeightToken) {
+        self.edit_tokens(false, |t| t.min_height = Some(height));
+    }
+
+    /// The layout semantics, created on first use.
+    pub(crate) fn semantics_mut(&mut self) -> &mut LayoutSemantics {
+        self.semantics.get_or_insert_with(Default::default)
+    }
+
+    /// The grid template, created on first use.
+    pub(crate) fn grid_mut(&mut self) -> &mut GridTemplate {
+        self.semantics_mut()
+            .grid
+            .get_or_insert_with(Default::default)
+    }
+
+    /// The layout semantics, if any were set.
+    pub(crate) fn semantics(&self) -> Option<&LayoutSemantics> {
+        self.semantics.as_deref()
+    }
+
     /// Whether any spacing is a theme token that needs resolving.
     pub(crate) fn has_tokens(&self) -> bool {
         self.tokens.is_some()
@@ -279,6 +409,15 @@ impl Style {
         let Some(tokens) = self.tokens.as_deref().cloned() else {
             return style;
         };
+        if let Some(gap) = tokens.row_gap {
+            style.grid_mut().row_gap = gap.resolve(theme);
+        }
+        if let Some(width) = tokens.max_width {
+            style.max_width = width.resolve(theme);
+        }
+        if let Some(height) = tokens.min_height {
+            style.min_height = height.resolve(theme);
+        }
         if let Some(gap) = tokens.gap {
             style.gap = gap.resolve(theme);
         }

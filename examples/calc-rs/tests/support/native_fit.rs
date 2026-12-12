@@ -74,13 +74,22 @@ mod gtk {
             other => problems.push(format!("content area is {other:?}, not {w}x{h}")),
         }
         let mut checked = 0;
-        // Every widget of calc and the colour mixer is placed directly in
-        // the window (the swatch surface has no children), so window
-        // coordinates apply to all of them.
+        // Every widget of calc and the colour mixer is placed in the page's
+        // scroll view, which fills the window and starts unscrolled (the
+        // swatch surface has no children), so window coordinates apply to
+        // all of them.
         for (id, kind) in driver.widgets() {
             let Some(f) = driver.allocation(id).or_else(|| driver.frame(id)) else {
                 continue;
             };
+            // The page's own scroll view fills the content area; what it
+            // holds is what keeps the margin. (The driver exposes no
+            // parent, and neither example has another scroll view.)
+            if kind == aluminium::WidgetKind::Scroll
+                && (f.x, f.y, f.width, f.height) == (0.0, 0.0, w, h)
+            {
+                continue;
+            }
             checked += 1;
             let inside = f.x >= margin - 0.5
                 && f.y >= margin - 0.5

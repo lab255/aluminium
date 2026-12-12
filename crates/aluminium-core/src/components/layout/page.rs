@@ -1,7 +1,28 @@
 //! `Page`.
 
+use super::{aligning_visible_edges, edit_style, ControlSizeScope};
+use crate::protocol::ControlSize;
+use crate::style::{Align, Dim, Edges, HeightToken, WidthToken};
 use crate::theme::{Insets, Length, Space};
-use crate::view::{Column, View};
+use crate::view::{Column, ElementKind, ScopedView, Scroll, View, ViewNode};
+
+/// When a [`Page`] scrolls.
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
+#[non_exhaustive]
+pub enum PageScroll {
+    /// The page's content is in a scroll view, which scrolls when the
+    /// content is taller than the page. A growing `Scroll` among the
+    /// page's own children (a list) fills the height the other children
+    /// leave, so it scrolls itself while they fit, and keeps a few rows'
+    /// height when they do not, so everything stays reachable. The page's
+    /// structure does not depend on its children: adding a list never
+    /// recreates the rest (a field being edited keeps its edit).
+    #[default]
+    Automatic,
+    /// Never scroll: the page is its container's height and its content
+    /// overflows (or a growing child shrinks) inside it.
+    Never,
+}
 
 /// The props of a [`Page`].
 #[derive(Clone, Copy, PartialEq, Debug)]
@@ -11,6 +32,11 @@ pub struct PageProps {
     pub margin: Insets,
     /// The gap between the page's children.
     pub spacing: Length,
+    /// When the page scrolls.
+    pub scroll: PageScroll,
+    /// The control size the page's controls inherit (see
+    /// [`ControlSizeScope`]); `None` leaves them as they are.
+    pub control_size: Option<ControlSize>,
 }
 
 impl Default for PageProps {
@@ -18,18 +44,25 @@ impl Default for PageProps {
         Self {
             margin: Insets::all(Space::WindowMargin),
             spacing: Length::Space(Space::Control, 1.0),
+            scroll: PageScroll::Automatic,
+            control_size: None,
         }
     }
 }
 
-/// The content root of a window or pane: fills the space it is given and
-/// keeps its content [`Space::WindowMargin`] from the edges, stacking its
-/// children [`Space::Control`] apart.
+/// The content root of a window or pane (`DESIGN_SYSTEM.md` §6.3):
 ///
-/// A page is exactly as tall as its container, not at least as tall as its
-/// content, so a growing `Scroll` inside it scrolls instead of stretching
-/// the page. (Clamping to `content_max_width`, scrolling on overflow and
-/// window insets arrive in WS-9 Phase B.)
+/// - fills the space it is given, and is exactly that tall, so a growing
+///   child (a list) gets the room left over;
+/// - keeps its content [`Space::WindowMargin`] from its edges, stacking its
+///   children [`Space::Control`] apart;
+/// - clamps its content to the theme's
+///   [`content_max_width`](crate::theme::LayoutMetrics::content_max_width)
+///   (none on macOS, 1000 on Windows, 600 on GNOME), centred;
+/// - scrolls when its content is taller than it, a growing list inside it
+///   filling the room the rest leaves (see [`PageScroll`]);
+/// - pads by the window's insets (zero until the window reports them; WS-1
+///   Phase D adds the event).
 ///
 /// ```
 /// use aluminium_core::prelude::*;
@@ -72,6 +105,18 @@ impl Page {
         self
     }
 
+    /// When the page scrolls.
+    pub fn scroll(mut self, scroll: PageScroll) -> Self {
+        self.props.scroll = scroll;
+        self
+    }
+
+    /// The control size the page's controls inherit.
+    pub fn control_size(mut self, size: ControlSize) -> Self {
+        self.props.control_size = Some(size);
+        self
+    }
+
     /// Append a child view.
     pub fn child(mut self, child: impl Into<View>) -> Self {
         self.content.push(child.into());
@@ -85,16 +130,101 @@ impl Page {
     }
 }
 
+/// A growing `Scroll` child of a scrolling page (a list) takes only the
+/// height the other children leave (flex basis 0, not its whole content),
+/// and never less than the theme's list floor, so it scrolls itself while
+/// the page fits and stays usable when the page has to scroll. An app's own
+/// basis or minimum height wins. A scope (`ThemeScope`,
+/// `ControlSizeScope`) mounts what it builds in its own place, so the rule
+/// applies to that.
+fn list_fills_the_rest(child: View) -> View {
+    let mut el = match child.node {
+        ViewNode::Element(el) => el,
+        ViewNode::Scoped(ScopedView {
+            build,
+            scope,
+            control,
+        }) => {
+            return View {
+                node: ViewNode::Scoped(ScopedView {
+                    build: Box::new(move || list_fills_the_rest(build())),
+                    scope,
+                    control,
+                }),
+            };
+        }
+        node => return View { node },
+    };
+    let s = &mut el.style;
+    if el.kind == ElementKind::Scroll && s.flex_grow > 0.0 {
+        if s.flex_basis == Dim::Auto {
+            s.flex_basis = Dim::Px(0.0);
+        }
+        if s.min_height == Dim::Auto {
+            s.set_min_height_token(HeightToken::ListFloor);
+        }
+    }
+    View {
+        node: ViewNode::Element(el),
+    }
+}
+
+/// The window's insets: the parts of it that content must keep clear of (a
+/// transparent title bar, rounded corners). A constant until the window
+/// reports them (WS-1 Phase D); then a page follows the window's.
+fn window_insets() -> Edges {
+    Edges::default()
+}
+
 impl From<Page> for View {
     fn from(page: Page) -> View {
-        Column::new()
-            .padding(page.props.margin)
-            .gap(page.props.spacing)
+        let PageProps {
+            margin,
+            spacing,
+            scroll,
+            control_size,
+        } = page.props;
+        let scrolls = scroll == PageScroll::Automatic;
+        let content: Vec<View> = if scrolls {
+            page.content.into_iter().map(list_fills_the_rest).collect()
+        } else {
+            page.content
+        };
+        // The readable column: as wide as the page up to the theme's
+        // maximum, and as tall as the page, so a growing child gets the
+        // room left over. A zero floor rather than flexbox's content-sized
+        // one: overflow scrolls or clips inside.
+        let content = Column::new()
+            .gap(spacing)
             .grow()
-            // A zero floor, not flexbox's content-sized one: the page is
-            // its container's height, and overflow scrolls or clips inside.
             .min_height(0.0)
-            .children(page.content)
-            .into()
+            .width_percent(100.0)
+            .children(content);
+        let content = edit_style(aligning_visible_edges(content.into()), |s| {
+            s.set_max_width_token(WidthToken::ContentMax)
+        });
+        // The margin, around the column, which is centred when clamped.
+        let body = Column::new()
+            .padding(margin)
+            .align(Align::Center)
+            .child(content);
+        let insets = window_insets();
+        let view: View = if scrolls {
+            // At least the viewport's height, so the content still fills
+            // the page when it is shorter (its `Spacer`s and growing
+            // children act on the whole page).
+            let body = edit_style(body.into(), |s| s.min_height = Dim::Percent(100.0));
+            Scroll::new(body)
+                .grow()
+                .min_height(0.0)
+                .margin(insets)
+                .into()
+        } else {
+            body.grow().min_height(0.0).margin(insets).into()
+        };
+        match control_size {
+            Some(size) => ControlSizeScope::new(size, view).into(),
+            None => view,
+        }
     }
 }
