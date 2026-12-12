@@ -38,9 +38,9 @@ fn shrinking_a_list_moves_the_widgets_below_it_up() {
 /// Rebuilding a select whose selection is out of range for its old items
 /// (none) but in range for its new ones (two) leaves index 0, while a fresh
 /// mount of the same view clamps to the last item, index 1. Found by the
-/// reconciler oracle with `ALUMINIUM_ORACLE_SEED=26`.
+/// reconciler oracle with `ALUMINIUM_ORACLE_SEED=26`. Fixed on main by
+/// WS-3A (#9).
 #[test]
-#[ignore = "core bug: an updated select keeps a selection clamped to its old items"]
 fn a_rebuilt_select_clamps_its_selection_like_a_fresh_one() {
     let app = |grown: bool| {
         App::new().window(Window::new("select", move || {

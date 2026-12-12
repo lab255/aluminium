@@ -233,11 +233,11 @@ fn a_teardown_panic_fails_a_case_whose_trees_match() {
     .unwrap()
     .unwrap_err();
     assert!(report.contains("the trees matched, but"), "{report}");
+    // The panic is what fails the case. Whether mounts are left live after
+    // it is the core's business: `dispose_scope` keeps running the other
+    // cleanups after one panics (WS-3A), so the report may or may not add
+    // "oracle mount(s) are still live".
     assert!(report.contains("injected cleanup panic"), "{report}");
-    assert!(
-        report.contains("oracle mount(s) are still live"),
-        "{report}"
-    );
 
     let failed = oracle::run(OracleConfig {
         cleanup_fault: Some(cleanup_panics),

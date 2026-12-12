@@ -693,7 +693,9 @@ impl RecordingTarget {
         let discarded = w.deferred_text.take().is_some();
         let text = w.text.clone();
         self.event(Event::TextEdited(
-            TextEdit::new(id, text).discarded_text(discarded),
+            TextEdit::new(id, text)
+                .discarded_text(discarded)
+                .cancelled(committed.is_none()),
         ));
         Ok(())
     }

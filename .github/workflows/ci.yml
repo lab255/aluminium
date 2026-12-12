@@ -130,6 +130,13 @@ jobs:
       - name: clippy
         run: cargo clippy --workspace --all-targets --locked -- -D warnings
 
+      # aluminium-core's `wire` feature (the binary encoding, and its tag
+      # table test) is off in the workspace build, so it is linted and
+      # tested on its own. It is platform-independent, so Linux only.
+      - name: clippy aluminium-core --features wire (Linux)
+        if: runner.os == 'Linux'
+        run: cargo clippy -p aluminium-core --features wire --all-targets --locked -- -D warnings
+
       # aluminium-mobile is documented against its real target below. Three
       # crates have one known rustdoc warning each, in files other
       # workstreams own, so each is checked by its own step below:
@@ -202,6 +209,10 @@ jobs:
           else
             cargo test --workspace --locked
           fi
+
+      - name: Test aluminium-core --features wire (Linux)
+        if: ${{ !cancelled() && runner.os == 'Linux' }}
+        run: cargo test -p aluminium-core --features wire --locked
 
       # The conformance runner is self-contained (scenarios and the
       # expected-failure lists are compiled in), so the conformance job

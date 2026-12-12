@@ -239,18 +239,17 @@ reconcile that puts the right widgets in the wrong order fails.
 
 ### Known issues
 
-**An updated select keeps a selection clamped to its old items.** Rebuild a
-select whose selection index is out of range for its old items but in
-range for its new ones. It keeps index 0, while a fresh mount clamps to
-the last item. The oracle found this with `ALUMINIUM_ORACLE_SEED=26`; the
-default seed does not reach it. `tests/known_issues.rs` pins it as an
-ignored test. The fix belongs to WS-3 Phase A (the select clamping in the
-reconciler); the PR that lands it un-ignores the test.
+None open. `tests/known_issues.rs` keeps the fixed ones as regression
+tests:
 
-`tests/known_issues.rs` also keeps a fixed one as a regression test:
-shrinking a `list` left stale layout, because `remove_subtree` did not mark
-the removed node's taffy parent dirty. The strict oracle found it, and
-WS-1B fixed it.
+* Shrinking a `list` left stale layout, because `remove_subtree` did not
+  mark the removed node's taffy parent dirty. The strict oracle found it,
+  and WS-1B fixed it.
+* An updated select kept a selection clamped to its old items: rebuilt
+  with an index out of range for its old items but in range for its new
+  ones, it kept index 0 while a fresh mount clamped to the last item. The
+  oracle found it with `ALUMINIUM_ORACLE_SEED=26` (the default seed does
+  not reach it), and WS-3A fixed it (#9).
 
 ### Native conformance
 
@@ -489,7 +488,7 @@ with 250 ms of slack on each side).
 
 | Job | Runs on | Blocking | What it does |
 |---|---|---|---|
-| `check (os)` | macOS, Ubuntu, Windows | yes | fmt, clippy (`-D warnings`), rustdoc (`-D warnings`), build, `cargo test --workspace` (test kit included; the conformance scenarios on the headless loopback driver), headless smoke of every Rust and TypeScript example; on Linux also the self-tests of the smoke runner, of the rustdoc exception script and of `ci-ok.sh` and `native-decision.sh` (`.github/scripts/test-ci-ok.sh`); on macOS also check, clippy and rustdoc for the iOS backend |
+| `check (os)` | macOS, Ubuntu, Windows | yes | fmt, clippy (`-D warnings`), rustdoc (`-D warnings`), build, `cargo test --workspace` (test kit included; the conformance scenarios on the headless loopback driver), headless smoke of every Rust and TypeScript example; on Linux also clippy and tests for aluminium-core with `--features wire` (the binary encoding and its tag table), the self-tests of the smoke runner, of the rustdoc exception script and of `ci-ok.sh` and `native-decision.sh` (`.github/scripts/test-ci-ok.sh`); on macOS also check, clippy and rustdoc for the iOS backend |
 | `native (os)` | macOS, Windows (the runner's desktop session), Ubuntu (Xvfb, D-Bus session with AT-SPI) | yes | on the binaries `check` built: every Rust example on the native backend, quit by `ALUMINIUM_SMOKE_MS` and required to stay up that long; then every conformance scenario and example scenario on the native backend against `tests/conformance/expected-fail/<platform>.txt` (`ALUMINIUM_CONFORMANCE=native`). Skipped on a draft pull request unless it has the `native` label or changes a backend crate, the test kit, `tests/conformance/` or `.github/` (`.github/scripts/native-decision.sh`, on the pull request's state read from the API when `check` runs; after labelling a draft, re-run its CI) |
 | `msrv` | Ubuntu | yes | `cargo check` at the `rust-version` in `Cargo.toml`, for the workspace and for the Win32 and AppKit backends on their targets |
 | `cargo deny` | Ubuntu | yes | advisories, licenses, bans and sources per `deny.toml`; known advisories are ignored there one by one, each with a reason and an owner |
