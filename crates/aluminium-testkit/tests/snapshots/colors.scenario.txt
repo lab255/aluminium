@@ -12,14 +12,14 @@ window 1 "Color Mixer" 460x400
   Label #10 "██████████████████\n██████████████████\n██████████████████\n██████████████████" [160,118 140x76]
   Label #11 "#FF7F50" [180,196 100x31]
   Label #12 "rgb(255, 127, 80)" [164,229 133x19]
-  Button #13 "Coral" [46,300 62x27]
-  Button #14 "Mint" [116,300 55x27]
-  Button #15 "Sky" [179,300 47x27]
-  Button #16 "Sun" [234,300 47x27]
-  Button #17 "Plum" [289,300 55x27]
-  Button #18 "Slate" [352,300 62x27]
-  Checkbox #19 "Web safe" [16,337 83x19] unchecked
-  Label #20 "snaps the mix to multiples of 51" [107,337 246x19]
+  Button #13 "Coral" [46,328 62x27]
+  Button #14 "Mint" [116,328 55x27]
+  Button #15 "Sky" [179,328 47x27]
+  Button #16 "Sun" [234,328 47x27]
+  Button #17 "Plum" [289,328 55x27]
+  Button #18 "Slate" [352,328 62x27]
+  Checkbox #19 "Web safe" [16,365 83x19] unchecked
+  Label #20 "snaps the mix to multiples of 51" [107,365 246x19]
 
 ## web-safe-red
 window 1 "Color Mixer" 460x400
@@ -35,12 +35,12 @@ window 1 "Color Mixer" 460x400
   Label #10 "██████████████████\n██████████████████\n██████████████████\n██████████████████" [160,118 140x76]
   Label #11 "#FF6666" [180,196 100x31]
   Label #12 "rgb(255, 102, 102)" [160,229 140x19]
-  Button #13 "Coral" [46,300 62x27]
-  Button #14 "Mint" [116,300 55x27]
-  Button #15 "Sky" [179,300 47x27]
-  Button #16 "Sun" [234,300 47x27]
-  Button #17 "Plum" [289,300 55x27]
-  Button #18 "Slate" [352,300 62x27]
-  Checkbox #19 "Web safe" [16,337 83x19] checked
-  Label #20 "snaps the mix to multiples of 51" [107,337 246x19]
+  Button #13 "Coral" [46,328 62x27]
+  Button #14 "Mint" [116,328 55x27]
+  Button #15 "Sky" [179,328 47x27]
+  Button #16 "Sun" [234,328 47x27]
+  Button #17 "Plum" [289,328 55x27]
+  Button #18 "Slate" [352,328 62x27]
+  Checkbox #19 "Web safe" [16,365 83x19] checked
+  Label #20 "snaps the mix to multiples of 51" [107,365 246x19]
 

@@ -1,12 +1,12 @@
 //! Built-in themes: [`Theme::system`] and [`Theme::aluminium`].
 
 use super::color::{Color, ColorToken, Palette};
+use super::components::{ButtonStyles, ComponentStyle, Components, StateStyle};
 use super::tokens::{
-    ButtonStyles, ComponentStyle, Components, ControlStyle, Easing, MetricToken, Motion, Radii,
-    Shadow, Spacing, StateStyle, ThemeMetrics,
+    ControlStyle, Easing, MetricToken, Motion, Radii, Shadow, Spacing, ThemeMetrics,
 };
 use super::typography::{FontWeight, TypeScale, TypeStyle};
-use super::Theme;
+use super::{Idiom, LayoutMetrics, Theme};
 use crate::protocol::{Rgba, SystemColor};
 use std::borrow::Cow;
 use std::time::Duration;
@@ -284,6 +284,10 @@ impl Theme {
             motion: MOTION,
             components: components(),
             control_style: ControlStyle::Auto,
+            // The headless default stays macOS-shaped (DefaultMetrics);
+            // WS-9 Phase C selects the preset by `PlatformMetrics::platform`.
+            layout: LayoutMetrics::macos(),
+            idiom: Idiom::macos(),
         }
     }
 
@@ -299,6 +303,10 @@ impl Theme {
             motion: MOTION,
             components: components(),
             control_style: ControlStyle::Auto,
+            // The headless default stays macOS-shaped (DefaultMetrics);
+            // WS-9 Phase C selects the preset by `PlatformMetrics::platform`.
+            layout: LayoutMetrics::macos(),
+            idiom: Idiom::macos(),
         }
     }
 }

@@ -375,7 +375,7 @@ New in WS-1 Phase D, each with a capability flag, a headless reference and a con
 - Numeric font weight and line height.
 - Readbacks for the polish checks: a control's first baseline and alignment rect in `WidgetSnapshot`, and window capture in the test driver.
 
-The metric types themselves (`LayoutMetrics`, `ControlMetrics` baseline and alignment-rect insets, `PlatformMetrics::layout_metrics()` and `platform()`) are not protocol. WS-9 Phase A adds them with defaults, and each backend reports real values in its Phase D.
+The metric types themselves (`LayoutMetrics`, `ControlMetrics` text inset and alignment-rect insets, `PlatformMetrics::layout_metrics()` and `platform()`) are not protocol. WS-9 Phase A adds them with defaults, and each backend reports real values in its Phase D.
 
 ---
 
@@ -429,7 +429,7 @@ Two fixes ride with these (WS-9 Phase A and B):
 ### 6.4 Alignment guides
 
 - **Alignment rects.** Layout primitives align the *visible* edge of each control, not its frame. `ControlMetrics` reports alignment-rect insets (AppKit's term) per kind: a label's 2pt cell inset, a button's bezel overhang. This removes the ragged leading edge in B7.
-- **Baselines.** `ControlMetrics` reports the first-baseline offset for a kind at a font. `Align::Baseline` on a row shifts children so their baselines meet. `HStack` uses it by default; `Field` uses it between a label and its control.
+- **Baselines.** `ControlMetrics::text_inset` reports how far a kind's text box sits below the top of its frame, and `TextMeasurer::font_metrics` gives the font's ascent; a control's first baseline is the two added (`ControlMetrics::first_baseline`), so it holds at any font. `Align::Baseline` on a row shifts children so their baselines meet. `HStack` uses it by default; `Field` uses it between a label and its control.
 - **Form label column.** In the column style, a `Form` is a grid whose label column is as wide as the widest label in the form, labels are end-aligned and controls share a leading edge. In the grouped style, labels share the leading row inset and controls the trailing one. In the stacked style, the label sits above the control at `Space::Related`.
 - **Leading and trailing.** New APIs never say left or right, which lets right-to-left layout arrive later without an API change (review M7).
 

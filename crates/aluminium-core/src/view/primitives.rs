@@ -13,7 +13,7 @@ use crate::protocol::{
     CornerRadii, CursorKind, PathCommand, PointerEvent, PointerMask, Prop, Shadow, ShapePath, Size,
     Stroke,
 };
-use crate::style::{Align, Dim, Edges, Style};
+use crate::style::{Align, Dim, Style};
 use crate::theme::{self, Color};
 use std::rc::Rc;
 
@@ -104,9 +104,10 @@ impl Shape {
         self
     }
 
-    /// Margin on all edges; accepts `f32` or `(horizontal, vertical)`.
-    pub fn margin(mut self, e: impl Into<Edges>) -> Self {
-        self.el.style.margin = e.into();
+    /// Margin: points, a theme token, a `(horizontal, vertical)` pair of
+    /// either, [`Edges`](crate::style::Edges) or [`Insets`](crate::theme::Insets).
+    pub fn margin(mut self, e: impl Into<crate::theme::Insets>) -> Self {
+        self.el.style.set_margin(e.into());
         self
     }
 

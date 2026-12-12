@@ -186,14 +186,6 @@ fn gallery_at_its_minimum_size_fits_gtk() {
             continue;
         };
         if alloc.width < min.width || alloc.height < min.height {
-            // A divider's thickness is a fixed size with no content
-            // minimum, so a row that is short of space shrinks it to 0.
-            // Only the core can stop that (a minimum in `ControlMetrics`,
-            // requested from WS-2); GTK draws nothing and does not warn.
-            if kind == WidgetKind::Divider {
-                println!("    known (WS-2): {id} Divider shrunk to {alloc:?}");
-                continue;
-            }
             below.push(format!("{id} {kind:?}: {alloc:?} < {min:?}"));
         }
     }
