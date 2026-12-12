@@ -125,28 +125,22 @@ fn ui() -> View {
         draft_surname.set(String::new());
     };
 
-    Column::new()
-        .padding(16.0)
-        .gap(12.0)
+    Page::new()
         // Filter row: the prefix applies live through the two-way binding.
         .child(
-            Row::new()
-                .gap(8.0)
-                .align(Align::Center)
-                .child(Text::new("Filter:"))
-                .child(
-                    TextInput::new()
-                        .placeholder("Surname prefix")
-                        .bind(filter)
-                        .grow(),
-                ),
+            HStack::new().child(Text::new("Filter:")).child(
+                TextInput::new()
+                    .placeholder("Surname prefix")
+                    .bind(filter)
+                    .grow(),
+            ),
         )
         // Responsive body: only the arrangement lives inside the `Dyn`.
         .child(
             Dyn::new(move || {
                 if bp.get() == Breakpoint::Compact {
-                    Column::new()
-                        .gap(12.0)
+                    VStack::new()
+                        .spacing(Space::Group)
                         .child(contact_list(
                             contacts,
                             visible,
@@ -157,13 +151,14 @@ fn ui() -> View {
                         .child(form(draft_name, draft_surname))
                         .into()
                 } else {
-                    Row::new()
-                        .gap(16.0)
+                    HStack::new()
+                        .spacing(Space::Group)
+                        .align(Align::Stretch)
                         .child(
                             contact_list(contacts, visible, selected, draft_name, draft_surname)
                                 .grow(),
                         )
-                        .child(form(draft_name, draft_surname).width(220.0))
+                        .child(form(draft_name, draft_surname).width(FORM_WIDTH))
                         .into()
                 }
             })
@@ -172,8 +167,8 @@ fn ui() -> View {
         // Action row: each button enables itself only when it would do
         // something.
         .child(
-            Row::new()
-                .gap(8.0)
+            HStack::new()
+                .spacing(Space::Button)
                 .child(
                     Button::new("Create")
                         .on_click(create)
@@ -193,6 +188,10 @@ fn ui() -> View {
         .into()
 }
 
+/// The form's width beside the list. A fixed column for two short name
+/// fields; no layout metric describes a form column yet.
+const FORM_WIDTH: f32 = 220.0;
+
 /// The scrolling contact list, with an empty state that says *why* it is
 /// empty: no contacts at all, or a filter that matches none of them.
 fn contact_list(
@@ -203,8 +202,8 @@ fn contact_list(
     draft_surname: Signal<String>,
 ) -> Scroll {
     Scroll::new(
-        Column::new()
-            .gap(4.0)
+        VStack::new()
+            .spacing(Space::Xs)
             .child(show(
                 move || visible.with(Vec::is_empty),
                 move || {
@@ -215,7 +214,7 @@ fn contact_list(
                             "No contacts match the filter.".into()
                         }
                     })
-                    .color(Rgba::rgb(130, 130, 130))
+                    .color(ColorToken::SecondaryLabel)
                     .into()
                 },
             ))
@@ -257,12 +256,20 @@ fn contact_row(
     .into()
 }
 
-/// The name form: labeled inputs two-way bound to the draft signals.
+/// The name form: labeled inputs two-way bound to the draft signals. Each
+/// label sits `Space::Related` above its field; the fields are
+/// `Space::Control` apart.
 fn form(draft_name: Signal<String>, draft_surname: Signal<String>) -> Column {
     Column::new()
-        .gap(6.0)
-        .child(Text::new("Name").bold())
-        .child(TextInput::new().placeholder("Name").bind(draft_name))
-        .child(Text::new("Surname").bold())
-        .child(TextInput::new().placeholder("Surname").bind(draft_surname))
+        .gap(Space::Control)
+        .child(field("Name", draft_name))
+        .child(field("Surname", draft_surname))
+}
+
+/// One labeled text field of the form.
+fn field(label: &'static str, draft: Signal<String>) -> VStack {
+    VStack::new()
+        .spacing(Space::Related)
+        .child(Text::new(label))
+        .child(TextInput::new().placeholder(label).bind(draft))
 }
