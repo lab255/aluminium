@@ -1,0 +1,10 @@
+window 1 "Settings" 480x360
+  Label #1 "Account" [20,20 440x24]
+  Label #2 "Name" [20,55 103x19]
+  TextInput #3 "" [129,52 331x24]
+  Label #4 "Email address" [20,87 103x19]
+  TextInput #5 "" [129,84 331x24]
+  Label #6 "Website" [20,119 103x19]
+  TextInput #7 "" [129,116 331x24]
+  Checkbox #8 "Send me product news" [20,148 440x19] unchecked
+  Label #9 "Your address is never shown to other people." [20,175 440x19]
