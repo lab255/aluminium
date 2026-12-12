@@ -6,16 +6,20 @@
 
 use std::rc::Rc;
 
-use aluminium_core::protocol::{NativeParent, Prop, WidgetId, WidgetKind};
+use aluminium_core::protocol::{
+    ButtonRole, ControlSize, NativeParent, Prop, Shortcut, WidgetId, WidgetKind,
+};
 use aluminium_core::style::DEFAULT_FONT_SIZE;
 
 use objc2::rc::Retained;
 use objc2::runtime::AnyObject;
-use objc2::sel;
+use objc2::{sel, Message};
 use objc2_app_kit::{
-    NSBox, NSButton, NSControl, NSPopUpButton, NSProgressIndicator, NSScrollView,
-    NSSecureTextField, NSSlider, NSStepper, NSSwitch, NSTextField, NSTextView, NSView,
+    NSAccessibility, NSBox, NSButton, NSControl, NSControlSize, NSPopUpButton, NSProgressIndicator,
+    NSScrollView, NSSecureTextField, NSSlider, NSStepper, NSSwitch, NSTextField, NSTextView,
+    NSView, NSWindowOrderingMode,
 };
+use objc2_foundation::NSArray;
 
 use super::app::Shared;
 use super::image::ImageView;
@@ -99,6 +103,23 @@ pub(super) struct WidgetEntry {
     /// then would destroy the composition, so it waits for the composition
     /// to end (see `text::settle_composition`).
     pub(super) deferred_text: Option<String>,
+    /// An `AccessibilityHelp` is set. AppKit reports a view's tooltip as
+    /// its help when it has none, so the AX dump needs to know which help
+    /// is the app's own.
+    pub(super) has_a11y_help: bool,
+    /// `Prop::Tooltip`, kept so a radio group's rebuilt rows get it too.
+    pub(super) tooltip: Option<String>,
+    /// `Prop::AccessibilityHidden`, kept for the same reason.
+    pub(super) a11y_hidden: bool,
+    /// A button's `KeyEquivalent` and `ButtonRole`, resolved by the
+    /// window's keyboard dispatch (`keyboard.rs`).
+    pub(super) key_equivalent: Option<Shortcut>,
+    pub(super) button_role: ButtonRole,
+    /// `ControlSize`, kept so a radio group's rebuilt rows get it too.
+    pub(super) control_size: ControlSize,
+    /// A label's `Wrap`, `LineLimit` and `Truncation`, which together
+    /// decide its line-break mode (`text::apply_lines`).
+    pub(super) lines: text::Lines,
 }
 
 impl WidgetEntry {
@@ -184,6 +205,7 @@ impl Shared {
         kind: WidgetKind,
         parent: NativeParent,
         props: Vec<Prop>,
+        before: Option<WidgetId>,
     ) {
         let (mtm, delegate) = {
             let st = self.state.borrow();
@@ -228,10 +250,18 @@ impl Shared {
             bold: false,
             family: aluminium_core::FontFamily::System,
             deferred_text: None,
+            has_a11y_help: false,
+            tooltip: None,
+            a11y_hidden: false,
+            key_equivalent: None,
+            button_role: ButtonRole::Normal,
+            control_size: ControlSize::Regular,
+            lines: text::Lines::default(),
         };
         // Match the core's measurement font (system font at the default
         // size) even before any FontSize prop arrives.
         update_font(&entry);
+        super::a11y::configure(&entry);
 
         // Resolve the native parent under a short borrow; `addSubview` and
         // the prop setters below run with no borrow held (see the
@@ -286,10 +316,38 @@ impl Shared {
                 }
             }
         };
+        // Sibling order is document order: in front of `before`, which the
+        // core guarantees is a sibling in the same native parent, or last.
+        // AppKit keeps subviews back to front, so "in front of `before` in
+        // document order" is directly below it in the subview list.
+        let before_view = before.and_then(|before| {
+            let st = self.state.borrow();
+            let view = st.widgets.get(&before).map(|entry| entry.view().retain());
+            if view.is_none() {
+                violation(format_args!("Create {id} before unknown widget {before}"));
+            }
+            view
+        });
         match parent_view {
-            ParentView::Flipped(view) => view.addSubview(entry.view()),
+            ParentView::Flipped(view) => match before_view {
+                // SAFETY: `superview` is a plain property read on the main thread.
+                Some(before) if unsafe { before.superview() }.as_deref() == Some(&**view) => view
+                    .addSubview_positioned_relativeTo(
+                        entry.view(),
+                        NSWindowOrderingMode::Below,
+                        Some(&before),
+                    ),
+                Some(_) => {
+                    violation(format_args!(
+                        "Create {id} before a widget in another parent"
+                    ));
+                    view.addSubview(entry.view());
+                }
+                None => view.addSubview(entry.view()),
+            },
             ParentView::Detached => {}
         }
+        self.state.borrow_mut().key_loop_dirty = true;
 
         // Apply `Range` before `Value` regardless of prop order: AppKit
         // clamps the slider's value to the current min/max.
@@ -328,6 +386,10 @@ impl Shared {
                 violation(format_args!("Destroy for unknown widget {id}"));
                 return;
             };
+            // A destroyed widget's focus loss is not reported.
+            if st.focused == Some(id) {
+                st.focused = None;
+            }
             for source in entry.event_sources() {
                 st.widget_by_ptr
                     .remove(&(source as *const NSView as *const () as usize));
@@ -345,6 +407,61 @@ impl Shared {
             _ => {}
         }
         entry.view().removeFromSuperview();
+        self.state.borrow_mut().key_loop_dirty = true;
+    }
+
+    /// `Reorder`: move a widget within its native parent to sit in front of
+    /// `before` in document order (below it in the subview list), or last.
+    ///
+    /// The subview list is replaced as a whole with `setSubviews:`, which
+    /// reorders views that stay in it without removing them from the
+    /// window. Removing and re-adding the view would end an edit in
+    /// progress and drop keyboard focus, and the contract keeps the
+    /// widget's state and focus across a reorder.
+    pub(super) fn reorder_widget(self: &Rc<Self>, id: WidgetId, before: Option<WidgetId>) {
+        let (view, before_view) = {
+            let st = self.state.borrow();
+            let Some(entry) = st.widgets.get(&id) else {
+                violation(format_args!("Reorder for unknown widget {id}"));
+                return;
+            };
+            let before_view = match before {
+                Some(before) => match st.widgets.get(&before) {
+                    Some(entry) => Some(entry.view().retain()),
+                    None => {
+                        violation(format_args!("Reorder {id} before unknown widget {before}"));
+                        return;
+                    }
+                },
+                None => None,
+            };
+            (entry.view().retain(), before_view)
+        };
+        // SAFETY: `superview` is a plain property read on the main thread.
+        let Some(parent) = (unsafe { view.superview() }) else {
+            return; // detached (an unknown native parent)
+        };
+        let mut order: Vec<Retained<NSView>> = parent
+            .subviews()
+            .iter()
+            .filter(|v| !std::ptr::eq(&**v, &*view))
+            .collect();
+        let at = match &before_view {
+            Some(before) => match order.iter().position(|v| std::ptr::eq(&**v, &**before)) {
+                Some(at) => at,
+                None => {
+                    violation(format_args!(
+                        "Reorder {id} before a widget in another parent"
+                    ));
+                    return;
+                }
+            },
+            None => order.len(),
+        };
+        order.insert(at, view);
+        let refs: Vec<&NSView> = order.iter().map(|v| &**v).collect();
+        parent.setSubviews(&NSArray::from_slice(&refs));
+        self.state.borrow_mut().key_loop_dirty = true;
     }
 
     /// Re-place the internal children of a composite widget after its frame
@@ -399,8 +516,25 @@ impl Shared {
 /// every other known prop goes to the widget's family module, which ignores
 /// the ones that do not apply. Unknown props are reported once and ignored.
 pub(super) fn apply_prop(entry: &mut WidgetEntry, prop: Prop) {
+    if super::a11y::apply_prop(entry, &prop) {
+        return;
+    }
     match prop {
         Prop::Enabled(enabled) => apply_enabled(entry, enabled),
+        // Hiding a view hides everything parented to it (a surface's or
+        // scroll's content) and keeps all native state. Focus leaving a
+        // hidden widget is reported after the batch (`Shared::sync_focus`).
+        Prop::Hidden(hidden) => entry.view().setHidden(hidden),
+        Prop::KeyEquivalent(shortcut) => entry.key_equivalent = Some(shortcut),
+        Prop::ButtonRole(role) => {
+            entry.button_role = role;
+            button::apply_role(entry);
+        }
+        Prop::ButtonStyle(style) => button::apply_style(entry, style),
+        Prop::ControlSize(size) => {
+            entry.control_size = size;
+            apply_control_size(entry);
+        }
         Prop::FontSize(size) => {
             entry.font_size = size;
             update_font(entry);
@@ -422,6 +556,9 @@ pub(super) fn apply_prop(entry: &mut WidgetEntry, prop: Prop) {
             update_font(entry);
         }
         prop @ (Prop::Text(_)
+        | Prop::LineLimit(_)
+        | Prop::Truncation(_)
+        | Prop::Selectable(_)
         | Prop::Placeholder(_)
         | Prop::TextColor(_)
         | Prop::Wrap(_)
@@ -443,6 +580,7 @@ pub(super) fn apply_prop(entry: &mut WidgetEntry, prop: Prop) {
         | Prop::CornerRadius(_)
         | Prop::Material(_)
         | Prop::Clickable(_)
+        | Prop::Focusable(_)
         | Prop::Hoverable(_)) => match &entry.widget {
             NativeWidget::Label(_)
             | NativeWidget::TextInput(_)
@@ -468,14 +606,58 @@ pub(super) fn apply_prop(entry: &mut WidgetEntry, prop: Prop) {
     }
 }
 
+/// The AppKit control size for a protocol one.
+fn ns_control_size(size: ControlSize) -> NSControlSize {
+    match size {
+        ControlSize::Small => NSControlSize::Small,
+        ControlSize::Large => NSControlSize::Large,
+        ControlSize::Regular => NSControlSize::Regular,
+        other => {
+            aluminium_core::unhandled!("appkit", "ControlSize", &other);
+            NSControlSize::Regular
+        }
+    }
+}
+
+/// Apply the entry's `ControlSize` to every control it is made of (a radio
+/// group's rows, a number input's field and stepper). Only the control's
+/// drawing changes: the font stays the one the core measured with, and
+/// frames come from the core (sized by `PlatformMetrics`).
+pub(super) fn apply_control_size(entry: &WidgetEntry) {
+    let size = ns_control_size(entry.control_size);
+    match &entry.widget {
+        NativeWidget::RadioGroup { buttons, .. } => {
+            for button in buttons {
+                button.setControlSize(size);
+            }
+            // The rows were fitted at their old size.
+            super::choice::layout_radio_rows(buttons);
+        }
+        NativeWidget::NumberInput { field, stepper, .. } => {
+            field.setControlSize(size);
+            stepper.setControlSize(size);
+        }
+        NativeWidget::Label(_) => {}
+        _ => {
+            if let Some(control) = entry.control() {
+                control.setControlSize(size);
+            }
+        }
+    }
+}
+
 fn apply_enabled(entry: &mut WidgetEntry, enabled: bool) {
     match &mut entry.widget {
         // A text view is not a control: enabling maps to editability,
         // and the text stays selectable/copyable either way.
-        NativeWidget::TextArea { text, .. } => text.setEditable(enabled),
+        NativeWidget::TextArea { text, .. } => {
+            text.setEditable(enabled);
+            text.setAccessibilityEnabled(enabled);
+        }
         // Composites forward to every interactive half; the stored
         // flag carries the state onto rows a later `Items` creates.
         NativeWidget::RadioGroup {
+            container,
             buttons,
             enabled: stored,
             ..
@@ -484,10 +666,17 @@ fn apply_enabled(entry: &mut WidgetEntry, enabled: bool) {
             for button in buttons.iter() {
                 button.setEnabled(enabled);
             }
+            container.setAccessibilityEnabled(enabled);
         }
-        NativeWidget::NumberInput { field, stepper, .. } => {
+        NativeWidget::NumberInput {
+            container,
+            field,
+            stepper,
+            ..
+        } => {
             field.setEnabled(enabled);
             stepper.setEnabled(enabled);
+            container.setAccessibilityEnabled(enabled);
         }
         _ => {
             if let Some(control) = entry.control() {

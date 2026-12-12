@@ -37,6 +37,10 @@ pub const TESTS: &[(&str, fn())] = &[
         a_system_terminate_closes_the_windows_then_terminates_now,
     ),
     (
+        "lifecycle::a_panicking_handler_ends_run_with_its_message",
+        a_panicking_handler_ends_run_with_its_message,
+    ),
+    (
         "lifecycle::backend_run_returns_after_the_smoke_hook_quits",
         backend_run_returns_after_the_smoke_hook_quits,
     ),
@@ -153,10 +157,20 @@ fn quitting_with_an_open_file_panel_ends_the_run_loop() {
     assert!(status.success(), "the app exited with {status}");
 }
 
+/// A click handler panics under `-[NSApplication run]`: the core contains
+/// the panic and quits, and `run` returns the panic's message as its error
+/// (exit status 0 from the scenario) instead of losing it.
+fn a_panicking_handler_ends_run_with_its_message() {
+    let status = run_scenario_process("handler-panic", &[], Duration::from_secs(30));
+    let status = status.expect("the app was still running 30 s after its handler panicked");
+    assert!(status.success(), "the scenario exited with {status}");
+}
+
 /// Run the scenario `name` in this process; the exit status is the result.
 pub fn run_scenario(name: &str) -> i32 {
     match name {
         "modal-quit" => modal_quit(),
+        "handler-panic" => handler_panic(),
         other => {
             eprintln!("unknown scenario {other:?}");
             2
@@ -196,6 +210,42 @@ fn modal_quit() -> i32 {
         Ok(()) => 0,
         Err(error) => {
             eprintln!("run failed: {error}");
+            1
+        }
+    }
+}
+
+/// A window whose button panics when clicked. A native timer clicks it
+/// once `-[NSApplication run]` is going (through the button's own action,
+/// as a click does). Exits 0 when `run` returns the panic's message.
+fn handler_panic() -> i32 {
+    const MESSAGE: &str = "the handler panicked on purpose";
+    let app = App::new().window(Window::new("Panic", || {
+        Button::new("Panic").on_click(|| panic!("{MESSAGE}")).into()
+    }));
+    let press = StackBlock::new(|_timer: std::ptr::NonNull<NSTimer>| {
+        let mtm = MainThreadMarker::new().expect("main thread");
+        for window in NSApplication::sharedApplication(mtm).windows().iter() {
+            if let Some(button) = window.contentView().and_then(|view| find_button(&view)) {
+                PRESSED.set(true);
+                // SAFETY: a plain push button; its action goes to the backend.
+                unsafe { button.performClick(None) };
+                return;
+            }
+        }
+    })
+    .copy();
+    // SAFETY: the block takes the timer, as the API requires.
+    let _timer =
+        unsafe { NSTimer::scheduledTimerWithTimeInterval_repeats_block(0.3, false, &press) };
+    match app.run_with(MacosBackend::new()) {
+        Ok(()) => {
+            eprintln!("run returned Ok (pressed: {})", PRESSED.get());
+            1
+        }
+        Err(error) if error.to_string().contains(MESSAGE) => 0,
+        Err(error) => {
+            eprintln!("run failed without the panic's message: {error}");
             1
         }
     }

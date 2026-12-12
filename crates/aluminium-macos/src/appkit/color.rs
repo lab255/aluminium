@@ -100,7 +100,11 @@ pub(super) fn set_layer_color(
 /// appearance, so dynamic colours and symbol images resolve to what the
 /// view will draw (its window may be dark while the app is light).
 pub(super) fn with_appearance_of<R>(view: &NSView, f: impl FnOnce() -> R) -> R {
-    let appearance = view.effectiveAppearance();
+    with_appearance(&view.effectiveAppearance(), f)
+}
+
+/// Run `f` with `appearance` as the current drawing appearance.
+pub(super) fn with_appearance<R>(appearance: &NSAppearance, f: impl FnOnce() -> R) -> R {
     let f = Cell::new(Some(f));
     let result = Cell::new(None);
     let run = || {
@@ -116,7 +120,7 @@ pub(super) fn with_appearance_of<R>(view: &NSView, f: impl FnOnce() -> R) -> R {
         {
             let previous = NSAppearance::currentAppearance();
             // SAFETY: restored right after `run`, on the main thread.
-            unsafe { NSAppearance::setCurrentAppearance(Some(&appearance)) };
+            unsafe { NSAppearance::setCurrentAppearance(Some(appearance)) };
             run();
             // SAFETY: as above.
             unsafe { NSAppearance::setCurrentAppearance(previous.as_deref()) };

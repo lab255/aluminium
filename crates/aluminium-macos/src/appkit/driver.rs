@@ -2,23 +2,30 @@
 //! instead of `-[NSApplication run]`.
 
 use std::cell::Cell;
+use std::collections::{HashMap, VecDeque};
+use std::path::PathBuf;
 use std::rc::Rc;
 use std::time::{Duration, Instant};
 
 use aluminium_core::inspect::{BackendTestDriver, NativeAction, WidgetSnapshot};
-use aluminium_core::protocol::{Event, Mutation, Rect, TextMeasurer, WidgetId, WindowId};
+use aluminium_core::protocol::{
+    Appearance, ButtonStyle, ControlSize, Event, Key, Modifiers, Mutation, Rect, TextMeasurer,
+    Truncation, WidgetId, WindowId,
+};
 use aluminium_core::{AluError, App, UiCore};
 
 use objc2::rc::Retained;
 use objc2::runtime::AnyObject;
 use objc2::{msg_send, MainThreadMarker, Message};
 use objc2_app_kit::{
-    NSApplication, NSControl, NSControlStateValueOn, NSEventMask, NSResponder, NSTextView, NSView,
-    NSWindow,
+    NSAppearance, NSAppearanceNameAqua, NSAppearanceNameDarkAqua, NSApplication, NSControl,
+    NSControlSize, NSControlStateValueOn, NSEventMask, NSLineBreakMode, NSResponder, NSTextView,
+    NSView, NSWindow,
 };
-use objc2_foundation::{NSDate, NSDefaultRunLoopMode, NSString};
+use objc2_foundation::{NSDate, NSDefaultRunLoopMode, NSObjectProtocol, NSRange, NSString};
 
 use super::app::{LaunchOptions, Shared};
+use super::keyboard;
 use super::widget::{NativeWidget, WidgetEntry};
 use crate::measure::MacTextMeasurer;
 
@@ -45,23 +52,32 @@ thread_local! {
 pub struct MacosTestDriver {
     shared: Rc<Shared>,
     mtm: MainThreadMarker,
+    /// Each composing input's text before its composition began (see
+    /// [`MacosTestDriver::compose_text`]).
+    compositions: HashMap<WidgetId, String>,
+    /// [`MacosTestDriver::simulate_system_appearance`] set the app's
+    /// appearance; dropping the driver clears it.
+    appearance_simulated: bool,
 }
 
 impl MacosTestDriver {
     /// Build `app` with the AppKit text measurer.
     pub fn new(app: App) -> Result<Self, AluError> {
-        Self::with_measurer(app, MacTextMeasurer::new())
+        let measurer = MacTextMeasurer::new();
+        let layout = Some(measurer.clone());
+        Self::launch(app, measurer, layout, false, true)
     }
 
-    /// Build `app` with a custom text measurer. Conformance tests pass the
-    /// headless backend's `HeuristicMeasurer`, so the core computes the same
-    /// frames natively as it does headlessly and snapshots can be compared
-    /// field by field.
+    /// Build `app` with a custom text measurer and the core's
+    /// `DefaultMetrics` instead of the ones measured from AppKit controls.
+    /// Conformance tests pass the headless backend's `HeuristicMeasurer`,
+    /// so the core computes the same frames natively as it does headlessly
+    /// and snapshots can be compared field by field.
     pub fn with_measurer(
         app: App,
         measurer: impl TextMeasurer + 'static,
     ) -> Result<Self, AluError> {
-        Self::launch(app, measurer, false)
+        Self::launch(app, measurer, None, false, false)
     }
 
     /// Build `app` with window frame autosave on, as
@@ -70,13 +86,17 @@ impl MacosTestDriver {
     /// not move the next test's windows. Frames are saved in this
     /// process's user defaults under `aluminium-window-<id>`.
     pub fn with_frame_autosave(app: App) -> Result<Self, AluError> {
-        Self::launch(app, MacTextMeasurer::new(), true)
+        let measurer = MacTextMeasurer::new();
+        let layout = Some(measurer.clone());
+        Self::launch(app, measurer, layout, true, true)
     }
 
     fn launch(
         app: App,
         measurer: impl TextMeasurer + 'static,
+        layout_measurer: Option<MacTextMeasurer>,
         frame_autosave: bool,
+        platform_metrics: bool,
     ) -> Result<Self, AluError> {
         let Some(mtm) = MainThreadMarker::new() else {
             return Err(AluError::Backend(
@@ -86,12 +106,22 @@ impl MacosTestDriver {
         if app.windows.is_empty() {
             return Err(AluError::Setup("App has no windows".into()));
         }
-        let options = LaunchOptions { frame_autosave };
+        let options = LaunchOptions {
+            frame_autosave,
+            platform_metrics,
+            answer_file_dialogs: true,
+            layout_measurer,
+        };
         let shared = Shared::launch(mtm, UiCore::new(app), measurer, options);
         if !LAUNCHED.replace(true) {
             NSApplication::sharedApplication(mtm).finishLaunching();
         }
-        Ok(Self { shared, mtm })
+        Ok(Self {
+            shared,
+            mtm,
+            compositions: HashMap::new(),
+            appearance_simulated: false,
+        })
     }
 
     /// The core this driver feeds.
@@ -124,6 +154,62 @@ impl MacosTestDriver {
     pub fn input_view(&self, id: WidgetId) -> Option<Retained<NSView>> {
         let st = self.shared.state.borrow();
         st.widgets.get(&id).map(|entry| input_view(entry).retain())
+    }
+
+    /// The backing scale last reported for a window with
+    /// `WindowScaleChanged` (1.0 until one is).
+    pub fn reported_scale(&self, id: WindowId) -> f32 {
+        let st = self.shared.state.borrow();
+        st.scales.get(&id).copied().unwrap_or(1.0)
+    }
+
+    /// Report `scale` for a window with `WindowScaleChanged`, as if its
+    /// backing scale had changed to it, and record it as reported. A test
+    /// on a display of one scale uses it to stand in for a move to another
+    /// display; the next real backing-properties change reports the true
+    /// scale again.
+    pub fn simulate_scale_report(&mut self, window: WindowId, scale: f32) {
+        self.shared.state.borrow_mut().scales.insert(window, scale);
+        self.shared
+            .dispatch(aluminium_core::Event::WindowScaleChanged { window, scale });
+    }
+
+    /// How many control kinds and sizes the AppKit platform metrics have
+    /// measured and cached so far; `None` when the driver uses the core's
+    /// default metrics ([`MacosTestDriver::with_measurer`]).
+    pub fn cached_control_metrics(&self) -> Option<usize> {
+        self.shared.metrics.as_ref().map(|m| m.len())
+    }
+
+    /// How many fonts, strings and line heights the AppKit text measurers
+    /// (layout and metrics probes) hold cached. A system font change
+    /// empties them.
+    pub fn cached_text_entries(&self) -> usize {
+        self.shared
+            .text_measurers
+            .iter()
+            .map(MacTextMeasurer::cached_entries)
+            .sum()
+    }
+
+    /// Measure `text` at `size` points in the system font with the layout
+    /// measurer, through its caches, as the core measures a label.
+    pub fn measure_text(&self, text: &str, size: f32) -> Option<(f32, f32)> {
+        // The layout measurer comes first (see `Shared::launch`).
+        let measurer = self.shared.text_measurers.first()?;
+        let style = aluminium_core::protocol::TextStyle {
+            size,
+            ..Default::default()
+        };
+        let measured = measurer.measure(text, &style, None);
+        Some((measured.width, measured.height))
+    }
+
+    /// The accessibility tree of every window as AppKit reports it to
+    /// assistive apps, in the form of `HeadlessUi::a11y_tree()` so the two
+    /// can be compared. See `ax_dump.rs` for how it is read.
+    pub fn a11y_tree(&self) -> String {
+        self.shared.a11y_tree()
     }
 
     /// The native window for a window id.
@@ -241,6 +327,464 @@ impl MacosTestDriver {
     }
 }
 
+/// The inputs the conformance runner sends beyond [`NativeAction`]: the
+/// hooks `aluminium-testkit` calls by name (see its `native::hooks`). Each
+/// goes through the path the real input takes where AppKit has one.
+impl MacosTestDriver {
+    /// Press a key in `window` through `-[NSApplication sendEvent:]`, as
+    /// the event queue delivers a key press: key equivalents, the key-view
+    /// loop, the focused control's key bindings and the backend's
+    /// `KeyDown`. The window is made key first, as AppKit delivers keys
+    /// only to the key window; if the system will not activate the app,
+    /// the press fails rather than going nowhere.
+    pub fn key_press(
+        &mut self,
+        window: WindowId,
+        key: Key,
+        modifiers: Modifiers,
+    ) -> Result<(), String> {
+        let native = self
+            .window(window)
+            .ok_or_else(|| format!("no window {}", window.0))?;
+        let app = NSApplication::sharedApplication(self.mtm);
+        if !native.isKeyWindow() {
+            // Not the cooperative `activate` (macOS 14): it declines while
+            // another app is frontmost, which a test run usually has.
+            #[allow(deprecated)]
+            app.activateIgnoringOtherApps(true);
+            native.makeKeyAndOrderFront(None);
+            self.pump(Duration::from_millis(300));
+        }
+        if !native.isKeyWindow() {
+            return Err(format!(
+                "window {} could not become key (the app could not be activated)",
+                window.0
+            ));
+        }
+        let event = keyboard::key_event(&native, key, modifiers)
+            .ok_or_else(|| format!("no key event for {key:?}"))?;
+        app.sendEvent(&event);
+        Ok(())
+    }
+
+    /// The field editor (or text view) composing for text input `id`,
+    /// focusing the input first.
+    fn text_editor(&mut self, id: WidgetId) -> Result<Retained<NSTextView>, String> {
+        let (view, kind) = {
+            let st = self.shared.state.borrow();
+            let entry = st
+                .widgets
+                .get(&id)
+                .ok_or_else(|| format!("no widget {id}"))?;
+            (input_view(entry).retain(), entry.kind)
+        };
+        if let Some(text) = view.downcast_ref::<NSTextView>() {
+            if !is_focused(&view) && !self.focus(&view) {
+                return Err(format!("{kind:?} {id} cannot take focus"));
+            }
+            return Ok(text.retain());
+        }
+        let control = view
+            .downcast_ref::<NSControl>()
+            .ok_or_else(|| format!("{kind:?} {id} is not a text input"))?;
+        if control.currentEditor().is_none() && !self.focus(&view) {
+            return Err(format!("{kind:?} {id} cannot take focus"));
+        }
+        control
+            .currentEditor()
+            .and_then(|editor| editor.downcast::<NSTextView>().ok())
+            .ok_or_else(|| format!("{kind:?} {id} has no field editor"))
+    }
+
+    /// Simulate an input method updating its marked text so that the
+    /// input `id` reads `text` (the whole text, as
+    /// `HeadlessUi::compose_text` takes it), with `setMarkedText:
+    /// selectedRange:replacementRange:`, the `NSTextInputClient` call an
+    /// input method makes. What changes is planned (`plan_composition`)
+    /// from one snapshot of the editor.
+    pub fn compose_text(&mut self, id: WidgetId, text: &str) -> Result<(), String> {
+        let editor = self.text_editor(id)?;
+        // A composition starts a new session: whatever ended the last one
+        // (a commit, a cancel, focus leaving, a write after it ended), the
+        // text a cancel goes back to is the text now.
+        // SAFETY: `hasMarkedText` is an NSTextInputClient getter.
+        let composing: bool = unsafe { msg_send![&*editor, hasMarkedText] };
+        if !composing {
+            self.compositions.insert(id, editor.string().to_string());
+        }
+        let (replace, marked) = plan_composition(&editor_snapshot(&editor), text)?;
+        let marked = NSString::from_str(&marked);
+        // SAFETY: the editor implements NSTextInputClient; an NSString is
+        // a valid marked string and `replace` lies within its text.
+        unsafe {
+            let _: () = msg_send![
+                &*editor,
+                setMarkedText: &*marked,
+                selectedRange: NSRange::new(marked.length(), 0),
+                replacementRange: replace
+            ];
+        }
+        Ok(())
+    }
+
+    /// Simulate the input method committing the composition in `id` so
+    /// that the input reads `text`, with `insertText:replacementRange:`.
+    pub fn commit_composition(&mut self, id: WidgetId, text: &str) -> Result<(), String> {
+        let editor = self.composing_editor(id)?;
+        let (replace, inserted) = plan_composition(&editor_snapshot(&editor), text)?;
+        self.compositions.remove(&id);
+        let inserted = NSString::from_str(&inserted);
+        // SAFETY: as in `compose_text`.
+        unsafe {
+            let _: () = msg_send![&*editor, insertText: &*inserted, replacementRange: replace];
+        }
+        Ok(())
+    }
+
+    /// Simulate the user cancelling the composition in `id` (Escape in
+    /// most input methods): the input method empties the marked text and
+    /// ends the composition, and the input reads its text from before the
+    /// composition, as `HeadlessUi::cancel_composition` reverts it. AppKit
+    /// does not bring back text the composition replaced, so the simulated
+    /// input method puts it back within the same call: the backend reports
+    /// one edit, `cancelled`, with the restored text (and `discarded_text`
+    /// if it discarded a write held during the composition; the core's
+    /// reply then brings the app's value back).
+    pub fn cancel_composition(&mut self, id: WidgetId) -> Result<(), String> {
+        let editor = self.composing_editor(id)?;
+        let base = self.compositions.remove(&id);
+        let view = editor
+            .downcast_ref::<super::text::AluTextView>()
+            .ok_or_else(|| format!("{id} does not compose in an Aluminium text view"))?;
+        view.input_call(super::text::InputKind::SetMarked, || {
+            let empty = NSString::from_str("");
+            // SAFETY: as in `compose_text`; NSNotFound as the replacement
+            // location means "the marked text".
+            unsafe {
+                let _: () = msg_send![
+                    &*editor,
+                    setMarkedText: &*empty,
+                    selectedRange: NSRange::new(0, 0),
+                    replacementRange: NSRange::new(isize::MAX as usize, 0)
+                ];
+                let _: () = msg_send![&*editor, unmarkText];
+            }
+            let now = editor.string();
+            if let Some(base) = base.filter(|base| now.to_string() != *base) {
+                let base = NSString::from_str(&base);
+                let all = NSRange::new(0, now.length());
+                if editor.shouldChangeTextInRange_replacementString(all, Some(&base)) {
+                    editor.replaceCharactersInRange_withString(all, &base);
+                    editor.didChangeText();
+                }
+            }
+        });
+        Ok(())
+    }
+
+    /// The text an input method has marked in `id`, if a composition is
+    /// in progress.
+    pub fn marked_text(&mut self, id: WidgetId) -> Option<String> {
+        let editor = self.composing_editor(id).ok()?;
+        let snapshot = editor_snapshot(&editor);
+        let (at, len) = snapshot.marked?;
+        String::from_utf16(&snapshot.text[at..at + len]).ok()
+    }
+
+    fn composing_editor(&mut self, id: WidgetId) -> Result<Retained<NSTextView>, String> {
+        let editor = self.text_editor(id)?;
+        // SAFETY: `hasMarkedText` is an NSTextInputClient getter.
+        let composing: bool = unsafe { msg_send![&*editor, hasMarkedText] };
+        if composing {
+            Ok(editor)
+        } else {
+            Err(format!("no composition in progress in {id}"))
+        }
+    }
+
+    /// Report a backing scale change for `window` (see
+    /// [`MacosTestDriver::simulate_scale_report`]): the display cannot be
+    /// changed from a test, so the window keeps its real backing store.
+    pub fn simulate_scale(&mut self, window: WindowId, scale: f32) -> Result<(), String> {
+        if self.window(window).is_none() {
+            return Err(format!("no window {}", window.0));
+        }
+        self.simulate_scale_report(window, scale);
+        Ok(())
+    }
+
+    /// Stand in for the user switching the system between light and dark
+    /// (`None`: back to the real system setting) by setting the
+    /// application's appearance, which every window without an override
+    /// inherits as the system's would: AppKit then tells each window's
+    /// views their effective appearance changed. Dropping the driver
+    /// restores the system setting.
+    pub fn simulate_system_appearance(
+        &mut self,
+        appearance: Option<Appearance>,
+    ) -> Result<(), String> {
+        // SAFETY: the appearance names are immutable NSString constants
+        // exported by AppKit.
+        let name = match appearance {
+            None => None,
+            Some(Appearance::Light) => Some(unsafe { NSAppearanceNameAqua }),
+            Some(Appearance::Dark) => Some(unsafe { NSAppearanceNameDarkAqua }),
+            Some(other) => return Err(format!("no AppKit appearance for {other:?}")),
+        };
+        let value = name.and_then(NSAppearance::appearanceNamed);
+        NSApplication::sharedApplication(self.mtm).setAppearance(value.as_deref());
+        self.appearance_simulated = appearance.is_some();
+        Ok(())
+    }
+
+    /// Arm the answer to the next file panel the app opens: `None`
+    /// cancels it, as the user pressing Cancel would, and `Some(paths)`
+    /// chooses the first path. Each call arms one panel, in order. The
+    /// panel still runs modally with `runModal`, exactly as in an app, and
+    /// is answered from inside its modal session; a panel opened with no
+    /// answer armed is cancelled, so it cannot block the test.
+    pub fn respond_to_next_file_dialog(
+        &mut self,
+        response: Option<Vec<PathBuf>>,
+    ) -> Result<(), String> {
+        if let Some(paths) = &response {
+            if paths.is_empty() {
+                return Err("choose at least one path, or None to cancel".into());
+            }
+        }
+        let mut st = self.shared.state.borrow_mut();
+        st.file_dialog_responses
+            .get_or_insert_with(VecDeque::new)
+            .push_back(response);
+        Ok(())
+    }
+}
+
+/// Read-back of the presentation props `WidgetSnapshot` has no field
+/// for. Each reads the native control, not the props the backend was
+/// sent, and is `None` for a widget the prop does not apply to.
+impl MacosTestDriver {
+    fn with_entry<T>(&self, id: WidgetId, f: impl FnOnce(&WidgetEntry) -> Option<T>) -> Option<T> {
+        let st = self.shared.state.borrow();
+        st.widgets.get(&id).and_then(f)
+    }
+
+    /// The tooltip AppKit shows for the widget (`toolTip`).
+    pub fn tooltip(&self, id: WidgetId) -> Option<String> {
+        self.with_entry(id, |entry| {
+            super::a11y::element(&entry.widget)
+                .toolTip()
+                .map(|tip| tip.to_string())
+                .filter(|tip| !tip.is_empty())
+        })
+    }
+
+    /// Whether a label's text can be selected (`isSelectable`).
+    pub fn selectable(&self, id: WidgetId) -> Option<bool> {
+        self.with_entry(id, |entry| match &entry.widget {
+            NativeWidget::Label(field) => Some(field.isSelectable()),
+            _ => None,
+        })
+    }
+
+    /// A label's line limit (`maximumNumberOfLines`; 0 is none).
+    pub fn line_limit(&self, id: WidgetId) -> Option<u32> {
+        self.with_entry(id, |entry| match &entry.widget {
+            NativeWidget::Label(field) => u32::try_from(field.maximumNumberOfLines()).ok(),
+            _ => None,
+        })
+    }
+
+    /// How a label truncates, from its `lineBreakMode` (and, when it
+    /// wraps, its cell's `truncatesLastVisibleLine`: an ellipsis at the
+    /// end).
+    pub fn truncation(&self, id: WidgetId) -> Option<Truncation> {
+        self.with_entry(id, |entry| {
+            let NativeWidget::Label(field) = &entry.widget else {
+                return None;
+            };
+            Some(match field.lineBreakMode() {
+                NSLineBreakMode::ByTruncatingTail => Truncation::End,
+                NSLineBreakMode::ByTruncatingMiddle => Truncation::Middle,
+                NSLineBreakMode::ByWordWrapping | NSLineBreakMode::ByCharWrapping
+                    if field
+                        .cell()
+                        .is_some_and(|cell| cell.truncatesLastVisibleLine()) =>
+                {
+                    Truncation::End
+                }
+                _ => Truncation::None,
+            })
+        })
+    }
+
+    /// Whether a progress bar is indeterminate (`isIndeterminate`).
+    pub fn indeterminate(&self, id: WidgetId) -> Option<bool> {
+        self.with_entry(id, |entry| match &entry.widget {
+            NativeWidget::ProgressBar(bar) => Some(bar.isIndeterminate()),
+            _ => None,
+        })
+    }
+
+    /// The backing scale the backend last reported to the core for
+    /// `window` with `WindowScaleChanged` (1.0 until one is); the name the
+    /// conformance hooks use for [`MacosTestDriver::reported_scale`].
+    pub fn window_scale(&self, window: WindowId) -> f32 {
+        self.reported_scale(window)
+    }
+
+    /// A control's size (`controlSize`); for a radio group, its first row's.
+    pub fn control_size(&self, id: WidgetId) -> Option<ControlSize> {
+        self.with_entry(id, |entry| {
+            let control: &NSControl = match &entry.widget {
+                NativeWidget::Label(_) | NativeWidget::TextArea { .. } => return None,
+                NativeWidget::RadioGroup { buttons, .. } => buttons.first()?,
+                NativeWidget::NumberInput { field, .. } => field,
+                other => super::a11y::element(other).downcast_ref::<NSControl>()?,
+            };
+            Some(match control.controlSize() {
+                NSControlSize::Small | NSControlSize::Mini => ControlSize::Small,
+                NSControlSize::Large => ControlSize::Large,
+                _ => ControlSize::Regular,
+            })
+        })
+    }
+
+    /// A button's style, from how it is drawn: bordered with an accent
+    /// bezel is `Prominent`, bordered `Bordered`, borderless with a tint
+    /// (the link colour) `Link`, borderless `Plain`.
+    pub fn button_style(&self, id: WidgetId) -> Option<ButtonStyle> {
+        self.with_entry(id, |entry| {
+            let NativeWidget::Button(button) = &entry.widget else {
+                return None;
+            };
+            let tinted = button.respondsToSelector(objc2::sel!(contentTintColor))
+                && button.contentTintColor().is_some();
+            Some(
+                match (button.isBordered(), button.bezelColor().is_some(), tinted) {
+                    (true, true, _) => ButtonStyle::Prominent,
+                    (true, false, _) => ButtonStyle::Bordered,
+                    (false, _, true) => ButtonStyle::Link,
+                    (false, _, false) => ButtonStyle::Plain,
+                },
+            )
+        })
+    }
+}
+
+/// A text view's text in UTF-16 units and its marked range, read at once.
+struct EditorSnapshot {
+    text: Vec<u16>,
+    /// The marked text's range, if an input method is composing.
+    marked: Option<(usize, usize)>,
+}
+
+impl EditorSnapshot {
+    /// The text without the marked text.
+    fn unmarked(&self) -> Vec<u16> {
+        match self.marked {
+            Some((at, len)) => [&self.text[..at], &self.text[at + len..]].concat(),
+            None => self.text.clone(),
+        }
+    }
+}
+
+fn editor_snapshot(editor: &NSTextView) -> EditorSnapshot {
+    let text: Vec<u16> = editor.string().to_string().encode_utf16().collect();
+    // SAFETY: `hasMarkedText` and `markedRange` are NSTextInputClient
+    // getters.
+    let (composing, range): (bool, NSRange) = unsafe {
+        (
+            msg_send![editor, hasMarkedText],
+            msg_send![editor, markedRange],
+        )
+    };
+    let marked = (composing && range.location <= text.len()).then(|| {
+        (
+            range.location,
+            range.length.min(text.len() - range.location),
+        )
+    });
+    EditorSnapshot { text, marked }
+}
+
+/// Plan the input-method call that makes the editor read `target`: the
+/// range of the editor's current text to replace (always covering the
+/// marked text, if any) and the string to put there, both in UTF-16
+/// units. The unmarked text stays where `target` keeps it (the longest
+/// common prefix and suffix), so a composition can extend the text,
+/// replace part of it, or sit in the middle. The change is widened to
+/// whole grapheme clusters of both texts, as an input method marks them:
+/// an accent composed onto a letter marks the letter too, and a ZWJ
+/// sequence is marked whole, never its last emoji alone.
+fn plan_composition(snapshot: &EditorSnapshot, target: &str) -> Result<(NSRange, String), String> {
+    let unmarked = snapshot.unmarked();
+    let target16: Vec<u16> = target.encode_utf16().collect();
+    let mut prefix = unmarked
+        .iter()
+        .zip(&target16)
+        .take_while(|(a, b)| a == b)
+        .count();
+    let room = unmarked.len().min(target16.len()) - prefix;
+    let mut suffix = unmarked
+        .iter()
+        .rev()
+        .zip(target16.iter().rev())
+        .take(room)
+        .take_while(|(a, b)| a == b)
+        .count();
+    // Widen the changed span of each text to whole clusters until both
+    // agree on the kept prefix and suffix.
+    loop {
+        let (u_start, u_end) = clusters(&unmarked, prefix, unmarked.len() - suffix);
+        let (t_start, t_end) = clusters(&target16, prefix, target16.len() - suffix);
+        let start = u_start.min(t_start);
+        let tail = (unmarked.len() - u_end).min(target16.len() - t_end);
+        if (start, tail) == (prefix, suffix) {
+            break;
+        }
+        (prefix, suffix) = (start, tail);
+    }
+    // The span of the unmarked text that changes, widened to the place the
+    // marked text sits so that the call replaces it too.
+    let anchor = snapshot.marked.map_or(prefix, |(at, _)| at);
+    let start = prefix.min(anchor);
+    let end = (unmarked.len() - suffix).max(anchor);
+    let marked_len = snapshot.marked.map_or(0, |(_, len)| len);
+    let kept_tail = unmarked.len() - end;
+    let inserted = target16
+        .get(
+            start
+                ..target16
+                    .len()
+                    .checked_sub(kept_tail)
+                    .ok_or("target shorter than kept text")?,
+        )
+        .ok_or_else(|| format!("cannot reach {target:?} from the current text"))?;
+    let inserted = String::from_utf16(inserted).map_err(|e| e.to_string())?;
+    Ok((NSRange::new(start, end - start + marked_len), inserted))
+}
+
+/// The span `start..end` of `text` (UTF-16) widened to whole composed
+/// character sequences (`rangeOfComposedCharacterSequencesForRange:`). An
+/// empty span inside a sequence widens to that sequence.
+fn clusters(text: &[u16], start: usize, end: usize) -> (usize, usize) {
+    if start >= text.len() {
+        return (start, end);
+    }
+    let string = NSString::from_str(&String::from_utf16_lossy(text));
+    let range = if start == end {
+        let at = string.rangeOfComposedCharacterSequenceAtIndex(start);
+        if at.location == start {
+            return (start, end);
+        }
+        at
+    } else {
+        string.rangeOfComposedCharacterSequencesForRange(NSRange::new(start, end - start))
+    };
+    (range.location, range.location + range.length)
+}
+
 impl Drop for MacosTestDriver {
     /// Close every window through the core, as the user closing each one
     /// would, while the controller is still alive: the core disposes each
@@ -263,6 +807,9 @@ impl Drop for MacosTestDriver {
             }
         }
         self.shared.stop_all_timers();
+        if self.appearance_simulated {
+            NSApplication::sharedApplication(self.mtm).setAppearance(None);
+        }
         let windows: Vec<Retained<NSWindow>> = {
             let mut st = self.shared.state.borrow_mut();
             st.window_by_ptr.clear();
@@ -339,14 +886,53 @@ impl BackendTestDriver for MacosTestDriver {
         let entry = st.widgets.get(&id)?;
         let view = entry.view();
         let mut snapshot = WidgetSnapshot::new(entry.kind, ns_frame(view));
-        snapshot.hidden = view.isHidden();
-        snapshot.focused = is_focused(input_view(entry));
-        // SAFETY: every NSView implements the informal accessibility
+        // Hidden itself or inside a hidden surface or scroll: either way
+        // the user cannot see it.
+        snapshot.hidden = view.isHiddenOrHasHiddenAncestor();
+        // One widget has focus: the first responder of the focus window
+        // (the key window, or the last of ours that was key while the app
+        // is inactive). AppKit keeps a first responder in every window, so
+        // another window's is not focus. A radio group has it when one of
+        // its rows does.
+        let focus_window = st
+            .focus_window
+            .and_then(|w| st.windows.get(&w))
+            .map(|w| &w.window);
+        let in_focus_window = |v: &NSView| {
+            v.window()
+                .zip(focus_window)
+                .is_some_and(|(window, focus)| std::ptr::eq(&*window, &**focus))
+        };
+        snapshot.focused = match &entry.widget {
+            NativeWidget::RadioGroup { buttons, .. } => {
+                buttons.iter().any(|b| is_focused(b) && in_focus_window(b))
+            }
+            // The field or the stepper: either part focused focuses it.
+            NativeWidget::NumberInput { field, stepper, .. } => {
+                let (field, stepper): (&NSView, &NSView) = (field, stepper);
+                [field, stepper]
+                    .into_iter()
+                    .any(|v| is_focused(v) && in_focus_window(v))
+            }
+            _ => {
+                let input = input_view(entry);
+                is_focused(input) && in_focus_window(input)
+            }
+        };
+        // The element AppKit exposes: a control's cell, else the view.
+        let element: Retained<AnyObject> = {
+            let element = super::a11y::element(&entry.widget);
+            match element.downcast_ref::<NSControl>().and_then(|c| c.cell()) {
+                Some(cell) => cell.into(),
+                None => element.retain().into(),
+            }
+        };
+        // SAFETY: views and cells implement the informal accessibility
         // protocol; both getters return an NSString or nil.
         let (role, label): (Option<Retained<NSString>>, Option<Retained<NSString>>) = unsafe {
             (
-                msg_send![view, accessibilityRole],
-                msg_send![view, accessibilityLabel],
+                msg_send![&*element, accessibilityRole],
+                msg_send![&*element, accessibilityLabel],
             )
         };
         snapshot.a11y_role = role.map(|r| r.to_string());
@@ -521,5 +1107,107 @@ impl BackendTestDriver for MacosTestDriver {
             }
             (_, action) => panic!("{action:?} does not apply to widget {id}"),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{plan_composition, EditorSnapshot};
+
+    fn utf16(text: &str) -> Vec<u16> {
+        text.encode_utf16().collect()
+    }
+
+    /// Apply a plan to the snapshot's text, as the editor would.
+    fn apply(snapshot: &EditorSnapshot, target: &str) -> String {
+        let (range, inserted) = plan_composition(snapshot, target).expect("plan");
+        let mut text = snapshot.text.clone();
+        text.splice(
+            range.location..range.location + range.length,
+            utf16(&inserted),
+        );
+        String::from_utf16(&text).unwrap()
+    }
+
+    fn plain(text: &str) -> EditorSnapshot {
+        EditorSnapshot {
+            text: utf16(text),
+            marked: None,
+        }
+    }
+
+    #[test]
+    fn a_plan_reaches_the_target_from_any_composition() {
+        for (text, marked, target) in [
+            ("draft", None, "draftか"),             // extends the text
+            ("draftか", Some((5, 1)), "draftかん"), // grows the marked text
+            ("draft", None, "x"),                   // replaces it all
+            ("x", Some((0, 1)), "draft漢"),         // commits over a replacement
+            ("draft", None, "dr仮"),                // replaces a tail
+            ("draft", None, "drXaft"),              // in the middle
+            ("drXaft", Some((2, 1)), "drXYaft"),    // grows mid-text marked text
+            ("a🦊b", None, "a🦊😀b"),               // after a surrogate pair
+            ("😀", None, "😃"),                     // shares half a pair
+            ("😀x", Some((2, 1)), "😀"),            // empties the marked text
+        ] {
+            let snapshot = EditorSnapshot {
+                text: utf16(text),
+                marked,
+            };
+            assert_eq!(
+                apply(&snapshot, target),
+                target,
+                "{text:?} {marked:?} -> {target:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_plan_never_splits_a_surrogate_pair() {
+        let (range, inserted) = plan_composition(&plain("😀"), "😃").unwrap();
+        assert_eq!((range.location, range.length), (0, 2));
+        assert_eq!(inserted, "😃");
+    }
+
+    /// The marked text is whole grapheme clusters: an accent composed onto
+    /// a letter marks the letter with it, and a ZWJ sequence growing out
+    /// of an emoji marks the whole sequence.
+    #[test]
+    fn a_plan_marks_whole_grapheme_clusters() {
+        for (text, target, range, marked) in [
+            ("cafe", "cafe\u{301}", (3, 1), "e\u{301}"),
+            (
+                "cafe\u{301}!",
+                "cafe\u{301}\u{323}!",
+                (3, 2),
+                "e\u{301}\u{323}",
+            ),
+            ("a👩b", "a👩\u{200d}🔬b", (1, 2), "👩\u{200d}🔬"),
+            ("a👩\u{200d}🔬b", "a👩\u{200d}🚀b", (1, 5), "👩\u{200d}🚀"),
+            ("x🇫🇷", "x🇫🇮", (1, 4), "🇫🇮"),
+        ] {
+            let (got, inserted) = plan_composition(&plain(text), target).unwrap();
+            assert_eq!(
+                ((got.location, got.length), inserted.as_str()),
+                (range, marked),
+                "{text:?} -> {target:?}"
+            );
+            assert_eq!(apply(&plain(text), target), target);
+        }
+        // Growing a marked accent keeps the whole cluster marked.
+        let snapshot = EditorSnapshot {
+            text: utf16("cafe\u{301}"),
+            marked: Some((3, 2)),
+        };
+        let (got, inserted) = plan_composition(&snapshot, "cafe\u{301}\u{323}").unwrap();
+        assert_eq!((got.location, got.length), (3, 2));
+        assert_eq!(inserted, "e\u{301}\u{323}");
+    }
+
+    #[test]
+    fn a_plan_keeps_text_outside_the_change() {
+        let (range, inserted) = plan_composition(&plain("draft"), "drXaft").unwrap();
+        assert_eq!((range.location, range.length), (2, 0));
+        assert_eq!(inserted, "X");
     }
 }

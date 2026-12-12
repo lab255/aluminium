@@ -7,9 +7,10 @@ use aluminium_core::protocol::{Prop, WidgetId};
 use objc2::runtime::{AnyObject, ProtocolObject, Sel};
 use objc2::{sel, MainThreadMarker};
 use objc2_app_kit::{
-    NSProgressIndicator, NSProgressIndicatorStyle, NSSlider, NSStepper, NSTextField, NSView,
+    NSAccessibility, NSProgressIndicator, NSProgressIndicatorStyle, NSSlider, NSStepper,
+    NSTextField, NSView,
 };
-use objc2_foundation::{ns_string, NSPoint, NSRect, NSSize, NSString};
+use objc2_foundation::{ns_string, NSNumber, NSPoint, NSRect, NSSize, NSString};
 
 use super::app::Shared;
 use super::delegate::AluDelegate;
@@ -108,6 +109,7 @@ pub(super) fn apply_prop(entry: &mut WidgetEntry, prop: Prop) {
                 bar.setDoubleValue(value);
             }
             NativeWidget::NumberInput {
+                container,
                 field,
                 stepper,
                 value: stored,
@@ -118,6 +120,7 @@ pub(super) fn apply_prop(entry: &mut WidgetEntry, prop: Prop) {
                 let clamped = value.clamp(stepper.minValue(), stepper.maxValue());
                 *stored = clamped;
                 stepper.setDoubleValue(clamped);
+                reflect_number(container, clamped);
                 let text = number_text(clamped);
                 // Controlled-input rule, as for `TextInput`: rewriting an
                 // equal value would reset the caret mid-edit.
@@ -137,6 +140,7 @@ pub(super) fn apply_prop(entry: &mut WidgetEntry, prop: Prop) {
                 bar.setMaxValue(max);
             }
             NativeWidget::NumberInput {
+                container,
                 field,
                 stepper,
                 value: stored,
@@ -149,6 +153,7 @@ pub(super) fn apply_prop(entry: &mut WidgetEntry, prop: Prop) {
                 let clamped = stored.clamp(min, max);
                 *stored = clamped;
                 stepper.setDoubleValue(clamped);
+                reflect_number(container, clamped);
                 let text = number_text(clamped);
                 if field.stringValue().to_string() != text {
                     field.setStringValue(&NSString::from_str(&text));
@@ -192,22 +197,32 @@ impl Shared {
             let mut st = self.state.borrow_mut();
             match st.widgets.get_mut(&id).map(|entry| &mut entry.widget) {
                 Some(NativeWidget::NumberInput {
+                    container,
                     field,
                     stepper,
                     value: stored,
                     ..
                 }) => {
                     *stored = value;
-                    Some((field.clone(), stepper.clone()))
+                    Some((container.clone(), field.clone(), stepper.clone()))
                 }
                 _ => None,
             }
         };
-        if let Some((field, stepper)) = halves {
+        if let Some((container, field, stepper)) = halves {
             stepper.setDoubleValue(value);
+            reflect_number(&container, value);
             field.setStringValue(&NSString::from_str(&number_text(value)));
         }
     }
+}
+
+/// Give a number input's accessibility element (its container, an
+/// incrementor) the committed value.
+fn reflect_number(container: &NSView, value: f64) {
+    // SAFETY: the accessibility value is an object; an NSNumber is what
+    // AppKit's own incrementors report.
+    unsafe { container.setAccessibilityValue(Some(&NSNumber::new_f64(value))) };
 }
 
 /// A committed number as the field displays it: plain decimal without

@@ -19,7 +19,7 @@ use objc2_app_kit::{
 use objc2_foundation::{NSNotification, NSObject, NSObjectProtocol};
 
 use super::app::Shared;
-use super::text::{AluTextView, CompositionEnd, Settled};
+use super::text::{AluTextView, Settled};
 use super::widget::{NativeWidget, WidgetEntry};
 
 pub(super) struct DelegateIvars {
@@ -193,6 +193,21 @@ define_class!(
             shared.dispatch(Event::ValueChanged { id, value });
         }
 
+        /// The system's fonts changed (installed fonts, or the
+        /// accessibility display options that scale them): control
+        /// metrics are measured again.
+        #[unsafe(method(aluSystemFontsChanged:))]
+        fn alu_system_fonts_changed(&self, _notification: &NSNotification) {
+            if let Some(shared) = self.ivars().shared.upgrade() {
+                if let Some(metrics) = &shared.metrics {
+                    metrics.clear();
+                }
+                for measurer in &shared.text_measurers {
+                    measurer.clear();
+                }
+            }
+        }
+
         #[unsafe(method(aluTimer:))]
         fn alu_timer(&self, sender: &AnyObject) {
             let Some(shared) = self.ivars().shared.upgrade() else { return };
@@ -255,16 +270,14 @@ define_class!(
                 if super::text::defer_edit(id) {
                     return;
                 }
-                let _ = super::text::settle_composition(entry, CompositionEnd::Committed);
-                let text = match &entry.widget {
-                    NativeWidget::TextInput(field) => field.stringValue().to_string(),
-                    NativeWidget::SecureInput(field) => field.stringValue().to_string(),
-                    _ => return,
-                };
-                Event::TextChanged {
-                    id,
-                    text,
+                if !matches!(entry.widget, NativeWidget::TextInput(_) | NativeWidget::SecureInput(_)) {
+                    return;
                 }
+                let settled = super::text::settle_composition(entry);
+                let Some(text) = super::text::native_text(&entry.widget) else {
+                    return;
+                };
+                super::text::edit_event(id, text, settled, false)
             };
             shared.dispatch(event);
         }
@@ -306,11 +319,14 @@ define_class!(
                 } else {
                     st.widgets
                         .get_mut(&id)
-                        .and_then(|entry| super::text::settle_composition(entry, CompositionEnd::Committed))
+                        .and_then(super::text::settle_composition)
                 };
-                if let Some(Settled::Report(text)) = settled {
+                if settled == Some(Settled::Discarded) {
+                    let text = st.widgets.get(&id).and_then(|entry| super::text::native_text(&entry.widget));
                     drop(st);
-                    shared.dispatch(Event::TextChanged { id, text });
+                    if let Some(text) = text {
+                        shared.dispatch(super::text::edit_event(id, text, settled, false));
+                    }
                     return;
                 }
                 let Some(WidgetEntry {
@@ -377,14 +393,14 @@ define_class!(
                 if super::text::defer_edit(id) {
                     return;
                 }
-                let _ = super::text::settle_composition(entry, CompositionEnd::Committed);
-                let NativeWidget::TextArea { text, .. } = &entry.widget else {
+                if !matches!(entry.widget, NativeWidget::TextArea { .. }) {
+                    return;
+                }
+                let settled = super::text::settle_composition(entry);
+                let Some(text) = super::text::native_text(&entry.widget) else {
                     return;
                 };
-                Event::TextChanged {
-                    id,
-                    text: text.string().to_string(),
-                }
+                super::text::edit_event(id, text, settled, false)
             };
             shared.dispatch(event);
         }
@@ -412,14 +428,13 @@ define_class!(
                 if super::text::in_input_call(id) {
                     return;
                 }
-                match st
-                    .widgets
-                    .get_mut(&id)
-                    .and_then(|entry| super::text::settle_composition(entry, CompositionEnd::Committed))
-                {
-                    Some(Settled::Report(text)) => Some(Event::TextChanged { id, text }),
-                    Some(Settled::Applied) | None => None,
-                }
+                st.widgets.get_mut(&id).and_then(|entry| {
+                    match super::text::settle_composition(entry) {
+                        settled @ Some(Settled::Discarded) => super::text::native_text(&entry.widget)
+                            .map(|text| super::text::edit_event(id, text, settled, false)),
+                        None => None,
+                    }
+                })
             };
             if let Some(event) = resync {
                 shared.dispatch(event);

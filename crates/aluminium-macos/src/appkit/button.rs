@@ -1,13 +1,14 @@
 //! Buttons and toggles: `Button`, `Checkbox`, `Switch`.
 
-use aluminium_core::protocol::Prop;
+use aluminium_core::protocol::{ButtonRole, ButtonStyle, Prop};
 
 use objc2::runtime::{AnyObject, Sel};
-use objc2::MainThreadMarker;
+use objc2::{msg_send, sel, ClassType, MainThreadMarker};
 use objc2_app_kit::{
-    NSButton, NSControlStateValueOff, NSControlStateValueOn, NSSwitch, NSTextAlignment, NSView,
+    NSBezelStyle, NSButton, NSColor, NSControlStateValueOff, NSControlStateValueOn, NSSwitch,
+    NSTextAlignment, NSView,
 };
-use objc2_foundation::{ns_string, NSPoint, NSRect, NSString};
+use objc2_foundation::{ns_string, NSObjectProtocol, NSPoint, NSRect, NSString};
 
 use super::widget::{NativeWidget, WidgetEntry};
 
@@ -16,11 +17,7 @@ pub(super) fn create_button(
     target: &AnyObject,
     action: Option<Sel>,
 ) -> NativeWidget {
-    // SAFETY: `aluAction:` is defined on `AluDelegate` (the target), taking
-    // a single object argument.
-    let button = unsafe {
-        NSButton::buttonWithTitle_target_action(ns_string!(""), Some(target), action, mtm)
-    };
+    let button = super::keyboard::AluButton::new_push(mtm, target, action);
     button.setAlignment(NSTextAlignment::Center);
     NativeWidget::Button(button)
 }
@@ -76,6 +73,74 @@ pub(super) fn apply_prop(entry: &mut WidgetEntry, prop: Prop) {
             }
         }
         _ => {}
+    }
+}
+
+/// Show a button's `ButtonRole`. The default button gets the key
+/// equivalent Return, which is how AppKit draws its emphasis; the cancel
+/// button gets Escape. Neither key reaches the button through AppKit
+/// (`AluButton` declines key equivalents): the window's dispatch clicks it.
+/// A destructive button uses `hasDestructiveAction` (macOS 11 and later;
+/// on earlier systems it looks like any other button).
+pub(super) fn apply_role(entry: &WidgetEntry) {
+    let NativeWidget::Button(button) = &entry.widget else {
+        return;
+    };
+    let role = entry.button_role;
+    let equivalent = match role {
+        ButtonRole::Default => "\r",
+        ButtonRole::Cancel => "\u{1b}",
+        _ => "",
+    };
+    button.setKeyEquivalent(&NSString::from_str(equivalent));
+    // `hasDestructiveAction` is macOS 11+; this crate supports earlier
+    // systems, so ask before sending it.
+    if button.respondsToSelector(sel!(setHasDestructiveAction:)) {
+        let destructive = role == ButtonRole::Destructive;
+        // SAFETY: the selector exists (checked above) and takes a BOOL.
+        let _: () = unsafe { msg_send![&**button, setHasDestructiveAction: destructive] };
+    }
+}
+
+/// Show a button's `ButtonStyle`:
+///
+/// * `Bordered`: the standard push button.
+/// * `Prominent`: a push button filled with the accent colour
+///   (`bezelColor`), as a primary action is drawn.
+/// * `Plain`: borderless.
+/// * `Link`: borderless, its title in the link colour (`contentTintColor`,
+///   macOS 10.14 and later; plain on earlier systems).
+pub(super) fn apply_style(entry: &WidgetEntry, style: ButtonStyle) {
+    let NativeWidget::Button(button) = &entry.widget else {
+        return;
+    };
+    let (bordered, bezel, tint) = match style {
+        ButtonStyle::Bordered => (true, None, None),
+        ButtonStyle::Prominent => (true, Some(accent_color()), None),
+        ButtonStyle::Plain => (false, None, None),
+        ButtonStyle::Link => (false, None, Some(NSColor::linkColor())),
+        other => {
+            aluminium_core::unhandled!("appkit", "ButtonStyle", &other);
+            return;
+        }
+    };
+    button.setBordered(bordered);
+    if bordered {
+        button.setBezelStyle(NSBezelStyle::Push);
+    }
+    button.setBezelColor(bezel.as_deref());
+    if button.respondsToSelector(sel!(setContentTintColor:)) {
+        button.setContentTintColor(tint.as_deref());
+    }
+}
+
+/// The user's accent colour: `controlAccentColor` (macOS 10.14 and
+/// later), else the selected-control colour earlier systems tint with.
+fn accent_color() -> objc2::rc::Retained<NSColor> {
+    if NSColor::class().responds_to(sel!(controlAccentColor)) {
+        NSColor::controlAccentColor()
+    } else {
+        NSColor::selectedControlColor()
     }
 }
 

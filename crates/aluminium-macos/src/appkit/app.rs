@@ -1,7 +1,8 @@
 //! The backend entry point and the controller that applies mutation batches.
 
 use std::cell::{Cell, RefCell};
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
+use std::path::PathBuf;
 use std::rc::Rc;
 
 use aluminium_core::protocol::{
@@ -15,9 +16,12 @@ use objc2::runtime::ProtocolObject;
 use objc2::{sel, MainThreadMarker, Message};
 use objc2_app_kit::{
     NSApplication, NSApplicationActivationPolicy, NSEvent, NSEventModifierFlags, NSEventType,
+    NSFontSetChangedNotification, NSWorkspace,
+    NSWorkspaceAccessibilityDisplayOptionsDidChangeNotification,
 };
 use objc2_foundation::{
-    NSObjectProtocol, NSPoint, NSRunLoop, NSRunLoopCommonModes, NSSize, NSString, NSTimer,
+    NSNotificationCenter, NSObjectProtocol, NSPoint, NSRunLoop, NSRunLoopCommonModes, NSSize,
+    NSString, NSTimer,
 };
 
 use super::delegate::AluDelegate;
@@ -63,21 +67,28 @@ impl Backend for MacosBackend {
             ));
         };
 
+        let measurer = MacTextMeasurer::new();
         let options = LaunchOptions {
             frame_autosave: true,
+            platform_metrics: true,
+            answer_file_dialogs: false,
+            layout_measurer: Some(measurer.clone()),
         };
-        let shared = Shared::launch(mtm, core, MacTextMeasurer::new(), options);
+        let shared = Shared::launch(mtm, core, measurer, options);
 
-        if shared.state.borrow().quit {
-            return Ok(());
+        if !shared.state.borrow().quit {
+            // Required when launching unbundled (e.g. `cargo run`) so the
+            // window comes to the front.
+            let app = NSApplication::sharedApplication(mtm);
+            activate(&app);
+            app.run();
         }
-
-        // Required when launching unbundled (e.g. `cargo run`) so the window
-        // comes to the front.
-        let app = NSApplication::sharedApplication(mtm);
-        activate(&app);
-        app.run();
-        Ok(())
+        // The core contains a panic in app code (its default policy) by
+        // tearing down and quitting; its message is the run's error.
+        match shared.core.take_panic() {
+            Some(panic) => Err(AluError::Backend(format!("panic in app code: {panic}"))),
+            None => Ok(()),
+        }
     }
 }
 
@@ -93,12 +104,49 @@ pub(super) fn activate(app: &NSApplication) {
     }
 }
 
+/// Call the delegate's `aluSystemFontsChanged:` when the installed fonts
+/// or the accessibility display options change.
+fn observe_system_fonts(delegate: &AluDelegate) {
+    // SAFETY: the selector is defined on `AluDelegate` and takes the
+    // notification; the notification centres drop the observer when it
+    // deallocates (macOS 10.11 and later), and the names are AppKit's
+    // immutable constants.
+    unsafe {
+        NSNotificationCenter::defaultCenter().addObserver_selector_name_object(
+            delegate,
+            sel!(aluSystemFontsChanged:),
+            Some(NSFontSetChangedNotification),
+            None,
+        );
+        NSWorkspace::sharedWorkspace()
+            .notificationCenter()
+            .addObserver_selector_name_object(
+                delegate,
+                sel!(aluSystemFontsChanged:),
+                Some(NSWorkspaceAccessibilityDisplayOptionsDidChangeNotification),
+                None,
+            );
+    }
+}
+
 /// How [`Shared::launch`] sets the app up.
 pub(super) struct LaunchOptions {
     /// Save and restore each window's frame in the user defaults, under
     /// `aluminium-window-<id>`. The test driver turns it off so one test
     /// run's window positions cannot leak into the next.
     pub(super) frame_autosave: bool,
+    /// Install [`MacMetrics`](super::metrics::MacMetrics), measured from
+    /// real controls. Off only for conformance tests, which compare frames
+    /// with the headless backend's `DefaultMetrics`.
+    pub(super) platform_metrics: bool,
+    /// The test driver answers file panels itself (see
+    /// `State::file_dialog_responses`), from the first batch on: a panel
+    /// the app opens while its windows are built must not block the
+    /// driver's construction.
+    pub(super) answer_file_dialogs: bool,
+    /// A clone of the layout measurer, when it is the AppKit one, so its
+    /// caches can be cleared when the system fonts change.
+    pub(super) layout_measurer: Option<MacTextMeasurer>,
 }
 
 /// What this backend supports beyond the base protocol.
@@ -116,8 +164,28 @@ pub(super) fn capabilities() -> Capabilities {
     capabilities.image_tint = true;
     capabilities.system_colors = true;
     capabilities.timers = true;
+    capabilities.sibling_order = true;
+    capabilities.hidden = true;
+    capabilities.accessibility = true;
+    capabilities.focus = true;
+    capabilities.key_events = true;
+    capabilities.key_equivalents = true;
+    capabilities.button_roles = true;
+    capabilities.button_styles = true;
+    capabilities.control_sizes = true;
+    capabilities.tooltips = true;
+    capabilities.text_truncation = true;
+    capabilities.selectable_text = true;
+    capabilities.window_scale = true;
+    // `AluTextView` observes the input method's calls, so marked text is
+    // reported with `composing`, and the end of a composition with
+    // `discarded_text` and `cancelled` (see `text.rs`).
+    capabilities.ime_composition = true;
     capabilities
 }
+
+/// A `ShowFileDialog`: request id, window, kind and options.
+pub(super) type FileDialogRequest = (u64, WindowId, FileDialogKind, FileDialogOptions);
 
 /// Mutable backend state behind the [`Shared`] controller.
 pub(super) struct State {
@@ -145,7 +213,11 @@ pub(super) struct State {
     pub(super) timer_by_ptr: HashMap<usize, u64>,
     pub(super) appearances: HashMap<WindowId, aluminium_core::Appearance>,
     pub(super) pending_appearances: HashMap<WindowId, aluminium_core::Appearance>,
-    pub(super) pending_file_dialogs: Vec<(u64, WindowId, FileDialogKind, FileDialogOptions)>,
+    pub(super) pending_file_dialogs: Vec<FileDialogRequest>,
+    /// The test driver's armed answers to the next file panels, in order
+    /// (`None` outside the driver): `None` cancels, `Some(paths)` chooses.
+    /// See `MacosTestDriver::respond_to_next_file_dialog`.
+    pub(super) file_dialog_responses: Option<VecDeque<Option<Vec<PathBuf>>>>,
     /// How many file panels' modal loops are running (see
     /// `stop_event_loop`).
     pub(super) modal_depth: u32,
@@ -159,6 +231,32 @@ pub(super) struct State {
     /// Events delivered to the core so far. The test driver watches it to
     /// tell an idle loop from a busy one.
     pub(super) dispatches: u64,
+    /// A widget was created, destroyed or reordered in the current batch,
+    /// so the key-view loops are rebuilt after it (`rebuild_key_loops`).
+    pub(super) key_loop_dirty: bool,
+    /// The focused widget as last reported to the core (see `focus.rs`).
+    pub(super) focused: Option<WidgetId>,
+    /// The key window, or the last of ours that was key.
+    pub(super) focus_window: Option<WindowId>,
+    /// The current batch's `Focus` requests in order, applied after it.
+    pub(super) focus_requests: Vec<WidgetId>,
+    /// `sync_focus` is running; a nested call only marks `focus_dirty`.
+    pub(super) focus_syncing: bool,
+    /// The native focus may have moved since the last sync.
+    pub(super) focus_dirty: bool,
+    /// `Focus` requests applied so far (see `sync_focus`).
+    pub(super) focus_requests_applied: u64,
+    /// How many windows are handling an event (`AluWindow::sendEvent:`).
+    /// Focus changes are reported once the event is done: AppKit moves
+    /// focus in several steps (Tab gives up first responder, then picks
+    /// the next key view), and only where it ends counts.
+    pub(super) in_event: u32,
+    /// Each window's backing scale as last reported (`WindowScaleChanged`);
+    /// a window starts at 1.0, which needs no report.
+    pub(super) scales: HashMap<WindowId, f32>,
+    /// A window's backing scale may have changed while a batch was being
+    /// applied; checked after it.
+    pub(super) scale_dirty: bool,
 }
 
 /// The controller: the core plus all native handles, everything on the main
@@ -175,6 +273,14 @@ pub(super) struct Shared {
     /// Whether a surface holds a `Material` until a child's composition
     /// ends (see `Shared::apply_pending_materials`).
     pub(super) materials_held: Cell<bool>,
+    /// The probed control metrics the core reads, when this backend
+    /// installed its own (`LaunchOptions::platform_metrics`); cleared when
+    /// the system fonts change.
+    pub(super) metrics: Option<super::metrics::MetricsCache>,
+    /// Clones of the AppKit text measurers in use (the core's layout
+    /// measurer, when it is one, and the metrics' chrome probe), sharing
+    /// their caches: cleared when the system fonts change.
+    pub(super) text_measurers: Vec<MacTextMeasurer>,
 }
 
 impl Shared {
@@ -193,6 +299,15 @@ impl Shared {
 
         core.set_measurer(measurer);
         core.set_capabilities(capabilities());
+        let mut text_measurers: Vec<MacTextMeasurer> =
+            options.layout_measurer.into_iter().collect();
+        let metrics = options.platform_metrics.then(|| {
+            let cache = super::metrics::MetricsCache::default();
+            let probe = MacTextMeasurer::new();
+            text_measurers.push(probe.clone());
+            core.set_metrics(super::metrics::MacMetrics::new(mtm, cache.clone(), probe));
+            cache
+        });
 
         let shared = Rc::new(Shared {
             core,
@@ -212,13 +327,26 @@ impl Shared {
                 appearances: HashMap::new(),
                 pending_appearances: HashMap::new(),
                 pending_file_dialogs: Vec::new(),
+                file_dialog_responses: options.answer_file_dialogs.then(VecDeque::new),
                 modal_depth: 0,
                 frame_autosave: options.frame_autosave,
                 cascade_from: None,
                 dispatches: 0,
+                key_loop_dirty: false,
+                focused: None,
+                focus_window: None,
+                focus_requests: Vec::new(),
+                focus_syncing: false,
+                focus_dirty: false,
+                focus_requests_applied: 0,
+                in_event: 0,
+                scales: HashMap::new(),
+                scale_dirty: false,
             }),
             field_editors: RefCell::new(HashMap::new()),
             materials_held: Cell::new(false),
+            metrics,
+            text_measurers,
         });
         let delegate = AluDelegate::new(mtm, Rc::downgrade(&shared));
         shared.state.borrow_mut().delegate = Some(delegate.clone());
@@ -228,6 +356,9 @@ impl Shared {
         app.setDelegate(Some(ProtocolObject::from_ref(&*delegate)));
 
         install_main_menu(mtm, &app, &delegate);
+        if shared.metrics.is_some() || !shared.text_measurers.is_empty() {
+            observe_system_fonts(&delegate);
+        }
 
         let batch = shared.core.init();
         shared.apply(batch);
@@ -269,9 +400,14 @@ impl Shared {
         // A removed or blurred composing child releases its parent's
         // held material.
         self.apply_pending_materials();
+        if std::mem::take(&mut self.state.borrow_mut().key_loop_dirty) {
+            self.rebuild_key_loops();
+        }
+        self.finish_focus();
         for (window, appearance) in appearances {
             self.report_appearance(window, appearance);
         }
+        let shown_any = !pending.is_empty();
         for id in pending {
             let shown = {
                 let st = self.state.borrow();
@@ -282,7 +418,24 @@ impl Shared {
             let Some((window, requested)) = shown else {
                 continue; // window closed within its creation batch
             };
+            // AppKit focuses the window's first key view as it first
+            // becomes key. A window opens with nothing focused (unless a
+            // `Focus` request already focused something), so put first
+            // responder back on the window, unreported.
+            let unfocused = window
+                .firstResponder()
+                .is_none_or(|r| std::ptr::eq(Retained::as_ptr(&r).cast(), &*window));
+            self.state.borrow_mut().focus_syncing = true;
             window.makeKeyAndOrderFront(None);
+            if unfocused {
+                window.makeFirstResponder(None);
+            }
+            {
+                let mut st = self.state.borrow_mut();
+                st.focus_syncing = false;
+                st.focus_dirty = false;
+            }
+            self.sync_focus();
             // Contract: report the actual content size if the OS granted a
             // different one (e.g. clamped by the minimum content size).
             let actual = window.contentRectForFrameRect(window.frame()).size;
@@ -295,27 +448,37 @@ impl Shared {
                 });
             }
         }
-        let mut quit = quit;
+        if shown_any || std::mem::take(&mut self.state.borrow_mut().scale_dirty) {
+            self.report_scales();
+        }
+        let quit = quit || self.run_file_dialogs(dialogs);
+        if quit {
+            self.stop_all_timers();
+            self.stop_event_loop(mtm);
+        }
+    }
+
+    /// Run each file panel modally in turn and report its result. Returns
+    /// whether the core quit meanwhile.
+    fn run_file_dialogs(self: &Rc<Self>, dialogs: Vec<FileDialogRequest>) -> bool {
         for (id, window, kind, options) in dialogs {
             // The panel runs a nested modal loop; timers and events keep
             // reaching the core meanwhile, and may quit it.
             self.state.borrow_mut().modal_depth += 1;
             let path = self.show_file_dialog(window, kind, options);
             self.state.borrow_mut().modal_depth -= 1;
-            quit = self.state.borrow().quit;
-            if quit {
+            if self.state.borrow().quit {
                 // The quit ended the panel's loop. The core has closed the
                 // panel's window and dropped its callback; stop the outer
                 // loop too.
-                break;
+                return true;
             }
             self.dispatch(Event::FileDialogCompleted { id, path });
-            quit = self.state.borrow().quit;
+            if self.state.borrow().quit {
+                return true;
+            }
         }
-        if quit {
-            self.stop_all_timers();
-            self.stop_event_loop(mtm);
-        }
+        false
     }
 
     /// Apply one mutation.
@@ -368,8 +531,10 @@ impl Shared {
                 kind,
                 parent,
                 props,
+                before,
                 ..
-            } => self.create_widget(id, kind, parent, props),
+            } => self.create_widget(id, kind, parent, props, before),
+            Mutation::Reorder { id, before } => self.reorder_widget(id, before),
             Mutation::SetProp { id, prop } => {
                 // The entry is taken out of the map while the prop lands: a
                 // re-entrant callback looking the widget up mid-set finds
@@ -385,7 +550,21 @@ impl Shared {
                             {
                                 entry.deferred_text = Some(text);
                             }
-                            prop => apply_prop(&mut entry, prop),
+                            prop => {
+                                // A radio group's rows are rebuilt: new
+                                // key views.
+                                let rebuilds = matches!(
+                                    (&prop, &entry.widget),
+                                    (
+                                        aluminium_core::protocol::Prop::Items(_),
+                                        NativeWidget::RadioGroup { .. }
+                                    )
+                                );
+                                apply_prop(&mut entry, prop);
+                                if rebuilds {
+                                    self.state.borrow_mut().key_loop_dirty = true;
+                                }
+                            }
                         }
                         self.state.borrow_mut().widgets.insert(id, entry);
                     }
@@ -472,6 +651,15 @@ impl Shared {
                 .borrow_mut()
                 .pending_file_dialogs
                 .push((id, window, kind, options)),
+            Mutation::Focus { id } => {
+                let mut st = self.state.borrow_mut();
+                if st.widgets.contains_key(&id) {
+                    st.focus_requests.push(id);
+                } else {
+                    drop(st);
+                    violation(format_args!("Focus for unknown widget {id}"));
+                }
+            }
             other => aluminium_core::unhandled!("appkit", "Mutation", &other),
         }
     }
