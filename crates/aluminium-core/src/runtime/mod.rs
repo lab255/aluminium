@@ -314,6 +314,13 @@ impl UiCore {
         self.inner.borrow_mut().tree.metrics = Rc::new(metrics);
     }
 
+    /// Who handles plain Return while a clickable control has focus, by
+    /// the convention of the installed metrics' platform (see
+    /// [`ReturnKey`](crate::theme::ReturnKey)).
+    pub fn return_key(&self) -> crate::theme::ReturnKey {
+        crate::theme::ReturnKey::for_platform(self.inner.borrow().tree.metrics.platform())
+    }
+
     /// The polish tag a component gave widget `id` (`.polish_tag`), if
     /// any. Core-only metadata, for polish assertions on any backend.
     pub fn polish_tag(&self, id: WidgetId) -> Option<&'static str> {
@@ -591,6 +598,17 @@ pub(crate) fn current_metrics() -> Option<Rc<dyn PlatformMetrics>> {
     let core = CURRENT_CORE.with(|slot| slot.borrow().clone())?.upgrade()?;
     let metrics = core.try_borrow().ok()?.tree.metrics.clone();
     Some(metrics)
+}
+
+/// Who handles plain Return while a clickable control has focus, by the
+/// convention of the backend's platform ([`PlatformMetrics::platform`]).
+/// Themed controls built from surfaces read this to decide whether to
+/// take Return. Outside a core, the platform this binary was built for.
+pub fn return_key() -> crate::theme::ReturnKey {
+    let platform = current_metrics()
+        .map(|m| m.platform())
+        .unwrap_or_else(crate::theme::Platform::current);
+    crate::theme::ReturnKey::for_platform(platform)
 }
 
 /// Environment variable that turns on the smoke hook: after `init`, the core

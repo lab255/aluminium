@@ -40,7 +40,7 @@ mod tests;
 pub use color::{Color, ColorToken, Palette, MAX_TOKEN_ALIASES};
 pub use components::{ButtonStyles, ComponentStyle, Components, ControlState, StateStyle};
 pub use idiom::{
-    ButtonOrder, FormContext, FormStyle, Idiom, LabelAlignment, MenuPlacement, Platform,
+    ButtonOrder, FormContext, FormStyle, Idiom, LabelAlignment, MenuPlacement, Platform, ReturnKey,
     SettingsPresentation,
 };
 pub use layout::{LayoutMetrics, Space, WidthRange};

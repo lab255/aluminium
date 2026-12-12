@@ -497,8 +497,9 @@ consumes it ends dispatch. "Plain" means no modifiers.
      emits `Clicked` and the key is consumed, provided the surface still has
      focus and can take it once the core's reply to `KeyDown` is applied.
      (The reply can hide, disable or destroy the surface, or move focus.) Other keys continue, so window
-     shortcuts still work while a custom control has focus. Return
-     continues too: see the note after step 4.
+     shortcuts still work while a custom control has focus. Plain Return
+     clicks it only where the platform gives Return to the focused
+     control: see "Who owns Return" after step 4.
    * Sliders, selects and radio groups consume the arrows, Home, End, Page
      Up/Down and Space for their own adjustment.
 3. **Key equivalents.** The first visible, enabled button in document order
@@ -513,13 +514,30 @@ consumes it ends dispatch. "Plain" means no modifiers.
    default button as the dialog default instead of moving `BS_DEFPUSHBUTTON`
    to the focused button.
 
-**Return on a focused clickable surface** is not decided yet. The headless
-reference does not click the surface (`tests/interaction.rs` pins this).
-AppKit adds a fifth step: plain Return that nothing above took (no key
-equivalent, no menu shortcut, no default button) presses a focused
-clickable surface that still has focus after its `KeyDown`. This matches
-AppKit with Full Keyboard Access. Until the contract adopts or rejects
-that step, conformance scenarios do not press Return on a focused surface.
+**Who owns Return.** Each press of Return has exactly one owner. The
+focused widget gets the first claim. If it handles Return, it consumes the
+key and the window's default button does not fire. Otherwise the default
+button, if any, fires (step 4). Whether a focused clickable surface handles
+Return follows the platform's idiom, `ReturnKey::for_platform`:
+
+| Platform | Focused clickable surface (and themed buttons built on one) |
+|----------|--------------------------------------------------------------|
+| Windows, GNOME | Plain Return emits `Clicked` and is consumed (`ReturnKey::FocusedControl`). |
+| macOS | Return is not taken; it goes to the default button. Space presses the focused control (`ReturnKey::DefaultButton`). |
+
+* The surface still reports `KeyDown` first. As for Space, it is clicked
+  only if it still has focus and can take it once the core's reply is
+  applied.
+* Plain Space presses a focused clickable surface on every platform.
+* A list that activates its selected row on Return handles Return on every
+  platform.
+* Themed controls read the idiom with `return_key()` while building, and a
+  backend's own code reads it with `UiCore::return_key()`. Both derive it
+  from `PlatformMetrics::platform`, not from the theme: a kit changes how
+  controls look, not how the keyboard behaves.
+* The headless reference follows the platform of its metrics
+  (`HeadlessUi::with_metrics`). Its default metrics report macOS.
+* Native push buttons keep the rule in step 4.
 
 `HeadlessUi::press_key(window, key, modifiers)` is the reference for this
 order, and `key_down(id, …)` runs it with `id` focused. `HeadlessUi::tab`

@@ -433,6 +433,19 @@ impl HeadlessUi {
         ui
     }
 
+    /// Build and initialise `app` with `metrics` installed, as a native
+    /// backend installs its own: the platform it reports decides the
+    /// headless keyboard conventions ([`UiCore::return_key`]) as well as
+    /// control sizes.
+    pub fn with_metrics(app: App, metrics: impl crate::metrics::PlatformMetrics + 'static) -> Self {
+        let core = UiCore::new(app);
+        core.set_metrics(metrics);
+        let mut ui = HeadlessUi::with_core(core, headless_capabilities());
+        let batch = ui.core.init();
+        ui.apply(batch);
+        ui
+    }
+
     /// Build and initialise `app` with the core told that the backend
     /// supports only `capabilities`, to test what the core does for a
     /// backend that lacks a feature (alerts it cannot show, say). Headless
@@ -1484,7 +1497,11 @@ impl HeadlessUi {
     ///    * a focusable surface reports every key as `KeyDown`, and plain
     ///      Space then clicks it if it is clickable (a clickable surface is
     ///      a button to assistive technology, so the keyboard must activate
-    ///      it); other keys continue;
+    ///      it). Plain Return clicks it too where the metrics' platform
+    ///      gives Return to the focused control
+    ///      ([`ReturnKey::FocusedControl`](crate::theme::ReturnKey)), and
+    ///      is consumed, so the default button does not fire. Other keys
+    ///      continue;
     ///    * sliders, selects and radio groups consume arrows, Home, End,
     ///      Page Up/Down and Space.
     /// 3. **Key equivalents.** A visible, enabled button whose
@@ -1538,8 +1555,14 @@ impl HeadlessUi {
                     // The key handler runs app code: activate only if the
                     // surface still has focus and can take it (it may have
                     // hidden, disabled or destroyed itself, or moved focus).
+                    // Space presses it everywhere; Return only where the
+                    // platform gives Return to the focused control, and
+                    // then the default button does not also fire.
+                    let presses = key == Key::Space
+                        || (key == Key::Enter
+                            && self.core.return_key() == crate::theme::ReturnKey::FocusedControl);
                     if clickable
-                        && key == Key::Space
+                        && presses
                         && plain
                         && self.focused == Some(id)
                         && self.can_take_focus(id)

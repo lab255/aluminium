@@ -1045,3 +1045,121 @@ fn a_popover_without_room_on_its_edge_flips_to_the_other_side() {
     let d = ui.absolute_frame(ui.find_by_test_id("details").unwrap());
     assert!(d.y + d.height <= a.y, "{d:?} above the anchor {a:?}");
 }
+
+// ---- keyboard dispatch: who owns Return --------------------------------------
+
+/// The default metrics, reporting `platform`.
+struct On(aluminium_core::theme::Platform);
+
+impl aluminium_core::PlatformMetrics for On {
+    fn control_metrics(
+        &self,
+        kind: WidgetKind,
+        size: aluminium_core::protocol::ControlSize,
+    ) -> aluminium_core::ControlMetrics {
+        aluminium_core::DefaultMetrics.control_metrics(kind, size)
+    }
+    fn body_font(&self) -> TextStyle {
+        aluminium_core::DefaultMetrics.body_font()
+    }
+    fn system_color(
+        &self,
+        color: aluminium_core::protocol::SystemColor,
+        appearance: aluminium_core::protocol::Appearance,
+    ) -> Rgba {
+        aluminium_core::DefaultMetrics.system_color(color, appearance)
+    }
+    fn platform(&self) -> aluminium_core::theme::Platform {
+        self.0
+    }
+}
+
+fn return_app(
+    log: Rc<RefCell<Vec<String>>>,
+    platform: aluminium_core::theme::Platform,
+) -> HeadlessUi {
+    HeadlessUi::with_metrics(
+        App::new().window(Window::new("Keys", move || {
+            let (a, b) = (log.clone(), log.clone());
+            Column::new()
+                .child(
+                    Surface::new()
+                        .focusable(true)
+                        .height(40.0)
+                        .on_click(move || a.borrow_mut().push("surface".into()))
+                        .test_id("surface"),
+                )
+                .child(
+                    Button::new("OK")
+                        .role(ButtonRole::Default)
+                        .on_click(move || b.borrow_mut().push("default".into())),
+                )
+                .into()
+        })),
+        On(platform),
+    )
+}
+
+#[test]
+fn return_follows_the_platform_idiom() {
+    use aluminium_core::theme::{Platform, ReturnKey};
+    assert_eq!(
+        ReturnKey::for_platform(Platform::MacOS),
+        ReturnKey::DefaultButton
+    );
+    assert_eq!(
+        ReturnKey::for_platform(Platform::Windows),
+        ReturnKey::FocusedControl
+    );
+    assert_eq!(
+        ReturnKey::for_platform(Platform::Linux),
+        ReturnKey::FocusedControl
+    );
+}
+
+#[test]
+fn on_windows_and_gnome_return_presses_the_focused_surface_and_not_the_default_button() {
+    use aluminium_core::theme::Platform;
+    for platform in [Platform::Windows, Platform::Linux] {
+        let log = log();
+        let mut ui = return_app(log.clone(), platform);
+        let surface = ui.find_by_test_id("surface").unwrap();
+        ui.focus(surface);
+        assert_eq!(
+            ui.press_key(WindowId(1), Key::Enter, Modifiers::NONE),
+            Some(surface),
+            "{platform:?}"
+        );
+        assert_eq!(*log.borrow(), ["surface"], "one owner on {platform:?}");
+        // Space presses it too; Shift-Return does not.
+        ui.press_key(WindowId(1), Key::Space, Modifiers::NONE);
+        ui.press_key(WindowId(1), Key::Enter, Modifiers::SHIFT);
+        assert_eq!(*log.borrow(), ["surface", "surface"], "{platform:?}");
+    }
+}
+
+#[test]
+fn on_macos_return_goes_to_the_default_button_and_space_presses_the_surface() {
+    let log = log();
+    let mut ui = return_app(log.clone(), aluminium_core::theme::Platform::MacOS);
+    let surface = ui.find_by_test_id("surface").unwrap();
+    ui.focus(surface);
+    ui.press_key(WindowId(1), Key::Enter, Modifiers::NONE);
+    assert_eq!(*log.borrow(), ["default"]);
+    ui.press_key(WindowId(1), Key::Space, Modifiers::NONE);
+    assert_eq!(*log.borrow(), ["default", "surface"]);
+}
+
+#[test]
+fn return_key_is_readable_while_building() {
+    let seen = Rc::new(Cell::new(None));
+    let s = seen.clone();
+    let _ui = HeadlessUi::with_metrics(
+        App::new().window(Window::new("Q", move || {
+            s.set(Some(aluminium_core::return_key()));
+            Text::new("x").into()
+        })),
+        On(aluminium_core::theme::Platform::Windows),
+    );
+    assert_eq!(seen.get(), Some(aluminium_core::ReturnKey::FocusedControl));
+}

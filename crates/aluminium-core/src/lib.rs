@@ -266,7 +266,8 @@ mod chrome_exports {
         ActivationPolicy, FontWeight, Icon, NavigationKind, NavigationRequest, SplitChange,
         SplitPane, SurfaceRole, ToolbarPlacement, WindowInsets, WindowStyle,
     };
-    pub use crate::runtime::request_quit;
+    pub use crate::runtime::{request_quit, return_key};
+    pub use crate::theme::ReturnKey;
     pub use crate::view::{
         icon, open_url, set_clipboard_text, show_overlay, use_window_insets, Edge, IconView,
         LogHandle, LogView, OverlayHandle, OverlayPlacement, Pane, Popover, SafeArea, SplitView,
