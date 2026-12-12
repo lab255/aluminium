@@ -1977,3 +1977,60 @@ run({ title: 'Drop', width: 320, height: 200 }, () => {
         "the window's scope was disposed and its onCleanup ran on drop: {messages:?}"
     );
 }
+
+/// Filling the window does not change the app's view: one used as a root
+/// and again as a nested child lays out there as a fresh one, at its
+/// content height, instead of growing to fill its parent.
+#[test]
+fn a_view_used_as_a_root_and_as_a_child_fills_only_as_the_root() {
+    let dir = scratch("root-fill-shared");
+    fs::write(
+        dir.join("shared.ts"),
+        r#"
+import { Column, Text, Dyn, run } from 'aluminium';
+
+const shared = Column(Text('shared')).justify('center');
+const sharedDyn = Dyn(() => Column(Text('dyn shared')).justify('center'));
+run({ title: 'Root', width: 320, height: 200 }, () => shared);
+run({ title: 'Nested', width: 320, height: 200 }, () =>
+  Column(shared, Text('after'), sharedDyn, Text('last')),
+);
+run({ title: 'Dyn root', width: 320, height: 200 }, () => sharedDyn);
+"#,
+    )
+    .expect("write shared.ts");
+    let app = build_app(&dir.join("shared.ts")).expect("build_app");
+    let ui = app.headless();
+    let labels = |text: &str| -> Vec<(WindowId, f64, f64)> {
+        let mut found: Vec<_> = ui
+            .widgets
+            .iter()
+            .filter(|(_, w)| w.text == text)
+            .map(|(id, _)| {
+                let f = ui.absolute_frame(*id);
+                (ui.window_of(*id), f.y as f64, f.height as f64)
+            })
+            .collect();
+        found.sort_by_key(|f| f.0);
+        found
+    };
+    // The root copy fills its window: centred.
+    let shared = labels("shared");
+    assert_eq!(shared.len(), 2, "{shared:?}");
+    let (_, root_y, h) = shared[0];
+    assert!((root_y - (200.0 - h) / 2.0).abs() < 1.0, "root: {shared:?}");
+    // The nested use keeps its content height, so the next label follows it.
+    let (_, nested_y, _) = shared[1];
+    assert!(nested_y.abs() < 1.0, "nested: {shared:?}");
+    let (_, after_y, _) = labels("after")[0];
+    assert!(
+        after_y < 2.0 * h + 1.0,
+        "'after' follows the nested view at y = {after_y}"
+    );
+    let dyn_shared = labels("dyn shared");
+    let (_, last_y, _) = labels("last")[0];
+    assert!(
+        last_y < 4.0 * h + 1.0,
+        "the nested Dyn keeps its content height: 'last' at y = {last_y}, {dyn_shared:?}"
+    );
+}

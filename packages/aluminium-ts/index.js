@@ -346,17 +346,31 @@ function openWindow(options, root) {
  */
 function fillWindow(view) {
   if (view.kind === 'column' || view.kind === 'scroll' || view.kind === 'surface') {
-    fill(view.style);
-  } else if (view.kind === 'dyn') {
-    fill(view.style);
+    return filled(view);
+  }
+  if (view.kind === 'dyn') {
+    const copy = filled(view);
     const build = view.builder;
-    view.builder = () => {
+    copy.builder = () => {
       const out = build();
       // Leave anything that is not a view to the Dyn's own error report.
       return out instanceof V ? fillWindow(out) : out;
     };
+    return copy;
   }
   return view;
+}
+
+/**
+ * A copy of `view` that fills the window. The app's view is left as it
+ * was, so a view used as a root and again elsewhere lays out there as a
+ * fresh one.
+ */
+function filled(view) {
+  const copy = Object.assign(Object.create(V.prototype), view);
+  copy.style = Object.assign({}, view.style);
+  fill(copy.style);
+  return copy;
 }
 
 function fill(style) {
