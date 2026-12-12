@@ -56,6 +56,9 @@ struct Queue {
 pub(crate) struct Shared {
     queue: Mutex<Queue>,
     waker: Mutex<Option<WakerFn>>,
+    /// The UI thread: the one that created the core (a core is `!Send`, so
+    /// it never leaves it).
+    ui_thread: std::thread::ThreadId,
 }
 
 impl Shared {
@@ -66,6 +69,7 @@ impl Shared {
                 closed: false,
             }),
             waker: Mutex::new(None),
+            ui_thread: std::thread::current().id(),
         })
     }
 
@@ -185,10 +189,22 @@ impl UiHandle {
     /// [`set`](SignalSetter::set) or [`update`](SignalSetter::update) posts
     /// the write to the UI thread, like [`UiHandle::run_on_ui`].
     ///
-    /// Call it on the thread that owns `signal` (a signal is `!Send`, so
-    /// that is the only place it can be). A setter for a signal that is
-    /// already disposed is valid but does nothing.
+    /// A setter for a signal that is already disposed is valid but does
+    /// nothing.
+    ///
+    /// # Panics
+    ///
+    /// If called on any thread but the UI thread. A signal belongs to the
+    /// thread that created it, and the handle's core only ever runs writes
+    /// on its own thread, so a setter made elsewhere could never write
+    /// anything; the mistake is reported here, where it is made, rather
+    /// than by writes that silently go nowhere.
     pub fn setter<T: 'static>(&self, signal: &Signal<T>) -> SignalSetter<T> {
+        assert!(
+            std::thread::current().id() == self.shared.ui_thread,
+            "UiHandle::setter must be called on the UI thread, with a signal created there; \
+             make the setter on the UI thread and move it to the worker"
+        );
         SignalSetter {
             handle: self.clone(),
             key: signal.key(),

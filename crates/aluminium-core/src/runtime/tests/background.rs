@@ -798,3 +798,48 @@ fn a_nested_tick_cannot_hide_a_panicking_post_from_the_backend() {
     );
 }
 
+/// Finding 5: a setter cannot be made off the UI thread.
+#[test]
+fn a_setter_made_off_the_ui_thread_panics_at_construction() {
+    let core = UiCore::new(App::new());
+    core.init();
+    let handle = core.handle();
+    let result = std::thread::spawn(move || {
+        let local = signal(7);
+        std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| handle.setter(&local)))
+            .map(|_| ())
+            .map_err(|payload| crate::runtime::panic::message(&*payload))
+    })
+    .join()
+    .unwrap();
+    let message = result.expect_err("a setter for another thread's signal");
+    assert!(message.contains("UI thread"), "{message}");
+}
+
+/// Writes racing the last core's drop either land before it or report
+/// `Closed`; none reaches the signal after the core is gone.
+#[test]
+fn writes_racing_the_last_cores_drop_report_closed() {
+    use std::sync::Barrier;
+    for _ in 0..40 {
+        let core = UiCore::new(App::new());
+        core.init();
+        let s = signal(0);
+        let setter = core.handle().setter(&s);
+        let barrier = Arc::new(Barrier::new(2));
+        let worker = {
+            let barrier = barrier.clone();
+            std::thread::spawn(move || {
+                barrier.wait();
+                let _ = setter.try_set(1);
+                barrier.wait();
+                setter.try_set(2)
+            })
+        };
+        barrier.wait();
+        drop(core);
+        barrier.wait();
+        assert_eq!(worker.join().unwrap(), Err(SetterError::Closed));
+        assert_eq!(s.get_untracked(), 0);
+    }
+}
