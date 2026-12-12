@@ -167,11 +167,26 @@ impl Text {
             Prop::FontSize(0.0),
             Rc::new(move || Prop::FontSize(size.get().type_style(role).size)),
         );
+        // The ramp's own weight (Fluent's semibold headline, say) where the
+        // backend shows numeric weights; bold or regular where it does not,
+        // as `Text::weight` falls back (without its warning: a role is
+        // fine either way).
         let weight = theme.clone();
-        el.push_dyn_prop(
-            Prop::Bold(false),
-            Rc::new(move || Prop::Bold(weight.get().type_style(role).weight.is_bold())),
-        );
+        let numeric =
+            crate::runtime::with_current_host(|host, _, _| host.capabilities().font_weights)
+                .unwrap_or(true);
+        if numeric {
+            el.clear_prop(Prop::Bold(false));
+            el.push_dyn_prop(
+                Prop::FontWeight(FontWeight::REGULAR),
+                Rc::new(move || Prop::FontWeight(weight.get().type_style(role).weight)),
+            );
+        } else {
+            el.push_dyn_prop(
+                Prop::Bold(false),
+                Rc::new(move || Prop::Bold(weight.get().type_style(role).weight.is_bold())),
+            );
+        }
         el.push_dyn_prop(
             Prop::FontFamily(FontFamily::System),
             Rc::new(move || Prop::FontFamily(theme.get().type_style(role).family)),

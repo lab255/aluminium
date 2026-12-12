@@ -2,7 +2,7 @@
 > init
 CreateWindow { window: WindowId(1), title: "Tic-Tac-Toe", width: 340.0, height: 460.0, min_width: 300.0, min_height: 420.0, titlebar_transparent: false, background: Default, movable_by_background: false, appearance: System, style: Plain, subtitle: "" }
 Create { id: WidgetId(1), kind: Scroll, parent: Window(WindowId(1)), props: [], before: None }
-Create { id: WidgetId(2), kind: Label, parent: ScrollContent(WidgetId(1)), props: [Text("X to move"), FontSize(17.0), Bold(false), FontFamily(System)], before: None }
+Create { id: WidgetId(2), kind: Label, parent: ScrollContent(WidgetId(1)), props: [Text("X to move"), FontSize(17.0), FontWeight(FontWeight(400)), FontFamily(System)], before: None }
 Create { id: WidgetId(3), kind: Button, parent: ScrollContent(WidgetId(1)), props: [ControlSize(Large), Text(""), Enabled(true)], before: None }
 Create { id: WidgetId(4), kind: Button, parent: ScrollContent(WidgetId(1)), props: [ControlSize(Large), Text(""), Enabled(true)], before: None }
 Create { id: WidgetId(5), kind: Button, parent: ScrollContent(WidgetId(1)), props: [ControlSize(Large), Text(""), Enabled(true)], before: None }

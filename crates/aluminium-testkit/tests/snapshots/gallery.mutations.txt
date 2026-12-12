@@ -3,40 +3,40 @@
 CreateWindow { window: WindowId(1), title: "Aluminium Gallery", width: 760.0, height: 560.0, min_width: 320.0, min_height: 400.0, titlebar_transparent: true, background: Glass, movable_by_background: true, appearance: System, style: Plain, subtitle: "" }
 StartTimer { id: 1, ms: 1000 }
 Create { id: WidgetId(1), kind: Scroll, parent: Window(WindowId(1)), props: [], before: None }
-Create { id: WidgetId(2), kind: Label, parent: ScrollContent(WidgetId(1)), props: [Text("Aluminium gallery"), FontSize(22.0), Bold(false), FontFamily(System)], before: None }
+Create { id: WidgetId(2), kind: Label, parent: ScrollContent(WidgetId(1)), props: [Text("Aluminium gallery"), FontSize(22.0), FontWeight(FontWeight(400)), FontFamily(System)], before: None }
 Create { id: WidgetId(3), kind: Label, parent: ScrollContent(WidgetId(1)), props: [Text("760 × 560 pt · Medium"), TextColor(Some(System(SecondaryLabel)))], before: None }
 Create { id: WidgetId(4), kind: Label, parent: ScrollContent(WidgetId(1)), props: [Text("Resize the window: sections sit side by side when there is room and stack vertically below 600 pt."), Wrap(true), TextColor(Some(System(SecondaryLabel)))], before: None }
 Create { id: WidgetId(5), kind: Scroll, parent: ScrollContent(WidgetId(1)), props: [], before: None }
-Create { id: WidgetId(6), kind: Label, parent: ScrollContent(WidgetId(5)), props: [Text("Text"), FontSize(13.0), Bold(true), FontFamily(System)], before: None }
+Create { id: WidgetId(6), kind: Label, parent: ScrollContent(WidgetId(5)), props: [Text("Text"), FontSize(13.0), FontWeight(FontWeight(700)), FontFamily(System)], before: None }
 Create { id: WidgetId(7), kind: Label, parent: ScrollContent(WidgetId(5)), props: [Text("Plain label")], before: None }
-Create { id: WidgetId(8), kind: Label, parent: ScrollContent(WidgetId(5)), props: [Text("Title 3 role"), FontSize(15.0), Bold(false), FontFamily(System)], before: None }
+Create { id: WidgetId(8), kind: Label, parent: ScrollContent(WidgetId(5)), props: [Text("Title 3 role"), FontSize(15.0), FontWeight(FontWeight(400)), FontFamily(System)], before: None }
 Create { id: WidgetId(9), kind: Label, parent: ScrollContent(WidgetId(5)), props: [Text("Accent colour"), TextColor(Some(System(Accent)))], before: None }
 Create { id: WidgetId(10), kind: Label, parent: ScrollContent(WidgetId(5)), props: [Text("Labels can opt into word wrap with .wrap(): this paragraph re-flows to fit whatever width the layout gives it, and the row of sections below reflows around it. Native text, native wrapping — the core only computes the frame."), Wrap(true)], before: None }
 Create { id: WidgetId(11), kind: Label, parent: ScrollContent(WidgetId(5)), props: [Text("Centered within its box"), Align(Center)], before: None }
-Create { id: WidgetId(12), kind: Label, parent: ScrollContent(WidgetId(5)), props: [Text("Controls"), FontSize(13.0), Bold(true), FontFamily(System)], before: None }
+Create { id: WidgetId(12), kind: Label, parent: ScrollContent(WidgetId(5)), props: [Text("Controls"), FontSize(13.0), FontWeight(FontWeight(700)), FontFamily(System)], before: None }
 Create { id: WidgetId(13), kind: Button, parent: ScrollContent(WidgetId(5)), props: [Text("Click me"), Tooltip("Counts your clicks")], before: None }
 Create { id: WidgetId(14), kind: Label, parent: ScrollContent(WidgetId(5)), props: [Text("0 clicks")], before: None }
 Create { id: WidgetId(15), kind: Checkbox, parent: ScrollContent(WidgetId(5)), props: [Text("I have read the fine print"), Checked(false)], before: None }
 Create { id: WidgetId(16), kind: Button, parent: ScrollContent(WidgetId(5)), props: [Text("Continue"), Enabled(false)], before: None }
 Create { id: WidgetId(17), kind: Label, parent: ScrollContent(WidgetId(5)), props: [Text("Level: 35 %")], before: None }
 Create { id: WidgetId(18), kind: Slider, parent: ScrollContent(WidgetId(5)), props: [Range { min: 0.0, max: 100.0 }, AccessibilityLabel("Level"), Value(35.0)], before: None }
-Create { id: WidgetId(19), kind: Label, parent: ScrollContent(WidgetId(5)), props: [Text("Input"), FontSize(13.0), Bold(true), FontFamily(System)], before: None }
+Create { id: WidgetId(19), kind: Label, parent: ScrollContent(WidgetId(5)), props: [Text("Input"), FontSize(13.0), FontWeight(FontWeight(700)), FontFamily(System)], before: None }
 Create { id: WidgetId(20), kind: TextInput, parent: ScrollContent(WidgetId(5)), props: [Placeholder("Type your name…"), AccessibilityLabel("Name"), Text("")], before: None }
 Create { id: WidgetId(21), kind: Label, parent: ScrollContent(WidgetId(5)), props: [Text("Hello, stranger.")], before: None }
 Create { id: WidgetId(22), kind: Label, parent: ScrollContent(WidgetId(5)), props: [Text("Enter pressed 0 time(s)")], before: None }
 Create { id: WidgetId(23), kind: Button, parent: ScrollContent(WidgetId(5)), props: [Text("Clear"), Enabled(false)], before: None }
-Create { id: WidgetId(24), kind: Label, parent: ScrollContent(WidgetId(5)), props: [Text("Text area"), FontSize(13.0), Bold(true), FontFamily(System)], before: None }
+Create { id: WidgetId(24), kind: Label, parent: ScrollContent(WidgetId(5)), props: [Text("Text area"), FontSize(13.0), FontWeight(FontWeight(700)), FontFamily(System)], before: None }
 Create { id: WidgetId(25), kind: TextArea, parent: ScrollContent(WidgetId(5)), props: [AccessibilityLabel("Notes"), Text("")], before: None }
 Create { id: WidgetId(26), kind: Label, parent: ScrollContent(WidgetId(5)), props: [Text("0 chars · 1 line(s)"), TextColor(Some(System(SecondaryLabel)))], before: None }
-Create { id: WidgetId(27), kind: Label, parent: ScrollContent(WidgetId(5)), props: [Text("Progress"), FontSize(13.0), Bold(true), FontFamily(System)], before: None }
+Create { id: WidgetId(27), kind: Label, parent: ScrollContent(WidgetId(5)), props: [Text("Progress"), FontSize(13.0), FontWeight(FontWeight(700)), FontFamily(System)], before: None }
 Create { id: WidgetId(28), kind: Label, parent: ScrollContent(WidgetId(5)), props: [Text("Progress: 40 %")], before: None }
 Create { id: WidgetId(29), kind: Slider, parent: ScrollContent(WidgetId(5)), props: [Range { min: 0.0, max: 1.0 }, AccessibilityLabel("Progress"), Value(0.4)], before: None }
 Create { id: WidgetId(30), kind: ProgressBar, parent: ScrollContent(WidgetId(5)), props: [Range { min: 0.0, max: 1.0 }, AccessibilityLabel("Progress bar"), Value(0.4), Indeterminate(false)], before: None }
 Create { id: WidgetId(31), kind: Checkbox, parent: ScrollContent(WidgetId(5)), props: [Text("Indeterminate"), Checked(false)], before: None }
-Create { id: WidgetId(32), kind: Label, parent: ScrollContent(WidgetId(5)), props: [Text("Select"), FontSize(13.0), Bold(true), FontFamily(System)], before: None }
+Create { id: WidgetId(32), kind: Label, parent: ScrollContent(WidgetId(5)), props: [Text("Select"), FontSize(13.0), FontWeight(FontWeight(700)), FontFamily(System)], before: None }
 Create { id: WidgetId(33), kind: Select, parent: ScrollContent(WidgetId(5)), props: [Items(["Apple", "Banana", "Cherry", "Dragonfruit", "Elderberry"]), AccessibilityLabel("Fruit"), Selected(0)], before: None }
 Create { id: WidgetId(34), kind: Label, parent: ScrollContent(WidgetId(5)), props: [Text("Picked: Apple")], before: None }
-Create { id: WidgetId(35), kind: Label, parent: ScrollContent(WidgetId(5)), props: [Text("Form controls"), FontSize(13.0), Bold(true), FontFamily(System)], before: None }
+Create { id: WidgetId(35), kind: Label, parent: ScrollContent(WidgetId(5)), props: [Text("Form controls"), FontSize(13.0), FontWeight(FontWeight(700)), FontFamily(System)], before: None }
 Create { id: WidgetId(36), kind: Label, parent: ScrollContent(WidgetId(5)), props: [Text("Advanced options")], before: None }
 Create { id: WidgetId(37), kind: Switch, parent: ScrollContent(WidgetId(5)), props: [AccessibilityLabel("Advanced options"), Checked(false)], before: None }
 Create { id: WidgetId(38), kind: Divider, parent: ScrollContent(WidgetId(5)), props: [], before: None }
@@ -45,7 +45,7 @@ Create { id: WidgetId(40), kind: Label, parent: ScrollContent(WidgetId(5)), prop
 Create { id: WidgetId(41), kind: Divider, parent: ScrollContent(WidgetId(5)), props: [], before: None }
 Create { id: WidgetId(42), kind: Label, parent: ScrollContent(WidgetId(5)), props: [Text("Quantity: 1")], before: None }
 Create { id: WidgetId(43), kind: NumberInput, parent: ScrollContent(WidgetId(5)), props: [Range { min: 0.0, max: 10.0 }, Step(0.5), AccessibilityLabel("Quantity"), Value(1.0)], before: None }
-Create { id: WidgetId(44), kind: Label, parent: ScrollContent(WidgetId(5)), props: [Text("Image"), FontSize(13.0), Bold(true), FontFamily(System)], before: None }
+Create { id: WidgetId(44), kind: Label, parent: ScrollContent(WidgetId(5)), props: [Text("Image"), FontSize(13.0), FontWeight(FontWeight(700)), FontFamily(System)], before: None }
 Create { id: WidgetId(45), kind: Image, parent: ScrollContent(WidgetId(5)), props: [Source("examples/gallery-rs/assets/gradient.png"), Fit(Contain), AccessibilityLabel("Gradient, Contain")], before: None }
 Create { id: WidgetId(46), kind: Label, parent: ScrollContent(WidgetId(5)), props: [Text("Contain"), TextColor(Some(System(SecondaryLabel)))], before: None }
 Create { id: WidgetId(47), kind: Image, parent: ScrollContent(WidgetId(5)), props: [Source("examples/gallery-rs/assets/gradient.png"), Fit(Cover), AccessibilityLabel("Gradient, Cover")], before: None }
@@ -53,7 +53,7 @@ Create { id: WidgetId(48), kind: Label, parent: ScrollContent(WidgetId(5)), prop
 Create { id: WidgetId(49), kind: Image, parent: ScrollContent(WidgetId(5)), props: [Source("examples/gallery-rs/assets/gradient.png"), Fit(Stretch), AccessibilityLabel("Gradient, Stretch")], before: None }
 Create { id: WidgetId(50), kind: Label, parent: ScrollContent(WidgetId(5)), props: [Text("Stretch"), TextColor(Some(System(SecondaryLabel)))], before: None }
 Create { id: WidgetId(51), kind: Surface, parent: ScrollContent(WidgetId(5)), props: [Material(Some(Glass)), BorderWidth(1.0), CornerRadius(10.0), Hoverable(true), Background(Rgba(Rgba { r: 255, g: 255, b: 255, a: 24 })), BorderColor(System(Separator))], before: None }
-Create { id: WidgetId(52), kind: Label, parent: SurfaceContent(WidgetId(51)), props: [Text("Glass & appearance"), FontSize(13.0), Bold(true), FontFamily(System)], before: None }
+Create { id: WidgetId(52), kind: Label, parent: SurfaceContent(WidgetId(51)), props: [Text("Glass & appearance"), FontSize(13.0), FontWeight(FontWeight(700)), FontFamily(System)], before: None }
 Create { id: WidgetId(53), kind: Label, parent: SurfaceContent(WidgetId(51)), props: [Text("Effective appearance: Light")], before: None }
 Create { id: WidgetId(54), kind: Label, parent: SurfaceContent(WidgetId(51)), props: [FontFamily(Mono), Text("1-second clock: 0")], before: None }
 Create { id: WidgetId(55), kind: SecureInput, parent: SurfaceContent(WidgetId(51)), props: [Placeholder("Secure input"), AccessibilityLabel("Password"), Text("")], before: None }
@@ -211,36 +211,36 @@ Destroy { id: WidgetId(53) }
 Destroy { id: WidgetId(54) }
 Destroy { id: WidgetId(55) }
 Destroy { id: WidgetId(51) }
-Create { id: WidgetId(57), kind: Label, parent: ScrollContent(WidgetId(5)), props: [Text("Text"), FontSize(13.0), Bold(true), FontFamily(System)], before: None }
+Create { id: WidgetId(57), kind: Label, parent: ScrollContent(WidgetId(5)), props: [Text("Text"), FontSize(13.0), FontWeight(FontWeight(700)), FontFamily(System)], before: None }
 Create { id: WidgetId(58), kind: Label, parent: ScrollContent(WidgetId(5)), props: [Text("Plain label")], before: None }
-Create { id: WidgetId(59), kind: Label, parent: ScrollContent(WidgetId(5)), props: [Text("Title 3 role"), FontSize(15.0), Bold(false), FontFamily(System)], before: None }
+Create { id: WidgetId(59), kind: Label, parent: ScrollContent(WidgetId(5)), props: [Text("Title 3 role"), FontSize(15.0), FontWeight(FontWeight(400)), FontFamily(System)], before: None }
 Create { id: WidgetId(60), kind: Label, parent: ScrollContent(WidgetId(5)), props: [Text("Accent colour"), TextColor(Some(System(Accent)))], before: None }
 Create { id: WidgetId(61), kind: Label, parent: ScrollContent(WidgetId(5)), props: [Text("Labels can opt into word wrap with .wrap(): this paragraph re-flows to fit whatever width the layout gives it, and the row of sections below reflows around it. Native text, native wrapping — the core only computes the frame."), Wrap(true)], before: None }
 Create { id: WidgetId(62), kind: Label, parent: ScrollContent(WidgetId(5)), props: [Text("Centered within its box"), Align(Center)], before: None }
-Create { id: WidgetId(63), kind: Label, parent: ScrollContent(WidgetId(5)), props: [Text("Controls"), FontSize(13.0), Bold(true), FontFamily(System)], before: None }
+Create { id: WidgetId(63), kind: Label, parent: ScrollContent(WidgetId(5)), props: [Text("Controls"), FontSize(13.0), FontWeight(FontWeight(700)), FontFamily(System)], before: None }
 Create { id: WidgetId(64), kind: Button, parent: ScrollContent(WidgetId(5)), props: [Text("Click me"), Tooltip("Counts your clicks")], before: None }
 Create { id: WidgetId(65), kind: Label, parent: ScrollContent(WidgetId(5)), props: [Text("1 clicks")], before: None }
 Create { id: WidgetId(66), kind: Checkbox, parent: ScrollContent(WidgetId(5)), props: [Text("I have read the fine print"), Checked(true)], before: None }
 Create { id: WidgetId(67), kind: Button, parent: ScrollContent(WidgetId(5)), props: [Text("Continue"), Enabled(true)], before: None }
 Create { id: WidgetId(68), kind: Label, parent: ScrollContent(WidgetId(5)), props: [Text("Level: 80 %")], before: None }
 Create { id: WidgetId(69), kind: Slider, parent: ScrollContent(WidgetId(5)), props: [Range { min: 0.0, max: 100.0 }, AccessibilityLabel("Level"), Value(80.0)], before: None }
-Create { id: WidgetId(70), kind: Label, parent: ScrollContent(WidgetId(5)), props: [Text("Input"), FontSize(13.0), Bold(true), FontFamily(System)], before: None }
+Create { id: WidgetId(70), kind: Label, parent: ScrollContent(WidgetId(5)), props: [Text("Input"), FontSize(13.0), FontWeight(FontWeight(700)), FontFamily(System)], before: None }
 Create { id: WidgetId(71), kind: TextInput, parent: ScrollContent(WidgetId(5)), props: [Placeholder("Type your name…"), AccessibilityLabel("Name"), Text("Ada")], before: None }
 Create { id: WidgetId(72), kind: Label, parent: ScrollContent(WidgetId(5)), props: [Text("Hello, Ada!")], before: None }
 Create { id: WidgetId(73), kind: Label, parent: ScrollContent(WidgetId(5)), props: [Text("Enter pressed 1 time(s)")], before: None }
 Create { id: WidgetId(74), kind: Button, parent: ScrollContent(WidgetId(5)), props: [Text("Clear"), Enabled(true)], before: None }
-Create { id: WidgetId(75), kind: Label, parent: ScrollContent(WidgetId(5)), props: [Text("Text area"), FontSize(13.0), Bold(true), FontFamily(System)], before: None }
+Create { id: WidgetId(75), kind: Label, parent: ScrollContent(WidgetId(5)), props: [Text("Text area"), FontSize(13.0), FontWeight(FontWeight(700)), FontFamily(System)], before: None }
 Create { id: WidgetId(76), kind: TextArea, parent: ScrollContent(WidgetId(5)), props: [AccessibilityLabel("Notes"), Text("")], before: None }
 Create { id: WidgetId(77), kind: Label, parent: ScrollContent(WidgetId(5)), props: [Text("0 chars · 1 line(s)"), TextColor(Some(System(SecondaryLabel)))], before: None }
-Create { id: WidgetId(78), kind: Label, parent: ScrollContent(WidgetId(5)), props: [Text("Progress"), FontSize(13.0), Bold(true), FontFamily(System)], before: None }
+Create { id: WidgetId(78), kind: Label, parent: ScrollContent(WidgetId(5)), props: [Text("Progress"), FontSize(13.0), FontWeight(FontWeight(700)), FontFamily(System)], before: None }
 Create { id: WidgetId(79), kind: Label, parent: ScrollContent(WidgetId(5)), props: [Text("Progress: 40 %")], before: None }
 Create { id: WidgetId(80), kind: Slider, parent: ScrollContent(WidgetId(5)), props: [Range { min: 0.0, max: 1.0 }, AccessibilityLabel("Progress"), Value(0.4)], before: None }
 Create { id: WidgetId(81), kind: ProgressBar, parent: ScrollContent(WidgetId(5)), props: [Range { min: 0.0, max: 1.0 }, AccessibilityLabel("Progress bar"), Value(0.4), Indeterminate(false)], before: None }
 Create { id: WidgetId(82), kind: Checkbox, parent: ScrollContent(WidgetId(5)), props: [Text("Indeterminate"), Checked(false)], before: None }
-Create { id: WidgetId(83), kind: Label, parent: ScrollContent(WidgetId(5)), props: [Text("Select"), FontSize(13.0), Bold(true), FontFamily(System)], before: None }
+Create { id: WidgetId(83), kind: Label, parent: ScrollContent(WidgetId(5)), props: [Text("Select"), FontSize(13.0), FontWeight(FontWeight(700)), FontFamily(System)], before: None }
 Create { id: WidgetId(84), kind: Select, parent: ScrollContent(WidgetId(5)), props: [Items(["Apple", "Banana", "Cherry", "Dragonfruit", "Elderberry"]), AccessibilityLabel("Fruit"), Selected(1)], before: None }
 Create { id: WidgetId(85), kind: Label, parent: ScrollContent(WidgetId(5)), props: [Text("Picked: Banana")], before: None }
-Create { id: WidgetId(86), kind: Label, parent: ScrollContent(WidgetId(5)), props: [Text("Form controls"), FontSize(13.0), Bold(true), FontFamily(System)], before: None }
+Create { id: WidgetId(86), kind: Label, parent: ScrollContent(WidgetId(5)), props: [Text("Form controls"), FontSize(13.0), FontWeight(FontWeight(700)), FontFamily(System)], before: None }
 Create { id: WidgetId(87), kind: Label, parent: ScrollContent(WidgetId(5)), props: [Text("Advanced options")], before: None }
 Create { id: WidgetId(88), kind: Switch, parent: ScrollContent(WidgetId(5)), props: [AccessibilityLabel("Advanced options"), Checked(true)], before: None }
 Create { id: WidgetId(89), kind: Label, parent: ScrollContent(WidgetId(5)), props: [Text("Advanced mode is on."), TextColor(Some(System(Accent)))], before: None }
@@ -250,7 +250,7 @@ Create { id: WidgetId(92), kind: Label, parent: ScrollContent(WidgetId(5)), prop
 Create { id: WidgetId(93), kind: Divider, parent: ScrollContent(WidgetId(5)), props: [], before: None }
 Create { id: WidgetId(94), kind: Label, parent: ScrollContent(WidgetId(5)), props: [Text("Quantity: 1.5")], before: None }
 Create { id: WidgetId(95), kind: NumberInput, parent: ScrollContent(WidgetId(5)), props: [Range { min: 0.0, max: 10.0 }, Step(0.5), AccessibilityLabel("Quantity"), Value(1.5)], before: None }
-Create { id: WidgetId(96), kind: Label, parent: ScrollContent(WidgetId(5)), props: [Text("Image"), FontSize(13.0), Bold(true), FontFamily(System)], before: None }
+Create { id: WidgetId(96), kind: Label, parent: ScrollContent(WidgetId(5)), props: [Text("Image"), FontSize(13.0), FontWeight(FontWeight(700)), FontFamily(System)], before: None }
 Create { id: WidgetId(97), kind: Image, parent: ScrollContent(WidgetId(5)), props: [Source("examples/gallery-rs/assets/gradient.png"), Fit(Contain), AccessibilityLabel("Gradient, Contain")], before: None }
 Create { id: WidgetId(98), kind: Label, parent: ScrollContent(WidgetId(5)), props: [Text("Contain"), TextColor(Some(System(SecondaryLabel)))], before: None }
 Create { id: WidgetId(99), kind: Image, parent: ScrollContent(WidgetId(5)), props: [Source("examples/gallery-rs/assets/gradient.png"), Fit(Cover), AccessibilityLabel("Gradient, Cover")], before: None }
@@ -258,7 +258,7 @@ Create { id: WidgetId(100), kind: Label, parent: ScrollContent(WidgetId(5)), pro
 Create { id: WidgetId(101), kind: Image, parent: ScrollContent(WidgetId(5)), props: [Source("examples/gallery-rs/assets/gradient.png"), Fit(Stretch), AccessibilityLabel("Gradient, Stretch")], before: None }
 Create { id: WidgetId(102), kind: Label, parent: ScrollContent(WidgetId(5)), props: [Text("Stretch"), TextColor(Some(System(SecondaryLabel)))], before: None }
 Create { id: WidgetId(103), kind: Surface, parent: ScrollContent(WidgetId(5)), props: [Material(Some(Glass)), BorderWidth(1.0), CornerRadius(10.0), Hoverable(true), Background(Rgba(Rgba { r: 255, g: 255, b: 255, a: 24 })), BorderColor(System(Separator))], before: None }
-Create { id: WidgetId(104), kind: Label, parent: SurfaceContent(WidgetId(103)), props: [Text("Glass & appearance"), FontSize(13.0), Bold(true), FontFamily(System)], before: None }
+Create { id: WidgetId(104), kind: Label, parent: SurfaceContent(WidgetId(103)), props: [Text("Glass & appearance"), FontSize(13.0), FontWeight(FontWeight(700)), FontFamily(System)], before: None }
 Create { id: WidgetId(105), kind: Label, parent: SurfaceContent(WidgetId(103)), props: [Text("Effective appearance: Light")], before: None }
 Create { id: WidgetId(106), kind: Label, parent: SurfaceContent(WidgetId(103)), props: [FontFamily(Mono), Text("1-second clock: 0")], before: None }
 Create { id: WidgetId(107), kind: SecureInput, parent: SurfaceContent(WidgetId(103)), props: [Placeholder("Secure input"), AccessibilityLabel("Password"), Text("")], before: None }

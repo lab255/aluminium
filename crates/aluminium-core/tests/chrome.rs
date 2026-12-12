@@ -1800,6 +1800,39 @@ fn an_open_popover_follows_its_anchor_when_the_window_resizes() {
     assert_eq!(built.get(), 1, "and was not rebuilt");
 }
 
+/// A Headline label under Fluent's type ramp, for a backend with
+/// `capabilities`.
+fn fluent_headline(capabilities: Capabilities) -> (Option<FontWeight>, bool) {
+    use aluminium_core::theme::TextRole;
+    let ui = HeadlessUi::with_capabilities(
+        App::new()
+            .theme(Theme::fluent())
+            .window(Window::new("Ramp", || {
+                Text::new("Headline").text_style(TextRole::Headline).into()
+            })),
+        capabilities,
+    );
+    let w = &ui.widgets[&ui.find_by_text("Headline").unwrap()];
+    (w.chrome.font_weight, w.bold)
+}
+
+#[test]
+fn a_text_role_sends_the_ramps_numeric_weight_where_the_backend_has_it() {
+    use aluminium_core::theme::TextRole;
+    let ramp = Theme::fluent().type_scale.get(TextRole::Headline).weight;
+    assert_eq!(ramp, FontWeight::SEMIBOLD, "Fluent's headline is semibold");
+    assert_eq!(
+        fluent_headline(headless_capabilities()),
+        (Some(ramp), true),
+        "FontWeight(600) reaches the label"
+    );
+    assert_eq!(
+        fluent_headline(caps(|c| c.font_weights = false)),
+        (None, true),
+        "without numeric weights: Bold"
+    );
+}
+
 #[test]
 fn a_text_role_after_a_numeric_weight_replaces_it_in_measurement_too() {
     let seen = Rc::new(RefCell::new(Vec::new()));
@@ -1817,7 +1850,11 @@ fn a_text_role_after_a_numeric_weight_replaces_it_in_measurement_too() {
         WeightMeasurer(seen.clone()),
     );
     let w = &ui.widgets[&ui.find_by_test_id("role").unwrap()];
-    assert_eq!(w.chrome.font_weight, None, "no stale FontWeight sent");
+    assert_eq!(
+        w.chrome.font_weight,
+        Some(FontWeight::REGULAR),
+        "the role's own weight, not the stale bold"
+    );
     assert!(!w.bold, "the body role is regular");
     let last = seen
         .borrow()
