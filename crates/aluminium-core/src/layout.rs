@@ -9,9 +9,67 @@
 use crate::metrics::{ControlMetrics, PlatformMetrics};
 use crate::protocol::{ControlSize, Size, TextMeasurer, TextStyle, WidgetKind};
 use crate::style::{Align, Dim, Edges, Justify, Style};
-use crate::view::ElementKind;
+use crate::view::{ElementKind, View, ViewNode};
 use std::cell::RefCell;
+use std::rc::Rc;
 use taffy::prelude::*;
+
+/// Make a window's root view fill the window. The window root is a
+/// virtual column pinned to the window's content size. A column-like root
+/// view (`Column`, `Scroll`, `Surface`) grows along it unless the app gave
+/// it a height or a grow factor of its own, and is stretched across it as
+/// before, so its `justify`, `Spacer`s and growing children act on the
+/// whole window.
+///
+/// A `Row` or a single control at the root keeps its content height: a
+/// filled row would stretch its children to the window's height (flexbox
+/// stretches on the cross axis), and native bezels do not stretch.
+///
+/// The rule passes through a `Dyn` (its host, a column, fills, and so does
+/// every view it builds) and a `ThemeScope` (which takes its child's
+/// place), so wrapping the root in either changes nothing.
+pub(crate) fn fill_window(view: View) -> View {
+    let node = match view.node {
+        ViewNode::Element(mut el) => {
+            if matches!(
+                el.kind,
+                ElementKind::Column | ElementKind::Scroll | ElementKind::Surface
+            ) {
+                fill(&mut el.style);
+            }
+            ViewNode::Element(el)
+        }
+        ViewNode::Dyn(mut dv) => {
+            fill(&mut dv.style);
+            let build = dv.builder;
+            dv.builder = Rc::new(move || fill_window(build()));
+            ViewNode::Dyn(dv)
+        }
+        ViewNode::Scoped(mut sv) => {
+            let build = sv.build;
+            sv.build = Box::new(move || fill_window(build()));
+            ViewNode::Scoped(sv)
+        }
+        // A keyed list at the root is several siblings; they stack.
+        node @ ViewNode::Keyed(_) => node,
+    };
+    View { node }
+}
+
+fn fill(style: &mut Style) {
+    if style.height != Dim::Auto || style.flex_grow != 0.0 {
+        return;
+    }
+    style.flex_grow = 1.0;
+    // Exactly the window's height, not at least its content's: content
+    // taller than the window then overflows as its `justify` says (evenly
+    // when centred) instead of stretching the root past the window, and a
+    // growing `Scroll` inside gets the window's height to scroll in.
+    // Start-aligned content is placed exactly as before.
+    if style.min_height == Dim::Auto {
+        style.min_height = Dim::Px(0.0);
+    }
+}
 
 /// Context attached to taffy leaf nodes that need text measurement.
 pub(crate) struct MeasureCtx {
@@ -209,6 +267,8 @@ pub(crate) fn to_taffy(
         ..Default::default()
     };
 
+    apply_min_size(&mut style, kind, s, metrics);
+
     if kind == ElementKind::Scroll {
         style.overflow = taffy::Point {
             x: taffy::style::Overflow::Hidden,
@@ -237,6 +297,45 @@ pub(crate) fn to_taffy(
     }
 
     style
+}
+
+/// Floor a control's minimum size at the platform's
+/// [`ControlMetrics::min_size`], so flex shrink cannot take it below. Only
+/// axes the app left `Auto` (explicit minimums win) and only positive
+/// minimums: an explicit taffy minimum replaces flexbox's content-based
+/// automatic one, so a zero would let a measured control shrink further
+/// than it does today.
+///
+/// The floor never exceeds the control's default size on that axis. A
+/// backend that builds its metrics from [`DefaultMetrics`] and reports a
+/// smaller natural size (AppKit's 16pt slider) would otherwise be
+/// stretched by a minimum it inherited.
+///
+/// [`DefaultMetrics`]: crate::metrics::DefaultMetrics
+fn apply_min_size(
+    style: &mut taffy::Style,
+    kind: ElementKind,
+    s: &Style,
+    metrics: &dyn PlatformMetrics,
+) {
+    let Some(kind) = widget_kind(kind) else {
+        return;
+    };
+    let m = control_metrics(kind, s.control_size, metrics);
+    let Some(min) = m.min_size else {
+        return;
+    };
+    let font_size = s.text_style(metrics).size;
+    let body_size = metrics.body_font().size;
+    let cap = |min: f32, default: Option<f32>| default.map_or(min, |d| min.min(d));
+    let width = cap(min.width, m.default_width);
+    let height = cap(min.height, m.default_height_for(font_size, body_size));
+    if s.min_width == Dim::Auto && width > 0.0 {
+        style.min_size.width = length(width);
+    }
+    if s.min_height == Dim::Auto && height > 0.0 {
+        style.min_size.height = length(height);
+    }
 }
 
 /// The taffy measure function for leaf nodes with a [`MeasureCtx`].
@@ -766,5 +865,233 @@ mod tests {
         let label = frame_of(&widgets, WidgetKind::Label);
         assert_eq!(label.width, 44.0, "floored at the longest word");
         assert_eq!(label.height, 5.0 * 16.0, "19 chars, 4 per line");
+    }
+
+    // ---- the root view fills the window (DESIGN_SYSTEM.md §6.3) ----------
+
+    /// The headless frame of the widget showing `text`, in a `w`×`h` window.
+    fn frames_in(w: f32, h: f32, view: fn() -> View) -> crate::headless::HeadlessUi {
+        crate::headless::HeadlessUi::new(App::new().window(Window::new("t", view).size(w, h)))
+    }
+
+    fn frame(ui: &crate::headless::HeadlessUi, text: &str) -> Rect {
+        ui.widget(ui.find_by_text(text).expect("widget")).frame
+    }
+
+    #[test]
+    fn a_column_root_fills_the_window_so_justify_acts_on_it() {
+        fn view() -> View {
+            Column::new()
+                .justify(crate::Justify::Center)
+                .child(Text::new("middle"))
+                .into()
+        }
+        for (w, h) in [(200.0, 150.0), (320.0, 220.0), (1280.0, 900.0)] {
+            let ui = frames_in(w, h, view);
+            let f = frame(&ui, "middle");
+            // Within the half point that snapping to pixels can move it.
+            let off = (f.y + f.height / 2.0 - h / 2.0).abs();
+            assert!(off <= 0.5, "centred in {w}x{h}: {f:?}");
+        }
+        // A Spacer pushes the last child to the window's bottom edge.
+        fn footer() -> View {
+            Column::new()
+                .child(Text::new("top"))
+                .child(crate::view::Spacer::new())
+                .child(Text::new("bottom"))
+                .into()
+        }
+        let ui = frames_in(300.0, 400.0, footer);
+        let f = frame(&ui, "bottom");
+        assert_eq!(f.y + f.height, 400.0);
+    }
+
+    #[test]
+    fn content_taller_than_the_window_overflows_as_its_justify_says() {
+        // Three 19pt labels with 60pt gaps: 177pt of content in 100pt.
+        fn centred() -> View {
+            Column::new()
+                .gap(60.0)
+                .justify(crate::Justify::Center)
+                .child(Text::new("a"))
+                .child(Text::new("b"))
+                .child(Text::new("c"))
+                .into()
+        }
+        let ui = frames_in(100.0, 100.0, centred);
+        let (a, c) = (frame(&ui, "a"), frame(&ui, "c"));
+        assert_eq!(a.y, -(c.y + c.height - 100.0), "even overflow");
+        fn start() -> View {
+            Column::new()
+                .gap(60.0)
+                .child(Text::new("a"))
+                .child(Text::new("b"))
+                .child(Text::new("c"))
+                .into()
+        }
+        let ui = frames_in(100.0, 100.0, start);
+        assert_eq!(frame(&ui, "a").y, 0.0, "start-aligned content stays put");
+        assert_eq!(frame(&ui, "c").y, 2.0 * (19.0 + 60.0));
+    }
+
+    #[test]
+    fn a_row_or_a_control_at_the_root_keeps_its_content_height() {
+        // A filled row would stretch the button to the window's height.
+        let ui = frames_in(300.0, 300.0, controls);
+        assert_eq!(frame(&ui, "Save").height, 27.0);
+        fn label() -> View {
+            Text::new("alone").into()
+        }
+        let ui = frames_in(300.0, 300.0, label);
+        assert_eq!(frame(&ui, "alone").height, 19.0);
+    }
+
+    #[test]
+    fn a_root_with_its_own_height_or_grow_keeps_it() {
+        fn fixed() -> View {
+            Column::new()
+                .height(100.0)
+                .justify(crate::Justify::End)
+                .child(Text::new("end"))
+                .into()
+        }
+        let ui = frames_in(300.0, 300.0, fixed);
+        let f = frame(&ui, "end");
+        assert_eq!(f.y + f.height, 100.0);
+    }
+
+    #[test]
+    fn the_fill_passes_through_dyn_and_theme_scope() {
+        fn dynamic() -> View {
+            crate::view::Dyn::new(|| {
+                Column::new()
+                    .justify(crate::Justify::End)
+                    .child(Text::new("end"))
+                    .into()
+            })
+            .into()
+        }
+        let ui = frames_in(300.0, 300.0, dynamic);
+        let f = frame(&ui, "end");
+        assert_eq!(f.y + f.height, 300.0, "through a Dyn");
+        fn scoped() -> View {
+            crate::ThemeScope::new(
+                crate::Theme::aluminium(),
+                Column::new()
+                    .justify(crate::Justify::End)
+                    .child(Text::new("end")),
+            )
+            .into()
+        }
+        let ui = frames_in(300.0, 300.0, scoped);
+        let f = frame(&ui, "end");
+        assert_eq!(f.y + f.height, 300.0, "through a ThemeScope");
+    }
+
+    // ---- ControlMetrics::min_size ----------------------------------------
+
+    /// `DefaultMetrics` with a 150pt minimum on sliders, a switch whose
+    /// footprint is its minimum, and a divider minimum on both axes.
+    struct MinMetrics;
+    impl PlatformMetrics for MinMetrics {
+        fn control_metrics(&self, kind: WidgetKind, size: ControlSize) -> ControlMetrics {
+            let base = DefaultMetrics.control_metrics(kind, size);
+            match kind {
+                WidgetKind::Slider => base.with_min_size(150.0, 24.0),
+                WidgetKind::Switch => base.with_min_size(54.0, 24.0),
+                WidgetKind::Divider => base.with_min_size(2.0, 2.0),
+                _ => base,
+            }
+        }
+        fn body_font(&self) -> TextStyle {
+            DefaultMetrics.body_font()
+        }
+        fn system_color(&self, color: SystemColor, appearance: Appearance) -> Rgba {
+            DefaultMetrics.system_color(color, appearance)
+        }
+    }
+
+    /// Run `view` at `width`×300 under `metrics` and return the frames of
+    /// the widgets of `kind`, in creation order.
+    fn frames_of_kind(
+        width: f32,
+        view: fn() -> View,
+        metrics: impl PlatformMetrics + 'static,
+        kind: WidgetKind,
+    ) -> Vec<Rect> {
+        layout(width, view, move |core| core.set_metrics(metrics))
+            .into_iter()
+            .filter(|(k, _, _)| *k == kind)
+            .map(|(_, _, f)| f)
+            .collect()
+    }
+
+    #[test]
+    fn flex_shrink_never_takes_a_control_below_its_min_size() {
+        fn crowded() -> View {
+            Row::new()
+                .child(crate::view::Slider::new(0.0, 1.0))
+                .child(crate::view::Divider::new())
+                .child(crate::view::Slider::new(0.0, 1.0))
+                .child(crate::view::Switch::new())
+                .into()
+        }
+        // 3 × 180 + 1 = 541pt of default widths in 200pt: without a floor,
+        // flex shrink squeezes every one of them.
+        let sliders = frames_of_kind(200.0, crowded, MinMetrics, WidgetKind::Slider);
+        assert_eq!(sliders.len(), 2);
+        for f in sliders {
+            assert_eq!(f.width, 150.0, "slider held at its minimum");
+        }
+        let switch = frames_of_kind(200.0, crowded, MinMetrics, WidgetKind::Switch);
+        assert_eq!(switch[0].width, 54.0, "the switch does not shrink");
+        let divider = frames_of_kind(200.0, crowded, MinMetrics, WidgetKind::Divider);
+        assert_eq!(divider[0].width, 2.0, "the divider never collapses to 0");
+        // DefaultMetrics: the divider keeps its 1pt.
+        let divider = frames_of_kind(200.0, crowded, DefaultMetrics, WidgetKind::Divider);
+        assert_eq!(divider[0].width, 1.0);
+        let sliders = frames_of_kind(200.0, crowded, DefaultMetrics, WidgetKind::Slider);
+        assert!(sliders.iter().all(|f| f.width >= 24.0), "{sliders:?}");
+    }
+
+    #[test]
+    fn an_explicit_minimum_beats_the_platform_minimum() {
+        fn explicit() -> View {
+            Row::new()
+                .child(crate::view::Slider::new(0.0, 1.0).min_width(40.0))
+                .child(crate::view::Slider::new(0.0, 1.0).min_width(40.0))
+                .into()
+        }
+        let sliders = frames_of_kind(100.0, explicit, MinMetrics, WidgetKind::Slider);
+        assert!(sliders.iter().all(|f| f.width == 50.0), "{sliders:?}");
+    }
+
+    #[test]
+    fn the_floor_never_exceeds_the_default_size_a_backend_reports() {
+        // A backend that starts from DefaultMetrics (24pt slider minimum)
+        // and reports AppKit's 16pt natural slider height.
+        struct Short;
+        impl PlatformMetrics for Short {
+            fn control_metrics(&self, kind: WidgetKind, size: ControlSize) -> ControlMetrics {
+                let base = DefaultMetrics.control_metrics(kind, size);
+                match kind {
+                    WidgetKind::Slider => base.with_default_size(Some(180.0), Some(16.0)),
+                    _ => base,
+                }
+            }
+            fn body_font(&self) -> TextStyle {
+                DefaultMetrics.body_font()
+            }
+            fn system_color(&self, color: SystemColor, appearance: Appearance) -> Rgba {
+                DefaultMetrics.system_color(color, appearance)
+            }
+        }
+        fn slider() -> View {
+            Column::new()
+                .child(crate::view::Slider::new(0.0, 1.0))
+                .into()
+        }
+        let sliders = frames_of_kind(300.0, slider, Short, WidgetKind::Slider);
+        assert_eq!(sliders[0].height, 16.0);
     }
 }
