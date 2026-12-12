@@ -11,7 +11,8 @@
 //!   and subpixel positioning move these without anything having changed.
 //! * A scene **fails** when more than [`Tolerance::max_fraction`] of its
 //!   pixels differ, or when any 8-connected region of differing pixels
-//!   covers more than [`Tolerance::max_region`] square points.
+//!   covers more than [`Tolerance::max_region`] device pixels (§9.2: the
+//!   threshold is in device pixels at every scale).
 //!
 //! The layout must have matched before pixels are compared (see
 //! [`super::compare`]); a size difference fails outright.
@@ -26,8 +27,8 @@ pub struct Tolerance {
     pub delta_e: f64,
     /// Fail when more than this fraction of pixels differs (0.001 = 0.1%).
     pub max_fraction: f64,
-    /// Fail when a connected differing region exceeds this many square
-    /// points (device pixels divided by the scale squared).
+    /// Fail when a connected differing region exceeds this many device
+    /// pixels, whatever the capture's scale.
     pub max_region: f64,
     /// Ignore anti-aliased edge pixels.
     pub ignore_antialiasing: bool,
@@ -54,7 +55,7 @@ pub struct Diff {
     pub differing: u64,
     /// Pixels above the threshold but ignored as anti-aliasing.
     pub antialiased: u64,
-    /// The largest connected differing region, in square points.
+    /// The largest connected differing region, in device pixels.
     pub largest_region: f64,
     /// Its bounding box in device pixels: `(x, y, width, height)`.
     pub largest_region_bounds: Option<(u32, u32, u32, u32)>,
@@ -85,7 +86,7 @@ impl Diff {
             );
         }
         format!(
-            "{} of {} pixels differ ({:.4}%), {} anti-aliased ignored, largest region {:.1} pt², max ΔE {:.2}",
+            "{} of {} pixels differ ({:.4}%), {} anti-aliased ignored, largest region {:.0} px, max ΔE {:.2}",
             self.differing,
             self.total,
             self.fraction() * 100.0,
@@ -137,8 +138,7 @@ pub fn diff(baseline: &Image, actual: &Image, tolerance: &Tolerance) -> Diff {
     let differing = state.iter().filter(|s| **s == 1).count() as u64;
     let antialiased = state.iter().filter(|s| **s == 2).count() as u64;
     let (largest, bounds) = largest_region(&state, w, h);
-    let scale = f64::from(actual.scale.max(0.01));
-    let largest_region = largest as f64 / (scale * scale);
+    let largest_region = largest as f64;
     let total = u64::from(w) * u64::from(h);
     let fraction = if total == 0 {
         0.0
@@ -429,27 +429,34 @@ mod tests {
     fn a_region_over_16_square_points_fails_even_when_the_fraction_is_small() {
         let a = Image::filled(400, 400, [255, 255, 255, 255]);
         let mut b = a.clone();
-        // 5×5 = 25 pt² of solid change: 0.016% of the pixels.
+        // 5×5 = 25 px of solid change: 0.016% of the pixels.
         b.fill_rect(100, 100, 5, 5, [0, 0, 0, 255]);
         let d = diff(&a, &b, &Tolerance::default());
         assert!(d.failed, "{}", d.summary());
         assert_eq!(d.largest_region, 25.0);
-        // 4×4 = 16 pt² passes.
+        // 4×4 = 16 px passes.
         let mut c = a.clone();
         c.fill_rect(100, 100, 4, 4, [0, 0, 0, 255]);
         assert!(!diff(&a, &c, &Tolerance::default()).failed);
     }
 
     #[test]
-    fn regions_are_measured_in_points_at_the_capture_scale() {
-        let mut a = Image::filled(400, 400, [255, 255, 255, 255]);
-        a.scale = 2.0;
-        let mut b = a.clone();
-        // 8×8 device pixels at 2× is 16 pt²: passes.
-        b.fill_rect(10, 10, 8, 8, [0, 0, 0, 255]);
-        let d = diff(&a, &b, &Tolerance::default());
-        assert_eq!(d.largest_region, 16.0);
-        assert!(!d.failed);
+    fn regions_are_counted_in_device_pixels_at_every_scale() {
+        for scale in [1.0, 1.5, 2.0] {
+            let mut a = Image::filled(200, 200, [255, 255, 255, 255]);
+            a.scale = scale;
+            // A contiguous 5×4 patch: 20 device pixels, 0.05% of the image
+            // (under the fraction), over the 16-pixel region at any scale.
+            let mut b = a.clone();
+            b.fill_rect(50, 50, 5, 4, [0, 0, 0, 255]);
+            let d = diff(&a, &b, &Tolerance::default());
+            assert_eq!(d.largest_region, 20.0, "at {scale}x");
+            assert!(d.failed, "at {scale}x: {}", d.summary());
+            // 4×4 = 16 device pixels passes.
+            let mut c = a.clone();
+            c.fill_rect(50, 50, 4, 4, [0, 0, 0, 255]);
+            assert!(!diff(&a, &c, &Tolerance::default()).failed, "at {scale}x");
+        }
     }
 
     #[test]
@@ -480,7 +487,7 @@ mod tests {
         assert_eq!(d.differing, 0, "{}", d.summary());
         assert_eq!(d.antialiased, 20);
         assert!(!d.failed);
-        // Without the anti-aliasing rule, the same change is a 20 pt²
+        // Without the anti-aliasing rule, the same change is a 20 px
         // region and fails.
         let strict = Tolerance {
             ignore_antialiasing: false,

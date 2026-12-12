@@ -189,8 +189,33 @@ pub fn mount_with(options: MountOptions, content: impl Fn() -> View + 'static) -
             }));
         }
     }
-    model.into_layout(options, theme, metrics)
+    let mut layout = model.layout(options, theme, metrics);
+    // The same view at other window sizes, so a gap can be told flexible
+    // (it follows the window) from fixed. Odd deltas, larger and smaller,
+    // so a clamped column and a growing one both move.
+    let windows: Vec<WindowId> = model.windows.keys().copied().collect();
+    for (dw, dh) in RESIZES {
+        for window in &windows {
+            model.apply(core.handle_event(Event::WindowResized {
+                window: *window,
+                width: (width + dw).max(1.0),
+                height: (height + dh).max(1.0),
+            }));
+        }
+        layout.resized.push(
+            model
+                .order
+                .iter()
+                .filter(|id| model.window_of(model.widgets[id].parent).is_some())
+                .map(|id| (*id, model.absolute(*id).0))
+                .collect(),
+        );
+    }
+    layout
 }
+
+/// The window size changes [`Layout::resized`] holds frames for.
+const RESIZES: [(f32, f32); 2] = [(61.0, 47.0), (-37.0, -29.0)];
 
 #[derive(Default)]
 struct Model {
@@ -204,6 +229,8 @@ struct Widget {
     parent: NativeParent,
     frame: Rect,
     props: Vec<Prop>,
+    /// A scroll view's scrollable content size.
+    content_size: Option<(f32, f32)>,
 }
 
 impl Model {
@@ -243,6 +270,7 @@ impl Model {
                             parent,
                             frame: Rect::default(),
                             props,
+                            content_size: None,
                         },
                     );
                 }
@@ -254,6 +282,11 @@ impl Model {
                 Mutation::SetFrame { id, frame } => {
                     if let Some(w) = self.widgets.get_mut(&id) {
                         w.frame = frame;
+                    }
+                }
+                Mutation::SetScrollContentSize { id, width, height } => {
+                    if let Some(w) = self.widgets.get_mut(&id) {
+                        w.content_size = Some((width, height));
                     }
                 }
                 Mutation::Destroy { id } => {
@@ -305,7 +338,7 @@ impl Model {
         (frame, hidden)
     }
 
-    fn into_layout(self, options: MountOptions, theme: Theme, metrics: PresetMetrics) -> Layout {
+    fn layout(&self, options: MountOptions, theme: Theme, metrics: PresetMetrics) -> Layout {
         let mut nodes = Vec::new();
         let mut index_of = HashMap::new();
         for id in &self.order {
@@ -338,6 +371,7 @@ impl Model {
                 metrics: ControlMetrics::default(),
                 clickable: false,
                 focusable: false,
+                content_size: w.content_size,
             };
             for prop in &w.props {
                 node.apply(prop);
@@ -366,9 +400,10 @@ impl Model {
             theme,
             metrics,
             appearance: options.appearance,
-            windows: self.windows.into_values().collect(),
+            windows: self.windows.values().cloned().collect(),
             nodes,
             index_of,
+            resized: Vec::new(),
         }
     }
 }
@@ -418,6 +453,8 @@ pub struct Node {
     pub control_size: ControlSize,
     /// The preset's metrics for the kind.
     pub metrics: ControlMetrics,
+    /// A scroll view's scrollable content size, as the core set it.
+    pub content_size: Option<(f32, f32)>,
     clickable: bool,
     focusable: bool,
 }
@@ -516,9 +553,45 @@ pub struct Layout {
     /// Every native widget in an open window, in creation order.
     pub nodes: Vec<Node>,
     index_of: HashMap<WidgetId, usize>,
+    /// Every widget's frame (window coordinates) after resizing the window
+    /// by each of a few deltas, for [`Layout::follows_the_window`]. Empty
+    /// for a layout not built by [`mount_with`].
+    pub resized: Vec<HashMap<WidgetId, Rect>>,
 }
 
 impl Layout {
+    /// Whether the gap between the nodes `before` (indices) and `after`
+    /// along an axis changes when the window is resized: flexible space
+    /// (a spacer, a justified stack, a growing sibling) rather than a fixed
+    /// gap. `span` reads a frame's extent on the axis. True when there are
+    /// no resized frames to compare, or a node is gone from them.
+    pub fn follows_the_window(
+        &self,
+        before: &[usize],
+        after: &[usize],
+        span: impl Fn(&Rect) -> (f32, f32),
+    ) -> bool {
+        let gap = |frame: &dyn Fn(usize) -> Option<Rect>| -> Option<f32> {
+            let end = before
+                .iter()
+                .map(|i| frame(*i).map(|r| span(&r).1))
+                .try_fold(f32::MIN, |m, e| e.map(|e| m.max(e)))?;
+            let start = after
+                .iter()
+                .map(|i| frame(*i).map(|r| span(&r).0))
+                .try_fold(f32::MAX, |m, s| s.map(|s| m.min(s)))?;
+            Some(start - end)
+        };
+        let Some(here) = gap(&|i| Some(self.nodes[i].frame)) else {
+            return true;
+        };
+        self.resized.is_empty()
+            || self.resized.iter().any(|frames| {
+                gap(&|i| frames.get(&self.nodes[i].id).copied())
+                    .is_none_or(|there| (there - here).abs() > 0.01)
+            })
+    }
+
     pub fn node(&self, index: usize) -> &Node {
         &self.nodes[index]
     }

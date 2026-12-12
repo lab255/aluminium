@@ -308,11 +308,21 @@ fn parent() -> i32 {
     // Headless layouts do not depend on the runner image, only on the
     // platform compiled for (the default metrics follow its layout table).
     let image = match mode {
-        Mode::Headless => format!("headless-{}", std::env::consts::OS),
+        Mode::Headless => Ok(format!("headless-{}", std::env::consts::OS)),
         _ => visual::runner_image(),
     };
+    let image = match image {
+        Ok(image) => image,
+        Err(e) => {
+            eprintln!("visual snapshots: {e}");
+            return 2;
+        }
+    };
     let actual = target_dir().join("visual").join(&image);
-    let _ = std::fs::remove_dir_all(&actual);
+    if let Err(e) = visual::reset_output_dir(&actual) {
+        eprintln!("visual snapshots: {e}");
+        return 2;
+    }
     if args.iter().any(|a| a == "--tune") {
         return tune(&actual);
     }

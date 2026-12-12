@@ -539,7 +539,14 @@ scene. It compares each with `tests/visual/baselines/<image>/`:
    pixels are not compared.
 2. **Pixels.** A pixel differs when CIEDE2000 ΔE > 2.0 and it is not
    anti-aliasing (pixelmatch's heuristic). The scene fails above 0.1% of
-   its pixels, or on a connected region (8-connected) over 16 pt².
+   its pixels, or on a connected region (8-connected) over 16 device
+   pixels. §9.2 sets the region threshold in device pixels, so it is the
+   same at every scale.
+
+**Scale.** Hosted runners have 1× displays and a capture renders at the
+window's own backing scale, so every committed baseline is 1×. Real 2×
+captures (a 2× display or a forced backing scale) are deferred to wave 5;
+until then 2× visual coverage is not gated (D6).
 
 It writes `index.html` with the baseline, the capture and a diff mask per
 scene. `<image>` is `ALUMINIUM_RUNNER_IMAGE` (CI: the pinned matrix image)
@@ -566,8 +573,8 @@ on macOS 27.2 (Apple silicon, 1× display), 2026-12-12:
 
 | Run | Layout | Differing pixels | Largest region | Max ΔE | Verdict |
 |---|---|---|---|---|---|
-| 9 unchanged reruns | same | 0 of 172,800 | 0 pt² | 0.00 | pass |
-| one-point padding | differs | 8,314 (4.81%), 2,512 anti-aliased ignored | 717 pt² | 98.1 | fails on layout, and on pixels |
+| 9 unchanged reruns | same | 0 of 172,800 | 0 px | 0.00 | pass |
+| one-point padding | differs | 8,314 (4.81%), 2,512 anti-aliased ignored | 717 px | 98.1 | fails on layout, and on pixels |
 
 The starting thresholds stand: unchanged runs are bit-identical (in-process
 rendering has no compositor noise), and a one-point shift is caught by

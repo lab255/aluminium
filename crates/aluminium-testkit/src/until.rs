@@ -47,16 +47,26 @@ impl Pump {
     }
 
     fn turn(&mut self, ui: &mut HeadlessUi) {
+        self.turn_observed(ui, |_| {});
+    }
+
+    /// [`Pump::turn`], handing the timers the elapsed time a millisecond
+    /// at a time and calling `observe` after the flush and after each
+    /// millisecond, so a change that a later tick undoes (a colour that
+    /// flips back) is still seen.
+    fn turn_observed(&mut self, ui: &mut HeadlessUi, mut observe: impl FnMut(&HeadlessUi)) {
         ui.flush();
+        observe(ui);
         let now = Instant::now();
         self.carry += now - self.last;
         self.last = now;
         let ms = self.carry.as_millis() as u64;
-        if ms > 0 {
-            self.carry -= Duration::from_millis(ms);
-            ui.advance_timers(ms);
+        self.carry -= Duration::from_millis(ms);
+        for _ in 0..ms {
+            ui.advance_timers(1);
             // A tick can post work or start timers of its own.
             ui.flush();
+            observe(ui);
         }
     }
 }
@@ -91,11 +101,13 @@ pub fn run_until(
     }
 }
 
-/// Pump `ui` until it goes quiet: its widget tree unchanged for [`QUIET`]
-/// (posted work drained, no timer changing anything), for at most
-/// `timeout`.
+/// Pump `ui` until it goes quiet: every widget's state unchanged for
+/// [`QUIET`] (posted work drained, no timer changing anything), for at
+/// most `timeout`. The state is the whole widget, paint properties
+/// (background, opacity, fill, ...) included, so a surface that keeps
+/// changing colour is not quiet.
 ///
-/// Quiet is judged from the tree because the headless reference does not
+/// Quiet is judged from the widgets because the headless reference does not
 /// say whether posted work or timers are pending; a worker that is still
 /// computing and posts only after a longer pause than [`QUIET`] is
 /// invisible to it, so wait for a result with [`run_until`] instead.
@@ -108,7 +120,7 @@ pub fn run_until_idle(ui: &mut HeadlessUi, timeout: Duration) -> Result<(), Stri
     let deadline = Instant::now() + timeout;
     let mut pump = Pump::new();
     pump.turn(ui);
-    let mut seen = crate::headless::tree_of(ui).render();
+    let mut seen = state(ui);
     let mut since = Instant::now();
     loop {
         if since.elapsed() >= QUIET {
@@ -122,13 +134,29 @@ pub fn run_until_idle(ui: &mut HeadlessUi, timeout: Duration) -> Result<(), Stri
             ));
         }
         std::thread::sleep(POLL);
-        pump.turn(ui);
-        let now = crate::headless::tree_of(ui).render();
-        if now != seen {
-            seen = now;
+        let mut changed = false;
+        pump.turn_observed(ui, |ui| {
+            let now = state(ui);
+            if now != seen {
+                seen = now;
+                changed = true;
+            }
+        });
+        if changed {
             since = Instant::now();
         }
     }
+}
+
+/// Every live widget's full state, in tree order: what [`run_until_idle`]
+/// waits on to stop changing.
+fn state(ui: &HeadlessUi) -> String {
+    let tree = crate::headless::tree_of(ui);
+    let mut out = tree.render();
+    for node in &tree.nodes {
+        out.push_str(&format!("\n{:?}", ui.widget(node.id)));
+    }
+    out
 }
 
 #[cfg(test)]
@@ -191,6 +219,29 @@ mod tests {
         run_until(&mut ui, |ui| ticks(ui) >= 3, Duration::from_secs(5)).unwrap();
         // And an interval that updates the screen never goes quiet.
         assert!(run_until_idle(&mut ui, Duration::from_millis(200)).is_err());
+    }
+
+    #[test]
+    fn a_surface_that_keeps_repainting_is_not_idle() {
+        // Only a paint property changes: the text tree stays the same.
+        let app = App::new().window(Window::new("w", || {
+            let red = signal(true);
+            let handle = interval(10, move || red.set(!red.get()));
+            std::mem::forget(handle);
+            Surface::new()
+                .width(20.0)
+                .height(20.0)
+                .dynamic_background(move || {
+                    if red.get() {
+                        aluminium_core::Rgba::rgb(255, 0, 0)
+                    } else {
+                        aluminium_core::Rgba::rgb(0, 0, 255)
+                    }
+                })
+                .into()
+        }));
+        let mut ui = HeadlessUi::new(app);
+        assert!(run_until_idle(&mut ui, Duration::from_millis(300)).is_err());
     }
 
     #[test]

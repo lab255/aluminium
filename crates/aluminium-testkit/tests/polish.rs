@@ -374,3 +374,50 @@ fn tags_parse_from_test_identifiers() {
         "dialog.button:confirm"
     );
 }
+
+/// A fixed gap wider than every spacing value is still a gap: only one
+/// that follows the window (a `Spacer`) is flexible space.
+#[test]
+fn a_fixed_gap_wider_than_the_scale_is_off_the_scale() {
+    use aluminium_core::{Column, Spacer, Text};
+    for preset in Preset::ALL {
+        let fixed = mount(preset, (480.0, 360.0), || {
+            Column::new()
+                .gap(73.0)
+                .child(Text::new("One").test_id("page.content"))
+                .child(Text::new("Two").test_id("page.content"))
+                .into()
+        });
+        let v = polish::spacing_on_scale(&fixed);
+        assert!(
+            v.iter().any(|v| v.message.contains("vertical gap of 73")),
+            "{preset}: {v:#?}"
+        );
+        let flexible = mount(preset, (480.0, 360.0), || {
+            Column::new()
+                .child(Text::new("One").test_id("page.content"))
+                .child(Spacer::new())
+                .child(Text::new("Two").test_id("page.content"))
+                .into()
+        });
+        assert_eq!(polish::spacing_on_scale(&flexible), [], "{preset}");
+    }
+}
+
+/// A scrolling page taller than its window ends its margin at the bottom
+/// of the scrollable content, not of the window.
+#[test]
+fn a_scrolling_page_taller_than_the_window_keeps_its_margin() {
+    use aluminium_core::components::Page;
+    use aluminium_core::Text;
+    for preset in Preset::ALL {
+        let layout = mount(preset, (480.0, 160.0), || {
+            let mut page = Page::new();
+            for i in 0..25 {
+                page = page.child(Text::new(format!("Line {i}")).test_id("page.content"));
+            }
+            page.into()
+        });
+        assert_eq!(polish::window_margin(&layout), [], "{preset}");
+    }
+}

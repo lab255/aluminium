@@ -103,12 +103,55 @@ pub struct SceneResult {
 
 /// The runner image the baselines are keyed by: `ALUMINIUM_RUNNER_IMAGE`
 /// (CI sets it from the pinned image, such as `macos-15-arm64`), else
-/// `local-<os>-<arch>`, which is never committed.
-pub fn runner_image() -> String {
-    std::env::var("ALUMINIUM_RUNNER_IMAGE")
+/// `local-<os>-<arch>`, which is never committed. An error if the
+/// variable is not a single directory name ([`check_image_name`]).
+pub fn runner_image() -> Result<String, String> {
+    let image = std::env::var("ALUMINIUM_RUNNER_IMAGE")
         .ok()
         .filter(|s| !s.trim().is_empty())
-        .unwrap_or_else(|| format!("local-{}-{}", std::env::consts::OS, std::env::consts::ARCH))
+        .unwrap_or_else(|| format!("local-{}-{}", std::env::consts::OS, std::env::consts::ARCH));
+    check_image_name(&image).map(|()| image)
+}
+
+/// A runner image names one directory (under the baselines and under
+/// the harness's output): ASCII letters, digits, `.`, `_` and `-`, not
+/// `.` or `..`, so it can neither be absolute nor climb out.
+pub fn check_image_name(image: &str) -> Result<(), String> {
+    let ok = !image.is_empty()
+        && image != "."
+        && image != ".."
+        && image
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-'));
+    if ok {
+        Ok(())
+    } else {
+        Err(format!(
+            "runner image {image:?} is not a single directory name \
+             (letters, digits, `.`, `_`, `-`)"
+        ))
+    }
+}
+
+/// The marker [`reset_output_dir`] leaves in a directory it owns.
+const OWNED: &str = ".aluminium-visual-output";
+
+/// Empty `dir` for a run's output and mark it as the harness's. A
+/// directory that exists without the marker (one the harness did not
+/// create) is left alone and is an error, so a wrong path never loses
+/// files.
+pub fn reset_output_dir(dir: &Path) -> Result<(), String> {
+    if dir.exists() {
+        if !dir.join(OWNED).is_file() {
+            return Err(format!(
+                "{} exists and is not a visual-report directory; not deleting it",
+                dir.display()
+            ));
+        }
+        std::fs::remove_dir_all(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
+    }
+    std::fs::create_dir_all(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
+    std::fs::write(dir.join(OWNED), "").map_err(|e| format!("{}: {e}", dir.display()))
 }
 
 /// `tests/visual/baselines/<runner image>` in the repository.
@@ -274,7 +317,41 @@ mod tests {
     #[test]
     fn local_runner_images_are_named_as_such() {
         if std::env::var_os("ALUMINIUM_RUNNER_IMAGE").is_none() {
-            assert!(runner_image().starts_with("local-"));
+            assert!(runner_image().unwrap().starts_with("local-"));
         }
+    }
+
+    #[test]
+    fn a_runner_image_is_one_directory_name() {
+        for good in [
+            "macos-26",
+            "ubuntu-26.04",
+            "windows-2025",
+            "local-macos-aarch64",
+        ] {
+            assert!(check_image_name(good).is_ok(), "{good}");
+        }
+        for bad in ["", ".", "..", "/tmp", "../..", "a/b", "a\\b", "C:", "x y"] {
+            assert!(check_image_name(bad).is_err(), "{bad:?} accepted");
+        }
+    }
+
+    #[test]
+    fn output_cleanup_deletes_only_a_directory_it_owns() {
+        let root = std::env::temp_dir().join(format!("alu-visual-own-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        // Someone else's directory: refused, and its file survives.
+        let foreign = root.join("foreign");
+        std::fs::create_dir_all(&foreign).unwrap();
+        std::fs::write(foreign.join("keep.txt"), "x").unwrap();
+        assert!(reset_output_dir(&foreign).is_err());
+        assert!(foreign.join("keep.txt").is_file());
+        // The harness's own: emptied and re-marked.
+        let own = root.join("own");
+        reset_output_dir(&own).unwrap();
+        std::fs::write(own.join("old.png"), "x").unwrap();
+        reset_output_dir(&own).unwrap();
+        assert!(!own.join("old.png").exists());
+        let _ = std::fs::remove_dir_all(&root);
     }
 }

@@ -8,13 +8,14 @@
 //! runs it at 2 to prove the regression check catches a 2× slowdown (see
 //! `.github/scripts/bench-compare.sh`).
 
-use aluminium_core::headless::headless_capabilities;
-use aluminium_core::prelude::*;
-use aluminium_core::{Event, HeuristicMeasurer, UiCore, WindowId};
+#[path = "support/list_app.rs"]
+mod list_app;
+
+use aluminium_core::{Event, WindowId};
 use criterion::{criterion_group, criterion_main, BatchSize, Criterion};
+use list_app::{items, mount, Mount};
 use std::hint::black_box;
 
-const ROWS: u32 = 1_000;
 const WINDOW: WindowId = WindowId(1);
 
 fn slowdown() -> u32 {
@@ -25,57 +26,13 @@ fn slowdown() -> u32 {
         .unwrap_or(1)
 }
 
-#[derive(Clone)]
-struct Item {
-    id: u32,
-    title: String,
-}
-
-fn items(generation: u32) -> Vec<Item> {
-    (0..ROWS)
-        .map(|id| Item {
-            id,
-            title: format!("Row {id} · revision {generation}"),
-        })
-        .collect()
-}
-
-fn row(item: &Item) -> View {
-    Row::new()
-        .gap(8.0)
-        .child(Text::new(item.title.clone()))
-        .child(Button::new("Remove"))
-        .into()
-}
-
-/// A started core showing the list, and the signal that drives it.
-fn mount() -> (UiCore, Signal<Vec<Item>>) {
-    let list = signal(items(0));
-    let app = App::new().window(
-        Window::new("Bench", move || {
-            Scroll::new(list_keyed(
-                move || list.get(),
-                |item| item.id,
-                |_, item| row(item),
-            ))
-            .into()
-        })
-        .size(600.0, 800.0),
-    );
-    let core = UiCore::new(app);
-    core.set_measurer(HeuristicMeasurer);
-    core.set_capabilities(headless_capabilities());
-    black_box(core.init());
-    (core, list)
-}
-
 fn reconcile(c: &mut Criterion) {
     let reps = slowdown();
     let mut group = c.benchmark_group("reconcile");
     // Every row's text changes: the keyed reconcile walks all 1,000 rows
     // and sets one prop on each.
     group.bench_function("list_1000_update_every_row", |b| {
-        let (core, list) = mount();
+        let Mount { ref core, list, .. } = mount();
         let mut generation = 0;
         b.iter(|| {
             for _ in 0..reps {
@@ -87,7 +44,7 @@ fn reconcile(c: &mut Criterion) {
     });
     // The order reverses: every row but one moves (a `Reorder` each).
     group.bench_function("list_1000_reverse", |b| {
-        let (core, list) = mount();
+        let Mount { ref core, list, .. } = mount();
         b.iter(|| {
             for _ in 0..reps {
                 list.update(|items| items.reverse());
@@ -113,7 +70,7 @@ fn layout(c: &mut Criterion) {
     let mut group = c.benchmark_group("layout");
     // A window resize lays out every row again, with no reconcile.
     group.bench_function("list_1000_resize", |b| {
-        let (core, _list) = mount();
+        let Mount { ref core, .. } = mount();
         let mut wide = false;
         b.iter(|| {
             for _ in 0..reps {

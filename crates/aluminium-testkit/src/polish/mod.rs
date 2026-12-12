@@ -253,19 +253,23 @@ fn on_scale(gap: f32, values: &[f32]) -> bool {
 /// buttons). The gap between consecutive rows, and between consecutive
 /// frames within a row (frames whose horizontal spans overlap count as
 /// one), must be on the scale. Frames that touch (gap 0) or overlap are
-/// not gaps. A gap wider than the largest value on the scale is flexible
-/// space (a `Spacer`, a justified stack, a growing sibling), which the
-/// layout primitives produce on purpose, so it is not checked.
+/// not gaps. A gap that changes when the window is resized
+/// ([`Layout::follows_the_window`]) is flexible space (a `Spacer`, a
+/// justified stack, a growing sibling), which the layout primitives
+/// produce on purpose, so it is not checked; a fixed gap of any size is.
 pub fn spacing_on_scale(layout: &Layout) -> Vec<Violation> {
     let values = on_scale_values(&layout.theme);
-    let flexible = values.last().copied().unwrap_or(0.0) + EPSILON;
-    let on_scale = |gap: f32, values: &[f32]| gap > flexible || on_scale(gap, values);
+    let vertical = |r: &Rect| (r.y, r.y + r.height);
+    let horizontal = |r: &Rect| (r.x, r.x + r.width);
     let mut out = Vec::new();
     for group in layout.sibling_groups(|n| !n.tags.is_empty()) {
-        let rows = bands(&group, |r| (r.y, r.y + r.height));
+        let rows = bands(&group, vertical);
         for pair in rows.windows(2) {
             let gap = pair[1].start - pair[0].end;
-            if gap > EPSILON && !on_scale(gap, &values) {
+            if gap > EPSILON
+                && !on_scale(gap, &values)
+                && !layout.follows_the_window(&pair[0].nodes, &pair[1].nodes, vertical)
+            {
                 out.push(violation(
                     "spacing_on_scale",
                     format!(
@@ -278,10 +282,13 @@ pub fn spacing_on_scale(layout: &Layout) -> Vec<Violation> {
         }
         for row in &rows {
             let members: Vec<&Node> = row.nodes.iter().map(|id| layout.node(*id)).collect();
-            let columns = bands(&members, |r| (r.x, r.x + r.width));
+            let columns = bands(&members, horizontal);
             for pair in columns.windows(2) {
                 let gap = pair[1].start - pair[0].end;
-                if gap > EPSILON && !on_scale(gap, &values) {
+                if gap > EPSILON
+                    && !on_scale(gap, &values)
+                    && !layout.follows_the_window(&pair[0].nodes, &pair[1].nodes, horizontal)
+                {
                     out.push(violation(
                         "spacing_on_scale",
                         format!(
@@ -367,7 +374,8 @@ fn bands(nodes: &[&Node], span: impl Fn(&Rect) -> (f32, f32)) -> Vec<Band> {
 /// (every visible widget placed directly in the window, or directly in a
 /// scrolling page's scroll view, which fills the window) starts exactly
 /// [`Space::WindowMargin`] from the leading and top edges and ends at
-/// least that far from the trailing and bottom ones. It measures visible
+/// least that far from the trailing and bottom ones (a scrolling page's:
+/// the edges of its scrollable content, which may run past the window). It measures visible
 /// edges ([`Node::alignment_rect`]): a label's frame stands out by its
 /// text inset so its glyphs align with the margin.
 pub fn window_margin(layout: &Layout) -> Vec<Violation> {
@@ -410,11 +418,23 @@ pub fn window_margin(layout: &Layout) -> Vec<Violation> {
             continue;
         };
         let (right, bottom) = (bounds.x + bounds.width, bounds.y + bounds.height);
+        // The trailing and bottom edges: the window's, or for a scrolling
+        // page the scrollable content's, which the margin ends.
+        let (width, height) = page_scroll.first().and_then(|id| layout.by_id(*id)).map_or(
+            (window.width, window.height),
+            |scroll| {
+                let (w, h) = scroll.content_size.unwrap_or((0.0, 0.0));
+                (
+                    scroll.frame.x + w.max(scroll.frame.width),
+                    scroll.frame.y + h.max(scroll.frame.height),
+                )
+            },
+        );
         let checks = [
             ("leading", bounds.x, true),
             ("top", bounds.y, true),
-            ("trailing", window.width - right, false),
-            ("bottom", window.height - bottom, false),
+            ("trailing", width - right, false),
+            ("bottom", height - bottom, false),
         ];
         for (edge, inset, exact) in checks {
             let ok = if exact {

@@ -67,7 +67,7 @@ pub fn write(
          tr.fail th{{background:#fdd}}tr.ok th{{background:#efe}}pre{{white-space:pre-wrap;max-width:420px}}</style>\n\
          <h1>{title}</h1>\n<p>{}. Report-only in wave 3 (decision D6). Tolerance: a pixel differs above \
          ΔE2000 {}; anti-aliased pixels ignored: {}; a scene fails above {}% of pixels or a connected \
-         region over {} pt². The layout must match before pixels are compared.</p>\n\
+         region over {} device pixels. The layout must match before pixels are compared.</p>\n\
          <table><tr><th>Scene</th><th>Outcome</th><th>Baseline</th><th>Capture</th><th>Difference</th></tr>\n{rows}</table>\n",
         summary.join(", "),
         tolerance.delta_e,
