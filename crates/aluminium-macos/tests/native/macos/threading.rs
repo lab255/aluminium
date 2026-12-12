@@ -36,6 +36,10 @@ pub const TESTS: &[(&str, fn())] = &[
         a_background_thread_opens_a_window_while_none_is_open,
     ),
     (
+        "threading::the_app_activates_once_for_its_first_window",
+        the_app_activates_once_for_its_first_window,
+    ),
+    (
         "threading::with_no_windows_app_timers_keep_firing",
         with_no_windows_app_timers_keep_firing,
     ),
@@ -239,6 +243,35 @@ fn a_background_thread_opens_a_window_while_none_is_open() {
         native_titles(d).iter().any(|t| t == "Reopened")
     });
     assert!(opened, "windows: {:?}", native_titles(&driver));
+}
+
+/// The app activates once, as its first window is shown (started from a
+/// terminal it would otherwise open behind it, inactive), and not again:
+/// a window opened later, here with none open, as a menu-bar app opens
+/// one, does not take the focus again on the backend's initiative.
+fn the_app_activates_once_for_its_first_window() {
+    let mut driver = driver(labelled(true));
+    assert_eq!(
+        driver.activations(),
+        1,
+        "the first window activates the app"
+    );
+    close_through_the_window(&mut driver, WindowId(1));
+    assert!(driver.window(WindowId(1)).is_none());
+    assert_eq!(driver.activations(), 1);
+    let handle = driver.core().handle();
+    handle
+        .run_on_ui(|| {
+            aluminium_core::runtime::open_window(Window::new("Later", || {
+                Text::new("hello").into()
+            }));
+        })
+        .expect("the UI accepts work");
+    let opened = pump_until(&mut driver, Duration::from_secs(2), |d| {
+        native_titles(d).iter().any(|t| t == "Later")
+    });
+    assert!(opened, "windows: {:?}", native_titles(&driver));
+    assert_eq!(driver.activations(), 1, "a later window activated again");
 }
 
 /// Titles of this app's open native windows.

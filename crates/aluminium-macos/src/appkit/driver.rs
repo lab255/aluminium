@@ -773,12 +773,18 @@ impl MacosTestDriver {
 
 /// The environment.
 impl MacosTestDriver {
+    /// How many times the app activated itself for a shown window (see
+    /// the backend's first-window activation): 0 before any window is
+    /// shown, then 1.
+    pub fn activations(&self) -> u32 {
+        self.shared.state.borrow().activations
+    }
+
     /// Pretend, on this thread, that AppKit lacks every API newer than the
     /// oldest supported macOS, so the backend takes its fallbacks (the
-    /// visual-effect view for `Glass`, `activateIgnoringOtherApps:`, the
-    /// global current appearance, no destructive or tint styling). Set it
-    /// before building the driver for the fallbacks taken at creation;
-    /// turn it off when done.
+    /// visual-effect view for `Glass`, the global current appearance, no
+    /// destructive or tint styling). Set it before building the driver for
+    /// the fallbacks taken at creation; turn it off when done.
     pub fn pretend_legacy_macos(on: bool) {
         super::availability::pretend_legacy(on);
     }

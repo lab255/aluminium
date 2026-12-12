@@ -4,8 +4,8 @@
 //! rather than `respondsToSelector:` or `NSClassFromString` directly, so the
 //! test driver can take the fallbacks on a current system
 //! (`MacosTestDriver::pretend_legacy_macos`): with the pretence on, every
-//! newer API reads as missing, as on macOS 13 and earlier (where
-//! `NSGlassEffectView` and `activate` do not exist) or earlier still
+//! newer API reads as missing, as before macOS 26 (where
+//! `NSGlassEffectView` does not exist) or earlier still
 //! (`performAsCurrentDrawingAppearance:` and `hasDestructiveAction` are
 //! macOS 11, `contentTintColor` macOS 10.14).
 

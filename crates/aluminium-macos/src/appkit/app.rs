@@ -76,11 +76,7 @@ impl Backend for MacosBackend {
         let shared = Shared::launch(mtm, core, measurer, options);
 
         if !shared.state.borrow().quit {
-            // Required when launching unbundled (e.g. `cargo run`) so the
-            // window comes to the front.
-            let app = NSApplication::sharedApplication(mtm);
-            activate(&app);
-            app.run();
+            NSApplication::sharedApplication(mtm).run();
         }
         // The core contains a panic in app code (its default policy) by
         // tearing down and quitting; its message is the run's error.
@@ -91,16 +87,16 @@ impl Backend for MacosBackend {
     }
 }
 
-/// Bring the app to the front. `activate` exists from macOS 14; earlier
-/// systems only have `activateIgnoringOtherApps:`, and sending `activate`
-/// there would raise an unrecognized-selector exception.
+/// Bring the app to the front, as its first window is shown.
+///
+/// Not the cooperative `activate` (macOS 14): the system declines it while
+/// another app is active and has not yielded, which is exactly the case of
+/// an app started from a terminal, so the app would open behind it with
+/// inactive (grey) traffic lights. `activateIgnoringOtherApps:` is
+/// deprecated from macOS 14 but still activates, on every supported system.
 pub(super) fn activate(app: &NSApplication) {
-    if super::availability::responds(app, sel!(activate)) {
-        app.activate();
-    } else {
-        #[allow(deprecated)]
-        app.activateIgnoringOtherApps(true);
-    }
+    #[allow(deprecated)]
+    app.activateIgnoringOtherApps(true);
 }
 
 /// Call the delegate's `aluSystemFontsChanged:` when the installed fonts
@@ -244,6 +240,9 @@ pub(super) struct State {
     /// `stop_event_loop`).
     pub(super) modal_depth: u32,
     /// Built for the test driver (`LaunchOptions::test_driver`).
+    /// How many times the app activated itself for a window being shown:
+    /// once, for the first, unless it is not a regular app.
+    pub(super) activations: u32,
     pub(super) test_driver: bool,
     /// Every menu item built from a model (the app's bar and the context
     /// menu), by id and by native pointer (see `menu.rs`).
@@ -406,6 +405,7 @@ impl Shared {
                 file_dialog_responses: options.test_driver.then(VecDeque::new),
                 modal_depth: 0,
                 test_driver: options.test_driver,
+                activations: 0,
                 menu_items: HashMap::new(),
                 menu_item_by_ptr: HashMap::new(),
                 menu_bar: None,
@@ -515,6 +515,9 @@ impl Shared {
             self.report_appearance(window, appearance);
         }
         let shown_any = !pending.is_empty();
+        if shown_any {
+            self.activate_for_first_window();
+        }
         for id in pending {
             let shown = {
                 let st = self.state.borrow();
@@ -576,6 +579,22 @@ impl Shared {
     /// callback starts by borrowing `state`, so a borrow held across the
     /// call would panic. Native handles are cloned out under a short
     /// borrow and the AppKit work happens after it is released.
+    /// Activate the app the first time it shows a window: launched from a
+    /// terminal (or `cargo run`), it would otherwise open behind it,
+    /// inactive. An app started with no windows (a menu-bar app) is not
+    /// activated until it opens one, and an app that is not a regular,
+    /// Dock-present app (accessory or background policy) never is.
+    fn activate_for_first_window(&self) {
+        let app = NSApplication::sharedApplication(self.state.borrow().mtm);
+        if self.state.borrow().activations > 0
+            || app.activationPolicy() != NSApplicationActivationPolicy::Regular
+        {
+            return;
+        }
+        self.state.borrow_mut().activations += 1;
+        activate(&app);
+    }
+
     fn apply_mutation(self: &Rc<Self>, mutation: Mutation) {
         match mutation {
             Mutation::CreateWindow {
