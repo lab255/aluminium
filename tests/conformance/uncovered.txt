@@ -28,3 +28,27 @@ Event::FileDialogFinished: new in #12; the file-dialog scenarios still use the e
 Event::Pointer: new in #12; pointer scenario pending (WS-7 follow-up)
 Event::EnvironmentChanged: new in #12; environment scenario pending (WS-7 follow-up)
 Event::Wake: new in #12; a wake from another thread has no backend-neutral scenario yet (WS-7 follow-up)
+
+# Added by WS-1 Phase D. Each needs a conformance scenario, written by WS-7
+# Phase D against the BackendTestDriver names in inspect.rs. Delete each
+# line in the PR that adds its scenario.
+Prop::FontWeight: new in WS-1D; weight readback scenario pending (WS-7 Phase D)
+Prop::LineHeight: new in WS-1D; line-height scenario pending (WS-7 Phase D)
+Prop::Icon: new in WS-1D; native icon scenario pending, needs Capabilities::icons on a backend (WS-7 Phase D)
+Prop::SurfaceRole: new in WS-1D; surface-role scenario pending, needs Capabilities::surface_roles on a backend (WS-7 Phase D)
+Prop::SplitPanes: new in WS-1D; split view scenario pending, uses drag_split_divider (WS-7 Phase D)
+Prop::SplitAutosave: new in WS-1D; split view persistence scenario pending (WS-7 Phase D)
+Prop::Url: new in WS-1D; web view scenario pending, backends implement WebView in wave 4 (WS-7 Phase D)
+Prop::MaxLines: new in WS-1D; log view scenario pending, backends implement LogView in wave 4 (WS-7 Phase D)
+Prop::FollowTail: new in WS-1D; log view scenario pending, backends implement LogView in wave 4 (WS-7 Phase D)
+Event::WindowInsetsChanged: new in WS-1D; full-size-content window scenario pending, uses window_snapshot().insets (WS-7 Phase D)
+Event::ToolbarAction: new in WS-1D; toolbar scenario pending, uses click_toolbar_item (WS-7 Phase D)
+Event::ToolbarSearchChanged: new in WS-1D; toolbar search scenario pending (WS-7 Phase D)
+Event::SplitChanged: new in WS-1D; split view scenario pending, uses drag_split_divider (WS-7 Phase D)
+Event::NavigationRequested: new in WS-1D; web view scenario pending, backends implement WebView in wave 4 (WS-7 Phase D)
+Event::WebViewNavigated: new in WS-1D; web view scenario pending, backends implement WebView in wave 4 (WS-7 Phase D)
+Event::WebViewTitleChanged: new in WS-1D; web view scenario pending, backends implement WebView in wave 4 (WS-7 Phase D)
+Event::WebViewMessage: new in WS-1D; web view scenario pending, backends implement WebView in wave 4 (WS-7 Phase D)
+Event::StatusItemClicked: new in WS-1D; status item scenario pending, uses click_status_item (WS-7 Phase D)
+Event::Reopen: new in WS-1D; reopen scenario pending, uses simulate_reopen (WS-7 Phase D)
+Event::QuitRequested: new in WS-1D; quit-request scenario pending, uses simulate_quit_request (WS-7 Phase D)

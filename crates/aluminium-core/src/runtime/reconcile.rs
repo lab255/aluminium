@@ -152,7 +152,7 @@ fn patch_element(
             dyn_props,
             handlers,
             children,
-            interaction,
+            mut interaction,
             ..
         } = el;
         // Rebind events to the new closures, then patch the props.
@@ -170,13 +170,15 @@ fn patch_element(
             let dyn_prop = dyn_prop.clone();
             effect(move || set_prop(&rc, key, dyn_prop.eval()));
         }
-        interaction::attach_style_tokens(rc, key, kind, &style);
+        interaction::attach_style_tokens(rc, key, kind, &style, interaction.restyle.take());
         interaction::attach(rc, key, widget, interaction, false);
         reconcile_children(rc, key, children);
     } else {
         // Virtual node: children only; dynamic props/handlers don't apply.
         debug_assert!(el.dyn_props.is_empty());
-        interaction::attach_style_tokens(rc, key, el.kind, &el.style);
+        let mut el = el;
+        let restyle = el.interaction.restyle.take();
+        interaction::attach_style_tokens(rc, key, el.kind, &el.style, restyle);
         interaction::attach(rc, key, widget, el.interaction, false);
         reconcile_children(rc, key, el.children);
     }

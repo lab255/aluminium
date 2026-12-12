@@ -35,22 +35,9 @@ impl TextRole {
     ];
 }
 
-/// A font weight on the usual 100–900 scale.
-#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Debug)]
-pub struct FontWeight(pub u16);
-
-impl FontWeight {
-    pub const REGULAR: FontWeight = FontWeight(400);
-    pub const MEDIUM: FontWeight = FontWeight(500);
-    pub const SEMIBOLD: FontWeight = FontWeight(600);
-    pub const BOLD: FontWeight = FontWeight(700);
-
-    /// Whether the protocol's `Bold` flag renders this weight. The protocol
-    /// has only regular and bold, so semibold and heavier are bold.
-    pub const fn is_bold(self) -> bool {
-        self.0 >= 600
-    }
-}
+/// A font weight on the usual 100–900 scale: the protocol's own type, so a
+/// role's weight reaches labels as `Prop::FontWeight`.
+pub use crate::protocol::FontWeight;
 
 /// The font of one text role.
 #[derive(Clone, Copy, PartialEq, Debug)]
@@ -85,11 +72,9 @@ impl TypeStyle {
 
     /// The protocol text style this measures and renders with.
     pub fn text_style(&self) -> TextStyle {
-        TextStyle {
-            size: self.size,
-            bold: self.weight.is_bold(),
-            family: self.family,
-        }
+        TextStyle::new(self.size)
+            .weight(self.weight)
+            .family(self.family)
     }
 }
 

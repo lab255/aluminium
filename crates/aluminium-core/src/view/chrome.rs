@@ -1,0 +1,720 @@
+//! Window chrome and app-level presentation (WS-1 Phase D): toolbars,
+//! window insets, status items, the activation policy, reopen, and the
+//! one-time warnings for features the backend lacks.
+//!
+//! A [`Toolbar`] is a description with closures, like a
+//! [`MenuBar`](crate::MenuBar): the core lowers it to the protocol's
+//! plain-data [`NativeToolbar`], allocating a [`ToolbarItemId`] per item
+//! (never reused), and keeps the handlers. A backend without
+//! [`Capabilities::toolbars`](crate::Capabilities::toolbars) gets the
+//! toolbar composed from ordinary widgets at the top of the window instead.
+
+use super::menu::{self, Menu, MenuOwner};
+use super::presentation::{HostHandle, PresentationHost};
+use super::value::{IntoReactive, Reactive};
+use super::{Button, Column, Divider, Dyn, ElementBuilder, Row, Spacer, TextInput, View};
+use crate::protocol::{
+    Icon, Mutation, NativeStatusItem, NativeToolbar, NativeToolbarItem, PointerButton,
+    StatusItemId, ToolbarItemId, ToolbarPlacement, WindowId, WindowInsets,
+};
+use crate::reactive::{batch, create_scope, dispose_scope, effect, on_cleanup, Scope, Signal};
+use std::cell::{Cell, RefCell};
+use std::collections::{HashMap, HashSet};
+use std::rc::Rc;
+
+// ---------------------------------------------------------------------------
+// Builders
+
+/// A window's toolbar, built by the closure given to
+/// [`Window::toolbar`](crate::Window::toolbar).
+#[derive(Default)]
+pub struct Toolbar {
+    pub(crate) items: Vec<ToolbarItem>,
+}
+
+impl Toolbar {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Append an item.
+    pub fn item(mut self, item: ToolbarItem) -> Self {
+        self.items.push(item);
+        self
+    }
+}
+
+/// What a [`ToolbarItem`] is.
+#[derive(Clone)]
+pub(crate) enum ToolbarItemKind {
+    Button,
+    Search {
+        placeholder: String,
+        on_change: Option<Rc<dyn Fn(String)>>,
+    },
+    FlexibleSpace,
+    Separator,
+}
+
+/// One item of a [`Toolbar`]: a button, a search field, a flexible space or
+/// a separator.
+pub struct ToolbarItem {
+    pub(crate) title: String,
+    pub(crate) icon: Option<Icon>,
+    pub(crate) placement: ToolbarPlacement,
+    pub(crate) kind: ToolbarItemKind,
+    pub(crate) tooltip: String,
+    pub(crate) enabled: Reactive<bool>,
+    pub(crate) checked: Option<Reactive<bool>>,
+    pub(crate) on_action: Option<Rc<dyn Fn()>>,
+}
+
+impl ToolbarItem {
+    fn with_kind(title: String, kind: ToolbarItemKind) -> Self {
+        Self {
+            title,
+            icon: None,
+            placement: ToolbarPlacement::Primary,
+            kind,
+            tooltip: String::new(),
+            enabled: Reactive::Static(true),
+            checked: None,
+            on_action: None,
+        }
+    }
+
+    /// A button titled `title`. Give it an [`icon`](Self::icon) too: the
+    /// platform shows the icon and uses the title as its label and
+    /// accessible name.
+    pub fn button(title: impl Into<String>) -> Self {
+        Self::with_kind(title.into(), ToolbarItemKind::Button)
+    }
+
+    /// A search field showing `placeholder` while empty. Its text is
+    /// reported to [`on_change`](Self::on_change).
+    pub fn search(placeholder: impl Into<String>) -> Self {
+        let mut item = Self::with_kind(
+            String::new(),
+            ToolbarItemKind::Search {
+                placeholder: placeholder.into(),
+                on_change: None,
+            },
+        );
+        item.placement = ToolbarPlacement::Search;
+        item
+    }
+
+    /// Space that grows to push the items after it to the far edge.
+    pub fn flexible_space() -> Self {
+        Self::with_kind(String::new(), ToolbarItemKind::FlexibleSpace)
+    }
+
+    /// A visual separator between groups of items.
+    pub fn separator() -> Self {
+        Self::with_kind(String::new(), ToolbarItemKind::Separator)
+    }
+
+    /// The item's icon.
+    pub fn icon(mut self, icon: Icon) -> Self {
+        self.icon = Some(icon);
+        self
+    }
+
+    /// Where the platform places the item (see [`ToolbarPlacement`]).
+    pub fn placement(mut self, placement: ToolbarPlacement) -> Self {
+        self.placement = placement;
+        self
+    }
+
+    /// A tooltip, also the item's accessibility help.
+    pub fn tooltip(mut self, tooltip: impl Into<String>) -> Self {
+        self.tooltip = tooltip.into();
+        self
+    }
+
+    /// Whether the item can be used. Takes a `bool`, a closure or a
+    /// signal; a disabled item's handlers never run.
+    pub fn enabled(mut self, enabled: impl IntoReactive<bool>) -> Self {
+        self.enabled = enabled.into_reactive();
+        self
+    }
+
+    /// Make the button a toggle, shown pressed while `checked` is true.
+    pub fn checked(mut self, checked: impl IntoReactive<bool>) -> Self {
+        self.checked = Some(checked.into_reactive());
+        self
+    }
+
+    /// Run `f` when the button is clicked.
+    pub fn on_action(mut self, f: impl Fn() + 'static) -> Self {
+        self.on_action = Some(Rc::new(f));
+        self
+    }
+
+    /// Run `f` with a search field's text whenever it changes. Ignored on
+    /// other items.
+    pub fn on_change(mut self, f: impl Fn(String) + 'static) -> Self {
+        if let ToolbarItemKind::Search { on_change, .. } = &mut self.kind {
+            *on_change = Some(Rc::new(f));
+        }
+        self
+    }
+}
+
+/// A status item (a menu-bar extra on macOS, a tray icon on Windows and
+/// Linux), built by the closure given to
+/// [`App::status_item`](crate::App::status_item). The closure runs in an
+/// effect: when a signal it reads changes, the item is rebuilt.
+pub struct StatusItem {
+    pub(crate) title: String,
+    pub(crate) tooltip: String,
+    pub(crate) icon: Option<Icon>,
+    pub(crate) menu: Option<Menu>,
+    pub(crate) on_click: Option<Rc<dyn Fn(PointerButton)>>,
+}
+
+impl StatusItem {
+    /// A status item showing `title` (shown next to the icon, or alone).
+    pub fn new(title: impl Into<String>) -> Self {
+        Self {
+            title: title.into(),
+            tooltip: String::new(),
+            icon: None,
+            menu: None,
+            on_click: None,
+        }
+    }
+
+    pub fn icon(mut self, icon: Icon) -> Self {
+        self.icon = Some(icon);
+        self
+    }
+
+    pub fn tooltip(mut self, tooltip: impl Into<String>) -> Self {
+        self.tooltip = tooltip.into();
+        self
+    }
+
+    /// The menu shown when the item is clicked. With a menu, a primary
+    /// click opens it and is not reported to [`on_click`](Self::on_click).
+    pub fn menu(mut self, menu: Menu) -> Self {
+        self.menu = Some(menu);
+        self
+    }
+
+    /// Run `f` with the button when the item is clicked.
+    pub fn on_click(mut self, f: impl Fn(PointerButton) + 'static) -> Self {
+        self.on_click = Some(Rc::new(f));
+        self
+    }
+}
+
+// ---------------------------------------------------------------------------
+// State
+
+/// The core's record of a live toolbar item.
+struct ToolbarEntry {
+    window: WindowId,
+    /// Current `(enabled, checked)`, updated by the item's effect.
+    state: Rc<Cell<(bool, Option<bool>)>>,
+    on_action: Option<Rc<dyn Fn()>>,
+    on_change: Option<Rc<dyn Fn(String)>>,
+}
+
+struct StatusEntry {
+    on_click: Option<Rc<dyn Fn(PointerButton)>>,
+}
+
+/// Chrome state kept in [`PresentationState`](super::presentation::PresentationState).
+#[derive(Default)]
+pub(crate) struct ChromeState {
+    /// Each window's insets as last reported (absent: zero). Created in the
+    /// app scope by `init_app`.
+    pub(crate) insets: Option<Signal<HashMap<WindowId, WindowInsets>>>,
+    next_toolbar_item: Rc<Cell<u64>>,
+    toolbar_items: HashMap<ToolbarItemId, ToolbarEntry>,
+    next_status_item: u64,
+    status_items: HashMap<StatusItemId, StatusEntry>,
+    reopen: Option<Rc<dyn Fn(bool)>>,
+    /// Capabilities already warned about.
+    warned: HashSet<&'static str>,
+}
+
+impl ChromeState {
+    /// Everything to tear down at shutdown, keeping the id counters.
+    pub(crate) fn take_for_shutdown(&mut self) -> ChromeState {
+        ChromeState {
+            insets: self.insets.take(),
+            next_toolbar_item: self.next_toolbar_item.clone(),
+            toolbar_items: std::mem::take(&mut self.toolbar_items),
+            next_status_item: self.next_status_item,
+            status_items: std::mem::take(&mut self.status_items),
+            reopen: self.reopen.take(),
+            warned: self.warned.clone(),
+        }
+    }
+
+    pub(crate) fn set_reopen(&mut self, reopen: Option<Rc<dyn Fn(bool)>>) {
+        self.reopen = reopen;
+    }
+
+    fn unregister_toolbar(&mut self, window: WindowId) -> Vec<ToolbarEntry> {
+        self.toolbar_items
+            .extract_if(|_, e| e.window == window)
+            .map(|(_, e)| e)
+            .collect()
+    }
+}
+
+/// Warn once per capability, in debug builds, that the app used a feature
+/// the backend lacks (`what`), instead of the backend reporting an
+/// unhandled mutation. Returns whether the capability is there.
+pub(crate) fn require(
+    host: &mut dyn PresentationHost,
+    supported: bool,
+    capability: &'static str,
+    what: &str,
+) -> bool {
+    if !supported && host.presentation().chrome.warned.insert(capability) && cfg!(debug_assertions)
+    {
+        eprintln!(
+            "aluminium: {what} needs `Capabilities::{capability}`, which this backend does not \
+             declare; it is left out"
+        );
+    }
+    supported
+}
+
+// ---------------------------------------------------------------------------
+// Window insets
+
+/// Answer a `WindowInsetsChanged`: the signal to update, outside the core
+/// borrow.
+pub(crate) fn insets_signal(
+    host: &mut dyn PresentationHost,
+) -> Option<Signal<HashMap<WindowId, WindowInsets>>> {
+    host.presentation().chrome.insets
+}
+
+/// The current window's insets: how far its content must stay from the
+/// top, leading and trailing edges to clear the title bar and window
+/// controls drawn over a [`WindowStyle::FullSizeContent`] window. Zero for
+/// other windows and on backends without
+/// [`Capabilities::window_insets`](crate::Capabilities::window_insets).
+/// Reading it inside a closure (a reactive prop, [`SafeArea`]) tracks it.
+///
+/// [`WindowStyle::FullSizeContent`]: crate::WindowStyle::FullSizeContent
+pub fn use_window_insets() -> WindowInsets {
+    let found =
+        crate::runtime::with_current_host(|host, window, _| Some((insets_signal(host)?, window?)))
+            .flatten();
+    match found {
+        Some((signal, window)) => signal
+            .try_with(|map| map.get(&window).copied())
+            .ok()
+            .flatten()
+            .unwrap_or(WindowInsets::ZERO),
+        None => WindowInsets::ZERO,
+    }
+}
+
+/// A container whose content keeps clear of the window's title bar and
+/// controls: it pads its child by [`use_window_insets`], and moves the
+/// child (keeping its widgets and state) when the insets change.
+pub struct SafeArea;
+
+impl SafeArea {
+    /// Pad `child` by the current window's insets. The container grows to
+    /// fill the window like any root view.
+    #[allow(clippy::new_ret_no_self)]
+    pub fn new(child: impl Into<View>) -> Column {
+        let insets = crate::runtime::with_current_host(|host, window, _| {
+            Some((insets_signal(host)?, window?))
+        })
+        .flatten();
+        let mut column = Column::new().grow().child(child);
+        if let Some((signal, window)) = insets {
+            column.el_mut().interaction.restyle = Some(Rc::new(move |style| {
+                let insets = signal
+                    .with(|map| map.get(&window).copied())
+                    .unwrap_or(WindowInsets::ZERO);
+                style.padding.top += insets.top;
+                style.padding.left += insets.leading;
+                style.padding.right += insets.trailing;
+            }));
+        }
+        column
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Toolbars
+
+/// Install `window`'s toolbar in the current scope (the window's): its
+/// builder runs in an effect, so a signal it reads rebuilds the whole
+/// toolbar (new item ids, one `SetToolbar`), while each item's reactive
+/// enabled and checked state is its own effect and updates with
+/// `SetToolbarItemState`. Without the capability nothing is sent: the
+/// window's content shows [`fallback_toolbar`] instead.
+pub(crate) fn install_toolbar(
+    handle: HostHandle,
+    window: WindowId,
+    builder: Rc<dyn Fn() -> Toolbar>,
+) {
+    let mut supported = false;
+    handle(&mut |host| {
+        let has = host.capabilities().toolbars;
+        supported = require(host, has, "toolbars", "a window toolbar");
+    });
+    if !supported {
+        return;
+    }
+    let current: Rc<RefCell<Option<Scope>>> = Rc::new(RefCell::new(None));
+    {
+        let handle = handle.clone();
+        let current = current.clone();
+        on_cleanup(move || {
+            if let Some(old) = current.borrow_mut().take() {
+                dispose_scope(old);
+            }
+            handle(&mut |host| {
+                let gone = host.presentation().chrome.unregister_toolbar(window);
+                host.presentation().park(gone);
+            });
+        });
+    }
+    effect(move || {
+        if let Some(old) = current.borrow_mut().take() {
+            dispose_scope(old);
+        }
+        let mut ids = None;
+        handle(&mut |host| {
+            let gone = host.presentation().chrome.unregister_toolbar(window);
+            host.presentation().park(gone);
+            ids = Some(host.presentation().chrome.next_toolbar_item.clone());
+        });
+        let Some(ids) = ids else {
+            return;
+        };
+        let (scope, (native, mut entries)) = create_scope(|| {
+            let toolbar = builder();
+            let mut entries = Vec::new();
+            let native = lower_toolbar(toolbar, window, &ids, &handle, &mut entries);
+            (native, entries)
+        });
+        *current.borrow_mut() = Some(scope);
+        handle(&mut |host| {
+            if !host.window_is_open(window) {
+                return;
+            }
+            host.presentation()
+                .chrome
+                .toolbar_items
+                .extend(entries.drain(..));
+            host.emit(Mutation::SetToolbar {
+                window,
+                toolbar: Some(native.clone()),
+            });
+        });
+    });
+}
+
+fn read_bool(r: &Reactive<bool>) -> bool {
+    match r {
+        Reactive::Static(v) => *v,
+        Reactive::Dynamic(f) => f(),
+    }
+}
+
+fn lower_toolbar(
+    toolbar: Toolbar,
+    window: WindowId,
+    ids: &Rc<Cell<u64>>,
+    handle: &HostHandle,
+    entries: &mut Vec<(ToolbarItemId, ToolbarEntry)>,
+) -> NativeToolbar {
+    let mut native = NativeToolbar::new(Vec::new());
+    for item in toolbar.items {
+        ids.set(ids.get() + 1);
+        let id = ToolbarItemId(ids.get());
+        let ToolbarItem {
+            title,
+            icon,
+            placement,
+            kind,
+            tooltip,
+            enabled,
+            checked,
+            on_action,
+        } = item;
+        let state = Rc::new(Cell::new((true, None)));
+        let reactive = matches!(enabled, Reactive::Dynamic(_))
+            || matches!(checked, Some(Reactive::Dynamic(_)));
+        let read = move |e: &Reactive<bool>, c: &Option<Reactive<bool>>| {
+            (read_bool(e), c.as_ref().map(read_bool))
+        };
+        if reactive {
+            let state = state.clone();
+            let handle = handle.clone();
+            let first = Cell::new(true);
+            effect(move || {
+                let now = read(&enabled, &checked);
+                let before = state.replace(now);
+                if !first.replace(false) && before != now {
+                    handle(&mut |host| {
+                        host.emit(Mutation::SetToolbarItemState {
+                            window,
+                            item: id,
+                            enabled: now.0,
+                            checked: now.1,
+                        })
+                    });
+                }
+            });
+        } else {
+            state.set(read(&enabled, &checked));
+        }
+        let (now_enabled, now_checked) = state.get();
+        let mut out = NativeToolbarItem::new(id, title);
+        out.icon = icon;
+        out.placement = placement;
+        out.tooltip = tooltip;
+        out.enabled = now_enabled;
+        out.checked = now_checked;
+        let mut on_change = None;
+        out.kind = match kind {
+            ToolbarItemKind::Button => crate::protocol::ToolbarItemKind::Button,
+            ToolbarItemKind::Search {
+                placeholder,
+                on_change: change,
+            } => {
+                on_change = change;
+                crate::protocol::ToolbarItemKind::Search { placeholder }
+            }
+            ToolbarItemKind::FlexibleSpace => crate::protocol::ToolbarItemKind::FlexibleSpace,
+            ToolbarItemKind::Separator => crate::protocol::ToolbarItemKind::Separator,
+        };
+        native.items.push(out);
+        entries.push((
+            id,
+            ToolbarEntry {
+                window,
+                state,
+                on_action,
+                on_change,
+            },
+        ));
+    }
+    native
+}
+
+/// Answer a `ToolbarAction`: run the handler of a live, enabled button.
+pub(crate) fn toolbar_action(handle: &HostHandle, item: ToolbarItemId) {
+    let mut run = None;
+    handle(&mut |host| {
+        let Some(entry) = host.presentation().chrome.toolbar_items.get(&item) else {
+            return;
+        };
+        let (window, enabled, handler) =
+            (entry.window, entry.state.get().0, entry.on_action.clone());
+        if enabled && host.window_is_open(window) {
+            run = handler;
+        }
+    });
+    if let Some(handler) = run {
+        batch(|| handler());
+    }
+}
+
+/// Answer a `ToolbarSearchChanged`: report the text to a live, enabled
+/// search field's handler.
+pub(crate) fn toolbar_search(handle: &HostHandle, item: ToolbarItemId, text: String) {
+    let mut run = None;
+    handle(&mut |host| {
+        let Some(entry) = host.presentation().chrome.toolbar_items.get(&item) else {
+            return;
+        };
+        if entry.state.get().0 {
+            run = entry.on_change.clone();
+        }
+    });
+    if let Some(handler) = run {
+        batch(|| handler(text));
+    }
+}
+
+/// The toolbar composed from ordinary widgets, for a backend without
+/// `Capabilities::toolbars`: a row of buttons and search fields at the top
+/// of the window, rebuilt when the builder's signals change.
+pub(crate) fn fallback_toolbar(builder: Rc<dyn Fn() -> Toolbar>) -> View {
+    Dyn::new(move || {
+        let toolbar = builder();
+        let mut row = Row::new().gap(8.0).padding(8.0);
+        for item in toolbar.items {
+            let enabled = item.enabled;
+            row = row.child(match item.kind {
+                ToolbarItemKind::Button => {
+                    let mut button = Button::new(item.title).enabled(enabled);
+                    if let Some(f) = item.on_action {
+                        button = button.on_click(move || f());
+                    }
+                    if !item.tooltip.is_empty() {
+                        button = button.tooltip(item.tooltip);
+                    }
+                    View::from(button)
+                }
+                ToolbarItemKind::Search {
+                    placeholder,
+                    on_change,
+                } => {
+                    let mut input = TextInput::new()
+                        .placeholder(placeholder)
+                        .enabled(enabled)
+                        .width(180.0);
+                    if let Some(f) = on_change {
+                        input = input.on_input(move |text| f(text));
+                    }
+                    View::from(input)
+                }
+                ToolbarItemKind::FlexibleSpace => View::from(Spacer::new()),
+                ToolbarItemKind::Separator => View::from(Divider::new()),
+            });
+        }
+        row.into()
+    })
+    .into()
+}
+
+// ---------------------------------------------------------------------------
+// Status items, activation policy, reopen
+
+/// Install the app's status items in the app scope: each builder runs in an
+/// effect and its item is sent with `SetStatusItem`, reusing its id on a
+/// rebuild. Its menu's items are registered like the menu bar's.
+pub(crate) fn install_status_items(
+    handle: HostHandle,
+    app_scope: Scope,
+    builders: Vec<Rc<dyn Fn() -> StatusItem>>,
+) {
+    if builders.is_empty() {
+        return;
+    }
+    let mut supported = false;
+    handle(&mut |host| {
+        let has = host.capabilities().status_items;
+        supported = require(host, has, "status_items", "a status item");
+    });
+    if !supported {
+        return;
+    }
+    crate::reactive::run_in_scope(app_scope, || {
+        for builder in builders {
+            let mut id = None;
+            handle(&mut |host| {
+                let chrome = &mut host.presentation().chrome;
+                chrome.next_status_item += 1;
+                id = Some(StatusItemId(chrome.next_status_item));
+            });
+            let Some(id) = id else {
+                return;
+            };
+            let handle = handle.clone();
+            let current: Rc<RefCell<Option<Scope>>> = Rc::new(RefCell::new(None));
+            effect(move || {
+                if let Some(old) = current.borrow_mut().take() {
+                    dispose_scope(old);
+                }
+                let mut ids = None;
+                handle(&mut |host| {
+                    host.presentation().unregister(MenuOwner::Status(id));
+                    ids = Some(host.presentation().item_ids());
+                });
+                let Some(ids) = ids else {
+                    return;
+                };
+                let (scope, (native, on_click, mut items)) = create_scope(|| {
+                    let item = builder();
+                    let mut items = Vec::new();
+                    let menu = item
+                        .menu
+                        .map(|m| menu::lower(m, MenuOwner::Status(id), &ids, &handle, &mut items));
+                    let mut native = NativeStatusItem::new(item.title);
+                    native.tooltip = item.tooltip;
+                    native.icon = item.icon;
+                    native.menu = menu;
+                    (native, item.on_click, items)
+                });
+                *current.borrow_mut() = Some(scope);
+                let mut on_click = Some(on_click);
+                handle(&mut |host| {
+                    let state = host.presentation();
+                    state.menu_items.extend(items.drain(..));
+                    let old = state.chrome.status_items.insert(
+                        id,
+                        StatusEntry {
+                            on_click: on_click.take().flatten(),
+                        },
+                    );
+                    state.park(old);
+                    host.emit(Mutation::SetStatusItem {
+                        id,
+                        item: Some(native.clone()),
+                    });
+                });
+            });
+        }
+    });
+}
+
+/// Answer a `StatusItemClicked`.
+pub(crate) fn status_item_clicked(handle: &HostHandle, id: StatusItemId, button: PointerButton) {
+    let mut run = None;
+    handle(&mut |host| {
+        run = host
+            .presentation()
+            .chrome
+            .status_items
+            .get(&id)
+            .and_then(|e| e.on_click.clone());
+    });
+    if let Some(handler) = run {
+        batch(|| handler(button));
+    }
+}
+
+/// Answer a `Reopen`.
+pub(crate) fn reopen(handle: &HostHandle, has_visible_windows: bool) {
+    let mut run = None;
+    handle(&mut |host| run = host.presentation().chrome.reopen.clone());
+    if let Some(handler) = run {
+        batch(|| handler(has_visible_windows));
+    }
+}
+
+/// `content` with the [`fallback_toolbar`] above it, filling the window.
+pub(crate) fn with_fallback_toolbar(builder: Rc<dyn Fn() -> Toolbar>, content: View) -> View {
+    Column::new()
+        .grow()
+        .child(fallback_toolbar(builder))
+        .child(content)
+        .into()
+}
+
+/// Send the app's activation policy at startup when it is not the default.
+pub(crate) fn init_activation_policy(
+    host: &mut dyn PresentationHost,
+    policy: crate::protocol::ActivationPolicy,
+) {
+    if policy == crate::protocol::ActivationPolicy::Regular {
+        return;
+    }
+    let has = host.capabilities().activation_policy;
+    if require(
+        host,
+        has,
+        "activation_policy",
+        "an accessory activation policy",
+    ) {
+        host.emit(Mutation::SetActivationPolicy { policy });
+    }
+}

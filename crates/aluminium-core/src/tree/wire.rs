@@ -267,6 +267,11 @@ mod style {
             // is not part of the wire format: an ops client sends points.
             // (Token lengths in ops are WS-3 Phase B's `Op::SetTheme` work.)
             tokens: _,
+            // WS-1 Phase D's numeric weight and line height are not on the
+            // wire yet: adding them changes the encoding, which is WS-3's
+            // call (a version bump). An ops client sends `bold`.
+            font_weight: _,
+            line_height: _,
         } = style.clone();
         WireStyle {
             width: dim(width),
@@ -321,6 +326,8 @@ mod style {
             text_align: w.text_align,
             control_size: w.control_size,
             tokens: None,
+            font_weight: None,
+            line_height: None,
         })
     }
 
@@ -528,6 +535,8 @@ mod tests {
             control_size: crate::protocol::ControlSize::Small,
             // Not encoded (see `serialize`).
             tokens: None,
+            font_weight: None,
+            line_height: None,
         }
     }
 

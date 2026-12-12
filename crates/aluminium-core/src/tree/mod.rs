@@ -55,7 +55,7 @@ mod tests;
 
 use crate::protocol::{
     Appearance, Event, Key, Modifiers, Mutation, Prop, TextMeasurer, WidgetId, WindowAppearance,
-    WindowBackground, WindowId,
+    WindowBackground, WindowId, WindowStyle,
 };
 use crate::style::Style;
 use crate::view::ElementKind;
@@ -220,6 +220,8 @@ pub struct WindowOptions {
     pub background: WindowBackground,
     pub movable_by_background: bool,
     pub appearance: WindowAppearance,
+    pub style: WindowStyle,
+    pub subtitle: String,
 }
 
 impl WindowOptions {
@@ -235,6 +237,8 @@ impl WindowOptions {
             background: WindowBackground::Default,
             movable_by_background: false,
             appearance: WindowAppearance::System,
+            style: WindowStyle::Plain,
+            subtitle: String::new(),
         }
     }
 
@@ -258,6 +262,8 @@ impl From<&crate::app::Window> for WindowOptions {
             background: w.background,
             movable_by_background: w.movable_by_background,
             appearance: w.appearance,
+            style: w.style,
+            subtitle: w.subtitle.clone(),
         }
     }
 }

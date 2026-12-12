@@ -45,11 +45,9 @@ impl Default for FontState {
 impl FontState {
     /// The measurement style this font corresponds to.
     pub(crate) fn text_style(&self) -> TextStyle {
-        TextStyle {
-            size: self.size,
-            bold: self.bold,
-            family: self.family,
-        }
+        TextStyle::new(self.size)
+            .bold(self.bold)
+            .family(self.family)
     }
 
     /// Pango attributes selecting this font (and colour). Size, weight and
@@ -115,7 +113,7 @@ pub(crate) fn style_attrs(style: &TextStyle) -> pango::AttrList {
     list.insert(pango::AttrSize::new_size_absolute(
         (style.size * pango::SCALE as f32).round() as i32,
     ));
-    list.insert(pango::AttrInt::new_weight(if style.bold {
+    list.insert(pango::AttrInt::new_weight(if style.is_bold() {
         pango::Weight::Bold
     } else {
         pango::Weight::Normal

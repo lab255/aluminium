@@ -2,11 +2,16 @@
 
 use crate::backend::Backend;
 use crate::error::AluError;
-use crate::protocol::{WindowAppearance, WindowBackground};
+use crate::protocol::{ActivationPolicy, WindowAppearance, WindowBackground, WindowStyle};
 use crate::runtime::UiCore;
 use crate::view::{MenuBar, View};
 
 /// Recommended top padding when extending content beneath a transparent titlebar.
+#[deprecated(
+    since = "0.1.0",
+    note = "use `WindowStyle::FullSizeContent` and pad by the reported insets \
+            (`use_window_insets`, `SafeArea`)"
+)]
 pub const TRANSPARENT_TITLEBAR_INSET: f32 = 28.0;
 use std::rc::Rc;
 
@@ -23,6 +28,12 @@ pub struct Window {
     pub background: WindowBackground,
     pub movable_by_background: bool,
     pub appearance: WindowAppearance,
+    /// How the title bar and content relate (WS-1 Phase D).
+    pub style: WindowStyle,
+    /// A secondary title line; empty for none.
+    pub subtitle: String,
+    /// Builds the window's toolbar, set with [`Window::toolbar`].
+    pub(crate) toolbar: Option<Rc<dyn Fn() -> crate::view::Toolbar>>,
     /// Builds the window's UI. Runs once at startup inside the window's
     /// reactive scope.
     pub builder: Rc<dyn Fn() -> View>,
@@ -40,6 +51,9 @@ impl Window {
             background: WindowBackground::Default,
             movable_by_background: false,
             appearance: WindowAppearance::System,
+            style: WindowStyle::Plain,
+            subtitle: String::new(),
+            toolbar: None,
             builder: Rc::new(content),
         }
     }
@@ -71,6 +85,31 @@ impl Window {
         self.appearance = value;
         self
     }
+    /// How the title bar and the content relate. With
+    /// [`WindowStyle::FullSizeContent`] the content runs under the title
+    /// bar; pad it by the reported insets with
+    /// [`SafeArea`](crate::view::SafeArea) or
+    /// [`use_window_insets`](crate::view::use_window_insets).
+    pub fn style(mut self, style: WindowStyle) -> Self {
+        self.style = style;
+        self
+    }
+    /// A secondary title line (AppKit's subtitle, libadwaita's header-bar
+    /// subtitle). Platforms without one leave it out.
+    pub fn subtitle(mut self, subtitle: impl Into<String>) -> Self {
+        self.subtitle = subtitle.into();
+        self
+    }
+    /// The window's toolbar. `build` runs when the window opens, inside an
+    /// effect: when a signal it reads changes, the toolbar is rebuilt.
+    /// Items' `enabled` and `checked` closures update just their item.
+    /// With [`Capabilities::toolbars`](crate::Capabilities::toolbars) the
+    /// backend shows it natively; otherwise the core composes it above the
+    /// window's content.
+    pub fn toolbar(mut self, build: impl Fn() -> crate::view::Toolbar + 'static) -> Self {
+        self.toolbar = Some(Rc::new(build));
+        self
+    }
 }
 
 /// An Aluminium application: one or more windows plus the reactive state
@@ -85,6 +124,12 @@ pub struct App {
     /// Keep running with no windows, set with
     /// [`App::quit_on_last_window_closed`].
     pub(crate) keep_running_without_windows: bool,
+    /// Builds the status items, set with [`App::status_item`].
+    pub(crate) status_items: Vec<Rc<dyn Fn() -> crate::view::StatusItem>>,
+    /// Set with [`App::activation_policy`].
+    pub(crate) activation_policy: ActivationPolicy,
+    /// Set with [`App::on_reopen`].
+    pub(crate) on_reopen: Option<Rc<dyn Fn(bool)>>,
 }
 
 impl App {
@@ -120,10 +165,40 @@ impl App {
         self
     }
 
+    /// Add a status item: an icon (and, on macOS, a title) in the menu bar
+    /// or the system tray, with a menu or a click handler. `build` runs
+    /// when the app starts, inside an effect: when a signal it reads
+    /// changes, the item is updated. Needs
+    /// [`Capabilities::status_items`](crate::Capabilities::status_items);
+    /// without it the core warns once and shows nothing.
+    pub fn status_item(mut self, build: impl Fn() -> crate::view::StatusItem + 'static) -> Self {
+        self.status_items.push(Rc::new(build));
+        self
+    }
+
+    /// How the app presents itself: [`ActivationPolicy::Accessory`] for a
+    /// menu-bar or tray app with no Dock icon or taskbar presence. Such an
+    /// app usually also sets `quit_on_last_window_closed(false)`.
+    pub fn activation_policy(mut self, policy: ActivationPolicy) -> Self {
+        self.activation_policy = policy;
+        self
+    }
+
+    /// Called when the user asks to reopen the running app (clicks its
+    /// Dock icon, launches it again), with whether any of its windows is
+    /// visible. A typical handler opens a window when none is.
+    pub fn on_reopen(mut self, handler: impl Fn(bool) + 'static) -> Self {
+        self.on_reopen = Some(Rc::new(handler));
+        self
+    }
+
     /// Run with an explicit backend. Platform selection sugar (`.run()`)
     /// lives in the umbrella `aluminium` crate.
     pub fn run_with(self, backend: impl Backend) -> Result<(), AluError> {
-        if self.windows.is_empty() {
+        // A menu-bar app may start with only its status item, if it keeps
+        // running without windows.
+        let windowless_ok = self.keep_running_without_windows && !self.status_items.is_empty();
+        if self.windows.is_empty() && !windowless_ok {
             return Err(AluError::Setup("App has no windows".into()));
         }
         backend.run(UiCore::new(self))

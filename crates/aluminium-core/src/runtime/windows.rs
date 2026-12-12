@@ -434,7 +434,22 @@ fn build_window_in(rc: &Rc<RefCell<CoreInner>>, spec: &Window, root_scope: bool)
             crate::theme::provide_app_theme(&app);
         }
         // The app's root view fills the window (DESIGN_SYSTEM.md §6.3).
-        let view = crate::layout::fill_window(builder());
+        let mut view = crate::layout::fill_window(builder());
+        if let Some(toolbar) = spec.toolbar.clone() {
+            // WS-1 Phase D: a native toolbar, or one composed from widgets
+            // above the content when the backend has none.
+            if rc.borrow().capabilities.toolbars {
+                crate::view::chrome::install_toolbar(
+                    super::context::host_handle(rc),
+                    window,
+                    toolbar,
+                );
+            } else {
+                view = crate::view::chrome::with_fallback_toolbar(toolbar, view);
+                let mut inner = rc.borrow_mut();
+                crate::view::chrome::require(&mut *inner, false, "toolbars", "a window toolbar");
+            }
+        }
         mount_view(rc, view, root_key);
     });
     window

@@ -258,7 +258,7 @@ impl MacTextMeasurer {
             .fonts
             .borrow_mut()
             .entry(font_key(style))
-            .or_insert_with(|| system_font(style.size, style.bold, style.family))
+            .or_insert_with(|| system_font(style.size, style.is_bold(), style.family))
             .clone()
     }
 
@@ -388,7 +388,7 @@ impl TextMeasurer for MacTextMeasurer {
 }
 
 fn font_key(style: &TextStyle) -> FontKey {
-    (style.size.to_bits(), style.bold, style.family)
+    (style.size.to_bits(), style.is_bold(), style.family)
 }
 
 /// The runs of `text` that AppKit's word wrapping keeps on one line, found

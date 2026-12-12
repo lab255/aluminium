@@ -249,9 +249,14 @@ impl PlatformMetrics for DefaultMetrics {
             // A divider is drawn 1pt thick and must stay visible however
             // crowded its stack is.
             WidgetKind::Divider => ControlMetrics::default().with_min_size(1.0, 1.0),
-            WidgetKind::Scroll | WidgetKind::Surface | WidgetKind::Shape => {
-                ControlMetrics::default()
-            }
+            WidgetKind::Scroll
+            | WidgetKind::Surface
+            | WidgetKind::Shape
+            | WidgetKind::SplitView => ControlMetrics::default(),
+            // Content-sized by the app, like a text area: a reasonable
+            // default footprint when it sets none (WS-1 Phase D).
+            WidgetKind::WebView => ControlMetrics::fixed(320.0, 240.0),
+            WidgetKind::LogView => ControlMetrics::fixed(320.0, 160.0),
         }
     }
 

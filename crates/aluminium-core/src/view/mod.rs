@@ -173,6 +173,7 @@ macro_rules! into_view {
 }
 
 mod choice;
+pub(crate) mod chrome;
 mod containers;
 mod dynamic;
 mod element;
@@ -187,11 +188,12 @@ mod value;
 
 pub use crate::runtime::FocusHandle;
 pub use choice::{Checkbox, RadioGroup, Select, Switch};
+pub use chrome::{use_window_insets, SafeArea, StatusItem, Toolbar, ToolbarItem};
 pub use containers::{Column, Row, Scroll, Spacer, Surface};
 pub use dynamic::{list, list_keyed, show, Dyn};
 pub(crate) use element::{
     DynView, Element, ElementBuilder, ElementKind, Handlers, Interaction, KeyedDriver, KeyedView,
-    ScopedView,
+    Restyle, ScopedView,
 };
 pub use inputs::{Button, NumberInput, SecureInput, Slider, TextArea, TextInput};
 pub use media::{Divider, Image, ProgressBar};

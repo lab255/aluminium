@@ -214,10 +214,7 @@ impl PlatformMetrics for MacMetrics {
     }
 
     fn body_font(&self) -> TextStyle {
-        TextStyle {
-            size: Self::body_size(),
-            ..TextStyle::default()
-        }
+        TextStyle::new(Self::body_size())
     }
 
     fn system_color(&self, color: SystemColor, appearance: Appearance) -> Rgba {

@@ -39,6 +39,7 @@ pub mod view;
 #[path = "../tests/unit/layout_scaling.rs"]
 mod layout_scaling;
 
+#[allow(deprecated)]
 pub use app::{App, Window, TRANSPARENT_TITLEBAR_INSET};
 pub use backend::Backend;
 pub use components::{HStack, Inset, Page, VStack};
@@ -239,12 +240,14 @@ pub mod prelude {
     pub use crate::view::{Animation, Menu, MenuBar, MenuItem, PathBuilder, Shape};
     // Windows, quitting, and the non-panicking forms of the window-scoped
     // functions (WS-3A).
+    pub use crate::chrome_exports::*;
     pub use crate::runtime::{
         on_close_requested, open_window, quit, quit_on_last_window_closed, try_interval,
         try_open_file_dialog, try_open_window, try_save_file_dialog, try_set_window_appearance,
         try_use_appearance, try_use_appearance_setter, try_use_window_size, CloseDecision,
         ContextError, OpenWindowError, TimerError, WindowHandle,
     };
+    #[allow(deprecated)]
     pub use crate::{
         choose_files, interval, open_file_dialog, save_file_dialog, set_window_appearance,
         show_alert, use_appearance, use_appearance_setter, use_environment, with_animation,
@@ -254,3 +257,15 @@ pub mod prelude {
         SystemColor, WindowAppearance, WindowBackground, TRANSPARENT_TITLEBAR_INSET,
     };
 }
+
+/// Window chrome, icons, split views, overlays, web views, logs, status
+/// items and quitting (WS-1 Phase D), re-exported at the crate root and in
+/// the prelude.
+mod chrome_exports {
+    pub use crate::protocol::{
+        ActivationPolicy, FontWeight, Icon, NavigationKind, NavigationRequest, SplitChange,
+        SplitPane, SurfaceRole, ToolbarPlacement, WindowInsets, WindowStyle,
+    };
+    pub use crate::view::{use_window_insets, SafeArea, StatusItem, Toolbar, ToolbarItem};
+}
+pub use chrome_exports::*;

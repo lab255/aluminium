@@ -1,0 +1,743 @@
+//! Reference behaviour for WS-1 Phase D: window styles and insets,
+//! toolbars, split views, icons and surface roles, text weight and line
+//! height, web views, log views, status items, the activation policy,
+//! reopen, quitting, the clipboard and opening URLs.
+
+use super::{expect_kind, unreferenced_variant, FakeWidget, HeadlessUi};
+use crate::inspect::{
+    AlertResponse, BackendTestDriver, DriverResult, PointerPress, SnapshotFields, WindowSnapshot,
+};
+use crate::protocol::*;
+use std::collections::{BTreeMap, HashSet};
+use std::path::PathBuf;
+use std::time::Duration;
+
+/// The insets headless reports for a `FullSizeContent` window until a test
+/// sets others with [`HeadlessUi::set_window_insets`]: a 28-point title bar
+/// with the window buttons on the leading side.
+pub const HEADLESS_TITLEBAR_INSETS: WindowInsets = WindowInsets::new(28.0, 78.0, 0.0);
+
+/// Phase D state of a fake widget.
+#[derive(Clone, Debug, Default)]
+pub struct WidgetChrome {
+    /// `Prop::FontWeight`; `None` until sent (then `Bold` decides).
+    pub font_weight: Option<FontWeight>,
+    pub line_height: Option<f32>,
+    pub icon: Option<Icon>,
+    pub surface_role: Option<SurfaceRole>,
+    pub split_panes: Vec<SplitPane>,
+    pub split_autosave: String,
+    /// A web view's `Url` as last set by the app.
+    pub url: String,
+    /// The page a web view shows: the app's `Url`, or where an allowed
+    /// navigation went.
+    pub current_url: String,
+    pub page_title: String,
+    /// Messages the core posted to the page, in order.
+    pub posted_messages: Vec<String>,
+    /// A log view's line cap (0: none).
+    pub max_lines: u32,
+    pub follow_tail: bool,
+}
+
+/// Phase D state of the fake app.
+#[derive(Debug, Default)]
+pub struct AppChrome {
+    pub status_items: BTreeMap<StatusItemId, NativeStatusItem>,
+    pub activation_policy: ActivationPolicy,
+    pub clipboard: Option<String>,
+    /// URLs the core asked to open, in order.
+    pub opened_urls: Vec<String>,
+    /// Decisions the core sent, by navigation id.
+    pub navigation_decisions: BTreeMap<u64, bool>,
+    next_navigation: u64,
+    toolbar_ids_seen: HashSet<ToolbarItemId>,
+    /// Insets to report after the batch.
+    pub(super) inset_reports: Vec<(WindowId, WindowInsets)>,
+}
+
+/// Apply a Phase D prop; panics for a prop sent to a kind it does not
+/// apply to, or an invalid value.
+pub(super) fn apply_prop(w: &mut FakeWidget, prop: Prop) {
+    match prop {
+        Prop::FontWeight(weight) => {
+            expect_kind(w, "FontWeight", &[WidgetKind::Label]);
+            assert!(weight.is_valid(), "invalid font weight {weight:?}");
+            w.chrome.font_weight = Some(weight);
+            w.bold = weight.is_bold();
+        }
+        Prop::LineHeight(height) => {
+            expect_kind(w, "LineHeight", &[WidgetKind::Label]);
+            if let Some(h) = height {
+                assert!(h.is_finite() && h > 0.0, "invalid line height {h}");
+            }
+            w.chrome.line_height = height;
+        }
+        Prop::Icon(icon) => {
+            expect_kind(w, "Icon", &[WidgetKind::Image]);
+            w.chrome.icon = icon;
+        }
+        Prop::SurfaceRole(role) => {
+            expect_kind(w, "SurfaceRole", &[WidgetKind::Surface]);
+            w.chrome.surface_role = role;
+        }
+        Prop::SplitPanes(panes) => {
+            expect_kind(w, "SplitPanes", &[WidgetKind::SplitView]);
+            assert!(
+                (2..=3).contains(&panes.len()),
+                "a split view has 2 or 3 panes, got {}",
+                panes.len()
+            );
+            for pane in &panes {
+                assert!(pane.is_valid(), "invalid split pane {pane:?}");
+                assert!(
+                    !pane.collapsed || pane.collapsible,
+                    "pane {pane:?} collapsed but not collapsible"
+                );
+            }
+            if !w.chrome.split_panes.is_empty() {
+                assert_eq!(
+                    w.chrome.split_panes.len(),
+                    panes.len(),
+                    "a split view's pane count never changes"
+                );
+            }
+            w.chrome.split_panes = panes;
+        }
+        Prop::SplitAutosave(name) => {
+            expect_kind(w, "SplitAutosave", &[WidgetKind::SplitView]);
+            w.chrome.split_autosave = name;
+        }
+        Prop::Url(url) => {
+            expect_kind(w, "Url", &[WidgetKind::WebView]);
+            w.chrome.current_url = url.clone();
+            w.chrome.url = url;
+        }
+        Prop::MaxLines(max) => {
+            expect_kind(w, "MaxLines", &[WidgetKind::LogView]);
+            w.chrome.max_lines = max;
+            trim_lines(w);
+        }
+        Prop::FollowTail(follow) => {
+            expect_kind(w, "FollowTail", &[WidgetKind::LogView]);
+            w.chrome.follow_tail = follow;
+        }
+        #[allow(unreachable_patterns)]
+        other => unreferenced_variant("Prop", &other),
+    }
+}
+
+/// Drop a log view's oldest lines beyond its cap.
+pub(super) fn trim_lines(w: &mut FakeWidget) {
+    let max = w.chrome.max_lines as usize;
+    if max == 0 {
+        return;
+    }
+    let lines = w.text.split_inclusive('\n').count();
+    if lines > max {
+        let cut: usize = w
+            .text
+            .split_inclusive('\n')
+            .take(lines - max)
+            .map(str::len)
+            .sum();
+        w.text.drain(..cut);
+    }
+}
+
+impl HeadlessUi {
+    /// Apply a Phase D mutation (the `apply` arms for the variants added
+    /// by WS-1 Phase D).
+    pub(super) fn apply_chrome(&mut self, mutation: Mutation) {
+        match mutation {
+            Mutation::SetWindowSubtitle { window, subtitle } => {
+                self.windows
+                    .get_mut(&window)
+                    .unwrap_or_else(|| panic!("SetWindowSubtitle for unknown {window:?}"))
+                    .subtitle = subtitle;
+            }
+            Mutation::SetToolbar { window, toolbar } => {
+                assert!(
+                    self.windows.get(&window).is_some_and(|w| w.open),
+                    "SetToolbar for a window that is not open: {window:?}"
+                );
+                if let Some(toolbar) = &toolbar {
+                    for item in &toolbar.items {
+                        assert!(
+                            self.chrome.toolbar_ids_seen.insert(item.id),
+                            "toolbar item id {:?} reused",
+                            item.id
+                        );
+                    }
+                }
+                self.windows.get_mut(&window).expect("open window").toolbar = toolbar;
+            }
+            Mutation::SetToolbarItemState {
+                window,
+                item,
+                enabled,
+                checked,
+            } => {
+                // An id no longer on the toolbar belongs to one replaced
+                // since: ignored.
+                if let Some(found) = self
+                    .windows
+                    .get_mut(&window)
+                    .and_then(|w| w.toolbar.as_mut())
+                    .and_then(|t| t.items.iter_mut().find(|i| i.id == item))
+                {
+                    found.enabled = enabled;
+                    found.checked = checked;
+                }
+            }
+            Mutation::DecideNavigation {
+                id,
+                navigation,
+                allow,
+            } => {
+                assert!(
+                    self.widgets.contains_key(&id),
+                    "DecideNavigation for unknown widget {id}"
+                );
+                assert!(
+                    !self.chrome.navigation_decisions.contains_key(&navigation),
+                    "navigation {navigation} decided twice"
+                );
+                self.chrome.navigation_decisions.insert(navigation, allow);
+            }
+            Mutation::PostWebMessage { id, message } => {
+                let w = self
+                    .widgets
+                    .get_mut(&id)
+                    .unwrap_or_else(|| panic!("PostWebMessage for unknown widget {id}"));
+                expect_kind(w, "PostWebMessage", &[WidgetKind::WebView]);
+                w.chrome.posted_messages.push(message);
+            }
+            Mutation::AppendText { id, text } => {
+                let w = self
+                    .widgets
+                    .get_mut(&id)
+                    .unwrap_or_else(|| panic!("AppendText for unknown widget {id}"));
+                expect_kind(w, "AppendText", &[WidgetKind::LogView]);
+                w.text.push_str(&text);
+                trim_lines(w);
+            }
+            Mutation::SetStatusItem { id, item } => match item {
+                Some(item) => {
+                    if let Some(menu) = &item.menu {
+                        self.check_new_menu(menu);
+                    }
+                    self.chrome.status_items.insert(id, item);
+                }
+                None => {
+                    self.chrome.status_items.remove(&id);
+                }
+            },
+            Mutation::SetActivationPolicy { policy } => {
+                self.chrome.activation_policy = policy;
+            }
+            Mutation::SetClipboardText { text } => {
+                self.chrome.clipboard = Some(text);
+            }
+            Mutation::OpenUrl { url } => {
+                assert!(!url.is_empty(), "OpenUrl without a URL");
+                self.chrome.opened_urls.push(url);
+            }
+            #[allow(unreachable_patterns)]
+            other => unreferenced_variant("Mutation", &other),
+        }
+    }
+
+    /// Report the insets queued while applying a batch.
+    pub(super) fn report_insets(&mut self) {
+        for (window, insets) in std::mem::take(&mut self.chrome.inset_reports) {
+            self.event(Event::WindowInsetsChanged { window, insets });
+        }
+    }
+
+    /// The insets a window shows for its style.
+    pub(super) fn insets_for(style: WindowStyle) -> WindowInsets {
+        match style {
+            WindowStyle::FullSizeContent => HEADLESS_TITLEBAR_INSETS,
+            _ => WindowInsets::ZERO,
+        }
+    }
+
+    /// The native parents a widget's content lives in: a scroll view's or
+    /// surface's content, or each pane of a split view.
+    pub(super) fn content_parents(&self, id: WidgetId) -> Vec<NativeParent> {
+        let w = &self.widgets[&id];
+        match w.kind {
+            WidgetKind::Scroll => vec![NativeParent::ScrollContent(id)],
+            WidgetKind::Surface => vec![NativeParent::SurfaceContent(id)],
+            WidgetKind::SplitView => (0..w.chrome.split_panes.len().max(2) as u32)
+                .map(|pane| NativeParent::SplitPane { split: id, pane })
+                .collect(),
+            _ => Vec::new(),
+        }
+    }
+
+    /// Where `parent`'s coordinate space starts relative to its container's
+    /// frame origin.
+    pub(super) fn content_origin(&self, parent: NativeParent) -> (f32, f32) {
+        match parent {
+            NativeParent::SplitPane { split, pane } => {
+                let panes = &self.widgets[&split].chrome.split_panes;
+                let offsets = split_pane_offsets(panes);
+                (offsets.get(pane as usize).copied().unwrap_or(0.0), 0.0)
+            }
+            _ => (0.0, 0.0),
+        }
+    }
+
+    /// Whether `parent` hides its content: a collapsed split pane does.
+    pub(super) fn parent_hides(&self, parent: NativeParent) -> bool {
+        match parent {
+            NativeParent::SplitPane { split, pane } => self.widgets[&split]
+                .chrome
+                .split_panes
+                .get(pane as usize)
+                .is_some_and(|p| p.collapsed),
+            _ => false,
+        }
+    }
+
+    // ---- driver hooks for Phase D ---------------------------------------
+
+    /// Change the insets a window reports (the title bar grew, or the
+    /// window entered full screen), as a native backend would.
+    pub fn set_window_insets(&mut self, window: WindowId, insets: WindowInsets) {
+        let w = self.windows.get_mut(&window).expect("unknown window");
+        if w.insets == insets {
+            return;
+        }
+        w.insets = insets;
+        self.event(Event::WindowInsetsChanged { window, insets });
+    }
+
+    /// The toolbar item titled `title` on `window`'s toolbar.
+    pub fn toolbar_item(&self, window: WindowId, title: &str) -> Option<&NativeToolbarItem> {
+        self.windows
+            .get(&window)?
+            .toolbar
+            .as_ref()?
+            .items
+            .iter()
+            .find(|i| i.title == title)
+    }
+
+    /// Click a toolbar button as the user would: nothing happens for a
+    /// disabled or unknown item (the platform greys it out).
+    pub fn click_toolbar(&mut self, window: WindowId, item: ToolbarItemId) -> DriverResult {
+        let found = self
+            .windows
+            .get(&window)
+            .and_then(|w| w.toolbar.as_ref())
+            .and_then(|t| t.items.iter().find(|i| i.id == item))
+            .ok_or_else(|| format!("no toolbar item {item:?} in {window:?}"))?;
+        if !found.enabled {
+            return Err(format!("toolbar item {item:?} is disabled"));
+        }
+        if found.kind != ToolbarItemKind::Button {
+            return Err(format!("toolbar item {item:?} is not a button"));
+        }
+        self.event(Event::ToolbarAction { window, item });
+        Ok(())
+    }
+
+    /// Type into a toolbar search field.
+    pub fn search_toolbar(&mut self, window: WindowId, item: ToolbarItemId, text: &str) {
+        let found = self
+            .windows
+            .get(&window)
+            .and_then(|w| w.toolbar.as_ref())
+            .and_then(|t| t.items.iter().find(|i| i.id == item))
+            .expect("unknown toolbar item");
+        assert!(
+            matches!(found.kind, ToolbarItemKind::Search { .. }) && found.enabled,
+            "toolbar item {item:?} is not an enabled search field"
+        );
+        self.event(Event::ToolbarSearchChanged {
+            window,
+            item,
+            text: text.to_string(),
+        });
+    }
+
+    /// The user drags divider `divider` (0: between panes 0 and 1) of a
+    /// split view to `position` along its axis, relative to the split
+    /// view's frame. Panes keep their limits; dragging a collapsible pane
+    /// below half its minimum collapses it, as AppKit does. Reports
+    /// `SplitChanged` when anything changed.
+    pub fn drag_divider(&mut self, id: WidgetId, divider: usize, position: f32) -> DriverResult {
+        let w = self
+            .widgets
+            .get(&id)
+            .ok_or_else(|| format!("no widget {id}"))?;
+        if w.kind != WidgetKind::SplitView {
+            return Err(format!("{id} is a {:?}, not a split view", w.kind));
+        }
+        let mut panes = w.chrome.split_panes.clone();
+        if divider + 1 >= panes.len() {
+            return Err(format!("{id} has no divider {divider}"));
+        }
+        let offsets = split_pane_offsets(&panes);
+        let total = w.frame.width;
+        let start = offsets[divider];
+        let wanted = (position - start).max(0.0);
+        let pane = &mut panes[divider];
+        if pane.collapsible && wanted < pane.min / 2.0 {
+            pane.collapsed = true;
+        } else {
+            pane.collapsed = false;
+            // The panes after it keep at least their minimums.
+            let after: f32 = panes[divider + 1..]
+                .iter()
+                .map(|p| {
+                    if p.collapsed {
+                        0.0
+                    } else {
+                        p.min + SPLIT_DIVIDER_THICKNESS
+                    }
+                })
+                .sum();
+            let pane = &mut panes[divider];
+            let room = (total - start - after).max(pane.min);
+            pane.size = wanted.clamp(pane.min, pane.max.min(room)).round();
+        }
+        let before = &self.widgets[&id].chrome.split_panes;
+        if *before == panes {
+            return Ok(());
+        }
+        let change = SplitChange::new(
+            id,
+            panes.iter().map(|p| p.size).collect(),
+            panes.iter().map(|p| p.collapsed).collect(),
+        );
+        self.widgets
+            .get_mut(&id)
+            .expect("live widget")
+            .chrome
+            .split_panes = panes;
+        self.event(Event::SplitChanged(change));
+        Ok(())
+    }
+
+    /// The page in a web view navigates to `url` (a link, a form, a
+    /// redirect, or a page asking for a new window): headless asks the core
+    /// and follows its decision. Returns whether navigation was allowed. An
+    /// allowed navigation in place loads and reports `WebViewNavigated`.
+    pub fn navigate(
+        &mut self,
+        id: WidgetId,
+        url: &str,
+        kind: NavigationKind,
+        new_window: bool,
+    ) -> bool {
+        let w = &self.widgets[&id];
+        assert_eq!(w.kind, WidgetKind::WebView, "{id} is not a web view");
+        self.chrome.next_navigation += 1;
+        let navigation = self.chrome.next_navigation;
+        self.event(Event::NavigationRequested(
+            NavigationRequest::new(id, navigation, url)
+                .kind(kind)
+                .new_window(new_window),
+        ));
+        let allow = *self
+            .chrome
+            .navigation_decisions
+            .get(&navigation)
+            .unwrap_or_else(|| panic!("the core did not decide navigation {navigation}"));
+        if allow && !new_window && self.widgets.contains_key(&id) {
+            self.widgets.get_mut(&id).expect("live").chrome.current_url = url.to_string();
+            self.event(Event::WebViewNavigated {
+                id,
+                url: url.to_string(),
+            });
+        }
+        allow
+    }
+
+    /// The page in a web view changes its title.
+    pub fn set_page_title(&mut self, id: WidgetId, title: &str) {
+        let w = self.widgets.get_mut(&id).expect("unknown widget");
+        assert_eq!(w.kind, WidgetKind::WebView, "{id} is not a web view");
+        if w.chrome.page_title == title {
+            return;
+        }
+        w.chrome.page_title = title.to_string();
+        self.event(Event::WebViewTitleChanged {
+            id,
+            title: title.to_string(),
+        });
+    }
+
+    /// The page's script posts `message` to the host.
+    pub fn post_from_page(&mut self, id: WidgetId, message: &str) {
+        assert_eq!(self.widgets[&id].kind, WidgetKind::WebView);
+        self.event(Event::WebViewMessage {
+            id,
+            message: message.to_string(),
+        });
+    }
+
+    /// The status item with this title.
+    pub fn status_item(&self, title: &str) -> Option<(StatusItemId, &NativeStatusItem)> {
+        self.chrome
+            .status_items
+            .iter()
+            .find(|(_, item)| item.title == title)
+            .map(|(id, item)| (*id, item))
+    }
+
+    /// Choose an item of a status item's menu, by titles.
+    pub fn choose_status_menu_item(&mut self, id: StatusItemId, path: &[&str]) -> DriverResult {
+        let item = self
+            .chrome
+            .status_items
+            .get(&id)
+            .and_then(|s| s.menu.as_ref())
+            .and_then(|m| super::find_in_menu(m, path))
+            .cloned()
+            .ok_or_else(|| format!("no item {path:?} in status item {id:?}'s menu"))?;
+        if !item.enabled {
+            return Err(format!("menu item {path:?} is disabled"));
+        }
+        self.activate_menu_item(&item, None);
+        Ok(())
+    }
+
+    /// The user reopens the app (clicks its Dock icon).
+    pub fn reopen(&mut self) {
+        let has_visible_windows = self.windows.values().any(|w| w.open);
+        self.event(Event::Reopen {
+            has_visible_windows,
+        });
+    }
+
+    /// The platform asks the app to quit (the Dock's Quit, logout). Returns
+    /// whether it quit.
+    pub fn request_quit(&mut self) -> bool {
+        self.event(Event::QuitRequested);
+        self.quit
+    }
+}
+
+/// The reference [`BackendTestDriver`]: every method acts on the fake
+/// toolkit, so conformance scenarios run against headless first.
+impl BackendTestDriver for HeadlessUi {
+    fn pump(&mut self, _max: Duration) {
+        self.flush();
+    }
+
+    fn snapshot(&self, id: WidgetId) -> Option<crate::inspect::WidgetSnapshot> {
+        HeadlessUi::snapshot(self, id)
+    }
+
+    fn perform(&mut self, id: WidgetId, action: crate::inspect::NativeAction) {
+        // A refused action (a disabled control) does nothing.
+        let _ = HeadlessUi::perform(self, id, &action);
+    }
+
+    fn snapshot_fields(&self) -> SnapshotFields {
+        SnapshotFields::ALL
+    }
+
+    fn run_for(&mut self, duration: Duration) {
+        self.advance_timers(duration.as_millis() as u64);
+    }
+
+    fn window_snapshot(&self, window: WindowId) -> Option<WindowSnapshot> {
+        let w = self.windows.get(&window)?;
+        let mut snap = WindowSnapshot::new(w.title.clone(), w.width, w.height);
+        snap.open = w.open;
+        snap.scale = w.scale;
+        snap.insets = w.insets;
+        Some(snap)
+    }
+
+    fn resize_window(&mut self, window: WindowId, width: f32, height: f32) -> DriverResult {
+        if !self.windows.get(&window).is_some_and(|w| w.open) {
+            return Err(format!("{window:?} is not open"));
+        }
+        self.resize(window, width, height);
+        Ok(())
+    }
+
+    fn request_window_close(&mut self, window: WindowId) -> DriverResult {
+        if !self.windows.get(&window).is_some_and(|w| w.open) {
+            return Err(format!("{window:?} is not open"));
+        }
+        HeadlessUi::request_close(self, window);
+        Ok(())
+    }
+
+    fn send_key(&mut self, window: WindowId, key: Key, modifiers: Modifiers) -> DriverResult {
+        let target = self
+            .focused
+            .filter(|id| self.window_of(*id) == window)
+            .ok_or_else(|| format!("nothing in {window:?} has keyboard focus"))?;
+        self.key_down(target, key, modifiers);
+        Ok(())
+    }
+
+    fn ime_compose(&mut self, id: WidgetId, text: &str) -> DriverResult {
+        self.compose_text(id, text);
+        Ok(())
+    }
+
+    fn ime_commit(&mut self, id: WidgetId, text: &str) -> DriverResult {
+        self.commit_text(id, text);
+        Ok(())
+    }
+
+    fn ime_cancel(&mut self, id: WidgetId) -> DriverResult {
+        self.cancel_composition(id);
+        Ok(())
+    }
+
+    fn pointer_down(
+        &mut self,
+        window: WindowId,
+        x: f32,
+        y: f32,
+        press: PointerPress,
+    ) -> DriverResult {
+        self.pointer_down_with(
+            window,
+            x,
+            y,
+            press.button,
+            press.modifiers,
+            press.click_count,
+        );
+        Ok(())
+    }
+
+    fn pointer_move(
+        &mut self,
+        window: WindowId,
+        x: f32,
+        y: f32,
+        _modifiers: Modifiers,
+    ) -> DriverResult {
+        HeadlessUi::pointer_move(self, window, x, y);
+        Ok(())
+    }
+
+    fn pointer_up(
+        &mut self,
+        window: WindowId,
+        x: f32,
+        y: f32,
+        press: PointerPress,
+    ) -> DriverResult {
+        HeadlessUi::pointer_up(self, window, x, y, press.button);
+        Ok(())
+    }
+
+    fn pointer_cancel(&mut self, _window: WindowId) -> DriverResult {
+        HeadlessUi::pointer_cancel(self);
+        Ok(())
+    }
+
+    fn secondary_click(&mut self, id: WidgetId, x: f32, y: f32) -> DriverResult {
+        if self.request_context_menu(id, x, y) {
+            Ok(())
+        } else {
+            Err(format!("{id} has no context menu"))
+        }
+    }
+
+    fn cursor(&self, id: WidgetId) -> DriverResult<Option<CursorKind>> {
+        Ok(self.widgets.get(&id).map(|w| w.cursor))
+    }
+
+    fn choose_menu_item(&mut self, _window: WindowId, path: &[&str]) -> DriverResult {
+        HeadlessUi::choose_menu_item(self, path)
+    }
+
+    fn respond_to_next_alert(&mut self, response: AlertResponse) -> DriverResult {
+        let (id, alert) = {
+            let mut ids: Vec<_> = self.alerts.keys().copied().collect();
+            ids.sort();
+            let id = *ids.first().ok_or("no alert is shown")?;
+            (id, self.alerts[&id].clone())
+        };
+        let button = match response {
+            AlertResponse::Button(i) => Some(i),
+            AlertResponse::Key(Key::Enter) => alert
+                .buttons
+                .iter()
+                .position(|b| b.role == ButtonRole::Default),
+            AlertResponse::Key(Key::Escape) => alert
+                .buttons
+                .iter()
+                .position(|b| b.role == ButtonRole::Cancel),
+            AlertResponse::Key(other) => return Err(format!("alerts do not answer {other:?}")),
+            _ => None,
+        };
+        self.complete_alert(id, button);
+        Ok(())
+    }
+
+    fn respond_to_next_file_panel(&mut self, paths: Option<Vec<PathBuf>>) -> DriverResult {
+        let mut ids: Vec<_> = self.file_dialogs.keys().copied().collect();
+        ids.sort();
+        let id = *ids.first().ok_or("no file panel is shown")?;
+        self.finish_file_dialog(id, paths.unwrap_or_default());
+        Ok(())
+    }
+
+    fn simulate_backing_scale(&mut self, window: WindowId, scale: f32) -> DriverResult {
+        self.set_scale(window, scale);
+        Ok(())
+    }
+
+    fn simulate_appearance(&mut self, appearance: Option<Appearance>) -> DriverResult {
+        self.set_appearance(appearance.unwrap_or(Appearance::Light));
+        Ok(())
+    }
+
+    fn simulate_environment(&mut self, environment: Option<Environment>) -> DriverResult {
+        self.set_environment(environment.unwrap_or_default());
+        Ok(())
+    }
+
+    fn simulate_reopen(&mut self) -> DriverResult {
+        self.reopen();
+        Ok(())
+    }
+
+    fn simulate_quit_request(&mut self) -> DriverResult<bool> {
+        Ok(self.request_quit())
+    }
+
+    fn click_toolbar_item(&mut self, window: WindowId, item: ToolbarItemId) -> DriverResult {
+        // A disabled item is greyed out: clicking it does nothing.
+        match self.click_toolbar(window, item) {
+            Err(e) if e.ends_with("is disabled") => Ok(()),
+            other => other,
+        }
+    }
+
+    fn click_status_item(&mut self, id: StatusItemId, button: PointerButton) -> DriverResult {
+        if !self.chrome.status_items.contains_key(&id) {
+            return Err(format!("no status item {id:?}"));
+        }
+        self.event(Event::StatusItemClicked { id, button });
+        Ok(())
+    }
+
+    fn drag_split_divider(&mut self, id: WidgetId, divider: usize, position: f32) -> DriverResult {
+        self.drag_divider(id, divider, position)
+    }
+
+    fn accessibility_tree(&self) -> DriverResult<String> {
+        Ok(self.a11y_tree())
+    }
+
+    fn clipboard_text(&self) -> DriverResult<Option<String>> {
+        Ok(self.chrome.clipboard.clone())
+    }
+}

@@ -5,8 +5,8 @@ use super::{EventMask, NodeId, OpError};
 use crate::layout::{self, MeasureCtx};
 use crate::metrics::{DefaultMetrics, PlatformMetrics};
 use crate::protocol::{
-    FontFamily, HeuristicMeasurer, Mutation, NativeParent, Prop, Rect, Size, TextMeasurer,
-    Truncation, WidgetId, WidgetKind, WindowId,
+    FontFamily, FontWeight, HeuristicMeasurer, Mutation, NativeParent, Prop, Rect, Size,
+    TextMeasurer, Truncation, WidgetId, WidgetKind, WindowId,
 };
 use crate::style::Style;
 use crate::view::ElementKind;
@@ -211,11 +211,39 @@ fn affects_measure(prop: &Prop) -> bool {
             | Prop::Path(_)
             | Prop::FontSize(_)
             | Prop::Bold(_)
+            | Prop::FontWeight(_)
+            | Prop::LineHeight(_)
             | Prop::Wrap(_)
             | Prop::Items(_)
             | Prop::FontFamily(_)
             | Prop::ControlSize(_)
     )
+}
+
+/// The weight a label is measured at, from its props (`FontWeight`
+/// supersedes `Bold`; `fallback` when it has neither), at least bold when
+/// the builder reserves bold metrics.
+fn live_weight(props: &[Prop], fallback: FontWeight, reserve_bold: bool) -> FontWeight {
+    let weight = props
+        .iter()
+        .rev()
+        .find_map(|p| match p {
+            Prop::FontWeight(w) => Some(*w),
+            _ => None,
+        })
+        .or_else(|| {
+            props.iter().rev().find_map(|p| match p {
+                Prop::Bold(true) => Some(FontWeight::BOLD),
+                Prop::Bold(false) => Some(FontWeight::REGULAR),
+                _ => None,
+            })
+        })
+        .unwrap_or(fallback);
+    if reserve_bold {
+        weight.max(FontWeight::BOLD)
+    } else {
+        weight
+    }
 }
 
 /// The taffy display mode of a node (every element is a flex container).
@@ -403,7 +431,7 @@ impl Tree {
                     })
                     .unwrap_or_default();
                 let mut text_style = style.text_style(&*self.metrics);
-                text_style.bold |= reserve_bold;
+                text_style.weight = live_weight(&props, text_style.weight, reserve_bold);
                 // The backend applies the create props in order and skips
                 // families it does not support (see set_prop), so the font
                 // on screen is the last supported family, else its default.
@@ -660,7 +688,12 @@ impl Tree {
                     Prop::Path(path) => ctx.view_box = Some(path.view_box),
                     Prop::Text(t) => ctx.text = t.clone(),
                     Prop::FontSize(s) => ctx.text_style.size = *s,
-                    Prop::Bold(b) => ctx.text_style.bold = *b || ctx.reserve_bold,
+                    Prop::Bold(_) | Prop::FontWeight(_) => {
+                        let applied = &self.nodes[key].applied_props;
+                        ctx.text_style.weight =
+                            live_weight(applied, ctx.text_style.weight, ctx.reserve_bold);
+                    }
+                    Prop::LineHeight(l) => ctx.text_style.line_height = *l,
                     Prop::FontFamily(f) => ctx.text_style.family = *f,
                     Prop::Wrap(w) => ctx.wrap = *w,
                     Prop::Items(i) => ctx.items = i.clone(),
@@ -844,28 +877,21 @@ impl Tree {
     /// a label is reused. These never reach a backend; they affect only
     /// intrinsic size.
     pub(crate) fn set_measure_policy(&mut self, key: LKey, reserve_bold: bool, min_lines: usize) {
-        let live_bold = self.nodes[key]
-            .applied_props
-            .iter()
-            .find_map(|prop| match prop {
-                Prop::Bold(value) => Some(*value),
-                _ => None,
-            })
-            .unwrap_or(false);
         let taffy_node = self.nodes[key].taffy;
+        let applied = &self.nodes[key].applied_props;
         let Some(ctx) = self.taffy.get_node_context_mut(taffy_node) else {
             return;
         };
-        let measured_bold = live_bold || reserve_bold;
+        let measured = live_weight(applied, FontWeight::REGULAR, reserve_bold);
         if ctx.reserve_bold == reserve_bold
             && ctx.min_lines == min_lines
-            && ctx.text_style.bold == measured_bold
+            && ctx.text_style.weight == measured
         {
             return;
         }
         ctx.reserve_bold = reserve_bold;
         ctx.min_lines = min_lines;
-        ctx.text_style.bold = measured_bold;
+        ctx.text_style.weight = measured;
         self.taffy.mark_dirty(taffy_node).expect("taffy mark_dirty");
         self.layout_dirty = true;
     }
@@ -936,6 +962,8 @@ impl Tree {
             background: options.background,
             movable_by_background: options.movable_by_background,
             appearance: options.appearance,
+            style: options.style,
+            subtitle: options.subtitle.clone(),
         });
         self.nodes[root].is_root = true;
         self.windows.push(TreeWindow {

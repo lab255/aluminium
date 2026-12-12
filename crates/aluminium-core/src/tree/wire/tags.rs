@@ -127,6 +127,16 @@ fn index_mutation(value: &Mutation) -> u8 {
         Mutation::CloseContextMenu { .. } => 18,
         Mutation::ShowAlert { .. } => 19,
         Mutation::Transaction { .. } => 20,
+        Mutation::SetWindowSubtitle { .. } => 21,
+        Mutation::SetToolbar { .. } => 22,
+        Mutation::SetToolbarItemState { .. } => 23,
+        Mutation::DecideNavigation { .. } => 24,
+        Mutation::PostWebMessage { .. } => 25,
+        Mutation::AppendText { .. } => 26,
+        Mutation::SetStatusItem { .. } => 27,
+        Mutation::SetActivationPolicy { .. } => 28,
+        Mutation::SetClipboardText { .. } => 29,
+        Mutation::OpenUrl { .. } => 30,
     }
 }
 
@@ -157,6 +167,17 @@ fn index_event(value: &Event) -> u8 {
         Event::Pointer(..) => 22,
         Event::EnvironmentChanged(..) => 23,
         Event::Wake => 24,
+        Event::WindowInsetsChanged { .. } => 25,
+        Event::ToolbarAction { .. } => 26,
+        Event::ToolbarSearchChanged { .. } => 27,
+        Event::SplitChanged(..) => 28,
+        Event::NavigationRequested(..) => 29,
+        Event::WebViewNavigated { .. } => 30,
+        Event::WebViewTitleChanged { .. } => 31,
+        Event::WebViewMessage { .. } => 32,
+        Event::StatusItemClicked { .. } => 33,
+        Event::Reopen { .. } => 34,
+        Event::QuitRequested => 35,
     }
 }
 
@@ -213,6 +234,15 @@ fn index_prop(value: &Prop) -> u8 {
         Prop::Path(..) => 48,
         Prop::Fill(..) => 49,
         Prop::Stroke(..) => 50,
+        Prop::FontWeight(..) => 51,
+        Prop::LineHeight(..) => 52,
+        Prop::Icon(..) => 53,
+        Prop::SurfaceRole(..) => 54,
+        Prop::SplitPanes(..) => 55,
+        Prop::SplitAutosave(..) => 56,
+        Prop::Url(..) => 57,
+        Prop::MaxLines(..) => 58,
+        Prop::FollowTail(..) => 59,
     }
 }
 
@@ -235,6 +265,9 @@ fn index_widget_kind(value: &WidgetKind) -> u8 {
         WidgetKind::Surface => 14,
         WidgetKind::SecureInput => 15,
         WidgetKind::Shape => 16,
+        WidgetKind::SplitView => 17,
+        WidgetKind::WebView => 18,
+        WidgetKind::LogView => 19,
     }
 }
 
@@ -243,6 +276,7 @@ fn index_native_parent(value: &NativeParent) -> u8 {
         NativeParent::Window(..) => 0,
         NativeParent::ScrollContent(..) => 1,
         NativeParent::SurfaceContent(..) => 2,
+        NativeParent::SplitPane { .. } => 3,
     }
 }
 
@@ -407,6 +441,9 @@ fn index_accessibility_role(value: &AccessibilityRole) -> u8 {
         AccessibilityRole::Separator => 17,
         AccessibilityRole::List => 18,
         AccessibilityRole::ListItem => 19,
+        AccessibilityRole::WebArea => 20,
+        AccessibilityRole::Log => 21,
+        AccessibilityRole::SplitGroup => 22,
     }
 }
 
@@ -534,6 +571,71 @@ fn index_animation_curve(value: &AnimationCurve) -> u8 {
         AnimationCurve::EaseIn => 1,
         AnimationCurve::EaseOut => 2,
         AnimationCurve::EaseInOut => 3,
+    }
+}
+
+fn index_window_style(value: &WindowStyle) -> u8 {
+    match value {
+        WindowStyle::Plain => 0,
+        WindowStyle::Unified => 1,
+        WindowStyle::FullSizeContent => 2,
+    }
+}
+
+fn index_toolbar_placement(value: &ToolbarPlacement) -> u8 {
+    match value {
+        ToolbarPlacement::Navigation => 0,
+        ToolbarPlacement::Primary => 1,
+        ToolbarPlacement::Secondary => 2,
+        ToolbarPlacement::Principal => 3,
+        ToolbarPlacement::Search => 4,
+    }
+}
+
+fn index_toolbar_item_kind(value: &ToolbarItemKind) -> u8 {
+    match value {
+        ToolbarItemKind::Button => 0,
+        ToolbarItemKind::Search { .. } => 1,
+        ToolbarItemKind::FlexibleSpace => 2,
+        ToolbarItemKind::Separator => 3,
+    }
+}
+
+fn index_surface_role(value: &SurfaceRole) -> u8 {
+    match value {
+        SurfaceRole::Group => 0,
+        SurfaceRole::Sidebar => 1,
+        SurfaceRole::Toolbar => 2,
+        SurfaceRole::Card => 3,
+        SurfaceRole::Banner => 4,
+        SurfaceRole::Popover => 5,
+    }
+}
+
+fn index_navigation_kind(value: &NavigationKind) -> u8 {
+    match value {
+        NavigationKind::LinkActivated => 0,
+        NavigationKind::FormSubmitted => 1,
+        NavigationKind::BackForward => 2,
+        NavigationKind::Reload => 3,
+        NavigationKind::Redirect => 4,
+        NavigationKind::Other => 5,
+    }
+}
+
+fn index_activation_policy(value: &ActivationPolicy) -> u8 {
+    match value {
+        ActivationPolicy::Regular => 0,
+        ActivationPolicy::Accessory => 1,
+    }
+}
+
+/// `Icon` has too many variants to list twice: its tags must follow
+/// `Icon::ALL`, which a protocol test keeps in declaration order.
+#[test]
+fn every_icon_encodes_as_its_index_in_all() {
+    for (i, icon) in Icon::ALL.iter().enumerate() {
+        assert_eq!(tag(icon) as usize, i, "Icon tag of {icon:?}");
     }
 }
 
@@ -756,6 +858,8 @@ fn every_variant_encodes_as_its_declaration_index() {
             background: WindowBackground::Default,
             movable_by_background: false,
             appearance: WindowAppearance::System,
+            style: WindowStyle::Plain,
+            subtitle: String::new(),
         },
         Mutation::SetWindowTitle {
             window: WindowId(1),
@@ -833,8 +937,46 @@ fn every_variant_encodes_as_its_declaration_index() {
             duration_ms: 1,
             curve: AnimationCurve::Linear,
         },
+        Mutation::SetWindowSubtitle {
+            window: WindowId(1),
+            subtitle: String::new(),
+        },
+        Mutation::SetToolbar {
+            window: WindowId(1),
+            toolbar: None,
+        },
+        Mutation::SetToolbarItemState {
+            window: WindowId(1),
+            item: ToolbarItemId(1),
+            enabled: true,
+            checked: None,
+        },
+        Mutation::DecideNavigation {
+            id: WidgetId(1),
+            navigation: 1,
+            allow: true,
+        },
+        Mutation::PostWebMessage {
+            id: WidgetId(1),
+            message: String::new(),
+        },
+        Mutation::AppendText {
+            id: WidgetId(1),
+            text: String::new(),
+        },
+        Mutation::SetStatusItem {
+            id: StatusItemId(1),
+            item: None,
+        },
+        Mutation::SetActivationPolicy {
+            policy: ActivationPolicy::Regular,
+        },
+        Mutation::SetClipboardText {
+            text: String::new(),
+        },
+        Mutation::OpenUrl { url: String::new() },
     ];
-    assert_eq!(samples.len(), 21, "one sample per variant of Mutation");
+    assert_eq!(samples.len(), 31, "one sample per variant of Mutation");
     for (i, value) in samples.iter().enumerate() {
         assert_eq!(
             index_mutation(value) as usize,
@@ -920,8 +1062,43 @@ fn every_variant_encodes_as_its_declaration_index() {
         Event::Pointer(PointerEvent::new(WidgetId(1), PointerPhase::Down, 0.0, 0.0)),
         Event::EnvironmentChanged(Environment::default()),
         Event::Wake,
+        Event::WindowInsetsChanged {
+            window: WindowId(1),
+            insets: WindowInsets::ZERO,
+        },
+        Event::ToolbarAction {
+            window: WindowId(1),
+            item: ToolbarItemId(1),
+        },
+        Event::ToolbarSearchChanged {
+            window: WindowId(1),
+            item: ToolbarItemId(1),
+            text: String::new(),
+        },
+        Event::SplitChanged(SplitChange::new(WidgetId(1), Vec::new(), Vec::new())),
+        Event::NavigationRequested(NavigationRequest::new(WidgetId(1), 1, "")),
+        Event::WebViewNavigated {
+            id: WidgetId(1),
+            url: String::new(),
+        },
+        Event::WebViewTitleChanged {
+            id: WidgetId(1),
+            title: String::new(),
+        },
+        Event::WebViewMessage {
+            id: WidgetId(1),
+            message: String::new(),
+        },
+        Event::StatusItemClicked {
+            id: StatusItemId(1),
+            button: PointerButton::Primary,
+        },
+        Event::Reopen {
+            has_visible_windows: false,
+        },
+        Event::QuitRequested,
     ];
-    assert_eq!(samples.len(), 25, "one sample per variant of Event");
+    assert_eq!(samples.len(), 36, "one sample per variant of Event");
     for (i, value) in samples.iter().enumerate() {
         assert_eq!(
             index_event(value) as usize,
@@ -988,8 +1165,17 @@ fn every_variant_encodes_as_its_declaration_index() {
         )),
         Prop::Fill(None),
         Prop::Stroke(None),
+        Prop::FontWeight(FontWeight::REGULAR),
+        Prop::LineHeight(None),
+        Prop::Icon(None),
+        Prop::SurfaceRole(None),
+        Prop::SplitPanes(Vec::new()),
+        Prop::SplitAutosave(String::new()),
+        Prop::Url(String::new()),
+        Prop::MaxLines(0),
+        Prop::FollowTail(false),
     ];
-    assert_eq!(samples.len(), 51, "one sample per variant of Prop");
+    assert_eq!(samples.len(), 60, "one sample per variant of Prop");
     for (i, value) in samples.iter().enumerate() {
         assert_eq!(
             index_prop(value) as usize,
@@ -1016,8 +1202,11 @@ fn every_variant_encodes_as_its_declaration_index() {
         WidgetKind::Surface,
         WidgetKind::SecureInput,
         WidgetKind::Shape,
+        WidgetKind::SplitView,
+        WidgetKind::WebView,
+        WidgetKind::LogView,
     ];
-    assert_eq!(samples.len(), 17, "one sample per variant of WidgetKind");
+    assert_eq!(samples.len(), 20, "one sample per variant of WidgetKind");
     for (i, value) in samples.iter().enumerate() {
         assert_eq!(
             index_widget_kind(value) as usize,
@@ -1034,8 +1223,12 @@ fn every_variant_encodes_as_its_declaration_index() {
         NativeParent::Window(WindowId(1)),
         NativeParent::ScrollContent(WidgetId(1)),
         NativeParent::SurfaceContent(WidgetId(1)),
+        NativeParent::SplitPane {
+            split: WidgetId(1),
+            pane: 0,
+        },
     ];
-    assert_eq!(samples.len(), 3, "one sample per variant of NativeParent");
+    assert_eq!(samples.len(), 4, "one sample per variant of NativeParent");
     for (i, value) in samples.iter().enumerate() {
         assert_eq!(
             index_native_parent(value) as usize,
@@ -1339,10 +1532,13 @@ fn every_variant_encodes_as_its_declaration_index() {
         AccessibilityRole::Separator,
         AccessibilityRole::List,
         AccessibilityRole::ListItem,
+        AccessibilityRole::WebArea,
+        AccessibilityRole::Log,
+        AccessibilityRole::SplitGroup,
     ];
     assert_eq!(
         samples.len(),
-        20,
+        23,
         "one sample per variant of AccessibilityRole"
     );
     for (i, value) in samples.iter().enumerate() {
@@ -1616,6 +1812,134 @@ fn every_variant_encodes_as_its_declaration_index() {
             tag(value),
             index_animation_curve(value),
             "AnimationCurve tag of {value:?}"
+        );
+    }
+    let samples: Vec<WindowStyle> = vec![
+        WindowStyle::Plain,
+        WindowStyle::Unified,
+        WindowStyle::FullSizeContent,
+    ];
+    assert_eq!(samples.len(), 3, "one sample per variant of WindowStyle");
+    for (i, value) in samples.iter().enumerate() {
+        assert_eq!(
+            index_window_style(value) as usize,
+            i,
+            "WindowStyle samples are in declaration order"
+        );
+        assert_eq!(
+            tag(value),
+            index_window_style(value),
+            "WindowStyle tag of {value:?}"
+        );
+    }
+    let samples: Vec<ToolbarPlacement> = vec![
+        ToolbarPlacement::Navigation,
+        ToolbarPlacement::Primary,
+        ToolbarPlacement::Secondary,
+        ToolbarPlacement::Principal,
+        ToolbarPlacement::Search,
+    ];
+    assert_eq!(
+        samples.len(),
+        5,
+        "one sample per variant of ToolbarPlacement"
+    );
+    for (i, value) in samples.iter().enumerate() {
+        assert_eq!(
+            index_toolbar_placement(value) as usize,
+            i,
+            "ToolbarPlacement samples are in declaration order"
+        );
+        assert_eq!(
+            tag(value),
+            index_toolbar_placement(value),
+            "ToolbarPlacement tag of {value:?}"
+        );
+    }
+    let samples: Vec<ToolbarItemKind> = vec![
+        ToolbarItemKind::Button,
+        ToolbarItemKind::Search {
+            placeholder: String::new(),
+        },
+        ToolbarItemKind::FlexibleSpace,
+        ToolbarItemKind::Separator,
+    ];
+    assert_eq!(
+        samples.len(),
+        4,
+        "one sample per variant of ToolbarItemKind"
+    );
+    for (i, value) in samples.iter().enumerate() {
+        assert_eq!(
+            index_toolbar_item_kind(value) as usize,
+            i,
+            "ToolbarItemKind samples are in declaration order"
+        );
+        assert_eq!(
+            tag(value),
+            index_toolbar_item_kind(value),
+            "ToolbarItemKind tag of {value:?}"
+        );
+    }
+    let samples: Vec<SurfaceRole> = vec![
+        SurfaceRole::Group,
+        SurfaceRole::Sidebar,
+        SurfaceRole::Toolbar,
+        SurfaceRole::Card,
+        SurfaceRole::Banner,
+        SurfaceRole::Popover,
+    ];
+    assert_eq!(samples.len(), 6, "one sample per variant of SurfaceRole");
+    for (i, value) in samples.iter().enumerate() {
+        assert_eq!(
+            index_surface_role(value) as usize,
+            i,
+            "SurfaceRole samples are in declaration order"
+        );
+        assert_eq!(
+            tag(value),
+            index_surface_role(value),
+            "SurfaceRole tag of {value:?}"
+        );
+    }
+    let samples: Vec<NavigationKind> = vec![
+        NavigationKind::LinkActivated,
+        NavigationKind::FormSubmitted,
+        NavigationKind::BackForward,
+        NavigationKind::Reload,
+        NavigationKind::Redirect,
+        NavigationKind::Other,
+    ];
+    assert_eq!(samples.len(), 6, "one sample per variant of NavigationKind");
+    for (i, value) in samples.iter().enumerate() {
+        assert_eq!(
+            index_navigation_kind(value) as usize,
+            i,
+            "NavigationKind samples are in declaration order"
+        );
+        assert_eq!(
+            tag(value),
+            index_navigation_kind(value),
+            "NavigationKind tag of {value:?}"
+        );
+    }
+    let samples: Vec<ActivationPolicy> =
+        vec![ActivationPolicy::Regular, ActivationPolicy::Accessory];
+    assert_eq!(
+        samples.len(),
+        2,
+        "one sample per variant of ActivationPolicy"
+    );
+    for (i, value) in samples.iter().enumerate() {
+        assert_eq!(
+            index_activation_policy(value) as usize,
+            i,
+            "ActivationPolicy samples are in declaration order"
+        );
+        assert_eq!(
+            tag(value),
+            index_activation_policy(value),
+            "ActivationPolicy tag of {value:?}"
         );
     }
 }

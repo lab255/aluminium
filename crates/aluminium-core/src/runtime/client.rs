@@ -207,6 +207,20 @@ impl UiCore {
             | Event::Pointer(_)
             | Event::EnvironmentChanged(_)
             | Event::Wake => false,
+            // Window chrome, split views, web views, status items and app
+            // lifecycle belong to the builder layer (WS-1 Phase D); the
+            // ops vocabulary gains them with WS-3 Phase B.
+            Event::WindowInsetsChanged { .. }
+            | Event::ToolbarAction { .. }
+            | Event::ToolbarSearchChanged { .. }
+            | Event::SplitChanged(_)
+            | Event::NavigationRequested(_)
+            | Event::WebViewNavigated { .. }
+            | Event::WebViewTitleChanged { .. }
+            | Event::WebViewMessage { .. }
+            | Event::StatusItemClicked { .. }
+            | Event::Reopen { .. }
+            | Event::QuitRequested => false,
         }
     }
 

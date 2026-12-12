@@ -110,6 +110,10 @@ pub struct Style {
     /// Font size in logical points; `None` is the platform body size.
     pub font_size: Option<f32>,
     pub bold: bool,
+    /// A numeric weight set with `Text::weight`; overrides `bold` when set.
+    pub font_weight: Option<crate::protocol::FontWeight>,
+    /// Line height as a multiple of the natural one (`Text::line_height`).
+    pub line_height: Option<f32>,
     pub font_family: FontFamily,
     /// The concrete text colour set with `Text::color`, if any. Token,
     /// system and adaptive colours are applied as props and not mirrored
@@ -163,6 +167,8 @@ impl Default for Style {
             align_self: None,
             font_size: None,
             bold: false,
+            font_weight: None,
+            line_height: None,
             font_family: FontFamily::System,
             text_color: None,
             wrap: false,
@@ -250,10 +256,13 @@ impl Style {
     /// The font this style measures with. An unset size is the platform body
     /// size from [`PlatformMetrics::body_font`].
     pub(crate) fn text_style(&self, metrics: &dyn PlatformMetrics) -> crate::protocol::TextStyle {
-        crate::protocol::TextStyle {
-            size: self.font_size.unwrap_or_else(|| metrics.body_font().size),
-            bold: self.bold,
-            family: self.font_family,
-        }
+        crate::protocol::TextStyle::new(self.font_size.unwrap_or_else(|| metrics.body_font().size))
+            .weight(self.font_weight.unwrap_or(if self.bold {
+                crate::protocol::FontWeight::BOLD
+            } else {
+                crate::protocol::FontWeight::REGULAR
+            }))
+            .family(self.font_family)
+            .line_height(self.line_height)
     }
 }

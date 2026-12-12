@@ -340,13 +340,25 @@ impl UiCore {
 
     fn init_windows(&self) -> Vec<Mutation> {
         let _dispatch = self.inner.borrow_mut().presentation.enter_dispatch();
-        crate::view::presentation::init_app(&mut *self.inner.borrow_mut());
         let app = self.app.clone();
+        crate::view::presentation::init_app(&mut *self.inner.borrow_mut(), app.on_reopen.clone());
+        crate::view::chrome::init_activation_policy(
+            &mut *self.inner.borrow_mut(),
+            app.activation_policy,
+        );
         for spec in &app.windows {
             self.build_window(spec);
         }
         if let Some(builder) = app.menu_bar.clone() {
             crate::view::presentation::install_menu_bar(context::host_handle(&self.inner), builder);
+        }
+        let app_scope = crate::view::presentation::app_scope(&mut *self.inner.borrow_mut());
+        if let Some(app_scope) = app_scope {
+            crate::view::chrome::install_status_items(
+                context::host_handle(&self.inner),
+                app_scope,
+                app.status_items.clone(),
+            );
         }
         if let Some(ms) = smoke_ms_from_env() {
             self.arm_smoke_timer(ms);

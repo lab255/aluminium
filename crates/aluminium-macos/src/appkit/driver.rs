@@ -207,10 +207,7 @@ impl MacosTestDriver {
     pub fn measure_text(&self, text: &str, size: f32) -> Option<(f32, f32)> {
         // The layout measurer comes first (see `Shared::launch`).
         let measurer = self.shared.text_measurers.first()?;
-        let style = aluminium_core::protocol::TextStyle {
-            size,
-            ..Default::default()
-        };
+        let style = aluminium_core::protocol::TextStyle::new(size);
         let measured = measurer.measure(text, &style, None);
         Some((measured.width, measured.height))
     }

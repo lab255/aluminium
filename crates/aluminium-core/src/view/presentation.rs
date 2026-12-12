@@ -99,6 +99,8 @@ pub(crate) struct PresentationState {
     /// the core was borrowed. The runtime drops them once it releases the
     /// core, because their captures' `Drop` may touch the UI.
     parked: Vec<Box<dyn Any>>,
+    /// Toolbars, window insets, status items and reopen (WS-1 Phase D).
+    pub(crate) chrome: super::chrome::ChromeState,
 }
 
 impl PresentationState {
@@ -156,6 +158,7 @@ impl PresentationState {
             batch_animation: self.batch_animation.take(),
             dispatch_depth: Rc::new(Cell::new(0)),
             parked: std::mem::take(&mut self.parked),
+            chrome: self.chrome.take_for_shutdown(),
         }
     }
 
@@ -184,11 +187,23 @@ impl PresentationState {
 /// Create the app-lifetime scope and the environment signal. Called by
 /// `UiCore::init` before any window is built, so `use_environment` works
 /// while building.
-pub(crate) fn init_app(host: &mut dyn PresentationHost) {
-    let (scope, env) = create_scope(|| signal(Environment::default()));
+pub(crate) fn init_app(host: &mut dyn PresentationHost, reopen: Option<Rc<dyn Fn(bool)>>) {
+    let (scope, (env, insets)) = create_scope(|| {
+        (
+            signal(Environment::default()),
+            signal(HashMap::<WindowId, crate::protocol::WindowInsets>::new()),
+        )
+    });
     let state = host.presentation();
     state.app_scope = Some(scope);
     state.environment = Some(env);
+    state.chrome.insets = Some(insets);
+    state.chrome.set_reopen(reopen);
+}
+
+/// The app-lifetime scope (gone after shutdown).
+pub(crate) fn app_scope(host: &mut dyn PresentationHost) -> Option<Scope> {
+    host.presentation().app_scope
 }
 
 /// Tear down presentation state at shutdown: window-level state first
@@ -212,6 +227,7 @@ pub(crate) fn shutdown(state: &mut PresentationState) {
     }
     state.environment = None;
     state.batch_animation = None;
+    drop(std::mem::take(&mut state.chrome));
     if let Some(scope) = state.app_scope.take() {
         dispose_scope(scope);
     }
@@ -331,7 +347,7 @@ pub(crate) fn menu_action_window(
     }
     match host.presentation().menu_items.get(&item)?.owner {
         MenuOwner::Context(widget) => host.widget_window(widget),
-        MenuOwner::Bar => None,
+        MenuOwner::Bar | MenuOwner::Status(_) => None,
     }
 }
 
