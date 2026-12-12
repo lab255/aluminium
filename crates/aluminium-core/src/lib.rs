@@ -222,6 +222,11 @@ pub fn use_environment() -> impl Fn() -> Environment {
 pub mod prelude {
     pub use crate::app::{App, Window};
     pub use crate::components::{HStack, Inset, Page, VStack};
+    // Content components (WS-10A).
+    pub use crate::components::content::{
+        Banner, EmptyState, Field, Form, Group, LabeledContent, List, ListRow, ProgressView,
+        Section, Selection, Severity,
+    };
     pub use crate::protocol::{
         AccessibilityRole, ButtonRole, ButtonStyle, ControlSize, ImageFit, Key, Modifiers, Rgba,
         Shortcut, TextAlign, Truncation,
