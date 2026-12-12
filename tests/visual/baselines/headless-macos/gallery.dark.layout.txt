@@ -1,55 +1,55 @@
 window 1 "Aluminium Gallery" 760x560
-  Label #1 "Aluminium gallery" [16,16 236x31]
-  Label #2 "760 × 560 pt · Medium" [581,22 163x19]
-  Label #3 "Resize the window: sections sit side by side when there is room and stack vertically below 600 pt." [16,59 728x38]
-  Scroll #4 [16,109 728x435]
-    Label #5 "Text" [0,8 289x21]
-    Label #6 "Plain label" [0,39 289x19]
-    Label #7 "Larger and bold" [0,68 289x24]
-    Label #8 "Colored" [0,102 289x19]
-    Label #9 "Labels can opt into word wrap with .wrap(): this paragraph re-flows to fit whatever width the layout gives it, and the row of sections below reflows around it. Native text, native wrapping — the core only computes the frame." [0,131 289x133]
-    Label #10 "Centered within its box" [0,274 289x19]
-    Label #11 "Controls" [309,8 219x21]
-    Button #12 "Click me" [309,39 85x27]
-    Label #13 "0 clicks" [402,43 65x19]
-    Checkbox #14 "I have read the fine print" [309,76 219x19] unchecked
-    Button #15 "Continue" [309,105 219x27] disabled
-    Label #16 "Level: 35 %" [309,156 219x19]
-    Slider #17 [309,185 180x24] value=35
-    Label #18 "Input" [548,8 180x21]
-    TextInput #19 "" [548,39 180x24]
-    Label #20 "Hello, stranger." [548,73 180x19]
-    Label #21 "Enter pressed 0 time(s)" [548,102 180x19]
-    Button #22 "Clear" [548,145 180x27] disabled
-    Label #23 "Text area" [0,313 291x21]
-    TextArea #24 "" [0,344 240x96]
-    Label #25 "0 chars · 1 line(s)" [0,450 291x19]
-    Label #26 "Progress" [311,313 231x21]
-    Label #27 "Progress: 40 %" [311,344 231x19]
-    Slider #28 [311,373 180x24] value=0.4
-    ProgressBar #29 [311,407 180x12] value=0.4
-    Checkbox #30 "Indeterminate" [311,429 231x19] unchecked
-    Label #31 "Select" [562,313 166x21]
-    Select #32 [562,344 166x27] selected=0
-    Label #33 "Picked: Apple" [562,381 166x19]
-    Label #34 "Form controls" [0,489 316x21]
-    Label #35 "Advanced options" [0,523 125x19]
-    Switch #36 [262,520 54x24] unchecked
-    Divider #37 [0,564 316x1]
-    RadioGroup #38 [0,575 316x73] selected=0
-    Label #39 "Size: Small" [0,658 316x19]
-    Divider #40 [0,687 316x1]
-    Label #41 "Quantity: 1" [0,698 316x19]
-    NumberInput #42 [0,727 200x24] value=1
-    Label #43 "Image" [336,489 392x21]
-    Image #44 [336,520 120x80]
-    Label #45 "Contain" [336,604 120x19]
-    Image #46 [472,520 120x80]
-    Label #47 "Cover" [472,604 120x19]
-    Image #48 [608,520 120x80]
-    Label #49 "Stretch" [608,604 120x19]
-    Surface #50 [0,771 728x135]
-      Label #51 "Glass & appearance" [14,14 700x21]
-      Label #52 "Effective appearance: Dark" [14,43 700x19]
-      Label #53 "1-second clock: 0" [14,70 700x19]
-      SecureInput #54 "" [14,97 180x24]
+  Label #1 "Aluminium gallery" [20,20 720x31]
+  Label #2 "760 × 560 pt · Medium" [20,57 720x19]
+  Label #3 "Resize the window: sections sit side by side when there is room and stack vertically below 600 pt." [20,84 720x38]
+  Scroll #4 [20,130 720x410]
+    Label #5 "Text" [0,8 281x19]
+    Label #6 "Plain label" [0,35 281x19]
+    Label #7 "Title 3 role" [0,62 281x21]
+    Label #8 "Accent colour" [0,91 281x19]
+    Label #9 "Labels can opt into word wrap with .wrap(): this paragraph re-flows to fit whatever width the layout gives it, and the row of sections below reflows around it. Native text, native wrapping — the core only computes the frame." [0,118 281x133]
+    Label #10 "Centered within its box" [0,259 281x19]
+    Label #11 "Controls" [301,8 219x19]
+    Button #12 "Click me" [301,35 85x27]
+    Label #13 "0 clicks" [394,39 65x19]
+    Checkbox #14 "I have read the fine print" [301,70 219x19] unchecked
+    Button #15 "Continue" [301,97 219x27] disabled
+    Label #16 "Level: 35 %" [301,144 219x19]
+    Slider #17 [301,171 180x24] value=35
+    Label #18 "Input" [540,8 180x19]
+    TextInput #19 "" [540,35 180x24]
+    Label #20 "Hello, stranger." [540,67 180x19]
+    Label #21 "Enter pressed 0 time(s)" [540,94 180x19]
+    Button #22 "Clear" [540,133 180x27] disabled
+    Label #23 "Text area" [0,298 288x19]
+    TextArea #24 "" [0,325 240x96]
+    Label #25 "0 chars · 1 line(s)" [0,429 288x19]
+    Label #26 "Progress" [308,298 229x19]
+    Label #27 "Progress: 40 %" [308,325 229x19]
+    Slider #28 [308,352 180x24] value=0.4
+    ProgressBar #29 [308,384 180x12] value=0.4
+    Checkbox #30 "Indeterminate" [308,404 229x19] unchecked
+    Label #31 "Select" [557,298 163x19]
+    Select #32 [557,325 163x27] selected=0
+    Label #33 "Picked: Apple" [557,360 163x19]
+    Label #34 "Form controls" [0,468 308x19]
+    Label #35 "Advanced options" [0,498 125x19]
+    Switch #36 [254,495 54x24] unchecked
+    Divider #37 [0,535 308x1]
+    RadioGroup #38 [0,544 308x73] selected=0
+    Label #39 "Size: Small" [0,625 308x19]
+    Divider #40 [0,652 308x1]
+    Label #41 "Quantity: 1" [0,661 308x19]
+    NumberInput #42 [0,688 200x24] value=1
+    Label #43 "Image" [328,468 392x19]
+    Image #44 [328,495 120x80]
+    Label #45 "Contain" [328,581 120x19]
+    Image #46 [464,495 120x80]
+    Label #47 "Cover" [464,581 120x19]
+    Image #48 [600,495 120x80]
+    Label #49 "Stretch" [600,581 120x19]
+    Surface #50 [0,732 720x129]
+      Label #51 "Glass & appearance" [12,12 696x19]
+      Label #52 "Effective appearance: Dark" [12,39 696x19]
+      Label #53 "1-second clock: 0" [12,66 696x19]
+      SecureInput #54 "" [12,93 180x24]
