@@ -5,11 +5,14 @@
 //! buffers, for hosts that are not Rust: Bun through `bun:ffi`, Node
 //! through an N-API adapter, or anything that can call C.
 //!
-//! A host creates an app ([`alu_app_new`]), installs an event callback
-//! ([`alu_app_set_event_callback`]), sends op batches ([`alu_app_apply`]
-//! on the UI thread, [`alu_handle_post`] from any thread) and hands the
-//! main thread to a backend ([`alu_app_run`]). Batches are byte buffers in
-//! one of two encodings, chosen per app:
+//! A host creates an app ([`alu_app_new`]), takes a handle to it
+//! ([`alu_app_handle`]), installs an event callback
+//! ([`alu_app_set_event_callback`]), sends its first op batches
+//! ([`alu_app_apply`]) and hands the thread to a backend ([`alu_app_run`]),
+//! which consumes the app. From then on the host reaches the app only
+//! through the handle: [`alu_handle_apply`] on the UI thread (in the
+//! callback), [`alu_handle_post`] from any thread. Batches are byte buffers
+//! in one of two encodings, chosen per app:
 //!
 //! * [`ALU_FORMAT_WIRE`]: the core's binary wire encoding
 //!   (`aluminium_core::tree::wire`), the protocol version then postcard.
@@ -25,24 +28,49 @@
 //! shared JS package. A host adapter is only this ABI plus its event loop
 //! integration, so QuickJS (`aluminium-js`), Bun and Node share both.
 //!
+//! # Ownership
+//!
+//! * An [`AluApp`] is created by [`alu_app_new`] and ends in exactly one of
+//!   [`alu_app_free`] or [`alu_app_run`]. `alu_app_run` consumes it: from
+//!   the moment it is called (during the run, inside callbacks, and after it
+//!   returns) the app pointer is invalid and must not be passed to any
+//!   function.
+//! * An [`AluHandle`] is created by [`alu_app_handle`] (take it *before*
+//!   `alu_app_run`) and freed by [`alu_handle_free`]. It may outlive the
+//!   app: once the app is freed or has finished running, its calls fail
+//!   with [`AluStatus::Closed`].
+//! * Buffers passed in are borrowed for the call. The event batch handed to
+//!   the callback is valid only during the call. [`alu_schema`] and
+//!   [`alu_version`] return memory valid for the life of the process.
+//!
 //! # Threads
 //!
-//! An [`AluApp`] belongs to the thread that created it, which must be the
-//! thread that later calls [`alu_app_run`] (on macOS, the main thread).
-//! Every `alu_app_*` call from another thread fails with
-//! [`AluStatus::WrongThread`]. An [`AluHandle`] is the only thread-safe
-//! object: post op batches through it from a worker.
+//! An app belongs to the thread that created it, which must be the thread
+//! that later calls [`alu_app_run`] (on macOS, the main thread). Every
+//! `alu_app_*` call, [`alu_handle_apply`] and [`alu_handle_capabilities`]
+//! from another thread fail with [`AluStatus::WrongThread`].
+//! [`alu_handle_post`], [`alu_handle_is_open`] and [`alu_handle_free`] work
+//! from any thread.
+//!
+//! # Callbacks
 //!
 //! The event callback runs on the UI thread after each batch's mutations
-//! are computed. [`alu_app_apply`] called from inside it does not touch
-//! the core (which is finishing a batch): the batch is posted instead, and
-//! applied in the core's next drain, the one the backend's waker asks for.
+//! are computed, while the core is finishing that batch. Inside it, answer
+//! through the app's handle: [`alu_handle_apply`] defers the batch to the
+//! core's next drain (the one the backend's waker asks for), and a batch
+//! that fails there comes back as a `Rejected` event. That deferral is
+//! scoped to the app delivering the callback: a call for another app made
+//! from the callback behaves as it would outside it.
+//! [`alu_handle_capabilities`] reads the backend's capabilities live.
 //!
-//! # Errors
+//! # Errors and panics
 //!
 //! Every function returns an [`AluStatus`]. A failure's message is kept
 //! per thread and read with [`alu_last_error`]. A Rust panic never crosses
-//! the ABI: it becomes [`AluStatus::Panic`].
+//! the ABI: it becomes [`AluStatus::Panic`] (or [`AluStatus::Backend`] when
+//! the app panicked while it ran). The callback must not unwind into the
+//! library either: a host whose language has exceptions catches them
+//! inside the callback.
 //!
 //! The C header is generated (`include/aluminium.h`); a test regenerates
 //! it with cbindgen and fails when it is stale.
@@ -54,9 +82,11 @@ pub mod schema;
 
 use aluminium_core::tree::{wire, AppEvent, Op, OpError};
 use aluminium_core::{UiCore, UiHandle};
-use std::cell::{Cell, RefCell};
+use std::cell::RefCell;
+use std::collections::HashMap;
 use std::ffi::{c_char, c_void};
 use std::panic::{catch_unwind, AssertUnwindSafe};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::OnceLock;
 use std::thread::ThreadId;
 
@@ -100,6 +130,7 @@ pub enum AluStatus {
 /// An app: the core and what the host installed on it. Owned by the
 /// thread that created it.
 pub struct AluApp {
+    id: u64,
     core: UiCore,
     format: u32,
     thread: ThreadId,
@@ -113,8 +144,12 @@ impl AluApp {
     }
 }
 
-/// A thread-safe handle that posts op batches to an app's UI thread.
+/// A handle to an app: posts op batches to its UI thread from any thread,
+/// and applies them and reads capabilities on the UI thread, during the
+/// run included.
 pub struct AluHandle {
+    app: u64,
+    thread: ThreadId,
     handle: UiHandle,
     format: u32,
 }
@@ -124,10 +159,43 @@ pub struct AluHandle {
 pub type AluEventCallback =
     Option<unsafe extern "C" fn(user_data: *mut c_void, bytes: *const u8, len: usize)>;
 
+/// Source of app ids.
+static NEXT_APP: AtomicU64 = AtomicU64::new(1);
+
+/// An app known to its thread: its core, and whether a backend runs it.
+struct Live {
+    core: UiCore,
+    running: bool,
+}
+
 thread_local! {
     static LAST_ERROR: RefCell<String> = const { RefCell::new(String::new()) };
-    /// True while an event callback runs on this thread.
-    static IN_CALLBACK: Cell<bool> = const { Cell::new(false) };
+    /// The apps of this thread that are prepared or running, by id: what a
+    /// handle reaches on the UI thread once the app pointer is gone.
+    static LIVE: RefCell<HashMap<u64, Live>> = RefCell::new(HashMap::new());
+    /// The apps whose event callback is running on this thread, innermost
+    /// last.
+    static DELIVERING: RefCell<Vec<u64>> = const { RefCell::new(Vec::new()) };
+}
+
+fn delivering(app: u64) -> bool {
+    DELIVERING.with(|d| d.borrow().contains(&app))
+}
+
+/// Pops [`DELIVERING`] even if the callback unwinds.
+struct Delivering;
+
+impl Drop for Delivering {
+    fn drop(&mut self) {
+        DELIVERING.with(|d| d.borrow_mut().pop());
+    }
+}
+
+fn closed() -> Failure {
+    Failure(
+        AluStatus::Closed,
+        "the app was freed or has finished running".into(),
+    )
 }
 
 /// A failure to report: a status and its message.
@@ -301,8 +369,20 @@ pub unsafe extern "C" fn alu_app_new(format: u32, out: *mut *mut AluApp) -> AluS
             return Err(null("out"));
         }
         check_format(format)?;
+        let id = NEXT_APP.fetch_add(1, Ordering::Relaxed);
+        let core = UiCore::new(aluminium_core::App::new());
+        LIVE.with(|live| {
+            live.borrow_mut().insert(
+                id,
+                Live {
+                    core: core.clone(),
+                    running: false,
+                },
+            )
+        });
         let app = Box::new(AluApp {
-            core: UiCore::new(aluminium_core::App::new()),
+            id,
+            core,
             format,
             thread: std::thread::current().id(),
         });
@@ -325,18 +405,23 @@ pub unsafe extern "C" fn alu_app_free(app: *mut AluApp) -> AluStatus {
         }
         // SAFETY: the caller's contract; the thread is checked first.
         unsafe { app_ref(app)? };
-        drop(unsafe { Box::from_raw(app) });
+        let app = unsafe { Box::from_raw(app) };
+        LIVE.with(|live| live.borrow_mut().remove(&app.id));
+        drop(app);
         Ok(())
     })
 }
 
 /// Deliver every event batch to `callback(user_data, bytes, len)`, on the
 /// UI thread, encoded in the app's format (null removes the callback).
-/// Without a callback, events are dropped.
+/// Without a callback, events are dropped. Set it before [`alu_app_run`].
+/// Inside the callback the app pointer is invalid: answer through a handle
+/// taken before the run ([`alu_handle_apply`]). The callback must not
+/// unwind.
 ///
 /// # Safety
 /// `app` is a live app pointer. `callback` and `user_data` stay valid
-/// while the app lives.
+/// while the app lives (until it is freed or its run returns).
 #[no_mangle]
 pub unsafe extern "C" fn alu_app_set_event_callback(
     app: *mut AluApp,
@@ -347,24 +432,27 @@ pub unsafe extern "C" fn alu_app_set_event_callback(
         // SAFETY: the caller's contract.
         let app = unsafe { app_ref(app)? };
         let format = app.format;
+        let id = app.id;
         match callback {
             None => app.core.set_app_event_sink(|_| {}),
             Some(callback) => app.core.set_app_event_sink(move |events| {
                 let bytes = encode_events(format, &events);
-                let previous = IN_CALLBACK.with(|c| c.replace(true));
+                DELIVERING.with(|d| d.borrow_mut().push(id));
+                let _delivering = Delivering;
                 // SAFETY: the caller's contract for `callback`.
                 unsafe { callback(user_data, bytes.as_ptr(), bytes.len()) };
-                IN_CALLBACK.with(|c| c.set(previous));
             }),
         }
         Ok(())
     })
 }
 
-/// Apply an op batch on the UI thread. Before [`alu_app_run`], the ops
-/// shape the first batch the backend shows. Inside the event callback the
-/// batch is posted instead (see the crate docs) and its failure, if any,
-/// arrives as a `Rejected` event.
+/// Apply an op batch to an app that is not running yet: the ops shape the
+/// first batch the backend shows, and a failing op is reported here
+/// ([`AluStatus::Op`]). C hosts cannot call this during the run (the app
+/// pointer is consumed); a Rust host driving the core itself that calls it
+/// from this app's own callback gets the callback deferral of
+/// [`alu_handle_apply`].
 ///
 /// # Safety
 /// `app` is a live app pointer; `bytes` is valid for `len` bytes.
@@ -379,7 +467,7 @@ pub unsafe extern "C" fn alu_app_apply(
         let app = unsafe { app_ref(app)? };
         let bytes = unsafe { slice(bytes, len)? };
         let ops = decode_ops(app.format, bytes).map_err(|e| Failure(AluStatus::Decode, e))?;
-        if IN_CALLBACK.with(Cell::get) {
+        if delivering(app.id) {
             return app
                 .core
                 .handle()
@@ -411,24 +499,34 @@ pub unsafe extern "C" fn alu_app_capabilities(
         if out_len.is_null() {
             return Err(null("out_len"));
         }
-        let json = serde_json::to_string(&app.core.capabilities()).expect("serialise");
-        let bytes = json.as_bytes();
-        if !buf.is_null() && cap > 0 {
-            let n = bytes.len().min(cap - 1);
-            // SAFETY: `buf` is valid for `cap > n` bytes.
-            unsafe {
-                std::ptr::copy_nonoverlapping(bytes.as_ptr(), buf.cast::<u8>(), n);
-                *buf.add(n) = 0;
-            }
-        }
-        // SAFETY: checked non-null.
-        unsafe { *out_len = bytes.len() };
+        // SAFETY: the caller's contract.
+        unsafe { write_capabilities(&app.core, buf, cap, out_len) };
         Ok(())
     })
 }
 
-/// A thread-safe handle to `app`, for posting from other threads. Free it
-/// with [`alu_handle_free`]; it may outlive the app (posts then fail with
+/// Write `core`'s capabilities as JSON, like [`alu_last_error`].
+///
+/// # Safety
+/// `buf` is null or valid for `cap` bytes; `out_len` is valid for writes.
+unsafe fn write_capabilities(core: &UiCore, buf: *mut c_char, cap: usize, out_len: *mut usize) {
+    let json = serde_json::to_string(&core.capabilities()).expect("serialise");
+    let bytes = json.as_bytes();
+    if !buf.is_null() && cap > 0 {
+        let n = bytes.len().min(cap - 1);
+        // SAFETY: `buf` is valid for `cap > n` bytes.
+        unsafe {
+            std::ptr::copy_nonoverlapping(bytes.as_ptr(), buf.cast::<u8>(), n);
+            *buf.add(n) = 0;
+        }
+    }
+    // SAFETY: the caller's contract.
+    unsafe { *out_len = bytes.len() };
+}
+
+/// A handle to `app`. Take it before [`alu_app_run`]: during the run it is
+/// how the callback and other threads reach the app. Free it with
+/// [`alu_handle_free`]; it may outlive the app (its calls then fail with
 /// [`AluStatus::Closed`]).
 ///
 /// # Safety
@@ -442,6 +540,8 @@ pub unsafe extern "C" fn alu_app_handle(app: *mut AluApp, out: *mut *mut AluHand
             return Err(null("out"));
         }
         let handle = Box::new(AluHandle {
+            app: app.id,
+            thread: app.thread,
             handle: app.core.handle(),
             format: app.format,
         });
@@ -476,6 +576,95 @@ pub unsafe extern "C" fn alu_handle_post(
     })
 }
 
+/// Apply an op batch through a handle, on the app's UI thread.
+///
+/// * Before the run, it is [`alu_app_apply`]: applied at once, and a
+///   failing op is reported here ([`AluStatus::Op`]).
+/// * During the run (in the event callback, typically) the batch is
+///   deferred to the core's next drain, the one the backend's waker asks
+///   for, and a batch that fails there comes back as a `Rejected` event.
+///   This deferral is scoped to this app: from another app's callback, a
+///   handle of an app that is not running applies at once.
+/// * Once the app is freed or its run has returned: [`AluStatus::Closed`].
+///
+/// A malformed batch fails with [`AluStatus::Decode`] in every case.
+///
+/// # Safety
+/// `handle` is a live handle pointer; `bytes` is valid for `len` bytes.
+#[no_mangle]
+pub unsafe extern "C" fn alu_handle_apply(
+    handle: *const AluHandle,
+    bytes: *const u8,
+    len: usize,
+) -> AluStatus {
+    guard(|| {
+        // SAFETY: the caller's contract.
+        let handle = unsafe { handle_ref(handle)? };
+        let bytes = unsafe { slice(bytes, len)? };
+        let ops = decode_ops(handle.format, bytes).map_err(|e| Failure(AluStatus::Decode, e))?;
+        let core = LIVE.with(|live| {
+            live.borrow()
+                .get(&handle.app)
+                .map(|l| (l.core.clone(), l.running))
+        });
+        let Some((core, running)) = core else {
+            return Err(closed());
+        };
+        if running || delivering(handle.app) {
+            return handle
+                .handle
+                .post_ops(ops)
+                .map_err(|e| Failure(AluStatus::Closed, e.to_string()));
+        }
+        core.apply_ops(&ops).map_err(Failure::from)
+    })
+}
+
+/// The capabilities the backend declared, as JSON, read live through a
+/// handle on the app's UI thread (during the run included); written like
+/// [`alu_app_capabilities`]. [`AluStatus::Closed`] once the app is freed or
+/// its run has returned.
+///
+/// # Safety
+/// `handle` is a live handle pointer; `buf` is null or valid for `cap`
+/// bytes; `out_len` is valid for writes.
+#[no_mangle]
+pub unsafe extern "C" fn alu_handle_capabilities(
+    handle: *const AluHandle,
+    buf: *mut c_char,
+    cap: usize,
+    out_len: *mut usize,
+) -> AluStatus {
+    guard(|| {
+        // SAFETY: the caller's contract.
+        let handle = unsafe { handle_ref(handle)? };
+        if out_len.is_null() {
+            return Err(null("out_len"));
+        }
+        let core = LIVE.with(|live| live.borrow().get(&handle.app).map(|l| l.core.clone()));
+        let core = core.ok_or_else(closed)?;
+        // SAFETY: the caller's contract.
+        unsafe { write_capabilities(&core, buf, cap, out_len) };
+        Ok(())
+    })
+}
+
+/// # Safety
+/// `handle` is null or a live handle pointer.
+unsafe fn handle_ref<'a>(handle: *const AluHandle) -> Result<&'a AluHandle, Failure> {
+    // SAFETY: the caller's contract.
+    let handle = unsafe { handle.as_ref() }.ok_or_else(|| null("handle"))?;
+    if std::thread::current().id() != handle.thread {
+        return Err(Failure(
+            AluStatus::WrongThread,
+            "alu_handle_apply and alu_handle_capabilities run on the app's own thread; post \
+             from other threads with alu_handle_post"
+                .into(),
+        ));
+    }
+    Ok(handle)
+}
+
 /// Whether the app behind `handle` still accepts posts (false once it has
 /// quit or been freed, and for a null handle).
 ///
@@ -506,9 +695,10 @@ pub unsafe extern "C" fn alu_handle_free(handle: *mut AluHandle) -> AluStatus {
 }
 
 /// Run the app on a backend ([`ALU_BACKEND_PLATFORM`] or
-/// [`ALU_BACKEND_HEADLESS`]) until it quits. Takes the app: the pointer is
-/// freed, whatever the result. Blocks the calling thread, which must be
-/// the app's own (on macOS, the main thread).
+/// [`ALU_BACKEND_HEADLESS`]) until it quits. Consumes the app: the pointer
+/// is invalid from this call on (inside callbacks too), whatever the
+/// result; use a handle taken before. Blocks the calling thread, which
+/// must be the app's own (on macOS, the main thread).
 ///
 /// # Safety
 /// `app` is a live app pointer, not used again.
@@ -518,15 +708,30 @@ pub unsafe extern "C" fn alu_app_run(app: *mut AluApp, backend: u32) -> AluStatu
         // SAFETY: the caller's contract; the thread is checked first.
         unsafe { app_ref(app)? };
         let app = unsafe { Box::from_raw(app) };
-        let result = match backend {
-            ALU_BACKEND_PLATFORM => platform::run(app.core),
-            ALU_BACKEND_HEADLESS => platform::run_headless(app.core),
-            other => {
-                return Err(Failure(
-                    AluStatus::InvalidArgument,
-                    format!("unknown backend {other}"),
-                ))
+        let AluApp { id, core, .. } = *app;
+        // Whatever happens, the app is over when this returns.
+        struct Over(u64);
+        impl Drop for Over {
+            fn drop(&mut self) {
+                LIVE.with(|live| live.borrow_mut().remove(&self.0));
             }
+        }
+        let _over = Over(id);
+        if backend != ALU_BACKEND_PLATFORM && backend != ALU_BACKEND_HEADLESS {
+            return Err(Failure(
+                AluStatus::InvalidArgument,
+                format!("unknown backend {backend}"),
+            ));
+        }
+        LIVE.with(|live| {
+            if let Some(l) = live.borrow_mut().get_mut(&id) {
+                l.running = true;
+            }
+        });
+        let result = if backend == ALU_BACKEND_PLATFORM {
+            platform::run(core)
+        } else {
+            platform::run_headless(core)
         };
         result.map_err(|e| Failure(AluStatus::Backend, e.to_string()))
     })

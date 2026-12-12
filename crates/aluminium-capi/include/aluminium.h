@@ -7,6 +7,42 @@
  * Op and event batches are byte buffers in the app's format: the core's wire
  * encoding (ALU_FORMAT_WIRE) or JSON (ALU_FORMAT_JSON). See docs/BINDINGS.md
  * and alu_schema() for the vocabulary.
+ *
+ * OWNERSHIP
+ *   An AluApp is created by alu_app_new() and ends in exactly one of
+ *   alu_app_free() or alu_app_run(). alu_app_run() CONSUMES the app: from
+ *   the moment it is called (during the run, inside event callbacks, and
+ *   after it returns) the app pointer is invalid and must not be passed to
+ *   any function. Take an AluHandle with alu_app_handle() BEFORE the run;
+ *   during the run it is the only way to reach the app. A handle is freed
+ *   with alu_handle_free() and may outlive its app: its calls then return
+ *   ALU_STATUS_CLOSED.
+ *   Input buffers are borrowed for the call. The event batch passed to the
+ *   callback is valid only during the call. alu_schema() and alu_version()
+ *   return memory valid for the life of the process.
+ *
+ * THREADS
+ *   An app belongs to the thread that created it, which must be the thread
+ *   that calls alu_app_run() (on macOS, the main thread). alu_app_*(),
+ *   alu_handle_apply() and alu_handle_capabilities() from any other thread
+ *   return ALU_STATUS_WRONG_THREAD. alu_handle_post(), alu_handle_is_open()
+ *   and alu_handle_free() work from any thread.
+ *
+ * CALLBACKS
+ *   The event callback runs on the UI thread while the core finishes a
+ *   batch. Answer through the app's handle: alu_handle_apply() defers the
+ *   batch to the core's next drain (the one the backend's waker asks for);
+ *   a batch that fails there comes back as a Rejected event. The deferral
+ *   is scoped to the app delivering the callback: calls for another app
+ *   behave as they would outside it. alu_handle_capabilities() reads the
+ *   backend's capabilities live.
+ *
+ * ERRORS AND PANICS
+ *   Every call returns an AluStatus; the message of a failure is read with
+ *   alu_last_error() on the same thread. A Rust panic never crosses the
+ *   ABI: it becomes ALU_STATUS_PANIC (ALU_STATUS_BACKEND when the app
+ *   panicked while running). The callback must not unwind into the
+ *   library: hosts with exceptions (JavaScript) catch them inside it.
  */
 
 #ifndef ALUMINIUM_H
@@ -59,7 +95,9 @@ typedef enum AluStatus {
 // thread that created it.
 typedef struct AluApp AluApp;
 
-// A thread-safe handle that posts op batches to an app's UI thread.
+// A handle to an app: posts op batches to its UI thread from any thread,
+// and applies them and reads capabilities on the UI thread, during the
+// run included.
 typedef struct AluHandle AluHandle;
 
 // Receives each event batch, encoded in the app's format, on the UI
@@ -113,19 +151,24 @@ enum AluStatus alu_app_free(struct AluApp *app);
 
 // Deliver every event batch to `callback(user_data, bytes, len)`, on the
 // UI thread, encoded in the app's format (null removes the callback).
-// Without a callback, events are dropped.
+// Without a callback, events are dropped. Set it before [`alu_app_run`].
+// Inside the callback the app pointer is invalid: answer through a handle
+// taken before the run ([`alu_handle_apply`]). The callback must not
+// unwind.
 //
 // # Safety
 // `app` is a live app pointer. `callback` and `user_data` stay valid
-// while the app lives.
+// while the app lives (until it is freed or its run returns).
 enum AluStatus alu_app_set_event_callback(struct AluApp *app,
                                           AluEventCallback callback,
                                           void *user_data);
 
-// Apply an op batch on the UI thread. Before [`alu_app_run`], the ops
-// shape the first batch the backend shows. Inside the event callback the
-// batch is posted instead (see the crate docs) and its failure, if any,
-// arrives as a `Rejected` event.
+// Apply an op batch to an app that is not running yet: the ops shape the
+// first batch the backend shows, and a failing op is reported here
+// ([`AluStatus::Op`]). C hosts cannot call this during the run (the app
+// pointer is consumed); a Rust host driving the core itself that calls it
+// from this app's own callback gets the callback deferral of
+// [`alu_handle_apply`].
 //
 // # Safety
 // `app` is a live app pointer; `bytes` is valid for `len` bytes.
@@ -141,8 +184,9 @@ enum AluStatus alu_app_apply(struct AluApp *app, const uint8_t *bytes, size_t le
 // `out_len` is valid for writes.
 enum AluStatus alu_app_capabilities(struct AluApp *app, char *buf, size_t cap, size_t *out_len);
 
-// A thread-safe handle to `app`, for posting from other threads. Free it
-// with [`alu_handle_free`]; it may outlive the app (posts then fail with
+// A handle to `app`. Take it before [`alu_app_run`]: during the run it is
+// how the callback and other threads reach the app. Free it with
+// [`alu_handle_free`]; it may outlive the app (its calls then fail with
 // [`AluStatus::Closed`]).
 //
 // # Safety
@@ -158,6 +202,36 @@ enum AluStatus alu_app_handle(struct AluApp *app, struct AluHandle **out);
 // `handle` is a live handle pointer; `bytes` is valid for `len` bytes.
 enum AluStatus alu_handle_post(const struct AluHandle *handle, const uint8_t *bytes, size_t len);
 
+// Apply an op batch through a handle, on the app's UI thread.
+//
+// * Before the run, it is [`alu_app_apply`]: applied at once, and a
+//   failing op is reported here ([`AluStatus::Op`]).
+// * During the run (in the event callback, typically) the batch is
+//   deferred to the core's next drain, the one the backend's waker asks
+//   for, and a batch that fails there comes back as a `Rejected` event.
+//   This deferral is scoped to this app: from another app's callback, a
+//   handle of an app that is not running applies at once.
+// * Once the app is freed or its run has returned: [`AluStatus::Closed`].
+//
+// A malformed batch fails with [`AluStatus::Decode`] in every case.
+//
+// # Safety
+// `handle` is a live handle pointer; `bytes` is valid for `len` bytes.
+enum AluStatus alu_handle_apply(const struct AluHandle *handle, const uint8_t *bytes, size_t len);
+
+// The capabilities the backend declared, as JSON, read live through a
+// handle on the app's UI thread (during the run included); written like
+// [`alu_app_capabilities`]. [`AluStatus::Closed`] once the app is freed or
+// its run has returned.
+//
+// # Safety
+// `handle` is a live handle pointer; `buf` is null or valid for `cap`
+// bytes; `out_len` is valid for writes.
+enum AluStatus alu_handle_capabilities(const struct AluHandle *handle,
+                                       char *buf,
+                                       size_t cap,
+                                       size_t *out_len);
+
 // Whether the app behind `handle` still accepts posts (false once it has
 // quit or been freed, and for a null handle).
 //
@@ -172,9 +246,10 @@ bool alu_handle_is_open(const struct AluHandle *handle);
 enum AluStatus alu_handle_free(struct AluHandle *handle);
 
 // Run the app on a backend ([`ALU_BACKEND_PLATFORM`] or
-// [`ALU_BACKEND_HEADLESS`]) until it quits. Takes the app: the pointer is
-// freed, whatever the result. Blocks the calling thread, which must be
-// the app's own (on macOS, the main thread).
+// [`ALU_BACKEND_HEADLESS`]) until it quits. Consumes the app: the pointer
+// is invalid from this call on (inside callbacks too), whatever the
+// result; use a handle taken before. Blocks the calling thread, which
+// must be the app's own (on macOS, the main thread).
 //
 // # Safety
 // `app` is a live app pointer, not used again.

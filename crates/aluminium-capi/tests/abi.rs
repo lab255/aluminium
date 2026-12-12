@@ -69,17 +69,29 @@ fn version_protocol_and_schema() {
 /// What the event callback heard, decoded from JSON.
 static HEARD: Mutex<Vec<serde_json::Value>> = Mutex::new(Vec::new());
 
+fn handle_of(app: *mut AluApp) -> *mut AluHandle {
+    let mut handle = std::ptr::null_mut();
+    // SAFETY: a live app; a valid out pointer.
+    assert_eq!(unsafe { alu_app_handle(app, &mut handle) }, AluStatus::Ok);
+    handle
+}
+
+fn handle_apply(handle: *const AluHandle, bytes: &[u8]) -> AluStatus {
+    // SAFETY: a live handle; `bytes` is a valid slice.
+    unsafe { alu_handle_apply(handle, bytes.as_ptr(), bytes.len()) }
+}
+
 /// An event callback that records events and answers a click on the
-/// button with a label update, through `alu_app_apply` (which, inside the
-/// callback, posts instead of re-entering the core).
+/// button with a label update, through the app's handle (the callback
+/// contract: inside it the batch is deferred to the next drain).
 unsafe extern "C" fn on_events(user_data: *mut c_void, bytes: *const u8, len: usize) {
-    let app = user_data.cast::<AluApp>();
+    let handle = user_data.cast::<AluHandle>();
     let events: Vec<serde_json::Value> =
         serde_json::from_slice(unsafe { std::slice::from_raw_parts(bytes, len) }).unwrap();
     for event in &events {
         if event["Node"]["kind"] == "Clicked" {
             let answer = r#"[{"SetProp":{"id":2,"prop":{"Text":"count 1"}}}]"#;
-            assert_eq!(apply(app, answer.as_bytes()), AluStatus::Ok);
+            assert_eq!(handle_apply(handle, answer.as_bytes()), AluStatus::Ok);
         }
     }
     HEARD.lock().unwrap().extend(events);
@@ -88,8 +100,9 @@ unsafe extern "C" fn on_events(user_data: *mut c_void, bytes: *const u8, len: us
 #[test]
 fn a_json_client_builds_the_counter_and_answers_its_click() {
     let app = new_app(ALU_FORMAT_JSON);
+    let handle = handle_of(app);
     // SAFETY: a live app; the callback and user data outlive it.
-    let status = unsafe { alu_app_set_event_callback(app, Some(on_events), app.cast()) };
+    let status = unsafe { alu_app_set_event_callback(app, Some(on_events), handle.cast()) };
     assert_eq!(status, AluStatus::Ok);
     assert_eq!(apply(app, COUNTER.as_bytes()), AluStatus::Ok);
 
@@ -113,6 +126,7 @@ fn a_json_client_builds_the_counter_and_answers_its_click() {
     drop(ui);
     // SAFETY: a live app, freed once.
     assert_eq!(unsafe { alu_app_free(app) }, AluStatus::Ok);
+    unsafe { alu_handle_free(handle) };
 }
 
 #[test]
@@ -297,4 +311,132 @@ fn a_windowless_app_runs_headless() {
         unsafe { alu_app_run(app, ALU_BACKEND_HEADLESS) },
         AluStatus::Ok
     );
+}
+
+/// What a callback saw while its app ran on a backend.
+#[derive(Default, Debug)]
+struct RunProbe {
+    handle: usize,
+    other_app: usize,
+    other_handle: usize,
+    calls: usize,
+    statuses: Vec<(&'static str, AluStatus)>,
+    capabilities: Option<serde_json::Value>,
+}
+
+static RUN_PROBE: Mutex<Option<RunProbe>> = Mutex::new(None);
+
+/// Exercises the handle-only contract from inside a callback delivered by
+/// `alu_app_run`, and checks that the callback deferral belongs to the
+/// delivering app alone.
+unsafe extern "C" fn probe_callback(_: *mut c_void, _: *const u8, _: usize) {
+    let mut guard = RUN_PROBE.lock().unwrap();
+    let probe = guard.as_mut().unwrap();
+    probe.calls += 1;
+    let handle = probe.handle as *const AluHandle;
+    let label = br#"[{"SetProp":{"id":2,"prop":{"Text":"answered"}}}]"#;
+    let missing = br#"[{"RemoveNode":{"id":99}}]"#;
+    let mut statuses = vec![
+        ("own handle, valid batch", handle_apply(handle, label)),
+        ("own handle, malformed", handle_apply(handle, b"not json")),
+        // Deferred: a bad op is only found in the drain, as a Rejected event.
+        ("own handle, bad op", handle_apply(handle, missing)),
+        // Another app that is not running: no deferral, the error is here.
+        (
+            "other app pointer, bad op",
+            apply(probe.other_app as *mut AluApp, missing),
+        ),
+        (
+            "other handle, bad op",
+            handle_apply(probe.other_handle as *const AluHandle, missing),
+        ),
+    ];
+    let mut caps = [0u8; 4096];
+    let mut len = 0;
+    // SAFETY: a live handle; a valid buffer.
+    let status =
+        unsafe { alu_handle_capabilities(handle, caps.as_mut_ptr().cast(), caps.len(), &mut len) };
+    statuses.push(("own handle, capabilities", status));
+    probe.capabilities = serde_json::from_slice(&caps[..len.min(caps.len())]).ok();
+    probe.statuses.extend(statuses);
+}
+
+#[test]
+fn a_callback_during_a_run_answers_through_the_handle_and_defers_only_its_own_app() {
+    let app = new_app(ALU_FORMAT_JSON);
+    assert_eq!(apply(app, COUNTER.as_bytes()), AluStatus::Ok);
+    let handle = handle_of(app);
+    let other = new_app(ALU_FORMAT_JSON);
+    let other_handle = handle_of(other);
+    *RUN_PROBE.lock().unwrap() = Some(RunProbe {
+        handle: handle as usize,
+        other_app: other as usize,
+        other_handle: other_handle as usize,
+        ..RunProbe::default()
+    });
+    // SAFETY: a live app; the callback is a static function.
+    unsafe { alu_app_set_event_callback(app, Some(probe_callback), std::ptr::null_mut()) };
+    // SAFETY: a live app, consumed by the run.
+    assert_eq!(
+        unsafe { alu_app_run(app, ALU_BACKEND_HEADLESS) },
+        AluStatus::Ok
+    );
+
+    let probe = RUN_PROBE.lock().unwrap().take().unwrap();
+    assert!(probe.calls > 0, "the run delivered an event batch");
+    let expected = [
+        ("own handle, valid batch", AluStatus::Ok),
+        ("own handle, malformed", AluStatus::Decode),
+        ("own handle, bad op", AluStatus::Ok),
+        ("other app pointer, bad op", AluStatus::Op),
+        ("other handle, bad op", AluStatus::Op),
+        ("own handle, capabilities", AluStatus::Ok),
+    ];
+    assert_eq!(&probe.statuses[..expected.len()], &expected[..]);
+    let caps = probe.capabilities.expect("capabilities JSON");
+    assert_eq!(
+        caps["focus"], true,
+        "the headless backend's live capabilities"
+    );
+
+    // The run is over: the handle reaches nothing, from any call.
+    assert_eq!(handle_apply(handle, b"[]"), AluStatus::Closed);
+    assert!(!unsafe { alu_handle_is_open(handle) });
+    let mut len = 0;
+    assert_eq!(
+        unsafe { alu_handle_capabilities(handle, std::ptr::null_mut(), 0, &mut len) },
+        AluStatus::Closed
+    );
+    // The other app was never touched by the deferral.
+    assert_eq!(apply(other, b"[]"), AluStatus::Ok);
+    unsafe {
+        alu_app_free(other);
+        alu_handle_free(handle);
+        alu_handle_free(other_handle);
+    }
+}
+
+#[test]
+fn a_handle_applies_at_once_before_the_run_and_only_on_its_thread() {
+    let app = new_app(ALU_FORMAT_JSON);
+    let handle = handle_of(app);
+    assert_eq!(
+        handle_apply(handle, br#"[{"RemoveNode":{"id":5}}]"#),
+        AluStatus::Op
+    );
+    assert_eq!(last_error(), "no node NodeId(5)");
+    let address = handle as usize;
+    let (status, message) = std::thread::spawn(move || {
+        (
+            handle_apply(address as *const AluHandle, b"[]"),
+            last_error(),
+        )
+    })
+    .join()
+    .unwrap();
+    assert_eq!(status, AluStatus::WrongThread);
+    assert!(message.contains("alu_handle_post"), "{message}");
+    unsafe { alu_app_free(app) };
+    assert_eq!(handle_apply(handle, b"[]"), AluStatus::Closed);
+    unsafe { alu_handle_free(handle) };
 }
