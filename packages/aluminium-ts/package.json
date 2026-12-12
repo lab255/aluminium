@@ -16,7 +16,7 @@
     "wire.d.ts"
   ],
   "scripts": {
-    "typecheck": "tsc -p ../../examples/tsconfig.json && tsc -p test/tsconfig.json && node test/doc-snippets.mjs",
+    "typecheck": "tsc -p ../../examples/tsconfig.json && tsc -p test/tsconfig.json && tsc -p test/tsconfig.nodenext.json && node test/doc-snippets.mjs",
     "test": "node test/reactive.test.mjs",
     "test:node": "node test/reactive.test.mjs",
     "test:bun": "bun test/reactive.test.mjs"

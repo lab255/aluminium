@@ -16,8 +16,8 @@
 // Node declarations of the same names; add that file to your tsconfig's
 // `include` when targeting `alu run` alone.
 
-import type { Key, ShapePath, SystemColor } from './wire';
-import type { Cleanup, Scope, SignalOptions } from './reactive';
+import type { Key, ShapePath, SystemColor } from './wire.js';
+import type { Cleanup, Scope, SignalOptions } from './reactive.js';
 
 export type { Cleanup, Scope, SignalOptions };
 

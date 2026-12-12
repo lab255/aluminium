@@ -1,0 +1,15 @@
+{
+  // Node's own ESM resolution, as a consumer that installs the package sees
+  // it: every relative specifier in the declarations must name its file
+  // (`./wire.js`), or tsc cannot resolve it. Run by `npm run typecheck`.
+  "compilerOptions": {
+    "target": "ES2022",
+    "module": "NodeNext",
+    "moduleResolution": "NodeNext",
+    "strict": true,
+    "noEmit": true,
+    "lib": ["ES2022"],
+    "types": []
+  },
+  "files": ["nodenext-consumer.ts", "../globals.d.ts"]
+}
