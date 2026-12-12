@@ -1377,6 +1377,85 @@ fn a_cleared_test_identifier_leaves_ui_automation() {
     );
 }
 
+/// Whether UI Automation's control view of `window` holds an element
+/// named `name` (any depth, any element: widget or inner part).
+fn in_control_view(window: HWND, name: &str) -> bool {
+    use windows::core::BSTR;
+    use windows::Win32::System::Com::{CoCreateInstance, CLSCTX_INPROC_SERVER};
+    use windows::Win32::System::Variant::VARIANT;
+    use windows::Win32::UI::Accessibility::{
+        CUIAutomation, IUIAutomation, TreeScope_Descendants, UIA_NamePropertyId,
+    };
+    let _com = super::util::ComGuard::init();
+    // SAFETY: COM on this thread; standard in-process activation and
+    // calls on live objects.
+    unsafe {
+        let automation: IUIAutomation =
+            CoCreateInstance(&CUIAutomation, None, CLSCTX_INPROC_SERVER).expect("UIA");
+        let root = automation
+            .ElementFromHandle(window)
+            .expect("window element");
+        let named = automation
+            .CreatePropertyCondition(UIA_NamePropertyId, &VARIANT::from(BSTR::from(name)))
+            .expect("name condition");
+        let condition = automation
+            .CreateAndCondition(
+                &automation.ControlViewCondition().expect("control view"),
+                &named,
+            )
+            .expect("and condition");
+        root.FindFirst(TreeScope_Descendants, &condition).is_ok()
+    }
+}
+
+#[test]
+fn new_radio_rows_in_a_hidden_subtree_stay_hidden() {
+    let _serial = serial();
+    let mut driver = start(window(|| {
+        let more = signal(false);
+        let items = move || {
+            let mut items = vec!["Uno".to_string()];
+            if more.get() {
+                items.push("Nuevo".to_string());
+            }
+            items
+        };
+        let shown = move || {
+            let mut items = vec!["Shown".to_string()];
+            if more.get() {
+                items.push("Shown new".to_string());
+            }
+            items
+        };
+        Column::new()
+            .child(
+                Surface::new()
+                    .a11y_hidden(true)
+                    .child(RadioGroup::dynamic(items)),
+            )
+            .child(RadioGroup::dynamic(shown))
+            .child(Button::new("More").on_click(move || more.set(true)))
+            .into()
+    }));
+    let window = driver.window_hwnd(WindowId(1)).unwrap();
+    assert!(!in_control_view(window, "Uno"));
+    driver.perform(button_named(&driver, "More"), NativeAction::Click);
+    driver.pump(SETTLE);
+    // The visible group's new row is found, so the lookup works.
+    assert!(
+        in_control_view(window, "Shown new"),
+        "the visible group's new row is missing"
+    );
+    assert!(
+        !in_control_view(window, "Uno"),
+        "a replacement row of a hidden group is exposed"
+    );
+    assert!(
+        !in_control_view(window, "Nuevo"),
+        "a new row of a hidden group is exposed"
+    );
+}
+
 #[test]
 fn hiding_a_surface_hides_its_subtree_from_ui_automation() {
     let _serial = serial();

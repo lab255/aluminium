@@ -1416,6 +1416,9 @@ pub(super) fn apply_radio_items(shared: &Rc<Shared>, id: WidgetId, items: Vec<St
     // the rows out again afterwards).
     apply_font(shared, id);
     theme_for_window(shared, id);
+    // The new rows inherit the group's accessibility state (hidden with
+    // it, or with a hidden ancestor).
+    super::a11y::refresh(shared, id);
 }
 
 /// Give a widget's windows (radio rows and up-down included) the control
