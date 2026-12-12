@@ -17,5 +17,5 @@ alert: step 0 missing-hook respond_to_next_alert — needs native alerts (ShowAl
 pointer: step 0 missing-hook pointer_move — needs PointerEvents and the unified pointer_move/pointer_down/pointer_up/pointer_cancel driver methods (WS-1D adoption by WS-4/WS-5/WS-6, wave 4)
 shapes: step 1 a11y-mismatch — the backend draws no Shape (an empty placeholder view), so the labelled shape is missing from the accessibility tree (WS-4/WS-5/WS-6, wave 4)
 environment: step 0 missing-hook simulate_environment — needs EnvironmentChanged reports and the unified simulate_environment driver method (WS-1D adoption by WS-4/WS-5/WS-6, wave 4)
-wake: step 2 mismatch #2.text — the backend installs no UiCore waker, so work posted from another thread never runs (WS-4/WS-5/WS-6, wave 4)
+wake: step 0 mismatch #2.text — the backend installs no UiCore waker, so work posted from another thread does not run when posted (WS-4, wave 4)
 file-panel-multiple: step 0 missing-hook respond_to_next_file_panel — needs the unified respond_to_next_file_panel driver method, answering a panel with every path (WS-1D adoption by WS-4/WS-5/WS-6, wave 4)

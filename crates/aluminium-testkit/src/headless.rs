@@ -105,6 +105,10 @@ impl HeadlessTarget {
     /// Answer everything on screen that waits for the user (see
     /// [`HeadlessTarget`]).
     fn answer_pending(&mut self) -> Result<(), String> {
+        // Work posted from another thread runs now, as a backend's waker
+        // runs it as soon as it is posted (`Step::Wake` delivers the event
+        // itself).
+        self.ui.flush();
         loop {
             if let Some(id) = self.ui.file_dialogs.keys().min().copied() {
                 let answer = self.armed.file();

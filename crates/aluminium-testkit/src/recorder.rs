@@ -828,6 +828,11 @@ impl RecordingTarget {
     /// [`HeadlessTarget`](crate::HeadlessTarget)): file panels, then the
     /// context menu, then alerts, repeating while an answer opens another.
     fn answer_pending(&mut self) -> Result<(), String> {
+        // Work posted from another thread runs now, delivered as a
+        // backend's waker delivers it: `Wake`, only when there is some.
+        if self.core.has_posted_work() {
+            self.event(Event::Wake);
+        }
         loop {
             if let Some((id, (_, multiple))) = self.mirror.file_dialogs.pop_first() {
                 let answer = self.armed.file();

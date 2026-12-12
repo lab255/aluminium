@@ -1575,7 +1575,8 @@ thread_local! {
 }
 
 /// `Wake`: work posted from another thread through a `UiHandle` runs on the
-/// UI thread when the backend's waker fires, and not before.
+/// UI thread when the backend's waker fires, which a backend arranges as
+/// soon as the work is posted: by the end of the step that posted it.
 fn wake() -> Scenario {
     use std::sync::atomic::{AtomicU64, Ordering};
     static NEXT_APP: AtomicU64 = AtomicU64::new(0);
@@ -1605,7 +1606,8 @@ fn wake() -> Scenario {
         })
     })
     .click("Post")
-    .expect_shown("ran 0")
+    .expect_shown("ran 1")
+    // An explicit wake with nothing posted changes nothing.
     .wake()
     .expect_shown("ran 1")
 }
