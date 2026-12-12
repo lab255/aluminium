@@ -1270,6 +1270,24 @@ impl Win32TestDriver {
             .map_or(1.0, |w| w.dpi.max(1) as f32 / 96.0)
     }
 
+    /// The colour `color` resolves to in `window`, through the window's
+    /// palette (`appearance.rs`), as the backend paints it: for
+    /// `SystemColor::Accent`, the user's accent or Windows' default.
+    /// `None` for a window that is not open. For tests and visual
+    /// captures, which record the accent native controls drew with.
+    pub fn resolved_system_color(
+        &self,
+        window: WindowId,
+        color: aluminium_core::protocol::SystemColor,
+    ) -> Option<aluminium_core::Rgba> {
+        let st = self.session.shared.state.borrow();
+        let palette = st.windows.get(&window.0)?.palette;
+        Some(super::appearance::resolve(
+            aluminium_core::protocol::ColorValue::System(color),
+            palette,
+        ))
+    }
+
     /// A control's size class: Win32 controls come in one size, so every
     /// sized control reads `Regular`; `None` for kinds without sizes.
     pub fn control_size(&self, id: WidgetId) -> Option<ControlSize> {

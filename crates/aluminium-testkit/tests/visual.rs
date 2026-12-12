@@ -18,7 +18,7 @@
 //! | `ALUMINIUM_VISUAL` | `native` (needs a display), `headless` (the default: layouts only, compared with `baselines/headless-<os>/`) or `off` |
 //! | `ALUMINIUM_RUNNER_IMAGE` | the native baseline directory's name (CI: the pinned image) |
 //! | `ALUMINIUM_VISUAL_REPORT` | where the report goes (default `target/visual-report`) |
-//! | `ALUMINIUM_VISUAL_GATE` | `1`: exit 1 when a scene fails (wave 3 is report-only, so CI leaves it unset) |
+//! | `ALUMINIUM_VISUAL_GATE` | `1`: exit 1 when a scene fails or has no baseline, or no scene was compared with a baseline (wave 3 is report-only, so CI leaves it unset) |
 //! | `ALUMINIUM_BLESS` | `1`: write every capture as the new baseline |
 //!
 //! Arguments filter scenes by substring; `--list` lists them; `--tune` runs
@@ -146,10 +146,65 @@ fn tune_scenes() -> Vec<SceneSpec> {
     ]
 }
 
+/// Astra's probe (round 2): a label shown only under reduced motion,
+/// which a native capture holds (`steady_for_capture`) and the headless
+/// shadow does not. The layout recorded must come from the native tree,
+/// so it has the label.
+fn reduced_motion_probe() -> Scenario {
+    use aluminium_core::prelude::*;
+    Scenario::new("probe", || {
+        App::new().window(
+            Window::new("Probe", || {
+                let environment = use_environment();
+                Column::new()
+                    .padding(16.0)
+                    .child(Text::new("Always"))
+                    .child(show(
+                        move || environment().reduce_motion,
+                        || Text::new("Dyn").into(),
+                    ))
+                    .into()
+            })
+            .size(320.0, 200.0),
+        )
+    })
+}
+
+const PROBE: &str = "probe.reduced-motion";
+
+/// Run [`reduced_motion_probe`] natively and check its layout lists the
+/// native-only label, and that its header records the accent the backend
+/// resolved where the backend can tell (AppKit and Win32; GTK's theme
+/// gives no accent).
+fn native_tree_probe(actual: &Path) -> Result<(), String> {
+    let dir = actual.join("probe");
+    spawn(PROBE, &dir)?;
+    let capture = read_capture(&dir, PROBE).ok_or("the child wrote nothing")?;
+    if !capture.layout.contains("\"Dyn\"") {
+        return Err(format!(
+            "the layout lacks the label only the native side has:\n{}",
+            capture.layout
+        ));
+    }
+    let resolves_accent = cfg!(any(target_os = "macos", target_os = "windows"));
+    if resolves_accent && !capture.layout.starts_with("platform accent #") {
+        return Err(format!(
+            "the header does not record the resolved accent:\n{}",
+            capture.layout
+        ));
+    }
+    Ok(())
+}
+
 fn find(name: &str) -> Option<SceneSpec> {
     scenes()
         .into_iter()
         .chain(tune_scenes())
+        .chain([SceneSpec {
+            name: PROBE.into(),
+            build: reduced_motion_probe,
+            appearance: Appearance::Light,
+        }])
         .find(|s| s.name == name)
 }
 
@@ -354,6 +409,15 @@ fn parent() -> i32 {
     let bless = std::env::var_os("ALUMINIUM_BLESS").is_some();
     let mut results = Vec::new();
     let mut errors = 0;
+    if mode == Mode::Native {
+        match native_tree_probe(&actual) {
+            Ok(()) => println!("native tree probe: ok"),
+            Err(e) => {
+                println!("native tree probe: FAILED: {e}");
+                errors += 1;
+            }
+        }
+    }
     // Every requested scene gets a row: one that produced no capture is a
     // `NotCaptured` result, in the report like the others.
     for spec in &chosen {

@@ -4,7 +4,10 @@ use super::hooks::{hooked_methods, refuse_unified, DriverHooks};
 use crate::driver::{TestDriverExt, WindowReadback};
 use crate::scenario::{AlertResponse, Input, WindowAction};
 use aluminium_core::inspect::{BackendTestDriver, NativeAction, WidgetSnapshot};
-use aluminium_core::{App, Event, HeuristicMeasurer, Modifiers, PointerButton, WidgetId, WindowId};
+use aluminium_core::{
+    App, Event, HeuristicMeasurer, Modifiers, NativeParent, PointerButton, WidgetId, WidgetKind,
+    WindowId,
+};
 use aluminium_gtk::GtkTestDriver;
 use gtk4::prelude::*;
 use std::collections::{HashSet, VecDeque};
@@ -294,6 +297,46 @@ impl NativeDriver {
 }
 
 impl TestDriverExt for NativeDriver {
+    /// Every widget whose GTK widget is in one of `windows`, parented to
+    /// the nearest ancestor that is another widget's (a scroll's content
+    /// when that widget is a scroll), or to the window when there is none.
+    fn native_tree(&self, windows: &[WindowId]) -> Option<Vec<(WidgetId, Option<NativeParent>)>> {
+        let widgets: Vec<(WidgetId, WidgetKind, gtk4::Widget)> = self
+            .driver
+            .widgets()
+            .into_iter()
+            .filter_map(|(id, kind)| Some((id, kind, self.driver.native_widget(id)?)))
+            .collect();
+        let natives: Vec<(WindowId, gtk4::Widget)> = windows
+            .iter()
+            .filter_map(|&w| Some((w, self.driver.window(w)?.upcast())))
+            .collect();
+        let mut out = Vec::new();
+        for (id, _, widget) in &widgets {
+            let mut parent = None;
+            let mut up = widget.parent();
+            let mut top = widget.clone();
+            while let Some(ancestor) = up {
+                if parent.is_none() {
+                    parent = widgets
+                        .iter()
+                        .find(|(_, _, w)| *w == ancestor)
+                        .map(|(p, kind, _)| match kind {
+                            WidgetKind::Scroll => NativeParent::ScrollContent(*p),
+                            _ => NativeParent::SurfaceContent(*p),
+                        });
+                }
+                up = ancestor.parent();
+                top = ancestor;
+            }
+            let Some((window, _)) = natives.iter().find(|(_, w)| *w == top) else {
+                continue;
+            };
+            out.push((*id, Some(parent.unwrap_or(NativeParent::Window(*window)))));
+        }
+        Some(out)
+    }
+
     /// Resize with `set_default_size` and wait for the window manager's
     /// answer to reach the core as `WindowResized`; close through
     /// `close-request`, as the window manager does.

@@ -49,7 +49,7 @@ use crate::scenario::{Field, Input, ScenarioTarget, WindowAction};
 use crate::tree::{frame, Tree, WindowInfo};
 use aluminium_core::headless::HeadlessUi;
 use aluminium_core::inspect::{BackendTestDriver, NativeAction, WidgetSnapshot};
-use aluminium_core::{App, WidgetId, WidgetKind, WindowId};
+use aluminium_core::{App, NativeParent, WidgetId, WidgetKind, WindowId};
 use std::collections::BTreeSet;
 use std::time::{Duration, Instant};
 
@@ -129,6 +129,20 @@ pub trait TestDriverExt: BackendTestDriver {
     /// format of [`crate::a11y`].
     fn accessibility_dump(&self) -> Result<String, String> {
         Err("this driver does not dump the platform accessibility tree".to_string())
+    }
+
+    /// The widgets mounted in `windows` as the native toolkit holds them:
+    /// each id with its native parent (the window, or the scroll or surface
+    /// whose native view contains it), siblings in native order. `None` for
+    /// a parent means the widget is mounted but the driver cannot tell
+    /// where, so the reference's parent stands. [`DriverTarget`] builds
+    /// its tree from this list, so a widget the backend added, dropped or
+    /// moved shows in the rendering (and in layout snapshots) even when the
+    /// reference has no such change. The default, `None`: the driver cannot
+    /// enumerate its widgets, and the reference's structure stands.
+    fn native_tree(&self, windows: &[WindowId]) -> Option<Vec<(WidgetId, Option<NativeParent>)>> {
+        let _ = windows;
+        None
     }
 
     /// Render `window`'s content area in process, for a visual snapshot
@@ -271,6 +285,12 @@ impl<D: TestDriverExt> DriverTarget<D> {
         for node in &mut tree.nodes {
             node.state = self.driver.snapshot(node.id);
         }
+        let windows: Vec<WindowId> = tree.windows.iter().map(|w| w.id).collect();
+        if let Some(native) = self.driver.native_tree(&windows) {
+            tree.adopt_native_structure(&native, |id| {
+                (!self.retired.contains(&id)).then(|| self.driver.snapshot(id))?
+            });
+        }
         for window in &mut tree.windows {
             let expected_open = window.open;
             match self.driver.window(window.id) {
@@ -357,6 +377,14 @@ pub fn compare_trees(native: &Tree, reference: &Tree) -> Vec<String> {
             out.push(format!(
                 "window {}: content size is {}x{} natively, {}x{} in the reference",
                 want.id.0, have.width, have.height, want.width, want.height
+            ));
+        }
+    }
+    for have in native.in_order() {
+        if let (Some(state), None) = (&have.state, reference.node(have.id)) {
+            out.push(format!(
+                "{} {:?}: a native widget the reference does not have",
+                have.id, state.kind
             ));
         }
     }
@@ -650,5 +678,17 @@ impl TestDriverExt for HeadlessDriver {
 
     fn read_field(&self, id: WidgetId, field: Field) -> Result<Option<String>, String> {
         self.target.read_field(id, field)
+    }
+
+    fn native_tree(&self, windows: &[WindowId]) -> Option<Vec<(WidgetId, Option<NativeParent>)>> {
+        let tree = self.target.tree();
+        let reachable = tree.reachable_from(windows);
+        Some(
+            tree.in_order()
+                .into_iter()
+                .filter(|n| reachable.contains(&n.id))
+                .map(|n| (n.id, Some(n.parent)))
+                .collect(),
+        )
     }
 }

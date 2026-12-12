@@ -4,9 +4,12 @@ use super::hooks::{hooked_methods, refuse_unified, DriverHooks};
 use crate::driver::{TestDriverExt, WindowReadback};
 use crate::scenario::{AlertResponse, Input, WindowAction};
 use aluminium_core::inspect::{BackendTestDriver, NativeAction, WidgetSnapshot};
-use aluminium_core::{App, HeuristicMeasurer, Modifiers, WidgetId, WindowId};
+use aluminium_core::{
+    App, HeuristicMeasurer, Modifiers, NativeParent, WidgetId, WidgetKind, WindowId,
+};
 use aluminium_macos::MacosTestDriver;
-use objc2_app_kit::{NSAppearance, NSAppearanceNameAqua, NSApplication};
+use objc2::rc::Retained;
+use objc2_app_kit::{NSAppearance, NSAppearanceNameAqua, NSApplication, NSView, NSWindow};
 use objc2_foundation::{MainThreadMarker, NSSize};
 use std::time::Duration;
 
@@ -187,6 +190,64 @@ impl TestDriverExt for NativeDriver {
     /// Run the real event loop for that long, so timers fire on their own.
     fn advance(&mut self, ms: u64) {
         self.driver.run_for(Duration::from_millis(ms));
+    }
+
+    /// Every widget whose `NSView` is in one of `windows`, parented to the
+    /// nearest ancestor view that is another widget's (a scroll's content
+    /// when that widget is a scroll), or to the window when there is none.
+    fn native_tree(&self, windows: &[WindowId]) -> Option<Vec<(WidgetId, Option<NativeParent>)>> {
+        let views: Vec<(WidgetId, Retained<NSView>)> = self
+            .driver
+            .widget_ids()
+            .into_iter()
+            .filter_map(|id| Some((id, self.driver.view(id)?)))
+            .collect();
+        let owner = |view: &NSView| {
+            views
+                .iter()
+                .find(|(_, v)| std::ptr::eq(&**v, view))
+                .map(|(id, _)| *id)
+        };
+        let natives: Vec<(WindowId, Retained<NSWindow>)> = windows
+            .iter()
+            .filter_map(|&w| Some((w, self.driver.window(w)?)))
+            .collect();
+        let mut out = Vec::new();
+        for (id, view) in &views {
+            // SAFETY: `superview` is a weak property; every view here is
+            // retained, and nothing runs that could change the hierarchy.
+            let mut up = unsafe { view.superview() };
+            let parent = loop {
+                let Some(ancestor) = up else {
+                    let window = view.window();
+                    break natives
+                        .iter()
+                        .find(|(_, n)| window.as_deref().is_some_and(|w| std::ptr::eq(w, &**n)))
+                        .map(|(w, _)| NativeParent::Window(*w));
+                };
+                if let Some(parent) = owner(&ancestor) {
+                    // Only a widget inside one of the windows counts.
+                    let in_windows = view
+                        .window()
+                        .is_some_and(|w| natives.iter().any(|(_, n)| std::ptr::eq(&*w, &**n)));
+                    let scroll = self
+                        .driver
+                        .snapshot(parent)
+                        .is_some_and(|s| s.kind == WidgetKind::Scroll);
+                    break in_windows.then_some(if scroll {
+                        NativeParent::ScrollContent(parent)
+                    } else {
+                        NativeParent::SurfaceContent(parent)
+                    });
+                }
+                // SAFETY: as above.
+                up = unsafe { ancestor.superview() };
+            };
+            if let Some(parent) = parent {
+                out.push((*id, Some(parent)));
+            }
+        }
+        Some(out)
     }
 
     /// Render the window's content view in process with

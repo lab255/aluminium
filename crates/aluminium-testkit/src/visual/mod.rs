@@ -78,6 +78,14 @@ impl Outcome {
         }
     }
 
+    /// Whether the capture was compared with a baseline (passing or not).
+    pub fn compared(&self) -> bool {
+        matches!(
+            self,
+            Outcome::Pass | Outcome::LayoutChanged(_) | Outcome::Pixels(_)
+        )
+    }
+
     /// Whether the harness itself failed (no capture, or a blank one):
     /// fails a run even where comparisons are report-only (D6).
     pub fn broken(&self) -> bool {
@@ -136,12 +144,18 @@ impl SceneResult {
 /// report-only in wave 3 (D6) unless `gate`. The harness's own failures
 /// always fail: a scene with no capture or a blank one ([`Outcome::broken`]),
 /// `errors` (a baseline or report that could not be written), and a run
-/// that compared nothing.
+/// that compared nothing. A gated run also fails on a scene with no
+/// baseline ([`Outcome::New`] is not a pass) and when no scene was
+/// actually compared with a baseline ([`Outcome::compared`]).
 pub fn run_fails(results: &[SceneResult], errors: usize, bless: bool, gate: bool) -> bool {
     results.iter().any(|r| r.outcome.broken())
         || errors > 0
         || (results.is_empty() && !bless)
-        || (gate && results.iter().any(|r| r.outcome.failed()))
+        || (gate
+            && (results
+                .iter()
+                .any(|r| r.outcome.failed() || r.outcome == Outcome::New)
+                || !results.iter().any(|r| r.outcome.compared())))
 }
 
 /// The runner image the baselines are keyed by: `ALUMINIUM_RUNNER_IMAGE`
@@ -208,6 +222,19 @@ pub fn baseline_dir(runner_image: &str) -> PathBuf {
 pub fn compare(capture: Capture, dir: &Path, tolerance: &Tolerance) -> SceneResult {
     let layout_path = dir.join(format!("{}.layout.txt", capture.name));
     let image_path = dir.join(format!("{}.png", capture.name));
+    // The capture is validated before any baseline is looked up, so a
+    // broken capture is never reported as a new scene.
+    if let Some(why) = capture_problem(&capture) {
+        let outcome = match capture.image.as_ref().filter(|i| i.is_blank()) {
+            Some(_) => Outcome::Blank(why),
+            None => Outcome::NotCaptured(why),
+        };
+        return SceneResult {
+            capture,
+            baseline: None,
+            outcome,
+        };
+    }
     let Ok(baseline_layout) = std::fs::read_to_string(&layout_path) else {
         return SceneResult {
             capture,
@@ -219,17 +246,7 @@ pub fn compare(capture: Capture, dir: &Path, tolerance: &Tolerance) -> SceneResu
     // autocrlf on Windows); the layout is the same text.
     let baseline_layout = baseline_layout.replace("\r\n", "\n");
     let baseline = Image::load(&image_path).ok();
-    let blank = [("capture", &capture.image), ("baseline", &baseline)]
-        .into_iter()
-        .find_map(|(what, image)| {
-            image.as_ref().filter(|i| i.is_blank()).map(|image| {
-                format!(
-                    "the {what} is blank: {:.2}% of its pixels are one colour",
-                    image.dominant_share() * 100.0
-                )
-            })
-        });
-    if let Some(why) = blank {
+    if let Some(why) = baseline.as_ref().and_then(|i| blank_reason("baseline", i)) {
         return SceneResult {
             capture,
             baseline,
@@ -272,12 +289,8 @@ pub fn compare(capture: Capture, dir: &Path, tolerance: &Tolerance) -> SceneResu
 
 /// Write `capture` as the baseline in `dir`.
 pub fn bless(capture: &Capture, dir: &Path) -> Result<(), String> {
-    if let Some(image) = capture.image.as_ref().filter(|i| i.is_blank()) {
-        return Err(format!(
-            "{} is blank ({:.2}% one colour); not blessing it",
-            capture.name,
-            image.dominant_share() * 100.0
-        ));
+    if let Some(why) = capture_problem(capture) {
+        return Err(format!("{}: {why}; not blessing it", capture.name));
     }
     std::fs::create_dir_all(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
     let layout_path = dir.join(format!("{}.layout.txt", capture.name));
@@ -287,6 +300,37 @@ pub fn bless(capture: &Capture, dir: &Path) -> Result<(), String> {
         image.save(&dir.join(format!("{}.png", capture.name)))?;
     }
     Ok(())
+}
+
+/// What makes a capture unusable, checked before any baseline: a blank
+/// image (one colour, as a window whose content never drew), or a layout
+/// with no window and widgets in it.
+pub fn capture_problem(capture: &Capture) -> Option<String> {
+    if let Some(why) = capture
+        .image
+        .as_ref()
+        .and_then(|i| blank_reason("capture", i))
+    {
+        return Some(why);
+    }
+    let mut lines = capture.layout.lines();
+    let has_window = lines.any(|l| l.starts_with("window "));
+    let has_widget = has_window && lines.any(|l| l.starts_with("  "));
+    (!has_widget).then(|| {
+        format!(
+            "the capture has no layout (a window with widgets): {:?}",
+            capture.layout
+        )
+    })
+}
+
+fn blank_reason(what: &str, image: &Image) -> Option<String> {
+    image.is_blank().then(|| {
+        format!(
+            "the {what} is blank: {:.2}% of its pixels are one colour",
+            image.dominant_share() * 100.0
+        )
+    })
 }
 
 /// The lines that differ, in order, `-` for `old` and `+` for `new`
@@ -326,7 +370,10 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("alu-visual-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         let image = content();
-        let base = capture("Button #1 [0,0 10x10]\n", Some(image.clone()));
+        let base = capture(
+            "window 1 \"w\" 10x10\n  Button #1 [0,0 10x10]\n",
+            Some(image.clone()),
+        );
         assert_eq!(
             compare(base.clone(), &dir, &Tolerance::default()).outcome,
             Outcome::New
@@ -337,24 +384,30 @@ mod tests {
             Outcome::Pass
         );
         // A moved frame with identical pixels is still a layout failure.
-        let moved = capture("Button #1 [1,0 10x10]\n", Some(image.clone()));
+        let moved = capture(
+            "window 1 \"w\" 10x10\n  Button #1 [1,0 10x10]\n",
+            Some(image.clone()),
+        );
         let result = compare(moved, &dir, &Tolerance::default());
         assert!(
-            matches!(&result.outcome, Outcome::LayoutChanged(d) if d.contains("+Button #1 [1,0"))
+            matches!(&result.outcome, Outcome::LayoutChanged(d) if d.contains("+  Button #1 [1,0"))
         );
         assert!(result.outcome.failed());
         // Same layout, different pixels: a pixel comparison.
         let mut changed = image.clone();
         changed.fill_rect(5, 0, 5, 5, [0, 0, 0, 255]);
         let result = compare(
-            capture("Button #1 [0,0 10x10]\n", Some(changed)),
+            capture(
+                "window 1 \"w\" 10x10\n  Button #1 [0,0 10x10]\n",
+                Some(changed),
+            ),
             &dir,
             &Tolerance::default(),
         );
         assert!(matches!(&result.outcome, Outcome::Pixels(d) if d.failed));
         // Same layout, no pixels: reported, not failed.
         let result = compare(
-            capture("Button #1 [0,0 10x10]\n", None),
+            capture("window 1 \"w\" 10x10\n  Button #1 [0,0 10x10]\n", None),
             &dir,
             &Tolerance::default(),
         );
@@ -384,7 +437,70 @@ mod tests {
         assert!(run_fails(&[pass.clone(), missing], 0, false, false));
         // So does a run that compared nothing, and a harness error.
         assert!(run_fails(&[], 0, false, false));
-        assert!(run_fails(&[pass], 1, false, false));
+        assert!(run_fails(std::slice::from_ref(&pass), 1, false, false));
+        // Gated, a scene with no baseline fails: "new" is not a pass.
+        let new = SceneResult {
+            outcome: Outcome::New,
+            ..pass.clone()
+        };
+        assert!(!run_fails(std::slice::from_ref(&new), 0, false, false));
+        assert!(run_fails(&[pass.clone(), new], 0, false, true));
+        // Gated, a run where no scene was compared with a baseline fails.
+        let layout_only = SceneResult {
+            outcome: Outcome::NoPixels("cannot render".into()),
+            ..pass.clone()
+        };
+        assert!(!run_fails(
+            std::slice::from_ref(&layout_only),
+            0,
+            false,
+            false
+        ));
+        assert!(run_fails(
+            std::slice::from_ref(&layout_only),
+            0,
+            false,
+            true
+        ));
+        assert!(!run_fails(&[pass, layout_only], 0, false, true));
+    }
+
+    /// Astra's reproduction (round 2): a solid-black capture with no
+    /// baseline came back "new", because the missing baseline returned
+    /// before the capture was checked. So did a capture with no layout.
+    #[test]
+    fn a_broken_capture_fails_before_any_baseline_is_looked_up() {
+        let dir = std::env::temp_dir().join(format!("alu-visual-none-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let black = capture(
+            "window 1 \"w\" 10x10\n  Button #1 [0,0 10x10]\n",
+            Some(Image::filled(10, 10, [0, 0, 0, 255])),
+        );
+        let result = compare(black, &dir, &Tolerance::default());
+        assert!(
+            matches!(result.outcome, Outcome::Blank(_)),
+            "{:?}",
+            result.outcome
+        );
+        for layout in [
+            "",
+            "platform accent not reported\n",
+            "window 1 \"w\" 10x10\n",
+        ] {
+            let result = compare(
+                capture(layout, Some(content())),
+                &dir,
+                &Tolerance::default(),
+            );
+            assert!(
+                matches!(result.outcome, Outcome::NotCaptured(_)),
+                "{layout:?}: {:?}",
+                result.outcome
+            );
+            assert!(result.outcome.broken());
+            assert!(bless(&capture(layout, Some(content())), &dir).is_err());
+        }
+        assert!(!dir.exists(), "nothing was blessed");
     }
 
     fn content() -> Image {
@@ -399,11 +515,14 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
         // An all-black window (a glass backdrop with nothing drawn).
         let black = capture(
-            "Button #1 [0,0 10x10]\n",
+            "window 1 \"w\" 10x10\n  Button #1 [0,0 10x10]\n",
             Some(Image::filled(10, 10, [0, 0, 0, 255])),
         );
         assert!(bless(&black, &dir).is_err());
-        let good = capture("Button #1 [0,0 10x10]\n", Some(content()));
+        let good = capture(
+            "window 1 \"w\" 10x10\n  Button #1 [0,0 10x10]\n",
+            Some(content()),
+        );
         bless(&good, &dir).unwrap();
         let result = compare(black.clone(), &dir, &Tolerance::default());
         assert!(

@@ -603,10 +603,17 @@ natively, and `headless-<os>` without a display (layouts only; the default
 metrics follow the compiled platform). Every requested scene has a row in
 the report; one whose process failed or wrote nothing is `NOT CAPTURED`.
 Wave 3 is report-only for differences (decision D6): layout and pixel
-differences fail the run only with `ALUMINIUM_VISUAL_GATE=1`. The harness's
-own failures always fail it: a scene not captured or blank, a baseline or
-report that could not be written, and a run that compared no scene
-(`visual::run_fails`).
+differences fail the run only with `ALUMINIUM_VISUAL_GATE=1`, which also
+fails a scene with no baseline (`new` is not a pass) and a run in which no
+scene was compared with a baseline. The harness's own failures always fail
+it: a scene not captured, a capture that is blank or has no layout (checked
+before any baseline is looked up, `visual::capture_problem`), a blank
+baseline, a baseline or report that could not be written, and a run that
+compared no scene (`visual::run_fails`). Natively, the run starts with a
+probe: a label shown only under reduced motion, which the capture holds and
+the headless shadow does not, must be in the recorded layout, because
+layouts are built from each backend's mounted widget tree
+(`TestDriverExt::native_tree`), not from the shadow's.
 
 ```sh
 cargo test -p aluminium-testkit --test visual                       # headless layouts

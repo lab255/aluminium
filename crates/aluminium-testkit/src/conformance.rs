@@ -1492,6 +1492,13 @@ fn alert() -> Scenario {
 /// click), `Up` `ok` if it repeats its `Down`'s, and `Move` and `Cancel` `ok` if they report 0
 /// or the press's count (0 with no press). Anything else shows the number
 /// and fails the expectation.
+///
+/// Coordinates are compared numerically: a coordinate within
+/// [`POINTER_TOLERANCE`] of a whole point shows as that whole point (every
+/// position the scenario uses is whole), so a platform's float error in
+/// its transforms (GTK reports a move to 50 as 49.999996) passes, and
+/// anything further off shows in full and fails. Phase and button are
+/// exact.
 fn pointer() -> Scenario {
     let primary = PointerPress::new(PointerButton::Primary);
     Scenario::new("pointer", || {
@@ -1533,7 +1540,10 @@ fn pointer() -> Scenario {
                             }
                             last.set(format!(
                                 "{:?} {},{} {:?} {count}",
-                                e.phase, e.x, e.y, e.button
+                                e.phase,
+                                pointer_coordinate(e.x),
+                                pointer_coordinate(e.y),
+                                e.button
                             ))
                         }),
                 )
@@ -1554,6 +1564,23 @@ fn pointer() -> Scenario {
     .pointer_down(26.0, 36.0, primary)
     .pointer_cancel()
     .expect_shown("pointer Cancel 10,20 Some(Primary) ok")
+}
+
+/// How far (in points) a reported pointer coordinate may be from the
+/// position the scenario moved to: float error, not a different position.
+pub const POINTER_TOLERANCE: f64 = 0.01;
+
+/// A pointer coordinate as the `pointer` scenario's pad shows it: the
+/// nearest whole point when within [`POINTER_TOLERANCE`] of it, else the
+/// exact value.
+pub fn pointer_coordinate(v: impl Into<f64>) -> String {
+    let v = v.into();
+    let whole = v.round();
+    if (v - whole).abs() <= POINTER_TOLERANCE {
+        format!("{}", whole as i64)
+    } else {
+        format!("{v}")
+    }
 }
 
 /// `Shape` with `Path`, `Fill` and `Stroke`, and a labelled shape.

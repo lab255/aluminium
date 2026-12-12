@@ -47,27 +47,41 @@ impl Pump {
     }
 
     fn turn(&mut self, ui: &mut HeadlessUi) {
-        self.turn_observed(ui, |_| {});
+        self.turn_observed(ui, None, |_| {});
     }
 
     /// [`Pump::turn`], handing the timers the elapsed time a millisecond
     /// at a time and calling `observe` after the flush and after each
     /// millisecond, so a change that a later tick undoes (a colour that
-    /// flips back) is still seen.
-    fn turn_observed(&mut self, ui: &mut HeadlessUi, mut observe: impl FnMut(&HeadlessUi)) {
+    /// flips back) is still seen. Stops handing out time at `stop`, keeping
+    /// the rest for the next turn, so a slow `observe` cannot run the loop
+    /// past its deadline.
+    fn turn_observed(
+        &mut self,
+        ui: &mut HeadlessUi,
+        stop: Option<Instant>,
+        mut observe: impl FnMut(&HeadlessUi),
+    ) {
         ui.flush();
         observe(ui);
         let now = Instant::now();
         self.carry += now - self.last;
         self.last = now;
-        let ms = self.carry.as_millis() as u64;
-        self.carry -= Duration::from_millis(ms);
-        for _ in 0..ms {
+        while self.carry >= Duration::from_millis(1) {
+            if stop.is_some_and(|stop| Instant::now() >= stop) {
+                return;
+            }
+            self.carry -= Duration::from_millis(1);
             ui.advance_timers(1);
             // A tick can post work or start timers of its own.
             ui.flush();
             observe(ui);
         }
+    }
+
+    /// Whether the timers have been handed all the time that has passed.
+    fn caught_up(&self) -> bool {
+        self.carry < Duration::from_millis(1)
     }
 }
 
@@ -123,19 +137,23 @@ pub fn run_until_idle(ui: &mut HeadlessUi, timeout: Duration) -> Result<(), Stri
     let mut seen = state(ui);
     let mut since = Instant::now();
     loop {
-        if since.elapsed() >= QUIET {
+        // Quiet counts only if it was reached by the deadline, with the
+        // timers caught up on the time that passed meanwhile.
+        let now = Instant::now();
+        if since + QUIET <= now.min(deadline) && pump.caught_up() {
             return Ok(());
         }
-        if Instant::now() >= deadline {
+        if now >= deadline {
             return Err(format!(
-                "still changing after {} ms; on screen: {:?}",
+                "still changing after {} ms (or not quiet for {} ms by then); on screen: {:?}",
                 timeout.as_millis(),
+                QUIET.as_millis(),
                 ui.texts()
             ));
         }
-        std::thread::sleep(POLL);
+        std::thread::sleep(POLL.min(deadline - now));
         let mut changed = false;
-        pump.turn_observed(ui, |ui| {
+        pump.turn_observed(ui, Some(deadline), |ui| {
             let now = state(ui);
             if now != seen {
                 seen = now;
@@ -242,6 +260,55 @@ mod tests {
         }));
         let mut ui = HeadlessUi::new(app);
         assert!(run_until_idle(&mut ui, Duration::from_millis(300)).is_err());
+    }
+
+    /// How late past its deadline [`run_until_idle`] may return, besides
+    /// the scans of the tree it cannot interrupt (the first, and the one
+    /// after the last flush): one poll and scheduling, not a catch-up of
+    /// every timer tick.
+    const SLACK: Duration = Duration::from_millis(50);
+
+    /// Astra's probes (round 2): with 1,000 static labels and a 50 ms
+    /// timeout (shorter than [`QUIET`], so it cannot go quiet in time) it
+    /// returned `Ok` after 1.4 s, rescanning the tree for every timer tick
+    /// it caught up on and checking quiet before the deadline; a label
+    /// changing every 10 ms with a 150 ms timeout took as long.
+    #[test]
+    fn idle_returns_by_its_deadline() {
+        let many = App::new().window(Window::new("w", || {
+            let mut column = Column::new();
+            for i in 0..1000 {
+                column = column.child(Text::new(format!("label {i}")));
+            }
+            column.into()
+        }));
+        let ticking = App::new().window(Window::new("w", || {
+            let n = signal(0u32);
+            std::mem::forget(interval(10, move || n.set(n.get() + 1)));
+            Text::dynamic(move || format!("ticks {}", n.get())).into()
+        }));
+        for (name, app, timeout) in [
+            ("1000 labels", many, Duration::from_millis(50)),
+            ("a changing label", ticking, Duration::from_millis(150)),
+        ] {
+            let mut ui = HeadlessUi::new(app);
+            let scan = {
+                let started = Instant::now();
+                let _ = state(&ui);
+                started.elapsed()
+            };
+            let started = Instant::now();
+            let result = run_until_idle(&mut ui, timeout);
+            let took = started.elapsed();
+            assert!(
+                result.is_err(),
+                "{name}: not quiet for {QUIET:?} by {timeout:?}"
+            );
+            assert!(
+                took <= timeout + 2 * scan + SLACK,
+                "{name}: returned after {took:?}, timeout {timeout:?}, a scan takes {scan:?}"
+            );
+        }
     }
 
     #[test]

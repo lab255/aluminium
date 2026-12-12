@@ -3,10 +3,10 @@
 
 use aluminium_core::inspect::{BackendTestDriver, NativeAction, WidgetSnapshot};
 use aluminium_core::prelude::*;
-use aluminium_core::{WidgetId, WidgetKind, WindowId};
+use aluminium_core::{Environment, NativeParent, WidgetId, WidgetKind, WindowId};
 use aluminium_testkit::{
-    run, DriverTarget, Expect, HeadlessDriver, HeadlessTarget, Locator, Scenario, TestDriverExt,
-    WindowAction, WindowReadback,
+    run, DriverTarget, Expect, HeadlessDriver, HeadlessTarget, Input, Locator, Scenario,
+    ScenarioTarget, TestDriverExt, WindowAction, WindowReadback,
 };
 use std::time::Duration;
 
@@ -17,6 +17,9 @@ struct Faulty {
     ignore_close: bool,
     /// Report every window as unverifiable.
     no_window_readback: bool,
+    /// Leave this widget out of the mounted native tree, as a backend that
+    /// created it but never attached it to its window.
+    unmounted: Option<WidgetId>,
 }
 
 impl Faulty {
@@ -25,6 +28,7 @@ impl Faulty {
             inner: HeadlessDriver::new(app),
             ignore_close: false,
             no_window_readback: false,
+            unmounted: None,
         }
     }
 }
@@ -56,6 +60,14 @@ impl TestDriverExt for Faulty {
     }
     fn advance(&mut self, ms: u64) {
         self.inner.advance(ms);
+    }
+    fn input(&mut self, input: &Input) -> Result<(), String> {
+        self.inner.input(input)
+    }
+    fn native_tree(&self, windows: &[WindowId]) -> Option<Vec<(WidgetId, Option<NativeParent>)>> {
+        let mut tree = self.inner.native_tree(windows)?;
+        tree.retain(|(id, _)| Some(*id) != self.unmounted);
+        Some(tree)
     }
 }
 
@@ -175,4 +187,67 @@ fn the_driver_and_its_shadow_share_one_clock() {
         assert!(!tree.contains("<missing native widget>"), "{tree}");
     }
     assert!(via_driver.snapshots[1].1.contains("Button #3 \"ready\""));
+}
+
+/// Astra's probe (round 2): a label shown only under reduced motion. A
+/// visual capture puts the native side in reduced motion and not the
+/// reference, so the native window has the label and the reference does
+/// not. The tree used to take its widgets from the reference, so the
+/// rendering (and the layout snapshot) left the native label out.
+fn reduced_motion_probe() -> App {
+    App::new().window(
+        Window::new("w", || {
+            let environment = use_environment();
+            Column::new()
+                .child(Text::new("Always"))
+                .child(show(
+                    move || environment().reduce_motion,
+                    || Text::new("Dyn").into(),
+                ))
+                .into()
+        })
+        .size(320.0, 200.0),
+    )
+}
+
+#[test]
+fn the_tree_shows_a_widget_only_the_native_side_has() {
+    let mut steady = Environment::default();
+    steady.reduce_motion = true;
+    let mut native = Faulty::new(reduced_motion_probe());
+    native.input(&Input::SimulateEnvironment(steady)).unwrap();
+    let mut target = DriverTarget::new(native, reduced_motion_probe());
+    target.compare = false;
+    let rendered = target.tree().render();
+    assert!(rendered.contains("\"Always\""), "{rendered}");
+    assert!(rendered.contains("\"Dyn\""), "{rendered}");
+    // Where the tree is compared, the extra widget is a difference.
+    target.compare = true;
+    let problems = target.tree().problems;
+    assert!(
+        problems
+            .iter()
+            .any(|p| p.contains("a native widget the reference does not have")),
+        "{problems:?}"
+    );
+}
+
+#[test]
+fn the_tree_shows_a_widget_the_native_side_never_mounted() {
+    let mut native = Faulty::new(labelled());
+    native.unmounted = Some(WidgetId(1));
+    let target = DriverTarget::new(native, labelled());
+    let tree = target.tree();
+    assert!(
+        tree.render().contains("<missing native widget> #1"),
+        "{}",
+        tree.render()
+    );
+    assert!(
+        tree.problems
+            .iter()
+            .any(|p| p.contains("#1 Label: no native widget")),
+        "{:?}",
+        tree.problems
+    );
 }

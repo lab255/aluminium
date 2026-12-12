@@ -6,7 +6,7 @@ use super::hooks::{hooked_methods, refuse_unified, DriverHooks};
 use crate::driver::{TestDriverExt, WindowReadback};
 use crate::scenario::{AlertResponse, Input, WindowAction};
 use aluminium_core::inspect::{BackendTestDriver, NativeAction, WidgetSnapshot};
-use aluminium_core::{App, HeuristicMeasurer, WidgetId, WindowId};
+use aluminium_core::{App, HeuristicMeasurer, NativeParent, WidgetId, WindowId};
 use aluminium_windows::Win32TestDriver;
 use std::time::Duration;
 use windows::Win32::Foundation::{HWND, LPARAM, RECT, WPARAM};
@@ -103,14 +103,22 @@ pub fn launch_production(app: App) -> Result<NativeDriver, String> {
 
 /// Make a visual capture deterministic (DESIGN_SYSTEM.md §9.2): hold the
 /// environment at reduced motion with no accent override and normal
-/// contrast. The backend draws its controls with the environment's accent,
-/// so this pins it; the platform's own is not read.
+/// contrast. Returns the line recorded with each capture: the accent the
+/// backend actually paints with, `SystemColor::Accent` resolved through
+/// the first window's Win32 palette (the user's accent from the registry,
+/// else Windows' default; the highlight colour under a contrast theme),
+/// so a runner with another accent shows up as a layout difference.
 pub fn steady_for_capture(native: &mut NativeDriver) -> String {
     native
         .driver
         .simulate_environment(Some(super::steady_environment()));
     native.driver.pump(super::STARTUP);
-    super::accent_line(None)
+    let accent = native.driver.windows().first().and_then(|&window| {
+        native
+            .driver
+            .resolved_system_color(window, aluminium_core::protocol::SystemColor::Accent)
+    });
+    super::accent_line(accent)
 }
 
 impl NativeDriver {
@@ -134,6 +142,20 @@ impl BackendTestDriver for NativeDriver {
 }
 
 impl TestDriverExt for NativeDriver {
+    /// Every widget the backend holds. `Win32TestDriver` gives no widget's
+    /// `HWND`, so the parents are not read back: the reference's stand,
+    /// and a widget only the backend has is placed in the first window.
+    fn native_tree(&self, windows: &[WindowId]) -> Option<Vec<(WidgetId, Option<NativeParent>)>> {
+        let _ = windows;
+        Some(
+            self.driver
+                .widgets()
+                .into_iter()
+                .map(|id| (id, None))
+                .collect(),
+        )
+    }
+
     /// Resize the outer window so the client area gets the requested size
     /// (`SetWindowPos`, which sends `WM_SIZE` as a user's drag does), and
     /// close with the system menu's Close command (`WM_SYSCOMMAND` /
