@@ -18,10 +18,15 @@
 //!
 //! How a kit becomes a theme (see `docs/THEMING.md`):
 //!
-//! 1. **Reference ramps.** The accent seed becomes a 10-step ramp and the
-//!    neutral parameters a 12-step ramp per appearance, in OKLCH so steps
-//!    are perceptually even and the dark ramp mirrors the light one.
-//! 2. **Semantic tokens.** Ramp steps are mapped onto the [`Palette`]
+//! 1. **Ramps.** The neutral parameters define one continuous OKLCH ramp
+//!    per appearance (background end to foreground end, the dark ramp
+//!    mirroring the light one), and the accent and status seeds are moved
+//!    along their own lightness in OKLCH. There are no fixed steps: each
+//!    token samples the ramp where its contrast target lands, so steps are
+//!    perceptually even and every text colour passes by construction.
+//!    (`DESIGN_SYSTEM.md` §4.1 sketched 10- and 12-step reference ramps;
+//!    nothing reads intermediate steps, so none are stored.)
+//! 2. **Semantic tokens.** Ramp samples are mapped onto the [`Palette`]
 //!    (with high-contrast overrides), and the other parameters onto
 //!    [`TypeScale`], [`ThemeMetrics`], [`LayoutMetrics`], [`Elevations`]
 //!    and [`Motion`]. Every text colour is chosen by contrast against the
@@ -53,14 +58,18 @@ mod serde_impls;
 #[cfg(test)]
 mod tests;
 
-pub use contrast::{reference_system_color, ContrastClass, ContrastIssue, CONTRAST_PAIRS};
+pub use contrast::{
+    reference_system_color, ContrastClass, ContrastIssue, ContrastReport, NativeException,
+    CONTRAST_PAIRS, NATIVE_EXCEPTIONS,
+};
 
-use super::tokens::{Contrast, Easing};
+use super::tokens::{Contrast, Easing, FocusRingStyle};
 use super::typography::FontWeight;
+use super::Platform;
 use super::Theme;
 use crate::protocol::{FontFamily, Rgba};
 
-/// The accent colour a kit derives its accent ramp from.
+/// The accent colour a kit derives its accent colours from.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 #[non_exhaustive]
 pub enum Accent {
@@ -379,6 +388,8 @@ pub struct FocusRing {
     /// is adjusted until it contrasts 3:1 with the backgrounds.
     #[cfg_attr(feature = "wire", serde(with = "serde_impls::hex_opt"))]
     pub color: Option<Rgba>,
+    /// How it is drawn: one outline, Fluent's two-tone ring, or inset.
+    pub style: FocusRingStyle,
 }
 
 impl FocusRing {
@@ -387,7 +398,14 @@ impl FocusRing {
             width,
             offset,
             color: None,
+            style: FocusRingStyle::Outline,
         }
+    }
+
+    /// The same ring drawn in `style`.
+    pub const fn with_style(mut self, style: FocusRingStyle) -> Self {
+        self.style = style;
+        self
     }
 }
 
@@ -481,7 +499,7 @@ impl DesignKit {
             control_height: 32.0,
             // 167 ms medium (200 / 1.2); short is then 83 ms.
             motion: MotionStyle::new(1.2, Easing::CubicBezier(0.0, 0.0, 0.0, 1.0)),
-            focus_ring: FocusRing::new(2.0, 1.0),
+            focus_ring: FocusRing::new(2.0, 1.0).with_style(FocusRingStyle::TwoTone),
             ..Self::new("Fluent")
         }
     }
@@ -559,15 +577,29 @@ impl DesignKit {
         build::build(self)
     }
 
-    /// Check the kit: parameters out of range, and every token pair in
-    /// [`CONTRAST_PAIRS`] of the built theme, in light and dark, at standard
-    /// and high contrast. Returns warnings rather than failing; an empty
-    /// list means the kit passes.
+    /// Check the kit for the platform the app runs on: parameters out of
+    /// range (font weights included), controls shorter than the platform's
+    /// minimum hit target, and every token pair in [`CONTRAST_PAIRS`] of the
+    /// built theme, in light and dark, at standard and high contrast (a kit
+    /// never claims a platform's [`NativeException`]s). Returns warnings
+    /// rather than failing; an empty list means the kit passes.
+    ///
+    /// A kit with [`Accent::System`] is checked against the platform's
+    /// reference accent, with white text on it: the protocol has no system
+    /// colour for text on the accent yet, so on a platform whose accent is
+    /// light (Windows' high-contrast themes) the pair is reported.
     pub fn validate(&self) -> Vec<KitWarning> {
+        self.validate_for(super::presets::current_platform())
+    }
+
+    /// [`DesignKit::validate`] for `platform`: its system colours (for
+    /// [`Accent::System`]) and its minimum hit target.
+    pub fn validate_for(&self, platform: Platform) -> Vec<KitWarning> {
         let mut warnings = build::parameter_warnings(self);
-        let platform = super::presets::current_platform();
+        let theme = self.build();
+        warnings.extend(build::hit_target_warning(&theme, platform));
         warnings.extend(
-            self.build()
+            theme
                 .contrast_issues(platform)
                 .into_iter()
                 .map(KitWarning::Contrast),
@@ -593,6 +625,13 @@ pub enum KitWarning {
         value: f32,
         used: f32,
     },
+    /// The built theme's regular control is shorter than the platform's
+    /// minimum hit target.
+    HitTarget {
+        platform: Platform,
+        control_height: f32,
+        minimum: f32,
+    },
     /// A token pair of the built theme is below its minimum contrast.
     Contrast(ContrastIssue),
 }
@@ -603,6 +642,14 @@ impl std::fmt::Display for KitWarning {
             KitWarning::Parameter { name, value, used } => {
                 write!(f, "{name} = {value} is out of range; {used} was used")
             }
+            KitWarning::HitTarget {
+                platform,
+                control_height,
+                minimum,
+            } => write!(
+                f,
+                "controls are {control_height}pt tall, below {platform:?}'s {minimum}pt minimum hit target"
+            ),
             KitWarning::Contrast(issue) => issue.fmt(f),
         }
     }

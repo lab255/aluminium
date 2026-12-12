@@ -212,7 +212,7 @@ impl Color {
     /// The non-token colour this colour stands for in `theme`, following
     /// palette aliases (see [`Color::resolve`]); `high` reads the
     /// high-contrast overrides first.
-    fn terminal(self, theme: &Theme, high: bool) -> Color {
+    pub(crate) fn terminal(self, theme: &Theme, high: bool) -> Color {
         let Color::Token(requested) = self else {
             return self;
         };

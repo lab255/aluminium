@@ -49,8 +49,8 @@ pub use idiom::{
 pub use kit::{ContrastIssue, DesignKit, KitError, KitWarning};
 pub use layout::{LayoutMetrics, Space, WidthRange};
 pub use tokens::{
-    Contrast, ControlStyle, Easing, Elevation, ElevationLevel, Elevations, Insets, Length,
-    MetricToken, Motion, Radii, Radius, Shadow, Spacing, Strokes, ThemeMetrics,
+    Contrast, ControlStyle, Easing, Elevation, ElevationLevel, Elevations, FocusRingStyle, Insets,
+    Length, MetricToken, Motion, Radii, Radius, Shadow, Spacing, Strokes, ThemeMetrics,
 };
 pub use typography::{FontWeight, TextRole, TypeScale, TypeStyle};
 
@@ -92,6 +92,13 @@ pub struct Theme {
     /// Colours that replace [`Theme::colors`] entries at high contrast.
     /// Sparse: tokens without an entry keep their palette colour.
     pub high_contrast: PaletteOverrides,
+    /// The platform whose own palette this is: set by the platform presets
+    /// ([`Theme::macos`], [`Theme::fluent`], [`Theme::adwaita`], and so
+    /// [`Theme::system`]), `None` for kits and anything else. Only such a
+    /// theme can claim a documented native contrast exception
+    /// ([`kit::NATIVE_EXCEPTIONS`]), and only for pairs whose colours are
+    /// still the preset's.
+    pub native_palette: Option<Platform>,
 }
 
 impl Default for Theme {
@@ -302,6 +309,37 @@ struct ThemeEnv {
     appearance: Option<Signal<Appearance>>,
     environment: Option<Signal<Environment>>,
     platform_body: TextStyle,
+    /// The backend's platform and layout metrics, for [`Theme::system`]
+    /// inside a computed theme: a re-evaluation after a signal written
+    /// outside the core has no current core to ask.
+    platform: Option<PlatformContext>,
+}
+
+/// What [`Theme::system`] is chosen from: the platform whose preset
+/// applies and the layout metrics the backend reports.
+#[derive(Clone, PartialEq, Debug)]
+pub(crate) struct PlatformContext {
+    pub(crate) platform: Platform,
+    pub(crate) layout: LayoutMetrics,
+}
+
+impl PlatformContext {
+    /// The current core's backend, if there is a current core.
+    fn of_current_core() -> Option<Self> {
+        crate::runtime::current_metrics().map(|m| PlatformContext {
+            platform: m.platform(),
+            layout: m.layout_metrics(),
+        })
+    }
+}
+
+/// The platform context in effect: the one a computed theme being
+/// evaluated captured when it was put in place, else the current core's,
+/// else `None` (no backend: callers use the compile target).
+pub(crate) fn platform_context() -> Option<PlatformContext> {
+    ACTIVE_SCOPES
+        .with(|s| s.borrow().last().and_then(|(_, env)| env.platform.clone()))
+        .or_else(PlatformContext::of_current_core)
 }
 
 impl ThemeEnv {
@@ -318,6 +356,7 @@ impl ThemeEnv {
             platform_body: crate::runtime::current_metrics()
                 .map(|m| m.body_font())
                 .unwrap_or_else(|| DefaultMetrics.body_font()),
+            platform: PlatformContext::of_current_core(),
         }
     }
 }
@@ -328,9 +367,10 @@ struct ThemeContext(ThemeReader);
 
 thread_local! {
     /// The theme used where no app theme or `ThemeScope` is in scope: the
-    /// last [`Theme::system`] built, kept while it is still the one the
-    /// current backend would get.
-    static FALLBACK: RefCell<Option<Rc<Theme>>> = const { RefCell::new(None) };
+    /// last [`Theme::system`] built, with the platform context it was built
+    /// for (`None`: no backend).
+    #[allow(clippy::type_complexity)]
+    static FALLBACK: RefCell<Option<(Option<PlatformContext>, Rc<Theme>)>> = const { RefCell::new(None) };
     /// While a computed theme is evaluated: the theme around it, which is
     /// the nearest theme inside it (innermost last).
     static ACTIVE_SCOPES: RefCell<Vec<(ThemeReader, ThemeEnv)>> = const { RefCell::new(Vec::new()) };
@@ -365,12 +405,16 @@ fn nearest_reader() -> ThemeReader {
 /// [`Theme::system`] for the backend in use here, built once while the
 /// platform and its layout metrics stay the same.
 fn fallback() -> Rc<Theme> {
-    let system = Theme::system();
+    let context = platform_context();
     FALLBACK.with(|slot| {
         let mut slot = slot.borrow_mut();
         match &*slot {
-            Some(theme) if **theme == system => theme.clone(),
-            _ => slot.insert(Rc::new(system)).clone(),
+            Some((built_for, theme)) if *built_for == context => theme.clone(),
+            _ => {
+                let theme = Rc::new(Theme::system_for(context.clone()));
+                *slot = Some((context, theme.clone()));
+                theme
+            }
         }
     })
 }

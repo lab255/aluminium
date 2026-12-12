@@ -142,6 +142,26 @@ pub struct ThemeMetrics {
     pub focus_ring_width: f32,
     /// Gap between a control's edge and its focus ring (negative insets it).
     pub focus_ring_offset: f32,
+    /// How the focus ring is drawn.
+    pub focus_ring_style: FocusRingStyle,
+}
+
+/// How a themed control draws its focus ring.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug, Default)]
+#[non_exhaustive]
+#[cfg_attr(feature = "wire", derive(serde::Serialize, serde::Deserialize))]
+#[cfg_attr(feature = "wire", serde(rename_all = "snake_case"))]
+pub enum FocusRingStyle {
+    /// One ring in the focus colour, `focus_ring_offset` outside the
+    /// control's edge (macOS, GNOME).
+    #[default]
+    Outline,
+    /// Fluent's: the ring in the focus colour with a 1pt inner ring in the
+    /// window background colour between it and the control, so it reads on
+    /// any fill.
+    TwoTone,
+    /// One ring drawn inside the control's edge; the offset is ignored.
+    Inset,
 }
 
 impl ThemeMetrics {

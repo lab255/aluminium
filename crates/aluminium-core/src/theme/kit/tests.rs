@@ -3,7 +3,7 @@
 
 use super::color_space::{contrast_ratio, to_oklch};
 use super::*;
-use crate::protocol::{Appearance, ColorValue, SystemColor};
+use crate::protocol::{Appearance, ColorValue, Rgba, SystemColor};
 use crate::theme::{Color, ColorToken, ControlStyle, Idiom, Platform, Radius};
 
 /// A small deterministic generator (xorshift64*), so the random kits are
@@ -112,6 +112,11 @@ fn random_kit(rng: &mut Rng, sane: bool) -> DesignKit {
         width: focus_w,
         offset: focus_o,
         color: rng.chance(3).then(|| rng.color()),
+        style: [
+            crate::theme::FocusRingStyle::Outline,
+            crate::theme::FocusRingStyle::TwoTone,
+            crate::theme::FocusRingStyle::Inset,
+        ][(rng.next() % 3) as usize],
     };
     kit.contrast = match rng.next() % 3 {
         0 => Contrast::Standard,
@@ -186,6 +191,11 @@ fn a_thousand_random_kits_build_and_validate() {
                     assert!(!issue.to_string().is_empty());
                 }
                 KitWarning::Parameter { name, .. } => assert!(!name.is_empty()),
+                KitWarning::HitTarget {
+                    control_height,
+                    minimum,
+                    ..
+                } => assert!(control_height < minimum, "seed {seed}"),
             }
         }
     }
@@ -203,7 +213,11 @@ fn in_range_seeded_kits_pass_the_contrast_check() {
         if kit.accent == Accent::System {
             kit.accent = Accent::Seed(rng.color());
         }
-        let warnings = kit.validate();
+        let warnings: Vec<_> = kit
+            .validate()
+            .into_iter()
+            .filter(|w| matches!(w, KitWarning::Contrast(_)))
+            .collect();
         if !warnings.is_empty() {
             failures.push(format!("seed {seed}: {}", warnings[0]));
         }
@@ -284,13 +298,98 @@ fn every_built_in_theme_passes_the_contrast_assertion() {
         );
     }
     for kit in [DesignKit::aluminium(), DesignKit::fluent()] {
+        for platform in [Platform::MacOS, Platform::Windows, Platform::Linux] {
+            let contrast: Vec<_> = kit
+                .validate_for(platform)
+                .into_iter()
+                .filter(|w| matches!(w, KitWarning::Contrast(_)))
+                .collect();
+            assert!(
+                contrast.is_empty(),
+                "{} on {platform:?}: {contrast:?}",
+                kit.name
+            );
+        }
+    }
+}
+
+/// Review ruling: body-size secondary text, links and text on accent or
+/// selection need 4.5:1; 3:1 is only for large text and non-text UI.
+/// Where a platform preset mirrors a native colour below that, the pair is
+/// a documented exception, reported apart from the failures, and only for
+/// that preset with its own colours.
+#[test]
+fn native_exceptions_are_explicit_and_only_for_the_platform_preset() {
+    use ContrastClass as C;
+    assert_eq!(C::SecondaryText.minimum(false), 4.5);
+    assert_eq!(C::TextOnFill.minimum(false), 4.5);
+    assert_eq!(C::LargeText.minimum(false), 3.0);
+    assert_eq!(C::Graphic.minimum(false), 3.0);
+
+    // macOS's secondary label (3.8:1) and white on its accent (4.0:1) are
+    // reported as native exceptions, not passed silently.
+    let report = Theme::macos().contrast_report(Platform::MacOS);
+    assert!(report.issues.is_empty(), "{:?}", report.issues);
+    let waived = |report: &ContrastReport, fg, bg| {
+        report
+            .native_exceptions
+            .iter()
+            .any(|i| i.foreground == fg && i.background == bg && i.native_exception.is_some())
+    };
+    assert!(waived(
+        &report,
+        ColorToken::SecondaryLabel,
+        ColorToken::WindowBackground
+    ));
+    assert!(waived(&report, ColorToken::OnAccent, ColorToken::Accent));
+    let adwaita = Theme::adwaita().contrast_report(Platform::Linux);
+    assert!(adwaita.issues.is_empty(), "{:?}", adwaita.issues);
+    assert!(waived(&adwaita, ColorToken::OnAccent, ColorToken::Accent));
+
+    // Every documented exception is still needed by its preset.
+    for e in NATIVE_EXCEPTIONS {
+        let report = Theme::for_platform(e.platform).contrast_report(e.platform);
         assert!(
-            kit.validate().is_empty(),
-            "{}: {:?}",
-            kit.name,
-            kit.validate()
+            report
+                .native_exceptions
+                .iter()
+                .any(|i| i.native_exception == Some(e)),
+            "{e:?} is no longer needed"
         );
     }
+
+    // Another platform's check, an edited pair, or a kit with the very same
+    // colours: failures, never exceptions.
+    let elsewhere = Theme::macos().contrast_report(Platform::Linux);
+    assert!(elsewhere.native_exceptions.is_empty());
+    let edited = Theme::macos().with_color(
+        ColorToken::SecondaryLabel,
+        Color::adaptive(Rgba::rgb(128, 128, 128), Rgba::rgb(150, 150, 150)),
+    );
+    let edited = edited.contrast_report(Platform::MacOS);
+    assert!(edited
+        .issues
+        .iter()
+        .any(|i| i.foreground == ColorToken::SecondaryLabel));
+    assert!(!waived(
+        &edited,
+        ColorToken::SecondaryLabel,
+        ColorToken::WindowBackground
+    ));
+    let kit = DesignKit::new("System accent")
+        .accent(Accent::System)
+        .build();
+    assert_eq!(
+        Color::Token(ColorToken::OnAccent).terminal(&kit, false),
+        Color::Token(ColorToken::OnAccent).terminal(&Theme::adwaita(), false),
+        "same colours as Adwaita's pair"
+    );
+    let kit = kit.contrast_report(Platform::Linux);
+    assert!(kit.native_exceptions.is_empty());
+    assert!(kit
+        .issues
+        .iter()
+        .any(|i| i.foreground == ColorToken::OnAccent && i.background == ColorToken::Accent));
 }
 
 /// The contrast check composites translucent colours before measuring, so
@@ -556,4 +655,114 @@ mod serialisation {
             assert!(DesignKit::from_toml(bad).is_err(), "{bad}");
         }
     }
+}
+
+/// Review finding: `validate()` names a failing pair itself (not only
+/// `Theme::contrast_issues`). A system accent is a real case: white on
+/// Windows' high-contrast accent (Aquatic's #8EE3F0) is 1.46:1, and a kit
+/// cannot know the platform's foreground for it until the protocol has one.
+#[test]
+fn validate_reports_a_failing_pair_of_a_system_accent_kit() {
+    let kit = DesignKit::aluminium().accent(Accent::System);
+    let warnings = kit.validate_for(Platform::Windows);
+    let issue = warnings
+        .iter()
+        .find_map(|w| match w {
+            KitWarning::Contrast(i)
+                if i.foreground == ColorToken::OnAccent && i.background == ColorToken::Accent =>
+            {
+                Some(*i)
+            }
+            _ => None,
+        })
+        .unwrap_or_else(|| panic!("no OnAccent on Accent warning: {warnings:?}"));
+    assert!(issue.high_contrast);
+    assert!((issue.ratio - 1.46).abs() < 0.01, "{issue}");
+    assert!(
+        issue.native_exception.is_none(),
+        "kits never get exceptions"
+    );
+    // The same kit with its own accent passes.
+    let seeded = DesignKit::aluminium().validate_for(Platform::Windows);
+    assert!(
+        !seeded.iter().any(|w| matches!(w, KitWarning::Contrast(_))),
+        "{seeded:?}"
+    );
+}
+
+/// Review finding: the built theme's minimum hit target is the platform's,
+/// not the kit's own (possibly shrunken) control, and `validate` warns when
+/// the controls are shorter than it.
+#[test]
+fn undersized_controls_are_reported_against_the_platform_minimum() {
+    let kit = DesignKit::aluminium()
+        .density(Density::Factor(0.5))
+        .control_height(16.0);
+    let theme = kit.build();
+    assert_eq!(
+        theme.layout.min_hit_target,
+        crate::theme::LayoutMetrics::for_platform(Platform::current()).min_hit_target
+    );
+    let warnings = kit.validate_for(Platform::MacOS);
+    assert!(
+        warnings.contains(&KitWarning::HitTarget {
+            platform: Platform::MacOS,
+            control_height: 8.0,
+            minimum: 20.0,
+        }),
+        "{warnings:?}"
+    );
+    // Aluminium's 30pt controls meet macOS's 20pt minimum but not
+    // Windows' 32 or GNOME's 34; Fluent's 32 meets Windows'.
+    let hit = |kit: &DesignKit, platform| {
+        kit.validate_for(platform)
+            .into_iter()
+            .any(|w| matches!(w, KitWarning::HitTarget { .. }))
+    };
+    assert!(!hit(&DesignKit::aluminium(), Platform::MacOS));
+    assert!(hit(&DesignKit::aluminium(), Platform::Windows));
+    assert!(!hit(&DesignKit::fluent(), Platform::Windows));
+}
+
+/// Review finding: font weights outside 1–1000 are clamped with a
+/// warning, like every other parameter.
+#[test]
+fn clamped_font_weights_are_reported() {
+    use crate::theme::FontWeight;
+    let kit = DesignKit::new("weights").type_scale(
+        TypeRamp::new(crate::protocol::FontFamily::System, 14.0, 1.2)
+            .weights(FontWeight(65535), FontWeight(0)),
+    );
+    let warnings = kit.validate_for(Platform::MacOS);
+    for (name, value, used) in [
+        ("type_scale.regular", 65535.0, 1000.0),
+        ("type_scale.emphasis", 0.0, 1.0),
+    ] {
+        assert!(
+            warnings.contains(&KitWarning::Parameter { name, value, used }),
+            "{name}: {warnings:?}"
+        );
+    }
+    let theme = kit.build();
+    assert_eq!(theme.type_scale.body.weight, FontWeight(1000));
+    assert_eq!(theme.type_scale.headline.weight, FontWeight(1));
+}
+
+/// §4.1: the focus ring has a style, which reaches the theme's metrics.
+#[test]
+fn the_focus_ring_style_reaches_the_theme() {
+    use crate::theme::FocusRingStyle as S;
+    assert_eq!(
+        DesignKit::aluminium().build().metrics.focus_ring_style,
+        S::Outline
+    );
+    assert_eq!(
+        DesignKit::fluent().build().metrics.focus_ring_style,
+        S::TwoTone
+    );
+    assert_eq!(Theme::fluent().metrics.focus_ring_style, S::TwoTone);
+    assert_eq!(Theme::macos().metrics.focus_ring_style, S::Outline);
+    assert_eq!(Theme::adwaita().metrics.focus_ring_style, S::Outline);
+    let inset = DesignKit::aluminium().focus_ring(FocusRing::new(2.0, 0.0).with_style(S::Inset));
+    assert_eq!(inset.build().metrics.focus_ring_style, S::Inset);
 }

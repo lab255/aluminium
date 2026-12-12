@@ -223,7 +223,8 @@ fn the_adwaita_preset_carries_libadwaita_values() {
     assert_eq!(t.metrics.control_height_regular, 34.0);
     let light = |token| t.resolve(token, Appearance::Light);
     let dark = |token| t.resolve(token, Appearance::Dark);
-    assert_eq!(light(ColorToken::Accent), Rgba::rgb(53, 132, 228).into());
+    // The accent is the desktop's (see `the_system_preset_follows_the_platforms_accent`).
+    assert_eq!(light(ColorToken::Accent), SystemColor::Accent.into());
     assert_eq!(
         light(ColorToken::WindowBackground),
         Rgba::rgb(250, 250, 250).into()
@@ -520,4 +521,182 @@ fn new_metric_tokens_resolve() {
     assert_eq!(Length::from(Radius::None).resolve(&t), 0.0);
     assert_eq!(Length::from(MetricToken::RadiusXl).resolve(&t), 12.0);
     assert_eq!(Length::from(MetricToken::StrokeStrong).resolve(&t), 2.0);
+}
+
+// ---------------------------------------------------------------------------
+// Computed themes keep their backend
+
+/// A window whose app theme is computed from `tick` and returns
+/// `Theme::system()`: two labels in a row spaced by `Space::Control`, the
+/// first coloured with `ColorToken::Label`.
+fn computed_system_app(
+    metrics: impl PlatformMetrics + 'static,
+) -> (
+    UiCore,
+    Vec<Mutation>,
+    crate::reactive::Signal<u32>,
+    WidgetId,
+    WidgetId,
+) {
+    let tick = signal(0u32);
+    let core = UiCore::new(
+        App::new()
+            .window(Window::new("t", || {
+                Row::new()
+                    .gap(Space::Control)
+                    .child(Text::new("a").color(ColorToken::Label))
+                    .child(Text::new("b"))
+                    .into()
+            }))
+            .theme(ThemeSource::computed(move || {
+                tick.get();
+                Theme::system()
+            })),
+    );
+    core.set_measurer(HeuristicMeasurer);
+    core.set_metrics(metrics);
+    let init = core.init();
+    let id = |text: &str| {
+        init.iter()
+            .find_map(|m| match m {
+                Mutation::Create { id, props, .. } if props.contains(&Prop::Text(text.into())) => {
+                    Some(*id)
+                }
+                _ => None,
+            })
+            .expect("label")
+    };
+    let (a, b) = (id("a"), id("b"));
+    (core, init, tick, a, b)
+}
+
+/// The last frame `batches` give `target`.
+fn last_frame(batches: &[&[Mutation]], target: WidgetId) -> crate::protocol::Rect {
+    batches
+        .iter()
+        .flat_map(|b| b.iter())
+        .filter_map(|m| match m {
+            Mutation::SetFrame { id, frame } if *id == target => Some(*frame),
+            _ => None,
+        })
+        .next_back()
+        .expect("a frame")
+}
+
+/// Review finding: a computed theme re-evaluated by a signal written
+/// outside the core (no current core) must keep the backend's layout
+/// metrics, not fall back to the host's.
+#[test]
+fn a_computed_system_theme_keeps_the_backends_layout_metrics() {
+    let mut layout = LayoutMetrics::macos();
+    layout.control = 7.0;
+    let (core, init, tick, a, b) = computed_system_app(On(Platform::MacOS, Some(layout)));
+    let gap = |batches: &[&[Mutation]]| {
+        let (fa, fb) = (last_frame(batches, a), last_frame(batches, b));
+        fb.x - (fa.x + fa.width)
+    };
+    assert_eq!(gap(&[&init]), 7.0);
+    tick.set(1);
+    let after = core.flush();
+    assert_eq!(gap(&[&init, &after]), 7.0, "{after:?}");
+}
+
+/// Review finding: the same re-evaluation must keep the backend's
+/// platform: Adwaita's literal label colour, not macOS's system colour.
+#[test]
+fn a_computed_system_theme_keeps_the_backends_platform() {
+    let (core, init, tick, a, _) = computed_system_app(On(Platform::Linux, None));
+    let adwaita = Theme::adwaita().resolve(ColorToken::Label, Appearance::Light);
+    assert_eq!(colours(&init, a), vec![Prop::TextColor(Some(adwaita))]);
+    tick.set(1);
+    let after = core.flush();
+    let changed = colours(&after, a);
+    assert!(
+        changed.iter().all(|p| *p == Prop::TextColor(Some(adwaita))),
+        "the label left Adwaita's palette: {changed:?}"
+    );
+}
+
+// ---------------------------------------------------------------------------
+// The platform's accent
+
+/// Review finding: on Linux, `Theme::system()`'s accent is the backend's
+/// `SystemColor::Accent` (GTK resolves it from the active theme and the
+/// desktop's accent, and re-applies it when that changes), not a fixed
+/// blue. Likewise the link and focus ring, on every platform that reports
+/// an accent; libadwaita's #3584E4 is only the reference value.
+#[test]
+fn the_system_preset_follows_the_platforms_accent() {
+    let core = UiCore::new(App::new().window(Window::new("t", || {
+        Column::new()
+            .child(Text::new("accent").color(ColorToken::Accent))
+            .child(Text::new("link").color(ColorToken::Link))
+            .child(Text::new("focus").color(ColorToken::FocusRing))
+            .into()
+    })));
+    core.set_measurer(HeuristicMeasurer);
+    core.set_metrics(On(Platform::Linux, None));
+    let init = core.init();
+    let id = |text: &str| {
+        init.iter()
+            .find_map(|m| match m {
+                Mutation::Create { id, props, .. } if props.contains(&Prop::Text(text.into())) => {
+                    Some(*id)
+                }
+                _ => None,
+            })
+            .expect("label")
+    };
+    let system = |c: SystemColor| Prop::TextColor(Some(ColorValue::System(c)));
+    for (text, color) in [
+        ("accent", SystemColor::Accent),
+        ("link", SystemColor::Link),
+        ("focus", SystemColor::Accent),
+    ] {
+        assert_eq!(colours(&init, id(text)), [system(color)], "{text}");
+    }
+    // A new desktop accent is the backend's to paint: no prop goes literal.
+    let green = core.handle_event(Event::EnvironmentChanged(Environment {
+        accent: Some(Rgba::rgb(46, 194, 126)),
+        ..Environment::default()
+    }));
+    for text in ["accent", "link", "focus"] {
+        assert!(
+            colours(&green, id(text))
+                .iter()
+                .all(|p| matches!(p, Prop::TextColor(Some(ColorValue::System(_))))),
+            "{text}: {green:?}"
+        );
+    }
+    // Every platform preset that has a platform accent uses it.
+    for theme in [Theme::macos(), Theme::fluent(), Theme::adwaita()] {
+        assert_eq!(
+            theme.colors.get(ColorToken::Accent),
+            Color::System(SystemColor::Accent),
+            "{}",
+            theme.name
+        );
+    }
+    // The reference value stays libadwaita 1.5's blue.
+    assert_eq!(
+        kit::reference_system_color(
+            Platform::Linux,
+            SystemColor::Accent,
+            Appearance::Light,
+            false
+        ),
+        Rgba::rgb(53, 132, 228)
+    );
+}
+
+/// Review nit: the default theme is cached by platform context, so lookups
+/// in the same context share one theme and a new context rebuilds it.
+#[test]
+fn the_fallback_theme_is_cached_by_platform_context() {
+    let first = fallback();
+    assert!(Rc::ptr_eq(&first, &fallback()), "a cache hit");
+    let (_, nearest, _) = seen_with(On(Platform::Windows, None));
+    assert_eq!(nearest.native_palette, Some(Platform::Windows));
+    let again = fallback();
+    assert_eq!(again.native_palette, Some(Platform::current()));
 }

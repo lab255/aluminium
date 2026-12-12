@@ -6,20 +6,22 @@ use crate::metrics::{DefaultMetrics, PlatformMetrics};
 use crate::protocol::{Appearance, ColorValue, Rgba, SystemColor};
 use crate::theme::{ColorToken, Platform, Theme};
 
-/// How text or a part of the UI is used, which sets its minimum contrast.
+/// How text or a part of the UI is used, which sets its minimum contrast
+/// (`DESIGN_SYSTEM.md` §9.1: 4.5:1 for text, 3:1 only for large text and
+/// non-text UI).
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 #[non_exhaustive]
 pub enum ContrastClass {
     /// Body text: 4.5:1 (WCAG AA), 7:1 at high contrast (AAA).
     Text,
-    /// Secondary text and links: 3:1, 4.5:1 at high contrast. Every
-    /// platform's own secondary label sits between 3:1 and 4.5:1 on its
-    /// window background (macOS's measures 3.8:1).
+    /// Secondary text and links, at body size: 4.5:1 at every contrast.
     SecondaryText,
-    /// Text on an accent or selection fill: 3:1. macOS's own white on
-    /// system blue measures 4.0:1 in light and 3.6:1 in dark; kits aim for
-    /// 4.5:1 regardless.
+    /// Text on an accent or selection fill, at body size: 4.5:1 at every
+    /// contrast.
     TextOnFill,
+    /// Large text (18pt, or 14pt bold, and up): 3:1, 4.5:1 at high
+    /// contrast.
+    LargeText,
     /// Non-text UI that must be seen (focus rings, strong borders, status
     /// glyphs, the accent against the window): 3:1 (WCAG 1.4.11).
     Graphic,
@@ -31,12 +33,51 @@ impl ContrastClass {
         match (self, high) {
             (ContrastClass::Text, false) => 4.5,
             (ContrastClass::Text, true) => 7.0,
-            (ContrastClass::SecondaryText, false) => 3.0,
-            (ContrastClass::SecondaryText, true) => 4.5,
-            (ContrastClass::TextOnFill | ContrastClass::Graphic, _) => 3.0,
+            (ContrastClass::SecondaryText | ContrastClass::TextOnFill, _) => 4.5,
+            (ContrastClass::LargeText, false) => 3.0,
+            (ContrastClass::LargeText, true) => 4.5,
+            (ContrastClass::Graphic, _) => 3.0,
         }
     }
 }
+
+/// A pair a platform preset deliberately leaves below its minimum, because
+/// it mirrors the platform's own colours: an app that looks native has the
+/// native contrast, and is no worse than the controls around it.
+///
+/// An exception applies only to that platform's preset
+/// ([`Theme::native_palette`]) and only while both colours of the pair are
+/// still the preset's own, at the contrast being checked. It never applies
+/// to a [`DesignKit`](super::DesignKit), even one with
+/// [`Accent::System`](super::Accent::System), nor to a preset whose pair
+/// was edited. [`Theme::contrast_report`] lists every pair it waives
+/// separately from the failures.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+#[non_exhaustive]
+pub struct NativeException {
+    pub platform: Platform,
+    pub foreground: ColorToken,
+    pub background: ColorToken,
+    /// Why the platform's value is kept, with its measured ratio.
+    pub reason: &'static str,
+}
+
+const fn exception(
+    platform: Platform,
+    foreground: ColorToken,
+    background: ColorToken,
+    reason: &'static str,
+) -> NativeException {
+    NativeException {
+        platform,
+        foreground,
+        background,
+        reason,
+    }
+}
+
+/// Every documented native exception.
+pub const NATIVE_EXCEPTIONS: &[NativeException] = NATIVE_EXCEPTION_TABLE;
 
 /// The pairs every theme is checked on: (foreground, background, class).
 /// Warning is not checked as a foreground: every platform's warning hue
@@ -76,6 +117,10 @@ pub const CONTRAST_PAIRS: &[(ColorToken, ColorToken, ContrastClass)] = {
 #[derive(Clone, Copy, PartialEq, Debug)]
 #[non_exhaustive]
 pub struct ContrastIssue {
+    /// The documented exception that waives it, in
+    /// [`ContrastReport::native_exceptions`]; `None` in
+    /// [`ContrastReport::issues`].
+    pub native_exception: Option<&'static NativeException>,
     pub foreground: ColorToken,
     pub background: ColorToken,
     pub appearance: Appearance,
@@ -106,15 +151,39 @@ impl std::fmt::Display for ContrastIssue {
     }
 }
 
+/// What [`Theme::contrast_report`] found.
+#[derive(Clone, PartialEq, Debug, Default)]
+#[non_exhaustive]
+pub struct ContrastReport {
+    /// Pairs below their minimum: failures.
+    pub issues: Vec<ContrastIssue>,
+    /// Pairs below their minimum that a documented [`NativeException`]
+    /// waives (each issue names its exception).
+    pub native_exceptions: Vec<ContrastIssue>,
+}
+
 impl Theme {
     /// Check every pair in [`CONTRAST_PAIRS`] in light and dark, at
-    /// standard and high contrast, and return the pairs below their
-    /// minimum. System colours are given the values `platform` is expected
-    /// to report (see [`reference_system_color`]); translucent colours are
-    /// composited over what they sit on (a background over the window
-    /// background, the window background over white or black).
+    /// standard and high contrast, and return the failures: pairs below
+    /// their minimum that no [`NativeException`] waives. See
+    /// [`Theme::contrast_report`].
     pub fn contrast_issues(&self, platform: Platform) -> Vec<ContrastIssue> {
-        let mut issues = Vec::new();
+        self.contrast_report(platform).issues
+    }
+
+    /// Check every pair in [`CONTRAST_PAIRS`] in light and dark, at
+    /// standard and high contrast. Pairs below their minimum are failures
+    /// unless this is `platform`'s own preset ([`Theme::native_palette`])
+    /// and a [`NativeException`] covers the pair with its colours still the
+    /// preset's; those are reported separately.
+    ///
+    /// System colours are given the values `platform` is expected to report
+    /// (see [`reference_system_color`]); translucent colours are composited
+    /// over what they sit on (a background over the window background, the
+    /// window background over white or black).
+    pub fn contrast_report(&self, platform: Platform) -> ContrastReport {
+        let mut report = ContrastReport::default();
+        let native = (self.native_palette == Some(platform)).then(|| Theme::for_platform(platform));
         for high in [false, true] {
             for appearance in [Appearance::Light, Appearance::Dark] {
                 let concrete = |token: ColorToken| {
@@ -143,7 +212,21 @@ impl Theme {
                     let minimum = class.minimum(high);
                     // A hair of tolerance for 8-bit rounding.
                     if ratio + 1e-3 < minimum {
-                        issues.push(ContrastIssue {
+                        let unchanged = |token: ColorToken| {
+                            native.as_ref().is_some_and(|preset| {
+                                crate::theme::Color::Token(token).terminal(self, high)
+                                    == crate::theme::Color::Token(token).terminal(preset, high)
+                            })
+                        };
+                        let native_exception = NATIVE_EXCEPTIONS.iter().find(|e| {
+                            e.platform == platform
+                                && e.foreground == fg
+                                && e.background == bg
+                                && unchanged(fg)
+                                && unchanged(bg)
+                        });
+                        let issue = ContrastIssue {
+                            native_exception,
                             foreground: fg,
                             background: bg,
                             appearance,
@@ -151,14 +234,57 @@ impl Theme {
                             class,
                             ratio,
                             minimum,
-                        });
+                        };
+                        match native_exception {
+                            Some(_) => report.native_exceptions.push(issue),
+                            None => report.issues.push(issue),
+                        }
                     }
                 }
             }
         }
-        issues
+        report
     }
 }
+
+/// The native exceptions, by platform. Filled from what the presets
+/// measure against [`reference_system_color`]; the test
+/// `every_built_in_theme_passes_the_contrast_assertion` checks that each
+/// entry is still needed.
+const NATIVE_EXCEPTION_TABLE: &[NativeException] = {
+    use ColorToken as T;
+    use Platform::{Linux, MacOS};
+    const MAC_SECONDARY: &str =
+        "NSColor.secondaryLabelColor: 3.8-4.0:1 on the light window and content backgrounds";
+    const ADW_SECONDARY: &str =
+        "libadwaita's .dim-label (55% of the foreground): 3.2:1 on the light backgrounds";
+    &[
+        exception(MacOS, T::SecondaryLabel, T::WindowBackground, MAC_SECONDARY),
+        exception(MacOS, T::SecondaryLabel, T::ControlBackground, MAC_SECONDARY),
+        exception(MacOS, T::SecondaryLabel, T::GroupBackground, MAC_SECONDARY),
+        exception(
+            MacOS,
+            T::Link,
+            T::WindowBackground,
+            "NSColor.linkColor: 4.45:1 on the light window background",
+        ),
+        exception(
+            MacOS,
+            T::OnAccent,
+            T::Accent,
+            "white on the system accent, as AppKit's own default buttons: 4.0:1 light, 3.65:1 dark (system blue)",
+        ),
+        exception(Linux, T::SecondaryLabel, T::WindowBackground, ADW_SECONDARY),
+        exception(Linux, T::SecondaryLabel, T::ControlBackground, ADW_SECONDARY),
+        exception(Linux, T::SecondaryLabel, T::GroupBackground, ADW_SECONDARY),
+        exception(
+            Linux,
+            T::OnAccent,
+            T::Accent,
+            "white on accent_bg_color, as libadwaita's suggested-action buttons: 3.77:1 (#3584E4)",
+        ),
+    ]
+};
 
 /// The value a system colour is checked with on `platform`. These are
 /// static approximations of what each backend reports at its default

@@ -9,8 +9,8 @@ use crate::theme::tokens::{
 };
 use crate::theme::typography::{FontWeight, TypeScale, TypeStyle};
 use crate::theme::{
-    Color, ColorToken, ControlStyle, Idiom, LayoutMetrics, Palette, PaletteOverrides, Theme,
-    WidthRange,
+    Color, ColorToken, ControlStyle, Idiom, LayoutMetrics, Palette, PaletteOverrides, Platform,
+    Theme, WidthRange,
 };
 use std::borrow::Cow;
 use std::time::Duration;
@@ -81,6 +81,19 @@ fn params(kit: &DesignKit) -> (Params, Vec<KitWarning>) {
         }
         e => e,
     };
+    for (name, weight) in [
+        ("type_scale.regular", kit.type_scale.regular),
+        ("type_scale.emphasis", kit.type_scale.emphasis),
+    ] {
+        let used = weight.0.clamp(1, 1000);
+        if used != weight.0 {
+            w.push(KitWarning::Parameter {
+                name,
+                value: f32::from(weight.0),
+                used: f32::from(used),
+            });
+        }
+    }
     let p = Params {
         neutral_hue: f64::from(hue),
         neutral_chroma: f64::from(clamp(
@@ -160,6 +173,18 @@ pub(super) fn parameter_warnings(kit: &DesignKit) -> Vec<KitWarning> {
     params(kit).1
 }
 
+/// A warning when the built theme's regular control is shorter than
+/// `platform`'s minimum hit target (`DESIGN_SYSTEM.md` §4.2).
+pub(super) fn hit_target_warning(theme: &Theme, platform: Platform) -> Option<KitWarning> {
+    let minimum = LayoutMetrics::for_platform(platform).min_hit_target;
+    let control_height = theme.metrics.control_height_regular;
+    (control_height < minimum).then_some(KitWarning::HitTarget {
+        platform,
+        control_height,
+        minimum,
+    })
+}
+
 pub(super) fn build(kit: &DesignKit) -> Theme {
     let (p, _) = params(kit);
     let (colors, high_contrast) = palette(kit, &p);
@@ -177,6 +202,8 @@ pub(super) fn build(kit: &DesignKit) -> Theme {
         elevation: elevation(kit, &p),
         contrast: kit.contrast,
         high_contrast,
+        // A kit never claims a platform's native contrast exceptions.
+        native_palette: None,
     }
 }
 
@@ -392,9 +419,11 @@ fn side(kit: &DesignKit, p: &Params, dark: bool) -> Side {
     set(T::OnAccent, on_accent);
     set(T::SelectedBackground, accent);
     set(T::SelectedLabel, on_accent);
+    // 4.6, not 4.5: the accent's chroma keeps 8-bit rounding from landing
+    // exactly on the target, so aim a little above it.
     set(
         T::Link,
-        passing(accent_seed, &[window, control, elevated], 4.5),
+        passing(accent_seed, &[window, control, elevated], 4.6),
     );
     let focus_seed = kit.focus_ring.color.map(to_oklch).unwrap_or(accent_seed);
     let focus = passing(focus_seed, &[window, control, elevated, sidebar], 3.0);
@@ -574,12 +603,12 @@ fn metrics(kit: &DesignKit, p: &Params) -> ThemeMetrics {
         control_height_large: pt(h * 1.2),
         focus_ring_width: p.focus_width,
         focus_ring_offset: p.focus_offset,
+        focus_ring_style: kit.focus_ring.style,
     }
 }
 
 fn layout(p: &Params) -> LayoutMetrics {
     let f = p.density;
-    let small = pt(p.control_height * f * 0.8);
     let mut layout = LayoutMetrics::macos();
     layout.window_margin = pt(20.0 * f);
     layout.control = pt(8.0 * f);
@@ -594,7 +623,9 @@ fn layout(p: &Params) -> LayoutMetrics {
     layout.row_height_large = pt(40.0 * f);
     layout.content_max_width = Some(720.0);
     layout.sidebar_width = WidthRange::new(180.0, 240.0, 320.0);
-    layout.min_hit_target = small;
+    // The platform's minimum, not the kit's own smallest control: a check
+    // against it must catch an undersized kit (see `hit_target_warning`).
+    layout.min_hit_target = LayoutMetrics::for_platform(current_platform()).min_hit_target;
     layout
 }
 

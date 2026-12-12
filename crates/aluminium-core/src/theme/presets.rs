@@ -13,8 +13,8 @@ use super::color::{Color, ColorToken, Palette, PaletteOverrides};
 use super::components::{ButtonStyles, ComponentStyle, Components, StateStyle};
 use super::kit::DesignKit;
 use super::tokens::{
-    Contrast, ControlStyle, Easing, ElevationLevel, Elevations, MetricToken, Motion, Radii, Shadow,
-    Spacing, Strokes, ThemeMetrics,
+    Contrast, ControlStyle, Easing, ElevationLevel, Elevations, FocusRingStyle, MetricToken,
+    Motion, Radii, Shadow, Spacing, Strokes, ThemeMetrics,
 };
 use super::typography::{FontWeight, TypeScale, TypeStyle};
 use super::{Idiom, LayoutMetrics, Platform, Theme};
@@ -51,8 +51,8 @@ const fn token(token: ColorToken) -> Color {
 ///
 /// [`PlatformMetrics::platform`]: crate::metrics::PlatformMetrics::platform
 pub(crate) fn current_platform() -> Platform {
-    crate::runtime::current_metrics()
-        .map(|m| m.platform())
+    super::platform_context()
+        .map(|c| c.platform)
         .unwrap_or_else(Platform::current)
 }
 
@@ -177,6 +177,7 @@ const fn macos_metrics() -> ThemeMetrics {
         control_height_large: 30.0,
         focus_ring_width: 3.0,
         focus_ring_offset: 0.0,
+        focus_ring_style: FocusRingStyle::Outline,
     }
 }
 
@@ -352,6 +353,7 @@ const fn fluent_metrics() -> ThemeMetrics {
         control_height_large: 40.0,
         focus_ring_width: 2.0,
         focus_ring_offset: 1.0,
+        focus_ring_style: FocusRingStyle::TwoTone,
     }
 }
 
@@ -384,18 +386,25 @@ const fn fluent_elevation() -> Elevations {
 
 /// libadwaita 1.5's named colours (`window_bg_color`, `view_bg_color`,
 /// `card_bg_color`, `accent_color`, `destructive_color`, …), light and
-/// dark, recalled from its stylesheet, not measured. libadwaita 1.5 has no
-/// user accent, so the accent is its fixed blue. Two deliberate
-/// departures, both for WCAG 1.4.11: the focus ring is `accent_color` at
-/// full strength (libadwaita draws it at 50%, about 2.2:1 on the window),
-/// and the strong border (no libadwaita equivalent) is 45% foreground.
+/// dark, recalled from its stylesheet, not measured. The accent, the link
+/// and the focus ring are system colours: GTK resolves them from the
+/// active theme (libadwaita's `accent_bg_color` and `accent_color`, or the
+/// desktop's accent where the platform reports one) and re-applies them
+/// when it changes; libadwaita 1.5's blue is their reference value. Two
+/// deliberate departures, both for WCAG 1.4.11: the focus ring is the
+/// accent at full strength (libadwaita draws it at 50%, about 2.2:1 on the
+/// window), and the strong border (no libadwaita equivalent) is 45%
+/// foreground.
 pub(crate) const fn adwaita_palette() -> Palette {
     Palette {
         label: adaptive(rgba(0, 0, 0, 204), WHITE),
         // `.dim-label`: 55% of the foreground.
         secondary_label: adaptive(rgba(0, 0, 0, 112), rgba(255, 255, 255, 140)),
         tertiary_label: adaptive(rgba(0, 0, 0, 77), rgba(255, 255, 255, 89)),
-        accent: Color::Rgba(rgb(53, 132, 228)),
+        // The desktop's accent, which GTK resolves from the theme (and the
+        // portal's accent setting) and keeps live; libadwaita 1.5's default
+        // blue (#3584E4) is only the reference the contrast check uses.
+        accent: sys(SystemColor::Accent),
         on_accent: Color::Rgba(WHITE),
         window_background: adaptive(rgb(250, 250, 250), rgb(36, 36, 36)),
         control_background: adaptive(WHITE, rgb(30, 30, 30)),
@@ -404,11 +413,13 @@ pub(crate) const fn adwaita_palette() -> Palette {
         fill_hover: adaptive(rgba(0, 0, 0, 14), rgba(255, 255, 255, 18)),
         fill_pressed: adaptive(rgba(0, 0, 0, 33), rgba(255, 255, 255, 41)),
         fill_disabled: adaptive(rgba(0, 0, 0, 10), rgba(255, 255, 255, 13)),
-        focus_ring: adaptive(rgb(28, 113, 216), rgb(120, 174, 237)),
+        // libadwaita draws the focus ring in the accent colour.
+        focus_ring: sys(SystemColor::Accent),
         danger: adaptive(rgb(192, 28, 40), rgb(255, 123, 99)),
         warning: adaptive(rgb(156, 110, 3), rgb(248, 228, 92)),
         success: adaptive(rgb(27, 133, 83), rgb(143, 240, 164)),
-        link: adaptive(rgb(28, 113, 216), rgb(120, 174, 237)),
+        // `accent_color`, the accent as a foreground.
+        link: sys(SystemColor::Link),
         // `.navigation-sidebar` and boxed-list selection: 10% foreground.
         selected_background: adaptive(rgba(0, 0, 0, 26), rgba(255, 255, 255, 26)),
         selected_label: token(ColorToken::Label),
@@ -514,6 +525,7 @@ const fn adwaita_metrics() -> ThemeMetrics {
         control_height_large: 42.0,
         focus_ring_width: 2.0,
         focus_ring_offset: 0.0,
+        focus_ring_style: FocusRingStyle::Outline,
     }
 }
 
@@ -662,8 +674,11 @@ impl Theme {
     /// [`Theme::fluent`] or [`Theme::adwaita`]), with the layout metrics the
     /// backend reports ([`PlatformMetrics::layout_metrics`]). Called while
     /// building or handling an event, that is the running backend's (the
-    /// headless backend reports macOS); called anywhere else, the platform
-    /// this binary was compiled for, with its starting layout table.
+    /// headless backend reports macOS); inside a computed theme
+    /// (`ThemeSource::computed`), the backend of the window it was put in
+    /// place for, even when a signal written outside the core re-evaluates
+    /// it; called anywhere else, the platform this binary was compiled for,
+    /// with its starting layout table.
     ///
     /// It is also the theme of an app that sets none.
     ///
@@ -672,10 +687,14 @@ impl Theme {
     ///
     /// Its name is "System"; every other field is the preset's.
     pub fn system() -> Theme {
-        let theme = match crate::runtime::current_metrics() {
-            Some(metrics) => {
-                Theme::for_platform(metrics.platform()).with_layout(metrics.layout_metrics())
-            }
+        Theme::system_for(super::platform_context())
+    }
+
+    /// [`Theme::system`] for a platform context (`None`: the compile
+    /// target's preset).
+    pub(crate) fn system_for(context: Option<super::PlatformContext>) -> Theme {
+        let theme = match context {
+            Some(c) => Theme::for_platform(c.platform).with_layout(c.layout),
             None => Theme::for_platform(Platform::current()),
         };
         theme.with_name("System")
@@ -709,6 +728,7 @@ impl Theme {
             elevation: macos_elevation(),
             contrast: Contrast::System,
             high_contrast: macos_high_contrast(),
+            native_palette: Some(Platform::MacOS),
         }
     }
 
@@ -733,6 +753,7 @@ impl Theme {
             elevation: fluent_elevation(),
             contrast: Contrast::System,
             high_contrast: fluent_high_contrast(),
+            native_palette: Some(Platform::Windows),
         }
     }
 
@@ -755,6 +776,7 @@ impl Theme {
             elevation: adwaita_elevation(),
             contrast: Contrast::System,
             high_contrast: adwaita_high_contrast(),
+            native_palette: Some(Platform::Linux),
         }
     }
 
