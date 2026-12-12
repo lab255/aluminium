@@ -73,6 +73,7 @@ mod palette;
 mod pointer;
 mod props;
 mod shape;
+mod sheets;
 mod test_im;
 mod waker;
 mod xtest;
@@ -151,6 +152,8 @@ pub(crate) struct Shared {
     menus: RefCell<menu::Menus>,
     /// Alerts on screen and queued.
     alerts: RefCell<alerts::Alerts>,
+    /// Sheet groups, and what app-modal dialogs block.
+    sheets: RefCell<sheets::Sheets>,
     /// The environment last reported to the core.
     environment: Cell<aluminium_core::protocol::Environment>,
     /// The transaction in force while a batch is applied.
@@ -394,6 +397,7 @@ impl Shared {
             waker_id: Cell::new(0),
             menus: RefCell::new(menu::Menus::default()),
             alerts: RefCell::new(alerts::Alerts::default()),
+            sheets: RefCell::new(sheets::Sheets::default()),
             environment: Cell::new(aluminium_core::protocol::Environment::default()),
             after_batch: RefCell::new(Vec::new()),
             transaction: Cell::new(None),
@@ -428,6 +432,8 @@ impl Shared {
                 if let Some(shared) = weak.upgrade() {
                     shared.css.refresh_theme_rules();
                     shared.css.flush();
+                    // System colours come from the theme: re-read them.
+                    sync_appearance(&shared);
                 }
             }));
         }
@@ -750,6 +756,12 @@ fn apply_mutation(shared: &Rc<Shared>, mutation: Mutation, after: &mut AfterBatc
             // would destroy one already gone with its parent.
             alerts::close_window(shared, window);
             after.alerts.retain(|a| a.window != window);
+            // Its modal panels too, while their parent is alive (GTK would
+            // leave them on screen): a portal panel's hide unexports its
+            // parent, and crashes on one already destroyed.
+            after
+                .cancelled_dialogs
+                .extend(dialogs::cancel_for_window(shared, window));
             let removed = shared.state.borrow_mut().windows.remove(&window);
             // Opened and closed in one batch: never shown.
             if let Some(entry) = &removed {
@@ -763,10 +775,6 @@ fn apply_mutation(shared: &Rc<Shared>, mutation: Mutation, after: &mut AfterBatc
                 Some(entry) => entry.window.destroy(),
                 None => debug_assert!(false, "CloseWindow for unknown {window:?}"),
             }
-            // Its modal panels go with it (GTK would leave them on screen).
-            after
-                .cancelled_dialogs
-                .extend(dialogs::cancel_for_window(shared, window));
             // Zero windows is a running state: timers keep firing until
             // the core stops them (it already sent `StopTimer` for the
             // window's own) or quits.

@@ -150,6 +150,69 @@ impl GtkTestDriver {
         Some(out)
     }
 
+    /// Move the native window `window` (an alert's or a panel's, say) to
+    /// `(x, y)` on the screen, as the user dragging it would: without a
+    /// window manager every window opens at the origin, overlapping.
+    pub fn place_native_window(
+        &mut self,
+        window: &gtk4::Window,
+        x: i32,
+        y: i32,
+    ) -> Result<(), String> {
+        let pointer =
+            real_pointer(window.upcast_ref()).ok_or("the display takes no injected input")?;
+        let surface = window.surface().ok_or("the window has no surface")?;
+        let xid = super::xtest::xid(&surface).ok_or("not an X11 window")?;
+        pointer.move_window(xid, x, y);
+        self.pump(Duration::from_millis(100));
+        Ok(())
+    }
+
+    /// The visible windows of GTK's own file choosers (no portal), with
+    /// their titles.
+    pub fn file_chooser_windows(&self) -> Vec<gtk4::Window> {
+        gtk4::Window::list_toplevels()
+            .into_iter()
+            .filter_map(|w| w.downcast::<gtk4::Window>().ok())
+            .filter(|w| {
+                // GTK 4.10 deprecated GtkFileChooser for applications.
+                #[allow(deprecated)]
+                let chooser = w.is::<gtk4::FileChooser>();
+                w.is_visible() && chooser
+            })
+            .collect()
+    }
+
+    /// Cancel GTK's file chooser `window` as the user would, with real
+    /// input: bring it to the top and click its Cancel button.
+    pub fn cancel_file_chooser(&mut self, window: &gtk4::Window) -> Result<(), String> {
+        // On top first, as the user's click would find it.
+        let pointer =
+            real_pointer(window.upcast_ref()).ok_or("the display takes no injected input")?;
+        let surface = window.surface().ok_or("the chooser has no surface")?;
+        pointer.activate(super::xtest::xid(&surface).ok_or("not an X11 window")?);
+        drop(pointer);
+        self.pump(Duration::from_millis(100));
+        let target = descendants(window.upcast_ref())
+            .into_iter()
+            .find(|w| {
+                w.is_mapped()
+                    && w.downcast_ref::<gtk4::Button>()
+                        .is_some_and(|b| b.label().is_some_and(|l| l.replace('_', "") == "Cancel"))
+            })
+            .ok_or("no Cancel button in the chooser")?;
+        real_click(&target, 1)?;
+        self.pump(Duration::from_millis(200));
+        Ok(())
+    }
+
+    /// How many times the system palette has been read from the theme
+    /// (on this thread, by every backend instance). An ordinary batch
+    /// reads nothing; a theme or appearance change reads once.
+    pub fn palette_reads(&self) -> usize {
+        super::palette::reads()
+    }
+
     /// Whether the bar item at `path` (menu titles, then the item's label)
     /// in `window` is enabled, and its check state (`None` for an item
     /// without one), as GTK's action holds them.
@@ -461,9 +524,12 @@ impl GtkTestDriver {
             let entry = state.windows.get(&window)?;
             (entry.root.clone(), entry.window.clone())
         };
-        // Device pixels: the content at the window's scale.
-        let scale = gtk_window.scale_factor().max(1);
-        let (width, height) = (root.width() * scale, root.height() * scale);
+        // Device pixels: the content at the surface's scale, which is
+        // fractional at a fractional output scale (1.25, where the widget
+        // factor says 2).
+        let scale = super::canvas::surface_scale(&gtk_window);
+        let device = |logical: i32| (logical as f32 * scale).round() as i32;
+        let (width, height) = (device(root.width()), device(root.height()));
         if width <= 0 || height <= 0 {
             return None;
         }

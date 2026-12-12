@@ -4,10 +4,11 @@
 //! An open panel honours `multiple` (`open_multiple`) and `directories`
 //! (`select_folder`, `select_multiple_folders`; the extension filter is
 //! ignored then); a save panel ignores both. Every panel is modal and
-//! transient for its window; a `Sheet` is modal to that window only (its
-//! window and GTK's own chooser share a window group while it is up; a
-//! portal chooser is another process, which the portal parents). A panel completes with `FileDialogFinished`: every chosen path, or
-//! none for a cancel.
+//! transient for its window: a `Modal` panel blocks every window, sheets
+//! included; a `Sheet` blocks only its window, until every sheet on it has
+//! ended (see `sheets`; a portal chooser is another process, which the
+//! portal parents). A panel completes with `FileDialogFinished`: every
+//! chosen path, or none for a cancel.
 
 use super::{dispatch, Shared};
 use aluminium_core::protocol::{
@@ -15,6 +16,7 @@ use aluminium_core::protocol::{
 };
 use gtk4::gio;
 use gtk4::prelude::*;
+use std::cell::RefCell;
 use std::rc::Rc;
 
 /// A panel on screen: the window it belongs to and the handle that takes
@@ -98,13 +100,23 @@ pub(super) fn present(shared: &Rc<Shared>, request: DialogRequest) {
         dialog.set_default_filter(Some(&filter));
     }
 
-    // A sheet is modal to its window only: the window and the panel go in
-    // a window group of their own while it is up (see `alerts`).
-    let sheet = (options.presentation == DialogPresentation::Sheet).then(|| {
-        let group = gtk4::WindowGroup::new();
-        group.add_window(&parent);
-        (group, parent.clone().upcast::<gtk4::Window>())
-    });
+    // A sheet blocks only its window; a `Modal` panel, every window.
+    let sheet = (options.presentation == DialogPresentation::Sheet)
+        .then(|| parent.clone().upcast::<gtk4::Window>());
+    match &sheet {
+        Some(owner) => super::sheets::begin(shared, owner),
+        None => super::sheets::begin_modal(shared),
+    }
+    // GTK's own chooser's windows, once it made them.
+    let panels: Rc<RefCell<Vec<gtk4::Window>>> = Rc::default();
+    let end_modality = {
+        let sheet = sheet.clone();
+        let panels = panels.clone();
+        move |shared: &Shared| match &sheet {
+            Some(owner) => super::sheets::end(shared, owner, &panels.borrow()),
+            None => super::sheets::end_modal(shared),
+        }
+    };
     let before: Vec<gtk4::Window> = toplevels();
     let cancellable = gio::Cancellable::new();
     shared.state.borrow_mut().dialogs.insert(
@@ -115,14 +127,12 @@ pub(super) fn present(shared: &Rc<Shared>, request: DialogRequest) {
         },
     );
     let weak = Rc::downgrade(shared);
-    let ending = sheet.clone();
+    let ending = end_modality.clone();
     let complete = move |paths: Vec<std::path::PathBuf>| {
-        if let Some((group, window)) = &ending {
-            group.remove_window(window);
-        }
         let Some(shared) = weak.upgrade() else {
             return;
         };
+        ending(&shared);
         if shared.state.borrow_mut().dialogs.remove(&id).is_none() {
             // Already completed: its window closed, or the backend shut
             // down, and the panel was cancelled and completed then.
@@ -174,9 +184,7 @@ pub(super) fn present(shared: &Rc<Shared>, request: DialogRequest) {
             }
         },
         other => {
-            if let Some((group, window)) = &sheet {
-                group.remove_window(window);
-            }
+            end_modality(shared);
             // A panel kind this backend does not know: complete it as
             // cancelled rather than guess.
             aluminium_core::unhandled!("gtk", "FileDialogKind", &other);
@@ -188,9 +196,10 @@ pub(super) fn present(shared: &Rc<Shared>, request: DialogRequest) {
         }
     }
     // GTK's own chooser (no portal) is a window of this process.
-    if let Some((group, _)) = &sheet {
+    if let Some(owner) = &sheet {
         for panel in toplevels().into_iter().filter(|w| !before.contains(w)) {
-            group.add_window(&panel);
+            super::sheets::add_panel(shared, owner, &panel);
+            panels.borrow_mut().push(panel);
         }
     }
 }

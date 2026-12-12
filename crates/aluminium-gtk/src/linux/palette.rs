@@ -55,6 +55,23 @@ thread_local! {
     static DARK: Cell<bool> = const { Cell::new(false) };
     /// The style context reads go through.
     static PROBE: RefCell<Option<gtk4::Label>> = const { RefCell::new(None) };
+    /// The theme and variant the painted table was last read for.
+    static READ_FOR: RefCell<Option<(String, bool)>> = const { RefCell::new(None) };
+    /// How many tables were read (each resolves every named colour).
+    static READS: Cell<usize> = const { Cell::new(0) };
+}
+
+/// How many times a theme's table has been read on this thread.
+pub(crate) fn reads() -> usize {
+    READS.with(Cell::get)
+}
+
+/// The theme GTK has loaded now.
+fn theme_name() -> String {
+    gtk4::Settings::default()
+        .and_then(|s| s.gtk_theme_name())
+        .map(|n| n.to_string())
+        .unwrap_or_default()
 }
 
 impl Palette {
@@ -101,6 +118,7 @@ impl Palette {
 
 /// The current theme's table, by named-colour lookups.
 fn read_table() -> Table {
+    READS.with(|r| r.set(r.get() + 1));
     let lookup = |names: &[&str]| names.iter().find_map(|name| lookup_color(name));
     let label = lookup(&["window_fg_color", "theme_fg_color"]);
     let dim = |alpha: f32| label.map(|c| with_alpha(c, alpha));
@@ -159,15 +177,23 @@ fn rgba(color: gtk4::gdk::RGBA) -> Rgba {
 /// Make `palette` the one widgets paint with.
 pub(crate) fn install(palette: Palette) {
     PALETTE.with(|p| p.set(Some(palette)));
+    // The first refresh confirms the variant against the theme.
+    READ_FOR.with(|r| r.borrow_mut().take());
 }
 
-/// Paint the dark (or light) variant from now on, re-reading it from the
-/// theme as it is loaded now (it is the variant GTK renders, so no flip is
-/// needed): a live theme change within one appearance (Adwaita to
-/// HighContrast, say) is picked up too. Whether what widgets paint
-/// changed.
+/// Paint the dark (or light) variant from now on. When the variant or the
+/// theme changed since the last read, the variant is re-read from the
+/// theme as it is loaded now (it is the variant GTK renders, so no flip
+/// is needed): a live theme change within one appearance (Adwaita to
+/// HighContrast, say) is picked up too. Otherwise nothing is read, so an
+/// ordinary batch costs nothing. Whether what widgets paint changed.
 pub(crate) fn refresh(dark: bool) -> bool {
     let flipped = DARK.with(|d| d.replace(dark)) != dark;
+    let key = (theme_name(), dark);
+    if READ_FOR.with(|r| r.borrow().as_ref() == Some(&key)) {
+        return flipped;
+    }
+    READ_FOR.with(|r| *r.borrow_mut() = Some(key));
     let table = read_table();
     PROBE.with(|p| p.borrow_mut().take());
     let reread = PALETTE.with(|p| {

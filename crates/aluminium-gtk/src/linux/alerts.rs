@@ -1,10 +1,8 @@
 //! Alerts ("Alerts" in `docs/BACKEND_CONTRACT.md`): `GtkAlertDialog`.
 //!
 //! * **Presentation.** An alert is a modal `GtkAlertDialog` transient for
-//!   its window. GTK confines a modal window's grab to its window group:
-//!   a `Modal` alert, in the application's default group, blocks every
-//!   window; a `Sheet` moves its window and the dialog into a group of
-//!   their own while it is up, so it blocks only its window.
+//!   its window. A `Modal` alert blocks every window, sheets included; a
+//!   `Sheet` blocks only its window (see `sheets`).
 //! * **Buttons.** Shown in GNOME's order: the `Cancel` button first, the
 //!   `Default` button last (GTK draws the dialog's default response
 //!   emphasised and Return chooses it), the others between in their given
@@ -52,16 +50,19 @@ pub(crate) struct ShownAlert {
     pub titles: Vec<String>,
     /// The dialog's own window, once GTK created it.
     pub dialog: Option<gtk4::Window>,
-    /// A sheet's window group, holding its window and the dialog, and the
-    /// window, to put back in the default group when the sheet ends.
-    sheet: Option<(gtk4::WindowGroup, gtk4::Window)>,
+    /// A sheet's window (`None`: app-modal).
+    sheet: Option<gtk4::Window>,
 }
 
 impl ShownAlert {
-    /// A sheet is over: its window rejoins the application's group.
-    fn end_sheet(&self) {
-        if let Some((group, window)) = &self.sheet {
-            group.remove_window(window);
+    /// The alert is over: it no longer blocks.
+    fn end_modality(&self, shared: &Shared) {
+        match &self.sheet {
+            Some(owner) => {
+                let panels: Vec<gtk4::Window> = self.dialog.iter().cloned().collect();
+                super::sheets::end(shared, owner, &panels);
+            }
+            None => super::sheets::end_modal(shared),
         }
     }
 }
@@ -137,15 +138,12 @@ fn present(shared: &Rc<Shared>, request: AlertRequest) {
     dialog.set_cancel_button(position(ButtonRole::Cancel).unwrap_or(-1));
     dialog.set_default_button(position(ButtonRole::Default).unwrap_or(-1));
 
-    // GTK confines a modal window's grab to its window group, and every
-    // window starts in the application's default group: a `Modal` alert
-    // blocks them all. A sheet's window moves to a group of its own, with
-    // the dialog, so the sheet blocks only that window.
-    let sheet = sheet.then(|| {
-        let group = gtk4::WindowGroup::new();
-        group.add_window(&parent);
-        (group, parent.clone().upcast::<gtk4::Window>())
-    });
+    // A sheet blocks only its window; a `Modal` alert, every window.
+    let sheet = sheet.then(|| parent.clone().upcast::<gtk4::Window>());
+    match &sheet {
+        Some(owner) => super::sheets::begin(shared, owner),
+        None => super::sheets::begin_modal(shared),
+    }
     let cancellable = gio::Cancellable::new();
     let before: Vec<gtk4::Window> = gtk4::Window::list_toplevels()
         .into_iter()
@@ -175,7 +173,7 @@ fn present(shared: &Rc<Shared>, request: AlertRequest) {
             // Its window closed (or the backend quit): nothing to report.
             return;
         };
-        removed.end_sheet();
+        removed.end_modality(&shared);
         let button = result
             .ok()
             .and_then(|chosen| usize::try_from(chosen).ok())
@@ -189,8 +187,8 @@ fn present(shared: &Rc<Shared>, request: AlertRequest) {
         .filter_map(|w| w.downcast::<gtk4::Window>().ok())
         .find(|w| !before.contains(w) && w.transient_for().as_ref() == Some(parent.upcast_ref()));
     *keep.borrow_mut() = dialog_window.clone();
-    if let (Some((group, _)), Some(dialog)) = (&sheet, &dialog_window) {
-        group.add_window(dialog);
+    if let (Some(owner), Some(dialog)) = (&sheet, &dialog_window) {
+        super::sheets::add_panel(shared, owner, dialog);
     }
     shared.alerts.borrow_mut().shown.push(ShownAlert {
         id,
@@ -231,7 +229,7 @@ pub(super) fn close_window(shared: &Shared, window: WindowId) {
         alerts.shown = kept;
         closing
     };
-    take_down(shown);
+    take_down(shared, shown);
 }
 
 /// Take every alert down (quitting), reporting nothing.
@@ -241,7 +239,7 @@ pub(super) fn close_all(shared: &Shared) {
         alerts.queued.clear();
         std::mem::take(&mut alerts.shown)
     };
-    take_down(shown);
+    take_down(shared, shown);
 }
 
 /// Take each alert down as the user would: close its dialog, so GTK's own
@@ -250,9 +248,9 @@ pub(super) fn close_all(shared: &Shared) {
 /// GTK finishes the task (and destroys the dialog) only on a later turn,
 /// after the window is gone, and a dialog still transient for a destroyed
 /// window touches it when it goes. Without the dialog, cancel.
-fn take_down(shown: Vec<ShownAlert>) {
+fn take_down(shared: &Shared, shown: Vec<ShownAlert>) {
     for alert in shown {
-        alert.end_sheet();
+        alert.end_modality(shared);
         match alert.dialog {
             Some(dialog) => {
                 dialog.set_transient_for(None::<&gtk4::Window>);
