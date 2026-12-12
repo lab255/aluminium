@@ -199,9 +199,14 @@ fn child(name: &str) -> i32 {
 
 #[cfg(any(target_os = "macos", target_os = "windows", target_os = "linux"))]
 fn run_native(scenario: &Scenario) -> Result<aluminium_testkit::Report, String> {
-    let driver = aluminium_testkit::native::launch(scenario.app())?;
+    // Production metrics (the platform's text measurer and measured
+    // control metrics), as a user sees the app. Its frames are not the
+    // headless reference's, so nothing is compared with the shadow: the
+    // layout recorded is the native one.
+    let driver = aluminium_testkit::native::launch_production(scenario.app())?;
     let mut target = DriverTarget::new(driver, scenario.app());
     target.settle = NATIVE_SETTLE;
+    target.compare = false;
     let result = run(scenario, &mut target).map_err(|e| e.to_string());
     drop(target);
     result
@@ -341,16 +346,21 @@ fn parent() -> i32 {
     let bless = std::env::var_os("ALUMINIUM_BLESS").is_some();
     let mut results = Vec::new();
     let mut errors = 0;
+    // Every requested scene gets a row: one that produced no capture is a
+    // `NotCaptured` result, in the report like the others.
     for spec in &chosen {
-        if let Err(e) = spawn(&spec.name, &actual) {
-            println!("{}: NOT CAPTURED: {e}", spec.name);
-            errors += 1;
-            continue;
-        }
-        let Some(capture) = read_capture(&actual, &spec.name) else {
-            println!("{}: NOT CAPTURED: the child wrote nothing", spec.name);
-            errors += 1;
-            continue;
+        let capture = match spawn(&spec.name, &actual) {
+            Err(e) => Err(e),
+            Ok(()) => read_capture(&actual, &spec.name)
+                .ok_or_else(|| "the child wrote nothing".to_string()),
+        };
+        let capture = match capture {
+            Ok(capture) => capture,
+            Err(e) => {
+                println!("{}: NOT CAPTURED: {e}", spec.name);
+                results.push(visual::SceneResult::not_captured(&spec.name, e));
+                continue;
+            }
         };
         if bless {
             if let Err(e) = visual::bless(&capture, &baselines) {
@@ -388,18 +398,15 @@ fn parent() -> i32 {
         }
     }
     let failed = results.iter().filter(|r| r.outcome.failed()).count();
+    let broken = results.iter().filter(|r| r.outcome.broken()).count();
     println!(
-        "visual snapshots: {} compared, {failed} failed, {errors} not captured (report-only unless ALUMINIUM_VISUAL_GATE=1)",
+        "visual snapshots: {} scenes, {failed} failed, {broken} not captured or blank \
+         (differences are report-only unless ALUMINIUM_VISUAL_GATE=1)",
         results.len()
     );
     let gate = std::env::var("ALUMINIUM_VISUAL_GATE").as_deref() == Ok("1");
-    // Capture errors fail the run in headless mode (the scenes must run on
-    // the reference) and when gating.
-    if (gate && (failed > 0 || errors > 0)) || (mode == Mode::Headless && errors > 0) {
-        1
-    } else {
-        0
-    }
+    // Differences are report-only unless gating; see `visual::run_fails`.
+    i32::from(visual::run_fails(&results, errors, bless, gate))
 }
 
 fn first_line(text: &str) -> &str {

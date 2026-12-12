@@ -41,11 +41,11 @@ mod macos;
 mod windows;
 
 #[cfg(target_os = "linux")]
-pub use gtk::{launch, NativeDriver};
+pub use gtk::{launch, launch_production, NativeDriver};
 #[cfg(target_os = "macos")]
-pub use macos::{launch, NativeDriver};
+pub use macos::{launch, launch_production, NativeDriver};
 #[cfg(target_os = "windows")]
-pub use windows::{launch, NativeDriver};
+pub use windows::{launch, launch_production, NativeDriver};
 
 /// Whether this build has a native backend to run conformance against.
 pub const AVAILABLE: bool = cfg!(any(

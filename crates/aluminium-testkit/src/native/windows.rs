@@ -31,6 +31,17 @@ pub fn launch(app: App) -> Result<NativeDriver, String> {
     Ok(NativeDriver { driver })
 }
 
+/// [`launch`] with production metrics: DirectWrite/GDI text measurement
+/// and the backend's measured control metrics, as the app runs for a user.
+/// Its frames differ from the headless reference's, so a target over it
+/// does not compare against a shadow (visual snapshots).
+pub fn launch_production(app: App) -> Result<NativeDriver, String> {
+    let mut driver = Win32TestDriver::new(app).map_err(|e| e.to_string())?;
+    super::start_light!(driver);
+    driver.pump(super::STARTUP);
+    Ok(NativeDriver { driver })
+}
+
 impl NativeDriver {
     fn hwnd(&self, window: WindowId) -> Option<HWND> {
         let hwnd = self.driver.window_hwnd(window)?;

@@ -60,6 +60,12 @@ pub enum Outcome {
     Pixels(Diff),
     /// The layout matches but the capture has no pixels.
     NoPixels(String),
+    /// The capture (or its baseline) is blank: nearly one colour, so
+    /// nothing was drawn ([`Image::is_blank`]). Always a failure.
+    Blank(String),
+    /// The scene was requested but produced no capture (the child failed,
+    /// crashed or hung). Always a failure.
+    NotCaptured(String),
 }
 
 impl Outcome {
@@ -67,9 +73,15 @@ impl Outcome {
     pub fn failed(&self) -> bool {
         match self {
             Outcome::Pass | Outcome::New | Outcome::NoPixels(_) => false,
-            Outcome::LayoutChanged(_) => true,
+            Outcome::LayoutChanged(_) | Outcome::Blank(_) | Outcome::NotCaptured(_) => true,
             Outcome::Pixels(d) => d.failed,
         }
+    }
+
+    /// Whether the harness itself failed (no capture, or a blank one):
+    /// fails a run even where comparisons are report-only (D6).
+    pub fn broken(&self) -> bool {
+        matches!(self, Outcome::Blank(_) | Outcome::NotCaptured(_))
     }
 
     pub fn label(&self) -> &'static str {
@@ -80,6 +92,8 @@ impl Outcome {
             Outcome::Pixels(d) if d.failed => "pixels changed",
             Outcome::Pixels(_) => "pass (within tolerance)",
             Outcome::NoPixels(_) => "layout only",
+            Outcome::Blank(_) => "BLANK CAPTURE",
+            Outcome::NotCaptured(_) => "NOT CAPTURED",
         }
     }
 
@@ -88,7 +102,7 @@ impl Outcome {
             Outcome::Pass | Outcome::New => String::new(),
             Outcome::LayoutChanged(lines) => lines.clone(),
             Outcome::Pixels(d) => d.summary(),
-            Outcome::NoPixels(why) => why.clone(),
+            Outcome::NoPixels(why) | Outcome::Blank(why) | Outcome::NotCaptured(why) => why.clone(),
         }
     }
 }
@@ -99,6 +113,35 @@ pub struct SceneResult {
     pub capture: Capture,
     pub baseline: Option<Image>,
     pub outcome: Outcome,
+}
+
+impl SceneResult {
+    /// The row for a requested scene that produced no capture (the child
+    /// failed, or wrote nothing): in the report like any other scene.
+    pub fn not_captured(name: &str, why: String) -> Self {
+        SceneResult {
+            capture: Capture {
+                name: name.to_string(),
+                layout: String::new(),
+                image: None,
+                no_image: Some(why.clone()),
+            },
+            baseline: None,
+            outcome: Outcome::NotCaptured(why),
+        }
+    }
+}
+
+/// Whether a visual run fails. Layout and pixel differences are
+/// report-only in wave 3 (D6) unless `gate`. The harness's own failures
+/// always fail: a scene with no capture or a blank one ([`Outcome::broken`]),
+/// `errors` (a baseline or report that could not be written), and a run
+/// that compared nothing.
+pub fn run_fails(results: &[SceneResult], errors: usize, bless: bool, gate: bool) -> bool {
+    results.iter().any(|r| r.outcome.broken())
+        || errors > 0
+        || (results.is_empty() && !bless)
+        || (gate && results.iter().any(|r| r.outcome.failed()))
 }
 
 /// The runner image the baselines are keyed by: `ALUMINIUM_RUNNER_IMAGE`
@@ -176,6 +219,23 @@ pub fn compare(capture: Capture, dir: &Path, tolerance: &Tolerance) -> SceneResu
     // autocrlf on Windows); the layout is the same text.
     let baseline_layout = baseline_layout.replace("\r\n", "\n");
     let baseline = Image::load(&image_path).ok();
+    let blank = [("capture", &capture.image), ("baseline", &baseline)]
+        .into_iter()
+        .find_map(|(what, image)| {
+            image.as_ref().filter(|i| i.is_blank()).map(|image| {
+                format!(
+                    "the {what} is blank: {:.2}% of its pixels are one colour",
+                    image.dominant_share() * 100.0
+                )
+            })
+        });
+    if let Some(why) = blank {
+        return SceneResult {
+            capture,
+            baseline,
+            outcome: Outcome::Blank(why),
+        };
+    }
     if baseline_layout != capture.layout {
         let outcome = Outcome::LayoutChanged(line_diff(&baseline_layout, &capture.layout));
         return SceneResult {
@@ -212,6 +272,13 @@ pub fn compare(capture: Capture, dir: &Path, tolerance: &Tolerance) -> SceneResu
 
 /// Write `capture` as the baseline in `dir`.
 pub fn bless(capture: &Capture, dir: &Path) -> Result<(), String> {
+    if let Some(image) = capture.image.as_ref().filter(|i| i.is_blank()) {
+        return Err(format!(
+            "{} is blank ({:.2}% one colour); not blessing it",
+            capture.name,
+            image.dominant_share() * 100.0
+        ));
+    }
     std::fs::create_dir_all(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
     let layout_path = dir.join(format!("{}.layout.txt", capture.name));
     std::fs::write(&layout_path, &capture.layout)
@@ -258,7 +325,7 @@ mod tests {
     fn layout_is_compared_before_pixels() {
         let dir = std::env::temp_dir().join(format!("alu-visual-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
-        let image = Image::filled(10, 10, [255, 255, 255, 255]);
+        let image = content();
         let base = capture("Button #1 [0,0 10x10]\n", Some(image.clone()));
         assert_eq!(
             compare(base.clone(), &dir, &Tolerance::default()).outcome,
@@ -278,7 +345,7 @@ mod tests {
         assert!(result.outcome.failed());
         // Same layout, different pixels: a pixel comparison.
         let mut changed = image.clone();
-        changed.fill_rect(0, 0, 5, 5, [0, 0, 0, 255]);
+        changed.fill_rect(5, 0, 5, 5, [0, 0, 0, 255]);
         let result = compare(
             capture("Button #1 [0,0 10x10]\n", Some(changed)),
             &dir,
@@ -292,6 +359,78 @@ mod tests {
             &Tolerance::default(),
         );
         assert!(matches!(result.outcome, Outcome::NoPixels(_)) && !result.outcome.failed());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A 10×10 white image with a black bar: not blank.
+    #[test]
+    fn a_run_fails_on_missing_or_blank_scenes_and_on_nothing_compared() {
+        let pass = SceneResult {
+            capture: capture("a", Some(content())),
+            baseline: None,
+            outcome: Outcome::Pass,
+        };
+        let changed = SceneResult {
+            outcome: Outcome::LayoutChanged(String::new()),
+            ..pass.clone()
+        };
+        let missing = SceneResult::not_captured("b", "the child wrote nothing".into());
+        assert_eq!(missing.outcome.label(), "NOT CAPTURED");
+        assert!(!run_fails(std::slice::from_ref(&pass), 0, false, false));
+        // Differences are report-only unless gating.
+        assert!(!run_fails(std::slice::from_ref(&changed), 0, false, false));
+        assert!(run_fails(&[changed], 0, false, true));
+        // A scene that produced no capture fails even when not gating.
+        assert!(run_fails(&[pass.clone(), missing], 0, false, false));
+        // So does a run that compared nothing, and a harness error.
+        assert!(run_fails(&[], 0, false, false));
+        assert!(run_fails(&[pass], 1, false, false));
+    }
+
+    fn content() -> Image {
+        let mut image = Image::filled(10, 10, [255, 255, 255, 255]);
+        image.fill_rect(0, 0, 3, 10, [0, 0, 0, 255]);
+        image
+    }
+
+    #[test]
+    fn a_blank_capture_or_baseline_fails_and_is_never_blessed() {
+        let dir = std::env::temp_dir().join(format!("alu-visual-blank-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        // An all-black window (a glass backdrop with nothing drawn).
+        let black = capture(
+            "Button #1 [0,0 10x10]\n",
+            Some(Image::filled(10, 10, [0, 0, 0, 255])),
+        );
+        assert!(bless(&black, &dir).is_err());
+        let good = capture("Button #1 [0,0 10x10]\n", Some(content()));
+        bless(&good, &dir).unwrap();
+        let result = compare(black.clone(), &dir, &Tolerance::default());
+        assert!(
+            matches!(result.outcome, Outcome::Blank(_)),
+            "{:?}",
+            result.outcome
+        );
+        assert!(result.outcome.failed() && result.outcome.broken());
+        // A blank baseline committed earlier fails a good capture too.
+        black
+            .image
+            .as_ref()
+            .unwrap()
+            .save(&dir.join("scene.png"))
+            .unwrap();
+        let result = compare(good, &dir, &Tolerance::default());
+        assert!(
+            matches!(result.outcome, Outcome::Blank(_)),
+            "{:?}",
+            result.outcome
+        );
+        // Near-uniform counts: 99.6% one colour is blank, 99% is not.
+        let mut nearly = Image::filled(100, 100, [30, 30, 30, 255]);
+        nearly.fill_rect(0, 0, 4, 10, [200, 200, 200, 255]);
+        assert!(nearly.is_blank());
+        nearly.fill_rect(0, 0, 10, 10, [200, 200, 200, 255]);
+        assert!(!nearly.is_blank());
         let _ = std::fs::remove_dir_all(&dir);
     }
 

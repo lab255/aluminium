@@ -28,15 +28,26 @@ pub struct NativeDriver {
 
 /// Start `app` on GTK with the headless text measurer. Needs a display.
 pub fn launch(app: App) -> Result<NativeDriver, String> {
-    let mut driver =
-        GtkTestDriver::with_measurer(app, HeuristicMeasurer).map_err(|e| e.to_string())?;
+    let driver = GtkTestDriver::with_measurer(app, HeuristicMeasurer).map_err(|e| e.to_string())?;
+    Ok(started(driver))
+}
+
+/// [`launch`] with production metrics: Pango measures text, as the app
+/// runs for a user. Its frames differ from the headless reference's, so a
+/// target over it does not compare against a shadow (visual snapshots).
+pub fn launch_production(app: App) -> Result<NativeDriver, String> {
+    let driver = GtkTestDriver::new(app).map_err(|e| e.to_string())?;
+    Ok(started(driver))
+}
+
+fn started(mut driver: GtkTestDriver) -> NativeDriver {
     super::start_light!(driver);
     driver.pump(super::STARTUP);
-    Ok(NativeDriver {
+    NativeDriver {
         driver,
         armed_cancels: 0,
         emulating: false,
-    })
+    }
 }
 
 impl BackendTestDriver for NativeDriver {

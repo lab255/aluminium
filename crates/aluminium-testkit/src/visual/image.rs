@@ -26,6 +26,9 @@ impl fmt::Debug for Image {
     }
 }
 
+/// See [`Image::is_blank`].
+pub const BLANK_SHARE: f64 = 0.995;
+
 impl Image {
     /// A `width` × `height` image filled with `rgba`.
     pub fn filled(width: u32, height: u32, rgba: [u8; 4]) -> Self {
@@ -39,6 +42,32 @@ impl Image {
             scale: 1.0,
             pixels,
         }
+    }
+
+    /// The share of pixels (0..=1) that are exactly the image's most
+    /// common colour.
+    pub fn dominant_share(&self) -> f64 {
+        let mut counts: std::collections::HashMap<[u8; 4], usize> =
+            std::collections::HashMap::new();
+        let pixels = self.pixels.as_chunks::<4>().0;
+        for px in pixels {
+            *counts.entry(*px).or_default() += 1;
+        }
+        let top = counts.values().copied().max().unwrap_or(0);
+        if pixels.is_empty() {
+            1.0
+        } else {
+            top as f64 / pixels.len() as f64
+        }
+    }
+
+    /// Whether the image is (nearly) one colour: at least
+    /// [`BLANK_SHARE`] of its pixels identical. A window capture never is
+    /// (text, controls and borders cover more than that), so a blank one
+    /// means nothing was drawn (a glass backdrop with no content, a
+    /// window captured before it painted).
+    pub fn is_blank(&self) -> bool {
+        self.dominant_share() >= BLANK_SHARE
     }
 
     pub fn pixel(&self, x: u32, y: u32) -> [u8; 4] {

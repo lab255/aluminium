@@ -37,6 +37,21 @@ pub fn launch(app: App) -> Result<NativeDriver, String> {
     Ok(NativeDriver { driver })
 }
 
+/// [`launch`] with production metrics: AppKit's text measurer and the
+/// control metrics measured from AppKit controls, as the app runs for a
+/// user. Its frames differ from the headless reference's, so a target over
+/// it does not compare against a shadow (visual snapshots).
+pub fn launch_production(app: App) -> Result<NativeDriver, String> {
+    let mtm = MainThreadMarker::new().ok_or("AppKit must run on the main thread")?;
+    // SAFETY: a constant of AppKit's.
+    let aqua = NSAppearance::appearanceNamed(unsafe { NSAppearanceNameAqua });
+    NSApplication::sharedApplication(mtm).setAppearance(aqua.as_deref());
+    let mut driver = MacosTestDriver::new(app).map_err(|e| e.to_string())?;
+    super::start_light!(driver);
+    driver.pump(super::STARTUP);
+    Ok(NativeDriver { driver })
+}
+
 impl BackendTestDriver for NativeDriver {
     fn pump(&mut self, max: Duration) {
         self.driver.pump(max);
