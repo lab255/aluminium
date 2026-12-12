@@ -36,13 +36,89 @@ pub struct Spacing {
     pub xxl: f32,
 }
 
-/// Corner radii, in logical points.
+/// Corner radii, in logical points: the six-step scale [`Radius`] names.
+/// `none` is always 0 and has no field.
 #[derive(Clone, Copy, PartialEq, Debug)]
 #[non_exhaustive]
 pub struct Radii {
+    /// Small parts: a checkbox, a tag, a tooltip.
     pub small: f32,
+    /// Controls: buttons, fields, selects.
     pub medium: f32,
+    /// Containers: cards, grouped sections, popovers.
     pub large: f32,
+    /// Large containers: dialogs, sheets, windows.
+    pub xl: f32,
+    /// Fully rounded: a pill or a circle. Large enough for any control;
+    /// whoever draws with it clamps it to half the shorter side.
+    pub full: f32,
+}
+
+impl Radii {
+    /// The radius `radius` names.
+    pub fn get(&self, radius: Radius) -> f32 {
+        match radius {
+            Radius::None => 0.0,
+            Radius::Small => self.small,
+            Radius::Medium => self.medium,
+            Radius::Large => self.large,
+            Radius::Xl => self.xl,
+            Radius::Full => self.full,
+        }
+    }
+}
+
+/// A step of the theme's radius scale ([`Radii`]).
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+#[non_exhaustive]
+pub enum Radius {
+    None,
+    Small,
+    Medium,
+    Large,
+    Xl,
+    Full,
+}
+
+impl Radius {
+    /// Every step, smallest first.
+    pub const ALL: [Radius; 6] = [
+        Radius::None,
+        Radius::Small,
+        Radius::Medium,
+        Radius::Large,
+        Radius::Xl,
+        Radius::Full,
+    ];
+}
+
+impl From<Radius> for Length {
+    fn from(radius: Radius) -> Self {
+        let token = match radius {
+            Radius::None => return Length::Points(0.0),
+            Radius::Small => MetricToken::RadiusSmall,
+            Radius::Medium => MetricToken::RadiusMedium,
+            Radius::Large => MetricToken::RadiusLarge,
+            Radius::Xl => MetricToken::RadiusXl,
+            Radius::Full => MetricToken::RadiusFull,
+        };
+        Length::Metric(token, 1.0)
+    }
+}
+
+/// Stroke widths, in logical points. Their colours are
+/// [`ColorToken::Separator`](super::ColorToken::Separator) (hairline),
+/// [`ColorToken::Border`](super::ColorToken::Border) (regular) and
+/// [`ColorToken::StrongBorder`](super::ColorToken::StrongBorder) (strong).
+#[derive(Clone, Copy, PartialEq, Debug)]
+#[non_exhaustive]
+pub struct Strokes {
+    /// Separators and hairline borders.
+    pub hairline: f32,
+    /// Control borders.
+    pub regular: f32,
+    /// Emphasis: a focused field's border, a selected item's indicator.
+    pub strong: f32,
 }
 
 /// Sizes the themed tier draws with. Native controls are sized from
@@ -52,8 +128,11 @@ pub struct Radii {
 pub struct ThemeMetrics {
     pub spacing: Spacing,
     pub radius: Radii,
-    /// Hairline border width.
+    /// Hairline border width. Kept for existing styles; new ones use
+    /// [`ThemeMetrics::stroke`].
     pub border_width: f32,
+    /// The three stroke widths.
+    pub stroke: Strokes,
     /// Control height for [`ControlSize::Small`].
     pub control_height_small: f32,
     /// Control height for [`ControlSize::Regular`].
@@ -91,7 +170,12 @@ pub enum MetricToken {
     RadiusSmall,
     RadiusMedium,
     RadiusLarge,
+    RadiusXl,
+    RadiusFull,
     BorderWidth,
+    StrokeHairline,
+    StrokeRegular,
+    StrokeStrong,
     ControlHeightSmall,
     ControlHeightRegular,
     ControlHeightLarge,
@@ -121,7 +205,12 @@ impl ThemeMetrics {
             M::RadiusSmall => self.radius.small,
             M::RadiusMedium => self.radius.medium,
             M::RadiusLarge => self.radius.large,
+            M::RadiusXl => self.radius.xl,
+            M::RadiusFull => self.radius.full,
             M::BorderWidth => self.border_width,
+            M::StrokeHairline => self.stroke.hairline,
+            M::StrokeRegular => self.stroke.regular,
+            M::StrokeStrong => self.stroke.strong,
             M::ControlHeightSmall => self.control_height_small,
             M::ControlHeightRegular => self.control_height_regular,
             M::ControlHeightLarge => self.control_height_large,
@@ -285,6 +374,11 @@ impl<H: Into<Length>, V: Into<Length>> From<(H, V)> for Insets {
 
 /// An easing curve.
 #[derive(Clone, Copy, PartialEq, Debug)]
+#[cfg_attr(
+    feature = "wire",
+    derive(serde::Serialize, serde::Deserialize),
+    serde(rename_all = "snake_case")
+)]
 #[non_exhaustive]
 pub enum Easing {
     Linear,
@@ -342,6 +436,108 @@ impl Shadow {
             offset_x,
             offset_y,
             blur,
+        }
+    }
+}
+
+/// How raised a surface is: the elevation scale. A themed container picks
+/// a level; the theme's [`Elevations`] says how that level is drawn.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+#[non_exhaustive]
+pub enum Elevation {
+    /// On the surface beneath: no shadow, no fill of its own.
+    None,
+    /// Slightly raised: a card, a bordered button.
+    Raised,
+    /// Floating over content: a popover, a menu, a toast.
+    Overlay,
+    /// A modal dialog or sheet.
+    Dialog,
+    /// Something being dragged.
+    Drag,
+}
+
+impl Elevation {
+    /// Every level, lowest first.
+    pub const ALL: [Elevation; 5] = [
+        Elevation::None,
+        Elevation::Raised,
+        Elevation::Overlay,
+        Elevation::Dialog,
+        Elevation::Drag,
+    ];
+}
+
+/// How one elevation level is drawn.
+#[derive(Clone, Copy, PartialEq, Debug, Default)]
+#[non_exhaustive]
+pub struct ElevationLevel {
+    /// The shadow, if the level casts one.
+    pub shadow: Option<Shadow>,
+    /// The surface's fill, if the level has its own (usually a token).
+    pub background: Option<Color>,
+}
+
+impl ElevationLevel {
+    pub const fn new(shadow: Option<Shadow>, background: Option<Color>) -> Self {
+        Self { shadow, background }
+    }
+}
+
+/// How each [`Elevation`] is drawn: shadows for a shadowed design, fills
+/// alone for a flat or tinted one.
+#[derive(Clone, Copy, PartialEq, Debug, Default)]
+#[non_exhaustive]
+pub struct Elevations {
+    pub raised: ElevationLevel,
+    pub overlay: ElevationLevel,
+    pub dialog: ElevationLevel,
+    pub drag: ElevationLevel,
+}
+
+impl Elevations {
+    /// How `level` is drawn. [`Elevation::None`] is always nothing.
+    pub fn get(&self, level: Elevation) -> ElevationLevel {
+        match level {
+            Elevation::None => ElevationLevel::default(),
+            Elevation::Raised => self.raised,
+            Elevation::Overlay => self.overlay,
+            Elevation::Dialog => self.dialog,
+            Elevation::Drag => self.drag,
+        }
+    }
+}
+
+/// Which colours a theme resolves to: its standard palette, its
+/// high-contrast one, or whichever the platform asks for.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug, Default)]
+#[cfg_attr(
+    feature = "wire",
+    derive(serde::Serialize, serde::Deserialize),
+    serde(rename_all = "snake_case")
+)]
+#[non_exhaustive]
+pub enum Contrast {
+    /// The standard palette.
+    Standard,
+    /// The palette with the theme's high-contrast overrides
+    /// ([`Theme::high_contrast`]).
+    High,
+    /// High when the platform reports that the user asked for more contrast
+    /// ([`Environment::increase_contrast`](crate::Environment)), else
+    /// standard. Re-resolves when that setting changes.
+    #[default]
+    System,
+}
+
+impl Contrast {
+    /// Whether this resolves to high contrast when the platform's setting is
+    /// `increase_contrast`.
+    pub const fn is_high(self, increase_contrast: bool) -> bool {
+        match self {
+            Contrast::High => true,
+            Contrast::System => increase_contrast,
+            Contrast::Standard => false,
         }
     }
 }

@@ -1,0 +1,655 @@
+//! `DesignKit::build`: parameters → reference ramps → semantic tokens.
+
+use super::color_space::{contrast_ratio, ensure_contrast, to_oklch, to_rgba, with_alpha, Oklch};
+use super::{Accent, DesignKit, ElevationStyle, KitWarning, RadiusStyle};
+use crate::protocol::{Rgba, SystemColor};
+use crate::theme::presets::{components, current_platform};
+use crate::theme::tokens::{
+    Easing, ElevationLevel, Elevations, Motion, Radii, Shadow, Spacing, Strokes, ThemeMetrics,
+};
+use crate::theme::typography::{FontWeight, TypeScale, TypeStyle};
+use crate::theme::{
+    Color, ColorToken, ControlStyle, Idiom, LayoutMetrics, Palette, PaletteOverrides, Theme,
+    WidthRange,
+};
+use std::borrow::Cow;
+use std::time::Duration;
+
+/// The kit's parameters after clamping, as the build uses them.
+struct Params {
+    neutral_hue: f64,
+    neutral_chroma: f64,
+    neutral_contrast: f64,
+    radius_base: f32,
+    density: f32,
+    type_base: f32,
+    type_ratio: f32,
+    control_height: f32,
+    stroke_width: f32,
+    stroke_contrast: f64,
+    motion_speed: f32,
+    easing: Easing,
+    focus_width: f32,
+    focus_offset: f32,
+}
+
+/// Clamp `value` into `lo..=hi` (a non-finite value becomes `default`),
+/// noting a warning when it changed.
+fn clamp(
+    warnings: &mut Vec<KitWarning>,
+    name: &'static str,
+    value: f32,
+    lo: f32,
+    hi: f32,
+    default: f32,
+) -> f32 {
+    let used = if value.is_finite() {
+        value.clamp(lo, hi)
+    } else {
+        default
+    };
+    if used != value {
+        warnings.push(KitWarning::Parameter { name, value, used });
+    }
+    used
+}
+
+fn params(kit: &DesignKit) -> (Params, Vec<KitWarning>) {
+    let mut w = Vec::new();
+    let hue = if kit.neutral.hue.is_finite() {
+        kit.neutral.hue
+    } else {
+        w.push(KitWarning::Parameter {
+            name: "neutral.hue",
+            value: kit.neutral.hue,
+            used: 0.0,
+        });
+        0.0
+    };
+    let density = match kit.density {
+        super::Density::Factor(f) => clamp(&mut w, "density", f, 0.5, 2.0, 1.0),
+        d => d.factor(),
+    };
+    let easing = match kit.motion.easing {
+        Easing::CubicBezier(a, b, c, d) if ![a, b, c, d].iter().all(|v| v.is_finite()) => {
+            w.push(KitWarning::Parameter {
+                name: "motion.easing",
+                value: f32::NAN,
+                used: 0.0,
+            });
+            super::MotionStyle::default().easing
+        }
+        e => e,
+    };
+    let p = Params {
+        neutral_hue: f64::from(hue),
+        neutral_chroma: f64::from(clamp(
+            &mut w,
+            "neutral.chroma",
+            kit.neutral.chroma,
+            0.0,
+            0.08,
+            0.0,
+        )),
+        neutral_contrast: f64::from(clamp(
+            &mut w,
+            "neutral.contrast",
+            kit.neutral.contrast,
+            0.0,
+            1.0,
+            0.5,
+        )),
+        radius_base: clamp(&mut w, "radius.base", kit.radius.base, 0.0, 48.0, 6.0),
+        density,
+        type_base: clamp(
+            &mut w,
+            "type_scale.base",
+            kit.type_scale.base,
+            8.0,
+            32.0,
+            13.0,
+        ),
+        type_ratio: clamp(
+            &mut w,
+            "type_scale.ratio",
+            kit.type_scale.ratio,
+            1.0,
+            2.0,
+            1.2,
+        ),
+        control_height: clamp(
+            &mut w,
+            "control_height",
+            kit.control_height,
+            16.0,
+            64.0,
+            28.0,
+        ),
+        stroke_width: clamp(&mut w, "stroke.width", kit.stroke.width, 0.5, 4.0, 1.0),
+        stroke_contrast: f64::from(clamp(
+            &mut w,
+            "stroke.contrast",
+            kit.stroke.contrast,
+            0.0,
+            1.0,
+            0.5,
+        )),
+        motion_speed: clamp(&mut w, "motion.speed", kit.motion.speed, 0.25, 4.0, 1.0),
+        easing,
+        focus_width: clamp(
+            &mut w,
+            "focus_ring.width",
+            kit.focus_ring.width,
+            1.0,
+            6.0,
+            2.0,
+        ),
+        focus_offset: clamp(
+            &mut w,
+            "focus_ring.offset",
+            kit.focus_ring.offset,
+            -4.0,
+            6.0,
+            2.0,
+        ),
+    };
+    (p, w)
+}
+
+pub(super) fn parameter_warnings(kit: &DesignKit) -> Vec<KitWarning> {
+    params(kit).1
+}
+
+pub(super) fn build(kit: &DesignKit) -> Theme {
+    let (p, _) = params(kit);
+    let (colors, high_contrast) = palette(kit, &p);
+    Theme {
+        name: Cow::Owned(kit.name.clone()),
+        colors,
+        type_scale: type_scale(kit, &p),
+        metrics: metrics(kit, &p),
+        motion: motion(&p),
+        components: components(),
+        control_style: ControlStyle::Themed,
+        layout: layout(&p),
+        // A kit changes appearance, not behaviour (DESIGN_SYSTEM.md §2.4).
+        idiom: Idiom::for_platform(current_platform()),
+        elevation: elevation(kit, &p),
+        contrast: kit.contrast,
+        high_contrast,
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Colour
+
+const WHITE: Rgba = Rgba::rgb(255, 255, 255);
+
+/// The default seeds for the status colours (OKLCH), when the kit gives
+/// none: red, amber, green, blue.
+const DANGER: Oklch = Oklch {
+    l: 0.58,
+    c: 0.20,
+    h: 27.0,
+};
+const WARNING: Oklch = Oklch {
+    l: 0.72,
+    c: 0.16,
+    h: 70.0,
+};
+const SUCCESS: Oklch = Oklch {
+    l: 0.60,
+    c: 0.15,
+    h: 150.0,
+};
+const INFO: Oklch = Oklch {
+    l: 0.58,
+    c: 0.15,
+    h: 250.0,
+};
+
+/// One appearance's neutral ramp: `t` runs from the background end (0) to
+/// the foreground end (1). Light runs L 1 → 0.22, dark mirrors it
+/// L 0.16 → 0.98. Chroma peaks mid-ramp and is zero at both ends, so white
+/// stays white and the tint shows in the greys between.
+#[derive(Clone, Copy)]
+struct Ramp {
+    dark: bool,
+    hue: f64,
+    chroma: f64,
+}
+
+impl Ramp {
+    fn oklch(self, t: f64) -> Oklch {
+        let t = t.clamp(0.0, 1.0);
+        let l = if self.dark {
+            0.16 + 0.82 * t
+        } else {
+            1.0 - 0.78 * t
+        };
+        let taper = 1.0 - (2.0 * t - 1.0).powi(2);
+        Oklch::new(l, self.chroma * taper, self.hue)
+    }
+
+    fn at(self, t: f64) -> Rgba {
+        to_rgba(self.oklch(t))
+    }
+
+    /// The foreground end at `alpha`: a translucent ink for separators and
+    /// state fills.
+    fn ink(self, alpha: f64) -> Rgba {
+        with_alpha(self.at(1.0), alpha)
+    }
+}
+
+/// The colour along `seed` that contrasts by `min` with every background in
+/// `against` (all on the same side of it, so each step only moves further
+/// away).
+fn passing(seed: Oklch, against: &[Rgba], min: f64) -> Rgba {
+    let mut color = to_rgba(seed);
+    for &bg in against {
+        color = ensure_contrast(to_oklch(color).with_c(seed.c), bg, min);
+    }
+    color
+}
+
+/// The status seed: the kit's colour or the default hue.
+fn status_seed(seed: Option<Rgba>, default: Oklch) -> Oklch {
+    seed.map(to_oklch).unwrap_or(default)
+}
+
+/// An accent and the text on it. Light: the accent darkens until white
+/// reaches 4.5:1 (unless near-black already does). Dark: the accent stays
+/// if white reaches 4.5:1, else it lightens until near-black does. Either
+/// way the accent first contrasts 3:1 with the window.
+fn accent_pair(seed: Oklch, window: Rgba, ink: Rgba, dark: bool) -> (Rgba, Rgba) {
+    let seed = if dark {
+        seed.with_l(seed.l.max(0.62))
+    } else {
+        seed.with_l(seed.l.clamp(0.35, 0.72))
+    };
+    let accent = ensure_contrast(seed, window, 3.0);
+    let ok = |a: Rgba, on: Rgba| contrast_ratio(on, a) >= 4.5;
+    let accent_oklch = to_oklch(accent).with_c(seed.c);
+    if dark {
+        if ok(accent, WHITE) {
+            (accent, WHITE)
+        } else {
+            (ensure_contrast(accent_oklch, ink, 4.5), ink)
+        }
+    } else if ok(accent, ink) && !ok(accent, WHITE) {
+        (accent, ink)
+    } else {
+        (ensure_contrast(accent_oklch, WHITE, 4.5), WHITE)
+    }
+}
+
+/// `token`'s position in [`ColorToken::ALL`].
+fn token_index(token: ColorToken) -> usize {
+    ColorToken::ALL
+        .iter()
+        .position(|&t| t == token)
+        .expect("every token is in ColorToken::ALL")
+}
+
+/// Every colour one appearance needs, standard and high contrast.
+struct Side {
+    std: [Rgba; ColorToken::ALL.len()],
+    high: Vec<(ColorToken, Rgba)>,
+}
+
+fn side(kit: &DesignKit, p: &Params, dark: bool) -> Side {
+    use ColorToken as T;
+    let n = Ramp {
+        dark,
+        hue: p.neutral_hue,
+        chroma: p.neutral_chroma,
+    };
+    let k = p.neutral_contrast;
+    let s = p.stroke_contrast;
+    let mut c = [Rgba::rgb(0, 0, 0); ColorToken::ALL.len()];
+    let mut set = |token: T, color: Rgba| c[token_index(token)] = color;
+
+    // Backgrounds.
+    let (window, control, elevated, group, sidebar) = if dark {
+        (
+            n.at(0.03 - 0.02 * k),
+            n.at(0.07),
+            n.at(0.12),
+            n.at(0.07),
+            n.at(0.0),
+        )
+    } else {
+        (
+            n.at(0.015 + 0.025 * k),
+            n.at(0.0),
+            n.at(0.0),
+            n.at(0.0),
+            n.at(0.05 + 0.03 * k),
+        )
+    };
+    let status_bg = |seed: Oklch| {
+        if dark {
+            to_rgba(Oklch::new(0.30, seed.c.min(0.06), seed.h))
+        } else {
+            to_rgba(Oklch::new(0.95, seed.c.min(0.04), seed.h))
+        }
+    };
+    let danger_seed = status_seed(kit.status.danger, DANGER);
+    let warning_seed = status_seed(kit.status.warning, WARNING);
+    let success_seed = status_seed(kit.status.success, SUCCESS);
+    let info_seed = status_seed(kit.status.info, INFO);
+    let status_bgs = [
+        status_bg(danger_seed),
+        status_bg(warning_seed),
+        status_bg(success_seed),
+        status_bg(info_seed),
+    ];
+    let mut text_bgs = vec![window, control, elevated, group, sidebar];
+    text_bgs.extend(status_bgs);
+    let content_bgs = [window, control, elevated, group];
+
+    // Labels: each is pushed away from every background it is checked on,
+    // aiming above the minimum.
+    let label = passing(n.oklch(1.0), &text_bgs, 7.0);
+    let secondary = passing(n.oklch(0.62 + 0.15 * k), &content_bgs, 4.5);
+    let tertiary = passing(n.oklch(0.45 + 0.10 * k), &content_bgs, 2.5);
+    let strong_border = passing(n.oklch(0.50), &[control, window], 3.0);
+    let ink = if dark { n.at(0.0) } else { n.at(1.0) };
+
+    set(T::Label, label);
+    set(T::SecondaryLabel, secondary);
+    set(T::TertiaryLabel, tertiary);
+    set(T::Placeholder, tertiary);
+    set(T::WindowBackground, window);
+    set(T::ControlBackground, control);
+    set(T::ElevatedBackground, elevated);
+    set(T::GroupBackground, group);
+    set(T::SidebarBackground, sidebar);
+    let (hover, pressed, disabled) = if dark {
+        (0.07, 0.14, 0.05)
+    } else {
+        (0.05, 0.10, 0.04)
+    };
+    set(T::FillHover, n.ink(hover));
+    set(T::FillPressed, n.ink(pressed));
+    set(T::FillDisabled, n.ink(disabled));
+    set(T::Separator, n.ink(0.08 + 0.12 * s));
+    set(T::Border, n.ink(0.12 + 0.16 * s));
+    set(T::StrongBorder, strong_border);
+    set(
+        T::Scrim,
+        with_alpha(Rgba::rgb(0, 0, 0), if dark { 0.55 } else { 0.35 }),
+    );
+
+    // Accent.
+    let accent_seed = match kit.accent {
+        Accent::Seed(seed) => to_oklch(seed),
+        Accent::System => to_oklch(Rgba::rgb(0, 122, 255)),
+    };
+    let (accent, on_accent) = accent_pair(accent_seed, window, ink, dark);
+    set(T::Accent, accent);
+    set(T::OnAccent, on_accent);
+    set(T::SelectedBackground, accent);
+    set(T::SelectedLabel, on_accent);
+    set(
+        T::Link,
+        passing(accent_seed, &[window, control, elevated], 4.5),
+    );
+    let focus_seed = kit.focus_ring.color.map(to_oklch).unwrap_or(accent_seed);
+    let focus = passing(focus_seed, &[window, control, elevated, sidebar], 3.0);
+    set(T::FocusRing, focus);
+
+    // Status: readable as text (4.5:1) on every content background.
+    let status = |seed: Oklch| {
+        let seed = if dark {
+            seed.with_l(seed.l.max(0.72))
+        } else {
+            seed
+        };
+        passing(seed, &content_bgs, 4.5)
+    };
+    set(T::Danger, status(danger_seed));
+    set(T::Warning, status(warning_seed));
+    set(T::Success, status(success_seed));
+    set(T::Info, status(info_seed));
+    set(T::DangerBackground, status_bgs[0]);
+    set(T::WarningBackground, status_bgs[1]);
+    set(T::SuccessBackground, status_bgs[2]);
+    set(T::InfoBackground, status_bgs[3]);
+
+    // High contrast: stronger labels, strokes and fills.
+    let high = vec![
+        // Past the ramp's end: black or white, keeping the tint.
+        (
+            T::Label,
+            passing(
+                n.oklch(1.0).with_l(if dark { 1.0 } else { 0.08 }),
+                &text_bgs,
+                12.0,
+            ),
+        ),
+        (T::SecondaryLabel, passing(n.oklch(0.85), &content_bgs, 7.0)),
+        (T::TertiaryLabel, passing(n.oklch(0.70), &content_bgs, 4.5)),
+        (T::Placeholder, passing(n.oklch(0.70), &content_bgs, 4.5)),
+        (T::Separator, n.ink(0.35 + 0.15 * s)),
+        (T::Border, n.ink(0.45 + 0.15 * s)),
+        (
+            T::StrongBorder,
+            passing(n.oklch(0.75), &[control, window], 4.5),
+        ),
+        (T::FillHover, n.ink(hover * 2.0)),
+        (T::FillPressed, n.ink(pressed * 2.0)),
+        (
+            T::Link,
+            passing(accent_seed, &[window, control, elevated], 7.0),
+        ),
+        (
+            T::FocusRing,
+            passing(focus_seed, &[window, control, elevated, sidebar], 4.5),
+        ),
+    ];
+    Side { std: c, high }
+}
+
+fn palette(kit: &DesignKit, p: &Params) -> (Palette, PaletteOverrides) {
+    let light = side(kit, p, false);
+    let dark = side(kit, p, true);
+    let mut palette = crate::theme::presets::macos_palette();
+    for (i, &token) in ColorToken::ALL.iter().enumerate() {
+        palette.set(token, Color::adaptive(light.std[i], dark.std[i]));
+    }
+    if kit.accent == Accent::System {
+        palette.set(ColorToken::Accent, SystemColor::Accent);
+        palette.set(ColorToken::OnAccent, WHITE);
+        palette.set(ColorToken::Link, SystemColor::Link);
+        palette.set(
+            ColorToken::SelectedBackground,
+            SystemColor::SelectedContentBackground,
+        );
+        palette.set(ColorToken::SelectedLabel, WHITE);
+        if kit.focus_ring.color.is_none() {
+            palette.set(ColorToken::FocusRing, SystemColor::Accent);
+        }
+    }
+    let mut high = PaletteOverrides::new();
+    for (&(token, l), &(_, d)) in light.high.iter().zip(&dark.high) {
+        let system_backed = matches!(palette.get(token), Color::System(_));
+        if !system_backed && palette.get(token) != Color::adaptive(l, d) {
+            high.set(token, Color::adaptive(l, d));
+        }
+    }
+    (palette, high)
+}
+
+// ---------------------------------------------------------------------------
+// Type, metrics, layout, motion, elevation
+
+fn type_scale(kit: &DesignKit, p: &Params) -> TypeScale {
+    let ramp = &kit.type_scale;
+    let (b, r) = (p.type_base, p.type_ratio);
+    let weight = |w: FontWeight| FontWeight(w.0.clamp(1, 1000));
+    let (regular, emphasis) = (weight(ramp.regular), weight(ramp.emphasis));
+    let style = |size: f32, w: FontWeight| {
+        let size = size.round().max(1.0);
+        let line = size + (size * 0.4).clamp(3.0, 6.0).round();
+        TypeStyle::new(size, w, line).with_family(ramp.family)
+    };
+    TypeScale {
+        large_title: style(b * r.powi(4), emphasis),
+        title1: style(b * r.powi(3), emphasis),
+        title2: style(b * r.powi(2), emphasis),
+        title3: style(b * r, emphasis),
+        headline: style(b, emphasis),
+        body: style(b, regular),
+        callout: style(b / r.sqrt(), regular),
+        footnote: style(b / r, regular),
+        caption: style(b / r.powf(1.5), regular),
+        relative_to_platform_body: ramp.relative_to_platform_body,
+    }
+}
+
+/// `v` rounded to whole points, at least 1 when `v` is positive.
+fn pt(v: f32) -> f32 {
+    if v > 0.0 {
+        v.round().max(1.0)
+    } else {
+        0.0
+    }
+}
+
+/// `v` rounded to half points.
+fn half(v: f32) -> f32 {
+    (v * 2.0).round() / 2.0
+}
+
+const FULL: f32 = 999.0;
+
+fn metrics(kit: &DesignKit, p: &Params) -> ThemeMetrics {
+    let f = p.density;
+    let b = p.radius_base;
+    let radius = match kit.radius.style {
+        RadiusStyle::Sharp => Radii {
+            small: 0.0,
+            medium: 0.0,
+            large: 0.0,
+            xl: 0.0,
+            full: FULL,
+        },
+        RadiusStyle::Rounded => Radii {
+            small: half(b / 2.0),
+            medium: half(b),
+            large: half(b * 2.0),
+            xl: half(b * 3.0),
+            full: FULL,
+        },
+        RadiusStyle::Pill => Radii {
+            small: half(b / 2.0),
+            medium: FULL,
+            large: half(b * 2.0),
+            xl: half(b * 3.0),
+            full: FULL,
+        },
+    };
+    let h = p.control_height * f;
+    ThemeMetrics {
+        spacing: Spacing {
+            xxs: pt(2.0 * f),
+            xs: pt(4.0 * f),
+            sm: pt(8.0 * f),
+            md: pt(12.0 * f),
+            lg: pt(16.0 * f),
+            xl: pt(24.0 * f),
+            xxl: pt(32.0 * f),
+        },
+        radius,
+        border_width: p.stroke_width,
+        stroke: Strokes {
+            hairline: p.stroke_width,
+            regular: p.stroke_width,
+            strong: p.stroke_width * 2.0,
+        },
+        control_height_small: pt(h * 0.8),
+        control_height_regular: pt(h),
+        control_height_large: pt(h * 1.2),
+        focus_ring_width: p.focus_width,
+        focus_ring_offset: p.focus_offset,
+    }
+}
+
+fn layout(p: &Params) -> LayoutMetrics {
+    let f = p.density;
+    let small = pt(p.control_height * f * 0.8);
+    let mut layout = LayoutMetrics::macos();
+    layout.window_margin = pt(20.0 * f);
+    layout.control = pt(8.0 * f);
+    layout.related = pt(6.0 * f);
+    layout.group = pt(24.0 * f);
+    layout.section_header = pt(8.0 * f);
+    layout.button = pt(8.0 * f);
+    layout.row_inset_horizontal = pt(12.0 * f);
+    layout.row_inset_vertical = pt(8.0 * f);
+    layout.row_height_small = pt(28.0 * f);
+    layout.row_height_regular = pt(32.0 * f);
+    layout.row_height_large = pt(40.0 * f);
+    layout.content_max_width = Some(720.0);
+    layout.sidebar_width = WidthRange::new(180.0, 240.0, 320.0);
+    layout.min_hit_target = small;
+    layout
+}
+
+fn motion(p: &Params) -> Motion {
+    let ms = |base: f32| Duration::from_millis((base / p.motion_speed).round() as u64);
+    Motion {
+        short: ms(100.0),
+        medium: ms(200.0),
+        long: ms(350.0),
+        easing: p.easing,
+    }
+}
+
+fn elevation(kit: &DesignKit, p: &Params) -> Elevations {
+    let elevated = Some(Color::Token(ColorToken::ElevatedBackground));
+    let level = |shadow, background| ElevationLevel::new(shadow, background);
+    match kit.elevation {
+        ElevationStyle::Shadow => {
+            let shadow = |light: u8, dark: u8, y: f32, blur: f32| {
+                Some(Shadow::new(
+                    Color::adaptive(Rgba::new(0, 0, 0, light), Rgba::new(0, 0, 0, dark)),
+                    0.0,
+                    y,
+                    blur,
+                ))
+            };
+            Elevations {
+                raised: level(shadow(26, 77, 1.0, 2.0), elevated),
+                overlay: level(shadow(41, 102, 4.0, 16.0), elevated),
+                dialog: level(shadow(61, 128, 16.0, 40.0), elevated),
+                drag: level(shadow(51, 115, 8.0, 24.0), elevated),
+            }
+        }
+        ElevationStyle::Flat => Elevations {
+            raised: level(None, elevated),
+            overlay: level(None, elevated),
+            dialog: level(None, elevated),
+            drag: level(None, elevated),
+        },
+        ElevationStyle::Tinted => {
+            let n = |dark| Ramp {
+                dark,
+                hue: p.neutral_hue,
+                chroma: p.neutral_chroma,
+            };
+            // Light: each level whiter than the window; dark: each lighter.
+            let tint = |light_t: f64, dark_t: f64| {
+                Some(Color::adaptive(n(false).at(light_t), n(true).at(dark_t)))
+            };
+            Elevations {
+                raised: level(None, tint(0.0, 0.08)),
+                overlay: level(None, tint(0.0, 0.12)),
+                dialog: level(None, tint(0.0, 0.16)),
+                drag: level(None, tint(0.0, 0.20)),
+            }
+        }
+    }
+}

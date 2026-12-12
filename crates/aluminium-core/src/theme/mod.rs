@@ -27,6 +27,7 @@
 mod color;
 mod components;
 mod idiom;
+pub mod kit;
 mod layout;
 mod presets;
 mod tokens;
@@ -35,23 +36,27 @@ mod typography;
 #[cfg(test)]
 mod layout_tests;
 #[cfg(test)]
+mod preset_tests;
+#[cfg(test)]
 mod tests;
 
-pub use color::{Color, ColorToken, Palette, MAX_TOKEN_ALIASES};
+pub use color::{Color, ColorToken, Palette, PaletteOverrides, MAX_TOKEN_ALIASES};
 pub use components::{ButtonStyles, ComponentStyle, Components, ControlState, StateStyle};
 pub use idiom::{
     ButtonOrder, FormContext, FormStyle, Idiom, LabelAlignment, MenuPlacement, Platform,
     SettingsPresentation,
 };
+pub use kit::{ContrastIssue, DesignKit, KitError, KitWarning};
 pub use layout::{LayoutMetrics, Space, WidthRange};
 pub use tokens::{
-    ControlStyle, Easing, Insets, Length, MetricToken, Motion, Radii, Shadow, Spacing, ThemeMetrics,
+    Contrast, ControlStyle, Easing, Elevation, ElevationLevel, Elevations, Insets, Length,
+    MetricToken, Motion, Radii, Radius, Shadow, Spacing, Strokes, ThemeMetrics,
 };
 pub use typography::{FontWeight, TextRole, TypeScale, TypeStyle};
 
 use crate::app::App;
 use crate::metrics::{DefaultMetrics, PlatformMetrics as _};
-use crate::protocol::{Appearance, ColorValue, Prop, Rgba, TextStyle};
+use crate::protocol::{Appearance, ColorValue, Environment, Prop, Rgba, TextStyle};
 use crate::reactive::{provide_context, use_context, Memo, Signal};
 use crate::view::{Element, ScopedView, View, ViewNode};
 use std::borrow::Cow;
@@ -59,8 +64,9 @@ use std::cell::{OnceCell, RefCell};
 use std::rc::Rc;
 
 /// A complete set of design tokens. Build one from a preset
-/// ([`Theme::system`], [`Theme::aluminium`]) and adjust its public fields
-/// or use the `with_*` helpers.
+/// ([`Theme::system`], [`Theme::macos`], [`Theme::fluent`],
+/// [`Theme::adwaita`], [`Theme::aluminium`]) or a [`DesignKit`], and adjust
+/// its public fields or use the `with_*` helpers.
 #[derive(Clone, PartialEq, Debug)]
 #[non_exhaustive]
 pub struct Theme {
@@ -78,6 +84,14 @@ pub struct Theme {
     pub layout: LayoutMetrics,
     /// The platform conventions semantic components follow.
     pub idiom: Idiom,
+    /// How each [`Elevation`] level is drawn.
+    pub elevation: Elevations,
+    /// Which palette colours resolve to: standard, high contrast, or the
+    /// platform's choice (the default).
+    pub contrast: Contrast,
+    /// Colours that replace [`Theme::colors`] entries at high contrast.
+    /// Sparse: tokens without an entry keep their palette colour.
+    pub high_contrast: PaletteOverrides,
 }
 
 impl Default for Theme {
@@ -93,9 +107,24 @@ impl Theme {
         self
     }
 
-    /// Replace one colour token.
+    /// Replace one colour token, at every contrast: the token's
+    /// high-contrast override, if it had one, is removed. (Editing
+    /// [`Theme::colors`] directly leaves the override in place.)
     pub fn with_color(mut self, token: ColorToken, color: impl Into<Color>) -> Self {
         self.colors.set(token, color);
+        self.high_contrast.remove(token);
+        self
+    }
+
+    /// Replace one colour token at high contrast only.
+    pub fn with_high_contrast_color(mut self, token: ColorToken, color: impl Into<Color>) -> Self {
+        self.high_contrast.set(token, color);
+        self
+    }
+
+    /// Replace the contrast mode.
+    pub fn with_contrast(mut self, contrast: Contrast) -> Self {
+        self.contrast = contrast;
         self
     }
 
@@ -137,9 +166,28 @@ impl Theme {
         }
     }
 
-    /// Resolve `color` against this theme in `appearance`.
+    /// The value of a step of the radius scale, in logical points.
+    pub fn radius(&self, radius: Radius) -> f32 {
+        self.metrics.radius.get(radius)
+    }
+
+    /// Resolve `color` against this theme in `appearance` (see
+    /// [`Color::resolve`]).
     pub fn resolve(&self, color: impl Into<Color>, appearance: Appearance) -> ColorValue {
         color.into().resolve(self, appearance)
+    }
+
+    /// Resolve `color` in `appearance`, with `increase_contrast` standing for
+    /// the platform's contrast setting (see [`Color::resolve_with`]).
+    pub fn resolve_with(
+        &self,
+        color: impl Into<Color>,
+        appearance: Appearance,
+        increase_contrast: bool,
+    ) -> ColorValue {
+        color
+            .into()
+            .resolve_with(self, appearance, increase_contrast)
     }
 }
 
@@ -252,6 +300,7 @@ impl ThemeReader {
 #[derive(Clone)]
 struct ThemeEnv {
     appearance: Option<Signal<Appearance>>,
+    environment: Option<Signal<Environment>>,
     platform_body: TextStyle,
 }
 
@@ -262,6 +311,10 @@ impl ThemeEnv {
     fn current() -> Self {
         ThemeEnv {
             appearance: crate::runtime::current_appearance(),
+            environment: crate::runtime::with_current_host(|host, _, _| {
+                crate::view::presentation::environment_signal(host)
+            })
+            .flatten(),
             platform_body: crate::runtime::current_metrics()
                 .map(|m| m.body_font())
                 .unwrap_or_else(|| DefaultMetrics.body_font()),
@@ -274,8 +327,10 @@ impl ThemeEnv {
 struct ThemeContext(ThemeReader);
 
 thread_local! {
-    /// The theme used where no app theme or `ThemeScope` is in scope.
-    static FALLBACK: Rc<Theme> = Rc::new(Theme::system());
+    /// The theme used where no app theme or `ThemeScope` is in scope: the
+    /// last [`Theme::system`] built, kept while it is still the one the
+    /// current backend would get.
+    static FALLBACK: RefCell<Option<Rc<Theme>>> = const { RefCell::new(None) };
     /// While a computed theme is evaluated: the theme around it, which is
     /// the nearest theme inside it (innermost last).
     static ACTIVE_SCOPES: RefCell<Vec<(ThemeReader, ThemeEnv)>> = const { RefCell::new(Vec::new()) };
@@ -304,7 +359,20 @@ fn nearest_reader() -> ThemeReader {
     ACTIVE_SCOPES
         .with(|s| s.borrow().last().map(|(reader, _)| reader.clone()))
         .or_else(|| use_context::<ThemeContext>().map(|ctx| ctx.0))
-        .unwrap_or_else(|| ThemeReader::Fixed(FALLBACK.with(Rc::clone)))
+        .unwrap_or_else(|| ThemeReader::Fixed(fallback()))
+}
+
+/// [`Theme::system`] for the backend in use here, built once while the
+/// platform and its layout metrics stay the same.
+fn fallback() -> Rc<Theme> {
+    let system = Theme::system();
+    FALLBACK.with(|slot| {
+        let mut slot = slot.borrow_mut();
+        match &*slot {
+            Some(theme) if **theme == system => theme.clone(),
+            _ => slot.insert(Rc::new(system)).clone(),
+        }
+    })
 }
 
 /// The nearest theme while building a view: the innermost [`ThemeScope`],
@@ -323,6 +391,7 @@ pub fn use_theme() -> ThemeHandle {
     ThemeHandle {
         theme: nearest_reader(),
         appearance: env.appearance,
+        environment: env.environment,
         platform_body: env.platform_body,
     }
 }
@@ -338,6 +407,7 @@ pub fn use_control_style() -> ControlStyle {
 pub struct ThemeHandle {
     theme: ThemeReader,
     appearance: Option<Signal<Appearance>>,
+    environment: Option<Signal<Environment>>,
     platform_body: TextStyle,
 }
 
@@ -359,22 +429,37 @@ impl ThemeHandle {
         self.appearance.map(|a| a.get()).unwrap_or_default()
     }
 
-    /// Resolve `color` to a protocol colour. Tracks the theme, and the
-    /// window's appearance only when the result depends on it, so a system
-    /// colour does not re-fire on an appearance flip (the backend already
-    /// follows it).
+    /// Whether the platform reports that the user asked for more contrast
+    /// (false when there was no window, or the backend reports nothing).
+    /// Tracked.
+    pub fn increase_contrast(&self) -> bool {
+        self.environment
+            .map(|e| e.with(|e| e.increase_contrast))
+            .unwrap_or(false)
+    }
+
+    /// Resolve `color` to a protocol colour. Tracks the theme; the window's
+    /// appearance only when the result depends on it, so a system colour
+    /// does not re-fire on an appearance flip (the backend already follows
+    /// it); and the platform's contrast setting only when the theme follows
+    /// it and has a high-contrast colour for this token.
     pub fn resolve(&self, color: impl Into<Color>) -> ColorValue {
         let color = color.into();
         if let Some(value) = color.as_static() {
             return value;
         }
         self.with(|theme| {
-            let appearance = if color.reads_appearance(theme) {
+            let high = if color.reads_contrast(theme) {
+                self.increase_contrast()
+            } else {
+                theme.contrast.is_high(false)
+            };
+            let appearance = if color.reads_appearance(theme, high) {
                 self.appearance()
             } else {
                 Appearance::Light
             };
-            color.resolve(theme, appearance)
+            color.resolve_at(theme, appearance, high)
         })
     }
 
