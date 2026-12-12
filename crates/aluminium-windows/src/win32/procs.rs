@@ -379,7 +379,7 @@ pub(super) fn handle_surface_message(
             .is_some_and(|w| w.clickable)
     };
     if msg == WM_GETOBJECT && is_heading(shared, hwnd) {
-        if let Some(result) = super::uia_provider::get_object(hwnd, wparam, lparam) {
+        if let Some(result) = super::uia_provider::get_object(shared, hwnd, wparam, lparam) {
             return Some(result);
         }
     }

@@ -1275,7 +1275,7 @@ fn uia_heading_level(hwnd: HWND) -> i32 {
 fn headings_report_a_heading_level_to_ui_automation() {
     use windows::Win32::UI::Accessibility::{HeadingLevel1, HeadingLevel_None};
     let _serial = serial();
-    let driver = start(window(|| {
+    let mut driver = start(window(|| {
         Column::new()
             .child(
                 Surface::new()
@@ -1284,13 +1284,32 @@ fn headings_report_a_heading_level_to_ui_automation() {
                     .child(Text::new("Section")),
             )
             .child(Surface::new().a11y_label("Plain").child(Text::new("Plain")))
+            .child(
+                Surface::new()
+                    .a11y_role(AccessibilityRole::Heading)
+                    .a11y_label("Pressable")
+                    .on_click(|| {})
+                    .child(Text::new("Pressable")),
+            )
             .into()
     }));
     let surface = nth(&driver, WidgetKind::Surface, 0);
     let plain = nth(&driver, WidgetKind::Surface, 1);
+    let pressable = nth(&driver, WidgetKind::Surface, 2);
     let level = |id| uia_heading_level(driver.hwnd(id).unwrap());
     assert_eq!(level(surface), HeadingLevel1.0, "heading");
     assert_eq!(level(plain), HeadingLevel_None.0, "plain");
+    assert_eq!(level(pressable), HeadingLevel1.0, "pressable heading");
+    // The heading's own provider keeps a clickable surface pressable.
+    driver.take_events();
+    uia_invoke(driver.hwnd(pressable).unwrap()).expect("Invoke on a clickable heading");
+    driver.pump(SETTLE);
+    let clicks = driver
+        .take_events()
+        .iter()
+        .filter(|e| matches!(e, Event::Clicked { id } if *id == pressable))
+        .count();
+    assert_eq!(clicks, 1);
 }
 
 /// Invoke a widget's control through UI Automation's Invoke pattern, as a

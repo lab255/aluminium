@@ -165,6 +165,14 @@ fn inherited_hidden(st: &State, parent: NativeParent) -> bool {
     ancestors(st, parent).any(|a| st.widgets.get(&a.0).is_some_and(|w| w.a11y.hidden))
 }
 
+/// Whether widget `id` is hidden from accessibility, by its own prop or a
+/// hidden ancestor.
+pub(super) fn effectively_hidden(st: &State, id: WidgetId) -> bool {
+    st.widgets
+        .get(&id.0)
+        .is_some_and(|w| w.a11y.hidden || inherited_hidden(st, w.parent))
+}
+
 /// The role to annotate, if the widget's own provider would report the
 /// wrong one.
 fn annotated_role(kind: WidgetKind, a: &A11yData, clickable: bool) -> Option<AccessibilityRole> {
