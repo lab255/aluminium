@@ -1,7 +1,12 @@
-//! Dynamic structure: `Dyn`, `show`, `list` and `list_keyed`.
+//! Dynamic structure: `Dyn`, `show`, `list`, `list_keyed` and
+//! `list_keyed_with`.
 
-use super::{Column, DynView, KeyedDriver, KeyedView, View, ViewNode};
+use super::{Column, DynView, KeyedDriver, KeyedView, ScopedView, View, ViewNode};
+use crate::reactive::{create_scope, dispose_scope, effect, signal, Memo, Scope, Signal};
 use crate::style::{Align, Style};
+use std::cell::RefCell;
+use std::collections::HashMap;
+use std::hash::Hash;
 use std::rc::Rc;
 
 // ---------------------------------------------------------------------------
@@ -107,6 +112,149 @@ where
                 prev: Vec::new(),
             })),
         }),
+    }
+}
+
+/// A keyed list whose rows are reactive, in the style of Solid's `<For>`:
+/// `render` runs once per key and gets the item as a [`Memo`]. When an
+/// item's value changes but its key does not, its row's memo updates and
+/// only what reads it re-renders: no row is rebuilt, no widget created or
+/// destroyed, and no lookup by key is needed in the row.
+///
+/// The list's structure (which keys, in what order) follows the same rules
+/// as [`list_keyed`]: rows whose key leaves are destroyed, new keys mount
+/// fresh rows, and a reorder moves widgets rather than rebuilding them. On
+/// such a change, `render` runs again for the rows that stay, and the
+/// result is patched onto their widgets; build the row from the memo, not
+/// from state captured at first render.
+///
+/// Duplicate keys are tolerated: the n-th item with a key is matched with
+/// the previous n-th item with that key.
+///
+/// ```
+/// use aluminium_core::prelude::*;
+///
+/// #[derive(Clone, PartialEq)]
+/// struct Job { id: u32, name: String, done: bool }
+///
+/// fn jobs_view(jobs: Signal<Vec<Job>>) -> View {
+///     list_keyed_with(
+///         move || jobs.get(),
+///         |job: &Job| job.id,
+///         |job: Memo<Job>| {
+///             Text::dynamic(move || job.with(|j| {
+///                 format!("{} {}", if j.done { "✓" } else { "…" }, j.name)
+///             }))
+///             .into()
+///         },
+///     )
+/// }
+/// ```
+pub fn list_keyed_with<T, K>(
+    items: impl Fn() -> Vec<T> + 'static,
+    key: impl Fn(&T) -> K + 'static,
+    render: impl Fn(Memo<T>) -> View + 'static,
+) -> View
+where
+    T: Clone + PartialEq + 'static,
+    K: Eq + Hash + Clone + 'static,
+{
+    View {
+        node: ViewNode::Scoped(ScopedView {
+            // Runs at mount, in the list's own reactive scope: the row
+            // state lives there, outside the keyed host's rebuild scope,
+            // so it survives the host's rebuilds and dies with the list.
+            build: Box::new(move || {
+                let rows: Rc<RefCell<Rows<K, T>>> = Rc::default();
+                let keys = signal(Vec::<(K, usize)>::new());
+                // Created before the keyed host below, so on every change
+                // it runs first: rows exist before the host renders them,
+                // and a row is disposed before the host rebuilds without
+                // it (the host disposes the old row views before anything
+                // can read the disposed memo).
+                effect({
+                    let rows = rows.clone();
+                    move || sync_rows(items(), &key, &rows, keys)
+                });
+                list_keyed(
+                    move || keys.get(),
+                    |slot: &(K, usize)| slot.clone(),
+                    move |_, slot| {
+                        let row = rows.borrow().get(slot).map(|row| row.memo);
+                        match row {
+                            Some(row) => render(row),
+                            // Unreachable: `sync_rows` makes a row for
+                            // every key before publishing it.
+                            None => Column::new().into(),
+                        }
+                    },
+                )
+            }),
+            scope: None,
+        }),
+    }
+}
+
+/// The rows of a [`list_keyed_with`], by key and occurrence of that key.
+type Rows<K, T> = HashMap<(K, usize), ReactiveRow<T>>;
+
+/// One row of a [`list_keyed_with`]: its item's value, and the scope that
+/// owns it (a child of the list's scope).
+struct ReactiveRow<T> {
+    value: Signal<Option<T>>,
+    memo: Memo<T>,
+    scope: Scope,
+}
+
+/// Bring the rows in line with `items`: write each surviving row whose item
+/// changed, make rows for new keys, dispose rows whose key left, and
+/// publish the key sequence when it changed. A value-only change leaves
+/// `keys` alone, so the keyed host does not re-run.
+fn sync_rows<T, K>(
+    items: Vec<T>,
+    key: &impl Fn(&T) -> K,
+    rows: &RefCell<Rows<K, T>>,
+    keys: Signal<Vec<(K, usize)>>,
+) where
+    T: PartialEq + 'static,
+    K: Eq + Hash + Clone + 'static,
+{
+    let mut old = std::mem::take(&mut *rows.borrow_mut());
+    let mut next = HashMap::with_capacity(items.len());
+    let mut slots = Vec::with_capacity(items.len());
+    let mut seen: HashMap<K, usize> = HashMap::new();
+    for item in items {
+        let k = key(&item);
+        let n = seen.entry(k.clone()).or_insert(0);
+        let slot = (k, *n);
+        *n += 1;
+        let row = match old.remove(&slot) {
+            Some(row) => {
+                if row.value.with_untracked(|v| v.as_ref() != Some(&item)) {
+                    row.value.set(Some(item));
+                }
+                row
+            }
+            None => {
+                // The effect runs with the list's scope current, so the
+                // row's scope is a child of it.
+                let (scope, value) = create_scope(|| signal(Some(item)));
+                ReactiveRow {
+                    value,
+                    memo: Memo::from_signal(value),
+                    scope,
+                }
+            }
+        };
+        next.insert(slot.clone(), row);
+        slots.push(slot);
+    }
+    *rows.borrow_mut() = next;
+    for (_, row) in old {
+        dispose_scope(row.scope);
+    }
+    if keys.with_untracked(|current| *current != slots) {
+        keys.set(slots);
     }
 }
 

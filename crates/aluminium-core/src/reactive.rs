@@ -401,6 +401,13 @@ impl<T> Clone for Memo<T> {
 impl<T> Copy for Memo<T> {}
 
 impl<T: 'static> Memo<T> {
+    /// A memo backed by `inner`, which the caller keeps current (writing it
+    /// only when the value changes, as [`memo`] does). `None` must never be
+    /// observable: set it to `Some` before handing the memo out.
+    pub(crate) fn from_signal(inner: Signal<Option<T>>) -> Self {
+        Memo { inner }
+    }
+
     pub fn get(&self) -> T
     where
         T: Clone,
