@@ -57,6 +57,8 @@ pub(crate) struct Node {
     /// `Focusable` as the ops client set it; `None` lets its listeners
     /// decide (see `Op::Listen`).
     pub explicit_focusable: Option<bool>,
+    /// Lays out as if absent (see [`Tree::set_layout_transparent`]).
+    pub layout_transparent: bool,
 }
 
 /// What a window's layout needs.
@@ -384,6 +386,7 @@ impl Tree {
             text_seq: 0,
             is_root: false,
             explicit_focusable: None,
+            layout_transparent: false,
         });
         self.ids.insert(id, key);
         if let Some(wkind) = wkind {
@@ -470,6 +473,11 @@ impl Tree {
         self.nodes[child].parent = Some(parent);
         self.nodes[parent].children.insert(index, child);
         self.layout_dirty = true;
+        if self.nodes[parent].layout_transparent {
+            self.refresh_layout_style(child);
+            self.refresh_layout_style(parent);
+            self.refresh_transparent_parent(parent);
+        }
         let p = &self.nodes[parent];
         if let (Some(native_parent), Some(window)) = (p.native_parent, p.window) {
             let native_parent = match (p.kind, p.widget) {
@@ -537,17 +545,26 @@ impl Tree {
         // widget was involved (virtual columns and spacers still occupy
         // layout space).
         self.layout_dirty = true;
+        if self.nodes[key].layout_transparent {
+            self.refresh_layout_style(key);
+            self.refresh_transparent_parent(key);
+        }
         removed
     }
 
     /// Remove a node and its subtree, detaching it from its parent.
     pub(crate) fn remove(&mut self, key: LKey) -> Removed {
         let mut removed = Removed::default();
-        if let Some(parent) = self.nodes[key].parent {
+        let parent = self.nodes[key].parent;
+        if let Some(parent) = parent {
             self.nodes[parent].children.retain(|c| *c != key);
         }
         self.remove_subtree(key, &mut removed);
         self.layout_dirty = true;
+        if let Some(parent) = parent.filter(|p| self.nodes[*p].layout_transparent) {
+            self.refresh_layout_style(parent);
+            self.refresh_transparent_parent(parent);
+        }
         removed
     }
 
@@ -765,6 +782,8 @@ impl Tree {
             .set_style(node.taffy, style)
             .expect("taffy set_style");
         self.layout_dirty = true;
+        // A transparent host is hidden with its child.
+        self.refresh_transparent_parent(key);
     }
 
     /// Update the style of an existing node, calling taffy's `set_style`
@@ -772,56 +791,143 @@ impl Tree {
     /// change. `kind` is the kind the style is derived for (a `Dyn` host is
     /// a virtual column).
     pub(crate) fn set_style(&mut self, key: LKey, kind: ElementKind, style: &Style) {
-        let parent_is_row = self.nodes[key]
-            .parent
-            .is_some_and(|p| self.nodes[p].kind == ElementKind::Row);
-        let Tree {
-            taffy,
-            nodes,
-            measurer,
-            metrics,
-            layout_dirty,
-            ..
-        } = self;
-        let mut new_style = layout::to_taffy(kind, style, &**metrics);
-        if kind == ElementKind::Scroll {
-            new_style.scrollbar_width = measurer.scrollbar_inset();
-        }
-        if kind == ElementKind::Divider {
-            layout::divider_axis(&mut new_style, style, parent_is_row);
-        }
-        let node = &mut nodes[key];
-        // Visibility is not part of the style: keep a hidden node hidden.
-        new_style.display = display_for(node.hidden, style);
         let new_relax = style.min_height == crate::style::Dim::Auto;
-        let needs_update = {
-            let current = taffy.style(node.taffy).expect("taffy style");
-            // The pre-layout scroll pass may have relaxed this node's auto
-            // minimum height to 0; keep whatever it decided (it re-decides
-            // on every relayout) so an unchanged style compares equal here.
-            if node.relax_min_height
-                && new_relax
-                && matches!(kind, ElementKind::Column | ElementKind::Row)
-            {
-                new_style.min_size.height = current.min_size.height;
-            }
-            // The semantic pass reads alignment the taffy style cannot
-            // show (start and baseline are both flex-start there).
-            *current != new_style || layout::semantics_differ(&node.style, style)
-        };
+        let node = &mut self.nodes[key];
+        // The pre-layout scroll pass may have relaxed this node's auto
+        // minimum height to 0; keep whatever it decided (it re-decides on
+        // every relayout) so an unchanged style compares equal.
+        let keep_relaxed = node.relax_min_height
+            && new_relax
+            && matches!(kind, ElementKind::Column | ElementKind::Row);
+        // The semantic pass reads alignment the taffy style cannot show
+        // (start and baseline are both flex-start there): a change to it
+        // needs a layout even when the taffy style compares equal.
+        let semantics_changed = layout::semantics_differ(&node.style, style);
         node.relax_min_height = new_relax;
         node.style = style.clone();
-        let is_root = node.is_root;
-        if needs_update {
-            taffy
-                .set_style(node.taffy, new_style)
-                .expect("taffy set_style");
-            *layout_dirty = true;
-            // The new style dropped the window's size pin: pin it again.
-            if is_root {
-                for window in self.windows.iter_mut().filter(|w| w.root == key) {
-                    window.last_layout_size = None;
-                }
+        let own = self.own_taffy_style(key, kind);
+        let new_style = self.with_transparency(key, own);
+        self.apply_taffy_style(key, new_style, keep_relaxed);
+        if semantics_changed {
+            self.layout_dirty = true;
+        }
+        self.refresh_transparent_parent(key);
+    }
+
+    /// Make `key` lay out as if it were not there (or stop). A transparent
+    /// node with one child takes that child's outer layout (size, minimum
+    /// and maximum, margins, insets, flex-item fields, aspect ratio and
+    /// visibility) and the child fills it, so the child is sized and placed
+    /// against `key`'s parent, percentages included. With no child it is
+    /// an ordinary node. `list_keyed_with` uses it for its per-row
+    /// rebuild boundaries.
+    pub(crate) fn set_layout_transparent(&mut self, key: LKey, transparent: bool) {
+        if self.nodes[key].layout_transparent == transparent {
+            return;
+        }
+        self.nodes[key].layout_transparent = transparent;
+        let children = self.nodes[key].children.clone();
+        for child in children {
+            self.refresh_layout_style(child);
+        }
+        self.refresh_layout_style(key);
+        self.refresh_transparent_parent(key);
+    }
+
+    /// The taffy style `key` derives from its own [`Style`], `kind` and
+    /// visibility, before layout transparency.
+    fn own_taffy_style(&self, key: LKey, kind: ElementKind) -> taffy::Style {
+        let node = &self.nodes[key];
+        let parent_is_row = node
+            .parent
+            .is_some_and(|p| self.nodes[p].kind == ElementKind::Row);
+        let mut style = layout::to_taffy(kind, &node.style, &*self.metrics);
+        if kind == ElementKind::Scroll {
+            style.scrollbar_width = self.measurer.scrollbar_inset();
+        }
+        if kind == ElementKind::Divider {
+            layout::divider_axis(&mut style, &node.style, parent_is_row);
+        }
+        // Visibility is not part of the style: keep a hidden node hidden.
+        style.display = display_for(node.hidden, &node.style);
+        style
+    }
+
+    /// `own` with layout transparency applied: a transparent host takes its
+    /// only child's outer layout, and that child fills its host.
+    fn with_transparency(&self, key: LKey, own: taffy::Style) -> taffy::Style {
+        let mut style = self.as_transparent_host(key, own);
+        let node = &self.nodes[key];
+        if node.parent.is_some_and(|p| self.hosts_transparently(p)) {
+            fill_host(&mut style);
+        }
+        style
+    }
+
+    /// Whether `key` is a transparent host with its one child.
+    fn hosts_transparently(&self, key: LKey) -> bool {
+        let node = &self.nodes[key];
+        node.layout_transparent && node.children.len() == 1
+    }
+
+    /// `style` with `key`'s child's outer layout, if `key` hosts it
+    /// transparently.
+    fn as_transparent_host(&self, key: LKey, mut style: taffy::Style) -> taffy::Style {
+        if self.hosts_transparently(key) {
+            let child = self.nodes[key].children[0];
+            let kind = self.nodes[child].kind;
+            // The child's outer layout as its own parent would see it: a
+            // transparent child passes its own child's on.
+            let outer = self.as_transparent_host(child, self.own_taffy_style(child, kind));
+            take_outer_layout(&mut style, &outer);
+        }
+        style
+    }
+
+    /// Re-derive `key`'s taffy style from its stored style.
+    fn refresh_layout_style(&mut self, key: LKey) {
+        let node = &self.nodes[key];
+        let kind = node.kind;
+        let keep_relaxed =
+            node.relax_min_height && matches!(kind, ElementKind::Column | ElementKind::Row);
+        let own = self.own_taffy_style(key, kind);
+        let style = self.with_transparency(key, own);
+        self.apply_taffy_style(key, style, keep_relaxed);
+    }
+
+    /// A child of a transparent host changed its outer layout: re-derive
+    /// the host, and its host in turn.
+    fn refresh_transparent_parent(&mut self, key: LKey) {
+        let mut child = key;
+        while let Some(parent) = self.nodes[child].parent {
+            if !self.nodes[parent].layout_transparent {
+                break;
+            }
+            self.refresh_layout_style(parent);
+            child = parent;
+        }
+    }
+
+    /// Set `key`'s taffy style, calling taffy's `set_style` (which
+    /// invalidates its caches for the subtree) only on an actual change.
+    fn apply_taffy_style(&mut self, key: LKey, mut style: taffy::Style, keep_relaxed: bool) {
+        let node = &self.nodes[key];
+        let current = self.taffy.style(node.taffy).expect("taffy style");
+        if keep_relaxed {
+            style.min_size.height = current.min_size.height;
+        }
+        if *current == style {
+            return;
+        }
+        let (taffy_node, is_root) = (node.taffy, node.is_root);
+        self.taffy
+            .set_style(taffy_node, style)
+            .expect("taffy set_style");
+        self.layout_dirty = true;
+        // The new style dropped the window's size pin: pin it again.
+        if is_root {
+            for window in self.windows.iter_mut().filter(|w| w.root == key) {
+                window.last_layout_size = None;
             }
         }
     }
@@ -1008,4 +1114,50 @@ impl Tree {
         }
         out
     }
+}
+
+/// Give a transparent host its child's outer layout: everything that places
+/// and sizes the child within its parent. The host's own inner layout (a
+/// plain column) stays.
+fn take_outer_layout(host: &mut taffy::Style, child: &taffy::Style) {
+    host.position = child.position;
+    host.inset = child.inset;
+    host.size = child.size;
+    host.min_size = child.min_size;
+    host.max_size = child.max_size;
+    host.aspect_ratio = child.aspect_ratio;
+    host.margin = child.margin;
+    host.align_self = child.align_self;
+    host.justify_self = child.justify_self;
+    host.flex_basis = child.flex_basis;
+    host.flex_grow = child.flex_grow;
+    host.flex_shrink = child.flex_shrink;
+    host.grid_row = child.grid_row.clone();
+    host.grid_column = child.grid_column.clone();
+    if child.display == taffy::Display::None {
+        host.display = taffy::Display::None;
+    }
+}
+
+/// Make the child of a transparent host fill it exactly: its outer layout
+/// now belongs to the host.
+fn fill_host(child: &mut taffy::Style) {
+    let defaults = taffy::Style::default();
+    child.position = defaults.position;
+    child.inset = defaults.inset;
+    child.size = taffy::Size {
+        width: taffy::Dimension::percent(1.0),
+        height: taffy::Dimension::percent(1.0),
+    };
+    child.min_size = defaults.min_size;
+    child.max_size = defaults.max_size;
+    child.aspect_ratio = None;
+    child.margin = defaults.margin;
+    child.align_self = None;
+    child.justify_self = None;
+    child.flex_basis = defaults.flex_basis;
+    child.flex_grow = 0.0;
+    child.flex_shrink = 1.0;
+    child.grid_row = defaults.grid_row;
+    child.grid_column = defaults.grid_column;
 }
