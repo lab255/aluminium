@@ -3,7 +3,7 @@
 
 use crate::headless::HeadlessUi;
 use crate::prelude::*;
-use crate::protocol::{Event, Mutation, Prop, WidgetId};
+use crate::protocol::{Event, Mutation, Prop, WidgetId, WidgetKind};
 use crate::reactive::{create_scope, dispose_scope};
 use crate::runtime::tree::Op;
 use crate::runtime::{SetterError, UiCore};
@@ -499,6 +499,77 @@ fn a_removed_rows_cleanup_can_read_its_memo() {
     let batch = core.handle_event(Event::Clicked { id });
     assert_eq!(core.take_panic(), None, "the click returned {batch:?}");
     assert!(!batch.iter().any(|m| matches!(m, Mutation::Quit)));
+}
+
+/// Finding 2: when every key is replaced, the new key gets a new widget.
+#[test]
+fn replacing_every_key_mounts_fresh_widgets() {
+    let ids = signal(vec![1]);
+    let mut ui = HeadlessUi::new(App::new().window(Window::new("main", move || {
+        list_keyed_with(
+            move || ids.get(),
+            |id: &i32| *id,
+            |_| TextInput::new().into(),
+        )
+    })));
+    let first = ui.only(WidgetKind::TextInput);
+    ui.focus(first);
+    ids.set(vec![2]);
+    ui.flush();
+    let second = ui.only(WidgetKind::TextInput);
+    assert_ne!(first, second, "the new key reused the old key's widget");
+}
+
+/// Finding 2, through IME: a composition started in key 1's input cannot
+/// commit into key 2's record.
+#[test]
+fn a_commit_from_a_replaced_key_does_not_write_the_new_record() {
+    let ids = signal(vec![1]);
+    let commits = signal(Vec::<(i32, String)>::new());
+    let mut ui = HeadlessUi::new(App::new().window(Window::new("main", move || {
+        list_keyed_with(
+            move || ids.get(),
+            |id: &i32| *id,
+            move |row: Memo<i32>| {
+                TextInput::new()
+                    .text(move || format!("initial {}", row.get()))
+                    .on_input(move |text| commits.update(|v| v.push((row.get_untracked(), text))))
+                    .into()
+            },
+        )
+    })));
+    let first = ui.only(WidgetKind::TextInput);
+    ui.focus(first);
+    ui.compose_text(first, "marked");
+    ids.set(vec![2]);
+    ui.flush();
+    let second = ui.only(WidgetKind::TextInput);
+    if ui.widget(second).composing {
+        ui.commit_text(second, "committed");
+    }
+    assert!(
+        !commits.get().contains(&(2, "committed".to_string())),
+        "commits = {:?}",
+        commits.get()
+    );
+}
+
+/// `list_keyed` shares the reconciler: once it has key memory, a full
+/// replacement destroys the old rows rather than reusing them by position.
+#[test]
+fn list_keyed_replacing_every_key_mounts_fresh_widgets() {
+    let ids = signal(vec![1]);
+    let mut ui = HeadlessUi::new(App::new().window(Window::new("main", move || {
+        list_keyed(
+            move || ids.get(),
+            |id: &i32| *id,
+            |_, _| TextInput::new().into(),
+        )
+    })));
+    let first = ui.only(WidgetKind::TextInput);
+    ids.set(vec![2]);
+    ui.flush();
+    assert_ne!(ui.only(WidgetKind::TextInput), first);
 }
 
 /// Finding 3: a row that reads its memo while it builds rebuilds alone.
