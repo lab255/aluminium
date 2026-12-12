@@ -116,17 +116,24 @@ where
 }
 
 /// A keyed list whose rows are reactive, in the style of Solid's `<For>`:
-/// `render` runs once per key and gets the item as a [`Memo`]. When an
-/// item's value changes but its key does not, its row's memo updates and
-/// only what reads it re-renders: no row is rebuilt, no widget created or
-/// destroyed, and no lookup by key is needed in the row.
+/// `render` gets each item as a [`Memo`]. When an item's value changes but
+/// its key does not, its row's memo updates and only what reads it
+/// re-renders: a reactive prop (`Text::dynamic(move || row.get()...)`)
+/// updates in place, and a row that reads the memo while it builds is
+/// rebuilt on its own, like a [`Dyn`] (it is one). Other rows are not
+/// touched, no widget is created or destroyed, and no lookup by key is
+/// needed in the row.
 ///
 /// The list's structure (which keys, in what order) follows the same rules
-/// as [`list_keyed`]: rows whose key leaves are destroyed, new keys mount
-/// fresh rows, and a reorder moves widgets rather than rebuilding them. On
-/// such a change, `render` runs again for the rows that stay, and the
-/// result is patched onto their widgets; build the row from the memo, not
-/// from state captured at first render.
+/// as [`list_keyed`]: rows whose key leaves are destroyed, new keys always
+/// mount fresh rows (never another key's widgets), and a reorder moves
+/// widgets rather than rebuilding them. On such a change, `render` runs
+/// again for the rows that stay and the result is patched onto their
+/// widgets, so keep state that must outlive it (a draft, say) outside
+/// `render`, keyed by the item.
+///
+/// A row's memo lives until the row's views are torn down: cleanups
+/// registered in `render` may still read it.
 ///
 /// Duplicate keys are tolerated: the n-th item with a key is matched with
 /// the previous n-th item with that key.
@@ -166,29 +173,25 @@ where
             // so it survives the host's rebuilds and dies with the list.
             build: Box::new(move || {
                 let rows: Rc<RefCell<Rows<K, T>>> = Rc::default();
+                let retired: Rc<RefCell<Vec<Scope>>> = Rc::default();
                 let keys = signal(Vec::<(K, usize)>::new());
                 // Created before the keyed host below, so on every change
-                // it runs first: rows exist before the host renders them,
-                // and a row is disposed before the host rebuilds without
-                // it (the host disposes the old row views before anything
-                // can read the disposed memo).
+                // it runs first: rows exist before the host renders them.
                 effect({
-                    let rows = rows.clone();
-                    move || sync_rows(items(), &key, &rows, keys)
+                    let (rows, retired) = (rows.clone(), retired.clone());
+                    move || sync_rows(items(), &key, &rows, &retired, keys)
                 });
-                list_keyed(
-                    move || keys.get(),
-                    |slot: &(K, usize)| slot.clone(),
-                    move |_, slot| {
-                        let row = rows.borrow().get(slot).map(|row| row.memo);
-                        match row {
-                            Some(row) => render(row),
-                            // Unreachable: `sync_rows` makes a row for
-                            // every key before publishing it.
-                            None => Column::new().into(),
-                        }
-                    },
-                )
+                View {
+                    node: ViewNode::Keyed(KeyedView {
+                        driver: Rc::new(RefCell::new(RowsDriver {
+                            keys,
+                            rows,
+                            retired,
+                            render: Rc::new(render),
+                            prev: Vec::new(),
+                        })),
+                    }),
+                }
             }),
             scope: None,
         }),
@@ -207,13 +210,17 @@ struct ReactiveRow<T> {
 }
 
 /// Bring the rows in line with `items`: write each surviving row whose item
-/// changed, make rows for new keys, dispose rows whose key left, and
-/// publish the key sequence when it changed. A value-only change leaves
-/// `keys` alone, so the keyed host does not re-run.
+/// changed, make rows for new keys, retire rows whose key left, and publish
+/// the key sequence when it changed. A value-only change leaves `keys`
+/// alone, so the keyed host does not re-run.
+///
+/// A retired row's scope is disposed by the driver once the host has torn
+/// down the row's views (their cleanups may read its memo).
 fn sync_rows<T, K>(
     items: Vec<T>,
     key: &impl Fn(&T) -> K,
     rows: &RefCell<Rows<K, T>>,
+    retired: &RefCell<Vec<Scope>>,
     keys: Signal<Vec<(K, usize)>>,
 ) where
     T: PartialEq + 'static,
@@ -250,11 +257,61 @@ fn sync_rows<T, K>(
         slots.push(slot);
     }
     *rows.borrow_mut() = next;
-    for (_, row) in old {
-        dispose_scope(row.scope);
-    }
+    retired
+        .borrow_mut()
+        .extend(old.into_values().map(|row| row.scope));
     if keys.with_untracked(|current| *current != slots) {
         keys.set(slots);
+    }
+}
+
+/// The [`KeyedDriver`] behind [`list_keyed_with`]. Each row is its own
+/// [`Dyn`] over `render(memo)`, so reads while a row builds subscribe that
+/// row alone, never the keyed host (which tracks only the key sequence).
+struct RowsDriver<K, T> {
+    keys: Signal<Vec<(K, usize)>>,
+    rows: Rc<RefCell<Rows<K, T>>>,
+    retired: Rc<RefCell<Vec<Scope>>>,
+    render: Rc<dyn Fn(Memo<T>) -> View>,
+    prev: Vec<(K, usize)>,
+}
+
+impl<K, T> KeyedDriver for RowsDriver<K, T>
+where
+    K: Eq + Hash + Clone + 'static,
+    T: 'static,
+{
+    fn plan(&mut self) -> Vec<(Option<usize>, View)> {
+        // The host disposed its previous subtree scope before planning, so
+        // the retired rows' views and their cleanups are gone: their memos
+        // can go too.
+        let retired = std::mem::take(&mut *self.retired.borrow_mut());
+        for scope in retired {
+            dispose_scope(scope);
+        }
+        let slots = self.keys.get(); // tracked: re-fires the host effect
+        let plan = {
+            let previous: HashMap<&(K, usize), usize> =
+                self.prev.iter().enumerate().map(|(i, k)| (k, i)).collect();
+            let rows = self.rows.borrow();
+            slots
+                .iter()
+                .map(|slot| {
+                    let view = match rows.get(slot) {
+                        Some(row) => {
+                            let (render, memo) = (self.render.clone(), row.memo);
+                            Dyn::new(move || render(memo)).into()
+                        }
+                        // Unreachable: `sync_rows` makes a row for every
+                        // key before publishing it.
+                        None => Column::new().into(),
+                    };
+                    (previous.get(slot).copied(), view)
+                })
+                .collect()
+        };
+        self.prev = slots;
+        plan
     }
 }
 

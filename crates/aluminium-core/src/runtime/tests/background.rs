@@ -476,6 +476,116 @@ fn go_button(batch: &[Mutation]) -> WidgetId {
     created_with_text(batch, "go")
 }
 
+/// Finding 1: a row's cleanup may read its memo when the row is removed.
+#[test]
+fn a_removed_rows_cleanup_can_read_its_memo() {
+    let ids = signal(vec![1, 2]);
+    let core = UiCore::new(App::new().window(Window::new("main", move || {
+        Column::new()
+            .child(list_keyed_with(
+                move || ids.get(),
+                |id: &i32| *id,
+                |row: Memo<i32>| {
+                    on_cleanup(move || {
+                        let _ = row.get();
+                    });
+                    Text::dynamic(move || row.get().to_string()).into()
+                },
+            ))
+            .child(Button::new("go").on_click(move || ids.set(vec![2])))
+            .into()
+    })));
+    let id = go_button(&core.init());
+    let batch = core.handle_event(Event::Clicked { id });
+    assert_eq!(core.take_panic(), None, "the click returned {batch:?}");
+    assert!(!batch.iter().any(|m| matches!(m, Mutation::Quit)));
+}
+
+/// Finding 3: a row that reads its memo while it builds rebuilds alone.
+#[test]
+fn an_eager_memo_read_rebuilds_only_its_row() {
+    let items = signal(vec![(1, "a"), (2, "b"), (3, "c")]);
+    let renders = Rc::new(Cell::new(0));
+    let mut ui = HeadlessUi::new(App::new().window(Window::new("main", {
+        let renders = renders.clone();
+        move || {
+            let renders = renders.clone();
+            list_keyed_with(
+                move || items.get(),
+                |item: &(i32, &str)| item.0,
+                move |row: Memo<(i32, &str)>| {
+                    renders.set(renders.get() + 1);
+                    Text::new(row.get().1).into()
+                },
+            )
+        }
+    })));
+    assert_eq!(renders.get(), 3);
+    items.update(|v| v[1].1 = "B");
+    ui.flush();
+    assert!(ui.has_text("B"), "texts: {:?}", ui.texts());
+    assert_eq!(renders.get(), 4, "only the changed row renders again");
+}
+
+/// Finding 3, with state: changing row 2's label keeps row 1's draft.
+#[test]
+fn an_eager_label_change_in_one_row_keeps_another_rows_draft() {
+    let items = signal(vec![(1, "a"), (2, "b")]);
+    let mut ui = HeadlessUi::new(App::new().window(Window::new("main", move || {
+        list_keyed_with(
+            move || items.get(),
+            |item: &(i32, &str)| item.0,
+            move |row: Memo<(i32, &str)>| {
+                let (id, name) = row.get();
+                let draft = signal(String::new());
+                Column::new()
+                    .child(Text::new(name))
+                    .child(TextInput::new().test_id(id.to_string()).bind(draft))
+                    .into()
+            },
+        )
+    })));
+    let first = ui.find_by_test_id("1").unwrap();
+    ui.type_text(first, "keep this draft");
+    items.update(|v| v[1].1 = "B");
+    ui.flush();
+    assert_eq!(ui.widget(first).text, "keep this draft");
+    assert!(ui.has_text("B"));
+}
+
+/// Finding 3: the 500-row count with rows that read their memo eagerly.
+#[test]
+fn one_change_in_500_eager_rows_costs_one_set_prop() {
+    let jobs = signal(
+        (0..500)
+            .map(|i| job(i, &format!("job {i}")))
+            .collect::<Vec<_>>(),
+    );
+    let renders = Rc::new(Cell::new(0));
+    let core = UiCore::new(App::new().window(Window::new("main", {
+        let renders = renders.clone();
+        move || {
+            let renders = renders.clone();
+            list_keyed_with(
+                move || jobs.get(),
+                |job: &Job| job.id,
+                move |row: Memo<Job>| {
+                    renders.set(renders.get() + 1);
+                    Text::new(row.get().name).into()
+                },
+            )
+        }
+    })));
+    let init = core.init();
+    assert_eq!(renders.get(), 500);
+    let target = created_with_text(&init, "job 250");
+    jobs.update(|v| v[250].name = "job 25X".into()); // same width
+    let batch = core.flush();
+    assert_eq!(text_set(&batch, target).as_deref(), Some("job 25X"));
+    assert_eq!(batch.len(), 1, "exactly one mutation: {batch:?}");
+    assert_eq!(renders.get(), 501, "one row rendered again");
+}
+
 /// A window whose "go" button runs `on_click` with the live core at hand,
 /// for handlers that dispatch a nested event.
 fn nesting_app(live: Rc<RefCell<Option<UiCore>>>, on_click: impl Fn(&UiCore) + 'static) -> App {
