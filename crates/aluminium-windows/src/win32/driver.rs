@@ -444,7 +444,7 @@ impl BackendTestDriver for Win32TestDriver {
     }
 
     fn snapshot(&self, id: WidgetId) -> Option<WidgetSnapshot> {
-        let (kind, min, max, radio_buttons) = {
+        let (kind, min, max, radio_buttons, value) = {
             let st = self.session.shared.state.borrow();
             let w = st.widgets.get(&id.0)?;
             (
@@ -452,6 +452,7 @@ impl BackendTestDriver for Win32TestDriver {
                 w.min,
                 w.max,
                 w.radio.as_ref().map(|r| r.buttons.clone()),
+                w.value,
             )
         };
         let hwnd = self.hwnd(id)?;
@@ -488,7 +489,16 @@ impl BackendTestDriver for Win32TestDriver {
             WidgetKind::Slider => {
                 // SAFETY: hwnd is a live trackbar.
                 let tick = unsafe { SendMessageW(hwnd, TBM_GETPOS, None, None) }.0 as f64;
-                snap.value = Some(scaled(tick, SLIDER_TICKS));
+                // The trackbar holds 1,000 ticks, so a value reads back
+                // rounded to one (127 as 126.99). While the control shows
+                // the committed value's tick, report that value exactly;
+                // a control at another tick reports what it shows.
+                let committed = super::widgets::slider_tick(value, min, max) == tick;
+                snap.value = Some(if committed {
+                    value
+                } else {
+                    scaled(tick, SLIDER_TICKS)
+                });
             }
             WidgetKind::ProgressBar => {
                 // SAFETY: hwnd is a live progress bar.

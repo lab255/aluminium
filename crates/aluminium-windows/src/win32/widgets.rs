@@ -1218,6 +1218,17 @@ pub(super) fn update_label_style(shared: &Rc<Shared>, id: WidgetId) {
     }
 }
 
+/// The trackbar tick that shows `value` in `min..=max`.
+pub(super) fn slider_tick(value: f64, min: f64, max: f64) -> f64 {
+    if max > min {
+        (((value - min) / (max - min)) * SLIDER_TICKS)
+            .round()
+            .clamp(0.0, SLIDER_TICKS)
+    } else {
+        0.0
+    }
+}
+
 /// Push the stored slider value to the trackbar as a tick position.
 pub(super) fn update_trackbar_pos(shared: &Rc<Shared>, id: WidgetId) {
     let (hwnd, tick) = {
@@ -1225,14 +1236,7 @@ pub(super) fn update_trackbar_pos(shared: &Rc<Shared>, id: WidgetId) {
         let Some(w) = st.widgets.get(&id.0) else {
             return;
         };
-        let tick = if w.max > w.min {
-            (((w.value - w.min) / (w.max - w.min)) * SLIDER_TICKS)
-                .round()
-                .clamp(0.0, SLIDER_TICKS)
-        } else {
-            0.0
-        };
-        (w.hwnd, tick as isize)
+        (w.hwnd, slider_tick(w.value, w.min, w.max) as isize)
     };
     // SAFETY: TBM_SETPOS does not raise WM_HSCROLL (no echo).
     unsafe {

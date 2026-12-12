@@ -627,3 +627,21 @@ fn a_line_limit_with_end_truncation_ends_its_last_line_with_an_ellipsis() {
         Some(vec!["short".to_string()])
     );
 }
+
+#[test]
+fn a_slider_reads_back_its_committed_value_exactly() {
+    let _serial = serial();
+    let mut driver = start(window(|| {
+        let value = signal(127.0);
+        Column::new()
+            .child(Slider::new(0.0, 255.0).bind(value))
+            .child(Button::new("Eighty").on_click(move || value.set(80.0)))
+            .into()
+    }));
+    let slider = nth(&driver, WidgetKind::Slider, 0);
+    // 127 of 255 falls between two of the trackbar's 1,000 ticks.
+    assert_eq!(driver.snapshot(slider).unwrap().value, Some(127.0));
+    driver.perform(button_named(&driver, "Eighty"), NativeAction::Click);
+    driver.pump(SETTLE);
+    assert_eq!(driver.snapshot(slider).unwrap().value, Some(80.0));
+}
