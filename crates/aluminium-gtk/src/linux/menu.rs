@@ -1,0 +1,813 @@
+//! Menus: the app's menu bar, context menus, role items and menu shortcuts
+//! ("Menus" in `docs/BACKEND_CONTRACT.md`).
+//!
+//! * **Model.** A `NativeMenu` becomes a `GMenu`: separators split it into
+//!   sections (so a separator left leading, trailing or doubled by an
+//!   omitted macOS-only role disappears), submenus are submenu links, and
+//!   each item is bound to a `GAction` named after its id. A checkable item
+//!   has a boolean-state action, which GTK draws as a check mark, and a
+//!   disabled item a disabled action, which GTK draws dimmed and never
+//!   activates. Shortcuts are shown through the item's `accel` attribute;
+//!   matching them is keyboard dispatch's job ([`shortcut`]), not GTK's.
+//!
+//! * **Menu bar.** GTK draws menus inside windows, so every window shows
+//!   the same bar in a `GtkPopoverMenuBar` above its content, with its own
+//!   action group (`alu.item-<id>`): an activation knows the window it came
+//!   from, which is the key window the contract reports. A `SetMenuBar`
+//!   rebuilds every window's bar; closing a window does not affect it.
+//!   Without an app bar there is none (the GTK standard): Ctrl-Q and Ctrl-W
+//!   quit and close through the same paths as the `Quit` and `CloseWindow`
+//!   roles.
+//!
+//! * **Context menus.** A `GtkPopoverMenu` on the widget's window content,
+//!   pointing at the requested point, with an action group of its own
+//!   (`ctx.item-<id>`). Each opening ends with exactly one report, after
+//!   the popover closed: `MenuAction` for an app item, otherwise
+//!   `ContextMenuClosed` (performing a role item first). An opening the
+//!   core retired (`CloseContextMenu`, a replacement, a destroyed widget)
+//!   closes silently.
+//!
+//! * **Roles.** Editing roles activate GTK's own actions on the focused
+//!   widget (`clipboard.copy`, `text.undo`, ...), so they do exactly what
+//!   the widget's built-in menu does; window roles act on the key window
+//!   (`CloseWindow` through `close-request`, so the core decides); `Quit`
+//!   without a handler runs [termination](super::terminate); `About`
+//!   without a handler shows GTK's about dialog.
+
+use super::{dispatch, Shared};
+use aluminium_core::protocol::{
+    Event, Key, MenuItemId, MenuRole, Modifiers, NativeMenu, NativeMenuEntry, NativeMenuItem,
+    Shortcut, WidgetId, WindowId,
+};
+use gtk4::gdk;
+use gtk4::gio;
+use gtk4::glib;
+use gtk4::prelude::*;
+use std::cell::{Cell, RefCell};
+use std::collections::HashMap;
+use std::rc::Rc;
+
+/// The action-group prefix of a window's menu bar.
+const BAR_GROUP: &str = "alu";
+/// The action-group prefix of a context menu.
+const CONTEXT_GROUP: &str = "ctx";
+
+fn action_name(id: MenuItemId) -> String {
+    format!("item-{}", id.0)
+}
+
+/// The menu state shared by every window.
+#[derive(Default)]
+pub(crate) struct Menus {
+    /// The app's bar as last set, macOS-only roles already left out;
+    /// `None` is the standard bar (none on GTK).
+    bar: Option<Vec<NativeMenu>>,
+    /// Every item of the bar, by id, with its current state.
+    bar_items: HashMap<MenuItemId, NativeMenuItem>,
+    /// The context menu on screen (or about to be shown).
+    context: Option<Rc<Context>>,
+    /// A `ShowContextMenu` of the current batch, shown once it is applied.
+    pending: Option<PendingContext>,
+}
+
+/// A `ShowContextMenu` waiting for the end of its batch.
+struct PendingContext {
+    widget: WidgetId,
+    opening: u64,
+    menu: NativeMenu,
+    x: f32,
+    y: f32,
+}
+
+/// One opening of a context menu.
+pub(crate) struct Context {
+    pub(crate) widget: WidgetId,
+    pub(crate) opening: u64,
+    window: WindowId,
+    popover: gtk4::PopoverMenu,
+    actions: gio::SimpleActionGroup,
+    items: RefCell<HashMap<MenuItemId, NativeMenuItem>>,
+    /// The item chosen, set by its action before the popover reports
+    /// `closed`.
+    chosen: Cell<Option<MenuItemId>>,
+    /// Closed by the backend for the core (retired, replaced, its widget
+    /// destroyed): report nothing.
+    retired: Cell<bool>,
+    /// Its one report has been made (or it was retired).
+    ended: Cell<bool>,
+}
+
+/// One window's share of the menu bar: its bar widget and actions.
+pub(crate) struct WindowMenu {
+    /// The bar, when the app has one.
+    pub(crate) bar: Option<gtk4::PopoverMenuBar>,
+    pub(crate) actions: gio::SimpleActionGroup,
+    /// The last widget focused outside the menus: GTK moves focus into
+    /// the bar while the user tracks it, and the edit roles act on this.
+    editor: Rc<glib::WeakRef<gtk4::Widget>>,
+}
+
+impl WindowMenu {
+    pub(crate) fn new(window: &gtk4::ApplicationWindow) -> Self {
+        let actions = gio::SimpleActionGroup::new();
+        window.insert_action_group(BAR_GROUP, Some(&actions));
+        let editor: Rc<glib::WeakRef<gtk4::Widget>> = Rc::default();
+        let remembered = editor.clone();
+        window.connect_focus_widget_notify(move |window| {
+            match gtk4::prelude::RootExt::focus(window) {
+                Some(focus) if in_menu(&focus) => {}
+                focus => remembered.set(focus.as_ref()),
+            }
+        });
+        WindowMenu {
+            bar: None,
+            actions,
+            editor,
+        }
+    }
+}
+
+/// Whether `widget` is part of a menu bar or a popover.
+fn in_menu(widget: &gtk4::Widget) -> bool {
+    widget
+        .ancestor(gtk4::PopoverMenuBar::static_type())
+        .is_some()
+        || widget.ancestor(gtk4::Popover::static_type()).is_some()
+}
+
+/// The menu without macOS-only roles. Separators left leading, trailing or
+/// doubled disappear later, with the sections they would have divided.
+fn without_macos_roles(menu: &NativeMenu) -> NativeMenu {
+    let mut out = menu.clone();
+    out.entries = menu
+        .entries
+        .iter()
+        .filter_map(|entry| match entry {
+            NativeMenuEntry::Item(item) if item.role.is_some_and(MenuRole::is_macos_only) => None,
+            NativeMenuEntry::Submenu(sub) => {
+                Some(NativeMenuEntry::Submenu(without_macos_roles(sub)))
+            }
+            other => Some(other.clone()),
+        })
+        .collect();
+    out
+}
+
+/// A menu title for GTK: underscores are mnemonic markers there.
+fn label(title: &str) -> String {
+    title.replace('_', "__")
+}
+
+/// The GTK accelerator string that displays `shortcut`, if GTK can name its
+/// key.
+pub(crate) fn accelerator(shortcut: Shortcut) -> Option<String> {
+    let key = match shortcut.key {
+        Key::Character(c) => {
+            use gtk4::glib::translate::FromGlib;
+            // SAFETY: any `u32` is a keyval value (unknown ones have no
+            // name, and `name` then returns `None`).
+            let key = unsafe { gdk::Key::from_glib(gdk::unicode_to_keyval(u32::from(c))) };
+            key.name()?.to_string()
+        }
+        Key::Enter => "Return".into(),
+        Key::Tab => "Tab".into(),
+        Key::Space => "space".into(),
+        Key::Escape => "Escape".into(),
+        Key::Backspace => "BackSpace".into(),
+        Key::Delete => "Delete".into(),
+        Key::ArrowLeft => "Left".into(),
+        Key::ArrowRight => "Right".into(),
+        Key::ArrowUp => "Up".into(),
+        Key::ArrowDown => "Down".into(),
+        Key::Home => "Home".into(),
+        Key::End => "End".into(),
+        Key::PageUp => "Page_Up".into(),
+        Key::PageDown => "Page_Down".into(),
+        Key::F(n) => format!("F{n}"),
+        _ => return None,
+    };
+    let mods = shortcut.modifiers;
+    let mut accel = String::new();
+    for (flag, name) in [
+        (Modifiers::CONTROL, "<Control>"),
+        (Modifiers::SHIFT, "<Shift>"),
+        (Modifiers::ALT, "<Alt>"),
+        (Modifiers::META, "<Super>"),
+    ] {
+        if mods.contains(flag) {
+            accel.push_str(name);
+        }
+    }
+    accel.push_str(&key);
+    Some(accel)
+}
+
+/// Build the `GMenu` for `menu`, collecting its items.
+fn model(menu: &NativeMenu, group: &str, items: &mut Vec<NativeMenuItem>) -> gio::Menu {
+    let out = gio::Menu::new();
+    let mut section = gio::Menu::new();
+    let flush = |section: &mut gio::Menu, out: &gio::Menu| {
+        if section.n_items() > 0 {
+            out.append_section(None, section);
+            *section = gio::Menu::new();
+        }
+    };
+    for entry in &menu.entries {
+        match entry {
+            NativeMenuEntry::Item(item) => {
+                let gitem = gio::MenuItem::new(
+                    Some(&label(&item.title)),
+                    Some(&format!("{group}.{}", action_name(item.id))),
+                );
+                if let Some(accel) = item.shortcut.and_then(accelerator) {
+                    gitem.set_attribute_value("accel", Some(&accel.to_variant()));
+                }
+                section.append_item(&gitem);
+                items.push(item.clone());
+            }
+            NativeMenuEntry::Submenu(sub) => {
+                let submodel = model(sub, group, items);
+                section.append_submenu(Some(&label(&sub.title)), &submodel);
+            }
+            NativeMenuEntry::Separator => flush(&mut section, &out),
+            other => aluminium_core::unhandled!("gtk", "NativeMenuEntry", other),
+        }
+    }
+    flush(&mut section, &out);
+    out
+}
+
+/// A `GAction` for `item`, which runs `on_activate` with the item's id.
+fn action(item: &NativeMenuItem, on_activate: impl Fn(MenuItemId) + 'static) -> gio::SimpleAction {
+    let action = match item.checked {
+        Some(checked) => {
+            gio::SimpleAction::new_stateful(&action_name(item.id), None, &checked.to_variant())
+        }
+        None => gio::SimpleAction::new(&action_name(item.id), None),
+    };
+    action.set_enabled(item.enabled);
+    let id = item.id;
+    // The state changes only through `SetMenuItemState`: a choice reports
+    // the action and the app decides.
+    action.connect_activate(move |_, _| on_activate(id));
+    action
+}
+
+fn apply_state(group: &gio::SimpleActionGroup, item: &NativeMenuItem) {
+    let Some(action) = group
+        .lookup_action(&action_name(item.id))
+        .and_then(|a| a.downcast::<gio::SimpleAction>().ok())
+    else {
+        return;
+    };
+    action.set_enabled(item.enabled);
+    if let Some(checked) = item.checked {
+        if action.state().is_some() {
+            action.set_state(&checked.to_variant());
+        }
+    }
+}
+
+/// `Mutation::SetMenuBar`: replace the bar in every window.
+pub(super) fn set_bar(shared: &Rc<Shared>, menus: Option<Vec<NativeMenu>>) {
+    let menus = menus.map(|menus| menus.iter().map(without_macos_roles).collect::<Vec<_>>());
+    {
+        let mut state = shared.menus.borrow_mut();
+        state.bar_items.clear();
+        if let Some(menus) = &menus {
+            for menu in menus {
+                for item in menu.items() {
+                    state.bar_items.insert(item.id, item.clone());
+                }
+            }
+        }
+        state.bar = menus;
+    }
+    let windows: Vec<WindowId> = shared.state.borrow().windows.keys().copied().collect();
+    for window in windows {
+        install_bar(shared, window);
+    }
+}
+
+/// (Re)build `window`'s bar and actions from the current model.
+pub(super) fn install_bar(shared: &Rc<Shared>, window: WindowId) {
+    let bar = shared.menus.borrow().bar.clone();
+    let mut state = shared.state.borrow_mut();
+    let Some(entry) = state.windows.get_mut(&window) else {
+        return;
+    };
+    let menu = &mut entry.menu;
+    for name in menu.actions.list_actions() {
+        menu.actions.remove_action(&name);
+    }
+    let Some(bar) = bar.filter(|bar| !bar.is_empty()) else {
+        if let Some(widget) = menu.bar.take() {
+            entry.layout.remove(&widget);
+        }
+        return;
+    };
+    let top = gio::Menu::new();
+    let mut items = Vec::new();
+    for sub in &bar {
+        top.append_submenu(Some(&label(&sub.title)), &model(sub, BAR_GROUP, &mut items));
+    }
+    let weak = Rc::downgrade(shared);
+    let current = shared.menus.borrow().bar_items.clone();
+    for item in &items {
+        // The item's state now, not as first built: `SetMenuItemState`
+        // since then must reach a window opened later too.
+        let item = current.get(&item.id).unwrap_or(item);
+        let weak = weak.clone();
+        menu.actions.add_action(&action(item, move |id| {
+            if let Some(shared) = weak.upgrade() {
+                // After the menu has closed, from the loop.
+                glib::idle_add_local_once(move || choose_bar_item(&shared, id, Some(window)));
+            }
+        }));
+    }
+    match &menu.bar {
+        Some(widget) => widget.set_menu_model(Some(&top)),
+        None => {
+            let widget = gtk4::PopoverMenuBar::from_model(Some(&top));
+            entry.layout.prepend(&widget);
+            menu.bar = Some(widget);
+        }
+    }
+}
+
+/// The user chose bar item `id` (from `window`'s bar, or by its shortcut
+/// there): report it or perform its role. An item replaced since, or now
+/// disabled, does nothing.
+fn choose_bar_item(shared: &Rc<Shared>, id: MenuItemId, window: Option<WindowId>) {
+    let item = shared.menus.borrow().bar_items.get(&id).cloned();
+    let Some(item) = item.filter(|item| item.enabled) else {
+        return;
+    };
+    // The key window: the one whose bar was used, if it is still open.
+    let window = window.filter(|w| shared.state.borrow().windows.contains_key(w));
+    activate(shared, &item, window);
+}
+
+/// Report an app item, or perform a role item natively.
+fn activate(shared: &Rc<Shared>, item: &NativeMenuItem, window: Option<WindowId>) {
+    if shared.quit.get() {
+        return;
+    }
+    if item.action {
+        dispatch(
+            shared,
+            Event::MenuAction {
+                item: item.id,
+                window,
+            },
+        );
+    } else if let Some(role) = item.role {
+        perform_role(shared, role, window);
+    }
+}
+
+/// `Mutation::SetMenuItemState` for a bar item or the context menu's.
+pub(super) fn set_item_state(
+    shared: &Shared,
+    item: MenuItemId,
+    enabled: bool,
+    checked: Option<bool>,
+) {
+    let mut menus = shared.menus.borrow_mut();
+    let update = |found: &mut NativeMenuItem| {
+        found.enabled = enabled;
+        found.checked = checked;
+        found.clone()
+    };
+    if let Some(found) = menus.bar_items.get_mut(&item).map(update) {
+        for entry in shared.state.borrow().windows.values() {
+            apply_state(&entry.menu.actions, &found);
+        }
+    }
+    // Batch order: a menu shown earlier in this batch is updated before it
+    // appears.
+    if let Some(pending) = menus.pending.as_mut() {
+        if let Some(found) = find_item_mut(&mut pending.menu, item) {
+            update(found);
+        }
+    }
+    if let Some(context) = &menus.context {
+        let updated = context.items.borrow_mut().get_mut(&item).map(update);
+        if let Some(found) = updated {
+            apply_state(&context.actions, &found);
+        }
+    }
+}
+
+fn find_item_mut(menu: &mut NativeMenu, id: MenuItemId) -> Option<&mut NativeMenuItem> {
+    for entry in &mut menu.entries {
+        match entry {
+            NativeMenuEntry::Item(item) if item.id == id => return Some(item),
+            NativeMenuEntry::Submenu(sub) => {
+                if let Some(found) = find_item_mut(sub, id) {
+                    return Some(found);
+                }
+            }
+            _ => {}
+        }
+    }
+    None
+}
+
+/// Keyboard dispatch's menu step (between key equivalents and button
+/// roles): the first enabled bar item, depth first, whose shortcut matches
+/// exactly is chosen as if clicked. Without an app bar, the standard
+/// shortcuts: Ctrl-Q quits and Ctrl-W closes `window`. `true` when the key
+/// was consumed.
+pub(super) fn shortcut(
+    shared: &Rc<Shared>,
+    window: WindowId,
+    key: Key,
+    modifiers: Modifiers,
+) -> bool {
+    let shortcut = Shortcut::new(key, modifiers);
+    let (has_bar, item) = {
+        let menus = shared.menus.borrow();
+        // Menu order from the model, state from the latest updates.
+        let item = menus
+            .bar
+            .iter()
+            .flatten()
+            .flat_map(NativeMenu::items)
+            .filter_map(|item| menus.bar_items.get(&item.id))
+            .find(|item| item.enabled && item.shortcut == Some(shortcut))
+            .cloned();
+        (menus.bar.is_some(), item)
+    };
+    if let Some(item) = item {
+        // As if clicked.
+        activate(shared, &item, Some(window));
+        return true;
+    }
+    if has_bar {
+        return false;
+    }
+    let role = if shortcut == Shortcut::primary('q') {
+        MenuRole::Quit
+    } else if shortcut == Shortcut::primary('w') {
+        MenuRole::CloseWindow
+    } else {
+        return false;
+    };
+    perform_role(shared, role, Some(window));
+    true
+}
+
+/// Perform a role item's standard behaviour.
+fn perform_role(shared: &Rc<Shared>, role: MenuRole, window: Option<WindowId>) {
+    let (gtk_window, editor) = window
+        .and_then(|w| {
+            shared
+                .state
+                .borrow()
+                .windows
+                .get(&w)
+                .map(|entry| (entry.window.clone(), entry.menu.editor.upgrade()))
+        })
+        .unzip();
+    let editor = editor.flatten();
+    let edit = |name: &str| {
+        // The focus, unless it is in the menu the user just used: then
+        // the widget focused before.
+        let focus = gtk_window
+            .as_ref()
+            .and_then(gtk4::prelude::RootExt::focus)
+            .filter(|f| !in_menu(f))
+            .or_else(|| editor.clone());
+        if let Some(focus) = focus {
+            // Looks the action up on the focus widget and its ancestors:
+            // `GtkText` and `GtkTextView` (and selectable labels, for copy
+            // and select-all) install these.
+            let _ = focus.activate_action(name, None);
+        }
+    };
+    match role {
+        MenuRole::Undo => edit("text.undo"),
+        MenuRole::Redo => edit("text.redo"),
+        MenuRole::Cut => edit("clipboard.cut"),
+        MenuRole::Copy => edit("clipboard.copy"),
+        MenuRole::Paste => edit("clipboard.paste"),
+        MenuRole::Delete => edit("selection.delete"),
+        MenuRole::SelectAll => edit("selection.select-all"),
+        // Through `close-request`, so the core sees
+        // `WindowCloseRequested` and decides.
+        MenuRole::CloseWindow => {
+            if let Some(w) = &gtk_window {
+                w.close();
+            }
+        }
+        MenuRole::Minimize => {
+            if let Some(w) = &gtk_window {
+                w.minimize();
+            }
+        }
+        MenuRole::Zoom => {
+            if let Some(w) = &gtk_window {
+                if w.is_maximized() {
+                    w.unmaximize();
+                } else {
+                    w.maximize();
+                }
+            }
+        }
+        MenuRole::Quit => super::terminate(shared),
+        MenuRole::About => {
+            let about = gtk4::AboutDialog::new();
+            if let Some(name) = glib::application_name() {
+                about.set_program_name(Some(&name));
+            }
+            about.set_transient_for(gtk_window.as_ref());
+            about.set_modal(true);
+            about.present();
+        }
+        // Settings has no standard behaviour (the core sends it disabled
+        // without a handler); the macOS-only roles are never installed.
+        _ => {}
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Context menus
+
+/// `Mutation::ShowContextMenu`: remember it; it is shown after the batch.
+/// It replaces any menu on screen, whose opening the core already dropped.
+pub(super) fn show_context(
+    shared: &Shared,
+    widget: WidgetId,
+    menu: NativeMenu,
+    x: f32,
+    y: f32,
+    opening: u64,
+) {
+    if !shared.state.borrow().widgets.contains_key(&widget) {
+        // An unknown widget: ignored, per contract.
+        return;
+    }
+    let old = {
+        let mut menus = shared.menus.borrow_mut();
+        menus.pending = Some(PendingContext {
+            widget,
+            opening,
+            menu: without_macos_roles(&menu),
+            x,
+            y,
+        });
+        menus.context.take()
+    };
+    if let Some(old) = old {
+        retire(&old);
+    }
+}
+
+/// `Mutation::CloseContextMenu`: take the opening down without a report.
+pub(super) fn close_context(shared: &Shared, widget: WidgetId, opening: u64) {
+    let shown = {
+        let mut menus = shared.menus.borrow_mut();
+        if menus
+            .pending
+            .as_ref()
+            .is_some_and(|p| p.widget == widget && p.opening == opening)
+        {
+            menus.pending = None;
+        }
+        match &menus.context {
+            Some(c) if c.widget == widget && c.opening == opening => menus.context.take(),
+            _ => None,
+        }
+    };
+    if let Some(context) = shown {
+        retire(&context);
+    }
+}
+
+/// Widget `id` is being destroyed: its menu closes with no report.
+pub(super) fn forget_widget(shared: &Shared, id: WidgetId) {
+    let shown = {
+        let mut menus = shared.menus.borrow_mut();
+        if menus.pending.as_ref().is_some_and(|p| p.widget == id) {
+            menus.pending = None;
+        }
+        match &menus.context {
+            Some(c) if c.widget == id => menus.context.take(),
+            _ => None,
+        }
+    };
+    if let Some(context) = shown {
+        retire(&context);
+    }
+}
+
+/// Close a menu for the core: no report.
+fn retire(context: &Context) {
+    context.retired.set(true);
+    context.ended.set(true);
+    context.popover.popdown();
+    // `closed` unparents it.
+}
+
+/// After a batch: close the menu on screen if its widget was hidden
+/// (reporting `ContextMenuClosed`), then show the batch's pending menu, or
+/// report it closed when its widget is hidden by now.
+pub(super) fn after_batch(shared: &Rc<Shared>) {
+    let hidden_shown = {
+        let menus = shared.menus.borrow();
+        menus
+            .context
+            .as_ref()
+            .filter(|c| !c.ended.get() && super::widget_hidden(shared, c.widget))
+            .cloned()
+    };
+    if let Some(context) = hidden_shown {
+        shared.menus.borrow_mut().context = None;
+        context.ended.set(true);
+        context.retired.set(true);
+        context.popover.popdown();
+        dispatch(
+            shared,
+            Event::ContextMenuClosed {
+                id: context.widget,
+                opening: context.opening,
+            },
+        );
+    }
+    let pending = shared.menus.borrow_mut().pending.take();
+    if let Some(pending) = pending {
+        present_context(shared, pending);
+    }
+}
+
+fn present_context(shared: &Rc<Shared>, pending: PendingContext) {
+    let PendingContext {
+        widget,
+        opening,
+        menu,
+        x,
+        y,
+    } = pending;
+    let located = {
+        let state = shared.state.borrow();
+        state.widgets.get(&widget).and_then(|entry| {
+            let root = entry.native.root();
+            let gtk_window = root.root()?.downcast::<gtk4::Window>().ok()?;
+            let (window, canvas) = state
+                .windows
+                .iter()
+                .find(|(_, w)| w.window.upcast_ref::<gtk4::Window>() == &gtk_window)
+                .map(|(id, w)| (*id, w.root.clone()))?;
+            Some((root, window, canvas))
+        })
+    };
+    let Some((root, window, canvas)) = located.filter(|_| !super::widget_hidden(shared, widget))
+    else {
+        // Hidden (or detached) by the time the batch was applied: not
+        // shown, and reported closed.
+        if shared.state.borrow().widgets.contains_key(&widget) {
+            dispatch(
+                shared,
+                Event::ContextMenuClosed {
+                    id: widget,
+                    opening,
+                },
+            );
+        }
+        return;
+    };
+    let mut items = Vec::new();
+    let model = model(&menu, CONTEXT_GROUP, &mut items);
+    let popover = gtk4::PopoverMenu::from_model(Some(&model));
+    popover.set_has_arrow(false);
+    popover.set_position(gtk4::PositionType::Bottom);
+    popover.set_halign(gtk4::Align::Start);
+    let actions = gio::SimpleActionGroup::new();
+    popover.insert_action_group(CONTEXT_GROUP, Some(&actions));
+    let context = Rc::new(Context {
+        widget,
+        opening,
+        window,
+        popover: popover.clone(),
+        actions: actions.clone(),
+        items: RefCell::new(items.iter().map(|i| (i.id, i.clone())).collect()),
+        chosen: Cell::new(None),
+        retired: Cell::new(false),
+        ended: Cell::new(false),
+    });
+    for item in &items {
+        let weak = Rc::downgrade(&context);
+        actions.add_action(&action(item, move |id| {
+            if let Some(context) = weak.upgrade() {
+                context.chosen.set(Some(id));
+            }
+        }));
+    }
+    let point = root
+        .compute_point(&canvas, &gtk4::graphene::Point::new(x, y))
+        .unwrap_or_else(|| gtk4::graphene::Point::new(x, y));
+    popover.set_pointing_to(Some(&gdk::Rectangle::new(
+        point.x().round() as i32,
+        point.y().round() as i32,
+        1,
+        1,
+    )));
+    canvas.add_popover(&popover);
+    let weak_shared = Rc::downgrade(shared);
+    let weak_context = Rc::downgrade(&context);
+    popover.connect_closed(move |popover| {
+        let popover = popover.clone();
+        let weak_shared = weak_shared.clone();
+        let weak_context = weak_context.clone();
+        // The chosen item's action runs during the same click; finish once
+        // both are in, from the loop.
+        glib::idle_add_local_once(move || {
+            popover.unparent();
+            let (Some(shared), Some(context)) = (weak_shared.upgrade(), weak_context.upgrade())
+            else {
+                return;
+            };
+            finish(&shared, &context);
+        });
+    });
+    shared.menus.borrow_mut().context = Some(context);
+    popover.popup();
+}
+
+/// The popover of `context` closed: make its one report.
+fn finish(shared: &Rc<Shared>, context: &Rc<Context>) {
+    {
+        let mut menus = shared.menus.borrow_mut();
+        if menus
+            .context
+            .as_ref()
+            .is_some_and(|c| Rc::ptr_eq(c, context))
+        {
+            menus.context = None;
+        }
+    }
+    if context.ended.replace(true) || context.retired.get() {
+        return;
+    }
+    let chosen = context
+        .chosen
+        .get()
+        .and_then(|id| context.items.borrow().get(&id).cloned())
+        .filter(|item| item.enabled);
+    let window = Some(context.window).filter(|w| shared.state.borrow().windows.contains_key(w));
+    match chosen {
+        Some(item) if item.action => activate(shared, &item, window),
+        other => {
+            if let Some(role) = other.and_then(|item| item.role) {
+                perform_role(shared, role, window);
+            }
+            // The widget may have gone meanwhile (destroyed by the role's
+            // consequences): then the core retired the opening already.
+            if shared.state.borrow().widgets.contains_key(&context.widget) {
+                dispatch(
+                    shared,
+                    Event::ContextMenuClosed {
+                        id: context.widget,
+                        opening: context.opening,
+                    },
+                );
+            }
+        }
+    }
+}
+
+/// The context menu on screen, for the test driver.
+pub(crate) fn shown_context(shared: &Shared) -> Option<Rc<Context>> {
+    shared
+        .menus
+        .borrow()
+        .context
+        .clone()
+        .filter(|c| !c.ended.get())
+}
+
+impl Context {
+    pub(crate) fn popover(&self) -> &gtk4::PopoverMenu {
+        &self.popover
+    }
+}
+
+/// Before `window` is first shown: grow its default height by its menu
+/// bar's, so the content area keeps the size the app asked for.
+pub(super) fn fit_default_size(shared: &Shared, window: &gtk4::ApplicationWindow) {
+    let bar = shared
+        .state
+        .borrow()
+        .windows
+        .values()
+        .find(|entry| &entry.window == window)
+        .and_then(|entry| entry.menu.bar.clone());
+    if let Some(bar) = bar {
+        let (_, natural, _, _) = bar.measure(gtk4::Orientation::Vertical, -1);
+        let (width, height) = window.default_size();
+        if height > 0 {
+            window.set_default_size(width, height + natural);
+        }
+    }
+}

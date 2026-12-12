@@ -95,6 +95,46 @@ mod wayland {
             assert_eq!(driver.pick(MAIN, past, y), None, "scale {scale}");
         }
     }
+
+    /// At 125 % a capture is in device pixels at the surface's scale (a
+    /// window of w × h points is 1.25 w × 1.25 h), not at the widget
+    /// factor's rounded-up 2. Sway tiles the window, so its size is read.
+    pub fn a_capture_is_in_device_pixels_at_a_fractional_scale() {
+        let mut driver = GtkTestDriver::new(
+            App::new().window(
+                Window::new("Capture", || {
+                    Column::new()
+                        .child(
+                            Surface::new()
+                                .width(200.0)
+                                .height(120.0)
+                                .background(Rgba::rgb(255, 0, 0)),
+                        )
+                        .into()
+                })
+                .size(200.0, 120.0),
+            ),
+        )
+        .expect("GTK driver");
+        set_output_scale(1.25);
+        let start = Instant::now();
+        while driver.scale(MAIN) != Some(1.25) && start.elapsed() < Duration::from_secs(5) {
+            driver.pump(Duration::from_millis(100));
+        }
+        driver.pump(Duration::from_millis(400));
+        assert_eq!(driver.scale(MAIN), Some(1.25), "the compositor's scale");
+        let capture = driver.capture(MAIN).expect("a capture");
+        let window = driver.window(MAIN).unwrap();
+        let content = window.child().expect("the window's content");
+        let device = |points: i32| (points as f32 * 1.25).round() as usize;
+        assert_eq!(
+            (capture.width, capture.height),
+            (device(content.width()), device(content.height())),
+            "{} × {} points",
+            content.width(),
+            content.height()
+        );
+    }
 }
 
 fn main() {
@@ -105,10 +145,16 @@ fn main() {
             return;
         }
         std::env::set_var("GDK_BACKEND", "wayland");
-        std::process::exit(harness::run(&[(
-            "fractional_output_scales_allocate_against_the_surface_scale",
-            wayland::fractional_output_scales_allocate_against_the_surface_scale,
-        )]));
+        std::process::exit(harness::run(&[
+            (
+                "fractional_output_scales_allocate_against_the_surface_scale",
+                wayland::fractional_output_scales_allocate_against_the_surface_scale,
+            ),
+            (
+                "a_capture_is_in_device_pixels_at_a_fractional_scale",
+                wayland::a_capture_is_in_device_pixels_at_a_fractional_scale,
+            ),
+        ]));
     }
     #[cfg(not(target_os = "linux"))]
     println!("native GTK tests run on Linux only");

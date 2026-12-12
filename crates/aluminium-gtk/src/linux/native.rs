@@ -94,6 +94,12 @@ pub(crate) enum Native {
         click: Option<gtk4::GestureClick>,
         motion: Option<gtk4::EventControllerMotion>,
     },
+    /// A vector shape; `paint` is the target fill and stroke (what is on
+    /// screen differs while a transaction animates it).
+    Shape {
+        shape: super::shape::Shape,
+        paint: super::shape::ShapePaint,
+    },
     /// Stand-in for a widget kind this backend does not implement.
     Placeholder(Canvas),
 }
@@ -118,6 +124,7 @@ impl Native {
             Native::Spin(field) => field.widget().clone().upcast(),
             Native::Separator(w) => w.clone().upcast(),
             Native::Surface { canvas, .. } => canvas.clone().upcast(),
+            Native::Shape { shape, .. } => shape.clone().upcast(),
             Native::Placeholder(canvas) => canvas.clone().upcast(),
         }
     }
@@ -197,6 +204,8 @@ pub(super) fn create(
         font_applied: None,
         frame: None,
         state: WidgetState::default(),
+        pointer: None,
+        context_gesture: None,
     };
     // Apply `Value` last: `set_range` clamps the current value, so a value
     // applied before its range would be clipped to the placeholder range.
@@ -208,6 +217,11 @@ pub(super) fn create(
     // Every text-bearing widget gets its font, even one created with no
     // font props: the core measured it at the default font.
     props::refresh_font(shared, &mut entry);
+    // A shape without a label is decoration, hidden from assistive
+    // technology until it gets one.
+    if kind == WidgetKind::Shape {
+        super::a11y::sync_hidden(&mut entry);
+    }
     shared.state.borrow_mut().widgets.insert(id, entry);
 }
 
@@ -472,6 +486,10 @@ fn build(
                 motion: None,
             }
         }
+        WidgetKind::Shape => Native::Shape {
+            shape: super::shape::Shape::new(),
+            paint: super::shape::ShapePaint::default(),
+        },
         other => {
             // An empty canvas keeps the id valid for the frames, props and
             // destroy the core will still send for it.
@@ -580,6 +598,10 @@ pub(super) fn place_radio_rows(shared: &Shared, entry: &WidgetEntry) {
 /// Release what a widget holds beyond its GTK references, then remove it
 /// from its canvas.
 pub(super) fn destroy(entry: &mut WidgetEntry) {
+    // A capture in progress ends silently.
+    if let Some(pointer) = entry.pointer.take() {
+        pointer.remove();
+    }
     if let Native::Progress { pulse, .. } = &mut entry.native {
         // A live pulse timer holds the bar and would tick forever.
         if let Some(source) = pulse.take() {

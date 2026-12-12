@@ -1,0 +1,401 @@
+//! Native tests for menus (`menus.rs`): the menu bar `HMENU`, its commands
+//! and shortcuts, item state, roles, and context menus shown with
+//! `TrackPopupMenuEx`.
+
+use std::cell::RefCell;
+use std::rc::Rc;
+
+use aluminium_core::inspect::BackendTestDriver;
+use aluminium_core::prelude::*;
+use aluminium_core::protocol::{Event, Key, Modifiers, WidgetKind, WindowId};
+
+use super::driver::Win32TestDriver;
+use super::tests::{nth, serial, start, SETTLE};
+
+use windows::Win32::Foundation::{LPARAM, POINT, RECT, WPARAM};
+use windows::Win32::UI::WindowsAndMessaging::{
+    GetClientRect, GetMenu, GetMenuItemCount, GetMenuState, GetMenuStringW, GetSubMenu,
+    PostMessageW, MF_BYPOSITION, MF_CHECKED, MF_GRAYED, WM_CONTEXTMENU,
+};
+
+type Log = Rc<RefCell<Vec<String>>>;
+
+fn menu_app(log: Log, enabled: Signal<bool>, checked: Signal<bool>) -> App {
+    let save = log.clone();
+    let export = log.clone();
+    let toggle = log.clone();
+    App::new()
+        .window(
+            Window::new("Menus", || {
+                Column::new().padding(12.0).child(Text::new("menus")).into()
+            })
+            .size(360.0, 220.0),
+        )
+        .menu_bar(move || {
+            let (save, export, toggle) = (save.clone(), export.clone(), toggle.clone());
+            MenuBar::new()
+                .menu(
+                    Menu::new("File")
+                        .item(
+                            MenuItem::new("Save", move || save.borrow_mut().push("save".into()))
+                                .shortcut(Shortcut::new(Key::Character('s'), Modifiers::CONTROL)),
+                        )
+                        .item(
+                            MenuItem::new("Export", move || {
+                                export.borrow_mut().push("export".into())
+                            })
+                            .enabled(move || enabled.get()),
+                        )
+                        .separator()
+                        .item(MenuItem::role(MenuRole::Hide))
+                        .item(MenuItem::role(MenuRole::Quit)),
+                )
+                .menu(
+                    Menu::new("View").item(
+                        MenuItem::new("Sidebar", move || {
+                            toggle.borrow_mut().push("sidebar".into())
+                        })
+                        .checked(move || checked.get()),
+                    ),
+                )
+        })
+}
+
+fn menu_titles(menu: windows::Win32::UI::WindowsAndMessaging::HMENU) -> Vec<String> {
+    // SAFETY: menu queries on a live menu of this thread.
+    let count = unsafe { GetMenuItemCount(Some(menu)) }.max(0) as u32;
+    (0..count)
+        .map(|i| {
+            let mut buf = [0u16; 128];
+            let len = unsafe { GetMenuStringW(menu, i, Some(&mut buf), MF_BYPOSITION) }.max(0);
+            String::from_utf16_lossy(&buf[..len as usize])
+        })
+        .collect()
+}
+
+#[test]
+fn the_menu_bar_is_a_native_hmenu_in_its_windows_form() {
+    let _serial = serial();
+    let driver = start(menu_app(Log::default(), signal(false), signal(true)));
+    let hwnd = driver.window_hwnd(WindowId(1)).unwrap();
+    // SAFETY: plain query.
+    let bar = unsafe { GetMenu(hwnd) };
+    assert!(!bar.0.is_null(), "the window has a menu bar");
+    assert_eq!(menu_titles(bar), ["File", "View"]);
+    // SAFETY: as above.
+    let file = unsafe { GetSubMenu(bar, 0) };
+    // Hide (macOS-only) is omitted; the separator before Quit stays.
+    assert_eq!(menu_titles(file), ["Save\tCtrl+S", "Export", "", "Quit"]);
+    // SAFETY: as above.
+    let state = |menu, i| unsafe { GetMenuState(menu, i, MF_BYPOSITION) };
+    assert_ne!(state(file, 1) & MF_GRAYED.0, 0, "Export starts disabled");
+    // SAFETY: as above.
+    let view = unsafe { GetSubMenu(bar, 1) };
+    assert_ne!(state(view, 0) & MF_CHECKED.0, 0, "Sidebar starts checked");
+    // The content area keeps its size under the bar.
+    let mut client = RECT::default();
+    // SAFETY: rect is valid for writes.
+    unsafe { GetClientRect(hwnd, &mut client) }.unwrap();
+    let scale = driver.window_scale(WindowId(1));
+    assert_eq!(
+        (client.right, client.bottom),
+        (
+            (360.0 * scale).round() as i32,
+            (220.0 * scale).round() as i32
+        )
+    );
+}
+
+#[test]
+fn choosing_a_bar_item_runs_its_handler_and_a_disabled_one_does_nothing() {
+    let _serial = serial();
+    let log = Log::default();
+    let mut driver = start(menu_app(log.clone(), signal(false), signal(false)));
+    driver
+        .choose_menu_item(WindowId(1), &["File", "Save"])
+        .unwrap();
+    driver.pump(SETTLE);
+    assert_eq!(*log.borrow(), ["save"]);
+    assert!(driver.take_events().iter().any(|e| matches!(
+        e,
+        Event::MenuAction {
+            window: Some(WindowId(1)),
+            ..
+        }
+    )));
+
+    assert!(driver
+        .choose_menu_item(WindowId(1), &["File", "Export"])
+        .is_err());
+    driver.pump(SETTLE);
+    assert_eq!(*log.borrow(), ["save"], "a disabled item reports nothing");
+
+    assert!(driver.take_error().is_none());
+}
+
+#[test]
+fn a_menu_shortcut_pressed_in_the_window_chooses_its_item() {
+    let _serial = serial();
+    let log = Log::default();
+    let mut driver = start(menu_app(log.clone(), signal(false), signal(false)));
+    driver
+        .key_press(WindowId(1), Key::Character('s'), Modifiers::CONTROL)
+        .unwrap();
+    driver.pump(SETTLE);
+    assert_eq!(*log.borrow(), ["save"]);
+    // Ctrl+Shift+S matches nothing (modifiers match exactly).
+    driver
+        .key_press(
+            WindowId(1),
+            Key::Character('s'),
+            Modifiers::CONTROL | Modifiers::SHIFT,
+        )
+        .unwrap();
+    driver.pump(SETTLE);
+    assert_eq!(*log.borrow(), ["save"]);
+}
+
+#[test]
+fn item_state_changes_reach_the_native_items() {
+    let _serial = serial();
+    let log = Log::default();
+    let enabled = signal(false);
+    let checked = signal(true);
+    let app = {
+        let log = log.clone();
+        menu_app(log, enabled, checked)
+    };
+    // A button flips both, so the change comes from a native event.
+    let app = app.window(
+        Window::new("Toggles", move || {
+            Button::new("Flip")
+                .on_click(move || {
+                    enabled.set(true);
+                    checked.set(false);
+                })
+                .into()
+        })
+        .size(200.0, 100.0),
+    );
+    let mut driver = start(app);
+    let flip = nth(&driver, WidgetKind::Button, 0);
+    driver.perform(flip, aluminium_core::inspect::NativeAction::Click);
+    driver.pump(SETTLE);
+    for window in [WindowId(1), WindowId(2)] {
+        let hwnd = driver.window_hwnd(window).unwrap();
+        // SAFETY: plain queries on live menus.
+        unsafe {
+            let bar = GetMenu(hwnd);
+            let file = GetSubMenu(bar, 0);
+            let view = GetSubMenu(bar, 1);
+            assert_eq!(
+                GetMenuState(file, 1, MF_BYPOSITION) & MF_GRAYED.0,
+                0,
+                "Export is enabled in window {}",
+                window.0
+            );
+            assert_eq!(
+                GetMenuState(view, 0, MF_BYPOSITION) & MF_CHECKED.0,
+                0,
+                "Sidebar is unchecked in window {}",
+                window.0
+            );
+        }
+    }
+    driver
+        .choose_menu_item(WindowId(2), &["File", "Export"])
+        .unwrap();
+    driver.pump(SETTLE);
+    assert_eq!(*log.borrow(), ["export"]);
+}
+
+#[test]
+fn without_an_app_bar_ctrl_w_closes_the_key_window_and_there_is_no_bar() {
+    let _serial = serial();
+    let app = App::new()
+        .window(Window::new("One", || Text::new("one").into()).size(200.0, 100.0))
+        .window(Window::new("Two", || Text::new("two").into()).size(200.0, 100.0));
+    let mut driver = start(app);
+    let hwnd = driver.window_hwnd(WindowId(2)).unwrap();
+    // SAFETY: plain query.
+    assert!(
+        unsafe { GetMenu(hwnd) }.0.is_null(),
+        "the standard bar is none"
+    );
+    driver
+        .key_press(WindowId(2), Key::Character('w'), Modifiers::CONTROL)
+        .unwrap();
+    driver.pump(SETTLE);
+    assert_eq!(driver.windows(), vec![WindowId(1)]);
+    driver
+        .key_press(WindowId(1), Key::Character('q'), Modifiers::CONTROL)
+        .unwrap();
+    driver.pump(SETTLE);
+    assert!(driver.is_stopped(), "Ctrl-Q quits through the core");
+}
+
+fn context_app(log: Log, rows: usize) -> App {
+    App::new().window(
+        Window::new("Rows", move || {
+            let mut column = Column::new().padding(12.0).gap(6.0);
+            for row in 0..rows {
+                let open = log.clone();
+                let delete = log.clone();
+                column = column.child(
+                    Surface::new()
+                        .padding(8.0)
+                        .background(Rgba::rgb(230, 230, 240))
+                        .child(Text::new(format!("row {row}")))
+                        .context_menu(move || {
+                            let (open, delete) = (open.clone(), delete.clone());
+                            Menu::new("")
+                                .item(MenuItem::new("Open", move || {
+                                    open.borrow_mut().push(format!("open {row}"))
+                                }))
+                                .separator()
+                                .submenu(
+                                    Menu::new("More").item(MenuItem::new("Delete", move || {
+                                        delete.borrow_mut().push(format!("delete {row}"))
+                                    })),
+                                )
+                                .item(MenuItem::new("Disabled", || {}).enabled(false))
+                        }),
+                );
+            }
+            column.into()
+        })
+        .size(320.0, 240.0),
+    )
+}
+
+/// Ask for a context menu on `id` as a secondary click does: the
+/// `WM_CONTEXTMENU` Windows sends after the button comes up, with the
+/// screen point, to the window under the pointer.
+fn right_click(driver: &Win32TestDriver, id: aluminium_core::protocol::WidgetId) {
+    let hwnd = driver.hwnd(id).unwrap();
+    let rect = super::tests::screen_rect(hwnd);
+    let at = POINT {
+        x: rect.left + 5,
+        y: rect.top + 5,
+    };
+    let lparam = LPARAM(((at.y as u16 as isize) << 16) | at.x as u16 as isize);
+    // SAFETY: posting to a live window of this thread.
+    unsafe { PostMessageW(Some(hwnd), WM_CONTEXTMENU, WPARAM(hwnd.0 as usize), lparam) }.unwrap();
+}
+
+#[test]
+fn a_context_menu_item_runs_its_handler_for_the_row_it_was_opened_on() {
+    let _serial = serial();
+    let log = Log::default();
+    let mut driver = start(context_app(log.clone(), 3));
+    let row = nth(&driver, WidgetKind::Surface, 1);
+    driver.respond_to_next_context_menu(Some(&["Open"]));
+    right_click(&driver, row);
+    driver.pump(SETTLE * 4);
+    assert_eq!(*log.borrow(), ["open 1"]);
+    let events = driver.take_events();
+    assert!(
+        events
+            .iter()
+            .any(|e| matches!(e, Event::ContextMenuRequested { id, .. } if *id == row)),
+        "{events:?}"
+    );
+    assert!(events.iter().any(|e| matches!(
+        e,
+        Event::MenuAction {
+            window: Some(WindowId(1)),
+            ..
+        }
+    )));
+    assert!(driver.take_error().is_none());
+}
+
+#[test]
+fn a_context_menu_submenu_item_is_reached_and_chosen() {
+    let _serial = serial();
+    let log = Log::default();
+    let mut driver = start(context_app(log.clone(), 2));
+    let row = nth(&driver, WidgetKind::Surface, 0);
+    driver.respond_to_next_context_menu(Some(&["More", "Delete"]));
+    right_click(&driver, row);
+    driver.pump(SETTLE * 4);
+    assert_eq!(*log.borrow(), ["delete 0"]);
+}
+
+#[test]
+fn a_dismissed_context_menu_reports_closed_once_and_runs_nothing() {
+    let _serial = serial();
+    let log = Log::default();
+    let mut driver = start(context_app(log.clone(), 1));
+    let row = nth(&driver, WidgetKind::Surface, 0);
+    driver.respond_to_next_context_menu(None);
+    right_click(&driver, row);
+    driver.pump(SETTLE * 4);
+    assert!(log.borrow().is_empty());
+    let closed = driver
+        .take_events()
+        .into_iter()
+        .filter(|e| matches!(e, Event::ContextMenuClosed { id, .. } if *id == row))
+        .count();
+    assert_eq!(closed, 1);
+}
+
+#[test]
+fn a_right_click_on_the_label_inside_a_row_opens_the_row_menu() {
+    let _serial = serial();
+    let log = Log::default();
+    let mut driver = start(context_app(log.clone(), 1));
+    let row = nth(&driver, WidgetKind::Surface, 0);
+    let label = nth(&driver, WidgetKind::Label, 0);
+    driver.respond_to_next_context_menu(None);
+    right_click(&driver, label);
+    driver.pump(SETTLE * 4);
+    assert!(driver
+        .take_events()
+        .iter()
+        .any(|e| matches!(e, Event::ContextMenuRequested { id, .. } if *id == row)));
+}
+
+#[test]
+fn a_widget_without_a_context_menu_reports_nothing() {
+    let _serial = serial();
+    let mut driver = start(
+        App::new().window(
+            Window::new("Plain", || {
+                Column::new()
+                    .padding(12.0)
+                    .child(Surface::new().padding(8.0).child(Text::new("plain")))
+                    .into()
+            })
+            .size(200.0, 100.0),
+        ),
+    );
+    let surface = nth(&driver, WidgetKind::Surface, 0);
+    right_click(&driver, surface);
+    driver.pump(SETTLE);
+    assert!(!driver
+        .take_events()
+        .iter()
+        .any(|e| matches!(e, Event::ContextMenuRequested { .. })));
+}
+
+#[test]
+fn a_disabled_context_menu_item_cannot_be_chosen() {
+    let _serial = serial();
+    let log = Log::default();
+    let mut driver = start(context_app(log.clone(), 1));
+    let row = nth(&driver, WidgetKind::Surface, 0);
+    driver.respond_to_next_context_menu(Some(&["Disabled"]));
+    right_click(&driver, row);
+    driver.pump(SETTLE * 4);
+    let events = driver.take_events();
+    assert!(
+        !events.iter().any(|e| matches!(e, Event::MenuAction { .. })),
+        "{events:?}"
+    );
+    let closed = events
+        .iter()
+        .filter(|e| matches!(e, Event::ContextMenuClosed { id, .. } if *id == row))
+        .count();
+    assert_eq!(closed, 1, "{events:?}");
+}

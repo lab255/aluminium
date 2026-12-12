@@ -13,9 +13,11 @@ use super::appearance::{apply_backdrop, update_window, Palette};
 use super::dialogs;
 use super::focus::{apply_focus_request, next_focus_event, request_focus};
 use super::frames::{apply_frame, apply_scroll_content, flush_frames};
+use super::menus;
 use super::order::place;
 use super::procs::wake_loop;
 use super::state::{Shared, WindowData};
+use super::transactions;
 use super::util::{key, wide};
 use super::widgets::{apply_prop, create_widget, destroy_widget, set_text};
 use super::ALU_WINDOW_CLASS;
@@ -162,15 +164,32 @@ pub(super) fn apply_batch(shared: &Rc<Shared>, batch: Vec<Mutation>) -> Result<(
                 parent,
                 props,
                 before,
-            } => create_widget(shared, id, kind, parent, props, before)?,
+            } => {
+                transactions::created(shared, id);
+                create_widget(shared, id, kind, parent, props, before)?
+            }
             Mutation::Reorder { id, before } => place(shared, id, before),
             Mutation::Focus { id } => request_focus(shared, id),
-            Mutation::SetProp { id, prop } => apply_prop(shared, id, prop),
-            Mutation::SetFrame { id, frame } => apply_frame(shared, id, frame),
+            Mutation::SetProp { id, prop } => {
+                if !transactions::set_prop(shared, id, &prop) {
+                    apply_prop(shared, id, prop)
+                }
+            }
+            Mutation::SetFrame { id, frame } => {
+                if !transactions::set_frame(shared, id, frame) {
+                    apply_frame(shared, id, frame)
+                }
+            }
+            Mutation::Transaction { duration_ms, curve } => {
+                transactions::begin(shared, duration_ms, curve)
+            }
             Mutation::SetScrollContentSize { id, width, height } => {
                 apply_scroll_content(shared, id, width, height)
             }
-            Mutation::Destroy { id } => destroy_widget(shared, id),
+            Mutation::Destroy { id } => {
+                transactions::destroyed(shared, id);
+                destroy_widget(shared, id)
+            }
             Mutation::CloseWindow { window } => close_window(shared, window),
             Mutation::Quit => {
                 shared.quit.set(true);
@@ -217,10 +236,50 @@ pub(super) fn apply_batch(shared: &Rc<Shared>, batch: Vec<Mutation>) -> Result<(
                 kind,
                 options,
             } => dialogs::request(shared, id, window, kind, options),
+            Mutation::ShowAlert {
+                id,
+                window,
+                style,
+                title,
+                message,
+                buttons,
+                presentation,
+                ..
+            } => super::alerts::request(
+                shared,
+                super::alerts::PendingAlert {
+                    id,
+                    window,
+                    style,
+                    title,
+                    message,
+                    buttons,
+                    presentation,
+                },
+            ),
+            Mutation::SetMenuBar { menus, .. } => menus::set_menu_bar(shared, menus),
+            Mutation::SetMenuItemState {
+                item,
+                enabled,
+                checked,
+                ..
+            } => menus::set_item_state(shared, item, enabled, checked),
+            Mutation::ShowContextMenu {
+                id,
+                menu,
+                x,
+                y,
+                opening,
+                ..
+            } => menus::show_context_menu(shared, id, menu, x, y, opening),
+            Mutation::CloseContextMenu { id, opening, .. } => {
+                menus::close_context_menu(shared, id, opening)
+            }
             other => aluminium_core::unhandled!("win32", "Mutation", &other),
         }
     }
     flush_frames(shared);
+    transactions::end_batch(shared);
     // A window created by this batch is shown (and activated) afterwards,
     // which would undo a focus set now: `show_created_windows` applies it.
     if shared.pending_show.borrow().is_empty() {
@@ -338,6 +397,8 @@ pub(super) fn create_window(
         );
         st.window_ids.insert(key(hwnd), id);
     }
+    // The app's menu bar, if it has one (resizes for the bar).
+    menus::window_created(shared, id, hwnd, dpi);
     apply_backdrop(hwnd, background);
     // Style the window for its appearance and report it (queued: the
     // batch creating the window is still applying).
@@ -433,6 +494,7 @@ pub(super) fn close_window(shared: &Rc<Shared>, id: WindowId) {
     for timer in timer_ids {
         stop_win_timer(shared, timer);
     }
+    menus::window_closed(shared, id);
     // SAFETY: hwnd is a live top-level window; the core has already
     // destroyed all widgets parented to it (leaf-first contract).
     unsafe {

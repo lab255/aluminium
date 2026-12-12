@@ -77,13 +77,14 @@ impl FrameCheck {
             return;
         };
         self.paints.set(self.paints.get() + 1);
-        let found = mismatches(state.widgets.iter());
+        let animating = |id: WidgetId| animating_frame(shared, id);
+        let found = mismatches(state.widgets.iter(), animating);
         self.allocations.set(
             self.allocations.get()
                 + state
                     .widgets
-                    .values()
-                    .filter(|e| checkable(e).is_some())
+                    .iter()
+                    .filter(|(id, e)| checkable(e, animating(**id)).is_some())
                     .count() as u64,
         );
         let mut seen = self.mismatches.borrow_mut();
@@ -185,9 +186,21 @@ pub(crate) fn allocation_matches(frame: Rect, allocation: Rect, scale: f32) -> b
         && covers(frame.height, allocation.height)
 }
 
+/// Whether a transaction is animating `id`'s frame right now.
+pub(crate) fn animating_frame(shared: &Shared, id: WidgetId) -> bool {
+    shared.animations.try_borrow().map_or(true, |a| {
+        a.contains_key(&(id, super::animate::Channel::Frame))
+    })
+}
+
 /// The frame and allocation of a widget that can be checked (it has a
-/// frame and is mapped), and its scale.
-fn checkable(entry: &WidgetEntry) -> Option<(Rect, Rect, f32)> {
+/// frame and is mapped), and its scale. A frame a transaction is animating
+/// (`animating`) is presented between its old and new values: it is
+/// checked once the animation ends, and only then.
+fn checkable(entry: &WidgetEntry, animating: bool) -> Option<(Rect, Rect, f32)> {
+    if animating {
+        return None;
+    }
     let root = entry.native.root();
     let window = root.root()?.downcast::<gtk4::Window>().ok()?;
     Some((
@@ -212,10 +225,11 @@ pub(crate) fn window_surface_scale(window: &gtk4::Window) -> f32 {
 /// Every mapped widget whose allocation differs from its frame.
 pub(crate) fn mismatches<'a>(
     widgets: impl Iterator<Item = (&'a WidgetId, &'a WidgetEntry)>,
+    animating: impl Fn(WidgetId) -> bool,
 ) -> Vec<AllocationMismatch> {
     let mut found: Vec<AllocationMismatch> = widgets
         .filter_map(|(id, entry)| {
-            let (frame, allocation, scale) = checkable(entry)?;
+            let (frame, allocation, scale) = checkable(entry, animating(*id))?;
             (!allocation_matches(frame, allocation, scale)).then_some(AllocationMismatch {
                 id: *id,
                 kind: entry.kind,
