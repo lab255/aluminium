@@ -106,12 +106,10 @@ fn take_line<'a>(rest: &'a str, fits: &dyn Fn(&str) -> bool) -> (String, &'a str
     (line, tail)
 }
 
-/// `rest` on one line, cut so that it ends with `…` and fits.
+/// The first paragraph of `rest` (up to a line break), cut so that it
+/// ends with `…` and fits: text follows it either way.
 fn ellipsize(rest: &str, fits: &dyn Fn(&str) -> bool) -> String {
-    let flat: String = rest
-        .chars()
-        .map(|c| if c == '\n' || c == '\r' { ' ' } else { c })
-        .collect();
+    let flat = rest.split('\n').next().unwrap_or("").trim_end_matches('\r');
     let mut best = String::from("…");
     for (i, c) in flat.char_indices() {
         let candidate = format!("{}…", flat[..i + c.len_utf8()].trim_end());
@@ -305,6 +303,7 @@ mod tests {
             wrap_lines("abcdefghij", 3, &fits(4)),
             vec!["abcd", "efgh", "ij"]
         );
-        assert_eq!(wrap_lines("a\nb\nc", 2, &fits(5)), vec!["a", "b c"]);
+        // Text after the last line's paragraph is left over too.
+        assert_eq!(wrap_lines("a\nb\nc", 2, &fits(5)), vec!["a", "b…"]);
     }
 }
