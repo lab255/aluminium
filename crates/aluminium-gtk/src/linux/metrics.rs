@@ -24,6 +24,9 @@
 //! The body font stays the core's default size, which every text-bearing
 //! widget renders with unless the app sets a size.
 //!
+//! System colours come from the theme's named colours (see
+//! [`palette`](super::palette)).
+//!
 //! The numbers depend on the theme: the backend measures once per run. A
 //! theme change while running keeps the startup metrics (the core has no way
 //! to take new metrics after `init` yet).
@@ -32,6 +35,7 @@ use super::canvas::Canvas;
 use super::css::AppCss;
 use super::font::FontState;
 use super::measure::GtkMeasurer;
+use super::palette::Palette;
 use super::props::{LARGE_CLASS, SMALL_CLASS};
 use aluminium_core::metrics::{ControlMetrics, DefaultMetrics, PlatformMetrics};
 use aluminium_core::protocol::{
@@ -70,9 +74,13 @@ const IMAGE_SIZE: f32 = 100.0;
 pub(crate) struct Metrics(Rc<Table>);
 
 enum Table {
-    /// The core's own defaults (the test driver's heuristic mode).
+    /// The core's own defaults (the test driver's heuristic mode, which
+    /// keeps the headless reference's frames and colours).
     CoreDefault,
-    Measured(Vec<(WidgetKind, ControlSize, ControlMetrics)>),
+    Measured {
+        controls: Vec<(WidgetKind, ControlSize, ControlMetrics)>,
+        palette: Palette,
+    },
 }
 
 impl Metrics {
@@ -83,7 +91,7 @@ impl Metrics {
 
     /// Measure every control from GTK prototypes. GTK must be initialized
     /// and `css` registered.
-    pub(crate) fn measured(measurer: &GtkMeasurer, css: &AppCss) -> Self {
+    pub(crate) fn measured(measurer: &GtkMeasurer, css: &AppCss, palette: Palette) -> Self {
         let lab = Lab::new(measurer, css);
         let mut table = Vec::new();
         for size in SIZES {
@@ -92,7 +100,10 @@ impl Metrics {
             }
         }
         lab.close();
-        Metrics(Rc::new(Table::Measured(table)))
+        Metrics(Rc::new(Table::Measured {
+            controls: table,
+            palette,
+        }))
     }
 
     /// Every measured entry, for tests and diagnostics.
@@ -106,7 +117,7 @@ impl Metrics {
                     })
                 })
                 .collect(),
-            Table::Measured(table) => table.clone(),
+            Table::Measured { controls, .. } => controls.clone(),
         }
     }
 }
@@ -153,12 +164,12 @@ impl PlatformMetrics for Metrics {
     fn control_metrics(&self, kind: WidgetKind, size: ControlSize) -> ControlMetrics {
         match &*self.0 {
             Table::CoreDefault => DefaultMetrics.control_metrics(kind, size),
-            Table::Measured(table) => table
+            Table::Measured { controls, .. } => controls
                 .iter()
                 .find(|(k, s, _)| *k == kind && *s == size)
                 .or_else(|| {
                     // An unknown size class gets the regular metrics.
-                    table
+                    controls
                         .iter()
                         .find(|(k, s, _)| *k == kind && *s == ControlSize::Regular)
                 })
@@ -175,7 +186,10 @@ impl PlatformMetrics for Metrics {
     }
 
     fn system_color(&self, color: SystemColor, appearance: Appearance) -> Rgba {
-        DefaultMetrics.system_color(color, appearance)
+        match &*self.0 {
+            Table::CoreDefault => DefaultMetrics.system_color(color, appearance),
+            Table::Measured { palette, .. } => palette.get(color, appearance),
+        }
     }
 }
 

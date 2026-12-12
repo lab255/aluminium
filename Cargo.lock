@@ -232,6 +232,8 @@ name = "calc-rs"
 version = "0.1.0"
 dependencies = [
  "aluminium",
+ "aluminium-gtk",
+ "gtk4",
 ]
 
 [[package]]
@@ -340,6 +342,8 @@ name = "colors-rs"
 version = "0.1.0"
 dependencies = [
  "aluminium",
+ "aluminium-gtk",
+ "gtk4",
 ]
 
 [[package]]

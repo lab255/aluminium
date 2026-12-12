@@ -1,35 +1,33 @@
 # Mutation stream of temperature-rs: init, then its scenario.
 > init
 CreateWindow { window: WindowId(1), title: "Temperature", width: 440.0, height: 180.0, min_width: 320.0, min_height: 140.0, titlebar_transparent: false, background: Default, movable_by_background: false, appearance: System }
-Create { id: WidgetId(1), kind: Label, parent: Window(WindowId(1)), props: [Text("Temperature converter"), FontSize(22.0), Bold(true)], before: None }
-Create { id: WidgetId(2), kind: TextInput, parent: Window(WindowId(1)), props: [Text("")], before: None }
-Create { id: WidgetId(3), kind: Label, parent: Window(WindowId(1)), props: [Text("Celsius =")], before: None }
-Create { id: WidgetId(4), kind: TextInput, parent: Window(WindowId(1)), props: [Text("")], before: None }
-Create { id: WidgetId(5), kind: Label, parent: Window(WindowId(1)), props: [Text("Fahrenheit")], before: None }
-Create { id: WidgetId(6), kind: Button, parent: Window(WindowId(1)), props: [Text("0 °C")], before: None }
-Create { id: WidgetId(7), kind: Button, parent: Window(WindowId(1)), props: [Text("100 °C")], before: None }
-Create { id: WidgetId(8), kind: Button, parent: Window(WindowId(1)), props: [Text("98.6 °F")], before: None }
-Create { id: WidgetId(9), kind: Button, parent: Window(WindowId(1)), props: [Text("-40°")], before: None }
-SetFrame { id: WidgetId(1), frame: Rect { x: 16.0, y: 16.0, width: 408.0, height: 31.0 } }
-SetFrame { id: WidgetId(2), frame: Rect { x: 16.0, y: 59.0, width: 116.0, height: 24.0 } }
-SetFrame { id: WidgetId(3), frame: Rect { x: 140.0, y: 62.0, width: 72.0, height: 19.0 } }
-SetFrame { id: WidgetId(4), frame: Rect { x: 220.0, y: 59.0, width: 116.0, height: 24.0 } }
-SetFrame { id: WidgetId(5), frame: Rect { x: 344.0, y: 62.0, width: 80.0, height: 19.0 } }
-SetFrame { id: WidgetId(6), frame: Rect { x: 16.0, y: 95.0, width: 55.0, height: 27.0 } }
-SetFrame { id: WidgetId(7), frame: Rect { x: 79.0, y: 95.0, width: 70.0, height: 27.0 } }
-SetFrame { id: WidgetId(8), frame: Rect { x: 157.0, y: 95.0, width: 77.0, height: 27.0 } }
-SetFrame { id: WidgetId(9), frame: Rect { x: 242.0, y: 95.0, width: 55.0, height: 27.0 } }
+Create { id: WidgetId(1), kind: TextInput, parent: Window(WindowId(1)), props: [Text("")], before: None }
+Create { id: WidgetId(2), kind: Label, parent: Window(WindowId(1)), props: [Text("Celsius =")], before: None }
+Create { id: WidgetId(3), kind: TextInput, parent: Window(WindowId(1)), props: [Text("")], before: None }
+Create { id: WidgetId(4), kind: Label, parent: Window(WindowId(1)), props: [Text("Fahrenheit")], before: None }
+Create { id: WidgetId(5), kind: Button, parent: Window(WindowId(1)), props: [Text("0 °C")], before: None }
+Create { id: WidgetId(6), kind: Button, parent: Window(WindowId(1)), props: [Text("100 °C")], before: None }
+Create { id: WidgetId(7), kind: Button, parent: Window(WindowId(1)), props: [Text("98.6 °F")], before: None }
+Create { id: WidgetId(8), kind: Button, parent: Window(WindowId(1)), props: [Text("-40°")], before: None }
+SetFrame { id: WidgetId(1), frame: Rect { x: 20.0, y: 20.0, width: 112.0, height: 24.0 } }
+SetFrame { id: WidgetId(2), frame: Rect { x: 140.0, y: 23.0, width: 72.0, height: 19.0 } }
+SetFrame { id: WidgetId(3), frame: Rect { x: 220.0, y: 20.0, width: 112.0, height: 24.0 } }
+SetFrame { id: WidgetId(4), frame: Rect { x: 340.0, y: 23.0, width: 80.0, height: 19.0 } }
+SetFrame { id: WidgetId(5), frame: Rect { x: 20.0, y: 52.0, width: 55.0, height: 27.0 } }
+SetFrame { id: WidgetId(6), frame: Rect { x: 87.0, y: 52.0, width: 70.0, height: 27.0 } }
+SetFrame { id: WidgetId(7), frame: Rect { x: 169.0, y: 52.0, width: 77.0, height: 27.0 } }
+SetFrame { id: WidgetId(8), frame: Rect { x: 258.0, y: 52.0, width: 55.0, height: 27.0 } }
 > WindowAppearanceChanged { window: WindowId(1), appearance: Light }
 # step 0: SetText("100") on TextInput[0]
-> TextChanged { id: WidgetId(2), text: "100" }
-SetProp { id: WidgetId(4), prop: Text("212") }
+> TextChanged { id: WidgetId(1), text: "100" }
+SetProp { id: WidgetId(3), prop: Text("212") }
 # step 1: expect TextInput[1] Text("212")
 # step 2: SetText("32") on TextInput[1]
-> TextChanged { id: WidgetId(4), text: "32" }
-SetProp { id: WidgetId(2), prop: Text("0") }
+> TextChanged { id: WidgetId(3), text: "32" }
+SetProp { id: WidgetId(1), prop: Text("0") }
 # step 3: expect TextInput[0] Text("0")
 # step 4: Click on "-40°"
-> Clicked { id: WidgetId(9) }
-SetProp { id: WidgetId(2), prop: Text("-40") }
-SetProp { id: WidgetId(4), prop: Text("-40") }
+> Clicked { id: WidgetId(8) }
+SetProp { id: WidgetId(1), prop: Text("-40") }
+SetProp { id: WidgetId(3), prop: Text("-40") }
 # step 5: snapshot "minus-forty"

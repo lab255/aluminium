@@ -48,6 +48,7 @@ type WarpPointer = unsafe extern "C" fn(
 type Sync = unsafe extern "C" fn(*mut XDisplay, c_int) -> c_int;
 type SetInputFocus = unsafe extern "C" fn(*mut XDisplay, c_ulong, c_int, c_ulong) -> c_int;
 type RaiseWindow = unsafe extern "C" fn(*mut XDisplay, c_ulong) -> c_int;
+type MoveWindow = unsafe extern "C" fn(*mut XDisplay, c_ulong, c_int, c_int) -> c_int;
 type GetRequest = unsafe extern "C" fn(*mut XDisplay, u8, usize) -> *mut u8;
 type KeysymToKeycode = unsafe extern "C" fn(*mut XDisplay, c_ulong) -> u8;
 type QueryPointer = unsafe extern "C" fn(
@@ -75,6 +76,7 @@ struct Xlib {
     query_pointer: QueryPointer,
     set_input_focus: SetInputFocus,
     raise_window: RaiseWindow,
+    move_window: MoveWindow,
 }
 
 /// The function `name` in `lib`, as the function pointer type `F`.
@@ -109,6 +111,7 @@ impl Xlib {
                 query_pointer: symbol(lib, c"XQueryPointer")?,
                 set_input_focus: symbol(lib, c"XSetInputFocus")?,
                 raise_window: symbol(lib, c"XRaiseWindow")?,
+                move_window: symbol(lib, c"XMoveWindow")?,
             })
         }
     }
@@ -228,6 +231,17 @@ impl Pointer {
             // `CurrentTime`: the server's time, never older than its last
             // focus change.
             (self.xlib.set_input_focus)(self.display, window, REVERT_TO_PARENT, 0);
+            (self.xlib.sync)(self.display, 0);
+        }
+    }
+
+    /// Move X window `window` to `(x, y)` on the root window, as a window
+    /// manager (or the user dragging it) would.
+    pub(super) fn move_window(&self, window: c_ulong, x: i32, y: i32) {
+        // SAFETY: a valid display; an unknown window only makes the server
+        // send an error, which Xlib reports without aborting the request.
+        unsafe {
+            (self.xlib.move_window)(self.display, window, x, y);
             (self.xlib.sync)(self.display, 0);
         }
     }

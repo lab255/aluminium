@@ -13,3 +13,12 @@ path = "src/main.rs"
 
 [dependencies]
 aluminium = { workspace = true }
+
+# A plain `main` test: GTK must run on the process's main thread.
+[[test]]
+name = "native_fit"
+harness = false
+
+[target.'cfg(target_os = "linux")'.dev-dependencies]
+aluminium-gtk = { workspace = true }
+gtk4 = { workspace = true }
