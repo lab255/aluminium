@@ -10,4 +10,7 @@
 
 pub mod layout;
 
-pub use layout::{HStack, Inset, InsetProps, Page, PageProps, StackProps, VStack};
+pub use layout::{
+    ColumnWidth, ControlSizeScope, Grid, GridColumn, GridItem, GridProps, HStack, Inset,
+    InsetProps, Page, PageProps, PageScroll, StackProps, VStack,
+};

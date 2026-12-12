@@ -1,5 +1,7 @@
 //! `VStack` and `HStack`.
 
+use super::{aligning_visible_edges, ControlSizeScope};
+use crate::protocol::ControlSize;
 use crate::style::{Align, Justify};
 use crate::theme::{Length, Space};
 use crate::view::{Column, Row, View};
@@ -17,6 +19,10 @@ pub struct StackProps {
     pub justify: Option<Justify>,
     /// Grow along the parent's main axis to fill the space left over.
     pub grow: bool,
+    /// The control size the stack's controls inherit (see
+    /// [`ControlSizeScope`](super::ControlSizeScope)); `None` leaves them
+    /// as they are.
+    pub control_size: Option<ControlSize>,
 }
 
 impl StackProps {
@@ -28,15 +34,16 @@ impl StackProps {
             align: None,
             justify: None,
             grow: false,
+            control_size: None,
         }
     }
 
-    /// A horizontal stack's defaults: [`Space::Control`] apart, centred on
-    /// the cross axis. (WS-9 Phase B makes first-baseline alignment the
-    /// default.)
+    /// A horizontal stack's defaults: [`Space::Control`] apart, first
+    /// baselines aligned ([`Align::Baseline`]), so a label, a field and a
+    /// button read as one line of text whatever their heights and fonts.
     pub const fn horizontal() -> Self {
         Self {
-            align: Some(Align::Center),
+            align: Some(Align::Baseline),
             ..Self::vertical()
         }
     }
@@ -91,6 +98,12 @@ macro_rules! stack {
                 self
             }
 
+            /// The control size the stack's controls inherit.
+            pub fn control_size(mut self, size: ControlSize) -> Self {
+                self.props.control_size = Some(size);
+                self
+            }
+
             /// Append a child view.
             pub fn child(mut self, child: impl Into<View>) -> Self {
                 self.content.push(child.into());
@@ -111,6 +124,7 @@ macro_rules! stack {
                     align,
                     justify,
                     grow,
+                    control_size,
                 } = stack.props;
                 let mut c = $container::new().gap(spacing).children(stack.content);
                 if let Some(align) = align {
@@ -122,7 +136,11 @@ macro_rules! stack {
                 if grow {
                     c = c.grow();
                 }
-                c.into()
+                let view = aligning_visible_edges(c.into());
+                match control_size {
+                    Some(size) => ControlSizeScope::new(size, view).into(),
+                    None => view,
+                }
             }
         }
     };
@@ -146,8 +164,17 @@ stack!(
 
 stack!(
     /// A horizontal stack with semantic spacing: a [`Row`] whose gap is
-    /// [`Space::Control`] unless set, its children centred on the cross
-    /// axis.
+    /// [`Space::Control`] unless set, its children's first baselines
+    /// aligned unless set.
+    ///
+    /// ```
+    /// use aluminium_core::prelude::*;
+    /// let line: View = HStack::new()
+    ///     .child(Text::new("Name"))
+    ///     .child(TextInput::new())
+    ///     .child(Button::new("Save"))
+    ///     .into();
+    /// ```
     HStack,
     StackProps::horizontal(),
     Row
