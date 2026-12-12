@@ -105,12 +105,24 @@ fn post(shared: &Shared) {
 
 /// Open every queued dialog, one after another, and report each result.
 /// Runs from the dialog message; if the core is busy (a nested loop inside
-/// a batch delivered it), try again later.
+/// a batch delivered it), try again later. While a dialog is open, its
+/// modal loop delivers the messages for later requests here too: those
+/// wait, and the loop below opens them once the open one closes, so
+/// dialogs never nest and complete in request order.
 pub(super) fn show_pending(shared: &Rc<Shared>) {
+    if shared.showing_dialog.get() {
+        return;
+    }
     if shared.dispatching.get() {
         post(shared);
         return;
     }
+    shared.showing_dialog.set(true);
+    show_queued(shared);
+    shared.showing_dialog.set(false);
+}
+
+fn show_queued(shared: &Rc<Shared>) {
     loop {
         let next = shared.pending_dialogs.borrow_mut().pop_front();
         let Some(dialog) = next else { break };
@@ -124,10 +136,16 @@ pub(super) fn show_pending(shared: &Rc<Shared>) {
             .borrow_mut()
             .as_mut()
             .map(|armed| armed.pop_front().flatten());
+        let owner = owner_of(shared, &dialog);
         if let Some(response) = response {
-            answer_dialog(&dialog.options.title, response, DRIVER_ANSWER_TIMEOUT);
+            answer_dialog(
+                owner,
+                &dialog.options.title,
+                response,
+                DRIVER_ANSWER_TIMEOUT,
+            );
         }
-        let path = show(shared, &dialog).ok().flatten();
+        let path = show(&dialog, owner).ok().flatten();
         dispatch_event(
             shared,
             Event::FileDialogCompleted {
@@ -138,8 +156,19 @@ pub(super) fn show_pending(shared: &Rc<Shared>) {
     }
 }
 
-/// Show one dialog modally; `Ok(None)` when the user cancels.
-fn show(shared: &Shared, dialog: &PendingDialog) -> windows::core::Result<Option<PathBuf>> {
+/// The requesting window's handle, which owns the dialog.
+fn owner_of(shared: &Shared, dialog: &PendingDialog) -> Option<HWND> {
+    shared
+        .state
+        .borrow()
+        .windows
+        .get(&dialog.window.0)
+        .map(|w| w.hwnd)
+}
+
+/// Show one dialog modally, owned by `owner`; `Ok(None)` when the user
+/// cancels.
+fn show(dialog: &PendingDialog, owner: Option<HWND>) -> windows::core::Result<Option<PathBuf>> {
     // SAFETY: COM on the one UI thread; a repeated initialization is a
     // no-op. Every interface is used on this thread only.
     unsafe {
@@ -191,12 +220,6 @@ fn show(shared: &Shared, dialog: &PendingDialog) -> windows::core::Result<Option
                 fd.SetFileName(PCWSTR(name.as_ptr()))?;
             }
         }
-        let owner: Option<HWND> = shared
-            .state
-            .borrow()
-            .windows
-            .get(&dialog.window.0)
-            .map(|w| w.hwnd);
         if let Err(e) = fd.Show(owner) {
             // HRESULT_FROM_WIN32(ERROR_CANCELLED)
             if e.code().0 as u32 == 0x8007_04C7 {
@@ -215,51 +238,96 @@ fn show(shared: &Shared, dialog: &PendingDialog) -> windows::core::Result<Option
 /// How long a test driver's helper looks for the dialog it answers.
 const DRIVER_ANSWER_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(20);
 
-/// Answer the next file dialog titled `title` from another thread, as a
-/// user would: type `path` into its file name box and press Open/Save, or
-/// press Cancel for `None`. Gives up after `timeout`. Returns whether the
-/// dialog was found and answered. For tests: the dialog runs a modal loop
-/// on the UI thread, so only another thread can drive it.
+/// Answer the next file dialog owned by `owner` (and titled `title`,
+/// unless empty) from another thread, as a user would: type `path` into
+/// its file name box and press Open/Save, or press Cancel for `None`.
+/// Gives up after `timeout`. Returns whether the dialog was found and
+/// answered. For tests: the dialog runs a modal loop on the UI thread, so
+/// only another thread can drive it.
 pub(super) fn answer_dialog(
+    owner: Option<HWND>,
     title: &str,
     path: Option<PathBuf>,
     timeout: std::time::Duration,
 ) -> std::thread::JoinHandle<bool> {
     let title = title.to_string();
-    std::thread::spawn(move || answer(&title, path.as_deref(), timeout))
+    // A handle is not Send; the helper only compares it.
+    let owner = owner.map_or(0, |h| h.0 as isize);
+    std::thread::spawn(move || answer(owner, &title, path.as_deref(), timeout))
 }
 
-fn answer(title: &str, path: Option<&std::path::Path>, timeout: std::time::Duration) -> bool {
+/// The visible file dialog (`#32770`) of this process owned by `owner`
+/// (any owner when 0) and titled `title` (any title when empty: an
+/// untitled dialog has the system's localized title).
+fn find_dialog(owner: isize, title: &str) -> Option<HWND> {
+    use windows::Win32::UI::WindowsAndMessaging::{
+        EnumWindows, GetClassNameW, GetWindow, GetWindowTextW, GetWindowThreadProcessId,
+        IsWindowVisible, GW_OWNER,
+    };
+    struct Search<'a> {
+        owner: isize,
+        title: &'a str,
+        found: Option<HWND>,
+    }
+    unsafe extern "system" fn visit(hwnd: HWND, data: LPARAM) -> windows::core::BOOL {
+        // SAFETY: data is the &mut Search passed below, alive for the
+        // call; the rest are plain queries with buffers valid for their
+        // lengths.
+        unsafe {
+            let search = &mut *(data.0 as *mut Search);
+            let mut pid = 0u32;
+            GetWindowThreadProcessId(hwnd, Some(&mut pid));
+            if pid != std::process::id() || !IsWindowVisible(hwnd).as_bool() {
+                return true.into();
+            }
+            let mut buf = [0u16; 256];
+            let len = GetClassNameW(hwnd, &mut buf).max(0) as usize;
+            if String::from_utf16_lossy(&buf[..len]) != "#32770" {
+                return true.into();
+            }
+            if search.owner != 0
+                && GetWindow(hwnd, GW_OWNER).unwrap_or_default().0 as isize != search.owner
+            {
+                return true.into();
+            }
+            if !search.title.is_empty() {
+                let len = GetWindowTextW(hwnd, &mut buf).max(0) as usize;
+                if String::from_utf16_lossy(&buf[..len]) != search.title {
+                    return true.into();
+                }
+            }
+            search.found = Some(hwnd);
+        }
+        false.into()
+    }
+    let mut search = Search {
+        owner,
+        title,
+        found: None,
+    };
+    // SAFETY: the callback only reads window state; `search` outlives the
+    // call.
+    unsafe {
+        let _ = EnumWindows(Some(visit), LPARAM(&mut search as *mut Search as isize));
+    }
+    search.found
+}
+
+fn answer(
+    owner: isize,
+    title: &str,
+    path: Option<&std::path::Path>,
+    timeout: std::time::Duration,
+) -> bool {
     use windows::Win32::UI::Controls::EM_SETSEL;
     use windows::Win32::UI::WindowsAndMessaging::{
-        EnumChildWindows, FindWindowW, GetClassNameW, IsWindowVisible, SendMessageW, IDCANCEL,
-        IDOK, WM_CHAR, WM_COMMAND,
+        EnumChildWindows, GetClassNameW, IsWindowVisible, SendMessageW, IDCANCEL, IDOK, WM_CHAR,
+        WM_COMMAND,
     };
     let deadline = std::time::Instant::now() + timeout;
-    let title_w = wide(title);
-    // An untitled dialog has the system's (localized) title: match any
-    // dialog of this process instead.
-    let title_arg = if title.is_empty() {
-        PCWSTR::null()
-    } else {
-        PCWSTR(title_w.as_ptr())
-    };
     let dialog = loop {
-        // SAFETY: plain window-manager queries; the strings are
-        // NUL-terminated and outlive the calls.
-        let found = unsafe { FindWindowW(windows::core::w!("#32770"), title_arg) };
-        if let Ok(hwnd) = found {
-            let mut pid = 0u32;
-            // SAFETY: pid is valid for writes.
-            unsafe {
-                windows::Win32::UI::WindowsAndMessaging::GetWindowThreadProcessId(
-                    hwnd,
-                    Some(&mut pid),
-                );
-            }
-            if pid == std::process::id() && unsafe { IsWindowVisible(hwnd) }.as_bool() {
-                break hwnd;
-            }
+        if let Some(hwnd) = find_dialog(owner, title) {
+            break hwnd;
         }
         if std::time::Instant::now() >= deadline {
             return false;

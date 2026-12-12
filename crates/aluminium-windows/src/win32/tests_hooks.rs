@@ -208,6 +208,66 @@ fn an_untitled_dialog_is_found_and_answered() {
 }
 
 #[test]
+fn two_dialogs_from_one_handler_open_one_at_a_time_in_request_order() {
+    let _serial = serial();
+    let dir = std::env::temp_dir().join(format!("alu-two-dialogs-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let file = dir.join("first.txt");
+    std::fs::write(&file, "first").unwrap();
+    let mut driver = start(window(|| {
+        let log = signal(String::new());
+        Column::new()
+            .child(Button::new("Open two").on_click(move || {
+                for name in ["first", "second"] {
+                    open_file_dialog(
+                        FileDialogOptions::new(format!("Aluminium test: {name}")),
+                        move |path| {
+                            log.update(|l| l.push_str(&format!("{name}={};", path.is_some())))
+                        },
+                    );
+                }
+            }))
+            .child(Text::dynamic(move || log.get()))
+            .into()
+    }));
+    // The first dialog picks the file, the second is cancelled. Were the
+    // second opened inside the first's modal loop, it would take the first
+    // answer's place (or close first) and complete first.
+    driver
+        .respond_to_next_file_dialog(Some(vec![file.clone()]))
+        .unwrap();
+    driver.respond_to_next_file_dialog(None).unwrap();
+    driver.perform(button_named(&driver, "Open two"), NativeAction::Click);
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(60);
+    let mut completed = Vec::new();
+    while completed.len() < 2 && std::time::Instant::now() < deadline {
+        driver.pump(SETTLE);
+        completed.extend(driver.take_events().into_iter().filter_map(|e| match e {
+            Event::FileDialogCompleted { id, path } => Some((id, path.is_some())),
+            _ => None,
+        }));
+    }
+    assert_eq!(completed.len(), 2, "{completed:?}");
+    assert!(
+        completed[0].0 < completed[1].0,
+        "out of request order: {completed:?}"
+    );
+    assert_eq!(
+        completed.iter().map(|c| c.1).collect::<Vec<_>>(),
+        vec![true, false],
+        "each dialog got its own answer"
+    );
+    driver.pump(SETTLE);
+    let label = nth(&driver, WidgetKind::Label, 0);
+    assert_eq!(
+        driver.snapshot(label).unwrap().text.as_deref(),
+        Some("first=true;second=false;")
+    );
+    assert!(driver.take_error().is_none());
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
 fn a_dialog_answer_holds_exactly_one_path() {
     let _serial = serial();
     let mut driver = start(dialog_app());

@@ -289,6 +289,10 @@ pub(super) struct Shared {
     pub(super) system_override: Cell<Option<Appearance>>,
     /// `ShowFileDialog` requests waiting for the loop (`dialogs.rs`).
     pub(super) pending_dialogs: RefCell<VecDeque<PendingDialog>>,
+    /// A file dialog is open: later requests wait in `pending_dialogs`
+    /// until it closes, so dialogs open one at a time and complete in
+    /// request order.
+    pub(super) showing_dialog: Cell<bool>,
     /// Test driver sessions only: the answers armed for the next file
     /// dialogs, in order (`None` cancels). Each dialog takes the next one,
     /// or a cancel when none is armed, and a helper thread gives it
