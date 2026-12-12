@@ -642,6 +642,13 @@ impl SemanticPass<'_> {
         if axis == Axis::Column || child.hidden {
             return false;
         }
+        // A divider stretches across the row and a spacer has no content:
+        // neither has a line to align unless the app says so.
+        if matches!(child.kind, ElementKind::Divider | ElementKind::Spacer)
+            && child.style.align_self.is_none()
+        {
+            return false;
+        }
         match child.style.align_self {
             Some(align) => align == Align::Baseline,
             None => parent.style.align_items == Some(Align::Baseline),

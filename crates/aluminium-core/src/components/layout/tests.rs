@@ -853,3 +853,24 @@ fn a_settled_tree_takes_no_extra_layout_round() {
     ui.click("again");
     assert_eq!(frame(&ui, "label 3"), before);
 }
+
+/// A divider in a baseline row still spans the row's height from its top,
+/// and a spacer takes no part: neither has a line of text to align.
+#[test]
+fn dividers_and_spacers_stay_out_of_baseline_alignment() {
+    let ui = run(LayoutMetrics::macos(), 400.0, 300.0, || {
+        HStack::new()
+            .child(Text::new("big").font_size(30.0))
+            .child(crate::view::Divider::new())
+            .child(crate::view::Spacer::new())
+            .child(Button::new("b"))
+            .into()
+    });
+    let row_height = frame(&ui, "big")
+        .height
+        .max(frame(&ui, "b").y + frame(&ui, "b").height);
+    let divider = ui.widget(ui.only(WidgetKind::Divider)).frame;
+    assert_eq!(divider.y, 0.0);
+    assert_eq!(divider.height, row_height);
+    assert_baselines_meet(&ui, &[("big", 30.0), ("b", 13.0)], PIXEL);
+}
