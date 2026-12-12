@@ -18,7 +18,7 @@
 use std::cell::{Cell, RefCell};
 use std::rc::Weak;
 
-use aluminium_core::protocol::{Event, Prop, WidgetId};
+use aluminium_core::protocol::{AccessibilityRole, Event, Prop, WidgetId};
 
 use objc2::rc::Retained;
 use objc2::runtime::AnyObject;
@@ -26,12 +26,14 @@ use objc2::{
     define_class, msg_send, sel, AnyThread, DefinedClass, MainThreadMarker, MainThreadOnly, Message,
 };
 use objc2_app_kit::{
-    NSAccessibilityButtonRole, NSApplication, NSAutoresizingMaskOptions, NSBezierPath, NSColor,
-    NSControl, NSEvent, NSEventModifierFlags, NSTextField, NSTextInputClient, NSTextView,
-    NSTrackingArea, NSTrackingAreaOptions, NSView, NSVisualEffectBlendingMode,
+    NSAccessibility, NSAccessibilityGroupRole, NSApplication, NSAutoresizingMaskOptions,
+    NSBezierPath, NSColor, NSControl, NSEvent, NSScrollView, NSTextField, NSTextInputClient,
+    NSTextView, NSTrackingArea, NSTrackingAreaOptions, NSView, NSVisualEffectBlendingMode,
     NSVisualEffectMaterial, NSVisualEffectState, NSVisualEffectView, NSWindow,
 };
-use objc2_foundation::{ns_string, NSClassFromString, NSObjectProtocol, NSRange, NSRect, NSString};
+use objc2_foundation::{
+    ns_string, NSArray, NSClassFromString, NSObjectProtocol, NSRange, NSRect, NSString,
+};
 
 use super::app::Shared;
 use super::color::{ns_color, set_layer_color, LayerColor};
@@ -105,6 +107,7 @@ pub(super) fn apply_prop(entry: &mut WidgetEntry, prop: Prop) {
             view.update_visual();
         }
         Prop::Clickable(enabled) => view.set_clickable(enabled),
+        Prop::Focusable(enabled) => view.set_focusable(enabled),
         Prop::Hoverable(enabled) => view.set_hoverable(enabled),
         _ => {}
     }
@@ -158,6 +161,8 @@ pub(super) struct SurfaceViewIvars {
     shared: Weak<Shared>,
     id: WidgetId,
     clickable: Cell<bool>,
+    /// `Focusable`: takes first responder and sits in the key-view loop.
+    focusable: Cell<bool>,
     hoverable: Cell<bool>,
     pressed: Cell<bool>,
     tracking: RefCell<Option<Retained<NSTrackingArea>>>,
@@ -174,6 +179,11 @@ pub(super) struct SurfaceViewIvars {
     /// can be resolved again when the appearance changes.
     background: RefCell<Option<Retained<NSColor>>>,
     border: RefCell<Option<Retained<NSColor>>>,
+    /// The `AccessibilityRole` prop, overriding group (or button, when
+    /// clickable).
+    explicit_role: Cell<Option<AccessibilityRole>>,
+    /// `AccessibilityHidden`: no element, and no children.
+    a11y_hidden: Cell<bool>,
 }
 
 define_class!(
@@ -197,52 +207,66 @@ define_class!(
             self.refresh_colors();
         }
 
-        // A clickable surface acts as a button: a focusable control that
-        // assistive apps see as a button and that Space and Return press.
+        // A focusable surface takes first responder; the window's keyboard
+        // dispatch reports its keys and presses it when clickable (see
+        // `keyboard.rs`).
 
         // SAFETY: overrides NSResponder's method with the same signature.
         #[unsafe(method(acceptsFirstResponder))]
         fn accepts_first_responder(&self) -> bool {
-            self.ivars().clickable.get()
+            self.ivars().focusable.get()
         }
 
-        /// Tab reaches it when the user has turned on keyboard navigation,
-        /// as it does a button.
+        /// Tab reaches a focusable surface. A clickable one is a button,
+        /// and like a button only when the user has turned on keyboard
+        /// navigation.
         // SAFETY: overrides NSView's method with the same signature.
         #[unsafe(method(canBecomeKeyView))]
         fn can_become_key_view(&self) -> bool {
-            self.ivars().clickable.get()
-                && NSApplication::sharedApplication(self.mtm()).isFullKeyboardAccessEnabled()
+            let ivars = self.ivars();
+            ivars.focusable.get()
+                && !self.isHiddenOrHasHiddenAncestor()
+                && (!ivars.clickable.get()
+                    || NSApplication::sharedApplication(self.mtm()).isFullKeyboardAccessEnabled())
         }
 
-        // SAFETY: overrides NSResponder's method with the same signature.
-        #[unsafe(method(keyDown:))]
-        fn key_down(&self, event: &NSEvent) {
-            if self.ivars().clickable.get() && activates(event) {
-                self.perform_press();
-            } else {
-                // SAFETY: the superclass handles every other key.
-                let _: () = unsafe { msg_send![super(self), keyDown: event] };
-            }
-        }
+        // Every surface is an element, so its children keep their place
+        // under it as they do in the widget tree: a group, a button when
+        // clickable, or the role its `AccessibilityRole` prop names.
 
         // SAFETY: overrides the NSAccessibility method with the same
         // signature.
         #[unsafe(method(isAccessibilityElement))]
         fn is_accessibility_element(&self) -> bool {
-            // SAFETY: the superclass implementation takes no arguments.
-            self.ivars().clickable.get() || unsafe { msg_send![super(self), isAccessibilityElement] }
+            !self.ivars().a11y_hidden.get()
+        }
+
+        // SAFETY: as above.
+        #[unsafe(method(isAccessibilityEnabled))]
+        fn is_accessibility_enabled(&self) -> bool {
+            true
         }
 
         // SAFETY: as above; returns an autoreleased NSString.
         #[unsafe(method_id(accessibilityRole))]
         fn accessibility_role(&self) -> Option<Retained<NSString>> {
-            if self.ivars().clickable.get() {
-                // SAFETY: AppKit's role constant, read on the main thread.
-                Some(unsafe { NSAccessibilityButtonRole }.retain())
+            Some(self.ns_role().0)
+        }
+
+        // SAFETY: as above.
+        #[unsafe(method_id(accessibilitySubrole))]
+        fn accessibility_subrole(&self) -> Option<Retained<NSString>> {
+            self.ns_role().1
+        }
+
+        // SAFETY: as above; returns an autoreleased array or nil.
+        #[unsafe(method_id(accessibilityChildren))]
+        fn accessibility_children(&self) -> Option<Retained<NSArray>> {
+            if self.ivars().a11y_hidden.get() {
+                Some(NSArray::new())
             } else {
                 // SAFETY: the superclass implementation takes no arguments.
-                unsafe { msg_send![super(self), accessibilityRole] }
+                unsafe { msg_send![super(self), accessibilityChildren] }
             }
         }
 
@@ -357,6 +381,7 @@ impl SurfaceView {
             shared,
             id,
             clickable: Cell::new(false),
+            focusable: Cell::new(false),
             hoverable: Cell::new(false),
             pressed: Cell::new(false),
             tracking: RefCell::new(None),
@@ -366,8 +391,36 @@ impl SurfaceView {
             effect: RefCell::new(None),
             background: RefCell::new(None),
             border: RefCell::new(None),
+            explicit_role: Cell::new(None),
+            a11y_hidden: Cell::new(false),
         });
         unsafe { msg_send![super(this), initWithFrame: NSRect::ZERO] }
+    }
+
+    /// The surface's role: the `AccessibilityRole` prop, else button when
+    /// clickable, else group.
+    fn ns_role(&self) -> (Retained<NSString>, Option<Retained<NSString>>) {
+        let role = self
+            .ivars()
+            .explicit_role
+            .get()
+            .unwrap_or(if self.ivars().clickable.get() {
+                AccessibilityRole::Button
+            } else {
+                AccessibilityRole::Group
+            });
+        super::a11y::ns_role(role).unwrap_or_else(|| {
+            // SAFETY: AppKit's role constant, read on the main thread.
+            (unsafe { NSAccessibilityGroupRole }.retain(), None)
+        })
+    }
+
+    pub(super) fn set_explicit_role(&self, role: Option<AccessibilityRole>) {
+        self.ivars().explicit_role.set(role);
+    }
+
+    pub(super) fn set_a11y_hidden(&self, hidden: bool) {
+        self.ivars().a11y_hidden.set(hidden);
     }
 
     /// The view the surface's children are added to.
@@ -454,8 +507,36 @@ impl SurfaceView {
 
     fn set_clickable(&self, enabled: bool) {
         self.ivars().clickable.set(enabled);
+    }
+
+    pub(super) fn is_clickable(&self) -> bool {
+        self.ivars().clickable.get()
+    }
+
+    /// The label set on the surface (`AccessibilityLabel`), without the
+    /// name `accessibilityLabel` makes up for an unlabelled clickable
+    /// surface from the text inside it.
+    pub(super) fn explicit_label(&self) -> Option<String> {
+        // SAFETY: NSView's `accessibilityLabel` takes no arguments and
+        // returns an NSString or nil; `NSView` is this class's superclass.
+        let own: Option<Retained<NSString>> = unsafe {
+            msg_send![
+                super(self, <NSView as objc2::ClassType>::class()),
+                accessibilityLabel
+            ]
+        };
+        own.map(|label| label.to_string())
+            .filter(|label| !label.is_empty())
+    }
+
+    pub(super) fn is_focusable(&self) -> bool {
+        self.ivars().focusable.get()
+    }
+
+    fn set_focusable(&self, enabled: bool) {
+        self.ivars().focusable.set(enabled);
         if !enabled {
-            // No longer a control: give up keyboard focus.
+            // No longer focusable: give up keyboard focus.
             if let Some(window) = self.window() {
                 let focused = window
                     .firstResponder()
@@ -513,25 +594,31 @@ fn fill(parent: &NSView, child: &NSView) {
     );
 }
 
-/// Space, Return and keypad Enter, without Command, Control or Option: the
-/// keys that press a focused button. Auto-repeat presses only once.
-fn activates(event: &NSEvent) -> bool {
-    const SPACE: u16 = 49;
-    const RETURN: u16 = 36;
-    const KEYPAD_ENTER: u16 = 76;
-    let chorded = event.modifierFlags().intersects(
-        NSEventModifierFlags::Command
-            | NSEventModifierFlags::Control
-            | NSEventModifierFlags::Option,
-    );
-    matches!(event.keyCode(), SPACE | RETURN | KEYPAD_ENTER) && !chorded && !event.isARepeat()
-}
-
 /// The text of the labels under `view`, in subview order.
 fn collect_texts(view: &NSView, texts: &mut Vec<String>) {
     for child in view.subviews().iter() {
+        // What the user cannot see or assistive apps are not told about
+        // is not part of the name: hidden views, a label whose cell (its
+        // element) is out of the tree, and accessibility-hidden surfaces
+        // and scroll views with their content.
+        if child.isHidden() {
+            continue;
+        }
+        if let Some(surface) = child.downcast_ref::<SurfaceView>() {
+            if surface.ivars().a11y_hidden.get() {
+                continue;
+            }
+        }
+        if let Some(scroll) = child.downcast_ref::<NSScrollView>() {
+            if !scroll.isAccessibilityElement() {
+                continue;
+            }
+        }
         if let Some(field) = child.downcast_ref::<NSTextField>() {
-            if !field.isEditable() {
+            let exposed = field
+                .cell()
+                .is_none_or(|cell| cell.isAccessibilityElement());
+            if !field.isEditable() && exposed {
                 let text = field.stringValue().to_string();
                 if !text.is_empty() {
                     texts.push(text);

@@ -180,6 +180,20 @@ fn backend_declares_its_capabilities() {
     assert!(capabilities.system_colors);
     assert!(capabilities.symbol_images);
     assert!(capabilities.image_tint);
+    assert!(capabilities.sibling_order);
+    assert!(capabilities.hidden);
+    assert!(capabilities.accessibility);
+    assert!(capabilities.focus);
+    assert!(capabilities.key_events);
+    assert!(capabilities.key_equivalents);
+    assert!(capabilities.button_roles);
+    assert!(capabilities.button_styles);
+    assert!(capabilities.control_sizes);
+    assert!(capabilities.tooltips);
+    assert!(capabilities.text_truncation);
+    assert!(capabilities.selectable_text);
+    assert!(capabilities.window_scale);
+    assert!(capabilities.ime_composition);
 }
 
 /// A user cannot operate a disabled control, so neither can a script: the
