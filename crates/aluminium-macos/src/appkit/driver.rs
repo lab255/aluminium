@@ -597,9 +597,13 @@ impl MacosTestDriver {
     /// several). Each call arms one panel, in order. The panel still runs
     /// as in an app, app-modal with `runModal` or as a sheet, and is
     /// answered once it is on screen: with its `cancel:` action, or by
-    /// ending it with OK, since a panel's selection cannot be set
-    /// programmatically. A panel opened with no answer armed is cancelled,
-    /// so it cannot block the test.
+    /// ending it with OK. An open panel's selection cannot be set
+    /// programmatically, so under the driver open panels are a subclass
+    /// whose `URLs` returns the armed paths, and the backend reads them
+    /// back from `URLs` as it does in an app; a save panel gets the
+    /// directory and name of the first path, read back from `URL`. A panel
+    /// opened with no answer armed is cancelled, so it cannot block the
+    /// test.
     pub fn respond_to_next_file_dialog(
         &mut self,
         response: Option<Vec<PathBuf>>,

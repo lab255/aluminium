@@ -28,6 +28,10 @@ pub const TESTS: &[(&str, fn())] = &[
         unequal_corner_radii_interpolate_in_a_transaction,
     ),
     (
+        "animation::an_interrupted_corner_animation_continues_from_where_it_is",
+        an_interrupted_corner_animation_continues_from_where_it_is,
+    ),
+    (
         "animation::the_environment_is_reported_and_simulated",
         the_environment_is_reported_and_simulated,
     ),
@@ -235,5 +239,76 @@ fn unequal_corner_radii_interpolate_in_a_transaction() {
     let path = unsafe { after.animationForKey(&NSString::from_str("path")) };
     let duration = path.map(|a| a.duration());
     assert_eq!(duration, Some(0.4), "the corners did not animate");
+    driver.pump(SETTLE);
+}
+
+/// A corner change that interrupts another one starts from the corners as
+/// they are on screen (the mask's presentation), not from the first
+/// change's target or its start.
+fn an_interrupted_corner_animation_continues_from_where_it_is() {
+    use aluminium_core::protocol::{AnimationCurve, Mutation, Prop};
+    use aluminium_core::CornerRadii;
+    use objc2::runtime::AnyObject;
+    let mut driver = driver(App::new().window(Window::new("Corners", || {
+        Column::new()
+            .padding(20.0)
+            .child(
+                Surface::new()
+                    .width(120.0)
+                    .height(80.0)
+                    .background(Rgba::rgb(0, 128, 255))
+                    .corner_radii(CornerRadii::new(4.0, 20.0, 4.0, 20.0)),
+            )
+            .into()
+    })));
+    driver.pump(SETTLE);
+    let id = surface(&driver);
+    let layer = driver.view(id).and_then(|v| v.layer()).expect("a layer");
+    let mask = layer.mask().expect("a mask for unequal radii");
+    let shape_layer: objc2::rc::Retained<objc2_quartz_core::CAShapeLayer> =
+        mask.clone().downcast().expect("a shape layer");
+    // The mask's current path, kept as an object to compare.
+    let shape = |_: &objc2_quartz_core::CALayer| -> objc2::rc::Retained<AnyObject> {
+        let path = shape_layer.path().expect("a path");
+        // SAFETY: a CGPath is a CoreFoundation object, bridged to an
+        // Objective-C object; retained here for the comparison.
+        unsafe {
+            objc2::rc::Retained::retain(&*path as *const _ as *mut AnyObject).expect("non-null")
+        }
+    };
+    let change = |driver: &mut MacosTestDriver, radii| {
+        driver.apply(vec![
+            Mutation::Transaction {
+                duration_ms: 1000,
+                curve: AnimationCurve::Linear,
+            },
+            Mutation::SetProp {
+                id,
+                prop: Prop::CornerRadii(radii),
+            },
+        ]);
+    };
+    let start = shape(&mask);
+    change(&mut driver, CornerRadii::new(30.0, 2.0, 30.0, 2.0));
+    let target = shape(&mask);
+    driver.pump(std::time::Duration::from_millis(300));
+    change(&mut driver, CornerRadii::new(12.0, 10.0, 10.0, 10.0));
+    // SAFETY: the key names the mask's own path animation; it is only read.
+    let animation = unsafe { mask.animationForKey(&NSString::from_str("path")) }
+        .expect("the second change animates");
+    let basic: objc2::rc::Retained<objc2_quartz_core::CABasicAnimation> =
+        animation.downcast().expect("a basic animation");
+    let from = basic.fromValue().expect("a from value");
+    // SAFETY: `isEqual:` compares CoreFoundation objects with CFEqual.
+    let same =
+        |a: &AnyObject, b: &AnyObject| -> bool { unsafe { objc2::msg_send![a, isEqual: b] } };
+    assert!(
+        !same(&from, &target),
+        "started from the first change's target"
+    );
+    assert!(
+        !same(&from, &start),
+        "started from the first change's start"
+    );
     driver.pump(SETTLE);
 }

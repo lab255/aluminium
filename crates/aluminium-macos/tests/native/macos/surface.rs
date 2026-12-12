@@ -38,8 +38,12 @@ pub const TESTS: &[(&str, fn())] = &[
         children_live_inside_the_material_view,
     ),
     (
-        "surface::a_clickable_surface_is_a_button_pressed_by_space_and_return",
-        a_clickable_surface_is_a_button_pressed_by_space_and_return,
+        "surface::a_clickable_surface_is_a_button_pressed_by_space_not_return",
+        a_clickable_surface_is_a_button_pressed_by_space_not_return,
+    ),
+    (
+        "surface::return_on_a_focused_surface_goes_to_the_default_button",
+        return_on_a_focused_surface_goes_to_the_default_button,
     ),
     (
         "surface::a_mouse_click_reaches_the_surface_through_its_material",
@@ -189,9 +193,9 @@ fn key(window: &NSWindow, characters: &str, key_code: u16) -> Retained<NSEvent> 
 }
 
 /// A clickable surface is a button to assistive apps (role, name from its
-/// text, press action) and to the keyboard: focused, Space and Return press
-/// it, other keys do not.
-fn a_clickable_surface_is_a_button_pressed_by_space_and_return() {
+/// text, press action) and to the keyboard: focused, Space presses it;
+/// Return, with no default button, and other keys do nothing.
+fn a_clickable_surface_is_a_button_pressed_by_space_not_return() {
     let mut driver = driver(clickable());
     let window = make_key(&mut driver, WindowId(1));
     let view = driver
@@ -215,11 +219,50 @@ fn a_clickable_surface_is_a_button_pressed_by_space_and_return() {
         window.makeFirstResponder(Some(&view)),
         "the surface takes focus"
     );
-    for (characters, key_code, clicks) in [(" ", 49, 2), ("\r", 36, 3), ("a", 0, 3)] {
+    for (characters, key_code, clicks) in [(" ", 49, 2), ("\r", 36, 2), ("a", 0, 2)] {
         window.sendEvent(&key(&window, characters, key_code));
         driver.pump(SETTLE);
         find_text(&driver, &format!("Clicks: {clicks}"));
     }
+}
+
+/// Return on a focused clickable surface clicks the window's default
+/// button, never the surface.
+fn return_on_a_focused_surface_goes_to_the_default_button() {
+    let app = App::new().window(Window::new("Surface", || {
+        let clicks = signal(0);
+        let submits = signal(0);
+        Column::new()
+            .child(
+                Surface::new()
+                    .on_click(move || clicks.set(clicks.get() + 1))
+                    .child(Text::new("Press me")),
+            )
+            .child(
+                Button::new("OK")
+                    .role(ButtonRole::Default)
+                    .on_click(move || submits.set(submits.get() + 1)),
+            )
+            .child(Text::dynamic(move || {
+                format!("Clicks: {} Submits: {}", clicks.get(), submits.get())
+            }))
+            .into()
+    }));
+    let mut driver = driver(app);
+    let window = make_key(&mut driver, WindowId(1));
+    let view = driver
+        .view(only(&driver, WidgetKind::Surface))
+        .expect("surface view");
+    assert!(
+        window.makeFirstResponder(Some(&view)),
+        "the surface takes focus"
+    );
+    window.sendEvent(&key(&window, "\r", 36));
+    driver.pump(SETTLE);
+    find_text(&driver, "Clicks: 0 Submits: 1");
+    window.sendEvent(&key(&window, " ", 49));
+    driver.pump(SETTLE);
+    find_text(&driver, "Clicks: 1 Submits: 1");
 }
 
 fn mouse(window: &NSWindow, kind: NSEventType, at: NSPoint) -> Retained<NSEvent> {

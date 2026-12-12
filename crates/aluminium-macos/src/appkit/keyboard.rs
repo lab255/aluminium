@@ -33,10 +33,9 @@
 //! A key none of these consume goes to AppKit, which moves focus on Tab,
 //! runs menu key equivalents, and so on.
 //!
-//! One addition to the contract: Return (or keypad Enter) on a focused
-//! clickable surface that nothing above consumed presses it, as Return
-//! presses a focused button in AppKit when Full Keyboard Access is on and
-//! no default button claims it.
+//! Return never presses a focused clickable surface, themed or plain: it
+//! goes to the `Default` button (step 4), or does nothing when there is
+//! none. Only Space presses a focused surface.
 //!
 //! Two details of step 2: a text-entry control's Command editing keys
 //! (Command-A, C, V, X, Z and Shift-Command-Z) send their standard action
@@ -342,7 +341,6 @@ impl Shared {
         let Some((key, modifiers)) = key_of(event) else {
             return native();
         };
-        let plain = modifiers.is_empty();
         let focused = self.focused_in(window);
         let mut handled = false;
         if let Some(id) = focused {
@@ -386,17 +384,6 @@ impl Shared {
             // SAFETY: as above.
             unsafe { button.performClick(None) };
             return true;
-        }
-        // Return on a focused clickable surface (see the module docs). Its
-        // `KeyDown` reply ran app code, so as for Space, only while the
-        // surface still has focus in the key window.
-        if let Some(id) = focused {
-            if key == Key::Enter && plain && self.surface_keeps_focus(window, id) {
-                if let Some(surface) = self.surface(id).filter(|s| s.is_clickable()) {
-                    surface.perform_press();
-                    return true;
-                }
-            }
         }
         handled || native()
     }

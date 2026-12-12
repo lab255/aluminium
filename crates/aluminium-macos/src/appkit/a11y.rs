@@ -153,6 +153,7 @@ pub(super) fn configure(entry: &WidgetEntry) {
         | NativeWidget::ProgressBar(_)
         | NativeWidget::Divider(_)
         | NativeWidget::Image(_)
+        | NativeWidget::Shape(_)
         | NativeWidget::TextArea { .. }
         | NativeWidget::RadioGroup { .. }
         | NativeWidget::NumberInput { .. } => element(&entry.widget).setAccessibilityEnabled(true),

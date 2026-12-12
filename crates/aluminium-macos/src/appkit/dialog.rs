@@ -33,7 +33,7 @@ use aluminium_core::protocol::{
 use block2::{RcBlock, StackBlock};
 use objc2::rc::Retained;
 use objc2::runtime::AnyObject;
-use objc2::{msg_send, sel, MainThreadMarker};
+use objc2::{define_class, msg_send, sel, DefinedClass, MainThreadMarker, MainThreadOnly};
 use objc2_app_kit::{
     NSAlert, NSAlertFirstButtonReturn, NSAlertStyle, NSApplication, NSButton, NSModalResponse,
     NSModalResponseAbort, NSModalResponseOK, NSOpenPanel, NSSavePanel, NSWindow,
@@ -320,7 +320,7 @@ impl Shared {
                         if other != FileDialogKind::Open {
                             aluminium_core::unhandled!("appkit", "FileDialogKind", &other);
                         }
-                        let panel = NSOpenPanel::openPanel(mtm);
+                        let panel = self.open_panel(mtm);
                         panel.setCanChooseFiles(!options.directories);
                         panel.setCanChooseDirectories(options.directories);
                         panel.setAllowsMultipleSelection(options.multiple);
@@ -330,6 +330,19 @@ impl Shared {
                 };
                 let multiple = kind == FileDialogKind::Open && options.multiple;
                 let armed = self.take_file_answer();
+                // The driver's choice for an open panel becomes the test
+                // panel's selection, read back through `URLs` as a user's
+                // is (see `TestOpenPanel`).
+                if let (Some(test), Some(Some(paths))) =
+                    (panel.downcast_ref::<TestOpenPanel>(), &armed)
+                {
+                    *test.ivars().urls.borrow_mut() = paths
+                        .iter()
+                        .map(|path| {
+                            NSURL::fileURLWithPath(&NSString::from_str(&path.to_string_lossy()))
+                        })
+                        .collect();
+                }
                 let answer = armed.as_ref().map(|response| match response {
                     Some(_) => Answer::End(NSModalResponseOK),
                     None => Answer::Cancel,
@@ -339,9 +352,7 @@ impl Shared {
                 }
                 // A save panel's choice can be set as a user types it: the
                 // directory and the name. The driver's answer goes in that
-                // way, and is read back from the panel like a user's. An
-                // open panel's selection cannot be set programmatically, so
-                // the driver's paths stand in for it.
+                // way, and is read back from the panel like a user's.
                 let save = kind == FileDialogKind::Save;
                 if let (true, Some(Some(paths))) = (save, &armed) {
                     let path = &paths[0];
@@ -358,10 +369,10 @@ impl Shared {
                 }
                 let read = panel.clone();
                 let finish = Box::new(move |response: NSModalResponse| {
-                    let mut paths = match &armed {
-                        _ if response != NSModalResponseOK => Vec::new(),
-                        Some(Some(paths)) if !save => paths.clone(),
-                        _ => panel_paths(&read),
+                    let mut paths = if response == NSModalResponseOK {
+                        panel_paths(&read)
+                    } else {
+                        Vec::new()
                     };
                     if !multiple {
                         paths.truncate(1);
@@ -507,6 +518,44 @@ impl Shared {
 }
 
 /// The paths an open or save panel returns, in the panel's order.
+/// The test driver's open panel: a real `NSOpenPanel`, run and answered as
+/// in an app, whose `URLs` (the selection, which AppKit offers no way to
+/// set) are the paths the driver armed. The backend reads them back
+/// through `URLs`, as it reads a user's choice.
+pub(super) struct TestOpenPanelIvars {
+    urls: std::cell::RefCell<Vec<Retained<NSURL>>>,
+}
+
+define_class!(
+    #[unsafe(super(NSOpenPanel, NSSavePanel, objc2_app_kit::NSPanel, NSWindow, objc2_app_kit::NSResponder, objc2_foundation::NSObject))]
+    #[thread_kind = MainThreadOnly]
+    #[name = "AluminiumTestOpenPanel"]
+    #[ivars = TestOpenPanelIvars]
+    pub(super) struct TestOpenPanel;
+
+    impl TestOpenPanel {
+        #[unsafe(method_id(URLs))]
+        fn urls(&self) -> Retained<NSArray<NSURL>> {
+            NSArray::from_retained_slice(&self.ivars().urls.borrow())
+        }
+    }
+);
+
+impl Shared {
+    /// An open panel: AppKit's, or the driver's [`TestOpenPanel`].
+    fn open_panel(&self, mtm: MainThreadMarker) -> Retained<NSOpenPanel> {
+        if !self.state.borrow().test_driver {
+            return NSOpenPanel::openPanel(mtm);
+        }
+        let this = TestOpenPanel::alloc(mtm).set_ivars(TestOpenPanelIvars {
+            urls: std::cell::RefCell::new(Vec::new()),
+        });
+        // SAFETY: NSWindow's `init`, which NSOpenPanel inherits.
+        let panel: Retained<TestOpenPanel> = unsafe { msg_send![super(this), init] };
+        Retained::into_super(panel)
+    }
+}
+
 fn panel_paths(panel: &NSSavePanel) -> Vec<PathBuf> {
     let path = |url: &objc2_foundation::NSURL| url.path().map(|p| PathBuf::from(p.to_string()));
     if let Some(open) = panel.downcast_ref::<NSOpenPanel>() {

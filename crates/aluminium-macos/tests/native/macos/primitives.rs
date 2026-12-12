@@ -388,6 +388,13 @@ fn a_hidden_labelled_shape_is_not_an_element() {
         view.isAccessibilityElement(),
         "a labelled shape is an element"
     );
+    // Not a control: enabled unless told otherwise, as headless has it.
+    assert!(
+        view.isAccessibilityEnabled(),
+        "a labelled shape reads as disabled"
+    );
+    let tree = driver.a11y_tree();
+    assert!(tree.contains("image \"Chart\"\n"), "{tree}");
     for (hidden, element) in [(true, false), (false, true)] {
         driver.apply(vec![aluminium_core::protocol::Mutation::SetProp {
             id: shape,

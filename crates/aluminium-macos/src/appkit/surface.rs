@@ -837,7 +837,18 @@ impl SurfaceView {
                 // new path animates from the old one, corner by corner.
                 Some(path) => match layer.mask().and_then(|m| m.downcast::<CAShapeLayer>().ok()) {
                     Some(mask) => {
-                        let from = mask.path();
+                        // Where the corners are on screen: mid-animation,
+                        // the presentation's path, so an interrupted
+                        // change carries on from there instead of jumping
+                        // to the last target first; else the model's.
+                        // SAFETY: `presentationLayer` returns a copy of the
+                        // layer as displayed (or nil), read on the main
+                        // thread.
+                        let presented = unsafe { mask.presentationLayer() };
+                        let from = presented
+                            .and_then(|p| p.downcast::<CAShapeLayer>().ok())
+                            .and_then(|p| p.path())
+                            .or_else(|| mask.path());
                         mask.setFrame(CGRect::new(CGPoint::new(0.0, 0.0), bounds.size));
                         mask.setPath(Some(path));
                         if let Some(shared) = self.ivars().shared.upgrade() {
