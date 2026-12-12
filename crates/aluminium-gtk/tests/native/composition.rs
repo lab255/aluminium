@@ -178,8 +178,8 @@ fn composing_edits_report_the_marked_text_and_a_commit_ends_them() {
     );
     assert_eq!(
         text_of(&driver, input),
-        "draft",
-        "the preedit is not in the buffer"
+        "draftかん",
+        "the marked text is shown"
     );
     driver.commit_composition(input, "draft漢").expect("commit");
     assert_eq!(
@@ -230,7 +230,7 @@ fn a_cancelled_composition_reports_cancelled_and_shows_the_app_value() {
     driver.pump(SETTLE);
     assert_eq!(
         text_of(&driver, input),
-        "draft",
+        "draftか",
         "held during the composition"
     );
     driver.cancel_composition(input).expect("cancel");

@@ -38,6 +38,10 @@ pub struct GtkTestDriver {
     shared: Rc<Shared>,
     /// Records AT-SPI children-changed events, once started.
     a11y_recorder: Option<a11y::atspi::Recorder>,
+    /// The surface a driver hover moved the real pointer onto, and where
+    /// the pointer was before; un-hovering (or dropping the driver) moves
+    /// it back.
+    hover_return: Option<(WidgetId, Option<(i32, i32)>)>,
 }
 
 impl GtkTestDriver {
@@ -71,6 +75,7 @@ impl GtkTestDriver {
         Ok(GtkTestDriver {
             shared,
             a11y_recorder: None,
+            hover_return: None,
         })
     }
 
@@ -673,12 +678,30 @@ impl BackendTestDriver for GtkTestDriver {
                 snapshot.text = Some(label.text().into());
                 snapshot.checked = Some(check.is_active());
             }
-            Native::Entry(input) => snapshot.text = Some(input.text().into()),
-            Native::Password(input) => snapshot.text = Some(input.text().into()),
+            // A text input's text includes the input method's marked text,
+            // which GTK keeps out of the buffer.
+            Native::Entry(input) => {
+                snapshot.text = Some(with_preedit(
+                    input.delegate().map(|d| d.upcast()),
+                    input.text().into(),
+                    input.position(),
+                ))
+            }
+            Native::Password(input) => {
+                snapshot.text = Some(with_preedit(
+                    input.delegate().map(|d| d.upcast()),
+                    input.text().into(),
+                    input.position(),
+                ))
+            }
             Native::TextArea { view, .. } => {
                 let buffer = view.buffer();
                 let (start, end) = buffer.bounds();
-                snapshot.text = Some(buffer.text(&start, &end, true).into());
+                snapshot.text = Some(with_preedit(
+                    Some(view.clone().upcast()),
+                    buffer.text(&start, &end, true).into(),
+                    buffer.cursor_position(),
+                ));
                 snapshot.enabled = view.is_editable();
             }
             Native::Scale { scale, .. } => snapshot.value = Some(scale.value()),
@@ -733,8 +756,11 @@ impl BackendTestDriver for GtkTestDriver {
             ) => {
                 // A real primary-button click at the centre, delivered by
                 // GTK; emulated only where the display takes no injected
-                // input.
-                if !click_with_real_input(&root) {
+                // input. The pointer goes back where it was, unless a
+                // driver hover put it on this surface: then it stays, and
+                // the surface stays hovered.
+                let hovered = self.hover_return.is_some_and(|(on, _)| on == id);
+                if !click_with_real_input(&root, !hovered) {
                     click_by_signals(&click, &root);
                 }
             }
@@ -780,10 +806,15 @@ impl BackendTestDriver for GtkTestDriver {
                     ..
                 },
             ) => {
-                if hovered {
-                    motion.emit_by_name::<()>("enter", &[&1.0f64, &1.0f64]);
-                } else {
-                    motion.emit_by_name::<()>("leave", &[]);
+                // The real pointer moves onto the surface and back, so GTK
+                // delivers the crossings; emulated only where the display
+                // takes no injected input.
+                if !self.hover_with_real_input(id, &root, hovered) {
+                    if hovered {
+                        motion.emit_by_name::<()>("enter", &[&1.0f64, &1.0f64]);
+                    } else {
+                        motion.emit_by_name::<()>("leave", &[]);
+                    }
                 }
             }
             (NativeAction::Focus, _) => {
@@ -798,37 +829,92 @@ impl BackendTestDriver for GtkTestDriver {
     }
 }
 
+/// The XTEST pointer of `widget`'s display; `None` when the display is not
+/// X11, has no XTEST or no pointer.
+fn real_pointer(widget: &gtk4::Widget) -> Option<xtest::Pointer> {
+    let display = widget.display();
+    if display.type_().name() != "GdkX11Display" {
+        return None;
+    }
+    let pointer = xtest::Pointer::open(&display.name())?;
+    display.default_seat().and_then(|seat| seat.pointer())?;
+    Some(pointer)
+}
+
 /// Click the primary button at the centre of `widget` with real X input
 /// (XTEST), so GTK picks the target and runs every controller in its
 /// propagation phases as for a user's click; `false` when the display is
-/// not X11 or has no XTEST.
-fn click_with_real_input(widget: &gtk4::Widget) -> bool {
-    let display = widget.display();
-    if display.type_().name() != "GdkX11Display" {
-        return false;
-    }
-    let Some(pointer) = xtest::Pointer::open(&display.name()) else {
+/// not X11 or has no XTEST. With `restore`, the pointer then goes back
+/// where it was: a driver click is a click, not a hover.
+fn click_with_real_input(widget: &gtk4::Widget, restore: bool) -> bool {
+    let Some(pointer) = real_pointer(widget) else {
         return false;
     };
-    if display
-        .default_seat()
-        .and_then(|seat| seat.pointer())
-        .is_none()
-    {
-        return false;
-    }
-    // Where the pointer was, so the click leaves it there: a driver click
-    // is a click, not a hover.
+    let display = widget.display();
     let before = pointer.position();
     move_pointer_to(&pointer, widget);
     pointer.button(1, true);
     pointer.button(1, false);
     deliver(&display);
-    if let Some((x, y)) = before {
+    if let (true, Some((x, y))) = (restore, before) {
         pointer.move_to(x, y);
         deliver(&display);
     }
     true
+}
+
+impl GtkTestDriver {
+    /// Hover (or un-hover) surface `id` with the real pointer; `false` when
+    /// the display takes no injected input.
+    fn hover_with_real_input(&mut self, id: WidgetId, widget: &gtk4::Widget, on: bool) -> bool {
+        let Some(pointer) = real_pointer(widget) else {
+            return false;
+        };
+        if on {
+            let before = match self.hover_return.take() {
+                Some((_, before)) => before,
+                None => pointer.position(),
+            };
+            move_pointer_to(&pointer, widget);
+            self.hover_return = Some((id, before));
+        } else {
+            match self.hover_return {
+                Some((on, before)) if on == id => {
+                    self.hover_return = None;
+                    if let Some((x, y)) = before {
+                        pointer.move_to(x, y);
+                    }
+                }
+                // Not hovered by the driver: nothing to leave.
+                _ => return true,
+            }
+        }
+        deliver(&widget.display());
+        true
+    }
+
+    /// Put the pointer back where it was before a driver hover.
+    fn end_hover(&mut self) {
+        let Some((id, before)) = self.hover_return.take() else {
+            return;
+        };
+        let Some((x, y)) = before else {
+            return;
+        };
+        let root = self
+            .shared
+            .state
+            .borrow()
+            .widgets
+            .get(&id)
+            .map(|entry| entry.native.root());
+        if let Some(pointer) = root.as_ref().and_then(real_pointer) {
+            pointer.move_to(x, y);
+            if let Some(root) = root {
+                deliver(&root.display());
+            }
+        }
+    }
 }
 
 /// Dispatch every event the server generated for input sent so far: a
@@ -1010,6 +1096,7 @@ impl NativeHandles {
 
 impl Drop for GtkTestDriver {
     fn drop(&mut self) {
+        self.end_hover();
         let shared = &self.shared;
         stop_timers(shared);
         // Close every open window through the core while its native widgets
@@ -1102,5 +1189,19 @@ fn set_caret(widget: &gtk4::Widget, at: i32) {
         let buffer = view.buffer();
         let iter = buffer.iter_at_offset(at);
         buffer.place_cursor(&iter);
+    }
+}
+
+/// `text` (a text widget's buffer) with the marked text of the input method
+/// attached to `widget` at `caret`, as the widget shows it.
+fn with_preedit(widget: Option<gtk4::Widget>, text: String, caret: i32) -> String {
+    let preedit = widget
+        .and_then(|w| test_im::TestIm::for_widget(&w))
+        .map(|im| im.preedit_string().0.to_string())
+        .unwrap_or_default();
+    if preedit.is_empty() {
+        text
+    } else {
+        super::ime::splice(&text, caret, &preedit)
     }
 }

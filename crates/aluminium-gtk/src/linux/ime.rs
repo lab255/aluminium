@@ -227,7 +227,7 @@ fn text_with_preedit(shared: &Shared, id: WidgetId, preedit: &str) -> Option<Str
 }
 
 /// `text` with `insert` at character offset `caret` (clamped).
-fn splice(text: &str, caret: i32, insert: &str) -> String {
+pub(super) fn splice(text: &str, caret: i32, insert: &str) -> String {
     let at = text
         .char_indices()
         .nth(caret.max(0) as usize)
