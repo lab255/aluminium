@@ -35,6 +35,14 @@ pub const TESTS: &[(&str, fn())] = &[
         a_composition_is_committed_over_the_text_before_it,
     ),
     (
+        "hooks::tab_during_a_composition_reports_no_second_edit",
+        tab_during_a_composition_reports_no_second_edit,
+    ),
+    (
+        "hooks::tab_during_a_dead_key_composition_commits_it_once",
+        tab_during_a_dead_key_composition_commits_it_once,
+    ),
+    (
         "hooks::a_cancelled_composition_applies_the_held_write",
         a_cancelled_composition_applies_the_held_write,
     ),
@@ -363,6 +371,102 @@ fn a_composition_is_committed_over_the_text_before_it() {
         driver.cancel_composition(input).is_err(),
         "the composition ended"
     );
+}
+
+/// One text input reading "draft" that counts its input events, a label
+/// with the count, and a button.
+fn counting_ime_app() -> App {
+    App::new().window(Window::new("IME", || {
+        let edits = signal(0);
+        Column::new()
+            .padding(16.0)
+            .gap(8.0)
+            .child(
+                TextInput::new()
+                    .text(|| "draft".into())
+                    .on_input(move |_| edits.update(|e| *e += 1)),
+            )
+            .child(Text::dynamic(move || format!("edits {}", edits.get())))
+            .child(Button::new("Reset"))
+            .into()
+    }))
+}
+
+/// Tab during a composition the driver started goes to the simulated input
+/// method, which takes it as a CJK input method does: focus stays, the
+/// composition goes on, and the app sees one provisional edit for it, as in
+/// `HeadlessUi`, not a commit as well.
+fn tab_during_a_composition_reports_no_second_edit() {
+    let app = counting_ime_app;
+    let mut driver = driver(app());
+    let mut headless = aluminium_core::headless::HeadlessUi::new(app());
+    let input = only(&driver, WidgetKind::TextInput);
+    driver.compose_text(input, "draftか").unwrap();
+    driver.pump(SETTLE);
+    headless.compose_text(input, "draftか");
+    let expected = headless
+        .texts()
+        .into_iter()
+        .find(|t| t.starts_with("edits"))
+        .unwrap();
+    assert_eq!(expected, "edits 1", "headless: one provisional edit");
+    assert_eq!(label(&driver, "edits"), expected, "after composing");
+
+    driver
+        .key_press(WindowId(1), Key::Tab, Modifiers::NONE)
+        .unwrap();
+    driver.pump(SETTLE);
+    assert_eq!(focused(&driver), Some(input), "focus stays in the input");
+    assert_eq!(
+        driver.snapshot(input).unwrap().text.as_deref(),
+        Some("draftか")
+    );
+    assert_eq!(label(&driver, "edits"), expected, "the Tab is no edit");
+}
+
+/// A composition AppKit made itself, not the driver (a dead key: the
+/// field editor gets marked text straight from the key bindings, here
+/// `setMarkedText:`), then Tab through `-[NSApplication sendEvent:]`: the
+/// key is AppKit's, which commits the composition as typed. The app sees
+/// the provisional edit and exactly one commit, and focus stays.
+fn tab_during_a_dead_key_composition_commits_it_once() {
+    let mut driver = driver(counting_ime_app());
+    let input = only(&driver, WidgetKind::TextInput);
+    let window = super::common::make_key(&mut driver, WindowId(1));
+    driver.perform(input, NativeAction::Focus);
+    driver.pump(SETTLE);
+    let editor = window
+        .firstResponder()
+        .and_then(|r| r.downcast::<objc2_app_kit::NSTextView>().ok())
+        .expect("the field editor");
+    // The caret after "draft" (focusing selected all of it).
+    editor.setSelectedRange(objc2_foundation::NSRange::new(5, 0));
+    let accent = objc2_foundation::NSString::from_str("\u{b4}");
+    // SAFETY: the field editor implements NSTextInputClient; NSNotFound as
+    // the replacement location means "the current selection".
+    unsafe {
+        let _: () = objc2::msg_send![
+            &*editor,
+            setMarkedText: &*accent,
+            selectedRange: objc2_foundation::NSRange::new(1, 0),
+            replacementRange: objc2_foundation::NSRange::new(isize::MAX as usize, 0)
+        ];
+    }
+    driver.pump(SETTLE);
+    assert_eq!(label(&driver, "edits"), "edits 1", "the provisional edit");
+    assert!(driver.marked_text(input).is_some(), "composing");
+
+    driver
+        .key_press(WindowId(1), Key::Tab, Modifiers::NONE)
+        .unwrap();
+    driver.pump(SETTLE);
+    assert!(driver.marked_text(input).is_none(), "AppKit committed it");
+    assert_eq!(
+        driver.snapshot(input).unwrap().text.as_deref(),
+        Some("draft\u{b4}")
+    );
+    assert_eq!(label(&driver, "edits"), "edits 2", "one commit edit");
+    assert_eq!(focused(&driver), Some(input), "focus stays in the input");
 }
 
 /// A write held during a composition is applied when it is cancelled.
