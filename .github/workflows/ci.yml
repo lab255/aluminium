@@ -137,35 +137,24 @@ jobs:
         if: runner.os == 'Linux'
         run: cargo clippy -p aluminium-core --features wire --all-targets --locked -- -D warnings
 
-      # aluminium-mobile is documented against its real target below. Two
-      # crates have one known rustdoc warning each, in files other
-      # workstreams own, so each is checked by its own step below:
-      # aluminium-macos (WS-4) on every OS (off macOS, it is its stub), and
-      # aluminium-windows (WS-5) on Windows. Elsewhere aluminium-windows is
-      # a stub and is documented here.
+      # aluminium-mobile is documented against its real target below.
+      # aluminium-windows (WS-5) has one known rustdoc warning, in a file
+      # another workstream owns, so on Windows it is checked by its own step
+      # below. Elsewhere aluminium-windows is a stub and is documented here.
       - name: rustdoc (warnings denied)
         if: ${{ !cancelled() }}
         env:
           RUSTDOCFLAGS: -D warnings
         run: >-
           cargo doc --workspace --no-deps --locked
-          --exclude aluminium-mobile --exclude aluminium-macos
+          --exclude aluminium-mobile
           ${{ runner.os == 'Windows' && '--exclude aluminium-windows' || '' }}
 
-      # Blocking, with exactly one exception each, pinned to its file and
+      # Blocking, with exactly one exception, pinned to its file and
       # position: any other rustdoc warning in the crate fails, and so do
       # the same warning anywhere else and the known one reported twice.
       # When the owner fixes the warning, the script prints a notice; then
       # fold the crate back into the step above.
-      # The same doc comment, so the same warning, on the AppKit backend
-      # (macOS) and on the stub (Linux, Windows).
-      - name: rustdoc aluminium-macos (warnings denied except one known link)
-        if: ${{ !cancelled() }}
-        shell: bash
-        run: >-
-          .github/scripts/rustdoc-known.sh aluminium-macos
-          'warning: unresolved link to `MacosBackend::run` at crates/aluminium-macos/src/lib.rs:11:20'
-
       - name: rustdoc aluminium-windows (warnings denied except one known link)
         if: ${{ !cancelled() && runner.os == 'Windows' }}
         shell: bash

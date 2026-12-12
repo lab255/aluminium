@@ -3,7 +3,7 @@
 use std::cell::RefCell;
 use std::rc::{Rc, Weak};
 
-use aluminium_core::protocol::{Event, Prop, TextAlign, WidgetId};
+use aluminium_core::protocol::{Event, Prop, TextAlign, TextEdit, Truncation, WidgetId};
 
 use objc2::rc::Retained;
 use objc2::runtime::{AnyObject, ProtocolObject, Sel};
@@ -127,8 +127,9 @@ pub(super) fn apply_prop(entry: &mut WidgetEntry, prop: Prop) {
         Prop::Text(text) => {
             // While an input method is composing, the field editor holds
             // marked text; replacing the string would cancel the
-            // composition under the user's fingers. Hold the value until
-            // the composition ends.
+            // composition under the user's fingers. Hold the value; the
+            // end of the composition discards it and tells the core (see
+            // `settle_composition`).
             if is_composing(&entry.widget) {
                 entry.deferred_text = Some(text);
                 return;
@@ -171,12 +172,20 @@ pub(super) fn apply_prop(entry: &mut WidgetEntry, prop: Prop) {
             }
         }
         Prop::Wrap(wrap) => {
+            entry.lines.wrap = wrap;
+            apply_lines(entry);
+        }
+        Prop::LineLimit(limit) => {
+            entry.lines.limit = limit;
+            apply_lines(entry);
+        }
+        Prop::Truncation(truncation) => {
+            entry.lines.truncation = truncation;
+            apply_lines(entry);
+        }
+        Prop::Selectable(selectable) => {
             if let NativeWidget::Label(field) = &entry.widget {
-                field.setLineBreakMode(if wrap {
-                    NSLineBreakMode::ByWordWrapping
-                } else {
-                    NSLineBreakMode::ByClipping
-                });
+                field.setSelectable(selectable);
             }
         }
         Prop::Align(align) => {
@@ -189,6 +198,52 @@ pub(super) fn apply_prop(entry: &mut WidgetEntry, prop: Prop) {
             }
         }
         _ => {}
+    }
+}
+
+/// A label's `Wrap`, `LineLimit` and `Truncation`.
+#[derive(Clone, Copy, Default)]
+pub(super) struct Lines {
+    pub(super) wrap: bool,
+    pub(super) limit: u32,
+    pub(super) truncation: Truncation,
+}
+
+/// Set a label's line-break mode and line count from its [`Lines`]:
+///
+/// * single-line (no `Wrap`): clip, or an ellipsis at the end or in the
+///   middle;
+/// * wrapping: word wrap, at most `limit` lines, and with a truncation the
+///   last visible line ends in an ellipsis (`truncatesLastVisibleLine`).
+///   AppKit cannot cut a wrapped label in the middle, so `Middle` ends it
+///   too;
+/// * wrapping limited to one line: that line is the whole label, so it is
+///   laid out single-line, where `Middle` can cut in the middle.
+pub(super) fn apply_lines(entry: &WidgetEntry) {
+    let NativeWidget::Label(field) = &entry.widget else {
+        return;
+    };
+    let Lines {
+        wrap,
+        limit,
+        truncation,
+    } = entry.lines;
+    let wrap = wrap && limit != 1;
+    let truncates = truncation != Truncation::None;
+    let mode = match (wrap, truncation) {
+        (true, _) => NSLineBreakMode::ByWordWrapping,
+        (false, Truncation::End) => NSLineBreakMode::ByTruncatingTail,
+        (false, Truncation::Middle) => NSLineBreakMode::ByTruncatingMiddle,
+        (false, Truncation::None) => NSLineBreakMode::ByClipping,
+        (false, other) => {
+            aluminium_core::unhandled!("appkit", "Truncation", &other);
+            NSLineBreakMode::ByClipping
+        }
+    };
+    field.setLineBreakMode(mode);
+    field.setMaximumNumberOfLines(limit as isize);
+    if let Some(cell) = field.cell() {
+        cell.setTruncatesLastVisibleLine(wrap && truncates);
     }
 }
 
@@ -229,58 +284,72 @@ pub(super) enum CompositionEnd {
 }
 
 /// What settling a held `Text` did (see [`settle_composition`]).
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub(super) enum Settled {
-    /// The user's commit won over the held write, which was dropped. The
-    /// core recorded the held value as the native text, so it must be told
-    /// what the widget holds now; the app sees an ordinary edit.
-    Report(String),
-    /// The held write has been applied; the widget and the core agree.
-    Applied,
+    /// The held write was discarded. The edit that ends the composition
+    /// says so (`TextEdit::discarded_text`), and the core answers with the
+    /// text the app wants, if that differs from what the input shows.
+    Discarded,
 }
 
-/// Once no composition is in progress, settle the `Text` held during it,
-/// if any: a commit drops it, a cancel applies it.
-///
-/// Follow-up (WS-1B, `TextEdit { discarded_text }`): once that protocol is
-/// in, a cancel reports the discarded marked text with `composing: false`
-/// and the core re-sends the text it wants, instead of the backend applying
-/// the held value here. Only this function and `Shared::composition_ended`
-/// change.
-pub(super) fn settle_composition(entry: &mut WidgetEntry, how: CompositionEnd) -> Option<Settled> {
+/// Once no composition is in progress, discard the `Text` held during it,
+/// if any, as the contract's step 3 requires whether the composition was
+/// committed or cancelled: the core owns the wanted text and decides what
+/// the input shows (a commit wins over the held write; after a cancel the
+/// app's write stands and comes back in the core's reply).
+pub(super) fn settle_composition(entry: &mut WidgetEntry) -> Option<Settled> {
     if is_composing(&entry.widget) {
         return None;
     }
-    let held = entry.deferred_text.take()?;
-    if how == CompositionEnd::Committed {
-        let current = match &entry.widget {
-            NativeWidget::TextInput(field) => field.stringValue().to_string(),
-            NativeWidget::SecureInput(field) => field.stringValue().to_string(),
-            NativeWidget::TextArea { text, .. } => text.string().to_string(),
-            _ => return None,
-        };
-        return Some(Settled::Report(current));
+    entry.deferred_text.take().map(|_| Settled::Discarded)
+}
+
+/// The text the input shows now, marked text included: a field being
+/// edited shows its field editor's text.
+fn live_text(widget: &NativeWidget) -> Option<String> {
+    let editor = match widget {
+        NativeWidget::TextInput(field) => field_editor(field),
+        NativeWidget::SecureInput(field) => field_editor(field),
+        _ => None,
+    };
+    match editor {
+        Some(editor) => Some(editor.string().to_string()),
+        None => native_text(widget),
     }
-    let text = NSString::from_str(&held);
-    match &entry.widget {
-        // Write through the field editor while the field is being edited,
-        // so the user keeps typing into the new text.
-        NativeWidget::TextInput(field) => match field_editor(field) {
-            Some(editor) => editor.setString(&text),
-            None => field.setStringValue(&text),
-        },
-        NativeWidget::SecureInput(field) => match field_editor(field) {
-            Some(editor) => editor.setString(&text),
-            None => field.setStringValue(&text),
-        },
-        NativeWidget::TextArea { text: view, .. } => view.setString(&text),
-        _ => {}
+}
+
+/// The text a text input, secure input or text area holds.
+pub(super) fn native_text(widget: &NativeWidget) -> Option<String> {
+    match widget {
+        NativeWidget::TextInput(field) => Some(field.stringValue().to_string()),
+        NativeWidget::SecureInput(field) => Some(field.stringValue().to_string()),
+        NativeWidget::TextArea { text, .. } => Some(text.string().to_string()),
+        _ => None,
     }
-    Some(Settled::Applied)
+}
+
+/// The edit event for text widget `id` holding `text` once no composition
+/// is in progress: a committed `TextEdited`, with `discarded_text` when
+/// settling the composition discarded a held write and `cancelled` when
+/// the input method cancelled the composition this edit ends. Edits made
+/// while marked text exists are reported with `composing: true` by
+/// [`Shared::input_call_ended`].
+pub(super) fn edit_event(
+    id: WidgetId,
+    text: String,
+    settled: Option<Settled>,
+    cancelled: bool,
+) -> Event {
+    Event::TextEdited(
+        TextEdit::new(id, text)
+            .discarded_text(settled == Some(Settled::Discarded))
+            .cancelled(cancelled),
+    )
 }
 
 /// What the outermost input-method call on an [`AluTextView`] was.
 #[derive(Clone, Copy, PartialEq, Eq)]
-enum InputKind {
+pub(super) enum InputKind {
     Insert,
     SetMarked,
     Unmark,
@@ -463,7 +532,7 @@ impl AluTextView {
     /// returns settles the composition if it ended (a `setMarkedText:` that
     /// leaves no marked text cancels; `insertText:` and `unmarkText`
     /// commit) and reports the edit, once.
-    fn input_call(&self, kind: InputKind, f: impl FnOnce()) {
+    pub(super) fn input_call(&self, kind: InputKind, f: impl FnOnce()) {
         let me: *const Self = self;
         let scope = enter_call(me.cast(), || InputCall {
             depth: 1,
@@ -491,7 +560,7 @@ impl AluTextView {
             InputKind::SetMarked if ended => CompositionEnd::Cancelled,
             _ => CompositionEnd::Committed,
         };
-        shared.input_call_ended(id, how, ended, call.edited);
+        shared.input_call_ended(id, call.kind, how, ended, call.edited);
     }
 
     /// The widget this view edits: itself (a text area) or, for the field
@@ -512,16 +581,18 @@ impl AluTextView {
 }
 
 impl Shared {
-    /// An input-method call on text widget `id` returned: settle a `Text`
-    /// held during the call or the composition it ended (see
-    /// [`settle_composition`]: `how` the call ended it, or `Committed` for a
-    /// plain edit) and, when a composition `ended`, apply what waited for
-    /// it. Report the edit once: not at all when the held write was applied
-    /// (the core wrote that text), otherwise when the call edited the text
-    /// or a commit dropped a held write.
+    /// An input-method call on text widget `id` returned. While marked
+    /// text remains, report the provisional text with `composing: true`
+    /// (every call that set marked text, or edited the text). Otherwise
+    /// discard a `Text` held during the call or the composition it ended
+    /// (see [`settle_composition`]) and report the edit: always when a
+    /// composition `ended` (with `cancelled` when `how` says so), else when
+    /// the call edited the text or dropped a held write. When a
+    /// composition ended, apply what waited for it.
     pub(super) fn input_call_ended(
         self: &Rc<Self>,
         id: WidgetId,
+        kind: InputKind,
         how: CompositionEnd,
         ended: bool,
         edited: bool,
@@ -536,20 +607,21 @@ impl Shared {
             let Some(entry) = st.widgets.get_mut(&id) else {
                 return;
             };
-            let settled = settle_composition(entry, how);
-            let text = match &entry.widget {
-                NativeWidget::TextInput(field) => Some(field.stringValue().to_string()),
-                NativeWidget::TextArea { text, .. } => Some(text.string().to_string()),
-                _ => None,
-            };
-            match settled {
-                Some(Settled::Applied) => None,
-                Some(Settled::Report(_)) => text,
-                None => text.filter(|_| edited),
+            if is_composing(&entry.widget) {
+                live_text(&entry.widget)
+                    .filter(|_| edited || kind == InputKind::SetMarked)
+                    .map(|text| Event::TextEdited(TextEdit::new(id, text).composing(true)))
+            } else {
+                let settled = settle_composition(entry);
+                native_text(&entry.widget)
+                    .filter(|_| ended || edited || settled.is_some())
+                    .map(|text| {
+                        edit_event(id, text, settled, ended && how == CompositionEnd::Cancelled)
+                    })
             }
         };
-        if let Some(text) = event {
-            self.dispatch(Event::TextChanged { id, text });
+        if let Some(event) = event {
+            self.dispatch(event);
         }
         if ended {
             self.apply_pending_materials();
