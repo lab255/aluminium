@@ -13,8 +13,8 @@ use std::time::{Duration, Instant};
 
 use aluminium_core::inspect::{BackendTestDriver, NativeAction, WidgetSnapshot};
 use aluminium_core::protocol::{
-    Appearance, ButtonStyle, ControlSize, Event, Key, Modifiers, NativeParent, Rect, TextMeasurer,
-    Truncation, WidgetId, WidgetKind, WindowId,
+    Appearance, ButtonStyle, ControlSize, CursorKind, Environment, Event, Key, Modifiers,
+    NativeParent, PointerButton, Rect, TextMeasurer, Truncation, WidgetId, WidgetKind, WindowId,
 };
 use aluminium_core::{AluError, App, UiCore};
 
@@ -26,7 +26,7 @@ use super::{absorb_panic, process_message, Session, PROGRESS_TICKS, SLIDER_TICKS
 use crate::logic::format_number;
 
 use windows::Win32::Foundation::{HWND, LPARAM, POINT, RECT, WAIT_TIMEOUT, WPARAM};
-use windows::Win32::Graphics::Gdi::MapWindowPoints;
+use windows::Win32::Graphics::Gdi::{ClientToScreen, MapWindowPoints, ScreenToClient};
 use windows::Win32::System::SystemServices::{SS_ELLIPSISMASK, SS_ENDELLIPSIS, SS_PATHELLIPSIS};
 use windows::Win32::UI::Controls::{
     BST_CHECKED, EM_REPLACESEL, EM_SETMODIFY, EM_SETSEL, PBM_GETPOS, PBS_MARQUEE, TBM_SETPOS,
@@ -34,18 +34,22 @@ use windows::Win32::UI::Controls::{
 };
 use windows::Win32::UI::Input::Ime::GCS_RESULTSTR;
 use windows::Win32::UI::Input::KeyboardAndMouse::{
-    GetActiveWindow, GetFocus, GetKeyboardState, IsWindowEnabled, SetActiveWindow, SetFocus,
-    SetKeyboardState, VkKeyScanW, VIRTUAL_KEY, VK_CONTROL, VK_DOWN, VK_LCONTROL, VK_LMENU,
-    VK_LSHIFT, VK_LWIN, VK_MENU, VK_RETURN, VK_SHIFT, VK_UP,
+    GetActiveWindow, GetCapture, GetFocus, GetKeyboardState, IsWindowEnabled, SetActiveWindow,
+    SetFocus, SetKeyboardState, VkKeyScanW, VIRTUAL_KEY, VK_CONTROL, VK_DOWN, VK_LCONTROL,
+    VK_LMENU, VK_LSHIFT, VK_LWIN, VK_MENU, VK_RETURN, VK_SHIFT, VK_UP,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     GetAncestor, GetClientRect, GetParent, GetWindowLongW, GetWindowRect, IsWindowVisible,
     MsgWaitForMultipleObjects, PeekMessageW, PostMessageW, PostQuitMessage, SendMessageW,
-    SetCursorPos, SetForegroundWindow, BM_CLICK, BM_GETCHECK, BS_DEFPUSHBUTTON, BS_PUSHBUTTON,
-    CBN_SELCHANGE, CB_GETCURSEL, CB_SETCURSEL, GA_ROOT, GWL_STYLE, MSG, PM_REMOVE, QS_ALLINPUT,
-    WM_COMMAND, WM_DPICHANGED, WM_HSCROLL, WM_IME_COMPOSITION, WM_IME_ENDCOMPOSITION,
-    WM_IME_STARTCOMPOSITION, WM_KEYDOWN, WM_KEYUP, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEMOVE,
-    WM_QUIT, WM_SETTINGCHANGE, WM_SYSKEYDOWN, WM_SYSKEYUP,
+    SetCursorPos, SetForegroundWindow, WindowFromPoint, BM_CLICK, BM_GETCHECK, BS_DEFPUSHBUTTON,
+    BS_PUSHBUTTON, CBN_SELCHANGE, CB_GETCURSEL, CB_SETCURSEL, GA_ROOT, GWL_STYLE, MSG, PM_REMOVE,
+    QS_ALLINPUT, WM_CANCELMODE, WM_COMMAND, WM_DPICHANGED, WM_HSCROLL, WM_IME_COMPOSITION,
+    WM_IME_ENDCOMPOSITION, WM_IME_STARTCOMPOSITION, WM_KEYDOWN, WM_KEYUP, WM_LBUTTONDOWN,
+    WM_LBUTTONUP, WM_MBUTTONDOWN, WM_MBUTTONUP, WM_MOUSEMOVE, WM_QUIT, WM_RBUTTONDOWN,
+    WM_RBUTTONUP, WM_SETTINGCHANGE, WM_SYSKEYDOWN, WM_SYSKEYUP,
+};
+use windows::Win32::UI::WindowsAndMessaging::{
+    SetWindowPos, HWND_TOPMOST, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE,
 };
 
 /// How long the queue must stay empty for [`BackendTestDriver::pump`] to
@@ -68,6 +72,8 @@ pub struct Win32TestDriver {
     /// Each composing input's text before its composition began, for
     /// [`Win32TestDriver::cancel_composition`].
     composition_base: HashMap<WidgetId, String>,
+    /// The `MK_*` button flags the pointer hooks hold down.
+    held_buttons: usize,
 }
 
 impl Win32TestDriver {
@@ -96,9 +102,14 @@ impl Win32TestDriver {
         // its own Cancel button), never left blocking the pump. Dialogs
         // open from the message loop, which has not run yet.
         *session.shared.dialog_responses.borrow_mut() = Some(Default::default());
+        // Likewise a context menu nobody armed an answer for is dismissed.
+        *session.shared.context_responses.borrow_mut() = Some(Default::default());
+        // And an alert nobody armed an answer for is dismissed.
+        *session.shared.alert_responses.borrow_mut() = Some(Default::default());
         let driver = Win32TestDriver {
             session,
             composition_base: HashMap::new(),
+            held_buttons: 0,
         };
         // Best effort: keyboard focus behaves as for a user when the window
         // is in the foreground.
@@ -109,6 +120,21 @@ impl Win32TestDriver {
             }
         }
         Ok(driver)
+    }
+
+    /// The windows the backend has open, in id order.
+    pub fn windows(&self) -> Vec<WindowId> {
+        let mut ids: Vec<WindowId> = self
+            .session
+            .shared
+            .state
+            .borrow()
+            .windows
+            .keys()
+            .map(|id| WindowId(*id))
+            .collect();
+        ids.sort();
+        ids
     }
 
     /// The core this driver runs.
@@ -239,20 +265,17 @@ impl Win32TestDriver {
     /// and a dialog that opens with none armed is cancelled. The dialog
     /// opens for real, modally inside [`BackendTestDriver::pump`], and a
     /// helper thread answers it through its own controls, as a user would.
-    /// Win32 dialogs return one path, so `Some` must hold exactly one.
+    /// `Some` holds at least one path; several (for a dialog with
+    /// `multiple`) must share a folder, which the dialog shows.
     pub fn respond_to_next_file_dialog(
         &mut self,
         paths: Option<Vec<std::path::PathBuf>>,
     ) -> Result<(), String> {
         let response = match paths {
-            None => None,
-            Some(mut paths) if paths.len() == 1 => paths.pop(),
-            Some(paths) => {
-                return Err(format!(
-                    "a Win32 file dialog returns one path, not {}",
-                    paths.len()
-                ))
+            Some(paths) if paths.is_empty() => {
+                return Err("an answer that chooses holds at least one path".into())
             }
+            response => response,
         };
         self.session
             .shared
@@ -261,6 +284,79 @@ impl Win32TestDriver {
             .get_or_insert_with(Default::default)
             .push_back(response);
         Ok(())
+    }
+
+    /// Choose the menu bar item at `path` (the top-level menu's title,
+    /// then submenu titles, then the item's) in `window`, as Windows
+    /// reports a click on it: the item's `WM_COMMAND` is posted to the
+    /// window whose bar shows it. A disabled item cannot be chosen, so
+    /// nothing is posted for one. Call [`BackendTestDriver::pump`] to
+    /// deliver it.
+    pub fn choose_menu_item(&mut self, window: WindowId, path: &[&str]) -> Result<(), String> {
+        let (hwnd, command) = super::menus::bar_item_command(&self.session.shared, window, path)?;
+        // SAFETY: posting to a live window of this thread.
+        unsafe {
+            PostMessageW(
+                Some(hwnd),
+                WM_COMMAND,
+                WPARAM(usize::from(command)),
+                LPARAM(0),
+            )
+        }
+        .map_err(|e| e.to_string())
+    }
+
+    /// Arm the answer for the next context menu the backend shows: choose
+    /// the item at `path` (submenu titles, then the item's), or dismiss the
+    /// menu with Escape for `None`. Each call arms one answer; menus take
+    /// them in order, and a menu that opens with none armed is dismissed.
+    /// The menu opens for real (`TrackPopupMenuEx`), modally inside
+    /// [`BackendTestDriver::pump`], and a helper thread answers it with the
+    /// keyboard, as a user would.
+    pub fn respond_to_next_context_menu(&mut self, path: Option<&[&str]>) {
+        self.session
+            .shared
+            .context_responses
+            .borrow_mut()
+            .get_or_insert_with(Default::default)
+            .push_back(path.map(|p| p.iter().map(|s| s.to_string()).collect()));
+    }
+
+    /// Arm the answer for the next alert the app shows: press the button
+    /// at `button` (an index into the buttons as the app gave them), or
+    /// dismiss the alert (Escape) for `None`. Each call arms one answer;
+    /// alerts take them in order, and one that opens with none armed is
+    /// dismissed. The task dialog opens for real, modally inside
+    /// [`BackendTestDriver::pump`], and the answer is clicked through the
+    /// dialog's own `TDM_CLICK_BUTTON`.
+    pub fn respond_to_next_alert(&mut self, button: Option<usize>) {
+        self.session
+            .shared
+            .alert_responses
+            .borrow_mut()
+            .get_or_insert_with(Default::default)
+            .push_back(button);
+    }
+
+    /// For this crate's tests: leave the next file dialogs and alerts
+    /// nobody armed an answer for open, as a user would see them, for a
+    /// helper thread to observe and close.
+    #[cfg(test)]
+    pub(super) fn leave_unarmed_dialogs_open(&mut self) {
+        *self.session.shared.dialog_responses.borrow_mut() = None;
+        *self.session.shared.alert_responses.borrow_mut() = None;
+    }
+
+    /// For this crate's tests: the channels still animating, and whether
+    /// the animation timer runs.
+    #[cfg(test)]
+    pub(super) fn animating(&self) -> (usize, bool) {
+        super::transactions::animating(&self.session.shared)
+    }
+
+    /// The task dialog of the alert on screen, if one is.
+    pub fn alert_dialog(&self) -> Option<HWND> {
+        self.session.shared.alerts.borrow().dialog
     }
 
     /// The tooltip text the widget's window has, read back from the
@@ -413,6 +509,15 @@ fn send_key(hwnd: HWND, key: VIRTUAL_KEY) {
             Some(WPARAM(key.0 as usize)),
             Some(LPARAM(0xC000_0001u32 as isize)),
         );
+    }
+}
+
+/// The down and up messages of `button`, each with its `MK_*` flag.
+fn button_messages(button: PointerButton) -> ((u32, usize), (u32, usize)) {
+    match button {
+        PointerButton::Secondary => ((WM_RBUTTONDOWN, 0x0002), (WM_RBUTTONUP, 0x0002)),
+        PointerButton::Middle => ((WM_MBUTTONDOWN, 0x0010), (WM_MBUTTONUP, 0x0010)),
+        _ => ((WM_LBUTTONDOWN, 0x0001), (WM_LBUTTONUP, 0x0001)),
     }
 }
 
@@ -846,6 +951,175 @@ impl Win32TestDriver {
         self.end_composition(id, None)
     }
 
+    /// Stand `environment` in for the system's settings (`None`: the
+    /// system's again), then broadcast `WM_SETTINGCHANGE` as Windows does
+    /// when one changes.
+    pub fn simulate_environment(&mut self, environment: Option<Environment>) {
+        let shared = self.session.shared.clone();
+        shared.environment_override.set(environment);
+        let broadcast = shared.state.borrow().broadcast_hwnd;
+        // SAFETY: a message to the session's live broadcast window (sent:
+        // Windows refuses to post WM_SETTINGCHANGE).
+        unsafe {
+            SendMessageW(
+                broadcast,
+                WM_SETTINGCHANGE,
+                Some(WPARAM(0)),
+                Some(LPARAM(0)),
+            );
+        }
+        self.pump(HOOK_SETTLE);
+    }
+
+    /// Press `button` at `(x, y)`, logical points from `window`'s client
+    /// origin, with `modifiers` (Shift and Control) held. See
+    /// [`Win32TestDriver::pointer_move`] for how the press is delivered.
+    pub fn pointer_down(
+        &mut self,
+        window: WindowId,
+        at: (f32, f32),
+        button: PointerButton,
+        modifiers: Modifiers,
+    ) -> Result<(), String> {
+        let (msg, flag) = button_messages(button).0;
+        self.held_buttons |= flag;
+        self.mouse(window, at, msg, modifiers)
+    }
+
+    /// Release `button` at `(x, y)` (see [`Win32TestDriver::pointer_down`]).
+    pub fn pointer_up(
+        &mut self,
+        window: WindowId,
+        at: (f32, f32),
+        button: PointerButton,
+        modifiers: Modifiers,
+    ) -> Result<(), String> {
+        let (msg, flag) = button_messages(button).1;
+        self.held_buttons &= !flag;
+        self.mouse(window, at, msg, modifiers)
+    }
+
+    /// Move the pointer to `(x, y)`, logical points from `window`'s client
+    /// origin (with the buttons the hooks hold down). The real cursor
+    /// moves there; the message goes to the capture window if this thread
+    /// has one, else to the window `WindowFromPoint` finds there (which
+    /// hit-tests with `WM_NCHITTEST`, so a window answering
+    /// `HTTRANSPARENT` passes it on), posted with its client coordinates,
+    /// as the mouse delivers it.
+    pub fn pointer_move(
+        &mut self,
+        window: WindowId,
+        at: (f32, f32),
+        modifiers: Modifiers,
+    ) -> Result<(), String> {
+        self.mouse(window, at, WM_MOUSEMOVE, modifiers)
+    }
+
+    /// The system takes the pointer away (`WM_CANCELMODE`, as for a system
+    /// gesture or modal UI), ending any capture.
+    pub fn cancel_pointer(&mut self) {
+        self.held_buttons = 0;
+        // SAFETY: plain capture query; posting to a live window.
+        unsafe {
+            let capture = GetCapture();
+            if !capture.0.is_null() {
+                let _ = PostMessageW(Some(capture), WM_CANCELMODE, WPARAM(0), LPARAM(0));
+            }
+        }
+        self.pump(HOOK_SETTLE);
+    }
+
+    /// The cursor the backend shows over `(x, y)` (logical points in
+    /// `window`): the widget `WindowFromPoint` finds there, or its nearest
+    /// ancestor, that set one; `None` leaves the window's own.
+    pub fn cursor_at(&mut self, window: WindowId, at: (f32, f32)) -> Option<CursorKind> {
+        let (screen, _) = self.screen_point(window, at).ok()?;
+        // SAFETY: plain hit-test query.
+        let under = unsafe {
+            let _ = SetWindowPos(
+                self.window_hwnd(window)?,
+                Some(HWND_TOPMOST),
+                0,
+                0,
+                0,
+                0,
+                SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE,
+            );
+            WindowFromPoint(screen)
+        };
+        super::pointer::cursor_for(&self.session.shared, under)
+    }
+
+    fn screen_point(&self, window: WindowId, (x, y): (f32, f32)) -> Result<(POINT, HWND), String> {
+        let root = self
+            .window_hwnd(window)
+            .ok_or_else(|| format!("no window {window:?}"))?;
+        let scale = self.window_scale(window);
+        let mut point = POINT {
+            x: (x * scale).round() as i32,
+            y: (y * scale).round() as i32,
+        };
+        // SAFETY: point is valid for reads and writes.
+        unsafe {
+            let _ = ClientToScreen(root, &mut point);
+        }
+        Ok((point, root))
+    }
+
+    fn mouse(
+        &mut self,
+        window: WindowId,
+        at: (f32, f32),
+        msg: u32,
+        modifiers: Modifiers,
+    ) -> Result<(), String> {
+        let (screen, root) = self.screen_point(window, at)?;
+        activate_root(root);
+        // SAFETY: plain cursor and hit-test calls; posting to a live window
+        // of this thread.
+        unsafe {
+            // Over any other window (a console, say), so hit testing finds
+            // ours, without needing the foreground.
+            let _ = SetWindowPos(
+                root,
+                Some(HWND_TOPMOST),
+                0,
+                0,
+                0,
+                0,
+                SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE,
+            );
+            let _ = SetCursorPos(screen.x, screen.y);
+            let capture = GetCapture();
+            let target = if capture.0.is_null() {
+                WindowFromPoint(screen)
+            } else {
+                capture
+            };
+            let ours = GetAncestor(target, GA_ROOT) == root || !capture.0.is_null();
+            if target.0.is_null() || !ours {
+                return Err(format!("the point {at:?} is not over {window:?}"));
+            }
+            let mut client = screen;
+            let _ = ScreenToClient(target, &mut client);
+            let mut flags = self.held_buttons;
+            if modifiers.contains(Modifiers::SHIFT) {
+                flags |= 0x0004;
+            }
+            if modifiers.contains(Modifiers::CONTROL) {
+                flags |= 0x0008;
+            }
+            let _ = PostMessageW(
+                Some(target),
+                msg,
+                WPARAM(flags),
+                mouse_lparam(client.x, client.y),
+            );
+        }
+        self.pump(HOOK_SETTLE);
+        Ok(())
+    }
+
     /// Move `window` to a display with backing scale `scale`: the
     /// `WM_DPICHANGED` Windows sends, with the window's rectangle scaled
     /// as the suggested one.
@@ -1134,4 +1408,149 @@ fn virtual_key(key: Key) -> Option<VIRTUAL_KEY> {
         _ => return None,
     };
     Some(VIRTUAL_KEY(vk))
+}
+
+/// `MN_GETHMENU` (WinUser.h): a popup menu window's `HMENU`.
+const MN_GETHMENU: u32 = 0x01E1;
+
+/// Answer the context menu about to open, from another thread, as the
+/// keyboard would: arrow down to each item of `path` in turn (Right opens
+/// a submenu), then Return; `None` presses Escape. For test drivers: the
+/// menu runs a modal loop on the UI thread, so only another thread can
+/// drive it. An item that cannot be reached (a disabled one, which the
+/// keyboard skips) dismisses the menu instead, so the loop always ends.
+pub(super) fn answer_context_menu(path: Option<Vec<String>>) {
+    std::thread::spawn(move || answer_menu(path.as_deref(), Duration::from_secs(10)));
+}
+
+fn answer_menu(path: Option<&[String]>, timeout: Duration) -> bool {
+    use windows::Win32::UI::Input::KeyboardAndMouse::{VK_ESCAPE, VK_RIGHT};
+    use windows::Win32::UI::WindowsAndMessaging::{
+        GetMenuItemCount, GetMenuState, GetMenuStringW, GetSubMenu, HMENU, MF_BYPOSITION, MF_HILITE,
+    };
+    let deadline = Instant::now() + timeout;
+    let menu_of = |hwnd: HWND| {
+        // SAFETY: a cross-thread query the menu loop answers.
+        let raw = unsafe { SendMessageW(hwnd, MN_GETHMENU, None, None) }.0;
+        HMENU(raw as *mut std::ffi::c_void)
+    };
+    let wait_for = |want: Option<HMENU>| -> Option<HWND> {
+        while Instant::now() < deadline {
+            if let Some(hwnd) = popup_menus()
+                .into_iter()
+                .find(|h| want.is_none_or(|m| menu_of(*h) == m))
+            {
+                return Some(hwnd);
+            }
+            std::thread::sleep(Duration::from_millis(30));
+        }
+        None
+    };
+    let Some(mut window) = wait_for(None) else {
+        return false;
+    };
+    let escape = |window: HWND| {
+        for _ in 0..4 {
+            post_key(window, VK_ESCAPE);
+            std::thread::sleep(Duration::from_millis(50));
+            if popup_menus().is_empty() {
+                break;
+            }
+        }
+    };
+    let Some(path) = path else {
+        escape(window);
+        return true;
+    };
+    let mut hmenu = menu_of(window);
+    for (level, title) in path.iter().enumerate() {
+        // SAFETY: menu queries on a live menu of this process.
+        let count = unsafe { GetMenuItemCount(Some(hmenu)) }.max(0) as u32;
+        let position = (0..count).find(|&i| {
+            let mut buf = [0u16; 256];
+            let len = unsafe { GetMenuStringW(hmenu, i, Some(&mut buf), MF_BYPOSITION) }.max(0);
+            crate::menu_logic::title_of_label(&String::from_utf16_lossy(&buf[..len as usize]))
+                == *title
+        });
+        let Some(position) = position else {
+            escape(window);
+            return false;
+        };
+        let hilited = || unsafe { GetMenuState(hmenu, position, MF_BYPOSITION) } & MF_HILITE.0 != 0;
+        let mut reached = hilited();
+        for _ in 0..=count {
+            if reached {
+                break;
+            }
+            post_key(window, VK_DOWN);
+            std::thread::sleep(Duration::from_millis(40));
+            reached = hilited();
+        }
+        if !reached {
+            escape(window);
+            return false;
+        }
+        if level + 1 == path.len() {
+            post_key(window, VK_RETURN);
+            // Return on a disabled item leaves the menu open: dismiss it,
+            // so the loop always ends.
+            let until = Instant::now() + Duration::from_millis(500);
+            while Instant::now() < until && !popup_menus().is_empty() {
+                std::thread::sleep(Duration::from_millis(30));
+            }
+            if let Some(open) = popup_menus().first() {
+                escape(*open);
+                return false;
+            }
+            return true;
+        }
+        // SAFETY: as above.
+        let sub = unsafe { GetSubMenu(hmenu, position as i32) };
+        if sub.0.is_null() {
+            escape(window);
+            return false;
+        }
+        post_key(window, VK_RIGHT);
+        match wait_for(Some(sub)) {
+            Some(next) => {
+                window = next;
+                hmenu = sub;
+            }
+            None => {
+                escape(window);
+                return false;
+            }
+        }
+    }
+    false
+}
+
+/// The visible popup menu windows (`#32768`) of this process.
+fn popup_menus() -> Vec<HWND> {
+    use windows::Win32::UI::WindowsAndMessaging::{
+        EnumWindows, GetClassNameW, GetWindowThreadProcessId,
+    };
+    unsafe extern "system" fn visit(hwnd: HWND, data: LPARAM) -> windows::core::BOOL {
+        // SAFETY: data is the Vec passed below, alive for the call; the
+        // rest are plain queries with valid buffers.
+        unsafe {
+            let found = &mut *(data.0 as *mut Vec<HWND>);
+            let mut pid = 0u32;
+            GetWindowThreadProcessId(hwnd, Some(&mut pid));
+            if pid == std::process::id() && IsWindowVisible(hwnd).as_bool() {
+                let mut buf = [0u16; 16];
+                let len = GetClassNameW(hwnd, &mut buf).max(0) as usize;
+                if String::from_utf16_lossy(&buf[..len]) == "#32768" {
+                    found.push(hwnd);
+                }
+            }
+        }
+        true.into()
+    }
+    let mut found: Vec<HWND> = Vec::new();
+    // SAFETY: the callback only reads window state; `found` outlives it.
+    unsafe {
+        let _ = EnumWindows(Some(visit), LPARAM(&mut found as *mut Vec<HWND> as isize));
+    }
+    found
 }

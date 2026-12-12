@@ -13,6 +13,7 @@ use aluminium_core::protocol::{
     TextMeasurer, TextStyle, Truncation, WidgetId, WidgetKind, WindowId,
 };
 use aluminium_core::{AluError, App, UiCore};
+use gtk4::gdk;
 use gtk4::gio;
 use gtk4::glib;
 use gtk4::pango;
@@ -35,7 +36,7 @@ const SETTLE: Duration = Duration::from_millis(50);
 /// time, and drop each before creating the next. Creating one needs a
 /// display (an X11 server such as Xvfb, or Wayland).
 pub struct GtkTestDriver {
-    shared: Rc<Shared>,
+    pub(super) shared: Rc<Shared>,
     /// Records AT-SPI children-changed events, once started.
     a11y_recorder: Option<a11y::atspi::Recorder>,
     /// The surface a driver hover moved the real pointer onto, and where
@@ -128,7 +129,9 @@ impl GtkTestDriver {
 
     /// Every mapped widget whose allocation differs from its last frame.
     pub fn allocation_mismatches(&self) -> Vec<AllocationMismatch> {
-        check::mismatches(self.shared.state.borrow().widgets.iter())
+        check::mismatches(self.shared.state.borrow().widgets.iter(), |id| {
+            check::animating_frame(&self.shared, id)
+        })
     }
 
     /// The pixel size of the font a text widget's first run is drawn with,
@@ -207,38 +210,7 @@ impl GtkTestDriver {
                 .unwrap_or_else(|| panic!("key_press in unknown window {window:?}"));
             entry.root.clone().upcast()
         };
-        let display = root.display();
-        assert_eq!(
-            display.type_().name(),
-            "GdkX11Display",
-            "key_press needs an X11 display with XTEST"
-        );
-        let input = xtest::Pointer::open(&display.name()).expect("the X display has XTEST");
-        move_pointer_to(&input, &root);
-        let mut held = Vec::new();
-        for (flag, keysym) in [
-            (Modifiers::SHIFT, keysym::SHIFT_L),
-            (Modifiers::CONTROL, keysym::CONTROL_L),
-            (Modifiers::ALT, keysym::ALT_L),
-            (Modifiers::META, keysym::SUPER_L),
-        ] {
-            if modifiers.contains(flag) {
-                let code = input
-                    .keycode(keysym)
-                    .unwrap_or_else(|| panic!("no keycode for modifier {flag:?}"));
-                input.key(code, true);
-                held.push(code);
-            }
-        }
-        let code = input
-            .keycode(keysym::of(key))
-            .unwrap_or_else(|| panic!("no keycode for {key:?}"));
-        input.key(code, true);
-        input.key(code, false);
-        for code in held.into_iter().rev() {
-            input.key(code, false);
-        }
-        deliver(&display);
+        key_press_on(&root, key, modifiers);
     }
 
     /// Press Tab (Shift-Tab when `forward` is false) in `window`, with real
@@ -831,7 +803,7 @@ impl BackendTestDriver for GtkTestDriver {
 
 /// The XTEST pointer of `widget`'s display; `None` when the display is not
 /// X11, has no XTEST or no pointer.
-fn real_pointer(widget: &gtk4::Widget) -> Option<xtest::Pointer> {
+pub(super) fn real_pointer(widget: &gtk4::Widget) -> Option<xtest::Pointer> {
     let display = widget.display();
     if display.type_().name() != "GdkX11Display" {
         return None;
@@ -884,6 +856,11 @@ impl GtkTestDriver {
                     if let Some((x, y)) = before {
                         pointer.move_to(x, y);
                     }
+                    // It may have started over the widget: then leave it
+                    // for a point outside every window.
+                    if before.is_none() || pointer_over(widget) {
+                        move_off_windows(&pointer, widget);
+                    }
                 }
                 // Not hovered by the driver: nothing to leave.
                 _ => return true,
@@ -917,10 +894,52 @@ impl GtkTestDriver {
     }
 }
 
+/// Whether the pointer is over `widget`'s bounds (as GDK reads it).
+fn pointer_over(widget: &gtk4::Widget) -> bool {
+    let display = widget.display();
+    display.sync();
+    let (Some(device), Some(native)) = (
+        display.default_seat().and_then(|seat| seat.pointer()),
+        widget.native(),
+    ) else {
+        return false;
+    };
+    let Some((x, y, _)) = native.surface().and_then(|s| s.device_position(&device)) else {
+        return false;
+    };
+    let (dx, dy) = native.surface_transform();
+    let point = gtk4::graphene::Point::new((x - dx) as f32, (y - dy) as f32);
+    widget
+        .compute_point(&native, &gtk4::graphene::Point::zero())
+        .is_some_and(|origin| {
+            let (px, py) = (point.x() - origin.x(), point.y() - origin.y());
+            px >= 0.0 && py >= 0.0 && px < widget.width() as f32 && py < widget.height() as f32
+        })
+}
+
+/// Move the pointer to the far corner of the first monitor: outside every
+/// window, which (without a window manager) sit at the origin and are
+/// smaller than the screen.
+fn move_off_windows(pointer: &xtest::Pointer, widget: &gtk4::Widget) {
+    let monitor = widget
+        .display()
+        .monitors()
+        .item(0)
+        .and_then(|m| m.downcast::<gdk::Monitor>().ok());
+    if let Some(monitor) = monitor {
+        let area = monitor.geometry();
+        let scale = monitor.scale_factor();
+        pointer.move_to(
+            (area.x() + area.width() - 1) * scale,
+            (area.y() + area.height() - 1) * scale,
+        );
+    }
+}
+
 /// Dispatch every event the server generated for input sent so far: a
 /// round trip on GDK's own connection means the server sent them before
 /// its reply, so after it they are all queued.
-fn deliver(display: &gtk4::gdk::Display) {
+pub(super) fn deliver(display: &gtk4::gdk::Display) {
     display.sync();
     let context = glib::MainContext::default();
     while context.pending() {
@@ -931,7 +950,18 @@ fn deliver(display: &gtk4::gdk::Display) {
 /// Move the X pointer to the centre of `widget`, checking where GDK sees
 /// it: without a window manager a toplevel sits at the root origin, and any
 /// other placement is corrected from GDK's reading.
-fn move_pointer_to(pointer: &xtest::Pointer, widget: &gtk4::Widget) {
+pub(super) fn move_pointer_to(pointer: &xtest::Pointer, widget: &gtk4::Widget) {
+    let centre = (widget.width() as f32 / 2.0, widget.height() as f32 / 2.0);
+    move_pointer_to_point(pointer, widget, centre);
+}
+
+/// Move the X pointer to `(x, y)` in `widget`'s coordinates (possibly
+/// outside it, but inside its window's surface).
+pub(super) fn move_pointer_to_point(
+    pointer: &xtest::Pointer,
+    widget: &gtk4::Widget,
+    (x, y): (f32, f32),
+) {
     let display = widget.display();
     let device = display
         .default_seat()
@@ -939,22 +969,44 @@ fn move_pointer_to(pointer: &xtest::Pointer, widget: &gtk4::Widget) {
         .expect("the display has a pointer");
     let native = widget.native().expect("the widget is in a window");
     let surface = native.surface().expect("the widget is realized");
-    let centre =
-        gtk4::graphene::Point::new(widget.width() as f32 / 2.0, widget.height() as f32 / 2.0);
+    let centre = gtk4::graphene::Point::new(x, y);
     let point = widget
         .compute_point(&native, &centre)
         .expect("the widget is inside its window");
     let (dx, dy) = native.surface_transform();
     let target = (f64::from(point.x()) + dx, f64::from(point.y()) + dy);
+    // A popover's surface sits at an offset from its parent's: walk up to
+    // the toplevel, which (without a window manager) is at the origin.
+    let mut toplevel = surface.clone();
+    let mut absolute = target;
+    while let Some(popup) = toplevel.downcast_ref::<gdk::Popup>() {
+        absolute.0 += f64::from(popup.position_x());
+        absolute.1 += f64::from(popup.position_y());
+        match popup.parent() {
+            Some(parent) => toplevel = parent,
+            None => break,
+        }
+    }
     let scale = f64::from(surface.scale_factor());
     let device_px = |logical: f64| (logical * scale).round() as i32;
-    pointer.move_to(device_px(target.0), device_px(target.1));
+    pointer.move_to(device_px(absolute.0), device_px(absolute.1));
     let mut on_target = false;
+    let mut seen = None;
     for _ in 0..4 {
-        let Some((x, y, _)) = surface.device_position(&device) else {
+        // GDK reads the pointer relative to a surface only while it is over
+        // it; a popup's own reading is exact, the toplevel's a fallback.
+        let reading = surface
+            .device_position(&device)
+            .map(|(x, y, _)| (target.0 - x, target.1 - y))
+            .or_else(|| {
+                toplevel
+                    .device_position(&device)
+                    .map(|(x, y, _)| (absolute.0 - x, absolute.1 - y))
+            });
+        let Some((ex, ey)) = reading else {
             break;
         };
-        let (ex, ey) = (target.0 - x, target.1 - y);
+        seen = Some((ex, ey));
         if ex.abs() < 1.0 && ey.abs() < 1.0 {
             on_target = true;
             break;
@@ -963,7 +1015,7 @@ fn move_pointer_to(pointer: &xtest::Pointer, widget: &gtk4::Widget) {
     }
     assert!(
         on_target,
-        "cannot move the pointer to {target:?} in the widget's window"
+        "cannot move the pointer to {target:?} in the widget's window (last error {seen:?})"
     );
 }
 
@@ -980,6 +1032,43 @@ fn hidden_in_window(widget: &gtk4::Widget) -> bool {
         current = w.parent();
     }
     false
+}
+
+/// Press `key` with `modifiers` with real X key events, the pointer first
+/// moved onto `widget` (without a window manager the focus follows it).
+pub(super) fn key_press_on(widget: &gtk4::Widget, key: Key, modifiers: Modifiers) {
+    let display = widget.display();
+    assert_eq!(
+        display.type_().name(),
+        "GdkX11Display",
+        "key_press needs an X11 display with XTEST"
+    );
+    let input = xtest::Pointer::open(&display.name()).expect("the X display has XTEST");
+    move_pointer_to(&input, widget);
+    let mut held = Vec::new();
+    for (flag, keysym) in [
+        (Modifiers::SHIFT, keysym::SHIFT_L),
+        (Modifiers::CONTROL, keysym::CONTROL_L),
+        (Modifiers::ALT, keysym::ALT_L),
+        (Modifiers::META, keysym::SUPER_L),
+    ] {
+        if modifiers.contains(flag) {
+            let code = input
+                .keycode(keysym)
+                .unwrap_or_else(|| panic!("no keycode for modifier {flag:?}"));
+            input.key(code, true);
+            held.push(code);
+        }
+    }
+    let code = input
+        .keycode(keysym::of(key))
+        .unwrap_or_else(|| panic!("no keycode for {key:?}"));
+    input.key(code, true);
+    input.key(code, false);
+    for code in held.into_iter().rev() {
+        input.key(code, false);
+    }
+    deliver(&display);
 }
 
 /// X keysyms (`X11/keysymdef.h`).

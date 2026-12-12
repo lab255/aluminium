@@ -8,7 +8,7 @@ use aluminium_core::inspect::{BackendTestDriver, NativeAction};
 use aluminium_core::prelude::*;
 use aluminium_core::protocol::{Event, TextEdit, WidgetKind, WindowId};
 
-use super::tests::{nth, serial, start, window, SETTLE};
+use super::tests::{nth, pump_until_joined, serial, start, watch_modal_dialog, window, SETTLE};
 use super::tests_interaction::{
     button_named, completed_paths, dialog_app, keyboard_form, log_text, pump_until_dialog_completes,
 };
@@ -403,14 +403,16 @@ fn a_dialog_stuck_behind_an_error_box_is_cancelled() {
     assert!(started.elapsed() < std::time::Duration::from_secs(60));
 }
 
+/// An answer that chooses names a path; several are for a dialog with
+/// `multiple` (Phase C), which Win32 now supports.
 #[test]
-fn a_dialog_answer_holds_exactly_one_path() {
+fn a_dialog_answer_holds_at_least_one_path() {
     let _serial = serial();
     let mut driver = start(dialog_app());
     assert!(driver.respond_to_next_file_dialog(Some(vec![])).is_err());
     assert!(driver
         .respond_to_next_file_dialog(Some(vec!["a".into(), "b".into()]))
-        .is_err());
+        .is_ok());
 }
 
 // ---- readbacks -------------------------------------------------------------
@@ -825,4 +827,164 @@ fn a_simulated_scale_keeps_the_windows_logical_size() {
         scaled(w),
         scaled(h)
     );
+}
+
+// ---- Phase C file dialogs ----------------------------------------------------
+
+/// An app that chooses several files, or a folder, and shows the count.
+fn choose_app() -> App {
+    window(|| {
+        let result = signal(String::from("none"));
+        Column::new()
+            .child(Button::new("Files").on_click(move || {
+                choose_files(
+                    FileDialogOptions::new("Aluminium test: files")
+                        .allowed_extensions(["txt"])
+                        .multiple(true),
+                    move |paths| result.set(format!("{} chosen", paths.len())),
+                )
+            }))
+            .child(Button::new("Folder").on_click(move || {
+                choose_files(
+                    FileDialogOptions::new("Aluminium test: folder").directories(true),
+                    move |paths| result.set(format!("{} chosen", paths.len())),
+                )
+            }))
+            .child(Text::dynamic(move || result.get()))
+            .into()
+    })
+}
+
+fn finished_paths(events: &[Event]) -> Vec<Vec<std::path::PathBuf>> {
+    events
+        .iter()
+        .filter_map(|e| match e {
+            Event::FileDialogFinished(result) => Some(result.paths.clone()),
+            _ => None,
+        })
+        .collect()
+}
+
+fn pump_until_finished(
+    driver: &mut super::driver::Win32TestDriver,
+) -> Vec<Vec<std::path::PathBuf>> {
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+    let mut events = Vec::new();
+    while std::time::Instant::now() < deadline {
+        driver.pump(SETTLE);
+        events.extend(driver.take_events());
+        if !finished_paths(&events).is_empty() {
+            break;
+        }
+    }
+    finished_paths(&events)
+}
+
+fn canonical(paths: &[std::path::PathBuf]) -> Vec<std::path::PathBuf> {
+    let mut paths: Vec<_> = paths
+        .iter()
+        .map(|p| std::fs::canonicalize(p).unwrap_or_else(|_| p.clone()))
+        .collect();
+    paths.sort();
+    paths
+}
+
+#[test]
+fn a_multiple_open_dialog_returns_every_file_chosen() {
+    let _serial = serial();
+    let dir = std::env::temp_dir().join(format!("alu-multi-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let files = vec![dir.join("one.txt"), dir.join("two.txt")];
+    for f in &files {
+        std::fs::write(f, "x").unwrap();
+    }
+    let mut driver = start(choose_app());
+    driver
+        .respond_to_next_file_dialog(Some(files.clone()))
+        .unwrap();
+    driver.perform(button_named(&driver, "Files"), NativeAction::Click);
+    let finished = pump_until_finished(&mut driver);
+    assert_eq!(finished.len(), 1, "{finished:?}");
+    assert_eq!(canonical(&finished[0]), canonical(&files));
+    driver.pump(SETTLE);
+    let label = nth(&driver, WidgetKind::Label, 0);
+    assert_eq!(
+        driver.snapshot(label).unwrap().text.as_deref(),
+        Some("2 chosen")
+    );
+    // Cancelling reports an empty list.
+    driver.respond_to_next_file_dialog(None).unwrap();
+    driver.perform(button_named(&driver, "Files"), NativeAction::Click);
+    assert_eq!(
+        pump_until_finished(&mut driver),
+        vec![Vec::<std::path::PathBuf>::new()]
+    );
+    assert!(driver.take_error().is_none());
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn a_directories_dialog_returns_the_folder_chosen() {
+    let _serial = serial();
+    let dir = std::env::temp_dir().join(format!("alu-folder-{}", std::process::id()));
+    let folder = dir.join("picked");
+    std::fs::create_dir_all(&folder).unwrap();
+    let mut driver = start(choose_app());
+    driver
+        .respond_to_next_file_dialog(Some(vec![folder.clone()]))
+        .unwrap();
+    driver.perform(button_named(&driver, "Folder"), NativeAction::Click);
+    let finished = pump_until_finished(&mut driver);
+    assert_eq!(finished.len(), 1, "{finished:?}");
+    assert_eq!(canonical(&finished[0]), canonical(&[folder]));
+    assert!(driver.take_error().is_none());
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn an_app_modal_file_dialog_disables_the_other_windows_while_it_shows() {
+    let _serial = serial();
+    use windows::Win32::UI::Input::KeyboardAndMouse::IsWindowEnabled;
+    let app = App::new()
+        .window(
+            Window::new("Main", || {
+                Button::new("Open")
+                    .on_click(|| {
+                        choose_files(
+                            FileDialogOptions::new("Aluminium test: modal")
+                                .presentation(DialogPresentation::Modal),
+                            |_| {},
+                        )
+                    })
+                    .into()
+            })
+            .size(200.0, 100.0),
+        )
+        .window(Window::new("Other", || Text::new("other").into()).size(200.0, 100.0));
+    let mut driver = start(app);
+    let main = driver.window_hwnd(WindowId(1)).unwrap();
+    let other = driver.window_hwnd(WindowId(2)).unwrap();
+    // Nothing armed: the dialog stays open until the helper cancels it.
+    driver.leave_unarmed_dialogs_open();
+    let watcher = watch_modal_dialog(main, other);
+    driver.perform(button_named(&driver, "Open"), NativeAction::Click);
+    assert_eq!(
+        pump_until_joined(&mut driver, watcher),
+        Some(false),
+        "the other window is disabled while the dialog shows"
+    );
+    driver.pump(SETTLE);
+    assert!(
+        driver
+            .take_events()
+            .iter()
+            .any(|e| matches!(e, Event::FileDialogCompleted { path: None, .. })),
+        "cancelled"
+    );
+    // SAFETY: plain query.
+    assert!(
+        unsafe { IsWindowEnabled(other) }.as_bool(),
+        "enabled again afterwards"
+    );
+    assert!(unsafe { IsWindowEnabled(main) }.as_bool());
 }

@@ -271,6 +271,62 @@ fn is_editing_key(key: Key, modifiers: Modifiers) -> bool {
     }
 }
 
+/// The platform's multi-click count for pointer presses: a press counts on
+/// from the previous one when it is of the same button, within the
+/// double-click time (`GetDoubleClickTime`) and within the double-click
+/// rectangle (`SM_CXDOUBLECLK` by `SM_CYDOUBLECLK`) centred on it.
+#[derive(Clone, Copy, Debug, Default)]
+pub(crate) struct ClickCounter {
+    last: Option<LastPress>,
+}
+
+#[derive(Clone, Copy, Debug)]
+struct LastPress {
+    time: u32,
+    x: i32,
+    y: i32,
+    button: u8,
+    count: u32,
+}
+
+impl ClickCounter {
+    /// Count a press of `button` at device pixel `(x, y)` at message time
+    /// `time` (milliseconds, wrapping). `limits` is the double-click time
+    /// and rectangle size.
+    pub(crate) fn press(
+        &mut self,
+        time: u32,
+        (x, y): (i32, i32),
+        button: u8,
+        (max_ms, width, height): (u32, i32, i32),
+    ) -> u32 {
+        let count = match self.last {
+            Some(last)
+                if last.button == button
+                    && time.wrapping_sub(last.time) <= max_ms
+                    && (x - last.x).abs() <= width / 2
+                    && (y - last.y).abs() <= height / 2 =>
+            {
+                last.count + 1
+            }
+            _ => 1,
+        };
+        self.last = Some(LastPress {
+            time,
+            x,
+            y,
+            button,
+            count,
+        });
+        count
+    }
+
+    /// The count of the press in progress (its `Up` repeats it).
+    pub(crate) fn current(&self) -> u32 {
+        self.last.map_or(1, |l| l.count)
+    }
+}
+
 /// A push button as keyboard dispatch sees it: visible and enabled ones
 /// only, in document order.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -283,16 +339,37 @@ pub(crate) struct KeyButton {
 /// The button a key activates after the focused widget passed on it
 /// (steps 3 and 4): the first button whose key equivalent matches exactly,
 /// else, for plain Return or Escape, the first `Default` or `Cancel`
-/// button.
+/// button. (Keyboard dispatch puts the menu-shortcut step between the
+/// two halves, [`equivalent_button`] and [`role_button`].)
+#[cfg(test)]
 pub(crate) fn activated_button(
     buttons: &[KeyButton],
     key: Key,
     modifiers: Modifiers,
 ) -> Option<WidgetId> {
+    equivalent_button(buttons, key, modifiers).or_else(|| role_button(buttons, key, modifiers))
+}
+
+/// Step 3: the first button whose `KeyEquivalent` is exactly the key.
+pub(crate) fn equivalent_button(
+    buttons: &[KeyButton],
+    key: Key,
+    modifiers: Modifiers,
+) -> Option<WidgetId> {
     let shortcut = Shortcut::new(key, modifiers);
-    if let Some(b) = buttons.iter().find(|b| b.equivalent == Some(shortcut)) {
-        return Some(b.id);
-    }
+    buttons
+        .iter()
+        .find(|b| b.equivalent == Some(shortcut))
+        .map(|b| b.id)
+}
+
+/// Step 4: plain Return activates the `Default` button, plain Escape the
+/// `Cancel` button.
+pub(crate) fn role_button(
+    buttons: &[KeyButton],
+    key: Key,
+    modifiers: Modifiers,
+) -> Option<WidgetId> {
     let role = match (key, modifiers.is_empty()) {
         (Key::Enter, true) => ButtonRole::Default,
         (Key::Escape, true) => ButtonRole::Cancel,
@@ -332,6 +409,94 @@ pub(crate) fn key_from_vk(vk: u16, mapped: Option<char>) -> Option<Key> {
     })
 }
 
+/// Per-corner radii (top-left, top-right, bottom-right, bottom-left) fitted
+/// to a `width` x `height` rectangle the way CSS does: when two radii on
+/// one side add up to more than that side, every radius shrinks by the
+/// same factor. Negative or non-finite radii count as 0.
+pub(crate) fn fit_radii(radii: [f32; 4], width: f32, height: f32) -> [f32; 4] {
+    let r = radii.map(|r| if r.is_finite() && r > 0.0 { r } else { 0.0 });
+    let sides = [
+        (r[0] + r[1], width),
+        (r[1] + r[2], height),
+        (r[2] + r[3], width),
+        (r[3] + r[0], height),
+    ];
+    let factor = sides
+        .iter()
+        .filter(|(sum, _)| *sum > 0.0)
+        .map(|(sum, side)| (side.max(0.0) / sum).min(1.0))
+        .fold(1.0f32, f32::min);
+    r.map(|r| r * factor)
+}
+
+/// The rounded rectangles that approximate a shadow blurred by `blur`
+/// (pixels) at opacity `alpha`: `(spread, alpha)` per layer, each the
+/// shape grown by `spread` (negative shrinks it) and filled at that alpha
+/// over the layers before it. The layers stack to `alpha` in the middle,
+/// about half of it at the shape's edge, and fade out `blur / 2` beyond it,
+/// as a Gaussian of deviation `blur / 2` does. No blur is one layer.
+pub(crate) fn shadow_layers(blur: f32, alpha: f32) -> Vec<(f32, f32)> {
+    let alpha = alpha.clamp(0.0, 1.0);
+    if !(blur.is_finite() && blur >= 1.0) {
+        return vec![(0.0, alpha)];
+    }
+    let count = (blur.round() as usize).clamp(2, 16);
+    // Each layer's alpha so that `count` of them stack to `alpha`.
+    let each = 1.0 - (1.0 - alpha).powf(1.0 / count as f32);
+    (0..count)
+        .map(|i| {
+            let t = (i as f32 + 0.5) / count as f32;
+            (blur * (0.5 - t), each)
+        })
+        .collect()
+}
+
+/// The progress (0 to 1) of an animation along `curve` at time fraction
+/// `t` (0 to 1): the CSS cubic Béziers `ease-in` (0.42, 0, 1, 1),
+/// `ease-out` (0, 0, 0.58, 1) and `ease-in-out` (0.42, 0, 0.58, 1), which
+/// Core Animation's named timing functions also use.
+pub(crate) fn curve_progress(curve: aluminium_core::protocol::AnimationCurve, t: f32) -> f32 {
+    use aluminium_core::protocol::AnimationCurve as C;
+    let t = if t.is_finite() {
+        t.clamp(0.0, 1.0)
+    } else {
+        1.0
+    };
+    let (x1, y1, x2, y2) = match curve {
+        C::Linear => return t,
+        C::EaseIn => (0.42, 0.0, 1.0, 1.0),
+        C::EaseOut => (0.0, 0.0, 0.58, 1.0),
+        _ => (0.42, 0.0, 0.58, 1.0),
+    };
+    let bezier = |a: f32, b: f32, s: f32| {
+        let r = 1.0 - s;
+        3.0 * r * r * s * a + 3.0 * r * s * s * b + s * s * s
+    };
+    // x(s) is increasing on [0, 1]: bisect for the s where x(s) = t.
+    let (mut lo, mut hi) = (0.0f32, 1.0f32);
+    for _ in 0..30 {
+        let mid = (lo + hi) / 2.0;
+        if bezier(x1, x2, mid) < t {
+            lo = mid;
+        } else {
+            hi = mid;
+        }
+    }
+    bezier(y1, y2, (lo + hi) / 2.0)
+}
+
+/// `a` to `b` at progress `p`.
+pub(crate) fn lerp(a: f32, b: f32, p: f32) -> f32 {
+    a + (b - a) * p
+}
+
+/// One 8-bit channel from `a` to `b` at progress `p`, rounded.
+pub(crate) fn lerp_u8(a: u8, b: u8, p: f32) -> u8 {
+    lerp(f32::from(a), f32::from(b), p)
+        .round()
+        .clamp(0.0, 255.0) as u8
+}
+
 /// `NumberInput` cases shared by the reference-backend comparisons here and
 /// in the native tests: a typed value, the range and the step.
 #[cfg(test)]
@@ -351,6 +516,71 @@ pub(crate) const NUMBER_CASES: [(f64, f64, f64, f64); 10] = [
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn curves_start_at_zero_end_at_one_and_bend_as_named() {
+        use aluminium_core::protocol::AnimationCurve as C;
+        for curve in [C::Linear, C::EaseIn, C::EaseOut, C::EaseInOut] {
+            assert!(curve_progress(curve, 0.0).abs() < 1e-3, "{curve:?}");
+            assert!((curve_progress(curve, 1.0) - 1.0).abs() < 1e-3, "{curve:?}");
+            // Monotonic.
+            let mut last = 0.0;
+            for i in 0..=20 {
+                let p = curve_progress(curve, i as f32 / 20.0);
+                assert!(p + 1e-4 >= last, "{curve:?} goes back at {i}");
+                last = p;
+            }
+        }
+        assert_eq!(curve_progress(C::Linear, 0.25), 0.25);
+        // Ease-in starts slow, ease-out starts fast, ease-in-out is
+        // symmetric about the middle.
+        assert!(curve_progress(C::EaseIn, 0.25) < 0.25);
+        assert!(curve_progress(C::EaseOut, 0.25) > 0.25);
+        assert!((curve_progress(C::EaseInOut, 0.5) - 0.5).abs() < 1e-3);
+        // CSS ease-in-out at t = 0.25 is about 0.129.
+        assert!((curve_progress(C::EaseInOut, 0.25) - 0.129).abs() < 0.01);
+        // Out of range and NaN clamp.
+        assert_eq!(
+            curve_progress(C::EaseIn, 2.0),
+            curve_progress(C::EaseIn, 1.0)
+        );
+        assert_eq!(curve_progress(C::Linear, f32::NAN), 1.0);
+    }
+
+    #[test]
+    fn channels_interpolate_and_round() {
+        assert_eq!(lerp(10.0, 20.0, 0.25), 12.5);
+        assert_eq!(lerp_u8(0, 255, 0.5), 128);
+        assert_eq!(lerp_u8(200, 100, 1.0), 100);
+    }
+
+    #[test]
+    fn radii_shrink_together_when_a_side_is_too_short() {
+        assert_eq!(fit_radii([4.0; 4], 100.0, 50.0), [4.0; 4]);
+        // 60 + 60 on a 100-wide side: everything scales by 100/120.
+        let fitted = fit_radii([60.0, 60.0, 0.0, 0.0], 100.0, 200.0);
+        assert!((fitted[0] - 50.0).abs() < 1e-4 && (fitted[1] - 50.0).abs() < 1e-4);
+        // A pill: radii of half the height.
+        assert_eq!(fit_radii([100.0; 4], 200.0, 40.0), [20.0; 4]);
+        assert_eq!(
+            fit_radii([-1.0, f32::NAN, 2.0, 0.0], 10.0, 10.0),
+            [0.0, 0.0, 2.0, 0.0]
+        );
+    }
+
+    #[test]
+    fn shadow_layers_stack_to_the_shadow_alpha_and_spread_around_the_edge() {
+        assert_eq!(shadow_layers(0.0, 0.5), vec![(0.0, 0.5)]);
+        let layers = shadow_layers(8.0, 0.5);
+        assert_eq!(layers.len(), 8);
+        let stacked = 1.0 - layers.iter().fold(1.0, |rest, (_, a)| rest * (1.0 - a));
+        assert!((stacked - 0.5).abs() < 1e-4, "{stacked}");
+        // From the outermost (largest spread) inwards, symmetric about the
+        // edge, within half the blur.
+        assert!(layers[0].0 > 0.0 && layers[7].0 < 0.0);
+        assert!((layers[0].0 + layers[7].0).abs() < 1e-4);
+        assert!(layers.iter().all(|(spread, _)| spread.abs() <= 4.0));
+    }
 
     #[test]
     fn font_height_uses_geometry_units() {
@@ -695,5 +925,23 @@ mod tests {
             }
         }
         assert!(mismatches.is_empty(), "{}", mismatches.join("\n"));
+    }
+
+    #[test]
+    fn clicks_count_on_within_time_and_distance_for_the_same_button() {
+        let limits = (500, 4, 4);
+        let mut c = ClickCounter::default();
+        assert_eq!(c.press(1000, (10, 10), 0, limits), 1);
+        assert_eq!(c.press(1300, (11, 9), 0, limits), 2);
+        assert_eq!(c.current(), 2);
+        assert_eq!(c.press(1700, (11, 9), 0, limits), 3);
+        // Too late, too far, another button: a new click.
+        assert_eq!(c.press(2300, (11, 9), 0, limits), 1);
+        assert_eq!(c.press(2400, (20, 9), 0, limits), 1);
+        assert_eq!(c.press(2500, (20, 9), 1, limits), 1);
+        // The message clock wraps.
+        let mut w = ClickCounter::default();
+        assert_eq!(w.press(u32::MAX - 100, (0, 0), 0, limits), 1);
+        assert_eq!(w.press(100, (0, 0), 0, limits), 2);
     }
 }

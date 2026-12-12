@@ -110,6 +110,32 @@ mod hidpi {
         assert_eq!(driver.pick(window, (frame.x + 10.25) as f64, y), Some(id));
         assert_eq!(driver.pick(window, (frame.x + 10.75) as f64, y), None);
     }
+
+    /// The capture hook returns device pixels: twice the logical size.
+    pub fn a_capture_is_in_device_pixels() {
+        let mut driver = GtkTestDriver::new(
+            App::new().window(
+                Window::new("Capture", || {
+                    Column::new()
+                        .child(
+                            Surface::new()
+                                .width(50.0)
+                                .height(50.0)
+                                .background(Rgba::rgb(255, 0, 0)),
+                        )
+                        .into()
+                })
+                .size(200.0, 150.0),
+            ),
+        )
+        .expect("GTK driver");
+        driver.pump(Duration::from_millis(400));
+        let capture = driver.capture(WindowId(1)).expect("a capture");
+        assert_eq!((capture.width, capture.height), (400, 300));
+        // The 50-point square covers 100 device pixels.
+        assert_eq!(capture.pixel(99, 99), Some(Rgba::rgb(255, 0, 0)));
+        assert_ne!(capture.pixel(101, 99), Some(Rgba::rgb(255, 0, 0)));
+    }
 }
 
 fn main() {
@@ -125,6 +151,10 @@ fn main() {
             (
                 "the_last_device_pixel_of_a_fractional_frame_hits",
                 hidpi::the_last_device_pixel_of_a_fractional_frame_hits,
+            ),
+            (
+                "a_capture_is_in_device_pixels",
+                hidpi::a_capture_is_in_device_pixels,
             ),
         ]));
     }

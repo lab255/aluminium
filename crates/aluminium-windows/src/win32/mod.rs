@@ -24,8 +24,12 @@
 //! * `order` — native sibling order (z-order = document order).
 //! * `focus` and `keyboard` — focus requests and reports, and keyboard
 //!   dispatch (focused widget, key equivalents, button roles).
-//! * `pointer` — click, hover and focus on surfaces.
-//! * `dialogs` — open and save dialogs.
+//! * `pointer` — click, hover and focus on surfaces, pointer events with
+//!   capture, pass-through hit testing and cursors.
+//! * `dialogs` — open and save dialogs; `alerts` — task-dialog alerts.
+//! * `menus` — the menu bar, menu shortcuts and context menus.
+//! * `lifecycle` — the waker, logoff and shutdown, the broadcast window.
+//! * `environment` — motion, contrast, accent and text-size settings.
 //! * `appearance` — light/dark, high contrast, system colours, Mica.
 //! * `tooltip` and `a11y` — tooltips and accessibility annotations;
 //!   `uia` dumps the UI Automation tree for the test driver.
@@ -35,16 +39,21 @@
 //! here, at the owning top-level window's current DPI (`dpi / 96`).
 
 mod a11y;
+mod alerts;
 mod appearance;
 mod comctl;
 mod dialogs;
 mod dispatch;
+mod draw;
 pub(crate) mod driver;
+mod environment;
 mod focus;
 mod frames;
 mod images;
 mod keyboard;
 mod label_paint;
+mod lifecycle;
+mod menus;
 mod metrics;
 mod order;
 mod pointer;
@@ -55,13 +64,22 @@ mod surface_acc;
 #[cfg(test)]
 mod tests;
 #[cfg(test)]
+mod tests_alerts;
+#[cfg(test)]
 mod tests_appearance;
 #[cfg(test)]
 mod tests_hooks;
 #[cfg(test)]
 mod tests_interaction;
+#[cfg(test)]
+mod tests_lifecycle;
+#[cfg(test)]
+mod tests_menus;
+#[cfg(test)]
+mod tests_primitives;
 mod text;
 mod tooltip;
+mod transactions;
 mod uia;
 mod uia_provider;
 mod util;
@@ -169,6 +187,25 @@ fn capabilities() -> Capabilities {
     c.system_colors = true;
     c.file_dialogs = true;
     c.timers = true;
+    c.menu_bar = true;
+    c.context_menus = true;
+    // Task dialogs need comctl32 6.0, which the session activates first.
+    c.alerts = alerts::supported();
+    // Alerts and file dialogs are owned by their window (a sheet, in the
+    // contract's terms); `Modal` alerts also disable the app's other
+    // windows.
+    c.sheets = true;
+    c.pointer_events = true;
+    c.cursors = true;
+    c.environment = true;
+    c.file_dialog_multiple = true;
+    c.file_dialog_directories = true;
+    c.surface_corner_radii = true;
+    c.surface_shadow = true;
+    c.shapes = true;
+    c.transactions = true;
+    // Layered child windows need the executable to declare Windows 8.
+    c.surface_opacity = draw::layered_children_supported();
     c
 }
 
@@ -238,6 +275,7 @@ impl Session {
                 face,
                 timers: HashMap::new(),
                 timer_hwnd: HWND::default(),
+                broadcast_hwnd: HWND::default(),
                 skipped: SkippedWidgets::default(),
                 pending_frames: Vec::new(),
                 // SAFETY: plain GDI object creation; owned by the state.
@@ -253,6 +291,8 @@ impl Session {
             error: RefCell::new(None),
             wic: RefCell::new(None),
             images: RefCell::new(HashMap::new()),
+            d2d: RefCell::new(None),
+            transactions: RefCell::new(Default::default()),
             measure_dpi,
             event_log: RefCell::new(log_events.then(Vec::new)),
             focus_request: Cell::new(None),
@@ -264,6 +304,12 @@ impl Session {
             pending_dialogs: RefCell::new(VecDeque::new()),
             showing_dialog: Cell::new(false),
             dialog_responses: RefCell::new(None),
+            menus: RefCell::new(Default::default()),
+            context_responses: RefCell::new(None),
+            alerts: RefCell::new(Default::default()),
+            alert_responses: RefCell::new(None),
+            environment: Cell::new(Default::default()),
+            environment_override: Cell::new(None),
         });
         let session = Session { shared, styles };
 
@@ -289,6 +335,12 @@ impl Session {
         }
         .map_err(|e| AluError::Backend(format!("timer window creation failed: {e}")))?;
         session.shared.state.borrow_mut().timer_hwnd = timer_hwnd;
+        // UiHandle posts from other threads wake the loop through it.
+        lifecycle::install_waker(&session.shared, timer_hwnd);
+        // Logoff and shutdown requests, even with no app window open.
+        if let Some(hwnd) = lifecycle::create_broadcast_window(&session.shared) {
+            session.shared.state.borrow_mut().broadcast_hwnd = hwnd;
+        }
 
         // Initial batch; `show_created_windows` reveals the windows only
         // after the whole batch (including the first layout) has been
@@ -299,6 +351,7 @@ impl Session {
             apply_batch(shared, shared.core.init())?;
         }
         show_created_windows(shared);
+        environment::report_initial(shared);
         // Deliver what the batch queued meanwhile (a window created at
         // another monitor's DPI is rescaled while it applies).
         pump(shared);
@@ -351,6 +404,8 @@ impl Drop for Session {
         // Collect a panic nobody took (this session's, or one no session
         // owns, which would otherwise wait for the next session).
         absorb_panic(shared);
+        // No more wake-ups for a window that is about to go.
+        lifecycle::remove_waker(shared);
         close_open_windows(shared);
         release_leftovers(shared);
         let _ = &self.styles;
@@ -432,7 +487,7 @@ fn release_leftovers(shared: &Rc<Shared>) {
             .windows
             .values()
             .map(|w| w.hwnd)
-            .chain(std::iter::once(st.timer_hwnd))
+            .chain([st.timer_hwnd, st.broadcast_hwnd])
             .filter(|h| !h.0.is_null())
             .collect();
         (owned, hwnds)
