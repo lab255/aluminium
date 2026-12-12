@@ -4,10 +4,11 @@
 use super::dispatch::Common;
 use super::state::{Machine, Painter};
 use crate::protocol::{
-    AccessibilityRole, Key, Modifiers, PointerButton, PointerEvent, PointerMask, Prop,
+    AccessibilityRole, Key, Modifiers, PointerButton, PointerEvent, PointerMask, Prop, WidgetKind,
 };
 use crate::style::{Align, Dim, Justify};
-use crate::view::{ElementBuilder, Surface, View};
+use crate::theme::{ComponentStyle, Insets, Theme};
+use crate::view::{Element, ElementBuilder, Surface, View};
 use std::rc::Rc;
 
 /// What a control does when the user presses it (a click, Space, Return,
@@ -134,6 +135,8 @@ impl Shell {
         if style.justify_content.is_none() {
             style.justify_content = Some(Justify::Center);
         }
+        // Laid out as the native control it stands in for.
+        style.control_kind = native_twin(role);
         el.style = style;
         if let Some(painter) = painter {
             painter.paint(el, ring);
@@ -157,23 +160,64 @@ impl Shell {
     }
 }
 
-/// Size `surface` to at least `height` unless the app sized it.
-pub(super) fn min_height(surface: &mut Surface, height: f32) {
-    let style = &mut surface.el_mut().style;
-    if style.height == Dim::Auto && style.min_height == Dim::Auto {
-        style.min_height = Dim::Px(height);
-    }
+/// The native control a themed control with accessibility role `role`
+/// stands in for, for layout. A segmented control (a radio group to
+/// assistive technology) sizes like one.
+fn native_twin(role: AccessibilityRole) -> Option<WidgetKind> {
+    use AccessibilityRole as R;
+    Some(match role {
+        R::Button => WidgetKind::Button,
+        R::Checkbox => WidgetKind::Checkbox,
+        R::Switch => WidgetKind::Switch,
+        R::Slider => WidgetKind::Slider,
+        R::ProgressIndicator => WidgetKind::ProgressBar,
+        R::PopUpButton => WidgetKind::Select,
+        R::RadioGroup => WidgetKind::RadioGroup,
+        R::Separator => WidgetKind::Divider,
+        _ => return None,
+    })
 }
 
-/// Pad `surface` by the style's `padding` unless the app padded it.
-/// Token padding stays a token, so it follows theme changes.
-pub(super) fn pad(surface: &mut Surface, padding: Option<crate::theme::Insets>) {
-    let Some(padding) = padding else {
-        return;
-    };
+/// Size `surface` from the theme in scope, now and whenever it changes:
+/// `size` gives its minimum height and its padding (each `None` to leave
+/// it). The app's own height or padding wins.
+pub(super) fn control_box(
+    surface: &mut Surface,
+    size: impl Fn(&Theme) -> (Option<f32>, Option<Insets>) + Send + Sync + 'static,
+) {
     let style = &mut surface.el_mut().style;
-    let tokened = style.tokens.as_ref().is_some_and(|t| t.padding.is_some());
-    if style.padding == crate::style::Edges::default() && !tokened {
-        style.set_padding(padding);
-    }
+    let app_height = style.height != Dim::Auto || style.min_height != Dim::Auto;
+    let app_padding = style.padding != crate::style::Edges::default()
+        || style.tokens.as_ref().is_some_and(|t| t.padding.is_some());
+    style.set_sizer(move |theme, style| {
+        let (height, padding) = size(theme);
+        if let (Some(height), false) = (height, app_height) {
+            style.min_height = Dim::Px(height);
+        }
+        if let (Some(padding), false) = (padding, app_padding) {
+            style.padding = padding.resolve(theme);
+        }
+    });
+}
+
+/// Size `el` from the theme in scope, now and whenever it changes: `size`
+/// gives its width and height (`None` leaves an axis to layout).
+pub(super) fn sized(
+    el: &mut Element,
+    size: impl Fn(&Theme) -> (Option<f32>, Option<f32>) + Send + Sync + 'static,
+) {
+    el.style.set_sizer(move |theme, style| {
+        let (width, height) = size(theme);
+        if let Some(width) = width {
+            style.width = Dim::Px(width);
+        }
+        if let Some(height) = height {
+            style.height = Dim::Px(height);
+        }
+    });
+}
+
+/// A part sized by its component style's resting width and height.
+pub(super) fn part(el: &mut Element, pick: fn(&Theme) -> ComponentStyle) {
+    sized(el, move |t| pick(t).rest.resolved_size(t));
 }

@@ -1,10 +1,11 @@
 //! The themed push button.
 
 use super::dispatch::{reader, take_value, Common};
-use super::shell::{min_height, Shell};
+use super::shell::{control_box, Shell};
 use super::state::{Machine, Painter};
 use crate::protocol::{AccessibilityRole, ButtonRole, ButtonStyle, ControlSize, Prop};
-use crate::theme::{use_theme, TextRole};
+use crate::style::Style;
+use crate::theme::{use_theme, ColorToken, TextRole};
 use crate::view::{Element, Reactive, Text, View};
 use std::rc::Rc;
 
@@ -85,6 +86,21 @@ pub(super) fn static_or<T>(value: Option<Reactive<T>>, default: T) -> T {
     }
 }
 
+/// A control's text in the theme's type for its size, unless the app set a
+/// font on the control (`.font_size(..)`, `.font_family(..)`), which the
+/// text then takes.
+pub(super) fn label_text(text: Text, size: ControlSize, style: &Style) -> Text {
+    let Some(font_size) = style.font_size else {
+        return text.text_style(text_role(size));
+    };
+    let text = text.font_size(font_size).font_family(style.font_family);
+    if style.bold {
+        text.bold()
+    } else {
+        text
+    }
+}
+
 fn build(props: ButtonProps, on_click: Option<Rc<dyn Fn()>>, common: Common) -> View {
     let theme = use_theme();
     let machine = Machine::new(reader(props.enabled));
@@ -92,25 +108,34 @@ fn build(props: ButtonProps, on_click: Option<Rc<dyn Fn()>>, common: Common) -> 
         (ButtonRole::Default, ButtonStyle::Bordered) => ButtonStyle::Prominent,
         (_, style) => style,
     };
+    let destructive = props.role == ButtonRole::Destructive;
     let m = machine.clone();
     let painter = Painter {
         theme: theme.clone(),
-        pick: Rc::new(move |t| *t.components.button_style(variant)),
+        pick: Rc::new(move |t| {
+            let mut style = *t.components.button_style(variant);
+            if destructive {
+                // A destructive action is drawn in the danger colour: the
+                // fill of a prominent button, the text of any other.
+                let danger = Some(ColorToken::Danger.into());
+                if variant == ButtonStyle::Prominent {
+                    style.rest.background = danger;
+                } else {
+                    style.rest.foreground = danger;
+                }
+            }
+            style
+        }),
         flags: Rc::new(move || m.flags(false)),
     };
     let label = reader(props.label);
     let text = {
         let label = label.clone();
         let p = painter.clone();
-        Text::dynamic(move || label())
-            .text_style(text_role(props.size))
+        label_text(Text::dynamic(move || label()), props.size, &common.style)
             .dynamic_color(move || p.foreground())
             .a11y_hidden(true)
     };
-    let (height, padding) = theme.with(|t| {
-        let rest = t.components.button_style(variant).rest;
-        (t.metrics.control_height(props.size), rest.padding)
-    });
     let activate = on_click.map(|f| f as Rc<dyn Fn()>);
     let shell = Shell {
         role: AccessibilityRole::Button,
@@ -124,9 +149,11 @@ fn build(props: ButtonProps, on_click: Option<Rc<dyn Fn()>>, common: Common) -> 
         drag: None,
     };
     let mut surface = shell.build(vec![text.into()], Some(&painter), true);
-    if variant != ButtonStyle::Link {
-        min_height(&mut surface, height);
-    }
-    super::shell::pad(&mut surface, padding);
+    let size = props.size;
+    control_box(&mut surface, move |t| {
+        // A link is as tall as its text.
+        let height = (variant != ButtonStyle::Link).then(|| t.metrics.control_height(size));
+        (height, t.components.button_style(variant).rest.padding)
+    });
     surface.into()
 }

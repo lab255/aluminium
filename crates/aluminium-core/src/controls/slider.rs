@@ -104,20 +104,6 @@ fn build(
         pick: Rc::new(|t: &Theme| t.components.slider_thumb),
         flags,
     };
-    let (rail, (tw, th), height) = theme.with(|t| {
-        let rail = t
-            .components
-            .slider
-            .rest
-            .height
-            .map_or(0.0, |h| h.resolve(t));
-        let (w, h) = t.components.slider_thumb.rest.resolved_size(t);
-        (
-            rail,
-            (w.unwrap_or(0.0), h.unwrap_or(0.0)),
-            t.metrics.control_height(props.size),
-        )
-    });
 
     // The rail is two surfaces either side of the thumb, sharing the free
     // width by the value: rebuilt (frames only) when the value changes.
@@ -126,14 +112,14 @@ fn build(
         let thumb = thumb.clone();
         Dyn::new(move || {
             let f = fraction(value.get(), min, max) as f32;
-            let mut filled = Surface::new().height(rail).flex_grow(f).a11y_hidden(true);
+            let mut filled = Surface::new().flex_grow(f).a11y_hidden(true);
+            rail(filled.el_mut());
             filled_paint(&track, filled.el_mut(), true);
-            let mut rest = Surface::new()
-                .height(rail)
-                .flex_grow(1.0 - f)
-                .a11y_hidden(true);
+            let mut rest = Surface::new().flex_grow(1.0 - f).a11y_hidden(true);
+            rail(rest.el_mut());
             filled_paint(&track, rest.el_mut(), false);
-            let mut knob = Surface::new().width(tw).height(th).a11y_hidden(true);
+            let mut knob = Surface::new().a11y_hidden(true);
+            super::shell::part(knob.el_mut(), |t| t.components.slider_thumb);
             thumb.paint(knob.el_mut(), true);
             Row::new()
                 .align(Align::Center)
@@ -152,6 +138,7 @@ fn build(
         .clone();
     let drag_set = set.clone();
     let m = machine.clone();
+    let drag_theme = theme.clone();
     let drag = Rc::new(move |event: PointerEvent| {
         if !m.is_enabled() || !matches!(event.phase, PointerPhase::Down | PointerPhase::Move) {
             return;
@@ -159,6 +146,14 @@ fn build(
         let Some(width) = handle.widget().and_then(super::frame_of).map(|f| f.width) else {
             return;
         };
+        let tw = drag_theme.with(|t| {
+            t.components
+                .slider_thumb
+                .rest
+                .resolved_size(t)
+                .0
+                .unwrap_or(0.0)
+        });
         let free = (width - tw).max(1.0);
         let f = ((event.x - tw / 2.0) / free).clamp(0.0, 1.0) as f64;
         drag_set(min + f * (max - min));
@@ -197,8 +192,20 @@ fn build(
     el.push_dynamic(Prop::Value, move || value.get());
     // Stretch the rail across the control, at the control's height.
     el.style.align_items = Some(Align::Stretch);
-    super::shell::min_height(&mut surface, height.max(th));
+    let size = props.size;
+    super::shell::control_box(&mut surface, move |t| {
+        let thumb = t.components.slider_thumb.rest.resolved_size(t).1;
+        let height = t.metrics.control_height(size).max(thumb.unwrap_or(0.0));
+        (Some(height), None)
+    });
     surface.into()
+}
+
+/// Size one side of the rail to the slider style's height.
+fn rail(el: &mut crate::view::Element) {
+    super::shell::sized(el, |t| {
+        (None, t.components.slider.rest.height.map(|h| h.resolve(t)))
+    });
 }
 
 /// Paint one side of the rail: the filled side in the style's

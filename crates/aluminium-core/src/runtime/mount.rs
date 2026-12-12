@@ -183,14 +183,7 @@ pub(super) fn surface_props(el: &mut Element) -> bool {
         el.props.push(Prop::Clickable(true));
     }
     let mut implicit = false;
-    // An explicit `Focusable`, static or reactive (a themed control's
-    // follows its enabled state), opts out of the implicit one.
-    let explicit = el.props.iter().any(|p| matches!(p, Prop::Focusable(_)))
-        || el
-            .dyn_props
-            .iter()
-            .any(|d| d.kind() == std::mem::discriminant(&Prop::Focusable(false)));
-    if (click || key) && !explicit {
+    if (click || key) && !el.props.iter().any(|p| matches!(p, Prop::Focusable(_))) {
         el.props.push(Prop::Focusable(true));
         implicit = true;
     }

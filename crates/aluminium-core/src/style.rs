@@ -8,6 +8,7 @@
 use crate::metrics::PlatformMetrics;
 use crate::protocol::{ControlSize, FontFamily, Rgba, TextAlign};
 use crate::theme::{Insets, Length, Theme};
+use std::sync::Arc;
 
 /// The body font size of [`DefaultMetrics`](crate::metrics::DefaultMetrics)
 /// (AppKit's 13pt system font). Layout no longer assumes it: text with no
@@ -121,6 +122,15 @@ pub struct Style {
     /// when `.style(..)` replaces the rest). Layout sizes the control from
     /// the platform's metrics for it.
     pub(crate) control_size: ControlSize,
+    /// The native control this element stands in for (a themed control's
+    /// outer surface): layout gives it that control's default width and
+    /// minimum width from the platform's [`ControlMetrics`], and a window
+    /// root keeps it at its own size instead of filling the window, as it
+    /// would the native control. Heights stay the element's own (the
+    /// theme's control heights).
+    ///
+    /// [`ControlMetrics`]: crate::metrics::ControlMetrics
+    pub(crate) control_kind: Option<crate::protocol::WidgetKind>,
     /// Spacing set with theme tokens (`.gap(Space::Control)`), resolved
     /// against the theme in scope when the view is mounted and again when
     /// that theme changes. Until then the concrete fields above hold
@@ -130,16 +140,43 @@ pub struct Style {
 }
 
 /// The spacing fields of a [`Style`] that were set with theme tokens.
-#[derive(Clone, Copy, PartialEq, Debug, Default)]
+#[derive(Clone, PartialEq, Debug, Default)]
 pub(crate) struct LayoutTokens {
     pub gap: Option<Length>,
     pub padding: Option<Insets>,
     pub margin: Option<Insets>,
+    /// Sizes read from the theme in scope (a themed control's height and
+    /// padding from its component style), applied after the spacing.
+    pub sizer: Option<Sizer>,
 }
 
 impl LayoutTokens {
     pub(crate) fn is_empty(&self) -> bool {
-        self.gap.is_none() && self.padding.is_none() && self.margin.is_none()
+        self.gap.is_none()
+            && self.padding.is_none()
+            && self.margin.is_none()
+            && self.sizer.is_none()
+    }
+}
+
+/// A style adjustment that depends on the theme in scope, re-applied
+/// whenever that theme changes (like token spacing): how a themed control
+/// takes its geometry from the active component styles and metrics.
+#[derive(Clone)]
+pub(crate) struct Sizer(pub Arc<SizeFn>);
+
+/// What a [`Sizer`] runs: set sizes on the style from the theme.
+pub(crate) type SizeFn = dyn Fn(&Theme, &mut Style) + Send + Sync;
+
+impl PartialEq for Sizer {
+    fn eq(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.0, &other.0)
+    }
+}
+
+impl std::fmt::Debug for Sizer {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("Sizer")
     }
 }
 
@@ -168,6 +205,7 @@ impl Default for Style {
             wrap: false,
             text_align: TextAlign::Start,
             control_size: ControlSize::Regular,
+            control_kind: None,
             tokens: None,
         }
     }
@@ -224,6 +262,12 @@ impl Style {
         self.edit_tokens(token.is_none(), |t| t.margin = token);
     }
 
+    /// Re-size this style from the theme in scope with `sizer`, now and
+    /// whenever that theme changes. Replaces an earlier sizer.
+    pub(crate) fn set_sizer(&mut self, sizer: impl Fn(&Theme, &mut Style) + Send + Sync + 'static) {
+        self.edit_tokens(false, |t| t.sizer = Some(Sizer(Arc::new(sizer))));
+    }
+
     /// Whether any spacing is a theme token that needs resolving.
     pub(crate) fn has_tokens(&self) -> bool {
         self.tokens.is_some()
@@ -232,7 +276,7 @@ impl Style {
     /// This style with its token spacing resolved against `theme`.
     pub(crate) fn resolved(&self, theme: &Theme) -> Style {
         let mut style = self.clone();
-        let Some(tokens) = self.tokens.as_deref().copied() else {
+        let Some(tokens) = self.tokens.as_deref().cloned() else {
             return style;
         };
         if let Some(gap) = tokens.gap {
@@ -243,6 +287,18 @@ impl Style {
         }
         if let Some(margin) = tokens.margin {
             style.margin = margin.resolve(theme);
+        }
+        if let Some(sizer) = tokens.sizer {
+            // The resolved style is concrete: it compares by value, so an
+            // identical rebuild (a new sizer, the same sizes) changes
+            // nothing.
+            if let Some(t) = style.tokens.as_mut() {
+                t.sizer = None;
+            }
+            if style.tokens.as_ref().is_some_and(|t| t.is_empty()) {
+                style.tokens = None;
+            }
+            (sizer.0)(theme, &mut style);
         }
         style
     }

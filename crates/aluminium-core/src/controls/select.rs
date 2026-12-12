@@ -1,10 +1,10 @@
 //! The themed select: a drawn face that opens the platform's own menu.
 
-use super::button::text_role;
+use super::button::label_text;
 use super::dispatch::{reader, take_value, Common};
 use super::glyphs;
 use super::indicator::{glyph, items_prop, selected_prop, Choice, ChoiceEvents};
-use super::shell::{min_height, pad, Shell};
+use super::shell::{control_box, Shell};
 use super::state::{Machine, Painter};
 use crate::protocol::{AccessibilityRole, ControlSize, Prop};
 use crate::style::Align;
@@ -53,21 +53,19 @@ fn build(props: SelectProps, events: ChoiceEvents, mut common: Common) -> View {
     let title = {
         let choice = choice.clone();
         let p = painter.clone();
-        Text::dynamic(move || {
-            let items = (choice.items)();
-            items.get(choice.current()).cloned().unwrap_or_default()
-        })
-        .text_style(text_role(props.size))
+        label_text(
+            Text::dynamic(move || {
+                let items = (choice.items)();
+                items.get(choice.current()).cloned().unwrap_or_default()
+            }),
+            props.size,
+            &common.style,
+        )
         .dynamic_color(move || p.foreground())
         .a11y_hidden(true)
         .grow()
     };
-    let (height, padding, glyph_size) = theme.with(|t| {
-        let style = t.components.select.rest;
-        let body = t.type_scale.body.size;
-        (t.metrics.control_height(props.size), style.padding, body)
-    });
-    let chevron = glyph(glyphs::chevron_down(), glyph_size, &painter);
+    let chevron = glyph(glyphs::chevron_down(), |t| t.type_scale.body.size, &painter);
 
     // Pressing the face opens the platform's menu under it, with the
     // selected item checked.
@@ -127,7 +125,12 @@ fn build(props: SelectProps, events: ChoiceEvents, mut common: Common) -> View {
         let style = &mut crate::view::ElementBuilder::el_mut(&mut surface).style;
         style.align_items = Some(Align::Stretch);
     }
-    min_height(&mut surface, height);
-    pad(&mut surface, padding);
+    let size = props.size;
+    control_box(&mut surface, move |t| {
+        (
+            Some(t.metrics.control_height(size)),
+            t.components.select.rest.padding,
+        )
+    });
     surface.into()
 }

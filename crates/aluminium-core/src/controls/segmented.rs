@@ -6,7 +6,7 @@ use super::button::text_role;
 use super::dispatch::{element_view, reader, Common};
 use super::field::scoped;
 use super::indicator::{Choice, ChoiceEvents};
-use super::shell::{min_height, pad, Shell};
+use super::shell::{control_box, Shell};
 use super::state::{Machine, Painter};
 use crate::protocol::{AccessibilityRole, ControlSize, Prop};
 use crate::reactive::Signal;
@@ -47,16 +47,24 @@ pub struct Segmented {
     width: Option<f32>,
 }
 
-impl Segmented {
+impl SegmentedProps {
+    /// Regular-size, enabled segments titled `items`, the first selected.
     pub fn new(items: impl IntoIterator<Item = impl Into<String>>) -> Self {
-        Segmented::with_props(SegmentedProps {
+        SegmentedProps {
             items: Reactive::Static(items.into_iter().map(Into::into).collect()),
             selected: Reactive::Static(0),
             size: ControlSize::Regular,
             enabled: Reactive::Static(true),
-        })
+        }
+    }
+}
+
+impl Segmented {
+    pub fn new(items: impl IntoIterator<Item = impl Into<String>>) -> Self {
+        Segmented::with_props(SegmentedProps::new(items))
     }
 
+    /// A segmented control from its props.
     pub fn with_props(props: SegmentedProps) -> Self {
         Segmented {
             props,
@@ -175,12 +183,6 @@ fn build(s: Segmented) -> View {
             row.into()
         })
     };
-    let (height, padding) = theme.with(|t| {
-        (
-            t.metrics.control_height(size),
-            t.components.segmented.rest.padding,
-        )
-    });
     let shell = Shell {
         role: AccessibilityRole::RadioGroup,
         machine,
@@ -193,8 +195,12 @@ fn build(s: Segmented) -> View {
     let mut surface = shell.build(vec![segments.into()], Some(&track), true);
     choice.expose(surface.el_mut());
     surface.el_mut().style.align_items = Some(Align::Stretch);
-    min_height(&mut surface, height);
-    pad(&mut surface, padding);
+    control_box(&mut surface, move |t| {
+        (
+            Some(t.metrics.control_height(size)),
+            t.components.segmented.rest.padding,
+        )
+    });
     let _ = element_view;
     surface.into()
 }
@@ -250,7 +256,6 @@ fn segment(
         })
         .child(text);
     painter.paint(surface.el_mut(), false);
-    let padding = theme.with(|t| t.components.segment.rest.padding);
-    pad(&mut surface, padding);
+    control_box(&mut surface, |t| (None, t.components.segment.rest.padding));
     surface.into()
 }

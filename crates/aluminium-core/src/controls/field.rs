@@ -14,8 +14,8 @@ use super::glyphs;
 use super::indicator::glyph;
 use super::state::{Machine, Painter};
 use super::ControlKind;
-use crate::protocol::{AccessibilityRole, Prop};
-use crate::reactive::Signal;
+use crate::protocol::{AccessibilityRole, Prop, WidgetKind};
+use crate::reactive::{signal, untrack, Signal};
 use crate::style::{Align, Dim, Style};
 use crate::theme::{use_theme, ColorToken, ComponentStyle, ControlStyle, Space, Theme};
 use crate::view::{
@@ -24,17 +24,16 @@ use crate::view::{
 };
 use std::rc::Rc;
 
-/// The chrome's props: which style it takes and whether it is enabled
-/// (it follows the editor's `Enabled`).
-#[non_exhaustive]
-pub struct FieldProps {
-    pub enabled: Reactive<bool>,
-}
-
 /// Chrome around the native editor `el` (a text, secure or number input).
-pub(super) fn from_element(_kind: ControlKind, el: Element) -> View {
+pub(super) fn from_element(kind: ControlKind, el: Element) -> View {
+    let native = match kind {
+        ControlKind::SecureInput => WidgetKind::SecureInput,
+        ControlKind::NumberInput => WidgetKind::NumberInput,
+        _ => WidgetKind::TextInput,
+    };
     chrome(
         el,
+        native,
         |t: &Theme| t.components.text_field,
         Vec::new(),
         Vec::new(),
@@ -45,6 +44,7 @@ pub(super) fn from_element(_kind: ControlKind, el: Element) -> View {
 /// and `trailing` views beside it.
 fn chrome(
     mut editor: Element,
+    native: WidgetKind,
     pick: fn(&Theme) -> ComponentStyle,
     leading: Vec<View>,
     trailing: Vec<View>,
@@ -103,11 +103,12 @@ fn chrome(
     if layout.justify_content.is_none() {
         layout.justify_content = Some(crate::style::Justify::Center);
     }
+    // Laid out as the native field it stands in for.
+    layout.control_kind = Some(native);
     el.style = layout;
     el.interaction.hidden = hidden;
     painter.paint(el, true);
-    let padding = theme.with(|t| pick(t).rest.padding);
-    super::shell::pad(&mut surface, padding);
+    super::shell::control_box(&mut surface, move |t| (None, pick(t).rest.padding));
     surface.into()
 }
 
@@ -145,10 +146,9 @@ fn find_enabled(el: &Element) -> Option<Reactive<bool>> {
 /// Data-shaped: the props are the placeholder, the text and whether it is
 /// enabled; the events are `on_input` and `on_submit`.
 pub struct SearchField {
-    placeholder: String,
-    text: Option<Reactive<String>>,
+    props: SearchFieldProps,
+    /// The signal `bind` gave, written by edits and by the clear button.
     bound: Option<Signal<String>>,
-    enabled: Reactive<bool>,
     on_input: Option<Rc<dyn Fn(String)>>,
     on_submit: Option<Rc<dyn Fn()>>,
     a11y_label: Option<String>,
@@ -156,14 +156,41 @@ pub struct SearchField {
     style: Style,
 }
 
+/// A search field's props, as plain data: what the core needs to draw it.
+/// Its events are `on_input` and `on_submit`.
+#[non_exhaustive]
+pub struct SearchFieldProps {
+    /// The hint shown while the field is empty.
+    pub placeholder: String,
+    /// The query, one-way (`None`: the field keeps its own).
+    pub text: Option<Reactive<String>>,
+    pub enabled: Reactive<bool>,
+}
+
+impl SearchFieldProps {
+    /// An empty, enabled field with no placeholder that keeps its own
+    /// query.
+    #[allow(clippy::new_without_default)]
+    pub fn new() -> Self {
+        SearchFieldProps {
+            placeholder: String::new(),
+            text: None,
+            enabled: Reactive::Static(true),
+        }
+    }
+}
+
 impl SearchField {
     #[allow(clippy::new_without_default)]
     pub fn new() -> Self {
+        SearchField::with_props(SearchFieldProps::new())
+    }
+
+    /// A field from its props.
+    pub fn with_props(props: SearchFieldProps) -> Self {
         SearchField {
-            placeholder: String::new(),
-            text: None,
+            props,
             bound: None,
-            enabled: Reactive::Static(true),
             on_input: None,
             on_submit: None,
             a11y_label: None,
@@ -174,17 +201,19 @@ impl SearchField {
 
     /// The hint shown while the field is empty.
     pub fn placeholder(mut self, text: impl Into<String>) -> Self {
-        self.placeholder = text.into();
+        self.props.placeholder = text.into();
         self
     }
     /// Two-way bind the query to a signal; the clear button empties it.
     pub fn bind(mut self, s: Signal<String>) -> Self {
         self.bound = Some(s);
+        self.props.text = None;
         self
     }
     /// The query, reactively (one-way; pair with `on_input`).
     pub fn text(mut self, f: impl Fn() -> String + 'static) -> Self {
-        self.text = Some(Reactive::Dynamic(Rc::new(f)));
+        self.props.text = Some(Reactive::Dynamic(Rc::new(f)));
+        self.bound = None;
         self
     }
     /// Called after every edit (and when the clear button empties it).
@@ -197,9 +226,10 @@ impl SearchField {
         self.on_submit = Some(Rc::new(f));
         self
     }
-    /// Enable or disable: a `bool`, a closure or a signal.
+    /// Enable or disable: a `bool`, a closure or a signal. A disabled
+    /// field cannot be edited or cleared.
     pub fn enabled(mut self, enabled: impl IntoReactive<bool>) -> Self {
-        self.enabled = enabled.into_reactive();
+        self.props.enabled = enabled.into_reactive();
         self
     }
     /// The accessible name (the placeholder is read too).
@@ -227,10 +257,13 @@ impl SearchField {
 impl From<SearchField> for View {
     fn from(f: SearchField) -> View {
         let SearchField {
-            placeholder,
-            text,
+            props:
+                SearchFieldProps {
+                    placeholder,
+                    text,
+                    enabled,
+                },
             bound,
-            enabled,
             on_input,
             on_submit,
             a11y_label,
@@ -238,28 +271,22 @@ impl From<SearchField> for View {
             style,
         } = f;
         let mut input = TextInput::new().placeholder(placeholder);
-        // The query, for the clear button: the bound signal or the one-way
-        // text (empty when there is neither).
-        let query: Rc<dyn Fn() -> String> = match (&bound, &text) {
-            (Some(s), _) => {
-                let s = *s;
-                Rc::new(move || s.get())
+        // The query, for the clear button: the one-way text if the app
+        // drives it, else a signal (the bound one, or the field's own) the
+        // editor is bound to.
+        let (query, own): (Rc<dyn Fn() -> String>, Option<Signal<String>>) = match text {
+            Some(t) => {
+                let t = reader(t);
+                let q = t.clone();
+                input = input.text(move || t());
+                (q, None)
             }
-            (None, Some(t)) => match t {
-                Reactive::Static(v) => {
-                    let v = v.clone();
-                    Rc::new(move || v.clone())
-                }
-                Reactive::Dynamic(f) => f.clone(),
-            },
-            (None, None) => Rc::new(String::new),
+            None => {
+                let s = bound.unwrap_or_else(|| signal(String::new()));
+                input = input.bind(s);
+                (Rc::new(move || s.get()), Some(s))
+            }
         };
-        if let Some(s) = bound {
-            input = input.bind(s);
-        } else if let Some(t) = text {
-            let t = reader(t);
-            input = input.text(move || t());
-        }
         if let Some(f) = on_input.clone() {
             input = input.on_input(move |s| f(s));
         }
@@ -283,7 +310,6 @@ impl From<SearchField> for View {
 
         scoped(move || {
             let theme = use_theme();
-            let size = theme.with(|t| t.type_scale.body.size);
             let machine = Machine::new(Rc::new(|| true));
             let m = machine.clone();
             let secondary = Painter {
@@ -295,31 +321,39 @@ impl From<SearchField> for View {
                 }),
                 flags: Rc::new(move || m.flags(false)),
             };
-            let magnifier = glyph(glyphs::magnifier(), size, &secondary);
+            let magnifier = glyph(glyphs::magnifier(), |t| t.type_scale.body.size, &secondary);
             let clear = {
                 let query = query.clone();
-                let hidden = query.clone();
                 let on_input = on_input.clone();
+                let can_clear = Rc::new(move || enabled() && !query().is_empty());
+                let c = can_clear.clone();
+                // Shown, and pressable, only while there is something to
+                // clear and the field is enabled.
                 Surface::new()
                     .a11y_label("Clear")
                     .a11y_role(AccessibilityRole::Button)
                     .focusable(false)
                     .on_click(move || {
-                        if query().is_empty() {
+                        if !untrack(|| c()) {
                             return;
                         }
-                        if let Some(s) = bound {
+                        if let Some(s) = own {
                             s.set(String::new());
                         }
                         if let Some(f) = &on_input {
                             f(String::new());
                         }
                     })
-                    .hidden(move || hidden().is_empty())
-                    .child(glyph(glyphs::cross(), size, &secondary))
+                    .hidden(move || !can_clear())
+                    .child(glyph(
+                        glyphs::cross(),
+                        |t| t.type_scale.body.size,
+                        &secondary,
+                    ))
             };
             chrome(
                 editor,
+                WidgetKind::TextInput,
                 |t: &Theme| t.components.search_field,
                 vec![magnifier.into()],
                 vec![clear.into()],

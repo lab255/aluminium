@@ -5,13 +5,19 @@ use super::dispatch::{reader, take_value, Common};
 use super::shell::Shell;
 use super::state::{Machine, Painter, CLEAR};
 use crate::protocol::{AccessibilityRole, Prop};
+use crate::reactive::{effect, signal};
 use crate::style::{Align, Dim};
 use crate::theme::{push_dynamic_color_prop, use_theme, Theme};
 use crate::view::{Dyn, Element, ElementBuilder, Reactive, Row, Surface, View};
+use std::cell::RefCell;
 use std::rc::Rc;
 
 /// The share of the rail an indeterminate bar covers.
 const INDETERMINATE_SHARE: f32 = 1.0 / 3.0;
+/// The indeterminate sweep: one step every `SWEEP_TICK_MS`, across the
+/// rail in `SWEEP_TICKS` steps (about 1.2 s).
+const SWEEP_TICK_MS: u64 = 50;
+const SWEEP_TICKS: u32 = 24;
 
 /// A themed progress bar's props.
 #[non_exhaustive]
@@ -63,21 +69,40 @@ fn build(props: ProgressProps, common: Common) -> View {
     let (min, max) = (props.min, props.max.max(props.min));
     let value = reader(props.value);
     let indeterminate = reader(props.indeterminate);
-    let rail = theme.with(|t| {
-        t.components
-            .progress
-            .rest
-            .height
-            .map_or(0.0, |h| h.resolve(t))
-    });
+    // An indeterminate bar sweeps across the rail, unless the user asked
+    // for reduced motion (then it rests in the middle).
+    let phase = signal(0u32);
+    {
+        let indeterminate = indeterminate.clone();
+        let environment = crate::runtime::with_current_host(|host, _, _| {
+            crate::view::presentation::environment_signal(host)
+        })
+        .flatten();
+        let ticking: Rc<RefCell<Option<crate::IntervalHandle>>> = Rc::default();
+        effect(move || {
+            let moving = indeterminate() && environment.is_some_and(|e| !e.get().reduce_motion);
+            let mut ticking = ticking.borrow_mut();
+            match (moving, ticking.is_some()) {
+                (true, false) => {
+                    *ticking = crate::timer::try_interval(SWEEP_TICK_MS, move || {
+                        phase.update(|p| *p = (*p + 1) % SWEEP_TICKS);
+                    })
+                    .ok();
+                }
+                (false, true) => *ticking = None,
+                _ => {}
+            }
+        });
+    }
     let content = {
         let value = value.clone();
         let indeterminate = indeterminate.clone();
         let painter = painter.clone();
         Dyn::new(move || {
             let (lead, bar, tail) = if indeterminate() {
-                let side = (1.0 - INDETERMINATE_SHARE) / 2.0;
-                (side, INDETERMINATE_SHARE, side)
+                let free = 1.0 - INDETERMINATE_SHARE;
+                let lead = free * phase.get() as f32 / (SWEEP_TICKS - 1) as f32;
+                (lead, INDETERMINATE_SHARE, free - lead)
             } else {
                 let f = if max > min {
                     ((value() - min) / (max - min)).clamp(0.0, 1.0) as f32
@@ -86,7 +111,13 @@ fn build(props: ProgressProps, common: Common) -> View {
                 };
                 (0.0, f, 1.0 - f)
             };
-            let mut row = Row::new().height(rail);
+            let mut row = Row::new();
+            super::shell::sized(row.el_mut(), |t| {
+                (
+                    None,
+                    t.components.progress.rest.height.map(|h| h.resolve(t)),
+                )
+            });
             for (share, filled) in [(lead, false), (bar, true), (tail, false)] {
                 let mut part = Surface::new().flex_grow(share).a11y_hidden(true);
                 fill(&painter, part.el_mut(), filled);
@@ -121,9 +152,12 @@ fn build(props: ProgressProps, common: Common) -> View {
     el.push_static_prop(Prop::Range { min, max });
     el.push_dynamic(Prop::Value, move || value());
     el.push_dynamic(Prop::Indeterminate, move || indeterminate());
-    if el.style.height == Dim::Auto && el.style.min_height == Dim::Auto {
-        el.style.min_height = Dim::Px(rail);
-    }
+    super::shell::control_box(&mut surface, |t| {
+        (
+            t.components.progress.rest.height.map(|h| h.resolve(t)),
+            None,
+        )
+    });
     surface.into()
 }
 

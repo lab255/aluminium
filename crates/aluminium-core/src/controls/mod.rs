@@ -81,7 +81,7 @@ mod tests;
 
 pub use button::ButtonProps;
 pub(crate) use dispatch::dispatch;
-pub use field::{FieldProps, SearchField};
+pub use field::{SearchField, SearchFieldProps};
 pub use indicator::{RadioProps, ToggleProps};
 pub use progress::ProgressProps;
 pub use segmented::{Segmented, SegmentedProps};

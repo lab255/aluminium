@@ -534,21 +534,52 @@ fn a_search_field_is_a_native_editor_in_presentational_chrome() {
     assert!(ui.is_hidden(clear), "no clear button with nothing to clear");
 }
 
+/// A live kit change restyles and resizes a mounted themed control in
+/// place: its paint follows the active component style (not a preset's),
+/// its height the active metrics, and no widget is replaced.
 #[test]
-fn a_theme_switch_only_restyles_a_mounted_themed_control() {
-    let theme = signal(crate::theme::Theme::system());
+fn a_live_kit_change_restyles_and_resizes_a_mounted_themed_control() {
+    use crate::protocol::Rgba;
+    use crate::theme::{Color, Theme};
+    let theme = signal(Theme::aluminium());
     let mut ui = ui(move || {
         ThemeScope::new(
             theme,
-            Button::new("Save").control_style(ControlStyle::Themed),
+            Column::new()
+                .child(
+                    Button::new("Save")
+                        .test_id("b")
+                        .control_style(ControlStyle::Themed),
+                )
+                .child(
+                    Switch::new()
+                        .a11y_label("S")
+                        .test_id("s")
+                        .control_style(ControlStyle::Themed),
+                ),
         )
         .into()
     });
-    let before: Vec<_> = ui.widgets.keys().copied().collect();
-    theme.set(crate::theme::Theme::aluminium());
+    let id = ui.find_by_test_id("b").unwrap();
+    let mut before: Vec<_> = ui.widgets.keys().copied().collect();
+    let red = Rgba::rgb(200, 0, 0);
+    let mut kit = Theme::aluminium();
+    kit.metrics.control_height_regular = 76.0;
+    kit.components.button.bordered.rest.background = Some(Color::Rgba(red));
+    kit.components.switch.rest.width = Some(crate::theme::Length::Points(80.0));
+    theme.set(kit);
     ui.flush();
+    assert_eq!(ui.widget(id).background, Some(red), "paint follows the kit");
+    assert_eq!(ui.absolute_frame(id).height, 76.0, "height follows the kit");
+    let track = ui
+        .native_children(crate::protocol::NativeParent::SurfaceContent(
+            ui.find_by_test_id("s").unwrap(),
+        ))
+        .into_iter()
+        .find(|c| ui.widget(*c).kind == WidgetKind::Surface)
+        .expect("the switch track");
+    assert_eq!(ui.absolute_frame(track).width, 80.0, "parts follow the kit");
     let mut after: Vec<_> = ui.widgets.keys().copied().collect();
-    let mut before = before;
     before.sort_unstable();
     after.sort_unstable();
     assert_eq!(before, after, "no widget created or destroyed");
@@ -799,4 +830,249 @@ fn a_rebuild_retires_an_open_themed_select_menu() {
     click_at_centre(&mut ui, id);
     ui.choose_context_menu_item(&["Large"]).unwrap();
     assert_eq!(pick.get(), 1);
+}
+
+/// Themed slider and progress bar measure like their native twins: in a
+/// row with no widths, each gets the platform's default width.
+#[test]
+fn themed_slider_and_progress_measure_like_native_ones() {
+    use crate::view::Row;
+    fn row(tier: ControlStyle) -> View {
+        Row::new()
+            .child(
+                Slider::new(0.0, 1.0)
+                    .test_id("s")
+                    .a11y_label("S")
+                    .control_style(tier),
+            )
+            .child(
+                ProgressBar::new()
+                    .value(|| 0.5)
+                    .test_id("p")
+                    .a11y_label("P")
+                    .control_style(tier),
+            )
+            .into()
+    }
+    let native = ui(|| row(ControlStyle::Native));
+    let themed = ui(|| row(ControlStyle::Themed));
+    for id in ["s", "p"] {
+        let n = native.absolute_frame(native.find_by_test_id(id).unwrap());
+        let t = themed.absolute_frame(themed.find_by_test_id(id).unwrap());
+        assert!(n.width >= 100.0, "{id}: native {n:?}");
+        assert_eq!(t.width, n.width, "{id}: themed {t:?} vs native {n:?}");
+    }
+}
+
+/// A themed button alone at a window's root keeps its control size, as the
+/// native one does, instead of filling the window.
+#[test]
+fn a_themed_root_button_keeps_its_control_size() {
+    let mk = |tier: ControlStyle| {
+        HeadlessUi::new(
+            App::new().window(
+                Window::new("t", move || {
+                    Button::new("Go").test_id("b").control_style(tier).into()
+                })
+                .size(480.0, 360.0),
+            ),
+        )
+    };
+    let native = mk(ControlStyle::Native);
+    let themed = mk(ControlStyle::Themed);
+    let n = native.absolute_frame(native.find_by_test_id("b").unwrap());
+    let t = themed.absolute_frame(themed.find_by_test_id("b").unwrap());
+    assert!(t.height < 60.0, "not window-sized: {t:?} (native {n:?})");
+    assert_eq!(t.width, n.width);
+}
+
+fn clear_button(ui: &HeadlessUi) -> WidgetId {
+    *ui.widgets
+        .iter()
+        .find(|(_, w)| w.accessible_name() == Some("Clear"))
+        .expect("a clear button")
+        .0
+}
+
+/// A disabled search field cannot be cleared.
+#[test]
+fn a_disabled_search_field_cannot_be_cleared() {
+    let text = signal(String::from("cats"));
+    let mut ui = ui(move || {
+        super::SearchField::new()
+            .bind(text)
+            .enabled(false)
+            .a11y_label("Search")
+            .into()
+    });
+    let clear = clear_button(&ui);
+    assert!(ui.is_hidden(clear), "no clear button while disabled");
+    ui.click_id(clear);
+    assert_eq!(text.get(), "cats");
+}
+
+/// An unbound search field tracks what is typed, so Clear appears and
+/// empties it.
+#[test]
+fn an_unbound_search_field_shows_clear_after_typing() {
+    let seen = Rc::new(std::cell::RefCell::new(Vec::<String>::new()));
+    let s = seen.clone();
+    let mut ui = ui(move || {
+        let s = s.clone();
+        super::SearchField::new()
+            .a11y_label("Search")
+            .on_input(move |q| s.borrow_mut().push(q))
+            .into()
+    });
+    let clear = clear_button(&ui);
+    assert!(ui.is_hidden(clear));
+    let editor = ui.only(WidgetKind::TextInput);
+    ui.type_text(editor, "dogs");
+    assert!(!ui.is_hidden(clear), "typing reveals Clear");
+    click_at_centre(&mut ui, clear);
+    assert_eq!(ui.widget(editor).text, "");
+    assert!(ui.is_hidden(clear));
+    assert_eq!(seen.borrow().last().map(String::as_str), Some(""));
+}
+
+// ---- Review minors ----
+
+/// The app's font on a themed button reaches its label.
+#[test]
+fn a_themed_button_label_takes_the_apps_font_size() {
+    let ui = ui(|| {
+        Button::new("Big")
+            .font_size(32.0)
+            .control_style(ControlStyle::Themed)
+            .into()
+    });
+    let label = ui.find_by_text("Big").unwrap();
+    assert_eq!(ui.widget(label).font_size, Some(32.0));
+}
+
+/// A destructive themed button is drawn in the danger colour.
+#[test]
+fn a_destructive_themed_button_is_drawn_in_the_danger_colour() {
+    use crate::protocol::ButtonRole;
+    let ui = ui(|| {
+        ThemeScope::new(
+            crate::theme::Theme::aluminium(),
+            Column::new()
+                .child(Button::new("Keep").control_style(ControlStyle::Themed))
+                .child(
+                    Button::new("Delete")
+                        .role(ButtonRole::Destructive)
+                        .control_style(ControlStyle::Themed),
+                ),
+        )
+        .into()
+    });
+    let keep = ui.widget(ui.find_by_text("Keep").unwrap()).text_color;
+    let delete = ui.widget(ui.find_by_text("Delete").unwrap()).text_color;
+    assert_ne!(keep, delete);
+}
+
+/// A radio row shows hover under the pointer.
+#[test]
+fn a_themed_radio_row_shows_hover() {
+    let mut ui = ui(|| {
+        ThemeScope::new(
+            crate::theme::Theme::aluminium(),
+            RadioGroup::new(["One", "Two"])
+                .a11y_label("Count")
+                .control_style(ControlStyle::Themed),
+        )
+        .into()
+    });
+    let two = ui.find_by_text("Two").unwrap();
+    // The row is the label's surface ancestor; the circle its first
+    // surface descendant.
+    let row = ui
+        .widgets
+        .iter()
+        .filter(|(_, w)| w.kind == WidgetKind::Surface && w.clickable && !w.focusable)
+        .map(|(id, _)| *id)
+        .find(|id| {
+            ui.native_children(crate::protocol::NativeParent::SurfaceContent(*id))
+                .contains(&two)
+        })
+        .expect("the second row");
+    let circle = ui
+        .native_children(crate::protocol::NativeParent::SurfaceContent(row))
+        .into_iter()
+        .find(|c| ui.widget(*c).kind == WidgetKind::Surface)
+        .expect("its circle");
+    let rest = (ui.widget(circle).background, ui.widget(circle).border_color);
+    ui.hover(row, true);
+    let hovered = (ui.widget(circle).background, ui.widget(circle).border_color);
+    assert_ne!(hovered, rest);
+}
+
+/// An indeterminate themed bar sweeps, and rests when motion is reduced.
+#[test]
+fn an_indeterminate_themed_bar_sweeps_unless_motion_is_reduced() {
+    let bar_x = |ui: &HeadlessUi| {
+        // The rail's parts, left to right: where each starts.
+        let mut parts: Vec<f32> = ui
+            .widgets
+            .iter()
+            .filter(|(_, w)| w.kind == WidgetKind::Surface && w.a11y_hidden)
+            .map(|(id, _)| ui.absolute_frame(*id).x)
+            .collect();
+        parts.sort_by(f32::total_cmp);
+        parts
+    };
+    let mk = || {
+        ui(|| {
+            ProgressBar::new()
+                .indeterminate(|| true)
+                .a11y_label("Busy")
+                .width(300.0)
+                .control_style(ControlStyle::Themed)
+                .into()
+        })
+    };
+    let mut moving = mk();
+    let start = bar_x(&moving);
+    moving.advance_timers(300);
+    assert_ne!(bar_x(&moving), start, "the bar sweeps");
+
+    let mut still = mk();
+    still.set_environment(crate::protocol::Environment {
+        reduce_motion: true,
+        ..Default::default()
+    });
+    let start = bar_x(&still);
+    still.advance_timers(300);
+    assert_eq!(bar_x(&still), start, "reduced motion: the bar rests");
+}
+
+/// Only an inert group with no accessibility metadata is presentational:
+/// a group with help or a test identifier stays in the tree.
+#[test]
+fn a_group_with_accessibility_metadata_is_not_presentational() {
+    use crate::view::Surface;
+    let ui = ui(|| {
+        Column::new()
+            .child(
+                Surface::new()
+                    .a11y_role(AccessibilityRole::Group)
+                    .a11y_help("Group help")
+                    .test_id("g")
+                    .child(Text::new("inside")),
+            )
+            .child(
+                Surface::new()
+                    .a11y_role(AccessibilityRole::Group)
+                    .child(Text::new("chrome")),
+            )
+            .into()
+    });
+    let tree = ui.a11y_tree();
+    assert!(
+        tree.contains("group id=\"g\" help=\"Group help\""),
+        "{tree}"
+    );
+    assert!(tree.contains("    text \"inside\""), "{tree}");
+    assert!(tree.contains("\n  text \"chrome\""), "{tree}");
 }

@@ -1,15 +1,15 @@
 //! Themed checkbox, switch and radio group: controls drawn as an
 //! indicator (a box, a track, circles) beside their text.
 
-use super::button::text_role;
+use super::button::{label_text, text_role};
 use super::dispatch::{reader, take_value, Common};
 use super::glyphs;
 use super::shell::{Keys, Shell};
-use super::state::{Machine, Painter, Pick};
+use super::state::{Machine, Painter};
 use crate::protocol::{AccessibilityRole, ControlSize, Key, Prop, Stroke};
 use crate::reactive::{effect, signal, untrack, Signal};
 use crate::style::Align;
-use crate::theme::{use_theme, Space, Theme, ThemeHandle};
+use crate::theme::{use_theme, ComponentStyle, Space, Theme, ThemeHandle};
 use crate::view::{
     Dyn, Element, ElementBuilder, Reactive, Row, Shape, Spacer, Surface, Text, View,
 };
@@ -113,26 +113,20 @@ pub(super) fn mirror<T: Clone + PartialEq + 'static>(source: Reactive<T>) -> Sig
     }
 }
 
-/// A fixed-size part's size under `theme`, in points (0 for an axis the
-/// style leaves to layout).
-fn part_size(theme: &ThemeHandle, pick: &Pick) -> (f32, f32) {
-    theme.with(|t| {
-        let (w, h) = pick(t).rest.resolved_size(t);
-        (w.unwrap_or(0.0), h.unwrap_or(0.0))
-    })
-}
-
-/// A glyph shape `size` points square, stroked in `painter`'s foreground.
-pub(super) fn glyph(path: crate::protocol::ShapePath, size: f32, painter: &Painter) -> Shape {
+/// A glyph shape `size(theme)` points square (following the theme),
+/// stroked in `painter`'s foreground.
+pub(super) fn glyph(
+    path: crate::protocol::ShapePath,
+    size: fn(&Theme) -> f32,
+    painter: &Painter,
+) -> Shape {
     let p = painter.clone();
-    Shape::new(path)
-        .width(size)
-        .height(size)
-        .no_fill()
-        .dynamic_stroke(move || {
-            let weight = p.theme.with(|t| t.metrics.border_width * GLYPH_WEIGHT);
-            Some(Stroke::new(p.theme.resolve(p.foreground()), weight))
-        })
+    let mut shape = Shape::new(path).no_fill();
+    super::shell::sized(shape.el_mut(), move |t| (Some(size(t)), Some(size(t))));
+    shape.dynamic_stroke(move || {
+        let weight = p.theme.with(|t| t.metrics.border_width * GLYPH_WEIGHT);
+        Some(Stroke::new(p.theme.resolve(p.foreground()), weight))
+    })
 }
 
 fn toggle(props: ToggleProps, events: ToggleEvents, common: Common, switch: bool) -> View {
@@ -150,33 +144,42 @@ fn toggle(props: ToggleProps, events: ToggleEvents, common: Common, switch: bool
         },
         flags: flags.clone(),
     };
-    let (width, height) = part_size(&theme, &indicator.pick);
-    let mut part = Surface::new().width(width).height(height).a11y_hidden(true);
+    let pick: fn(&Theme) -> ComponentStyle = if switch {
+        |t| t.components.switch
+    } else {
+        |t| t.components.checkbox
+    };
+    let mut part = Surface::new().a11y_hidden(true);
+    super::shell::part(part.el_mut(), pick);
     indicator.paint(part.el_mut(), true);
     let part = if switch {
+        fn thumb_style(t: &Theme) -> ComponentStyle {
+            // The thumb of an on switch takes the track's foreground.
+            let mut thumb = t.components.switch_thumb;
+            if thumb.selected.background.is_none() {
+                thumb.selected.background = t.components.switch.rest.foreground;
+            }
+            thumb
+        }
         let thumb = Painter {
             theme: theme.clone(),
-            pick: Rc::new(|t: &Theme| {
-                // The thumb of an on switch takes the track's foreground.
-                let mut thumb = t.components.switch_thumb;
-                if thumb.selected.background.is_none() {
-                    thumb.selected.background = t.components.switch.rest.foreground;
-                }
-                thumb
-            }),
+            pick: Rc::new(thumb_style),
             flags,
         };
-        let (tw, th) = part_size(&theme, &thumb.pick);
-        let mut knob = Surface::new().width(tw).height(th);
+        let mut knob = Surface::new();
+        super::shell::part(knob.el_mut(), thumb_style);
         thumb.paint(knob.el_mut(), false);
         // The thumb sits at the leading end when off and the trailing end
-        // when on: the spacer on the other side takes the free space.
-        let inset = ((height - th) / 2.0).max(0.0);
+        // when on: the spacer on the other side takes the free space. It
+        // is inset from the track by half their height difference.
+        let mut track = Row::new().grow().align(Align::Center);
+        track.el_mut().style.set_sizer(|t, style| {
+            let track = t.components.switch.rest.resolved_size(t).1.unwrap_or(0.0);
+            let thumb = thumb_style(t).rest.resolved_size(t).1.unwrap_or(0.0);
+            style.padding = crate::style::Edges::all(((track - thumb) / 2.0).max(0.0));
+        });
         part.child(
-            Row::new()
-                .grow()
-                .align(Align::Center)
-                .padding(inset)
+            track
                 .child(Spacer::new().hidden(move || !checked.get()))
                 .child(knob)
                 .child(Spacer::new().hidden(move || checked.get())),
@@ -184,15 +187,21 @@ fn toggle(props: ToggleProps, events: ToggleEvents, common: Common, switch: bool
     } else {
         part.align(Align::Center)
             .justify(crate::style::Justify::Center)
-            .child(glyph(glyphs::check(), height, &indicator).hidden(move || !checked.get()))
+            .child(
+                glyph(
+                    glyphs::check(),
+                    |t| t.components.checkbox.rest.resolved_size(t).1.unwrap_or(0.0),
+                    &indicator,
+                )
+                .hidden(move || !checked.get()),
+            )
     };
     let mut content: Vec<View> = vec![part.into()];
     let label = props.label.map(reader);
     if let Some(label) = &label {
         let label = label.clone();
         let m = machine.clone();
-        let text = Text::dynamic(move || label())
-            .text_style(text_role(props.size))
+        let text = label_text(Text::dynamic(move || label()), props.size, &common.style)
             .dynamic_color(move || {
                 if m.is_enabled() {
                     crate::theme::ColorToken::Label
@@ -439,17 +448,19 @@ fn radio_row(
     let m = machine.clone();
     let c = choice.clone();
     let on = move || c.current() == index;
+    // Each row has its own hover and press; enabled and focus are the
+    // group's.
+    let own = Machine::new(machine.enabled.clone());
     let flags = {
         let on = on.clone();
         let m = m.clone();
+        let own = own.clone();
         Rc::new(move || {
             let mut flags = m.flags(on());
             // Only the selected button shows the group's focus.
             flags.focused &= flags.selected;
-            // Hover and press belong to the row under the pointer, which
-            // the group cannot tell apart; the group shows neither.
-            flags.hovered = false;
-            flags.pressed = false;
+            flags.hovered = own.hovered.get();
+            flags.pressed = own.pressed.get();
             flags
         })
     };
@@ -462,21 +473,22 @@ fn radio_row(
         }),
         flags,
     };
-    let (w, h) = part_size(theme, &circle.pick);
     let mut dot_surface = Surface::new()
-        .width(w)
-        .height(h)
         .align(Align::Center)
         .justify(crate::style::Justify::Center);
+    super::shell::part(dot_surface.el_mut(), |t| t.components.radio);
     circle.paint(dot_surface.el_mut(), true);
     let dot = {
         let p = circle.clone();
         let on = on.clone();
-        Shape::new(glyphs::dot())
-            .width(h)
-            .height(h)
+        let mut dot = Shape::new(glyphs::dot())
             .dynamic_fill(move || p.foreground())
-            .hidden(move || !on())
+            .hidden(move || !on());
+        super::shell::sized(dot.el_mut(), |t| {
+            let h = t.components.radio.rest.resolved_size(t).1;
+            (h, h)
+        });
+        dot
     };
     let m2 = machine.clone();
     let text = Text::new(item)
@@ -490,9 +502,16 @@ fn radio_row(
         });
     let c = choice.clone();
     let enabled = machine.enabled.clone();
+    let hover = own.clone();
     Surface::new()
         .focusable(false)
         .a11y_hidden(true)
+        .on_hover(move |h| hover.hover(h, &None))
+        .on_pointer_events(crate::protocol::PointerMask::PRESS, move |e| {
+            if e.button == Some(crate::protocol::PointerButton::Primary) {
+                own.pointer(&e)
+            }
+        })
         .on_click(move || {
             if enabled() {
                 c.pick(index)
