@@ -8,8 +8,10 @@
 //!    such as `set_window_appearance` and file dialogs need it).
 //! 2. [`UiCore::route`] matches the event to a handler method. Each arm is a
 //!    single call returning a [`Flow`].
-//! 3. [`UiCore::finish`] relays out and drains the batch, unless the handler
-//!    returned [`Flow::Skip`] (the event changed nothing).
+//! 3. Work posted through [`UiHandle`](super::UiHandle)s runs (every event
+//!    drains the queue, not only `Wake`), then [`UiCore::finish`] relays
+//!    out and drains the batch, unless the handler returned [`Flow::Skip`]
+//!    and nothing was posted (the event changed nothing).
 
 use super::context::{CurrentCoreGuard, CurrentWindowGuard};
 use super::tree::TextOutcome;
@@ -62,6 +64,7 @@ impl UiCore {
         // window.
         if self.is_client_event(&event) {
             self.client_event(event);
+            self.drain_queue();
             return self.finish();
         }
         if let Event::AppearanceChanged(_) = event {
@@ -73,9 +76,16 @@ impl UiCore {
         self.inner.borrow_mut().tree.record_user_value(&event);
         let _current_core = CurrentCoreGuard::enter(&self.inner);
         let _current_window = CurrentWindowGuard::enter(self.event_window(&event));
-        match self.route(event) {
-            Flow::Finish => self.finish(),
-            Flow::Skip => Vec::new(),
+        let flow = self.route(event);
+        // Work posted through `UiHandle`s runs after every event, not only
+        // after `Wake`: a backend whose waker fires late (or not at all)
+        // must not strand posts while timers and input keep it busy. Same
+        // budget as a wake; the rest gets a rewake. Only at the outermost
+        // dispatch, with no current window (see `drain_queue`).
+        let drained = self.drain_queue();
+        match flow {
+            Flow::Skip if !drained => Vec::new(),
+            Flow::Finish | Flow::Skip => self.finish(),
         }
     }
 
@@ -188,11 +198,9 @@ impl UiCore {
                 self.call(id, |h| h.on_pointer.clone(), |f| f(pointer))
             }
             Event::EnvironmentChanged(environment) => self.environment_changed(environment),
-            // The same as `UiCore::wake`.
-            Event::Wake => {
-                self.drain_queue();
-                Flow::Finish
-            }
+            // The same as `UiCore::wake`: `dispatch` drains the queue after
+            // every event.
+            Event::Wake => Flow::Finish,
             // Chrome, split views, web views, status items and quitting
             // (WS-1 Phase D): the logic is in `view::chrome`.
             Event::WindowInsetsChanged { window, insets } => {
