@@ -18,7 +18,12 @@
 use std::cell::{Cell, RefCell};
 use std::rc::Weak;
 
-use aluminium_core::protocol::{AccessibilityRole, Event, Prop, WidgetId};
+use aluminium_core::protocol::{
+    AccessibilityRole, CornerRadii, Event, PointerMask, Prop, Shadow, WidgetId,
+};
+use objc2_core_foundation::{CGPoint, CGRect, CGSize};
+use objc2_core_graphics::{CGMutablePath, CGPath};
+use objc2_quartz_core::{CALayer, CAShapeLayer};
 
 use objc2::rc::Retained;
 use objc2::runtime::AnyObject;
@@ -32,7 +37,7 @@ use objc2_app_kit::{
     NSVisualEffectMaterial, NSVisualEffectState, NSVisualEffectView, NSWindow,
 };
 use objc2_foundation::{
-    ns_string, NSArray, NSClassFromString, NSObjectProtocol, NSRange, NSRect, NSString,
+    ns_string, NSArray, NSNumber, NSObjectProtocol, NSPoint, NSRange, NSRect, NSSize, NSString,
 };
 
 use super::app::Shared;
@@ -82,10 +87,19 @@ pub(super) fn apply_prop(entry: &mut WidgetEntry, prop: Prop) {
             }
         }
         Prop::CornerRadius(radius) => {
-            if let Some(layer) = backing_layer(view) {
-                let _: () = unsafe { msg_send![&*layer, setCornerRadius: f64::from(radius)] };
-            }
+            view.ivars().radii.set(CornerRadii::all(radius));
+            view.update_shape();
         }
+        Prop::CornerRadii(radii) => {
+            view.ivars().radii.set(radii);
+            view.update_shape();
+        }
+        Prop::Shadow(shadow) => {
+            *view.ivars().shadow.borrow_mut() = shadow.map(|s| (ns_color(s.color), s));
+            view.update_shape();
+            view.refresh_colors();
+        }
+        Prop::Opacity(opacity) => view.setAlphaValue(f64::from(opacity.clamp(0.0, 1.0))),
         Prop::Material(value) => {
             // An unknown material keeps the current visual rather than
             // replacing it with a guess.
@@ -105,10 +119,18 @@ pub(super) fn apply_prop(entry: &mut WidgetEntry, prop: Prop) {
             view.ivars().pending_material.set(None);
             view.ivars().material.set(value);
             view.update_visual();
+            view.update_shape();
         }
         Prop::Clickable(enabled) => view.set_clickable(enabled),
         Prop::Focusable(enabled) => view.set_focusable(enabled),
         Prop::Hoverable(enabled) => view.set_hoverable(enabled),
+        // A themed control's state, reported as the control's.
+        Prop::Checked(checked) => view.update_control(|c| c.checked = checked),
+        Prop::Indeterminate(on) => view.update_control(|c| c.indeterminate = on),
+        Prop::Value(value) => view.update_control(|c| c.value = value),
+        Prop::Range { min, max } => view.update_control(|c| c.range = (min, max)),
+        Prop::Items(items) => view.update_control(|c| c.items = items),
+        Prop::Selected(selected) => view.update_control(|c| c.selected = selected),
         _ => {}
     }
 }
@@ -134,7 +156,7 @@ fn make_material_view(
     material: aluminium_core::Material,
 ) -> Retained<NSView> {
     if material == aluminium_core::Material::Glass {
-        if let Some(class) = NSClassFromString(ns_string!("NSGlassEffectView")) {
+        if let Some(class) = super::availability::class(ns_string!("NSGlassEffectView")) {
             // SAFETY: availability is checked at runtime; NSGlassEffectView
             // is an NSView subclass and supports the standard `new` family.
             let object: Retained<AnyObject> = unsafe { msg_send![class, new] };
@@ -165,6 +187,13 @@ pub(super) struct SurfaceViewIvars {
     focusable: Cell<bool>,
     hoverable: Cell<bool>,
     pressed: Cell<bool>,
+    /// `PointerEvents` (see `pointer.rs`).
+    pointer: Cell<PointerMask>,
+    /// `Shadow`, with its colour kept as an `NSColor` to resolve again
+    /// when the appearance changes.
+    shadow: RefCell<Option<(Retained<NSColor>, Shadow)>>,
+    /// `CornerRadius` or `CornerRadii`.
+    radii: Cell<CornerRadii>,
     tracking: RefCell<Option<Retained<NSTrackingArea>>>,
     /// The `Material` prop; `None` draws `background` on this view's layer.
     material: Cell<Option<aluminium_core::Material>>,
@@ -184,6 +213,41 @@ pub(super) struct SurfaceViewIvars {
     explicit_role: Cell<Option<AccessibilityRole>>,
     /// `AccessibilityHidden`: no element, and no children.
     a11y_hidden: Cell<bool>,
+    /// Whether `AccessibilityHelp` set a help (AppKit also reports the
+    /// tooltip as help, so the attribute alone does not say).
+    explicit_help: Cell<bool>,
+    /// The state a surface with a control's role (a themed control)
+    /// reports to assistive technology.
+    control: RefCell<ControlState>,
+}
+
+/// What a surface given a control's role reports as that control, from the
+/// same props as the native kind: `Enabled`, `Checked` and `Indeterminate`
+/// (checkbox, switch), `Value` and `Range` (slider, spin button, progress),
+/// `Items` and `Selected` (pop-up button, radio group).
+#[derive(Debug, Clone)]
+pub(super) struct ControlState {
+    enabled: bool,
+    checked: bool,
+    indeterminate: bool,
+    value: f64,
+    range: (f64, f64),
+    items: Vec<String>,
+    selected: usize,
+}
+
+impl Default for ControlState {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            checked: false,
+            indeterminate: false,
+            value: 0.0,
+            range: (0.0, 1.0),
+            items: Vec::new(),
+            selected: 0,
+        }
+    }
 }
 
 define_class!(
@@ -234,17 +298,41 @@ define_class!(
         // under it as they do in the widget tree: a group, a button when
         // clickable, or the role its `AccessibilityRole` prop names.
 
+        // A presentational surface (see `is_presentational`) is not one:
+        // its children take its place under its parent.
+
         // SAFETY: overrides the NSAccessibility method with the same
         // signature.
         #[unsafe(method(isAccessibilityElement))]
         fn is_accessibility_element(&self) -> bool {
-            !self.ivars().a11y_hidden.get()
+            !self.ivars().a11y_hidden.get() && !self.is_presentational()
         }
 
         // SAFETY: as above.
         #[unsafe(method(isAccessibilityEnabled))]
         fn is_accessibility_enabled(&self) -> bool {
-            true
+            self.ivars().control.borrow().enabled
+        }
+
+        /// A themed control's value, as its native twin reports it.
+        // SAFETY: as above; returns an autoreleased object or nil.
+        #[unsafe(method_id(accessibilityValue))]
+        fn accessibility_value(&self) -> Option<Retained<AnyObject>> {
+            self.control_value()
+        }
+
+        // SAFETY: as above.
+        #[unsafe(method_id(accessibilityMinValue))]
+        fn accessibility_min_value(&self) -> Option<Retained<AnyObject>> {
+            self.has_range()
+                .then(|| NSNumber::new_f64(self.ivars().control.borrow().range.0).into())
+        }
+
+        // SAFETY: as above.
+        #[unsafe(method_id(accessibilityMaxValue))]
+        fn accessibility_max_value(&self) -> Option<Retained<AnyObject>> {
+            self.has_range()
+                .then(|| NSNumber::new_f64(self.ivars().control.borrow().range.1).into())
         }
 
         // SAFETY: as above; returns an autoreleased NSString.
@@ -290,7 +378,8 @@ define_class!(
         // SAFETY: as above.
         #[unsafe(method(accessibilityPerformPress))]
         fn accessibility_perform_press(&self) -> bool {
-            let clickable = self.ivars().clickable.get();
+            let clickable =
+                self.ivars().clickable.get() && self.ivars().control.borrow().enabled;
             if clickable {
                 self.perform_press();
             }
@@ -346,10 +435,35 @@ define_class!(
         #[unsafe(method(mouseExited:))]
         fn mouse_exited(&self, _event: &NSEvent) { self.dispatch_hover(false); }
 
+        /// Transparent to AppKit's hit test where the surface itself (not a
+        /// child) is hit, unless it takes the pointer (see `pointer.rs`)
+        /// or is focusable, so a click still focuses it.
+        #[unsafe(method_id(hitTest:))]
+        fn hit_test(&self, point: NSPoint) -> Option<Retained<NSView>> {
+            // SAFETY: the superclass implementation, same argument.
+            let hit: Option<Retained<NSView>> = unsafe { msg_send![super(self), hitTest: point] };
+            let own = hit.as_deref().is_some_and(|hit| self.is_own_view(hit));
+            if own && !self.takes_pointer() {
+                None
+            } else {
+                hit
+            }
+        }
+
+        #[unsafe(method(setFrameSize:))]
+        fn set_frame_size(&self, size: NSSize) {
+            // SAFETY: the superclass implementation, same argument.
+            let _: () = unsafe { msg_send![super(self), setFrameSize: size] };
+            self.update_shape();
+        }
+
         #[unsafe(method(mouseDown:))]
         fn mouse_down(&self, _event: &NSEvent) {
             if self.ivars().clickable.get() {
                 self.ivars().pressed.set(true);
+                if let Some(shared) = self.ivars().shared.upgrade() {
+                    shared.state.borrow_mut().pressed_surface = Some(self.ivars().id);
+                }
             } else {
                 let _: () = unsafe { msg_send![super(self), mouseDown: _event] };
             }
@@ -362,6 +476,12 @@ define_class!(
                 return;
             }
             if !self.ivars().pressed.replace(false) { return; }
+            if let Some(shared) = self.ivars().shared.upgrade() {
+                let mut st = shared.state.borrow_mut();
+                if st.pressed_surface == Some(self.ivars().id) {
+                    st.pressed_surface = None;
+                }
+            }
             let point = self.convertPoint_fromView(_event.locationInWindow(), None);
             let bounds = self.bounds();
             if point.x < bounds.origin.x || point.y < bounds.origin.y
@@ -384,6 +504,9 @@ impl SurfaceView {
             focusable: Cell::new(false),
             hoverable: Cell::new(false),
             pressed: Cell::new(false),
+            pointer: Cell::new(PointerMask::NONE),
+            shadow: RefCell::new(None),
+            radii: Cell::new(CornerRadii::all(0.0)),
             tracking: RefCell::new(None),
             material: Cell::new(None),
             pending_material: Cell::new(None),
@@ -393,6 +516,8 @@ impl SurfaceView {
             border: RefCell::new(None),
             explicit_role: Cell::new(None),
             a11y_hidden: Cell::new(false),
+            explicit_help: Cell::new(false),
+            control: RefCell::new(ControlState::default()),
         });
         unsafe { msg_send![super(this), initWithFrame: NSRect::ZERO] }
     }
@@ -416,7 +541,8 @@ impl SurfaceView {
     }
 
     /// Whether the app gave this surface an interactive role (a themed
-    /// control).
+    /// control): it is then focusable as that control is, and reports the
+    /// control's state.
     pub(super) fn has_control_role(&self) -> bool {
         self.ivars()
             .explicit_role
@@ -424,8 +550,98 @@ impl SurfaceView {
             .is_some_and(|r| r.is_interactive())
     }
 
+    /// Whether this is a presentational surface: an explicit `Group` role,
+    /// no accessible name, help or test identifier, and nothing the user
+    /// can do with it (not clickable or focusable, no pointer events):
+    /// themed chrome around a native editor. Assistive technology skips it
+    /// and sees its content in its place, as in the headless tree.
+    pub(super) fn is_presentational(&self) -> bool {
+        let ivars = self.ivars();
+        ivars.explicit_role.get() == Some(AccessibilityRole::Group)
+            && self.explicit_label().is_none()
+            && !ivars.explicit_help.get()
+            && self
+                .accessibilityIdentifier()
+                .is_none_or(|id| id.length() == 0)
+            && !ivars.clickable.get()
+            && !ivars.focusable.get()
+            && ivars.pointer.get().is_empty()
+    }
+
+    /// `Enabled` on a surface: assistive technology reports a disabled
+    /// themed control as disabled, and cannot press it.
+    pub(super) fn set_enabled(&self, enabled: bool) {
+        self.update_control(|c| c.enabled = enabled);
+    }
+
+    pub(super) fn is_enabled(&self) -> bool {
+        self.ivars().control.borrow().enabled
+    }
+
+    fn update_control(&self, f: impl FnOnce(&mut ControlState)) {
+        f(&mut self.ivars().control.borrow_mut());
+        if self.has_control_role() {
+            // SAFETY: posting a notification about this element, with an
+            // AppKit notification constant, on the main thread.
+            unsafe {
+                objc2_app_kit::NSAccessibilityPostNotification(
+                    self,
+                    objc2_app_kit::NSAccessibilityValueChangedNotification,
+                )
+            };
+        }
+    }
+
+    /// Whether the surface's role reports a value range.
+    fn has_range(&self) -> bool {
+        matches!(
+            self.ivars().explicit_role.get(),
+            Some(
+                AccessibilityRole::Slider
+                    | AccessibilityRole::SpinButton
+                    | AccessibilityRole::ProgressIndicator
+            )
+        )
+    }
+
+    /// The value a themed control reports, by its role, as its native twin
+    /// does: a checkbox or switch 1 or 0 (2 when mixed), a slider, spin
+    /// button or progress indicator its number (none while indeterminate),
+    /// a pop-up button or radio group the selected item's text.
+    pub(super) fn control_value(&self) -> Option<Retained<AnyObject>> {
+        let control = self.ivars().control.borrow();
+        match self.ivars().explicit_role.get()? {
+            AccessibilityRole::Checkbox | AccessibilityRole::Switch => {
+                let state = if control.indeterminate {
+                    2
+                } else {
+                    i32::from(control.checked)
+                };
+                Some(NSNumber::new_i32(state).into())
+            }
+            AccessibilityRole::ProgressIndicator if control.indeterminate => None,
+            AccessibilityRole::Slider
+            | AccessibilityRole::SpinButton
+            | AccessibilityRole::ProgressIndicator => Some(NSNumber::new_f64(control.value).into()),
+            AccessibilityRole::PopUpButton | AccessibilityRole::RadioGroup => {
+                let item = control.items.get(control.selected)?;
+                Some(NSString::from_str(item).into())
+            }
+            _ => None,
+        }
+    }
+
+    /// Whether a themed progress indicator is indeterminate.
+    pub(super) fn is_indeterminate(&self) -> bool {
+        self.ivars().control.borrow().indeterminate
+    }
+
     pub(super) fn set_explicit_role(&self, role: Option<AccessibilityRole>) {
         self.ivars().explicit_role.set(role);
+    }
+
+    pub(super) fn set_explicit_help(&self, help: bool) {
+        self.ivars().explicit_help.set(help);
     }
 
     pub(super) fn set_a11y_hidden(&self, hidden: bool) {
@@ -472,7 +688,7 @@ impl SurfaceView {
                 effect.setWantsLayer(true);
                 self.addSubview(&effect);
                 fill(&effect, &content);
-                if effect.respondsToSelector(sel!(setContentView:)) {
+                if super::availability::responds(&*effect, sel!(setContentView:)) {
                     // NSGlassEffectView draws its content view inside the
                     // glass, and sizes it.
                     // SAFETY: `contentView` is an NSView property.
@@ -500,7 +716,11 @@ impl SurfaceView {
         let background = self.ivars().background.borrow().clone();
         let border = self.ivars().border.borrow().clone();
         let content = self.content();
-        let tinted = self.ivars().material.get().is_some();
+        // With a material, the background tints the effect; with a shadow,
+        // this view's layer cannot clip, so the content's layer, which
+        // does, carries the background.
+        let tinted =
+            self.ivars().material.get().is_some() || self.ivars().shadow.borrow().is_some();
         let (own, tint) = if tinted {
             (None, background.as_deref())
         } else {
@@ -512,10 +732,181 @@ impl SurfaceView {
         if let Some(border) = &border {
             set_layer_color(self, self, LayerColor::Border, Some(border));
         }
+        let shadow = self
+            .ivars()
+            .shadow
+            .borrow()
+            .as_ref()
+            .map(|(c, _)| c.clone());
+        set_layer_color(self, self, LayerColor::Shadow, shadow.as_deref());
     }
 
     fn set_clickable(&self, enabled: bool) {
         self.ivars().clickable.set(enabled);
+    }
+
+    pub(super) fn set_pointer_mask(&self, mask: PointerMask) {
+        self.ivars().pointer.set(mask);
+    }
+
+    /// Drop a press in progress: its release reports no `Clicked`.
+    pub(super) fn clear_press(&self) {
+        self.ivars().pressed.set(false);
+    }
+
+    /// Whether the surface takes a press on itself (see the hit test).
+    fn takes_pointer(&self) -> bool {
+        super::pointer::takes_pointer(self.ivars().pointer.get(), self.ivars().clickable.get())
+            || self.ivars().focusable.get()
+            || self
+                .ivars()
+                .shared
+                .upgrade()
+                .is_some_and(|s| s.hit_all.get())
+    }
+
+    /// Whether `view` is this surface or one of its own views (the content
+    /// view, the effect view), as opposed to a child widget.
+    fn is_own_view(&self, view: &NSView) -> bool {
+        let content = self.content();
+        std::ptr::eq(view, &**self)
+            || std::ptr::eq(view, &**content)
+            || self
+                .ivars()
+                .effect
+                .borrow()
+                .as_deref()
+                .is_some_and(|effect| std::ptr::eq(view, effect))
+    }
+
+    /// Lay out the shape: corner radii and the shadow.
+    ///
+    /// Without a shadow, this view's layer clips to the rounded shape.
+    /// With one, it cannot (the shadow is drawn outside its bounds), so it
+    /// carries the shadow, along a path of the same shape, and the content
+    /// and effect layers clip instead, as AppKit requires.
+    ///
+    /// Equal radii, or radii that are either one value or zero, are
+    /// `cornerRadius` with `maskedCorners`, which the border follows.
+    /// Unequal radii clip through a `CAShapeLayer` mask; the border is then
+    /// drawn with the largest radius under the mask.
+    pub(super) fn update_shape(&self) {
+        let Some(host) = self.layer() else {
+            return;
+        };
+        let shadow = self.ivars().shadow.borrow().as_ref().map(|(_, s)| *s);
+        let radii = self.ivars().radii.get();
+        let bounds = self.bounds();
+        // Whether the layer's minimum y is the view's top edge, by AppKit's
+        // own view-to-layer mapping (the layer's geometry flag alone does
+        // not say: an ancestor's can flip it).
+        let top_is_min_y = {
+            let top = self.convertPointToLayer(NSPoint::new(0.0, 0.0));
+            top.y <= bounds.size.height / 2.0
+        };
+        let corners = CornerSpec::of(radii, top_is_min_y);
+        let mut clips: Vec<Retained<CALayer>> = Vec::new();
+        let mut others: Vec<Retained<CALayer>> = Vec::new();
+        let inner: Vec<Retained<CALayer>> = [Some(self.content().into_super())]
+            .into_iter()
+            .chain([self.ivars().effect.borrow().clone()])
+            .flatten()
+            .filter_map(|view| view.layer())
+            .collect();
+        if shadow.is_some() {
+            clips.extend(inner);
+            others.push(host.clone());
+        } else {
+            clips.push(host.clone());
+            others.extend(inner);
+        }
+        let mask_path =
+            (!corners.uniform).then(|| rounded_path(bounds, radii, corners.top_is_min_y));
+        for layer in &clips {
+            layer.setMasksToBounds(true);
+            if corners.uniform {
+                corners.apply(layer);
+            } else {
+                // The mask rounds each corner; a radius would round them
+                // all to the largest.
+                layer.setCornerRadius(0.0);
+            }
+            match mask_path.as_ref() {
+                // Reshape the mask already there rather than replace it: a
+                // mask is a standalone layer, so inside a `Transaction` its
+                // new path animates from the old one, corner by corner.
+                Some(path) => match layer.mask().and_then(|m| m.downcast::<CAShapeLayer>().ok()) {
+                    Some(mask) => {
+                        // Where the corners are on screen: mid-animation,
+                        // the presentation's path, so an interrupted
+                        // change carries on from there instead of jumping
+                        // to the last target first; else the model's.
+                        // SAFETY: `presentationLayer` returns a copy of the
+                        // layer as displayed (or nil), read on the main
+                        // thread.
+                        let presented = unsafe { mask.presentationLayer() };
+                        let from = presented
+                            .and_then(|p| p.downcast::<CAShapeLayer>().ok())
+                            .and_then(|p| p.path())
+                            .or_else(|| mask.path());
+                        mask.setFrame(CGRect::new(CGPoint::new(0.0, 0.0), bounds.size));
+                        mask.setPath(Some(path));
+                        if let Some(shared) = self.ivars().shared.upgrade() {
+                            super::animation::animate_layer(
+                                &shared,
+                                &mask,
+                                ns_string!("path"),
+                                from.as_deref().map(|p| {
+                                    // SAFETY: a CGPath is a CoreFoundation
+                                    // object, toll-free an object.
+                                    unsafe { &*(p as *const CGPath).cast::<AnyObject>() }
+                                }),
+                            );
+                        }
+                    }
+                    None => {
+                        let mask = shape_mask(path, bounds);
+                        // SAFETY: the mask is a new layer with no
+                        // superlayer, owned by `layer` from here on.
+                        unsafe { layer.setMask(Some(&mask)) };
+                    }
+                },
+                // SAFETY: clearing the mask is always valid.
+                None => unsafe { layer.setMask(None) },
+            }
+        }
+        for layer in &others {
+            layer.setMasksToBounds(false);
+            // SAFETY: clearing the mask is always valid.
+            unsafe { layer.setMask(None) };
+        }
+        // This view's layer draws the background and border rounded
+        // either way, unless the mask on it does.
+        if corners.uniform || shadow.is_some() {
+            corners.apply(&host);
+        }
+        match shadow {
+            Some(shadow) => {
+                host.setShadowOpacity(1.0);
+                // Positive y is down. The offset is in the layer's own
+                // space, whose y runs down when its minimum y is the top
+                // edge (as in this flipped hierarchy) and up otherwise.
+                let down = if corners.top_is_min_y { 1.0 } else { -1.0 };
+                host.setShadowOffset(CGSize::new(
+                    f64::from(shadow.offset_x),
+                    down * f64::from(shadow.offset_y),
+                ));
+                // `blur` is a blur radius in the CSS sense, about twice
+                // Core Animation's `shadowRadius`.
+                host.setShadowRadius(f64::from(shadow.blur) / 2.0);
+                let path = rounded_path(bounds, radii, corners.top_is_min_y);
+                host.setShadowPath(Some(&path));
+            }
+            None => {
+                host.setShadowOpacity(0.0);
+                host.setShadowPath(None);
+            }
+        }
     }
 
     pub(super) fn is_clickable(&self) -> bool {
@@ -715,4 +1106,100 @@ fn composing_inside(container: &NSView) -> bool {
         return false;
     };
     text.hasMarkedText() && focused_view(&text).is_some_and(|view| view.isDescendantOf(container))
+}
+
+/// How a surface's corner radii map onto `cornerRadius` and
+/// `maskedCorners`.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(super) struct CornerSpec {
+    radius: f64,
+    /// `CACornerMask` bits.
+    masked: usize,
+    /// One radius (or zero) everywhere: no mask needed.
+    uniform: bool,
+    /// Whether the layer's minimum y is the top edge.
+    top_is_min_y: bool,
+}
+
+impl CornerSpec {
+    pub(super) fn of(radii: CornerRadii, top_is_min_y: bool) -> Self {
+        // `CACornerMask`: kCALayerMinXMinYCorner 1, MaxXMinY 2, MinXMaxY 4,
+        // MaxXMaxY 8.
+        let (tl, tr, bl, br) = if top_is_min_y {
+            (1, 2, 4, 8)
+        } else {
+            (4, 8, 1, 2)
+        };
+        let corners = [
+            (radii.top_left, tl),
+            (radii.top_right, tr),
+            (radii.bottom_right, br),
+            (radii.bottom_left, bl),
+        ];
+        let radius = corners.iter().map(|(r, _)| *r).fold(0.0f32, f32::max);
+        let uniform = corners.iter().all(|(r, _)| *r == 0.0 || *r == radius);
+        let masked = if uniform {
+            corners
+                .iter()
+                .filter(|(r, _)| *r > 0.0)
+                .map(|(_, bit)| bit)
+                .sum()
+        } else {
+            15
+        };
+        Self {
+            radius: f64::from(radius),
+            masked: if radius == 0.0 { 15 } else { masked },
+            uniform,
+            top_is_min_y,
+        }
+    }
+
+    fn apply(&self, layer: &CALayer) {
+        layer.setCornerRadius(self.radius);
+        // SAFETY: `maskedCorners` is a `CACornerMask` (NSUInteger) property.
+        let _: () = unsafe { msg_send![layer, setMaskedCorners: self.masked] };
+    }
+}
+
+/// A rounded rectangle with a radius per corner, each limited to half the
+/// shorter side.
+pub(super) fn rounded_path(
+    bounds: NSRect,
+    radii: CornerRadii,
+    top_is_min_y: bool,
+) -> objc2_core_foundation::CFRetained<CGPath> {
+    let (w, h) = (bounds.size.width, bounds.size.height);
+    let limit = (w.min(h) / 2.0).max(0.0);
+    let r = |v: f32| f64::from(v).min(limit).max(0.0);
+    let (top, bottom) = if top_is_min_y { (0.0, h) } else { (h, 0.0) };
+    let (tl, tr, br, bl) = (
+        r(radii.top_left),
+        r(radii.top_right),
+        r(radii.bottom_right),
+        r(radii.bottom_left),
+    );
+    let path = CGMutablePath::new();
+    let none = std::ptr::null();
+    // Corner arcs go through each corner point with `addArcToPoint`.
+    // SAFETY: every call appends to a path this function owns, with no
+    // transform.
+    unsafe {
+        CGMutablePath::move_to_point(Some(&path), none, tl, top);
+        CGMutablePath::add_arc_to_point(Some(&path), none, w, top, w, bottom, tr);
+        CGMutablePath::add_arc_to_point(Some(&path), none, w, bottom, 0.0, bottom, br);
+        CGMutablePath::add_arc_to_point(Some(&path), none, 0.0, bottom, 0.0, top, bl);
+        CGMutablePath::add_arc_to_point(Some(&path), none, 0.0, top, w, top, tl);
+        CGMutablePath::close_subpath(Some(&path));
+    }
+    // SAFETY: a mutable path is a path.
+    unsafe { objc2_core_foundation::CFRetained::cast_unchecked(path) }
+}
+
+/// A mask layer for `bounds` showing `path`.
+fn shape_mask(path: &CGPath, bounds: NSRect) -> Retained<CALayer> {
+    let mask = CAShapeLayer::new();
+    mask.setFrame(CGRect::new(CGPoint::new(0.0, 0.0), bounds.size));
+    mask.setPath(Some(path));
+    Retained::into_super(mask)
 }

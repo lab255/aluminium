@@ -14,14 +14,20 @@
 //! * [`app`] — the backend entry point, the controller, batch application.
 //! * [`window`] — windows, the flipped root view, appearance reporting.
 //! * [`delegate`] — the Objective-C delegate that turns callbacks into events.
-//! * [`menu`] — the main menu bar.
-//! * [`dialog`] — open and save panels.
+//! * [`menu`] — the main menu bar, standard or the app's.
+//! * [`context_menu`] — context menu requests and presentation.
+//! * [`dialog`] — alerts and open and save panels, app-modal or as sheets.
 //! * [`widget`] — the native widget handle, creation, props, destruction.
 //! * One module per widget family: [`text`] (labels and text entry),
 //!   [`button`] (buttons, checkboxes, switches), [`choice`] (selects, radio
 //!   groups), [`range`] (sliders, progress bars, number inputs), [`image`],
 //!   [`surface`], and [`container`] (scroll views, dividers, placeholders).
 //! * [`color`] — colour conversion.
+//! * [`wake`] — the cross-thread waker and the app's life without windows.
+//! * [`pointer`] — pointer events with capture, and cursors; [`shape`] —
+//!   `Shape` on a `CAShapeLayer`.
+//! * [`animation`] — transactions; [`environment`] — the user's
+//!   accessibility and display settings.
 
 use std::fmt;
 
@@ -29,23 +35,30 @@ use aluminium_core::protocol::Rect;
 use objc2_foundation::{NSPoint, NSRect, NSSize};
 
 mod a11y;
+mod animation;
 mod app;
+mod availability;
 mod ax_dump;
 mod button;
 mod choice;
 mod color;
 mod container;
+mod context_menu;
 mod delegate;
 mod dialog;
 mod driver;
+mod environment;
 mod focus;
 mod image;
 mod keyboard;
 mod menu;
 mod metrics;
+mod pointer;
 mod range;
+mod shape;
 mod surface;
 mod text;
+mod wake;
 mod widget;
 mod window;
 

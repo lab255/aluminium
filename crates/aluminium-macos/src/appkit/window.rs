@@ -130,6 +130,8 @@ impl Shared {
         // SAFETY: Required for windows created outside a window controller so
         // that closing does not free the object behind our back.
         unsafe { window.setReleasedWhenClosed(false) };
+        // Hover `Move`s (`pointer.rs`) come from mouse-moved events.
+        window.setAcceptsMouseMovedEvents(true);
         window.setTitle(&NSString::from_str(title));
         window.setContentMinSize(NSSize::new(f64::from(min_size.0), f64::from(min_size.1)));
         window.setMovableByWindowBackground(movable);
@@ -230,6 +232,8 @@ impl Shared {
             }
             entry
         };
+        // Its alert or panel goes first, while the window is still up.
+        self.close_dialogs_of(id, &entry.window);
         // Its widgets go with it; their focus loss is not reported.
         let focused = self.state.borrow().focused;
         if focused
@@ -247,9 +251,9 @@ impl Shared {
         entry.window.orderOut(None);
         entry.window.close();
         drop(editor);
-        if self.state.borrow().windows.is_empty() {
-            self.stop_all_timers();
-        }
+        // Timers keep running: zero windows is a running state, and the
+        // core stops the timers that die with a window itself (see "Lifecycle
+        // and quit policy" in `docs/BACKEND_CONTRACT.md`).
     }
 }
 
@@ -449,6 +453,16 @@ define_class!(
         }
 
         // SAFETY: as above.
+        #[unsafe(method(resignKeyWindow))]
+        fn resign_key_window(&self) {
+            // SAFETY: the superclass implementation takes no arguments.
+            let _: () = unsafe { msg_send![super(self), resignKeyWindow] };
+            if let Some(shared) = self.ivars().shared.upgrade() {
+                shared.window_resigned_key(self);
+            }
+        }
+
+        // SAFETY: as above.
         #[unsafe(method(becomeKeyWindow))]
         fn become_key_window(&self) {
             // SAFETY: the superclass implementation takes no arguments.
@@ -473,7 +487,8 @@ define_class!(
             shared.state.borrow_mut().in_event += 1;
             if event.r#type() == NSEventType::KeyDown && !self.already_seen(event) {
                 shared.handle_key(self, event, &native);
-            } else {
+            } else if !shared.context_click(self, event) {
+                shared.route_pointer(self, event);
                 native();
             }
             shared.event_done();
