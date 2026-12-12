@@ -1034,21 +1034,28 @@ impl Win32TestDriver {
         }
         let base = self.composition_base.remove(&id).unwrap_or_default();
         let text = committed.map_or(base, str::to_string);
+        // As an input method ends marked text: a commit delivers its result
+        // string, a cancel clears the composition string (neither flag),
+        // and the control then holds the final text.
+        let flags = if committed.is_some() {
+            GCS_RESULTSTR.0 as isize
+        } else {
+            0
+        };
+        // SAFETY: a message to a live control of this thread.
+        unsafe {
+            SendMessageW(
+                hwnd,
+                WM_IME_COMPOSITION,
+                Some(WPARAM(0)),
+                Some(LPARAM(flags)),
+            );
+        }
         if get_window_text(hwnd) != edit_text(self.kind(id), &text) {
             self.type_into(hwnd, &edit_text(self.kind(id), &text));
         }
         // SAFETY: posting to a live control of this thread.
         unsafe {
-            if committed.is_some() {
-                // A commit delivers its result string before the end; a
-                // cancel delivers none.
-                let _ = PostMessageW(
-                    Some(hwnd),
-                    WM_IME_COMPOSITION,
-                    WPARAM(0),
-                    LPARAM(GCS_RESULTSTR.0 as isize),
-                );
-            }
             let _ = PostMessageW(Some(hwnd), WM_IME_ENDCOMPOSITION, WPARAM(0), LPARAM(0));
         }
         self.pump(HOOK_SETTLE);

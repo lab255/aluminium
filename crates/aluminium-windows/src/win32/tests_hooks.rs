@@ -673,3 +673,54 @@ fn submit_reaches_an_input_without_focus() {
     // The action does not move focus (nor does the headless reference).
     assert_eq!(driver.focused(), Some(button_named(&driver, "Other")));
 }
+
+/// The text events for `input` in `events`: `TextEdited` and `TextChanged`.
+fn text_events(events: &[Event], input: aluminium_core::protocol::WidgetId) -> Vec<Event> {
+    events
+        .iter()
+        .filter(|e| match e {
+            Event::TextEdited(edit) => edit.id == input,
+            Event::TextChanged { id, .. } => *id == input,
+            _ => false,
+        })
+        .cloned()
+        .collect()
+}
+
+#[test]
+fn ending_a_composition_reports_its_final_text_once() {
+    let _serial = serial();
+    let mut driver = start(window(|| {
+        Column::new()
+            .child(TextInput::new().placeholder("Compose here"))
+            .into()
+    }));
+    let input = nth(&driver, WidgetKind::TextInput, 0);
+    driver.perform(input, NativeAction::Focus);
+    driver.pump(SETTLE);
+    driver.take_events();
+    driver.compose_text(input, "か").unwrap();
+    driver.compose_text(input, "かん").unwrap();
+    driver.commit_composition(input, "漢").unwrap();
+    driver.pump(SETTLE);
+    assert_eq!(
+        text_events(&driver.take_events(), input),
+        vec![
+            Event::TextEdited(TextEdit::new(input, "か").composing(true)),
+            Event::TextEdited(TextEdit::new(input, "かん").composing(true)),
+            Event::TextEdited(TextEdit::new(input, "漢")),
+        ],
+        "a commit"
+    );
+    driver.compose_text(input, "漢か").unwrap();
+    driver.cancel_composition(input).unwrap();
+    driver.pump(SETTLE);
+    assert_eq!(
+        text_events(&driver.take_events(), input),
+        vec![
+            Event::TextEdited(TextEdit::new(input, "漢か").composing(true)),
+            Event::TextEdited(TextEdit::new(input, "漢").cancelled(true)),
+        ],
+        "a cancel"
+    );
+}

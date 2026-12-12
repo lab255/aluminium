@@ -809,12 +809,17 @@ pub(super) fn control_message(
                     }
                     // While the input method has marked text, the edit is
                     // provisional (`subclass.rs` reports the end).
-                    let composing = shared
+                    let (composing, ending) = shared
                         .state
                         .borrow()
                         .widgets
                         .get(&id.0)
-                        .is_some_and(|w| w.composing);
+                        .map_or((false, false), |w| (w.composing, w.ime_ending));
+                    if composing && ending {
+                        // The final text of an ending composition: the end
+                        // reports it (`subclass.rs`), once.
+                        return Some(LRESULT(0));
+                    }
                     let event = if composing {
                         Event::TextEdited(TextEdit::new(id, text).composing(true))
                     } else {

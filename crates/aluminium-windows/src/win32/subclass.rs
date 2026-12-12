@@ -31,7 +31,7 @@ use super::state::Shared;
 use super::widgets::{commit_number_edit, get_window_text};
 
 use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, WPARAM};
-use windows::Win32::UI::Input::Ime::GCS_RESULTSTR;
+use windows::Win32::UI::Input::Ime::{GCS_COMPSTR, GCS_RESULTSTR};
 use windows::Win32::UI::Input::KeyboardAndMouse::{
     GetKeyState, VK_CONTROL, VK_LWIN, VK_MENU, VK_RETURN, VK_RWIN, VK_SHIFT,
 };
@@ -173,11 +173,13 @@ unsafe fn edit_subclass(
                 unsafe { comctl.def_subclass_proc(hwnd, msg, wparam, lparam) }
             }
             WM_IME_COMPOSITION => {
-                if lparam.0 as u32 & GCS_RESULTSTR.0 != 0 {
-                    if let Some(shared) = &shared {
-                        if let Some(w) = shared.state.borrow_mut().widgets.get_mut(&id.0) {
-                            w.ime_result = true;
-                        }
+                let flags = lparam.0 as u32;
+                let result = flags & GCS_RESULTSTR.0 != 0;
+                let cleared = !result && flags & GCS_COMPSTR.0 == 0;
+                if let Some(shared) = &shared {
+                    if let Some(w) = shared.state.borrow_mut().widgets.get_mut(&id.0) {
+                        w.ime_result |= result;
+                        w.ime_ending |= result || cleared;
                     }
                 }
                 // SAFETY: standard forwarding along the subclass chain.
@@ -204,6 +206,7 @@ fn set_composing(shared: &Shared, id: WidgetId, composing: bool) {
     if let Some(w) = shared.state.borrow_mut().widgets.get_mut(&id.0) {
         w.composing = composing;
         w.ime_result = false;
+        w.ime_ending = false;
     }
 }
 

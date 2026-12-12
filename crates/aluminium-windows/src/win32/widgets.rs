@@ -287,6 +287,7 @@ pub(super) fn create_widget(
                 composing: false,
                 held_text: None,
                 ime_result: false,
+                ime_ending: false,
             },
         );
         st.widget_ids.insert(key(hwnd), id);

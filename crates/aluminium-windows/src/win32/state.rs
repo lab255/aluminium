@@ -168,6 +168,10 @@ pub(super) struct WidgetData {
     /// (`WM_IME_COMPOSITION` with `GCS_RESULTSTR`) during the current
     /// composition: at its end, a commit; without one, a cancel.
     pub(super) ime_result: bool,
+    /// The input method has ended the marked text (a result string, or
+    /// the composition string cleared by a cancel): the edit that follows
+    /// is the final text, which the end reports, not a provisional one.
+    pub(super) ime_ending: bool,
 }
 
 /// The accessibility props of one widget, as applied.
