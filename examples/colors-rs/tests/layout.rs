@@ -1,25 +1,32 @@
-//! At its minimum size the colour mixer fits in its window: no widget runs
-//! past an edge, and the groups don't overlap.
+//! At its minimum size the colour mixer fits in its window with the page's
+//! margin kept on every side: no widget runs past it, so the groups don't
+//! overlap the window's edges. `tests/native_fit.rs` checks the same with
+//! GTK's real control metrics.
 
 #[allow(dead_code)]
 #[path = "../src/main.rs"]
 mod colors;
 
 use aluminium::headless::HeadlessUi;
+use aluminium::prelude::*;
 use aluminium::WindowId;
 
 #[test]
-fn every_widget_fits_inside_the_window_at_the_minimum_size() {
+fn every_widget_keeps_the_page_margin_at_the_minimum_size() {
     let spec = &colors::app().windows[0];
     let (w, h) = (spec.min_width, spec.min_height);
     let mut ui = HeadlessUi::new(colors::app());
     ui.resize(WindowId(1), w, h);
+    let margin = Theme::system().layout.window_margin;
     let mut checked = 0;
     for widget in ui.widgets.values() {
         let f = widget.frame;
         assert!(
-            f.x >= 0.0 && f.y >= 0.0 && f.x + f.width <= w && f.y + f.height <= h,
-            "{:?} {:?} {f:?} runs outside the {w}x{h} window",
+            f.x >= margin
+                && f.y >= margin
+                && f.x + f.width <= w - margin
+                && f.y + f.height <= h - margin,
+            "{:?} {:?} {f:?} is outside the {margin}pt margin of the {w}x{h} window",
             widget.kind,
             widget.text
         );
