@@ -96,25 +96,53 @@ impl Tree {
             // on exactly those ancestors (explicit user minimums are kept).
             relax_scroll_ancestors(nodes, taffy, root);
 
-            taffy
-                .compute_layout_with_measure(
-                    root_taffy,
-                    taffy::Size {
-                        width: taffy::AvailableSpace::Definite(w),
-                        height: taffy::AvailableSpace::Definite(h),
-                    },
-                    |known, available, node, ctx, _style| {
-                        measure_with_policy(
-                            known,
-                            available,
-                            ctx.map(|c| &*c),
-                            text_policies.get(&node),
-                            measurer.as_ref(),
-                            metrics.as_ref(),
-                        )
-                    },
-                )
-                .expect("taffy compute_layout");
+            let compute = |taffy: &mut taffy::TaffyTree<MeasureCtx>| {
+                taffy
+                    .compute_layout_with_measure(
+                        root_taffy,
+                        taffy::Size {
+                            width: taffy::AvailableSpace::Definite(w),
+                            height: taffy::AvailableSpace::Definite(h),
+                        },
+                        |known, available, node, ctx, _style| {
+                            measure_with_policy(
+                                known,
+                                available,
+                                ctx.map(|c| &*c),
+                                text_policies.get(&node),
+                                measurer.as_ref(),
+                                metrics.as_ref(),
+                            )
+                        },
+                    )
+                    .expect("taffy compute_layout");
+            };
+            compute(taffy);
+            // Alignment rects and first baselines (WS-9 Phase B) move
+            // children by margin from the computed frames; lay out again
+            // until they stop moving (a fixpoint, normally one or two
+            // rounds; see `layout::SEMANTIC_ROUNDS`).
+            let mut settled = false;
+            for _ in 0..layout::SEMANTIC_ROUNDS {
+                if !layout::apply_semantics(nodes, taffy, root, measurer.as_ref(), metrics.as_ref())
+                {
+                    settled = true;
+                    break;
+                }
+                compute(taffy);
+            }
+            debug_assert!(
+                settled
+                    || !layout::apply_semantics(
+                        nodes,
+                        taffy,
+                        root,
+                        measurer.as_ref(),
+                        metrics.as_ref()
+                    ),
+                "layout semantics did not settle in {} rounds",
+                layout::SEMANTIC_ROUNDS
+            );
 
             let root_layout = *taffy.layout(root_taffy).expect("taffy layout");
             let root_box = snapping::root_box(

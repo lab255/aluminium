@@ -6,11 +6,14 @@
 //! default sizes come from the backend's
 //! [`PlatformMetrics`].
 
-use crate::metrics::{ControlMetrics, PlatformMetrics};
+use crate::metrics::{ContentPlacement, ControlMetrics, PlatformMetrics};
 use crate::protocol::{ControlSize, Size, TextMeasurer, TextStyle, WidgetKind};
+use crate::runtime::tree::store::{LKey, Node};
 use crate::style::{Align, Dim, Edges, Justify, Style};
 use crate::view::{ElementKind, View, ViewNode};
+use slotmap::SlotMap;
 use std::cell::RefCell;
+use std::collections::HashMap;
 use std::rc::Rc;
 use taffy::prelude::*;
 
@@ -188,8 +191,19 @@ fn default_size(
     let m = control_metrics(kind, style.control_size, metrics);
     let font_size = style.text_style(metrics).size;
     let body_size = metrics.body_font().size;
+    // The platform's default width is a preferred width: in a grid cell
+    // that stretches its content (a `fill` column), the control takes the
+    // cell's width instead.
+    let stretched = style
+        .semantics()
+        .and_then(|s| s.cell)
+        .is_some_and(|cell| cell.justify.is_none() || cell.justify == Some(Align::Stretch));
     (
-        m.default_width.map_or_else(auto, length),
+        if stretched {
+            auto()
+        } else {
+            m.default_width.map_or_else(auto, length)
+        },
         m.default_height_for(font_size, body_size)
             .map_or_else(auto, length),
     )
@@ -227,6 +241,11 @@ fn align_items(a: Align) -> AlignItems {
         Align::Center => AlignItems::CENTER,
         Align::End => AlignItems::FLEX_END,
         Align::Stretch => AlignItems::STRETCH,
+        // Children start at the top; the semantic pass then moves each one
+        // down by margin until the baselines meet. Taffy's own baseline
+        // alignment cannot be used: its leaves have no baseline, so it
+        // would align their bottom edges.
+        Align::Baseline => AlignItems::FLEX_START,
     }
 }
 
@@ -288,6 +307,7 @@ pub(crate) fn to_taffy(
     };
 
     apply_min_size(&mut style, kind, s, metrics);
+    apply_grid(&mut style, s);
 
     if kind == ElementKind::Scroll {
         style.overflow = taffy::Point {
@@ -317,6 +337,53 @@ pub(crate) fn to_taffy(
     }
 
     style
+}
+
+/// The most rows or columns a grid addresses; cells and spans past it are
+/// clamped (taffy's grid lines are `i16`).
+pub(crate) const GRID_MAX_TRACKS: u16 = 1 << 14;
+
+/// The one-based grid line that starts zero-based track `index`, clamped.
+fn grid_line(index: u16) -> i16 {
+    // At most GRID_MAX_TRACKS (16384), which fits an i16.
+    i16::try_from(index.min(GRID_MAX_TRACKS - 1) + 1).unwrap_or(i16::MAX)
+}
+
+/// The taffy display mode of a visible node with `s`: a grid for the
+/// `Grid` primitive, else a flex container.
+pub(crate) fn display(s: &Style) -> Display {
+    if s.semantics().is_some_and(|sem| sem.grid.is_some()) {
+        Display::Grid
+    } else {
+        Display::Flex
+    }
+}
+
+/// A grid container's tracks and gaps, and a grid child's cell.
+fn apply_grid(style: &mut taffy::Style, s: &Style) {
+    let Some(semantics) = s.semantics() else {
+        return;
+    };
+    if let Some(grid) = &semantics.grid {
+        style.display = Display::Grid;
+        style.grid_template_columns = grid.columns.iter().map(|c| c.track()).collect();
+        style.gap.height = length(grid.row_gap);
+        // Rows are packed at the top at their content's height; a grid
+        // taller than its rows (one that fills a window) does not spread
+        // them out.
+        style.align_content = Some(AlignContent::START);
+    }
+    if let Some(cell) = semantics.cell {
+        style.grid_row = taffy::Line {
+            start: line(grid_line(cell.row)),
+            end: span(1),
+        };
+        style.grid_column = taffy::Line {
+            start: line(grid_line(cell.column)),
+            end: span(cell.span.clamp(1, GRID_MAX_TRACKS)),
+        };
+        style.justify_self = cell.justify.map(align_items);
+    }
 }
 
 /// Floor a control's size under flex shrink at its effective minimum
@@ -497,6 +564,418 @@ fn items_extent(ctx: &MeasureCtx, measurer: &dyn TextMeasurer) -> (f32, f32) {
     }
     (width, line_h)
 }
+
+/// The most times a layout is recomputed after the semantic pass moves
+/// children. A pass reads the frames of the previous layout, so nested
+/// baseline rows settle about one level per round and the layout runs to a
+/// fixpoint: the pass is monotone (each round only moves children that
+/// still differ by more than [`MARGIN_EPSILON`]), so it stops long before
+/// this. Reaching the cap means a tree that does not settle, a bug: debug
+/// builds assert, release builds keep the last round.
+pub(crate) const SEMANTIC_ROUNDS: usize = 64;
+
+/// The layout semantics that need a node's parent and its computed frames,
+/// applied as margins on taffy styles between layout computations:
+///
+/// - **Alignment rects.** In a container whose style asks for them (the
+///   layout primitives), each control's frame is pushed out by its
+///   [`ControlMetrics::alignment_insets`] on the cross axis (left and right
+///   in a column or grid, top and bottom in a row), so the *visible* edges
+///   of a label, a field and a button line up instead of their frames. The
+///   main axis is untouched: gaps stay between frames.
+/// - **First baselines.** In a `Row` aligned [`Align::Baseline`] (and each
+///   row of a grid so aligned), every participating child gets the top
+///   margin that brings its first baseline to the lowest one in the row.
+///
+/// Every child's margins are recomputed from its own style each time, so
+/// nothing is left behind when a container's alignment changes. Returns
+/// whether any taffy style changed, in which case the caller lays out again
+/// (see [`SEMANTIC_ROUNDS`]); when nothing changed the last layout stands,
+/// so a settled tree costs one walk and no extra layout.
+pub(crate) fn apply_semantics(
+    nodes: &SlotMap<LKey, Node>,
+    taffy: &mut TaffyTree<MeasureCtx>,
+    root: LKey,
+    measurer: &dyn TextMeasurer,
+    metrics: &dyn PlatformMetrics,
+) -> bool {
+    let mut pass = SemanticPass {
+        nodes,
+        taffy,
+        measurer,
+        metrics,
+        changed: false,
+    };
+    pass.visit(root);
+    #[cfg(test)]
+    if pass.changed {
+        SEMANTIC_ROUNDS_RUN.with(|n| n.set(n.get() + 1));
+    }
+    pass.changed
+}
+
+#[cfg(test)]
+thread_local! {
+    /// Semantic passes that changed something (so the layout ran again),
+    /// on this thread. Tests compare it to show a settled tree costs no
+    /// extra layout.
+    pub(crate) static SEMANTIC_ROUNDS_RUN: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+}
+
+struct SemanticPass<'a> {
+    nodes: &'a SlotMap<LKey, Node>,
+    taffy: &'a mut TaffyTree<MeasureCtx>,
+    measurer: &'a dyn TextMeasurer,
+    metrics: &'a dyn PlatformMetrics,
+    changed: bool,
+}
+
+/// How a container lays its children out, for the semantic pass.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Axis {
+    Row,
+    Column,
+    Grid,
+}
+
+impl SemanticPass<'_> {
+    fn visit(&mut self, key: LKey) {
+        let nodes = self.nodes;
+        let node = &nodes[key];
+        if node.children.is_empty() {
+            return;
+        }
+        for &child in &node.children {
+            self.visit(child);
+        }
+        self.place_children(key);
+    }
+
+    fn axis(node: &Node) -> Axis {
+        if node.style.semantics().is_some_and(|s| s.grid.is_some()) {
+            Axis::Grid
+        } else if node.kind == ElementKind::Row {
+            Axis::Row
+        } else {
+            Axis::Column
+        }
+    }
+
+    /// Whether `child` takes part in its parent's baseline alignment.
+    fn aligns_baseline(parent: &Node, axis: Axis, child: &Node) -> bool {
+        if axis == Axis::Column || child.hidden {
+            return false;
+        }
+        // A divider stretches across the row and a spacer has no content:
+        // neither has a line to align unless the app says so.
+        if matches!(child.kind, ElementKind::Divider | ElementKind::Spacer)
+            && child.style.align_self.is_none()
+        {
+            return false;
+        }
+        match child.style.align_self {
+            Some(align) => align == Align::Baseline,
+            None => parent.style.align_items == Some(Align::Baseline),
+        }
+    }
+
+    /// The node that lays out in `key`'s place: `key` itself, or for a
+    /// layout-transparent host (a `list_keyed_with` row boundary) the child
+    /// it hosts, whose outer layout the host has taken.
+    fn through(&self, mut key: LKey) -> LKey {
+        let nodes = self.nodes;
+        while nodes[key].layout_transparent && nodes[key].children.len() == 1 {
+            key = nodes[key].children[0];
+        }
+        key
+    }
+
+    fn place_children(&mut self, key: LKey) {
+        let nodes = self.nodes;
+        let parent = &nodes[key];
+        // A transparent host's child fills it (its margins went to the
+        // host), so there is nothing to place inside it.
+        if parent.layout_transparent && parent.children.len() == 1 {
+            return;
+        }
+        let axis = Self::axis(parent);
+        let alignment_rects = parent.style.semantics().is_some_and(|s| s.alignment_rects);
+        // Each child's margins as its style sets them, then pushed out to
+        // its alignment rect.
+        let mut margins: Vec<Edges> = Vec::with_capacity(parent.children.len());
+        for &c in &parent.children {
+            let child = &nodes[self.through(c)];
+            let mut m = child.style.margin;
+            if alignment_rects {
+                let insets = self.alignment_insets(child);
+                match axis {
+                    Axis::Column | Axis::Grid => {
+                        m.left -= insets.left;
+                        m.right -= insets.right;
+                    }
+                    Axis::Row => {
+                        m.top -= insets.top;
+                        m.bottom -= insets.bottom;
+                    }
+                }
+            }
+            margins.push(m);
+        }
+        // First baselines: per row (one row unless this is a grid), the
+        // lowest margin-top + baseline, then each child's top margin makes
+        // up its difference. A child with no text (a slider, a switch) is
+        // centred on the row's first line of text: its middle goes where
+        // the middle of that line's glyphs is. In a row with no text at
+        // all, children align their bottom edges.
+        if axis != Axis::Column {
+            let row_of = |child: &Node| match axis {
+                Axis::Grid => child
+                    .style
+                    .semantics()
+                    .and_then(|s| s.cell)
+                    .map_or(0, |cell| cell.row),
+                _ => 0,
+            };
+            // Per row, how far the first text child's baseline is below the
+            // middle of its glyphs.
+            let mut middles: HashMap<u16, f32> = HashMap::new();
+            let mut anchors: Vec<Option<f32>> = vec![None; parent.children.len()];
+            for (i, &c) in parent.children.iter().enumerate() {
+                let child = &nodes[self.through(c)];
+                if !Self::aligns_baseline(parent, axis, child) {
+                    continue;
+                }
+                anchors[i] = self.baseline(c);
+                if anchors[i].is_some() {
+                    if let Some(middle) = self.glyph_middle(c) {
+                        middles.entry(row_of(child)).or_insert(middle);
+                    }
+                }
+            }
+            let mut lowest: HashMap<u16, f32> = HashMap::new();
+            let mut tops: Vec<Option<(u16, f32)>> = vec![None; parent.children.len()];
+            for (i, &c) in parent.children.iter().enumerate() {
+                let child = &nodes[self.through(c)];
+                if !Self::aligns_baseline(parent, axis, child) {
+                    continue;
+                }
+                let row = row_of(child);
+                let height = self.layout(c).size.height;
+                let baseline = anchors[i].unwrap_or_else(|| match middles.get(&row) {
+                    Some(middle) => height / 2.0 + middle,
+                    None => height,
+                });
+                let at = margins[i].top + baseline;
+                tops[i] = Some((row, at));
+                let max = lowest.entry(row).or_insert(at);
+                *max = max.max(at);
+            }
+            for (i, top) in tops.into_iter().enumerate() {
+                if let Some((row, at)) = top {
+                    margins[i].top += lowest.get(&row).copied().unwrap_or(at) - at;
+                }
+            }
+        }
+        for (&c, m) in parent.children.iter().zip(margins) {
+            self.set_margin(nodes[c].taffy, m);
+        }
+    }
+
+    fn alignment_insets(&self, node: &Node) -> Edges {
+        match widget_kind(node.kind) {
+            Some(kind) => {
+                control_metrics(kind, node.style.control_size, self.metrics).alignment_insets
+            }
+            None => Edges::default(),
+        }
+    }
+
+    fn layout(&self, key: LKey) -> taffy::Layout {
+        *self
+            .taffy
+            .layout(self.nodes[key].taffy)
+            .expect("taffy layout")
+    }
+
+    /// The child whose first line is a container's: in a row aligning
+    /// baselines, the first taking part that has text (a leading slider
+    /// is centred on that text, so the text is the row's line); otherwise
+    /// the first visible child. `None` when that has no text: the
+    /// container then counts as a view without text in its own parent.
+    fn line_child(&self, key: LKey) -> Option<LKey> {
+        let nodes = self.nodes;
+        let node = &nodes[key];
+        if node.kind == ElementKind::Scroll {
+            return None;
+        }
+        let axis = Self::axis(node);
+        let mut visible = node.children.iter().copied().filter(|&c| !nodes[c].hidden);
+        let mut taking_part = visible
+            .clone()
+            .filter(|&c| Self::aligns_baseline(node, axis, &nodes[self.through(c)]))
+            .peekable();
+        if taking_part.peek().is_some() {
+            return taking_part.find(|&c| self.baseline(c).is_some());
+        }
+        visible.next().filter(|&c| self.baseline(c).is_some())
+    }
+
+    /// How far the node's first baseline is below the middle of its first
+    /// line's glyphs (half of ascent minus descent), found the way
+    /// [`Self::baseline`] finds the line; `None` without text.
+    fn glyph_middle(&self, key: LKey) -> Option<f32> {
+        let nodes = self.nodes;
+        let node = &nodes[key];
+        if node.hidden {
+            return None;
+        }
+        if !node.children.is_empty() {
+            if node.kind == ElementKind::Scroll {
+                return None;
+            }
+            return self.glyph_middle(self.line_child(key)?);
+        }
+        let kind = widget_kind(node.kind)?;
+        let m = control_metrics(kind, node.style.control_size, self.metrics);
+        if m.text_inset.is_none() && !has_text(kind) {
+            return None;
+        }
+        let text_style = self.taffy.get_node_context(node.taffy).map_or_else(
+            || node.style.text_style(self.metrics),
+            |ctx| ctx.text_style.clone(),
+        );
+        let font = self.measurer.font_metrics(&text_style);
+        Some((font.ascent - font.descent) / 2.0)
+    }
+
+    /// The node's first baseline from the top of its frame in the current
+    /// layout; `None` when it has none (no text, hidden, a scroll view).
+    /// A container's is its first participating child's (else its first
+    /// visible child's), or that child's bottom edge when it has none.
+    fn baseline(&self, key: LKey) -> Option<f32> {
+        let nodes = self.nodes;
+        let node = &nodes[key];
+        if node.hidden {
+            return None;
+        }
+        if !node.children.is_empty() {
+            if node.kind == ElementKind::Scroll {
+                return None;
+            }
+            let first = self.line_child(key)?;
+            return Some(self.layout(first).location.y + self.baseline(first)?);
+        }
+        let kind = widget_kind(node.kind)?;
+        let m = control_metrics(kind, node.style.control_size, self.metrics);
+        if m.text_inset.is_none() && !has_text(kind) {
+            return None;
+        }
+        let layout = self.layout(key);
+        let ctx = self.taffy.get_node_context(node.taffy);
+        let text_style = ctx.map_or_else(
+            || node.style.text_style(self.metrics),
+            |ctx| ctx.text_style.clone(),
+        );
+        let font = self.measurer.font_metrics(&text_style);
+        let frame_height = layout.size.height;
+        if m.text_inset.is_none() {
+            // A text control whose backend reports no text inset (Win32 and
+            // GTK until their Phase D): assume its first line is centred in
+            // its frame, which is how push buttons, fields and one-line
+            // labels draw on every platform, rather than aligning its
+            // bottom edge as if it had no text.
+            let line = self.measurer.measure("", &text_style, None).height;
+            // A radio group's first line is its first row, which both
+            // backends keep at the top of the group: a row is the text
+            // line plus the per-row chrome, as the core measured it.
+            let box_height = if kind == WidgetKind::RadioGroup {
+                frame_height.min(line + m.chrome.height)
+            } else {
+                frame_height
+            };
+            return Some((box_height - line) / 2.0 + font.ascent);
+        }
+        let natural_height = match m.content_placement {
+            ContentPlacement::Top => frame_height,
+            _ => match ctx {
+                Some(ctx) => {
+                    measure(
+                        taffy::Size {
+                            width: Some(layout.size.width),
+                            height: None,
+                        },
+                        taffy::Size {
+                            width: AvailableSpace::Definite(layout.size.width),
+                            height: AvailableSpace::MaxContent,
+                        },
+                        Some(ctx),
+                        self.measurer,
+                        self.metrics,
+                    )
+                    .height
+                }
+                None => m
+                    .default_height_for(text_style.size, self.metrics.body_font().size)
+                    .unwrap_or(frame_height),
+            },
+        };
+        m.first_baseline_in(frame_height, natural_height, &font)
+    }
+
+    /// Give a taffy node these margins, if it does not have them already.
+    fn set_margin(&mut self, node: taffy::NodeId, m: Edges) {
+        let style = self.taffy.style(node).expect("taffy style");
+        let want = margin_rect(m);
+        // Margins are always lengths here (never percentages or auto).
+        let points = |l: LengthPercentageAuto| l.resolve_to_option(0.0, |_, _| 0.0);
+        let same = |a: LengthPercentageAuto, b: LengthPercentageAuto| match (points(a), points(b)) {
+            (Some(a), Some(b)) => (a - b).abs() < MARGIN_EPSILON,
+            _ => a == b,
+        };
+        if same(style.margin.left, want.left)
+            && same(style.margin.right, want.right)
+            && same(style.margin.top, want.top)
+            && same(style.margin.bottom, want.bottom)
+        {
+            return;
+        }
+        let mut style = style.clone();
+        style.margin = want;
+        self.taffy.set_style(node, style).expect("taffy set_style");
+        self.changed = true;
+    }
+}
+
+/// Whether a native `kind` draws text, so has a first baseline even when
+/// its backend reports no text inset.
+fn has_text(kind: WidgetKind) -> bool {
+    matches!(
+        kind,
+        WidgetKind::Label
+            | WidgetKind::Button
+            | WidgetKind::Checkbox
+            | WidgetKind::RadioGroup
+            | WidgetKind::Select
+            | WidgetKind::TextInput
+            | WidgetKind::SecureInput
+            | WidgetKind::NumberInput
+    )
+}
+
+/// Whether two styles differ in what the semantic pass reads but taffy's
+/// style does not show: `Align::Start` and `Align::Baseline` both map to
+/// taffy's flex-start, and alignment rects and grid cells live outside it.
+/// The store relays out when this is true, so a switch from start to
+/// baseline alignment (or back) is not skipped as "no change".
+pub(crate) fn semantics_differ(old: &Style, new: &Style) -> bool {
+    old.align_items != new.align_items
+        || old.align_self != new.align_self
+        || old.semantics != new.semantics
+}
+
+/// Margins closer than this are equal, so float noise between two layouts
+/// does not count as a change and force another round.
+const MARGIN_EPSILON: f32 = 1.0 / 1024.0;
 
 #[cfg(test)]
 mod tests {
