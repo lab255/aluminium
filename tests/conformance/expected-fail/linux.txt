@@ -14,6 +14,6 @@
 # (aluminium_testkit::native::hooks); only an input the backend has no
 # method for still fails, until the backend adopts the unified names in
 # wave 4.
-pointer: step 9 missing-hook pointer_cancel — GtkTestDriver has no way to take the pointer away, so a system cancel cannot be simulated (WS-1D's pointer_cancel; owner WS-6, wave 4)
+pointer: step 0 mismatch #2.text — GTK reports the pointer's position with float error: a move to (50, 50) in the pad arrives as Move 49.999996,49.999996 (the X server's whole-pixel position through GTK's float transforms), so the label differs from the reference; the later steps (pointer_cancel, which GtkTestDriver lacks) are not reached (owner WS-6, wave 4)
 environment: step 0 missing-hook simulate_environment — GtkTestDriver cannot report a simulated environment (WS-1D's simulate_environment; owner WS-6, wave 4)
 alert: step 4 mismatch #2.text — this backend follows the contract: dismissing presses Escape (GtkTestDriver::respond_to_alert(id, None)), which answers with the alert's Cancel-role button, so the app gets Some(1); the headless reference still reports None (closed without a button). Reference/AppKit to follow contract (wave 4, WS-1/WS-4)

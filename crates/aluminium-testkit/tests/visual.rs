@@ -370,6 +370,25 @@ fn parent() -> i32 {
                 continue;
             }
         };
+        // Natively every scene renders: a capture with no pixels is the
+        // driver's capture failing, with its reason, never a scene to
+        // compare (or one to blame on its baseline).
+        if mode == Mode::Native && capture.image.is_none() {
+            let why = format!(
+                "no pixels: {}",
+                capture
+                    .no_image
+                    .as_deref()
+                    .unwrap_or("the driver gave no reason")
+            );
+            println!("{}: NOT CAPTURED: {why}", spec.name);
+            results.push(visual::SceneResult {
+                capture,
+                baseline: None,
+                outcome: Outcome::NotCaptured(why),
+            });
+            continue;
+        }
         if bless {
             if let Err(e) = visual::bless(&capture, &baselines) {
                 println!("{}: could not bless: {e}", spec.name);
