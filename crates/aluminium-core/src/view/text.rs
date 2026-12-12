@@ -2,7 +2,7 @@
 
 use super::{Element, ElementBuilder, ElementKind, View, ViewNode};
 use crate::protocol::{FontFamily, Prop, TextAlign};
-use crate::style::{Align, Dim, Edges, Style};
+use crate::style::{Align, Dim, Style};
 use crate::theme::{self, Color};
 
 // ---------------------------------------------------------------------------

@@ -263,6 +263,10 @@ mod style {
             wrap,
             text_align,
             control_size,
+            // Theme-token spacing is resolved in the core before layout and
+            // is not part of the wire format: an ops client sends points.
+            // (Token lengths in ops are WS-3 Phase B's `Op::SetTheme` work.)
+            tokens: _,
         } = style.clone();
         WireStyle {
             width: dim(width),
@@ -316,6 +320,7 @@ mod style {
             wrap: w.wrap,
             text_align: w.text_align,
             control_size: w.control_size,
+            tokens: None,
         })
     }
 
@@ -521,6 +526,8 @@ mod tests {
             wrap: true,
             text_align: TextAlign::Center,
             control_size: crate::protocol::ControlSize::Small,
+            // Not encoded (see `serialize`).
+            tokens: None,
         }
     }
 

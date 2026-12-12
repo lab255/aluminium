@@ -2,7 +2,7 @@
 
 use super::{Element, ElementBuilder, ElementKind, View, ViewNode};
 use crate::protocol::{Material, Prop};
-use crate::style::{Align, Dim, Edges, Justify, Style};
+use crate::style::{Align, Dim, Justify, Style};
 use crate::theme::{self, Color};
 use std::rc::Rc;
 
