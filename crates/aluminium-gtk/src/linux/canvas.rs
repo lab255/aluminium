@@ -56,7 +56,53 @@ pub(crate) struct SurfaceStyle {
     pub background: Option<gdk::RGBA>,
     pub border: Option<gdk::RGBA>,
     pub border_width: f32,
-    pub radius: f32,
+    /// Corner radii: top left, top right, bottom right, bottom left.
+    pub radii: [f32; 4],
+    /// The drop shadow, drawn by the parent canvas outside this one's
+    /// bounds (this canvas clips to them).
+    pub shadow: Option<ShadowStyle>,
+}
+
+/// A resolved drop shadow.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub(crate) struct ShadowStyle {
+    pub color: gdk::RGBA,
+    pub dx: f32,
+    pub dy: f32,
+    pub blur: f32,
+}
+
+/// The rounded outline of a `width` × `height` box with `radii` (top left,
+/// top right, bottom right, bottom left), scaled down as CSS does when
+/// adjacent radii overlap.
+pub(crate) fn outline(
+    x: f32,
+    y: f32,
+    width: f32,
+    height: f32,
+    radii: [f32; 4],
+) -> gsk::RoundedRect {
+    let [tl, tr, br, bl] = radii.map(|r| if r.is_finite() { r.max(0.0) } else { 0.0 });
+    let fit = |extent: f32, a: f32, b: f32| {
+        if a + b > extent && a + b > 0.0 {
+            extent / (a + b)
+        } else {
+            1.0
+        }
+    };
+    let f = fit(width, tl, tr)
+        .min(fit(width, bl, br))
+        .min(fit(height, tl, bl))
+        .min(fit(height, tr, br))
+        .max(0.0);
+    let corner = |r: f32| graphene::Size::new(r * f, r * f);
+    gsk::RoundedRect::new(
+        graphene::Rect::new(x, y, width.max(0.0), height.max(0.0)),
+        corner(tl),
+        corner(tr),
+        corner(br),
+        corner(bl),
+    )
 }
 
 type ResizeHandler = std::rc::Rc<dyn Fn(i32, i32)>;
@@ -228,8 +274,12 @@ mod imp {
             };
             for widget in candidates {
                 // Labels are never Tab stops (a selectable label is
-                // focusable in GTK, but not in the contract's loop).
-                if widget.is::<gtk4::Label>() || !widget.is_visible() {
+                // focusable in GTK, but not in the contract's loop), and a
+                // popover is a window of its own.
+                if widget.is::<gtk4::Label>()
+                    || widget.is::<gtk4::Popover>()
+                    || !widget.is_visible()
+                {
                     continue;
                 }
                 if widget.child_focus(direction) {
@@ -275,6 +325,12 @@ mod imp {
             let mut child = obj.first_child();
             while let Some(widget) = child {
                 child = widget.next_sibling();
+                // A popover (a context menu) is positioned by GTK against
+                // this canvas, and must be presented by it.
+                if let Some(popover) = widget.downcast_ref::<gtk4::Popover>() {
+                    popover.present();
+                    continue;
+                }
                 // Hidden children are not allocated (GTK skips them).
                 if !widget.should_layout() {
                     continue;
@@ -318,7 +374,8 @@ mod imp {
             let obj = self.obj();
             let bounds = graphene::Rect::new(0.0, 0.0, obj.width() as f32, obj.height() as f32);
             let surface = self.surface.get();
-            let outline = surface.map(|s| gsk::RoundedRect::from_rect(bounds, s.radius.max(0.0)));
+            let outline =
+                surface.map(|s| super::outline(0.0, 0.0, bounds.width(), bounds.height(), s.radii));
             if let (Some(style), Some(outline)) = (surface, &outline) {
                 // Children are clipped to the rounded bounds, and the
                 // background shares the same clip.
@@ -333,6 +390,33 @@ mod imp {
                 let Some(frame) = self.frames.borrow().get(&widget).copied() else {
                     continue;
                 };
+                // A child surface's shadow falls outside its frame, where
+                // the child cannot draw: draw it here, under the child, at
+                // the child's opacity.
+                if let Some(canvas) = widget.downcast_ref::<super::Canvas>() {
+                    let shadow = canvas
+                        .imp()
+                        .surface
+                        .get()
+                        .and_then(|s| Some((s.shadow?, s.radii)));
+                    if let (Some((shadow, radii)), true) = (shadow, widget.should_layout()) {
+                        let opacity = widget.opacity();
+                        if opacity < 1.0 {
+                            snapshot.push_opacity(opacity);
+                        }
+                        snapshot.append_outset_shadow(
+                            &super::outline(frame.x, frame.y, frame.width, frame.height, radii),
+                            &shadow.color,
+                            shadow.dx,
+                            shadow.dy,
+                            0.0,
+                            shadow.blur.max(0.0),
+                        );
+                        if opacity < 1.0 {
+                            snapshot.pop();
+                        }
+                    }
+                }
                 // Whatever a child draws outside its frame is clipped: the
                 // frame is the contract, not a hint.
                 snapshot.push_clip(&graphene::Rect::new(
@@ -422,15 +506,25 @@ impl Canvas {
         self.queue_draw();
     }
 
-    /// The children in sibling order.
+    /// The children in sibling order (popovers left out).
     pub(crate) fn children(&self) -> Vec<gtk4::Widget> {
         let mut out = Vec::new();
         let mut child = self.first_child();
         while let Some(widget) = child {
             child = widget.next_sibling();
-            out.push(widget);
+            if !widget.is::<gtk4::Popover>() {
+                out.push(widget);
+            }
         }
         out
+    }
+
+    /// Parent `popover` (a context menu) to this canvas, which presents it
+    /// on every allocation. It takes no frame and is drawn in its own
+    /// surface; unparenting it removes it.
+    pub(crate) fn add_popover(&self, popover: &impl IsA<gtk4::Popover>) {
+        popover.as_ref().set_parent(self);
+        self.queue_allocate();
     }
 
     /// Move and resize `child`. A no-op for a widget that is not a child.
@@ -472,10 +566,21 @@ impl Canvas {
     /// Turn this canvas into a surface painting `style`.
     pub(crate) fn set_surface_style(&self, style: SurfaceStyle) {
         let imp = self.imp();
-        if imp.surface.get() != Some(style) {
-            imp.surface.set(Some(style));
+        let old = imp.surface.replace(Some(style));
+        if old != Some(style) {
             self.queue_draw();
+            // The parent draws the shadow.
+            if old.and_then(|s| s.shadow) != style.shadow {
+                if let Some(parent) = self.parent() {
+                    parent.queue_draw();
+                }
+            }
         }
+    }
+
+    /// The style on screen now (mid-animation, the interpolated one).
+    pub(crate) fn surface_style(&self) -> Option<SurfaceStyle> {
+        self.imp().surface.get()
     }
 
     /// What pressing the surface through its accessible action does;

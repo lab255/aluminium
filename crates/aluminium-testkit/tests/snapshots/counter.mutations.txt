@@ -1,14 +1,14 @@
 # Mutation stream of counter-rs: init, then its scenario.
 > init
 CreateWindow { window: WindowId(1), title: "Counter", width: 320.0, height: 220.0, min_width: 200.0, min_height: 150.0, titlebar_transparent: false, background: Default, movable_by_background: false, appearance: System, style: Plain, subtitle: "" }
-Create { id: WidgetId(1), kind: Label, parent: Window(WindowId(1)), props: [FontSize(28.0), Bold(true), Text("Count: 0")], before: None }
+Create { id: WidgetId(1), kind: Label, parent: Window(WindowId(1)), props: [Text("Count: 0"), FontSize(26.0), Bold(false), FontFamily(System)], before: None }
 Create { id: WidgetId(2), kind: Button, parent: Window(WindowId(1)), props: [Text("−1")], before: None }
 Create { id: WidgetId(3), kind: Button, parent: Window(WindowId(1)), props: [Text("+1")], before: None }
 Create { id: WidgetId(4), kind: Button, parent: Window(WindowId(1)), props: [Text("Reset"), Enabled(false)], before: None }
-SetFrame { id: WidgetId(1), frame: Rect { x: 89.0, y: 51.0, width: 143.0, height: 40.0 } }
-SetFrame { id: WidgetId(2), frame: Rect { x: 116.0, y: 103.0, width: 40.0, height: 27.0 } }
-SetFrame { id: WidgetId(3), frame: Rect { x: 164.0, y: 103.0, width: 40.0, height: 27.0 } }
-SetFrame { id: WidgetId(4), frame: Rect { x: 129.0, y: 142.0, width: 62.0, height: 27.0 } }
+SetFrame { id: WidgetId(1), frame: Rect { x: 98.0, y: 57.0, width: 125.0, height: 37.0 } }
+SetFrame { id: WidgetId(2), frame: Rect { x: 114.0, y: 102.0, width: 40.0, height: 27.0 } }
+SetFrame { id: WidgetId(3), frame: Rect { x: 166.0, y: 102.0, width: 40.0, height: 27.0 } }
+SetFrame { id: WidgetId(4), frame: Rect { x: 129.0, y: 137.0, width: 62.0, height: 27.0 } }
 > WindowAppearanceChanged { window: WindowId(1), appearance: Light }
 # step 0: expect "Reset" Enabled(false)
 # step 1: Click on "+1"
