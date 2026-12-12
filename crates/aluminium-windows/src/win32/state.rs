@@ -284,6 +284,10 @@ pub(super) struct Shared {
     /// The accessibility annotation service, created on first use
     /// (`a11y.rs`).
     pub(super) acc_props: RefCell<Option<IAccPropServices>>,
+    /// COM, initialized for the session's long-lived interfaces (`wic`,
+    /// `acc_props`) on first use and uninitialized after they are released
+    /// when the session ends.
+    pub(super) com: RefCell<Option<super::util::ComGuard>>,
     /// The system appearance the test driver stands in for the setting
     /// (`appearance.rs`); `None` reads the system's.
     pub(super) system_override: Cell<Option<Appearance>>,

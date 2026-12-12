@@ -38,12 +38,11 @@ use aluminium_core::protocol::{
 };
 
 use super::state::{A11yData, Shared, State};
+use super::util::session_com;
 
 use windows::core::{GUID, PCWSTR};
 use windows::Win32::Foundation::HWND;
-use windows::Win32::System::Com::{
-    CoCreateInstance, CoInitializeEx, CLSCTX_INPROC_SERVER, COINIT_APARTMENTTHREADED,
-};
+use windows::Win32::System::Com::{CoCreateInstance, CLSCTX_INPROC_SERVER};
 use windows::Win32::System::Variant::VARIANT;
 use windows::Win32::UI::Accessibility::{
     AutomationId_Property_GUID, CLSID_AccPropServices, IAccPropServices,
@@ -85,10 +84,7 @@ fn services(shared: &Shared) -> Option<IAccPropServices> {
     if let Some(s) = shared.acc_props.borrow().as_ref() {
         return Some(s.clone());
     }
-    // SAFETY: on the one UI thread; a second initialization is a no-op.
-    unsafe {
-        let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
-    }
+    session_com(shared);
     // SAFETY: standard in-process activation of a system COM class.
     let created: windows::core::Result<IAccPropServices> =
         unsafe { CoCreateInstance(&CLSID_AccPropServices, None, CLSCTX_INPROC_SERVER) };

@@ -93,6 +93,46 @@ pub(super) fn static_style_bits(
     align_bits | ellipsis | SS_NOPREFIX.0
 }
 
+// ---------------------------------------------------------------------------
+// COM
+// ---------------------------------------------------------------------------
+
+/// One successful `CoInitializeEx` on this thread (`S_OK`, or `S_FALSE`
+/// when COM was already initialized, which still counts), balanced by a
+/// `CoUninitialize` when dropped. Drop it on the same thread, after every
+/// interface created under it is released.
+pub(super) struct ComGuard(std::marker::PhantomData<*const ()>);
+
+impl ComGuard {
+    /// Initialize COM (single-threaded apartment) on this thread. `None`
+    /// when it fails, e.g. `RPC_E_CHANGED_MODE` on a thread already in the
+    /// multithreaded apartment, where COM is still usable and nothing is
+    /// to be balanced.
+    pub(super) fn init() -> Option<ComGuard> {
+        use windows::Win32::System::Com::{CoInitializeEx, COINIT_APARTMENTTHREADED};
+        // SAFETY: plain initialization of this thread's COM apartment.
+        let hr = unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED) };
+        hr.is_ok().then_some(ComGuard(std::marker::PhantomData))
+    }
+}
+
+/// Initialize COM for `shared`'s long-lived interfaces, once per session
+/// (see `Shared::com`).
+pub(super) fn session_com(shared: &super::state::Shared) {
+    let mut com = shared.com.borrow_mut();
+    if com.is_none() {
+        *com = ComGuard::init();
+    }
+}
+
+impl Drop for ComGuard {
+    fn drop(&mut self) {
+        // SAFETY: balances the successful CoInitializeEx in `init`, on the
+        // same thread (the guard is not Send).
+        unsafe { windows::Win32::System::Com::CoUninitialize() };
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

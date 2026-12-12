@@ -8,7 +8,7 @@ use aluminium_core::protocol::{ImageFit, Rgba, WidgetId};
 
 use super::appearance::Palette;
 use super::state::Shared;
-use super::util::wide;
+use super::util::{session_com, wide};
 use crate::logic::to_px;
 
 use windows::core::PCWSTR;
@@ -21,9 +21,7 @@ use windows::Win32::Graphics::Imaging::{
     WICBitmapCacheOnLoad, WICBitmapDitherTypeNone, WICBitmapInterpolationModeFant,
     WICBitmapPaletteTypeCustom, WICDecodeMetadataCacheOnDemand, WICRect,
 };
-use windows::Win32::System::Com::{
-    CoCreateInstance, CoInitializeEx, CLSCTX_INPROC_SERVER, COINIT_APARTMENTTHREADED,
-};
+use windows::Win32::System::Com::{CoCreateInstance, CLSCTX_INPROC_SERVER};
 use windows::Win32::UI::WindowsAndMessaging::{SendMessageW, IMAGE_BITMAP, STM_SETIMAGE};
 
 // ---------------------------------------------------------------------------
@@ -92,17 +90,13 @@ pub(super) fn prune_image_cache(shared: &Rc<Shared>) {
     });
 }
 
-/// The shared WIC factory, created on first use. COM is initialized here
-/// too; S_FALSE / RPC_E_CHANGED_MODE both leave it usable, and any real
-/// problem surfaces at CoCreateInstance.
+/// The shared WIC factory, created on first use, under the session's COM
+/// initialization; any real problem surfaces at CoCreateInstance.
 pub(super) fn wic_factory(shared: &Rc<Shared>) -> Option<IWICImagingFactory> {
     if let Some(factory) = shared.wic.borrow().as_ref() {
         return Some(factory.clone());
     }
-    // SAFETY: first use, on the one UI thread.
-    unsafe {
-        let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
-    }
+    session_com(shared);
     // SAFETY: standard in-process WIC factory activation.
     let created: windows::core::Result<IWICImagingFactory> =
         unsafe { CoCreateInstance(&CLSID_WICImagingFactory, None, CLSCTX_INPROC_SERVER) };

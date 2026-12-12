@@ -257,6 +257,7 @@ impl Session {
             reported_focus: Cell::new(None),
             body_size,
             acc_props: RefCell::new(None),
+            com: RefCell::new(None),
             system_override: Cell::new(None),
             pending_dialogs: RefCell::new(VecDeque::new()),
             showing_dialog: Cell::new(false),
@@ -402,6 +403,11 @@ fn close_open_windows(shared: &Rc<Shared>) {
 /// controls and their `Rc<Shared>` references with it.
 fn release_leftovers(shared: &Rc<Shared>) {
     shared.quit.set(true);
+    // The session's COM interfaces, then the COM initialization they were
+    // created under.
+    shared.acc_props.borrow_mut().take();
+    shared.wic.borrow_mut().take();
+    shared.com.borrow_mut().take();
     let (owned, hwnds) = {
         let mut st = shared.state.borrow_mut();
         let owned: Vec<HGDIOBJ> = st

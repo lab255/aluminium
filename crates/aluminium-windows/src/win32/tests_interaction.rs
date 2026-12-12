@@ -854,6 +854,43 @@ pub(super) fn pump_until_dialog_completes(driver: &mut Win32TestDriver) -> Vec<E
 }
 
 #[test]
+fn a_dropped_session_leaves_com_uninitialized() {
+    use windows::Win32::Foundation::S_OK;
+    use windows::Win32::System::Com::{CoInitializeEx, CoUninitialize, COINIT_APARTMENTTHREADED};
+    let _serial = serial();
+    {
+        let mut driver = start(window(|| {
+            Column::new()
+                .child(Text::new("Annotated").a11y_help("annotations use COM"))
+                .child(Button::new("Open").on_click(|| {
+                    open_file_dialog(FileDialogOptions::new("Aluminium test: com"), |_| {})
+                }))
+                .into()
+        }));
+        // A file dialog, a UI Automation dump and accessibility
+        // annotations each initialize COM on this thread.
+        driver.perform(button_named(&driver, "Open"), NativeAction::Click);
+        assert_eq!(
+            completed_paths(&pump_until_dialog_completes(&mut driver)),
+            vec![None]
+        );
+        assert!(driver
+            .a11y_tree()
+            .expect("UI Automation dump")
+            .contains("Annotated"));
+    }
+    // Every initialization was balanced: COM is uninitialized again, so
+    // this is the first initialization (S_OK, not S_FALSE).
+    // SAFETY: initialization of this thread's apartment, balanced below.
+    let hr = unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED) };
+    if hr.is_ok() {
+        // SAFETY: balances the successful call above.
+        unsafe { CoUninitialize() };
+    }
+    assert_eq!(hr, S_OK, "COM left initialized after the session");
+}
+
+#[test]
 fn an_open_dialog_returns_the_file_the_user_picks() {
     let _serial = serial();
     let dir = std::env::temp_dir().join(format!("alu-dialog-{}", std::process::id()));

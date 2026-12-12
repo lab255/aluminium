@@ -25,13 +25,11 @@ use aluminium_core::protocol::{Event, FileDialogKind, FileDialogOptions, WindowI
 
 use super::dispatch::dispatch_event;
 use super::state::Shared;
-use super::util::wide;
+use super::util::{wide, ComGuard};
 
 use windows::core::PCWSTR;
 use windows::Win32::Foundation::{HWND, LPARAM, WPARAM};
-use windows::Win32::System::Com::{
-    CoCreateInstance, CoInitializeEx, CoTaskMemFree, CLSCTX_INPROC_SERVER, COINIT_APARTMENTTHREADED,
-};
+use windows::Win32::System::Com::{CoCreateInstance, CoTaskMemFree, CLSCTX_INPROC_SERVER};
 use windows::Win32::UI::Shell::Common::COMDLG_FILTERSPEC;
 use windows::Win32::UI::Shell::{
     FileOpenDialog, FileSaveDialog, IFileDialog, FOS_FILEMUSTEXIST, FOS_FORCEFILESYSTEM,
@@ -169,10 +167,11 @@ fn owner_of(shared: &Shared, dialog: &PendingDialog) -> Option<HWND> {
 /// Show one dialog modally, owned by `owner`; `Ok(None)` when the user
 /// cancels.
 fn show(dialog: &PendingDialog, owner: Option<HWND>) -> windows::core::Result<Option<PathBuf>> {
-    // SAFETY: COM on the one UI thread; a repeated initialization is a
-    // no-op. Every interface is used on this thread only.
+    // Declared first, so dropped after every interface below.
+    let _com = ComGuard::init();
+    // SAFETY: COM on the one UI thread; every interface is used on this
+    // thread only.
     unsafe {
-        let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
         let clsid = match dialog.kind {
             FileDialogKind::Save => &FileSaveDialog,
             _ => &FileOpenDialog,

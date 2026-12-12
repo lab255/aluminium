@@ -32,12 +32,10 @@ use aluminium_core::protocol::{AccessibilityRole, WidgetId, WidgetKind};
 use super::a11y::{HEADING_CONTROL_TYPE, SWITCH_CONTROL_TYPE};
 use super::focus::focus_owner;
 use super::state::Shared;
-use super::util::key;
+use super::util::{key, ComGuard};
 
 use windows::Win32::Foundation::{HWND, LPARAM, WPARAM};
-use windows::Win32::System::Com::{
-    CoCreateInstance, CoInitializeEx, CLSCTX_INPROC_SERVER, COINIT_APARTMENTTHREADED,
-};
+use windows::Win32::System::Com::{CoCreateInstance, CLSCTX_INPROC_SERVER};
 use windows::Win32::UI::Accessibility::{
     CUIAutomation, IUIAutomation, IUIAutomationElement, IUIAutomationSelectionItemPattern,
     IUIAutomationTogglePattern, IUIAutomationTreeWalker, IUIAutomationValuePattern, ToggleState_On,
@@ -78,10 +76,8 @@ pub(super) type ValueOf<'a> = &'a dyn Fn(WidgetId) -> Option<f64>;
 
 /// Dump every open window of `shared` (see the module docs).
 pub(super) fn dump(shared: &Shared, value_of: ValueOf<'_>) -> windows::core::Result<String> {
-    // SAFETY: on the UI thread; a repeated initialization is a no-op.
-    unsafe {
-        let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
-    }
+    // Declared first, so dropped after every interface below.
+    let _com = ComGuard::init();
     // SAFETY: standard in-process activation of a system COM class.
     let automation: IUIAutomation =
         unsafe { CoCreateInstance(&CUIAutomation, None, CLSCTX_INPROC_SERVER) }?;
