@@ -268,6 +268,50 @@ fn two_dialogs_from_one_handler_open_one_at_a_time_in_request_order() {
 }
 
 #[test]
+fn a_dialog_requested_by_a_closing_window_never_opens() {
+    use windows::Win32::UI::WindowsAndMessaging::{SendMessageW, WM_CLOSE};
+    let _serial = serial();
+    let app = App::new()
+        .window(Window::new("Main", || {
+            Column::new().child(Text::new("main")).into()
+        }))
+        .window(Window::new("Closing", || {
+            // Ask for a dialog, then let the close go ahead: the request
+            // is queued behind the batch that destroys the window.
+            on_close_requested(|| {
+                open_file_dialog(FileDialogOptions::new("Aluminium test: orphan"), |_| {});
+                CloseDecision::Close
+            });
+            Column::new().child(Text::new("closing")).into()
+        }));
+    let mut driver = start(app);
+    let closing = driver.window_hwnd(WindowId(2)).expect("window 2");
+    // SAFETY: a message to this thread's own live window.
+    unsafe {
+        SendMessageW(closing, WM_CLOSE, None, None);
+    }
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(3);
+    let mut events = Vec::new();
+    while std::time::Instant::now() < deadline {
+        driver.pump(SETTLE);
+        events.extend(driver.take_events());
+    }
+    assert!(
+        driver.window_hwnd(WindowId(2)).is_none(),
+        "window 2 is still open"
+    );
+    assert!(driver.window_hwnd(WindowId(1)).is_some());
+    // An unowned dialog would have opened (inside the pump) and been
+    // answered with a cancel by the driver.
+    assert_eq!(
+        completed_paths(&events),
+        Vec::<Option<std::path::PathBuf>>::new(),
+        "a dialog opened for a closed window"
+    );
+    assert!(driver.take_error().is_none());
+}
+
+#[test]
 fn a_dialog_answer_holds_exactly_one_path() {
     let _serial = serial();
     let mut driver = start(dialog_app());

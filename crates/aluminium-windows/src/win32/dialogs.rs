@@ -9,7 +9,9 @@
 //! dialog runs its own loop (the app's windows keep working meanwhile, and
 //! their events reach the core as usual). Each request gets exactly one
 //! `FileDialogCompleted`, `None` when cancelled or when the dialog cannot
-//! be shown.
+//! be shown, unless its window closes first: then no dialog opens (or the
+//! open one goes with its owner) and nothing is reported, as the contract
+//! asks.
 //!
 //! The dialog is owned by the requesting window (modal to it), titled with
 //! `FileDialogOptions::title`, filtered to `allowed_extensions` (one
@@ -127,6 +129,13 @@ fn show_queued(shared: &Rc<Shared>) {
         if shared.quit.get() {
             break;
         }
+        // The requesting window closed while the request waited (a close
+        // handler asked for it and let the close go ahead, say): the core
+        // has dropped the callback, so open nothing and report nothing,
+        // as the contract asks for a dialog whose window closes first.
+        let Some(owner) = owner_of(shared, &dialog) else {
+            continue;
+        };
         // A test driver answers from another thread while the dialog
         // runs its modal loop on this one.
         let response = shared
@@ -134,16 +143,20 @@ fn show_queued(shared: &Rc<Shared>) {
             .borrow_mut()
             .as_mut()
             .map(|armed| armed.pop_front().flatten());
-        let owner = owner_of(shared, &dialog);
         if let Some(response) = response {
             answer_dialog(
-                owner,
+                Some(owner),
                 &dialog.options.title,
                 response,
                 DRIVER_ANSWER_TIMEOUT,
             );
         }
-        let path = show(&dialog, owner).ok().flatten();
+        let path = show(&dialog, Some(owner)).ok().flatten();
+        if owner_of(shared, &dialog).is_none() {
+            // The window closed while the dialog showed (destroying the
+            // owner destroys the dialog): report nothing.
+            continue;
+        }
         dispatch_event(
             shared,
             Event::FileDialogCompleted {
