@@ -80,8 +80,12 @@ struct PaneState {
 }
 
 /// Two or three panes side by side with draggable dividers: a sidebar and
-/// content, or a sidebar, content and an inspector. See the
-/// [module documentation](self).
+/// content, or a sidebar, content and an inspector.
+///
+/// Each pane but the last keeps its size; the last takes the rest. The
+/// backend draws the dividers and reports drags and collapses. A collapsed
+/// pane's widgets are hidden, not destroyed, and its size is kept, so
+/// expanding it restores the same divider position.
 ///
 /// ```
 /// use aluminium_core::view::{Pane, SplitView, Text};
