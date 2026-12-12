@@ -12,17 +12,22 @@ use super::tests::{nth, screen_rect, serial, start};
 #[test]
 fn an_image_that_fails_to_load_keeps_its_frame() {
     let _serial = serial();
-    let driver = start(App::new().window(
-        Window::new("Images", || {
-            Column::new()
-                .padding(16.0)
-                .child(Image::new("does-not-exist.png").width(64.0).height(48.0))
-                .into()
-        })
-        .size(200.0, 120.0),
-    ));
+    let driver = start(
+        App::new().window(
+            Window::new("Images", || {
+                Column::new()
+                    .padding(16.0)
+                    .child(Image::new("does-not-exist.png").width(64.0).height(48.0))
+                    .into()
+            })
+            .size(200.0, 120.0),
+        ),
+    );
     let image = nth(&driver, WidgetKind::Image, 0);
-    let frame = driver.snapshot(image).expect("the image has a control").frame;
+    let frame = driver
+        .snapshot(image)
+        .expect("the image has a control")
+        .frame;
     assert_eq!(frame, Rect::new(16.0, 16.0, 64.0, 48.0));
     let rect = screen_rect(driver.hwnd(image).unwrap());
     assert!(rect.right > rect.left && rect.bottom > rect.top, "{rect:?}");

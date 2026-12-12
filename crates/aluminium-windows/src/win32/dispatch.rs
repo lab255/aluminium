@@ -13,6 +13,7 @@ use super::appearance::{apply_backdrop, update_window, Palette};
 use super::dialogs;
 use super::focus::{apply_focus_request, next_focus_event, request_focus};
 use super::frames::{apply_frame, apply_scroll_content, flush_frames};
+use super::menus;
 use super::order::place;
 use super::procs::wake_loop;
 use super::state::{Shared, WindowData};
@@ -217,6 +218,24 @@ pub(super) fn apply_batch(shared: &Rc<Shared>, batch: Vec<Mutation>) -> Result<(
                 kind,
                 options,
             } => dialogs::request(shared, id, window, kind, options),
+            Mutation::SetMenuBar { menus, .. } => menus::set_menu_bar(shared, menus),
+            Mutation::SetMenuItemState {
+                item,
+                enabled,
+                checked,
+                ..
+            } => menus::set_item_state(shared, item, enabled, checked),
+            Mutation::ShowContextMenu {
+                id,
+                menu,
+                x,
+                y,
+                opening,
+                ..
+            } => menus::show_context_menu(shared, id, menu, x, y, opening),
+            Mutation::CloseContextMenu { id, opening, .. } => {
+                menus::close_context_menu(shared, id, opening)
+            }
             other => aluminium_core::unhandled!("win32", "Mutation", &other),
         }
     }
@@ -338,6 +357,8 @@ pub(super) fn create_window(
         );
         st.window_ids.insert(key(hwnd), id);
     }
+    // The app's menu bar, if it has one (resizes for the bar).
+    menus::window_created(shared, id, hwnd, dpi);
     apply_backdrop(hwnd, background);
     // Style the window for its appearance and report it (queued: the
     // batch creating the window is still applying).
@@ -433,6 +454,7 @@ pub(super) fn close_window(shared: &Rc<Shared>, id: WindowId) {
     for timer in timer_ids {
         stop_win_timer(shared, timer);
     }
+    menus::window_closed(shared, id);
     // SAFETY: hwnd is a live top-level window; the core has already
     // destroyed all widgets parented to it (leaf-first contract).
     unsafe {

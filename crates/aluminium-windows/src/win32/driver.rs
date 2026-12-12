@@ -96,6 +96,8 @@ impl Win32TestDriver {
         // its own Cancel button), never left blocking the pump. Dialogs
         // open from the message loop, which has not run yet.
         *session.shared.dialog_responses.borrow_mut() = Some(Default::default());
+        // Likewise a context menu nobody armed an answer for is dismissed.
+        *session.shared.context_responses.borrow_mut() = Some(Default::default());
         let driver = Win32TestDriver {
             session,
             composition_base: HashMap::new(),
@@ -276,6 +278,42 @@ impl Win32TestDriver {
             .get_or_insert_with(Default::default)
             .push_back(response);
         Ok(())
+    }
+
+    /// Choose the menu bar item at `path` (the top-level menu's title,
+    /// then submenu titles, then the item's) in `window`, as Windows
+    /// reports a click on it: the item's `WM_COMMAND` is posted to the
+    /// window whose bar shows it. A disabled item cannot be chosen, so
+    /// nothing is posted for one. Call [`BackendTestDriver::pump`] to
+    /// deliver it.
+    pub fn choose_menu_item(&mut self, window: WindowId, path: &[&str]) -> Result<(), String> {
+        let (hwnd, command) = super::menus::bar_item_command(&self.session.shared, window, path)?;
+        // SAFETY: posting to a live window of this thread.
+        unsafe {
+            PostMessageW(
+                Some(hwnd),
+                WM_COMMAND,
+                WPARAM(usize::from(command)),
+                LPARAM(0),
+            )
+        }
+        .map_err(|e| e.to_string())
+    }
+
+    /// Arm the answer for the next context menu the backend shows: choose
+    /// the item at `path` (submenu titles, then the item's), or dismiss the
+    /// menu with Escape for `None`. Each call arms one answer; menus take
+    /// them in order, and a menu that opens with none armed is dismissed.
+    /// The menu opens for real (`TrackPopupMenuEx`), modally inside
+    /// [`BackendTestDriver::pump`], and a helper thread answers it with the
+    /// keyboard, as a user would.
+    pub fn respond_to_next_context_menu(&mut self, path: Option<&[&str]>) {
+        self.session
+            .shared
+            .context_responses
+            .borrow_mut()
+            .get_or_insert_with(Default::default)
+            .push_back(path.map(|p| p.iter().map(|s| s.to_string()).collect()));
     }
 
     /// The tooltip text the widget's window has, read back from the
@@ -1149,4 +1187,139 @@ fn virtual_key(key: Key) -> Option<VIRTUAL_KEY> {
         _ => return None,
     };
     Some(VIRTUAL_KEY(vk))
+}
+
+/// `MN_GETHMENU` (WinUser.h): a popup menu window's `HMENU`.
+const MN_GETHMENU: u32 = 0x01E1;
+
+/// Answer the context menu about to open, from another thread, as the
+/// keyboard would: arrow down to each item of `path` in turn (Right opens
+/// a submenu), then Return; `None` presses Escape. For test drivers: the
+/// menu runs a modal loop on the UI thread, so only another thread can
+/// drive it. An item that cannot be reached (a disabled one, which the
+/// keyboard skips) dismisses the menu instead, so the loop always ends.
+pub(super) fn answer_context_menu(path: Option<Vec<String>>) {
+    std::thread::spawn(move || answer_menu(path.as_deref(), Duration::from_secs(10)));
+}
+
+fn answer_menu(path: Option<&[String]>, timeout: Duration) -> bool {
+    use windows::Win32::UI::Input::KeyboardAndMouse::{VK_ESCAPE, VK_RIGHT};
+    use windows::Win32::UI::WindowsAndMessaging::{
+        GetMenuItemCount, GetMenuState, GetMenuStringW, GetSubMenu, HMENU, MF_BYPOSITION, MF_HILITE,
+    };
+    let deadline = Instant::now() + timeout;
+    let menu_of = |hwnd: HWND| {
+        // SAFETY: a cross-thread query the menu loop answers.
+        let raw = unsafe { SendMessageW(hwnd, MN_GETHMENU, None, None) }.0;
+        HMENU(raw as *mut std::ffi::c_void)
+    };
+    let wait_for = |want: Option<HMENU>| -> Option<HWND> {
+        while Instant::now() < deadline {
+            if let Some(hwnd) = popup_menus()
+                .into_iter()
+                .find(|h| want.is_none_or(|m| menu_of(*h) == m))
+            {
+                return Some(hwnd);
+            }
+            std::thread::sleep(Duration::from_millis(30));
+        }
+        None
+    };
+    let Some(mut window) = wait_for(None) else {
+        return false;
+    };
+    let escape = |window: HWND| {
+        for _ in 0..4 {
+            post_key(window, VK_ESCAPE);
+            std::thread::sleep(Duration::from_millis(50));
+            if popup_menus().is_empty() {
+                break;
+            }
+        }
+    };
+    let Some(path) = path else {
+        escape(window);
+        return true;
+    };
+    let mut hmenu = menu_of(window);
+    for (level, title) in path.iter().enumerate() {
+        // SAFETY: menu queries on a live menu of this process.
+        let count = unsafe { GetMenuItemCount(Some(hmenu)) }.max(0) as u32;
+        let position = (0..count).find(|&i| {
+            let mut buf = [0u16; 256];
+            let len = unsafe { GetMenuStringW(hmenu, i, Some(&mut buf), MF_BYPOSITION) }.max(0);
+            crate::menu_logic::title_of_label(&String::from_utf16_lossy(&buf[..len as usize]))
+                == *title
+        });
+        let Some(position) = position else {
+            escape(window);
+            return false;
+        };
+        let hilited = || unsafe { GetMenuState(hmenu, position, MF_BYPOSITION) } & MF_HILITE.0 != 0;
+        let mut reached = hilited();
+        for _ in 0..=count {
+            if reached {
+                break;
+            }
+            post_key(window, VK_DOWN);
+            std::thread::sleep(Duration::from_millis(40));
+            reached = hilited();
+        }
+        if !reached {
+            escape(window);
+            return false;
+        }
+        if level + 1 == path.len() {
+            post_key(window, VK_RETURN);
+            return true;
+        }
+        // SAFETY: as above.
+        let sub = unsafe { GetSubMenu(hmenu, position as i32) };
+        if sub.0.is_null() {
+            escape(window);
+            return false;
+        }
+        post_key(window, VK_RIGHT);
+        match wait_for(Some(sub)) {
+            Some(next) => {
+                window = next;
+                hmenu = sub;
+            }
+            None => {
+                escape(window);
+                return false;
+            }
+        }
+    }
+    false
+}
+
+/// The visible popup menu windows (`#32768`) of this process.
+fn popup_menus() -> Vec<HWND> {
+    use windows::Win32::UI::WindowsAndMessaging::{
+        EnumWindows, GetClassNameW, GetWindowThreadProcessId,
+    };
+    unsafe extern "system" fn visit(hwnd: HWND, data: LPARAM) -> windows::core::BOOL {
+        // SAFETY: data is the Vec passed below, alive for the call; the
+        // rest are plain queries with valid buffers.
+        unsafe {
+            let found = &mut *(data.0 as *mut Vec<HWND>);
+            let mut pid = 0u32;
+            GetWindowThreadProcessId(hwnd, Some(&mut pid));
+            if pid == std::process::id() && IsWindowVisible(hwnd).as_bool() {
+                let mut buf = [0u16; 16];
+                let len = GetClassNameW(hwnd, &mut buf).max(0) as usize;
+                if String::from_utf16_lossy(&buf[..len]) == "#32768" {
+                    found.push(hwnd);
+                }
+            }
+        }
+        true.into()
+    }
+    let mut found: Vec<HWND> = Vec::new();
+    // SAFETY: the callback only reads window state; `found` outlives it.
+    unsafe {
+        let _ = EnumWindows(Some(visit), LPARAM(&mut found as *mut Vec<HWND> as isize));
+    }
+    found
 }

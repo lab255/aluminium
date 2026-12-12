@@ -283,16 +283,37 @@ pub(crate) struct KeyButton {
 /// The button a key activates after the focused widget passed on it
 /// (steps 3 and 4): the first button whose key equivalent matches exactly,
 /// else, for plain Return or Escape, the first `Default` or `Cancel`
-/// button.
+/// button. (Keyboard dispatch puts the menu-shortcut step between the
+/// two halves, [`equivalent_button`] and [`role_button`].)
+#[cfg(test)]
 pub(crate) fn activated_button(
     buttons: &[KeyButton],
     key: Key,
     modifiers: Modifiers,
 ) -> Option<WidgetId> {
+    equivalent_button(buttons, key, modifiers).or_else(|| role_button(buttons, key, modifiers))
+}
+
+/// Step 3: the first button whose `KeyEquivalent` is exactly the key.
+pub(crate) fn equivalent_button(
+    buttons: &[KeyButton],
+    key: Key,
+    modifiers: Modifiers,
+) -> Option<WidgetId> {
     let shortcut = Shortcut::new(key, modifiers);
-    if let Some(b) = buttons.iter().find(|b| b.equivalent == Some(shortcut)) {
-        return Some(b.id);
-    }
+    buttons
+        .iter()
+        .find(|b| b.equivalent == Some(shortcut))
+        .map(|b| b.id)
+}
+
+/// Step 4: plain Return activates the `Default` button, plain Escape the
+/// `Cancel` button.
+pub(crate) fn role_button(
+    buttons: &[KeyButton],
+    key: Key,
+    modifiers: Modifiers,
+) -> Option<WidgetId> {
     let role = match (key, modifiers.is_empty()) {
         (Key::Enter, true) => ButtonRole::Default,
         (Key::Escape, true) => ButtonRole::Cancel,

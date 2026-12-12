@@ -154,6 +154,8 @@ pub(super) struct WidgetData {
     pub(super) focusable: bool,
     pub(super) clickable: bool,
     pub(super) hoverable: bool,
+    /// The app gave the widget a context menu (`Prop::ContextMenu`).
+    pub(super) context_menu: bool,
     /// The pointer is over a hoverable surface (`HoverChanged` sent).
     pub(super) hovered: bool,
     /// A clickable surface saw the button go down and has the capture.
@@ -313,4 +315,10 @@ pub(super) struct Shared {
     /// or a cancel when none is armed, and a helper thread gives it
     /// through the dialog's own controls.
     pub(super) dialog_responses: RefCell<Option<VecDeque<Option<std::path::PathBuf>>>>,
+    /// The menu bar and context menus (`menus.rs`).
+    pub(super) menus: RefCell<super::menus::MenuState>,
+    /// Test driver sessions only: the answers armed for the next context
+    /// menus, in order: the path of the item to choose, or `None` to
+    /// dismiss. A menu that opens with none armed is dismissed.
+    pub(super) context_responses: RefCell<Option<VecDeque<Option<Vec<String>>>>>,
 }

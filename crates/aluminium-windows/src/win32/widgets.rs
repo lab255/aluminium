@@ -288,6 +288,7 @@ pub(super) fn create_widget(
                 focusable: false,
                 clickable: false,
                 hoverable: false,
+                context_menu: false,
                 hovered: false,
                 pressed: false,
                 a11y: A11yData::default(),
@@ -871,6 +872,16 @@ pub(super) fn apply_prop(shared: &Rc<Shared>, id: WidgetId, prop: Prop) {
         Prop::Hidden(hidden) => {
             set_hidden(shared, id, hidden);
             hover_prop_changed(shared, id);
+            if hidden {
+                super::menus::widget_hidden(shared);
+            }
+        }
+        Prop::ContextMenu(on) => {
+            // Text inputs keep the EDIT's own editing menu (it handles
+            // WM_CONTEXTMENU itself), as the contract asks.
+            if let Some(w) = shared.state.borrow_mut().widgets.get_mut(&id.0) {
+                w.context_menu = on;
+            }
         }
         Prop::Tooltip(text) => set_tooltip(shared, id, text),
         Prop::ButtonRole(role) => {
@@ -1656,6 +1667,7 @@ pub(super) fn spin_number(shared: &Rc<Shared>, id: WidgetId, delta: i32) {
 
 pub(super) fn destroy_widget(shared: &Rc<Shared>, id: WidgetId) {
     remove_tooltip(shared, id);
+    super::menus::widget_destroyed(shared, id);
     let (hwnd, image_bitmap, updown, brush) = {
         let mut st = shared.state.borrow_mut();
         match st.widgets.remove(&id.0) {

@@ -46,6 +46,7 @@ mod images;
 mod keyboard;
 mod label_paint;
 mod lifecycle;
+mod menus;
 mod metrics;
 mod order;
 mod pointer;
@@ -63,6 +64,8 @@ mod tests_hooks;
 mod tests_interaction;
 #[cfg(test)]
 mod tests_lifecycle;
+#[cfg(test)]
+mod tests_menus;
 #[cfg(test)]
 mod tests_primitives;
 mod text;
@@ -174,6 +177,8 @@ fn capabilities() -> Capabilities {
     c.system_colors = true;
     c.file_dialogs = true;
     c.timers = true;
+    c.menu_bar = true;
+    c.context_menus = true;
     c
 }
 
@@ -270,6 +275,8 @@ impl Session {
             pending_dialogs: RefCell::new(VecDeque::new()),
             showing_dialog: Cell::new(false),
             dialog_responses: RefCell::new(None),
+            menus: RefCell::new(Default::default()),
+            context_responses: RefCell::new(None),
         });
         let session = Session { shared, styles };
 

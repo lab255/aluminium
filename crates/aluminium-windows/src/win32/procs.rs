@@ -48,10 +48,11 @@ use windows::Win32::UI::WindowsAndMessaging::{
     SB_BOTTOM, SB_LINEDOWN, SB_LINEUP, SB_PAGEDOWN, SB_PAGEUP, SB_THUMBPOSITION, SB_THUMBTRACK,
     SB_TOP, SB_VERT, SCROLLBAR_COMMAND, SCROLLINFO, SIF_TRACKPOS, SIZE_MINIMIZED,
     SPI_GETWHEELSCROLLLINES, SWP_NOACTIVATE, SWP_NOZORDER, SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS,
-    WA_INACTIVE, WM_ACTIVATE, WM_CLOSE, WM_COMMAND, WM_CTLCOLORBTN, WM_CTLCOLOREDIT,
-    WM_CTLCOLORLISTBOX, WM_CTLCOLORSTATIC, WM_DPICHANGED, WM_ERASEBKGND, WM_GETMINMAXINFO,
-    WM_GETOBJECT, WM_HSCROLL, WM_KILLFOCUS, WM_MOUSEWHEEL, WM_NCCREATE, WM_NCDESTROY, WM_NOTIFY,
-    WM_NULL, WM_PAINT, WM_SETFOCUS, WM_SETTINGCHANGE, WM_SIZE, WM_TIMER, WM_VSCROLL,
+    WA_INACTIVE, WM_ACTIVATE, WM_CLOSE, WM_COMMAND, WM_CONTEXTMENU, WM_CTLCOLORBTN,
+    WM_CTLCOLOREDIT, WM_CTLCOLORLISTBOX, WM_CTLCOLORSTATIC, WM_DPICHANGED, WM_ERASEBKGND,
+    WM_GETMINMAXINFO, WM_GETOBJECT, WM_HSCROLL, WM_KILLFOCUS, WM_MOUSEWHEEL, WM_NCCREATE,
+    WM_NCDESTROY, WM_NOTIFY, WM_NULL, WM_PAINT, WM_SETFOCUS, WM_SETTINGCHANGE, WM_SIZE, WM_TIMER,
+    WM_VSCROLL,
 };
 
 // ---------------------------------------------------------------------------
@@ -609,6 +610,15 @@ pub(super) fn handle_top_level(
             show_pending(shared);
             Some(LRESULT(0))
         }
+        m if m == super::menus::context_message() => {
+            super::menus::open_pending(shared);
+            Some(LRESULT(0))
+        }
+        // A menu bar item (lParam 0, notification code 0).
+        WM_COMMAND if lparam.0 == 0 && hiword_w(wparam) == 0 => {
+            super::menus::bar_command(shared, hwnd, loword_w(wparam) as u16);
+            Some(LRESULT(0))
+        }
         m if m == super::lifecycle::posted_work_message() => {
             super::lifecycle::on_posted_work(shared);
             Some(LRESULT(0))
@@ -777,9 +787,10 @@ pub(super) fn control_message(
     lparam: LPARAM,
 ) -> Option<LRESULT> {
     match msg {
+        WM_CONTEXTMENU => super::menus::on_context_request(shared, wparam, lparam),
         WM_COMMAND => {
             if lparam.0 == 0 {
-                return None; // menu/accelerator; we install neither
+                return None; // a menu bar item reaches only top-level windows
             }
             let control = HWND(lparam.0 as *mut c_void);
             let (id, kind) = {
