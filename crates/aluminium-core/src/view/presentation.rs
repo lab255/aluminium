@@ -33,6 +33,14 @@ pub(crate) trait PresentationHost {
     fn widget_rect(&self, id: WidgetId) -> Option<crate::protocol::Rect>;
     /// An open window's content size.
     fn window_size(&self, window: WindowId) -> Option<crate::protocol::Size>;
+    /// The frame the core last laid a live widget out at, relative to its
+    /// native parent; `None` before its first layout or once it is
+    /// destroyed. Themed controls read it to turn a pointer position into
+    /// a value (a slider) or to place a popup (a select's menu).
+    fn widget_frame(&self, id: WidgetId) -> Option<crate::protocol::Rect>;
+    /// The platform whose idiom applies (from the backend's
+    /// `PlatformMetrics`).
+    fn platform(&self) -> crate::theme::Platform;
 }
 
 /// Runs a closure against the core, if it is still alive and not borrowed,

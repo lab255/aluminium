@@ -21,6 +21,7 @@
 pub mod app;
 pub mod backend;
 pub mod components;
+pub mod controls;
 pub mod error;
 pub mod headless;
 pub mod inspect;

@@ -19,7 +19,7 @@
 //! Validate without a GUI:  ALUMINIUM_HEADLESS=1 cargo run -p theme-rs
 
 use aluminium::prelude::*;
-use aluminium::theme::Theme;
+use aluminium::theme::{Theme, ThemeSource};
 
 const THEMES: &[&str] = &["System", "Aluminium", "Aluminium, rose"];
 const APPEARANCES: &[&str] = &["Follow system", "Light", "Dark"];
@@ -38,20 +38,22 @@ fn theme_named(index: usize) -> Theme {
 }
 
 fn main() -> Result<(), aluminium::AluError> {
-    // The app theme is a signal: setting it re-themes every window.
+    // The app theme follows the picker: changing it re-themes every
+    // window. It is computed where it is used, so it is built for the
+    // backend the app runs on (a design kit keeps that platform's idiom and
+    // hit target), not the one it was compiled for.
     let choice = signal(1usize);
-    let theme = signal(theme_named(1));
     App::new()
         .window(
-            Window::new("Theme", move || ui(choice, theme))
+            Window::new("Theme", move || ui(choice))
                 .size(720.0, 520.0)
                 .min_size(560.0, 420.0),
         )
-        .theme(theme)
+        .theme(ThemeSource::computed(move || theme_named(choice.get())))
         .run()
 }
 
-fn ui(choice: Signal<usize>, theme: Signal<Theme>) -> View {
+fn ui(choice: Signal<usize>) -> View {
     Row::new()
         .child(sidebar())
         .child(
@@ -59,7 +61,7 @@ fn ui(choice: Signal<usize>, theme: Signal<Theme>) -> View {
                 Column::new()
                     .padding(20.0)
                     .gap(16.0)
-                    .child(controls(choice, theme))
+                    .child(controls(choice))
                     .child(Divider::new())
                     .child(swatches())
                     .child(Divider::new())
@@ -70,7 +72,7 @@ fn ui(choice: Signal<usize>, theme: Signal<Theme>) -> View {
         .into()
 }
 
-fn controls(choice: Signal<usize>, theme: Signal<Theme>) -> View {
+fn controls(choice: Signal<usize>) -> View {
     let set_appearance = use_appearance_setter();
     let appearance = signal(0usize);
     Column::new()
@@ -91,12 +93,13 @@ fn controls(choice: Signal<usize>, theme: Signal<Theme>) -> View {
                 .child(Text::new("Theme"))
                 .child(
                     Select::new(THEMES.iter().copied())
-                        .bind(choice)
-                        .on_select(move |index| theme.set(theme_named(index))),
+                        .test_id("theme-picker")
+                        .bind(choice),
                 )
                 .child(Text::new("Appearance"))
                 .child(
                     Select::new(APPEARANCES.iter().copied())
+                        .test_id("appearance-picker")
                         .bind(appearance)
                         .on_select(move |index| {
                             set_appearance(match index {

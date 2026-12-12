@@ -135,6 +135,11 @@ pub(super) fn before_dispatch(shared: &Rc<Shared>, root: HWND, msg: &MSG) -> Key
     match focused {
         Some((id, WidgetKind::Surface, true, clickable)) => {
             dispatch_event(shared, Event::KeyDown { id, key, modifiers });
+            // A key the surface's handler consumed goes no further: not a
+            // click, key equivalent or button role.
+            if shared.core.key_consumed() {
+                return KeyRoute::Consumed;
+            }
             // The KeyDown handler ran app code: activate only if the surface
             // still has focus and can take it.
             let still = shared.reported_focus.get() == Some(id)

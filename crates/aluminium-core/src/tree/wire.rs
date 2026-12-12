@@ -277,6 +277,9 @@ mod style {
             line_height: _,
             // The overlay layer is built by the core, never by an ops client.
             absolute: _,
+            // A themed control's layout kind is builder-layer state, like
+            // the tokens: not encoded.
+            control_kind: _,
             // Layout-primitive semantics (alignment rects, grid tracks and
             // cells) are not on the wire yet either: the primitives move
             // below the seam in WS-3 Phase B.
@@ -338,6 +341,7 @@ mod style {
             font_weight: None,
             line_height: None,
             absolute: None,
+            control_kind: None,
             semantics: None,
         })
     }
@@ -556,6 +560,7 @@ mod tests {
             font_weight: None,
             line_height: None,
             absolute: None,
+            control_kind: None,
             semantics: None,
         }
     }

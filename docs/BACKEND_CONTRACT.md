@@ -493,7 +493,12 @@ consumes it ends dispatch. "Plain" means no modifiers.
    * Plain Space emits `Clicked` for a focused button, or `Toggled` with the
      new value for a focused checkbox or switch, and is consumed.
    * A focused `Focusable(true)` surface reports every key as `KeyDown`.
-     If the surface is `Clickable(true)` and the key is plain Space, it then
+     The focused widget has the first claim on the key: if the app's
+     handler consumed it (`UiCore::key_consumed()` is true right after the
+     `KeyDown` is handled), the key is consumed there and goes no further
+     (no click, key equivalent, menu shortcut or button role, so Return on
+     a focused themed button never also fires the default button).
+     Otherwise, if the surface is `Clickable(true)` and the key is plain Space, it then
      emits `Clicked` and the key is consumed, provided the surface still has
      focus and can take it once the core's reply to `KeyDown` is applied.
      (The reply can hide, disable or destroy the surface, or move focus.) Other keys continue, so window

@@ -450,6 +450,11 @@ impl Shared {
                     return Focused::Continue;
                 };
                 self.dispatch(Event::KeyDown { id, key, modifiers });
+                // A key the surface's handler consumed goes no further: not
+                // a click, key equivalent or button role.
+                if self.core.key_consumed() {
+                    return Focused::Consumed;
+                }
                 // The reply ran app code: click only if the surface still
                 // has focus (see `surface_keeps_focus`).
                 if surface.is_clickable()

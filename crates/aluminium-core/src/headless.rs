@@ -211,6 +211,43 @@ impl FakeWidget {
         }
     }
 
+    /// The kind whose value attributes this widget reports: its own, or
+    /// for a surface with a control's role, that control's kind (a themed
+    /// control carries its value in the same props as its native twin:
+    /// `Checked`, `Value` and `Range`, `Indeterminate`, `Items` and
+    /// `Selected`).
+    pub fn value_kind(&self) -> WidgetKind {
+        if self.kind != WidgetKind::Surface {
+            return self.kind;
+        }
+        match self.a11y_role {
+            Some(AccessibilityRole::Checkbox) => WidgetKind::Checkbox,
+            Some(AccessibilityRole::Switch) => WidgetKind::Switch,
+            Some(AccessibilityRole::Slider) => WidgetKind::Slider,
+            Some(AccessibilityRole::SpinButton) => WidgetKind::NumberInput,
+            Some(AccessibilityRole::ProgressIndicator) => WidgetKind::ProgressBar,
+            Some(AccessibilityRole::PopUpButton) => WidgetKind::Select,
+            Some(AccessibilityRole::RadioGroup) => WidgetKind::RadioGroup,
+            _ => WidgetKind::Surface,
+        }
+    }
+
+    /// Whether this is a presentational surface: an explicit
+    /// [`AccessibilityRole::Group`] with no accessibility metadata (name,
+    /// help or test identifier) and nothing the user can do with it (not
+    /// clickable, focusable or reporting pointer events). Assistive
+    /// technology skips it and sees its content in its place.
+    pub fn is_presentational(&self) -> bool {
+        self.kind == WidgetKind::Surface
+            && self.a11y_role == Some(AccessibilityRole::Group)
+            && self.a11y_label.is_none()
+            && self.a11y_help.is_none()
+            && self.a11y_identifier.is_none()
+            && !self.clickable
+            && !self.focusable
+            && self.pointer_events.is_empty()
+    }
+
     /// Whether the user operates this widget: an interactive role, or a
     /// clickable or focusable surface.
     pub fn is_interactive(&self) -> bool {
@@ -434,10 +471,10 @@ impl HeadlessUi {
         ui
     }
 
-    /// Build and initialise `app` with `metrics` installed, as a native
-    /// backend installs its own: the platform it reports decides the
-    /// headless keyboard conventions ([`UiCore::return_key`]) as well as
-    /// control sizes.
+    /// Build and initialise `app` with the core laid out and styled by
+    /// `metrics` (another platform's control sizes or idiom, say) and the
+    /// headless capabilities. The platform it reports also decides the
+    /// headless keyboard conventions ([`UiCore::return_key`]).
     pub fn with_metrics(app: App, metrics: impl crate::metrics::PlatformMetrics + 'static) -> Self {
         let core = UiCore::new(app);
         core.set_metrics(metrics);
@@ -1530,15 +1567,17 @@ impl HeadlessUi {
     ///      checkbox or switch; plain Return clicks a focused button too
     ///      where the metrics' platform gives Return to the focused control
     ///      (Windows, GNOME), and the default button then does not fire;
-    ///    * a focusable surface reports every key as `KeyDown`, and plain
-    ///      Space then clicks it if it is clickable (a clickable surface is
-    ///      a button to assistive technology, so the keyboard must activate
-    ///      it); a surface with the `List` role consumes plain Return (a
-    ///      list activates its rows on Return). Plain Return clicks it too
-    ///      where the metrics' platform gives Return to the focused control
-    ///      ([`ReturnKey::FocusedControl`](crate::theme::ReturnKey)), and
-    ///      is consumed, so the default button does not fire. Other keys
-    ///      continue;
+    ///    * a focusable surface reports every key as `KeyDown`; a key its
+    ///      handler consumed ([`UiCore::key_consumed`]) stops there (no
+    ///      click, key equivalent or button role). A surface with the
+    ///      `List` role consumes plain Return (a list activates its rows on
+    ///      Return). Otherwise plain Space then clicks it if it is clickable
+    ///      (a clickable surface is a button to assistive technology, so the
+    ///      keyboard must activate it), and so does plain Return where the
+    ///      metrics' platform gives Return to the focused control
+    ///      ([`ReturnKey::FocusedControl`](crate::theme::ReturnKey)), which
+    ///      is then consumed, so the default button does not fire. Other
+    ///      keys continue;
     ///    * sliders, selects and radio groups consume arrows, Home, End,
     ///      Page Up/Down and Space.
     /// 3. **Key equivalents.** A visible, enabled button whose
@@ -1596,6 +1635,11 @@ impl HeadlessUi {
                 WidgetKind::Surface if focusable => {
                     let list = w.a11y_role == Some(AccessibilityRole::List);
                     self.event(Event::KeyDown { id, key, modifiers });
+                    // The focused surface has the first claim: a key its
+                    // handler consumed goes no further.
+                    if self.core.key_consumed() {
+                        return None;
+                    }
                     // A focused list activates its rows on Return, so the
                     // key is the list's: it does not reach the default
                     // button.
@@ -1903,6 +1947,13 @@ impl HeadlessUi {
             {
                 continue;
             }
+            // A presentational surface (an explicit `Group` role, no name, no
+            // behaviour: themed chrome around a native editor) is not an
+            // element; its content is listed in its place.
+            if w.is_presentational() {
+                self.a11y_children(NativeParent::SurfaceContent(id), depth, out);
+                continue;
+            }
             let _ = write!(out, "{}{}", "  ".repeat(depth), w.role().name());
             if let Some(name) = w.accessible_name() {
                 let _ = write!(out, " {name:?}");
@@ -1910,7 +1961,9 @@ impl HeadlessUi {
             if let Some(test_id) = &w.a11y_identifier {
                 let _ = write!(out, " id={test_id:?}");
             }
-            match w.kind {
+            // A surface with a control's role (a themed control) carries
+            // that control's value in the same props.
+            match w.value_kind() {
                 WidgetKind::TextInput | WidgetKind::TextArea => {
                     let _ = write!(out, " value={:?}", w.text);
                 }
@@ -1952,7 +2005,10 @@ impl HeadlessUi {
             if w.chrome.a11y_required {
                 let _ = write!(out, " required");
             }
-            if w.kind == WidgetKind::Surface && w.focusable {
+            // A surface given a control's role (a themed control) is
+            // focusable as that control is; only a plain surface says so.
+            let control_role = w.a11y_role.is_some_and(|r| r.is_interactive());
+            if w.kind == WidgetKind::Surface && w.focusable && !control_role {
                 let _ = write!(out, " focusable");
             }
             if self.focused == Some(id) {

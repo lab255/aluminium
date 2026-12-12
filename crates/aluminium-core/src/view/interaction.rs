@@ -258,7 +258,24 @@ impl Surface {
     }
     /// Called for each key pressed while the surface has focus. Makes the
     /// surface focusable unless it opts out with `.focusable(false)`.
+    ///
+    /// The key is not consumed: the backend goes on to its own handling
+    /// (Space clicks a clickable surface, Return fires the window's default
+    /// button). Use [`Surface::on_key_press`] to claim keys.
     pub fn on_key_down(mut self, f: impl Fn(Key, Modifiers) + 'static) -> Self {
+        self.el_mut().handlers.on_key_down = Some(Rc::new(move |key, modifiers| {
+            f(key, modifiers);
+            false
+        }));
+        self
+    }
+    /// [`Surface::on_key_down`] for a surface that claims keys: return
+    /// `true` to consume the key, and the backend does nothing more with
+    /// it (Space does not click the surface; Return does not fire the
+    /// window's default button, nor Escape its cancel button). The focused
+    /// widget has the first claim on every key; a key it does not consume
+    /// continues as usual.
+    pub fn on_key_press(mut self, f: impl Fn(Key, Modifiers) -> bool + 'static) -> Self {
         self.el_mut().handlers.on_key_down = Some(Rc::new(f));
         self
     }

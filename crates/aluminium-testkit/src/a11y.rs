@@ -35,7 +35,13 @@
 //!   `key=value` or a bare flag, in this order:
 //!   `id=` (test identifier), `value=`, `checked`, `selected=` (the
 //!   selected item's text), `placeholder=`, `help=`, `disabled`,
-//!   `focusable` (a focusable surface), `focused`.
+//!   `focusable` (a focusable surface without an explicit interactive
+//!   role: a surface given a control's role, a themed control, is
+//!   focusable as that control is), `focused`. A surface with an explicit
+//!   control role reports that control's attributes (`checked`, `value=`,
+//!   `selected=`) from the same props as the native kind. A presentational
+//!   surface (explicit `group` role, no name, not clickable or focusable,
+//!   no pointer events) is left out and its children listed in its place.
 //! * Quoted strings use Rust's `{:?}` escaping. A `value=` is quoted for
 //!   text (a secure field shows one `•` per character), and bare for
 //!   numbers or `indeterminate`.

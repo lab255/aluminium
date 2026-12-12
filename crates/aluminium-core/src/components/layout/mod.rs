@@ -38,11 +38,20 @@ pub use stack::{HStack, StackProps, VStack};
 use crate::style::Style;
 use crate::view::{Column, View, ViewNode};
 
-/// Edit the style of the node `view` mounts as. A view that is not a node
-/// of its own (a `ThemeScope`, a keyed list) is wrapped in a column first,
-/// so the edit has a node to apply to.
-pub(crate) fn edit_style(view: View, edit: impl FnOnce(&mut Style)) -> View {
+/// Edit the style of the node `view` mounts as. A control resolved at
+/// mount (its tier) is its own node, so the edit applies to what it
+/// builds. Another view that is not a node of its own (a `ThemeScope`, a
+/// keyed list) is wrapped in a column first, so the edit has a node to
+/// apply to.
+pub(crate) fn edit_style(view: View, edit: impl FnOnce(&mut Style) + 'static) -> View {
     match view.node {
+        ViewNode::Scoped(mut sv) if sv.control.is_some() => {
+            let build = std::mem::replace(&mut sv.build, Box::new(built_once));
+            sv.build = Box::new(move || edit_style(build(), edit));
+            View {
+                node: ViewNode::Scoped(sv),
+            }
+        }
         ViewNode::Element(mut el) => {
             edit(&mut el.style);
             View {
@@ -59,6 +68,10 @@ pub(crate) fn edit_style(view: View, edit: impl FnOnce(&mut Style)) -> View {
             edit_style(Column::new().child(View { node }).into(), edit)
         }
     }
+}
+
+fn built_once() -> View {
+    unreachable!("a scoped view is built once")
 }
 
 /// Mark a container built by a primitive: it aligns its controls' visible
