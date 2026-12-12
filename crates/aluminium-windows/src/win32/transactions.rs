@@ -432,8 +432,11 @@ pub(super) fn tick(shared: &Rc<Shared>) {
         t.animations
             .iter()
             .map(|(&(id, channel), a)| {
-                let done =
-                    progress(a, now) >= 1.0 && now.saturating_duration_since(a.start) >= a.duration;
+                // Finished on elapsed time, never on the curve's value: a
+                // curve can fall a rounding short of 1.0 at its end (ease-in
+                // gives 0.99999994), which would leave it running for ever.
+                // A finished channel applies its exact final state.
+                let done = now.saturating_duration_since(a.start) >= a.duration;
                 let value = interpolate(a.from, a.to, progress(a, now));
                 (id, channel, value, a.last.clone(), done)
             })
@@ -488,4 +491,11 @@ pub(super) fn tick(shared: &Rc<Shared>) {
             let _ = KillTimer(Some(hwnd), ANIMATION_TIMER);
         }
     }
+}
+
+/// For tests: the channels still animating, and whether the timer runs.
+#[cfg(test)]
+pub(super) fn animating(shared: &Shared) -> (usize, bool) {
+    let t = shared.transactions.borrow();
+    (t.animations.len(), t.timer)
 }

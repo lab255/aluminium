@@ -948,3 +948,63 @@ fn a_transaction_blends_a_background_colour() {
     pump_for(&mut driver, 900);
     assert!(near(pixel(&driver, (70.0, 50.0)), (30, 30, 220)));
 }
+
+/// Every curve finishes once its duration has passed: the exact final
+/// frame and colour show, and the animation and its timer retire (the
+/// ease-in curve gives 0.99999994 at its end, not 1.0).
+#[test]
+fn every_curve_finishes_at_the_end_of_its_duration() {
+    let _serial = serial();
+    for animation in [
+        Animation::linear(300),
+        Animation::ease_in(300),
+        Animation::ease_out(300),
+        Animation::ease_in_out(300),
+    ] {
+        let blue = signal(false);
+        let mut driver = start(window(move || {
+            Column::new()
+                .padding(20.0)
+                .child(
+                    Surface::new()
+                        .width(10.0)
+                        .height(100.0)
+                        .hidden(move || blue.get()),
+                )
+                .child(
+                    Surface::new()
+                        .width(100.0)
+                        .height(60.0)
+                        .dynamic_background(move || {
+                            if blue.get() {
+                                Rgba::rgb(30, 30, 220)
+                            } else {
+                                red()
+                            }
+                        }),
+                )
+                .child(
+                    Button::new("Go")
+                        .on_click(move || with_animation(animation, || blue.set(true))),
+                )
+                .into()
+        }));
+        full_motion(&mut driver);
+        let id = nth(&driver, WidgetKind::Surface, 1);
+        press_go(&mut driver);
+        pump_for(&mut driver, 60);
+        assert!(driver.animating().0 > 0, "{animation:?} did not start");
+        pump_for(&mut driver, 600);
+        assert_eq!(
+            driver.animating(),
+            (0, false),
+            "{animation:?} still running"
+        );
+        assert_eq!(native_y(&driver, id), 20.0, "{animation:?}");
+        assert_eq!(
+            rgb(pixel(&driver, (70.0, 50.0))),
+            (30, 30, 220),
+            "{animation:?}"
+        );
+    }
+}

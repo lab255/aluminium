@@ -347,6 +347,13 @@ impl Win32TestDriver {
         *self.session.shared.alert_responses.borrow_mut() = None;
     }
 
+    /// For this crate's tests: the channels still animating, and whether
+    /// the animation timer runs.
+    #[cfg(test)]
+    pub(super) fn animating(&self) -> (usize, bool) {
+        super::transactions::animating(&self.session.shared)
+    }
+
     /// The task dialog of the alert on screen, if one is.
     pub fn alert_dialog(&self) -> Option<HWND> {
         self.session.shared.alerts.borrow().dialog
