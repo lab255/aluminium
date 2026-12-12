@@ -174,8 +174,12 @@ impl Default for Style {
 }
 
 impl Style {
-    /// Edit the token spacing, dropping the box when nothing is left.
-    fn edit_tokens(&mut self, edit: impl FnOnce(&mut LayoutTokens)) {
+    /// Edit the token spacing, dropping the box when nothing is left. A
+    /// style with no tokens is left alone when the edit only clears.
+    fn edit_tokens(&mut self, clearing: bool, edit: impl FnOnce(&mut LayoutTokens)) {
+        if clearing && self.tokens.is_none() {
+            return;
+        }
         let mut tokens = self.tokens.take().unwrap_or_default();
         edit(&mut tokens);
         if !tokens.is_empty() {
@@ -193,7 +197,7 @@ impl Style {
             }
             None => Some(gap),
         };
-        self.edit_tokens(|t| t.gap = token);
+        self.edit_tokens(token.is_none(), |t| t.gap = token);
     }
 
     /// Set the padding (see [`Style::set_gap`]).
@@ -205,7 +209,7 @@ impl Style {
             }
             None => Some(padding),
         };
-        self.edit_tokens(|t| t.padding = token);
+        self.edit_tokens(token.is_none(), |t| t.padding = token);
     }
 
     /// Set the margin (see [`Style::set_gap`]).
@@ -217,7 +221,7 @@ impl Style {
             }
             None => Some(margin),
         };
-        self.edit_tokens(|t| t.margin = token);
+        self.edit_tokens(token.is_none(), |t| t.margin = token);
     }
 
     /// Whether any spacing is a theme token that needs resolving.
