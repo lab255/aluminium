@@ -362,6 +362,20 @@ impl ScriptRuntime {
                 .map_or(0, |n| n as usize)
         })
     }
+
+    /// Collect garbage, then evaluate `source` as a global script and
+    /// return its value as a string. For tests that probe what the runtime
+    /// still holds (a `WeakRef` to something an app captured); not part of
+    /// the stable API.
+    #[doc(hidden)]
+    pub fn collect_and_eval(&self, source: &str) -> Result<String, String> {
+        self.engine._runtime.run_gc();
+        self.engine.with_js(|ctx| {
+            ctx.eval::<rquickjs::Coerced<String>, _>(source)
+                .map(|text| text.0)
+                .map_err(|e| js_error_message(ctx, e))
+        })
+    }
 }
 
 /// An unhandled promise rejection waiting for the end of a microtask drain.

@@ -410,6 +410,9 @@ function disposeWindow(win) {
  * as for an explicit close. No ops are sent: the core is going away.
  */
 function stop() {
+  // An app dropped before it ran still holds its root builders, and with
+  // them whatever they captured.
+  declared.length = 0;
   for (const win of [...windows.values()]) disposeWindow(win);
   pending = [];
 }

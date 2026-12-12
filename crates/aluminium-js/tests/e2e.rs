@@ -2034,3 +2034,40 @@ run({ title: 'Dyn root', width: 320, height: 200 }, () => sharedDyn);
         "the nested Dyn keeps its content height: 'last' at y = {last_y}, {dyn_shared:?}"
     );
 }
+
+/// An app dropped before it ran releases its root builders, and whatever
+/// they captured, as the runtime's `stop` clears what `run()` declared.
+#[test]
+fn an_app_dropped_unrun_releases_its_root_builders() {
+    let dir = scratch("unrun-release");
+    fs::write(
+        dir.join("unrun.ts"),
+        r#"
+import { Column, run } from 'aluminium';
+
+{
+  const captured = { big: new Array(1000).fill(0) };
+  (globalThis as any).__probe = new WeakRef(captured);
+  run({ title: 'Unrun' }, () => {
+    void captured;
+    return Column();
+  });
+}
+"#,
+    )
+    .expect("write unrun.ts");
+    let script = aluminium_js::load_app(&dir.join("unrun.ts")).expect("load_app");
+    let aluminium_js::ScriptApp { app, runtime, .. } = script;
+    let alive = "String(globalThis.__probe.deref() !== undefined)";
+    assert_eq!(
+        runtime.collect_and_eval(alive).as_deref(),
+        Ok("true"),
+        "the declared root holds what it captured"
+    );
+    drop(app);
+    assert_eq!(
+        runtime.collect_and_eval(alive).as_deref(),
+        Ok("false"),
+        "dropping the unrun app released its root builder"
+    );
+}
