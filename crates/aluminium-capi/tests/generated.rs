@@ -21,20 +21,41 @@ fn check(path: &Path, actual: &str) {
         .unwrap_or_default()
         .replace("\r\n", "\n");
     if expected != actual {
-        let (line, (want, got)) = expected
-            .lines()
-            .chain(std::iter::repeat(""))
-            .zip(actual.lines().chain(std::iter::repeat("")))
-            .enumerate()
-            .find(|(_, (want, got))| want != got)
-            .unwrap_or((0, ("", "")));
         panic!(
-            "{} is stale; regenerate with ALUMINIUM_BLESS=1 cargo test -p aluminium-capi --test generated\n\
-             first difference, line {}:\n  committed: {want:?}\n  generated: {got:?}",
+            "{} is stale; regenerate with ALUMINIUM_BLESS=1 cargo test -p aluminium-capi --test generated\n{}",
             path.display(),
-            line + 1
+            first_difference(&expected, &actual)
         );
     }
+}
+
+/// Where two different texts first differ, for the stale-file message.
+/// Finite whatever the inputs, a difference only in the final newline
+/// included.
+fn first_difference(expected: &str, actual: &str) -> String {
+    let want: Vec<&str> = expected.split('\n').collect();
+    let got: Vec<&str> = actual.split('\n').collect();
+    let lines = want.len().max(got.len());
+    for line in 0..lines {
+        let (w, g) = (want.get(line), got.get(line));
+        if w != g {
+            return format!(
+                "first difference, line {}:\n  committed: {:?}\n  generated: {:?}",
+                line + 1,
+                w.copied().unwrap_or("<end of file>"),
+                g.copied().unwrap_or("<end of file>")
+            );
+        }
+    }
+    "the texts differ".into()
+}
+
+#[test]
+fn a_difference_in_the_final_newline_is_reported_and_finite() {
+    let message = first_difference("a\nb\n", "a\nb");
+    assert!(message.contains("line 3"), "{message}");
+    assert!(message.contains("<end of file>"), "{message}");
+    assert!(first_difference("a", "b").contains("line 1"));
 }
 
 fn header() -> String {
