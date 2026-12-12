@@ -7,7 +7,7 @@ mod gallery;
 
 use aluminium::headless::HeadlessUi;
 use aluminium::prelude::*;
-use aluminium::{NativeParent, WindowId};
+use aluminium::{DefaultMetrics, NativeParent, PlatformMetrics, WindowId};
 
 #[test]
 fn the_header_fits_the_minimum_window_width() {
@@ -24,7 +24,8 @@ fn the_header_fits_the_minimum_window_width() {
     let readout = ui
         .find_by_text("320 × 400 pt · Compact")
         .expect("the size readout");
-    let margin = Theme::system().layout.window_margin;
+    // `HeadlessUi` lays out with `DefaultMetrics`, whatever the host.
+    let margin = DefaultMetrics.layout_metrics().window_margin;
     // Everything placed directly in the window (the header, the hint and
     // the scroll view; not the scrolled sections) stays inside the page's
     // margins.

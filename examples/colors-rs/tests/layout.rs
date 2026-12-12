@@ -8,8 +8,7 @@
 mod colors;
 
 use aluminium::headless::HeadlessUi;
-use aluminium::prelude::*;
-use aluminium::WindowId;
+use aluminium::{DefaultMetrics, PlatformMetrics, WindowId};
 
 #[test]
 fn every_widget_keeps_the_page_margin_at_the_minimum_size() {
@@ -17,7 +16,8 @@ fn every_widget_keeps_the_page_margin_at_the_minimum_size() {
     let (w, h) = (spec.min_width, spec.min_height);
     let mut ui = HeadlessUi::new(colors::app());
     ui.resize(WindowId(1), w, h);
-    let margin = Theme::system().layout.window_margin;
+    // `HeadlessUi` lays out with `DefaultMetrics`, whatever the host.
+    let margin = DefaultMetrics.layout_metrics().window_margin;
     let mut checked = 0;
     for widget in ui.widgets.values() {
         let f = widget.frame;
