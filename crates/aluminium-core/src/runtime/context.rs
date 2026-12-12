@@ -3,9 +3,11 @@
 
 use super::{CoreInner, PendingFileDialog};
 use crate::protocol::{
-    Appearance, FileDialogKind, FileDialogOptions, Mutation, Size, WindowAppearance, WindowId,
+    Appearance, FileDialogKind, FileDialogOptions, Mutation, Size, WidgetId, WindowAppearance,
+    WindowId,
 };
 use crate::reactive::Signal;
+use crate::view::presentation::{HostHandle, PresentationHost, PresentationState};
 use std::cell::RefCell;
 use std::path::PathBuf;
 use std::rc::{Rc, Weak};
@@ -161,10 +163,83 @@ pub fn try_set_window_appearance(appearance: WindowAppearance) -> Result<(), Con
     Ok(())
 }
 
+/// The presentation layer's view of the core (see `view::presentation`).
+impl PresentationHost for CoreInner {
+    fn presentation(&mut self) -> &mut PresentationState {
+        &mut self.presentation
+    }
+    fn emit(&mut self, mutation: Mutation) {
+        self.tree.mutations.push(mutation);
+    }
+    fn widget_window(&self, id: WidgetId) -> Option<WindowId> {
+        let node = self.tree.node_of(id)?;
+        self.tree.window_of(node)
+    }
+    fn window_is_open(&self, window: WindowId) -> bool {
+        self.windows.iter().any(|w| w.id == window && w.open)
+    }
+    fn capabilities(&self) -> crate::protocol::Capabilities {
+        self.capabilities
+    }
+}
+
+/// Drop what was parked while the core was borrowed (see
+/// [`PresentationState::park`]), now that it is not: app closures'
+/// captures may touch the UI when dropped. Call after every borrow that
+/// may have parked something.
+pub(super) fn release_parked(core: &Rc<RefCell<CoreInner>>) {
+    loop {
+        let bin = match core.try_borrow_mut() {
+            Ok(mut inner) => inner.presentation.take_parked(),
+            Err(_) => return,
+        };
+        if bin.is_empty() {
+            return;
+        }
+        drop(bin);
+    }
+}
+
+/// A handle that runs a closure against this core while it is alive and
+/// not borrowed, for presentation effects that emit mutations later.
+pub(super) fn host_handle(core: &Rc<RefCell<CoreInner>>) -> HostHandle {
+    let weak = Rc::downgrade(core);
+    Rc::new(move |f: &mut dyn FnMut(&mut dyn PresentationHost)| {
+        if let Some(core) = weak.upgrade() {
+            let borrowed = core.try_borrow_mut();
+            debug_assert!(
+                borrowed.is_ok(),
+                "presentation effect ran with the core borrowed"
+            );
+            if let Ok(mut inner) = borrowed {
+                f(&mut *inner);
+                drop(inner);
+                release_parked(&core);
+            }
+        }
+    })
+}
+
+/// Run `f` with the core building a window or handling an event on this
+/// thread, its current window, and a [`HostHandle`] to it; `None` when
+/// there is no such core.
+pub(crate) fn with_current_host<R>(
+    f: impl FnOnce(&mut dyn PresentationHost, Option<WindowId>, HostHandle) -> R,
+) -> Option<R> {
+    let window = CURRENT_WINDOW_ID.with(|slot| *slot.borrow());
+    let core = CURRENT_CORE.with(|slot| slot.borrow().clone())?.upgrade()?;
+    let handle = host_handle(&core);
+    let mut inner = core.try_borrow_mut().ok()?;
+    let out = f(&mut *inner, window, handle);
+    drop(inner);
+    release_parked(&core);
+    Some(out)
+}
+
 pub(crate) fn request_file_dialog(
     kind: FileDialogKind,
     options: FileDialogOptions,
-    callback: impl FnOnce(Option<PathBuf>) + 'static,
+    callback: impl FnOnce(Vec<PathBuf>) + 'static,
 ) {
     try_request_file_dialog(kind, options, callback)
         .unwrap_or_else(|e| panic!("file dialogs: {e}"));
@@ -176,7 +251,9 @@ pub fn try_open_file_dialog(
     options: FileDialogOptions,
     on_complete: impl FnOnce(Option<PathBuf>) + 'static,
 ) -> Result<(), ContextError> {
-    try_request_file_dialog(FileDialogKind::Open, options, on_complete)
+    try_request_file_dialog(FileDialogKind::Open, options, move |paths| {
+        on_complete(paths.into_iter().next())
+    })
 }
 
 /// [`save_file_dialog`](crate::save_file_dialog), returning an error
@@ -185,16 +262,26 @@ pub fn try_save_file_dialog(
     options: FileDialogOptions,
     on_complete: impl FnOnce(Option<PathBuf>) + 'static,
 ) -> Result<(), ContextError> {
-    try_request_file_dialog(FileDialogKind::Save, options, on_complete)
+    try_request_file_dialog(FileDialogKind::Save, options, move |paths| {
+        on_complete(paths.into_iter().next())
+    })
 }
 
 fn try_request_file_dialog(
     kind: FileDialogKind,
     options: FileDialogOptions,
-    callback: impl FnOnce(Option<PathBuf>) + 'static,
+    callback: impl FnOnce(Vec<PathBuf>) + 'static,
 ) -> Result<(), ContextError> {
     let (window, core) = current_window_in_core()?;
     let mut inner = core.borrow_mut();
+    if !inner.capabilities.file_dialogs {
+        // No backend dialog will ever answer: complete as cancelled once
+        // the outermost dispatch is finishing.
+        inner
+            .presentation
+            .defer(window, Box::new(move || callback(Vec::new())));
+        return Ok(());
+    }
     let id = inner.next_file_dialog;
     inner.next_file_dialog += 1;
     inner.file_dialogs.insert(
@@ -236,12 +323,16 @@ impl TimerRegistration {
         if let Some(core) = self.core.upgrade() {
             let mut inner = core.borrow_mut();
             // Already stopped when its window closed.
-            if inner.timers.remove(&self.id).is_some() {
+            if let Some(timer) = inner.timers.remove(&self.id) {
+                // Its callback's captures may touch the UI when dropped.
+                inner.presentation.park(timer);
                 inner
                     .tree
                     .mutations
                     .push(Mutation::StopTimer { id: self.id });
             }
+            drop(inner);
+            release_parked(&core);
         }
     }
 }

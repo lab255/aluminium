@@ -207,9 +207,13 @@ Aluminium is **v0.1** — young, honest about it, and moving:
   switches, radio groups, spin-box number inputs, and dividers — a
   fourteen-kind catalog, on every backend. `Surface` and `SecureInput`
   later brought the catalog to sixteen kinds.
-* Roadmap: more widgets (menus), keyboard focus control, accessibility
-  passthrough, packaged app bundles, published crates and an npm package
-  for the TS types.
+* The core and headless backend now model menus (an app menu bar and context
+  menus), alerts, multi-selection and folder file dialogs, pointer capture,
+  cursors, shapes, surface shadows, opacity and per-corner radii, animation
+  transactions and the user's environment settings. The native backends
+  implement them next.
+* Roadmap: keyboard focus control, accessibility passthrough, packaged app
+  bundles, published crates and an npm package for the TS types.
 
 ## License
 

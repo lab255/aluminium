@@ -126,6 +126,9 @@ struct CoreInner {
     /// Where finished batches' app events go; `None` keeps them for
     /// [`UiCore::take_app_events`].
     app_event_sink: Option<AppEventSink>,
+    /// Menus, alerts, the environment and animation (WS-1 Phase C); the
+    /// logic lives in `view::presentation`.
+    presentation: crate::view::presentation::PresentationState,
 }
 
 impl CoreInner {
@@ -142,7 +145,10 @@ impl CoreInner {
             self.hosts.remove(&node);
         }
         for id in removed.widgets {
-            self.handlers.remove(&id);
+            // App closures (and what they capture) are dropped once the
+            // core is released: their `Drop` may touch the UI.
+            let handlers = self.handlers.remove(&id);
+            self.presentation.park(handlers);
             if let Some(handle) = self.focus_handles.remove(&id) {
                 focus::unbind(&handle, id);
             }
@@ -194,7 +200,8 @@ struct Timer {
 
 struct PendingFileDialog {
     window: WindowId,
-    callback: Box<dyn FnOnce(Option<PathBuf>)>,
+    /// Receives every chosen path (empty when cancelled).
+    callback: Box<dyn FnOnce(Vec<PathBuf>)>,
 }
 
 mod client;
@@ -219,8 +226,16 @@ pub use crate::timer::try_interval;
 use context::CURRENT_CORE;
 pub(crate) use context::{
     current_appearance, current_window_appearance_setter, current_window_size, register_timer,
-    request_file_dialog, set_current_window_appearance, TimerRegistration,
+    request_file_dialog, set_current_window_appearance, with_current_host, TimerRegistration,
 };
+
+/// Steps the frame-snapping contact search has taken on this thread. Not
+/// part of the API: complexity tests compare it at two tree sizes instead of
+/// timing the layout pass.
+#[cfg(test)]
+pub(crate) fn __snapping_operations() -> u64 {
+    tree::snapping::operation_count()
+}
 pub use context::{
     try_open_file_dialog, try_save_file_dialog, try_set_window_appearance, try_use_appearance,
     try_use_appearance_setter, try_use_window_size, ui_handle, ContextError, TimerError,
@@ -262,7 +277,7 @@ impl UiCore {
             app: Rc::downgrade(&app),
             next_window: 1,
             pending_closes: Vec::new(),
-            quit_on_last_window_closed: true,
+            quit_on_last_window_closed: !app.keep_running_without_windows,
             next_close_handler: 1,
             panic_policy: PanicPolicy::default(),
             panic: None,
@@ -271,6 +286,7 @@ impl UiCore {
             next_task: 1,
             app_events: Vec::new(),
             app_event_sink: None,
+            presentation: Default::default(),
         }));
         UiCore {
             _queue: Rc::new(client::QueueOwner {
@@ -323,9 +339,14 @@ impl UiCore {
     }
 
     fn init_windows(&self) -> Vec<Mutation> {
+        let _dispatch = self.inner.borrow_mut().presentation.enter_dispatch();
+        crate::view::presentation::init_app(&mut *self.inner.borrow_mut());
         let app = self.app.clone();
         for spec in &app.windows {
             self.build_window(spec);
+        }
+        if let Some(builder) = app.menu_bar.clone() {
+            crate::view::presentation::install_menu_bar(context::host_handle(&self.inner), builder);
         }
         if let Some(ms) = smoke_ms_from_env() {
             self.arm_smoke_timer(ms);
@@ -341,9 +362,11 @@ impl UiCore {
     /// [`UiCore::wake`].
     pub fn flush(&self) -> Vec<Mutation> {
         self.contain(|| {
+            context::release_parked(&self.inner);
             if !self.inner.borrow().running() {
                 return self.quit_batch();
             }
+            let _dispatch = self.inner.borrow_mut().presentation.enter_dispatch();
             self.drain_queue();
             self.finish()
         })
@@ -359,11 +382,39 @@ impl UiCore {
         self.finish()
     }
 
+    /// Completions the core owes the app (requests the backend cannot
+    /// answer), each in its window, once the outermost entry point is
+    /// finishing; never inside a nested dispatch.
+    fn run_owed_completions(&self) {
+        if !self.inner.borrow().presentation.is_outermost_dispatch() {
+            return;
+        }
+        let _current_core = context::CurrentCoreGuard::enter(&self.inner);
+        loop {
+            // Its own statement: the core is released before the callback.
+            let next = crate::view::presentation::take_next_deferred(&mut *self.inner.borrow_mut());
+            context::release_parked(&self.inner);
+            let Some((window, complete)) = next else {
+                break;
+            };
+            let _current_window = context::CurrentWindowGuard::enter(Some(window));
+            crate::reactive::batch(complete);
+        }
+    }
+
     /// Relayout if needed and drain pending mutations.
     fn finish(&self) -> Vec<Mutation> {
+        self.run_owed_completions();
         self.close_pending_windows();
+        context::release_parked(&self.inner);
         let mut inner = self.inner.borrow_mut();
         let mut out = inner.tree.finish();
+        // The batch's animation, if any, covers the whole batch.
+        if let Some(animation) = inner.presentation.take_batch_animation() {
+            if !out.is_empty() {
+                out.insert(0, crate::view::presentation::transaction(animation));
+            }
+        }
         let quitting = inner.lifecycle == Lifecycle::Quitting;
         if quitting {
             out.push(Mutation::Quit);
@@ -471,15 +522,25 @@ fn teardown(inner: &Rc<RefCell<CoreInner>>) -> Option<Box<dyn Any + Send>> {
     first
 }
 
-/// Teardown step 2: app-level state that outlives any one window. The
-/// hook for WS-1C's `presentation::shutdown(..)` (menu-bar scope,
-/// environment signal, pending alert and file-dialog callbacks).
-fn shutdown_app_state(_inner: &Rc<RefCell<CoreInner>>) {}
+/// Teardown step 2: app-level state that outlives any one window (menu-bar
+/// scope, environment signal, pending alert, context-menu and owed
+/// callbacks), torn down by `presentation::shutdown` with the core
+/// released.
+fn shutdown_app_state(inner: &Rc<RefCell<CoreInner>>) {
+    let state = inner
+        .try_borrow_mut()
+        .map(|mut core| core.presentation.take_for_shutdown());
+    if let Ok(mut state) = state {
+        crate::view::presentation::shutdown(&mut state);
+    }
+}
 
 /// Teardown step 4: values whose drop was deferred until no `CoreInner`
-/// borrow is held. The hook for WS-1C's deferred-drop bin: take it under a
-/// short borrow, then drop it after the borrow ends.
-fn release_deferred_drops(_inner: &Rc<RefCell<CoreInner>>) {}
+/// borrow is held: the bin is taken under a short borrow and dropped
+/// after it ends.
+fn release_deferred_drops(inner: &Rc<RefCell<CoreInner>>) {
+    context::release_parked(inner);
+}
 
 /// The platform metrics of the core that is building a window or handling
 /// an event on this thread, if any. `None` while that core is mutably
