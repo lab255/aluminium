@@ -2,6 +2,8 @@
 
 Date: 2026-12-10 · Reviewed at commit `0e449cc` on `main`.
 
+**Amended 2026-12-12** at `4739d43` (tag `wave2-done`), after waves 0 to 2 merged. The owner added a requirement for a platform-default design system, a parameterised design kit and a platform-neutral information architecture. The design is in [`DESIGN_SYSTEM.md`](DESIGN_SYSTEM.md). This document's wave 3+ plan is re-planned to match: the ownership map, the phases marked *(amended)* or *(new)* in section 4, and section 5. Sections 1 to 3 and the specifications of phases already merged are unchanged and describe the code as it was reviewed.
+
 When the review started, `0e449cc` did not exist: its content was about 2.3k lines of uncommitted work on top of `2aef678`. Another session committed that work, unchanged, while the review ran. Every `file:line` reference below is valid against `0e449cc`.
 
 **How this was reviewed.** All of `crates/`, `docs/`, `README.md`, `packages/` and the examples were read. `cargo test --workspace` passes (102 tests: 13 reactive unit tests, 70 core runtime tests, 15 JS end-to-end, 4 transpile). `cargo clippy` and `cargo fmt --check` are clean on macOS. `ALUMINIUM_HEADLESS=1 cargo run -p gallery-rs` exits 0. Two small probes were run outside the repo: a compile check that `Signal<T>` is `Send + Sync`, and a headless Swift script comparing the AppKit text measurer with `NSTextFieldCell`.
@@ -320,7 +322,7 @@ Supporting CI changes: clippy and fmt on all three operating systems, an MSRV jo
 
 ## 4. Workstream plan
 
-Eight workstreams. Several have phases; **each phase is one hand-off unit sized for one agent session**. Sizes: **S** under half a session, **M** one focused session, **L** a full session at the limit of what one strong agent can finish.
+Eleven workstreams: the original eight, plus WS-9, WS-10 and WS-11 added by the 2026-12-12 amendment. Several have phases; **each phase is one hand-off unit sized for one agent session**. Sizes: **S** under half a session, **M** one focused session, **L** a full session at the limit of what one strong agent can finish.
 
 ### 4.0 Rules for every workstream
 
@@ -333,6 +335,14 @@ Give these to every agent along with its section.
 5. **Protocol variants.** Handle every variant your phase covers explicitly. Anything you do not support must be reported through `Capabilities`, never silently ignored.
 6. **Do not weaken, skip or delete existing tests** to make a change pass.
 7. **Read first:** this document's sections 2 and 3, `docs/BACKEND_CONTRACT.md`, and `crates/aluminium-core/src/protocol.rs`.
+
+Added for wave 3 onwards:
+
+8. **Base for wave 3.** WS-9 Phase A is branched from `wave2-done`. Every other wave 3 phase is branched from the commit that contains it (tag `ds-base`). The three backend Phase Cs and WS-8 Phase B do not depend on it: they may start from `wave2-done` and rebase onto `ds-base` when it exists.
+9. **Also read** `docs/design/DESIGN_SYSTEM.md`: sections 2 and 6 for everyone, section 5 for WS-1, WS-10 and the backends, section 9 for WS-7 and WS-11.
+10. **Components are data-shaped.** A themed control, layout primitive or semantic component is defined by a plain-data props struct, named slots and events. Its constructor takes no closures other than event handlers and slot content. This is what lets WS-3 Phase B expose it to bindings without a rewrite (`DESIGN_SYSTEM.md` §2.5).
+11. **No literals above the primitives.** Code under `components/**`, `controls/**` and, from wave 4, `examples/**` takes spacing, sizes, fonts and colours from tokens and metrics. A numeric or `Rgba` literal there needs a comment saying why no token fits.
+12. **Follow-ups.** Tasks marked *(backlog)* come from the coordinator's `wave2-followups.md`. Confirm each is still open before starting it, and say in the PR which were already done.
 
 ### Ownership map
 
@@ -349,7 +359,31 @@ Give these to every agent along with its section.
 | `.github/**`, `crates/aluminium-testkit/**`, `docs/TESTING.md` | — | WS-7 | WS-7 | WS-7 |
 | `crates/aluminium-js/**`, `crates/alu/**`, `packages/**`, `examples/*.ts`, `crates/aluminium-capi/**`, `crates/aluminium-node/**` | — | WS-8 | — | WS-8 |
 
-**Known overlaps and who lands first**
+**Ownership from wave 3 (amended 2026-12-12).** Paths are under `crates/aluminium-core/src/` unless they start with a crate or top-level directory. Rows not listed here keep the owner in the table above.
+
+| Area | Wave 3a | Wave 3b | Wave 4 | Wave 5 |
+|---|---|---|---|---|
+| `theme/**` except `theme/components.rs`; `docs/THEMING.md` | WS-9 A | WS-9 C | WS-9 | WS-9 |
+| `theme/components.rs` (new, split out in 3a); `controls/**` | WS-9 A (the split only) | WS-2 B | WS-2 | WS-2 |
+| `style.rs`, `layout.rs`, `metrics.rs`, `responsive.rs`, `components/layout/**` (new), `docs/LAYOUT_AND_STYLE.md` | WS-9 A | WS-9 B | WS-9 | WS-9 |
+| `components/content/**` (new), `docs/COMPONENTS.md` (new) | — | WS-10 A | WS-10 | WS-10 |
+| `components/shell/**` (new) | — | — | WS-10 B | WS-10 |
+| `components/mod.rs`, `tree/composite/**` (new) | WS-9 A (`mod.rs`) | — | WS-3 B | WS-3 |
+| `examples/*-rs/**`, `examples/showcase-*/**` (new), `docs/EXAMPLES.md` | — | WS-11 A | WS-11 B | WS-11 C |
+| `tests/visual/**`, `docs/design/screens/**`, `docs/design/reviews/**` | — | WS-7 C | WS-7 D | WS-7 E |
+| `crates/aluminium-testkit/tests/snapshots/**` | generated | generated | generated | generated |
+
+Snapshot files are generated (`ALUMINIUM_BLESS=1`). Whoever merges second re-blesses and lists the changed files in the PR.
+
+| Files | Who | Rule |
+|---|---|---|
+| `theme/components.rs` | WS-9 C and WS-10 A need new container styles (`group`, `list_row`, `banner`, …); WS-2 B owns the file | They request them from WS-2 B and code against a local default until it merges. |
+| `view/**` | WS-1 D adds builders for the new protocol; WS-2 B adds tier dispatch | Different files (`view/chrome.rs` is new); WS-1 D lands first if both touch `view/mod.rs`. |
+| `tree/**`, `runtime/**` | WS-9 A makes the app's root view fill the window (two lines in `runtime/windows.rs`) | One-off exception in the serial wave, as in wave 0. |
+| `components/content/**` | WS-10 B replaces WS-10 A's styled group background with `SurfaceRole` | WS-10 owns both; done in wave 4. |
+| `.github/workflows/ci.yml` | WS-11 needs the `no_literals` lint and new example crates in the smoke list | WS-11 supplies a test in the test kit and a list; WS-7 wires them. |
+
+**Known overlaps and who lands first** (waves 0 to 2)
 
 | Files | Who | Rule |
 |---|---|---|
@@ -439,6 +473,34 @@ Acceptance (headless tests):
 
 Dependencies: Phase B, and WS-3 Phase A for the overlap in `runtime/events.rs`.
 
+#### Phase D — Chrome, icons and overlay vocabulary (wave 3b, size L) *(new)*
+
+The protocol the information architecture needs (`DESIGN_SYSTEM.md` §5.5). Each item gets protocol types, a `Capabilities` flag, builder methods, headless reference behaviour, tests and a contract paragraph.
+
+Tasks:
+
+1. **Window chrome.** `WindowStyle { Plain, Unified, FullSizeContent }`, title and subtitle, `Mutation::SetToolbar` with a toolbar model shaped like the menu model (items with id, title, icon, placement, enabled and checked state; a search item), and `Event::ToolbarAction`. `Event::WindowInsetsChanged { top, leading, trailing }` reports the area the title bar and window buttons cover. Deprecate `TRANSPARENT_TITLEBAR_INSET`.
+2. **Split view.** `WidgetKind::SplitView` with two or three panes, per-pane minimum, ideal and maximum widths, collapse, and a persisted divider position. `Event::SplitChanged`.
+3. **Overlay layer.** A per-window overlay parent above the content, laid out against the window and excluded from the content's flex layout, for toasts, in-window dialogs and popovers. Contract wording for z-order replaces "layouts never overlap".
+4. **Surface roles.** `Prop::SurfaceRole(Group | Sidebar | Toolbar | Card | Banner | Popover)`. A backend with the capability paints the platform's own background for the role; otherwise the core resolves the theme's component style to ordinary Surface props.
+5. **Icons.** `Icon`, a semantic vocabulary of about 80 names, and `Prop::Icon`. `PlatformMetrics`-style mapping lives in each backend; the core carries a bundled fallback set as `Shape` paths. `Image::symbol` stays for platform-specific names.
+6. **Text.** `TextStyle` gains a numeric `weight` (regular and bold keep working through `is_bold()`), and `Prop::LineHeight`. Arms-only edits in the four backend crates, as in Phase A.
+7. **Readbacks for polish checks.** `WidgetSnapshot` gains `first_baseline` and `alignment_rect`. `BackendTestDriver` gains `capture(window) -> Option<Image>` and absorbs WS-7B's hooks (`a11y_tree`, `key_press`, composition, `simulate_scale`, `simulate_system_appearance`, file-dialog responses, window resize, close and readback) *(backlog)*. Frame comparison stops assuming scale 1.0 *(backlog)*.
+8. **Smaller items** *(backlog)*: `HeadlessUi::with_measurer`; a focus model in `HeadlessUi`; `Event::Wake` and `App::quit_on_last_window_closed` as proper API in place of WS-3A's shims; contract paragraphs for `TerminateNow`, the standard menu, Return on a focused clickable surface, tooltip as accessibility help, and z-order versus paint order; the unused `aluminium-core` dependency in `aluminium-mobile`.
+
+Acceptance (headless tests):
+
+- A toolbar model round-trips; a `ToolbarAction` invokes its item's handler; a disabled item does not.
+- A window with `FullSizeContent` reports insets, and a view that pads by them sits clear of the title bar at two different inset values.
+- A split view collapses its sidebar at a set width and restores the same divider position; the collapsed pane's widgets are hidden, not destroyed.
+- An overlay child is laid out against the window, receives pointer events before the content beneath it, and takes no space in the content layout.
+- With the `surface_roles` capability off, a `SurfaceRole::Group` surface receives the theme's background, border and radius as ordinary props; with it on, it receives only the role.
+- Every `Icon` name has a fallback path, checked by a test that enumerates the names.
+- A label at weight 600 is measured with the semibold font by a measurer that distinguishes weights.
+- `tests/coverage.rs` lists every new `Prop`, `Mutation` and `Event` variant as covered or names it in `uncovered.txt` for WS-7 Phase D.
+
+Dependencies: WS-9 Phase A (`ds-base`).
+
 ---
 
 ### WS-2 — Theme engine and platform metrics
@@ -470,7 +532,9 @@ Acceptance (headless tests):
 
 Dependencies: WS-1 Phase A. Rebases on WS-1 Phase B for the two overlaps listed in the ownership table.
 
-#### Phase B — Themed controls (wave 3, size L)
+#### Phase B — Themed controls (wave 3b, size L) *(amended)*
+
+From wave 3, WS-2 owns `src/controls/**` and `src/theme/components.rs`. The rest of `theme/**`, and `style.rs`, `layout.rs` and `metrics.rs`, pass to WS-9. Task 4 below (the Fluent preset) moves to WS-9 Phase C as `DesignKit::fluent()`. Two tasks are added: container component styles requested by WS-9 C and WS-10 A (`group`, `list_row`, `sidebar_row`, `toolbar`, `toolbar_item`, `tab`, `segmented`, `search_field`, `banner`, `toast`, `badge`, `dialog`), and two themed controls with no native kind yet, `Segmented` and `SearchField` (themed chrome around a native `TextInput`). Rule 10 in section 4.0 applies: each control is a props struct, slots and events.
 
 Tasks:
 
@@ -487,7 +551,7 @@ Acceptance:
 - Headless: `Auto` resolves according to the section 3.1 table for three synthetic capability sets.
 - Native, on at least macOS: the conformance suite passes with the gallery forced to `Themed`.
 
-Dependencies: WS-2 Phase A, WS-1 Phase C, and at least one backend at Phase C.
+Dependencies: WS-9 Phase A (`ds-base`). The native acceptance line is met jointly with WS-4 Phase C, which runs in the same wave: whichever merges second demonstrates it.
 
 ---
 
@@ -523,6 +587,30 @@ Acceptance (headless tests unless noted):
 - The 102 pre-existing tests pass without edits.
 
 Dependencies: WS-1 Phase B merged (it shares `runtime/**`). Each backend implements the waker in its own Phase C.
+
+#### Phase B — Composites and theme below the seam (wave 4, size L) *(new)*
+
+Tier dispatch (WS-2 Phase B) and every component in the design system are composed in the Rust builder layer, above the tree-ops seam. A JavaScript client sends ops, so as things stand it would get none of them. This phase moves expansion below the seam (`DESIGN_SYSTEM.md` §2.5).
+
+Owns `src/tree/composite/**` (new) and `src/components/mod.rs` in addition to the files above.
+
+Tasks:
+
+1. **Composite host.** A registry from a composite kind to a Rust builder function. A composite node owns the subtree its function builds, exposes its props as signals set by `Op::SetProp`, has named slots that `Op::InsertChild { slot }` fills with client nodes, and reports semantic events (`Selected`, `Invoked`, `Dismissed`) as `AppEvent::Node`.
+2. **Kinds.** Register every themed control, layout primitive and semantic component that exists at the start of the wave as a `NodeKind`. The public Rust builders become typed wrappers that create the same kinds.
+3. **Theme ops.** `Op::SetTheme { scope, theme }` for the app, a window or a node, carrying a serialisable theme or `DesignKit`. Colours and lengths in ops may be tokens, resolved in the core.
+4. **Wire.** Tags and encodings for the new kinds, props and ops; bump `PROTOCOL_VERSION`; extend `docs/BINDINGS.md`.
+5. **Runtime follow-ups** *(backlog)*: invalidate a window's intrinsic measurements on `WindowScaleChanged` and lay it out at its own DPI; relay out when `PlatformMetrics` change, with an accessor for them; clamp a rebuilt `Select`'s selection to its new items (oracle seed 26); finish drop-guard recovery after a panic unwinds through the core (H10).
+
+Acceptance (headless):
+
+- An ops-only client with no closures builds a `Form` with two fields and a themed `Button` under a `DesignKit` theme, receives the button's `Invoked` event, and sees the same native tree as the equivalent Rust builder code.
+- A property test round-trips random batches containing composite kinds and token-valued props through the wire encoding.
+- A parity test enumerates the public component builders and fails if one has no registered kind.
+- `Op::SetTheme` on a node re-themes its subtree through `SetProp` and, where metrics differ, `SetFrame`; nothing is created or destroyed.
+- The existing tests pass unchanged, and the strict oracle covers seed 26.
+
+Dependencies: WS-2 Phase B, WS-9 Phase C, WS-10 Phase A.
 
 ---
 
@@ -581,7 +669,9 @@ Acceptance:
 
 Dependencies: WS-1 Phase B, WS-2 Phase A.
 
-#### Phase C — Menus, dialogs, primitives, threading (wave 3, size L)
+#### Phase C — Menus, dialogs, primitives, threading (wave 3b, size L) *(amended)*
+
+Scope is unchanged. At `wave2-done` none of it exists: every #12 mutation and prop reaches the `unhandled!` arm, and the backend sets none of the 14 Phase C capabilities. Added *(backlog)*: with `quit_on_last_window_closed(false)`, never answer termination with `TerminateCancel` when no window vetoes, and keep app-owned timers firing with no windows; return `core.take_panic()` as the error from `Backend::run`; finish the move to `TextEdit { discarded_text }` and composition-end reports; exercise the macOS 13 fallbacks; bound the cost of measuring very long text (cache per string and width, or cap).
 
 Implement WS-1 Phase C and the backend side of WS-3 Phase A:
 
@@ -601,6 +691,27 @@ Acceptance:
 - The themed gallery from WS-2 Phase B renders and passes conformance.
 
 Dependencies: WS-1 Phase C, WS-3 Phase A.
+
+#### Phase D — Native chrome and the macOS design system (wave 4, size L) *(new)*
+
+Implement WS-1 Phase D and report the metrics the platform-default design system reads (`DESIGN_SYSTEM.md` §3.1).
+
+- `NSToolbar` from the toolbar model, unified style, with a search item and overflow.
+- Window styles, title and subtitle, `WindowInsetsChanged` from the content layout rect.
+- `SplitView` on `NSSplitView` with sidebar and inspector behaviours, collapse and autosaved positions.
+- The overlay layer; `SurfaceRole` backgrounds and materials for group, sidebar, toolbar, card and popover.
+- `Icon` mapped to SF Symbols; numeric font weights; line height.
+- `layout_metrics()` measured from AppKit's own containers where one exists (stack view spacing, grid spacing, the standard window margin), and baseline offsets and alignment-rect insets per control kind.
+- Driver readbacks `first_baseline` and `alignment_rect`, and `capture`.
+
+Acceptance:
+
+- The Phase D conformance scenarios pass.
+- A test asserts each reported layout metric against the AppKit container it was taken from, and each control's reported alignment rect against `alignmentRectInsets`.
+- A window with a sidebar and toolbar has the toolbar's tracking separator aligned with the split divider, checked by frames.
+- The form and list scenes from WS-10 Phase A pass the `polish` assertions natively.
+
+Dependencies: WS-1 Phase D, WS-4 Phase C.
 
 ---
 
@@ -656,7 +767,9 @@ Acceptance:
 
 Dependencies: WS-5 Phase A, WS-1 Phase B, WS-2 Phase A.
 
-#### Phase C — Composition primitives, menus, threading (wave 3, size L)
+#### Phase C — Composition primitives, menus, threading (wave 3b, size L) *(amended)*
+
+Scope is unchanged and all of it is still to do: drawing is GDI only, with no corner radius, alpha or shadow. This phase carries the Windows default look, because the themed tier draws on what it builds. Added: Mica under the client area once surfaces are composited; accent colour, contrast themes, text scale and the animation setting through `EnvironmentChanged`; system colours that follow contrast themes. *(backlog)*: remove the `core_shim.rs` scale workaround once WS-3 Phase B lands the core fix.
 
 - Reimplement `Surface` on a compositor-backed path (DirectComposition or Windows.UI.Composition with Direct2D) so radius, alpha, shadow, `Shape` and `Transaction` are real.
 - Pointer events with capture.
@@ -673,6 +786,29 @@ Acceptance:
 - A background-thread op post is observed natively.
 
 Dependencies: WS-1 Phase C, WS-3 Phase A.
+
+#### Phase D — Fluent chrome over Win32 (wave 4, size L) *(new)*
+
+Implement WS-1 Phase D for a Windows 11 look (`DESIGN_SYSTEM.md` §3.2). Win32 has no native toolbar or navigation pane worth using, so this backend declares those capabilities off and the core's fallback compositions draw them; the work here is the window and the primitives they sit on.
+
+- Custom title bar: extend the frame, handle `WM_NCCALCSIZE` and `WM_NCHITTEST`, keep the snap-layout flyout on the maximise button, and report `WindowInsetsChanged`. The title bar can host content.
+- `SplitView` with a themed splitter, keyboard resizing and persisted positions.
+- The overlay layer, with a dimming scrim for in-window dialogs.
+- `Icon` mapped to Segoe Fluent Icons, falling back to Segoe MDL2 Assets and then the bundled set.
+- Numeric weights on Segoe UI Variable; line height.
+- A themed overlay scroll indicator over native scrolling.
+- `layout_metrics()` from the Fluent values in `DESIGN_SYSTEM.md` §6.1, confirmed against WinUI Gallery, scaled per monitor.
+- `capture` through `PrintWindow` with full content.
+- Menu-bar policy: no menu bar unless the app opts in; when it does, a themed bar whose items open native `HMENU` popups.
+
+Acceptance (on the Windows runner; Mica and text rendering checked on real hardware and recorded in the PR):
+
+- The Phase D conformance scenarios pass.
+- Hit tests over the custom title bar return caption, the three caption buttons and resize borders at the expected points, at 100% and 150%.
+- The form and list scenes from WS-10 Phase A pass the `polish` assertions natively at 100%, 125% and 150%.
+- A capture of the themed gallery shows antialiased 4px corners and Mica behind the navigation pane.
+
+Dependencies: WS-1 Phase D, WS-5 Phase C, WS-2 Phase B. Owner decision D2 in `DESIGN_SYSTEM.md` §11.
 
 ---
 
@@ -731,7 +867,9 @@ Acceptance:
 
 Dependencies: WS-6 Phase A, WS-1 Phase B, WS-2 Phase A.
 
-#### Phase C — Menus, dialogs, primitives, threading (wave 3, size L)
+#### Phase C — Menus, dialogs, primitives, threading (wave 3b, size L) *(amended)*
+
+Scope is unchanged and all of it is still to do. Added *(backlog)*: hold the application with no windows when the app's policy says so, and keep app-owned timers firing; return `core.take_panic()` from `Backend::run`; real system colours through `PlatformMetrics::system_color` (today they are static placeholders); re-measure control metrics when the theme changes; confirm no control is allocated below its GTK minimum; the transient AT-SPI add for an accessibility-hidden widget on remap.
 
 - `GMenu` menu bar and popover context menus.
 - Alert dialogs.
@@ -745,6 +883,30 @@ Dependencies: WS-6 Phase A, WS-1 Phase B, WS-2 Phase A.
 Acceptance: Phase C conformance scenarios pass; themed gallery renders; a background-thread op post is observed natively.
 
 Dependencies: WS-1 Phase C, WS-3 Phase A.
+
+#### Phase D — libadwaita and GNOME chrome (wave 4, size L) *(new)*
+
+Implement WS-1 Phase D as a GNOME app (`DESIGN_SYSTEM.md` §3.3). Assumes owner decision D1 is "required by default"; if it is not, the libadwaita items become capabilities left off and the core's fallback compositions are used.
+
+- Adopt libadwaita 1.5 or later behind a default cargo feature: `AdwApplication`, `AdwApplicationWindow`, `AdwStyleManager` for appearance, accent and contrast.
+- The toolbar model on `AdwHeaderBar` inside `AdwToolbarView`, with a primary menu for secondary and app-level commands. No menu bar.
+- `SplitView` on `AdwNavigationSplitView` and `AdwOverlaySplitView`, with their adaptive collapse.
+- Alerts on `AdwAlertDialog`; the overlay layer; toasts through `AdwToastOverlay`.
+- `SurfaceRole` as style classes (`card`, `boxed-list`, `navigation-sidebar`, `toolbar`).
+- `Icon` mapped to symbolic icon names; numeric weights; line height.
+- `layout_metrics()` read from the libadwaita stylesheet's own widgets (a preferences group, a boxed-list row, a header bar).
+- With the feature off: header bar on `GtkHeaderBar`, split on `GtkPaned`, settings from the portal, everything else declared unsupported.
+- KDE, per decision D3: follow the portal for colour scheme, accent, contrast and reduced motion, and the desktop's window-button layout. No Breeze imitation.
+- `capture` through the widget paintable. *(backlog)*: Wayland, fractional scaling and a real desktop session, as far as the available machines allow; say what could not be run.
+
+Acceptance (under Xvfb, with the libadwaita feature on and off):
+
+- The Phase D conformance scenarios pass in both configurations, each against its own capability set.
+- A test asserts each reported layout metric against the libadwaita widget it was taken from.
+- The form and list scenes from WS-10 Phase A pass the `polish` assertions natively.
+- No GTK or Adwaita warning is logged while running the gallery at 360 × 400.
+
+Dependencies: WS-1 Phase D, WS-6 Phase C. Owner decisions D1 and D3.
 
 ---
 
@@ -791,7 +953,18 @@ Acceptance: the conformance job is required and green on each platform whose bac
 
 Dependencies: WS-4, WS-5 and WS-6 Phase A (drivers); WS-1 Phase B.
 
-#### Phase C — Visual snapshots and benchmarks (wave 3, size M)
+#### Phase C — Visual snapshots, polish assertions and benchmarks (wave 3b, size L) *(amended)*
+
+Scope grows from the original (kept below) to cover the first two instruments in `DESIGN_SYSTEM.md` §9. Added:
+
+- A `polish` module in the test kit: the metric assertions of §9.1 over tagged nodes (`spacing_on_scale`, `window_margin`, `form_columns_align`, `leading_edges_align`, `no_clipped_text`, `hit_targets`, `pixel_grid`, `button_order`, `contrast`), run headless against each of the three platform presets. `baselines_align` and `metric_matches_platform` wait for Phase D readbacks.
+- `Step::Capture { name }` in scenarios, and the tolerance policy of §9.2: layout must match before pixels are compared; a perceptual per-pixel threshold; fail on area or connected-region size. Tune the starting thresholds against a seeded one-pixel padding change (must fail) and ten runs of an unchanged build (must pass), and record the result.
+- Determinism: forced reduced motion, hidden caret, asserted default accent, `ALUMINIUM_TEST_OPAQUE_MATERIALS=1`.
+- Baselines in `tests/visual/baselines/<runner-image>/`, and CI moved from `-latest` to pinned runner images.
+- Capture uses each backend's existing in-process rendering until `BackendTestDriver::capture` lands in Phase D (macOS layer rendering and the GTK widget paintable exist in the native tests today; Windows has none, so Windows captures start in Phase D).
+- *(backlog)*: scenarios for #12's 9 props and 8 events, removing them from `uncovered.txt` as each backend's Phase C lands; make the strict-layout oracle blocking; a retry or dedicated-runner strategy for macOS native tests that fail to take key focus on a machine in interactive use.
+
+Original scope:
 
 - Add window capture to the drivers.
 - Per-OS-version baselines for the gallery and theme example in light and dark at 1× and 2×.
@@ -801,7 +974,30 @@ Dependencies: WS-4, WS-5 and WS-6 Phase A (drivers); WS-1 Phase B.
 
 Acceptance: the visual job uploads a diff report on every PR; an intentional one-pixel padding change is flagged; the benchmark job fails on a seeded 2× slowdown.
 
-Dependencies: WS-7 Phase B; backends at Phase B.
+Dependencies: WS-7 Phase B; backends at Phase B; WS-9 Phase A for the layout metrics the assertions read.
+
+#### Phase D — Conformance and polish checks for the design system (wave 4, size M) *(new)*
+
+- Conformance scenarios for every WS-1 Phase D `Prop`, `Mutation` and `Event`, enforced by the coverage test.
+- `baselines_align`, `metric_matches_platform` and `command_reachability` assertions; `polish` runs in the native conformance job on all three platforms.
+- Wire the `no_literals` source lint and the rebuilt examples' scenes (supplied by WS-11 Phase B).
+- Windows capture through the driver; goldens for the seven rebuilt examples in light and dark, at 1× and 2× (Windows also 1.5×). Still report-only.
+- The HTML diff report gains the rubric of `DESIGN_SYSTEM.md` §9.3 as a checklist per scene, so the reviewing agent's findings are structured.
+
+Acceptance: the coverage test passes with no Phase D entry in `uncovered.txt`; an injected 2pt misalignment of one form label fails `form_columns_align` headless and natively; an injected off-scale gap fails `spacing_on_scale`; the visual job uploads a report for all three platforms on every PR that touches a backend, a component or an example.
+
+Dependencies: WS-7 Phase C, WS-1 Phase D; backends at Phase D for the native assertions.
+
+#### Phase E — The polish gate (wave 5, size M) *(new)*
+
+- Scenes for the gallery pages and both showcase apps (about 30), with a high-contrast subset.
+- Visual goldens become blocking on macOS and Linux; on Windows once its captures have been stable for the wave. The rebaseline procedure (`rebaseline` label, report attached, reviewed) is documented and enforced by CI.
+- A script that builds the three-platform contact sheets into `docs/design/screens/`.
+- Support the wave-gate review: fresh captures for every scene on every platform, handed to the design lead; the scored reports are committed under `docs/design/reviews/`.
+
+Acceptance: a PR that changes one scene's pixels without the `rebaseline` label fails; ten consecutive runs of `main` produce no visual failure; contact sheets for both showcases exist for all three platforms; each platform has a review report with every scene at 16 of 20 or better and no criterion at zero, or an open task per shortfall.
+
+Dependencies: WS-7 Phase D, WS-11 Phase C.
 
 ---
 
@@ -836,7 +1032,9 @@ Acceptance:
 
 Dependencies: WS-1 Phase A. Starts immediately after it.
 
-#### Phase B — C ABI and QuickJS on tree ops (wave 3, size L)
+#### Phase B — C ABI and QuickJS on tree ops (wave 3b, size L)
+
+*(Amended note.)* Scope is unchanged: parity here means the primitive kinds and props that exist at `ds-base`. Themed controls and design-system components reach JavaScript in Phase D, after WS-3 Phase B. Do not port them by hand.
 
 Tasks:
 
@@ -866,6 +1064,179 @@ Acceptance: the seven examples pass on QuickJS, Node and Bun from one shared JS 
 
 Dependencies: WS-8 Phase B; a waker in at least the macOS backend (WS-4 Phase C).
 
+#### Phase D — The design system in TypeScript (wave 5, size L) *(new)*
+
+- Generated typed wrappers for every composite kind WS-3 Phase B registers, from the schema export: props objects, slots as children, handlers as functions.
+- `designKit({...})` and `theme` on `App` and `ThemeScope`, sent as `Op::SetTheme`. The kit object has the same fields as the Rust `DesignKit`.
+- Register the wave 4 shell components as composite kinds (they were written after WS-3 Phase B's registration pass).
+- Rebuild the seven TypeScript examples on the design system, mirroring WS-11 Phase B, and port one showcase.
+
+Acceptance: the parity test covers composite kinds and fails if the JS package lacks one; each TypeScript example's headless native tree equals its Rust twin's; `tsc --noEmit` rejects a `Field` without a label; the examples pass on QuickJS, Node and Bun.
+
+Dependencies: WS-3 Phase B, WS-8 Phase C, WS-10 Phase B.
+
+---
+
+### WS-9 — Design system: layout semantics, the kit and platform presets *(new)*
+
+**Goal.** Give the theme the two things it lacks, spacing semantics and an idiom, make `Theme::system()` a real per-platform design system, and add the parameterised kit (`DESIGN_SYSTEM.md` §2 to §4 and §6).
+
+**Owns (from wave 3).** `crates/aluminium-core/src/theme/**` except `theme/components.rs`; `src/style.rs`, `src/layout.rs`, `src/metrics.rs`, `src/responsive.rs`; `src/components/layout/**` (new); `docs/THEMING.md`, `docs/LAYOUT_AND_STYLE.md`.
+
+#### Phase A — Design-system base (wave 3a, serial, size M)
+
+Shared types and the layout floor, so that wave 3b can run in parallel. It touches no protocol type and no backend. No frame moves except through task 5.
+
+Tasks:
+
+1. Pure move: `Components`, `ButtonStyles`, `ComponentStyle`, `StateStyle` and `ControlState` from `theme/tokens.rs` to `theme/components.rs`.
+2. `theme/layout.rs`: `LayoutMetrics` and `Space` (the semantic names in `DESIGN_SYSTEM.md` §6.1 plus the existing scale steps). `theme/idiom.rs`: `Idiom`, `Platform`, `ButtonOrder`, `FormStyle`, `LabelAlignment`, `MenuPlacement`, `SettingsPresentation`, with `Idiom::macos()`, `Idiom::windows()` and `Idiom::gnome()`, and the three starting `LayoutMetrics` tables from `DESIGN_SYSTEM.md` §6.1, so wave 3b can test under each idiom before the full presets exist. `Theme` gains `layout` and `idiom`.
+3. `PlatformMetrics` gains `layout_metrics()` and `platform()` with default implementations; `DefaultMetrics` returns the macOS starting values. `ControlMetrics` gains `min_size`, `baseline` and `alignment_insets`, all defaulting to "none".
+4. `Length` gains a `Space` case. `.gap()`, `.padding()` and `.margin()` accept `impl Into<Length>`; `f32` and `Edges` still convert. A token length is a reactive style value resolved against the theme in scope.
+5. The app's root view fills the window. Re-bless the layout goldens and list every changed file in the PR.
+6. `components/mod.rs` and `components/layout/`: `VStack`, `HStack`, `Inset`, and `Page` (fills, applies `Space::WindowMargin`).
+7. Layout honours `ControlMetrics::min_size`, so flex shrink cannot take a control below it *(backlog)*.
+
+Acceptance (headless):
+
+- The gate passes. Apart from the goldens re-blessed for task 5, no existing frame assertion changes.
+- In `counter.layout.txt` the label is vertically centred at all three window sizes; in `todo.layout.txt` the `Scroll` has a positive height and the footer sits at the bottom.
+- `.gap(Space::Control)` resolves to the theme's value, and a theme switch that changes it emits `SetFrame` only.
+- A `ThemeScope` with different layout metrics changes gaps inside its subtree and not outside.
+- At 320 × 400 no control in the gallery has a frame below its `min_size`.
+
+Dependencies: `wave2-done`. **Wave 3b branches from its merge commit, tagged `ds-base`.**
+
+#### Phase B — Layout semantics (wave 3b, size M)
+
+Owns `style.rs`, `layout.rs`, `metrics.rs`, `responsive.rs`, `components/layout/**`, `docs/LAYOUT_AND_STYLE.md`.
+
+Tasks:
+
+1. `Grid`, on taffy's grid support: shared column widths, token gaps, per-cell alignment.
+2. `Align::Baseline`: rows align children's first baselines from `ControlMetrics::baseline`. `HStack` uses it by default.
+3. Alignment rects: stacks align the visible edge of each control using `alignment_insets`. `DefaultMetrics` reports AppKit's values, so headless reproduces the fix for the ragged leading edge.
+4. `Page`: clamp to `content_max_width`, scroll on overflow, pad by window insets (a constant until WS-1 Phase D's event exists).
+5. Inherited `ControlSize`: a context value containers can set for their subtree.
+6. Replace the two wall-clock layout tests with operation counts *(backlog)*.
+7. `docs/LAYOUT_AND_STYLE.md`: lead with the primitives and tokens; the raw flexbox becomes the second half.
+
+Acceptance (headless): a label, a text field and a button in an `HStack` share a first baseline; a label, a field and a button in a `VStack` share an alignment-rect leading edge; in a two-column `Grid` the first column is as wide as its widest label; a `Page` wider than `content_max_width` centres its content at that width and scrolls when shorter than its content; a control inside a small-size scope is measured at `ControlSize::Small`.
+
+Dependencies: WS-9 Phase A.
+
+#### Phase C — Design kit and platform presets (wave 3b, size L)
+
+Owns `theme/**` except `theme/components.rs`, and `docs/THEMING.md`.
+
+Tasks:
+
+1. Token groups, second version: the added colour tokens, a six-step radius scale, `Elevation` levels, stroke widths, a contrast mode (`DESIGN_SYSTEM.md` §4.1). Existing field names keep working.
+2. `theme/kit/`: perceptual colour ramps, `DesignKit`, `build()`, `validate()`, `serde` behind `wire`, TOML loading.
+3. Presets `Theme::macos()`, `Theme::fluent()`, `Theme::adwaita()`: palette, type ramp, layout metrics, idiom, and which container styles each uses. `Theme::system()` selects by `PlatformMetrics::platform()`. The headless default stays the macOS preset with `DefaultMetrics`.
+4. Built-in kits `DesignKit::aluminium()` and `DesignKit::fluent()`. `Theme::aluminium()` becomes the former's `build()`; list any token whose value changes.
+5. `docs/THEMING.md`: the kit, presets, and how tokens flow to component styles.
+
+Acceptance (headless):
+
+- For 1,000 random kits, `build()` never panics and `validate()` either passes or names the failing pair.
+- Every built-in theme passes the contrast assertion in light, dark and high contrast.
+- A kit round-trips through TOML and through the wire encoding.
+- Switching kits in `theme-rs` emits `SetProp`, plus `SetFrame` where metrics differ, and no `Create` or `Destroy`.
+- With a test `PlatformMetrics` reporting each platform in turn, `Theme::system()` returns the matching preset; existing goldens are unchanged under the headless default.
+
+Dependencies: WS-9 Phase A. Requests container styles from WS-2 Phase B.
+
+---
+
+### WS-10 — Semantic components *(new)*
+
+**Goal.** The components apps are built from, so that one definition renders in each platform's paradigm (`DESIGN_SYSTEM.md` §5).
+
+**Owns.** `crates/aluminium-core/src/components/content/**` and `src/components/shell/**` (both new), `docs/COMPONENTS.md` (new).
+
+#### Phase A — Content components (wave 3b, size L)
+
+Built on the protocol as it stands at `ds-base`, so it needs nothing from WS-1 Phase D.
+
+Tasks:
+
+1. `Form`, `Section`, `Field` (label, control, help, error, required), `Field::toggle`, `LabeledContent`. Three presenters selected by `theme.idiom.form_style`: grouped rows, label column (stacked labels until WS-9 Phase B's `Grid` merges), and label above control. `FormStyle::Automatic` follows the idiom.
+2. `Group`: a titled container with the theme's group style.
+3. `List` and `ListRow`, first version: keyed rows in a `Scroll`, single and multiple selection, arrow-key navigation, Return to activate, a context-menu hook, list and list-item accessibility roles. Not virtualised; documented as suitable for hundreds of rows. `Table` with column headers if time remains.
+4. `EmptyState` (icon, title, message, action), `Banner` (severity, action, dismiss), `ProgressView` (inline and labelled).
+5. Every component tags its nodes for the `polish` assertions and follows rule 10.
+6. `docs/COMPONENTS.md`.
+
+Acceptance (headless, each under the three idioms and layout-metric tables from `ds-base`; the full presets arrive with WS-9 Phase C):
+
+- A reference form passes `form_columns_align`, `spacing_on_scale` and `no_clipped_text` (assertions from WS-7 Phase C; use local copies until it merges).
+- In the accessibility tree every control in a `Field` is labelled by its field's label, and help text is its description.
+- Switching idiom re-presents a form without losing field values or focus.
+- In a `List`, arrow keys move the selection, Return fires activation, and a 500-row list mounts within a fixed operation budget.
+- An `EmptyState` is centred in its container at three window sizes.
+- No numeric or colour literal in `components/content/**` without a justifying comment (rule 11).
+
+Dependencies: WS-9 Phase A.
+
+#### Phase B — Shell components (wave 4, size L)
+
+Tasks:
+
+1. `Command`, `Commands`, `CommandGroup`. The menu bar (#12's `MenuBar`), toolbar items, context menus and `Button::command` all derive from commands. Standard groups per idiom.
+2. `Toolbar` and `ToolbarItem` with placements, on `SetToolbar` where the backend has it and on a composed bar where it does not.
+3. `NavigationSplit`, `Sidebar` (sections, items, badges), `Tabs`, `Inspector`, on `SplitView`, with collapse at compact width.
+4. `Settings` and `SettingsPane`, presented as a window, a page or a dialog by idiom, with the platform's shortcut and menu entry.
+5. `Alert` buttons by role on #12's alerts, with order, Return and Escape from the idiom; `Dialog` for custom content; `Toast` and its queue on the overlay layer; `StatusBar`.
+6. `Window::toolbar`, `Page::title`, and `App::name`.
+7. Replace Phase A's styled group background with `SurfaceRole`.
+
+Acceptance (headless, per idiom and for three synthetic capability sets):
+
+- Every declared command is reachable (`command_reachability`).
+- An alert with default, cancel and destructive buttons is ordered per idiom, Return and Escape map correctly, and the destructive button is never the default.
+- A `NavigationSplit` collapses at compact width and keeps its selection; expanding restores the divider position.
+- `Settings` opens as a window, a page or a dialog according to the idiom, from the platform's shortcut.
+- With toolbar and split-view capabilities off, the same app definition mounts through the fallback compositions and passes the same assertions.
+- A toast is announced in the accessibility tree and dismissed after its timeout without stealing focus.
+
+Dependencies: WS-1 Phase D, WS-10 Phase A, WS-2 Phase B. Native verification happens in WS-11 Phase C against backends at Phase D.
+
+---
+
+### WS-11 — Examples and showcase apps *(new)*
+
+**Goal.** Make every example and test window look like a finished app on each platform, and add two showcases that exercise the whole information architecture (`DESIGN_SYSTEM.md` §8).
+
+**Owns.** `examples/*-rs/**`, `examples/showcase-*/**` (new), `docs/EXAMPLES.md`. Regenerates the example goldens it changes.
+
+#### Phase A — Triage (wave 3b, size S)
+
+With the API at `ds-base` only: replace literal colours with tokens and literal font sizes with text roles; use `Page` and `VStack` where they fit; drop headings that repeat the window title; replace the colour swatch's block characters with a `Surface`; correct doc comments that describe layout the old root sizing never produced.
+
+Acceptance: no example contains an `Rgba` literal for text or a `font_size` call; every example passes its scenario; before-and-after captures on macOS are attached to the PR and added to `docs/design/screens/`.
+
+Dependencies: WS-9 Phase A.
+
+#### Phase B — Rebuild the small examples (wave 4, size M)
+
+Rebuild counter, temperature, colors, calc, tictactoe, todo and crud as the table in `DESIGN_SYSTEM.md` §8.1 describes, on WS-10 Phase A's components and the themed tier. Supply the `no_literals` lint as a test and each example's capture scenes for WS-7 Phase D to wire.
+
+Acceptance: the lint passes for all seven; each passes the `polish` assertions headless under all three presets; captures on macOS, and on Windows and Linux from CI, are attached to the PR.
+
+Dependencies: WS-10 Phase A, WS-2 Phase B, WS-9 Phases B and C.
+
+#### Phase C — Gallery and showcases (wave 5, size L; up to three agents, one per crate)
+
+- Rebuild the gallery as a sidebar app with one page per area and a state matrix on each page.
+- `examples/showcase-notes` and `examples/showcase-settings`, as specified in `DESIGN_SYSTEM.md` §8.2.
+- Rebuild `theme-rs` as the kit playground.
+- Scenario files with named capture states for all four, for WS-7 Phase E.
+
+Acceptance: all four run natively on the three platforms and pass conformance and `polish` there; every row of the mapping table in `DESIGN_SYSTEM.md` §5.2 is exercised by at least one scene, checked by a list in `docs/EXAMPLES.md`; the three-platform contact sheets are committed; the design lead's review (§9.3) scores every scene at 16 of 20 or better, or tasks exist for the shortfalls.
+
+Dependencies: WS-10 Phase B; WS-4, WS-5 and WS-6 Phase D.
+
 ---
 
 ## 5. Sequencing
@@ -875,27 +1246,39 @@ Dependencies: WS-8 Phase B; a waker in at least the macOS backend (WS-4 Phase C)
 | **0** (serial, about one session) | WS-1 Phase A | everything |
 | **1** | WS-1 Phase B · WS-2 Phase A · WS-4 Phase A · WS-5 Phase A · WS-6 Phase A · WS-7 Phase A · WS-8 Phase A | backends on the new vocabulary; native conformance |
 | **2** | WS-3 Phase A · WS-1 Phase C (rebases on WS-3) · WS-4 Phase B · WS-5 Phase B (optionally two agents) · WS-6 Phase B · WS-7 Phase B | themed controls; bindings |
-| **3** | WS-2 Phase B · WS-4 Phase C · WS-5 Phase C · WS-6 Phase C · WS-7 Phase C · WS-8 Phase B | Node and Bun |
-| **4** | WS-8 Phase C | — |
+| **3a** (serial, about one session) | WS-9 Phase A, tagged `ds-base` | the design-system types every wave 3b phase shares |
+| **3b** | WS-1 Phase D · WS-2 Phase B · WS-4 Phase C · WS-5 Phase C · WS-6 Phase C · WS-7 Phase C · WS-8 Phase B · WS-9 Phase B · WS-9 Phase C · WS-10 Phase A · WS-11 Phase A | native chrome; shell components; composites below the seam; Node and Bun |
+| **4** | WS-3 Phase B · WS-4 Phase D · WS-5 Phase D · WS-6 Phase D · WS-7 Phase D · WS-8 Phase C · WS-10 Phase B · WS-11 Phase B | showcases; the design system in TypeScript; the polish gate |
+| **5** | WS-7 Phase E · WS-8 Phase D · WS-11 Phase C (up to three agents) | virtualised lists (wave 6) |
+| **6** (outline only) | WS-1 Phase E and backend phases for a virtualised list and table behind the `List` API | — |
+
+Rows for waves 3 onwards were re-planned on 2026-12-12 (`DESIGN_SYSTEM.md` §10 explains the changes). The original plan had WS-2 B, the three backend Phase Cs, WS-7 C and WS-8 B in wave 3, and WS-8 C alone in wave 4.
 
 Merge order inside wave 1: WS-1 Phase B first among the core workstreams, then WS-2 Phase A. The three backend phases, WS-7 and WS-8 are file-disjoint and merge in any order.
 
 Merge order inside wave 2: WS-3 Phase A before WS-1 Phase C.
 
-**Critical path.** WS-1 A → WS-1 B → WS-3 A → WS-8 B → WS-8 C for bindings. WS-1 A → WS-5 A → WS-5 B → WS-5 C for a credible Windows story. Windows is the longest and riskiest chain; if agent capacity is limited, staff it first.
+Merge order inside wave 3b: WS-2 Phase B before WS-9 Phase C and WS-10 Phase A wherever they requested container styles; WS-9 Phase B before WS-10 Phase A's label-column form switches to `Grid`. Everything else is file-disjoint. Eleven phases run at once, so the coordinator should stagger them: the three backend Phase Cs and WS-8 Phase B can start from `wave2-done` while wave 3a is in review.
+
+Merge order inside wave 4: WS-3 Phase B's registration pass covers the components that exist when it starts; WS-10 Phase B's are registered by WS-8 Phase D.
+
+**Critical path.** WS-1 A → WS-1 B → WS-3 A → WS-8 B → WS-8 C for bindings, unchanged. WS-9 A → WS-10 A → WS-10 B → WS-11 C for the default look. WS-5 C → WS-5 D, with WS-2 B beside it, for Windows. Windows is still the longest and riskiest chain, and now also carries the platform-default look there; if agent capacity is limited, staff it first.
 
 **What a user can see after each wave.**
 
 - After wave 1: all three backends run in CI; Windows and GTK pass a basic form scenario; macOS has a real menu bar and working edit shortcuts; themes and semantic colours exist in Rust.
 - After wave 2: accessibility, focus, tab order, tooltips and control variants on all three platforms; dark mode on Windows and GTK; platform-accurate control sizing; background threads can update UI.
-- After wave 3: menus, alerts, animation and the themed tier on all three platforms; TypeScript at parity on QuickJS.
-- After wave 4: Node and Bun.
+- After wave 3: menus, alerts, animation and the themed tier on all three platforms, with rounded, antialiased Fluent controls on Windows; examples that fill their windows, follow dark mode and use the type ramp; grouped forms, real lists and empty states; the design kit; a first visual diff report; TypeScript at parity on QuickJS for primitives.
+- After wave 4: toolbars, sidebars, split views and unified title bars on all three platforms; libadwaita on Linux; the seven small examples rebuilt with no hand-tuned numbers; Node and Bun.
+- After wave 5: the gallery and two showcase apps on three platforms, with blocking visual goldens and a scored design review; the design system in TypeScript.
 
-**Not in this plan** (each is a later workstream once the above lands): virtualized list and table; tabs, split view, toolbar, popover and other missing kinds (H16); overlay and z-stack layout; right-to-left layout; bundled-resource images and a cross-platform icon set; app packaging and signing; iOS and Android; a WinUI 3 backend.
+**Not in this plan** (each is a later workstream once the above lands): a virtualised list and table as native kinds (outlined as wave 6; the `List` component's first version is not virtualised); popovers and the remaining missing kinds in H16 (date and colour pickers); right-to-left layout (new APIs already use leading and trailing); bundled-resource images; app packaging and signing; iOS and Android; a WinUI 3 backend; a Qt backend for KDE. Moved into the plan by the 2026-12-12 amendment: tabs, split view and toolbar (WS-1 D, WS-10 B), overlay layout (WS-1 D), and a cross-platform icon set (WS-1 D).
 
 ---
 
 ## 6. Open questions for the owner
+
+**2026-12-12.** `DESIGN_SYSTEM.md` §11 restates questions 1, 2, 3, 8, 10 and 11 below as decisions D2, D4, D1, D9 and D6, each with options, a recommendation and consequences, and adds D3 (KDE), D5 (form style on macOS), D7 (the design system in bindings) and D8 (icons). Answer them there. Questions 4 to 7, 9 and 12 to 14 are unchanged.
 
 1. **Windows strategy.** The plan keeps a Win32 window host and defaults most controls to the themed tier, with comctl32 v6 as the opt-in native tier. The alternative is a WinUI 3 backend, which would give real Fluent controls but adds a Windows App SDK runtime dependency and relies on Rust support for XAML that would need a spike to verify. Is the themed-by-default approach acceptable for Windows, or do you want a time-boxed WinUI 3 spike before WS-5 Phase C?
 2. **What `Auto` means.** The proposed default is native on macOS and Linux, themed on Windows for the kinds in the section 3.1 table. Would you rather the out-of-the-box default be native everywhere, with themed strictly opt-in?
