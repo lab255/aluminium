@@ -588,6 +588,27 @@ Acceptance (headless tests unless noted):
 
 Dependencies: WS-1 Phase B merged (it shares `runtime/**`). Each backend implements the waker in its own Phase C.
 
+#### Phase A2 — Async data ergonomics (wave 3b, size S) *(new)*
+
+Added by the coordinator from the downstream Appliance spike (report of 2026-12-12): background data (API polling, log streams) reached the UI only through `run_on_ui` closures that looked signals up in thread-locals, posts waited for a native waker that the backends only implement in their Phase Cs, and a keyed list re-rendered every row to change one.
+
+Owns `handle.rs`, `reactive.rs`, `runtime/events.rs`, `runtime/client.rs`, with coordinator exceptions for `view/dynamic.rs` and the export lines of `lib.rs` (and the one `pub use dynamic::…` line in `view/mod.rs` that `lib.rs` needs).
+
+Tasks:
+
+1. **Drain on every dispatch.** After any backend event, not only `Event::Wake`, drain the `UiHandle` queue within the same 64-item budget, and rewake for the rest. Defence in depth for a backend whose waker is late or missing. Only the outermost dispatch drains (one budget per backend turn, no current window, a panicking post's `Quit` returned to the backend-facing caller).
+2. **`SignalSetter<T>`.** `UiHandle::setter(&Signal<T>)` (panics off the UI thread) and `signal.setter()` / `try_setter()`. `Send + Sync + Clone` when `T: Send`; `set`, `update(FnOnce(&mut T) + Send)`, and `try_set` / `try_update` returning `SetterError::{Disposed, Closed}`. The signal is resolved by id inside the drain; a disposed signal is ignored.
+3. **`list_keyed_with(items, key, |row: Memo<T>| View)`.** A row with a stable key gets its memo updated in place. Each row is its own rebuild boundary; a removed row's memo outlives its views' cleanups; a driver with key history never reuses widgets by position (this also applies to `list_keyed`, whose API is otherwise unchanged).
+4. **Prelude.** `UiHandle`, `ui_handle`, `SignalSetter`, `spawn_local`, `list_keyed_with`.
+5. **Docs.** "Background data" in `docs/REACTIVITY.md`; the JS-worker mapping in `docs/BINDINGS.md`.
+
+Acceptance (headless):
+
+- With no waker set, posts are applied by a `Tick`, by an input event, and by an event the core otherwise ignores; one event runs at most 64 items and rewakes for the rest.
+- A worker updates a label through a setter; four workers' writes keep their per-thread order; a disposed signal's setter reports `Disposed` and a write that raced the disposal does nothing; a compile-fail doctest shows `Signal` is still not `Send`.
+- Changing a field of a stably keyed item updates only that row's label, with no `Create`, `Destroy` or re-render; in a 500-row list the batch is exactly one `SetProp`, whether rows read their memo lazily or eagerly.
+- Review reproductions (Astra, on `23714d8`): a removed row's cleanup reads its memo; replacing every key (including mid-composition) mounts fresh widgets; an eager read rebuilds one row and keeps another row's draft; nested dispatches neither drain, nor spend a second budget, nor hide a panicking post or lose a setter write; a setter made off the UI thread panics.
+
 #### Phase B — Composites and theme below the seam (wave 4, size L) *(new)*
 
 Tier dispatch (WS-2 Phase B) and every component in the design system are composed in the Rust builder layer, above the tree-ops seam. A JavaScript client sends ops, so as things stand it would get none of them. This phase moves expansion below the seam (`DESIGN_SYSTEM.md` §2.5).

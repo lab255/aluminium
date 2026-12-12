@@ -226,6 +226,12 @@ pub(crate) struct KeyedView {
 /// key types never cross into the untyped runtime.
 pub(crate) trait KeyedDriver {
     fn plan(&mut self) -> Vec<(Option<usize>, View)>;
+
+    /// Each planned row is a rebuild boundary only, to be laid out as if
+    /// absent (`list_keyed_with`).
+    fn rows_are_boundaries(&self) -> bool {
+        false
+    }
 }
 
 /// Access to the [`Element`] behind a builder. Every element-backed builder
