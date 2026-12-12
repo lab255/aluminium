@@ -1,20 +1,15 @@
-//! WS-6 Phase B acceptance: the platform accessibility tree, the gallery at
-//! its minimum size, and every example scenario through the driver.
+//! WS-6 Phase B acceptance: the platform accessibility tree and the gallery
+//! at its minimum size. The example scenarios run through the driver in the
+//! test kit's native conformance suite.
 
 use crate::apps;
 use crate::harness::{self, Case};
 use aluminium_core::headless::HeadlessUi;
-use aluminium_core::inspect::{BackendTestDriver, NativeAction, WidgetSnapshot};
+use aluminium_core::inspect::{BackendTestDriver, NativeAction};
 use aluminium_core::prelude::*;
-use aluminium_core::{Event, HeuristicMeasurer, WidgetId, WidgetKind, WindowId};
+use aluminium_core::{Event, HeuristicMeasurer, WidgetKind, WindowId};
 use aluminium_gtk::GtkTestDriver;
-use aluminium_testkit::examples::{scenario, ALL};
-use aluminium_testkit::{
-    run, DriverTarget, HeadlessTarget, TestDriverExt, WindowAction, WindowReadback,
-};
 use gtk4::prelude::*;
-use std::cell::RefCell;
-use std::collections::HashMap;
 use std::time::{Duration, Instant};
 
 const SETTLE: Duration = Duration::from_millis(400);
@@ -35,10 +30,6 @@ pub const CASES: &[Case] = &[
     (
         "gallery_at_its_minimum_size_fits_gtk",
         gallery_at_its_minimum_size_fits_gtk,
-    ),
-    (
-        "example_scenarios_equal_headless",
-        example_scenarios_equal_headless,
     ),
 ];
 
@@ -207,160 +198,4 @@ fn gallery_at_its_minimum_size_fits_gtk() {
         }
     }
     assert!(below.is_empty(), "{below:#?}");
-}
-
-/// [`GtkTestDriver`] with the window side of the test kit's driver API.
-struct Conformance {
-    driver: GtkTestDriver,
-    /// The last readback of each window, so a closed window still reports
-    /// its title.
-    seen: RefCell<HashMap<WindowId, (String, f32, f32)>>,
-}
-
-impl BackendTestDriver for Conformance {
-    fn pump(&mut self, max: Duration) {
-        self.driver.pump(max);
-    }
-    fn snapshot(&self, id: WidgetId) -> Option<WidgetSnapshot> {
-        let mut snapshot = self.driver.snapshot(id)?;
-        if snapshot.kind == WidgetKind::NumberInput {
-            // The GTK driver also reports a number input's displayed text
-            // (its own tests check it); the headless reference reports only
-            // the value.
-            snapshot.text = None;
-        }
-        Some(snapshot)
-    }
-    fn perform(&mut self, id: WidgetId, action: NativeAction) {
-        self.driver.perform(id, action);
-    }
-}
-
-impl TestDriverExt for Conformance {
-    fn perform_window(&mut self, window: WindowId, action: &WindowAction) {
-        match action {
-            WindowAction::Resize { width, height } => {
-                let Some(native) = self.driver.window(window) else {
-                    return;
-                };
-                self.driver.clear_events();
-                native.set_default_size(width.round() as i32, height.round() as i32);
-                let start = Instant::now();
-                let done = |driver: &GtkTestDriver| {
-                    driver.events().iter().any(|e| {
-                        matches!(e, Event::WindowResized { window: w, width: ww, height: hh }
-                            if *w == window && ww == width && hh == height)
-                    })
-                };
-                while !done(&self.driver) && start.elapsed() < Duration::from_secs(10) {
-                    self.driver.pump(Duration::from_millis(50));
-                }
-                self.driver.pump(SETTLE);
-            }
-            WindowAction::RequestClose => {
-                self.driver.request_close(window);
-                self.driver.pump(SETTLE);
-            }
-            other => panic!("unsupported window action {other:?}"),
-        }
-    }
-
-    fn window(&self, window: WindowId) -> WindowReadback {
-        let mut seen = self.seen.borrow_mut();
-        match self.driver.window(window) {
-            Some(native) if native.is_visible() => {
-                let content = native.child().expect("the window has content");
-                let entry = (
-                    native.title().map(|t| t.to_string()).unwrap_or_default(),
-                    content.width() as f32,
-                    content.height() as f32,
-                );
-                seen.insert(window, entry.clone());
-                WindowReadback::Native {
-                    title: entry.0,
-                    width: entry.1,
-                    height: entry.2,
-                    open: true,
-                }
-            }
-            _ => match seen.get(&window) {
-                Some((title, width, height)) => WindowReadback::Native {
-                    title: title.clone(),
-                    width: *width,
-                    height: *height,
-                    open: false,
-                },
-                None => WindowReadback::Unverifiable,
-            },
-        }
-    }
-}
-
-/// The conformance suite: every example's scenario, run through the GTK
-/// driver (with the heuristic measurer, so frames are comparable) and its
-/// headless shadow, gives exactly the headless reference's report.
-fn example_scenarios_equal_headless() {
-    let mut failures = Vec::new();
-    for example in ALL {
-        let scenario = scenario(*example);
-        let driver =
-            GtkTestDriver::with_measurer(scenario.app(), HeuristicMeasurer).expect("GTK driver");
-        let mut target = DriverTarget::new(
-            Conformance {
-                driver,
-                seen: RefCell::new(HashMap::new()),
-            },
-            scenario.app(),
-        );
-        target.driver.driver.pump(SETTLE);
-        let ours = run(&scenario, &mut target);
-        drop(target);
-        let reference = run(&scenario, &mut HeadlessTarget::new(scenario.app()));
-        match (ours, reference) {
-            (Ok(ours), Ok(reference)) if masked(&ours) == masked(&reference) => {
-                println!("    conformance: {} ok", example.name);
-            }
-            (Ok(ours), Ok(reference)) => {
-                let mut why = String::new();
-                for ((name, a), (_, b)) in masked(&ours).iter().zip(&masked(&reference)) {
-                    if a != b {
-                        why.push_str(&format!("snapshot {name}:\n{}", diff(a, b)));
-                    }
-                }
-                failures.push(format!("{}: reports differ\n{why}", example.name));
-            }
-            (Err(e), _) => failures.push(format!("{}: {e}", example.name)),
-            (_, Err(e)) => failures.push(format!("{}: headless: {e}", example.name)),
-        }
-    }
-    assert!(failures.is_empty(), "{}", failures.join("\n"));
-}
-
-/// The report's snapshots with wall-clock text masked: the gallery example
-/// sets its "1-second clock" label from `SystemTime` when its interval
-/// fires, which real time does during a native run and the headless
-/// virtual clock does not.
-fn masked(report: &aluminium_testkit::Report) -> Vec<(String, String)> {
-    report
-        .snapshots
-        .iter()
-        .map(|(name, tree)| {
-            let tree = tree
-                .lines()
-                .map(|line| match line.find("1-second clock: ") {
-                    Some(at) => {
-                        let start = at + "1-second clock: ".len();
-                        let digits = line[start..]
-                            .chars()
-                            .take_while(char::is_ascii_digit)
-                            .count();
-                        format!("{}N{}", &line[..start], &line[start + digits..])
-                    }
-                    None => line.to_owned(),
-                })
-                .collect::<Vec<_>>()
-                .join("\n");
-            (name.clone(), tree)
-        })
-        .collect()
 }

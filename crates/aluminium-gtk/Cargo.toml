@@ -38,6 +38,3 @@ harness = false
 name = "native_wayland"
 harness = false
 
-[dev-dependencies]
-# The conformance suite runs every example scenario through the driver.
-aluminium-testkit = { path = "../aluminium-testkit" }
