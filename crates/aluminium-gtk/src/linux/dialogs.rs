@@ -1,8 +1,17 @@
 //! Native file panels: `GtkFileDialog` (GTK 4.10), which uses the desktop's
 //! file chooser portal when there is one and GTK's own chooser otherwise.
+//!
+//! An open panel honours `multiple` (`open_multiple`) and `directories`
+//! (`select_folder`, `select_multiple_folders`; the extension filter is
+//! ignored then); a save panel ignores both. Every panel is modal and
+//! transient for its window, which is what both `Modal` and `Sheet` mean on
+//! GTK. A panel completes with `FileDialogFinished`: every chosen path, or
+//! none for a cancel.
 
 use super::{dispatch, Shared};
-use aluminium_core::protocol::{Event, FileDialogKind, FileDialogOptions, WindowId};
+use aluminium_core::protocol::{
+    Event, FileDialogKind, FileDialogOptions, FileDialogResult, WindowId,
+};
 use gtk4::gio;
 use gtk4::prelude::*;
 use std::rc::Rc;
@@ -22,7 +31,7 @@ pub(super) struct DialogRequest {
     pub options: FileDialogOptions,
 }
 
-/// Present one panel. Its single `FileDialogCompleted` arrives later from
+/// Present one panel. Its single `FileDialogFinished` arrives later from
 /// the main loop; cancellation, a closed parent window and any portal error
 /// all complete with `path: None`.
 pub(super) fn present(shared: &Rc<Shared>, request: DialogRequest) {
@@ -41,17 +50,21 @@ pub(super) fn present(shared: &Rc<Shared>, request: DialogRequest) {
     let Some(parent) = parent else {
         // The window closed before its batch finished: nothing to attach
         // the panel to. Completing as cancelled keeps "exactly one event".
-        dispatch(shared, Event::FileDialogCompleted { id, path: None });
+        dispatch(
+            shared,
+            Event::FileDialogFinished(FileDialogResult::cancelled(id)),
+        );
         return;
     };
 
+    let multiple = options.multiple && kind == FileDialogKind::Open;
     let scripted = shared
         .dialog_script
         .borrow_mut()
         .as_mut()
         .map(|script| script.pop_front().flatten());
     if let Some(response) = scripted {
-        respond_later(shared, id, window, response);
+        respond_later(shared, id, window, response, multiple);
         return;
     }
 
@@ -66,7 +79,7 @@ pub(super) fn present(shared: &Rc<Shared>, request: DialogRequest) {
         .map(|ext| ext.trim_start_matches('.'))
         .filter(|ext| !ext.is_empty())
         .collect();
-    if !extensions.is_empty() {
+    if !extensions.is_empty() && !(options.directories && kind == FileDialogKind::Open) {
         let filter = gtk4::FileFilter::new();
         for ext in &extensions {
             filter.add_suffix(ext);
@@ -93,7 +106,7 @@ pub(super) fn present(shared: &Rc<Shared>, request: DialogRequest) {
         },
     );
     let weak = Rc::downgrade(shared);
-    let complete = move |result: Result<gio::File, gtk4::glib::Error>| {
+    let complete = move |paths: Vec<std::path::PathBuf>| {
         let Some(shared) = weak.upgrade() else {
             return;
         };
@@ -102,30 +115,67 @@ pub(super) fn present(shared: &Rc<Shared>, request: DialogRequest) {
             // down, and the panel was cancelled and completed then.
             return;
         }
-        let path = result.ok().and_then(|file| file.path());
-        dispatch(&shared, Event::FileDialogCompleted { id, path });
+        dispatch(
+            &shared,
+            Event::FileDialogFinished(FileDialogResult::new(id, paths)),
+        );
+    };
+    let one = |result: Result<gio::File, gtk4::glib::Error>| {
+        result
+            .ok()
+            .and_then(|file| file.path())
+            .into_iter()
+            .collect::<Vec<_>>()
+    };
+    let many = |result: Result<gio::ListModel, gtk4::glib::Error>| {
+        result
+            .ok()
+            .map(|files| {
+                (0..files.n_items())
+                    .filter_map(|i| files.item(i)?.downcast::<gio::File>().ok()?.path())
+                    .collect::<Vec<_>>()
+            })
+            .unwrap_or_default()
     };
     match kind {
         FileDialogKind::Save => {
             if let Some(name) = &options.default_filename {
                 dialog.set_initial_name(Some(name));
             }
-            dialog.save(Some(&parent), Some(&cancellable), complete);
+            dialog.save(Some(&parent), Some(&cancellable), move |r| complete(one(r)));
         }
-        FileDialogKind::Open => dialog.open(Some(&parent), Some(&cancellable), complete),
+        FileDialogKind::Open => match (options.directories, options.multiple) {
+            (true, true) => {
+                dialog.select_multiple_folders(Some(&parent), Some(&cancellable), move |r| {
+                    complete(many(r))
+                })
+            }
+            (true, false) => {
+                dialog.select_folder(Some(&parent), Some(&cancellable), move |r| complete(one(r)))
+            }
+            (false, true) => dialog.open_multiple(Some(&parent), Some(&cancellable), move |r| {
+                complete(many(r))
+            }),
+            (false, false) => {
+                dialog.open(Some(&parent), Some(&cancellable), move |r| complete(one(r)))
+            }
+        },
         other => {
             // A panel kind this backend does not know: complete it as
             // cancelled rather than guess.
             aluminium_core::unhandled!("gtk", "FileDialogKind", &other);
             shared.state.borrow_mut().dialogs.remove(&id);
-            dispatch(shared, Event::FileDialogCompleted { id, path: None });
+            dispatch(
+                shared,
+                Event::FileDialogFinished(FileDialogResult::cancelled(id)),
+            );
         }
     }
 }
 
 /// Take down the panels belonging to `window` (closing) and return their
 /// ids. Each still owes the core its single completion: the caller sends
-/// `FileDialogCompleted { path: None }` once the batch is applied. GTK's
+/// a cancelled `FileDialogFinished` once the batch is applied. GTK's
 /// own completion for a cancelled panel arrives later and is ignored,
 /// because the entry is gone.
 pub(super) fn cancel_for_window(shared: &Shared, window: WindowId) -> Vec<u64> {
@@ -158,6 +208,7 @@ fn respond_later(
     id: u64,
     window: WindowId,
     response: Option<Vec<std::path::PathBuf>>,
+    multiple: bool,
 ) {
     let cancellable = gio::Cancellable::new();
     shared.state.borrow_mut().dialogs.insert(
@@ -175,12 +226,18 @@ fn respond_later(
         if shared.state.borrow_mut().dialogs.remove(&id).is_none() {
             return;
         }
-        // The protocol completes with one path.
-        let path = if cancellable.is_cancelled() {
-            None
+        // At most one path unless the panel allows several.
+        let mut paths = if cancellable.is_cancelled() {
+            Vec::new()
         } else {
-            response.and_then(|paths| paths.into_iter().next())
+            response.unwrap_or_default()
         };
-        dispatch(&shared, Event::FileDialogCompleted { id, path });
+        if !multiple {
+            paths.truncate(1);
+        }
+        dispatch(
+            &shared,
+            Event::FileDialogFinished(FileDialogResult::new(id, paths)),
+        );
     });
 }

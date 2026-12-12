@@ -2,12 +2,14 @@
 //! the change notifications GTK emits for programmatic sets never reach the
 //! core.
 
-use super::canvas::SurfaceStyle;
+use super::animate::{self, Channel};
+use super::canvas::{ShadowStyle, SurfaceStyle};
 use super::native::{self, Native};
-use super::{dispatch, Shared, WidgetEntry};
+use super::shape::StrokeStyle;
+use super::{dispatch, pointer, Shared, WidgetEntry};
 use aluminium_core::protocol::{
-    ButtonRole, ButtonStyle, ColorValue, ControlSize, Event, ImageFit, Prop, Rect, Rgba, TextAlign,
-    Truncation, WidgetId,
+    ButtonRole, ButtonStyle, ColorValue, ControlSize, Event, ImageFit, PointerMask, Prop, Rect,
+    Rgba, TextAlign, Truncation, WidgetId, WidgetKind,
 };
 use gtk4::gdk;
 use gtk4::glib;
@@ -15,15 +17,12 @@ use gtk4::prelude::*;
 use std::rc::Rc;
 use std::time::Duration;
 
-/// Resolve a protocol colour to sRGB.
-///
-/// PLACEHOLDER (WS-6 Phase B): `ColorValue::System` goes through the core's
-/// static light-appearance table, and `Capabilities::system_colors` stays
-/// false until system colours map to the GTK theme's named colours.
+/// Resolve a protocol colour to sRGB: system colours from the GTK theme,
+/// for the appearance the windows render (see [`super::palette`]).
 pub(super) fn resolve_color(color: ColorValue) -> Rgba {
     match color {
         ColorValue::Rgba(rgba) => rgba,
-        ColorValue::System(system) => system.placeholder_rgba(),
+        ColorValue::System(system) => super::palette::resolve(system),
         other => {
             aluminium_core::unhandled!("gtk", "ColorValue", &other);
             other.placeholder_rgba()
@@ -31,7 +30,7 @@ pub(super) fn resolve_color(color: ColorValue) -> Rgba {
     }
 }
 
-fn gdk_rgba(color: Rgba) -> gdk::RGBA {
+pub(super) fn gdk_rgba(color: Rgba) -> gdk::RGBA {
     gdk::RGBA::new(
         f32::from(color.r) / 255.0,
         f32::from(color.g) / 255.0,
@@ -46,6 +45,7 @@ pub(super) fn apply(shared: &Rc<Shared>, id: WidgetId, entry: &mut WidgetEntry, 
     if super::a11y::apply(entry, &prop) {
         return;
     }
+    track_system_color(entry, &prop);
     match prop {
         // Contract: a programmatic `Text` is held while the input method
         // has marked text in the input.
@@ -383,21 +383,81 @@ pub(super) fn apply(shared: &Rc<Shared>, id: WidgetId, entry: &mut WidgetEntry, 
                 field.set_step(step);
             }
         }
-        Prop::Background(value) => update_surface(entry, |style| {
+        Prop::Background(value) => update_surface(shared, id, entry, |style| {
             style.background = Some(gdk_rgba(resolve_color(value)))
         }),
-        Prop::BorderColor(value) => update_surface(entry, |style| {
+        Prop::BorderColor(value) => update_surface(shared, id, entry, |style| {
             style.border = Some(gdk_rgba(resolve_color(value)))
         }),
-        Prop::BorderWidth(value) => update_surface(entry, |style| style.border_width = value),
-        Prop::CornerRadius(value) => update_surface(entry, |style| style.radius = value),
+        Prop::BorderWidth(value) => {
+            update_surface(shared, id, entry, |style| style.border_width = value)
+        }
+        // A later `CornerRadius(r)` means all four corners at `r`.
+        Prop::CornerRadius(value) => {
+            update_surface(shared, id, entry, |style| style.radii = [value; 4])
+        }
+        Prop::CornerRadii(radii) => update_surface(shared, id, entry, |style| {
+            style.radii = [
+                radii.top_left,
+                radii.top_right,
+                radii.bottom_right,
+                radii.bottom_left,
+            ]
+        }),
+        Prop::Shadow(shadow) => update_surface(shared, id, entry, |style| {
+            style.shadow = shadow.map(|shadow| ShadowStyle {
+                color: gdk_rgba(resolve_color(shadow.color)),
+                dx: shadow.offset_x,
+                dy: shadow.offset_y,
+                blur: shadow.blur,
+            })
+        }),
+        Prop::Opacity(opacity) => {
+            if matches!(entry.kind, WidgetKind::Surface | WidgetKind::Shape) {
+                let root = entry.native.root();
+                let from = root.opacity() as f32;
+                let to = opacity.clamp(0.0, 1.0);
+                let widget = root.clone();
+                animate::change(shared, id, Channel::Opacity, &root, true, move |t| {
+                    widget.set_opacity(f64::from(animate::lerp_f32(from, to, t)));
+                });
+            }
+        }
+        Prop::Path(path) => {
+            if let Native::Shape { shape, .. } = &entry.native {
+                shape.set_path(path);
+            }
+        }
+        Prop::Fill(fill) => update_paint(shared, id, entry, |paint| {
+            paint.fill = fill.map(|c| gdk_rgba(resolve_color(c)))
+        }),
+        Prop::Stroke(stroke) => update_paint(shared, id, entry, |paint| {
+            paint.stroke = stroke.map(|stroke| StrokeStyle {
+                color: gdk_rgba(resolve_color(stroke.color)),
+                width: stroke.width,
+                cap: stroke.cap,
+                join: stroke.join,
+            })
+        }),
+        Prop::PointerEvents(mask) => {
+            entry.state.pointer_mask = mask;
+            refresh_pointer(shared, id, entry);
+        }
+        Prop::Cursor(cursor) => {
+            entry
+                .native
+                .root()
+                .set_cursor_from_name(pointer::cursor_name(cursor));
+            entry.state.cursor = Some(cursor);
+        }
+        Prop::ContextMenu(on) => set_context_menu(shared, id, entry, on),
         Prop::Material(_) => {
             // GTK has no blur material; the surface keeps its solid
             // background. `Capabilities::materials` stays false.
         }
         Prop::Clickable(on) => {
             entry.state.clickable = on;
-            set_clickable(shared, id, entry, on)
+            refresh_pointer(shared, id, entry);
         }
         Prop::Hoverable(on) => set_hoverable(shared, id, entry, on),
         other => aluminium_core::unhandled!("gtk", "Prop", &other),
@@ -512,20 +572,177 @@ fn update_label_layout(entry: &WidgetEntry) {
     });
 }
 
-fn update_surface(entry: &mut WidgetEntry, change: impl FnOnce(&mut SurfaceStyle)) {
+/// Change a surface's style, animated inside a transaction from the style
+/// on screen.
+fn update_surface(
+    shared: &Rc<Shared>,
+    id: WidgetId,
+    entry: &mut WidgetEntry,
+    change: impl FnOnce(&mut SurfaceStyle),
+) {
     if let Native::Surface { canvas, style, .. } = &mut entry.native {
         change(style);
-        canvas.set_surface_style(*style);
+        let to = *style;
+        let from = canvas.surface_style().unwrap_or(to);
+        let target = canvas.clone();
+        animate::change(
+            shared,
+            id,
+            Channel::Style,
+            canvas.upcast_ref(),
+            true,
+            move |t| {
+                target.set_surface_style(animate::lerp_style(from, to, t));
+            },
+        );
+    }
+}
+
+/// Change a shape's fill or stroke, animated inside a transaction.
+fn update_paint(
+    shared: &Rc<Shared>,
+    id: WidgetId,
+    entry: &mut WidgetEntry,
+    change: impl FnOnce(&mut super::shape::ShapePaint),
+) {
+    if let Native::Shape { shape, paint } = &mut entry.native {
+        change(paint);
+        let to = *paint;
+        let from = shape.paint();
+        let target = shape.clone();
+        animate::change(
+            shared,
+            id,
+            Channel::Paint,
+            shape.upcast_ref(),
+            true,
+            move |t| {
+                target.set_paint(animate::lerp_paint(from, to, t));
+            },
+        );
+    }
+}
+
+/// Pointer handling for a surface or shape after its mask or clickability
+/// changed: a widget with a mask gets the pointer controller (which also
+/// reports a clickable surface's `Clicked`); a clickable one without a
+/// mask keeps the plain click gesture.
+fn refresh_pointer(shared: &Rc<Shared>, id: WidgetId, entry: &mut WidgetEntry) {
+    if !matches!(entry.kind, WidgetKind::Surface | WidgetKind::Shape) {
+        return;
+    }
+    let mask = entry.state.pointer_mask;
+    let clickable = entry.state.clickable && entry.kind == WidgetKind::Surface;
+    let root = entry.native.root();
+    if mask.is_empty() {
+        if let Some(old) = entry.pointer.take() {
+            old.remove();
+        }
+    } else {
+        match &entry.pointer {
+            Some(existing) => {
+                existing.set_mask(mask);
+                existing.set_clickable(clickable);
+            }
+            None => {
+                entry.pointer = Some(pointer::Pointer::install(
+                    shared, id, &root, mask, clickable,
+                ))
+            }
+        }
+    }
+    // A shape takes pointer input only while it reports pointer events.
+    if entry.kind == WidgetKind::Shape {
+        root.set_can_target(mask != PointerMask::NONE);
+    }
+    if entry.kind == WidgetKind::Surface {
+        set_clickable(shared, id, entry, clickable, mask.is_empty());
+    }
+}
+
+/// `Prop::ContextMenu`: a secondary click (or a touch long press) asks the
+/// core for the widget's menu, in place of any menu GTK would show. The
+/// gesture runs in the capture phase and claims the press, so a control's
+/// own context menu (an entry's) never opens.
+fn set_context_menu(shared: &Rc<Shared>, id: WidgetId, entry: &mut WidgetEntry, on: bool) {
+    entry.state.context_menu = on;
+    let root = entry.native.root();
+    match (on, entry.context_gesture.take()) {
+        (true, Some(existing)) => entry.context_gesture = Some(existing),
+        (true, None) => {
+            let click = gtk4::GestureClick::new();
+            click.set_button(gdk::BUTTON_SECONDARY);
+            click.set_propagation_phase(gtk4::PropagationPhase::Capture);
+            let weak = Rc::downgrade(shared);
+            click.connect_pressed(move |gesture, _, x, y| {
+                gesture.set_state(gtk4::EventSequenceState::Claimed);
+                if let Some(shared) = weak.upgrade() {
+                    dispatch(
+                        &shared,
+                        Event::ContextMenuRequested {
+                            id,
+                            x: x as f32,
+                            y: y as f32,
+                        },
+                    );
+                }
+            });
+            let press = gtk4::GestureLongPress::new();
+            press.set_touch_only(true);
+            press.set_propagation_phase(gtk4::PropagationPhase::Capture);
+            let weak = Rc::downgrade(shared);
+            press.connect_pressed(move |gesture, x, y| {
+                gesture.set_state(gtk4::EventSequenceState::Claimed);
+                if let Some(shared) = weak.upgrade() {
+                    dispatch(
+                        &shared,
+                        Event::ContextMenuRequested {
+                            id,
+                            x: x as f32,
+                            y: y as f32,
+                        },
+                    );
+                }
+            });
+            root.add_controller(press.clone());
+            root.add_controller(click.clone());
+            entry.context_gesture = Some((click, press));
+        }
+        (false, Some((click, press))) => {
+            root.remove_controller(&click);
+            root.remove_controller(&press);
+        }
+        (false, None) => {}
     }
 }
 
 /// A clickable surface reports `Clicked` for every primary-button press and
 /// release inside its bounds, including the second press of a double
 /// click (which GTK counts as press 2 of one sequence).
-fn set_clickable(shared: &Rc<Shared>, id: WidgetId, entry: &mut WidgetEntry, on: bool) {
+fn set_clickable(
+    shared: &Rc<Shared>,
+    id: WidgetId,
+    entry: &mut WidgetEntry,
+    on: bool,
+    use_gesture: bool,
+) {
     let Native::Surface { canvas, click, .. } = &mut entry.native else {
         return;
     };
+    // The accessible press action exists whenever the surface is
+    // clickable, whoever reports the pointer's clicks.
+    if on {
+        let weak = Rc::downgrade(shared);
+        canvas.set_press_handler(Some(Rc::new(move || {
+            if let Some(shared) = weak.upgrade() {
+                dispatch(&shared, Event::Clicked { id });
+            }
+        })));
+    } else {
+        canvas.set_press_handler(None);
+    }
+    // With pointer events, the pointer controller reports the clicks.
+    let on = on && use_gesture;
     match (on, click.take()) {
         (true, Some(existing)) => *click = Some(existing),
         (true, None) => {
@@ -547,17 +764,9 @@ fn set_clickable(shared: &Rc<Shared>, id: WidgetId, entry: &mut WidgetEntry, on:
             });
             canvas.add_controller(gesture.clone());
             *click = Some(gesture);
-            // The same click for assistive technology (AT-SPI `DoAction`).
-            let weak = Rc::downgrade(shared);
-            canvas.set_press_handler(Some(Rc::new(move || {
-                if let Some(shared) = weak.upgrade() {
-                    dispatch(&shared, Event::Clicked { id });
-                }
-            })));
         }
         (false, Some(existing)) => {
             canvas.remove_controller(&existing);
-            canvas.set_press_handler(None);
         }
         (false, None) => {}
     }
@@ -801,6 +1010,17 @@ pub(super) fn parse_number(text: &str) -> Option<f64> {
         text.replacen(',', ".", 1)
     };
     normalized.parse::<f64>().ok().filter(|v| v.is_finite())
+}
+
+/// Keep `prop` if it paints a system colour (replacing the last prop of its
+/// kind), or forget the last of its kind if it no longer does.
+fn track_system_color(entry: &mut WidgetEntry, prop: &Prop) {
+    let kind = std::mem::discriminant(prop);
+    let props = &mut entry.state.system_props;
+    props.retain(|p| std::mem::discriminant(p) != kind);
+    if super::palette::uses_system(prop) {
+        props.push(prop.clone());
+    }
 }
 
 #[cfg(test)]

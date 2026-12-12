@@ -23,7 +23,7 @@
 //! theme name) cannot be forced light; windows then report `Dark`, which is
 //! what they render.
 
-use aluminium_core::protocol::Appearance;
+use aluminium_core::protocol::{Appearance, Environment, Rgba};
 use gtk4::gio;
 use gtk4::glib;
 use gtk4::prelude::*;
@@ -35,6 +35,12 @@ const PORTAL_PATH: &str = "/org/freedesktop/portal/desktop";
 const PORTAL_SETTINGS: &str = "org.freedesktop.portal.Settings";
 const APPEARANCE_NAMESPACE: &str = "org.freedesktop.appearance";
 const COLOR_SCHEME_KEY: &str = "color-scheme";
+/// `contrast`: 1 is high contrast, 0 no preference.
+const CONTRAST_KEY: &str = "contrast";
+/// `accent-color`: an sRGB triple in 0..1; out of range means unset.
+const ACCENT_KEY: &str = "accent-color";
+/// GTK 4.20's contrast setting (an enum: no-preference, more, less).
+const INTERFACE_CONTRAST: &str = "gtk-interface-contrast";
 /// GTK 4.20's colour-scheme setting (an enum: default, dark, light).
 const INTERFACE_COLOR_SCHEME: &str = "gtk-interface-color-scheme";
 
@@ -50,6 +56,10 @@ pub(crate) struct SystemAppearance {
     /// `gtk-application-prefer-dark-theme` before this backend first wrote
     /// it: the user's own setting.
     initial_prefer_dark: bool,
+    /// The portal's last `contrast` value.
+    portal_contrast: Rc<Cell<Option<u32>>>,
+    /// The portal's last `accent-color`, when set.
+    portal_accent: Rc<Cell<Option<(f64, f64, f64)>>>,
 }
 
 impl SystemAppearance {
@@ -61,12 +71,112 @@ impl SystemAppearance {
             .is_some_and(|s| s.is_gtk_application_prefer_dark_theme());
         let portal = session_bus_available().then(connect_portal).flatten();
         let portal_scheme = portal.as_ref().and_then(read_color_scheme);
+        let portal_contrast = portal
+            .as_ref()
+            .and_then(|p| read_setting(p, APPEARANCE_NAMESPACE, CONTRAST_KEY))
+            .and_then(unwrap_u32);
+        let portal_accent = portal
+            .as_ref()
+            .and_then(|p| read_setting(p, APPEARANCE_NAMESPACE, ACCENT_KEY))
+            .and_then(unwrap_accent);
         SystemAppearance {
             settings,
             portal: RefCell::new(portal),
             portal_scheme: Rc::new(Cell::new(portal_scheme)),
             initial_prefer_dark,
+            portal_contrast: Rc::new(Cell::new(portal_contrast)),
+            portal_accent: Rc::new(Cell::new(portal_accent)),
         }
+    }
+
+    /// The platform's accessibility and display settings
+    /// (`Event::EnvironmentChanged`):
+    ///
+    /// * `reduce_motion`: `gtk-enable-animations` off (GTK reads the
+    ///   desktop's animation setting into it);
+    /// * `increase_contrast`: the portal's `contrast`, GTK 4.20's
+    ///   `gtk-interface-contrast`, or a high-contrast theme;
+    /// * `accent`: the portal's `accent-color`, when the desktop sets one;
+    /// * `text_scale`: `gtk-xft-dpi` over 96 dpi (the desktop's text scaling
+    ///   factor ends up there).
+    pub(crate) fn environment(&self) -> Environment {
+        let mut environment = Environment::default();
+        if let Some(settings) = &self.settings {
+            environment.reduce_motion = !settings.is_gtk_enable_animations();
+            let dpi = settings.gtk_xft_dpi();
+            if dpi > 0 {
+                let scale = dpi as f32 / (96.0 * 1024.0);
+                // Rounded to 1/1000: the setting is fixed point.
+                environment.text_scale = (scale * 1000.0).round() / 1000.0;
+            }
+        }
+        let interface_more = self.settings.as_ref().is_some_and(|settings| {
+            settings.find_property(INTERFACE_CONTRAST).is_some()
+                && glib::EnumValue::from_value(&settings.property_value(INTERFACE_CONTRAST))
+                    .is_some_and(|(_, v)| v.nick() == "more")
+        });
+        let theme_high = self
+            .settings
+            .as_ref()
+            .and_then(|s| s.gtk_theme_name())
+            .is_some_and(|name| name.to_ascii_lowercase().contains("highcontrast"));
+        environment.increase_contrast =
+            self.portal_contrast.get() == Some(1) || interface_more || theme_high;
+        environment.accent = self.portal_accent.get().map(|(r, g, b)| {
+            let byte = |v: f64| (v.clamp(0.0, 1.0) * 255.0).round() as u8;
+            Rgba::rgb(byte(r), byte(g), byte(b))
+        });
+        environment
+    }
+
+    /// Call `on_change` whenever the environment may have changed. Returns
+    /// the `GtkSettings` handlers (see [`connect_changed`](Self::connect_changed)).
+    pub(crate) fn connect_environment_changed(
+        &self,
+        on_change: impl Fn() + 'static,
+    ) -> Vec<glib::SignalHandlerId> {
+        let on_change = Rc::new(on_change);
+        let mut handlers = Vec::new();
+        if let Some(settings) = &self.settings {
+            for property in [
+                "gtk-enable-animations",
+                "gtk-xft-dpi",
+                "gtk-theme-name",
+                INTERFACE_CONTRAST,
+            ] {
+                if settings.find_property(property).is_some() {
+                    let callback = on_change.clone();
+                    handlers.push(
+                        settings.connect_notify_local(Some(property), move |_, _| callback()),
+                    );
+                }
+            }
+        }
+        if let Some(portal) = self.portal.borrow().as_ref() {
+            let contrast = self.portal_contrast.clone();
+            let accent = self.portal_accent.clone();
+            portal.connect_local("g-signal", false, move |values| {
+                let signal: String = values.get(2)?.get().ok()?;
+                let params: glib::Variant = values.get(3)?.get().ok()?;
+                if signal != "SettingChanged" {
+                    return None;
+                }
+                let namespace = params.try_child_value(0)?.get::<String>()?;
+                let key = params.try_child_value(1)?.get::<String>()?;
+                if namespace != APPEARANCE_NAMESPACE {
+                    return None;
+                }
+                let value = params.try_child_value(2)?;
+                match key.as_str() {
+                    CONTRAST_KEY => contrast.set(unwrap_u32(value)),
+                    ACCENT_KEY => accent.set(unwrap_accent(value)),
+                    _ => return None,
+                }
+                on_change();
+                None
+            });
+        }
+        handlers
     }
 
     /// The system's preferred appearance.
@@ -194,7 +304,25 @@ fn connect_portal() -> Option<gio::DBusProxy> {
 }
 
 fn read_color_scheme(proxy: &gio::DBusProxy) -> Option<u32> {
-    let args = (APPEARANCE_NAMESPACE, COLOR_SCHEME_KEY).to_variant();
+    unwrap_u32(read_setting(proxy, APPEARANCE_NAMESPACE, COLOR_SCHEME_KEY)?)
+}
+
+/// An sRGB triple inside any number of `v` wrappers; `None` when it is out
+/// of range (the portal's way of saying unset).
+fn unwrap_accent(mut value: glib::Variant) -> Option<(f64, f64, f64)> {
+    while value.is_type(glib::VariantTy::VARIANT) {
+        value = value.as_variant()?;
+    }
+    let (r, g, b) = value.get::<(f64, f64, f64)>()?;
+    [r, g, b]
+        .iter()
+        .all(|c| (0.0..=1.0).contains(c))
+        .then_some((r, g, b))
+}
+
+/// One portal setting, still wrapped.
+fn read_setting(proxy: &gio::DBusProxy, namespace: &str, key: &str) -> Option<glib::Variant> {
+    let args = (namespace, key).to_variant();
     // `ReadOne` is portal version 2; `Read` (which wraps the value once
     // more) is the fallback for older portals.
     let reply = ["ReadOne", "Read"].iter().find_map(|method| {
@@ -208,7 +336,7 @@ fn read_color_scheme(proxy: &gio::DBusProxy) -> Option<u32> {
             )
             .ok()
     })?;
-    unwrap_u32(reply.try_child_value(0)?)
+    reply.try_child_value(0)
 }
 
 /// `SettingChanged(namespace, key, value)`, when it is the colour scheme.

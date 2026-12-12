@@ -189,6 +189,11 @@ pub(crate) fn allocation_matches(frame: Rect, allocation: Rect, scale: f32) -> b
 /// frame and is mapped), and its scale.
 fn checkable(entry: &WidgetEntry) -> Option<(Rect, Rect, f32)> {
     let root = entry.native.root();
+    // A frame a transaction is animating is presented between its old
+    // and new values; it is checked once it arrives.
+    if entry.container.frame_of(&root) != entry.frame {
+        return None;
+    }
     let window = root.root()?.downcast::<gtk4::Window>().ok()?;
     Some((
         entry.frame?,
