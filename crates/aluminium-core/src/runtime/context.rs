@@ -181,6 +181,9 @@ impl PresentationHost for CoreInner {
     fn capabilities(&self) -> crate::protocol::Capabilities {
         self.capabilities
     }
+    fn widget_frame(&self, id: WidgetId) -> Option<crate::protocol::Rect> {
+        self.tree.frames.get(&id).copied()
+    }
 }
 
 /// Drop what was parked while the core was borrowed (see
