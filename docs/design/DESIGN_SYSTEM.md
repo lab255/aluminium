@@ -760,6 +760,24 @@ The full phase specifications (goal, owned files, tasks, acceptance, dependencie
 
 ## 11. Decisions for the owner
 
+**Decided by the owner on 2026-12-12.** These are binding on wave 3 onwards.
+- **D1:** A. libadwaita 1.5+ is required by default, behind a default cargo feature.
+- **D2:** A, with a firmer brief. The Windows App SDK isn't part of Windows (its runtime has to be installed or bundled), so there's no WinUI 3 or XAML Islands dependency. Aluminium draws the Windows look itself, as close to Win32 and WinUI 3 as possible:
+  - real Win32 common controls (v6, dark mode) wherever they already match WinUI 3;
+  - a faithful Fluent / WinUI 3 rendering in the themed tier only where Win32 can't match it (corner radii, Segoe UI Variable, Fluent states and colours, Mica).
+  - Alerts are themed in-window dialogs. Menus stay native `HMENU` for wave 3.
+- **D3:** A, polite guest on KDE.
+- **D4:** A, platform-native by default. The house style is one line.
+- **D5:** grouped forms for settings and panes, a label column in dialogs and inspectors (`FormStyle::Automatic`).
+- **D6:** baselines live in the repository. They're report-only in wave 3 and gating on macOS and Linux in wave 5.
+  - Sign-off: the reviewer agent on each PR, the design lead at each wave gate, the owner at the end.
+- **D7:** A, composites below the tree-ops seam.
+- **D8:** semantic icons with a bundled, permissively licensed fallback, chosen in WS-1 Phase D.
+- **D9:** macOS 14, Windows 11 22H2 (Windows 10 degrades to a solid background), libadwaita 1.5 / GTK 4.14.
+
+The options considered follow.
+
+
 Each has a recommendation. Wave 3a and most of wave 3b do not depend on them; the ones that gate work say which phase.
 
 ### D1. libadwaita
