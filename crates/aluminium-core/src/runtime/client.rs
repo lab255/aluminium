@@ -195,7 +195,18 @@ impl UiCore {
             | Event::WindowScaleChanged { window, .. }
             | Event::WindowCloseRequested { window } => client_window(*window),
             Event::Tick { id } => tree.client_timers.contains_key(id),
-            Event::AppearanceChanged(_) | Event::FileDialogCompleted { .. } => false,
+            // Menus, alerts, dialogs, pointer and environment belong to the
+            // builder layer (WS-1 Phase C).
+            Event::AppearanceChanged(_)
+            | Event::FileDialogCompleted { .. }
+            | Event::FileDialogFinished(_)
+            | Event::MenuAction { .. }
+            | Event::ContextMenuRequested { .. }
+            | Event::ContextMenuClosed { .. }
+            | Event::AlertCompleted { .. }
+            | Event::Pointer(_)
+            | Event::EnvironmentChanged(_)
+            | Event::Wake => false,
         }
     }
 

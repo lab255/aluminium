@@ -173,6 +173,9 @@ mod element;
 mod inputs;
 mod interaction;
 mod media;
+pub(crate) mod menu;
+pub(crate) mod presentation;
+mod primitives;
 mod text;
 mod value;
 
@@ -186,5 +189,8 @@ pub(crate) use element::{
 };
 pub use inputs::{Button, NumberInput, SecureInput, Slider, TextArea, TextInput};
 pub use media::{Divider, Image, ProgressBar};
+pub use menu::{Menu, MenuBar, MenuItem};
+pub use presentation::Animation;
+pub use primitives::{PathBuilder, Shape};
 pub use text::Text;
 pub use value::{IntoReactive, Reactive};

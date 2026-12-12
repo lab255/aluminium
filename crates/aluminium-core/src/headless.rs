@@ -12,15 +12,19 @@
 use crate::app::App;
 use crate::backend::Backend;
 use crate::error::AluError;
-use crate::inspect::WidgetSnapshot;
+use crate::inspect::{NativeAction, WidgetSnapshot};
 use crate::protocol::{
-    AccessibilityRole, Appearance, ButtonRole, ButtonStyle, Capabilities, ControlSize, Event,
-    FileDialogKind, FileDialogOptions, FontFamily, HeuristicMeasurer, ImageFit, Key, Material,
-    Modifiers, Mutation, NativeParent, Prop, Rect, Rgba, Shortcut, TextAlign, TextEdit, Truncation,
-    WidgetId, WidgetKind, WindowAppearance, WindowBackground, WindowId,
+    AccessibilityRole, AlertButton, AlertStyle, AnimationCurve, Appearance, ButtonRole,
+    ButtonStyle, Capabilities, ControlSize, CornerRadii, CursorKind, DialogPresentation,
+    Environment, Event, FileDialogKind, FileDialogOptions, FileDialogResult, FontFamily,
+    HeuristicMeasurer, ImageFit, Key, Material, MenuItemId, MenuRole, Modifiers, Mutation,
+    NativeMenu, NativeMenuEntry, NativeMenuItem, NativeParent, PointerButton, PointerEvent,
+    PointerMask, PointerPhase, Prop, Rect, Rgba, Shadow, ShapePath, Shortcut, Stroke, TextAlign,
+    TextEdit, TextMeasurer, Truncation, WidgetId, WidgetKind, WindowAppearance, WindowBackground,
+    WindowId,
 };
 use crate::runtime::{PanicPolicy, UiCore};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::fmt::Write as _;
 use std::path::PathBuf;
 
@@ -87,6 +91,23 @@ pub struct FakeWidget {
     /// the ending edit reports `discarded_text`, so the core answers with
     /// the text it wants.
     pub deferred_text: Option<String>,
+    /// `Prop::ContextMenu`: the user can ask for a context menu on it.
+    pub context_menu: bool,
+    /// `Prop::PointerEvents`.
+    pub pointer_events: PointerMask,
+    pub cursor: CursorKind,
+    /// The effective shadow, its colour resolved to `ColorValue::Rgba`.
+    pub shadow: Option<Shadow>,
+    pub opacity: f32,
+    /// The effective per-corner radii: the last `CornerRadii`, or a
+    /// `CornerRadius` applied to all four corners.
+    pub corner_radii: CornerRadii,
+    /// A shape's path, validated on application.
+    pub path: Option<ShapePath>,
+    /// A shape's effective fill colour.
+    pub fill: Option<Rgba>,
+    /// A shape's stroke, its colour resolved to `ColorValue::Rgba`.
+    pub stroke: Option<Stroke>,
     /// Creation order, for stable iteration in assertions.
     pub order: u64,
 }
@@ -143,6 +164,15 @@ impl FakeWidget {
             selectable: false,
             composing: false,
             deferred_text: None,
+            context_menu: false,
+            pointer_events: PointerMask::NONE,
+            cursor: CursorKind::Default,
+            shadow: None,
+            opacity: 1.0,
+            corner_radii: CornerRadii::default(),
+            path: None,
+            fill: None,
+            stroke: None,
             order,
         }
     }
@@ -205,6 +235,60 @@ pub struct PendingFileDialog {
     pub options: FileDialogOptions,
 }
 
+/// An alert the core asked for and the test has not completed yet.
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub struct PendingAlert {
+    pub window: WindowId,
+    pub style: AlertStyle,
+    pub title: String,
+    pub message: String,
+    pub buttons: Vec<AlertButton>,
+    pub presentation: DialogPresentation,
+}
+
+/// The context menu on screen.
+#[derive(Clone, PartialEq, Debug)]
+pub struct ShownContextMenu {
+    pub widget: WidgetId,
+    pub menu: NativeMenu,
+    pub x: f32,
+    pub y: f32,
+    /// The core's id for this opening.
+    pub opening: u64,
+}
+
+/// What an animated change changed.
+#[derive(Clone, PartialEq, Debug)]
+pub enum AnimatedValue {
+    /// A `SetFrame`, from the widget's previous frame.
+    Frame { from: Rect, to: Rect },
+    /// An animatable prop (`Opacity`, colours, radii, `Shadow`, `Fill`,
+    /// `Stroke`, ...).
+    Prop(Prop),
+}
+
+/// A change the headless backend applied inside a `Transaction`: a native
+/// backend would animate it over `duration_ms` along `curve`.
+#[derive(Clone, PartialEq, Debug)]
+pub struct AnimatedChange {
+    pub id: WidgetId,
+    pub value: AnimatedValue,
+    pub duration_ms: u32,
+    pub curve: AnimationCurve,
+}
+
+/// The pointer capture: the widget that got a `Down` with
+/// [`PointerMask::PRESS`] keeps every pointer event until the `Up` of the
+/// same button.
+#[derive(Clone, Copy, PartialEq, Debug)]
+struct Capture {
+    widget: WidgetId,
+    button: PointerButton,
+    click_count: u32,
+    /// The last position reported, relative to the widget.
+    last: (f32, f32),
+}
+
 #[derive(Debug)]
 pub struct FakeWindow {
     pub title: String,
@@ -239,6 +323,24 @@ pub struct HeadlessUi {
     /// Each composing input's text before its composition began, restored
     /// by [`HeadlessUi::cancel_composition`].
     composition_base: HashMap<WidgetId, String>,
+    /// The app's menu bar as last set; `None` is the platform's standard
+    /// bar (which headless does not model).
+    pub menu_bar: Option<Vec<NativeMenu>>,
+    /// The context menu on screen.
+    pub context_menu: Option<ShownContextMenu>,
+    /// Alerts on screen (or queued), by id.
+    pub alerts: HashMap<u64, PendingAlert>,
+    /// Every menu item id ever sent, to check that none is reused.
+    menu_ids_seen: HashSet<MenuItemId>,
+    /// Changes applied inside a `Transaction`, in order.
+    animations: Vec<AnimatedChange>,
+    environment: Environment,
+    capture: Option<Capture>,
+    /// The widget under a pressed button, for the `Clicked` a native
+    /// control reports when the press ends over it.
+    press_target: Option<WidgetId>,
+    /// The pointer buttons held down, in press order.
+    buttons_down: Vec<PointerButton>,
 }
 
 /// What the headless reference implements: the behaviour it models and
@@ -265,29 +367,59 @@ pub fn headless_capabilities() -> Capabilities {
         button_roles: true,
         ime_composition: true,
         window_scale: true,
+        menu_bar: true,
+        context_menus: true,
+        alerts: true,
+        file_dialog_multiple: true,
+        file_dialog_directories: true,
+        pointer_events: true,
+        transactions: true,
+        environment: true,
         ..Capabilities::default()
     }
 }
 
 impl HeadlessUi {
+    /// Build and initialise `app` with the [`HeuristicMeasurer`], the
+    /// deterministic measurer every headless test uses by default.
     pub fn new(app: App) -> Self {
+        Self::with_measurer(app, HeuristicMeasurer)
+    }
+
+    /// Build and initialise `app`, laying it out with `measurer` instead of
+    /// the [`HeuristicMeasurer`]. A native test driver passes its
+    /// platform's real measurer here, so the headless reference computes
+    /// the frames the native backend should show and the two can be
+    /// compared exactly.
+    pub fn with_measurer(app: App, measurer: impl TextMeasurer + 'static) -> Self {
         let core = UiCore::new(app);
-        core.set_measurer(HeuristicMeasurer);
-        let mut ui = HeadlessUi::with_core(core);
+        core.set_measurer(measurer);
+        let mut ui = HeadlessUi::with_core(core, headless_capabilities());
+        let batch = ui.core.init();
+        ui.apply(batch);
+        ui
+    }
+
+    /// Build and initialise `app` with the core told that the backend
+    /// supports only `capabilities`, to test what the core does for a
+    /// backend that lacks a feature (alerts it cannot show, say). Headless
+    /// still validates every batch as usual.
+    pub fn with_capabilities(app: App, capabilities: Capabilities) -> Self {
+        let mut ui = HeadlessUi::with_core(UiCore::new(app), capabilities);
         let batch = ui.core.init();
         ui.apply(batch);
         ui
     }
 
     /// Wrap a core that has not been initialised yet, declaring
-    /// [`headless_capabilities`] on it.
+    /// `capabilities` on it.
     ///
     /// Panics in app code unwind out of the driver
     /// ([`PanicPolicy::Unwind`]): headless is the reference backend and the
     /// test harness, not a native event loop, so a test (or the headless
     /// smoke run) sees the panic itself rather than a `Quit` batch.
-    fn with_core(core: UiCore) -> Self {
-        core.set_capabilities(headless_capabilities());
+    fn with_core(core: UiCore, capabilities: Capabilities) -> Self {
+        core.set_capabilities(capabilities);
         core.set_panic_policy(PanicPolicy::Unwind);
         HeadlessUi {
             core,
@@ -301,6 +433,15 @@ impl HeadlessUi {
             children: HashMap::new(),
             focused: None,
             composition_base: HashMap::new(),
+            menu_bar: None,
+            context_menu: None,
+            alerts: HashMap::new(),
+            menu_ids_seen: HashSet::new(),
+            animations: Vec::new(),
+            environment: Environment::default(),
+            capture: None,
+            press_target: None,
+            buttons_down: Vec::new(),
         }
     }
 
@@ -349,6 +490,9 @@ impl HeadlessUi {
     /// Apply a mutation batch, validating protocol invariants.
     fn apply(&mut self, batch: Vec<Mutation>) {
         let mut created: Vec<WidgetId> = Vec::new();
+        // The `Transaction` in force (a duration of 0 ends animation).
+        let mut transaction: Option<(u32, AnimationCurve)> = None;
+        let mut context_requests: Vec<ShownContextMenu> = Vec::new();
         let mut appearance_reports = Vec::new();
         let mut focus_requests = Vec::new();
         for m in batch {
@@ -464,6 +608,19 @@ impl HeadlessUi {
                         .widgets
                         .get_mut(&id)
                         .unwrap_or_else(|| panic!("SetProp for unknown widget {id}"));
+                    // A widget created in this batch has no earlier value
+                    // to animate from.
+                    let animated = transaction
+                        .filter(|(ms, _)| *ms > 0 && is_animatable(&prop))
+                        .filter(|_| !created.contains(&id));
+                    if let Some((duration_ms, curve)) = animated {
+                        self.animations.push(AnimatedChange {
+                            id,
+                            value: AnimatedValue::Prop(prop.clone()),
+                            duration_ms,
+                            curve,
+                        });
+                    }
                     apply_prop(w, prop);
                 }
                 Mutation::SetFrame { id, frame } => {
@@ -471,8 +628,129 @@ impl HeadlessUi {
                         .widgets
                         .get_mut(&id)
                         .unwrap_or_else(|| panic!("SetFrame for unknown widget {id}"));
+                    let animated = transaction
+                        .filter(|(ms, _)| *ms > 0)
+                        .filter(|_| !created.contains(&id) && w.has_frame && w.frame != frame);
+                    if let Some((duration_ms, curve)) = animated {
+                        self.animations.push(AnimatedChange {
+                            id,
+                            value: AnimatedValue::Frame {
+                                from: w.frame,
+                                to: frame,
+                            },
+                            duration_ms,
+                            curve,
+                        });
+                    }
                     w.frame = frame;
                     w.has_frame = true;
+                }
+                Mutation::Transaction { duration_ms, curve } => {
+                    // A zero duration ends animation.
+                    transaction = (duration_ms > 0).then_some((duration_ms, curve));
+                }
+                Mutation::SetMenuBar { menus } => {
+                    if let Some(menus) = &menus {
+                        for menu in menus {
+                            self.check_new_menu(menu);
+                        }
+                    }
+                    self.menu_bar = menus;
+                }
+                Mutation::SetMenuItemState {
+                    item,
+                    enabled,
+                    checked,
+                } => {
+                    // An id in neither menu belongs to one replaced since:
+                    // ignored, as the contract says.
+                    // Batch order: a menu shown earlier in this batch is
+                    // the one on screen when this applies.
+                    let shown = match context_requests.last_mut() {
+                        Some(pending) => Some(&mut pending.menu),
+                        None => self.context_menu.as_mut().map(|c| &mut c.menu),
+                    };
+                    let menus = self.menu_bar.iter_mut().flatten().chain(shown);
+                    for menu in menus {
+                        if let Some(found) = find_item_mut(menu, item) {
+                            found.enabled = enabled;
+                            found.checked = checked;
+                        }
+                    }
+                }
+                Mutation::ShowContextMenu {
+                    id,
+                    menu,
+                    x,
+                    y,
+                    opening,
+                } => {
+                    assert!(
+                        self.widgets.contains_key(&id),
+                        "ShowContextMenu for unknown widget {id}"
+                    );
+                    assert!(x.is_finite() && y.is_finite(), "context menu at ({x}, {y})");
+                    let last = context_requests
+                        .last()
+                        .map(|r| r.opening)
+                        .or(self.context_menu.as_ref().map(|c| c.opening));
+                    assert!(
+                        last.is_none_or(|last| opening > last),
+                        "ShowContextMenu opening {opening} is not new"
+                    );
+                    self.check_new_menu(&menu);
+                    context_requests.push(ShownContextMenu {
+                        widget: id,
+                        menu,
+                        x,
+                        y,
+                        opening,
+                    });
+                }
+                Mutation::CloseContextMenu { id, opening } => {
+                    assert!(
+                        self.widgets.contains_key(&id),
+                        "CloseContextMenu for unknown widget {id}"
+                    );
+                    // Batch order: it may close a menu still pending.
+                    context_requests.retain(|r| r.opening != opening);
+                    if self
+                        .context_menu
+                        .as_ref()
+                        .is_some_and(|c| c.opening == opening)
+                    {
+                        self.context_menu = None;
+                    }
+                }
+                Mutation::ShowAlert {
+                    id,
+                    window,
+                    style,
+                    title,
+                    message,
+                    buttons,
+                    presentation,
+                } => {
+                    assert!(
+                        self.windows.get(&window).is_some_and(|w| w.open),
+                        "ShowAlert {id} for a window that is not open: {window:?}"
+                    );
+                    assert!(!buttons.is_empty(), "ShowAlert {id} without buttons");
+                    assert!(
+                        !self.alerts.contains_key(&id),
+                        "ShowAlert {id} while alert {id} is still shown"
+                    );
+                    self.alerts.insert(
+                        id,
+                        PendingAlert {
+                            window,
+                            style,
+                            title,
+                            message,
+                            buttons,
+                            presentation,
+                        },
+                    );
                 }
                 Mutation::SetScrollContentSize { id, width, height } => {
                     let w = self
@@ -506,12 +784,27 @@ impl HeadlessUi {
                         // no widget left to report it for.
                         self.focused = None;
                     }
+                    // Its context menu closes and its pointer capture ends,
+                    // silently: no widget is left to tell.
+                    if self.context_menu.as_ref().is_some_and(|c| c.widget == id) {
+                        self.context_menu = None;
+                    }
+                    if self.capture.is_some_and(|c| c.widget == id) {
+                        self.capture = None;
+                    }
+                    if self.press_target == Some(id) {
+                        self.press_target = None;
+                    }
                 }
                 Mutation::CloseWindow { window } => {
                     self.windows
                         .get_mut(&window)
                         .unwrap_or_else(|| panic!("CloseWindow for unknown {window:?}"))
                         .open = false;
+                    // Its dialogs go with it, and report nothing.
+                    self.alerts.retain(|_, alert| alert.window != window);
+                    self.file_dialogs
+                        .retain(|_, dialog| dialog.window != window);
                 }
                 Mutation::Quit => {
                     self.quit = true;
@@ -566,6 +859,53 @@ impl HeadlessUi {
             }
         }
         self.assert_document_order();
+        // A context menu appears after the batch, if its widget is still
+        // there and visible; a newer one replaces the one on screen.
+        // One for a widget hidden by now is not shown, and is reported
+        // closed so the core drops its handlers.
+        let mut closed = Vec::new();
+        for request in context_requests {
+            if !self.widgets.contains_key(&request.widget) {
+                continue;
+            }
+            if self.is_hidden(request.widget) {
+                closed.push((request.widget, request.opening));
+            } else {
+                self.context_menu = Some(request);
+            }
+        }
+        // A context menu whose widget became hidden closes, and says so. One
+        // whose widget was destroyed closes silently (its id is dead).
+        if let Some(shown) = &self.context_menu {
+            if !self.widgets.contains_key(&shown.widget) {
+                self.context_menu = None;
+            } else if self.is_hidden(shown.widget) {
+                closed.push((shown.widget, shown.opening));
+                self.context_menu = None;
+            }
+        }
+        for (id, opening) in closed {
+            self.event(Event::ContextMenuClosed { id, opening });
+        }
+        // A press on a widget that is now hidden or gone ends without a
+        // click.
+        if self
+            .press_target
+            .is_some_and(|id| !self.widgets.contains_key(&id) || self.is_hidden(id))
+        {
+            self.press_target = None;
+        }
+        // A capture whose widget became hidden ends with `Cancel`.
+        if let Some(capture) = self.capture {
+            if self.is_hidden(capture.widget) {
+                self.capture = None;
+                let (x, y) = capture.last;
+                self.event(Event::Pointer(
+                    PointerEvent::new(capture.widget, PointerPhase::Cancel, x, y)
+                        .button(Some(capture.button)),
+                ));
+            }
+        }
         // A focused widget that became hidden or disabled loses focus.
         if let Some(id) = self.focused {
             if self.is_hidden(id) || !self.widgets[&id].can_focus() {
@@ -603,6 +943,14 @@ impl HeadlessUi {
         self.apply(batch);
     }
 
+    /// Apply a hand-written mutation batch as if the core had sent it,
+    /// validating it like any other. For testing the validator itself with
+    /// batches the core never produces (an out-of-range opacity, a shape
+    /// path without a `MoveTo`): a contract violation panics.
+    pub fn apply_mutations(&mut self, batch: Vec<Mutation>) {
+        self.apply(batch);
+    }
+
     /// Deliver a raw backend event, unchecked, and return how many mutations
     /// it caused. Unlike the typed helpers this does not assert that the
     /// target is live, so it can model a backend that reports an event for a
@@ -615,6 +963,24 @@ impl HeadlessUi {
     }
 
     /// Complete a pending native file-dialog request in a headless test.
+    /// Complete a pending file dialog with every chosen path (empty for a
+    /// cancel), as a backend that supports multiple selection does. More
+    /// than one path for a dialog without `multiple` is a contract
+    /// violation.
+    pub fn finish_file_dialog(&mut self, id: u64, paths: Vec<PathBuf>) {
+        let dialog = self
+            .file_dialogs
+            .remove(&id)
+            .unwrap_or_else(|| panic!("unknown file dialog {id}"));
+        let multiple = dialog.kind == FileDialogKind::Open && dialog.options.multiple;
+        assert!(
+            multiple || paths.len() <= 1,
+            "file dialog {id} allows one path, got {}",
+            paths.len()
+        );
+        self.event(Event::FileDialogFinished(FileDialogResult::new(id, paths)));
+    }
+
     pub fn complete_file_dialog(&mut self, id: u64, path: Option<PathBuf>) {
         self.file_dialogs
             .remove(&id)
@@ -1179,9 +1545,110 @@ impl HeadlessUi {
                 .copied()
                 .find(|id| self.widgets[id].button_role == role)
         };
-        let hit = by_equivalent.or_else(by_role)?;
+        if let Some(hit) = by_equivalent {
+            self.event(Event::Clicked { id: hit });
+            return Some(hit);
+        }
+        // Menu shortcuts: the first enabled menu bar item, depth first, whose
+        // shortcut matches exactly.
+        let menu_item = self
+            .menu_bar
+            .iter()
+            .flatten()
+            .flat_map(NativeMenu::items)
+            .find(|item| item.enabled && item.shortcut == Some(shortcut))
+            .cloned();
+        if let Some(item) = menu_item {
+            self.activate_menu_item(&item, Some(window));
+            return None;
+        }
+        let hit = by_role()?;
         self.event(Event::Clicked { id: hit });
         Some(hit)
+    }
+
+    /// Perform a [`NativeAction`] on a widget as a user would, with the
+    /// same rules as a native [`BackendTestDriver`](crate::inspect::BackendTestDriver):
+    ///
+    /// * an action on a disabled widget does nothing (moving the pointer
+    ///   over it with `Hover` still counts), nor does one that does not
+    ///   apply to the widget's kind;
+    /// * `Focus` moves keyboard focus through the headless focus model
+    ///   ([`HeadlessUi::focus`]): the widget that loses focus hears
+    ///   `FocusChanged(false)` first, and a widget that cannot take focus
+    ///   (hidden, disabled, not focusable) is refused;
+    /// * no other action moves focus, so a script that needs a widget
+    ///   focused (to type into it, or before `Submit` or `Step`) focuses
+    ///   it explicitly, on both backends.
+    ///
+    /// Read the expected native state back with [`HeadlessUi::snapshot`],
+    /// which includes focus, so a conformance test never has to work out
+    /// which widget should be focused by hand. Returns why nothing
+    /// happened, if nothing did.
+    pub fn perform(&mut self, id: WidgetId, action: &NativeAction) -> Result<(), String> {
+        use WidgetKind as K;
+        let w = self
+            .widgets
+            .get(&id)
+            .ok_or_else(|| format!("no widget {id}"))?;
+        let (kind, enabled, items) = (w.kind, w.enabled, w.items.len());
+        if !enabled && !matches!(action, NativeAction::Hover(_)) {
+            return Err(format!("{id} is disabled, so a user cannot {action:?} it"));
+        }
+        let expect = |kinds: &[WidgetKind]| {
+            if kinds.contains(&kind) {
+                Ok(())
+            } else {
+                Err(format!("{action:?} does not apply to a {kind:?}"))
+            }
+        };
+        match action {
+            NativeAction::Click => {
+                expect(&[K::Button, K::Surface])?;
+                self.click_id(id);
+            }
+            NativeAction::SetText(text) => {
+                expect(&[K::TextInput, K::SecureInput, K::TextArea])?;
+                self.type_text(id, text);
+            }
+            NativeAction::Submit => {
+                expect(&[K::TextInput, K::SecureInput])?;
+                self.submit(id);
+            }
+            NativeAction::Toggle => {
+                expect(&[K::Checkbox, K::Switch])?;
+                let w = self.widgets.get_mut(&id).expect("live widget");
+                w.checked = !w.checked;
+                let value = w.checked;
+                self.event(Event::Toggled { id, value });
+            }
+            NativeAction::SetValue(value) => match kind {
+                K::Slider => self.set_slider(id, *value),
+                K::NumberInput => self.commit_number(id, *value),
+                _ => return expect(&[K::Slider, K::NumberInput]),
+            },
+            NativeAction::Step(up) => {
+                expect(&[K::NumberInput])?;
+                self.spin(id, *up);
+            }
+            NativeAction::Select(index) => {
+                expect(&[K::Select, K::RadioGroup])?;
+                if *index >= items {
+                    return Err(format!("index {index} out of range ({items} items)"));
+                }
+                self.select(id, *index);
+            }
+            NativeAction::Hover(inside) => self.hover(id, *inside),
+            NativeAction::Focus => {
+                if !self.can_take_focus(id) {
+                    return Err(format!("{id} cannot take keyboard focus"));
+                }
+                self.focus(id);
+            }
+            #[allow(unreachable_patterns)]
+            other => return Err(format!("headless does not perform {other:?}")),
+        }
+        Ok(())
     }
 
     /// Simulate the window moving to a display with a different backing
@@ -1296,7 +1763,9 @@ impl HeadlessUi {
     fn a11y_children(&self, parent: NativeParent, depth: usize, out: &mut String) {
         for &id in self.children.get(&parent).map(Vec::as_slice).unwrap_or(&[]) {
             let w = &self.widgets[&id];
-            if w.hidden || w.a11y_hidden {
+            // A shape without an accessible name is decoration.
+            if w.hidden || w.a11y_hidden || (w.kind == WidgetKind::Shape && w.a11y_label.is_none())
+            {
                 continue;
             }
             let _ = write!(out, "{}{}", "  ".repeat(depth), w.role().name());
@@ -1359,6 +1828,443 @@ impl HeadlessUi {
                 _ => {}
             }
         }
+    }
+}
+
+/// Menus, alerts, file dialogs, pointer input, the environment and
+/// animation (WS-1 Phase C): queries and simulated interactions.
+impl HeadlessUi {
+    /// Check a menu the core sent: every item id is new (ids are never
+    /// reused), with no duplicates within the menu.
+    fn check_new_menu(&mut self, menu: &NativeMenu) {
+        for item in menu.items() {
+            assert!(
+                self.menu_ids_seen.insert(item.id),
+                "menu item id {:?} ({:?}) was sent before; ids are never reused",
+                item.id,
+                item.title
+            );
+            assert!(
+                item.role.is_some() || item.action,
+                "menu item {:?} has neither a role nor an action",
+                item.title
+            );
+        }
+    }
+
+    /// The menu bar item reached by `path`: a menu title, then submenu
+    /// titles, then the item's title (`&["File", "Export", "PDF…"]`).
+    pub fn menu_item(&self, path: &[&str]) -> Option<&NativeMenuItem> {
+        find_by_path(self.menu_bar.as_deref()?, path)
+    }
+
+    /// The window a menu bar action targets: the focused widget's window,
+    /// else the first open window.
+    pub fn key_window(&self) -> Option<WindowId> {
+        if let Some(id) = self.focused.filter(|id| self.widgets.contains_key(id)) {
+            return Some(self.window_of(id));
+        }
+        let mut open: Vec<WindowId> = self
+            .windows
+            .iter()
+            .filter(|(_, w)| w.open)
+            .map(|(id, _)| *id)
+            .collect();
+        open.sort();
+        open.first().copied()
+    }
+
+    /// Simulate the user choosing a menu bar item by its path (see
+    /// [`HeadlessUi::menu_item`]). A disabled item does nothing. Returns
+    /// why nothing happened, if nothing did.
+    pub fn choose_menu_item(&mut self, path: &[&str]) -> Result<(), String> {
+        let item = self
+            .menu_item(path)
+            .cloned()
+            .ok_or_else(|| format!("no menu bar item {path:?}"))?;
+        if !item.enabled {
+            return Err(format!("menu item {path:?} is disabled"));
+        }
+        let window = self.key_window();
+        self.activate_menu_item(&item, window);
+        Ok(())
+    }
+
+    /// Activate an enabled menu item: report `MenuAction` when the app
+    /// handles it, otherwise perform its role's standard behaviour. Of the
+    /// standard behaviours, headless models those that reach the core
+    /// (Quit and Close Window ask to close windows); the rest act on native
+    /// state headless does not have (the clipboard, window placement).
+    fn activate_menu_item(&mut self, item: &NativeMenuItem, window: Option<WindowId>) {
+        if item.action {
+            self.event(Event::MenuAction {
+                item: item.id,
+                window,
+            });
+            return;
+        }
+        match item.role {
+            Some(MenuRole::Quit) => {
+                let mut open: Vec<WindowId> = self
+                    .windows
+                    .iter()
+                    .filter(|(_, w)| w.open)
+                    .map(|(id, _)| *id)
+                    .collect();
+                open.sort();
+                for window in open {
+                    if self.windows[&window].open && !self.quit {
+                        self.request_close(window);
+                    }
+                }
+            }
+            Some(MenuRole::CloseWindow) => {
+                if let Some(window) = window.filter(|w| self.windows[w].open) {
+                    self.request_close(window);
+                }
+            }
+            _ => {}
+        }
+    }
+
+    /// Simulate the user asking for a context menu on `id` at `(x, y)`
+    /// (relative to its frame). Nothing happens unless the widget has
+    /// `Prop::ContextMenu`; the menu the core answers with is then
+    /// [`HeadlessUi::context_menu`]. Returns whether it was requested.
+    pub fn request_context_menu(&mut self, id: WidgetId, x: f32, y: f32) -> bool {
+        let w = self.widgets.get(&id).expect("unknown widget");
+        if !w.context_menu || self.is_hidden(id) {
+            return false;
+        }
+        self.context_menu = None;
+        self.event(Event::ContextMenuRequested { id, x, y });
+        true
+    }
+
+    /// The item of the context menu on screen reached by `path` (submenu
+    /// titles, then the item's title).
+    pub fn context_menu_item(&self, path: &[&str]) -> Option<&NativeMenuItem> {
+        find_in_menu(&self.context_menu.as_ref()?.menu, path)
+    }
+
+    /// Simulate the user choosing an item of the context menu on screen,
+    /// which closes it. A disabled item does nothing (and the menu stays).
+    pub fn choose_context_menu_item(&mut self, path: &[&str]) -> Result<(), String> {
+        let item = self
+            .context_menu_item(path)
+            .cloned()
+            .ok_or_else(|| format!("no context menu item {path:?}"))?;
+        if !item.enabled {
+            return Err(format!("context menu item {path:?} is disabled"));
+        }
+        let shown = self.context_menu.take().expect("menu on screen");
+        let window = self.window_of(shown.widget);
+        self.activate_menu_item(&item, Some(window));
+        // An item the platform performs itself reports no action, so the
+        // menu's end is reported instead.
+        if !item.action && self.widgets.contains_key(&shown.widget) {
+            self.event(Event::ContextMenuClosed {
+                id: shown.widget,
+                opening: shown.opening,
+            });
+        }
+        Ok(())
+    }
+
+    /// Simulate the user dismissing the context menu (Escape, a click
+    /// elsewhere): it closes and reports `ContextMenuClosed`.
+    pub fn dismiss_context_menu(&mut self) {
+        if let Some(shown) = self.context_menu.take() {
+            self.event(Event::ContextMenuClosed {
+                id: shown.widget,
+                opening: shown.opening,
+            });
+        }
+    }
+
+    /// Complete an alert as the user would: `Some(index)` chooses a
+    /// button, `None` closes it without one.
+    ///
+    /// Alerts in one window are shown one at a time, in the order they were
+    /// asked for, so only the front one can be answered: completing a later
+    /// one panics. (Use [`HeadlessUi::deliver`] to model a backend that
+    /// reports out of order.)
+    pub fn complete_alert(&mut self, id: u64, button: Option<usize>) {
+        let window = self
+            .alerts
+            .get(&id)
+            .unwrap_or_else(|| panic!("no alert {id} on screen"))
+            .window;
+        let front = self.front_alert(window).expect("an alert in the window");
+        assert_eq!(
+            front, id,
+            "alert {id} is queued behind alert {front} in {window:?}; only the front alert can be answered"
+        );
+        let alert = self.alerts.remove(&id).expect("alert on screen");
+        assert!(
+            button.is_none_or(|b| b < alert.buttons.len()),
+            "alert {id} has {} buttons, not {button:?}",
+            alert.buttons.len()
+        );
+        self.event(Event::AlertCompleted { id, button });
+    }
+
+    /// The alert on screen in `window`: the earliest still pending there.
+    pub fn front_alert(&self, window: WindowId) -> Option<u64> {
+        self.alerts
+            .iter()
+            .filter(|(_, a)| a.window == window)
+            .map(|(id, _)| *id)
+            .min()
+    }
+
+    /// The single alert on screen; panics if there are none or several.
+    pub fn only_alert(&self) -> (u64, &PendingAlert) {
+        assert_eq!(self.alerts.len(), 1, "expected exactly one alert");
+        let (id, alert) = self.alerts.iter().next().expect("one alert");
+        (*id, alert)
+    }
+
+    /// Report new platform settings (only when they changed, as a backend
+    /// does).
+    pub fn set_environment(&mut self, environment: Environment) {
+        if self.environment == environment {
+            return;
+        }
+        self.environment = environment;
+        self.event(Event::EnvironmentChanged(environment));
+    }
+
+    /// Every change applied inside a `Transaction` so far, in order: what a
+    /// native backend would have animated.
+    pub fn animations(&self) -> &[AnimatedChange] {
+        &self.animations
+    }
+
+    /// Return and forget the animated changes recorded so far.
+    pub fn take_animations(&mut self) -> Vec<AnimatedChange> {
+        std::mem::take(&mut self.animations)
+    }
+
+    /// A widget's frame in its window's content coordinates (scroll views
+    /// are taken as scrolled to the top).
+    pub fn absolute_frame(&self, id: WidgetId) -> Rect {
+        let w = &self.widgets[&id];
+        let mut frame = w.frame;
+        let mut parent = w.parent;
+        while let NativeParent::ScrollContent(p) | NativeParent::SurfaceContent(p) = parent {
+            let pw = &self.widgets[&p];
+            frame.x += pw.frame.x;
+            frame.y += pw.frame.y;
+            parent = pw.parent;
+        }
+        frame
+    }
+
+    /// The widget that receives a pointer press at `(x, y)` in `window`:
+    /// the topmost visible widget there that takes pointer input. Native
+    /// controls take it; a surface or shape takes it when it reports
+    /// pointer events or is clickable; labels, images, dividers, progress
+    /// bars, scroll views and other surfaces and shapes let it through to
+    /// what is beneath. Later siblings are above earlier ones, and content
+    /// above its surface.
+    pub fn hit_test(&self, window: WindowId, x: f32, y: f32) -> Option<WidgetId> {
+        self.hit_in(NativeParent::Window(window), x, y)
+    }
+
+    fn hit_in(&self, parent: NativeParent, x: f32, y: f32) -> Option<WidgetId> {
+        let children = self.children.get(&parent).map(Vec::as_slice).unwrap_or(&[]);
+        for &id in children.iter().rev() {
+            let w = &self.widgets[&id];
+            if w.hidden {
+                continue;
+            }
+            let f = self.absolute_frame(id);
+            if !(x >= f.x && x < f.x + f.width && y >= f.y && y < f.y + f.height) {
+                continue;
+            }
+            let content = match w.kind {
+                WidgetKind::Surface => Some(NativeParent::SurfaceContent(id)),
+                WidgetKind::Scroll => Some(NativeParent::ScrollContent(id)),
+                _ => None,
+            };
+            if let Some(hit) = content.and_then(|c| self.hit_in(c, x, y)) {
+                return Some(hit);
+            }
+            let takes_pointer = match w.kind {
+                WidgetKind::Surface | WidgetKind::Shape => {
+                    !w.pointer_events.is_empty() || w.clickable
+                }
+                WidgetKind::Label
+                | WidgetKind::Image
+                | WidgetKind::Divider
+                | WidgetKind::ProgressBar
+                | WidgetKind::Scroll => false,
+                _ => true,
+            };
+            if takes_pointer {
+                return Some(id);
+            }
+        }
+        None
+    }
+
+    /// Simulate pressing `button` at `(x, y)` in `window`'s content
+    /// coordinates: a single press with no modifiers. See
+    /// [`HeadlessUi::pointer_down_with`].
+    pub fn pointer_down(
+        &mut self,
+        window: WindowId,
+        x: f32,
+        y: f32,
+        button: PointerButton,
+    ) -> Option<WidgetId> {
+        self.pointer_down_with(window, x, y, button, Modifiers::NONE, 1)
+    }
+
+    /// Simulate a press. The widget under the pointer ([`HeadlessUi::hit_test`])
+    /// gets `Down` if it reports [`PointerMask::PRESS`], and then holds the
+    /// capture until the `Up` of the same button: moves and the `Up` go to
+    /// it wherever the pointer is. A press while another button holds the
+    /// capture is ignored. Returns the widget under the pointer.
+    pub fn pointer_down_with(
+        &mut self,
+        window: WindowId,
+        x: f32,
+        y: f32,
+        button: PointerButton,
+        modifiers: Modifiers,
+        click_count: u32,
+    ) -> Option<WidgetId> {
+        if !self.buttons_down.contains(&button) {
+            self.buttons_down.push(button);
+        }
+        if self.capture.is_some() {
+            return None;
+        }
+        let target = self.hit_test(window, x, y)?;
+        let w = &self.widgets[&target];
+        if button == PointerButton::Primary {
+            self.press_target = Some(target);
+        }
+        if !w.pointer_events.contains(PointerMask::PRESS) {
+            return Some(target);
+        }
+        let (lx, ly) = self.local(target, x, y);
+        self.capture = Some(Capture {
+            widget: target,
+            button,
+            click_count,
+            last: (lx, ly),
+        });
+        self.event(Event::Pointer(
+            PointerEvent::new(target, PointerPhase::Down, lx, ly)
+                .button(Some(button))
+                .modifiers(modifiers)
+                .click_count(click_count),
+        ));
+        Some(target)
+    }
+
+    /// Simulate moving the pointer to `(x, y)` in `window`. During a
+    /// capture, the capturing widget gets `Move` if it reports
+    /// [`PointerMask::DRAG`]; otherwise the widget under the pointer gets
+    /// it if it reports [`PointerMask::HOVER`].
+    pub fn pointer_move(&mut self, window: WindowId, x: f32, y: f32) {
+        if let Some(mut capture) = self.capture {
+            let (lx, ly) = self.local(capture.widget, x, y);
+            capture.last = (lx, ly);
+            self.capture = Some(capture);
+            if self.widgets[&capture.widget]
+                .pointer_events
+                .contains(PointerMask::DRAG)
+            {
+                self.event(Event::Pointer(
+                    PointerEvent::new(capture.widget, PointerPhase::Move, lx, ly)
+                        .button(Some(capture.button)),
+                ));
+            }
+            return;
+        }
+        // Hover reports only while no button is down.
+        if !self.buttons_down.is_empty() {
+            return;
+        }
+        let Some(target) = self.hit_test(window, x, y) else {
+            return;
+        };
+        if self.widgets[&target]
+            .pointer_events
+            .contains(PointerMask::HOVER)
+        {
+            let (lx, ly) = self.local(target, x, y);
+            self.event(Event::Pointer(PointerEvent::new(
+                target,
+                PointerPhase::Move,
+                lx,
+                ly,
+            )));
+        }
+    }
+
+    /// Simulate releasing `button` at `(x, y)` in `window`. The capturing
+    /// widget gets `Up` (with the press's click count) and the capture
+    /// ends. A clickable surface that the press started on then reports
+    /// `Clicked` if the pointer is still over it, as the native control
+    /// would.
+    pub fn pointer_up(&mut self, window: WindowId, x: f32, y: f32, button: PointerButton) {
+        self.buttons_down.retain(|b| *b != button);
+        if let Some(capture) = self.capture.filter(|c| c.button == button) {
+            self.capture = None;
+            let (lx, ly) = self.local(capture.widget, x, y);
+            self.event(Event::Pointer(
+                PointerEvent::new(capture.widget, PointerPhase::Up, lx, ly)
+                    .button(Some(button))
+                    .click_count(capture.click_count),
+            ));
+        }
+        if button != PointerButton::Primary {
+            return;
+        }
+        if let Some(pressed) = self.press_target.take() {
+            let over = self.widgets.contains_key(&pressed) && {
+                let f = self.absolute_frame(pressed);
+                x >= f.x && x < f.x + f.width && y >= f.y && y < f.y + f.height
+            };
+            let clickable = over
+                && self.window_of(pressed) == window
+                && self.widgets[&pressed].kind == WidgetKind::Surface
+                && self.widgets[&pressed].clickable
+                && !self.is_hidden(pressed);
+            if clickable {
+                self.event(Event::Clicked { id: pressed });
+            }
+        }
+    }
+
+    /// Simulate the system taking the pointer away (the window lost key
+    /// status, a gesture began): the capturing widget gets `Cancel`.
+    pub fn pointer_cancel(&mut self) {
+        self.press_target = None;
+        self.buttons_down.clear();
+        if let Some(capture) = self.capture.take() {
+            let (x, y) = capture.last;
+            self.event(Event::Pointer(
+                PointerEvent::new(capture.widget, PointerPhase::Cancel, x, y)
+                    .button(Some(capture.button)),
+            ));
+        }
+    }
+
+    /// The widget holding the pointer capture.
+    pub fn pointer_capture(&self) -> Option<WidgetId> {
+        self.capture.map(|c| c.widget)
+    }
+
+    /// `(x, y)` in window coordinates, relative to `id`'s frame.
+    fn local(&self, id: WidgetId, x: f32, y: f32) -> (f32, f32) {
+        let f = self.absolute_frame(id);
+        (x - f.x, y - f.y)
     }
 }
 
@@ -1474,7 +2380,10 @@ fn apply_prop(w: &mut FakeWidget, prop: Prop) {
         Prop::Background(v) => w.background = Some(v.placeholder_rgba()),
         Prop::BorderColor(v) => w.border_color = Some(v.placeholder_rgba()),
         Prop::BorderWidth(v) => w.border_width = v,
-        Prop::CornerRadius(v) => w.corner_radius = v,
+        Prop::CornerRadius(v) => {
+            w.corner_radius = v;
+            w.corner_radii = CornerRadii::all(v);
+        }
         Prop::Material(v) => w.material = v,
         Prop::FontFamily(v) => w.font_family = v,
         // Native resource hints; headless interaction helpers dispatch
@@ -1497,9 +2406,122 @@ fn apply_prop(w: &mut FakeWidget, prop: Prop) {
         Prop::LineLimit(v) => w.line_limit = v,
         Prop::Truncation(v) => w.truncation = v,
         Prop::Selectable(v) => w.selectable = v,
+        // The presentation primitives are validated: the core must only
+        // send them to the kinds they apply to, with sane values.
+        Prop::ContextMenu(v) => w.context_menu = v,
+        Prop::PointerEvents(mask) => {
+            expect_kind(
+                w,
+                "PointerEvents",
+                &[WidgetKind::Surface, WidgetKind::Shape],
+            );
+            w.pointer_events = mask;
+        }
+        Prop::Cursor(v) => w.cursor = v,
+        Prop::Shadow(shadow) => {
+            expect_kind(w, "Shadow", &[WidgetKind::Surface]);
+            if let Some(s) = &shadow {
+                assert!(s.is_valid(), "invalid shadow {s:?}");
+            }
+            w.shadow = shadow.map(|mut s| {
+                s.color = s.color.placeholder_rgba().into();
+                s
+            });
+        }
+        Prop::Opacity(v) => {
+            expect_kind(w, "Opacity", &[WidgetKind::Surface, WidgetKind::Shape]);
+            assert!((0.0..=1.0).contains(&v), "opacity {v} outside 0..=1");
+            w.opacity = v;
+        }
+        Prop::CornerRadii(radii) => {
+            expect_kind(w, "CornerRadii", &[WidgetKind::Surface]);
+            assert!(radii.is_valid(), "invalid corner radii {radii:?}");
+            w.corner_radii = radii;
+        }
+        Prop::Path(path) => {
+            expect_kind(w, "Path", &[WidgetKind::Shape]);
+            if let Err(problem) = path.validate() {
+                panic!("invalid shape path: {problem}");
+            }
+            w.path = Some(path);
+        }
+        Prop::Fill(fill) => {
+            expect_kind(w, "Fill", &[WidgetKind::Shape]);
+            w.fill = fill.map(|c| c.placeholder_rgba());
+        }
+        Prop::Stroke(stroke) => {
+            expect_kind(w, "Stroke", &[WidgetKind::Shape]);
+            if let Some(s) = &stroke {
+                assert!(s.is_valid(), "invalid stroke {s:?}");
+            }
+            w.stroke = stroke.map(|mut s| {
+                s.color = s.color.placeholder_rgba().into();
+                s
+            });
+        }
         #[allow(unreachable_patterns)]
         other => unreferenced_variant("Prop", &other),
     }
+}
+
+/// Panic unless `w` is one of `kinds`: the core never sends a presentation
+/// prop to a kind it does not apply to.
+fn expect_kind(w: &FakeWidget, prop: &str, kinds: &[WidgetKind]) {
+    assert!(
+        kinds.contains(&w.kind),
+        "{prop} sent to a {:?}; it applies to {kinds:?}",
+        w.kind
+    );
+}
+
+/// Props a `Transaction` animates.
+fn is_animatable(prop: &Prop) -> bool {
+    matches!(
+        prop,
+        Prop::Opacity(_)
+            | Prop::Background(_)
+            | Prop::BorderColor(_)
+            | Prop::BorderWidth(_)
+            | Prop::CornerRadius(_)
+            | Prop::CornerRadii(_)
+            | Prop::Shadow(_)
+            | Prop::Fill(_)
+            | Prop::Stroke(_)
+    )
+}
+
+/// The item with this id in `menu` or its submenus.
+fn find_item_mut(menu: &mut NativeMenu, id: MenuItemId) -> Option<&mut NativeMenuItem> {
+    for entry in &mut menu.entries {
+        let found = match entry {
+            NativeMenuEntry::Item(item) if item.id == id => Some(item),
+            NativeMenuEntry::Submenu(sub) => find_item_mut(sub, id),
+            _ => None,
+        };
+        if found.is_some() {
+            return found;
+        }
+    }
+    None
+}
+
+/// The item reached by following `path`'s titles through `menus`: the
+/// first title names a menu, the last an item, those between submenus.
+fn find_by_path<'a>(menus: &'a [NativeMenu], path: &[&str]) -> Option<&'a NativeMenuItem> {
+    let (first, rest) = path.split_first()?;
+    let menu = menus.iter().find(|m| m.title == *first)?;
+    find_in_menu(menu, rest)
+}
+
+fn find_in_menu<'a>(menu: &'a NativeMenu, path: &[&str]) -> Option<&'a NativeMenuItem> {
+    let (first, rest) = path.split_first()?;
+    menu.entries.iter().find_map(|entry| match entry {
+        NativeMenuEntry::Item(item) if rest.is_empty() && item.title == *first => Some(item),
+        NativeMenuEntry::Submenu(sub) if !rest.is_empty() && sub.title == *first => {
+            find_in_menu(sub, rest)
+        }
+        _ => None,
+    })
 }
 
 /// `None` for an empty string: the props whose empty value removes them.
@@ -1529,7 +2551,7 @@ impl Backend for HeadlessBackend {
         // Reuse the validating applier so contract violations fail even in
         // smoke mode. Capabilities are declared (by `with_core`) before
         // `init`, as the contract requires.
-        let mut ui = HeadlessUi::with_core(core);
+        let mut ui = HeadlessUi::with_core(core, headless_capabilities());
         let batch = ui.core.init();
         ui.apply(batch);
         Ok(())

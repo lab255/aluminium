@@ -100,6 +100,9 @@ fn a_vetoing_close_handler_delivers_its_dialog_in_the_same_batch() {
         });
         Text::new("doc").into()
     })));
+    // A backend that shows file dialogs (without the capability the core
+    // answers the request itself; see BACKEND_CONTRACT "File dialogs").
+    core.set_capabilities(crate::headless::headless_capabilities());
     core.init();
     let batch = core.handle_event(Event::WindowCloseRequested {
         window: WindowId(1),

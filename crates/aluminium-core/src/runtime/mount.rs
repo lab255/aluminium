@@ -288,6 +288,8 @@ pub(super) fn unmount_tail(rc: &Rc<RefCell<CoreInner>>, host: NodeId, start: usi
     };
     let removed = inner.tree.remove_children_from(key, start);
     inner.forget(removed);
+    drop(inner);
+    super::context::release_parked(rc);
 }
 
 /// Remove `node` and its subtree.
