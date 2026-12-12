@@ -1,0 +1,180 @@
+//! Tier dispatch: a control builder's element becomes its native widget or
+//! its themed composite, decided at mount.
+
+use super::{resolve_tier, ControlKind, Tier};
+use crate::protocol::{Capabilities, Prop};
+use crate::style::Style;
+use crate::theme::{use_control_style, ControlStyle};
+use crate::view::{DynProp, Element, Handlers, Interaction, Reactive, ScopedView, View, ViewNode};
+use std::mem::{discriminant, Discriminant};
+use std::rc::Rc;
+
+/// The view for a control builder's element: the native widget when the
+/// control asked for it, else a view that resolves the tier at mount,
+/// inside the theme scopes around it and with the backend known.
+pub(crate) fn dispatch(el: Element, explicit: Option<ControlStyle>, kind: ControlKind) -> View {
+    if explicit == Some(ControlStyle::Native) && kind.has_native() {
+        return element_view(el);
+    }
+    let control = Some((el.kind, el.style.width));
+    View {
+        node: ViewNode::Scoped(ScopedView {
+            control,
+            build: Box::new(move || {
+                // Untracked: a rebuild that reads the theme would otherwise
+                // make the enclosing `Dyn` rebuild on every theme change.
+                let theme = crate::reactive::untrack(use_control_style);
+                match resolve_tier(kind, explicit, theme, &current_capabilities()) {
+                    Tier::Native => element_view(el),
+                    Tier::Themed => themed(kind, el),
+                }
+            }),
+            scope: None,
+        }),
+    }
+}
+
+/// The themed composite for `el`, built in the scope being mounted.
+fn themed(kind: ControlKind, el: Element) -> View {
+    match kind {
+        ControlKind::Button => super::button::from_element(el),
+        ControlKind::Checkbox => super::indicator::checkbox_from_element(el),
+        ControlKind::Switch => super::indicator::switch_from_element(el),
+        ControlKind::RadioGroup => super::indicator::radio_from_element(el),
+        ControlKind::Slider => super::slider::from_element(el),
+        ControlKind::ProgressBar => super::progress::from_element(el),
+        ControlKind::Select => super::select::from_element(el),
+        ControlKind::TextInput | ControlKind::SecureInput | ControlKind::NumberInput => {
+            super::field::from_element(kind, el)
+        }
+        ControlKind::Divider => super::progress::divider_from_element(el),
+        // No builder of these kinds goes through dispatch: they are
+        // themed-only builders of their own.
+        ControlKind::Segmented | ControlKind::SearchField => element_view(el),
+    }
+}
+
+/// An element as a view, unchanged.
+pub(super) fn element_view(el: Element) -> View {
+    View {
+        node: ViewNode::Element(Box::new(el)),
+    }
+}
+
+/// What the backend of the core mounting this view supports. Outside a
+/// core (or while it is borrowed), nothing: `Auto` then stays native.
+pub(super) fn current_capabilities() -> Capabilities {
+    crate::runtime::with_current_host(|host, _, _| host.capabilities()).unwrap_or_default()
+}
+
+// ---------------------------------------------------------------------------
+// Reading a builder's element
+
+/// Remove the prop of `sample`'s kind from `el`, static or reactive.
+pub(super) fn take(el: &mut Element, sample: &Prop) -> Option<Reactive<Prop>> {
+    let kind = discriminant(sample);
+    if let Some(i) = el.props.iter().rposition(|p| discriminant(p) == kind) {
+        let prop = el.props.remove(i);
+        el.props.retain(|p| discriminant(p) != kind);
+        return Some(Reactive::Static(prop));
+    }
+    let i = el.dyn_props.iter().rposition(|d| d.kind() == kind)?;
+    let dynamic = el.dyn_props.remove(i);
+    Some(Reactive::Dynamic(Rc::new(move || dynamic.eval())))
+}
+
+/// [`take`], mapped to the value inside the prop. `get` must accept every
+/// value of the prop `sample` names.
+pub(super) fn take_value<T: 'static>(
+    el: &mut Element,
+    sample: Prop,
+    get: fn(Prop) -> Option<T>,
+) -> Option<Reactive<T>> {
+    Some(match take(el, &sample)? {
+        Reactive::Static(prop) => Reactive::Static(get(prop)?),
+        Reactive::Dynamic(f) => Reactive::Dynamic(Rc::new(move || {
+            get(f()).expect("a reactive prop produces the prop it declared")
+        })),
+    })
+}
+
+/// A static-or-reactive value as a closure, read with tracking.
+pub(super) fn reader<T: Clone + 'static>(value: Reactive<T>) -> Rc<dyn Fn() -> T> {
+    match value {
+        Reactive::Static(v) => Rc::new(move || v.clone()),
+        Reactive::Dynamic(f) => f,
+    }
+}
+
+/// The parts of a control's element the themed composite carries over to
+/// its outer surface unchanged: layout, visibility and focus behaviour,
+/// focus and hover handlers, the context menu, and the props every widget
+/// takes (help, test identifier, tooltip, cursor and so on).
+pub(super) struct Common {
+    pub style: Style,
+    pub interaction: Interaction,
+    pub on_focus: Option<Rc<dyn Fn(bool)>>,
+    pub on_hover: Option<Rc<dyn Fn(bool)>>,
+    pub context_menu: Option<crate::view::presentation::ContextMenuSource>,
+    /// `.a11y_label(..)`: replaces the visible text as the accessible name.
+    pub a11y_label: Option<Reactive<String>>,
+    props: Vec<Prop>,
+    dyn_props: Vec<DynProp>,
+}
+
+/// Props every widget takes that the outer surface takes over as they are.
+fn carried() -> [Discriminant<Prop>; 6] {
+    [
+        discriminant(&Prop::AccessibilityHelp(String::new())),
+        discriminant(&Prop::AccessibilityIdentifier(String::new())),
+        discriminant(&Prop::AccessibilityHidden(false)),
+        discriminant(&Prop::Tooltip(String::new())),
+        discriminant(&Prop::ContextMenu(false)),
+        discriminant(&Prop::Cursor(crate::protocol::CursorKind::Default)),
+    ]
+}
+
+impl Common {
+    /// Take the common parts out of `el`.
+    pub fn take(el: &mut Element) -> Self {
+        let a11y_label = take_value(el, Prop::AccessibilityLabel(String::new()), |p| match p {
+            Prop::AccessibilityLabel(s) => Some(s),
+            _ => None,
+        });
+        let carried = carried();
+        let (props, rest): (Vec<Prop>, Vec<Prop>) = std::mem::take(&mut el.props)
+            .into_iter()
+            .partition(|p| carried.contains(&discriminant(p)));
+        el.props = rest;
+        let (dyn_props, rest): (Vec<DynProp>, Vec<DynProp>) = std::mem::take(&mut el.dyn_props)
+            .into_iter()
+            .partition(|d| carried.contains(&d.kind()));
+        el.dyn_props = rest;
+        let handlers: &mut Handlers = &mut el.handlers;
+        Common {
+            style: std::mem::take(&mut el.style),
+            interaction: std::mem::take(&mut el.interaction),
+            on_focus: handlers.on_focus.take(),
+            on_hover: handlers.on_hover.take(),
+            context_menu: handlers.context_menu.take(),
+            a11y_label,
+            props,
+            dyn_props,
+        }
+    }
+
+    /// Put the carried props, visibility, focus behaviour and context menu
+    /// on `outer` (the composite's outer surface). The layout style,
+    /// focus and hover handlers and accessible name are the composite's to
+    /// apply.
+    pub fn apply_props(&mut self, outer: &mut Element) {
+        for prop in self.props.drain(..) {
+            outer.push_static_prop(prop);
+        }
+        outer.dyn_props.append(&mut self.dyn_props);
+        outer.interaction = std::mem::take(&mut self.interaction);
+        if let Some(menu) = self.context_menu.take() {
+            outer.handlers.context_menu = Some(menu);
+        }
+    }
+}

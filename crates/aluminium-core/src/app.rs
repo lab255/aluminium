@@ -122,10 +122,12 @@ impl App {
 
     /// Run with an explicit backend. Platform selection sugar (`.run()`)
     /// lives in the umbrella `aluminium` crate.
+    ///
+    /// An app with no builder windows is valid: it starts with zero windows
+    /// (it does not quit at startup, whatever the quit policy) and opens
+    /// them later, with [`open_window`](crate::runtime::open_window) or an
+    /// ops client's `Op::OpenWindow`.
     pub fn run_with(self, backend: impl Backend) -> Result<(), AluError> {
-        if self.windows.is_empty() {
-            return Err(AluError::Setup("App has no windows".into()));
-        }
         backend.run(UiCore::new(self))
     }
 }

@@ -16,6 +16,21 @@ use crate::view::{Element, ElementKind, ScopedView, View, ViewNode};
 use std::cell::RefCell;
 use std::rc::Rc;
 
+thread_local! {
+    /// The text a reused editor shows, while its new reactive props are
+    /// first evaluated.
+    static REUSED_TEXT: RefCell<Option<String>> = const { RefCell::new(None) };
+}
+
+/// While a rebuild that reuses a text editor first evaluates the new
+/// element's reactive props: the text the editor shows. A control that
+/// keeps its own text state (a search field with no app binding) seeds it
+/// from this, so the query lives as long as the editor rather than the
+/// build. `None` anywhere else, and for a fresh mount.
+pub(crate) fn reused_editor_text() -> Option<String> {
+    REUSED_TEXT.with(|slot| slot.borrow().clone())
+}
+
 /// Positionally reconcile the children of `host` against freshly built
 /// views. A child whose shape matches the view at the same index is patched
 /// in place — same taffy node, same native widget, style/props/handlers
@@ -82,6 +97,7 @@ fn try_patch(rc: &Rc<RefCell<CoreInner>>, key: NodeId, view: View) -> Result<(),
                     node: ViewNode::Scoped(ScopedView {
                         build: Box::new(move || *child),
                         scope: Some(scope),
+                        control: None,
                     }),
                 })
             })
@@ -165,11 +181,18 @@ fn patch_element(
         for prop in &props {
             set_prop(rc, key, prop.clone());
         }
+        // A reused editor's current text, for the first evaluation of its
+        // reactive props (see [`reused_editor_text`]).
+        let text = is_editable(kind)
+            .then(|| rc.borrow().tree.native_text.get(&id).cloned())
+            .flatten();
+        let previous = REUSED_TEXT.with(|slot| slot.replace(text));
         for dyn_prop in &dyn_props {
             let rc = rc.clone();
             let dyn_prop = dyn_prop.clone();
             effect(move || set_prop(&rc, key, dyn_prop.eval()));
         }
+        REUSED_TEXT.with(|slot| slot.replace(previous));
         interaction::attach_style_tokens(rc, key, kind, &style);
         interaction::attach(rc, key, widget, interaction, false);
         reconcile_children(rc, key, children);

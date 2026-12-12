@@ -34,10 +34,13 @@ use taffy::prelude::*;
 pub(crate) fn fill_window(view: View) -> View {
     let node = match view.node {
         ViewNode::Element(mut el) => {
+            // A themed control keeps its control's size, like the native
+            // control would.
             if matches!(
                 el.kind,
                 ElementKind::Column | ElementKind::Scroll | ElementKind::Surface
-            ) {
+            ) && el.style.control_kind.is_none()
+            {
                 fill(&mut el.style);
             }
             ViewNode::Element(el)
@@ -185,6 +188,11 @@ fn default_size(
     style: &Style,
     metrics: &dyn PlatformMetrics,
 ) -> (Dimension, Dimension) {
+    if let Some(control) = style.control_kind {
+        // A themed control: its native twin's default width only.
+        let m = control_metrics(control, style.control_size, metrics);
+        return (m.default_width.map_or_else(auto, length), auto());
+    }
     let Some(kind) = widget_kind(kind) else {
         return (auto(), auto());
     };
@@ -406,7 +414,8 @@ fn apply_min_size(
     s: &Style,
     metrics: &dyn PlatformMetrics,
 ) {
-    let Some(kind) = widget_kind(kind) else {
+    let themed = s.control_kind.is_some();
+    let Some(kind) = s.control_kind.or_else(|| widget_kind(kind)) else {
         return;
     };
     let m = control_metrics(kind, s.control_size, metrics);
@@ -416,6 +425,10 @@ fn apply_min_size(
     };
     if let Some(floor) = floor_for(s.width, s.min_width, min.width) {
         style.min_size.width = length(floor);
+    }
+    // A themed control's height is the theme's.
+    if themed {
+        return;
     }
     if let Some(floor) = floor_for(s.height, s.min_height, min.height) {
         style.min_size.height = length(floor);

@@ -1,0 +1,261 @@
+//! The segmented control: exclusive choice among a few short options, as a
+//! row of segments. No platform kind exists in the protocol, so it is
+//! themed on every platform.
+
+use super::button::text_role;
+use super::dispatch::{element_view, reader, Common};
+use super::field::scoped;
+use super::indicator::{Choice, ChoiceEvents};
+use super::shell::{control_box, Shell};
+use super::state::{Machine, Painter};
+use crate::protocol::{AccessibilityRole, ControlSize, Prop};
+use crate::reactive::Signal;
+use crate::style::{Align, Dim};
+use crate::theme::{use_theme, Theme};
+use crate::view::{
+    Dyn, Element, ElementBuilder, ElementKind, IntoReactive, Reactive, Row, Surface, Text, View,
+};
+use std::rc::Rc;
+
+/// A segmented control's props.
+#[non_exhaustive]
+pub struct SegmentedProps {
+    /// The segments' titles.
+    pub items: Reactive<Vec<String>>,
+    /// The selected segment, clamped to the items.
+    pub selected: Reactive<usize>,
+    pub size: ControlSize,
+    pub enabled: Reactive<bool>,
+}
+
+/// A segmented control. Exposed to assistive technology as a radio group
+/// whose value is the selected segment; arrow keys move the selection.
+///
+/// ```
+/// use aluminium_core::prelude::*;
+/// use aluminium_core::controls::Segmented;
+/// let view = signal(0usize);
+/// let picker: View = Segmented::new(["List", "Grid"]).bind(view).into();
+/// ```
+pub struct Segmented {
+    props: SegmentedProps,
+    on_select: Option<Rc<dyn Fn(usize)>>,
+    writeback: Option<Rc<dyn Fn(usize)>>,
+    a11y_label: Option<String>,
+    test_id: Option<String>,
+    grow: bool,
+    width: Option<f32>,
+}
+
+impl SegmentedProps {
+    /// Regular-size, enabled segments titled `items`, the first selected.
+    pub fn new(items: impl IntoIterator<Item = impl Into<String>>) -> Self {
+        SegmentedProps {
+            items: Reactive::Static(items.into_iter().map(Into::into).collect()),
+            selected: Reactive::Static(0),
+            size: ControlSize::Regular,
+            enabled: Reactive::Static(true),
+        }
+    }
+}
+
+impl Segmented {
+    pub fn new(items: impl IntoIterator<Item = impl Into<String>>) -> Self {
+        Segmented::with_props(SegmentedProps::new(items))
+    }
+
+    /// A segmented control from its props.
+    pub fn with_props(props: SegmentedProps) -> Self {
+        Segmented {
+            props,
+            on_select: None,
+            writeback: None,
+            a11y_label: None,
+            test_id: None,
+            grow: false,
+            width: None,
+        }
+    }
+
+    /// Two-way bind the selected index to a signal.
+    pub fn bind(mut self, s: Signal<usize>) -> Self {
+        self.props.selected = Reactive::Dynamic(Rc::new(move || s.get()));
+        self.writeback = Some(Rc::new(move |i| s.set(i)));
+        self
+    }
+    /// The selected index, reactively (one-way; pair with `on_select`).
+    pub fn selected(mut self, f: impl Fn() -> usize + 'static) -> Self {
+        self.props.selected = Reactive::Dynamic(Rc::new(f));
+        self
+    }
+    /// Called when the user picks a segment, with its index.
+    pub fn on_select(mut self, f: impl Fn(usize) + 'static) -> Self {
+        self.on_select = Some(Rc::new(f));
+        self
+    }
+    /// Enable or disable: a `bool`, a closure or a signal.
+    pub fn enabled(mut self, enabled: impl IntoReactive<bool>) -> Self {
+        self.props.enabled = enabled.into_reactive();
+        self
+    }
+    pub fn control_size(mut self, size: ControlSize) -> Self {
+        self.props.size = size;
+        self
+    }
+    /// The accessible name of the group.
+    pub fn a11y_label(mut self, label: impl Into<String>) -> Self {
+        self.a11y_label = Some(label.into());
+        self
+    }
+    /// A stable identifier for UI tests.
+    pub fn test_id(mut self, id: impl Into<String>) -> Self {
+        self.test_id = Some(id.into());
+        self
+    }
+    /// Grow along the parent's main axis; segments share the width.
+    pub fn grow(mut self) -> Self {
+        self.grow = true;
+        self
+    }
+    /// A fixed width in points; segments share it.
+    pub fn width(mut self, width: f32) -> Self {
+        self.width = Some(width);
+        self
+    }
+}
+
+impl From<Segmented> for View {
+    fn from(s: Segmented) -> View {
+        scoped(move || build(s))
+    }
+}
+
+fn build(s: Segmented) -> View {
+    let Segmented {
+        props,
+        on_select,
+        writeback,
+        a11y_label,
+        test_id,
+        grow,
+        width,
+    } = s;
+    // The common parts, as a builder's element would carry them.
+    let mut el = Element::new(ElementKind::Surface);
+    if let Some(label) = a11y_label {
+        el.push_static_prop(Prop::AccessibilityLabel(label));
+    }
+    if let Some(id) = test_id {
+        el.push_static_prop(Prop::AccessibilityIdentifier(id));
+    }
+    if grow {
+        el.style.flex_grow = 1.0;
+    }
+    if let Some(width) = width {
+        el.style.width = Dim::Px(width);
+    }
+    let common = Common::take(&mut el);
+
+    let theme = use_theme();
+    let machine = Machine::new(reader(props.enabled));
+    let choice = Choice::new(
+        props.items,
+        props.selected,
+        ChoiceEvents::new(on_select, writeback),
+    );
+    let m = machine.clone();
+    let track = Painter {
+        theme: theme.clone(),
+        pick: Rc::new(|t: &Theme| t.components.segmented),
+        flags: Rc::new(move || m.flags(false)),
+    };
+    let size = props.size;
+    let segments = {
+        let choice = choice.clone();
+        let machine = machine.clone();
+        let theme = theme.clone();
+        Dyn::new(move || {
+            let items = (choice.items)();
+            let mut row = Row::new().align(Align::Stretch).grow();
+            for (index, item) in items.into_iter().enumerate() {
+                row = row.child(segment(&theme, &machine, &choice, index, item, size));
+            }
+            row.into()
+        })
+    };
+    let shell = Shell {
+        role: AccessibilityRole::RadioGroup,
+        machine,
+        common,
+        name: None,
+        activate: None,
+        keys: Some(choice.keys()),
+        drag: None,
+    };
+    let mut surface = shell.build(vec![segments.into()], Some(&track), true);
+    choice.expose(surface.el_mut());
+    surface.el_mut().style.align_items = Some(Align::Stretch);
+    control_box(&mut surface, move |t| {
+        (
+            Some(t.metrics.control_height(size)),
+            t.components.segmented.rest.padding,
+        )
+    });
+    let _ = element_view;
+    surface.into()
+}
+
+/// One segment: clicking it picks it. Part of the control's one
+/// accessibility element.
+fn segment(
+    theme: &crate::theme::ThemeHandle,
+    machine: &Machine,
+    choice: &Choice,
+    index: usize,
+    item: String,
+    size: ControlSize,
+) -> View {
+    // Each segment has its own hover and press; enabled and focus are the
+    // control's.
+    let own = Machine::new(machine.enabled.clone());
+    let c = choice.clone();
+    let group = machine.clone();
+    let o = own.clone();
+    let painter = Painter {
+        theme: theme.clone(),
+        pick: Rc::new(|t: &Theme| t.components.segment),
+        flags: Rc::new(move || {
+            let mut flags = o.flags(c.current() == index);
+            flags.focused = false;
+            flags.enabled = group.is_enabled();
+            flags
+        }),
+    };
+    let p = painter.clone();
+    let text = Text::new(item)
+        .text_style(text_role(size))
+        .dynamic_color(move || p.foreground());
+    let c = choice.clone();
+    let enabled = machine.enabled.clone();
+    let hover = own.clone();
+    let press = own.clone();
+    let mut surface = Surface::new()
+        .focusable(false)
+        .a11y_hidden(true)
+        .grow()
+        .align(Align::Center)
+        .justify(crate::style::Justify::Center)
+        .on_hover(move |h| hover.hover(h, &None))
+        .on_pointer_events(crate::protocol::PointerMask::PRESS, move |e| {
+            press.pointer(&e)
+        })
+        .on_click(move || {
+            if enabled() {
+                c.pick(index)
+            }
+        })
+        .child(text);
+    painter.paint(surface.el_mut(), false);
+    control_box(&mut surface, |t| (None, t.components.segment.rest.padding));
+    surface.into()
+}

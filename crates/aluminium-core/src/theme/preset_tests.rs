@@ -281,7 +281,10 @@ fn switcher(themes: Vec<Theme>) -> (UiCore, Vec<Mutation>, Vec<WidgetId>) {
                         .child(Row::new().gap(Space::Button).children(
                             buttons.iter().enumerate().map(|(i, name)| {
                                 let theme = themes[i].clone();
+                                // Native whatever the theme's tier: the
+                                // switch is about tokens, not tiers.
                                 Button::new(name.clone())
+                                    .control_style(ControlStyle::Native)
                                     .on_click(move || current.set(theme.clone()))
                             }),
                         ))

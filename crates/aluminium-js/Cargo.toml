@@ -9,5 +9,7 @@ rust-version.workspace = true
 
 [dependencies]
 aluminium-core = { workspace = true }
+aluminium-capi = { path = "../aluminium-capi", version = "0.1" }
+serde_json = "1"
 rquickjs = { workspace = true }
 oxc = { workspace = true }

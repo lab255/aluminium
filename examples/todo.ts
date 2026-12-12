@@ -88,6 +88,8 @@ run({ title: 'Todos', width: 380, height: 520, minWidth: 300, minHeight: 360 }, 
           )
             .gap(8)
             .align('center'),
+        // Keyed by id: a row keeps its widgets when others come and go.
+        (todo: Todo) => todo.id,
       ),
     ),
 

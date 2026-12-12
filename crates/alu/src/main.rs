@@ -12,7 +12,6 @@
 //! though the app itself kept going. Under `--headless` the run is startup
 //! only, so any startup error fails the run.
 
-use aluminium::AppExt;
 use clap::{Parser, Subcommand};
 use std::path::PathBuf;
 use std::process::ExitCode;

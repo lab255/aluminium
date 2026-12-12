@@ -73,7 +73,8 @@ pub(crate) struct Handlers {
     pub on_select: Option<Rc<dyn Fn(usize)>>,
     pub on_hover: Option<Rc<dyn Fn(bool)>>,
     pub on_focus: Option<Rc<dyn Fn(bool)>>,
-    pub on_key_down: Option<Rc<dyn Fn(Key, Modifiers)>>,
+    /// Returns whether the key was consumed (see `UiCore::key_consumed`).
+    pub on_key_down: Option<Rc<dyn Fn(Key, Modifiers) -> bool>>,
     pub on_pointer: Option<Rc<dyn Fn(PointerEvent)>>,
     /// Builds the widget's context menu when the user asks for one.
     pub context_menu: Option<super::presentation::ContextMenuSource>,
@@ -213,6 +214,12 @@ pub(crate) struct ScopedView {
     /// reconciler hands the child back for a fresh mount when it cannot
     /// reuse a node); `None` creates one.
     pub scope: Option<crate::reactive::Scope>,
+    /// The control this view builds, when it is a control resolved at
+    /// mount (a themed or native control: `controls::dispatch`): its
+    /// element kind and the width the app gave it, so a container can lay
+    /// it out by kind before it is built (a stacked form stretches a text
+    /// entry).
+    pub control: Option<(ElementKind, crate::style::Dim)>,
 }
 
 pub(crate) struct KeyedView {

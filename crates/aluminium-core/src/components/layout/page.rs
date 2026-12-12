@@ -140,11 +140,16 @@ impl Page {
 fn list_fills_the_rest(child: View) -> View {
     let mut el = match child.node {
         ViewNode::Element(el) => el,
-        ViewNode::Scoped(ScopedView { build, scope }) => {
+        ViewNode::Scoped(ScopedView {
+            build,
+            scope,
+            control,
+        }) => {
             return View {
                 node: ViewNode::Scoped(ScopedView {
                     build: Box::new(move || list_fills_the_rest(build())),
                     scope,
+                    control,
                 }),
             };
         }

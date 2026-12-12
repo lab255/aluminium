@@ -1,21 +1,24 @@
 //! Toggles and pickers: checkboxes, switches, selects and radio groups.
 
-use super::{Element, ElementBuilder, ElementKind, IntoReactive, View, ViewNode};
+use super::{Element, ElementBuilder, ElementKind, IntoReactive, View};
 use crate::protocol::Prop;
 use crate::reactive::Signal;
 use crate::style::{Align, Dim, Style};
+use crate::theme::ControlStyle;
 use std::rc::Rc;
 
 /// Checkbox with a built-in label.
 pub struct Checkbox {
     el: Element,
+    /// The tier `.control_style(..)` asked for.
+    tier: Option<ControlStyle>,
 }
 
 impl Checkbox {
     pub fn new(label: impl Into<String>) -> Self {
         let mut el = Element::new(ElementKind::Checkbox);
         el.push_static_prop(Prop::Text(label.into()));
-        Self { el }
+        Self { el, tier: None }
     }
 
     /// Two-way bind to a bool signal. Composes with `on_toggle` in either
@@ -48,12 +51,14 @@ impl Checkbox {
 }
 element_builder!(Checkbox);
 style_methods!(Checkbox);
-into_view!(Checkbox);
+control_view!(Checkbox, Checkbox);
 
 /// Drop-down list of exclusive options. Always has a selection; the initial
 /// one is index 0 unless `selected`/`bind` says otherwise.
 pub struct Select {
     el: Element,
+    /// The tier `.control_style(..)` asked for.
+    tier: Option<ControlStyle>,
 }
 
 impl Select {
@@ -61,7 +66,7 @@ impl Select {
         let mut el = Element::new(ElementKind::Select);
         el.props
             .push(Prop::Items(items.into_iter().map(Into::into).collect()));
-        Self { el }
+        Self { el, tier: None }
     }
 
     /// A select whose option list re-renders reactively. The backend keeps
@@ -70,7 +75,7 @@ impl Select {
     pub fn dynamic(f: impl Fn() -> Vec<String> + 'static) -> Self {
         let mut el = Element::new(ElementKind::Select);
         el.push_dynamic(Prop::Items, f);
-        Self { el }
+        Self { el, tier: None }
     }
 
     /// Two-way bind the selected index to a signal. Composes with
@@ -101,11 +106,13 @@ impl Select {
 }
 element_builder!(Select);
 style_methods!(Select);
-into_view!(Select);
+control_view!(Select, Select);
 
 /// Bare on/off toggle switch, with no built-in label.
 pub struct Switch {
     el: Element,
+    /// The tier `.control_style(..)` asked for.
+    tier: Option<ControlStyle>,
 }
 
 impl Switch {
@@ -113,6 +120,7 @@ impl Switch {
     pub fn new() -> Self {
         Self {
             el: Element::new(ElementKind::Switch),
+            tier: None,
         }
     }
 
@@ -143,13 +151,15 @@ impl Switch {
 }
 element_builder!(Switch);
 style_methods!(Switch);
-into_view!(Switch);
+control_view!(Switch, Switch);
 
 /// Vertical stack of mutually exclusive radio buttons — one logical widget.
 /// Always has a selection; the initial one is index 0 unless
 /// `selected`/`bind` says otherwise.
 pub struct RadioGroup {
     el: Element,
+    /// The tier `.control_style(..)` asked for.
+    tier: Option<ControlStyle>,
 }
 
 impl RadioGroup {
@@ -157,7 +167,7 @@ impl RadioGroup {
         let mut el = Element::new(ElementKind::RadioGroup);
         el.props
             .push(Prop::Items(items.into_iter().map(Into::into).collect()));
-        Self { el }
+        Self { el, tier: None }
     }
 
     /// A group whose item list re-renders reactively. The backend keeps the
@@ -166,7 +176,7 @@ impl RadioGroup {
     pub fn dynamic(f: impl Fn() -> Vec<String> + 'static) -> Self {
         let mut el = Element::new(ElementKind::RadioGroup);
         el.push_dynamic(Prop::Items, f);
-        Self { el }
+        Self { el, tier: None }
     }
 
     /// Two-way bind the selected index to a signal. Composes with
@@ -202,4 +212,4 @@ impl RadioGroup {
 }
 element_builder!(RadioGroup);
 style_methods!(RadioGroup);
-into_view!(RadioGroup);
+control_view!(RadioGroup, RadioGroup);

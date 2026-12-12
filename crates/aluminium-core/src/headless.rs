@@ -203,6 +203,43 @@ impl FakeWidget {
         }
     }
 
+    /// The kind whose value attributes this widget reports: its own, or
+    /// for a surface with a control's role, that control's kind (a themed
+    /// control carries its value in the same props as its native twin:
+    /// `Checked`, `Value` and `Range`, `Indeterminate`, `Items` and
+    /// `Selected`).
+    pub fn value_kind(&self) -> WidgetKind {
+        if self.kind != WidgetKind::Surface {
+            return self.kind;
+        }
+        match self.a11y_role {
+            Some(AccessibilityRole::Checkbox) => WidgetKind::Checkbox,
+            Some(AccessibilityRole::Switch) => WidgetKind::Switch,
+            Some(AccessibilityRole::Slider) => WidgetKind::Slider,
+            Some(AccessibilityRole::SpinButton) => WidgetKind::NumberInput,
+            Some(AccessibilityRole::ProgressIndicator) => WidgetKind::ProgressBar,
+            Some(AccessibilityRole::PopUpButton) => WidgetKind::Select,
+            Some(AccessibilityRole::RadioGroup) => WidgetKind::RadioGroup,
+            _ => WidgetKind::Surface,
+        }
+    }
+
+    /// Whether this is a presentational surface: an explicit
+    /// [`AccessibilityRole::Group`] with no accessibility metadata (name,
+    /// help or test identifier) and nothing the user can do with it (not
+    /// clickable, focusable or reporting pointer events). Assistive
+    /// technology skips it and sees its content in its place.
+    pub fn is_presentational(&self) -> bool {
+        self.kind == WidgetKind::Surface
+            && self.a11y_role == Some(AccessibilityRole::Group)
+            && self.a11y_label.is_none()
+            && self.a11y_help.is_none()
+            && self.a11y_identifier.is_none()
+            && !self.clickable
+            && !self.focusable
+            && self.pointer_events.is_empty()
+    }
+
     /// Whether the user operates this widget: an interactive role, or a
     /// clickable or focusable surface.
     pub fn is_interactive(&self) -> bool {
@@ -394,7 +431,19 @@ impl HeadlessUi {
     pub fn with_measurer(app: App, measurer: impl TextMeasurer + 'static) -> Self {
         let core = UiCore::new(app);
         core.set_measurer(measurer);
-        let mut ui = HeadlessUi::with_core(core, headless_capabilities());
+        let mut ui = HeadlessUi::from_core(core, headless_capabilities());
+        let batch = ui.core.init();
+        ui.apply(batch);
+        ui
+    }
+
+    /// Build and initialise `app` with the core laid out and styled by
+    /// `metrics` (another platform's control sizes or idiom, say) and the
+    /// headless capabilities.
+    pub fn with_metrics(app: App, metrics: impl crate::metrics::PlatformMetrics + 'static) -> Self {
+        let core = UiCore::new(app);
+        core.set_metrics(metrics);
+        let mut ui = HeadlessUi::from_core(core, headless_capabilities());
         let batch = ui.core.init();
         ui.apply(batch);
         ui
@@ -405,20 +454,40 @@ impl HeadlessUi {
     /// backend that lacks a feature (alerts it cannot show, say). Headless
     /// still validates every batch as usual.
     pub fn with_capabilities(app: App, capabilities: Capabilities) -> Self {
-        let mut ui = HeadlessUi::with_core(UiCore::new(app), capabilities);
+        let mut ui = HeadlessUi::from_core(UiCore::new(app), capabilities);
         let batch = ui.core.init();
         ui.apply(batch);
         ui
     }
 
+    /// The core this driver runs.
+    pub fn core(&self) -> &UiCore {
+        &self.core
+    }
+
     /// Wrap a core that has not been initialised yet, declaring
-    /// `capabilities` on it.
+    /// `capabilities` on it ([`headless_capabilities`] for the full
+    /// headless set). For embedders that prepare the core themselves, such
+    /// as an ops client that installs its app-event sink
+    /// ([`UiCore::set_app_event_sink`]) before the first batch.
+    ///
+    /// The caller initialises the core, as the other constructors do:
+    ///
+    /// ```
+    /// # use aluminium_core::{App, UiCore};
+    /// # use aluminium_core::headless::{headless_capabilities, HeadlessUi};
+    /// let core = UiCore::new(App::new());
+    /// core.set_app_event_sink(|_events| {});
+    /// let mut ui = HeadlessUi::from_core(core, headless_capabilities());
+    /// let batch = ui.core().init();
+    /// ui.apply_mutations(batch);
+    /// ```
     ///
     /// Panics in app code unwind out of the driver
     /// ([`PanicPolicy::Unwind`]): headless is the reference backend and the
     /// test harness, not a native event loop, so a test (or the headless
     /// smoke run) sees the panic itself rather than a `Quit` batch.
-    fn with_core(core: UiCore, capabilities: Capabilities) -> Self {
+    pub fn from_core(core: UiCore, capabilities: Capabilities) -> Self {
         core.set_capabilities(capabilities);
         core.set_panic_policy(PanicPolicy::Unwind);
         HeadlessUi {
@@ -1432,11 +1501,13 @@ impl HeadlessUi {
     ///      `Submitted` and lets it continue;
     ///    * plain Space clicks a focused button and toggles a focused
     ///      checkbox or switch;
-    ///    * a focusable surface reports every key as `KeyDown`, and plain
-    ///      Space then clicks it if it is clickable (a clickable surface is
-    ///      a button to assistive technology, so the keyboard must activate
-    ///      it); a surface with the `List` role consumes plain Return (a
-    ///      list activates its rows on Return); other keys continue;
+    ///    * a focusable surface reports every key as `KeyDown`; a key its
+    ///      handler consumed ([`UiCore::key_consumed`]) stops there (no
+    ///      click, key equivalent or button role). A surface with the
+    ///      `List` role consumes plain Return (a list activates its rows on
+    ///      Return). Otherwise plain Space then clicks it if it is clickable
+    ///      (a clickable surface is a button to assistive technology, so the
+    ///      keyboard must activate it); other keys continue;
     ///    * sliders, selects and radio groups consume arrows, Home, End,
     ///      Page Up/Down and Space.
     /// 3. **Key equivalents.** A visible, enabled button whose
@@ -1488,6 +1559,11 @@ impl HeadlessUi {
                 WidgetKind::Surface if focusable => {
                     let list = w.a11y_role == Some(AccessibilityRole::List);
                     self.event(Event::KeyDown { id, key, modifiers });
+                    // The focused surface has the first claim: a key its
+                    // handler consumed goes no further.
+                    if self.core.key_consumed() {
+                        return None;
+                    }
                     // A focused list activates its rows on Return, so the
                     // key is the list's: it does not reach the default
                     // button.
@@ -1776,6 +1852,13 @@ impl HeadlessUi {
             {
                 continue;
             }
+            // A presentational surface (an explicit `Group` role, no name, no
+            // behaviour: themed chrome around a native editor) is not an
+            // element; its content is listed in its place.
+            if w.is_presentational() {
+                self.a11y_children(NativeParent::SurfaceContent(id), depth, out);
+                continue;
+            }
             let _ = write!(out, "{}{}", "  ".repeat(depth), w.role().name());
             if let Some(name) = w.accessible_name() {
                 let _ = write!(out, " {name:?}");
@@ -1783,7 +1866,9 @@ impl HeadlessUi {
             if let Some(test_id) = &w.a11y_identifier {
                 let _ = write!(out, " id={test_id:?}");
             }
-            match w.kind {
+            // A surface with a control's role (a themed control) carries
+            // that control's value in the same props.
+            match w.value_kind() {
                 WidgetKind::TextInput | WidgetKind::TextArea => {
                     let _ = write!(out, " value={:?}", w.text);
                 }
@@ -1819,7 +1904,10 @@ impl HeadlessUi {
             if !w.enabled {
                 let _ = write!(out, " disabled");
             }
-            if w.kind == WidgetKind::Surface && w.focusable {
+            // A surface given a control's role (a themed control) is
+            // focusable as that control is; only a plain surface says so.
+            let control_role = w.a11y_role.is_some_and(|r| r.is_interactive());
+            if w.kind == WidgetKind::Surface && w.focusable && !control_role {
                 let _ = write!(out, " focusable");
             }
             if self.focused == Some(id) {
@@ -2557,9 +2645,9 @@ impl Backend for HeadlessBackend {
     fn run(self, core: UiCore) -> Result<(), AluError> {
         core.set_measurer(HeuristicMeasurer);
         // Reuse the validating applier so contract violations fail even in
-        // smoke mode. Capabilities are declared (by `with_core`) before
+        // smoke mode. Capabilities are declared (by `from_core`) before
         // `init`, as the contract requires.
-        let mut ui = HeadlessUi::with_core(core, headless_capabilities());
+        let mut ui = HeadlessUi::from_core(core, headless_capabilities());
         let batch = ui.core.init();
         ui.apply(batch);
         Ok(())
@@ -2725,5 +2813,112 @@ mod tests {
         let mut s = surface();
         apply_prop(&mut s, Prop::TextColor(Some(Rgba::rgb(9, 8, 7).into())));
         assert_eq!(s.text_color, None);
+    }
+
+    /// An `App` with no builder windows runs; an ops client prepared on the
+    /// core before `init` opens its window through ops, and a click on its
+    /// button reaches the client's app-event sink.
+    #[test]
+    fn a_windowless_app_runs_and_an_ops_client_opens_its_window() {
+        use crate::runtime::tree::WindowOptions;
+        use crate::runtime::tree::{AppEvent, EventMask, NodeEventKind, NodeId, NodeKind, Op};
+        use std::cell::RefCell;
+        use std::rc::Rc;
+
+        // Through the backend entry point: no "App has no windows" refusal.
+        App::new()
+            .run_with(HeadlessBackend)
+            .expect("a windowless app runs");
+
+        let core = UiCore::new(App::new());
+        let heard: Rc<RefCell<Vec<AppEvent>>> = Rc::default();
+        let sink = heard.clone();
+        core.set_app_event_sink(move |events| sink.borrow_mut().extend(events));
+        let (root, button) = (NodeId(1), NodeId(2));
+        core.apply_ops(&[
+            Op::CreateNode {
+                id: root,
+                kind: NodeKind::Column,
+            },
+            Op::CreateNode {
+                id: button,
+                kind: NodeKind::Button,
+            },
+            Op::SetProp {
+                id: button,
+                prop: Prop::Text("Go".into()),
+            },
+            Op::Listen {
+                id: button,
+                events: EventMask::CLICKED,
+            },
+            Op::InsertChild {
+                parent: root,
+                child: button,
+                before: None,
+            },
+            Op::OpenWindow {
+                window: WindowId(7),
+                options: WindowOptions::new("Ops"),
+                root,
+            },
+        ])
+        .expect("ops apply before init");
+        let mut ui = HeadlessUi::from_core(core, headless_capabilities());
+        let batch = ui.core().init();
+        ui.apply_mutations(batch);
+        assert_eq!(ui.capabilities(), headless_capabilities());
+        assert_eq!(ui.windows[&WindowId(7)].title, "Ops");
+        // The new window reports its appearance; then only the click.
+        assert!(matches!(
+            heard.borrow()[..],
+            [AppEvent::Window {
+                window: WindowId(7),
+                ..
+            }]
+        ));
+        heard.borrow_mut().clear();
+        ui.click("Go");
+        assert!(matches!(
+            heard.borrow()[..],
+            [AppEvent::Node { id, kind: NodeEventKind::Clicked, .. }] if id == button
+        ));
+    }
+
+    /// Under the default quit policy an app that starts with zero windows
+    /// keeps running: quitting on the last close needs a window to close.
+    #[test]
+    fn an_app_starting_with_no_windows_does_not_quit_at_init() {
+        use crate::runtime::tree::{NodeId, NodeKind, Op, WindowOptions};
+
+        let mut ui = HeadlessUi::new(App::new());
+        assert!(!ui.is_quit(), "quit at init");
+        ui.flush();
+        assert!(!ui.is_quit(), "quit on the first flush");
+        assert!(ui.windows.is_empty());
+
+        // The policy still applies once a window opens and closes.
+        ui.core()
+            .apply_ops(&[
+                Op::CreateNode {
+                    id: NodeId(1),
+                    kind: NodeKind::Column,
+                },
+                Op::OpenWindow {
+                    window: WindowId(3),
+                    options: WindowOptions::new("Later"),
+                    root: NodeId(1),
+                },
+            ])
+            .unwrap();
+        ui.flush();
+        assert!(!ui.is_quit());
+        ui.core()
+            .apply_ops(&[Op::CloseWindow {
+                window: WindowId(3),
+            }])
+            .unwrap();
+        ui.flush();
+        assert!(ui.is_quit(), "closing the last window quits by default");
     }
 }

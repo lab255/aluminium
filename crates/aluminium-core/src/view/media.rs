@@ -3,6 +3,7 @@
 use super::{Element, ElementBuilder, ElementKind, View, ViewNode};
 use crate::protocol::{ImageFit, Prop};
 use crate::style::{Align, Dim, Style};
+use crate::theme::ControlStyle;
 use crate::theme::{self, Color};
 
 /// Image loaded from a file path or requested from the platform's symbol
@@ -54,6 +55,8 @@ into_view!(Image);
 /// Horizontal progress bar. Determinate by default over the range 0..=1.
 pub struct ProgressBar {
     el: Element,
+    /// The tier `.control_style(..)` asked for.
+    tier: Option<ControlStyle>,
 }
 
 impl ProgressBar {
@@ -61,7 +64,7 @@ impl ProgressBar {
     pub fn new() -> Self {
         let mut el = Element::new(ElementKind::ProgressBar);
         el.push_static_prop(Prop::Range { min: 0.0, max: 1.0 });
-        Self { el }
+        Self { el, tier: None }
     }
 
     /// Change the value range (static; the default is 0..=1).
@@ -84,13 +87,15 @@ impl ProgressBar {
 }
 element_builder!(ProgressBar);
 style_methods!(ProgressBar);
-into_view!(ProgressBar);
+control_view!(ProgressBar, ProgressBar);
 
 /// Thin separator line: 1pt thick along the parent stack's main axis and
 /// stretched across the cross axis (full width in a `Column`, full height
 /// in a `Row`).
 pub struct Divider {
     el: Element,
+    /// The tier `.control_style(..)` asked for.
+    tier: Option<ControlStyle>,
 }
 
 impl Divider {
@@ -98,9 +103,10 @@ impl Divider {
     pub fn new() -> Self {
         Self {
             el: Element::new(ElementKind::Divider),
+            tier: None,
         }
     }
 }
 element_builder!(Divider);
 style_methods!(Divider);
-into_view!(Divider);
+control_view!(Divider, Divider);

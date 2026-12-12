@@ -1,0 +1,5 @@
+# Generated files are compared byte for byte (after LF normalisation) by
+# crates/aluminium-capi/tests/generated.rs; keep their checkouts LF.
+crates/aluminium-capi/include/aluminium.h text eol=lf
+packages/aluminium-ts/schema.js text eol=lf
+packages/aluminium-ts/wire.d.ts text eol=lf
