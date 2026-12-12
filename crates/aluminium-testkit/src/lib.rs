@@ -14,22 +14,30 @@
 //! * [`examples`]: every Rust example compiled in, with a scenario for each
 //!   ([`examples::scenario`]).
 //! * [`oracle`]: the reconciler property test.
+//! * [`conformance`]: the native conformance scenarios, the per-platform
+//!   expected-failure lists, and the verdict over a run.
+//! * [`a11y`]: the normalized accessibility-tree format and its comparison.
+//! * [`native`]: the [`TestDriverExt`] implementations for each platform's
+//!   backend test driver, and [`native::launch`].
 
+pub mod a11y;
+pub mod conformance;
 pub mod driver;
 pub mod examples;
 pub mod golden;
 pub mod headless;
+pub mod native;
 pub mod oracle;
 pub mod recorder;
 pub mod scenario;
 pub mod tree;
 
-pub use driver::{DriverTarget, HeadlessDriver, TestDriverExt, WindowReadback};
+pub use driver::{compare_trees, DriverTarget, HeadlessDriver, TestDriverExt, WindowReadback};
 pub use golden::{assert_golden, check_golden};
 pub use headless::HeadlessTarget;
-pub use recorder::RecordingTarget;
+pub use recorder::{Coverage, RecordingTarget};
 pub use scenario::{
-    run, Expect, Locator, Report, Scenario, ScenarioError, ScenarioTarget, Step, WindowAction,
-    MAIN_WINDOW,
+    run, Expect, FailureKind, Field, Input, Locator, Report, Scenario, ScenarioError,
+    ScenarioTarget, Step, WindowAction, MAIN_WINDOW,
 };
 pub use tree::Tree;

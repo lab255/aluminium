@@ -57,11 +57,11 @@ window 1 "Aluminium Gallery" 760x560
       SecureInput #54 "" [14,97 180x24]
 
 ## stacked
-window 1 "Aluminium Gallery" 480x700
+window 1 "Aluminium Gallery" 480x640
   Label #1 "Aluminium gallery" [16,16 236x31]
-  Label #2 "480 × 700 pt · Compact" [294,22 170x19]
+  Label #2 "480 × 640 pt · Compact" [294,22 170x19]
   Label #3 "Resize the window: sections sit side by side when there is room and stack vertically below 600 pt." [16,59 448x38]
-  Scroll #4 [16,109 448x575]
+  Scroll #4 [16,109 448x515]
     Label #56 "Text" [0,8 448x21]
     Label #57 "Plain label" [0,39 448x19]
     Label #58 "Larger and bold" [0,68 448x24]

@@ -11,7 +11,9 @@
 # it fires, the core prints ALUMINIUM_SMOKE_ELAPSED_MS=<n>, the milliseconds
 # from arming the timer to the tick, measured in the process. A run without
 # that line (the backend returned before its event loop ran the timer), or
-# with n below ALUMINIUM_SMOKE_MS, fails. The runner's own clock plays no
+# with n more than $SMOKE_SLACK_MS (default 32) below ALUMINIUM_SMOKE_MS,
+# fails. The slack is two ticks of the Windows timer clock (15.6 ms), which
+# can fire a timer a few milliseconds early (CI saw 1,496 ms for 1,500). The runner's own clock plays no
 # part, so however the runner is scheduled, it cannot pass an early exit or
 # fail a full one.
 #
@@ -25,6 +27,7 @@ set -uo pipefail
 mode=${1:?usage: run-examples.sh headless|native <bin-dir>}
 bin_dir=${2:?usage: run-examples.sh headless|native <bin-dir>}
 timeout_s=${SMOKE_TIMEOUT:-60}
+slack_ms=${SMOKE_SLACK_MS:-32}
 
 work_dir=$(mktemp -d "${TMPDIR:-/tmp}/run-examples.XXXXXX") && [[ -d $work_dir ]] || {
   echo "cannot create a temporary directory" >&2
@@ -91,8 +94,8 @@ for dir in examples/*-rs; do
     status="exit $code"
   elif [[ $mode == native && -z $ack ]]; then
     status="exited without acknowledging the ${min_ms}ms ALUMINIUM_SMOKE_MS timer (no ALUMINIUM_SMOKE_ELAPSED_MS line): the backend returned before its event loop ran the timer"
-  elif [[ $mode == native ]] && (( 10#$ack_ms < min_ms )); then
-    status="acknowledged the timer after ${ack_ms}ms, before the ${min_ms}ms ALUMINIUM_SMOKE_MS minimum"
+  elif [[ $mode == native ]] && (( 10#$ack_ms + slack_ms < min_ms )); then
+    status="acknowledged the timer after ${ack_ms}ms, before the ${min_ms}ms ALUMINIUM_SMOKE_MS minimum (less ${slack_ms}ms of timer slack)"
   else
     status=ok
     [[ $mode == native ]] && detail=" (acknowledged ${ack_ms}ms)"

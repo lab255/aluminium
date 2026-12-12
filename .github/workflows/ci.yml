@@ -4,28 +4,47 @@ name: CI
 #
 #   check (3 OS)  fmt, clippy, rustdoc, build, tests (golden snapshots and the
 #                 reconciler oracle included), headless example smoke
-#   smoke (3 OS)  native example runs with the ALUMINIUM_SMOKE_MS self-quit
-#                 hook, on the binaries `check` built (no second compile)
+#   native (3 OS) native example runs with the ALUMINIUM_SMOKE_MS self-quit
+#                 hook, then the conformance scenarios on the native backend
+#                 through its test driver, compared with headless after every
+#                 step, against the platform's expected-failure list; all on
+#                 the binaries `check` built (no second compile). Skipped on
+#                 a draft pull request unless it has the `native` label or
+#                 touches a backend, the test kit or CI
+#                 (.github/scripts/native-decision.sh). After labelling a
+#                 draft, re-run its CI (or push) to run them.
 #   msrv          cargo check at the workspace's declared rust-version
 #   deny          cargo deny: advisories, licenses, bans, sources
 #   typescript    tsc type-check and JS reactive tests (Node, Bun) for WS-8
-#   ci-ok         one aggregate result: the only check branch protection needs
+#   ci-ok         one aggregate result: the only check branch protection needs.
+#                 Always runs; every job must succeed, except that native may
+#                 be skipped when check decided so (.github/scripts/ci-ok.sh)
 #
-# Runner time on Windows and Ubuntu is the scarce resource, so each OS does
-# all of its Rust work in one job (one checkout, one toolchain, one cache
-# restore) and the smoke jobs reuse its binaries.
+# Runner minutes are the scarce resource (macOS bills ten times Linux,
+# Windows twice, and every job at least a minute), so each OS does all of
+# its Rust work in one job (one checkout, one toolchain, one cache restore),
+# the native job reuses its binaries, and only main saves caches.
 
 on:
   push:
     branches: [main]
   pull_request:
+    # `ready_for_review` so a draft turning ready runs the native jobs. No
+    # label events: they would start a whole run (or, filtered, leave
+    # ci-ok skipped). The decision reads the labels from the API, so after
+    # adding `native` to a draft, re-run its CI.
+    types: [opened, synchronize, reopened, ready_for_review]
   workflow_dispatch:
 
 permissions:
   contents: read
+  # The native decision reads the pull request's current draft state and
+  # labels.
+  pull-requests: read
 
+# A new push to a pull request cancels its running CI.
 concurrency:
-  group: ${{ github.workflow }}-${{ github.ref }}
+  group: ci-${{ github.ref }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 env:
@@ -39,6 +58,8 @@ env:
 jobs:
   check:
     name: check (${{ matrix.os }})
+    outputs:
+      native: ${{ steps.native.outputs.run }}
     strategy:
       fail-fast: false
       matrix:
@@ -47,7 +68,40 @@ jobs:
     timeout-minutes: 45
     steps:
       - uses: actions/checkout@v4
+        with:
+          # The pull request's merge commit and its base, for the change
+          # list below.
+          fetch-depth: 2
 
+      # The native jobs cost the most (each OS bills at least a minute, and
+      # macOS ten times Linux), so a draft pull request skips them unless
+      # it asks for them with the `native` label or changes what they test.
+      # The draft state and labels are read now, not from the event, so a
+      # re-run after labelling sees the label; if they cannot be read, the
+      # jobs run. Every matrix leg computes the same answer.
+      - name: Decide whether the native jobs run
+        id: native
+        shell: bash
+        env:
+          EVENT: ${{ github.event_name }}
+          PR: ${{ github.event.pull_request.number }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          DRAFT=false LABELS=
+          if [[ "$EVENT" == pull_request ]]; then
+            if state=$(gh pr view "$PR" --repo "$GITHUB_REPOSITORY" --json isDraft,labels); then
+              DRAFT=$(jq -r .isDraft <<<"$state")
+              LABELS=$(jq -r '.labels[].name' <<<"$state")
+            else
+              echo "::warning::cannot read the pull request's state; the native jobs run"
+            fi
+          fi
+          CHANGED=$(git diff --name-only HEAD^1 HEAD)
+          export EVENT DRAFT LABELS CHANGED
+          .github/scripts/native-decision.sh >> "$GITHUB_OUTPUT"
+
+      # at-spi2-core and dbus: the GTK suites check the AT-SPI tree, on a
+      # session bus from dbus-run-session.
       - name: Install GTK 4 (Linux)
         if: runner.os == 'Linux'
         run: |
@@ -59,10 +113,14 @@ jobs:
           components: rustfmt, clippy
           targets: ${{ runner.os == 'macOS' && 'aarch64-apple-ios' || '' }}
 
-      # Keyed per job and OS. A run whose Cargo.lock matches the cached key
-      # (every pull request that does not change dependencies) restores
-      # main's cache and saves nothing, so parallel PRs do not churn it.
+      # Keyed per job and OS (and on Cargo.lock and the toolchain). Only
+      # main saves: a pull request restores main's cache (or the nearest
+      # one by prefix) and saves nothing. Before, every pull request whose
+      # key differed saved its own ~400 MB entry per OS, and those evicted
+      # main's: 28% of December's Rust jobs restored an exact key.
       - uses: Swatinem/rust-cache@v2
+        with:
+          save-if: ${{ github.ref == 'refs/heads/main' }}
 
       - name: rustfmt
         run: cargo fmt --all --check
@@ -71,6 +129,13 @@ jobs:
       # stubs there.
       - name: clippy
         run: cargo clippy --workspace --all-targets --locked -- -D warnings
+
+      # aluminium-core's `wire` feature (the binary encoding, and its tag
+      # table test) is off in the workspace build, so it is linted and
+      # tested on its own. It is platform-independent, so Linux only.
+      - name: clippy aluminium-core --features wire (Linux)
+        if: runner.os == 'Linux'
+        run: cargo clippy -p aluminium-core --features wire --all-targets --locked -- -D warnings
 
       # aluminium-mobile is documented against its real target below.
       # aluminium-windows (WS-5) has one known rustdoc warning, in a file
@@ -109,17 +174,51 @@ jobs:
       # On Linux, aluminium-gtk's native suite starts its own Xvfb, and
       # ALUMINIUM_GTK_REQUIRE_DISPLAY makes it fail rather than skip if
       # it cannot.
+      #
+      # The conformance scenarios run here on the headless loopback driver
+      # (every scenario must pass on the reference); the `conformance` job
+      # runs the same binary on the native backend.
       - name: Test
         if: ${{ !cancelled() }}
         shell: bash
         env:
           ALUMINIUM_GTK_REQUIRE_DISPLAY: ${{ runner.os == 'Linux' && '1' || '' }}
+          ALUMINIUM_CONFORMANCE: headless
         run: |
           if [[ "$RUNNER_OS" == Linux ]]; then
             dbus-run-session -- cargo test --workspace --locked
           else
             cargo test --workspace --locked
           fi
+
+      - name: Test aluminium-core --features wire (Linux)
+        if: ${{ !cancelled() && runner.os == 'Linux' }}
+        run: cargo test -p aluminium-core --features wire --locked
+
+      # The conformance runner is self-contained (scenarios and the
+      # expected-failure lists are compiled in), so the conformance job
+      # runs this binary without compiling.
+      - name: Collect the conformance test binary
+        if: ${{ !cancelled() }}
+        shell: bash
+        run: |
+          exe=$(cargo test -p aluminium-testkit --test conformance --no-run --locked \
+                  --message-format=json \
+                | jq -r 'select(.reason == "compiler-artifact" and .target.name == "conformance"
+                         and .executable != null) | .executable')
+          test -n "$exe"
+          echo "conformance binary: $exe"
+          mkdir -p conformance-bin
+          cp "$exe" "conformance-bin/conformance${{ runner.os == 'Windows' && '.exe' || '' }}"
+
+      - name: Upload the conformance binary
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: conformance-${{ runner.os }}
+          path: conformance-bin/
+          if-no-files-found: error
+          retention-days: 1
 
       # The smoke runner's own tests (stub examples, a few seconds): an
       # immediate successful exit in native mode must fail, as must a
@@ -133,6 +232,11 @@ jobs:
         if: ${{ !cancelled() && runner.os == 'Linux' }}
         shell: bash
         run: .github/scripts/test-rustdoc-known.sh
+
+      - name: ci-ok and native decision self-test
+        if: ${{ !cancelled() && runner.os == 'Linux' }}
+        shell: bash
+        run: .github/scripts/test-ci-ok.sh
 
       # Every example on the headless backend: full startup with the
       # protocol contract validated on every batch, no display needed.
@@ -172,24 +276,26 @@ jobs:
           if-no-files-found: error
           retention-days: 1
 
-  smoke:
-    name: native smoke (${{ matrix.os }})
+  # Native runs, on the binaries `check` built: first every example until
+  # its smoke timer quits it, then the conformance scenarios (WS-7 Phase B):
+  # every scenario in aluminium-testkit/src/conformance.rs and every
+  # example's scenario on the platform backend, through its test driver,
+  # each in its own process. A scenario listed in
+  # tests/conformance/expected-fail/<platform>.txt must fail exactly as
+  # listed; one that passes, fails differently or crashes fails the job.
+  # Windows runs in the runner's interactive desktop session; Linux under
+  # Xvfb, on a D-Bus session bus with the AT-SPI registry. One job per OS
+  # instead of two saves a billed minute on each (ten on macOS).
+  native:
+    name: native (${{ matrix.os }})
     needs: check
+    if: needs.check.outputs.native == 'true'
     strategy:
       fail-fast: false
       matrix:
-        include:
-          - os: macos-latest
-            blocking: true
-          # WS-5 Phase A (Win32) has merged.
-          - os: windows-latest
-            blocking: true
-          # WS-6 Phase A (GTK) makes this blocking.
-          - os: ubuntu-latest
-            blocking: true
+        os: [macos-latest, windows-latest, ubuntu-latest]
     runs-on: ${{ matrix.os }}
-    continue-on-error: ${{ !matrix.blocking }}
-    timeout-minutes: 15
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@v4
 
@@ -198,11 +304,16 @@ jobs:
           name: examples-${{ runner.os }}
           path: smoke-bin
 
-      - name: Install the GTK 4 runtime and Xvfb (Linux)
+      - uses: actions/download-artifact@v4
+        with:
+          name: conformance-${{ runner.os }}
+          path: conformance-bin
+
+      - name: Install the GTK 4 runtime, Xvfb and AT-SPI (Linux)
         if: runner.os == 'Linux'
         run: |
           sudo apt-get update
-          sudo apt-get install -y --no-install-recommends libgtk-4-1 xvfb
+          sudo apt-get install -y --no-install-recommends libgtk-4-1 xvfb at-spi2-core dbus
 
       - name: Run every example natively until its smoke timer quits it
         shell: bash
@@ -212,11 +323,25 @@ jobs:
           GSK_RENDERER: cairo
           NO_AT_BRIDGE: "1"
         run: |
-          chmod +x smoke-bin/* 2>/dev/null || true
+          chmod +x smoke-bin/* conformance-bin/* 2>/dev/null || true
           if [[ "$RUNNER_OS" == Linux ]]; then
             xvfb-run --auto-servernum .github/scripts/run-examples.sh native smoke-bin
           else
             .github/scripts/run-examples.sh native smoke-bin
+          fi
+
+      - name: Run the conformance scenarios natively
+        if: ${{ !cancelled() }}
+        shell: bash
+        env:
+          ALUMINIUM_CONFORMANCE: native
+          GSK_RENDERER: cairo
+        run: |
+          if [[ "$RUNNER_OS" == Linux ]]; then
+            dbus-run-session -- xvfb-run --auto-servernum -s "-screen 0 1920x1080x24" \
+              conformance-bin/conformance
+          else
+            conformance-bin/conformance
           fi
 
   msrv:
@@ -242,6 +367,8 @@ jobs:
           targets: x86_64-pc-windows-msvc,aarch64-apple-darwin
 
       - uses: Swatinem/rust-cache@v2
+        with:
+          save-if: ${{ github.ref == 'refs/heads/main' }}
 
       # `check` does not link, so GTK need not be installed: DOCS_RS makes
       # the gtk-rs build scripts skip pkg-config. The Win32 and AppKit
@@ -286,12 +413,28 @@ jobs:
         if: hashFiles('packages/aluminium-ts/package.json') != ''
         with:
           node-version: 22
-          cache: npm
-          cache-dependency-path: packages/aluminium-ts/package-lock.json
+
+      # npm's download cache, restored everywhere but saved only from main,
+      # like the Rust caches (setup-node's own `cache:` saves on every pull
+      # request whose lock file differs).
+      - name: Restore the npm cache
+        if: hashFiles('packages/aluminium-ts/package.json') != ''
+        uses: actions/cache/restore@v4
+        with:
+          path: ~/.npm
+          key: npm-${{ runner.os }}-${{ hashFiles('packages/aluminium-ts/package-lock.json') }}
+          restore-keys: npm-${{ runner.os }}-
 
       - name: npm ci
         if: hashFiles('packages/aluminium-ts/package.json') != ''
         run: npm ci --prefix packages/aluminium-ts
+
+      - name: Save the npm cache (main only)
+        if: hashFiles('packages/aluminium-ts/package.json') != '' && github.ref == 'refs/heads/main'
+        uses: actions/cache/save@v4
+        with:
+          path: ~/.npm
+          key: npm-${{ runner.os }}-${{ hashFiles('packages/aluminium-ts/package-lock.json') }}
 
       - name: npm run typecheck
         if: hashFiles('packages/aluminium-ts/package.json') != ''
@@ -308,25 +451,22 @@ jobs:
         if: hashFiles('packages/aluminium-ts/package.json') != ''
         run: bun packages/aluminium-ts/test/reactive.test.mjs
 
+  # Always runs, so branch protection never sees it skipped.
   ci-ok:
     name: ci-ok
     if: always()
-    needs: [check, smoke, msrv, deny, typescript]
+    needs: [check, native, msrv, deny, typescript]
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
-      # Every leg is blocking now, native smoke on Linux included (WS-6
-      # Phase A). A leg marked non-blocking (continue-on-error) would
-      # report success to `needs`, so any failure or cancellation here is
-      # a blocking one.
+      - uses: actions/checkout@v4
+        with:
+          sparse-checkout: .github/scripts
+
+      # Every leg is blocking, native on Linux included (WS-6 Phase A). A
+      # leg marked non-blocking (continue-on-error) would report success to
+      # `needs`, so any failure or cancellation here is a blocking one.
       - name: All blocking jobs passed
         env:
-          RESULTS: ${{ join(needs.*.result, ' ') }}
-        run: |
-          echo "results: $RESULTS"
-          for result in $RESULTS; do
-            case "$result" in
-              success|skipped) ;;
-              *) echo "::error::a blocking job finished with '$result'"; exit 1 ;;
-            esac
-          done
+          NEEDS_JSON: ${{ toJSON(needs) }}
+        run: .github/scripts/ci-ok.sh

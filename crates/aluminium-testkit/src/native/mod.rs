@@ -1,0 +1,59 @@
+//! The native backends' test drivers as scenario drivers.
+//!
+//! Each backend crate has a `BackendTestDriver` (`MacosTestDriver`,
+//! `Win32TestDriver`, `GtkTestDriver`). [`NativeDriver`] wraps the one for
+//! the platform this build targets and implements the test kit's
+//! [`TestDriverExt`](crate::TestDriverExt) for it: window actions and
+//! readback through the native window, and the [`Input`](crate::Input)s
+//! and accessibility dump through [`hooks`]. [`launch`] starts an app on
+//! it, measuring text with the headless heuristic so native frames equal
+//! headless ones.
+//!
+//! On a platform without a backend, `NativeDriver` and `launch` do not
+//! exist; [`AVAILABLE`] says whether they do.
+
+pub mod hooks;
+
+/// Tell a freshly started driver the system appearance is Light, through
+/// its `simulate_system_appearance` hook if it has one, so a dark desktop
+/// does not make it disagree with the headless shadow (which starts
+/// Light). Without the hook nothing happens; AppKit is also forced Light
+/// in its `launch`. A macro so that the driver's inherent method is found.
+#[cfg(any(target_os = "macos", target_os = "windows", target_os = "linux"))]
+macro_rules! start_light {
+    ($driver:ident) => {{
+        #[allow(unused_imports)]
+        use $crate::native::hooks::DriverHooks as _;
+        use $crate::native::hooks::HookOutput as _;
+        let _: Result<(), String> = $driver
+            .simulate_system_appearance(Some(aluminium_core::Appearance::Light))
+            .into_hook();
+    }};
+}
+#[cfg(any(target_os = "macos", target_os = "windows", target_os = "linux"))]
+pub(crate) use start_light;
+
+#[cfg(target_os = "linux")]
+mod gtk;
+#[cfg(target_os = "macos")]
+mod macos;
+#[cfg(target_os = "windows")]
+mod windows;
+
+#[cfg(target_os = "linux")]
+pub use gtk::{launch, NativeDriver};
+#[cfg(target_os = "macos")]
+pub use macos::{launch, NativeDriver};
+#[cfg(target_os = "windows")]
+pub use windows::{launch, NativeDriver};
+
+/// Whether this build has a native backend to run conformance against.
+pub const AVAILABLE: bool = cfg!(any(
+    target_os = "macos",
+    target_os = "windows",
+    target_os = "linux"
+));
+
+/// How long a driver gets to settle after it starts, before the first step.
+#[cfg(any(target_os = "macos", target_os = "windows", target_os = "linux"))]
+pub(crate) const STARTUP: std::time::Duration = std::time::Duration::from_millis(300);

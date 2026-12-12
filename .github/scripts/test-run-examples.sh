@@ -104,6 +104,20 @@ stub "$(acks 0.2 1600)"
 expect pass "native: a 1,600 ms acknowledgment passes, however short the run looked" \
   "native smoke: all examples passed" \
   env ALUMINIUM_SMOKE_MS=1500 "$script" native bin
+# Timer slack: a Windows timer can fire a tick early (CI: 1,496 ms for
+# 1,500), so up to 32 ms short passes and anything more fails.
+stub "$(acks 0.2 1496)"
+expect pass "native: a 1,496 ms acknowledgment passes (timer slack)" \
+  "native smoke: all examples passed" \
+  env ALUMINIUM_SMOKE_MS=1500 "$script" native bin
+stub "$(acks 0.2 1468)"
+expect pass "native: a 1,468 ms acknowledgment passes (32 ms of slack)" \
+  "native smoke: all examples passed" \
+  env ALUMINIUM_SMOKE_MS=1500 "$script" native bin
+stub "$(acks 0.2 1467)"
+expect fail "native: a 1,467 ms acknowledgment fails (beyond the slack)" \
+  "acknowledged the timer after 1467ms, before the 1500ms" \
+  env ALUMINIUM_SMOKE_MS=1500 "$script" native bin
 stub "$(acks 1.45 1450)"
 expect_stalled fail "native: a 1,450 ms run fails while the runner stalls" \
   "acknowledged the timer after 1450ms, before the 1500ms" \
