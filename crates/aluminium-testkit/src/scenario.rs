@@ -28,7 +28,10 @@
 
 use crate::tree::{frame, NodeInfo, Tree};
 use aluminium_core::inspect::{NativeAction, WidgetSnapshot};
-use aluminium_core::{App, Appearance, Key, Modifiers, Rect, WidgetId, WidgetKind, WindowId};
+use aluminium_core::{
+    App, Appearance, Environment, Key, Modifiers, PointerButton, Rect, WidgetId, WidgetKind,
+    WindowId,
+};
 use std::fmt;
 use std::path::PathBuf;
 use std::rc::Rc;
@@ -250,6 +253,106 @@ pub enum Step {
     /// cannot render records why instead; that is not a step failure, as
     /// visual results are compared (and reported) after the run.
     Capture { name: String, window: WindowId },
+    /// Choose a menu bar item by its path (the menu's title, any submenu
+    /// titles, then the item's title), as the user would with `window` key.
+    /// The driver hook is WS-1D's `choose_menu_item(window, path)`.
+    ChooseMenuItem { window: WindowId, path: Vec<String> },
+    /// Arm the answer to the next context menu that opens: `Some(path)`
+    /// chooses that item (submenu titles, then the item's title), `None`
+    /// dismisses it. Used in order, like [`Step::RespondToNextFileDialog`];
+    /// a menu opened with nothing armed is dismissed. WS-1D's
+    /// `respond_to_next_context_menu`.
+    RespondToNextContextMenu(Option<Vec<String>>),
+    /// Ask for a widget's context menu with a secondary click at `(x, y)`
+    /// relative to its frame. WS-1D's `secondary_click(id, x, y)`.
+    SecondaryClick { target: Locator, x: f32, y: f32 },
+    /// Arm the answer to the next alert that opens (the front alert of
+    /// its window). Used in order; an alert opened with nothing armed is
+    /// dismissed. WS-1D's `respond_to_next_alert`.
+    RespondToNextAlert(AlertResponse),
+    /// Press a pointer button at `(x, y)` in `window`'s content
+    /// coordinates. WS-1D's `pointer_down(window, x, y, press)`.
+    PointerDown {
+        window: WindowId,
+        x: f32,
+        y: f32,
+        press: PointerPress,
+    },
+    /// Move the pointer to `(x, y)` in `window`. WS-1D's
+    /// `pointer_move(window, x, y, modifiers)`.
+    PointerMove {
+        window: WindowId,
+        x: f32,
+        y: f32,
+        modifiers: Modifiers,
+    },
+    /// Release a pointer button at `(x, y)` in `window`. WS-1D's
+    /// `pointer_up(window, x, y, press)`.
+    PointerUp {
+        window: WindowId,
+        x: f32,
+        y: f32,
+        press: PointerPress,
+    },
+    /// The system takes the pointer away (the window lost key status, a
+    /// gesture began). WS-1D's `pointer_cancel(window)`.
+    PointerCancel { window: WindowId },
+    /// The platform's accessibility or display settings change. WS-1D's
+    /// `simulate_environment`.
+    SimulateEnvironment(Environment),
+    /// Let work posted through a `UiHandle` from another thread run: the
+    /// backend's waker fires and it delivers `Event::Wake`. A native target
+    /// needs no driver hook for this, only a backend that installs a waker.
+    Wake,
+    /// Arm the answer to the next file panel with every path it returns
+    /// (`None` cancels), reported as `Event::FileDialogFinished`. Shares
+    /// one queue, in order, with [`Step::RespondToNextFileDialog`], whose
+    /// answers are reported with the legacy single-path event. WS-1D's
+    /// `respond_to_next_file_panel`.
+    RespondToNextFilePanel(Option<Vec<PathBuf>>),
+}
+
+/// A pointer press: WS-1D's `inspect::PointerPress`, mirrored until that
+/// lands in the core.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub struct PointerPress {
+    pub button: PointerButton,
+    pub modifiers: Modifiers,
+    /// 1 for a single press, 2 for the second press of a double click.
+    pub click_count: u32,
+}
+
+impl PointerPress {
+    /// A single press of `button` with no modifiers.
+    pub fn new(button: PointerButton) -> Self {
+        PointerPress {
+            button,
+            modifiers: Modifiers::NONE,
+            click_count: 1,
+        }
+    }
+
+    pub fn modifiers(mut self, modifiers: Modifiers) -> Self {
+        self.modifiers = modifiers;
+        self
+    }
+
+    pub fn click_count(mut self, click_count: u32) -> Self {
+        self.click_count = click_count;
+        self
+    }
+}
+
+/// How to answer an alert: WS-1D's `inspect::AlertResponse`, mirrored
+/// until that lands in the core (without its `Key` variant, which no
+/// scenario uses yet).
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+#[non_exhaustive]
+pub enum AlertResponse {
+    /// Click the button at this index into the alert's buttons as sent.
+    Button(usize),
+    /// Close the alert without a button.
+    Dismiss,
 }
 
 impl fmt::Display for Step {
@@ -284,6 +387,47 @@ impl fmt::Display for Step {
             } => write!(f, "expect {target} {field} {value:?}"),
             Step::A11y { name } => write!(f, "accessibility tree {name:?}"),
             Step::Capture { name, window } => write!(f, "capture {name:?} of window {}", window.0),
+            Step::ChooseMenuItem { window, path } => {
+                write!(f, "choose menu item {path:?} in window {}", window.0)
+            }
+            Step::RespondToNextContextMenu(None) => write!(f, "dismiss the next context menu"),
+            Step::RespondToNextContextMenu(Some(path)) => {
+                write!(f, "choose {path:?} in the next context menu")
+            }
+            Step::SecondaryClick { target, x, y } => {
+                write!(f, "secondary click on {target} at ({x}, {y})")
+            }
+            Step::RespondToNextAlert(response) => write!(f, "answer the next alert {response:?}"),
+            Step::PointerDown {
+                window,
+                x,
+                y,
+                press,
+            } => write!(
+                f,
+                "pointer down {:?} x{} at ({x}, {y}) in window {}",
+                press.button, press.click_count, window.0
+            ),
+            Step::PointerMove { window, x, y, .. } => {
+                write!(f, "pointer move to ({x}, {y}) in window {}", window.0)
+            }
+            Step::PointerUp {
+                window,
+                x,
+                y,
+                press,
+            } => write!(
+                f,
+                "pointer up {:?} at ({x}, {y}) in window {}",
+                press.button, window.0
+            ),
+            Step::PointerCancel { window } => write!(f, "pointer cancel in window {}", window.0),
+            Step::SimulateEnvironment(environment) => write!(f, "environment {environment:?}"),
+            Step::Wake => write!(f, "wake"),
+            Step::RespondToNextFilePanel(None) => write!(f, "cancel the next file panel"),
+            Step::RespondToNextFilePanel(Some(paths)) => {
+                write!(f, "choose {paths:?} in the next file panel")
+            }
         }
     }
 }
@@ -500,6 +644,89 @@ impl Scenario {
             window: MAIN_WINDOW,
         })
     }
+
+    /// Choose a menu bar item with the main window key (see
+    /// [`Step::ChooseMenuItem`]).
+    pub fn choose_menu_item(self, path: &[&str]) -> Self {
+        self.step(Step::ChooseMenuItem {
+            window: MAIN_WINDOW,
+            path: path.iter().map(|s| s.to_string()).collect(),
+        })
+    }
+
+    /// Arm the next context menu's answer (see
+    /// [`Step::RespondToNextContextMenu`]).
+    pub fn respond_to_next_context_menu(self, path: Option<&[&str]>) -> Self {
+        self.step(Step::RespondToNextContextMenu(
+            path.map(|p| p.iter().map(|s| s.to_string()).collect()),
+        ))
+    }
+
+    /// Secondary-click `target` at `(x, y)` relative to its frame.
+    pub fn secondary_click(self, target: impl Into<Locator>, x: f32, y: f32) -> Self {
+        self.step(Step::SecondaryClick {
+            target: target.into(),
+            x,
+            y,
+        })
+    }
+
+    /// Arm the next alert's answer (see [`Step::RespondToNextAlert`]).
+    pub fn respond_to_next_alert(self, response: AlertResponse) -> Self {
+        self.step(Step::RespondToNextAlert(response))
+    }
+
+    /// Press at `(x, y)` in the main window.
+    pub fn pointer_down(self, x: f32, y: f32, press: PointerPress) -> Self {
+        self.step(Step::PointerDown {
+            window: MAIN_WINDOW,
+            x,
+            y,
+            press,
+        })
+    }
+
+    /// Move the pointer to `(x, y)` in the main window, with no modifiers.
+    pub fn pointer_move(self, x: f32, y: f32) -> Self {
+        self.step(Step::PointerMove {
+            window: MAIN_WINDOW,
+            x,
+            y,
+            modifiers: Modifiers::NONE,
+        })
+    }
+
+    /// Release at `(x, y)` in the main window.
+    pub fn pointer_up(self, x: f32, y: f32, press: PointerPress) -> Self {
+        self.step(Step::PointerUp {
+            window: MAIN_WINDOW,
+            x,
+            y,
+            press,
+        })
+    }
+
+    /// The system takes the pointer away from the main window.
+    pub fn pointer_cancel(self) -> Self {
+        self.step(Step::PointerCancel {
+            window: MAIN_WINDOW,
+        })
+    }
+
+    pub fn simulate_environment(self, environment: Environment) -> Self {
+        self.step(Step::SimulateEnvironment(environment))
+    }
+
+    /// Let work posted from another thread run (see [`Step::Wake`]).
+    pub fn wake(self) -> Self {
+        self.step(Step::Wake)
+    }
+
+    /// Arm the next file panel's answer with every path (see
+    /// [`Step::RespondToNextFilePanel`]).
+    pub fn respond_to_next_file_panel(self, paths: Option<Vec<PathBuf>>) -> Self {
+        self.step(Step::RespondToNextFilePanel(paths))
+    }
 }
 
 /// An interaction beyond [`NativeAction`] and [`WindowAction`], with its
@@ -531,6 +758,41 @@ pub enum Input {
     },
     SystemAppearance(Appearance),
     RespondToNextFileDialog(Option<Vec<PathBuf>>),
+    ChooseMenuItem {
+        window: WindowId,
+        path: Vec<String>,
+    },
+    RespondToNextContextMenu(Option<Vec<String>>),
+    SecondaryClick {
+        id: WidgetId,
+        x: f32,
+        y: f32,
+    },
+    RespondToNextAlert(AlertResponse),
+    PointerDown {
+        window: WindowId,
+        x: f32,
+        y: f32,
+        press: PointerPress,
+    },
+    PointerMove {
+        window: WindowId,
+        x: f32,
+        y: f32,
+        modifiers: Modifiers,
+    },
+    PointerUp {
+        window: WindowId,
+        x: f32,
+        y: f32,
+        press: PointerPress,
+    },
+    PointerCancel {
+        window: WindowId,
+    },
+    SimulateEnvironment(Environment),
+    Wake,
+    RespondToNextFilePanel(Option<Vec<PathBuf>>),
 }
 
 impl Input {
@@ -543,6 +805,17 @@ impl Input {
             Input::Scale { .. } => "backing scale changes",
             Input::SystemAppearance(_) => "system appearance changes",
             Input::RespondToNextFileDialog(_) => "answering file panels",
+            Input::ChooseMenuItem { .. } => "choosing menu bar items",
+            Input::RespondToNextContextMenu(_) => "answering context menus",
+            Input::SecondaryClick { .. } => "secondary clicks",
+            Input::RespondToNextAlert(_) => "answering alerts",
+            Input::PointerDown { .. }
+            | Input::PointerMove { .. }
+            | Input::PointerUp { .. }
+            | Input::PointerCancel { .. } => "pointer events",
+            Input::SimulateEnvironment(_) => "environment changes",
+            Input::Wake => "waking for posted work",
+            Input::RespondToNextFilePanel(_) => "answering file panels with several paths",
         }
     }
 }
@@ -956,6 +1229,66 @@ pub fn run(scenario: &Scenario, target: &mut dyn ScenarioTarget) -> Result<Repor
             }
             Step::RespondToNextFileDialog(response) => {
                 target.input(&Input::RespondToNextFileDialog(response.clone()))
+            }
+            Step::ChooseMenuItem { window, path } => target.input(&Input::ChooseMenuItem {
+                window: *window,
+                path: path.clone(),
+            }),
+            Step::RespondToNextContextMenu(path) => {
+                target.input(&Input::RespondToNextContextMenu(path.clone()))
+            }
+            Step::SecondaryClick {
+                target: locator,
+                x,
+                y,
+            } => locator
+                .resolve(&target.tree())
+                .and_then(|id| target.input(&Input::SecondaryClick { id, x: *x, y: *y })),
+            Step::RespondToNextAlert(response) => {
+                target.input(&Input::RespondToNextAlert(*response))
+            }
+            Step::PointerDown {
+                window,
+                x,
+                y,
+                press,
+            } => target.input(&Input::PointerDown {
+                window: *window,
+                x: *x,
+                y: *y,
+                press: *press,
+            }),
+            Step::PointerMove {
+                window,
+                x,
+                y,
+                modifiers,
+            } => target.input(&Input::PointerMove {
+                window: *window,
+                x: *x,
+                y: *y,
+                modifiers: *modifiers,
+            }),
+            Step::PointerUp {
+                window,
+                x,
+                y,
+                press,
+            } => target.input(&Input::PointerUp {
+                window: *window,
+                x: *x,
+                y: *y,
+                press: *press,
+            }),
+            Step::PointerCancel { window } => {
+                target.input(&Input::PointerCancel { window: *window })
+            }
+            Step::SimulateEnvironment(environment) => {
+                target.input(&Input::SimulateEnvironment(*environment))
+            }
+            Step::Wake => target.input(&Input::Wake),
+            Step::RespondToNextFilePanel(paths) => {
+                target.input(&Input::RespondToNextFilePanel(paths.clone()))
             }
             Step::ExpectField {
                 target: locator,

@@ -2,46 +2,143 @@
 //! backend. Every batch it applies is checked against the contract (frames
 //! after creates, leaf-first destroys, no unknown ids).
 
-use crate::scenario::{refuse_if_disabled, Field, Input, ScenarioTarget, WindowAction};
+use crate::scenario::{
+    refuse_if_disabled, AlertResponse, Field, Input, ScenarioTarget, WindowAction,
+};
 use crate::tree::{document_positions, state_snapshot, NodeInfo, Tree, WindowInfo};
 use aluminium_core::headless::{FakeWidget, HeadlessUi};
 use aluminium_core::inspect::{NativeAction, WidgetSnapshot};
-use aluminium_core::{App, Key, Modifiers, WidgetId, WidgetKind, WindowId};
+use aluminium_core::{App, Event, Key, Modifiers, WidgetId, WidgetKind, WindowId};
 use std::collections::VecDeque;
 use std::path::PathBuf;
 
+/// An armed answer to a file panel.
+#[derive(Clone, Debug)]
+pub(crate) struct FileAnswer {
+    /// The chosen paths; `None` cancels.
+    pub paths: Option<Vec<PathBuf>>,
+    /// Report every path with `FileDialogFinished`
+    /// ([`Input::RespondToNextFilePanel`]) rather than the first with the
+    /// legacy `FileDialogCompleted` ([`Input::RespondToNextFileDialog`]).
+    pub every: bool,
+}
+
+/// What the dialogs, menus and alerts on screen get answered with, in
+/// the order the answers were armed. A native test driver answers them the
+/// same way: each takes the next armed answer of its kind, and one that
+/// opens with nothing armed is cancelled (a file panel) or dismissed (a
+/// context menu, an alert).
+#[derive(Default, Debug)]
+pub(crate) struct Armed {
+    pub files: VecDeque<FileAnswer>,
+    pub context_menus: VecDeque<Option<Vec<String>>>,
+    pub alerts: VecDeque<AlertResponse>,
+}
+
+impl Armed {
+    /// Arm the answer an input carries; `false` for any other input.
+    pub fn arm(&mut self, input: &Input) -> bool {
+        match input {
+            Input::RespondToNextFileDialog(paths) => self.files.push_back(FileAnswer {
+                paths: paths.clone(),
+                every: false,
+            }),
+            Input::RespondToNextFilePanel(paths) => self.files.push_back(FileAnswer {
+                paths: paths.clone(),
+                every: true,
+            }),
+            Input::RespondToNextContextMenu(path) => self.context_menus.push_back(path.clone()),
+            Input::RespondToNextAlert(response) => self.alerts.push_back(*response),
+            _ => return false,
+        }
+        true
+    }
+
+    /// The next file panel's answer (cancel if none is armed).
+    pub fn file(&mut self) -> FileAnswer {
+        self.files.pop_front().unwrap_or(FileAnswer {
+            paths: None,
+            every: false,
+        })
+    }
+}
+
+/// The alert button an answer chooses, checked against the alert's
+/// `buttons` count.
+pub(crate) fn alert_button(
+    id: u64,
+    response: Option<AlertResponse>,
+    buttons: usize,
+) -> Result<Option<usize>, String> {
+    match response {
+        Some(AlertResponse::Button(index)) if index < buttons => Ok(Some(index)),
+        Some(AlertResponse::Button(index)) => Err(format!(
+            "alert {id} has {buttons} buttons, so button {index} cannot be chosen"
+        )),
+        Some(AlertResponse::Dismiss) | None => Ok(None),
+    }
+}
+
 /// Runs scenarios against [`HeadlessUi`].
 ///
-/// File panels are answered as a native test driver answers them: each
-/// panel that opens takes the next response armed with
-/// [`Input::RespondToNextFileDialog`], and one opened with nothing armed is
-/// cancelled.
+/// File panels, context menus and alerts are answered as a native test
+/// driver answers them (see [`Armed`]), after every step, oldest first:
+/// file panels, then the context menu, then alerts, repeating while an
+/// answer opens another.
 pub struct HeadlessTarget {
     pub ui: HeadlessUi,
-    armed: VecDeque<Option<Vec<PathBuf>>>,
+    armed: Armed,
 }
 
 impl HeadlessTarget {
     pub fn new(app: App) -> Self {
         let mut target = HeadlessTarget {
             ui: HeadlessUi::new(app),
-            armed: VecDeque::new(),
+            armed: Armed::default(),
         };
-        target.answer_file_dialogs();
+        target
+            .answer_pending()
+            .expect("nothing is armed before the first step");
         target
     }
 
-    /// Answer every open file panel, oldest first, with the next armed
-    /// response (cancel if none). A completion that opens another panel is
-    /// answered too.
-    fn answer_file_dialogs(&mut self) {
-        while let Some(id) = self.ui.file_dialogs.keys().min().copied() {
-            let path = self
-                .armed
-                .pop_front()
-                .flatten()
-                .and_then(|paths| paths.into_iter().next());
-            self.ui.complete_file_dialog(id, path);
+    /// Answer everything on screen that waits for the user (see
+    /// [`HeadlessTarget`]).
+    fn answer_pending(&mut self) -> Result<(), String> {
+        loop {
+            if let Some(id) = self.ui.file_dialogs.keys().min().copied() {
+                let answer = self.armed.file();
+                if answer.every {
+                    self.ui
+                        .finish_file_dialog(id, answer.paths.unwrap_or_default());
+                } else {
+                    let path = answer.paths.and_then(|paths| paths.into_iter().next());
+                    self.ui.complete_file_dialog(id, path);
+                }
+            } else if self.ui.context_menu.is_some() {
+                match self.armed.context_menus.pop_front().flatten() {
+                    Some(path) => {
+                        let path: Vec<&str> = path.iter().map(String::as_str).collect();
+                        self.ui.choose_context_menu_item(&path)?;
+                    }
+                    None => self.ui.dismiss_context_menu(),
+                }
+            } else if let Some(id) = self.ui.alerts.keys().min().copied() {
+                // The lowest id is the front alert of its window.
+                let buttons = self.ui.alerts[&id].buttons.len();
+                let button = alert_button(id, self.armed.alerts.pop_front(), buttons)?;
+                self.ui.complete_alert(id, button);
+            } else {
+                return Ok(());
+            }
+        }
+    }
+
+    fn open_window(&self, window: WindowId) -> Result<(), String> {
+        match self.ui.windows.get(&window) {
+            Some(w) if w.open => Ok(()),
+            Some(_) => Err(format!("window {} is closed", window.0)),
+            None => Err(format!("no window {}", window.0)),
         }
     }
 
@@ -185,8 +282,7 @@ impl ScenarioTarget for HeadlessTarget {
             NativeAction::Focus => self.ui.focus(id),
             other => return Err(format!("headless target does not support {other:?}")),
         }
-        self.answer_file_dialogs();
-        Ok(())
+        self.answer_pending()
     }
 
     fn window_action(&mut self, window: WindowId, action: &WindowAction) -> Result<(), String> {
@@ -197,13 +293,14 @@ impl ScenarioTarget for HeadlessTarget {
             WindowAction::Resize { width, height } => self.ui.resize(window, *width, *height),
             WindowAction::RequestClose => self.ui.request_close(window),
         }
-        self.answer_file_dialogs();
-        Ok(())
+        self.answer_pending()
     }
 
     fn wait(&mut self, ms: u64) {
         self.ui.advance_timers(ms);
-        self.answer_file_dialogs();
+        if let Err(message) = self.answer_pending() {
+            panic!("answering after a wait: {message}");
+        }
     }
 
     fn input(&mut self, input: &Input) -> Result<(), String> {
@@ -245,10 +342,62 @@ impl ScenarioTarget for HeadlessTarget {
                 self.ui.set_scale(*window, *scale);
             }
             Input::SystemAppearance(appearance) => self.ui.set_appearance(*appearance),
-            Input::RespondToNextFileDialog(response) => self.armed.push_back(response.clone()),
+            Input::RespondToNextFileDialog(_)
+            | Input::RespondToNextFilePanel(_)
+            | Input::RespondToNextContextMenu(_)
+            | Input::RespondToNextAlert(_) => {
+                self.armed.arm(input);
+            }
+            Input::ChooseMenuItem { window, path } => {
+                self.open_window(*window)?;
+                let path: Vec<&str> = path.iter().map(String::as_str).collect();
+                self.ui.choose_menu_item(&path)?;
+            }
+            Input::SecondaryClick { id, x, y } => {
+                self.widget(*id)?;
+                // A widget without a context menu ignores it, as natively.
+                self.ui.request_context_menu(*id, *x, *y);
+            }
+            Input::PointerDown {
+                window,
+                x,
+                y,
+                press,
+            } => {
+                self.open_window(*window)?;
+                self.ui.pointer_down_with(
+                    *window,
+                    *x,
+                    *y,
+                    press.button,
+                    press.modifiers,
+                    press.click_count,
+                );
+            }
+            // The reference reports hover moves without modifiers.
+            Input::PointerMove { window, x, y, .. } => {
+                self.open_window(*window)?;
+                self.ui.pointer_move(*window, *x, *y);
+            }
+            Input::PointerUp {
+                window,
+                x,
+                y,
+                press,
+            } => {
+                self.open_window(*window)?;
+                self.ui.pointer_up(*window, *x, *y, press.button);
+            }
+            Input::PointerCancel { window } => {
+                self.open_window(*window)?;
+                self.ui.pointer_cancel();
+            }
+            Input::SimulateEnvironment(environment) => self.ui.set_environment(*environment),
+            Input::Wake => {
+                self.ui.deliver(Event::Wake);
+            }
         }
-        self.answer_file_dialogs();
-        Ok(())
+        self.answer_pending()
     }
 
     fn a11y(&self) -> Result<String, String> {
