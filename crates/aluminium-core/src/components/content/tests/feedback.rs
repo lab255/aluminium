@@ -84,7 +84,8 @@ fn an_empty_state_is_centred_in_its_container_at_three_window_sizes() {
 #[test]
 fn an_empty_state_uses_the_theme_for_its_type_and_icon() {
     let ui = run(super::macos(), 400.0, 300.0, || empty().into());
-    let theme = crate::theme::Theme::system();
+    // The theme `super::macos()` is built from, on every host.
+    let theme = crate::theme::Theme::macos();
     let title = &ui.widgets[&tagged(&ui, tags::EMPTY_TITLE)[0]];
     assert_eq!(title.font_size, Some(theme.type_scale.title2.size));
     let icon = ui.widgets[&ui.only(WidgetKind::Image)].frame;

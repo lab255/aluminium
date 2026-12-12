@@ -13,8 +13,10 @@ slotmap = { workspace = true }
 thiserror = { workspace = true }
 serde = { version = "1", features = ["derive"], optional = true }
 postcard = { version = "1", default-features = false, features = ["alloc"], optional = true }
+toml = { version = "1", optional = true }
 
 [features]
 # Serde derives and a compact binary encoding for the tree ops and the
-# backend protocol (`aluminium_core::runtime::tree::wire`).
-wire = ["dep:serde", "dep:postcard"]
+# backend protocol (`aluminium_core::runtime::tree::wire`), and design kits
+# as TOML (`DesignKit::from_toml`).
+wire = ["dep:serde", "dep:postcard", "dep:toml"]

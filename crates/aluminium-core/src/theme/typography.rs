@@ -37,6 +37,7 @@ impl TextRole {
 
 /// A font weight on the usual 100–900 scale.
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Debug)]
+#[cfg_attr(feature = "wire", derive(serde::Serialize, serde::Deserialize))]
 pub struct FontWeight(pub u16);
 
 impl FontWeight {
