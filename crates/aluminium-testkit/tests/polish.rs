@@ -1,0 +1,333 @@
+//! The polish assertions (`aluminium_testkit::polish`, `DESIGN_SYSTEM.md`
+//! §9.1), headless, under each of the three platform presets.
+//!
+//! * The reference scenes pass every assertion under every preset, except
+//!   for the findings listed in [`KNOWN`], which must each still occur
+//!   exactly (a fixed finding fails until its line is deleted, like an
+//!   unexpected pass in the conformance lists).
+//! * Each seeded fault fails its assertion under every preset, and only
+//!   adds violations of that assertion.
+
+use aluminium_core::theme::ColorToken;
+use aluminium_core::{Appearance, Theme, View, WidgetKind};
+use aluminium_testkit::polish::{
+    self, mount, scenes, scenes::Fault, theme_contrast, Preset, PresetMetrics, Violation,
+};
+
+fn scene(name: &str) -> Box<dyn Fn(Fault) -> Box<dyn Fn() -> View>> {
+    match name {
+        "settings" => Box::new(|f| Box::new(scenes::settings(f))),
+        "confirm" => Box::new(|f| Box::new(scenes::confirm(f))),
+        "stack" => Box::new(|f| Box::new(scenes::stack(f))),
+        "grouped" => Box::new(|f| Box::new(scenes::grouped(f))),
+        other => panic!("no scene {other}"),
+    }
+}
+
+const SCENES: [&str; 4] = ["settings", "confirm", "stack", "grouped"];
+
+/// Run every assertion on a scene.
+fn check(preset: Preset, name: &str, fault: Fault) -> Vec<Violation> {
+    let build = scene(name);
+    let content = std::rc::Rc::new(build(fault));
+    polish::check_scene(preset, scenes::SIZE, move || content())
+}
+
+/// Findings the reference scenes produce today: `(preset, scene,
+/// assertion, a substring of the message)`, each with its reason and
+/// owner. Each must match exactly one violation.
+const KNOWN: &[(&str, &str, &str, &str)] = &[
+    // The core's default (AppKit) metrics make a check box row one line
+    // tall: 19pt at the 13pt body font, against macOS's 20pt minimum hit
+    // target (DESIGN_SYSTEM.md §6.1, recalled, not measured). Either the
+    // measured metrics (WS-4 Phase D) or the measured target (WS-9) moves.
+    (
+        "macos",
+        "settings",
+        "hit_targets",
+        "Checkbox #8 \"Send me product news\"",
+    ),
+    (
+        "macos",
+        "stack",
+        "hit_targets",
+        "Checkbox #2 \"Show previews\"",
+    ),
+    // Secondary text uses `ColorToken::SecondaryLabel` (B5), which
+    // `Theme::system()` maps to the system secondary label colour; its
+    // static stand-in (macOS's, black at 50%) is 3.84:1 on the window
+    // background, under WCAG AA's 4.5:1. Natively the backend resolves the
+    // real colour, which on macOS is the same. WS-9 Phase C (presets) /
+    // WS-2.
+    ("macos", "settings", "contrast", "Label #9"),
+    ("windows", "settings", "contrast", "Label #9"),
+    ("gnome", "settings", "contrast", "Label #9"),
+];
+
+fn assert_matches_known(preset: Preset, name: &str, violations: &[Violation]) {
+    let known: Vec<&(&str, &str, &str, &str)> = KNOWN
+        .iter()
+        .filter(|(p, s, _, _)| *p == preset.name() && *s == name)
+        .collect();
+    let mut unexplained = Vec::new();
+    let mut matched = vec![0usize; known.len()];
+    for v in violations {
+        let hit = known
+            .iter()
+            .position(|(_, _, a, text)| v.assertion == *a && v.message.contains(text));
+        match hit {
+            Some(i) => matched[i] += 1,
+            None => unexplained.push(v.to_string()),
+        }
+    }
+    assert!(
+        unexplained.is_empty(),
+        "{preset} {name}: unexpected violations:\n{}",
+        unexplained.join("\n")
+    );
+    for (k, n) in known.iter().zip(&matched) {
+        assert_eq!(
+            *n, 1,
+            "{preset} {name}: the known finding {k:?} occurred {n} times (fixed? delete its line)"
+        );
+    }
+}
+
+#[test]
+fn the_reference_scenes_pass_every_assertion_under_every_preset() {
+    for preset in Preset::ALL {
+        for name in SCENES {
+            let violations = check(preset, name, Fault::None);
+            assert_matches_known(preset, name, &violations);
+        }
+    }
+}
+
+/// Each fault, the scene it is seeded in, and the assertion that must
+/// catch it.
+const FAULTS: [(Fault, &str, &str); 11] = [
+    (Fault::OffScaleGap(7), "settings", "spacing_on_scale"),
+    (Fault::OffScaleGap(10), "settings", "spacing_on_scale"),
+    (Fault::LiteralMargin, "settings", "window_margin"),
+    (Fault::MisalignedLabel, "settings", "form_columns_align"),
+    (Fault::MisalignedRowLabel, "grouped", "form_columns_align"),
+    (Fault::IndentedItem, "stack", "leading_edges_align"),
+    (Fault::NarrowLabel, "settings", "no_clipped_text"),
+    (Fault::TinyButton, "confirm", "hit_targets"),
+    (Fault::SwappedButtons, "confirm", "button_order"),
+    (Fault::NoCancel, "confirm", "button_order"),
+    (Fault::FaintText, "settings", "contrast"),
+];
+
+#[test]
+fn every_seeded_fault_fails_its_assertion_under_every_preset() {
+    for preset in Preset::ALL {
+        for (fault, name, assertion) in FAULTS {
+            let before = check(preset, name, Fault::None);
+            let after = check(preset, name, fault);
+            // Known findings move with the frames the fault moves, so they
+            // are compared by what they are, not by their message.
+            let is_known = |v: &Violation| {
+                KNOWN.iter().any(|(p, s, a, text)| {
+                    *p == preset.name()
+                        && *s == name
+                        && v.assertion == *a
+                        && v.message.contains(text)
+                })
+            };
+            let new: Vec<&Violation> = after
+                .iter()
+                .filter(|v| !before.contains(v) && !is_known(v))
+                .collect();
+            assert!(
+                new.iter().any(|v| v.assertion == assertion),
+                "{preset} {name}: {fault:?} was not caught by {assertion}; new violations: {new:#?}"
+            );
+            // The fault shows up as its own assertion's failure, plus at
+            // most the knock-on effects it has by construction: a moved
+            // label also moves a gap, a narrow title also leaves a ragged
+            // margin, a tiny button is also clipped.
+            let allowed: &[&str] = match fault {
+                Fault::MisalignedLabel | Fault::IndentedItem | Fault::MisalignedRowLabel => {
+                    &["spacing_on_scale"]
+                }
+                Fault::TinyButton => &["no_clipped_text"],
+                Fault::LiteralMargin => &["spacing_on_scale"],
+                _ => &[],
+            };
+            for v in &new {
+                assert!(
+                    v.assertion == assertion || allowed.contains(&v.assertion),
+                    "{preset} {name}: {fault:?} also failed {v}"
+                );
+            }
+        }
+    }
+}
+
+/// The acceptance case of WS-7 Phase D, already headless: a form label
+/// misaligned by 2pt fails `form_columns_align` and nothing else is needed
+/// to see it.
+#[test]
+fn a_two_point_label_misalignment_is_reported_with_both_edges() {
+    for preset in Preset::ALL {
+        let content = scenes::settings(Fault::MisalignedLabel);
+        let layout = mount(preset, scenes::SIZE, content);
+        let v = polish::form_columns_align(&layout);
+        // The control beside the label moves with it. Under the macOS
+        // idiom labels are trailing-aligned, so the label's text edge moves
+        // too; leading-aligned labels keep their text edge.
+        let trailing = preset == Preset::MacOS;
+        assert_eq!(v.len(), if trailing { 2 } else { 1 }, "{preset}: {v:#?}");
+        let control = v.last().unwrap();
+        assert!(
+            control.message.contains("controls' leading edges")
+                && control.message.contains("TextInput #7"),
+            "{control}"
+        );
+        if trailing {
+            assert!(
+                v[0].message.contains("text edges") && v[0].message.contains("\"Website\""),
+                "{}",
+                v[0]
+            );
+        }
+    }
+}
+
+#[test]
+fn pixel_grid_catches_an_edge_between_device_pixels() {
+    for scale in polish::PIXEL_GRID_SCALES {
+        let options = polish::MountOptions::new(Preset::MacOS, scenes::SIZE).scale(scale);
+        let mut layout = polish::mount_with(options, scenes::stack(Fault::None));
+        assert_eq!(polish::pixel_grid(&layout), [], "at {scale}x");
+        // A frame the core would never produce: off the grid by a third of
+        // a device pixel.
+        let node = layout
+            .nodes
+            .iter_mut()
+            .find(|n| n.kind == WidgetKind::Button)
+            .expect("a button");
+        node.frame.x += 1.0 / (3.0 * scale);
+        let v = polish::pixel_grid(&layout);
+        assert!(
+            v.iter().any(|v| v.message.contains("x edge"))
+                && v.iter().any(|v| v.message.contains("right edge")),
+            "at {scale}x: {v:#?}"
+        );
+    }
+}
+
+#[test]
+fn window_margin_matches_each_preset_exactly() {
+    for preset in Preset::ALL {
+        let layout = mount(preset, scenes::SIZE, scenes::settings(Fault::None));
+        let margin = preset.layout_metrics().window_margin;
+        let first = &layout.nodes[0];
+        assert_eq!((first.frame.x, first.frame.y), (margin, margin), "{preset}");
+        assert_eq!(polish::window_margin(&layout), [], "{preset}");
+    }
+}
+
+#[test]
+fn button_order_follows_each_idiom() {
+    // Windows puts the default first; macOS and GNOME put it last.
+    for (preset, default_first) in [
+        (Preset::MacOS, false),
+        (Preset::Windows, true),
+        (Preset::Gnome, false),
+    ] {
+        let layout = mount(preset, scenes::SIZE, scenes::confirm(Fault::None));
+        let mut buttons: Vec<_> = layout
+            .nodes
+            .iter()
+            .filter(|n| n.kind == WidgetKind::Button)
+            .collect();
+        buttons.sort_by(|a, b| a.frame.x.total_cmp(&b.frame.x));
+        let first = buttons[0].text.as_str();
+        assert_eq!(first == "Delete Draft", default_first, "{preset}");
+        assert_eq!(polish::button_order(&layout), [], "{preset}");
+    }
+}
+
+/// Theme-level contrast: every text token pair in light and dark, for the
+/// built-in themes. The Aluminium theme passes; `Theme::system()`'s static
+/// stand-ins for the system colours (macOS's values, on every preset) do
+/// not, as listed. Natively each backend resolves the real system colours,
+/// which this cannot see.
+#[test]
+fn theme_contrast_of_the_built_in_themes() {
+    let known_system = [
+        (
+            Appearance::Light,
+            ColorToken::SecondaryLabel,
+            ColorToken::WindowBackground,
+        ),
+        (
+            Appearance::Light,
+            ColorToken::SecondaryLabel,
+            ColorToken::ControlBackground,
+        ),
+        (Appearance::Light, ColorToken::OnAccent, ColorToken::Accent),
+        (Appearance::Dark, ColorToken::OnAccent, ColorToken::Accent),
+    ];
+    for preset in Preset::ALL {
+        let metrics = PresetMetrics::new(preset);
+        for appearance in [Appearance::Light, Appearance::Dark] {
+            let aluminium = theme_contrast(&Theme::aluminium(), &metrics, appearance);
+            assert_eq!(aluminium, [], "{preset} {appearance:?}");
+            for theme in [Theme::system(), preset.theme()] {
+                let v = theme_contrast(&theme, &metrics, appearance);
+                let expected: Vec<_> = known_system
+                    .iter()
+                    .filter(|(a, _, _)| *a == appearance)
+                    .collect();
+                assert_eq!(v.len(), expected.len(), "{preset} {appearance:?}: {v:#?}");
+                for (_, text, background) in expected {
+                    assert!(
+                        v.iter().any(|v| v.message.contains(&format!("{text:?} "))
+                            && v.message.contains(&format!("on {background:?} "))),
+                        "{preset} {appearance:?}: {text:?} on {background:?} not reported: {v:#?}"
+                    );
+                }
+            }
+        }
+    }
+}
+
+/// Text at 200% reflows the scenes without clipping: the label column of
+/// the settings form is measured at the body font in scope.
+#[test]
+fn the_scenes_hold_at_200_percent_text() {
+    for preset in Preset::ALL {
+        for name in SCENES {
+            let build = scene(name);
+            let content = std::rc::Rc::new(build(Fault::None));
+            let options = polish::MountOptions::new(preset, scenes::SIZE).text_scale(2.0);
+            let layout = polish::mount_with(options, move || content());
+            assert_eq!(polish::no_clipped_text(&layout), [], "{preset} {name}");
+        }
+    }
+}
+
+#[test]
+fn tags_parse_from_test_identifiers() {
+    use polish::Tag;
+    let tags = Tag::parse_all("page.content form.label:account plain");
+    assert_eq!(tags.len(), 2);
+    assert_eq!(
+        (tags[0].name.as_str(), tags[0].group.as_str()),
+        ("page.content", "")
+    );
+    assert_eq!(
+        (tags[1].name.as_str(), tags[1].group.as_str()),
+        ("form.label", "account")
+    );
+    assert_eq!(tags[1].component(), "form");
+    assert!(Tag::parse_all("name").is_empty());
+    assert!(Tag::parse_all(".x a.").is_empty());
+    assert_eq!(
+        polish::tag("dialog.button", "confirm"),
+        "dialog.button:confirm"
+    );
+}

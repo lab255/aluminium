@@ -105,7 +105,6 @@ impl NativeDriver {
             None => (window.width() as f32, window.height() as f32),
         }
     }
-
 }
 
 impl TestDriverExt for NativeDriver {

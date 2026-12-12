@@ -28,6 +28,7 @@ pub mod golden;
 pub mod headless;
 pub mod native;
 pub mod oracle;
+pub mod polish;
 pub mod recorder;
 pub mod scenario;
 pub mod tree;
