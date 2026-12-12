@@ -723,6 +723,32 @@ fn submit_reaches_an_input_without_focus() {
     assert_eq!(driver.focused(), Some(button_named(&driver, "Other")));
 }
 
+#[test]
+fn set_value_reaches_a_number_input_without_focus() {
+    let _serial = serial();
+    let mut driver = start(window(|| {
+        Column::new()
+            .child(NumberInput::new(0.0, 10.0).step(0.25))
+            .child(Button::new("Other"))
+            .into()
+    }));
+    let number = nth(&driver, WidgetKind::NumberInput, 0);
+    driver.perform(button_named(&driver, "Other"), NativeAction::Focus);
+    driver.pump(SETTLE);
+    driver.take_events();
+    driver.perform(number, NativeAction::SetValue(7.25));
+    driver.pump(SETTLE);
+    let events = driver.take_events();
+    assert!(
+        events.contains(&Event::ValueChanged {
+            id: number,
+            value: 7.25
+        }),
+        "no ValueChanged(7.25) in {events:?}"
+    );
+    assert_eq!(driver.focused(), Some(button_named(&driver, "Other")));
+}
+
 /// The text events for `input` in `events`: `TextEdited` and `TextChanged`.
 fn text_events(events: &[Event], input: aluminium_core::protocol::WidgetId) -> Vec<Event> {
     events

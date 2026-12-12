@@ -23,7 +23,7 @@ use super::comctl::comctl32;
 use super::util::{key, wide};
 use super::widgets::get_window_text;
 use super::{absorb_panic, process_message, Session, PROGRESS_TICKS, SLIDER_TICKS, TBM_GETPOS};
-use crate::logic::{format_number, to_pt};
+use crate::logic::format_number;
 
 use windows::Win32::Foundation::{HWND, LPARAM, POINT, RECT, WAIT_TIMEOUT, WPARAM};
 use windows::Win32::Graphics::Gdi::MapWindowPoints;
@@ -319,6 +319,7 @@ impl Win32TestDriver {
                 rect.bottom = rect.bottom.max(updown.bottom);
             }
         }
+        let window = st.windows.get(&w.window.0)?;
         let mut corners = [
             POINT {
                 x: rect.left,
@@ -328,17 +329,27 @@ impl Win32TestDriver {
                 x: rect.right,
                 y: rect.bottom,
             },
+            // The protocol parent's origin.
+            POINT::default(),
         ];
-        // SAFETY: corners is valid for reads and writes.
+        // SAFETY: corners is valid for reads and writes; the windows are
+        // live.
         unsafe {
-            MapWindowPoints(None, Some(parent), &mut corners);
+            MapWindowPoints(None, Some(window.hwnd), &mut corners[..2]);
+            MapWindowPoints(Some(parent), Some(window.hwnd), &mut corners[2..]);
         }
-        let y = corners[0].y + scroll_offset_px;
+        // Edges in window space, converted as the core snaps them (a device
+        // pixel over the scale, in f64), and the frame taken from them as
+        // the core takes it: the size is far edge minus near edge in f32,
+        // which a size converted on its own can miss by an ulp.
+        let scale = f64::from(dpi as f32 / 96.0);
+        let edge = |px: i32| (f64::from(px) / scale) as f32;
+        let (left, top) = (edge(corners[0].x), edge(corners[0].y));
         Some(Rect::new(
-            to_pt(corners[0].x, dpi),
-            to_pt(y, dpi),
-            to_pt(corners[1].x - corners[0].x, dpi),
-            to_pt(corners[1].y - corners[0].y, dpi),
+            left - edge(corners[2].x),
+            top - edge(corners[2].y - scroll_offset_px),
+            edge(corners[1].x) - left,
+            edge(corners[1].y) - top,
         ))
     }
 
@@ -381,6 +392,26 @@ fn post_key(hwnd: HWND, key: VIRTUAL_KEY) {
             WM_KEYUP,
             WPARAM(key.0 as usize),
             LPARAM(0xC000_0001u32 as isize),
+        );
+    }
+}
+
+/// `key` pressed and released, as `hwnd` itself receives it (sent, not
+/// queued, so keyboard dispatch doesn't redirect it to the focus).
+fn send_key(hwnd: HWND, key: VIRTUAL_KEY) {
+    // SAFETY: messages to a live control of this thread.
+    unsafe {
+        SendMessageW(
+            hwnd,
+            WM_KEYDOWN,
+            Some(WPARAM(key.0 as usize)),
+            Some(LPARAM(1)),
+        );
+        SendMessageW(
+            hwnd,
+            WM_KEYUP,
+            Some(WPARAM(key.0 as usize)),
+            Some(LPARAM(0xC000_0001u32 as isize)),
         );
     }
 }
@@ -570,21 +601,7 @@ impl BackendTestDriver for Win32TestDriver {
                 // by keyboard dispatch (no focused widget takes it), as the
                 // contract asks; Submit, like the headless reference, acts
                 // on the input whether or not it has focus.
-                // SAFETY: messages to a live control of this thread.
-                unsafe {
-                    SendMessageW(
-                        hwnd,
-                        WM_KEYDOWN,
-                        Some(WPARAM(VK_RETURN.0 as usize)),
-                        Some(LPARAM(1)),
-                    );
-                    SendMessageW(
-                        hwnd,
-                        WM_KEYUP,
-                        Some(WPARAM(VK_RETURN.0 as usize)),
-                        Some(LPARAM(0xC000_0001u32 as isize)),
-                    );
-                }
+                send_key(hwnd, VK_RETURN);
             }
             (NativeAction::SetValue(value), K::Slider) => {
                 let tick = if max > min {
@@ -616,7 +633,10 @@ impl BackendTestDriver for Win32TestDriver {
             }
             (NativeAction::SetValue(value), K::NumberInput) => {
                 self.type_into(hwnd, &format_number(value));
-                post_key(hwnd, VK_RETURN);
+                // Committed as Submit is, whether or not the input has
+                // focus: through the queue, keyboard dispatch would give
+                // the Return to the focused widget.
+                send_key(hwnd, VK_RETURN);
             }
             (NativeAction::Step(up), K::NumberInput) => {
                 // The up-down (UDS_ARROWKEYS) handles arrow keys in its

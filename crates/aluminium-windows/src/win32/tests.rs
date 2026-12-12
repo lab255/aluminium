@@ -1814,6 +1814,39 @@ fn headless_snapshot(ui: &HeadlessUi, id: WidgetId) -> WidgetSnapshot {
 }
 
 #[test]
+fn frames_at_a_fractional_scale_equal_headless_exactly() {
+    let _serial = serial();
+    // As the conformance scenario lays out: at 1.5, a 28 px tall label at
+    // 23 px is 15.333333 + 18.666668 pt in the core's f32 edges, where 28
+    // px converted on its own is 18.666666.
+    let app = || {
+        window(|| {
+            Column::new()
+                .padding(15.0)
+                .gap(7.0)
+                .child(Text::new("Scaled"))
+                .child(Button::new("Snap"))
+                .into()
+        })
+    };
+    let mut headless = HeadlessUi::new(app());
+    let mut driver =
+        Win32TestDriver::with_measurer(app(), HeuristicMeasurer).expect("start the backend");
+    driver.pump(SETTLE);
+    headless.set_scale(WindowId(1), 1.5);
+    driver.simulate_scale(WindowId(1), 1.5).unwrap();
+    driver.pump(SETTLE);
+    for kind in [WidgetKind::Label, WidgetKind::Button] {
+        let id = nth(&driver, kind, 0);
+        assert_eq!(
+            driver.snapshot(id).unwrap().frame,
+            headless.snapshot(id).unwrap().frame,
+            "{kind:?}"
+        );
+    }
+}
+
+#[test]
 fn driver_snapshots_for_the_scripted_form_equal_headless() {
     let _serial = serial();
     let mut headless = HeadlessUi::new(form());
