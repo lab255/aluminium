@@ -44,7 +44,7 @@ pub const EVENT_MASK_BITS: [(&str, EventMask); 9] = [
 /// serde-reflection completes an enum's variants only when that enum is the
 /// type being traced (a nested enum stays at the variants it happened to
 /// visit), so every enum of the vocabulary is traced as a root, listed in
-/// [`trace_roots`]. The list cannot silently fall behind the core: an enum
+/// `trace_roots`. The list cannot silently fall behind the core: an enum
 /// it misses is left incomplete and this panics naming it, and an enum
 /// that gains a variant is explored in full because it is a root.
 pub fn registry() -> Registry {

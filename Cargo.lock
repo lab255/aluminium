@@ -70,9 +70,11 @@ dependencies = [
 name = "aluminium-js"
 version = "0.1.0"
 dependencies = [
+ "aluminium-capi",
  "aluminium-core",
  "oxc",
  "rquickjs",
+ "serde_json",
 ]
 
 [[package]]

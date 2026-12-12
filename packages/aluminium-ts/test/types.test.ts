@@ -25,6 +25,9 @@ import {
   Dyn,
   Show,
   List,
+  Surface,
+  SecureInput,
+  useAppearance,
   run,
 } from 'aluminium';
 import type { Child, View } from 'aluminium';
@@ -192,3 +195,39 @@ doubled.set(1);
 held.set({ n: 'one' });
 // @ts-expect-error — an effect returns nothing or a cleanup function.
 reactive.effect(() => 42);
+
+// ---------------------------------------------------------------------------
+// The visual layer, interaction and accessibility (parity with the core's
+// props).
+
+Surface(Text('card'))
+  .background({ system: 'controlBackground' })
+  .borderColor('#00000020')
+  .borderWidth(1)
+  .cornerRadii({ topLeft: 8, topRight: 8 })
+  .material('glass')
+  .shadow({ color: '#00000040', y: 2, blur: 6 })
+  .clickable()
+  .onClick(() => {});
+Text('t').fontFamily('mono').lineLimit(2).truncation('middle').selectable().color(null);
+Button('Save').role('default').buttonStyle('prominent').controlSize('large').keyEquivalent('s', { meta: true });
+Image('a.png').symbol('star').tint({ system: 'accent' });
+SecureInput().placeholder('password').bind(text);
+Column().tooltip('tip').accessibilityRole('group').testId('col').onHover((h: boolean) => h).cursor('pointingHand');
+TextInput().onKeyDown((e) => e.modifiers & 8);
+List(
+  () => [{ id: 1 }],
+  (item) => Text(String(item.id)),
+  (item) => item.id,
+);
+const appearance: 'light' | 'dark' = useAppearance().get();
+void appearance;
+run({ title: 'w', appearance: 'dark', background: { solid: '#202020' }, onCloseRequested: () => false }, () => Column());
+// @ts-expect-error — backgrounds belong to Surface.
+Button('x').background('#fff');
+// @ts-expect-error — not a material.
+Surface().material('wood');
+// @ts-expect-error — not a system colour.
+Text('x').color({ system: 'fuchsia' });
+// @ts-expect-error — a key function returns a string or number.
+List(() => [1], (n) => Text(String(n)), () => ({}));
