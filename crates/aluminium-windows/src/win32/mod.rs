@@ -35,6 +35,7 @@
 //! here, at the owning top-level window's current DPI (`dpi / 96`).
 
 mod a11y;
+mod alerts;
 mod appearance;
 mod comctl;
 mod dialogs;
@@ -56,6 +57,8 @@ mod subclass;
 mod surface_acc;
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod tests_alerts;
 #[cfg(test)]
 mod tests_appearance;
 #[cfg(test)]
@@ -179,6 +182,12 @@ fn capabilities() -> Capabilities {
     c.timers = true;
     c.menu_bar = true;
     c.context_menus = true;
+    // Task dialogs need comctl32 6.0, which the session activates first.
+    c.alerts = alerts::supported();
+    // Alerts and file dialogs are owned by their window (a sheet, in the
+    // contract's terms); `Modal` alerts also disable the app's other
+    // windows.
+    c.sheets = true;
     c
 }
 
@@ -277,6 +286,8 @@ impl Session {
             dialog_responses: RefCell::new(None),
             menus: RefCell::new(Default::default()),
             context_responses: RefCell::new(None),
+            alerts: RefCell::new(Default::default()),
+            alert_responses: RefCell::new(None),
         });
         let session = Session { shared, styles };
 

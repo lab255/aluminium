@@ -218,6 +218,27 @@ pub(super) fn apply_batch(shared: &Rc<Shared>, batch: Vec<Mutation>) -> Result<(
                 kind,
                 options,
             } => dialogs::request(shared, id, window, kind, options),
+            Mutation::ShowAlert {
+                id,
+                window,
+                style,
+                title,
+                message,
+                buttons,
+                presentation,
+                ..
+            } => super::alerts::request(
+                shared,
+                super::alerts::PendingAlert {
+                    id,
+                    window,
+                    style,
+                    title,
+                    message,
+                    buttons,
+                    presentation,
+                },
+            ),
             Mutation::SetMenuBar { menus, .. } => menus::set_menu_bar(shared, menus),
             Mutation::SetMenuItemState {
                 item,

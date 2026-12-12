@@ -98,6 +98,8 @@ impl Win32TestDriver {
         *session.shared.dialog_responses.borrow_mut() = Some(Default::default());
         // Likewise a context menu nobody armed an answer for is dismissed.
         *session.shared.context_responses.borrow_mut() = Some(Default::default());
+        // And an alert nobody armed an answer for is dismissed.
+        *session.shared.alert_responses.borrow_mut() = Some(Default::default());
         let driver = Win32TestDriver {
             session,
             composition_base: HashMap::new(),
@@ -314,6 +316,27 @@ impl Win32TestDriver {
             .borrow_mut()
             .get_or_insert_with(Default::default)
             .push_back(path.map(|p| p.iter().map(|s| s.to_string()).collect()));
+    }
+
+    /// Arm the answer for the next alert the app shows: press the button
+    /// at `button` (an index into the buttons as the app gave them), or
+    /// dismiss the alert (Escape) for `None`. Each call arms one answer;
+    /// alerts take them in order, and one that opens with none armed is
+    /// dismissed. The task dialog opens for real, modally inside
+    /// [`BackendTestDriver::pump`], and the answer is clicked through the
+    /// dialog's own `TDM_CLICK_BUTTON`.
+    pub fn respond_to_next_alert(&mut self, button: Option<usize>) {
+        self.session
+            .shared
+            .alert_responses
+            .borrow_mut()
+            .get_or_insert_with(Default::default)
+            .push_back(button);
+    }
+
+    /// The task dialog of the alert on screen, if one is.
+    pub fn alert_dialog(&self) -> Option<HWND> {
+        self.session.shared.alerts.borrow().dialog
     }
 
     /// The tooltip text the widget's window has, read back from the

@@ -610,6 +610,10 @@ pub(super) fn handle_top_level(
             show_pending(shared);
             Some(LRESULT(0))
         }
+        m if m == super::alerts::alert_message() => {
+            super::alerts::show_pending(shared);
+            Some(LRESULT(0))
+        }
         m if m == super::menus::context_message() => {
             super::menus::open_pending(shared);
             Some(LRESULT(0))

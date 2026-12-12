@@ -321,4 +321,10 @@ pub(super) struct Shared {
     /// menus, in order: the path of the item to choose, or `None` to
     /// dismiss. A menu that opens with none armed is dismissed.
     pub(super) context_responses: RefCell<Option<VecDeque<Option<Vec<String>>>>>,
+    /// Alerts waiting or on screen (`alerts.rs`).
+    pub(super) alerts: RefCell<super::alerts::AlertState>,
+    /// Test driver sessions only: the buttons armed for the next alerts,
+    /// in order (`None` dismisses). An alert that opens with none armed is
+    /// dismissed.
+    pub(super) alert_responses: RefCell<Option<VecDeque<Option<usize>>>>,
 }
