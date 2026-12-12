@@ -52,3 +52,5 @@ Event::WebViewMessage: new in WS-1D; web view scenario pending, backends impleme
 Event::StatusItemClicked: new in WS-1D; status item scenario pending, uses click_status_item (WS-7 Phase D)
 Event::Reopen: new in WS-1D; reopen scenario pending, uses simulate_reopen (WS-7 Phase D)
 Event::QuitRequested: new in WS-1D; quit-request scenario pending, uses simulate_quit_request (WS-7 Phase D)
+Prop::AccessibilitySelected: new in WS-1D (for WS-10A lists); accessibility-state scenario pending, reads accessibility_tree() (WS-7 Phase D)
+Prop::AccessibilityRequired: new in WS-1D (for WS-10A forms); accessibility-state scenario pending, reads accessibility_tree() (WS-7 Phase D)

@@ -595,3 +595,164 @@ fn a_pane_the_user_collapsed_stays_collapsed_when_the_window_widens() {
     assert!(!ui.is_hidden(search));
     assert_eq!(ui.widgets[&split].chrome.split_panes[0].size, 220.0);
 }
+
+// ---- accessibility states, scrolling and polish tags ----------------------
+
+#[test]
+fn selected_and_required_states_reach_the_accessibility_tree() {
+    let ui = app(|| {
+        Column::new()
+            .child(Button::new("Row").a11y_selected(true))
+            .child(TextInput::new().a11y_label("Name").a11y_required(true))
+            .into()
+    });
+    let tree = ui.a11y_tree();
+    assert!(tree.contains("button \"Row\" selected"), "{tree}");
+    assert!(
+        tree.contains("\"Name\"") && tree.contains("required"),
+        "{tree}"
+    );
+}
+
+#[test]
+fn polish_tags_are_core_only_metadata() {
+    let ui = app(|| {
+        Column::new()
+            .child(Text::new("Name").polish_tag("form.label"))
+            .child(TextInput::new().polish_tag("form.control"))
+            .child(Text::new("Email").polish_tag("form.label"))
+            .into()
+    });
+    let labels = ui.find_by_polish_tag("form.label");
+    assert_eq!(labels.len(), 2);
+    assert_eq!(ui.widgets[&labels[0]].text, "Name");
+    assert_eq!(ui.widgets[&labels[1]].text, "Email");
+    let snap = ui.snapshot(labels[0]).unwrap();
+    assert_eq!(snap.polish_tag, Some("form.label"));
+    assert!(!ui.a11y_tree().contains("form."), "never exposed");
+}
+
+#[test]
+fn polish_tags_never_reach_the_backend() {
+    let core = UiCore::new(App::new().window(Window::new("x", || {
+        Text::new("Name").polish_tag("form.label").into()
+    })));
+    let batch = core.init();
+    assert!(!format!("{batch:?}").contains("form.label"));
+}
+
+#[test]
+fn a_focus_handle_scrolls_its_widget_into_view() {
+    let handle = FocusHandle::new();
+    let h = handle.clone();
+    let mut ui = app(move || {
+        let h = h.clone();
+        Scroll::new(
+            Column::new()
+                .child(Button::new("Jump").on_click(move || h.scroll_to_visible()))
+                .child(Spacer::fixed(2000.0))
+                .child(Button::new("far").focus_handle(&handle)),
+        )
+        .into()
+    });
+    ui.click("Jump");
+    let far = ui.find_by_text("far").unwrap();
+    assert_eq!(ui.chrome.scrolled_into_view, [far]);
+}
+
+// ---- web views and log views -------------------------------------------------
+
+#[test]
+fn a_web_view_asks_the_app_about_navigation_and_denies_new_windows_by_default() {
+    use aluminium_core::view::{WebView, WebViewHandle};
+    use aluminium_core::NavigationKind;
+    let events = log();
+    let handle = WebViewHandle::new();
+    let (h, e) = (handle.clone(), events.clone());
+    let mut ui = app(move || {
+        let (e1, e2, e3) = (e.clone(), e.clone(), e.clone());
+        WebView::new("https://example.com/")
+            .on_navigation(|request| request.url.starts_with("https://example.com/"))
+            .on_navigated(move |url| e1.borrow_mut().push(format!("navigated {url}")))
+            .on_title_changed(move |t| e2.borrow_mut().push(format!("title {t}")))
+            .on_message(move |m| e3.borrow_mut().push(format!("message {m}")))
+            .handle(&h)
+            .into()
+    });
+    let web = ui.only(WidgetKind::WebView);
+    assert_eq!(ui.widgets[&web].chrome.url, "https://example.com/");
+
+    assert!(ui.navigate(
+        web,
+        "https://example.com/a",
+        NavigationKind::LinkActivated,
+        false
+    ));
+    assert!(!ui.navigate(
+        web,
+        "https://evil.test/",
+        NavigationKind::LinkActivated,
+        false
+    ));
+    assert_eq!(ui.widgets[&web].chrome.current_url, "https://example.com/a");
+    ui.set_page_title(web, "Example");
+    ui.post_from_page(web, "ready");
+    assert_eq!(
+        *events.borrow(),
+        [
+            "navigated https://example.com/a",
+            "title Example",
+            "message ready"
+        ]
+    );
+
+    assert!(handle.post_message("hello"));
+    ui.flush();
+    assert_eq!(ui.widgets[&web].chrome.posted_messages, ["hello"]);
+
+    // Without a policy: in place allowed, new windows denied.
+    let mut plain = app(|| WebView::new("https://example.com/").into());
+    let web = plain.only(WidgetKind::WebView);
+    assert!(plain.navigate(
+        web,
+        "https://other.test/",
+        NavigationKind::LinkActivated,
+        false
+    ));
+    assert!(!plain.navigate(
+        web,
+        "https://other.test/",
+        NavigationKind::LinkActivated,
+        true
+    ));
+}
+
+#[test]
+fn a_log_view_appends_without_resending_and_caps_its_lines() {
+    use aluminium_core::view::{LogHandle, LogView};
+    let handle = LogHandle::new();
+    handle.append("before mount\n");
+    let h = handle.clone();
+    let mut ui = app(move || LogView::new(&h).max_lines(10_000).into());
+    let log_view = ui.only(WidgetKind::LogView);
+    assert_eq!(ui.widgets[&log_view].text, "before mount\n");
+    assert!(ui.widgets[&log_view].chrome.follow_tail);
+
+    let mut biggest = 0;
+    for i in 0..12_000 {
+        handle.append(format!("line {i}\n"));
+        if i % 1000 == 999 {
+            let core_batch = ui.deliver(Event::Wake);
+            biggest = biggest.max(core_batch);
+        }
+    }
+    ui.flush();
+    let text = &ui.widgets[&log_view].text;
+    assert_eq!(text.lines().count(), 10_000, "capped");
+    assert!(text.starts_with("line 2000\n"));
+    assert!(text.ends_with("line 11999\n"));
+    assert!(
+        biggest <= 1000,
+        "one AppendText per append, never the whole text"
+    );
+}

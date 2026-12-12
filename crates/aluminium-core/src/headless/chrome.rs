@@ -38,6 +38,8 @@ pub struct WidgetChrome {
     /// A log view's line cap (0: none).
     pub max_lines: u32,
     pub follow_tail: bool,
+    pub a11y_selected: bool,
+    pub a11y_required: bool,
 }
 
 /// Phase D state of the fake app.
@@ -52,6 +54,8 @@ pub struct AppChrome {
     pub navigation_decisions: BTreeMap<u64, bool>,
     next_navigation: u64,
     toolbar_ids_seen: HashSet<ToolbarItemId>,
+    /// Widgets the core asked to scroll into view, in order.
+    pub scrolled_into_view: Vec<WidgetId>,
     /// Insets to report after the batch.
     pub(super) inset_reports: Vec<(WindowId, WindowInsets)>,
 }
@@ -118,6 +122,8 @@ pub(super) fn apply_prop(w: &mut FakeWidget, prop: Prop) {
             w.chrome.max_lines = max;
             trim_lines(w);
         }
+        Prop::AccessibilitySelected(selected) => w.chrome.a11y_selected = selected,
+        Prop::AccessibilityRequired(required) => w.chrome.a11y_required = required,
         Prop::FollowTail(follow) => {
             expect_kind(w, "FollowTail", &[WidgetKind::LogView]);
             w.chrome.follow_tail = follow;
@@ -238,6 +244,13 @@ impl HeadlessUi {
             }
             Mutation::SetClipboardText { text } => {
                 self.chrome.clipboard = Some(text);
+            }
+            Mutation::ScrollToVisible { id } => {
+                assert!(
+                    self.widgets.contains_key(&id),
+                    "ScrollToVisible for unknown widget {id}"
+                );
+                self.chrome.scrolled_into_view.push(id);
             }
             Mutation::OpenUrl { url } => {
                 assert!(!url.is_empty(), "OpenUrl without a URL");
@@ -479,6 +492,11 @@ impl HeadlessUi {
             id,
             message: message.to_string(),
         });
+    }
+
+    /// Every live widget with this polish tag, in document order.
+    pub fn find_by_polish_tag(&self, tag: &str) -> Vec<WidgetId> {
+        self.core.widgets_with_polish_tag(tag)
     }
 
     /// The status item with this title.

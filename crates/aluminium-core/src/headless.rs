@@ -1751,6 +1751,7 @@ impl HeadlessUi {
         snap.focused = self.focused == Some(id);
         snap.a11y_role = Some(w.role().name().to_string());
         snap.a11y_label = w.accessible_name().map(str::to_string);
+        snap.polish_tag = self.core.polish_tag(id);
         Some(snap)
     }
 
@@ -1856,6 +1857,12 @@ impl HeadlessUi {
             }
             if !w.enabled {
                 let _ = write!(out, " disabled");
+            }
+            if w.chrome.a11y_selected {
+                let _ = write!(out, " selected");
+            }
+            if w.chrome.a11y_required {
+                let _ = write!(out, " required");
             }
             if w.kind == WidgetKind::Surface && w.focusable {
                 let _ = write!(out, " focusable");

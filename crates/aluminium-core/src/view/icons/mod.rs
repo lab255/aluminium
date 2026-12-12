@@ -4,6 +4,8 @@
 //! Adwaita icon theme, Segoe Fluent Icons), and otherwise as a bundled
 //! stroke drawing (Lucide, ISC licensed) on a [`Shape`].
 
+// Generated data: coordinates are plain numbers, and `C` is the cubic.
+#[allow(clippy::enum_variant_names, clippy::approx_constant)]
 mod data;
 
 use super::{Element, ElementBuilder, ElementKind, IntoReactive, Shape, View};

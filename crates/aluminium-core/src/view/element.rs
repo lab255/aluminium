@@ -99,6 +99,9 @@ pub(crate) struct Handlers {
     pub on_navigated: Option<Rc<dyn Fn(String)>>,
     pub on_title_changed: Option<Rc<dyn Fn(String)>>,
     pub on_message: Option<Rc<dyn Fn(String)>>,
+    /// Core-only polish metadata (`.polish_tag`), kept with the handlers so
+    /// it lives exactly as long as the widget. Never sent to a backend.
+    pub polish_tag: Option<&'static str>,
 }
 
 pub(crate) struct Element {

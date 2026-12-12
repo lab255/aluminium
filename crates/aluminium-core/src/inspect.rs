@@ -67,6 +67,18 @@
 //! | `cursor(id)` | `cursor(id) -> NSCursor` | `cursor(id) -> CSS name` | `cursor_at(window, point)` at the widget's centre | — |
 //! | `snapshot(id).tooltip` and the other [`SnapshotFields`] | `tooltip`, `selectable`, `line_limit`, `truncation`, `control_size`, `button_style`, `indeterminate` | same | same | same names |
 //!
+//! # Polish tags
+//!
+//! Components tag their widgets with a semantic role for polish assertions
+//! (`.polish_tag("form.label")`, `"form.control"`, `"list.row"`,
+//! `"empty_state.title"`). The tag is core-only metadata: it never goes on
+//! the wire, to a backend or to assistive technology. Read it through the
+//! core — [`UiCore::polish_tag`](crate::UiCore::polish_tag),
+//! [`UiCore::widgets_with_polish_tag`](crate::UiCore::widgets_with_polish_tag),
+//! [`HeadlessUi::find_by_polish_tag`](crate::headless::HeadlessUi::find_by_polish_tag)
+//! — and in [`WidgetSnapshot::polish_tag`], which `HeadlessUi` fills and
+//! the test kit fills for native drivers from the core.
+//!
 //! New in Phase D, with no backend method yet: `click_toolbar_item`,
 //! `click_status_item`, `drag_split_divider`, `simulate_reopen`,
 //! `simulate_quit_request`, `clipboard_text`, and the snapshot's
@@ -127,6 +139,11 @@ pub struct WidgetSnapshot {
     /// The control's alignment rect (its visible bounds, without bezel
     /// overhang or text-cell insets), in the frame's coordinate space.
     pub alignment_rect: Option<Rect>,
+    /// The component's polish tag (`.polish_tag("form.label")`): core-only
+    /// metadata the backend never sees. A native driver leaves it `None`;
+    /// the test kit fills it from [`UiCore::polish_tag`](crate::UiCore::polish_tag),
+    /// so polish assertions find "every form label" on any backend.
+    pub polish_tag: Option<&'static str>,
 }
 
 impl WidgetSnapshot {
@@ -154,6 +171,7 @@ impl WidgetSnapshot {
             indeterminate: None,
             first_baseline: None,
             alignment_rect: None,
+            polish_tag: None,
         }
     }
 }

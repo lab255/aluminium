@@ -137,6 +137,7 @@ fn index_mutation(value: &Mutation) -> u8 {
         Mutation::SetActivationPolicy { .. } => 28,
         Mutation::SetClipboardText { .. } => 29,
         Mutation::OpenUrl { .. } => 30,
+        Mutation::ScrollToVisible { .. } => 31,
     }
 }
 
@@ -243,6 +244,8 @@ fn index_prop(value: &Prop) -> u8 {
         Prop::Url(..) => 57,
         Prop::MaxLines(..) => 58,
         Prop::FollowTail(..) => 59,
+        Prop::AccessibilitySelected(..) => 60,
+        Prop::AccessibilityRequired(..) => 61,
     }
 }
 
@@ -975,8 +978,9 @@ fn every_variant_encodes_as_its_declaration_index() {
             text: String::new(),
         },
         Mutation::OpenUrl { url: String::new() },
+        Mutation::ScrollToVisible { id: WidgetId(1) },
     ];
-    assert_eq!(samples.len(), 31, "one sample per variant of Mutation");
+    assert_eq!(samples.len(), 32, "one sample per variant of Mutation");
     for (i, value) in samples.iter().enumerate() {
         assert_eq!(
             index_mutation(value) as usize,
@@ -1174,8 +1178,10 @@ fn every_variant_encodes_as_its_declaration_index() {
         Prop::Url(String::new()),
         Prop::MaxLines(0),
         Prop::FollowTail(false),
+        Prop::AccessibilitySelected(false),
+        Prop::AccessibilityRequired(false),
     ];
-    assert_eq!(samples.len(), 60, "one sample per variant of Prop");
+    assert_eq!(samples.len(), 62, "one sample per variant of Prop");
     for (i, value) in samples.iter().enumerate() {
         assert_eq!(
             index_prop(value) as usize,

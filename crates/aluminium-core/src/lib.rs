@@ -267,8 +267,8 @@ mod chrome_exports {
         SplitPane, SurfaceRole, ToolbarPlacement, WindowInsets, WindowStyle,
     };
     pub use crate::view::{
-        icon, use_window_insets, IconView, Pane, SafeArea, SplitView, StatusItem, Toolbar,
-        ToolbarItem,
+        icon, use_window_insets, IconView, LogHandle, LogView, Pane, SafeArea, SplitView,
+        StatusItem, Toolbar, ToolbarItem, WebView, WebViewHandle,
     };
 }
 pub use chrome_exports::*;

@@ -1112,6 +1112,14 @@ pub enum Prop {
     /// the user has scrolled away from the end (then it stays put until
     /// they scroll back). Defaults to `true`.
     FollowTail(bool),
+    /// The widget is the selected one of its group (a list row, a tab, a
+    /// segment): AppKit's `accessibilitySelected`, ATK's `SELECTED` state,
+    /// UIA's `SelectionItem.IsSelected`. Any native widget takes it.
+    AccessibilitySelected(bool),
+    /// The control must be filled in before its form is submitted: AppKit's
+    /// `accessibilityRequired`, ATK's `REQUIRED` state, UIA's
+    /// `IsRequiredForForm`. Any native widget takes it.
+    AccessibilityRequired(bool),
 }
 
 /// Where a native widget is attached and what its frames are relative to.
@@ -1405,6 +1413,13 @@ pub enum Mutation {
     /// its scheme). Nothing is reported back.
     OpenUrl {
         url: String,
+    },
+    /// Scroll every scroll view containing `id` the least distance that
+    /// brings the widget's frame into view (none if it already is), after
+    /// the whole batch is applied, so its frames are current. Ignored for a
+    /// widget in no scroll view. Always supported.
+    ScrollToVisible {
+        id: WidgetId,
     },
 }
 

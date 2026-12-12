@@ -310,6 +310,28 @@ impl UiCore {
         self.inner.borrow_mut().tree.metrics = Rc::new(metrics);
     }
 
+    /// The polish tag a component gave widget `id` (`.polish_tag`), if
+    /// any. Core-only metadata, for polish assertions on any backend.
+    pub fn polish_tag(&self, id: WidgetId) -> Option<&'static str> {
+        self.inner.borrow().handlers.get(&id)?.polish_tag
+    }
+
+    /// Every live widget tagged `tag`, in document order.
+    pub fn widgets_with_polish_tag(&self, tag: &str) -> Vec<WidgetId> {
+        let order = self.document_order();
+        let inner = self.inner.borrow();
+        order
+            .into_iter()
+            .flat_map(|(_, ids)| ids)
+            .filter(|id| {
+                inner
+                    .handlers
+                    .get(id)
+                    .is_some_and(|h| h.polish_tag == Some(tag))
+            })
+            .collect()
+    }
+
     /// The native widgets of every open window in document order, grouped
     /// by native parent (parents with no native children are left out).
     ///

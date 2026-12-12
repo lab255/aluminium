@@ -187,6 +187,7 @@ mod primitives;
 pub(crate) mod split;
 mod text;
 mod value;
+pub(crate) mod web;
 
 pub use crate::runtime::FocusHandle;
 pub use choice::{Checkbox, RadioGroup, Select, Switch};
@@ -206,3 +207,4 @@ pub use primitives::{PathBuilder, Shape};
 pub use split::{Pane, SplitView};
 pub use text::Text;
 pub use value::{IntoReactive, Reactive};
+pub use web::{LogHandle, LogView, WebView, WebViewHandle};

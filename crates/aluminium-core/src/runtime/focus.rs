@@ -64,6 +64,29 @@ impl FocusHandle {
         }
     }
 
+    /// Scroll the bound widget into view in every scroll view containing
+    /// it (`Mutation::ScrollToVisible`, applied after the batch so its
+    /// frame is current). Does nothing while unbound. For keyboard
+    /// navigation in lists.
+    pub fn scroll_to_visible(&self) {
+        self.emit(|id| crate::protocol::Mutation::ScrollToVisible { id });
+    }
+
+    /// Queue the mutation `make` builds for the bound widget in the current
+    /// batch. `false` (and nothing sent) while unbound or with the core
+    /// busy. Used by web view and log view handles.
+    pub(crate) fn emit(&self, make: impl FnOnce(WidgetId) -> crate::protocol::Mutation) -> bool {
+        let target = self.slot.target.borrow().clone();
+        let Some((id, core)) = target.and_then(|(id, core)| Some((id, core.upgrade()?))) else {
+            return false;
+        };
+        let Ok(mut inner) = core.try_borrow_mut() else {
+            return false;
+        };
+        inner.tree.mutations.push(make(id));
+        true
+    }
+
     /// Whether the bound widget has keyboard focus, as last reported by the
     /// backend. Not reactive: read it in a handler, or use `.on_focus()` to
     /// track focus in a signal.
