@@ -98,22 +98,21 @@ pub fn ui() -> View {
     let appearance = signal(Appearance::Light);
     effect(move || appearance.set(appearance_read()));
 
-    Column::new()
-        .padding(16.0)
-        .gap(12.0)
-        // Header with a live readout of the window size and breakpoint.
+    // The title bar is transparent and shows no title, so the page's own
+    // heading names the window.
+    Page::new()
+        // Header with a live readout of the window size and breakpoint,
+        // under the heading so it fits at any width.
         .child(
-            Row::new()
-                .gap(8.0)
-                .align(Align::Center)
-                .child(Text::new("Aluminium gallery").font_size(22.0).bold())
-                .child(Spacer::new())
+            VStack::new()
+                .spacing(Space::Related)
+                .child(Text::new("Aluminium gallery").text_style(TextRole::Title1))
                 .child(
                     Text::dynamic(move || {
                         let s = size.get();
                         format!("{:.0} × {:.0} pt · {:?}", s.width, s.height, bp.get())
                     })
-                    .color(Rgba::rgb(130, 130, 130)),
+                    .color(ColorToken::SecondaryLabel),
                 ),
         )
         .child(
@@ -122,15 +121,15 @@ pub fn ui() -> View {
                  room and stack vertically below 600 pt.",
             )
             .wrap()
-            .color(Rgba::rgb(130, 130, 130)),
+            .color(ColorToken::SecondaryLabel),
         )
         // The responsive body. The scroll viewport stays put; only the
         // arrangement inside it rebuilds when the breakpoint flips.
         .child(Scroll::new(Dyn::new(move || {
             if bp.get() == Breakpoint::Compact {
                 Column::new()
-                    .gap(20.0)
-                    .padding((0.0, 8.0))
+                    .gap(Space::Group)
+                    .padding(Insets::symmetric(0.0, Space::Sm))
                     .child(text_section())
                     .child(controls_section(clicks, level, agreed))
                     .child(input_section(name, submits))
@@ -146,27 +145,27 @@ pub fn ui() -> View {
                 // to the image strip — the strip keeps its intrinsic width
                 // for the three fits and the form takes the leftover.
                 Column::new()
-                    .gap(20.0)
-                    .padding((0.0, 8.0))
+                    .gap(Space::Group)
+                    .padding(Insets::symmetric(0.0, Space::Sm))
                     .child(
-                        Row::new()
-                            .gap(20.0)
+                        HStack::new()
+                            .spacing(Space::Group)
                             .align(Align::Start)
                             .child(text_section().grow())
                             .child(controls_section(clicks, level, agreed).grow())
                             .child(input_section(name, submits).grow()),
                     )
                     .child(
-                        Row::new()
-                            .gap(20.0)
+                        HStack::new()
+                            .spacing(Space::Group)
                             .align(Align::Start)
                             .child(textarea_section(notes).grow())
                             .child(progress_section(progress, busy).grow())
                             .child(select_section(fruit).grow()),
                     )
                     .child(
-                        Row::new()
-                            .gap(20.0)
+                        HStack::new()
+                            .spacing(Space::Group)
                             .align(Align::Start)
                             .child(form_section(advanced, shirt, qty).grow())
                             .child(image_section()),
@@ -184,22 +183,26 @@ fn glass_section(
     clock: Signal<u64>,
     appearance: Signal<Appearance>,
 ) -> Surface {
+    // Read once: the gallery never switches themes.
+    let (border, radius) = use_theme().with(|t| (t.metrics.border_width, t.metrics.radius.large));
     Surface::new()
         .material(Some(Material::Glass))
         .dynamic_background(move || {
             if hovered.get() {
-                Rgba::new(0, 122, 255, 45)
+                Color::from(ColorToken::FillHover)
             } else {
-                Rgba::new(255, 255, 255, 24)
+                // A faint white veil over the glass material, which no
+                // colour token describes.
+                Color::from(Rgba::new(255, 255, 255, 24))
             }
         })
-        .border_color(Rgba::new(255, 255, 255, 90))
-        .border_width(1.0)
-        .corner_radius(14.0)
-        .padding(14.0)
-        .gap(8.0)
+        .border_color(ColorToken::Separator)
+        .border_width(border)
+        .corner_radius(radius)
+        .padding(Space::Md)
+        .gap(Space::Control)
         .on_hover(move |value| hovered.set(value))
-        .child(Text::new("Glass & appearance").font_size(15.0).bold())
+        .child(Text::new("Glass & appearance").text_style(TextRole::Headline))
         .child(Text::dynamic(move || {
             format!("Effective appearance: {:?}", appearance.get())
         }))
@@ -215,12 +218,13 @@ fn glass_section(
         )
 }
 
-/// Static text styling: sizes, weight, color, wrapping, and alignment.
+/// Static text styling: a text role, a colour token, wrapping, and
+/// alignment.
 fn text_section() -> Column {
     section("Text")
         .child(Text::new("Plain label"))
-        .child(Text::new("Larger and bold").font_size(17.0).bold())
-        .child(Text::new("Colored").color(Rgba::rgb(0, 122, 255)))
+        .child(Text::new("Title 3 role").text_style(TextRole::Title3))
+        .child(Text::new("Accent colour").color(ColorToken::Accent))
         .child(Text::new(LONG_TEXT).wrap())
         .child(Text::new("Centered within its box").align_text(TextAlign::Center))
 }
@@ -229,9 +233,7 @@ fn text_section() -> Column {
 fn controls_section(clicks: Signal<u32>, level: Signal<f64>, agreed: Signal<bool>) -> Column {
     section("Controls")
         .child(
-            Row::new()
-                .gap(8.0)
-                .align(Align::Center)
+            HStack::new()
                 .child(
                     Button::new("Click me")
                         .tooltip("Counts your clicks")
@@ -247,7 +249,7 @@ fn controls_section(clicks: Signal<u32>, level: Signal<f64>, agreed: Signal<bool
                 .enabled(move || agreed.get())
                 .on_click(move || agreed.set(false)),
         )
-        .child(Spacer::fixed(4.0))
+        .child(breathing_room())
         // A slider bound to a live value label: both read the same signal.
         .child(Text::dynamic(move || {
             format!("Level: {:.0} %", level.get())
@@ -277,7 +279,7 @@ fn input_section(name: Signal<String>, submits: Signal<u32>) -> Column {
         .child(Text::dynamic(move || {
             format!("Enter pressed {} time(s)", submits.get())
         }))
-        .child(Spacer::fixed(4.0))
+        .child(breathing_room())
         .child(
             Button::new("Clear")
                 .on_click(move || name.set(String::new()))
@@ -299,7 +301,7 @@ fn textarea_section(notes: Signal<String>) -> Column {
                     format!("{} chars · {} line(s)", t.chars().count(), lines)
                 })
             })
-            .color(Rgba::rgb(130, 130, 130)),
+            .color(ColorToken::SecondaryLabel),
         )
 }
 
@@ -346,9 +348,7 @@ fn form_section(advanced: Signal<bool>, shirt: Signal<usize>, qty: Signal<f64>) 
         // A Switch is a bare toggle with no built-in label, so the
         // settings-row idiom pairs it with a Text pushed apart by a Spacer.
         .child(
-            Row::new()
-                .gap(8.0)
-                .align(Align::Center)
+            HStack::new()
                 .child(Text::new("Advanced options"))
                 .child(Spacer::new())
                 .child(Switch::new().a11y_label("Advanced options").bind(advanced)),
@@ -359,7 +359,7 @@ fn form_section(advanced: Signal<bool>, shirt: Signal<usize>, qty: Signal<f64>) 
             move || advanced.get(),
             || {
                 Text::new("Advanced mode is on.")
-                    .color(Rgba::rgb(0, 122, 255))
+                    .color(ColorToken::Accent)
                     .into()
             },
         ))
@@ -393,8 +393,9 @@ fn form_section(advanced: Signal<bool>, shirt: Signal<usize>, qty: Signal<f64>) 
 /// letterboxes, Cover crops (clipped to the frame), Stretch distorts.
 fn image_section() -> Column {
     section("Image").child(
-        Row::new()
-            .gap(16.0)
+        HStack::new()
+            .spacing(Space::Lg)
+            .align(Align::Start)
             .child(fitted_image("Contain", ImageFit::Contain))
             .child(fitted_image("Cover", ImageFit::Cover))
             .child(fitted_image("Stretch", ImageFit::Stretch)),
@@ -402,9 +403,9 @@ fn image_section() -> Column {
 }
 
 /// One labeled image at a fixed 120×80 frame.
-fn fitted_image(label: &str, fit: ImageFit) -> Column {
-    Column::new()
-        .gap(4.0)
+fn fitted_image(label: &str, fit: ImageFit) -> VStack {
+    VStack::new()
+        .spacing(Space::Related)
         .child(
             Image::new(GRADIENT)
                 .fit(fit)
@@ -412,12 +413,18 @@ fn fitted_image(label: &str, fit: ImageFit) -> Column {
                 .width(120.0)
                 .height(80.0),
         )
-        .child(Text::new(label).color(Rgba::rgb(130, 130, 130)))
+        .child(Text::new(label).color(ColorToken::SecondaryLabel))
+}
+
+/// Extra room between two groups inside one section: the theme's
+/// `Space::Xs` step (a `Spacer` takes points, not a `Space`).
+fn breathing_room() -> Spacer {
+    Spacer::fixed(use_theme().with(|t| t.metrics.spacing.xs))
 }
 
 /// A titled section column, shared by the sections above.
 fn section(title: &str) -> Column {
     Column::new()
-        .gap(10.0)
-        .child(Text::new(title).font_size(15.0).bold())
+        .gap(Space::Control)
+        .child(Text::new(title).text_style(TextRole::Headline))
 }
