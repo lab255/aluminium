@@ -3,8 +3,8 @@
 # (for $GITHUB_OUTPUT) after a line saying why.
 #
 # They always run, except on a draft pull request that neither has the
-# `native` label nor changes a backend, the test kit, the conformance lists
-# or CI. The inputs are the pull request's current state (the workflow reads
+# `native` label nor changes a backend, the test kit, the conformance lists,
+# the visual baselines or CI. The inputs are the pull request's current state (the workflow reads
 # it from the API, so re-running a job after labelling sees the label):
 #
 #   EVENT    the event name (pull_request, push, ...)
@@ -23,7 +23,7 @@ decide() {
   if grep -qxF native <<<"${LABELS:-}"; then
     echo "a draft with the native label"; return 0
   fi
-  if grep -qE '^(crates/aluminium-(macos|windows|gtk|testkit)/|tests/conformance/|\.github/)' \
+  if grep -qE '^(crates/aluminium-(macos|windows|gtk|testkit)/|tests/(conformance|visual)/|\.github/)' \
        <<<"${CHANGED:-}"; then
     echo "a draft that changes what the native jobs test"; return 0
   fi

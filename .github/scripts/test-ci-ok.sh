@@ -8,12 +8,14 @@ workflow="$here/../workflows/ci.yml"
 failures=0
 fail() { echo "FAIL: $*"; failures=$((failures + 1)); }
 
-# needs <check> <native decision> <native> [msrv] [deny] [typescript]
+# needs <check> <native decision> <native> [msrv] [deny] [typescript] [bench]
 needs() {
   jq -n --arg check "$1" --arg decision "$2" --arg native "$3" \
-        --arg msrv "${4:-success}" --arg deny "${5:-success}" --arg ts "${6:-success}" '
+        --arg msrv "${4:-success}" --arg deny "${5:-success}" --arg ts "${6:-success}" \
+        --arg bench "${7:-success}" '
     { check: { result: $check, outputs: (if $decision == "" then {} else { native: $decision } end) },
       native: { result: $native, outputs: {} },
+      bench: { result: $bench, outputs: {} },
       msrv: { result: $msrv, outputs: {} },
       deny: { result: $deny, outputs: {} },
       typescript: { result: $ts, outputs: {} } }'
@@ -41,6 +43,8 @@ ok "msrv failed"                          1 "$(needs success true success failur
 ok "deny cancelled"                       1 "$(needs success true success success cancelled)"
 ok "typescript skipped"                   1 "$(needs success true success success success skipped)"
 ok "a job missing"                        1 "$(needs success true success | jq 'del(.deny)')"
+ok "bench failed"                         1 "$(needs success true success success success success failure)"
+ok "bench missing"                        1 "$(needs success true success | jq 'del(.bench)')"
 ok "not the needs object"                 1 "[]"
 ok "empty"                                1 ""
 
@@ -62,6 +66,7 @@ decide "draft, native label"             true  pull_request true  $'docs\nnative
 decide "draft touching a backend"        true  pull_request true  ""                 "$backend"
 decide "draft touching the test kit"     true  pull_request true  "" "crates/aluminium-testkit/src/lib.rs"
 decide "draft touching a list"           true  pull_request true  "" "tests/conformance/expected-fail/linux.txt"
+decide "draft touching a visual baseline" true pull_request true  "" "tests/visual/baselines/macos-15/gallery.light.png"
 decide "draft touching CI"               true  pull_request true  "" ".github/workflows/ci.yml"
 decide "draft touching the core only"    false pull_request true  "" "crates/aluminium-core/src/lib.rs"
 
@@ -70,7 +75,7 @@ decide "draft touching the core only"    false pull_request true  "" "crates/alu
 # must never leave ci-ok skipped).
 block=$(awk '/^  ci-ok:/{on=1; next} on && /^  [a-z]/{exit} on' "$workflow")
 grep -qxF '    if: always()' <<<"$block" || fail "ci-ok's if: is not exactly always()"
-grep -qxF '    needs: [check, native, msrv, deny, typescript]' <<<"$block" \
+grep -qxF '    needs: [check, native, bench, msrv, deny, typescript]' <<<"$block" \
   || fail "ci-ok does not need every required job"
 grep -qF 'ci-ok.sh' <<<"$block" || fail "ci-ok does not run ci-ok.sh"
 if grep -nE 'github\.event\.(label|action)' "$workflow"; then
