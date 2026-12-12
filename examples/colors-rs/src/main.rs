@@ -24,15 +24,19 @@ const PRESETS: [(&str, f64, f64, f64); 6] = [
 ];
 
 fn main() -> Result<(), aluminium::AluError> {
-    App::new()
-        .window(
-            Window::new("Color Mixer", ui)
-                .size(460.0, 400.0)
-                // The narrowest and shortest window that still fits the
-                // six presets in one row and every group without overlap.
-                .min_size(440.0, 380.0),
-        )
-        .run()
+    app().run()
+}
+
+/// The app `main` runs. Public so the layout tests (`tests/layout.rs`)
+/// can build exactly this app headlessly.
+pub fn app() -> App {
+    App::new().window(
+        Window::new("Color Mixer", ui)
+            .size(460.0, 400.0)
+            // The narrowest and shortest window that still fits the
+            // six presets in one row and every group without overlap.
+            .min_size(440.0, 380.0),
+    )
 }
 
 /// Round a raw slider position to a displayable channel, optionally snapped
