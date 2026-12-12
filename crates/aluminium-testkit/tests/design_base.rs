@@ -5,7 +5,7 @@
 //! lose them.
 
 use aluminium_core::headless::HeadlessUi;
-use aluminium_core::{DefaultMetrics, PlatformMetrics, Rect, WidgetKind, WindowId};
+use aluminium_core::{DefaultMetrics, NativeParent, PlatformMetrics, Rect, WidgetKind, WindowId};
 use aluminium_testkit::examples::Example;
 use aluminium_testkit::headless::tree_of;
 
@@ -39,8 +39,22 @@ fn frame(ui: &HeadlessUi, text: &str) -> Rect {
     .frame
 }
 
-fn frame_of_kind(ui: &HeadlessUi, kind: WidgetKind) -> Rect {
-    ui.widget(ui.only(kind)).frame
+/// The frame of the one `Scroll` inside the window's root scroll view.
+fn list_scroll(ui: &HeadlessUi) -> Rect {
+    let root = ui.native_children(NativeParent::Window(WINDOW));
+    let [page] = root[..] else {
+        panic!("one root view, got {root:?}")
+    };
+    assert_eq!(ui.widget(page).kind, WidgetKind::Scroll, "the page scrolls");
+    let lists: Vec<_> = ui
+        .native_children(NativeParent::ScrollContent(page))
+        .into_iter()
+        .filter(|&id| ui.widget(id).kind == WidgetKind::Scroll)
+        .collect();
+    let [list] = lists[..] else {
+        panic!("one list, got {lists:?}")
+    };
+    ui.widget(list).frame
 }
 
 #[test]
@@ -62,7 +76,9 @@ fn counter_content_is_vertically_centred_at_all_three_sizes() {
 #[test]
 fn todo_scroll_has_room_and_the_footer_sits_at_the_bottom() {
     for (w, h, ui) in at_three_sizes("todo-rs") {
-        let scroll = frame_of_kind(&ui, WidgetKind::Scroll);
+        // The list's scroll view, inside the page's own (since WS-9B a
+        // page's content is always in a scroll view).
+        let scroll = list_scroll(&ui);
         assert!(scroll.height > 0.0, "{w}x{h}: {scroll:?}");
         // The footer row is the last thing in the window: its button's
         // bottom edge is the window's bottom less the 16pt padding.

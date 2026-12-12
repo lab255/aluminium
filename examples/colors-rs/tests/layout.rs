@@ -20,6 +20,13 @@ fn every_widget_keeps_the_page_margin_at_the_minimum_size() {
     let margin = Theme::system().layout.window_margin;
     let mut checked = 0;
     for widget in ui.widgets.values() {
+        // The page's own scroll view is the whole window; its content is
+        // what keeps the margin.
+        if widget.kind == aluminium::WidgetKind::Scroll
+            && widget.parent == aluminium::NativeParent::Window(WindowId(1))
+        {
+            continue;
+        }
         let f = widget.frame;
         assert!(
             f.x >= margin
