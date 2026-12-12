@@ -298,14 +298,17 @@ fn group_surface(capabilities: Capabilities) -> Look {
 /// A Group surface, wrapped by `wrap` (for a theme scope).
 fn group_surface_in(capabilities: Capabilities, wrap: impl Fn(View) -> View + 'static) -> Look {
     let ui = HeadlessUi::with_capabilities(
-        App::new().window(Window::new("Main", move || {
-            wrap(
-                Surface::new()
-                    .role(SurfaceRole::Group)
-                    .child(Text::new("inside"))
-                    .into(),
-            )
-        })),
+        // A fixed theme: the default follows the host platform.
+        App::new()
+            .theme(Theme::aluminium())
+            .window(Window::new("Main", move || {
+                wrap(
+                    Surface::new()
+                        .role(SurfaceRole::Group)
+                        .child(Text::new("inside"))
+                        .into(),
+                )
+            })),
         capabilities,
     );
     let w = &ui.widgets[&ui.only(WidgetKind::Surface)];
@@ -324,7 +327,7 @@ fn a_group_surface_without_the_capability_gets_the_theme_look() {
     assert_eq!(role, None, "no role sent");
     assert!(background.is_some(), "theme background");
     assert!(border.is_some(), "theme border");
-    let metrics = Theme::default().metrics;
+    let metrics = Theme::aluminium().metrics;
     assert_eq!(border_width, metrics.border_width);
     assert_eq!(radius, metrics.radius.medium, "the theme's medium radius");
 }
