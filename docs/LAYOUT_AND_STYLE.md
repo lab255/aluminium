@@ -94,17 +94,31 @@ backend reports, per kind, the text inset (frame top to the top of the
 first line's text box, at the control's natural height) and how the
 control places its content when its frame is taller or shorter
 (`ControlMetrics::content_placement`): a push button, pop-up or checkbox
-centres it, a label, text field or radio group keeps it at the top. So an
-AppKit button stretched from 24pt to 64pt draws its title 20pt lower, and
-its neighbours follow the title, not the frame
+centres it; a label or radio group keeps it at the top; a text field keeps
+it near the top until it has 8pt to spare and centres the rest
+(`ContentPlacement::CenterPast(8.0)`, which is how Aluminium's AppKit field
+cell draws). So an AppKit button stretched from 24pt to 64pt draws its
+title 20pt lower and a field 16pt lower (both read back from rendered
+pixels), and their neighbours follow the text, not the frame
 (`ControlMetrics::first_baseline_in`). The font's ascent comes from
 `TextMeasurer::font_metrics`. A container's first baseline is its first
 child's; a view with no text (a slider, an image) aligns its bottom edge.
 
+A text control whose backend reports no text inset (Win32 and GTK until
+their Phase D metrics) is taken to centre its first line in its frame:
+its baseline is half the frame's spare height above the line, plus the
+font's ascent. That is how push buttons, entries and one-line labels draw
+on those platforms, so a label next to a tall button meets its title
+rather than its bottom edge.
+
 The core aligns baselines itself: it lays out, gives each child the top
 margin that brings its baseline to the lowest in the row, and lays out
-again only if a margin changed. Frames are snapped to device pixels, so
-two baselines meet to within one device pixel.
+again until no margin changes (a fixpoint: each round settles one more
+level of nesting, so a deep tree takes a few rounds on its first layout
+and a settled one takes none). Frames are snapped to device pixels, so
+two baselines meet to within one device pixel. Switching a row between
+`Align::Baseline` and another alignment takes effect immediately, in
+either direction.
 
 ```rust
 HStack::new()
@@ -140,8 +154,10 @@ Every cell in a column has the column's width: `GridColumn::fit()` is as
 wide as its widest cell (a form's label column), `GridColumn::fill()` takes
 the width left over (`ColumnWidth::Fill(share)` splits it),
 `ColumnWidth::Points` is fixed. A column's `align` places its cells across
-it (`None` stretches them); `GridItem::justify` overrides it for one cell,
-`GridItem::span` spans columns, and `GridItem::align` overrides the row's
+it (`None` stretches them, and a stretched control with a default width,
+such as a text field, fills the column instead); `GridItem::justify`
+overrides it for one cell, `GridItem::span` spans columns (clamped to the
+grid's 16384-track limit), and `GridItem::align` overrides the row's
 vertical alignment (`GridProps::align`, `Align::Baseline` by default).
 `row_spacing` and `column_spacing` are tokens (`Space::Control`). Rows are
 packed at the top at their content's height. It runs on taffy's CSS grid.
@@ -152,12 +168,16 @@ packed at the top at their content's height. It runs on taffy's CSS grid.
 and is exactly that tall, keeps its content `Space::WindowMargin` from its
 edges, and stacks its children `Space::Control` apart. Its content column
 is clamped to the theme's `content_max_width` (none on macOS, 1000 on
-Windows, 600 on GNOME) and centred. It scrolls when its content is taller
-than it (`PageScroll::Automatic`), unless one of its own children is a
-`Scroll` (a list), which then gets the room left over and scrolls instead;
-`.scroll(PageScroll::Always | Never)` overrides that. Scrolling or not,
-the content column is at least the page's height, so a `Spacer` still
-pushes a footer to the bottom. The page also pads by the window's insets,
+Windows, 600 on GNOME) and centred. Its content is in a scroll view that
+scrolls when the content is taller than the page (`PageScroll::Automatic`).
+A growing `Scroll` among its own children (a list) takes the height the
+others leave, so it scrolls itself while they fit; when they do not, it
+keeps three regular rows' height and the page scrolls, so everything stays
+reachable. The page's structure never depends on its children, so adding
+a list does not recreate the rest (a field being edited keeps its edit).
+`.scroll(PageScroll::Never)` turns scrolling off. Scrolling or not, the
+content column is at least the page's height, so a `Spacer` still pushes a
+footer to the bottom. The page also pads by the window's insets,
 which are zero until the window reports them (WS-1 Phase D).
 
 ### Control size
@@ -168,7 +188,13 @@ platform's small metrics and drawn small. The nearest scope wins, a
 control's own `.control_size(..)` beats any scope, and content built later
 (a `Dyn` rebuild, new rows of a keyed list) inherits too. `VStack`,
 `HStack`, `Grid` and `Page` take the same as a prop (`.control_size(..)`).
-Components built inside read it with `use_control_size()`.
+The primitives' `.control_size(..)` prop is what reaches the native
+control. A component reads the inherited size with `use_control_size()`
+while it is being built: inside a `Dyn`, or in the `build` function of
+`ControlSizeScope::new_with(size, || ..)`. Content passed to
+`ControlSizeScope::new` was built before the scope, so a component that
+reads the size eagerly there sees the enclosing size (its controls still
+inherit the scope's).
 
 ## The root view fills the window
 
