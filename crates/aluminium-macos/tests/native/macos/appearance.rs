@@ -40,8 +40,22 @@ fn symbol_and_appearance() -> App {
 /// dark exactly when the label colour resolves light. A name is not
 /// enough: an appearance made from the high-contrast dark name draws as
 /// Aqua, so a name match would call that window dark.
+///
+/// It runs from both host appearances, set with the driver (and cleared
+/// when it drops), so it does not depend on the Mac's own setting.
 fn every_dark_appearance_reaches_the_core_as_dark() {
-    let mut driver = driver(symbol_and_appearance());
+    for host in [Appearance::Light, Appearance::Dark] {
+        let mut driver = driver(symbol_and_appearance());
+        driver
+            .simulate_system_appearance(Some(host))
+            .expect("host appearance");
+        driver.pump(SETTLE);
+        find_text(&driver, &format!("Appearance: {host:?}"));
+        every_dark_appearance_is_dark_from(&mut driver);
+    }
+}
+
+fn every_dark_appearance_is_dark_from(driver: &mut aluminium_macos::MacosTestDriver) {
     let window = driver.window(WindowId(1)).expect("window");
     let names = [
         "NSAppearanceNameDarkAqua",
@@ -60,7 +74,7 @@ fn every_dark_appearance_reaches_the_core_as_dark() {
         } else {
             "Light"
         };
-        find_text(&driver, &format!("Appearance: {drawn}"));
+        find_text(driver, &format!("Appearance: {drawn}"));
         reported.push((name, drawn));
     }
     // The plain appearances are unambiguous.

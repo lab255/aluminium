@@ -1,17 +1,17 @@
 //! Windows, the flipped root view, and appearance reporting.
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::rc::{Rc, Weak};
 
 use aluminium_core::protocol::{Event, WindowId};
 
 use objc2::rc::Retained;
 use objc2::runtime::ProtocolObject;
-use objc2::{define_class, msg_send, DefinedClass, MainThreadMarker, MainThreadOnly};
+use objc2::{define_class, msg_send, DefinedClass, MainThreadMarker, MainThreadOnly, Message};
 use objc2_app_kit::{
     NSAppearance, NSAppearanceCustomization, NSAppearanceNameAqua, NSAppearanceNameDarkAqua,
-    NSBackingStoreType, NSColor, NSColorSpace, NSView, NSWindow, NSWindowStyleMask,
-    NSWindowTitleVisibility,
+    NSBackingStoreType, NSColor, NSColorSpace, NSEvent, NSEventType, NSResponder, NSView, NSWindow,
+    NSWindowStyleMask, NSWindowTitleVisibility,
 };
 use objc2_foundation::{NSArray, NSObjectProtocol, NSPoint, NSRect, NSSize, NSString};
 
@@ -44,6 +44,40 @@ impl Shared {
         };
         if changed {
             self.dispatch(Event::WindowAppearanceChanged { window, appearance });
+        }
+    }
+
+    /// Report every window whose backing scale differs from the one last
+    /// reported (1.0 for a new window): after a window is shown, and when
+    /// AppKit says a window's backing properties changed (another display,
+    /// another resolution).
+    pub(super) fn report_scales(self: &Rc<Self>) {
+        if self.state.borrow().applying {
+            self.state.borrow_mut().scale_dirty = true;
+            return;
+        }
+        let windows = self
+            .state
+            .borrow()
+            .windows
+            .iter()
+            .map(|(&id, entry)| (id, entry.window.clone()))
+            .collect::<Vec<_>>();
+        for (window, native) in windows {
+            let scale = native.backingScaleFactor() as f32;
+            let changed = {
+                let mut st = self.state.borrow_mut();
+                if !st.windows.contains_key(&window) {
+                    continue; // closed by an earlier report's reply
+                }
+                let last = st.scales.entry(window).or_insert(1.0);
+                let changed = *last != scale;
+                *last = scale;
+                changed
+            };
+            if changed {
+                self.dispatch(Event::WindowScaleChanged { window, scale });
+            }
         }
     }
 
@@ -92,17 +126,7 @@ impl Shared {
         if transparent {
             style |= NSWindowStyleMask::FullSizeContentView;
         }
-        // SAFETY: Standard window creation; we disable release-when-closed
-        // below so the `Retained` we hold stays the sole owner.
-        let window = unsafe {
-            NSWindow::initWithContentRect_styleMask_backing_defer(
-                NSWindow::alloc(mtm),
-                content_rect,
-                style,
-                NSBackingStoreType::Buffered,
-                false,
-            )
-        };
+        let window = AluWindow::create(mtm, Rc::downgrade(self), content_rect, style);
         // SAFETY: Required for windows created outside a window controller so
         // that closing does not free the object behind our back.
         unsafe { window.setReleasedWhenClosed(false) };
@@ -165,6 +189,8 @@ impl Shared {
 
         let mut st = self.state.borrow_mut();
         st.cascade_from = cascade_from;
+        // The first window is the focus window until one becomes key.
+        st.focus_window.get_or_insert(id);
         st.window_by_ptr
             .insert(Retained::as_ptr(&window) as usize, id);
         st.windows.insert(
@@ -193,13 +219,25 @@ impl Shared {
             st.window_by_ptr
                 .remove(&(Retained::as_ptr(&entry.window) as usize));
             st.pending_show.retain(|w| *w != id);
+            if st.focus_window == Some(id) {
+                st.focus_window = None;
+            }
             st.appearances.remove(&id);
+            st.scales.remove(&id);
             st.pending_appearances.remove(&id);
             if st.windows.is_empty() {
                 st.cascade_from = None;
             }
             entry
         };
+        // Its widgets go with it; their focus loss is not reported.
+        let focused = self.state.borrow().focused;
+        if focused
+            .and_then(|id| self.window_of(id))
+            .is_some_and(|w| std::ptr::eq(&*w, &*entry.window))
+        {
+            self.state.borrow_mut().focused = None;
+        }
         // Detach first so closing produces no further delegate callbacks.
         entry.window.setDelegate(None);
         let editor = self
@@ -240,15 +278,29 @@ pub(super) fn apply_window_appearance(
     window.setAppearance(value.as_deref());
 }
 
-/// Light or dark, as AppKit itself decides it for an appearance, rather
-/// than by the spelling of its name. A name can say "Dark" for an
-/// appearance that draws light: one made with `appearanceNamed:` from a
-/// high-contrast dark name, for instance, which AppKit draws as Aqua.
+/// Light or dark, as AppKit draws an appearance: dark exactly when the
+/// label colour resolves light under it. Neither the name nor
+/// `bestMatchFromAppearancesWithNames:` is enough: an appearance made with
+/// `appearanceNamed:` from a high-contrast dark name draws light, yet
+/// matches DarkAqua when the app itself is dark.
 pub(super) fn appearance_from(appearance: &NSAppearance) -> aluminium_core::Appearance {
-    // SAFETY: AppKit's appearance name constants, read on the main thread.
-    let (aqua, dark) = unsafe { (NSAppearanceNameAqua, NSAppearanceNameDarkAqua) };
-    let best = appearance.bestMatchFromAppearancesWithNames(&NSArray::from_slice(&[aqua, dark]));
-    if best.is_some_and(|name| &*name == dark) {
+    let label_brightness = super::color::with_appearance(appearance, || {
+        NSColor::labelColor()
+            .colorUsingColorSpace(&NSColorSpace::sRGBColorSpace())
+            .map(|c| (c.redComponent() + c.greenComponent() + c.blueComponent()) / 3.0)
+    });
+    let dark = match label_brightness {
+        Some(brightness) => brightness > 0.5,
+        None => {
+            // SAFETY: AppKit's appearance name constants, read on the main
+            // thread.
+            let (aqua, dark) = unsafe { (NSAppearanceNameAqua, NSAppearanceNameDarkAqua) };
+            appearance
+                .bestMatchFromAppearancesWithNames(&NSArray::from_slice(&[aqua, dark]))
+                .is_some_and(|name| &*name == dark)
+        }
+    };
+    if dark {
         aluminium_core::Appearance::Dark
     } else {
         aluminium_core::Appearance::Light
@@ -257,6 +309,9 @@ pub(super) fn appearance_from(appearance: &NSAppearance) -> aluminium_core::Appe
 
 pub(super) struct FlippedViewIvars {
     root: RefCell<Option<(Weak<Shared>, WindowId)>>,
+    /// `AccessibilityHidden` on the widget this view belongs to: it then
+    /// answers no accessibility children, taking its subtree out.
+    a11y_hidden: Cell<bool>,
 }
 
 define_class!(
@@ -294,6 +349,31 @@ define_class!(
             }
             shared.report_appearance(window, appearance);
         }
+
+        /// The window's content view hears when the window moves to a
+        /// display with another scale.
+        #[unsafe(method(viewDidChangeBackingProperties))]
+        fn view_did_change_backing_properties(&self) {
+            let _: () = unsafe { msg_send![super(self), viewDidChangeBackingProperties] };
+            let Some((weak, _)) = self.ivars().root.borrow().as_ref().cloned() else {
+                return;
+            };
+            if let Some(shared) = weak.upgrade() {
+                shared.report_scales();
+            }
+        }
+
+        // SAFETY: overrides the NSAccessibility method with the same
+        // signature; returns an autoreleased array or nil.
+        #[unsafe(method_id(accessibilityChildren))]
+        fn accessibility_children(&self) -> Option<Retained<NSArray>> {
+            if self.ivars().a11y_hidden.get() {
+                Some(NSArray::new())
+            } else {
+                // SAFETY: the superclass implementation takes no arguments.
+                unsafe { msg_send![super(self), accessibilityChildren] }
+            }
+        }
     }
 );
 
@@ -301,6 +381,7 @@ impl FlippedView {
     pub(super) fn new(mtm: MainThreadMarker) -> Retained<Self> {
         let this = Self::alloc(mtm).set_ivars(FlippedViewIvars {
             root: RefCell::new(None),
+            a11y_hidden: Cell::new(false),
         });
         // SAFETY: `NSView`'s designated initializer, called on an allocated
         // instance with initialized ivars.
@@ -309,9 +390,155 @@ impl FlippedView {
         }
     }
 
+    /// Take this view's subtree out of the accessibility tree, or put it
+    /// back.
+    pub(super) fn set_a11y_hidden(&self, hidden: bool) {
+        self.ivars().a11y_hidden.set(hidden);
+    }
+
     fn new_root(mtm: MainThreadMarker, shared: Weak<Shared>, window: WindowId) -> Retained<Self> {
         let view = Self::new(mtm);
         *view.ivars().root.borrow_mut() = Some((shared, window));
         view
+    }
+}
+
+pub(super) struct AluWindowIvars {
+    shared: Weak<Shared>,
+    /// The last key-down this window dispatched, so the same event
+    /// arriving again through another route (`performKeyEquivalent:`, then
+    /// `sendEvent:`) goes straight to AppKit. Holding it keeps its address
+    /// from being reused by a later event.
+    seen: RefCell<Option<Retained<NSEvent>>>,
+    /// How deep in `makeFirstResponder:` calls we are. Moving focus into a
+    /// text field makes the field, then its field editor, first responder
+    /// through nested calls; only the state after the outermost one
+    /// counts.
+    responder_depth: Cell<u32>,
+}
+
+define_class!(
+    // SAFETY: NSWindow has no subclassing requirements beyond calling its
+    // designated initializer (done in `new`); `AluWindow` has no `Drop`.
+    #[unsafe(super(NSWindow, NSResponder, objc2_foundation::NSObject))]
+    #[thread_kind = MainThreadOnly]
+    #[name = "AluminiumWindow"]
+    #[ivars = AluWindowIvars]
+    /// The window: tracks focus and runs keyboard dispatch (see `focus.rs`
+    /// and `keyboard.rs`).
+    pub(super) struct AluWindow;
+
+    // SAFETY: `NSObjectProtocol` has no safety requirements.
+    unsafe impl NSObjectProtocol for AluWindow {}
+
+    impl AluWindow {
+        // SAFETY: overrides NSWindow's method with the same signature.
+        #[unsafe(method(makeFirstResponder:))]
+        fn make_first_responder(&self, responder: Option<&NSResponder>) -> bool {
+            let depth = &self.ivars().responder_depth;
+            depth.set(depth.get() + 1);
+            // SAFETY: the superclass implementation, same arguments.
+            let made: bool = unsafe { msg_send![super(self), makeFirstResponder: responder] };
+            depth.set(depth.get() - 1);
+            if depth.get() == 0 {
+                if let Some(shared) = self.ivars().shared.upgrade() {
+                    shared.sync_focus();
+                }
+            }
+            made
+        }
+
+        // SAFETY: as above.
+        #[unsafe(method(becomeKeyWindow))]
+        fn become_key_window(&self) {
+            // SAFETY: the superclass implementation takes no arguments.
+            let _: () = unsafe { msg_send![super(self), becomeKeyWindow] };
+            if let Some(shared) = self.ivars().shared.upgrade() {
+                shared.window_became_key(self);
+            }
+        }
+
+        // SAFETY: as above.
+        #[unsafe(method(sendEvent:))]
+        fn send_event(&self, event: &NSEvent) {
+            let native = || {
+                // SAFETY: the superclass implementation, same argument.
+                let _: () = unsafe { msg_send![super(self), sendEvent: event] };
+                true
+            };
+            let Some(shared) = self.ivars().shared.upgrade() else {
+                native();
+                return;
+            };
+            shared.state.borrow_mut().in_event += 1;
+            if event.r#type() == NSEventType::KeyDown && !self.already_seen(event) {
+                shared.handle_key(self, event, &native);
+            } else {
+                native();
+            }
+            shared.event_done();
+        }
+
+        // SAFETY: as above.
+        #[unsafe(method(performKeyEquivalent:))]
+        fn perform_key_equivalent(&self, event: &NSEvent) -> bool {
+            let native = || -> bool {
+                // SAFETY: the superclass implementation, same argument.
+                unsafe { msg_send![super(self), performKeyEquivalent: event] }
+            };
+            // AppKit offers Command keys here before `sendEvent:`; other
+            // keys arrive here only from inside `sendEvent:`'s handling.
+            let ours = event.r#type() == NSEventType::KeyDown
+                && super::keyboard::is_command_key(event)
+                && !self.already_seen(event);
+            match self.ivars().shared.upgrade().filter(|_| ours) {
+                Some(shared) => {
+                    shared.state.borrow_mut().in_event += 1;
+                    let handled = shared.handle_key(self, event, &native);
+                    shared.event_done();
+                    handled
+                }
+                None => native(),
+            }
+        }
+    }
+);
+
+impl AluWindow {
+    /// A new window, as an `NSWindow`.
+    fn create(
+        mtm: MainThreadMarker,
+        shared: Weak<Shared>,
+        content_rect: NSRect,
+        style: NSWindowStyleMask,
+    ) -> Retained<NSWindow> {
+        let this = Self::alloc(mtm).set_ivars(AluWindowIvars {
+            shared,
+            seen: RefCell::new(None),
+            responder_depth: Cell::new(0),
+        });
+        // SAFETY: NSWindow's designated initializer; we disable
+        // release-when-closed in `create_window` so the `Retained` we hold
+        // stays the sole owner.
+        let window: Retained<Self> = unsafe {
+            msg_send![
+                super(this),
+                initWithContentRect: content_rect,
+                styleMask: style,
+                backing: NSBackingStoreType::Buffered,
+                defer: false
+            ]
+        };
+        window.into_super()
+    }
+
+    /// Whether this key-down was dispatched already; records it if not.
+    fn already_seen(&self, event: &NSEvent) -> bool {
+        let mut seen = self.ivars().seen.borrow_mut();
+        if seen.as_deref().is_some_and(|e| std::ptr::eq(e, event)) {
+            return true;
+        }
+        *seen = Some(event.retain());
+        false
     }
 }

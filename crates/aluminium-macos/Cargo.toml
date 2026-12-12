@@ -17,6 +17,9 @@ objc2-app-kit = { workspace = true }
 block2 = { workspace = true }
 
 [target.'cfg(target_os = "macos")'.dev-dependencies]
+# The native tests build the gallery example, which is written against the
+# umbrella crate (`tests/native/macos/a11y.rs`).
+aluminium = { workspace = true }
 objc2 = { workspace = true }
 objc2-foundation = { workspace = true }
 objc2-app-kit = { workspace = true }
