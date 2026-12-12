@@ -473,7 +473,7 @@ define_class!(
             shared.state.borrow_mut().in_event += 1;
             if event.r#type() == NSEventType::KeyDown && !self.already_seen(event) {
                 shared.handle_key(self, event, &native);
-            } else {
+            } else if !shared.context_click(self, event) {
                 native();
             }
             shared.event_done();

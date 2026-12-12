@@ -119,7 +119,7 @@ impl MacosTestDriver {
         let options = LaunchOptions {
             frame_autosave,
             platform_metrics,
-            answer_file_dialogs: true,
+            test_driver: true,
             layout_measurer,
         };
         let shared = Shared::launch(mtm, UiCore::new(app), measurer, options);
@@ -602,6 +602,102 @@ impl MacosTestDriver {
         st.file_dialog_responses
             .get_or_insert_with(VecDeque::new)
             .push_back(response);
+        Ok(())
+    }
+}
+
+/// Menus: the bar and context menus, driven through AppKit's own menu
+/// paths.
+impl MacosTestDriver {
+    /// Choose an item of the main menu by its path (menu titles, then the
+    /// item's title), as clicking it does: AppKit validates the menu, and a
+    /// disabled item does nothing (an error). The item's action is sent the
+    /// way a click sends it (`performActionForItemAtIndex:`).
+    pub fn choose_menu_item(&mut self, path: &[&str]) -> Result<(), String> {
+        let app = NSApplication::sharedApplication(self.mtm);
+        let mut menu = app.mainMenu().ok_or("no main menu")?;
+        let (last, submenus) = path.split_last().ok_or("an empty path")?;
+        for title in submenus {
+            let item = menu
+                .itemWithTitle(&NSString::from_str(title))
+                .ok_or_else(|| format!("no menu {title:?} in {path:?}"))?;
+            menu = item
+                .submenu()
+                .ok_or_else(|| format!("{title:?} has no submenu"))?;
+        }
+        menu.update();
+        let item = menu
+            .itemWithTitle(&NSString::from_str(last))
+            .ok_or_else(|| format!("no menu item {path:?}"))?;
+        if !item.isEnabled() || item.action().is_none() {
+            return Err(format!("menu item {path:?} is disabled"));
+        }
+        menu.performActionForItemAtIndex(menu.indexOfItem(&item));
+        Ok(())
+    }
+
+    /// Arm the answer to the next context menu the app shows: `Some(path)`
+    /// chooses the item the path names (submenu titles, then the item's
+    /// title) and `None` dismisses the menu, as Escape does. Each call arms
+    /// one menu, in order. The menu still pops up and tracks in its own
+    /// loop, exactly as in an app, and is answered from inside it; a menu
+    /// shown with no answer armed is dismissed, so it cannot block the
+    /// test. A path naming a disabled item only dismisses the menu.
+    pub fn respond_to_next_context_menu(&mut self, response: Option<Vec<String>>) {
+        self.shared
+            .state
+            .borrow_mut()
+            .context_menu_responses
+            .get_or_insert_with(VecDeque::new)
+            .push_back(response);
+    }
+
+    /// The last context menu shown, kept for inspection after it closed.
+    pub fn last_context_menu(&self) -> Option<Retained<objc2_app_kit::NSMenu>> {
+        self.shared.state.borrow().last_context_menu.clone()
+    }
+
+    /// Ask for a context menu on widget `id` at `(x, y)` from its frame's
+    /// top-left corner, as a secondary click there does: a right
+    /// mouse-down event delivered through `-[NSApplication sendEvent:]`
+    /// (with `control`, a Control-click instead). Arm the answer first with
+    /// [`respond_to_next_context_menu`](Self::respond_to_next_context_menu).
+    pub fn context_click(
+        &mut self,
+        id: WidgetId,
+        x: f32,
+        y: f32,
+        control: bool,
+    ) -> Result<(), String> {
+        let view = self.view(id).ok_or_else(|| format!("no widget {id}"))?;
+        let window = view
+            .window()
+            .ok_or_else(|| format!("{id} is in no window"))?;
+        let point = view.convertPoint_toView(super::context_menu::view_point(&view, x, y), None);
+        let (kind, flags) = if control {
+            (
+                objc2_app_kit::NSEventType::LeftMouseDown,
+                objc2_app_kit::NSEventModifierFlags::Control,
+            )
+        } else {
+            (
+                objc2_app_kit::NSEventType::RightMouseDown,
+                objc2_app_kit::NSEventModifierFlags::empty(),
+            )
+        };
+        let event = objc2_app_kit::NSEvent::mouseEventWithType_location_modifierFlags_timestamp_windowNumber_context_eventNumber_clickCount_pressure(
+            kind,
+            point,
+            flags,
+            0.0,
+            window.windowNumber(),
+            None,
+            0,
+            1,
+            1.0,
+        )
+        .ok_or("no mouse event")?;
+        NSApplication::sharedApplication(self.mtm).sendEvent(&event);
         Ok(())
     }
 }

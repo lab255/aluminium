@@ -23,7 +23,10 @@
 //!    focusable surface reports every key as `KeyDown`; plain Space then
 //!    clicks it when it is clickable and still focused.
 //! 3. **Key equivalents**: the first visible, enabled button in document
-//!    order whose `KeyEquivalent` matches exactly.
+//!    order whose `KeyEquivalent` matches exactly; then **menu shortcuts**:
+//!    the first enabled item of the app's menu bar, depth first, whose
+//!    shortcut matches exactly, chosen as if clicked
+//!    ([`Shared::perform_menu_shortcut`]).
 //! 4. **Button roles**: plain Return clicks the first visible, enabled
 //!    `Default` button, plain Escape the `Cancel` button.
 //!
@@ -34,6 +37,13 @@
 //! clickable surface that nothing above consumed presses it, as Return
 //! presses a focused button in AppKit when Full Keyboard Access is on and
 //! no default button claims it.
+//!
+//! Two details of step 2: a text-entry control's Command editing keys
+//! (Command-A, C, V, X, Z and Shift-Command-Z) send their standard action
+//! to the control's field editor directly, rather than through whatever
+//! menu item has the shortcut, so they edit text even when the app's menu
+//! bar has no Edit menu or uses the shortcut for something else. And
+//! Shift-F10 on a focused widget with a context menu asks for it.
 
 use std::rc::Rc;
 
@@ -41,10 +51,10 @@ use aluminium_core::protocol::{ButtonRole, Event, Key, Modifiers, Shortcut, Widg
 
 use objc2::rc::Retained;
 use objc2::runtime::{AnyObject, Sel};
-use objc2::{define_class, msg_send, ClassType, MainThreadMarker, MainThreadOnly};
+use objc2::{define_class, msg_send, sel, ClassType, MainThreadMarker, MainThreadOnly};
 use objc2_app_kit::{
-    NSButton, NSEvent, NSEventModifierFlags, NSEventType, NSResponder, NSTextInputClient,
-    NSTextView, NSView, NSWindow,
+    NSApplication, NSButton, NSEvent, NSEventModifierFlags, NSEventType, NSResponder,
+    NSTextInputClient, NSTextView, NSView, NSWindow,
 };
 use objc2_foundation::{NSObjectProtocol, NSPoint, NSString};
 
@@ -284,8 +294,27 @@ fn composing(window: &NSWindow) -> bool {
         .is_some_and(|text| text.hasMarkedText())
 }
 
+/// The standard editing action a Command key sends in a text control.
+fn editing_action(key: Key, modifiers: Modifiers) -> Option<Sel> {
+    let Key::Character(c) = key else {
+        return None;
+    };
+    let primary = Modifiers::PRIMARY;
+    match (c, modifiers) {
+        ('a', m) if m == primary => Some(sel!(selectAll:)),
+        ('c', m) if m == primary => Some(sel!(copy:)),
+        ('v', m) if m == primary => Some(sel!(paste:)),
+        ('x', m) if m == primary => Some(sel!(cut:)),
+        ('z', m) if m == primary => Some(sel!(undo:)),
+        ('z', m) if m == (primary | Modifiers::SHIFT) => Some(sel!(redo:)),
+        _ => None,
+    }
+}
+
 /// What the focused widget does with a key (step 2).
 enum Focused {
+    /// Send this standard action to the first responder; dispatch ends.
+    Action(Sel),
     /// AppKit handles the key; dispatch ends.
     Native,
     /// AppKit handles the key, then dispatch continues (Return in a text
@@ -317,16 +346,44 @@ impl Shared {
         let focused = self.focused_in(window);
         let mut handled = false;
         if let Some(id) = focused {
+            if key == Key::F(10)
+                && modifiers == Modifiers::SHIFT
+                && self.request_context_menu_at_centre(id)
+            {
+                return true;
+            }
             match self.focused_key(id, key, modifiers) {
+                Focused::Action(action) => {
+                    let mtm = self.state.borrow().mtm;
+                    // SAFETY: a standard one-argument editing action sent
+                    // up the responder chain, which starts at the focused
+                    // control's field editor.
+                    unsafe {
+                        NSApplication::sharedApplication(mtm).sendAction_to_from(action, None, None)
+                    };
+                    return true;
+                }
                 Focused::Native => return native(),
                 Focused::NativeThen => handled = native(),
                 Focused::Consumed => return true,
                 Focused::Continue => {}
             }
         }
-        if let Some(button) = self.button_for(window, key, modifiers) {
+        let (by_equivalent, by_role) = self.buttons_for(window, key, modifiers);
+        if let Some(button) = by_equivalent {
             // SAFETY: `performClick:` takes a nullable sender; the button
             // sends its action, which reports `Clicked`.
+            unsafe { button.performClick(None) };
+            return true;
+        }
+        if self.perform_menu_shortcut(key, modifiers) {
+            return true;
+        }
+        if let Some(button) = by_role.filter(|button| {
+            // The menu step ran app code: the button may be gone.
+            button.window().is_some() && button.isEnabled() && !button.isHiddenOrHasHiddenAncestor()
+        }) {
+            // SAFETY: as above.
             unsafe { button.performClick(None) };
             return true;
         }
@@ -370,7 +427,10 @@ impl Shared {
                 | WidgetKind::NumberInput
         );
         if text_entry && is_editing_key(key, modifiers) {
-            return Focused::Native;
+            return match editing_action(key, modifiers) {
+                Some(action) => Focused::Action(action),
+                None => Focused::Native,
+            };
         }
         match kind {
             WidgetKind::TextArea if key == Key::Enter => Focused::Native,
@@ -428,14 +488,14 @@ impl Shared {
         }
     }
 
-    /// Steps 3 and 4: the button a key equivalent or role picks in
-    /// `window`, if any.
-    fn button_for(
+    /// Steps 3 and 4: the button a key equivalent picks in `window`, and
+    /// the one a role picks, if any.
+    fn buttons_for(
         &self,
         window: &NSWindow,
         key: Key,
         modifiers: Modifiers,
-    ) -> Option<Retained<NSButton>> {
+    ) -> (Option<Retained<NSButton>>, Option<Retained<NSButton>>) {
         let role = match (key, modifiers.is_empty()) {
             (Key::Enter, true) => Some(ButtonRole::Default),
             (Key::Escape, true) => Some(ButtonRole::Cancel),
@@ -458,11 +518,13 @@ impl Shared {
         drop(st);
         let by_equivalent = buttons
             .iter()
-            .find(|(_, equivalent, _)| *equivalent == Some(shortcut));
-        let by_role = || buttons.iter().find(|(_, _, r)| Some(*r) == role);
-        by_equivalent
-            .or_else(by_role)
-            .map(|(button, _, _)| button.clone())
+            .find(|(_, equivalent, _)| *equivalent == Some(shortcut))
+            .map(|(button, _, _)| button.clone());
+        let by_role = buttons
+            .iter()
+            .find(|(_, _, r)| Some(*r) == role)
+            .map(|(button, _, _)| button.clone());
+        (by_equivalent, by_role)
     }
 }
 

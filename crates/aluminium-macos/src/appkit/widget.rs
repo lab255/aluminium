@@ -120,6 +120,9 @@ pub(super) struct WidgetEntry {
     /// A label's `Wrap`, `LineLimit` and `Truncation`, which together
     /// decide its line-break mode (`text::apply_lines`).
     pub(super) lines: text::Lines,
+    /// `Prop::ContextMenu`: a secondary click asks the core for a menu
+    /// (see `context_menu.rs`).
+    pub(super) context_menu: bool,
 }
 
 impl WidgetEntry {
@@ -257,6 +260,7 @@ impl Shared {
             button_role: ButtonRole::Normal,
             control_size: ControlSize::Regular,
             lines: text::Lines::default(),
+            context_menu: false,
         };
         // Match the core's measurement font (system font at the default
         // size) even before any FontSize prop arrives.
@@ -366,6 +370,8 @@ impl Shared {
         }
 
         let mut st = self.state.borrow_mut();
+        st.widget_by_view
+            .insert(entry.view() as *const NSView as usize, id);
         // Register widgets that emit events for pointer-based dispatch.
         for source in entry.event_sources() {
             st.widget_by_ptr
@@ -394,8 +400,11 @@ impl Shared {
                 st.widget_by_ptr
                     .remove(&(source as *const NSView as *const () as usize));
             }
+            st.widget_by_view
+                .remove(&(entry.view() as *const NSView as usize));
             entry
         };
+        self.context_menu_widget_destroyed(id);
         match &entry.widget {
             // Detach the delegate so no callbacks arrive for a dead id.
             // SAFETY: clearing the delegate is always valid.
@@ -526,6 +535,7 @@ pub(super) fn apply_prop(entry: &mut WidgetEntry, prop: Prop) {
         // hidden widget is reported after the batch (`Shared::sync_focus`).
         Prop::Hidden(hidden) => entry.view().setHidden(hidden),
         Prop::KeyEquivalent(shortcut) => entry.key_equivalent = Some(shortcut),
+        Prop::ContextMenu(enabled) => entry.context_menu = enabled,
         Prop::ButtonRole(role) => {
             entry.button_role = role;
             button::apply_role(entry);

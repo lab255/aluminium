@@ -6,8 +6,8 @@ use std::path::PathBuf;
 use std::rc::Rc;
 
 use aluminium_core::protocol::{
-    Capabilities, Event, FileDialogKind, FileDialogOptions, Mutation, TextMeasurer, WidgetId,
-    WindowId,
+    Capabilities, Event, FileDialogKind, FileDialogOptions, MenuItemId, Mutation, NativeMenu,
+    TextMeasurer, WidgetId, WindowId,
 };
 use aluminium_core::{AluError, Backend, UiCore};
 
@@ -71,7 +71,7 @@ impl Backend for MacosBackend {
         let options = LaunchOptions {
             frame_autosave: true,
             platform_metrics: true,
-            answer_file_dialogs: false,
+            test_driver: false,
             layout_measurer: Some(measurer.clone()),
         };
         let shared = Shared::launch(mtm, core, measurer, options);
@@ -139,11 +139,11 @@ pub(super) struct LaunchOptions {
     /// real controls. Off only for conformance tests, which compare frames
     /// with the headless backend's `DefaultMetrics`.
     pub(super) platform_metrics: bool,
-    /// The test driver answers file panels itself (see
-    /// `State::file_dialog_responses`), from the first batch on: a panel
-    /// the app opens while its windows are built must not block the
-    /// driver's construction.
-    pub(super) answer_file_dialogs: bool,
+    /// Built for the test driver, which answers file panels, alerts and
+    /// context menus itself (see `State::file_dialog_responses` and the
+    /// others), from the first batch on: a panel the app opens while its
+    /// windows are built must not block the driver's construction.
+    pub(super) test_driver: bool,
     /// A clone of the layout measurer, when it is the AppKit one, so its
     /// caches can be cleared when the system fonts change.
     pub(super) layout_measurer: Option<MacTextMeasurer>,
@@ -221,6 +221,27 @@ pub(super) struct State {
     /// How many file panels' modal loops are running (see
     /// `stop_event_loop`).
     pub(super) modal_depth: u32,
+    /// Built for the test driver (`LaunchOptions::test_driver`).
+    pub(super) test_driver: bool,
+    /// Every menu item built from a model (the app's bar and the context
+    /// menu), by id and by native pointer (see `menu.rs`).
+    pub(super) menu_items: HashMap<MenuItemId, super::menu::MenuItemEntry>,
+    pub(super) menu_item_by_ptr: HashMap<usize, MenuItemId>,
+    /// The app's menu bar model, for keyboard dispatch; `None` while the
+    /// standard bar is installed.
+    pub(super) menu_bar: Option<Vec<NativeMenu>>,
+    /// The context menu waiting for its batch to finish, the one on
+    /// screen, and whether its tracking loop is running (see
+    /// `context_menu.rs`).
+    pub(super) context_pending: Option<super::context_menu::PendingMenu>,
+    pub(super) context_shown: Option<super::context_menu::ShownMenu>,
+    pub(super) context_tracking: bool,
+    /// The test driver's armed answers to the next context menus, and the
+    /// last menu shown (`None` outside the driver).
+    pub(super) context_menu_responses: Option<super::context_menu::MenuResponses>,
+    pub(super) last_context_menu: Option<Retained<objc2_app_kit::NSMenu>>,
+    /// Each widget's outermost view pointer -> id, for hit testing.
+    pub(super) widget_by_view: HashMap<usize, WidgetId>,
     /// See [`LaunchOptions::frame_autosave`].
     pub(super) frame_autosave: bool,
     /// Where the next new window's top-left corner goes, so additional
@@ -338,8 +359,18 @@ impl Shared {
                 appearances: HashMap::new(),
                 pending_appearances: HashMap::new(),
                 pending_file_dialogs: Vec::new(),
-                file_dialog_responses: options.answer_file_dialogs.then(VecDeque::new),
+                file_dialog_responses: options.test_driver.then(VecDeque::new),
                 modal_depth: 0,
+                test_driver: options.test_driver,
+                menu_items: HashMap::new(),
+                menu_item_by_ptr: HashMap::new(),
+                menu_bar: None,
+                context_pending: None,
+                context_shown: None,
+                context_tracking: false,
+                context_menu_responses: options.test_driver.then(VecDeque::new),
+                last_context_menu: None,
+                widget_by_view: HashMap::new(),
                 frame_autosave: options.frame_autosave,
                 cascade_from: None,
                 dispatches: 0,
@@ -413,6 +444,7 @@ impl Shared {
                 st.mtm,
             )
         };
+        self.present_context_menus();
         // A removed or blurred composing child releases its parent's
         // held material.
         self.apply_pending_materials();
@@ -678,6 +710,22 @@ impl Shared {
                     violation(format_args!("Focus for unknown widget {id}"));
                 }
             }
+            Mutation::SetMenuBar { menus, .. } => self.set_menu_bar(menus),
+            Mutation::SetMenuItemState {
+                item,
+                enabled,
+                checked,
+                ..
+            } => self.set_menu_item_state(item, enabled, checked),
+            Mutation::ShowContextMenu {
+                id,
+                menu,
+                x,
+                y,
+                opening,
+                ..
+            } => self.show_context_menu(id, &menu, x, y, opening),
+            Mutation::CloseContextMenu { id, opening, .. } => self.close_context_menu(id, opening),
             other => aluminium_core::unhandled!("appkit", "Mutation", &other),
         }
     }

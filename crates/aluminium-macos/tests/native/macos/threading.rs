@@ -64,19 +64,17 @@ thread_local! {
 
 /// A window whose label shows a signal kept in [`LABEL`].
 fn labelled(keep_running: bool) -> App {
-    App::new()
-        .quit_on_last_window_closed(!keep_running)
-        .window(
-            Window::new("Posts", || {
-                let text = signal(String::from("waiting"));
-                LABEL.with(|slot| *slot.borrow_mut() = Some(text));
-                Column::new()
-                    .padding(16.0)
-                    .child(Text::dynamic(move || text.get()))
-                    .into()
-            })
-            .size(260.0, 80.0),
-        )
+    App::new().quit_on_last_window_closed(!keep_running).window(
+        Window::new("Posts", || {
+            let text = signal(String::from("waiting"));
+            LABEL.with(|slot| *slot.borrow_mut() = Some(text));
+            Column::new()
+                .padding(16.0)
+                .child(Text::dynamic(move || text.get()))
+                .into()
+        })
+        .size(260.0, 80.0),
+    )
 }
 
 fn set_label(text: &str) {
@@ -177,7 +175,9 @@ fn posted_ops_from_a_background_thread_reach_the_native_tree() {
     });
     poster.join().expect("the posting thread");
     assert!(
-        pump_until(&mut driver, Duration::from_secs(2), |d| d.window(window).is_some()),
+        pump_until(&mut driver, Duration::from_secs(2), |d| d
+            .window(window)
+            .is_some()),
         "the posted window never opened natively"
     );
     let native = driver.window(window).expect("window");
@@ -208,7 +208,8 @@ fn many_posts_beyond_one_drain_budget_all_run() {
     });
     poster.join().expect("the posting thread");
     assert!(
-        pump_until(&mut driver, Duration::from_secs(3), |d| label_text(d) == "post 299"),
+        pump_until(&mut driver, Duration::from_secs(3), |d| label_text(d)
+            == "post 299"),
         "the label stopped at {:?}",
         label_text(&driver)
     );
@@ -327,7 +328,10 @@ fn with_no_windows_the_quit_item_quits() {
     let menu = NSApplication::sharedApplication(mtm)
         .mainMenu()
         .expect("main menu");
-    let app_menu = menu.itemAtIndex(0).and_then(|i| i.submenu()).expect("app menu");
+    let app_menu = menu
+        .itemAtIndex(0)
+        .and_then(|i| i.submenu())
+        .expect("app menu");
     let quit = app_menu
         .itemArray()
         .iter()
@@ -377,5 +381,8 @@ fn a_window_that_refuses_to_close_cancels_termination() {
         unsafe { msg_send![&*delegate, applicationShouldTerminate: &*ns_app] };
     assert_eq!(reply, NSApplicationTerminateReply::TerminateCancel);
     assert!(!driver.is_quit());
-    assert!(driver.window(WindowId(1)).is_some(), "the window stayed open");
+    assert!(
+        driver.window(WindowId(1)).is_some(),
+        "the window stayed open"
+    );
 }

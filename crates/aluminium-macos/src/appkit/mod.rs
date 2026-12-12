@@ -14,7 +14,8 @@
 //! * [`app`] — the backend entry point, the controller, batch application.
 //! * [`window`] — windows, the flipped root view, appearance reporting.
 //! * [`delegate`] — the Objective-C delegate that turns callbacks into events.
-//! * [`menu`] — the main menu bar.
+//! * [`menu`] — the main menu bar, standard or the app's.
+//! * [`context_menu`] — context menu requests and presentation.
 //! * [`dialog`] — open and save panels.
 //! * [`widget`] — the native widget handle, creation, props, destruction.
 //! * One module per widget family: [`text`] (labels and text entry),
@@ -36,6 +37,7 @@ mod button;
 mod choice;
 mod color;
 mod container;
+mod context_menu;
 mod delegate;
 mod dialog;
 mod driver;
