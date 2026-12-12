@@ -130,7 +130,42 @@ fn a_banner_shows_its_severity_and_reports_its_events() {
         assert_eq!(acted.get(), 1, "{name}");
         ui.click("Dismiss");
         assert!(!ui.has_text("You're offline"), "{name}: dismissed");
-        // Each severity has its own border colour.
+        // Each severity: filled with its subtle background, bordered in
+        // its colour (the design kit's tokens), named here rather than
+        // taken from the mapping under test, under a theme where every
+        // token has a colour of its own; the rest from the theme's own
+        // banner style.
+        use crate::theme::ColorToken as T;
+        let (mut distinct, rgba) = super::distinct(
+            theme.clone(),
+            &[
+                T::Info,
+                T::InfoBackground,
+                T::Success,
+                T::SuccessBackground,
+                T::Warning,
+                T::WarningBackground,
+                T::Danger,
+                T::DangerBackground,
+                T::Accent,
+            ],
+        );
+        distinct.components.banner.rest.radius = Some(crate::theme::Length::Points(13.0));
+        let expected = [
+            (Severity::Info, T::InfoBackground, T::Info),
+            (Severity::Success, T::SuccessBackground, T::Success),
+            (Severity::Warning, T::WarningBackground, T::Warning),
+            (Severity::Error, T::DangerBackground, T::Danger),
+        ];
+        for (severity, fill, edge) in expected {
+            let ui = run(distinct.clone(), 480.0, 200.0, move || -> View {
+                Banner::new(severity, "t").into()
+            });
+            let w = &ui.widgets[&tagged(&ui, tags::BANNER)[0]];
+            assert_eq!(w.background, Some(rgba(fill)), "{name} {severity:?}");
+            assert_eq!(w.border_color, Some(rgba(edge)), "{name} {severity:?}");
+            assert_eq!(w.corner_radius, 13.0, "{name} {severity:?}: the theme's banner style");
+        }
         let colors: Vec<_> = [
             Severity::Info,
             Severity::Success,
@@ -142,26 +177,7 @@ fn a_banner_shows_its_severity_and_reports_its_events() {
             let ui = run(theme.clone(), 480.0, 200.0, move || -> View {
                 Banner::new(severity, "t").into()
             });
-            let w = &ui.widgets[&tagged(&ui, tags::BANNER)[0]];
-            // Filled with the severity's subtle background, bordered in its
-            // colour (the design kit's tokens).
-            let appearance = crate::protocol::Appearance::default();
-            let resolve = |token| {
-                theme
-                    .resolve(crate::theme::Color::Token(token), appearance)
-                    .placeholder_rgba()
-            };
-            assert_eq!(
-                w.background,
-                Some(resolve(severity.background())),
-                "{name} {severity:?}"
-            );
-            assert_eq!(
-                w.border_color,
-                Some(resolve(severity.color())),
-                "{name} {severity:?}"
-            );
-            w.border_color
+            ui.widgets[&tagged(&ui, tags::BANNER)[0]].border_color
         })
         .collect();
         assert_eq!(colors[2], border, "{name}");
