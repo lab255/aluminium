@@ -40,17 +40,19 @@ fn key_press_reaches_the_focused_control_with_its_modifiers() {
     driver
         .key_press(WindowId(1), Key::Enter, Modifiers::NONE)
         .unwrap();
-    assert_eq!(log_text(&driver), "submit");
+    // A text input's Return submits, then activates the default button
+    // (as `return_submits_a_text_input_then_clicks_the_default_button`).
+    assert_eq!(log_text(&driver), "submit,ok");
     driver
         .key_press(WindowId(1), Key::Character('s'), Modifiers::CONTROL)
         .unwrap();
-    assert_eq!(log_text(&driver), "submit,save");
+    assert_eq!(log_text(&driver), "submit,ok,save");
     // The modifier was released after the press: a plain Escape is a
     // plain Escape (the Cancel button), not Control+Escape.
     driver
         .key_press(WindowId(1), Key::Escape, Modifiers::NONE)
         .unwrap();
-    assert_eq!(log_text(&driver), "submit,save,cancel");
+    assert_eq!(log_text(&driver), "submit,ok,save,cancel");
     assert!(driver
         .key_press(WindowId(9), Key::Enter, Modifiers::NONE)
         .is_err());

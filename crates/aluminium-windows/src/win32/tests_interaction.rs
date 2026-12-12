@@ -812,6 +812,24 @@ pub(super) fn completed_paths(events: &[Event]) -> Vec<Option<std::path::PathBuf
         .collect()
 }
 
+/// `path` in long, canonical form: the runner's temp directory can be an
+/// 8.3 short path (`RUNNER~1`), while a dialog returns long names. A file
+/// that does not exist yet is resolved through its directory.
+fn long_path(path: &std::path::Path) -> std::path::PathBuf {
+    std::fs::canonicalize(path).unwrap_or_else(|_| {
+        let dir = std::fs::canonicalize(path.parent().unwrap()).unwrap();
+        dir.join(path.file_name().unwrap())
+    })
+}
+
+/// Every completed dialog's path, in long canonical form.
+fn long_paths(events: &[Event]) -> Vec<Option<std::path::PathBuf>> {
+    completed_paths(events)
+        .into_iter()
+        .map(|p| p.map(|p| long_path(&p)))
+        .collect()
+}
+
 /// Pump until a `FileDialogCompleted` arrives (the dialog runs modally
 /// inside the pump while the driver's helper answers it), and return the
 /// events delivered meanwhile.
@@ -841,13 +859,16 @@ fn an_open_dialog_returns_the_file_the_user_picks() {
         .respond_to_next_file_dialog(Some(vec![file.clone()]))
         .unwrap();
     driver.perform(button_named(&driver, "Open"), NativeAction::Click);
-    let paths = completed_paths(&pump_until_dialog_completes(&mut driver));
-    assert_eq!(paths, vec![Some(file.clone())]);
+    let paths = long_paths(&pump_until_dialog_completes(&mut driver));
+    assert_eq!(paths, vec![Some(long_path(&file))]);
     driver.pump(SETTLE);
+    // The app received the same file (in whichever spelling the dialog
+    // returns).
     let label = nth(&driver, WidgetKind::Label, 0);
-    assert_eq!(
-        driver.snapshot(label).unwrap().text,
-        Some(format!("{:?}", Some(file.clone())))
+    let shown = driver.snapshot(label).unwrap().text.unwrap_or_default();
+    assert!(
+        shown.starts_with("Some(") && shown.contains("picked.txt"),
+        "{shown}"
     );
     assert!(driver.take_error().is_none());
     let _ = std::fs::remove_dir_all(&dir);
@@ -868,8 +889,8 @@ fn a_save_dialog_returns_the_path_typed_and_cancel_returns_none() {
     driver.respond_to_next_file_dialog(None).unwrap();
     driver.perform(button_named(&driver, "Save"), NativeAction::Click);
     assert_eq!(
-        completed_paths(&pump_until_dialog_completes(&mut driver)),
-        vec![Some(target)]
+        long_paths(&pump_until_dialog_completes(&mut driver)),
+        vec![Some(long_path(&target))]
     );
     driver.perform(button_named(&driver, "Open"), NativeAction::Click);
     assert_eq!(

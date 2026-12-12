@@ -230,9 +230,10 @@ pub(super) fn answer_dialog(
 }
 
 fn answer(title: &str, path: Option<&std::path::Path>, timeout: std::time::Duration) -> bool {
+    use windows::Win32::UI::Controls::EM_SETSEL;
     use windows::Win32::UI::WindowsAndMessaging::{
         EnumChildWindows, FindWindowW, GetClassNameW, IsWindowVisible, SendMessageW, IDCANCEL,
-        IDOK, WM_COMMAND, WM_SETTEXT,
+        IDOK, WM_CHAR, WM_COMMAND,
     };
     let deadline = std::time::Instant::now() + timeout;
     let title_w = wide(title);
@@ -348,16 +349,16 @@ fn answer(title: &str, path: Option<&std::path::Path>, timeout: std::time::Durat
         }
         return false;
     };
-    let text = wide(&path.to_string_lossy());
-    // SAFETY: cross-thread messages to the dialog's live windows; the
-    // string outlives the synchronous WM_SETTEXT.
+    // Type the path as the keyboard would: select what the box holds,
+    // then one WM_CHAR per UTF-16 unit, so the dialog sees every edit (a
+    // save dialog keeps its own copy of the name and ignores WM_SETTEXT).
+    // The UI thread handles posted messages in order, so OK comes last.
+    // SAFETY: cross-thread messages to the dialog's live windows.
     unsafe {
-        SendMessageW(
-            edit,
-            WM_SETTEXT,
-            Some(WPARAM(0)),
-            Some(LPARAM(text.as_ptr() as isize)),
-        );
+        SendMessageW(edit, EM_SETSEL, Some(WPARAM(0)), Some(LPARAM(-1)));
+        for unit in path.to_string_lossy().encode_utf16() {
+            let _ = PostMessageW(Some(edit), WM_CHAR, WPARAM(usize::from(unit)), LPARAM(1));
+        }
         let _ = PostMessageW(Some(dialog), WM_COMMAND, WPARAM(IDOK.0 as usize), LPARAM(0));
     }
     closes_or_cancel(dialog, deadline)

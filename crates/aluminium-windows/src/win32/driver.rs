@@ -205,8 +205,9 @@ impl Win32TestDriver {
     /// Stand in for the system's light/dark app mode (`None` reads the
     /// real setting again), then deliver the change notification Windows
     /// broadcasts when the user switches it: `WM_SETTINGCHANGE` for
-    /// `"ImmersiveColorSet"`, posted to every top-level window. Call
-    /// [`BackendTestDriver::pump`] to deliver it.
+    /// `"ImmersiveColorSet"`, sent to every top-level window. (Windows
+    /// broadcasts it with `SendMessageTimeout`; a message carrying a
+    /// string pointer cannot be posted, `PostMessageW` refuses it.)
     pub fn set_system_appearance(&mut self, appearance: Option<Appearance>) {
         let shared = &self.session.shared;
         shared.system_override.set(appearance);
@@ -218,14 +219,14 @@ impl Win32TestDriver {
             .map(|w| w.hwnd)
             .collect();
         for hwnd in windows {
-            // SAFETY: posting to a live window of this thread; the string
+            // SAFETY: sending to a live window of this thread; the string
             // is static.
             unsafe {
-                let _ = PostMessageW(
-                    Some(hwnd),
+                SendMessageW(
+                    hwnd,
                     WM_SETTINGCHANGE,
-                    WPARAM(0),
-                    LPARAM(IMMERSIVE_COLOR_SET.as_ptr() as isize),
+                    Some(WPARAM(0)),
+                    Some(LPARAM(IMMERSIVE_COLOR_SET.as_ptr() as isize)),
                 );
             }
         }
