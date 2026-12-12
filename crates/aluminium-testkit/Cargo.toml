@@ -59,7 +59,7 @@ harness = false
 [dev-dependencies]
 # Benchmarks only. No rayon or plotters: the CI comparison reads
 # criterion's JSON estimates, not its charts.
-criterion = { version = "0.8", default-features = false, features = ["cargo_bench_support"] }
+criterion = { version = "0.5", default-features = false, features = ["cargo_bench_support"] }
 
 # Reconcile and layout of a 1,000-row list; CI compares them with the base
 # branch (.github/scripts/bench-compare.sh).
