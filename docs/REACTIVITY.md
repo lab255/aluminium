@@ -409,6 +409,14 @@ List(
   defeat identity tracking; and when an *outer* `Dyn` rebuilds around a
   keyed list, the key memory lives in the rebuilt closure and is lost, so
   that one rebuild degrades to the positional pass before keying resumes.
+* `list_keyed_with(items, key, |row: Memo<T>| view)` (Rust only for now):
+  keyed like `list_keyed`, but each row gets its item as a `Memo<T>`, in
+  the style of Solid's `<For>`. `render` runs once per key; when an item's
+  value changes and its key does not, only that row's memo updates, so only
+  what reads it re-renders. Changing one field of one item in a 500-row
+  list costs a single `SetProp`, where `list_keyed` re-renders all 500 rows
+  to find it. Keys arriving, leaving or moving behave exactly as in
+  `list_keyed`. Needs `T: Clone + PartialEq`.
 
 `Dyn` itself takes no style methods except `container_style(Style)` and
 `grow()` (which sets both `flex_grow = 1.0` and `align_self: Stretch` on the
@@ -507,14 +515,91 @@ thread, batched like an event handler:
 let handle = ui_handle().unwrap();
 std::thread::spawn(move || {
     let result = expensive_work();
-    // Runs on the UI thread; look the signal up there (it can't cross).
-    let _ = handle.run_on_ui(move || STATUS.with(|s| s.set(result)));
+    // Runs on the UI thread, where it may use any signal and builder API.
+    let _ = handle.run_on_ui(move || println!("done: {result}"));
 });
 ```
 
-For async work that stays on the UI thread, `spawn_local(future)` polls a
-`!Send` future there, woken from any thread. See [BINDINGS.md](BINDINGS.md)
-for the queue, the waker a backend installs, and ops clients.
+To write one signal from a worker, which is the common case, use a
+`SignalSetter` (next section). For async work that stays on the UI thread,
+`spawn_local(future)` polls a `!Send` future there, woken from any thread.
+See [BINDINGS.md](BINDINGS.md) for the queue, the waker a backend installs,
+and ops clients.
+
+## Background data
+
+Data from the outside world (an API you poll, a log you tail, a file
+watcher) arrives on a worker thread, and the UI that shows it lives in
+signals on the UI thread. The pattern is **worker → setter → UI**:
+
+1. While building, make the signal and a `SignalSetter` for it:
+   `signal.setter()` (or `ui_handle().unwrap().setter(&signal)`).
+2. Move the setter into the worker. It is `Send + Sync + Clone` whenever
+   `T: Send`; the signal itself stays behind (it cannot cross, and the
+   compiler says so).
+3. The worker calls `setter.set(value)` or `setter.update(|v| ...)`. Each
+   call posts the write to the UI thread, where it runs batched like an
+   event handler, and everything that reads the signal updates.
+
+```rust
+#[derive(Clone, PartialEq)]
+struct Service { name: String, healthy: bool }
+
+fn status_page() -> View {
+    let services = signal(Vec::<Service>::new());
+    let set_services = services.setter();
+    std::thread::spawn(move || {
+        // Stops when the window (and with it the signal) is gone.
+        while set_services.is_alive() {
+            set_services.set(fetch_services()); // blocking HTTP, say
+            std::thread::sleep(std::time::Duration::from_secs(5));
+        }
+    });
+    list_keyed_with(
+        move || services.get(),
+        |s: &Service| s.name.clone(),
+        |s: Memo<Service>| {
+            Text::dynamic(move || s.with(|s| {
+                format!("{} {}", if s.healthy { "●" } else { "○" }, s.name)
+            }))
+            .into()
+        },
+    )
+}
+```
+
+A log stream appends instead of replacing, so it sends only the new lines:
+
+```rust
+let lines = signal(Vec::<String>::new());
+let append = lines.setter();
+std::thread::spawn(move || {
+    for line in BufReader::new(child_stdout).lines().map_while(Result::ok) {
+        append.update(move |all| all.push(line));
+    }
+});
+```
+
+The rules:
+
+* **Order.** Writes from one thread apply in the order that thread made
+  them. Writes from different threads interleave in the order they reached
+  the queue.
+* **When.** Writes apply the next time the core drains its queue: when the
+  backend's waker fires, and also after every other event the core handles
+  (a timer tick, input, a resize). A burst is applied in chunks of 64 so
+  the event loop keeps turning; the rest follows on the next turn.
+* **Lifetime.** A setter does not keep its signal alive. Once the signal's
+  scope is disposed (its window closed, an enclosing `Dyn` rebuilt), writes
+  do nothing. `try_set` and `try_update` say why a write cannot happen:
+  `SetterError::Disposed`, or `SetterError::Closed` once the app has quit.
+  `is_alive()` is the cheap check for a worker loop.
+* **Granularity.** Pair a list-valued signal with `list_keyed_with`: a poll
+  that changes one row's fields updates that row's labels and nothing
+  else, even when the worker sends the whole list each time.
+* **Bursts.** Each write is one post. For a very chatty source (thousands
+  of lines a second), batch on the worker (collect for 16 ms, then one
+  `update` that appends the lot) rather than posting every line.
 
 ## Panics
 
