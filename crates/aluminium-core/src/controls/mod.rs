@@ -1,0 +1,194 @@
+//! The themed control tier, and the dispatch that picks a control's tier.
+//!
+//! Every control has two renderings (design review §3.1):
+//!
+//! * the **native tier**, the platform's own widget;
+//! * the **themed tier**, a composition of native primitives (`Surface`,
+//!   `Label`, `Shape`, and a native text editor where there is text entry)
+//!   driven by pointer, focus and key events and styled entirely by the
+//!   theme's component styles ([`Components`](crate::theme::Components)).
+//!   It is written once, here, and looks the same on every platform.
+//!
+//! # Which tier a control uses
+//!
+//! [`resolve_tier`] decides, in this order:
+//!
+//! 1. the control's own `.control_style(..)`;
+//! 2. the nearest [`ThemeScope`](crate::theme::ThemeScope)'s theme, else
+//!    the app's ([`Theme::control_style`](crate::theme::Theme));
+//! 3. for [`ControlStyle::Auto`], the backend's [`Capabilities`]: a control
+//!    of a kind the §3.1 table draws themed is themed when the backend's
+//!    native controls fall short of the bar (they cannot render the
+//!    theme's button styles and control sizes:
+//!    [`native_controls_meet_the_bar`]) **and** the backend implements the
+//!    primitive contract the themed tier is built on
+//!    ([`themed_tier_supported`]). Otherwise it is native. On today's
+//!    backends that is native on macOS and GTK, themed on Win32, and
+//!    native headless (which draws nothing, so claims no shapes).
+//!
+//! Labels, images, scroll views, text areas, menus, dialogs and tooltips
+//! are always native. Text inputs keep their native editor (and so the
+//! platform's IME, selection and editing behaviour) in both tiers; the
+//! themed tier draws chrome around it.
+//!
+//! The tier is resolved when the control is mounted, where the theme in
+//! scope and the backend are known, so a control inside
+//! `ThemeScope::control_style(..)` follows the scope even though it was
+//! built before the scope existed. Switching a theme's `control_style`
+//! later does not re-mount controls already on screen; rebuild them (a
+//! `Dyn`) to change tier.
+//!
+//! # Accessibility
+//!
+//! A themed control is one accessibility element, exposed exactly as its
+//! native twin: the outer `Surface` carries the role
+//! ([`Prop::AccessibilityRole`](crate::protocol::Prop::AccessibilityRole)),
+//! the accessible name, the value (`Checked`, `Value` and `Range`,
+//! `Items` and `Selected`, `Indeterminate`), `Enabled`, and the press
+//! action (it is clickable). Its inner parts are hidden from assistive
+//! technology.
+//!
+//! # Components are data-shaped
+//!
+//! Each themed control is a props struct ([`ButtonProps`], [`ToggleProps`],
+//! ...), slots and events (design review §4.0, rule 10), so the tree-ops
+//! layer can register it as a composite kind later. The props may hold
+//! reactive values ([`Reactive`](crate::view::Reactive)): that is the Rust
+//! sugar layer; a binding sends static values and updates them by op.
+//!
+//! # Drawing
+//!
+//! The controls draw with the general primitives only: surfaces for
+//! fills, strokes, corners and shadows, [`Shape`](crate::view::Shape)
+//! paths for glyphs ([`glyphs`]), and native labels for text. No control
+//! has a private canvas, so anything drawn here (a terminal grid's runs,
+//! cursor and selection, say) can be drawn the same way by app code.
+
+mod button;
+mod dispatch;
+mod field;
+pub mod glyphs;
+mod indicator;
+mod progress;
+mod segmented;
+mod select;
+mod shell;
+mod slider;
+mod state;
+
+#[cfg(test)]
+mod tests;
+
+pub use button::ButtonProps;
+pub(crate) use dispatch::dispatch;
+pub use field::{FieldProps, SearchField};
+pub use indicator::{RadioProps, ToggleProps};
+pub use progress::ProgressProps;
+pub use segmented::{Segmented, SegmentedProps};
+pub use select::SelectProps;
+pub use slider::SliderProps;
+
+use crate::protocol::Capabilities;
+use crate::theme::ControlStyle;
+
+/// The controls that have a themed rendering.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+#[non_exhaustive]
+pub enum ControlKind {
+    Button,
+    Checkbox,
+    Switch,
+    RadioGroup,
+    Slider,
+    ProgressBar,
+    /// The closed face; the menu it opens is always native.
+    Select,
+    /// The chrome around a native editor.
+    TextInput,
+    /// The chrome around a native secure editor.
+    SecureInput,
+    /// The chrome and steppers around a native numeric editor.
+    NumberInput,
+    Divider,
+    /// A segmented control. No native kind: always themed.
+    Segmented,
+    /// A search field. No native kind: always themed chrome around a
+    /// native editor.
+    SearchField,
+}
+
+impl ControlKind {
+    /// Whether the protocol has a native widget for this kind.
+    pub const fn has_native(self) -> bool {
+        !matches!(self, ControlKind::Segmented | ControlKind::SearchField)
+    }
+
+    /// Whether `Auto` draws this kind themed on a backend whose native
+    /// controls fall short (the "Windows" column of review §3.1). Dividers
+    /// stay native: a native separator already matches.
+    pub const fn themed_by_auto(self) -> bool {
+        !matches!(self, ControlKind::Divider)
+    }
+}
+
+/// A control's resolved rendering.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+pub enum Tier {
+    Native,
+    Themed,
+}
+
+/// Whether the backend's native controls meet the quality bar `Auto` asks
+/// for: they render the theme's variants, so a native control can follow
+/// the theme's button styles and control sizes.
+pub const fn native_controls_meet_the_bar(caps: &Capabilities) -> bool {
+    caps.button_styles && caps.control_sizes
+}
+
+/// Whether the backend implements the primitive contract the themed tier
+/// is built on: pointer events with capture, focusable surfaces with key
+/// events, the accessibility props, shapes and rounded surfaces.
+pub const fn themed_tier_supported(caps: &Capabilities) -> bool {
+    caps.pointer_events
+        && caps.key_events
+        && caps.focus
+        && caps.accessibility
+        && caps.shapes
+        && caps.surface_corner_radii
+}
+
+/// The tier a control of `kind` uses: its own choice (`explicit`), else
+/// the theme's (`theme`), with `Auto` decided by `caps` as the module
+/// docs describe. A kind with no native widget is always themed. An
+/// explicit or theme-wide `Themed` is honoured even on a backend that
+/// lacks part of the primitive contract: the app asked for it.
+pub fn resolve_tier(
+    kind: ControlKind,
+    explicit: Option<ControlStyle>,
+    theme: ControlStyle,
+    caps: &Capabilities,
+) -> Tier {
+    if !kind.has_native() {
+        return Tier::Themed;
+    }
+    match explicit.unwrap_or(theme) {
+        ControlStyle::Native => Tier::Native,
+        ControlStyle::Themed => Tier::Themed,
+        _ => {
+            if kind.themed_by_auto()
+                && !native_controls_meet_the_bar(caps)
+                && themed_tier_supported(caps)
+            {
+                Tier::Themed
+            } else {
+                Tier::Native
+            }
+        }
+    }
+}
+
+/// The frame the core last laid widget `id` out at, if it is live and the
+/// core can be reached (it can while an event is being handled).
+fn frame_of(id: crate::protocol::WidgetId) -> Option<crate::protocol::Rect> {
+    crate::runtime::with_current_host(|host, _, _| host.widget_frame(id)).flatten()
+}
