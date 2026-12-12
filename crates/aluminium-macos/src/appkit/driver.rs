@@ -585,10 +585,13 @@ impl MacosTestDriver {
 
     /// Arm the answer to the next file panel the app opens: `None`
     /// cancels it, as the user pressing Cancel would, and `Some(paths)`
-    /// chooses the first path. Each call arms one panel, in order. The
-    /// panel still runs modally with `runModal`, exactly as in an app, and
-    /// is answered from inside its modal session; a panel opened with no
-    /// answer armed is cancelled, so it cannot block the test.
+    /// chooses those paths (only the first, unless the panel allows
+    /// several). Each call arms one panel, in order. The panel still runs
+    /// as in an app, app-modal with `runModal` or as a sheet, and is
+    /// answered once it is on screen: with its `cancel:` action, or by
+    /// ending it with OK, since a panel's selection cannot be set
+    /// programmatically. A panel opened with no answer armed is cancelled,
+    /// so it cannot block the test.
     pub fn respond_to_next_file_dialog(
         &mut self,
         response: Option<Vec<PathBuf>>,
@@ -603,6 +606,55 @@ impl MacosTestDriver {
             .get_or_insert_with(VecDeque::new)
             .push_back(response);
         Ok(())
+    }
+}
+
+/// Alerts and panels, answered through their own buttons.
+impl MacosTestDriver {
+    /// Arm the answer to the next alert the app shows: `Some(index)`
+    /// clicks the button at `index` in the alert's buttons as the app gave
+    /// them (`performClick:` on the native button, which ends the alert as
+    /// a click does), and `None` ends it with no button. Each call arms one
+    /// alert, in order; an alert shown with no answer armed is ended with
+    /// no button, so it cannot block the test. An index out of range also
+    /// ends it with no button.
+    pub fn respond_to_next_alert(&mut self, button: Option<usize>) {
+        self.shared
+            .state
+            .borrow_mut()
+            .alert_responses
+            .get_or_insert_with(VecDeque::new)
+            .push_back(super::dialog::AlertAnswer::Button(button));
+    }
+
+    /// Arm the answer to the next alert as a key pressed in it: a key-down
+    /// event delivered to the alert's window once it is on screen, through
+    /// `NSApplication::sendEvent`. Return chooses the default button and
+    /// Escape the cancel button; a key no button answers leaves the alert
+    /// up, so arm only keys that end it.
+    pub fn respond_to_next_alert_with_key(&mut self, key: Key) {
+        self.shared
+            .state
+            .borrow_mut()
+            .alert_responses
+            .get_or_insert_with(VecDeque::new)
+            .push_back(super::dialog::AlertAnswer::Key(key));
+    }
+
+    /// The last alert shown, for reading back its buttons, text and style.
+    pub fn last_alert(&self) -> Option<Retained<objc2_app_kit::NSAlert>> {
+        self.shared.state.borrow().last_alert.clone()
+    }
+
+    /// The last open or save panel shown (an open panel downcasts to
+    /// `NSOpenPanel`).
+    pub fn last_file_panel(&self) -> Option<Retained<objc2_app_kit::NSSavePanel>> {
+        self.shared.state.borrow().last_file_panel.clone()
+    }
+
+    /// The sheet attached to the window `id`, if one is.
+    pub fn attached_sheet(&self, id: WindowId) -> Option<Retained<NSWindow>> {
+        self.window(id)?.attachedSheet()
     }
 }
 

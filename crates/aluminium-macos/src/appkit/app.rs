@@ -6,8 +6,7 @@ use std::path::PathBuf;
 use std::rc::Rc;
 
 use aluminium_core::protocol::{
-    Capabilities, Event, FileDialogKind, FileDialogOptions, MenuItemId, Mutation, NativeMenu,
-    TextMeasurer, WidgetId, WindowId,
+    Capabilities, Event, MenuItemId, Mutation, NativeMenu, TextMeasurer, WidgetId, WindowId,
 };
 use aluminium_core::{AluError, Backend, UiCore};
 
@@ -25,6 +24,7 @@ use objc2_foundation::{
 };
 
 use super::delegate::AluDelegate;
+use super::dialog::DialogRequest;
 use super::menu::install_main_menu;
 use super::widget::{apply_prop, NativeWidget, WidgetEntry};
 use super::window::{apply_window_appearance, WindowEntry};
@@ -160,6 +160,12 @@ pub(super) fn capabilities() -> Capabilities {
     capabilities.surface_alpha = true;
     capabilities.surface_pointer = true;
     capabilities.file_dialogs = true;
+    capabilities.file_dialog_multiple = true;
+    capabilities.file_dialog_directories = true;
+    capabilities.alerts = true;
+    capabilities.sheets = true;
+    capabilities.menu_bar = true;
+    capabilities.context_menus = true;
     capabilities.symbol_images = true;
     capabilities.image_tint = true;
     capabilities.system_colors = true;
@@ -183,9 +189,6 @@ pub(super) fn capabilities() -> Capabilities {
     capabilities.ime_composition = true;
     capabilities
 }
-
-/// A `ShowFileDialog`: request id, window, kind and options.
-pub(super) type FileDialogRequest = (u64, WindowId, FileDialogKind, FileDialogOptions);
 
 /// Mutable backend state behind the [`Shared`] controller.
 pub(super) struct State {
@@ -213,12 +216,24 @@ pub(super) struct State {
     pub(super) timer_by_ptr: HashMap<usize, u64>,
     pub(super) appearances: HashMap<WindowId, aluminium_core::Appearance>,
     pub(super) pending_appearances: HashMap<WindowId, aluminium_core::Appearance>,
-    pub(super) pending_file_dialogs: Vec<FileDialogRequest>,
+    /// `ShowAlert`s and `ShowFileDialog`s not yet presented, in order
+    /// (see `dialog.rs`).
+    pub(super) pending_dialogs: VecDeque<super::dialog::DialogRequest>,
+    /// The sheet on screen on each window.
+    pub(super) sheets_up: HashMap<WindowId, super::dialog::SheetUp>,
+    /// The app-modal dialog running.
+    pub(super) modal_up: Option<super::dialog::ModalUp>,
+    /// The test driver's armed answers to the next alerts (`None` outside
+    /// the driver). See `MacosTestDriver::respond_to_next_alert`.
+    pub(super) alert_responses: Option<VecDeque<super::dialog::AlertAnswer>>,
+    /// The last alert and file panel presented, for the test driver.
+    pub(super) last_alert: Option<Retained<objc2_app_kit::NSAlert>>,
+    pub(super) last_file_panel: Option<Retained<objc2_app_kit::NSSavePanel>>,
     /// The test driver's armed answers to the next file panels, in order
     /// (`None` outside the driver): `None` cancels, `Some(paths)` chooses.
     /// See `MacosTestDriver::respond_to_next_file_dialog`.
     pub(super) file_dialog_responses: Option<VecDeque<Option<Vec<PathBuf>>>>,
-    /// How many file panels' modal loops are running (see
+    /// How many app-modal dialogs' loops are running (see
     /// `stop_event_loop`).
     pub(super) modal_depth: u32,
     /// Built for the test driver (`LaunchOptions::test_driver`).
@@ -358,7 +373,12 @@ impl Shared {
                 timer_by_ptr: HashMap::new(),
                 appearances: HashMap::new(),
                 pending_appearances: HashMap::new(),
-                pending_file_dialogs: Vec::new(),
+                pending_dialogs: VecDeque::new(),
+                sheets_up: HashMap::new(),
+                modal_up: None,
+                alert_responses: options.test_driver.then(VecDeque::new),
+                last_alert: None,
+                last_file_panel: None,
                 file_dialog_responses: options.test_driver.then(VecDeque::new),
                 modal_depth: 0,
                 test_driver: options.test_driver,
@@ -433,13 +453,12 @@ impl Shared {
         for mutation in batch {
             self.apply_mutation(mutation);
         }
-        let (pending, appearances, dialogs, quit, mtm) = {
+        let (pending, appearances, quit, mtm) = {
             let mut st = self.state.borrow_mut();
             st.applying = false;
             (
                 std::mem::take(&mut st.pending_show),
                 std::mem::take(&mut st.pending_appearances),
-                std::mem::take(&mut st.pending_file_dialogs),
                 st.quit,
                 st.mtm,
             )
@@ -499,36 +518,13 @@ impl Shared {
         if shown_any || std::mem::take(&mut self.state.borrow_mut().scale_dirty) {
             self.report_scales();
         }
-        let quit = quit || self.run_file_dialogs(dialogs);
+        let quit = quit || self.run_dialogs();
         if quit {
             self.stop_all_timers();
             self.stop_event_loop(mtm);
         } else {
             self.finish_wake();
         }
-    }
-
-    /// Run each file panel modally in turn and report its result. Returns
-    /// whether the core quit meanwhile.
-    fn run_file_dialogs(self: &Rc<Self>, dialogs: Vec<FileDialogRequest>) -> bool {
-        for (id, window, kind, options) in dialogs {
-            // The panel runs a nested modal loop; timers and events keep
-            // reaching the core meanwhile, and may quit it.
-            self.state.borrow_mut().modal_depth += 1;
-            let path = self.show_file_dialog(window, kind, options);
-            self.state.borrow_mut().modal_depth -= 1;
-            if self.state.borrow().quit {
-                // The quit ended the panel's loop. The core has closed the
-                // panel's window and dropped its callback; stop the outer
-                // loop too.
-                return true;
-            }
-            self.dispatch(Event::FileDialogCompleted { id, path });
-            if self.state.borrow().quit {
-                return true;
-            }
-        }
-        false
     }
 
     /// Apply one mutation.
@@ -696,11 +692,30 @@ impl Shared {
                 window,
                 kind,
                 options,
-            } => self
-                .state
-                .borrow_mut()
-                .pending_file_dialogs
-                .push((id, window, kind, options)),
+            } => self.queue_dialog(DialogRequest::File {
+                id,
+                window,
+                kind,
+                options,
+            }),
+            Mutation::ShowAlert {
+                id,
+                window,
+                style,
+                title,
+                message,
+                buttons,
+                presentation,
+                ..
+            } => self.queue_dialog(DialogRequest::Alert {
+                id,
+                window,
+                style,
+                title,
+                message,
+                buttons,
+                presentation,
+            }),
             Mutation::Focus { id } => {
                 let mut st = self.state.borrow_mut();
                 if st.widgets.contains_key(&id) {

@@ -1,0 +1,428 @@
+//! Alerts (`NSAlert`) and open panels, app-modal and as sheets, answered
+//! through their own buttons.
+
+use std::cell::RefCell;
+use std::path::PathBuf;
+use std::time::{Duration, Instant};
+
+use aluminium_core::inspect::{BackendTestDriver, NativeAction};
+use aluminium_core::prelude::*;
+use aluminium_core::{
+    AlertButton, AlertStyle, ButtonRole, DialogPresentation, FileDialogOptions, Key, WindowId,
+};
+use aluminium_macos::MacosTestDriver;
+
+use objc2_app_kit::{NSAlertStyle, NSOpenPanel};
+
+use super::common::{driver, find_text, SETTLE};
+
+pub const TESTS: &[(&str, fn())] = &[
+    (
+        "dialogs::an_alert_lays_out_its_buttons_natively_and_reports_the_sent_index",
+        an_alert_lays_out_its_buttons_natively_and_reports_the_sent_index,
+    ),
+    (
+        "dialogs::return_and_escape_choose_the_default_and_cancel_buttons",
+        return_and_escape_choose_the_default_and_cancel_buttons,
+    ),
+    (
+        "dialogs::a_sheet_alert_attaches_to_its_window",
+        a_sheet_alert_attaches_to_its_window,
+    ),
+    (
+        "dialogs::an_alert_ended_without_a_button_reports_none",
+        an_alert_ended_without_a_button_reports_none,
+    ),
+    (
+        "dialogs::sheets_on_one_window_show_one_at_a_time_in_order",
+        sheets_on_one_window_show_one_at_a_time_in_order,
+    ),
+    (
+        "dialogs::closing_a_window_ends_its_sheet_silently",
+        closing_a_window_ends_its_sheet_silently,
+    ),
+    (
+        "dialogs::closing_a_window_ends_its_modal_alert",
+        closing_a_window_ends_its_modal_alert,
+    ),
+    (
+        "dialogs::an_open_panel_returns_several_paths_as_a_sheet",
+        an_open_panel_returns_several_paths_as_a_sheet,
+    ),
+    (
+        "dialogs::an_open_panel_chooses_directories",
+        an_open_panel_chooses_directories,
+    ),
+    (
+        "dialogs::an_open_panel_without_multiple_returns_one_path",
+        an_open_panel_without_multiple_returns_one_path,
+    ),
+];
+
+thread_local! {
+    static LOG: RefCell<Vec<String>> = const { RefCell::new(Vec::new()) };
+    static SECOND: RefCell<Option<WindowHandle>> = const { RefCell::new(None) };
+}
+
+fn log(entry: impl Into<String>) {
+    let entry = entry.into();
+    LOG.with(|l| l.borrow_mut().push(entry));
+}
+
+fn logged() -> Vec<String> {
+    LOG.with(|l| l.borrow().clone())
+}
+
+/// Pump until `n` entries are logged (sheets complete asynchronously), or
+/// five seconds pass.
+fn pump_for(driver: &mut MacosTestDriver, n: usize) {
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while logged().len() < n && Instant::now() < deadline {
+        driver.pump(Duration::from_millis(20));
+    }
+    driver.pump(SETTLE);
+}
+
+fn delete_alert(presentation: DialogPresentation) -> AlertOptions {
+    AlertOptions::new("Delete the draft?")
+        .message("You can't undo this.")
+        .style(AlertStyle::Warning)
+        .presentation(presentation)
+        .button(AlertButton::new("Delete").role(ButtonRole::Destructive))
+        .button(AlertButton::new("Cancel").role(ButtonRole::Cancel))
+        .button(AlertButton::new("Keep").role(ButtonRole::Default))
+}
+
+fn no_default() -> AlertOptions {
+    AlertOptions::new("Discard changes?")
+        .button(AlertButton::new("Discard").role(ButtonRole::Destructive))
+        .button(AlertButton::new("Never mind").role(ButtonRole::Cancel))
+}
+
+/// A window whose "Ask" button shows the alerts `make` gives, logging each
+/// answer as `alert <n>: <choice>`.
+fn asking(make: fn() -> Vec<AlertOptions>) -> App {
+    LOG.with(|l| l.borrow_mut().clear());
+    App::new().window(
+        Window::new("Ask", move || {
+            Button::new("Ask")
+                .on_click(move || {
+                    for (n, options) in make().into_iter().enumerate() {
+                        show_alert(options, move |choice| log(format!("alert {n}: {choice:?}")));
+                    }
+                })
+                .into()
+        })
+        .size(480.0, 320.0),
+    )
+}
+
+fn ask(driver: &mut MacosTestDriver) {
+    let button = find_text(driver, "Ask");
+    driver.perform(button, NativeAction::Click);
+}
+
+/// AppKit lays the first button out rightmost: the default button first,
+/// then Cancel, then the rest. Return chooses the default button, Escape
+/// the cancel button; the destructive button is styled so. The reported
+/// index is into the buttons as the app gave them.
+fn an_alert_lays_out_its_buttons_natively_and_reports_the_sent_index() {
+    let mut driver = driver(asking(|| vec![delete_alert(DialogPresentation::Modal)]));
+    driver.respond_to_next_alert(Some(0));
+    ask(&mut driver);
+    pump_for(&mut driver, 1);
+    assert_eq!(logged(), ["alert 0: Some(0)"]);
+    let alert = driver.last_alert().expect("an alert was shown");
+    assert_eq!(alert.messageText().to_string(), "Delete the draft?");
+    assert_eq!(alert.informativeText().to_string(), "You can't undo this.");
+    assert_eq!(alert.alertStyle(), NSAlertStyle::Warning);
+    let buttons = alert.buttons();
+    let titles: Vec<String> = buttons.iter().map(|b| b.title().to_string()).collect();
+    assert_eq!(titles, ["Keep", "Cancel", "Delete"]);
+    assert!(buttons.objectAtIndex(2).hasDestructiveAction());
+    assert!(!buttons.objectAtIndex(0).hasDestructiveAction());
+}
+
+/// Keys delivered to the alert window: Return chooses the default button
+/// (Keep, sent last), Escape the cancel button, app-modal and as a sheet.
+/// The roles decide, not AppKit's defaults: with no default button, Return
+/// chooses nothing (AppKit gives it to the first button laid out, here
+/// "Never mind"), and Escape chooses a cancel button with any title.
+fn return_and_escape_choose_the_default_and_cancel_buttons() {
+    let mut driver = driver(asking(|| {
+        vec![
+            delete_alert(DialogPresentation::Modal),
+            delete_alert(DialogPresentation::Sheet),
+            delete_alert(DialogPresentation::Modal),
+            no_default(),
+            no_default(),
+        ]
+    }));
+    driver.respond_to_next_alert_with_key(Key::Enter);
+    driver.respond_to_next_alert_with_key(Key::Enter);
+    driver.respond_to_next_alert_with_key(Key::Escape);
+    // Return leaves this one up; the driver ends it with no button.
+    driver.respond_to_next_alert_with_key(Key::Enter);
+    driver.respond_to_next_alert_with_key(Key::Escape);
+    ask(&mut driver);
+    pump_for(&mut driver, 5);
+    assert_eq!(
+        logged(),
+        [
+            "alert 0: Some(2)",
+            "alert 1: Some(2)",
+            "alert 2: Some(1)",
+            "alert 3: None",
+            "alert 4: Some(1)",
+        ]
+    );
+}
+
+/// A sheet alert is attached to its window (the driver answers it only
+/// once it is the window's attached sheet), and returns at once: the
+/// answer comes from its completion handler.
+fn a_sheet_alert_attaches_to_its_window() {
+    let mut driver = driver(asking(|| vec![delete_alert(DialogPresentation::Sheet)]));
+    driver.respond_to_next_alert(Some(2));
+    ask(&mut driver);
+    assert!(logged().is_empty(), "a sheet does not block");
+    pump_for(&mut driver, 1);
+    assert_eq!(logged(), ["alert 0: Some(2)"]);
+    driver.pump(Duration::from_millis(300));
+    assert!(
+        driver.attached_sheet(WindowId(1)).is_none(),
+        "the sheet ended"
+    );
+}
+
+/// An alert ended with no button (here, by the driver; an unarmed alert
+/// too) reports `None`.
+fn an_alert_ended_without_a_button_reports_none() {
+    let mut driver = driver(asking(|| {
+        vec![
+            delete_alert(DialogPresentation::Modal),
+            delete_alert(DialogPresentation::Sheet),
+        ]
+    }));
+    driver.respond_to_next_alert(None);
+    ask(&mut driver);
+    pump_for(&mut driver, 2);
+    assert_eq!(logged(), ["alert 0: None", "alert 1: None"]);
+}
+
+/// Two sheets for one window: the second waits until the first ends.
+fn sheets_on_one_window_show_one_at_a_time_in_order() {
+    let mut driver = driver(asking(|| {
+        vec![
+            AlertOptions::new("First")
+                .presentation(DialogPresentation::Sheet)
+                .button(AlertButton::new("A"))
+                .button(AlertButton::new("B")),
+            AlertOptions::new("Second")
+                .presentation(DialogPresentation::Sheet)
+                .button(AlertButton::new("C"))
+                .button(AlertButton::new("D")),
+        ]
+    }));
+    driver.respond_to_next_alert(Some(1));
+    driver.respond_to_next_alert(Some(0));
+    ask(&mut driver);
+    let first = driver.last_alert().expect("the first sheet");
+    assert_eq!(first.messageText().to_string(), "First");
+    pump_for(&mut driver, 2);
+    assert_eq!(logged(), ["alert 0: Some(1)", "alert 1: Some(0)"]);
+    let second = driver.last_alert().expect("the second sheet");
+    assert_eq!(second.messageText().to_string(), "Second");
+}
+
+/// A second window shows a sheet and queues another; the app closes the
+/// window while the first is up. The sheet ends, nothing is reported, and
+/// the queued one is never shown.
+fn closing_a_window_ends_its_sheet_silently() {
+    LOG.with(|l| l.borrow_mut().clear());
+    let app = App::new().quit_on_last_window_closed(false).window(
+        Window::new("Main", || {
+            Button::new("Open")
+                .on_click(|| {
+                    let handle = open_window(Window::new("Second", || {
+                        Button::new("Ask")
+                            .on_click(|| {
+                                for n in 0..2 {
+                                    show_alert(
+                                        AlertOptions::new(format!("Sheet {n}"))
+                                            .presentation(DialogPresentation::Sheet),
+                                        move |choice| log(format!("alert {n}: {choice:?}")),
+                                    );
+                                }
+                            })
+                            .into()
+                    }));
+                    SECOND.with(|s| *s.borrow_mut() = Some(handle));
+                })
+                .into()
+        })
+        .size(320.0, 200.0),
+    );
+    let mut driver = driver(app);
+    let open = find_text(&driver, "Open");
+    driver.perform(open, NativeAction::Click);
+    driver.pump(SETTLE);
+    driver.respond_to_next_alert(Some(0));
+    driver.respond_to_next_alert(Some(0));
+    let ask = find_text(&driver, "Ask");
+    driver.perform(ask, NativeAction::Click);
+    let alert = driver.last_alert().expect("the first sheet");
+    assert_eq!(alert.messageText().to_string(), "Sheet 0");
+    SECOND.with(|s| s.borrow().as_ref().expect("opened").close());
+    let batch = driver.core().flush();
+    driver.apply(batch);
+    driver.pump(Duration::from_millis(400));
+    assert!(driver.window(WindowId(2)).is_none());
+    assert!(!alert.window().isVisible(), "the sheet is still up");
+    assert!(logged().is_empty(), "{:?}", logged());
+    assert_eq!(
+        driver
+            .last_alert()
+            .map(|a| a.messageText().to_string())
+            .as_deref(),
+        Some("Sheet 0"),
+        "the queued sheet was shown"
+    );
+}
+
+/// A post from a background thread closes the second window while its
+/// app-modal alert runs: the alert's modal loop ends at once (the driver
+/// would otherwise end it only after a second), and nothing is reported.
+fn closing_a_window_ends_its_modal_alert() {
+    LOG.with(|l| l.borrow_mut().clear());
+    let app = App::new().quit_on_last_window_closed(false).window(
+        Window::new("Main", || {
+            Button::new("Open")
+                .on_click(|| {
+                    let handle = open_window(Window::new("Second", || {
+                        Button::new("Ask")
+                            .on_click(|| {
+                                show_alert(AlertOptions::new("Modal"), |choice| {
+                                    log(format!("alert: {choice:?}"))
+                                });
+                            })
+                            .into()
+                    }));
+                    SECOND.with(|s| *s.borrow_mut() = Some(handle));
+                })
+                .into()
+        })
+        .size(320.0, 200.0),
+    );
+    let mut driver = driver(app);
+    let open = find_text(&driver, "Open");
+    driver.perform(open, NativeAction::Click);
+    driver.pump(SETTLE);
+    // A key no button answers: the alert stays up until the driver's
+    // fallback ends it, a second or more after it shows.
+    driver.respond_to_next_alert_with_key(Key::Character('x'));
+    let handle = driver.core().handle();
+    let poster = std::thread::spawn(move || {
+        std::thread::sleep(Duration::from_millis(150));
+        handle
+            .run_on_ui(|| SECOND.with(|s| s.borrow().as_ref().expect("opened").close()))
+            .expect("the core is running");
+    });
+    let ask = find_text(&driver, "Ask");
+    let started = Instant::now();
+    driver.perform(ask, NativeAction::Click);
+    let elapsed = started.elapsed();
+    poster.join().expect("poster");
+    driver.pump(SETTLE);
+    assert!(driver.window(WindowId(2)).is_none());
+    assert!(
+        elapsed < Duration::from_millis(800),
+        "the alert outlived its window: {elapsed:?}"
+    );
+    assert!(logged().is_empty(), "{:?}", logged());
+}
+
+/// A window whose "Choose" button calls `choose_files` with `options`,
+/// logging the paths.
+fn choosing(options: fn() -> FileDialogOptions) -> App {
+    LOG.with(|l| l.borrow_mut().clear());
+    App::new().window(
+        Window::new("Choose", move || {
+            Button::new("Choose")
+                .on_click(move || {
+                    choose_files(options(), |paths| {
+                        let paths: Vec<String> =
+                            paths.iter().map(|p| p.display().to_string()).collect();
+                        log(paths.join(","));
+                    })
+                })
+                .into()
+        })
+        .size(480.0, 320.0),
+    )
+}
+
+fn choose(driver: &mut MacosTestDriver) {
+    let button = find_text(driver, "Choose");
+    driver.perform(button, NativeAction::Click);
+}
+
+fn open_panel(driver: &MacosTestDriver) -> objc2::rc::Retained<NSOpenPanel> {
+    driver
+        .last_file_panel()
+        .expect("a panel was shown")
+        .downcast::<NSOpenPanel>()
+        .expect("an open panel")
+}
+
+fn an_open_panel_returns_several_paths_as_a_sheet() {
+    let mut driver = driver(choosing(|| {
+        FileDialogOptions::new("Pick")
+            .multiple(true)
+            .presentation(DialogPresentation::Sheet)
+    }));
+    driver
+        .respond_to_next_file_dialog(Some(vec![PathBuf::from("/tmp/a"), PathBuf::from("/tmp/b")]))
+        .unwrap();
+    choose(&mut driver);
+    assert!(logged().is_empty(), "a sheet does not block");
+    pump_for(&mut driver, 1);
+    assert_eq!(logged(), ["/tmp/a,/tmp/b"]);
+    let panel = open_panel(&driver);
+    assert!(panel.allowsMultipleSelection());
+    assert!(panel.canChooseFiles());
+    assert!(!panel.canChooseDirectories());
+}
+
+fn an_open_panel_chooses_directories() {
+    let mut driver = driver(choosing(|| {
+        FileDialogOptions::new("Pick a folder")
+            .directories(true)
+            .allowed_extensions(["txt"])
+    }));
+    driver
+        .respond_to_next_file_dialog(Some(vec![PathBuf::from("/tmp")]))
+        .unwrap();
+    choose(&mut driver);
+    pump_for(&mut driver, 1);
+    assert_eq!(logged(), ["/tmp"]);
+    let panel = open_panel(&driver);
+    assert!(panel.canChooseDirectories());
+    assert!(!panel.canChooseFiles());
+    assert!(!panel.allowsMultipleSelection());
+}
+
+/// Without `multiple`, at most one path comes back, and a cancel returns
+/// none.
+fn an_open_panel_without_multiple_returns_one_path() {
+    let mut driver = driver(choosing(|| FileDialogOptions::new("Pick")));
+    driver
+        .respond_to_next_file_dialog(Some(vec![PathBuf::from("/tmp/a"), PathBuf::from("/tmp/b")]))
+        .unwrap();
+    choose(&mut driver);
+    pump_for(&mut driver, 1);
+    driver.respond_to_next_file_dialog(None).unwrap();
+    choose(&mut driver);
+    pump_for(&mut driver, 2);
+    assert_eq!(logged(), ["/tmp/a", ""]);
+}

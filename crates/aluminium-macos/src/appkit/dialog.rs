@@ -1,78 +1,500 @@
-//! Native open and save panels.
+//! Alerts (`NSAlert`) and open and save panels, app-modal or as sheets.
+//!
+//! `ShowAlert` and `ShowFileDialog` queue a [`DialogRequest`]; after each
+//! batch, [`Shared::run_dialogs`] presents every request that is ready, in
+//! queue order:
+//!
+//! * a request waits while an earlier request for its window waits or is on
+//!   screen as a sheet ("one at a time per window, in order");
+//! * an app-modal request also waits while another app-modal dialog runs
+//!   (they nest otherwise); sheets on other windows do not wait for it.
+//!
+//! An app-modal dialog runs `runModal`, a nested loop in which events,
+//! timers and posts keep reaching the core; a sheet begins and returns at
+//! once, and its completion handler reports the result. Closing a dialog's
+//! window ends the dialog silently (the core has dropped its callback), and
+//! drops its window's queued requests.
+//!
+//! The test driver arms answers (`respond_to_next_alert`,
+//! `respond_to_next_file_dialog`); a timer in the run loop's common modes,
+//! which include the modal-panel mode, answers each dialog once it is on
+//! screen, through the dialog's own buttons where it can.
 
+use std::cell::Cell;
 use std::path::PathBuf;
 use std::ptr::NonNull;
+use std::rc::{Rc, Weak};
 
-use aluminium_core::protocol::{FileDialogKind, FileDialogOptions, WindowId};
-use block2::StackBlock;
+use aluminium_core::protocol::{
+    AlertButton, AlertStyle, ButtonRole, DialogPresentation, Event, FileDialogKind,
+    FileDialogOptions, FileDialogResult, Key, Modifiers, WindowId,
+};
+use block2::{RcBlock, StackBlock};
 use objc2::rc::Retained;
 use objc2::runtime::AnyObject;
 use objc2::{msg_send, MainThreadMarker};
 use objc2_app_kit::{
-    NSApplication, NSModalPanelRunLoopMode, NSModalResponseOK, NSOpenPanel, NSSavePanel,
+    NSAlert, NSAlertFirstButtonReturn, NSAlertStyle, NSApplication, NSButton, NSModalResponse,
+    NSModalResponseAbort, NSModalResponseOK, NSOpenPanel, NSSavePanel, NSWindow,
 };
-use objc2_foundation::{NSArray, NSRunLoop, NSString, NSTimer};
+use objc2_foundation::{NSArray, NSRunLoop, NSRunLoopCommonModes, NSString, NSTimer};
 
 use super::app::Shared;
 
-impl Shared {
-    pub(super) fn show_file_dialog(
-        &self,
+/// A queued `ShowAlert` or `ShowFileDialog`.
+pub(super) enum DialogRequest {
+    Alert {
+        id: u64,
+        window: WindowId,
+        style: AlertStyle,
+        title: String,
+        message: String,
+        buttons: Vec<AlertButton>,
+        presentation: DialogPresentation,
+    },
+    File {
+        id: u64,
         window: WindowId,
         kind: FileDialogKind,
         options: FileDialogOptions,
-    ) -> Option<PathBuf> {
-        let (mtm, armed) = {
-            let mut st = self.state.borrow_mut();
-            if !st.windows.contains_key(&window) {
-                return None;
-            }
-            // The test driver answers every panel; one it has no answer
-            // for is cancelled rather than left to block the test.
-            let armed = st.file_dialog_responses.as_mut().map(|responses| {
-                responses.pop_front().unwrap_or_else(|| {
-                    if cfg!(debug_assertions) {
-                        eprintln!(
-                            "aluminium-macos test driver: a file panel opened with no \
-                                 response armed (respond_to_next_file_dialog); cancelling it"
-                        );
-                    }
-                    None
-                })
-            });
-            (st.mtm, armed)
+    },
+}
+
+impl DialogRequest {
+    fn window(&self) -> WindowId {
+        match self {
+            Self::Alert { window, .. } | Self::File { window, .. } => *window,
+        }
+    }
+
+    fn sheet(&self) -> bool {
+        let presentation = match self {
+            Self::Alert { presentation, .. } => *presentation,
+            Self::File { options, .. } => options.presentation,
         };
-        match kind {
-            FileDialogKind::Open => {
-                let panel = NSOpenPanel::openPanel(mtm);
-                configure_file_panel(&panel, &options);
-                panel.setCanChooseFiles(true);
-                panel.setCanChooseDirectories(false);
-                panel.setAllowsMultipleSelection(false);
-                modal_panel_path(&panel, armed)
-            }
-            FileDialogKind::Save => {
-                let panel = NSSavePanel::savePanel(mtm);
-                configure_file_panel(&panel, &options);
-                if let Some(filename) = options.default_filename.as_deref() {
-                    panel.setNameFieldStringValue(&NSString::from_str(filename));
-                }
-                modal_panel_path(&panel, armed)
-            }
-            other => {
-                aluminium_core::unhandled!("appkit", "FileDialogKind", &other);
-                None
-            }
+        presentation == DialogPresentation::Sheet
+    }
+}
+
+/// A sheet on screen, by its window.
+pub(super) struct SheetUp {
+    sheet: Retained<NSWindow>,
+    /// Set when the window closes first: the completion reports nothing.
+    silent: Rc<Cell<bool>>,
+    answer: Option<Retained<NSTimer>>,
+}
+
+/// The app-modal dialog running, if any.
+pub(super) struct ModalUp {
+    window: WindowId,
+    silent: Rc<Cell<bool>>,
+}
+
+/// An armed test-driver answer to an alert.
+pub(super) enum AlertAnswer {
+    /// Click the button at this index into the buttons as sent; `None`
+    /// ends the alert with no button.
+    Button(Option<usize>),
+    /// Press this key in the alert's window.
+    Key(Key),
+}
+
+/// What a dialog's result is reported as.
+enum Outcome {
+    Alert { id: u64, button: Option<usize> },
+    File { id: u64, paths: Vec<PathBuf> },
+}
+
+impl Outcome {
+    fn event(self) -> Event {
+        match self {
+            Self::Alert { id, button } => Event::AlertCompleted { id, button },
+            Self::File { id, paths } => Event::FileDialogFinished(FileDialogResult::new(id, paths)),
         }
     }
 }
 
+/// A dialog built and ready to present.
+struct Built {
+    window: WindowId,
+    host: Retained<NSWindow>,
+    dialog: Dialog,
+    /// Turns the modal response into the outcome.
+    finish: Box<dyn Fn(NSModalResponse) -> Outcome>,
+    /// The armed answer's timer action, if the driver armed one.
+    answer: Option<Answer>,
+}
+
+enum Dialog {
+    Alert(Retained<NSAlert>),
+    Panel(Retained<NSSavePanel>),
+}
+
+impl Dialog {
+    fn window(&self) -> Retained<NSWindow> {
+        match self {
+            Self::Alert(alert) => alert.window(),
+            Self::Panel(panel) => Retained::into_super(Retained::into_super(panel.clone())),
+        }
+    }
+}
+
+/// How the driver answers a dialog on screen.
+#[derive(Clone)]
+enum Answer {
+    /// Click this alert button.
+    Click(Retained<NSButton>),
+    /// End the dialog with this response, as its OK button or a dismissal
+    /// does.
+    End(NSModalResponse),
+    /// The panel's `cancel:` action, as its Cancel button sends.
+    Cancel,
+    /// A key-down delivered to the dialog's window.
+    Key(Key),
+}
+
+/// The order AppKit gets the buttons in, as indices into `buttons`: AppKit
+/// lays the first button out rightmost, where the platform puts the
+/// default button, then the cancel button to its left, then the others in
+/// their order leftwards.
+pub(super) fn native_order(buttons: &[AlertButton]) -> Vec<usize> {
+    let default = buttons.iter().position(|b| b.role == ButtonRole::Default);
+    let cancel = buttons.iter().position(|b| b.role == ButtonRole::Cancel);
+    default
+        .into_iter()
+        .chain(cancel)
+        .chain((0..buttons.len()).filter(|i| Some(*i) != default && Some(*i) != cancel))
+        .collect()
+}
+
+/// The key equivalent of a button: Return for the default button, Escape
+/// for the cancel button, none for the others (AppKit would otherwise give
+/// Return to the first button and Escape to one titled "Cancel").
+fn alert_key_equivalent(index: usize, buttons: &[AlertButton]) -> &'static str {
+    let first = |role| buttons.iter().position(|b| b.role == role);
+    if first(ButtonRole::Default) == Some(index) {
+        "\r"
+    } else if first(ButtonRole::Cancel) == Some(index) {
+        "\u{1b}"
+    } else {
+        ""
+    }
+}
+
+impl Shared {
+    /// Queue a `ShowAlert` or `ShowFileDialog` until the batch is applied.
+    pub(super) fn queue_dialog(&self, request: DialogRequest) {
+        self.state.borrow_mut().pending_dialogs.push_back(request);
+    }
+
+    /// Present every queued dialog that is ready (see the module docs).
+    /// Returns whether the core quit meanwhile.
+    pub(super) fn run_dialogs(self: &Rc<Self>) -> bool {
+        loop {
+            if self.state.borrow().quit {
+                return true;
+            }
+            let Some(request) = self.next_ready_dialog() else {
+                return false;
+            };
+            let sheet = request.sheet();
+            let Some(built) = self.build_dialog(request) else {
+                continue; // its window closed
+            };
+            if sheet {
+                self.begin_sheet(built);
+                continue;
+            }
+            if let Some(outcome) = self.run_modal(built) {
+                self.dispatch(outcome.event());
+            }
+        }
+    }
+
+    /// Take the first queued request that is ready.
+    fn next_ready_dialog(&self) -> Option<DialogRequest> {
+        let mut st = self.state.borrow_mut();
+        let modal_running = st.modal_up.is_some();
+        let mut blocked = Vec::new();
+        let mut ready = None;
+        for (index, request) in st.pending_dialogs.iter().enumerate() {
+            let window = request.window();
+            if blocked.contains(&window) {
+                continue;
+            }
+            if st.sheets_up.contains_key(&window) || (!request.sheet() && modal_running) {
+                blocked.push(window);
+                continue;
+            }
+            ready = Some(index);
+            break;
+        }
+        st.pending_dialogs.remove(ready?)
+    }
+
+    /// Build the native dialog for `request`, with its driver answer.
+    /// `None` when its window is no longer open.
+    fn build_dialog(&self, request: DialogRequest) -> Option<Built> {
+        let window = request.window();
+        let (mtm, host) = {
+            let st = self.state.borrow();
+            (st.mtm, st.windows.get(&window)?.window.clone())
+        };
+        match request {
+            DialogRequest::Alert {
+                id,
+                style,
+                title,
+                message,
+                buttons,
+                ..
+            } => {
+                let alert = NSAlert::new(mtm);
+                alert.setMessageText(&NSString::from_str(&title));
+                alert.setInformativeText(&NSString::from_str(&message));
+                alert.setAlertStyle(match style {
+                    AlertStyle::Warning => NSAlertStyle::Warning,
+                    AlertStyle::Critical => NSAlertStyle::Critical,
+                    _ => NSAlertStyle::Informational,
+                });
+                let order = native_order(&buttons);
+                for &index in &order {
+                    let button = &buttons[index];
+                    let native = alert.addButtonWithTitle(&NSString::from_str(&button.title));
+                    native.setKeyEquivalent(&NSString::from_str(alert_key_equivalent(
+                        index, &buttons,
+                    )));
+                    if button.role == ButtonRole::Destructive {
+                        native.setHasDestructiveAction(true);
+                    }
+                }
+                let answer = self.take_alert_answer().map(|answer| match answer {
+                    AlertAnswer::Key(key) => Answer::Key(key),
+                    AlertAnswer::Button(button) => {
+                        match button.and_then(|i| order.iter().position(|&n| n == i)) {
+                            Some(native) => Answer::Click(alert.buttons().objectAtIndex(native)),
+                            None => Answer::End(NSModalResponseAbort),
+                        }
+                    }
+                });
+                if self.state.borrow().test_driver {
+                    self.state.borrow_mut().last_alert = Some(alert.clone());
+                }
+                let finish = Box::new(move |response: NSModalResponse| {
+                    let native = response - NSAlertFirstButtonReturn;
+                    let button = usize::try_from(native)
+                        .ok()
+                        .and_then(|native| order.get(native).copied());
+                    Outcome::Alert { id, button }
+                });
+                Some(Built {
+                    window,
+                    host,
+                    dialog: Dialog::Alert(alert),
+                    finish,
+                    answer,
+                })
+            }
+            DialogRequest::File {
+                id, kind, options, ..
+            } => {
+                let panel: Retained<NSSavePanel> = match kind {
+                    FileDialogKind::Save => {
+                        let panel = NSSavePanel::savePanel(mtm);
+                        if let Some(filename) = options.default_filename.as_deref() {
+                            panel.setNameFieldStringValue(&NSString::from_str(filename));
+                        }
+                        configure_file_panel(&panel, &options, true);
+                        panel
+                    }
+                    other => {
+                        if other != FileDialogKind::Open {
+                            aluminium_core::unhandled!("appkit", "FileDialogKind", &other);
+                        }
+                        let panel = NSOpenPanel::openPanel(mtm);
+                        panel.setCanChooseFiles(!options.directories);
+                        panel.setCanChooseDirectories(options.directories);
+                        panel.setAllowsMultipleSelection(options.multiple);
+                        configure_file_panel(&panel, &options, !options.directories);
+                        Retained::into_super(panel)
+                    }
+                };
+                let multiple = kind == FileDialogKind::Open && options.multiple;
+                let armed = self.take_file_answer();
+                let answer = armed.as_ref().map(|response| match response {
+                    Some(_) => Answer::End(NSModalResponseOK),
+                    None => Answer::Cancel,
+                });
+                if self.state.borrow().test_driver {
+                    self.state.borrow_mut().last_file_panel = Some(panel.clone());
+                }
+                let read = panel.clone();
+                let finish = Box::new(move |response: NSModalResponse| {
+                    let mut paths = if response != NSModalResponseOK {
+                        Vec::new()
+                    } else if let Some(Some(paths)) = &armed {
+                        paths.clone()
+                    } else {
+                        panel_paths(&read)
+                    };
+                    if !multiple {
+                        paths.truncate(1);
+                    }
+                    Outcome::File { id, paths }
+                });
+                Some(Built {
+                    window,
+                    host,
+                    dialog: Dialog::Panel(panel),
+                    finish,
+                    answer,
+                })
+            }
+        }
+    }
+
+    fn take_alert_answer(&self) -> Option<AlertAnswer> {
+        let mut st = self.state.borrow_mut();
+        let responses = st.alert_responses.as_mut()?;
+        Some(responses.pop_front().unwrap_or_else(|| {
+            unarmed("an alert", "respond_to_next_alert");
+            AlertAnswer::Button(None)
+        }))
+    }
+
+    fn take_file_answer(&self) -> Option<Option<Vec<PathBuf>>> {
+        let mut st = self.state.borrow_mut();
+        let responses = st.file_dialog_responses.as_mut()?;
+        Some(responses.pop_front().unwrap_or_else(|| {
+            unarmed("a file panel", "respond_to_next_file_dialog");
+            None
+        }))
+    }
+
+    /// Run an app-modal dialog to its end. `None` when it ended silently
+    /// (its window closed) or the core quit meanwhile.
+    fn run_modal(self: &Rc<Self>, built: Built) -> Option<Outcome> {
+        let silent = Rc::new(Cell::new(false));
+        {
+            let mut st = self.state.borrow_mut();
+            st.modal_up = Some(ModalUp {
+                window: built.window,
+                silent: silent.clone(),
+            });
+            // The nested loop may quit the core (see `stop_event_loop`).
+            st.modal_depth += 1;
+        }
+        let timer = built
+            .answer
+            .clone()
+            .map(|answer| answer_dialog(built.dialog.window(), None, answer));
+        let response = match &built.dialog {
+            Dialog::Alert(alert) => alert.runModal(),
+            Dialog::Panel(panel) => panel.runModal(),
+        };
+        if let Some(timer) = timer {
+            timer.invalidate();
+        }
+        {
+            let mut st = self.state.borrow_mut();
+            st.modal_depth -= 1;
+            st.modal_up = None;
+        }
+        // A quit ended the loop: the core closed the dialog's window and
+        // dropped its callback.
+        if silent.get() || self.state.borrow().quit {
+            return None;
+        }
+        Some((built.finish)(response))
+    }
+
+    /// Begin a sheet on its window; its completion handler reports it.
+    fn begin_sheet(self: &Rc<Self>, built: Built) {
+        let silent = Rc::new(Cell::new(false));
+        let sheet = built.dialog.window();
+        let window = built.window;
+        let weak: Weak<Self> = Rc::downgrade(self);
+        let finish = built.finish;
+        let ended = silent.clone();
+        let handler = RcBlock::new(move |response: NSModalResponse| {
+            let Some(shared) = weak.upgrade() else {
+                return;
+            };
+            if let Some(up) = shared.state.borrow_mut().sheets_up.remove(&window) {
+                if let Some(timer) = up.answer {
+                    timer.invalidate();
+                }
+            }
+            if ended.get() || shared.state.borrow().quit {
+                return;
+            }
+            shared.dispatch(finish(response).event());
+        });
+        let answer = built
+            .answer
+            .map(|answer| answer_dialog(sheet.clone(), Some(built.host.clone()), answer));
+        self.state.borrow_mut().sheets_up.insert(
+            window,
+            SheetUp {
+                sheet,
+                silent,
+                answer,
+            },
+        );
+        match &built.dialog {
+            Dialog::Alert(alert) => {
+                alert.beginSheetModalForWindow_completionHandler(&built.host, Some(&handler))
+            }
+            Dialog::Panel(panel) => {
+                panel.beginSheetModalForWindow_completionHandler(&built.host, &handler)
+            }
+        }
+    }
+
+    /// The window `id` is closing (`host` is its native window): end its
+    /// dialog silently and drop its queued requests.
+    pub(super) fn close_dialogs_of(&self, id: WindowId, host: &NSWindow) {
+        let (sheet, modal) = {
+            let mut st = self.state.borrow_mut();
+            st.pending_dialogs.retain(|request| request.window() != id);
+            let sheet = st.sheets_up.remove(&id);
+            let modal = st
+                .modal_up
+                .as_ref()
+                .filter(|up| up.window == id)
+                .map(|up| up.silent.clone());
+            (sheet, modal)
+        };
+        if let Some(up) = sheet {
+            up.silent.set(true);
+            if let Some(timer) = &up.answer {
+                timer.invalidate();
+            }
+            host.endSheet_returnCode(&up.sheet, NSModalResponseAbort);
+        }
+        if let Some(silent) = modal {
+            silent.set(true);
+            let mtm = self.state.borrow().mtm;
+            NSApplication::sharedApplication(mtm).stopModalWithCode(NSModalResponseAbort);
+        }
+    }
+}
+
+/// The paths an open or save panel returns, in the panel's order.
+fn panel_paths(panel: &NSSavePanel) -> Vec<PathBuf> {
+    let path = |url: &objc2_foundation::NSURL| url.path().map(|p| PathBuf::from(p.to_string()));
+    if let Some(open) = panel.downcast_ref::<NSOpenPanel>() {
+        return open.URLs().iter().filter_map(|url| path(&url)).collect();
+    }
+    panel.URL().and_then(|url| path(&url)).into_iter().collect()
+}
+
 #[allow(deprecated)]
-fn configure_file_panel(panel: &NSSavePanel, options: &FileDialogOptions) {
+fn configure_file_panel(panel: &NSSavePanel, options: &FileDialogOptions, extensions: bool) {
     if !options.title.is_empty() {
         panel.setTitle(Some(&NSString::from_str(&options.title)));
     }
-    if !options.allowed_extensions.is_empty() {
+    if extensions && !options.allowed_extensions.is_empty() {
         let extensions: Vec<Retained<NSString>> = options
             .allowed_extensions
             .iter()
@@ -82,59 +504,138 @@ fn configure_file_panel(panel: &NSSavePanel, options: &FileDialogOptions) {
     }
 }
 
-/// Run the panel modally and read the chosen path. With an `armed`
-/// response (the test driver's), a timer answers the panel from inside its
-/// modal session: `cancel:` for `None`, as the Cancel button does; for
-/// `Some(paths)`, the modal session ends with OK and the first path is the
-/// result, since a panel's selection cannot be set programmatically.
-fn modal_panel_path(panel: &NSSavePanel, armed: Option<Option<Vec<PathBuf>>>) -> Option<PathBuf> {
-    let answer = armed
-        .as_ref()
-        .map(|response| answer_modal_panel(response.is_some()));
-    let response = panel.runModal();
-    if let Some(timer) = answer {
-        timer.invalidate();
+fn unarmed(what: &str, hook: &str) {
+    if cfg!(debug_assertions) {
+        eprintln!(
+            "aluminium-macos test driver: {what} opened with no response armed ({hook}); \
+             dismissing it"
+        );
     }
-    if response != NSModalResponseOK {
-        return None;
-    }
-    if let Some(Some(paths)) = armed {
-        return paths.into_iter().next();
-    }
-    panel
-        .URL()
-        .and_then(|url| url.path())
-        .map(|path| PathBuf::from(path.to_string()))
 }
 
-/// A timer in the modal panel run-loop mode, so it fires inside
-/// `runModal`, that answers the modal panel once it is up: with OK
-/// (`stopModalWithCode:`) or Cancel (the panel's `cancel:` action). It
-/// repeats until the panel is up; the caller invalidates it afterwards.
-fn answer_modal_panel(ok: bool) -> Retained<NSTimer> {
-    let answer = StackBlock::new(move |timer: NonNull<NSTimer>| {
+/// A timer in the common modes (which include the modal-panel mode, so it
+/// fires inside `runModal` too) that answers `dialog` once it is on screen:
+/// app-modal (`host` is `None`) once it is the modal window, or a sheet
+/// once it is `host`'s attached sheet. It repeats until then; the caller
+/// invalidates it once the dialog ends.
+fn answer_dialog(
+    dialog: Retained<NSWindow>,
+    host: Option<Retained<NSWindow>>,
+    answer: Answer,
+) -> Retained<NSTimer> {
+    // Ticks since a key was delivered; see `Answer::Key` below.
+    let since_key = Cell::new(None::<u32>);
+    let key_tries = Cell::new(0u32);
+    let block = StackBlock::new(move |timer: NonNull<NSTimer>| {
         let mtm = MainThreadMarker::new().expect("timers fire on the main thread");
         let app = NSApplication::sharedApplication(mtm);
-        let Some(panel) = app.modalWindow() else {
-            return;
+        let up = match &host {
+            None => app.modalWindow().is_some_and(|w| w == dialog),
+            Some(host) => host.attachedSheet().is_some_and(|w| w == dialog),
         };
-        // SAFETY: the timer is alive while its block runs.
-        unsafe { timer.as_ref() }.invalidate();
-        if ok {
-            app.stopModalWithCode(NSModalResponseOK);
-        } else {
-            // SAFETY: NSSavePanel (and NSOpenPanel) implement `cancel:`,
-            // the action of their Cancel button.
-            unsafe {
-                let _: () = msg_send![&*panel, cancel: Option::<&AnyObject>::None];
+        if !up {
+            return;
+        }
+        let end = |response| match &host {
+            None => app.stopModalWithCode(response),
+            Some(host) => host.endSheet_returnCode(&dialog, response),
+        };
+        if let Some(ticks) = since_key.get() {
+            // A key no button answered left the dialog up: end it with no
+            // button after a second, so a test fails rather than hangs.
+            since_key.set(Some(ticks + 1));
+            if ticks >= 20 {
+                // SAFETY: the timer is alive while its block runs.
+                unsafe { timer.as_ref() }.invalidate();
+                end(NSModalResponseAbort);
+            }
+            return;
+        }
+        if !matches!(answer, Answer::Key(_)) {
+            // A key answer may take several ticks; it stays armed.
+            // SAFETY: the timer is alive while its block runs.
+            unsafe { timer.as_ref() }.invalidate();
+        }
+        match &answer {
+            // SAFETY: `performClick:` takes a nullable sender; the alert
+            // button's action ends the alert with its code.
+            Answer::Click(button) => unsafe { button.performClick(None) },
+            Answer::End(response) => end(*response),
+            Answer::Key(key) => {
+                // Like a user's key, into the key window: make the dialog
+                // key first (activating the app, which takes a pass of the
+                // run loop), for up to a second; then deliver it the way
+                // `NSApplication` does.
+                let tries = key_tries.get();
+                if !dialog.isKeyWindow() && tries < 20 {
+                    key_tries.set(tries + 1);
+                    #[allow(deprecated)]
+                    app.activateIgnoringOtherApps(true);
+                    dialog.makeKeyWindow();
+                    return;
+                }
+                since_key.set(Some(0));
+                if let Some(event) = super::keyboard::key_event(&dialog, *key, Modifiers::NONE) {
+                    if dialog.isKeyWindow() {
+                        app.sendEvent(&event);
+                    } else if !dialog.performKeyEquivalent(&event) {
+                        dialog.sendEvent(&event);
+                    }
+                }
+            }
+            Answer::Cancel => {
+                // SAFETY: NSSavePanel (and NSOpenPanel) implement
+                // `cancel:`, the action of their Cancel button, modal or
+                // as a sheet.
+                unsafe {
+                    let _: () = msg_send![&*dialog, cancel: Option::<&AnyObject>::None];
+                }
             }
         }
     })
     .copy();
     // SAFETY: the block takes the timer, as the API requires.
-    let timer = unsafe { NSTimer::timerWithTimeInterval_repeats_block(0.05, true, &answer) };
+    let timer = unsafe { NSTimer::timerWithTimeInterval_repeats_block(0.05, true, &block) };
     // SAFETY: the mode is an immutable NSString constant exported by
-    // AppKit, and the timer is valid.
-    unsafe { NSRunLoop::currentRunLoop().addTimer_forMode(&timer, NSModalPanelRunLoopMode) };
+    // Foundation, and the timer is valid.
+    unsafe { NSRunLoop::currentRunLoop().addTimer_forMode(&timer, NSRunLoopCommonModes) };
     timer
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn button(title: &str, role: ButtonRole) -> AlertButton {
+        AlertButton::new(title).role(role)
+    }
+
+    #[test]
+    fn the_default_button_comes_first_then_cancel_then_the_rest_in_order() {
+        let buttons = [
+            button("Delete", ButtonRole::Destructive),
+            button("Cancel", ButtonRole::Cancel),
+            button("Other", ButtonRole::Normal),
+            button("Keep", ButtonRole::Default),
+        ];
+        assert_eq!(native_order(&buttons), [3, 1, 0, 2]);
+        assert_eq!(native_order(&buttons[..3]), [1, 0, 2]);
+        let plain = [
+            button("A", ButtonRole::Normal),
+            button("B", ButtonRole::Normal),
+        ];
+        assert_eq!(native_order(&plain), [0, 1]);
+    }
+
+    #[test]
+    fn only_the_first_default_and_cancel_buttons_take_return_and_escape() {
+        let buttons = [
+            button("Keep", ButtonRole::Default),
+            button("Also", ButtonRole::Default),
+            button("Cancel", ButtonRole::Cancel),
+            button("Other", ButtonRole::Normal),
+        ];
+        let keys: Vec<_> = (0..4).map(|i| alert_key_equivalent(i, &buttons)).collect();
+        assert_eq!(keys, ["\r", "", "\u{1b}", ""]);
+    }
 }
