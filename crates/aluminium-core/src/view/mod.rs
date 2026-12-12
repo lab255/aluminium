@@ -90,14 +90,18 @@ macro_rules! style_methods {
                 self.el_mut().style.flex_shrink = s;
                 self
             }
-            /// Padding on all edges; accepts `f32` or `(horizontal, vertical)`.
-            pub fn padding(mut self, e: impl Into<Edges>) -> Self {
-                self.el_mut().style.padding = e.into();
+            /// Padding: points, a theme token ([`Space`](crate::theme::Space),
+            /// [`MetricToken`](crate::theme::MetricToken)), a
+            /// `(horizontal, vertical)` pair of either, [`Edges`]($crate::style::Edges) or
+            /// [`Insets`](crate::theme::Insets). A token is resolved against
+            /// the theme in scope and follows it when it changes.
+            pub fn padding(mut self, e: impl Into<$crate::theme::Insets>) -> Self {
+                self.el_mut().style.set_padding(e.into());
                 self
             }
-            /// Margin on all edges; accepts `f32` or `(horizontal, vertical)`.
-            pub fn margin(mut self, e: impl Into<Edges>) -> Self {
-                self.el_mut().style.margin = e.into();
+            /// Margin: accepts what [`padding`](Self::padding) accepts.
+            pub fn margin(mut self, e: impl Into<$crate::theme::Insets>) -> Self {
+                self.el_mut().style.set_margin(e.into());
                 self
             }
             /// Cross-axis self-alignment, overriding the parent's `align_items`.
@@ -135,9 +139,11 @@ macro_rules! container_methods {
                     .extend(children.into_iter().map(Into::into));
                 self
             }
-            /// Gap between children in logical points.
-            pub fn gap(mut self, gap: f32) -> Self {
-                self.el.style.gap = gap;
+            /// Gap between children: logical points or a theme token
+            /// (`.gap(Space::Control)`), which is resolved against the theme
+            /// in scope and follows it when it changes.
+            pub fn gap(mut self, gap: impl Into<$crate::theme::Length>) -> Self {
+                self.el.style.set_gap(gap.into());
                 self
             }
             /// Cross-axis alignment of children.

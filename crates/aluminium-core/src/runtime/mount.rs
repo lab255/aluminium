@@ -217,6 +217,7 @@ fn mount_element(rc: &Rc<RefCell<CoreInner>>, mut el: Element, parent: NodeId, a
         node
     };
     insert_existing(rc, node, parent, at);
+    interaction::attach_style_tokens(rc, node, kind, &style);
     let widget = rc.borrow().tree.widget(node);
     if let Some(id) = widget {
         rc.borrow_mut().handlers.insert(id, handlers);

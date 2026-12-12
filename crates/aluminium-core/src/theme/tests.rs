@@ -1466,7 +1466,7 @@ fn component_states_inherit_from_rest() {
     assert_eq!(hover.background, Some(ColorToken::FillHover.into()));
     assert_eq!(hover.foreground, bordered.rest.foreground);
     assert_eq!(
-        hover.radius.map(|r| r.resolve(&theme.metrics)),
+        hover.radius.map(|r| r.resolve(&theme)),
         Some(theme.metrics.radius.medium)
     );
     assert_eq!(bordered.resolve(ControlState::Rest), bordered.rest);
@@ -1480,7 +1480,7 @@ fn component_styles_read_the_theme_metrics_when_resolved() {
     theme.metrics.spacing.md = 21.0;
     theme.metrics.border_width = 2.0;
     theme.metrics.control_height_small = 30.0;
-    let m = &theme.metrics;
+    let m = &theme;
     let c = &theme.components;
     for button in [c.button.bordered, c.button.prominent, c.button.plain] {
         let rest = button.resolve(ControlState::Rest);
@@ -1506,15 +1506,8 @@ fn component_styles_read_the_theme_metrics_when_resolved() {
                 ThemeScope::modify_with(
                     |t| t.metrics.radius.medium = 27.0,
                     || {
-                        let radius = use_theme().with(|t| {
-                            t.components
-                                .button
-                                .bordered
-                                .rest
-                                .radius
-                                .unwrap()
-                                .resolve(&t.metrics)
-                        });
+                        let radius = use_theme()
+                            .with(|t| t.components.button.bordered.rest.radius.unwrap().resolve(t));
                         Text::new(format!("radius {radius}"))
                     },
                 )

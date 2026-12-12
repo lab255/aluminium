@@ -433,7 +433,8 @@ fn build_window_in(rc: &Rc<RefCell<CoreInner>>, spec: &Window, root_scope: bool)
         if let Some(app) = app {
             crate::theme::provide_app_theme(&app);
         }
-        let view = builder();
+        // The app's root view fills the window (DESIGN_SYSTEM.md §6.3).
+        let view = crate::layout::fill_window(builder());
         mount_view(rc, view, root_key);
     });
     window

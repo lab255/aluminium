@@ -1,10 +1,12 @@
 //! The theme engine: semantic tokens, how they reach the widget tree, and
 //! how colours resolve.
 //!
-//! A [`Theme`] is plain data in five groups: colours ([`Palette`]), type
-//! ([`TypeScale`]), metrics ([`ThemeMetrics`]), motion ([`Motion`]) and
-//! per-control styles for the themed tier ([`Components`]), plus the
-//! default [`ControlStyle`].
+//! A [`Theme`] is plain data: colours ([`Palette`]), type
+//! ([`TypeScale`]), metrics ([`ThemeMetrics`]), motion ([`Motion`]),
+//! per-control styles for the themed tier ([`Components`]), layout
+//! metrics ([`LayoutMetrics`], named by [`Space`]) and the platform
+//! conventions components follow ([`Idiom`]), plus the default
+//! [`ControlStyle`].
 //!
 //! The theme reaches views as reactive context:
 //!
@@ -23,17 +25,27 @@
 //! closures. See `docs/THEMING.md`.
 
 mod color;
+mod components;
+mod idiom;
+mod layout;
 mod presets;
 mod tokens;
 mod typography;
 
 #[cfg(test)]
+mod layout_tests;
+#[cfg(test)]
 mod tests;
 
 pub use color::{Color, ColorToken, Palette, MAX_TOKEN_ALIASES};
+pub use components::{ButtonStyles, ComponentStyle, Components, ControlState, StateStyle};
+pub use idiom::{
+    ButtonOrder, FormContext, FormStyle, Idiom, LabelAlignment, MenuPlacement, Platform,
+    SettingsPresentation,
+};
+pub use layout::{LayoutMetrics, Space, WidthRange};
 pub use tokens::{
-    ButtonStyles, ComponentStyle, Components, ControlState, ControlStyle, Easing, Insets, Length,
-    MetricToken, Motion, Radii, Shadow, Spacing, StateStyle, ThemeMetrics,
+    ControlStyle, Easing, Insets, Length, MetricToken, Motion, Radii, Shadow, Spacing, ThemeMetrics,
 };
 pub use typography::{FontWeight, TextRole, TypeScale, TypeStyle};
 
@@ -62,6 +74,10 @@ pub struct Theme {
     /// The tier controls use when neither the control nor a nearer
     /// [`ThemeScope`] chooses one.
     pub control_style: ControlStyle,
+    /// Spacing conventions: what each [`Space`] resolves to.
+    pub layout: LayoutMetrics,
+    /// The platform conventions semantic components follow.
+    pub idiom: Idiom,
 }
 
 impl Default for Theme {
@@ -87,6 +103,38 @@ impl Theme {
     pub fn with_control_style(mut self, style: ControlStyle) -> Self {
         self.control_style = style;
         self
+    }
+
+    /// Replace the layout metrics.
+    pub fn with_layout(mut self, layout: LayoutMetrics) -> Self {
+        self.layout = layout;
+        self
+    }
+
+    /// Replace the idiom.
+    pub fn with_idiom(mut self, idiom: Idiom) -> Self {
+        self.idiom = idiom;
+        self
+    }
+
+    /// The value of `space` in logical points: a semantic name from
+    /// [`Theme::layout`], or a step of the spacing scale in
+    /// [`ThemeMetrics::spacing`].
+    pub fn space(&self, space: Space) -> f32 {
+        let scale = &self.metrics.spacing;
+        match space {
+            Space::Xxs => scale.xxs,
+            Space::Xs => scale.xs,
+            Space::Sm => scale.sm,
+            Space::Md => scale.md,
+            Space::Lg => scale.lg,
+            Space::Xl => scale.xl,
+            Space::Xxl => scale.xxl,
+            semantic => self
+                .layout
+                .get(semantic)
+                .expect("every non-scale space is a layout metric"),
+        }
     }
 
     /// Resolve `color` against this theme in `appearance`.

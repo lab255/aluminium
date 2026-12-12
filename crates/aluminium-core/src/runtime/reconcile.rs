@@ -146,6 +146,8 @@ fn patch_element(
             return Err(Box::new(el));
         }
         let Element {
+            kind,
+            style,
             props,
             dyn_props,
             handlers,
@@ -168,11 +170,13 @@ fn patch_element(
             let dyn_prop = dyn_prop.clone();
             effect(move || set_prop(&rc, key, dyn_prop.eval()));
         }
+        interaction::attach_style_tokens(rc, key, kind, &style);
         interaction::attach(rc, key, widget, interaction, false);
         reconcile_children(rc, key, children);
     } else {
         // Virtual node: children only; dynamic props/handlers don't apply.
         debug_assert!(el.dyn_props.is_empty());
+        interaction::attach_style_tokens(rc, key, el.kind, &el.style);
         interaction::attach(rc, key, widget, el.interaction, false);
         reconcile_children(rc, key, el.children);
     }
@@ -181,7 +185,22 @@ fn patch_element(
 
 /// Update the layout style of an existing node (a no-op for taffy when it
 /// is unchanged).
+/// Patch a reused node's style. Token spacing is resolved against the theme
+/// in scope first, so the node receives the style it ends up with once, and
+/// the token effect attached afterwards re-sets an identical style (no
+/// relayout). Patching the raw style would set the tokens' zero
+/// placeholders and then the resolved values: two changes, a full relayout
+/// for an identical rebuild. Read untracked: the effect, not the enclosing
+/// rebuild, follows theme changes.
 fn patch_style(rc: &Rc<RefCell<CoreInner>>, key: NodeId, kind: ElementKind, style: &Style) {
+    let resolved;
+    let style = if style.has_tokens() {
+        let theme = crate::theme::use_theme();
+        resolved = crate::reactive::untrack(|| theme.with(|t| style.resolved(t)));
+        &resolved
+    } else {
+        style
+    };
     let mut inner = rc.borrow_mut();
     if let Ok(k) = inner.tree.key(key) {
         inner.tree.set_style(k, kind, style);
