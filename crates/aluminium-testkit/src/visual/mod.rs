@@ -129,6 +129,9 @@ pub fn compare(capture: Capture, dir: &Path, tolerance: &Tolerance) -> SceneResu
             outcome: Outcome::New,
         };
     };
+    // A checkout may turn the baseline's line ends into CRLF (Git's
+    // autocrlf on Windows); the layout is the same text.
+    let baseline_layout = baseline_layout.replace("\r\n", "\n");
     let baseline = Image::load(&image_path).ok();
     if baseline_layout != capture.layout {
         let outcome = Outcome::LayoutChanged(line_diff(&baseline_layout, &capture.layout));
@@ -246,6 +249,25 @@ mod tests {
             &Tolerance::default(),
         );
         assert!(matches!(result.outcome, Outcome::NoPixels(_)) && !result.outcome.failed());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_crlf_checkout_of_a_layout_baseline_still_matches() {
+        let dir = std::env::temp_dir().join(format!("alu-visual-crlf-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(
+            dir.join("scene.layout.txt"),
+            "window 1\r\n  Button #1 [0,0 10x10]\r\n",
+        )
+        .unwrap();
+        let result = compare(
+            capture("window 1\n  Button #1 [0,0 10x10]\n", None),
+            &dir,
+            &Tolerance::default(),
+        );
+        assert_eq!(result.outcome, Outcome::Pass);
         let _ = std::fs::remove_dir_all(&dir);
     }
 

@@ -1,0 +1,4 @@
+# Baselines are compared byte for byte (layouts) and as images: keep
+# them as written, whatever the checkout platform.
+*.txt text eol=lf
+*.png binary
