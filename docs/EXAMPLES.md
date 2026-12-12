@@ -7,6 +7,16 @@ TypeScript (`examples/<name>.ts`, run with the `alu` CLI) — as direct ports
 of each other, so you can diff the two languages line by line. The eighth,
 the gallery, is Rust-only and doubles as the manual QA app for backends.
 
+**Layout and type come from the theme.** The Rust examples take their
+spacing, text sizes and colours from the design system rather than from
+numbers: `Page` is each window's content root (it fills the window and
+applies the platform's window margin), `VStack` and `HStack` space their
+children by `Space::Control` unless told otherwise, headings use a
+`TextRole`, and secondary text uses `ColorToken::SecondaryLabel`. A
+number left in an example carries a comment saying why no token fits. The
+TypeScript ports still use the literal values; they follow when the design
+system reaches the bindings.
+
 Every example runs on real native widgets, and every one also runs
 headlessly for CI: set `ALUMINIUM_HEADLESS=1` for Rust, or pass `--headless`
 to `alu run` for TypeScript. Headless runs build the UI against the
@@ -50,6 +60,9 @@ Button::new("Reset")
     .on_click(move || count.set(0))
     .enabled(move || count.get() != 0)
 ```
+
+The count is centred in the window by a `VStack` that grows to fill the
+`Page` and centres its children on both axes.
 
 ## 2. temperature — two-way bindings without update loops
 
@@ -115,7 +128,7 @@ closure receives `(index, &item)`; the TS `List` render receives
 `(item, index)`. And TS `Signal.update(f)` takes a function returning the
 *new* value, where Rust's `update` mutates in place.
 
-## 4. colors — derived state and `Dyn` for creation-time props
+## 4. colors — derived state and a dynamic surface
 
 ```sh
 cargo run -p colors-rs
@@ -132,19 +145,20 @@ Worth stealing:
   by writing the channel signals: check the box and the swatch snaps while
   the sliders keep their exact positions; uncheck and the original mix
   returns. Snapping the signals themselves would destroy that information.
-* **`Dyn` when a prop is creation-time only.** `Text::color` is set at
-  creation, so the swatch sits in a `Dyn` and is rebuilt when the color
-  changes — while the hex and rgb labels below it are dynamic-prop `Text`s
-  that just patch. The example shows both granularities side by side.
+* **A swatch is a `Surface`.** Its fill is a dynamic prop that reads the
+  memo, so a slider drag patches one native view's background — and the
+  hex and rgb labels under it are dynamic-prop `Text`s that just patch
+  too. Nothing is rebuilt. (The TypeScript port still draws the swatch with
+  block characters in a `Dyn`, rebuilt on every change.)
 
 ```rust
-.child(Dyn::new(move || {
-    let (r, g, b) = channels.get();
-    Text::new(swatch_text())
-        .color(Rgba::rgb(r, g, b))
-        .align_text(TextAlign::Center)
-        .into()
-}))
+Surface::new()
+    .dynamic_background(move || {
+        let (r, g, b) = channels.get();
+        Rgba::rgb(r, g, b)
+    })
+    .align_self(Align::Stretch)
+    .height(SWATCH_HEIGHT)
 ```
 
 ## 5. calc — a state machine behind a button grid
@@ -165,14 +179,16 @@ Worth stealing:
   else is testable logic with no UI types in sight. The display is a single
   `Text::dynamic` reading the state (right-aligned with
   `align_text(TextAlign::End)` / `.textAlign('end')`).
-* **A grid from `grow()`**: every button grows to share its row's width and
-  every row grows to share the column's height, so the keyboard fills the
-  window at any size with a fixed gap. Data-driven construction — a
-  `KEYS` array mapped to rows of buttons — keeps it to a dozen lines.
+* **A keypad that stays a keypad**: every button grows to share its row's
+  width, but the rows keep their natural height, because a native push
+  button's bezel does not stretch vertically. The keys stay one compact
+  group, and the display's area takes the window's free height, holding
+  the readout just above the keys. Data-driven construction — a `KEYS`
+  array mapped to rows of buttons — keeps it to a dozen lines.
 
 ```rust
 Button::new(key)
-    .font_size(18.0)
+    .control_size(ControlSize::Large)
     .on_click(move || calc.update(|c| press(c, key)))
     .grow()
 ```
@@ -233,14 +249,17 @@ Worth stealing:
 ```rust
 Dyn::new(move || {
     if bp.get() == Breakpoint::Compact {
-        Column::new().gap(12.0)
+        VStack::new()
+            .spacing(Space::Group)
             .child(contact_list(contacts, visible, selected, draft_name, draft_surname))
             .child(form(draft_name, draft_surname))
             .into()
     } else {
-        Row::new().gap(16.0)
+        HStack::new()
+            .spacing(Space::Group)
+            .align(Align::Stretch)
             .child(contact_list(contacts, visible, selected, draft_name, draft_surname).grow())
-            .child(form(draft_name, draft_surname).width(220.0))
+            .child(form(draft_name, draft_surname).width(FORM_WIDTH))
             .into()
     }
 })
@@ -258,8 +277,8 @@ cargo run -p gallery-rs
 ALUMINIUM_HEADLESS=1 cargo run -p gallery-rs   # CI validation
 ```
 
-Every widget kind in one window: text styling (sizes, bold, color, wrap,
-alignment), buttons, checkbox-gated enabling, a slider with a live label,
+Every widget kind in one window: text styling (a text role, a colour
+token, wrap, alignment), buttons, checkbox-gated enabling, a slider with a live label,
 a text input with placeholder, submit counter, and clear button, a text
 area with a live character/line count (Enter inserts a newline — no
 submit), a progress bar mirroring a slider with an "Indeterminate"
@@ -287,7 +306,7 @@ Worth stealing:
   index the same `FRUITS`/`SIZES` arrays their widgets were built from —
   the widgets can never disagree.
 * **The settings-row idiom**: `Switch` has no built-in label, so the form
-  section pairs it with a `Text` and a `Spacer` in a `Row` — and gates a
+  section pairs it with a `Text` and a `Spacer` in an `HStack` — and gates a
   hint with `show(...)`, mounting and destroying the subtree rather than
   hiding it.
 
