@@ -402,7 +402,7 @@ fn apply_grid(style: &mut taffy::Style, s: &Style) {
     if let Some(cell) = semantics.cell {
         style.grid_row = taffy::Line {
             start: line(grid_line(cell.row)),
-            end: span(1),
+            end: span(cell.row_span.clamp(1, GRID_MAX_TRACKS)),
         };
         style.grid_column = taffy::Line {
             start: line(grid_line(cell.column)),
@@ -701,6 +701,16 @@ impl SemanticPass<'_> {
         // neither has a line to align unless the app says so.
         if matches!(child.kind, ElementKind::Divider | ElementKind::Spacer)
             && child.style.align_self.is_none()
+        {
+            return false;
+        }
+        // A cell spanning rows (a background behind them) belongs to no
+        // one row's line.
+        if child
+            .style
+            .semantics()
+            .and_then(|s| s.cell)
+            .is_some_and(|cell| cell.row_span > 1)
         {
             return false;
         }

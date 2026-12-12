@@ -110,6 +110,14 @@ pub struct GridItem {
     pub content: View,
     /// How many columns the cell spans (at least one).
     pub span: u16,
+    /// How many rows the cell spans, from its own down (at least one). A
+    /// spanning cell shares the rows below with their own cells, so it can
+    /// sit behind them (a section's background); it stays out of their
+    /// baseline alignment.
+    pub row_span: u16,
+    /// The cell lies behind the cells after it: they start at its column
+    /// rather than after it, and are drawn above it (a background).
+    pub behind: bool,
     /// Horizontal alignment in the cell, overriding the column's.
     pub justify: Option<Align>,
     /// Vertical alignment in the row, overriding the grid's.
@@ -122,6 +130,8 @@ impl GridItem {
         Self {
             content: content.into(),
             span: 1,
+            row_span: 1,
+            behind: false,
             justify: None,
             align: None,
         }
@@ -130,6 +140,21 @@ impl GridItem {
     /// Span `columns` columns.
     pub fn span(mut self, columns: u16) -> Self {
         self.span = columns.max(1);
+        self
+    }
+
+    /// Span `rows` rows, from this cell's down. Cells the rows below place
+    /// in the same columns overlap it, drawn after it (above).
+    pub fn row_span(mut self, rows: u16) -> Self {
+        self.row_span = rows.max(1);
+        self
+    }
+
+    /// Lie behind the cells after it (see [`GridItem::behind`]): with
+    /// [`GridItem::span`] and [`GridItem::row_span`], a background for a
+    /// block of cells, such as a form section's group surface.
+    pub fn behind(mut self) -> Self {
+        self.behind = true;
         self
     }
 
@@ -254,6 +279,7 @@ impl From<Grid> for View {
                     row,
                     column,
                     span: item.span,
+                    row_span: item.row_span,
                     justify,
                 };
                 let align = item.align;
@@ -263,7 +289,9 @@ impl From<Grid> for View {
                         s.align_self = Some(align);
                     }
                 }));
-                column = column.saturating_add(item.span);
+                if !item.behind {
+                    column = column.saturating_add(item.span);
+                }
             }
         }
         let columns = props.columns;
