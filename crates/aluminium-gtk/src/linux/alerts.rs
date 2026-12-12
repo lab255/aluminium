@@ -1,9 +1,10 @@
 //! Alerts ("Alerts" in `docs/BACKEND_CONTRACT.md`): `GtkAlertDialog`.
 //!
 //! * **Presentation.** An alert is a modal `GtkAlertDialog` transient for
-//!   its window, which is what both `Modal` and `Sheet` mean on GTK (GTK 4
-//!   has no app-modal dialogs; the contract's mapping for a sheet is a
-//!   transient modal dialog), so `Capabilities::sheets` is claimed.
+//!   its window. GTK confines a modal window's grab to its window group:
+//!   a `Modal` alert, in the application's default group, blocks every
+//!   window; a `Sheet` moves its window and the dialog into a group of
+//!   their own while it is up, so it blocks only its window.
 //! * **Buttons.** Shown in GNOME's order: the `Cancel` button first, the
 //!   `Default` button last (GTK draws the dialog's default response
 //!   emphasised and Return chooses it), the others between in their given
@@ -36,6 +37,8 @@ pub(crate) struct AlertRequest {
     pub title: String,
     pub message: String,
     pub buttons: Vec<AlertButton>,
+    /// `DialogPresentation::Sheet`: modal to its window only.
+    pub sheet: bool,
 }
 
 /// The alert on screen in a window.
@@ -49,6 +52,18 @@ pub(crate) struct ShownAlert {
     pub titles: Vec<String>,
     /// The dialog's own window, once GTK created it.
     pub dialog: Option<gtk4::Window>,
+    /// A sheet's window group, holding its window and the dialog, and the
+    /// window, to put back in the default group when the sheet ends.
+    sheet: Option<(gtk4::WindowGroup, gtk4::Window)>,
+}
+
+impl ShownAlert {
+    /// A sheet is over: its window rejoins the application's group.
+    fn end_sheet(&self) {
+        if let Some((group, window)) = &self.sheet {
+            group.remove_window(window);
+        }
+    }
 }
 
 /// Every window's alerts: the one on screen and those queued behind it.
@@ -58,20 +73,12 @@ pub(crate) struct Alerts {
     queued: VecDeque<AlertRequest>,
 }
 
-/// `ShowAlert`, after its batch: present it, or queue it behind its
-/// window's alert on screen.
+/// `ShowAlert`, after its batch: queue it for its window, and present it
+/// if nothing is on screen there.
 pub(super) fn request(shared: &Rc<Shared>, request: AlertRequest) {
-    let busy = shared
-        .alerts
-        .borrow()
-        .shown
-        .iter()
-        .any(|a| a.window == request.window);
-    if busy {
-        shared.alerts.borrow_mut().queued.push_back(request);
-    } else {
-        present(shared, request);
-    }
+    let window = request.window;
+    shared.alerts.borrow_mut().queued.push_back(request);
+    pump_window(shared, window);
 }
 
 /// The on-screen order of `buttons`: Cancel first, Default last.
@@ -94,6 +101,7 @@ fn present(shared: &Rc<Shared>, request: AlertRequest) {
         title,
         message,
         buttons,
+        sheet,
     } = request;
     let parent = shared
         .state
@@ -129,6 +137,15 @@ fn present(shared: &Rc<Shared>, request: AlertRequest) {
     dialog.set_cancel_button(position(ButtonRole::Cancel).unwrap_or(-1));
     dialog.set_default_button(position(ButtonRole::Default).unwrap_or(-1));
 
+    // GTK confines a modal window's grab to its window group, and every
+    // window starts in the application's default group: a `Modal` alert
+    // blocks them all. A sheet's window moves to a group of its own, with
+    // the dialog, so the sheet blocks only that window.
+    let sheet = sheet.then(|| {
+        let group = gtk4::WindowGroup::new();
+        group.add_window(&parent);
+        (group, parent.clone().upcast::<gtk4::Window>())
+    });
     let cancellable = gio::Cancellable::new();
     let before: Vec<gtk4::Window> = gtk4::Window::list_toplevels()
         .into_iter()
@@ -154,16 +171,17 @@ fn present(shared: &Rc<Shared>, request: AlertRequest) {
             let index = alerts.shown.iter().position(|a| a.id == id);
             index.map(|i| alerts.shown.remove(i))
         };
-        if removed.is_none() {
+        let Some(removed) = removed else {
             // Its window closed (or the backend quit): nothing to report.
             return;
-        }
+        };
+        removed.end_sheet();
         let button = result
             .ok()
             .and_then(|chosen| usize::try_from(chosen).ok())
             .and_then(|position| on_screen.get(position).copied());
         dispatch(&shared, Event::AlertCompleted { id, button });
-        next(&shared, window);
+        pump_window(&shared, window);
     });
     // GTK built and presented the dialog's window synchronously.
     let dialog_window = gtk4::Window::list_toplevels()
@@ -171,6 +189,9 @@ fn present(shared: &Rc<Shared>, request: AlertRequest) {
         .filter_map(|w| w.downcast::<gtk4::Window>().ok())
         .find(|w| !before.contains(w) && w.transient_for().as_ref() == Some(parent.upcast_ref()));
     *keep.borrow_mut() = dialog_window.clone();
+    if let (Some((group, _)), Some(dialog)) = (&sheet, &dialog_window) {
+        group.add_window(dialog);
+    }
     shared.alerts.borrow_mut().shown.push(ShownAlert {
         id,
         window,
@@ -178,13 +199,19 @@ fn present(shared: &Rc<Shared>, request: AlertRequest) {
         order,
         titles,
         dialog: dialog_window,
+        sheet,
     });
 }
 
-/// Present `window`'s next queued alert, if any.
-fn next(shared: &Rc<Shared>, window: WindowId) {
+/// The one place that presents: `window`'s oldest queued alert, unless
+/// one is on screen there. A completion handler that asks for another
+/// alert while one waits gets it queued behind, never shown alongside.
+fn pump_window(shared: &Rc<Shared>, window: WindowId) {
     let queued = {
         let mut alerts = shared.alerts.borrow_mut();
+        if alerts.shown.iter().any(|a| a.window == window) {
+            return;
+        }
         let index = alerts.queued.iter().position(|a| a.window == window);
         index.and_then(|i| alerts.queued.remove(i))
     };
@@ -225,6 +252,7 @@ pub(super) fn close_all(shared: &Shared) {
 /// window touches it when it goes. Without the dialog, cancel.
 fn take_down(shown: Vec<ShownAlert>) {
     for alert in shown {
+        alert.end_sheet();
         match alert.dialog {
             Some(dialog) => {
                 dialog.set_transient_for(None::<&gtk4::Window>);

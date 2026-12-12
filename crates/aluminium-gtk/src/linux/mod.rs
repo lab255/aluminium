@@ -82,9 +82,9 @@ pub use driver::GtkTestDriver;
 pub use driver_c::{Capture, ShapeColors, SurfacePaint};
 
 use aluminium_core::protocol::{
-    AccessibilityRole, Appearance, ButtonRole, ButtonStyle, Capabilities, ControlSize, Event,
-    FileDialogResult, FontFamily, Mutation, Prop, Rect, Shortcut, Size, TextMeasurer, TextStyle,
-    Truncation, WidgetId, WidgetKind, WindowAppearance, WindowId,
+    AccessibilityRole, Appearance, ButtonRole, ButtonStyle, Capabilities, ControlSize,
+    DialogPresentation, Event, FileDialogResult, FontFamily, Mutation, Prop, Rect, Shortcut, Size,
+    TextMeasurer, TextStyle, Truncation, WidgetId, WidgetKind, WindowAppearance, WindowId,
 };
 use aluminium_core::{AluError, UiCore};
 use canvas::Canvas;
@@ -751,6 +751,10 @@ fn apply_mutation(shared: &Rc<Shared>, mutation: Mutation, after: &mut AfterBatc
             alerts::close_window(shared, window);
             after.alerts.retain(|a| a.window != window);
             let removed = shared.state.borrow_mut().windows.remove(&window);
+            // Opened and closed in one batch: never shown.
+            if let Some(entry) = &removed {
+                after.to_show.retain(|w| w != &entry.window);
+            }
             match removed {
                 // `destroy()` (not `close()`): `close()` would re-emit
                 // `close-request`, which the contract reserves for the
@@ -815,6 +819,7 @@ fn apply_mutation(shared: &Rc<Shared>, mutation: Mutation, after: &mut AfterBatc
             title,
             message,
             buttons,
+            presentation,
             ..
         } => after.alerts.push(alerts::AlertRequest {
             id,
@@ -823,6 +828,7 @@ fn apply_mutation(shared: &Rc<Shared>, mutation: Mutation, after: &mut AfterBatc
             title,
             message,
             buttons,
+            sheet: presentation == DialogPresentation::Sheet,
         }),
         Mutation::SetMenuBar { menus } => menu::set_bar(shared, menus),
         Mutation::SetMenuItemState {
@@ -1159,7 +1165,7 @@ fn sync_appearance(shared: &Rc<Shared>) {
     }
     // System colours paint the variant the windows render.
     if let Some(effective) = effective_appearance(shared) {
-        if palette::set_dark(effective == Appearance::Dark) {
+        if palette::refresh(effective == Appearance::Dark) {
             refresh_system_colors(shared);
         }
     }

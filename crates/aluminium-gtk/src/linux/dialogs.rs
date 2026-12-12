@@ -4,13 +4,14 @@
 //! An open panel honours `multiple` (`open_multiple`) and `directories`
 //! (`select_folder`, `select_multiple_folders`; the extension filter is
 //! ignored then); a save panel ignores both. Every panel is modal and
-//! transient for its window, which is what both `Modal` and `Sheet` mean on
-//! GTK. A panel completes with `FileDialogFinished`: every chosen path, or
+//! transient for its window; a `Sheet` is modal to that window only (its
+//! window and GTK's own chooser share a window group while it is up; a
+//! portal chooser is another process, which the portal parents). A panel completes with `FileDialogFinished`: every chosen path, or
 //! none for a cancel.
 
 use super::{dispatch, Shared};
 use aluminium_core::protocol::{
-    Event, FileDialogKind, FileDialogOptions, FileDialogResult, WindowId,
+    DialogPresentation, Event, FileDialogKind, FileDialogOptions, FileDialogResult, WindowId,
 };
 use gtk4::gio;
 use gtk4::prelude::*;
@@ -97,6 +98,14 @@ pub(super) fn present(shared: &Rc<Shared>, request: DialogRequest) {
         dialog.set_default_filter(Some(&filter));
     }
 
+    // A sheet is modal to its window only: the window and the panel go in
+    // a window group of their own while it is up (see `alerts`).
+    let sheet = (options.presentation == DialogPresentation::Sheet).then(|| {
+        let group = gtk4::WindowGroup::new();
+        group.add_window(&parent);
+        (group, parent.clone().upcast::<gtk4::Window>())
+    });
+    let before: Vec<gtk4::Window> = toplevels();
     let cancellable = gio::Cancellable::new();
     shared.state.borrow_mut().dialogs.insert(
         id,
@@ -106,7 +115,11 @@ pub(super) fn present(shared: &Rc<Shared>, request: DialogRequest) {
         },
     );
     let weak = Rc::downgrade(shared);
+    let ending = sheet.clone();
     let complete = move |paths: Vec<std::path::PathBuf>| {
+        if let Some((group, window)) = &ending {
+            group.remove_window(window);
+        }
         let Some(shared) = weak.upgrade() else {
             return;
         };
@@ -161,6 +174,9 @@ pub(super) fn present(shared: &Rc<Shared>, request: DialogRequest) {
             }
         },
         other => {
+            if let Some((group, window)) = &sheet {
+                group.remove_window(window);
+            }
             // A panel kind this backend does not know: complete it as
             // cancelled rather than guess.
             aluminium_core::unhandled!("gtk", "FileDialogKind", &other);
@@ -171,6 +187,20 @@ pub(super) fn present(shared: &Rc<Shared>, request: DialogRequest) {
             );
         }
     }
+    // GTK's own chooser (no portal) is a window of this process.
+    if let Some((group, _)) = &sheet {
+        for panel in toplevels().into_iter().filter(|w| !before.contains(w)) {
+            group.add_window(&panel);
+        }
+    }
+}
+
+/// Every toplevel GTK window.
+fn toplevels() -> Vec<gtk4::Window> {
+    gtk4::Window::list_toplevels()
+        .into_iter()
+        .filter_map(|w| w.downcast::<gtk4::Window>().ok())
+        .collect()
 }
 
 /// Take down the panels belonging to `window` (closing) and return their
