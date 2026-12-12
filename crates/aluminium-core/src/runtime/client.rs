@@ -11,7 +11,8 @@ use std::cell::RefCell;
 use std::rc::Rc;
 use std::sync::Arc;
 
-/// How many queued messages one [`UiCore::wake`] runs at most.
+/// How many queued messages one [`UiCore::wake`] (or any event) runs at
+/// most.
 pub(super) const DRAIN_BUDGET: usize = 64;
 
 /// Owned by every `UiCore` clone: when the last one drops, the handle
@@ -134,15 +135,20 @@ impl UiCore {
     /// closure posting ops, a task waking itself) runs in the same drain if
     /// the budget allows; otherwise the waker asks the backend for another
     /// turn, so a self-waking task cannot keep the event loop from running.
-    pub(super) fn drain_queue(&self) {
+    ///
+    /// Runs after every event as well as on a wake. Returns whether any
+    /// message ran.
+    pub(super) fn drain_queue(&self) -> bool {
         let _current_core = CurrentCoreGuard::enter(&self.inner);
+        let mut ran = false;
         for _ in 0..DRAIN_BUDGET {
             if !self.inner.borrow().running() {
-                return;
+                return ran;
             }
             let Some(message) = self.inner.borrow().shared.pop() else {
-                return;
+                return ran;
             };
+            ran = true;
             match message {
                 Message::Ops(ops) => {
                     if let Err(error) = self.apply_ops(&ops) {
@@ -160,6 +166,7 @@ impl UiCore {
         if shared.has_pending() {
             shared.rewake();
         }
+        ran
     }
 
     fn poll_task(&self, id: u64) {
