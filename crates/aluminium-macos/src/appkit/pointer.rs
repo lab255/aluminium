@@ -169,10 +169,13 @@ impl Shared {
             return;
         };
         let at = local(&view, event);
-        if let Some(c) = self.state.borrow_mut().pointer_capture.as_mut() {
-            c.last = at;
-        }
+        // Only a reported move moves the position `Cancel` reports (the
+        // contract's "last reported position"): a press-only capture
+        // cancels where it went down.
         if mask.contains(PointerMask::DRAG) {
+            if let Some(c) = self.state.borrow_mut().pointer_capture.as_mut() {
+                c.last = at;
+            }
             self.dispatch_pointer(
                 PointerEvent::new(capture.id, PointerPhase::Move, at.0, at.1)
                     .button(Some(button))

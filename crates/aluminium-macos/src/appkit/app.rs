@@ -335,6 +335,9 @@ pub(super) struct Shared {
     /// not take the pointer are not transparent then, so a press on one
     /// still finds the nearest widget with a menu (`context_menu.rs`).
     pub(super) hit_all: Cell<bool>,
+    /// The transaction whose group is open, while a change inside one is
+    /// applied (`animation.rs`).
+    pub(super) animating: Cell<Option<super::animation::Transaction>>,
     /// The probed control metrics the core reads, when this backend
     /// installed its own (`LaunchOptions::platform_metrics`); cleared when
     /// the system fonts change.
@@ -440,6 +443,7 @@ impl Shared {
             field_editors: RefCell::new(HashMap::new()),
             materials_held: Cell::new(false),
             hit_all: Cell::new(false),
+            animating: Cell::new(None),
             metrics,
             text_measurers,
             wake_key: Cell::new(0),

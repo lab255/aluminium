@@ -44,6 +44,10 @@ pub const TESTS: &[(&str, fn())] = &[
     ),
     ("pointer::clicked_follows_the_up", clicked_follows_the_up),
     (
+        "pointer::a_press_only_capture_cancels_at_its_last_reported_position",
+        a_press_only_capture_cancels_at_its_last_reported_position,
+    ),
+    (
         "pointer::a_cursor_is_set_over_its_widget",
         a_cursor_is_set_over_its_widget,
     ),
@@ -405,6 +409,33 @@ fn hiding_the_capturing_widget_cancels_and_drops_its_click() {
     }]);
     driver
         .pointer_up(w, tx + 5.0, ty + 5.0, PointerButton::Primary)
+        .unwrap();
+    driver.pump(SETTLE);
+    assert_eq!(
+        take_log(),
+        ["tap down primary 5,5", "tap cancel primary 5,5"]
+    );
+}
+
+/// A `PRESS`-only capture is not told about drags, so its `Cancel` comes
+/// at the last position it was told: where it went down, not where an
+/// unreported drag took the pointer.
+fn a_press_only_capture_cancels_at_its_last_reported_position() {
+    let mut driver = driver(pad());
+    make_key(&mut driver, WindowId(1));
+    let (_, _, tap) = pad_ids(&driver);
+    let (x, y) = origin(&driver, tap);
+    let w = WindowId(1);
+    driver
+        .pointer_down(w, x + 5.0, y + 5.0, PointerButton::Primary)
+        .unwrap();
+    driver.pointer_move(w, x + 30.0, y + 20.0).unwrap();
+    driver.apply(vec![aluminium_core::Mutation::SetProp {
+        id: tap,
+        prop: aluminium_core::Prop::Hidden(true),
+    }]);
+    driver
+        .pointer_up(w, x + 30.0, y + 20.0, PointerButton::Primary)
         .unwrap();
     driver.pump(SETTLE);
     assert_eq!(

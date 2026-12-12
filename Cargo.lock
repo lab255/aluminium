@@ -68,7 +68,6 @@ dependencies = [
  "aluminium",
  "aluminium-core",
  "block2",
- "dispatch2",
  "objc2",
  "objc2-app-kit",
  "objc2-core-foundation",

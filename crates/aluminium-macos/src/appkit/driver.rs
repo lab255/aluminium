@@ -1457,8 +1457,10 @@ impl BackendTestDriver for MacosTestDriver {
             | NativeWidget::Image { .. }
             | NativeWidget::Divider(_)
             | NativeWidget::Placeholder(_)
-            | NativeWidget::Shape(_)
-            | NativeWidget::Surface(_) => {}
+            | NativeWidget::Shape(_) => {}
+            // `Enabled` on a surface (a themed control) is what assistive
+            // technology is told.
+            NativeWidget::Surface(view) => snapshot.enabled = view.is_enabled(),
         }
         Some(snapshot)
     }

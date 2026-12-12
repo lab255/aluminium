@@ -5,7 +5,8 @@
 //! queue order:
 //!
 //! * a request waits while an earlier request for its window waits or is on
-//!   screen as a sheet ("one at a time per window, in order");
+//!   screen, as a sheet or app-modal ("one at a time per window, in
+//!   order");
 //! * an app-modal request also waits while another app-modal dialog runs
 //!   (they nest otherwise); sheets on other windows do not wait for it.
 //!
@@ -37,7 +38,7 @@ use objc2_app_kit::{
     NSAlert, NSAlertFirstButtonReturn, NSAlertStyle, NSApplication, NSButton, NSModalResponse,
     NSModalResponseAbort, NSModalResponseOK, NSOpenPanel, NSSavePanel, NSWindow,
 };
-use objc2_foundation::{NSArray, NSRunLoop, NSRunLoopCommonModes, NSString, NSTimer};
+use objc2_foundation::{NSArray, NSRunLoop, NSRunLoopCommonModes, NSString, NSTimer, NSURL};
 
 use super::app::Shared;
 
@@ -214,7 +215,7 @@ impl Shared {
     /// Take the first queued request that is ready.
     fn next_ready_dialog(&self) -> Option<DialogRequest> {
         let mut st = self.state.borrow_mut();
-        let modal_running = st.modal_up.is_some();
+        let modal_window = st.modal_up.as_ref().map(|modal| modal.window);
         let mut blocked = Vec::new();
         let mut ready = None;
         for (index, request) in st.pending_dialogs.iter().enumerate() {
@@ -222,7 +223,12 @@ impl Shared {
             if blocked.contains(&window) {
                 continue;
             }
-            if st.sheets_up.contains_key(&window) || (!request.sheet() && modal_running) {
+            // One dialog at a time per window, in request order: a sheet
+            // waits for its window's sheet or app-modal dialog, and an
+            // app-modal one for any app-modal dialog (they nest
+            // otherwise) and for its window's sheet.
+            let busy = st.sheets_up.contains_key(&window) || modal_window == Some(window);
+            if busy || (!request.sheet() && modal_window.is_some()) {
                 blocked.push(window);
                 continue;
             }
@@ -331,14 +337,31 @@ impl Shared {
                 if self.state.borrow().test_driver {
                     self.state.borrow_mut().last_file_panel = Some(panel.clone());
                 }
+                // A save panel's choice can be set as a user types it: the
+                // directory and the name. The driver's answer goes in that
+                // way, and is read back from the panel like a user's. An
+                // open panel's selection cannot be set programmatically, so
+                // the driver's paths stand in for it.
+                let save = kind == FileDialogKind::Save;
+                if let (true, Some(Some(paths))) = (save, &armed) {
+                    let path = &paths[0];
+                    if let Some(parent) = path.parent() {
+                        let directory = NSURL::fileURLWithPath_isDirectory(
+                            &NSString::from_str(&parent.to_string_lossy()),
+                            true,
+                        );
+                        panel.setDirectoryURL(Some(&directory));
+                    }
+                    if let Some(name) = path.file_name() {
+                        panel.setNameFieldStringValue(&NSString::from_str(&name.to_string_lossy()));
+                    }
+                }
                 let read = panel.clone();
                 let finish = Box::new(move |response: NSModalResponse| {
-                    let mut paths = if response != NSModalResponseOK {
-                        Vec::new()
-                    } else if let Some(Some(paths)) = &armed {
-                        paths.clone()
-                    } else {
-                        panel_paths(&read)
+                    let mut paths = match &armed {
+                        _ if response != NSModalResponseOK => Vec::new(),
+                        Some(Some(paths)) if !save => paths.clone(),
+                        _ => panel_paths(&read),
                     };
                     if !multiple {
                         paths.truncate(1);

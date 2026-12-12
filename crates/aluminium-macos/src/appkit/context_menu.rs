@@ -73,14 +73,13 @@ pub(super) struct ShownMenu {
 /// titles to choose, or `None` to dismiss.
 pub(super) type MenuResponses = VecDeque<Option<Vec<String>>>;
 
-/// Whether a widget of `kind` keeps the platform's own editing menu.
+/// Whether a widget of `kind` keeps the platform's own editing menu (the
+/// protocol's exception: text inputs, secure inputs and text areas; a
+/// number input's own `ContextMenu` applies).
 fn keeps_editing_menu(kind: WidgetKind) -> bool {
     matches!(
         kind,
-        WidgetKind::TextInput
-            | WidgetKind::SecureInput
-            | WidgetKind::TextArea
-            | WidgetKind::NumberInput
+        WidgetKind::TextInput | WidgetKind::SecureInput | WidgetKind::TextArea
     )
 }
 

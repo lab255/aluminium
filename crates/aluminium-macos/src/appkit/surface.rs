@@ -37,7 +37,7 @@ use objc2_app_kit::{
     NSVisualEffectMaterial, NSVisualEffectState, NSVisualEffectView, NSWindow,
 };
 use objc2_foundation::{
-    ns_string, NSArray, NSObjectProtocol, NSPoint, NSRange, NSRect, NSSize, NSString,
+    ns_string, NSArray, NSNumber, NSObjectProtocol, NSPoint, NSRange, NSRect, NSSize, NSString,
 };
 
 use super::app::Shared;
@@ -124,6 +124,13 @@ pub(super) fn apply_prop(entry: &mut WidgetEntry, prop: Prop) {
         Prop::Clickable(enabled) => view.set_clickable(enabled),
         Prop::Focusable(enabled) => view.set_focusable(enabled),
         Prop::Hoverable(enabled) => view.set_hoverable(enabled),
+        // A themed control's state, reported as the control's.
+        Prop::Checked(checked) => view.update_control(|c| c.checked = checked),
+        Prop::Indeterminate(on) => view.update_control(|c| c.indeterminate = on),
+        Prop::Value(value) => view.update_control(|c| c.value = value),
+        Prop::Range { min, max } => view.update_control(|c| c.range = (min, max)),
+        Prop::Items(items) => view.update_control(|c| c.items = items),
+        Prop::Selected(selected) => view.update_control(|c| c.selected = selected),
         _ => {}
     }
 }
@@ -206,6 +213,38 @@ pub(super) struct SurfaceViewIvars {
     explicit_role: Cell<Option<AccessibilityRole>>,
     /// `AccessibilityHidden`: no element, and no children.
     a11y_hidden: Cell<bool>,
+    /// The state a surface with a control's role (a themed control)
+    /// reports to assistive technology.
+    control: RefCell<ControlState>,
+}
+
+/// What a surface given a control's role reports as that control, from the
+/// same props as the native kind: `Enabled`, `Checked` and `Indeterminate`
+/// (checkbox, switch), `Value` and `Range` (slider, spin button, progress),
+/// `Items` and `Selected` (pop-up button, radio group).
+#[derive(Debug, Clone)]
+pub(super) struct ControlState {
+    enabled: bool,
+    checked: bool,
+    indeterminate: bool,
+    value: f64,
+    range: (f64, f64),
+    items: Vec<String>,
+    selected: usize,
+}
+
+impl Default for ControlState {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            checked: false,
+            indeterminate: false,
+            value: 0.0,
+            range: (0.0, 1.0),
+            items: Vec::new(),
+            selected: 0,
+        }
+    }
 }
 
 define_class!(
@@ -256,17 +295,41 @@ define_class!(
         // under it as they do in the widget tree: a group, a button when
         // clickable, or the role its `AccessibilityRole` prop names.
 
+        // A presentational surface (see `is_presentational`) is not one:
+        // its children take its place under its parent.
+
         // SAFETY: overrides the NSAccessibility method with the same
         // signature.
         #[unsafe(method(isAccessibilityElement))]
         fn is_accessibility_element(&self) -> bool {
-            !self.ivars().a11y_hidden.get()
+            !self.ivars().a11y_hidden.get() && !self.is_presentational()
         }
 
         // SAFETY: as above.
         #[unsafe(method(isAccessibilityEnabled))]
         fn is_accessibility_enabled(&self) -> bool {
-            true
+            self.ivars().control.borrow().enabled
+        }
+
+        /// A themed control's value, as its native twin reports it.
+        // SAFETY: as above; returns an autoreleased object or nil.
+        #[unsafe(method_id(accessibilityValue))]
+        fn accessibility_value(&self) -> Option<Retained<AnyObject>> {
+            self.control_value()
+        }
+
+        // SAFETY: as above.
+        #[unsafe(method_id(accessibilityMinValue))]
+        fn accessibility_min_value(&self) -> Option<Retained<AnyObject>> {
+            self.has_range()
+                .then(|| NSNumber::new_f64(self.ivars().control.borrow().range.0).into())
+        }
+
+        // SAFETY: as above.
+        #[unsafe(method_id(accessibilityMaxValue))]
+        fn accessibility_max_value(&self) -> Option<Retained<AnyObject>> {
+            self.has_range()
+                .then(|| NSNumber::new_f64(self.ivars().control.borrow().range.1).into())
         }
 
         // SAFETY: as above; returns an autoreleased NSString.
@@ -312,7 +375,8 @@ define_class!(
         // SAFETY: as above.
         #[unsafe(method(accessibilityPerformPress))]
         fn accessibility_perform_press(&self) -> bool {
-            let clickable = self.ivars().clickable.get();
+            let clickable =
+                self.ivars().clickable.get() && self.ivars().control.borrow().enabled;
             if clickable {
                 self.perform_press();
             }
@@ -449,6 +513,7 @@ impl SurfaceView {
             border: RefCell::new(None),
             explicit_role: Cell::new(None),
             a11y_hidden: Cell::new(false),
+            control: RefCell::new(ControlState::default()),
         });
         unsafe { msg_send![super(this), initWithFrame: NSRect::ZERO] }
     }
@@ -469,6 +534,98 @@ impl SurfaceView {
             // SAFETY: AppKit's role constant, read on the main thread.
             (unsafe { NSAccessibilityGroupRole }.retain(), None)
         })
+    }
+
+    /// Whether the app gave this surface an interactive role (a themed
+    /// control): it is then focusable as that control is, and reports the
+    /// control's state.
+    pub(super) fn has_control_role(&self) -> bool {
+        self.ivars()
+            .explicit_role
+            .get()
+            .is_some_and(|r| r.is_interactive())
+    }
+
+    /// Whether this is a presentational surface: an explicit `Group` role,
+    /// no accessible name, and nothing the user can do with it (not
+    /// clickable or focusable, no pointer events): themed chrome around a
+    /// native editor. Assistive technology skips it and sees its content
+    /// in its place, as in the headless tree.
+    pub(super) fn is_presentational(&self) -> bool {
+        let ivars = self.ivars();
+        ivars.explicit_role.get() == Some(AccessibilityRole::Group)
+            && self.explicit_label().is_none()
+            && !ivars.clickable.get()
+            && !ivars.focusable.get()
+            && ivars.pointer.get().is_empty()
+    }
+
+    /// `Enabled` on a surface: assistive technology reports a disabled
+    /// themed control as disabled, and cannot press it.
+    pub(super) fn set_enabled(&self, enabled: bool) {
+        self.update_control(|c| c.enabled = enabled);
+    }
+
+    pub(super) fn is_enabled(&self) -> bool {
+        self.ivars().control.borrow().enabled
+    }
+
+    fn update_control(&self, f: impl FnOnce(&mut ControlState)) {
+        f(&mut self.ivars().control.borrow_mut());
+        if self.has_control_role() {
+            // SAFETY: posting a notification about this element, with an
+            // AppKit notification constant, on the main thread.
+            unsafe {
+                objc2_app_kit::NSAccessibilityPostNotification(
+                    self,
+                    objc2_app_kit::NSAccessibilityValueChangedNotification,
+                )
+            };
+        }
+    }
+
+    /// Whether the surface's role reports a value range.
+    fn has_range(&self) -> bool {
+        matches!(
+            self.ivars().explicit_role.get(),
+            Some(
+                AccessibilityRole::Slider
+                    | AccessibilityRole::SpinButton
+                    | AccessibilityRole::ProgressIndicator
+            )
+        )
+    }
+
+    /// The value a themed control reports, by its role, as its native twin
+    /// does: a checkbox or switch 1 or 0 (2 when mixed), a slider, spin
+    /// button or progress indicator its number (none while indeterminate),
+    /// a pop-up button or radio group the selected item's text.
+    pub(super) fn control_value(&self) -> Option<Retained<AnyObject>> {
+        let control = self.ivars().control.borrow();
+        match self.ivars().explicit_role.get()? {
+            AccessibilityRole::Checkbox | AccessibilityRole::Switch => {
+                let state = if control.indeterminate {
+                    2
+                } else {
+                    i32::from(control.checked)
+                };
+                Some(NSNumber::new_i32(state).into())
+            }
+            AccessibilityRole::ProgressIndicator if control.indeterminate => None,
+            AccessibilityRole::Slider
+            | AccessibilityRole::SpinButton
+            | AccessibilityRole::ProgressIndicator => Some(NSNumber::new_f64(control.value).into()),
+            AccessibilityRole::PopUpButton | AccessibilityRole::RadioGroup => {
+                let item = control.items.get(control.selected)?;
+                Some(NSString::from_str(item).into())
+            }
+            _ => None,
+        }
+    }
+
+    /// Whether a themed progress indicator is indeterminate.
+    pub(super) fn is_indeterminate(&self) -> bool {
+        self.ivars().control.borrow().indeterminate
     }
 
     pub(super) fn set_explicit_role(&self, role: Option<AccessibilityRole>) {
@@ -662,10 +819,38 @@ impl SurfaceView {
                 // all to the largest.
                 layer.setCornerRadius(0.0);
             }
-            let mask = mask_path.as_ref().map(|path| shape_mask(path, bounds));
-            // SAFETY: the mask is a new layer with no superlayer, owned by
-            // `layer` from here on.
-            unsafe { layer.setMask(mask.as_deref()) };
+            match mask_path.as_ref() {
+                // Reshape the mask already there rather than replace it: a
+                // mask is a standalone layer, so inside a `Transaction` its
+                // new path animates from the old one, corner by corner.
+                Some(path) => match layer.mask().and_then(|m| m.downcast::<CAShapeLayer>().ok()) {
+                    Some(mask) => {
+                        let from = mask.path();
+                        mask.setFrame(CGRect::new(CGPoint::new(0.0, 0.0), bounds.size));
+                        mask.setPath(Some(path));
+                        if let Some(shared) = self.ivars().shared.upgrade() {
+                            super::animation::animate_layer(
+                                &shared,
+                                &mask,
+                                ns_string!("path"),
+                                from.as_deref().map(|p| {
+                                    // SAFETY: a CGPath is a CoreFoundation
+                                    // object, toll-free an object.
+                                    unsafe { &*(p as *const CGPath).cast::<AnyObject>() }
+                                }),
+                            );
+                        }
+                    }
+                    None => {
+                        let mask = shape_mask(path, bounds);
+                        // SAFETY: the mask is a new layer with no
+                        // superlayer, owned by `layer` from here on.
+                        unsafe { layer.setMask(Some(&mask)) };
+                    }
+                },
+                // SAFETY: clearing the mask is always valid.
+                None => unsafe { layer.setMask(None) },
+            }
         }
         for layer in &others {
             layer.setMasksToBounds(false);
@@ -680,10 +865,13 @@ impl SurfaceView {
         match shadow {
             Some(shadow) => {
                 host.setShadowOpacity(1.0);
+                // Positive y is down. The offset is in the layer's own
+                // space, whose y runs down when its minimum y is the top
+                // edge (as in this flipped hierarchy) and up otherwise.
+                let down = if corners.top_is_min_y { 1.0 } else { -1.0 };
                 host.setShadowOffset(CGSize::new(
                     f64::from(shadow.offset_x),
-                    // Positive y is down; Core Animation's is up.
-                    -f64::from(shadow.offset_y),
+                    down * f64::from(shadow.offset_y),
                 ));
                 // `blur` is a blur radius in the CSS sense, about twice
                 // Core Animation's `shadowRadius`.

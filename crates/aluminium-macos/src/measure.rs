@@ -322,41 +322,71 @@ impl MacTextMeasurer {
         width
     }
 
-    /// The size of `text` wrapped at `width`, estimated without laying it
-    /// out: its unbreakable runs filled greedily into lines (each run
-    /// measured once, separated by the average gap the natural width
-    /// leaves between them), times the height of its one natural line.
-    /// See [`MAX_EXACT_LINES`].
-    fn estimate_wrapped(&self, text: &str, style: &TextStyle, width: f32, natural: Size) -> Size {
-        let attrs = self.attrs(style);
-        let runs = unbreakable_runs(text);
-        let mut widths: HashMap<&str, f32> = HashMap::new();
-        let run_widths: Vec<f32> = runs
-            .iter()
-            .map(|run| {
-                *widths
-                    .entry(run.as_str())
-                    .or_insert_with(|| bounding_size(run, &attrs, None).width)
-            })
-            .collect();
-        let total: f32 = run_widths.iter().sum();
-        let gap = if run_widths.len() > 1 {
-            ((natural.width - total) / (run_widths.len() - 1) as f32).max(0.0)
-        } else {
-            0.0
-        };
-        let (mut lines, mut line, mut widest) = (1u32, 0.0f32, 0.0f32);
-        for run in run_widths {
-            if line > 0.0 && line + gap + run > width {
-                widest = widest.max(line);
-                lines += 1;
-                line = run;
-            } else {
-                line += if line > 0.0 { gap + run } else { run };
-            }
+    /// The height of one line of `style`'s font (measured once per font).
+    fn line_height(&self, style: &TextStyle) -> f32 {
+        let font_key = font_key(style);
+        if let Some(&height) = self.caches.line_heights.borrow().get(&font_key) {
+            return height;
         }
-        widest = widest.max(line);
-        Size::new(widest.ceil().min(width), lines as f32 * natural.height)
+        let line = bounding_size("Ag", &self.attrs(style), None);
+        self.caches
+            .line_heights
+            .borrow_mut()
+            .insert(font_key, line.height);
+        line.height
+    }
+
+    /// An estimate of `text` wrapped at `width`, without laying it out:
+    /// each paragraph (between hard line breaks) fills lines greedily with
+    /// its unbreakable runs, separated by the paragraph's average gap
+    /// (its natural width less its runs' widths, shared between them); an
+    /// empty paragraph is one line. The height is the line count times one
+    /// line's height.
+    ///
+    /// See [`MAX_EXACT_LINES`].
+    fn estimate_wrapped(&self, text: &str, style: &TextStyle, width: f32) -> Size {
+        let attrs = self.attrs(style);
+        let mut widths: HashMap<String, f32> = HashMap::new();
+        let (mut lines, mut widest) = (0u32, 0.0f32);
+        for paragraph in paragraphs(text) {
+            lines += 1;
+            if paragraph.is_empty() {
+                continue;
+            }
+            let run_widths: Vec<f32> = unbreakable_runs(paragraph)
+                .into_iter()
+                .map(|run| {
+                    *widths
+                        .entry(run)
+                        .or_insert_with_key(|run| bounding_size(run, &attrs, None).width)
+                })
+                .collect();
+            if run_widths.is_empty() {
+                continue; // only spaces
+            }
+            let natural = bounding_size(paragraph, &attrs, None).width;
+            let total: f32 = run_widths.iter().sum();
+            let gap = if run_widths.len() > 1 {
+                ((natural - total) / (run_widths.len() - 1) as f32).max(0.0)
+            } else {
+                0.0
+            };
+            let mut line = 0.0f32;
+            for run in run_widths {
+                if line > 0.0 && line + gap + run > width {
+                    widest = widest.max(line);
+                    lines += 1;
+                    line = run;
+                } else {
+                    line += if line > 0.0 { gap + run } else { run };
+                }
+            }
+            widest = widest.max(line);
+        }
+        Size::new(
+            widest.ceil().min(width),
+            lines.max(1) as f32 * self.line_height(style),
+        )
     }
 
     /// Strings currently cached, across fonts.
@@ -380,16 +410,7 @@ impl TextMeasurer for MacTextMeasurer {
     fn measure(&self, text: &str, style: &TextStyle, max_width: Option<f32>) -> Size {
         if text.is_empty() {
             // Contract: empty text measures as (0, line-height).
-            let font_key = font_key(style);
-            if let Some(&height) = self.caches.line_heights.borrow().get(&font_key) {
-                return Size::new(0.0, height);
-            }
-            let line = bounding_size("Ag", &self.attrs(style), None);
-            self.caches
-                .line_heights
-                .borrow_mut()
-                .insert(font_key, line.height);
-            return Size::new(0.0, line.height);
+            return Size::new(0.0, self.line_height(style));
         }
         let natural = self.with_entry(text, style, |entry| entry.natural);
         let Some(max_width) = max_width else {
@@ -423,7 +444,7 @@ impl TextMeasurer for MacTextMeasurer {
             return size;
         }
         let size = if natural.width / width > MAX_EXACT_LINES {
-            self.estimate_wrapped(text, style, width, natural)
+            self.estimate_wrapped(text, style, width)
         } else {
             bounding_size(text, &self.attrs(style), Some(width))
         };
@@ -435,6 +456,31 @@ impl TextMeasurer for MacTextMeasurer {
         });
         size
     }
+}
+
+/// The paragraphs of `text`, between the hard line breaks AppKit honours
+/// (line feed, carriage return, CR LF, next line, and the Unicode line and
+/// paragraph separators). A trailing break ends one more, empty, paragraph,
+/// which AppKit lays out as a line.
+fn paragraphs(text: &str) -> Vec<&str> {
+    let mut out = Vec::new();
+    let mut start = 0;
+    let mut chars = text.char_indices().peekable();
+    while let Some((i, c)) = chars.next() {
+        if matches!(c, '\n' | '\r' | '\u{85}' | '\u{2028}' | '\u{2029}') {
+            out.push(&text[start..i]);
+            let mut end = i + c.len_utf8();
+            if c == '\r' {
+                if let Some(&(j, '\n')) = chars.peek() {
+                    chars.next();
+                    end = j + 1;
+                }
+            }
+            start = end;
+        }
+    }
+    out.push(&text[start..]);
+    out
 }
 
 fn font_key(style: &TextStyle) -> FontKey {
@@ -987,15 +1033,46 @@ mod tests {
         let measurer = MacTextMeasurer::new();
         let style = TextStyle::default();
         for text in ["ภาษาไทย".repeat(1500), "lorem ipsum dolor ".repeat(1200)] {
-            let natural = measurer.measure(&text, &style, None);
             for width in [60.0f32, 120.0] {
                 let exact = bounding_size(&text, &measurer.attrs(&style), Some(width));
-                let estimate = measurer.estimate_wrapped(&text, &style, width, natural);
+                let estimate = measurer.estimate_wrapped(&text, &style, width);
                 let error = (estimate.height - exact.height).abs() / exact.height;
                 assert!(error < 0.03, "{estimate:?} vs {exact:?} at {width}");
                 assert!(estimate.width <= width);
             }
         }
+    }
+
+    /// Hard line breaks end paragraphs, each estimated on its own and each
+    /// line one line high: a long paragraph followed by thirty short lines
+    /// estimates close to AppKit's layout (it was once each line times the
+    /// whole string's natural height, thirty-one times too tall). Through
+    /// `measure`, where the paragraph is past `MAX_EXACT_LINES`.
+    #[test]
+    fn the_wrapped_estimate_counts_hard_breaks_as_lines() {
+        let measurer = MacTextMeasurer::new();
+        let style = TextStyle::default();
+        let cases = [
+            "word ".repeat(6000) + &"\nx".repeat(30),
+            "word ".repeat(3000) + "\r\n\n" + &"word ".repeat(3000) + "\u{2029}end\n",
+        ];
+        for text in cases {
+            let width = 40.0;
+            let exact = bounding_size(&text, &measurer.attrs(&style), Some(width));
+            let size = measurer.measure(&text, &style, Some(width));
+            let ratio = size.height / exact.height;
+            assert!((0.97..1.03).contains(&ratio), "{size:?} vs {exact:?}");
+        }
+    }
+
+    #[test]
+    fn paragraphs_split_at_every_hard_break() {
+        assert_eq!(paragraphs("a"), ["a"]);
+        assert_eq!(paragraphs("a\nb"), ["a", "b"]);
+        assert_eq!(paragraphs("a\r\nb\rc"), ["a", "b", "c"]);
+        assert_eq!(paragraphs("a\u{2028}b\u{2029}\u{85}"), ["a", "b", "", ""]);
+        assert_eq!(paragraphs("a\n"), ["a", ""]);
+        assert_eq!(paragraphs("\n\n"), ["", "", ""]);
     }
 
     /// The core's min-content probe of a very long paragraph, which would

@@ -300,6 +300,8 @@ pub(super) fn apply_prop(entry: &mut WidgetEntry, prop: &Prop) -> bool {
                 // Out with its content: the surface and scroll view answer
                 // no children while hidden.
                 NativeWidget::Surface(surface) => surface.set_a11y_hidden(*hidden),
+                // Its element test reads its label; hidden overrides it.
+                NativeWidget::Shape(shape) => shape.set_a11y_hidden(*hidden),
                 NativeWidget::Scroll { scroll, content } => {
                     scroll.setAccessibilityElement(!*hidden);
                     content.set_a11y_hidden(*hidden);

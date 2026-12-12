@@ -73,6 +73,8 @@ pub(super) struct ShapeViewIvars {
     fill: RefCell<Option<Retained<NSColor>>>,
     stroke: RefCell<Option<(Retained<NSColor>, Stroke)>>,
     pointer: Cell<PointerMask>,
+    /// `AccessibilityHidden`: no element, labelled or not.
+    a11y_hidden: Cell<bool>,
 }
 
 define_class!(
@@ -123,10 +125,11 @@ define_class!(
             hit.filter(|_| takes)
         }
 
-        /// A decoration without a label; an image with one.
+        /// A decoration without a label; an image with one, unless hidden.
         #[unsafe(method(isAccessibilityElement))]
         fn is_accessibility_element(&self) -> bool {
-            self.accessibilityLabel().is_some_and(|label| label.length() > 0)
+            !self.ivars().a11y_hidden.get()
+                && self.accessibilityLabel().is_some_and(|label| label.length() > 0)
         }
 
         #[unsafe(method_id(accessibilityRole))]
@@ -138,6 +141,10 @@ define_class!(
 );
 
 impl ShapeView {
+    pub(super) fn set_a11y_hidden(&self, hidden: bool) {
+        self.ivars().a11y_hidden.set(hidden);
+    }
+
     fn new(mtm: MainThreadMarker, shared: Weak<Shared>) -> Retained<Self> {
         let this = Self::alloc(mtm).set_ivars(ShapeViewIvars {
             shared,
@@ -145,6 +152,7 @@ impl ShapeView {
             fill: RefCell::new(None),
             stroke: RefCell::new(None),
             pointer: Cell::new(PointerMask::NONE),
+            a11y_hidden: Cell::new(false),
         });
         // SAFETY: NSView's designated initialiser.
         unsafe { msg_send![super(this), initWithFrame: NSRect::ZERO] }

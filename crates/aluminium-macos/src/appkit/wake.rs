@@ -3,10 +3,14 @@
 //! **The waker.** A [`UiHandle`](aluminium_core::UiHandle) posts work from
 //! any thread and calls the waker the backend installed with
 //! [`UiCore::set_waker`](aluminium_core::UiCore::set_waker). Here the waker
-//! submits a block to the main dispatch queue, which the main run loop
-//! services in all its common modes: the default mode, event tracking
-//! (live resize, menus), and modal panels and alerts. So posted work runs
-//! while a menu is open or an alert is up, as timers do. The block finds
+//! enqueues a block on the main run loop (`CFRunLoopPerformBlock`) in its
+//! common modes: the default mode, event tracking (live resize, menus),
+//! and modal panels and alerts. So posted work runs while a menu is open
+//! or an alert is up, as timers do, including an alert that posted work
+//! itself opened: the run loop's block list is serviced again by the
+//! nested loop that `runModal` runs. (Not the main dispatch queue: it is
+//! serial, so a later block waits until an earlier one, stuck in that
+//! alert's `runModal`, returns.) The block finds
 //! the controller through a per-thread registry keyed by a number, because
 //! the controller itself is main-thread only and cannot travel in a `Send`
 //! closure; a controller that has gone leaves the block nothing to do.
@@ -28,7 +32,8 @@ use std::rc::{Rc, Weak};
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use aluminium_core::protocol::{Event, WindowId};
-use dispatch2::DispatchQueue;
+use block2::RcBlock;
+use objc2_core_foundation::{kCFRunLoopCommonModes, CFRunLoop};
 
 use super::app::Shared;
 
@@ -46,7 +51,17 @@ pub(super) fn install_waker(shared: &Rc<Shared>) {
     LIVE.with(|live| live.borrow_mut().insert(key, Rc::downgrade(shared)));
     shared.wake_key.set(key);
     shared.core.set_waker(move || {
-        DispatchQueue::main().exec_async(move || wake(key));
+        let Some(main) = CFRunLoop::main() else {
+            return;
+        };
+        let block = RcBlock::new(move || wake(key));
+        // SAFETY: CFRunLoopPerformBlock and CFRunLoopWakeUp may be called
+        // from any thread; the mode is CoreFoundation's immutable
+        // common-modes constant, and the run loop copies the block.
+        unsafe {
+            main.perform_block(kCFRunLoopCommonModes.map(|m| m.as_ref()), Some(&block));
+        }
+        main.wake_up();
     });
 }
 

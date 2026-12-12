@@ -18,7 +18,6 @@ block2 = { workspace = true }
 # Already in the dependency tree through objc2-app-kit: the main dispatch
 # queue for the cross-thread waker, Core Animation for shapes, shadows and
 # transactions, and Core Graphics for paths.
-dispatch2 = { version = "0.3", default-features = false, features = ["std"] }
 objc2-quartz-core = { version = "0.3", default-features = false, features = [
     "std",
     "CALayer",
@@ -34,7 +33,8 @@ objc2-core-graphics = { version = "0.3", default-features = false, features = [
     "CGPath",
     "CGColor",
 ] }
-objc2-core-foundation = { workspace = true }
+# `CFRunLoopPerformBlock`, for the waker (`src/appkit/wake.rs`).
+objc2-core-foundation = { workspace = true, features = ["CFRunLoop", "block2"] }
 
 [target.'cfg(target_os = "macos")'.dev-dependencies]
 # The native tests build the gallery example, which is written against the

@@ -57,6 +57,18 @@ pub const TESTS: &[(&str, fn())] = &[
         "dialogs::an_open_panel_without_multiple_returns_one_path",
         an_open_panel_without_multiple_returns_one_path,
     ),
+    (
+        "dialogs::a_save_panel_returns_the_path_it_was_given",
+        a_save_panel_returns_the_path_it_was_given,
+    ),
+    (
+        "dialogs::posts_keep_running_under_an_alert_that_posted_work_opened",
+        posts_keep_running_under_an_alert_that_posted_work_opened,
+    ),
+    (
+        "dialogs::a_sheet_waits_for_its_windows_app_modal_alert",
+        a_sheet_waits_for_its_windows_app_modal_alert,
+    ),
 ];
 
 thread_local! {
@@ -235,6 +247,46 @@ fn sheets_on_one_window_show_one_at_a_time_in_order() {
     assert_eq!(second.messageText().to_string(), "Second");
 }
 
+thread_local! {
+    static TICKER: RefCell<Option<aluminium_core::IntervalHandle>> =
+        const { RefCell::new(None) };
+}
+
+/// An app-modal alert is up on a window when the window's timer asks for a
+/// sheet on it: the sheet waits until the alert ends ("one at a time per
+/// window, in order"), rather than attaching under it.
+fn a_sheet_waits_for_its_windows_app_modal_alert() {
+    LOG.with(|l| l.borrow_mut().clear());
+    let app = App::new().window(
+        Window::new("Ask", || {
+            Button::new("Ask")
+                .on_click(|| {
+                    show_alert(AlertOptions::new("Modal"), |_| log("modal done"));
+                    let ticker = aluminium_core::interval(150, || {
+                        if let Some(ticker) = TICKER.with(|t| t.borrow_mut().take()) {
+                            ticker.cancel();
+                            show_alert(
+                                AlertOptions::new("Sheet").presentation(DialogPresentation::Sheet),
+                                |_| log("sheet done"),
+                            );
+                        }
+                    });
+                    TICKER.with(|t| *t.borrow_mut() = Some(ticker));
+                })
+                .into()
+        })
+        .size(480.0, 320.0),
+    );
+    let mut driver = driver(app);
+    // The modal alert stays up until the driver's fallback ends it, a
+    // second or more after it shows; the sheet is answered at once.
+    driver.respond_to_next_alert_with_key(Key::Character('x'));
+    driver.respond_to_next_alert(Some(0));
+    ask(&mut driver);
+    pump_for(&mut driver, 2);
+    assert_eq!(logged(), ["modal done", "sheet done"]);
+}
+
 /// A second window shows a sheet and queues another; the app closes the
 /// window while the first is up. The sheet ends, nothing is reported, and
 /// the queued one is never shown.
@@ -342,6 +394,76 @@ fn closing_a_window_ends_its_modal_alert() {
     assert!(logged().is_empty(), "{:?}", logged());
 }
 
+thread_local! {
+    static CLOSED_AT: std::cell::Cell<Option<Instant>> = const { std::cell::Cell::new(None) };
+    static ALERT_DONE_AT: std::cell::Cell<Option<Instant>> = const { std::cell::Cell::new(None) };
+}
+
+/// Work posted from a worker opens a window and an app-modal alert, so the
+/// alert's `runModal` runs inside the posted work. A second post, 250 ms
+/// later, closes the window: it runs while the alert is still up (posts
+/// are not queued behind the first one's modal loop), long before the
+/// driver's fallback ends the alert.
+fn posts_keep_running_under_an_alert_that_posted_work_opened() {
+    LOG.with(|l| l.borrow_mut().clear());
+    CLOSED_AT.set(None);
+    ALERT_DONE_AT.set(None);
+    let app = App::new()
+        .quit_on_last_window_closed(false)
+        .window(Window::new("Main", || Text::new("main").into()).size(320.0, 200.0));
+    let mut driver = driver(app);
+    driver.pump(SETTLE);
+    // A key no button answers: the alert stays up until the driver's
+    // fallback ends it, a second or more after it shows.
+    driver.respond_to_next_alert_with_key(Key::Character('x'));
+    let handle = driver.core().handle();
+    let poster = std::thread::spawn(move || {
+        handle
+            .run_on_ui(|| {
+                // The builder shows the alert, so it is in the batch the
+                // post produces.
+                let second = open_window(Window::new("Second", || {
+                    show_alert(AlertOptions::new("Waiting for a worker"), |choice| {
+                        ALERT_DONE_AT.set(Some(Instant::now()));
+                        log(format!("alert: {choice:?}"));
+                    });
+                    Text::new("second").into()
+                }));
+                SECOND.with(|s| *s.borrow_mut() = Some(second));
+            })
+            .expect("the core is running");
+        std::thread::sleep(Duration::from_millis(250));
+        handle
+            .run_on_ui(|| {
+                CLOSED_AT.set(Some(Instant::now()));
+                SECOND.with(|s| s.borrow().as_ref().expect("opened").close());
+            })
+            .expect("the core is running");
+    });
+    let started = Instant::now();
+    let deadline = started + Duration::from_secs(6);
+    while (CLOSED_AT.get().is_none() || driver.last_alert().is_none()) && Instant::now() < deadline
+    {
+        driver.pump(Duration::from_millis(20));
+    }
+    poster.join().expect("poster");
+    driver.pump(SETTLE);
+    assert!(driver.last_alert().is_some(), "the alert never showed");
+    let closed = CLOSED_AT.get().expect("the second post never ran");
+    let ended = ALERT_DONE_AT.get().unwrap_or_else(Instant::now);
+    assert!(
+        closed < ended,
+        "the close ran {:?} after the alert ended",
+        closed.duration_since(ended)
+    );
+    assert!(
+        closed.duration_since(started) < Duration::from_millis(900),
+        "the close waited {:?}",
+        closed.duration_since(started)
+    );
+    assert!(driver.window(WindowId(2)).is_none());
+}
+
 /// A window whose "Choose" button calls `choose_files` with `options`,
 /// logging the paths.
 fn choosing(options: fn() -> FileDialogOptions) -> App {
@@ -425,4 +547,63 @@ fn an_open_panel_without_multiple_returns_one_path() {
     choose(&mut driver);
     pump_for(&mut driver, 2);
     assert_eq!(logged(), ["/tmp/a", ""]);
+}
+
+/// A save panel's choice goes in as a user types it (its directory and
+/// name) and comes back read from the panel's own URL, both app-modal and
+/// as a sheet; cancelled, it returns nothing.
+fn a_save_panel_returns_the_path_it_was_given() {
+    LOG.with(|l| l.borrow_mut().clear());
+    let directory = std::env::temp_dir()
+        .canonicalize()
+        .expect("the temporary directory");
+    let target = directory.join("ws4c-save-test.txt");
+    let app = App::new().window(
+        Window::new("Save", || {
+            Column::new()
+                .child(Button::new("Save").on_click(|| {
+                    save_file_dialog(FileDialogOptions::new("Save"), |path| {
+                        log(path.map(|p| p.display().to_string()).unwrap_or_default())
+                    })
+                }))
+                .child(Button::new("Save as sheet").on_click(|| {
+                    save_file_dialog(
+                        FileDialogOptions::new("Save").presentation(DialogPresentation::Sheet),
+                        |path| log(path.map(|p| p.display().to_string()).unwrap_or_default()),
+                    )
+                }))
+                .into()
+        })
+        .size(480.0, 320.0),
+    );
+    let mut driver = driver(app);
+    for (n, button) in ["Save", "Save as sheet"].into_iter().enumerate() {
+        driver
+            .respond_to_next_file_dialog(Some(vec![target.clone()]))
+            .unwrap();
+        let id = find_text(&driver, button);
+        driver.perform(id, NativeAction::Click);
+        pump_for(&mut driver, n + 1);
+    }
+    driver.respond_to_next_file_dialog(None).unwrap();
+    let id = find_text(&driver, "Save");
+    driver.perform(id, NativeAction::Click);
+    pump_for(&mut driver, 3);
+    // AppKit may report the directory through `/var` or its target
+    // `/private/var`: compare with the directory resolved.
+    let resolved: Vec<String> = logged()
+        .iter()
+        .map(|p| {
+            let path = PathBuf::from(p);
+            match (
+                path.parent().and_then(|d| d.canonicalize().ok()),
+                path.file_name(),
+            ) {
+                (Some(directory), Some(name)) => directory.join(name).display().to_string(),
+                _ => p.clone(),
+            }
+        })
+        .collect();
+    let expected = target.display().to_string();
+    assert_eq!(resolved, [expected.as_str(), expected.as_str(), ""]);
 }

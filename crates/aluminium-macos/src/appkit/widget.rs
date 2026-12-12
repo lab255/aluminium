@@ -693,6 +693,8 @@ pub(super) fn apply_control_size(entry: &WidgetEntry) {
 
 fn apply_enabled(entry: &mut WidgetEntry, enabled: bool) {
     match &mut entry.widget {
+        // A themed control (a surface with a control's role) reports it.
+        NativeWidget::Surface(view) => view.set_enabled(enabled),
         // A text view is not a control: enabling maps to editability,
         // and the text stays selectable/copyable either way.
         NativeWidget::TextArea { text, .. } => {

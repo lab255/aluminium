@@ -24,6 +24,10 @@ pub const TESTS: &[(&str, fn())] = &[
         changes_without_a_transaction_apply_at_once,
     ),
     (
+        "animation::unequal_corner_radii_interpolate_in_a_transaction",
+        unequal_corner_radii_interpolate_in_a_transaction,
+    ),
+    (
         "animation::the_environment_is_reported_and_simulated",
         the_environment_is_reported_and_simulated,
     ),
@@ -190,4 +194,46 @@ fn the_environment_is_reported_and_simulated() {
     driver.simulate_environment(None);
     driver.pump(SETTLE);
     assert_eq!(SEEN.with(|s| s.borrow().last().cloned()), Some(platform));
+}
+
+/// Unequal radii clip through a shape-layer mask; changed inside a
+/// transaction, the mask is reshaped rather than replaced, so its path
+/// animates from the old corners to the new ones over the duration.
+fn unequal_corner_radii_interpolate_in_a_transaction() {
+    use aluminium_core::protocol::{AnimationCurve, Mutation, Prop};
+    use aluminium_core::CornerRadii;
+    let mut driver = driver(App::new().window(Window::new("Corners", || {
+        Column::new()
+            .padding(20.0)
+            .child(
+                Surface::new()
+                    .width(120.0)
+                    .height(80.0)
+                    .background(Rgba::rgb(0, 128, 255))
+                    .corner_radii(CornerRadii::new(4.0, 20.0, 4.0, 20.0)),
+            )
+            .into()
+    })));
+    driver.pump(SETTLE);
+    let id = surface(&driver);
+    let layer = driver.view(id).and_then(|v| v.layer()).expect("a layer");
+    let before = layer.mask().expect("a mask for unequal radii");
+    driver.apply(vec![
+        Mutation::Transaction {
+            duration_ms: 400,
+            curve: AnimationCurve::Linear,
+        },
+        Mutation::SetProp {
+            id,
+            prop: Prop::CornerRadii(CornerRadii::new(30.0, 2.0, 30.0, 2.0)),
+        },
+    ]);
+    let after = layer.mask().expect("a mask for unequal radii");
+    assert!(std::ptr::eq(&*before, &*after), "the mask was replaced");
+    // SAFETY: the key names the mask's own implicit animation; it is only
+    // read.
+    let path = unsafe { after.animationForKey(&NSString::from_str("path")) };
+    let duration = path.map(|a| a.duration());
+    assert_eq!(duration, Some(0.4), "the corners did not animate");
+    driver.pump(SETTLE);
 }

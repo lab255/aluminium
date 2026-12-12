@@ -43,6 +43,10 @@ pub const TESTS: &[(&str, fn())] = &[
         shift_f10_on_a_focused_surface_shows_its_menu,
     ),
     (
+        "context_menu::a_number_input_shows_its_own_menu",
+        a_number_input_shows_its_own_menu,
+    ),
+    (
         "context_menu::each_opening_rebuilds_the_menu",
         each_opening_rebuilds_the_menu,
     ),
@@ -210,4 +214,34 @@ fn each_opening_rebuilds_the_menu() {
     driver.context_click(row, 4.0, 4.0, false).expect("click");
     driver.pump(SETTLE);
     assert_eq!(logged(), ["built 1", "built 2", "open"]);
+}
+
+/// A number input is not one of the text widgets that keep the platform's
+/// editing menu: Shift-F10 with it focused opens the app's menu, and the
+/// chosen item runs.
+fn a_number_input_shows_its_own_menu() {
+    LOG.with(|l| l.borrow_mut().clear());
+    let mut driver = driver(
+        App::new().window(
+            Window::new("Quantity", || {
+                Column::new()
+                    .padding(16.0)
+                    .child(NumberInput::new(1.0, 10.0).context_menu(|| {
+                        Menu::new("Quantity").item(MenuItem::new("Pick", || log("pick")))
+                    }))
+                    .into()
+            })
+            .size(320.0, 120.0),
+        ),
+    );
+    make_key(&mut driver, WindowId(1));
+    let input = only(&driver, WidgetKind::NumberInput);
+    driver.perform(input, NativeAction::Focus);
+    driver.pump(SETTLE);
+    driver.respond_to_next_context_menu(Some(vec!["Pick".into()]));
+    driver
+        .key_press(WindowId(1), Key::F(10), Modifiers::SHIFT)
+        .expect("key press");
+    driver.pump(SETTLE);
+    assert_eq!(logged(), ["pick"]);
 }

@@ -14,11 +14,13 @@ use std::rc::Rc;
 
 use aluminium_core::protocol::{AnimationCurve, Prop, WidgetId};
 use objc2::rc::Retained;
+use objc2::runtime::AnyObject;
 use objc2_app_kit::NSAnimationContext;
+use objc2_foundation::NSString;
 use objc2_quartz_core::{
     kCAMediaTimingFunctionEaseIn, kCAMediaTimingFunctionEaseInEaseOut,
-    kCAMediaTimingFunctionEaseOut, kCAMediaTimingFunctionLinear, CAMediaTimingFunction,
-    CATransaction,
+    kCAMediaTimingFunctionEaseOut, kCAMediaTimingFunctionLinear, CABasicAnimation, CALayer,
+    CAMediaTiming, CAMediaTimingFunction, CATransaction,
 };
 
 use super::app::Shared;
@@ -45,6 +47,28 @@ pub(super) fn animates(prop: &Prop) -> bool {
             | Prop::Fill(_)
             | Prop::Stroke(_)
     )
+}
+
+/// Animate a layer's `keyPath` from `from` to its new value along the
+/// transaction being applied, if one is (inside [`Shared::animated`]): for
+/// the layers no view owns, whose changes AppKit does not animate on its
+/// own (a surface's corner mask).
+pub(super) fn animate_layer(
+    shared: &Shared,
+    layer: &CALayer,
+    key_path: &NSString,
+    from: Option<&AnyObject>,
+) {
+    let Some(transaction) = shared.animating.get() else {
+        return;
+    };
+    let animation = CABasicAnimation::animationWithKeyPath(Some(key_path));
+    // SAFETY: `from` is the layer's previous value for the key path.
+    unsafe { animation.setFromValue(from) };
+    animation.setDuration(transaction.duration);
+    animation.setTimingFunction(Some(&timing(transaction.curve)));
+    // A new animation, copied by the layer.
+    layer.addAnimation_forKey(&animation, Some(key_path));
 }
 
 fn timing(curve: AnimationCurve) -> Retained<CAMediaTimingFunction> {
@@ -100,7 +124,9 @@ impl Shared {
         CATransaction::begin();
         CATransaction::setAnimationDuration(transaction.duration);
         CATransaction::setAnimationTimingFunction(Some(&timing));
+        let outer = self.animating.replace(Some(transaction));
         let result = f();
+        self.animating.set(outer);
         CATransaction::commit();
         NSAnimationContext::endGrouping();
         result

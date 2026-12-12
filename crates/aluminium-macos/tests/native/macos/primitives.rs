@@ -7,6 +7,7 @@ use aluminium_core::inspect::BackendTestDriver;
 use aluminium_core::prelude::*;
 use aluminium_core::{
     CornerRadii, LineCap, LineJoin, PathBuilder, Rgba, Shadow, Stroke, WidgetId, WidgetKind,
+    WindowId,
 };
 use aluminium_macos::MacosTestDriver;
 
@@ -30,6 +31,14 @@ pub const TESTS: &[(&str, fn())] = &[
     (
         "primitives::corner_radii_round_the_corners_they_name",
         corner_radii_round_the_corners_they_name,
+    ),
+    (
+        "primitives::a_positive_shadow_offset_y_falls_downward",
+        a_positive_shadow_offset_y_falls_downward,
+    ),
+    (
+        "primitives::a_hidden_labelled_shape_is_not_an_element",
+        a_hidden_labelled_shape_is_not_an_element,
     ),
     (
         "primitives::opacity_applies_to_the_view",
@@ -182,7 +191,9 @@ fn a_shadow_moves_clipping_to_the_content() {
     assert!(!host.masksToBounds());
     assert_eq!(host.shadowOpacity(), 1.0);
     assert_eq!(host.shadowRadius(), 5.0);
-    assert_eq!(host.shadowOffset(), CGSize::new(2.0, -4.0));
+    // Positive y is down: in this flipped hierarchy, the layer's y runs
+    // down too (see `a_positive_shadow_offset_y_falls_downward`).
+    assert_eq!(host.shadowOffset(), CGSize::new(2.0, 4.0));
     assert!(host.shadowPath().is_some());
     assert!(host.shadowColor().is_some());
     assert!(content.masksToBounds());
@@ -272,4 +283,116 @@ fn opacity_applies_to_the_view() {
     let surface = only_kind(&driver, WidgetKind::Surface)[0];
     let view = driver.view(surface).expect("view");
     assert_eq!(view.alphaValue(), 0.25);
+}
+
+/// A red surface with a blue, unblurred shadow 12 points down, above a
+/// green surface: rendered, the blue shows on the green surface's side of
+/// the red one, not the other. (Compared by side, so the rendering's own
+/// row order does not matter.)
+fn a_positive_shadow_offset_y_falls_downward() {
+    let mut driver = driver(App::new().window(Window::new("Shadow", || {
+        Column::new()
+            .padding(30.0)
+            .gap(30.0)
+            .child(
+                Surface::new()
+                    .width(100.0)
+                    .height(40.0)
+                    .background(Rgba::rgb(255, 0, 0))
+                    .shadow(Shadow::new(Rgba::rgb(0, 0, 255), 0.0, 12.0, 0.0)),
+            )
+            .child(
+                Surface::new()
+                    .width(100.0)
+                    .height(40.0)
+                    .background(Rgba::rgb(0, 255, 0)),
+            )
+            .into()
+    })));
+    driver.pump(SETTLE);
+    let window = driver.window(WindowId(1)).expect("window");
+    let content = window.contentView().expect("content view");
+    let rep = render_layer(&content);
+    // Rows, down the column of pixels through the surfaces' middle (30 +
+    // 50 points in), where each colour shows.
+    let x = (80.0 * rep.pixelsWide() as f64 / content.bounds().size.width) as isize;
+    let mut rows: [Vec<isize>; 3] = Default::default();
+    for y in 0..rep.pixelsHigh() {
+        let Some(color) = rep
+            .colorAtX_y(x, y)
+            .and_then(|c| c.colorUsingColorSpace(&objc2_app_kit::NSColorSpace::sRGBColorSpace()))
+        else {
+            continue;
+        };
+        let (r, g, b) = (
+            color.redComponent(),
+            color.greenComponent(),
+            color.blueComponent(),
+        );
+        for (i, hit) in [
+            r > 0.8 && g < 0.3 && b < 0.3,
+            g > 0.8 && r < 0.3 && b < 0.3,
+            b > 0.8 && r < 0.3 && g < 0.3,
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            if hit {
+                rows[i].push(y);
+            }
+        }
+    }
+    let [red, green, blue] = rows;
+    assert!(
+        !red.is_empty() && !green.is_empty(),
+        "red {red:?}, green {green:?}"
+    );
+    assert!(!blue.is_empty(), "no shadow drawn");
+    let red_mid = (red[0] + red[red.len() - 1]) / 2;
+    let green_side = (green[0] - red_mid).signum();
+    for row in &blue {
+        assert_eq!(
+            (row - red_mid).signum(),
+            green_side,
+            "shadow row {row} is not on the green side (red {}..{}, green {}..{})",
+            red[0],
+            red[red.len() - 1],
+            green[0],
+            green[green.len() - 1]
+        );
+    }
+}
+
+/// A labelled shape is an image element; `AccessibilityHidden` takes it
+/// out, label or not, and showing it again brings it back.
+fn a_hidden_labelled_shape_is_not_an_element() {
+    let mut driver = driver(App::new().window(Window::new("Shape", || {
+        Column::new()
+            .child(
+                Shape::new(
+                    PathBuilder::new(10.0, 10.0)
+                        .move_to(0.0, 0.0)
+                        .line_to(10.0, 10.0)
+                        .build(),
+                )
+                .a11y_label("Chart")
+                .width(40.0)
+                .height(40.0),
+            )
+            .into()
+    })));
+    let shape = only_kind(&driver, WidgetKind::Shape)[0];
+    let view = driver.view(shape).expect("shape view");
+    use objc2_app_kit::NSAccessibility;
+    assert!(
+        view.isAccessibilityElement(),
+        "a labelled shape is an element"
+    );
+    for (hidden, element) in [(true, false), (false, true)] {
+        driver.apply(vec![aluminium_core::protocol::Mutation::SetProp {
+            id: shape,
+            prop: aluminium_core::protocol::Prop::AccessibilityHidden(hidden),
+        }]);
+        assert_eq!(view.isAccessibilityElement(), element, "hidden: {hidden}");
+    }
 }

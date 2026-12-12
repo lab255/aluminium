@@ -5,6 +5,7 @@ use aluminium_core::inspect::{BackendTestDriver, NativeAction};
 use aluminium_core::prelude::*;
 use aluminium_core::protocol::{Mutation, Prop};
 use aluminium_core::{WidgetKind, WindowId};
+use aluminium_macos::MacosTestDriver;
 
 use objc2::rc::Retained;
 use objc2::runtime::AnyObject;
@@ -20,6 +21,14 @@ use objc2_foundation::{
 use super::common::{driver, find_text, make_key, only, SETTLE};
 
 pub const TESTS: &[(&str, fn())] = &[
+    (
+        "surface::a_themed_control_reports_its_state_as_the_native_control",
+        a_themed_control_reports_its_state_as_the_native_control,
+    ),
+    (
+        "surface::a_presentational_surface_is_skipped_for_its_content",
+        a_presentational_surface_is_skipped_for_its_content,
+    ),
     (
         "surface::a_surface_clips_from_creation",
         a_surface_clips_from_creation,
@@ -576,4 +585,167 @@ fn a_plain_surface_is_not_a_button() {
     );
     assert!(!view.acceptsFirstResponder());
     assert!(!view.accessibilityPerformPress());
+}
+
+/// The surfaces' ids, in creation order.
+fn surfaces(driver: &MacosTestDriver) -> Vec<aluminium_core::WidgetId> {
+    let mut ids: Vec<_> = driver
+        .widget_ids()
+        .into_iter()
+        .filter(|id| {
+            driver
+                .snapshot(*id)
+                .is_some_and(|s| s.kind == WidgetKind::Surface)
+        })
+        .collect();
+    ids.sort();
+    ids
+}
+
+/// An accessibility attribute of `view`, as an object.
+fn ax(view: &NSView, attribute: objc2::runtime::Sel) -> Option<Retained<AnyObject>> {
+    // SAFETY: the NSAccessibility getters used here take no arguments and
+    // return an object or nil.
+    unsafe { objc2::msg_send![view, performSelector: attribute] }
+}
+
+fn ax_number(view: &NSView, attribute: objc2::runtime::Sel) -> Option<f64> {
+    let value = ax(view, attribute)?;
+    value
+        .downcast_ref::<objc2_foundation::NSNumber>()
+        .map(|n| n.doubleValue())
+}
+
+/// A surface given a control's role (a themed control) reports the
+/// control's state from the same props as its native twin: `Enabled`,
+/// `Checked` / `Indeterminate`, `Value` and `Range`, `Items` and
+/// `Selected`. A focusable one is focusable as the control is, so the dump
+/// does not call it a focusable surface.
+fn a_themed_control_reports_its_state_as_the_native_control() {
+    let mut driver = driver(App::new().window(Window::new("Themed", || {
+        // Focusable as the interactive controls are (a progress
+        // indicator is not).
+        let control = |role: AccessibilityRole, label: &str| {
+            Surface::new()
+                .a11y_role(role)
+                .a11y_label(label)
+                .focusable(role.is_interactive())
+                .width(80.0)
+                .height(20.0)
+        };
+        Column::new()
+            .child(control(AccessibilityRole::Checkbox, "Agree"))
+            .child(control(AccessibilityRole::Switch, "Wi-Fi"))
+            .child(control(AccessibilityRole::Slider, "Volume"))
+            .child(control(AccessibilityRole::ProgressIndicator, "Loading"))
+            .child(control(AccessibilityRole::PopUpButton, "Size"))
+            .child(control(AccessibilityRole::RadioGroup, "Speed"))
+            .into()
+    })));
+    let ids = surfaces(&driver);
+    let [checkbox, switch, slider, progress, popup, radio] = ids[..] else {
+        panic!("six surfaces: {ids:?}");
+    };
+    let set = |driver: &mut MacosTestDriver, id, prop| {
+        driver.apply(vec![Mutation::SetProp { id, prop }]);
+    };
+    set(&mut driver, checkbox, Prop::Checked(true));
+    set(&mut driver, checkbox, Prop::Enabled(false));
+    set(&mut driver, switch, Prop::Indeterminate(true));
+    set(
+        &mut driver,
+        slider,
+        Prop::Range {
+            min: 0.0,
+            max: 10.0,
+        },
+    );
+    set(&mut driver, slider, Prop::Value(3.0));
+    set(&mut driver, progress, Prop::Indeterminate(true));
+    let items = || vec!["Small".to_string(), "Large".to_string()];
+    set(&mut driver, popup, Prop::Items(items()));
+    set(&mut driver, popup, Prop::Selected(1));
+    set(&mut driver, radio, Prop::Items(items()));
+    set(&mut driver, radio, Prop::Selected(0));
+
+    let view = |id| driver.view(id).expect("surface view");
+    let checkbox_view = view(checkbox);
+    assert!(
+        !checkbox_view.isAccessibilityEnabled(),
+        "Enabled(false) reads as enabled"
+    );
+    assert!(!driver.snapshot(checkbox).expect("snapshot").enabled);
+    assert!(view(slider).isAccessibilityEnabled());
+    assert_eq!(
+        ax_number(&checkbox_view, objc2::sel!(accessibilityValue)),
+        Some(1.0)
+    );
+    assert_eq!(
+        ax_number(&view(switch), objc2::sel!(accessibilityValue)),
+        Some(2.0)
+    );
+    let slider_view = view(slider);
+    assert_eq!(
+        ax_number(&slider_view, objc2::sel!(accessibilityValue)),
+        Some(3.0)
+    );
+    assert_eq!(
+        ax_number(&slider_view, objc2::sel!(accessibilityMinValue)),
+        Some(0.0)
+    );
+    assert_eq!(
+        ax_number(&slider_view, objc2::sel!(accessibilityMaxValue)),
+        Some(10.0)
+    );
+    assert!(ax(&view(progress), objc2::sel!(accessibilityValue)).is_none());
+
+    let tree = driver.a11y_tree();
+    for line in [
+        "checkbox \"Agree\" checked disabled\n",
+        "switch \"Wi-Fi\"\n",
+        "slider \"Volume\" value=3\n",
+        "progress \"Loading\" value=indeterminate\n",
+        "pop-up-button \"Size\" selected=\"Large\"\n",
+        "radio-group \"Speed\" selected=\"Small\"\n",
+    ] {
+        assert!(tree.contains(line), "no {line:?} in\n{tree}");
+    }
+    assert!(!tree.contains("focusable"), "{tree}");
+    // Enabled again: no longer reported disabled.
+    set(&mut driver, checkbox, Prop::Enabled(true));
+    assert!(checkbox_view.isAccessibilityEnabled());
+}
+
+/// A surface with an explicit group role, no name and nothing to do with
+/// it (themed chrome around a native editor) is not an element: its
+/// content is listed in its place, as in the headless tree. Named, it is a
+/// group again.
+fn a_presentational_surface_is_skipped_for_its_content() {
+    let mut driver = driver(App::new().window(Window::new("Chrome", || {
+        Column::new()
+            .child(
+                Surface::new()
+                    .a11y_role(AccessibilityRole::Group)
+                    .child(TextInput::new().placeholder("Name")),
+            )
+            .into()
+    })));
+    let surface = only(&driver, WidgetKind::Surface);
+    let view = driver.view(surface).expect("surface view");
+    assert!(!view.isAccessibilityElement());
+    let tree = driver.a11y_tree();
+    assert!(!tree.contains("group"), "{tree}");
+    let field = tree
+        .lines()
+        .find(|l| l.contains("text-field"))
+        .unwrap_or_else(|| panic!("no text field in\n{tree}"));
+    let window = tree.lines().next().expect("a window line");
+    let indent = |l: &str| l.len() - l.trim_start().len();
+    assert_eq!(indent(field), indent(window) + 2, "{tree}");
+    driver.apply(vec![Mutation::SetProp {
+        id: surface,
+        prop: Prop::AccessibilityLabel("Name field".into()),
+    }]);
+    assert!(view.isAccessibilityElement());
+    assert!(driver.a11y_tree().contains("group \"Name field\""));
 }
