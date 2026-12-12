@@ -68,13 +68,16 @@ thread_local! {
     static ORPHAN_PANIC: RefCell<Option<String>> = const { RefCell::new(None) };
 }
 
-/// Take the panic caught in `shared`'s procedures since the last call (or,
-/// failing that, one no session owns), if any.
+/// Take the panic caught in `shared`'s procedures since the last call, or
+/// one the core contained (its default policy turns an app panic into a
+/// `Quit` batch and keeps the message), or, failing both, one no session
+/// owns, if any.
 pub(super) fn take_panic(shared: &Shared) -> Option<String> {
     shared
         .panic
         .borrow_mut()
         .take()
+        .or_else(|| shared.core.take_panic())
         .or_else(|| ORPHAN_PANIC.with(|p| p.borrow_mut().take()))
 }
 

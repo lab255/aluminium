@@ -72,7 +72,7 @@ impl FocusHandle {
         match target.as_ref() {
             Some((id, core)) => core
                 .upgrade()
-                .is_some_and(|core| core.borrow().focused == Some(*id)),
+                .is_some_and(|core| core.borrow().tree.focused == Some(*id)),
             None => false,
         }
     }
@@ -90,8 +90,8 @@ impl FocusHandle {
 /// Queue a `Focus` mutation for the end of the current batch.
 pub(super) fn request_focus(core: &Rc<RefCell<CoreInner>>, id: WidgetId) {
     let mut inner = core.borrow_mut();
-    if !inner.pending_focus.contains(&id) {
-        inner.pending_focus.push(id);
+    if !inner.tree.pending_focus.contains(&id) {
+        inner.tree.pending_focus.push(id);
     }
 }
 

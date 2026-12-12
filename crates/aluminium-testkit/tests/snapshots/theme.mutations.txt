@@ -186,7 +186,6 @@ SetFrame { id: WidgetId(90), frame: Rect { x: 20.0, y: 887.0, width: 526.0, heig
 # step 0: snapshot "aluminium"
 # step 1: Select(2) on Select[0]
 > SelectionChanged { id: WidgetId(11), index: 2 }
-SetProp { id: WidgetId(11), prop: Selected(2) }
 SetProp { id: WidgetId(29), prop: Background(Rgba(Rgba { r: 214, g: 51, b: 108, a: 255 })) }
 SetProp { id: WidgetId(31), prop: Text("#D6336C") }
 # step 2: expect "#D6336C" Text("#D6336C")
@@ -194,7 +193,6 @@ SetProp { id: WidgetId(31), prop: Text("#D6336C") }
 # step 4: Select(2) on Select[1]
 > SelectionChanged { id: WidgetId(13), index: 2 }
 SetWindowAppearance { window: WindowId(1), appearance: Dark }
-SetProp { id: WidgetId(13), prop: Selected(2) }
 > WindowAppearanceChanged { window: WindowId(1), appearance: Dark }
 SetProp { id: WidgetId(1), prop: Background(Rgba(Rgba { r: 24, g: 24, b: 28, a: 255 })) }
 SetProp { id: WidgetId(1), prop: BorderColor(Rgba(Rgba { r: 255, g: 255, b: 255, a: 28 })) }
@@ -329,7 +327,6 @@ SetProp { id: WidgetId(5), prop: TextColor(Some(Rgba(Rgba { r: 255, g: 255, b: 2
 SetProp { id: WidgetId(8), prop: FontSize(22.0) }
 SetProp { id: WidgetId(8), prop: Bold(false) }
 SetProp { id: WidgetId(9), prop: TextColor(Some(System(SecondaryLabel))) }
-SetProp { id: WidgetId(11), prop: Selected(0) }
 SetProp { id: WidgetId(15), prop: FontSize(13.0) }
 SetProp { id: WidgetId(16), prop: Background(System(ControlBackground)) }
 SetProp { id: WidgetId(16), prop: BorderColor(System(Separator)) }

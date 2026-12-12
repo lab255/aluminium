@@ -2,13 +2,13 @@
 
 use super::interaction;
 use super::mount::{
-    in_view_scope, mount_view, mount_view_at, remove_subtree, spawn_dyn_effect, spawn_keyed_effect,
-    unmount_tail,
+    host_role, in_view_scope, mount_view, mount_view_at, remove_node, spawn_dyn_effect,
+    spawn_keyed_effect, surface_props, unmount_tail,
 };
-use super::order::emit_reorders;
 use super::props::set_prop;
-use super::{CoreInner, HostRole, LKey};
-use crate::layout;
+use super::tree::store::is_editable;
+use super::tree::NodeId;
+use super::{CoreInner, HostRole};
 use crate::protocol::Prop;
 use crate::reactive::effect;
 use crate::style::Style;
@@ -22,14 +22,13 @@ use std::rc::Rc;
 /// updated, children reconciled recursively. At the first mismatch the
 /// remaining old children are unmounted and the remaining views mounted
 /// fresh (positional prefix semantics).
-pub(super) fn reconcile_children(rc: &Rc<RefCell<CoreInner>>, host: LKey, views: Vec<View>) {
-    let old: Vec<LKey> = rc.borrow().nodes[host].children.clone();
-    let parent_is_row = rc.borrow().nodes[host].kind == ElementKind::Row;
+pub(super) fn reconcile_children(rc: &Rc<RefCell<CoreInner>>, host: NodeId, views: Vec<View>) {
+    let old: Vec<NodeId> = rc.borrow().tree.children(host);
     let new_len = views.len();
     let mut fell_back = false;
     for (idx, view) in views.into_iter().enumerate() {
         if !fell_back && idx < old.len() {
-            match try_patch(rc, old[idx], view, parent_is_row) {
+            match try_patch(rc, old[idx], view) {
                 Ok(()) => continue,
                 Err(view) => {
                     unmount_tail(rc, host, idx);
@@ -48,20 +47,17 @@ pub(super) fn reconcile_children(rc: &Rc<RefCell<CoreInner>>, host: LKey, views:
 
 /// Attempt to reuse the existing node `key` for `view`. Returns the view
 /// back on a structural mismatch so the caller can mount it fresh.
-fn try_patch(
-    rc: &Rc<RefCell<CoreInner>>,
-    key: LKey,
-    view: View,
-    parent_is_row: bool,
-) -> Result<(), Box<View>> {
+fn try_patch(rc: &Rc<RefCell<CoreInner>>, key: NodeId, view: View) -> Result<(), Box<View>> {
     let (kind, role) = {
         let inner = rc.borrow();
-        let node = &inner.nodes[key];
-        (node.kind, node.host_role)
+        (inner.tree.kind(key), host_role(&inner, key))
+    };
+    let Some(kind) = kind else {
+        return Err(Box::new(view));
     };
     match view.node {
         ViewNode::Element(el) if role == HostRole::None && el.kind == kind => {
-            patch_element(rc, key, *el, parent_is_row).map_err(|el| {
+            patch_element(rc, key, *el).map_err(|el| {
                 Box::new(View {
                     node: ViewNode::Element(el),
                 })
@@ -72,7 +68,7 @@ fn try_patch(
             // whatever remains of the old subtree scope and reconciles the
             // host's existing children on its first run, so reuse cascades
             // through nested Dyns.
-            patch_style(rc, key, ElementKind::Column, &dv.style, parent_is_row);
+            patch_style(rc, key, ElementKind::Column, &dv.style);
             spawn_dyn_effect(rc, key, dv.builder);
             Ok(())
         }
@@ -80,8 +76,7 @@ fn try_patch(
             // Patch the child in place, inside the view's scope. If it
             // cannot be reused, hand it back still bound to that scope so
             // the fresh mount happens inside it too.
-            let (scope, result) =
-                in_view_scope(sv, |child| try_patch(rc, key, child, parent_is_row));
+            let (scope, result) = in_view_scope(sv, |child| try_patch(rc, key, child));
             result.map_err(|child| {
                 Box::new(View {
                     node: ViewNode::Scoped(ScopedView {
@@ -110,154 +105,81 @@ fn try_patch(
 /// conditional `.bold()` that is gone this time), so the caller remounts.
 fn patch_element(
     rc: &Rc<RefCell<CoreInner>>,
-    key: LKey,
-    el: Element,
-    parent_is_row: bool,
+    key: NodeId,
+    mut el: Element,
 ) -> Result<(), Box<Element>> {
-    let Element {
-        kind,
-        style,
-        mut props,
-        dyn_props,
-        handlers,
-        children,
-        reserve_bold,
-        min_lines,
-        interaction,
-    } = el;
-    patch_style(rc, key, kind, &style, parent_is_row);
-    patch_measure_policy(rc, key, reserve_bold, min_lines);
-    let widget = rc.borrow().nodes[key].widget;
+    patch_style(rc, key, el.kind, &el.style);
+    patch_measure_policy(rc, key, el.reserve_bold, el.min_lines);
+    let widget = rc.borrow().tree.widget(key);
     if let Some(id) = widget {
-        let mut implicit_focusable = false;
-        if kind == ElementKind::Surface {
-            if handlers.on_click.is_some() {
-                props.push(Prop::Clickable(true));
-            }
-            // See `mount_element`: clickable surfaces and surfaces with a
-            // key handler are focusable unless the app opted out.
-            if (handlers.on_click.is_some() || handlers.on_key_down.is_some())
-                && !props.iter().any(|p| matches!(p, Prop::Focusable(_)))
-            {
-                props.push(Prop::Focusable(true));
-                implicit_focusable = true;
-            }
-            if handlers.on_hover.is_some() {
-                props.push(Prop::Hoverable(true));
-            }
-        }
+        let implicit_focusable = surface_props(&mut el);
         // Decide reuse before touching the widget: the prop kinds this build
         // supplies, static and reactive (each reactive prop declares its
         // kind), must cover everything the node already has applied.
         // Nothing is bound or sent to a widget that is about to be replaced.
-        let seen: Vec<std::mem::Discriminant<Prop>> = props
+        let seen: Vec<std::mem::Discriminant<Prop>> = el
+            .props
             .iter()
             .map(std::mem::discriminant)
-            .chain(dyn_props.iter().map(|d| d.kind()))
+            .chain(el.dyn_props.iter().map(|d| d.kind()))
             .collect();
         let stale = {
             let inner = rc.borrow();
-            let node = &inner.nodes[key];
-            let missing = node
-                .applied_props
+            let missing = inner
+                .tree
+                .applied_props(key)
                 .iter()
                 .any(|p| !seen.contains(&std::mem::discriminant(p)));
             // Editable text is tracked in `native_text`, not `applied_props`.
-            let editable = matches!(
-                kind,
-                ElementKind::TextInput | ElementKind::SecureInput | ElementKind::TextArea
-            );
             missing
-                || (editable
-                    && inner.native_text.contains_key(&id)
+                || (is_editable(el.kind)
+                    && inner.tree.native_text.contains_key(&id)
                     && !seen.contains(&std::mem::discriminant(&Prop::Text(String::new()))))
         };
         if stale {
             // Give the element back, untouched, for a fresh mount.
-            props.retain(|p| !matches!(p, Prop::Clickable(_) | Prop::Hoverable(_)));
+            el.props
+                .retain(|p| !matches!(p, Prop::Clickable(_) | Prop::Hoverable(_)));
             if implicit_focusable {
-                props.retain(|p| !matches!(p, Prop::Focusable(_)));
+                el.props.retain(|p| !matches!(p, Prop::Focusable(_)));
             }
-            return Err(Box::new(Element {
-                kind,
-                style,
-                props,
-                dyn_props,
-                handlers,
-                children,
-                reserve_bold,
-                min_lines,
-                interaction,
-            }));
+            return Err(Box::new(el));
         }
+        let Element {
+            props,
+            dyn_props,
+            handlers,
+            children,
+            interaction,
+            ..
+        } = el;
         // Rebind events to the new closures, then patch the props.
         rc.borrow_mut().handlers.insert(id, handlers);
         for prop in &props {
-            set_prop(rc, id, prop.clone());
+            set_prop(rc, key, prop.clone());
         }
         for dyn_prop in &dyn_props {
             let rc = rc.clone();
             let dyn_prop = dyn_prop.clone();
-            effect(move || set_prop(&rc, id, dyn_prop.eval()));
+            effect(move || set_prop(&rc, key, dyn_prop.eval()));
         }
+        interaction::attach(rc, key, widget, interaction, false);
+        reconcile_children(rc, key, children);
     } else {
         // Virtual node: children only; dynamic props/handlers don't apply.
-        debug_assert!(dyn_props.is_empty());
+        debug_assert!(el.dyn_props.is_empty());
+        interaction::attach(rc, key, widget, el.interaction, false);
+        reconcile_children(rc, key, el.children);
     }
-    interaction::attach(rc, key, widget, interaction, false);
-    reconcile_children(rc, key, children);
     Ok(())
 }
 
-/// Update the taffy style of an existing node, calling `set_style` (which
-/// invalidates taffy's caches for the subtree) only on an actual change.
-fn patch_style(
-    rc: &Rc<RefCell<CoreInner>>,
-    key: LKey,
-    kind: ElementKind,
-    style: &Style,
-    parent_is_row: bool,
-) {
+/// Update the layout style of an existing node (a no-op for taffy when it
+/// is unchanged).
+fn patch_style(rc: &Rc<RefCell<CoreInner>>, key: NodeId, kind: ElementKind, style: &Style) {
     let mut inner = rc.borrow_mut();
-    let CoreInner {
-        taffy,
-        nodes,
-        measurer,
-        metrics,
-        layout_dirty,
-        ..
-    } = &mut *inner;
-    let mut new_style = layout::to_taffy(kind, style, &**metrics);
-    if kind == ElementKind::Scroll {
-        new_style.scrollbar_width = measurer.scrollbar_inset();
-    }
-    if kind == ElementKind::Divider {
-        layout::divider_axis(&mut new_style, style, parent_is_row);
-    }
-    let node = &mut nodes[key];
-    // Visibility is the runtime's, not the style's: keep a hidden node
-    // hidden (`interaction::attach` updates it after this).
-    new_style.display = interaction::display_for(node.hidden);
-    let new_relax = style.min_height == crate::style::Dim::Auto;
-    let needs_update = {
-        let current = taffy.style(node.taffy).expect("taffy style");
-        // The pre-layout scroll pass may have relaxed this node's auto
-        // minimum height to 0; keep whatever it decided (it re-decides on
-        // every relayout) so an unchanged style compares equal here.
-        if node.relax_min_height
-            && new_relax
-            && matches!(kind, ElementKind::Column | ElementKind::Row)
-        {
-            new_style.min_size.height = current.min_size.height;
-        }
-        *current != new_style
-    };
-    node.relax_min_height = new_relax;
-    if needs_update {
-        taffy
-            .set_style(node.taffy, new_style)
-            .expect("taffy set_style");
-        *layout_dirty = true;
+    if let Ok(k) = inner.tree.key(key) {
+        inner.tree.set_style(k, kind, style);
     }
 }
 
@@ -269,10 +191,10 @@ fn patch_style(
 /// directly at their position, so their `Create`s carry the right `before`.
 pub(super) fn keyed_reconcile(
     rc: &Rc<RefCell<CoreInner>>,
-    host: LKey,
+    host: NodeId,
     plan: Vec<(Option<usize>, View)>,
 ) {
-    let old: Vec<LKey> = rc.borrow().nodes[host].children.clone();
+    let old: Vec<NodeId> = rc.borrow().tree.children(host);
     // No key memory at all (first run, or a fresh driver after an ancestor
     // rebuilt this host): the positional pass is the soundest reuse.
     if !old.is_empty() && plan.iter().all(|(from, _)| from.is_none()) {
@@ -288,7 +210,7 @@ pub(super) fn keyed_reconcile(
     for (from, view) in plan {
         let reusable = from.filter(|&i| i < old.len() && !used[i]);
         let slot = match reusable {
-            Some(i) => match try_patch(rc, old[i], view, false) {
+            Some(i) => match try_patch(rc, old[i], view) {
                 Ok(()) => {
                     used[i] = true;
                     Slot::Reused(i)
@@ -303,7 +225,7 @@ pub(super) fn keyed_reconcile(
         let mut inner = rc.borrow_mut();
         for (i, &child) in old.iter().enumerate() {
             if !used[i] {
-                remove_subtree(&mut inner, child);
+                remove_node(&mut inner, child);
             }
         }
         // Install the surviving children in their new order, then move
@@ -315,24 +237,13 @@ pub(super) fn keyed_reconcile(
                 Slot::Fresh(_) => None,
             })
             .collect();
-        let reused: Vec<LKey> = old_index.iter().map(|&i| old[i]).collect();
-        let CoreInner {
-            taffy,
-            nodes,
-            layout_dirty,
-            ..
-        } = &mut *inner;
-        if nodes[host].children != reused {
-            let taffy_children: Vec<taffy::NodeId> =
-                reused.iter().map(|k| nodes[*k].taffy).collect();
-            let host_taffy = nodes[host].taffy;
-            taffy
-                .set_children(host_taffy, &taffy_children)
-                .expect("taffy set_children");
-            nodes[host].children = reused;
-            *layout_dirty = true;
-        }
-        emit_reorders(&mut inner, host, &old_index);
+        let tree = &mut inner.tree;
+        let reused = old_index
+            .iter()
+            .map(|&i| tree.key(old[i]).expect("reused node is live"))
+            .collect();
+        let host_key = tree.key(host).expect("keyed host is live");
+        tree.reorder_children(host_key, reused, &old_index);
     }
     // Fresh views go straight to their slot; everything before it is
     // already in place.
@@ -347,36 +258,12 @@ pub(super) fn keyed_reconcile(
 /// reused. These flags never reach a backend; they affect only intrinsic size.
 fn patch_measure_policy(
     rc: &Rc<RefCell<CoreInner>>,
-    key: LKey,
+    key: NodeId,
     reserve_bold: bool,
     min_lines: usize,
 ) {
     let mut inner = rc.borrow_mut();
-    let live_bold = inner.nodes[key]
-        .applied_props
-        .iter()
-        .find_map(|prop| match prop {
-            Prop::Bold(value) => Some(*value),
-            _ => None,
-        })
-        .unwrap_or(false);
-    let taffy_node = inner.nodes[key].taffy;
-    let Some(ctx) = inner.taffy.get_node_context_mut(taffy_node) else {
-        return;
-    };
-    let measured_bold = live_bold || reserve_bold;
-    if ctx.reserve_bold == reserve_bold
-        && ctx.min_lines == min_lines
-        && ctx.text_style.bold == measured_bold
-    {
-        return;
+    if let Ok(k) = inner.tree.key(key) {
+        inner.tree.set_measure_policy(k, reserve_bold, min_lines);
     }
-    ctx.reserve_bold = reserve_bold;
-    ctx.min_lines = min_lines;
-    ctx.text_style.bold = measured_bold;
-    inner
-        .taffy
-        .mark_dirty(taffy_node)
-        .expect("taffy mark_dirty");
-    inner.layout_dirty = true;
 }
