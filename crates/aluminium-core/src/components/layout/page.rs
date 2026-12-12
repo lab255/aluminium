@@ -4,7 +4,7 @@ use super::{aligning_visible_edges, edit_style, ControlSizeScope};
 use crate::protocol::ControlSize;
 use crate::style::{Align, Dim, Edges, HeightToken, WidthToken};
 use crate::theme::{Insets, Length, Space};
-use crate::view::{Column, ElementKind, Scroll, View, ViewNode};
+use crate::view::{Column, ElementKind, ScopedView, Scroll, View, ViewNode};
 
 /// When a [`Page`] scrolls.
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
@@ -134,10 +134,21 @@ impl Page {
 /// height the other children leave (flex basis 0, not its whole content),
 /// and never less than the theme's list floor, so it scrolls itself while
 /// the page fits and stays usable when the page has to scroll. An app's own
-/// basis or minimum height wins.
+/// basis or minimum height wins. A scope (`ThemeScope`,
+/// `ControlSizeScope`) mounts what it builds in its own place, so the rule
+/// applies to that.
 fn list_fills_the_rest(child: View) -> View {
-    let ViewNode::Element(mut el) = child.node else {
-        return child;
+    let mut el = match child.node {
+        ViewNode::Element(el) => el,
+        ViewNode::Scoped(ScopedView { build, scope }) => {
+            return View {
+                node: ViewNode::Scoped(ScopedView {
+                    build: Box::new(move || list_fills_the_rest(build())),
+                    scope,
+                }),
+            };
+        }
+        node => return View { node },
     };
     let s = &mut el.style;
     if el.kind == ElementKind::Scroll && s.flex_grow > 0.0 {

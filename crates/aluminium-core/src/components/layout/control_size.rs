@@ -174,4 +174,10 @@ impl KeyedDriver for Inheriting {
             .map(|(from, view)| (from, inherit(view, size)))
             .collect()
     }
+
+    // Every method of the wrapped driver is forwarded, defaulted ones too:
+    // a `list_keyed_with` list's rows stay layout-transparent boundaries.
+    fn rows_are_boundaries(&self) -> bool {
+        self.inner.borrow().rows_are_boundaries()
+    }
 }

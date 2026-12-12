@@ -101,17 +101,21 @@ cell draws). So an AppKit button stretched from 24pt to 64pt draws its
 title 20pt lower and a field 16pt lower (both read back from rendered
 pixels), and their neighbours follow the text, not the frame
 (`ControlMetrics::first_baseline_in`). The font's ascent comes from
-`TextMeasurer::font_metrics`. A container's first baseline is its first
-child's. A view with no text (a slider, a switch, an image) is centred
-on the row's first line of text: its middle goes to the middle of that
+`TextMeasurer::font_metrics`. A container's first baseline is that of its
+first child with text taking part in its baseline alignment (so a row led
+by a slider reports its label's baseline), or else its first child's; a
+container with no text counts as a view without text. A view with no
+text (a slider, a switch, an image) is centred on the row's first line
+of text: its middle goes to the middle of that
 line's glyphs, so a label sits level with its slider. In a row with no
 text at all, children align their bottom edges.
 
 A text control whose backend reports no text inset (Win32 and GTK until
 their Phase D metrics) is taken to centre its first line in its frame:
 its baseline is half the frame's spare height above the line, plus the
-font's ascent. That is how push buttons, entries and one-line labels draw
-on those platforms, so a label next to a tall button meets its title
+font's ascent (for a radio group, centred in its first row, which both
+backends keep at the top). That is how push buttons, entries and one-line
+labels draw on those platforms, so a label next to a tall button meets its title
 rather than its bottom edge.
 
 The core aligns baselines itself: it lays out, gives each child the top
@@ -173,7 +177,8 @@ edges, and stacks its children `Space::Control` apart. Its content column
 is clamped to the theme's `content_max_width` (none on macOS, 1000 on
 Windows, 600 on GNOME) and centred. Its content is in a scroll view that
 scrolls when the content is taller than the page (`PageScroll::Automatic`).
-A growing `Scroll` among its own children (a list) takes the height the
+A growing `Scroll` among its own children (a list, also when wrapped in a
+`ThemeScope` or `ControlSizeScope`) takes the height the
 others leave, so it scrolls itself while they fit; when they do not, it
 keeps three regular rows' height and the page scrolls, so everything stays
 reachable. The page's structure never depends on its children, so adding

@@ -1245,3 +1245,145 @@ fn a_control_without_text_is_centred_on_the_rows_text() {
     );
     assert_baselines_meet(&ui, &[("R", 13.0), ("big", 30.0)], PIXEL);
 }
+
+// ---------------------------------------------------------------------
+// WS-9 Phase B review round 2 (Astra): regressions.
+// ---------------------------------------------------------------------
+
+/// Round 2, finding 1: a list wrapped in a scope (here an empty
+/// `ThemeScope::modify`) still keeps the three-row floor in a page that
+/// has to scroll.
+#[test]
+fn a_scoped_list_in_a_page_keeps_three_rows() {
+    let layout = LayoutMetrics::macos();
+    let ui = run(layout, 300.0, 200.0, || {
+        Page::new()
+            .child(ThemeScope::modify(
+                |_| {},
+                Scroll::new(
+                    Column::new().children((0..35).map(|i| Text::new(format!("item {i}")))),
+                )
+                .grow()
+                .test_id("list"),
+            ))
+            .children((0..20).map(|i| Text::new(format!("row {i}"))))
+            .child(Button::new("footer"))
+            .into()
+    });
+    let list = ui.widget(ui.find_by_test_id("list").unwrap()).frame;
+    assert!(
+        list.height >= layout.row_height_regular * 3.0,
+        "the scoped list keeps three rows: {}",
+        list.height
+    );
+}
+
+fn keyed_buttons(edit: fn(Button) -> Button) -> View {
+    crate::view::list_keyed_with(
+        || vec![1u32, 2],
+        |i| *i,
+        move |i| edit(Button::new(format!("b{}", i.get()))).into(),
+    )
+}
+
+/// Round 2, finding 2: the semantic pass keeps WS-3A2's transfer of a
+/// keyed row's outer layout to its transparent host: two 30pt buttons with
+/// 10pt margins in a 400pt raw column are 380pt wide at y = 10 and 60.
+#[test]
+fn keyed_rows_keep_their_margins_through_the_semantic_pass() {
+    let ui = HeadlessUi::new(
+        App::new().window(
+            Window::new("t", || {
+                Column::new()
+                    .child(keyed_buttons(|b| b.height(30.0).margin(10.0)))
+                    .into()
+            })
+            .size(400.0, 300.0),
+        ),
+    );
+    let (b1, b2) = (window_frame(&ui, "b1"), window_frame(&ui, "b2"));
+    assert_eq!((b1.x, b1.y, b1.width), (10.0, 10.0, 380.0));
+    assert_eq!((b2.x, b2.y, b2.width), (10.0, 60.0, 380.0));
+}
+
+/// Round 2, finding 3: a control-size scope around a keyed list keeps its
+/// rows layout-transparent (`rows_are_boundaries` is forwarded), so at
+/// `Regular` nothing moves.
+#[test]
+fn a_control_size_scope_keeps_keyed_rows_transparent() {
+    fn rows() -> View {
+        keyed_buttons(|b| b.height_percent(50.0))
+    }
+    let plain = run(LayoutMetrics::macos(), 400.0, 300.0, || {
+        Column::new().height(108.0).child(rows()).into()
+    });
+    let scoped = run(LayoutMetrics::macos(), 400.0, 300.0, || {
+        Column::new()
+            .height(108.0)
+            .child(ControlSizeScope::new(ControlSize::Regular, rows()))
+            .into()
+    });
+    for name in ["b1", "b2"] {
+        assert_eq!(
+            window_frame(&scoped, name),
+            window_frame(&plain, name),
+            "{name}"
+        );
+    }
+}
+
+/// Round 2, finding 4: without a text inset a radio group's first line is
+/// its first row, not the middle of the group: a label beside it stays put
+/// whether it has one option or three.
+#[test]
+fn a_label_stays_with_a_radio_groups_first_option() {
+    fn one() -> View {
+        HStack::new()
+            .child(Text::new("Size"))
+            .child(crate::view::RadioGroup::new(["Small"]).test_id("radio"))
+            .into()
+    }
+    fn three() -> View {
+        HStack::new()
+            .child(Text::new("Size"))
+            .child(crate::view::RadioGroup::new(["Small", "Medium", "Large"]).test_id("radio"))
+            .into()
+    }
+    for (name, a, b) in [
+        (
+            "win32",
+            Native::themed(one, Win32Like, Some(LayoutMetrics::windows())),
+            Native::themed(three, Win32Like, Some(LayoutMetrics::windows())),
+        ),
+        (
+            "gtk",
+            Native::themed(one, GtkLike, Some(LayoutMetrics::gnome())),
+            Native::themed(three, GtkLike, Some(LayoutMetrics::gnome())),
+        ),
+    ] {
+        assert_eq!(
+            a.get("Size").frame.y,
+            b.get("Size").frame.y,
+            "{name}: the label stays with option 1"
+        );
+        assert_eq!(b.get("radio").frame.y, a.get("radio").frame.y, "{name}");
+    }
+}
+
+/// Round 2, finding 5: a nested row whose first child is a slider reports
+/// its text's baseline (the slider is centred on that text), so a label
+/// outside meets the label inside.
+#[test]
+fn a_nested_row_led_by_a_slider_aligns_by_its_text() {
+    let ui = run(LayoutMetrics::macos(), 600.0, 300.0, || {
+        HStack::new()
+            .child(Text::new("outer"))
+            .child(
+                HStack::new()
+                    .child(crate::view::Slider::new(0.0, 1.0).height(40.0))
+                    .child(Text::new("inner")),
+            )
+            .into()
+    });
+    assert_baselines_meet(&ui, &[("outer", 13.0), ("inner", 13.0)], PIXEL);
+}

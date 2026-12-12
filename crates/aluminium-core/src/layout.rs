@@ -679,16 +679,32 @@ impl SemanticPass<'_> {
         }
     }
 
+    /// The node that lays out in `key`'s place: `key` itself, or for a
+    /// layout-transparent host (a `list_keyed_with` row boundary) the child
+    /// it hosts, whose outer layout the host has taken.
+    fn through(&self, mut key: LKey) -> LKey {
+        let nodes = self.nodes;
+        while nodes[key].layout_transparent && nodes[key].children.len() == 1 {
+            key = nodes[key].children[0];
+        }
+        key
+    }
+
     fn place_children(&mut self, key: LKey) {
         let nodes = self.nodes;
         let parent = &nodes[key];
+        // A transparent host's child fills it (its margins went to the
+        // host), so there is nothing to place inside it.
+        if parent.layout_transparent && parent.children.len() == 1 {
+            return;
+        }
         let axis = Self::axis(parent);
         let alignment_rects = parent.style.semantics().is_some_and(|s| s.alignment_rects);
         // Each child's margins as its style sets them, then pushed out to
         // its alignment rect.
         let mut margins: Vec<Edges> = Vec::with_capacity(parent.children.len());
         for &c in &parent.children {
-            let child = &nodes[c];
+            let child = &nodes[self.through(c)];
             let mut m = child.style.margin;
             if alignment_rects {
                 let insets = self.alignment_insets(child);
@@ -725,7 +741,7 @@ impl SemanticPass<'_> {
             let mut middles: HashMap<u16, f32> = HashMap::new();
             let mut anchors: Vec<Option<f32>> = vec![None; parent.children.len()];
             for (i, &c) in parent.children.iter().enumerate() {
-                let child = &nodes[c];
+                let child = &nodes[self.through(c)];
                 if !Self::aligns_baseline(parent, axis, child) {
                     continue;
                 }
@@ -739,7 +755,7 @@ impl SemanticPass<'_> {
             let mut lowest: HashMap<u16, f32> = HashMap::new();
             let mut tops: Vec<Option<(u16, f32)>> = vec![None; parent.children.len()];
             for (i, &c) in parent.children.iter().enumerate() {
-                let child = &nodes[c];
+                let child = &nodes[self.through(c)];
                 if !Self::aligns_baseline(parent, axis, child) {
                     continue;
                 }
@@ -781,6 +797,29 @@ impl SemanticPass<'_> {
             .expect("taffy layout")
     }
 
+    /// The child whose first line is a container's: in a row aligning
+    /// baselines, the first taking part that has text (a leading slider
+    /// is centred on that text, so the text is the row's line); otherwise
+    /// the first visible child. `None` when that has no text: the
+    /// container then counts as a view without text in its own parent.
+    fn line_child(&self, key: LKey) -> Option<LKey> {
+        let nodes = self.nodes;
+        let node = &nodes[key];
+        if node.kind == ElementKind::Scroll {
+            return None;
+        }
+        let axis = Self::axis(node);
+        let mut visible = node.children.iter().copied().filter(|&c| !nodes[c].hidden);
+        let mut taking_part = visible
+            .clone()
+            .filter(|&c| Self::aligns_baseline(node, axis, &nodes[self.through(c)]))
+            .peekable();
+        if taking_part.peek().is_some() {
+            return taking_part.find(|&c| self.baseline(c).is_some());
+        }
+        visible.next().filter(|&c| self.baseline(c).is_some())
+    }
+
     /// How far the node's first baseline is below the middle of its first
     /// line's glyphs (half of ascent minus descent), found the way
     /// [`Self::baseline`] finds the line; `None` without text.
@@ -794,12 +833,7 @@ impl SemanticPass<'_> {
             if node.kind == ElementKind::Scroll {
                 return None;
             }
-            let axis = Self::axis(node);
-            let visible = || node.children.iter().copied().filter(|&c| !nodes[c].hidden);
-            let first = visible()
-                .find(|&c| Self::aligns_baseline(node, axis, &nodes[c]))
-                .or_else(|| visible().next())?;
-            return self.glyph_middle(first);
+            return self.glyph_middle(self.line_child(key)?);
         }
         let kind = widget_kind(node.kind)?;
         let m = control_metrics(kind, node.style.control_size, self.metrics);
@@ -828,14 +862,8 @@ impl SemanticPass<'_> {
             if node.kind == ElementKind::Scroll {
                 return None;
             }
-            let axis = Self::axis(node);
-            let visible = || node.children.iter().copied().filter(|&c| !nodes[c].hidden);
-            let first = visible()
-                .find(|&c| Self::aligns_baseline(node, axis, &nodes[c]))
-                .or_else(|| visible().next())?;
-            let layout = self.layout(first);
-            let inner = self.baseline(first).unwrap_or(layout.size.height);
-            return Some(layout.location.y + inner);
+            let first = self.line_child(key)?;
+            return Some(self.layout(first).location.y + self.baseline(first)?);
         }
         let kind = widget_kind(node.kind)?;
         let m = control_metrics(kind, node.style.control_size, self.metrics);
@@ -857,7 +885,15 @@ impl SemanticPass<'_> {
             // labels draw on every platform, rather than aligning its
             // bottom edge as if it had no text.
             let line = self.measurer.measure("", &text_style, None).height;
-            return Some((frame_height - line) / 2.0 + font.ascent);
+            // A radio group's first line is its first row, which both
+            // backends keep at the top of the group: a row is the text
+            // line plus the per-row chrome, as the core measured it.
+            let box_height = if kind == WidgetKind::RadioGroup {
+                frame_height.min(line + m.chrome.height)
+            } else {
+                frame_height
+            };
+            return Some((box_height - line) / 2.0 + font.ascent);
         }
         let natural_height = match m.content_placement {
             ContentPlacement::Top => frame_height,
