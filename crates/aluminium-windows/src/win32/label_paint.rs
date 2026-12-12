@@ -68,39 +68,113 @@ pub(super) fn wrap_lines(text: &str, limit: usize, fits: &dyn Fn(&str) -> bool) 
     lines
 }
 
+/// The largest `k` for which `at(k)` exists and passes `fits`, given that
+/// `fits` holds for a prefix of the indices only (wider text never fits
+/// where narrower did not). Probes 0, 1, 3, 7, ... until one fails or the
+/// indices run out, then searches between the last pass and the first
+/// failure, so the work is proportional to what fits, not to how many
+/// indices there are.
+fn largest_fitting(
+    mut at: impl FnMut(usize) -> Option<usize>,
+    fits: impl Fn(usize) -> bool,
+) -> Option<usize> {
+    let mut passed: Option<usize> = None;
+    let mut probe = 0usize;
+    // The first index known to fail or not to exist.
+    let failed = loop {
+        match at(probe) {
+            Some(v) if fits(v) => {
+                passed = Some(probe);
+                probe = probe * 2 + 1;
+            }
+            _ => break probe,
+        }
+    };
+    let mut lo = passed?;
+    let mut hi = failed;
+    while hi - lo > 1 {
+        let mid = lo + (hi - lo) / 2;
+        match at(mid) {
+            Some(v) if fits(v) => lo = mid,
+            _ => hi = mid,
+        }
+    }
+    Some(lo)
+}
+
+/// Byte offsets in `s` found on demand by `is_end`, scanning no further
+/// than the largest index asked for.
+struct Ends<'a> {
+    s: &'a str,
+    chars: std::str::CharIndices<'a>,
+    found: Vec<usize>,
+    /// Whether the end of `s` has been added as the last offset.
+    done: bool,
+    is_end: fn(char) -> bool,
+}
+
+impl<'a> Ends<'a> {
+    fn new(s: &'a str, is_end: fn(char) -> bool) -> Self {
+        Ends {
+            s,
+            chars: s.char_indices(),
+            found: Vec::new(),
+            done: false,
+            is_end,
+        }
+    }
+
+    /// The `k`th offset: where a character `is_end` accepts begins (after
+    /// the first character), and finally the end of the string.
+    fn get(&mut self, k: usize) -> Option<usize> {
+        while self.found.len() <= k && !self.done {
+            match self.chars.next() {
+                Some((0, _)) => {}
+                Some((i, c)) if (self.is_end)(c) => self.found.push(i),
+                Some(_) => {}
+                None => {
+                    self.found.push(self.s.len());
+                    self.done = true;
+                }
+            }
+        }
+        self.found.get(k).copied()
+    }
+}
+
 /// The first line of `rest` and what follows it.
 fn take_line<'a>(rest: &'a str, fits: &dyn Fn(&str) -> bool) -> (String, &'a str) {
     let (candidate, after_break) = match rest.find('\n') {
         Some(i) => (&rest[..i], &rest[i + 1..]),
         None => (rest, ""),
     };
-    let candidate_trimmed = candidate.trim_end_matches('\r');
-    if fits(candidate_trimmed) {
-        return (candidate_trimmed.to_string(), after_break);
+    let candidate = candidate.trim_end_matches('\r');
+    // How much of the paragraph fits, found by measuring prefixes about as
+    // long as the line (never the rest of a long paragraph).
+    let mut chars = Ends::new(candidate, |_| true);
+    let fit = largest_fitting(|k| chars.get(k), |end| fits(&candidate[..end]))
+        .and_then(|k| chars.get(k))
+        .unwrap_or(0);
+    if fit == candidate.len() {
+        return (candidate.to_string(), after_break);
     }
-    // The longest prefix ending before a space that fits.
-    let best = candidate
-        .char_indices()
-        .filter(|&(_, c)| c == ' ' || c == '\t')
-        .map(|(i, _)| i)
-        .filter(|&i| {
-            let prefix = candidate[..i].trim_end();
-            !prefix.is_empty() && fits(prefix)
-        })
-        .last();
-    let end = best.unwrap_or_else(|| {
-        // One word wider than the line: break inside it, keeping at least
-        // one character so the text always advances.
-        let mut end = candidate.chars().next().map_or(0, char::len_utf8);
-        for (i, c) in candidate.char_indices().skip(1) {
-            if fits(&candidate[..i + c.len_utf8()]) {
-                end = i + c.len_utf8();
-            } else {
-                break;
-            }
-        }
-        end
-    });
+    // Break at the last space within what fits (a shorter prefix fits
+    // too), or inside the word when it alone is wider than the line,
+    // keeping at least one character so the text always advances.
+    let is_space = |c: char| c == ' ' || c == '\t';
+    let starts_line = |i: usize| !candidate[..i].trim_end().is_empty();
+    // A space right after what fits ends a line that fits too.
+    let space = Some(fit)
+        .filter(|&i| candidate[i..].starts_with(is_space) && starts_line(i))
+        .or_else(|| {
+            candidate[..fit]
+                .char_indices()
+                .rev()
+                .filter(|&(_, c)| is_space(c))
+                .map(|(i, _)| i)
+                .find(|&i| starts_line(i))
+        });
+    let end = space.unwrap_or_else(|| fit.max(candidate.chars().next().map_or(0, char::len_utf8)));
     let line = candidate[..end].trim_end().to_string();
     let tail = rest[end..].trim_start_matches([' ', '\t']);
     (line, tail)
@@ -110,16 +184,11 @@ fn take_line<'a>(rest: &'a str, fits: &dyn Fn(&str) -> bool) -> (String, &'a str
 /// ends with `…` and fits: text follows it either way.
 fn ellipsize(rest: &str, fits: &dyn Fn(&str) -> bool) -> String {
     let flat = rest.split('\n').next().unwrap_or("").trim_end_matches('\r');
-    let mut best = String::from("…");
-    for (i, c) in flat.char_indices() {
-        let candidate = format!("{}…", flat[..i + c.len_utf8()].trim_end());
-        if fits(&candidate) {
-            best = candidate;
-        } else {
-            break;
-        }
-    }
-    best
+    let with_ellipsis = |end: usize| format!("{}…", flat[..end].trim_end());
+    let mut chars = Ends::new(flat, |_| true);
+    largest_fitting(|k| chars.get(k), |end| fits(&with_ellipsis(end)))
+        .and_then(|k| chars.get(k))
+        .map_or_else(|| String::from("…"), with_ellipsis)
 }
 
 /// Install the label subclass on a Label's STATIC. `dwrefdata` holds a raw
@@ -277,6 +346,44 @@ mod tests {
     /// One character per unit of width.
     fn fits(width: usize) -> impl Fn(&str) -> bool {
         move |s: &str| s.chars().count() <= width
+    }
+
+    #[test]
+    fn a_long_paragraph_is_measured_in_proportion_to_what_shows() {
+        use std::cell::Cell;
+        let calls = Cell::new(0usize);
+        let measured = Cell::new(0usize);
+        let counting = |s: &str| {
+            calls.set(calls.get() + 1);
+            measured.set(measured.get() + s.len());
+            s.chars().count() <= 40
+        };
+        let words = "lorem ipsum ".repeat(50_000 / 12);
+        let lines = wrap_lines(&words, 2, &counting);
+        assert_eq!(lines.len(), 2);
+        assert!(lines[1].ends_with('…'), "{lines:?}");
+        // Two 40-column lines: a few dozen measurements of a few dozen
+        // characters each, not one per word of the paragraph.
+        assert!(calls.get() <= 60, "{} width calls", calls.get());
+        assert!(
+            measured.get() <= 4_000,
+            "{} characters measured",
+            measured.get()
+        );
+
+        // One 50,000-character word.
+        calls.set(0);
+        measured.set(0);
+        let word = "x".repeat(50_000);
+        let lines = wrap_lines(&word, 2, &counting);
+        assert_eq!(lines[0].len(), 40);
+        assert!(lines[1].ends_with('…'));
+        assert!(calls.get() <= 60, "{} width calls", calls.get());
+        assert!(
+            measured.get() <= 4_000,
+            "{} characters measured",
+            measured.get()
+        );
     }
 
     #[test]
