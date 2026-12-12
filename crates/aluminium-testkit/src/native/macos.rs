@@ -214,15 +214,36 @@ impl TestDriverExt for NativeDriver {
             .ok_or("the window has no content view")?;
         view.displayIfNeeded();
         let bounds = view.bounds();
-        let rep = view
-            .bitmapImageRepForCachingDisplayInRect(bounds)
-            .ok_or("AppKit gave no bitmap for the content view")?;
-        view.cacheDisplayInRect_toBitmapImageRep(bounds, &rep);
+        let cached = cache_display(&view, bounds);
+        // If the content view's cache drew nothing, render the window's
+        // frame view (which holds the content view and the title bar's
+        // views) and crop it to the content.
+        let image = match cached {
+            Ok(image) if !image.is_blank() => Ok(image),
+            // SAFETY: `superview` is a weak property; the content view is
+            // in the window for the whole capture.
+            first => match unsafe { view.superview() } {
+                Some(frame) => {
+                    let rect = view.convertRect_toView(bounds, Some(&frame));
+                    cache_display(&frame, rect).or(first)
+                }
+                None => first,
+            },
+        };
         if let (Some(text), Some(colour)) = (text, caret) {
             text.setInsertionPointColor(Some(&colour));
             text.setNeedsDisplay(true);
         }
-        let mut image = image_of(&rep, bounds.size.width as f32)?;
+        let mut image = image?;
+        if image.is_blank() {
+            // Nothing drew: an error, not an image, with what is there.
+            let mut tree = String::new();
+            describe_views(&view, 0, &mut tree);
+            return Err(format!(
+                "AppKit drew nothing into the capture ({:.2}% one colour); the content view:\n{tree}",
+                image.dominant_share() * 100.0
+            ));
+        }
         // No view draws the window's backdrop (the window server does), so
         // the cached bitmap is transparent wherever the views leave it
         // showing: a light window hides that, a dark one does not.
@@ -233,6 +254,45 @@ impl TestDriverExt for NativeDriver {
     }
 
     hooked_methods!(driver, before_input = make_key_before_key_press);
+}
+
+/// `rect` of `view` rendered with `cacheDisplayInRect:toBitmapImageRep:`.
+fn cache_display(
+    view: &objc2_app_kit::NSView,
+    rect: objc2_foundation::NSRect,
+) -> Result<crate::visual::Image, String> {
+    let rep = view
+        .bitmapImageRepForCachingDisplayInRect(rect)
+        .ok_or("AppKit gave no bitmap for the view")?;
+    view.cacheDisplayInRect_toBitmapImageRep(rect, &rep);
+    image_of(&rep, rect.size.width as f32)
+}
+
+/// `view` and its subviews, four levels deep, one per line: class, frame,
+/// and whether hidden, its alpha and whether it has a layer.
+fn describe_views(view: &objc2_app_kit::NSView, depth: usize, out: &mut String) {
+    use std::fmt::Write as _;
+    let f = view.frame();
+    let _ = writeln!(
+        out,
+        "{:indent$}{} [{:.0},{:.0} {:.0}x{:.0}] hidden={} alpha={:.2} layer={}",
+        "",
+        view.class().name().to_string_lossy(),
+        f.origin.x,
+        f.origin.y,
+        f.size.width,
+        f.size.height,
+        view.isHidden(),
+        view.alphaValue(),
+        view.wantsLayer(),
+        indent = depth * 2
+    );
+    if depth >= 4 {
+        return;
+    }
+    for sub in view.subviews().iter() {
+        describe_views(&sub, depth + 1, out);
+    }
 }
 
 /// The window's background colour in sRGB, resolved in its effective

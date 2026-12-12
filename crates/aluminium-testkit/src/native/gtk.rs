@@ -201,7 +201,11 @@ impl NativeDriver {
                 Some((id, widget.compute_point(&canvas, &Point::zero())?))
             })
             .ok_or("the window has no mapped widget")?;
-        self.driver.pointer_move(id, x - origin.x(), y - origin.y())
+        // GTK's float transform leaves the offset a few millionths off
+        // (15.999996); frames are whole or fractional points, never that.
+        let snap = |v: f32| (v * 1000.0).round() / 1000.0;
+        self.driver
+            .pointer_move(id, x - snap(origin.x()), y - snap(origin.y()))
     }
 
     /// Answer each context menu and alert that has opened with the next

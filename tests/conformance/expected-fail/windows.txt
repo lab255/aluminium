@@ -23,3 +23,4 @@ scale: step 0 mismatch window1.size — the Windows runner's 1024x768 screen cap
 # wave 4.
 context-menu: step 1 missing-hook secondary_click — Win32TestDriver has no secondary click on a widget (WS-1D's secondary_click; owner WS-5, wave 4)
 visual-props: step 0 missing-readback opacity — Win32TestDriver cannot read a surface's presented opacity back (owner WS-5, wave 4)
+alert: step 4 mismatch #2.text — dismissing the alert presses Escape (Win32TestDriver::respond_to_next_alert(None)), which the platform answers with the Cancel-role button, so the app gets Some(1) where the reference and AppKit report None (closed without a button); the contract for Escape on an alert with a Cancel button is open (owner WS-5 with WS-1, wave 4)

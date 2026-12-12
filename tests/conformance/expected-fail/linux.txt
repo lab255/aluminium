@@ -16,3 +16,4 @@
 # wave 4.
 pointer: step 9 missing-hook pointer_cancel — GtkTestDriver has no way to take the pointer away, so a system cancel cannot be simulated (WS-1D's pointer_cancel; owner WS-6, wave 4)
 environment: step 0 missing-hook simulate_environment — GtkTestDriver cannot report a simulated environment (WS-1D's simulate_environment; owner WS-6, wave 4)
+alert: step 4 mismatch #2.text — dismissing the alert presses Escape (GtkTestDriver::respond_to_alert(id, None)), which the platform answers with the Cancel-role button, so the app gets Some(1) where the reference and AppKit report None (closed without a button); the contract for Escape on an alert with a Cancel button is open (owner WS-6 with WS-1, wave 4)
