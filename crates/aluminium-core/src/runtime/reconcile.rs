@@ -185,7 +185,22 @@ fn patch_element(
 
 /// Update the layout style of an existing node (a no-op for taffy when it
 /// is unchanged).
+/// Patch a reused node's style. Token spacing is resolved against the theme
+/// in scope first, so the node receives the style it ends up with once, and
+/// the token effect attached afterwards re-sets an identical style (no
+/// relayout). Patching the raw style would set the tokens' zero
+/// placeholders and then the resolved values: two changes, a full relayout
+/// for an identical rebuild. Read untracked: the effect, not the enclosing
+/// rebuild, follows theme changes.
 fn patch_style(rc: &Rc<RefCell<CoreInner>>, key: NodeId, kind: ElementKind, style: &Style) {
+    let resolved;
+    let style = if style.has_tokens() {
+        let theme = crate::theme::use_theme();
+        resolved = crate::reactive::untrack(|| theme.with(|t| style.resolved(t)));
+        &resolved
+    } else {
+        style
+    };
     let mut inner = rc.borrow_mut();
     if let Ok(k) = inner.tree.key(key) {
         inner.tree.set_style(k, kind, style);

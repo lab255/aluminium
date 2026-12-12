@@ -509,3 +509,36 @@ fn token_gaps_survive_a_dyn_rebuild_and_follow_a_scoped_theme_switch() {
     assert_eq!(gap_between(&ui, "x", "y"), 40.0, "and a rebuild after");
     assert_eq!(inset(&ui, "z"), 40.0);
 }
+
+/// Astra: an identical `Dyn` rebuild of token-spaced content relaid out
+/// the whole tree (849 snapping operations for 32 labels, against 0 with a
+/// literal gap). The reused node was patched with the tokens' zero
+/// placeholders, then re-set to the resolved values by the token effect:
+/// two style changes where there is none.
+#[test]
+fn an_identical_rebuild_of_token_spaced_content_does_no_more_layout_than_literals() {
+    fn rebuild_operations(spacing: fn(Column) -> Column) -> u64 {
+        let again = signal(0u32);
+        let mut ui = HeadlessUi::new(App::new().window(Window::new("t", move || {
+            Column::new()
+                .child(Button::new("again").on_click(move || again.update(|n| *n += 1)))
+                .child(Dyn::new(move || {
+                    again.get();
+                    spacing(Column::new())
+                        .children((0..32).map(|i| Text::new(format!("row {i}"))))
+                        .into()
+                }))
+                .into()
+        })));
+        ui.click("again"); // warm up: the first click settles focus and hover
+        let before = crate::runtime::__snapping_operations();
+        ui.click("again");
+        crate::runtime::__snapping_operations() - before
+    }
+    let literal = rebuild_operations(|c| c.gap(6.0).padding(8.0));
+    let token = rebuild_operations(|c| c.gap(Space::Related).padding(Space::Control));
+    assert!(
+        token <= literal + 16,
+        "token-spaced rebuild: {token} operations, literal: {literal}"
+    );
+}
