@@ -271,10 +271,10 @@ pub(super) fn answer_dialog(
 /// The visible file dialog (`#32770`) of this process owned by `owner`
 /// (any owner when 0) and titled `title` (any title when empty: an
 /// untitled dialog has the system's localized title).
-fn find_dialog(owner: isize, title: &str) -> Option<HWND> {
+pub(super) fn find_dialog(owner: isize, title: &str) -> Option<HWND> {
     use windows::Win32::UI::WindowsAndMessaging::{
-        EnumWindows, GetClassNameW, GetWindow, GetWindowTextW, GetWindowThreadProcessId,
-        IsWindowVisible, GW_OWNER,
+        EnumWindows, GetClassNameW, GetWindow, GetWindowTextLengthW, GetWindowTextW,
+        GetWindowThreadProcessId, IsWindowVisible, GW_OWNER,
     };
     struct Search<'a> {
         owner: isize,
@@ -303,8 +303,11 @@ fn find_dialog(owner: isize, title: &str) -> Option<HWND> {
                 return true.into();
             }
             if !search.title.is_empty() {
-                let len = GetWindowTextW(hwnd, &mut buf).max(0) as usize;
-                if String::from_utf16_lossy(&buf[..len]) != search.title {
+                // Sized to the title: a fixed buffer would cut a long one
+                // short, and it would never match.
+                let mut title = vec![0u16; GetWindowTextLengthW(hwnd).max(0) as usize + 1];
+                let len = GetWindowTextW(hwnd, &mut title).max(0) as usize;
+                if String::from_utf16_lossy(&title[..len]) != search.title {
                     return true.into();
                 }
             }

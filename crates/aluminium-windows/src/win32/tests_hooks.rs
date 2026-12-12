@@ -312,6 +312,49 @@ fn a_dialog_requested_by_a_closing_window_never_opens() {
 }
 
 #[test]
+fn a_dialog_with_a_long_title_is_found() {
+    use super::dialogs::find_dialog;
+    use super::util::wide;
+    use windows::Win32::UI::WindowsAndMessaging::{
+        CreateWindowExW, DestroyWindow, WINDOW_EX_STYLE, WS_POPUP, WS_VISIBLE,
+    };
+    let _serial = serial();
+    // Longer than any fixed title buffer of 256 units.
+    let title = "Aluminium test: ".to_string() + &"long ".repeat(80);
+    let title_w = wide(&title);
+    // SAFETY: a top-level window of this thread in the system dialog
+    // class, destroyed below; the title outlives the call.
+    let dialog = unsafe {
+        CreateWindowExW(
+            WINDOW_EX_STYLE(0),
+            windows::core::w!("#32770"),
+            windows::core::PCWSTR(title_w.as_ptr()),
+            WS_POPUP | WS_VISIBLE,
+            0,
+            0,
+            100,
+            100,
+            None,
+            None,
+            None,
+            None,
+        )
+        .expect("a dialog-class window")
+    };
+    let found = find_dialog(0, &title);
+    // SAFETY: the window created above.
+    unsafe {
+        let _ = DestroyWindow(dialog);
+    }
+    assert_eq!(
+        found,
+        Some(dialog),
+        "a {}-unit title was not matched",
+        title.len()
+    );
+}
+
+#[test]
 fn a_dialog_answer_holds_exactly_one_path() {
     let _serial = serial();
     let mut driver = start(dialog_app());
