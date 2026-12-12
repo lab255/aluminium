@@ -174,7 +174,24 @@ where
             build: Box::new(move || {
                 let rows: Rc<RefCell<Rows<K, T>>> = Rc::default();
                 let retired: Rc<RefCell<Vec<Scope>>> = Rc::default();
+                let doomed: Rc<RefCell<Vec<Scope>>> = Rc::default();
+                let sweep = signal(0u64);
                 let keys = signal(Vec::<(K, usize)>::new());
+                // Disposes the rows the driver hands over. The driver bumps
+                // `sweep` while the keyed host's effect is running, so this
+                // runs once that effect has finished: after reconciliation
+                // has destroyed the rows' widgets and dropped their
+                // handlers, whose destructors may still read the memo.
+                effect({
+                    let doomed = doomed.clone();
+                    move || {
+                        let _ = sweep.get(); // subscribe
+                        let scopes = std::mem::take(&mut *doomed.borrow_mut());
+                        for scope in scopes {
+                            dispose_scope(scope);
+                        }
+                    }
+                });
                 // Created before the keyed host below, so on every change
                 // it runs first: rows exist before the host renders them.
                 effect({
@@ -187,6 +204,8 @@ where
                             keys,
                             rows,
                             retired,
+                            doomed,
+                            sweep,
                             render: Rc::new(render),
                             prev: Vec::new(),
                         })),
@@ -214,8 +233,9 @@ struct ReactiveRow<T> {
 /// the key sequence when it changed. A value-only change leaves `keys`
 /// alone, so the keyed host does not re-run.
 ///
-/// A retired row's scope is disposed by the driver once the host has torn
-/// down the row's views (their cleanups may read its memo).
+/// A retired row's scope is disposed once the host has torn down the row's
+/// views: their cleanups, and the destructors of their handlers, may read
+/// its memo (see [`RowsDriver::plan`]).
 fn sync_rows<T, K>(
     items: Vec<T>,
     key: &impl Fn(&T) -> K,
@@ -272,6 +292,10 @@ struct RowsDriver<K, T> {
     keys: Signal<Vec<(K, usize)>>,
     rows: Rc<RefCell<Rows<K, T>>>,
     retired: Rc<RefCell<Vec<Scope>>>,
+    /// Retired rows handed to the sweeper effect, which disposes them.
+    doomed: Rc<RefCell<Vec<Scope>>>,
+    /// Bumped to run the sweeper.
+    sweep: Signal<u64>,
     render: Rc<dyn Fn(Memo<T>) -> View>,
     prev: Vec<(K, usize)>,
 }
@@ -282,12 +306,15 @@ where
     T: 'static,
 {
     fn plan(&mut self) -> Vec<(Option<usize>, View)> {
-        // The host disposed its previous subtree scope before planning, so
-        // the retired rows' views and their cleanups are gone: their memos
-        // can go too.
+        // The rows whose key left are still referenced by their old views:
+        // the host has run those views' cleanups (it disposed its previous
+        // subtree before planning), but reconciliation, after this plan,
+        // destroys their widgets and drops their handlers. Hand the rows to
+        // the sweeper, which runs after this effect.
         let retired = std::mem::take(&mut *self.retired.borrow_mut());
-        for scope in retired {
-            dispose_scope(scope);
+        if !retired.is_empty() {
+            self.doomed.borrow_mut().extend(retired);
+            self.sweep.update(|n| *n = n.wrapping_add(1));
         }
         let slots = self.keys.get(); // tracked: re-fires the host effect
         let plan = {

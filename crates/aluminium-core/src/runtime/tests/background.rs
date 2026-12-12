@@ -853,3 +853,54 @@ fn writes_racing_the_last_cores_drop_report_closed() {
         assert_eq!(s.get_untracked(), 0);
     }
 }
+
+// ---------------------------------------------------------------------------
+// Review reproductions, round 2 (Astra review of 9ead62f)
+
+/// Holds a row's memo and reads it when dropped, as a handler's captured
+/// resource might.
+struct RowResource {
+    row: Memo<u32>,
+    released: Rc<Cell<Option<u32>>>,
+}
+
+impl Drop for RowResource {
+    fn drop(&mut self) {
+        self.released.set(Some(self.row.get_untracked()));
+    }
+}
+
+/// A removed row's handlers are dropped while its memo is still alive.
+#[test]
+fn removing_a_row_drops_its_handlers_while_its_memo_is_alive() {
+    let rows = signal(vec![1u32]);
+    let released = Rc::new(Cell::new(None));
+    let core = UiCore::new(App::new().window(Window::new("main", {
+        let released = released.clone();
+        move || {
+            let released = released.clone();
+            Column::new()
+                .child(list_keyed_with(
+                    move || rows.get(),
+                    |key: &u32| *key,
+                    move |row: Memo<u32>| {
+                        let resource = RowResource {
+                            row,
+                            released: released.clone(),
+                        };
+                        Button::new("edit")
+                            .on_click(move || {
+                                std::hint::black_box(&resource);
+                            })
+                            .into()
+                    },
+                ))
+                .child(Button::new("go").on_click(move || rows.set(Vec::new())))
+                .into()
+        }
+    })));
+    let id = go_button(&core.init());
+    let batch = core.handle_event(Event::Clicked { id });
+    assert_eq!(core.take_panic(), None, "the removal returned {batch:?}");
+    assert_eq!(released.get(), Some(1));
+}
