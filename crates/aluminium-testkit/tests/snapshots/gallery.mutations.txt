@@ -154,9 +154,9 @@ SetProp { id: WidgetId(39), prop: Text("Size: Large") }
 > ValueChanged { id: WidgetId(42), value: 1.5 }
 SetProp { id: WidgetId(41), prop: Text("Quantity: 1.5") }
 # step 13: snapshot "interacted"
-# step 14: Resize { width: 480.0, height: 700.0 } window 1
-> WindowResized { window: WindowId(1), width: 480.0, height: 700.0 }
-SetProp { id: WidgetId(2), prop: Text("480 × 700 pt · Compact") }
+# step 14: Resize { width: 480.0, height: 640.0 } window 1
+> WindowResized { window: WindowId(1), width: 480.0, height: 640.0 }
+SetProp { id: WidgetId(2), prop: Text("480 × 640 pt · Compact") }
 Destroy { id: WidgetId(5) }
 Destroy { id: WidgetId(6) }
 Destroy { id: WidgetId(7) }
@@ -261,7 +261,7 @@ Create { id: WidgetId(105), kind: Label, parent: SurfaceContent(WidgetId(102)), 
 Create { id: WidgetId(106), kind: SecureInput, parent: SurfaceContent(WidgetId(102)), props: [Placeholder("Secure input"), AccessibilityLabel("Password"), Text("")], before: None }
 SetFrame { id: WidgetId(2), frame: Rect { x: 294.0, y: 22.0, width: 170.0, height: 19.0 } }
 SetFrame { id: WidgetId(3), frame: Rect { x: 16.0, y: 59.0, width: 448.0, height: 38.0 } }
-SetFrame { id: WidgetId(4), frame: Rect { x: 16.0, y: 109.0, width: 448.0, height: 575.0 } }
+SetFrame { id: WidgetId(4), frame: Rect { x: 16.0, y: 109.0, width: 448.0, height: 515.0 } }
 SetScrollContentSize { id: WidgetId(4), width: 448.0, height: 1697.0 }
 SetFrame { id: WidgetId(56), frame: Rect { x: 0.0, y: 8.0, width: 448.0, height: 21.0 } }
 SetFrame { id: WidgetId(57), frame: Rect { x: 0.0, y: 39.0, width: 448.0, height: 19.0 } }
