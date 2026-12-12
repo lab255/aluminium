@@ -78,6 +78,15 @@ struct TextEntry {
 /// (its min-content floor and its allocated width) survive a resize.
 const WRAPPED_PER_TEXT: usize = 8;
 
+/// Beyond this many lines (its natural width over the width asked for), a
+/// wrapped paragraph's height is estimated rather than laid out
+/// (`MacTextMeasurer::estimate_wrapped`). `boundingRectWithSize` costs
+/// more than linearly in the lines it lays out: 8,192 × "ภาษาไทย" takes
+/// about 9 s at the 31 pt min-content width the core probes, a freeze of
+/// the main thread, for a size no real layout shows. Below this the
+/// measurement is exact.
+const MAX_EXACT_LINES: f32 = 1000.0;
+
 /// The budget of the text cache, in bytes: each string's UTF-8 length plus
 /// [`ENTRY_OVERHEAD`]. 4 MiB holds every label of a large window many times
 /// over, and also the long paragraphs whose measurement is expensive.
@@ -313,6 +322,43 @@ impl MacTextMeasurer {
         width
     }
 
+    /// The size of `text` wrapped at `width`, estimated without laying it
+    /// out: its unbreakable runs filled greedily into lines (each run
+    /// measured once, separated by the average gap the natural width
+    /// leaves between them), times the height of its one natural line.
+    /// See [`MAX_EXACT_LINES`].
+    fn estimate_wrapped(&self, text: &str, style: &TextStyle, width: f32, natural: Size) -> Size {
+        let attrs = self.attrs(style);
+        let runs = unbreakable_runs(text);
+        let mut widths: HashMap<&str, f32> = HashMap::new();
+        let run_widths: Vec<f32> = runs
+            .iter()
+            .map(|run| {
+                *widths
+                    .entry(run.as_str())
+                    .or_insert_with(|| bounding_size(run, &attrs, None).width)
+            })
+            .collect();
+        let total: f32 = run_widths.iter().sum();
+        let gap = if run_widths.len() > 1 {
+            ((natural.width - total) / (run_widths.len() - 1) as f32).max(0.0)
+        } else {
+            0.0
+        };
+        let (mut lines, mut line, mut widest) = (1u32, 0.0f32, 0.0f32);
+        for run in run_widths {
+            if line > 0.0 && line + gap + run > width {
+                widest = widest.max(line);
+                lines += 1;
+                line = run;
+            } else {
+                line += if line > 0.0 { gap + run } else { run };
+            }
+        }
+        widest = widest.max(line);
+        Size::new(widest.ceil().min(width), lines as f32 * natural.height)
+    }
+
     /// Strings currently cached, across fonts.
     #[cfg(test)]
     fn cached_texts(&self) -> usize {
@@ -376,7 +422,11 @@ impl TextMeasurer for MacTextMeasurer {
         }) {
             return size;
         }
-        let size = bounding_size(text, &self.attrs(style), Some(width));
+        let size = if natural.width / width > MAX_EXACT_LINES {
+            self.estimate_wrapped(text, style, width, natural)
+        } else {
+            bounding_size(text, &self.attrs(style), Some(width))
+        };
         self.with_entry(text, style, |entry| {
             if entry.wrapped.len() >= WRAPPED_PER_TEXT {
                 entry.wrapped.remove(0);
@@ -928,5 +978,37 @@ mod tests {
                 "{text:?}"
             );
         }
+    }
+
+    /// Past `MAX_EXACT_LINES`, the estimate stays close to AppKit's own
+    /// layout: within 3% for Thai (dictionary breaks) and Latin (spaces).
+    #[test]
+    fn the_wrapped_estimate_is_close_to_the_layout() {
+        let measurer = MacTextMeasurer::new();
+        let style = TextStyle::default();
+        for text in ["ภาษาไทย".repeat(1500), "lorem ipsum dolor ".repeat(1200)] {
+            let natural = measurer.measure(&text, &style, None);
+            for width in [60.0f32, 120.0] {
+                let exact = bounding_size(&text, &measurer.attrs(&style), Some(width));
+                let estimate = measurer.estimate_wrapped(&text, &style, width, natural);
+                let error = (estimate.height - exact.height).abs() / exact.height;
+                assert!(error < 0.03, "{estimate:?} vs {exact:?} at {width}");
+                assert!(estimate.width <= width);
+            }
+        }
+    }
+
+    /// The core's min-content probe of a very long paragraph, which would
+    /// lay out thousands of lines, takes bounded time.
+    #[test]
+    fn a_very_long_paragraph_measures_at_min_content_in_bounded_time() {
+        let measurer = MacTextMeasurer::new();
+        let style = TextStyle::default();
+        let text = "ภาษาไทย".repeat(8192);
+        let started = std::time::Instant::now();
+        let size = measurer.measure(&text, &style, Some(1.0));
+        let elapsed = started.elapsed();
+        assert!(size.height > 100_000.0, "{size:?}");
+        assert!(elapsed < std::time::Duration::from_secs(2), "{elapsed:?}");
     }
 }

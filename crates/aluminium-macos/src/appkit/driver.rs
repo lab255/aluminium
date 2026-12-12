@@ -771,6 +771,40 @@ impl MacosTestDriver {
     }
 }
 
+/// The environment.
+impl MacosTestDriver {
+    /// Pretend, on this thread, that AppKit lacks every API newer than the
+    /// oldest supported macOS, so the backend takes its fallbacks (the
+    /// visual-effect view for `Glass`, `activateIgnoringOtherApps:`, the
+    /// global current appearance, no destructive or tint styling). Set it
+    /// before building the driver for the fallbacks taken at creation;
+    /// turn it off when done.
+    pub fn pretend_legacy_macos(on: bool) {
+        super::availability::pretend_legacy(on);
+    }
+
+    /// Report `environment` as the platform's, as a settings change would,
+    /// and hold it, ignoring the real settings, until called with `None`,
+    /// which reports the real environment again if it differs.
+    pub fn simulate_environment(&mut self, environment: Option<aluminium_core::Environment>) {
+        match environment {
+            Some(environment) => {
+                self.shared.state.borrow_mut().environment_simulated = true;
+                self.shared.send_environment(environment);
+            }
+            None => {
+                self.shared.state.borrow_mut().environment_simulated = false;
+                self.shared.report_environment();
+            }
+        }
+    }
+
+    /// The environment as this backend reads it from the platform now.
+    pub fn platform_environment(&self) -> aluminium_core::Environment {
+        super::environment::read()
+    }
+}
+
 /// Alerts and panels, answered through their own buttons.
 impl MacosTestDriver {
     /// Arm the answer to the next alert the app shows: `Some(index)`

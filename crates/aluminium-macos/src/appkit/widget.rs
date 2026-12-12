@@ -129,6 +129,9 @@ pub(super) struct WidgetEntry {
     pub(super) pointer_mask: PointerMask,
     /// `Prop::Cursor`: the tracking area that sets it.
     pub(super) cursor: Option<super::pointer::CursorArea>,
+    /// The batch that gave the widget its first frame: later frames may
+    /// animate (`animation.rs`).
+    pub(super) first_frame: Option<u64>,
 }
 
 impl WidgetEntry {
@@ -273,6 +276,7 @@ impl Shared {
             context_menu: false,
             pointer_mask: PointerMask::NONE,
             cursor: None,
+            first_frame: None,
         };
         // Match the core's measurement font (system font at the default
         // size) even before any FontSize prop arrives.

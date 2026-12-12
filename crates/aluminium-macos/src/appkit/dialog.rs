@@ -32,7 +32,7 @@ use aluminium_core::protocol::{
 use block2::{RcBlock, StackBlock};
 use objc2::rc::Retained;
 use objc2::runtime::AnyObject;
-use objc2::{msg_send, MainThreadMarker};
+use objc2::{msg_send, sel, MainThreadMarker};
 use objc2_app_kit::{
     NSAlert, NSAlertFirstButtonReturn, NSAlertStyle, NSApplication, NSButton, NSModalResponse,
     NSModalResponseAbort, NSModalResponseOK, NSOpenPanel, NSSavePanel, NSWindow,
@@ -264,7 +264,10 @@ impl Shared {
                     native.setKeyEquivalent(&NSString::from_str(alert_key_equivalent(
                         index, &buttons,
                     )));
-                    if button.role == ButtonRole::Destructive {
+                    // macOS 11 and later.
+                    if button.role == ButtonRole::Destructive
+                        && super::availability::responds(&*native, sel!(setHasDestructiveAction:))
+                    {
                         native.setHasDestructiveAction(true);
                     }
                 }

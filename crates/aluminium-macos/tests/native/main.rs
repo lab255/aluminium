@@ -13,6 +13,7 @@
 #[cfg(target_os = "macos")]
 mod macos {
     mod a11y;
+    mod animation;
     mod app_menu;
     mod appearance;
     mod colors;
@@ -22,6 +23,7 @@ mod macos {
     mod dialogs;
     mod focus;
     mod hooks;
+    mod legacy;
     mod lifecycle;
     mod measure;
     mod menu;
@@ -43,6 +45,7 @@ mod macos {
     fn tests() -> Vec<Test> {
         let mut tests = Vec::new();
         tests.extend_from_slice(a11y::TESTS);
+        tests.extend_from_slice(animation::TESTS);
         tests.extend_from_slice(app_menu::TESTS);
         tests.extend_from_slice(appearance::TESTS);
         tests.extend_from_slice(colors::TESTS);
@@ -51,6 +54,7 @@ mod macos {
         tests.extend_from_slice(dialogs::TESTS);
         tests.extend_from_slice(focus::TESTS);
         tests.extend_from_slice(hooks::TESTS);
+        tests.extend_from_slice(legacy::TESTS);
         tests.extend_from_slice(menu::TESTS);
         tests.extend_from_slice(measure::TESTS);
         tests.extend_from_slice(metrics::TESTS);

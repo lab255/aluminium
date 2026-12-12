@@ -1,0 +1,132 @@
+//! `Event::EnvironmentChanged`: the user's accessibility and display
+//! settings, from `NSWorkspace` and the accent colour.
+//!
+//! Read once after `init`'s batch, and again on
+//! `NSWorkspaceAccessibilityDisplayOptionsDidChangeNotification` (reduce
+//! motion, increase contrast) and `NSSystemColorsDidChangeNotification`
+//! (the accent colour); each change reports the whole environment when it
+//! differs from the last report. macOS has no app-wide text-size setting,
+//! so `text_scale` stays 1.0.
+
+use std::ptr::NonNull;
+use std::rc::{Rc, Weak};
+
+use aluminium_core::protocol::{Environment, Event, Rgba};
+use block2::RcBlock;
+use objc2::rc::Retained;
+use objc2::runtime::ProtocolObject;
+use objc2_app_kit::{
+    NSColor, NSColorSpace, NSSystemColorsDidChangeNotification, NSWorkspace,
+    NSWorkspaceAccessibilityDisplayOptionsDidChangeNotification,
+};
+use objc2_foundation::{NSNotification, NSNotificationCenter, NSObjectProtocol};
+
+use super::app::Shared;
+
+/// The platform's environment now.
+pub(super) fn read() -> Environment {
+    let workspace = NSWorkspace::sharedWorkspace();
+    let mut environment = Environment::default();
+    environment.reduce_motion = workspace.accessibilityDisplayShouldReduceMotion();
+    environment.increase_contrast = workspace.accessibilityDisplayShouldIncreaseContrast();
+    environment.accent = rgba(&NSColor::controlAccentColor());
+    environment
+}
+
+fn rgba(color: &NSColor) -> Option<Rgba> {
+    let srgb = color.colorUsingColorSpace(&NSColorSpace::sRGBColorSpace())?;
+    let byte = |v: f64| (v.clamp(0.0, 1.0) * 255.0).round() as u8;
+    Some(Rgba::new(
+        byte(srgb.redComponent()),
+        byte(srgb.greenComponent()),
+        byte(srgb.blueComponent()),
+        byte(srgb.alphaComponent()),
+    ))
+}
+
+/// A block observer: its notification centre and the token to remove.
+type Observer = (
+    Retained<NSNotificationCenter>,
+    Retained<ProtocolObject<dyn NSObjectProtocol>>,
+);
+
+/// The notification observers; removed when dropped.
+pub(super) struct EnvironmentObservers {
+    tokens: Vec<Observer>,
+}
+
+impl Drop for EnvironmentObservers {
+    fn drop(&mut self) {
+        for (center, token) in &self.tokens {
+            // SAFETY: the token came from this centre's block observer.
+            unsafe { center.removeObserver(token.as_ref()) };
+        }
+    }
+}
+
+impl Shared {
+    /// Report the environment after `init`'s batch if it is not the
+    /// default, and observe its changes.
+    pub(super) fn start_environment(self: &Rc<Self>) {
+        let weak: Weak<Self> = Rc::downgrade(self);
+        let block = RcBlock::new(move |_: NonNull<NSNotification>| {
+            if let Some(shared) = weak.upgrade() {
+                shared.report_environment();
+            }
+        });
+        let workspace_center = NSWorkspace::sharedWorkspace().notificationCenter();
+        let default_center = NSNotificationCenter::defaultCenter();
+        // SAFETY: the notification names are immutable strings exported by
+        // AppKit; the block only upgrades a weak reference on the main
+        // thread, where both centres post these notifications (no queue:
+        // delivered on the posting thread).
+        let tokens = unsafe {
+            vec![
+                (
+                    workspace_center.clone(),
+                    workspace_center.addObserverForName_object_queue_usingBlock(
+                        Some(NSWorkspaceAccessibilityDisplayOptionsDidChangeNotification),
+                        None,
+                        None,
+                        &block,
+                    ),
+                ),
+                (
+                    default_center.clone(),
+                    default_center.addObserverForName_object_queue_usingBlock(
+                        Some(NSSystemColorsDidChangeNotification),
+                        None,
+                        None,
+                        &block,
+                    ),
+                ),
+            ]
+        };
+        self.state.borrow_mut().environment_observers = Some(EnvironmentObservers { tokens });
+        self.report_environment();
+    }
+
+    /// Report the environment if it differs from the last report (the
+    /// default before the first). The test driver's simulated environment
+    /// holds while it is set.
+    pub(super) fn report_environment(self: &Rc<Self>) {
+        let environment = {
+            let st = self.state.borrow();
+            if st.environment_simulated {
+                return;
+            }
+            let environment = read();
+            if environment == st.environment {
+                return;
+            }
+            environment
+        };
+        self.send_environment(environment);
+    }
+
+    /// Record and report `environment`.
+    pub(super) fn send_environment(self: &Rc<Self>, environment: Environment) {
+        self.state.borrow_mut().environment = environment;
+        self.dispatch(Event::EnvironmentChanged(environment));
+    }
+}

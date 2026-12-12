@@ -7,7 +7,6 @@ use block2::StackBlock;
 use objc2::rc::Retained;
 use objc2::{msg_send, sel};
 use objc2_app_kit::{NSAppearance, NSAppearanceCustomization, NSColor, NSView};
-use objc2_foundation::NSObjectProtocol;
 
 use super::image::backing_layer;
 
@@ -127,7 +126,7 @@ pub(super) fn with_appearance<R>(appearance: &NSAppearance, f: impl FnOnce() -> 
             result.set(Some(f()));
         }
     };
-    if appearance.respondsToSelector(sel!(performAsCurrentDrawingAppearance:)) {
+    if super::availability::responds(appearance, sel!(performAsCurrentDrawingAppearance:)) {
         appearance.performAsCurrentDrawingAppearance(&StackBlock::new(run));
     } else {
         // Before macOS 11, the current appearance is a settable global.

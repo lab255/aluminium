@@ -19,8 +19,7 @@ use objc2_app_kit::{
     NSWorkspaceAccessibilityDisplayOptionsDidChangeNotification,
 };
 use objc2_foundation::{
-    NSNotificationCenter, NSObjectProtocol, NSPoint, NSRunLoop, NSRunLoopCommonModes, NSSize,
-    NSString, NSTimer,
+    NSNotificationCenter, NSPoint, NSRunLoop, NSRunLoopCommonModes, NSSize, NSString, NSTimer,
 };
 
 use super::delegate::AluDelegate;
@@ -96,7 +95,7 @@ impl Backend for MacosBackend {
 /// systems only have `activateIgnoringOtherApps:`, and sending `activate`
 /// there would raise an unrecognized-selector exception.
 pub(super) fn activate(app: &NSApplication) {
-    if app.respondsToSelector(sel!(activate)) {
+    if super::availability::responds(app, sel!(activate)) {
         app.activate();
     } else {
         #[allow(deprecated)]
@@ -172,6 +171,8 @@ pub(super) fn capabilities() -> Capabilities {
     capabilities.surface_opacity = true;
     capabilities.surface_corner_radii = true;
     capabilities.shapes = true;
+    capabilities.transactions = true;
+    capabilities.environment = true;
     capabilities.symbol_images = true;
     capabilities.image_tint = true;
     capabilities.system_colors = true;
@@ -305,6 +306,15 @@ pub(super) struct State {
     /// (see `pointer.rs`).
     pub(super) pointer_capture: Option<super::pointer::Capture>,
     pub(super) pressed_surface: Option<WidgetId>,
+    /// The `Transaction` in force while a batch is applied, and the
+    /// batch's number (see `animation.rs`).
+    pub(super) transaction: Option<super::animation::Transaction>,
+    pub(super) batch: u64,
+    /// The last environment reported, whether the test driver simulates
+    /// it, and the observers of its changes (see `environment.rs`).
+    pub(super) environment: aluminium_core::protocol::Environment,
+    pub(super) environment_simulated: bool,
+    pub(super) environment_observers: Option<super::environment::EnvironmentObservers>,
     pub(super) wake_pending: bool,
 }
 
@@ -421,6 +431,11 @@ impl Shared {
                 wake_pending: false,
                 pointer_capture: None,
                 pressed_surface: None,
+                transaction: None,
+                batch: 0,
+                environment: aluminium_core::protocol::Environment::default(),
+                environment_simulated: false,
+                environment_observers: None,
             }),
             field_editors: RefCell::new(HashMap::new()),
             materials_held: Cell::new(false),
@@ -446,6 +461,7 @@ impl Shared {
 
         let batch = shared.core.init();
         shared.apply(batch);
+        shared.start_environment();
 
         shared.report_all_appearances();
         shared
@@ -466,13 +482,19 @@ impl Shared {
     /// Apply a mutation batch in order, then perform deferred work: show
     /// newly created windows and stop the event loop on `Quit`.
     pub(super) fn apply(self: &Rc<Self>, batch: Vec<Mutation>) {
-        self.state.borrow_mut().applying = true;
+        {
+            let mut st = self.state.borrow_mut();
+            st.applying = true;
+            st.batch += 1;
+            st.transaction = None;
+        }
         for mutation in batch {
             self.apply_mutation(mutation);
         }
         let (pending, appearances, quit, mtm) = {
             let mut st = self.state.borrow_mut();
             st.applying = false;
+            st.transaction = None;
             (
                 std::mem::take(&mut st.pending_show),
                 std::mem::take(&mut st.pending_appearances),
@@ -599,6 +621,9 @@ impl Shared {
                 ..
             } => self.create_widget(id, kind, parent, props, before),
             Mutation::Reorder { id, before } => self.reorder_widget(id, before),
+            Mutation::Transaction { duration_ms, curve } => {
+                self.set_transaction(duration_ms, curve)
+            }
             Mutation::SetProp { id, prop } => {
                 // The entry is taken out of the map while the prop lands: a
                 // re-entrant callback looking the widget up mid-set finds
@@ -624,7 +649,8 @@ impl Shared {
                                         NativeWidget::RadioGroup { .. }
                                     )
                                 );
-                                apply_prop(&mut entry, prop);
+                                let animate = super::animation::animates(&prop);
+                                self.animated(animate, || apply_prop(&mut entry, prop));
                                 if rebuilds {
                                     self.state.borrow_mut().key_loop_dirty = true;
                                 }
@@ -658,10 +684,14 @@ impl Shared {
                         } else {
                             ns_rect(frame)
                         };
-                        view.setFrame(rect);
-                        // Composite widgets place their internal children
-                        // per frame (mechanical placement, not layout).
-                        self.place_children(id);
+                        let animate = self.frame_animates(id);
+                        self.animated(animate, || {
+                            view.setFrame(rect);
+                            // Composite widgets place their internal
+                            // children per frame (mechanical placement, not
+                            // layout).
+                            self.place_children(id);
+                        });
                     }
                     None => violation(format_args!("SetFrame for unknown widget {id}")),
                 }

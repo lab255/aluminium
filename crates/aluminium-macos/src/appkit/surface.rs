@@ -37,8 +37,7 @@ use objc2_app_kit::{
     NSVisualEffectMaterial, NSVisualEffectState, NSVisualEffectView, NSWindow,
 };
 use objc2_foundation::{
-    ns_string, NSArray, NSClassFromString, NSObjectProtocol, NSPoint, NSRange, NSRect, NSSize,
-    NSString,
+    ns_string, NSArray, NSObjectProtocol, NSPoint, NSRange, NSRect, NSSize, NSString,
 };
 
 use super::app::Shared;
@@ -150,7 +149,7 @@ fn make_material_view(
     material: aluminium_core::Material,
 ) -> Retained<NSView> {
     if material == aluminium_core::Material::Glass {
-        if let Some(class) = NSClassFromString(ns_string!("NSGlassEffectView")) {
+        if let Some(class) = super::availability::class(ns_string!("NSGlassEffectView")) {
             // SAFETY: availability is checked at runtime; NSGlassEffectView
             // is an NSView subclass and supports the standard `new` family.
             let object: Retained<AnyObject> = unsafe { msg_send![class, new] };
@@ -520,7 +519,7 @@ impl SurfaceView {
                 effect.setWantsLayer(true);
                 self.addSubview(&effect);
                 fill(&effect, &content);
-                if effect.respondsToSelector(sel!(setContentView:)) {
+                if super::availability::responds(&*effect, sel!(setContentView:)) {
                     // NSGlassEffectView draws its content view inside the
                     // glass, and sizes it.
                     // SAFETY: `contentView` is an NSView property.
