@@ -81,6 +81,7 @@ fn chrome(
     let app_focus = editor.handlers.on_focus.take();
     let m = machine.clone();
     editor.handlers.on_focus = Some(Rc::new(move |focused| m.focus(focused, &app_focus)));
+    super::shell::restore_focus(&mut editor.interaction, &machine);
     let app_hover = editor.handlers.on_hover.take();
 
     let mut row = Row::new().gap(Space::Related).align(Align::Center).grow();
@@ -273,7 +274,9 @@ impl From<SearchField> for View {
         let mut input = TextInput::new().placeholder(placeholder);
         // The query, for the clear button: the one-way text if the app
         // drives it, else a signal (the bound one, or the field's own) the
-        // editor is bound to.
+        // editor is bound to. The field's own is bound below, once the
+        // editor is an element.
+        let mut keeps_own = false;
         let (query, own): (Rc<dyn Fn() -> String>, Option<Signal<String>>) = match text {
             Some(t) => {
                 let t = reader(t);
@@ -282,8 +285,16 @@ impl From<SearchField> for View {
                 (q, None)
             }
             None => {
-                let s = bound.unwrap_or_else(|| signal(String::new()));
-                input = input.bind(s);
+                let s = match bound {
+                    Some(s) => {
+                        input = input.bind(s);
+                        s
+                    }
+                    None => {
+                        keeps_own = true;
+                        signal(String::new())
+                    }
+                };
                 (Rc::new(move || s.get()), Some(s))
             }
         };
@@ -307,6 +318,9 @@ impl From<SearchField> for View {
             _ => unreachable!("a native control is its element"),
         };
         editor.style = style;
+        if let (true, Some(s)) = (keeps_own, own) {
+            bind_own_query(&mut editor, s);
+        }
 
         scoped(move || {
             let theme = use_theme();
@@ -360,6 +374,23 @@ impl From<SearchField> for View {
             )
         })
     }
+}
+
+/// Two-way bind the editor to the field's own query `s`. The query lives as
+/// long as the editor, not the build: when a rebuild of an enclosing view
+/// reuses the editor, the new signal starts from the text the editor shows
+/// instead of emptying it.
+fn bind_own_query(editor: &mut Element, s: Signal<String>) {
+    let seeded = std::cell::Cell::new(false);
+    editor.push_dynamic(Prop::Text, move || {
+        if !seeded.replace(true) {
+            if let Some(text) = crate::runtime::reused_editor_text() {
+                s.set(text);
+            }
+        }
+        s.get()
+    });
+    editor.handlers.input_writeback = Some(Rc::new(move |text: String| s.set(text)));
 }
 
 /// A view built at mount, inside the theme scopes around it.

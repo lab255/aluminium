@@ -1,7 +1,7 @@
 //! Themed checkbox, switch and radio group: controls drawn as an
 //! indicator (a box, a track, circles) beside their text.
 
-use super::button::{label_text, text_role};
+use super::button::label_text;
 use super::dispatch::{reader, take_value, Common};
 use super::glyphs;
 use super::shell::{Keys, Shell};
@@ -404,6 +404,8 @@ fn radio(props: RadioProps, events: ChoiceEvents, common: Common) -> View {
     let machine = Machine::new(reader(props.enabled));
     let choice = Choice::new(props.items, props.selected, events);
     let size = props.size;
+    // The app's font (`.font_size(..)` and the like) is the rows' text's.
+    let font = Rc::new(common.style.clone());
     let rows = {
         let choice = choice.clone();
         let machine = machine.clone();
@@ -412,7 +414,9 @@ fn radio(props: RadioProps, events: ChoiceEvents, common: Common) -> View {
             let items = (choice.items)();
             let mut column = crate::view::Column::new().gap(Space::Related);
             for (index, item) in items.into_iter().enumerate() {
-                column = column.child(radio_row(&theme, &machine, &choice, index, item, size));
+                column = column.child(radio_row(
+                    &theme, &machine, &choice, index, item, size, &font,
+                ));
             }
             column.into()
         })
@@ -444,6 +448,7 @@ fn radio_row(
     index: usize,
     item: String,
     size: ControlSize,
+    font: &crate::style::Style,
 ) -> View {
     let m = machine.clone();
     let c = choice.clone();
@@ -491,15 +496,13 @@ fn radio_row(
         dot
     };
     let m2 = machine.clone();
-    let text = Text::new(item)
-        .text_style(text_role(size))
-        .dynamic_color(move || {
-            if m2.is_enabled() {
-                crate::theme::ColorToken::Label
-            } else {
-                crate::theme::ColorToken::TertiaryLabel
-            }
-        });
+    let text = label_text(Text::new(item), size, font).dynamic_color(move || {
+        if m2.is_enabled() {
+            crate::theme::ColorToken::Label
+        } else {
+            crate::theme::ColorToken::TertiaryLabel
+        }
+    });
     let c = choice.clone();
     let enabled = machine.enabled.clone();
     let hover = own.clone();

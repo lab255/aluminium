@@ -78,19 +78,27 @@ fn build(props: ProgressProps, common: Common) -> View {
             crate::view::presentation::environment_signal(host)
         })
         .flatten();
+        // The core this bar is built in: the switch to indeterminate may
+        // come between events, when no core is current.
+        let context = crate::runtime::core_context();
         let ticking: Rc<RefCell<Option<crate::IntervalHandle>>> = Rc::default();
         effect(move || {
             let moving = indeterminate() && environment.is_some_and(|e| !e.get().reduce_motion);
             let mut ticking = ticking.borrow_mut();
-            match (moving, ticking.is_some()) {
-                (true, false) => {
-                    *ticking = crate::timer::try_interval(SWEEP_TICK_MS, move || {
+            // Each run starts afresh: the previous run's interval is
+            // cancelled with it.
+            *ticking = None;
+            if moving {
+                let start = || {
+                    crate::timer::try_interval(SWEEP_TICK_MS, move || {
                         phase.update(|p| *p = (*p + 1) % SWEEP_TICKS);
                     })
-                    .ok();
+                };
+                *ticking = match &context {
+                    Some(context) => context.enter(start),
+                    None => start(),
                 }
-                (false, true) => *ticking = None,
-                _ => {}
+                .ok();
             }
         });
     }
@@ -188,7 +196,7 @@ fn fill(painter: &Painter, el: &mut Element, filled: bool) {
 /// its stack runs (it is at least that thick both ways, and stretches
 /// across its stack).
 pub(super) fn divider_from_element(mut el: Element) -> View {
-    let mut common = Common::take(&mut el);
+    let common = Common::take(&mut el);
     let theme = use_theme();
     let machine = Machine::new(Rc::new(|| true));
     let m = machine.clone();
@@ -197,20 +205,10 @@ pub(super) fn divider_from_element(mut el: Element) -> View {
         pick: Rc::new(|t: &Theme| t.components.divider),
         flags: Rc::new(move || m.flags(false)),
     };
-    let thickness = theme.with(|t| {
-        t.components
-            .divider
-            .rest
-            .height
-            .map_or(t.metrics.border_width, |h| h.resolve(t))
-    });
-    let style = &mut common.style;
-    if style.min_width == Dim::Auto {
-        style.min_width = Dim::Px(thickness);
-    }
-    if style.min_height == Dim::Auto {
-        style.min_height = Dim::Px(thickness);
-    }
+    // The rule's thickness follows the live theme, along both axes the
+    // app left unset.
+    let style = &common.style;
+    let (width, height) = (style.min_width == Dim::Auto, style.min_height == Dim::Auto);
     let shell = Shell {
         role: AccessibilityRole::Separator,
         machine,
@@ -221,6 +219,20 @@ pub(super) fn divider_from_element(mut el: Element) -> View {
         drag: None,
     };
     let mut surface = shell.build(Vec::new(), None, false);
+    surface.el_mut().style.set_sizer(move |t, style| {
+        let thickness = t
+            .components
+            .divider
+            .rest
+            .height
+            .map_or(t.metrics.border_width, |h| h.resolve(t));
+        if width {
+            style.min_width = Dim::Px(thickness);
+        }
+        if height {
+            style.min_height = Dim::Px(thickness);
+        }
+    });
     let p = painter;
     push_dynamic_color_prop(
         surface.el_mut(),

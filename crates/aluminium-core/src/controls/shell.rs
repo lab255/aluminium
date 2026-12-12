@@ -65,20 +65,7 @@ impl Shell {
         if interactive {
             let m = machine.clone();
             surface = surface.on_focus(move |focused| m.focus(focused, &on_focus));
-            // A rebuild that keeps the widget (and its focus) builds a new,
-            // unfocused machine and no focus event follows: read the focus
-            // back once the new build is mounted, so the ring stays.
-            let handle = common
-                .interaction
-                .focus_handle
-                .get_or_insert_with(crate::view::FocusHandle::new)
-                .clone();
-            let focused = machine.focused;
-            crate::runtime::after_batch(move || {
-                if handle.is_focused() {
-                    let _ = focused.try_set(true);
-                }
-            });
+            restore_focus(&mut common.interaction, &machine);
             let m = machine.clone();
             let mask = if drag.is_some() {
                 PointerMask::PRESS | PointerMask::DRAG
@@ -233,4 +220,21 @@ pub(super) fn sized(
 /// A part sized by its component style's resting width and height.
 pub(super) fn part(el: &mut Element, pick: fn(&Theme) -> ComponentStyle) {
     sized(el, move |t| pick(t).rest.resolved_size(t));
+}
+
+/// A rebuild that keeps a widget (and its focus) builds a new, unfocused
+/// machine, and no focus event follows: read the focus back once the new
+/// build is mounted, so the ring stays. `interaction` is the focusable
+/// element's (it gains a focus handle if it has none).
+pub(super) fn restore_focus(interaction: &mut crate::view::Interaction, machine: &Machine) {
+    let handle = interaction
+        .focus_handle
+        .get_or_insert_with(crate::view::FocusHandle::new)
+        .clone();
+    let focused = machine.focused;
+    crate::runtime::after_batch(move || {
+        if handle.is_focused() {
+            let _ = focused.try_set(true);
+        }
+    });
 }

@@ -243,6 +243,34 @@ pub(crate) fn with_current_host<R>(
     Some(out)
 }
 
+/// The core (and window) current while a view builds, kept so work a
+/// signal starts later, between events when no core is current, can still
+/// reach it: a control's timer, say.
+#[derive(Clone)]
+pub(crate) struct CoreContext {
+    core: Weak<RefCell<CoreInner>>,
+    window: Option<WindowId>,
+}
+
+/// The core context current on this thread, if any.
+pub(crate) fn core_context() -> Option<CoreContext> {
+    Some(CoreContext {
+        core: CURRENT_CORE.with(|slot| slot.borrow().clone())?,
+        window: CURRENT_WINDOW_ID.with(|slot| *slot.borrow()),
+    })
+}
+
+impl CoreContext {
+    /// Run `f` with this context current (restored afterwards, on unwind
+    /// too). What `f` sends goes out with the core's next batch.
+    pub(crate) fn enter<R>(&self, f: impl FnOnce() -> R) -> R {
+        let _core =
+            CurrentCoreGuard(CURRENT_CORE.with(|slot| slot.replace(Some(self.core.clone()))));
+        let _window = CurrentWindowGuard::enter(self.window);
+        f()
+    }
+}
+
 /// Run `f` once the current core entry point is finishing, after the
 /// views it built are mounted (so focus handles are bound) and before its
 /// batch is sent: a signal `f` writes is in the same batch. Returns `false`

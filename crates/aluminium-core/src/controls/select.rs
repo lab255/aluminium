@@ -42,7 +42,8 @@ pub(super) fn from_element(mut el: Element) -> View {
 
 fn build(props: SelectProps, events: ChoiceEvents, mut common: Common) -> View {
     let theme = use_theme();
-    let machine = Machine::new(reader(props.enabled));
+    let enabled = reader(props.enabled);
+    let machine = Machine::new(enabled.clone());
     let choice = Choice::new(props.items, props.selected, events);
     let m = machine.clone();
     let painter = Painter {
@@ -84,6 +85,7 @@ fn build(props: SelectProps, events: ChoiceEvents, mut common: Common) -> View {
         };
         let y = super::frame_of(widget).map_or(0.0, |f| f.height);
         let choice = open_choice.clone();
+        let enabled = enabled.clone();
         let source = crate::view::presentation::ContextMenuSource {
             build: Rc::new(move || {
                 let items = (choice.items)();
@@ -91,9 +93,20 @@ fn build(props: SelectProps, events: ChoiceEvents, mut common: Common) -> View {
                 let mut menu = Menu::new("");
                 for (index, item) in items.into_iter().enumerate() {
                     let pick = choice.clone();
-                    menu = menu.item(
-                        MenuItem::new(item, move || pick.pick(index)).checked(index == current),
-                    );
+                    let enabled = enabled.clone();
+                    let chosen = item.clone();
+                    // The menu shows the items as they were when it opened:
+                    // a choice counts only if the control is still enabled
+                    // and the item is still there, at the same place.
+                    let commit = move || {
+                        let valid = crate::reactive::untrack(|| {
+                            enabled() && (pick.items)().get(index) == Some(&chosen)
+                        });
+                        if valid {
+                            pick.pick(index);
+                        }
+                    };
+                    menu = menu.item(MenuItem::new(item, commit).checked(index == current));
                 }
                 menu
             }),

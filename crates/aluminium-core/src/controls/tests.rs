@@ -1134,3 +1134,197 @@ fn a_group_with_accessibility_metadata_is_not_presentational() {
     assert!(tree.contains("    text \"inside\""), "{tree}");
     assert!(tree.contains("\n  text \"chrome\""), "{tree}");
 }
+
+// ---- Review round 2 ----
+
+/// An unbound search field's query lives as long as its editor: a rebuild
+/// of an enclosing view that reuses the editor keeps what was typed, and
+/// Clear still sees it.
+#[test]
+fn an_unbound_search_field_keeps_its_query_across_a_parent_rebuild() {
+    use crate::view::Dyn;
+    let tick = signal(0u32);
+    let mut ui = ui(move || {
+        Dyn::new(move || {
+            let _ = tick.get();
+            super::SearchField::new().a11y_label("Search").into()
+        })
+        .into()
+    });
+    let editor = ui.only(WidgetKind::TextInput);
+    ui.type_text(editor, "cats");
+    tick.set(1);
+    ui.flush();
+    assert_eq!(
+        ui.only(WidgetKind::TextInput),
+        editor,
+        "the editor is reused"
+    );
+    assert_eq!(ui.widget(editor).text, "cats", "the query survives");
+    let clear = clear_button(&ui);
+    assert!(!ui.is_hidden(clear), "Clear still sees the query");
+    click_at_centre(&mut ui, clear);
+    assert_eq!(ui.widget(editor).text, "");
+}
+
+/// A Select's open menu shows the items as they were when it opened: if
+/// they change, or the control is disabled, while it is open, choosing a
+/// stale item does nothing.
+#[test]
+fn a_stale_select_menu_choice_is_checked_against_the_current_items() {
+    let items = signal(vec![String::from("A"), String::from("B")]);
+    let enabled = signal(true);
+    let pick = signal(0usize);
+    let mut ui = ui(move || {
+        Select::dynamic(move || items.get())
+            .bind(pick)
+            .enabled(enabled)
+            .a11y_label("Letter")
+            .control_style(ControlStyle::Themed)
+            .into()
+    });
+    let id = by_role(&ui, AccessibilityRole::PopUpButton);
+
+    // [A, B] becomes [A, C] while the menu is open; then B is chosen.
+    click_at_centre(&mut ui, id);
+    items.set(vec![String::from("A"), String::from("C")]);
+    ui.flush();
+    let _ = ui.choose_context_menu_item(&["B"]);
+    assert_eq!(pick.get(), 0, "B is gone: nothing is chosen");
+
+    // Disabled while open; then B is chosen.
+    items.set(vec![String::from("A"), String::from("B")]);
+    ui.flush();
+    click_at_centre(&mut ui, id);
+    enabled.set(false);
+    ui.flush();
+    let _ = ui.choose_context_menu_item(&["B"]);
+    assert_eq!(pick.get(), 0, "disabled: nothing is chosen");
+
+    // Unchanged, the menu works.
+    enabled.set(true);
+    ui.flush();
+    click_at_centre(&mut ui, id);
+    ui.choose_context_menu_item(&["B"]).unwrap();
+    assert_eq!(pick.get(), 1);
+}
+
+/// Field chrome keeps its focus ring through a rebuild that reuses the
+/// focused editor, as the shared control shell does.
+#[test]
+fn a_rebuild_that_keeps_a_focused_editor_keeps_the_chrome_ring() {
+    use crate::view::{Dyn, TextInput};
+    let tick = signal(0u32);
+    let mut ui = ui(move || {
+        Dyn::new(move || {
+            let _ = tick.get();
+            ThemeScope::new(
+                crate::theme::Theme::aluminium(),
+                TextInput::new()
+                    .a11y_label("Name")
+                    .control_style(ControlStyle::Themed),
+            )
+            .into()
+        })
+        .into()
+    });
+    let editor = ui.only(WidgetKind::TextInput);
+    let chrome = ui.only(WidgetKind::Surface);
+    let rest = ui.widget(chrome).border_color;
+    focus(&mut ui, editor);
+    let ring = ui.widget(chrome).border_color;
+    assert_ne!(ring, rest, "focus draws the ring");
+    tick.set(1);
+    ui.flush();
+    assert_eq!(
+        ui.only(WidgetKind::TextInput),
+        editor,
+        "the editor is reused"
+    );
+    assert_eq!(ui.focused(), Some(editor));
+    assert_eq!(ui.widget(chrome).border_color, ring, "the ring stays");
+}
+
+/// A determinate bar made indeterminate between events (no core current)
+/// starts sweeping.
+#[test]
+fn a_bar_made_indeterminate_between_events_starts_sweeping() {
+    let busy = signal(false);
+    let mut ui = ui(move || {
+        ProgressBar::new()
+            .value(|| 0.5)
+            .indeterminate(move || busy.get())
+            .a11y_label("Busy")
+            .width(300.0)
+            .control_style(ControlStyle::Themed)
+            .into()
+    });
+    let parts = |ui: &HeadlessUi| {
+        let mut xs: Vec<(f32, f32)> = ui
+            .widgets
+            .iter()
+            .filter(|(_, w)| w.kind == WidgetKind::Surface && w.a11y_hidden)
+            .map(|(id, _)| {
+                let f = ui.absolute_frame(*id);
+                (f.x, f.width)
+            })
+            .collect();
+        xs.sort_by(|a, b| a.0.total_cmp(&b.0));
+        xs
+    };
+    busy.set(true);
+    ui.flush();
+    let start = parts(&ui);
+    ui.advance_timers(300);
+    assert_ne!(parts(&ui), start, "the bar sweeps");
+}
+
+/// A live change to the divider's thickness reaches a mounted divider.
+#[test]
+fn a_live_divider_thickness_reaches_a_mounted_divider() {
+    use crate::theme::{Length, Theme};
+    use crate::view::Divider;
+    let theme = signal(Theme::aluminium());
+    let mut ui = ui(move || {
+        ThemeScope::new(
+            theme,
+            Column::new().width(200.0).child(
+                Divider::new()
+                    .test_id("d")
+                    .control_style(ControlStyle::Themed),
+            ),
+        )
+        .into()
+    });
+    let id = ui.find_by_test_id("d").unwrap();
+    let mut kit = Theme::aluminium();
+    kit.components.divider.rest.height = Some(Length::Points(1.0));
+    theme.set(kit.clone());
+    ui.flush();
+    assert_eq!(ui.absolute_frame(id).height, 1.0);
+    kit.components.divider.rest.height = Some(Length::Points(10.0));
+    theme.set(kit);
+    ui.flush();
+    assert_eq!(ui.find_by_test_id("d"), Some(id), "the same widget");
+    assert_eq!(
+        ui.absolute_frame(id).height,
+        10.0,
+        "thickness follows the kit"
+    );
+}
+
+/// The app's font size on a themed radio group reaches its rows' text.
+#[test]
+fn a_themed_radio_group_takes_the_apps_font_size() {
+    let ui = ui(|| {
+        RadioGroup::new(["One", "Two"])
+            .a11y_label("Count")
+            .font_size(32.0)
+            .control_style(ControlStyle::Themed)
+            .into()
+    });
+    for text in ["One", "Two"] {
+        let label = ui.find_by_text(text).unwrap();
+        assert_eq!(ui.widget(label).font_size, Some(32.0), "{text}");
+    }
+}
