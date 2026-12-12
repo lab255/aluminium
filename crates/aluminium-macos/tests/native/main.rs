@@ -13,20 +13,28 @@
 #[cfg(target_os = "macos")]
 mod macos {
     mod a11y;
+    mod animation;
+    mod app_menu;
     mod appearance;
     mod colors;
     mod common;
     mod conformance;
+    mod context_menu;
+    mod dialogs;
     mod focus;
     mod hooks;
+    mod legacy;
     mod lifecycle;
     mod measure;
     mod menu;
     mod metrics;
     mod order;
+    mod pointer;
+    mod primitives;
     mod props;
     mod surface;
     mod text;
+    mod threading;
     mod timer;
     mod window;
 
@@ -37,18 +45,26 @@ mod macos {
     fn tests() -> Vec<Test> {
         let mut tests = Vec::new();
         tests.extend_from_slice(a11y::TESTS);
+        tests.extend_from_slice(animation::TESTS);
+        tests.extend_from_slice(app_menu::TESTS);
         tests.extend_from_slice(appearance::TESTS);
         tests.extend_from_slice(colors::TESTS);
         tests.extend_from_slice(conformance::TESTS);
+        tests.extend_from_slice(context_menu::TESTS);
+        tests.extend_from_slice(dialogs::TESTS);
         tests.extend_from_slice(focus::TESTS);
         tests.extend_from_slice(hooks::TESTS);
+        tests.extend_from_slice(legacy::TESTS);
         tests.extend_from_slice(menu::TESTS);
         tests.extend_from_slice(measure::TESTS);
         tests.extend_from_slice(metrics::TESTS);
         tests.extend_from_slice(order::TESTS);
+        tests.extend_from_slice(pointer::TESTS);
+        tests.extend_from_slice(primitives::TESTS);
         tests.extend_from_slice(props::TESTS);
         tests.extend_from_slice(surface::TESTS);
         tests.extend_from_slice(text::TESTS);
+        tests.extend_from_slice(threading::TESTS);
         tests.extend_from_slice(timer::TESTS);
         tests.extend_from_slice(window::TESTS);
         // Last: it runs the real event loop to completion.

@@ -1,54 +1,57 @@
 ## minimum 340x380
 window 1 "Contacts" 340x380
-  Label #1 "Filter:" [20,23 57x19]
-  TextInput #2 "" [85,20 235x24]
-  Scroll #3 [20,52 300x139]
-    Button #4 "   Hans, Emil" [0,4 300x27]
-    Button #5 "   Mustermann, Max" [0,31 300x27]
-    Button #6 "   Tisch, Roman" [0,58 300x27]
-    Button #7 "   Mustermann, Erika" [0,85 300x27]
-    Button #8 "   Doe, John" [0,112 300x27]
-  Label #9 "Name" [20,211 300x19]
-  TextInput #10 "" [20,236 180x24]
-  Label #11 "Surname" [20,268 300x19]
-  TextInput #12 "" [20,293 180x24]
-  Button #13 "Create" [20,333 70x27] disabled
-  Button #14 "Update" [102,333 70x27] disabled
-  Button #15 "Delete" [184,333 70x27] disabled
+  Scroll #1 [0,0 340x380]
+    Label #2 "Filter:" [20,24 57x19]
+    TextInput #3 "" [85,20 235x24]
+    Scroll #4 [20,52 300x139]
+      Button #5 "   Hans, Emil" [0,4 300x27]
+      Button #6 "   Mustermann, Max" [0,31 300x27]
+      Button #7 "   Tisch, Roman" [0,58 300x27]
+      Button #8 "   Mustermann, Erika" [0,85 300x27]
+      Button #9 "   Doe, John" [0,112 300x27]
+    Label #10 "Name" [18,211 304x19]
+    TextInput #11 "" [20,236 180x24]
+    Label #12 "Surname" [18,268 304x19]
+    TextInput #13 "" [20,293 180x24]
+    Button #14 "Create" [20,333 70x27] disabled
+    Button #15 "Update" [102,333 70x27] disabled
+    Button #16 "Delete" [184,333 70x27] disabled
 
 ## default 560x420
 window 1 "Contacts" 560x420
-  Label #1 "Filter:" [20,23 57x19]
-  TextInput #2 "" [85,20 455x24]
-  Scroll #3 [20,52 520x139]
-    Button #4 "   Hans, Emil" [0,4 520x27]
-    Button #5 "   Mustermann, Max" [0,31 520x27]
-    Button #6 "   Tisch, Roman" [0,58 520x27]
-    Button #7 "   Mustermann, Erika" [0,85 520x27]
-    Button #8 "   Doe, John" [0,112 520x27]
-  Label #9 "Name" [20,211 520x19]
-  TextInput #10 "" [20,236 180x24]
-  Label #11 "Surname" [20,268 520x19]
-  TextInput #12 "" [20,293 180x24]
-  Button #13 "Create" [20,373 70x27] disabled
-  Button #14 "Update" [102,373 70x27] disabled
-  Button #15 "Delete" [184,373 70x27] disabled
+  Scroll #1 [0,0 560x420]
+    Label #2 "Filter:" [20,24 57x19]
+    TextInput #3 "" [85,20 455x24]
+    Scroll #4 [20,52 520x139]
+      Button #5 "   Hans, Emil" [0,4 520x27]
+      Button #6 "   Mustermann, Max" [0,31 520x27]
+      Button #7 "   Tisch, Roman" [0,58 520x27]
+      Button #8 "   Mustermann, Erika" [0,85 520x27]
+      Button #9 "   Doe, John" [0,112 520x27]
+    Label #10 "Name" [18,211 524x19]
+    TextInput #11 "" [20,236 180x24]
+    Label #12 "Surname" [18,268 524x19]
+    TextInput #13 "" [20,293 180x24]
+    Button #14 "Create" [20,373 70x27] disabled
+    Button #15 "Update" [102,373 70x27] disabled
+    Button #16 "Delete" [184,373 70x27] disabled
 
 ## large 1280x900
 window 1 "Contacts" 1280x900
-  Label #1 "Filter:" [20,23 57x19]
-  TextInput #2 "" [85,20 1175x24]
-  Scroll #16 [20,52 1000x139]
-    Button #17 "   Hans, Emil" [0,4 1000x27]
-    Button #18 "   Mustermann, Max" [0,31 1000x27]
-    Button #19 "   Tisch, Roman" [0,58 1000x27]
-    Button #20 "   Mustermann, Erika" [0,85 1000x27]
-    Button #21 "   Doe, John" [0,112 1000x27]
-  Label #22 "Name" [1040,52 220x19]
-  TextInput #23 "" [1040,77 180x24]
-  Label #24 "Surname" [1040,109 220x19]
-  TextInput #25 "" [1040,134 180x24]
-  Button #13 "Create" [20,853 70x27] disabled
-  Button #14 "Update" [102,853 70x27] disabled
-  Button #15 "Delete" [184,853 70x27] disabled
+  Scroll #1 [0,0 1280x900]
+    Label #2 "Filter:" [20,24 57x19]
+    TextInput #3 "" [85,20 1175x24]
+    Scroll #17 [20,52 1000x139]
+      Button #18 "   Hans, Emil" [0,4 1000x27]
+      Button #19 "   Mustermann, Max" [0,31 1000x27]
+      Button #20 "   Tisch, Roman" [0,58 1000x27]
+      Button #21 "   Mustermann, Erika" [0,85 1000x27]
+      Button #22 "   Doe, John" [0,112 1000x27]
+    Label #23 "Name" [1038,52 224x19]
+    TextInput #24 "" [1040,77 180x24]
+    Label #25 "Surname" [1038,109 224x19]
+    TextInput #26 "" [1040,134 180x24]
+    Button #14 "Create" [20,853 70x27] disabled
+    Button #15 "Update" [102,853 70x27] disabled
+    Button #16 "Delete" [184,853 70x27] disabled
 
