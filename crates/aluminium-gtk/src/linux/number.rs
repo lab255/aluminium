@@ -122,6 +122,10 @@ impl NumberField {
                 // GTK formatted the display before this signal, from the
                 // previous value.
                 spin.set_text(&props::format_number(value));
+                // GTK reports its adjustment's value to assistive
+                // technology after this handler: announce once it has.
+                let later = stepped.clone();
+                gtk4::glib::idle_add_local_once(move || later.announce());
                 on_change(value);
             }
         });
@@ -175,6 +179,27 @@ impl NumberField {
         if self.spin.text() != text {
             self.spin.set_text(&text);
         }
+        self.announce();
+    }
+
+    /// Commit what is typed in the field now, as Enter or focus-out would:
+    /// a valid value exactly (clamped), anything else reverts.
+    pub(crate) fn commit_typed(&self) {
+        self.spin.update();
+    }
+
+    /// Tell assistive technology the value and range in the app's units.
+    /// GTK reports the adjustment's, which are scaled by the unit.
+    fn announce(&self) {
+        use gtk4::accessible::Property;
+        let state = &self.state;
+        let text = props::format_number(state.value.get());
+        self.spin.update_property(&[
+            Property::ValueMin(state.min.get()),
+            Property::ValueMax(state.max.get().max(state.min.get())),
+            Property::ValueNow(state.value.get()),
+            Property::ValueText(&text),
+        ]);
     }
 
     /// Push range, step and value into the adjustment in the current unit.
@@ -199,6 +224,7 @@ impl NumberField {
         if self.spin.text() != text {
             self.spin.set_text(&text);
         }
+        self.announce();
     }
 }
 

@@ -3,7 +3,44 @@
 use std::io::{BufRead, BufReader};
 use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::process::{Child, Command, Stdio};
+use std::sync::Mutex;
 use std::time::Instant;
+
+/// GLib warnings and criticals logged during the current case.
+static WARNINGS: Mutex<Vec<String>> = Mutex::new(Vec::new());
+
+/// Take the warnings logged since the last call.
+pub fn take_warnings() -> Vec<String> {
+    std::mem::take(&mut *WARNINGS.lock().unwrap_or_else(|e| e.into_inner()))
+}
+
+/// Route GLib's structured log through a writer that records warnings and
+/// criticals (GTK's allocation and sizing complaints among them) and still
+/// prints everything as the default writer would.
+fn capture_warnings() {
+    use gtk4::glib;
+    glib::log_set_writer_func(|level, fields| {
+        if matches!(
+            level,
+            glib::LogLevel::Warning | glib::LogLevel::Critical | glib::LogLevel::Error
+        ) {
+            let field = |key: &str| {
+                fields
+                    .iter()
+                    .find(|f| f.key() == key)
+                    .and_then(|f| f.value_str())
+                    .unwrap_or("")
+                    .to_owned()
+            };
+            let line = format!("{}-{level:?}: {}", field("GLIB_DOMAIN"), field("MESSAGE"));
+            WARNINGS
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .push(line);
+        }
+        glib::log_writer_default(level, fields)
+    });
+}
 
 /// A named test case.
 pub type Case = (&'static str, fn());
@@ -24,6 +61,13 @@ pub fn run(cases: &[Case]) -> i32 {
         Ok(xvfb) => xvfb,
         Err(why) => return skip_or_fail(require, &why),
     };
+    let _bus = ensure_session_bus();
+    if let Err(why) = probe_accessibility_bus() {
+        // GTK would warn on every window that it cannot reach the bus.
+        std::env::set_var("GTK_A11Y", "none");
+        *A11Y_UNAVAILABLE.lock().unwrap_or_else(|e| e.into_inner()) = Some(why);
+    }
+    capture_warnings();
     // No GPU on virtual displays: GTK's GL renderers would fall back with
     // EGL warnings. The cairo renderer draws the same widgets.
     if std::env::var_os("GSK_RENDERER").is_none() {
@@ -42,8 +86,23 @@ pub fn run(cases: &[Case]) -> i32 {
     let start = Instant::now();
     for (name, case) in &selected {
         let case_start = Instant::now();
+        take_warnings();
         let outcome = catch_unwind(AssertUnwindSafe(case));
         let ms = case_start.elapsed().as_millis();
+        // No case may make GTK complain: an allocation below a minimum, a
+        // negative CSS size, a critical from misuse.
+        let warnings = take_warnings();
+        let outcome = outcome.and_then(|()| {
+            if warnings.is_empty() {
+                Ok(())
+            } else {
+                println!(
+                    "{name} logged GLib warnings:\n    {}",
+                    warnings.join("\n    ")
+                );
+                Err(Box::new("GLib warnings") as Box<dyn std::any::Any + Send>)
+            }
+        });
         match outcome {
             Ok(()) => println!("test {name} ... ok ({ms} ms)"),
             Err(_) => {
@@ -89,6 +148,109 @@ impl Drop for Xvfb {
     }
 }
 
+/// Why AT-SPI cannot be read, when it cannot.
+static A11Y_UNAVAILABLE: Mutex<Option<String>> = Mutex::new(None);
+
+/// For cases that read the accessibility tree over AT-SPI: `true` when
+/// they can run. Otherwise they are skipped with the reason, or fail when a
+/// display is required (`ALUMINIUM_GTK_REQUIRE_DISPLAY=1`, as in CI).
+#[allow(dead_code)] // Not every test binary reads AT-SPI.
+pub fn accessibility_bus_available() -> bool {
+    let Some(why) = A11Y_UNAVAILABLE
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .clone()
+    else {
+        return true;
+    };
+    let require = std::env::var(REQUIRE_DISPLAY_ENV).is_ok_and(|v| v.trim() == "1");
+    assert!(
+        !require,
+        "AT-SPI is unavailable ({REQUIRE_DISPLAY_ENV}=1): {why}"
+    );
+    println!("    skipped: AT-SPI is unavailable: {why}");
+    false
+}
+
+/// Whether the session bus can start the AT-SPI bus (`at-spi2-core`).
+fn probe_accessibility_bus() -> Result<(), String> {
+    use gtk4::gio;
+    if std::env::var_os("DBUS_SESSION_BUS_ADDRESS").is_none() {
+        return Err("no D-Bus session bus (install dbus)".into());
+    }
+    let session = gio::bus_get_sync(gio::BusType::Session, gio::Cancellable::NONE)
+        .map_err(|e| format!("no D-Bus session bus: {e}"))?;
+    let names = |method: &str| -> Vec<String> {
+        session
+            .call_sync(
+                Some("org.freedesktop.DBus"),
+                "/org/freedesktop/DBus",
+                "org.freedesktop.DBus",
+                method,
+                None,
+                None,
+                gio::DBusCallFlags::NONE,
+                5000,
+                gio::Cancellable::NONE,
+            )
+            .ok()
+            .and_then(|reply| reply.child_value(0).get::<Vec<String>>())
+            .unwrap_or_default()
+    };
+    let bus = "org.a11y.Bus".to_owned();
+    if names("ListNames").contains(&bus) || names("ListActivatableNames").contains(&bus) {
+        Ok(())
+    } else {
+        Err("the session bus cannot start org.a11y.Bus (install at-spi2-core)".into())
+    }
+}
+
+/// A private D-Bus session bus, stopped on drop.
+pub struct SessionBus(Child);
+
+impl Drop for SessionBus {
+    fn drop(&mut self) {
+        // GDBus raises SIGTERM when the session bus goes away (its default
+        // exit-on-close), which would kill this process as the bus stops:
+        // GDK holds a session-bus connection on Wayland.
+        if let Ok(connection) =
+            gtk4::gio::bus_get_sync(gtk4::gio::BusType::Session, gtk4::gio::Cancellable::NONE)
+        {
+            connection.set_exit_on_close(false);
+        }
+        let _ = self.0.kill();
+        let _ = self.0.wait();
+    }
+}
+
+/// The accessibility cases read GTK's tree over AT-SPI, which lives on the
+/// session bus: use the session's, or start a private `dbus-daemon` when
+/// one is installed. Without one those cases fail with the reason.
+fn ensure_session_bus() -> Option<SessionBus> {
+    if std::env::var_os("DBUS_SESSION_BUS_ADDRESS").is_some() {
+        return None;
+    }
+    let mut child = Command::new("dbus-daemon")
+        .args(["--session", "--nofork", "--print-address=1"])
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .ok()?;
+    let mut line = String::new();
+    let stdout = child.stdout.take().expect("piped stdout");
+    let read = BufReader::new(stdout).read_line(&mut line);
+    let address = line.trim();
+    if read.is_err() || address.is_empty() {
+        let _ = child.kill();
+        let _ = child.wait();
+        return None;
+    }
+    std::env::set_var("DBUS_SESSION_BUS_ADDRESS", address);
+    println!("native GTK tests: started a D-Bus session bus");
+    Some(SessionBus(child))
+}
+
 /// Use the session's display, or start a private Xvfb.
 fn ensure_display() -> Result<Option<Xvfb>, String> {
     if std::env::var_os("DISPLAY").is_some() || std::env::var_os("WAYLAND_DISPLAY").is_some() {
@@ -129,6 +291,7 @@ fn ensure_display() -> Result<Option<Xvfb>, String> {
 /// would: the server generates the motion and crossing events GTK sees.
 /// The suite always runs on X11 (its own Xvfb or `DISPLAY`), and GTK links
 /// libX11 anyway, so this needs no extra crate.
+#[allow(dead_code)] // Not every test binary moves the pointer.
 pub fn warp_pointer(x: i32, y: i32) {
     use std::os::raw::{c_char, c_int, c_uint, c_ulong, c_void};
     #[link(name = "X11")]

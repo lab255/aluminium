@@ -18,6 +18,39 @@ const BASE_RULES: &str = "\
    labels with a 4px chrome inset (AppKit's label cell padding). Padding is
    inside the allocation, so the frame still equals the allocation. */
 label.alu-label { padding: 0 2px; }
+
+/* The core sizes a button or drop-down at its text plus the measured
+   chrome. Themes also give the content a minimum width (Adwaita 16px), so
+   for text narrower than that (empty, x or +) GTK's minimum was above the
+   frame. Without that floor GTK's minimum is exactly text plus chrome.
+   (Keeping the floor needs a minimum width in `ControlMetrics`; see the
+   WS-2 request.) */
+button.alu-button, dropdown.alu-select > button { min-width: 0; }
+
+/* ControlSize. GTK has no control sizes of its own; these shrink or grow
+   the theme's controls around their text. The core sizes each control from
+   these very rules (`metrics` measures prototypes carrying the classes). */
+button.alu-size-small, dropdown.alu-size-small > button {
+  min-height: 16px; padding-top: 1px; padding-bottom: 1px; }
+button.alu-size-large, dropdown.alu-size-large > button {
+  min-height: 32px; padding-top: 7px; padding-bottom: 7px; }
+entry.alu-size-small, spinbutton.alu-size-small { min-height: 24px; }
+entry.alu-size-large, spinbutton.alu-size-large { min-height: 44px; }
+spinbutton.alu-size-small > button { min-height: 16px; padding-top: 0; padding-bottom: 0; }
+checkbutton.alu-size-small check, .alu-size-small checkbutton radio {
+  min-width: 12px; min-height: 12px; }
+checkbutton.alu-size-large check, .alu-size-large checkbutton radio {
+  min-width: 20px; min-height: 20px; }
+.alu-size-small switch slider { min-width: 16px; min-height: 16px; }
+.alu-size-large switch slider { min-width: 28px; min-height: 28px; }
+.alu-size-small scale slider { min-width: 16px; min-height: 16px; }
+.alu-size-large scale slider { min-width: 24px; min-height: 24px; }
+
+/* A focusable surface draws the platform focus ring while it has keyboard
+   focus. */
+alu-canvas.alu-focusable:focus-visible {
+  outline: 2px solid alpha(@theme_selected_bg_color, 0.6);
+  outline-offset: -2px; }
 ";
 
 /// Horizontal chrome per side the core budgets for a button's text

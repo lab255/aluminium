@@ -344,10 +344,14 @@ must be judged an expected failure only in the listed cases, each within
 4.5 s (`cargo test -p aluminium-testkit --test conformance -- --self-test`).
 
 **The examples.** Every example's scenario (`aluminium_testkit::examples`)
-runs natively too. The examples' `interval`s are frozen during the replay
-(`examples::freeze_timers`): native time is wall-clock time and the
-shadow's is virtual, so the gallery's one-second clock would otherwise tick
-on one side only. The `timers` scenario covers native timer delivery.
+runs natively too. The examples' `interval`s are frozen by default
+(`examples::freeze_timers`, undone by `unfreeze_timers`): the timer starts
+and ticks with its real period, but its callback does nothing. Native time
+is wall-clock time and the shadow's is virtual, so the gallery's one-second
+clock would otherwise change on one side only, whenever its first tick
+lands inside a replay; this holds for every replay, including a backend's
+own (aluminium-gtk's `example_scenarios_equal_headless`). The `timers`
+scenario covers native timer delivery.
 
 **Isolation.** Each scenario runs in its own process, so a panic (which can
 leave the core's reactive runtime unusable for the rest of the thread), a

@@ -7,25 +7,3 @@
 # Only that exact failure is accepted; anything else, a pass, or a process
 # failure (crash, panic, hang) fails CI. See tests/conformance/README.md.
 # Remove an entry in the PR that makes the scenario pass.
-
-images: step 2 missing-hook a11y_tree — GtkTestDriver has no AT-SPI dump yet (WS-6 Phase B)
-progress: step 0 missing-readback indeterminate — GtkTestDriver cannot read Indeterminate back (WS-6 Phase B)
-accessibility-props: step 0 missing-hook a11y_tree — GtkTestDriver has no AT-SPI dump yet (WS-6 Phase B)
-hidden: step 1 mismatch #2.hidden,#3.hidden,#4.hidden — the GTK backend ignores Prop::Hidden (WS-6 Phase B)
-focus: step 0 mismatch #4.text — the GTK backend reports no FocusChanged for Mutation::Focus (WS-6 Phase B)
-key-down: step 1 expectation — the GTK backend does not focus a focusable Surface for Mutation::Focus (WS-6 Phase B)
-tab-order-after-reorder: step 1 missing-hook a11y_tree — GtkTestDriver has no AT-SPI dump yet (WS-6 Phase B)
-insert-before: step 2 missing-hook a11y_tree — GtkTestDriver has no AT-SPI dump yet (WS-6 Phase B)
-key-equivalents-and-roles: step 0 missing-hook key_press — GtkTestDriver has no key_press yet (WS-6 Phase B)
-button-styles: step 0 missing-readback button_style — GtkTestDriver cannot read ButtonStyle back (WS-6 Phase B)
-control-sizes: step 0 missing-readback control_size — GtkTestDriver cannot read ControlSize back (WS-6 Phase B)
-tooltips: step 0 missing-readback tooltip — GtkTestDriver cannot read Tooltip back (WS-6 Phase B)
-line-limit: step 0 missing-readback line_limit — GtkTestDriver cannot read LineLimit back (WS-6 Phase B)
-truncation: step 0 missing-readback truncation — GtkTestDriver cannot read Truncation back (WS-6 Phase B)
-selectable: step 0 missing-readback selectable — GtkTestDriver cannot read Selectable back (WS-6 Phase B)
-ime-commit: step 1 missing-hook compose_text — GtkTestDriver has no composition hooks yet (WS-6 Phase B)
-ime-tab: step 1 missing-hook compose_text — GtkTestDriver has no composition hooks yet (WS-6 Phase B)
-ime-cancel: step 1 missing-hook compose_text — GtkTestDriver has no composition hooks yet (WS-6 Phase B)
-scale: step 0 missing-hook simulate_scale — GtkTestDriver has no simulate_scale yet (WS-6 Phase B)
-file-dialog-choose: step 0 missing-hook respond_to_next_file_dialog — GtkTestDriver can only cancel panels (cancel_file_dialogs); choosing paths needs the hook (WS-6 Phase B)
-gallery-accessibility: step 0 missing-hook a11y_tree — GtkTestDriver has no AT-SPI dump yet (WS-6 Phase B acceptance: the gallery's AT-SPI tree equals headless)

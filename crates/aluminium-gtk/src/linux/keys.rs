@@ -1,0 +1,384 @@
+//! Keyboard dispatch, as the contract orders it ("Keyboard dispatch" in
+//! `docs/BACKEND_CONTRACT.md`; `HeadlessUi::press_key` is the reference).
+//!
+//! A key controller in the **capture** phase on each window sees every key
+//! before the focused widget does, and decides:
+//!
+//! 1. While the focused text widget has preedit (marked) text, the input
+//!    method gets the key: the controller lets it through untouched.
+//! 2. Keys the focused widget owns go on to GTK: typing and editing keys in
+//!    text inputs, secure inputs, text areas and number inputs; Return in a
+//!    text area; plain Space on a button, checkbox or switch; arrows, Home,
+//!    End, Page Up/Down and Space on sliders, selects and radio groups. A
+//!    focused `Focusable` surface reports the key as `KeyDown`, and plain
+//!    Space then clicks it if it is clickable and still focused. Plain
+//!    Return in a text input or secure input activates it (`Submitted`)
+//!    and continues; plain Return in a number input commits what is
+//!    typed there (`ValueChanged`) and continues.
+//! 3. The first visible, enabled button in document order whose
+//!    `KeyEquivalent` matches is clicked.
+//! 4. Plain Return clicks the first visible, enabled `Default` button and
+//!    plain Escape the first `Cancel` button.
+//!
+//! Plain Return is consumed whether or not anything matched, so GTK never
+//! activates a focused push button, check button or drop-down with it:
+//! in the contract Return belongs to the default button.
+
+use super::native::Native;
+use super::{dispatch, focus, Shared};
+use aluminium_core::protocol::{
+    ButtonRole, Event, Key, Modifiers, Shortcut, WidgetId, WidgetKind, WindowId,
+};
+use gtk4::gdk;
+use gtk4::glib;
+use gtk4::glib::translate::IntoGlib;
+use gtk4::prelude::*;
+use std::rc::Rc;
+
+/// Install the dispatch controller on a window.
+pub(super) fn attach(shared: &Rc<Shared>, window: WindowId, gtk_window: &gtk4::ApplicationWindow) {
+    let controller = gtk4::EventControllerKey::new();
+    controller.set_propagation_phase(gtk4::PropagationPhase::Capture);
+    let weak = Rc::downgrade(shared);
+    controller.connect_key_pressed(move |controller, keyval, keycode, state| {
+        let Some(shared) = weak.upgrade() else {
+            return glib::Propagation::Proceed;
+        };
+        if shared.suppress.get() {
+            return glib::Propagation::Proceed;
+        }
+        let Some((key, modifiers)) = translate(controller, keyval, keycode, state) else {
+            return glib::Propagation::Proceed;
+        };
+        if on_key(&shared, window, key, modifiers) {
+            glib::Propagation::Stop
+        } else {
+            glib::Propagation::Proceed
+        }
+    });
+    gtk_window.add_controller(controller);
+}
+
+/// The protocol key and modifiers for a GDK key event. Letters are lower
+/// case whatever Shift and Caps Lock say, and a shifted character key is
+/// reported as its unshifted character with Shift in the modifiers.
+fn translate(
+    controller: &gtk4::EventControllerKey,
+    keyval: gdk::Key,
+    keycode: u32,
+    state: gdk::ModifierType,
+) -> Option<(Key, Modifiers)> {
+    let mut modifiers = Modifiers::NONE;
+    if state.contains(gdk::ModifierType::SHIFT_MASK) {
+        modifiers |= Modifiers::SHIFT;
+    }
+    if state.contains(gdk::ModifierType::CONTROL_MASK) {
+        modifiers |= Modifiers::CONTROL;
+    }
+    if state.contains(gdk::ModifierType::ALT_MASK) {
+        modifiers |= Modifiers::ALT;
+    }
+    if state.intersects(gdk::ModifierType::SUPER_MASK | gdk::ModifierType::META_MASK) {
+        modifiers |= Modifiers::META;
+    }
+    let key = match keyval {
+        gdk::Key::Return | gdk::Key::KP_Enter | gdk::Key::ISO_Enter => Key::Enter,
+        gdk::Key::Tab | gdk::Key::ISO_Left_Tab | gdk::Key::KP_Tab => Key::Tab,
+        gdk::Key::space | gdk::Key::KP_Space => Key::Space,
+        gdk::Key::Escape => Key::Escape,
+        gdk::Key::BackSpace => Key::Backspace,
+        gdk::Key::Delete | gdk::Key::KP_Delete => Key::Delete,
+        gdk::Key::Left | gdk::Key::KP_Left => Key::ArrowLeft,
+        gdk::Key::Right | gdk::Key::KP_Right => Key::ArrowRight,
+        gdk::Key::Up | gdk::Key::KP_Up => Key::ArrowUp,
+        gdk::Key::Down | gdk::Key::KP_Down => Key::ArrowDown,
+        gdk::Key::Home | gdk::Key::KP_Home => Key::Home,
+        gdk::Key::End | gdk::Key::KP_End => Key::End,
+        gdk::Key::Page_Up | gdk::Key::KP_Page_Up => Key::PageUp,
+        gdk::Key::Page_Down | gdk::Key::KP_Page_Down => Key::PageDown,
+        other => {
+            let raw = other.into_glib();
+            let f1 = gdk::Key::F1.into_glib();
+            if (f1..f1 + 24).contains(&raw) {
+                Key::F((raw - f1 + 1) as u8)
+            } else {
+                // The character of the key without Shift (Shift+1 is "1"
+                // with Shift, not "!").
+                let base = controller
+                    .widget()
+                    .map(|w| w.display())
+                    .and_then(|display| {
+                        display.translate_key(
+                            keycode,
+                            state - gdk::ModifierType::SHIFT_MASK,
+                            controller.group() as i32,
+                        )
+                    })
+                    .map(|(base, ..)| base)
+                    .unwrap_or(other);
+                let c = base.to_unicode().or_else(|| other.to_unicode())?;
+                if c.is_control() {
+                    return None;
+                }
+                Key::Character(c.to_lowercase().next().unwrap_or(c))
+            }
+        }
+    };
+    Some((key, modifiers))
+}
+
+/// Whether the focused text widget owns this key (step 2 of dispatch); the
+/// same rule as the reference backend's, for a platform off Apple's.
+fn is_editing_key(key: Key, modifiers: Modifiers) -> bool {
+    let shift_only = (modifiers | Modifiers::SHIFT) == Modifiers::SHIFT;
+    let primary = Modifiers::PRIMARY;
+    match key {
+        Key::Character(_) if shift_only => true,
+        Key::Character(c) => {
+            (modifiers == primary || modifiers == (primary | Modifiers::SHIFT))
+                && matches!(c, 'a' | 'c' | 'v' | 'x' | 'z' | 'y')
+        }
+        Key::Space => shift_only,
+        Key::Backspace
+        | Key::Delete
+        | Key::ArrowLeft
+        | Key::ArrowRight
+        | Key::ArrowUp
+        | Key::ArrowDown
+        | Key::Home
+        | Key::End
+        | Key::PageUp
+        | Key::PageDown => true,
+        _ => false,
+    }
+}
+
+/// Run dispatch for one key in `window`. `true` when the key is consumed.
+pub(super) fn on_key(
+    shared: &Rc<Shared>,
+    window: WindowId,
+    key: Key,
+    modifiers: Modifiers,
+) -> bool {
+    if composing(shared, window) {
+        // Step 1: the input method takes the key (Return commits the
+        // composition, Escape cancels it).
+        return false;
+    }
+    let plain = modifiers.is_empty();
+    let focused = focused_in(shared, window);
+    if let Some((id, kind)) = focused {
+        let (focusable, clickable, entry_widget) = {
+            let state = shared.state.borrow();
+            let Some(entry) = state.widgets.get(&id) else {
+                return false;
+            };
+            let entry_widget: Option<Box<dyn Fn()>> = match &entry.native {
+                Native::Entry(e) => {
+                    let e = e.clone();
+                    Some(Box::new(move || e.emit_activate()))
+                }
+                Native::Password(e) => {
+                    let e = e.clone();
+                    Some(Box::new(move || e.emit_activate()))
+                }
+                Native::Spin(field) => {
+                    let field = field.clone();
+                    Some(Box::new(move || field.commit_typed()))
+                }
+                _ => None,
+            };
+            (entry.state.focusable, entry.state.clickable, entry_widget)
+        };
+        let text_entry = matches!(
+            kind,
+            WidgetKind::TextInput
+                | WidgetKind::SecureInput
+                | WidgetKind::TextArea
+                | WidgetKind::NumberInput
+        );
+        if text_entry && is_editing_key(key, modifiers) {
+            return false;
+        }
+        match kind {
+            WidgetKind::TextArea if key == Key::Enter => return false,
+            WidgetKind::TextInput | WidgetKind::SecureInput if key == Key::Enter && plain => {
+                // `activate` reports `Submitted`; then dispatch continues.
+                if let Some(activate) = entry_widget {
+                    activate();
+                }
+            }
+            WidgetKind::NumberInput if key == Key::Enter && plain => {
+                // Commit the typed value (`ValueChanged`), then continue:
+                // the default button sees the committed value.
+                if let Some(commit) = entry_widget {
+                    commit();
+                }
+            }
+            WidgetKind::Button | WidgetKind::Checkbox | WidgetKind::Switch
+                if key == Key::Space && plain =>
+            {
+                // GTK clicks or toggles the focused control.
+                return false;
+            }
+            WidgetKind::Surface if focusable => {
+                dispatch(shared, Event::KeyDown { id, key, modifiers });
+                // The reply may have hidden, disabled or destroyed the
+                // surface, or moved focus: click only if it still has focus
+                // and can take it.
+                if clickable && key == Key::Space && plain && still_focused(shared, id) {
+                    dispatch(shared, Event::Clicked { id });
+                    return true;
+                }
+            }
+            WidgetKind::Slider | WidgetKind::Select | WidgetKind::RadioGroup
+                if matches!(
+                    key,
+                    Key::ArrowLeft
+                        | Key::ArrowRight
+                        | Key::ArrowUp
+                        | Key::ArrowDown
+                        | Key::Home
+                        | Key::End
+                        | Key::PageUp
+                        | Key::PageDown
+                        | Key::Space
+                ) =>
+            {
+                return false;
+            }
+            _ => {}
+        }
+    }
+    if let Some(button) = shortcut_target(shared, window, key, modifiers) {
+        // `clicked` at once, which reports `Clicked`. (`activate` would
+        // animate a press and emit it from a timeout, after the key event
+        // has been handled.)
+        button.emit_clicked();
+        return true;
+    }
+    key == Key::Enter && plain
+}
+
+/// Whether the widget GTK has focused in `window` has preedit text.
+fn composing(shared: &Shared, window: WindowId) -> bool {
+    let Some(gtk_window) = shared
+        .state
+        .borrow()
+        .windows
+        .get(&window)
+        .map(|w| w.window.clone())
+    else {
+        return false;
+    };
+    let Some(focus) = gtk4::prelude::RootExt::focus(&gtk_window) else {
+        return false;
+    };
+    // SAFETY: `ime::track` only ever stores a `bool` under the key.
+    unsafe {
+        focus
+            .data::<bool>(super::ime::PREEDIT)
+            .is_some_and(|p| *p.as_ref())
+    }
+}
+
+/// The focused core widget of `window`, if it can take focus.
+fn focused_in(shared: &Shared, window: WindowId) -> Option<(WidgetId, WidgetKind)> {
+    let state = shared.state.borrow();
+    let gtk_window = state.windows.get(&window)?.window.clone();
+    let focus = gtk4::prelude::RootExt::focus(&gtk_window)?;
+    let id = focus::widget_for(&state, &focus)?;
+    let entry = state.widgets.get(&id)?;
+    focus::can_take_focus(entry).then_some((id, entry.kind))
+}
+
+/// Whether `id` still has GTK's focus and may keep it.
+fn still_focused(shared: &Shared, id: WidgetId) -> bool {
+    let state = shared.state.borrow();
+    let Some(entry) = state.widgets.get(&id) else {
+        return false;
+    };
+    let root = entry.native.root();
+    let has_focus = root
+        .root()
+        .and_then(|r| gtk4::prelude::RootExt::focus(&r))
+        .is_some_and(|f| f == root || f.is_ancestor(&root));
+    has_focus && focus::can_take_focus(entry)
+}
+
+/// Steps 3 and 4: the button a key equivalent or button role selects.
+fn shortcut_target(
+    shared: &Shared,
+    window: WindowId,
+    key: Key,
+    modifiers: Modifiers,
+) -> Option<gtk4::Button> {
+    let order = focus::document_order(shared, window, true);
+    let state = shared.state.borrow();
+    let buttons: Vec<(&super::WidgetEntry, gtk4::Button)> = order
+        .iter()
+        .filter_map(|id| {
+            let entry = state.widgets.get(id)?;
+            let Native::Button { button, .. } = &entry.native else {
+                return None;
+            };
+            button.is_sensitive().then(|| (entry, button.clone()))
+        })
+        .collect();
+    let shortcut = Shortcut::new(key, modifiers);
+    if let Some((_, button)) = buttons
+        .iter()
+        .find(|(entry, _)| entry.state.key_equivalent == Some(shortcut))
+    {
+        return Some(button.clone());
+    }
+    let role = match (key, modifiers.is_empty()) {
+        (Key::Enter, true) => ButtonRole::Default,
+        (Key::Escape, true) => ButtonRole::Cancel,
+        _ => return None,
+    };
+    buttons
+        .into_iter()
+        .find(|(entry, _)| entry.state.button_role == role)
+        .map(|(_, button)| button)
+}
+
+/// Mark the window holding `widget` for a default-button refresh at the end
+/// of the batch (see [`refresh_defaults`]).
+pub(super) fn refresh_default_later(shared: &Shared, _widget: &gtk4::Widget) {
+    shared.defaults_dirty.set(true);
+}
+
+/// Make each window's first visible, enabled `Default` button GTK's default
+/// widget, which the theme draws with default-button emphasis.
+pub(super) fn refresh_defaults(shared: &Shared) {
+    if !shared.defaults_dirty.replace(false) {
+        return;
+    }
+    let windows: Vec<(WindowId, gtk4::ApplicationWindow)> = shared
+        .state
+        .borrow()
+        .windows
+        .iter()
+        .map(|(id, w)| (*id, w.window.clone()))
+        .collect();
+    for (id, window) in windows {
+        let order = focus::document_order(shared, id, true);
+        let default = {
+            let state = shared.state.borrow();
+            order.iter().find_map(|id| {
+                let entry = state.widgets.get(id)?;
+                match &entry.native {
+                    Native::Button { button, .. }
+                        if entry.state.button_role == ButtonRole::Default
+                            && button.is_sensitive() =>
+                    {
+                        Some(button.clone())
+                    }
+                    _ => None,
+                }
+            })
+        };
+        window.set_default_widget(default.as_ref());
+    }
+}

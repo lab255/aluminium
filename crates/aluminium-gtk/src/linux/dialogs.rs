@@ -45,6 +45,16 @@ pub(super) fn present(shared: &Rc<Shared>, request: DialogRequest) {
         return;
     };
 
+    let scripted = shared
+        .dialog_script
+        .borrow_mut()
+        .as_mut()
+        .map(|script| script.pop_front().flatten());
+    if let Some(response) = scripted {
+        respond_later(shared, id, window, response);
+        return;
+    }
+
     let dialog = gtk4::FileDialog::new();
     dialog.set_modal(true);
     if !options.title.is_empty() {
@@ -138,4 +148,39 @@ pub(super) fn cancel_for_window(shared: &Shared, window: WindowId) -> Vec<u64> {
     }
     ids.sort_unstable();
     ids
+}
+
+/// Under the test driver's script: complete panel `id` from the main loop,
+/// as a real panel would, with the scripted response (`None`, or no armed
+/// response, cancels). Closing its window first cancels it as usual.
+fn respond_later(
+    shared: &Rc<Shared>,
+    id: u64,
+    window: WindowId,
+    response: Option<Vec<std::path::PathBuf>>,
+) {
+    let cancellable = gio::Cancellable::new();
+    shared.state.borrow_mut().dialogs.insert(
+        id,
+        PendingDialog {
+            window,
+            cancellable: cancellable.clone(),
+        },
+    );
+    let weak = Rc::downgrade(shared);
+    gtk4::glib::idle_add_local_once(move || {
+        let Some(shared) = weak.upgrade() else {
+            return;
+        };
+        if shared.state.borrow_mut().dialogs.remove(&id).is_none() {
+            return;
+        }
+        // The protocol completes with one path.
+        let path = if cancellable.is_cancelled() {
+            None
+        } else {
+            response.and_then(|paths| paths.into_iter().next())
+        };
+        dispatch(&shared, Event::FileDialogCompleted { id, path });
+    });
 }
