@@ -784,3 +784,167 @@ fn a_shape_reports_pointer_events_when_asked() {
     );
     assert!(events.iter().all(|e| e.id == shape));
 }
+
+// ---- Transactions ----------------------------------------------------------------
+
+/// The y of `id`'s native window in its window's client area, points.
+fn native_y(
+    driver: &super::driver::Win32TestDriver,
+    id: aluminium_core::protocol::WidgetId,
+) -> f32 {
+    driver.snapshot(id).unwrap().frame.y
+}
+
+/// An app whose surface moves up by the spacer's height when the button
+/// collapses the spacer, inside `with_animation(animation)` (no animation:
+/// at once).
+fn mover(animation: Option<Animation>) -> App {
+    window(move || {
+        let collapsed = signal(false);
+        Column::new()
+            .padding(20.0)
+            .child(
+                Surface::new()
+                    .width(10.0)
+                    .height(100.0)
+                    .hidden(move || collapsed.get()),
+            )
+            .child(
+                Surface::new()
+                    .width(60.0)
+                    .height(40.0)
+                    .background(red())
+                    .test_id("mover"),
+            )
+            .child(Button::new("Go").on_click(move || match animation {
+                Some(a) => with_animation(a, || collapsed.update(|c| *c = !*c)),
+                None => collapsed.update(|c| *c = !*c),
+            }))
+            .into()
+    })
+}
+
+fn mover_id(driver: &super::driver::Win32TestDriver) -> aluminium_core::protocol::WidgetId {
+    nth(driver, WidgetKind::Surface, 1)
+}
+
+/// Full motion, whatever the machine's setting (the core sends no
+/// transactions while the environment asks for reduced motion, and test
+/// machines often have animation effects off).
+fn full_motion(driver: &mut super::driver::Win32TestDriver) {
+    driver.simulate_environment(Some(aluminium_core::protocol::Environment::default()));
+    driver.take_events();
+}
+
+/// Pump for `ms` of wall-clock time (`pump` returns once the queue is
+/// idle, which a running animation's timer need not prevent).
+fn pump_for(driver: &mut super::driver::Win32TestDriver, ms: u64) {
+    let deadline = std::time::Instant::now() + std::time::Duration::from_millis(ms);
+    while std::time::Instant::now() < deadline {
+        driver.pump(std::time::Duration::from_millis(10));
+        std::thread::sleep(std::time::Duration::from_millis(2));
+    }
+}
+
+fn press_go(driver: &mut super::driver::Win32TestDriver) {
+    let go = nth(driver, WidgetKind::Button, 0);
+    driver.perform(go, aluminium_core::inspect::NativeAction::Click);
+}
+
+/// Inside a transaction a moved widget travels from its old frame to its
+/// new one over the duration, through frames in between, and ends exactly
+/// at the new one; the core's layout has the new frame at once.
+#[test]
+fn a_transaction_moves_a_widget_through_its_frames_over_the_duration() {
+    let _serial = serial();
+    let mut driver = start(mover(Some(Animation::linear(600))));
+    full_motion(&mut driver);
+    let id = mover_id(&driver);
+    let before = native_y(&driver, id);
+    assert_eq!(before, 120.0);
+    press_go(&mut driver);
+    pump_for(&mut driver, 250);
+    let during = native_y(&driver, id);
+    assert!(
+        during < before - 5.0 && during > 25.0,
+        "not in between at 250 ms of 600: {during}"
+    );
+    pump_for(&mut driver, 700);
+    assert_eq!(native_y(&driver, id), 20.0);
+}
+
+/// Without a transaction the same change applies at once.
+#[test]
+fn without_a_transaction_a_frame_change_applies_at_once() {
+    let _serial = serial();
+    let mut driver = start(mover(None));
+    let id = mover_id(&driver);
+    press_go(&mut driver);
+    pump_for(&mut driver, 60);
+    assert_eq!(native_y(&driver, id), 20.0);
+}
+
+/// Changing an animating frame again starts from where it is on screen,
+/// not from either end.
+#[test]
+fn interrupting_an_animation_continues_from_the_frame_on_screen() {
+    let _serial = serial();
+    let mut driver = start(mover(Some(Animation::linear(800))));
+    full_motion(&mut driver);
+    let id = mover_id(&driver);
+    press_go(&mut driver);
+    pump_for(&mut driver, 300);
+    let at_toggle = native_y(&driver, id);
+    assert!(at_toggle > 25.0 && at_toggle < 115.0, "{at_toggle}");
+    // Back down, while still moving up.
+    press_go(&mut driver);
+    pump_for(&mut driver, 60);
+    let after = native_y(&driver, id);
+    assert!(
+        (after - at_toggle).abs() < 30.0,
+        "jumped from {at_toggle} to {after}"
+    );
+    pump_for(&mut driver, 1000);
+    assert_eq!(native_y(&driver, id), 120.0);
+}
+
+/// A background change inside a transaction shows blended colours on the
+/// way, and the end colour exactly at the end.
+#[test]
+fn a_transaction_blends_a_background_colour() {
+    let _serial = serial();
+    let blue = signal(false);
+    let mut driver = start(window(move || {
+        Column::new()
+            .padding(20.0)
+            .child(
+                Surface::new()
+                    .width(100.0)
+                    .height(60.0)
+                    .dynamic_background(move || {
+                        if blue.get() {
+                            Rgba::rgb(30, 30, 220)
+                        } else {
+                            red()
+                        }
+                    }),
+            )
+            .child(
+                Button::new("Go")
+                    .on_click(move || with_animation(Animation::linear(800), || blue.set(true))),
+            )
+            .into()
+    }));
+    full_motion(&mut driver);
+    assert!(near(pixel(&driver, (70.0, 50.0)), RED));
+    press_go(&mut driver);
+    pump_for(&mut driver, 350);
+    let (r, _, b) = rgb(pixel(&driver, (70.0, 50.0)));
+    assert!(
+        r > 40 && r < 210 && b > 40 && b < 210,
+        "not blended at 350 ms of 800: {:?}",
+        (r, b)
+    );
+    pump_for(&mut driver, 900);
+    assert!(near(pixel(&driver, (70.0, 50.0)), (30, 30, 220)));
+}

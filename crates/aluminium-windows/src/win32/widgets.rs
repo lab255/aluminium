@@ -296,6 +296,8 @@ pub(super) fn create_widget(
                 shadow: None,
                 opacity: 1.0,
                 shape: (kind == WidgetKind::Shape).then(Default::default),
+                presented: None,
+                framed: false,
                 cursor: None,
                 capture: None,
                 last_pointer: (0.0, 0.0),

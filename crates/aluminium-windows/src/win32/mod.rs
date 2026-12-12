@@ -79,6 +79,7 @@ mod tests_menus;
 mod tests_primitives;
 mod text;
 mod tooltip;
+mod transactions;
 mod uia;
 mod uia_provider;
 mod util;
@@ -202,6 +203,7 @@ fn capabilities() -> Capabilities {
     c.surface_corner_radii = true;
     c.surface_shadow = true;
     c.shapes = true;
+    c.transactions = true;
     // Layered child windows need the executable to declare Windows 8.
     c.surface_opacity = draw::layered_children_supported();
     c
@@ -290,6 +292,7 @@ impl Session {
             wic: RefCell::new(None),
             images: RefCell::new(HashMap::new()),
             d2d: RefCell::new(None),
+            transactions: RefCell::new(Default::default()),
             measure_dpi,
             event_log: RefCell::new(log_events.then(Vec::new)),
             focus_request: Cell::new(None),

@@ -17,6 +17,7 @@ use super::menus;
 use super::order::place;
 use super::procs::wake_loop;
 use super::state::{Shared, WindowData};
+use super::transactions;
 use super::util::{key, wide};
 use super::widgets::{apply_prop, create_widget, destroy_widget, set_text};
 use super::ALU_WINDOW_CLASS;
@@ -163,15 +164,32 @@ pub(super) fn apply_batch(shared: &Rc<Shared>, batch: Vec<Mutation>) -> Result<(
                 parent,
                 props,
                 before,
-            } => create_widget(shared, id, kind, parent, props, before)?,
+            } => {
+                transactions::created(shared, id);
+                create_widget(shared, id, kind, parent, props, before)?
+            }
             Mutation::Reorder { id, before } => place(shared, id, before),
             Mutation::Focus { id } => request_focus(shared, id),
-            Mutation::SetProp { id, prop } => apply_prop(shared, id, prop),
-            Mutation::SetFrame { id, frame } => apply_frame(shared, id, frame),
+            Mutation::SetProp { id, prop } => {
+                if !transactions::set_prop(shared, id, &prop) {
+                    apply_prop(shared, id, prop)
+                }
+            }
+            Mutation::SetFrame { id, frame } => {
+                if !transactions::set_frame(shared, id, frame) {
+                    apply_frame(shared, id, frame)
+                }
+            }
+            Mutation::Transaction { duration_ms, curve } => {
+                transactions::begin(shared, duration_ms, curve)
+            }
             Mutation::SetScrollContentSize { id, width, height } => {
                 apply_scroll_content(shared, id, width, height)
             }
-            Mutation::Destroy { id } => destroy_widget(shared, id),
+            Mutation::Destroy { id } => {
+                transactions::destroyed(shared, id);
+                destroy_widget(shared, id)
+            }
             Mutation::CloseWindow { window } => close_window(shared, window),
             Mutation::Quit => {
                 shared.quit.set(true);
@@ -261,6 +279,7 @@ pub(super) fn apply_batch(shared: &Rc<Shared>, batch: Vec<Mutation>) -> Result<(
         }
     }
     flush_frames(shared);
+    transactions::end_batch(shared);
     // A window created by this batch is shown (and activated) afterwards,
     // which would undo a focus set now: `show_created_windows` applies it.
     if shared.pending_show.borrow().is_empty() {

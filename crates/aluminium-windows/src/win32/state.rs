@@ -174,6 +174,11 @@ pub(super) struct WidgetData {
     pub(super) shadow: Option<aluminium_core::protocol::Shadow>,
     pub(super) opacity: f32,
     pub(super) shape: Option<Box<super::draw::ShapeData>>,
+    /// The frame shown while a transaction animates it (`transactions.rs`);
+    /// `frame` is already the final one.
+    pub(super) presented: Option<Rect>,
+    /// The widget has had a `SetFrame` (only those animate one).
+    pub(super) framed: bool,
     /// Multi-click counting for the widget's presses.
     pub(super) clicks: crate::logic::ClickCounter,
     /// The pointer is over a hoverable surface (`HoverChanged` sent).
@@ -300,6 +305,8 @@ pub(super) struct Shared {
     /// Decoded images by path, shared by every `Image` showing that file
     /// and reused when a frame changes size (`images.rs`).
     pub(super) images: RefCell<HashMap<String, CachedImage>>,
+    /// The batch's transaction and the running animations.
+    pub(super) transactions: RefCell<super::transactions::Transactions>,
     /// Direct2D, created on first use (`draw.rs`).
     pub(super) d2d: RefCell<Option<super::draw::D2d>>,
     /// The DPI the text measurer measures at, shared with it: the DPI of the

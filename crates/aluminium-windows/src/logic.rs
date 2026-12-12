@@ -451,6 +451,52 @@ pub(crate) fn shadow_layers(blur: f32, alpha: f32) -> Vec<(f32, f32)> {
         .collect()
 }
 
+/// The progress (0 to 1) of an animation along `curve` at time fraction
+/// `t` (0 to 1): the CSS cubic Béziers `ease-in` (0.42, 0, 1, 1),
+/// `ease-out` (0, 0, 0.58, 1) and `ease-in-out` (0.42, 0, 0.58, 1), which
+/// Core Animation's named timing functions also use.
+pub(crate) fn curve_progress(curve: aluminium_core::protocol::AnimationCurve, t: f32) -> f32 {
+    use aluminium_core::protocol::AnimationCurve as C;
+    let t = if t.is_finite() {
+        t.clamp(0.0, 1.0)
+    } else {
+        1.0
+    };
+    let (x1, y1, x2, y2) = match curve {
+        C::Linear => return t,
+        C::EaseIn => (0.42, 0.0, 1.0, 1.0),
+        C::EaseOut => (0.0, 0.0, 0.58, 1.0),
+        _ => (0.42, 0.0, 0.58, 1.0),
+    };
+    let bezier = |a: f32, b: f32, s: f32| {
+        let r = 1.0 - s;
+        3.0 * r * r * s * a + 3.0 * r * s * s * b + s * s * s
+    };
+    // x(s) is increasing on [0, 1]: bisect for the s where x(s) = t.
+    let (mut lo, mut hi) = (0.0f32, 1.0f32);
+    for _ in 0..30 {
+        let mid = (lo + hi) / 2.0;
+        if bezier(x1, x2, mid) < t {
+            lo = mid;
+        } else {
+            hi = mid;
+        }
+    }
+    bezier(y1, y2, (lo + hi) / 2.0)
+}
+
+/// `a` to `b` at progress `p`.
+pub(crate) fn lerp(a: f32, b: f32, p: f32) -> f32 {
+    a + (b - a) * p
+}
+
+/// One 8-bit channel from `a` to `b` at progress `p`, rounded.
+pub(crate) fn lerp_u8(a: u8, b: u8, p: f32) -> u8 {
+    lerp(f32::from(a), f32::from(b), p)
+        .round()
+        .clamp(0.0, 255.0) as u8
+}
+
 /// `NumberInput` cases shared by the reference-backend comparisons here and
 /// in the native tests: a typed value, the range and the step.
 #[cfg(test)]
@@ -470,6 +516,43 @@ pub(crate) const NUMBER_CASES: [(f64, f64, f64, f64); 10] = [
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn curves_start_at_zero_end_at_one_and_bend_as_named() {
+        use aluminium_core::protocol::AnimationCurve as C;
+        for curve in [C::Linear, C::EaseIn, C::EaseOut, C::EaseInOut] {
+            assert!(curve_progress(curve, 0.0).abs() < 1e-3, "{curve:?}");
+            assert!((curve_progress(curve, 1.0) - 1.0).abs() < 1e-3, "{curve:?}");
+            // Monotonic.
+            let mut last = 0.0;
+            for i in 0..=20 {
+                let p = curve_progress(curve, i as f32 / 20.0);
+                assert!(p + 1e-4 >= last, "{curve:?} goes back at {i}");
+                last = p;
+            }
+        }
+        assert_eq!(curve_progress(C::Linear, 0.25), 0.25);
+        // Ease-in starts slow, ease-out starts fast, ease-in-out is
+        // symmetric about the middle.
+        assert!(curve_progress(C::EaseIn, 0.25) < 0.25);
+        assert!(curve_progress(C::EaseOut, 0.25) > 0.25);
+        assert!((curve_progress(C::EaseInOut, 0.5) - 0.5).abs() < 1e-3);
+        // CSS ease-in-out at t = 0.25 is about 0.129.
+        assert!((curve_progress(C::EaseInOut, 0.25) - 0.129).abs() < 0.01);
+        // Out of range and NaN clamp.
+        assert_eq!(
+            curve_progress(C::EaseIn, 2.0),
+            curve_progress(C::EaseIn, 1.0)
+        );
+        assert_eq!(curve_progress(C::Linear, f32::NAN), 1.0);
+    }
+
+    #[test]
+    fn channels_interpolate_and_round() {
+        assert_eq!(lerp(10.0, 20.0, 0.25), 12.5);
+        assert_eq!(lerp_u8(0, 255, 0.5), 128);
+        assert_eq!(lerp_u8(200, 100, 1.0), 100);
+    }
 
     #[test]
     fn radii_shrink_together_when_a_side_is_too_short() {

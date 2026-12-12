@@ -40,7 +40,7 @@ use windows::core::PCWSTR;
 use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, WPARAM};
 use windows::Win32::UI::WindowsAndMessaging::{
     CreateWindowExW, PostMessageW, RegisterWindowMessageW, WINDOW_STYLE, WM_ENDSESSION, WM_NULL,
-    WM_QUERYENDSESSION, WM_SETTINGCHANGE, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_POPUP,
+    WM_QUERYENDSESSION, WM_SETTINGCHANGE, WM_TIMER, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_POPUP,
 };
 
 /// The private message the waker posts.
@@ -128,6 +128,10 @@ pub(super) fn broadcast_message(shared: &Rc<Shared>, msg: u32, wparam: WPARAM) -
                 shared.quit.set(true);
                 wake_loop(shared);
             }
+            Some(LRESULT(0))
+        }
+        WM_TIMER if wparam.0 == super::transactions::ANIMATION_TIMER => {
+            super::transactions::tick(shared);
             Some(LRESULT(0))
         }
         WM_SETTINGCHANGE | super::environment::WM_DWMCOLORIZATIONCOLORCHANGED => {
