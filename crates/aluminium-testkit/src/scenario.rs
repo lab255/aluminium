@@ -94,6 +94,35 @@ impl Locator {
         hit.map(|n| n.id)
             .ok_or_else(|| format!("no widget matches {self}"))
     }
+
+    /// [`Locator::resolve`] for a click: a static widget (a label or an
+    /// image) inside a clickable surface resolves to the nearest clickable
+    /// ancestor, which is where a user's click lands. A themed button is
+    /// such a surface, with its title in a label inside it, so
+    /// `click("OK")` reaches the button rather than its label.
+    pub fn resolve_click(&self, tree: &Tree) -> Result<WidgetId, String> {
+        let hit = self.resolve(tree)?;
+        let is_static = |id: WidgetId| {
+            tree.node(id)
+                .and_then(|n| n.state.as_ref())
+                .is_some_and(|s| matches!(s.kind, WidgetKind::Label | WidgetKind::Image))
+        };
+        if !is_static(hit) {
+            return Ok(hit);
+        }
+        let mut node = tree.node(hit);
+        while let Some(n) = node {
+            if n.clickable {
+                return Ok(n.id);
+            }
+            node = match n.parent {
+                aluminium_core::NativeParent::SurfaceContent(p)
+                | aluminium_core::NativeParent::ScrollContent(p) => tree.node(p),
+                _ => None,
+            };
+        }
+        Ok(hit)
+    }
 }
 
 impl fmt::Display for Locator {
@@ -1173,9 +1202,15 @@ pub fn run(scenario: &Scenario, target: &mut dyn ScenarioTarget) -> Result<Repor
             Step::Act {
                 target: locator,
                 action,
-            } => locator
-                .resolve(&target.tree())
-                .and_then(|id| target.perform(id, action)),
+            } => {
+                let tree = target.tree();
+                let id = if *action == NativeAction::Click {
+                    locator.resolve_click(&tree)
+                } else {
+                    locator.resolve(&tree)
+                };
+                id.and_then(|id| target.perform(id, action))
+            }
             Step::Window { window, action } => target.window_action(*window, action),
             Step::Wait { ms } => {
                 target.wait(*ms);

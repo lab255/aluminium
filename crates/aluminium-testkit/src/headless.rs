@@ -210,6 +210,7 @@ pub fn tree_of(ui: &HeadlessUi) -> Tree {
                 order: positions.get(id).copied().unwrap_or(u64::MAX),
                 placeholder: w.placeholder.clone(),
                 test_id: w.a11y_identifier.clone(),
+                clickable: w.clickable,
                 state: snapshot_in(ui, *id),
             })
             .collect(),

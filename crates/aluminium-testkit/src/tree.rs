@@ -41,6 +41,12 @@ pub struct NodeInfo {
     /// The test identifier (`AccessibilityIdentifier`), used only to
     /// locate widgets.
     pub test_id: Option<String>,
+    /// `Prop::Clickable` (a surface that takes clicks, such as a themed
+    /// button), as the reference applied it. A click located on a static
+    /// widget inside one goes to it (see [`Locator::resolve_click`]).
+    ///
+    /// [`Locator::resolve_click`]: crate::Locator::resolve_click
+    pub clickable: bool,
     /// The widget's state; `None` when a native driver has no widget for an
     /// id the reference tree contains.
     pub state: Option<WidgetSnapshot>,

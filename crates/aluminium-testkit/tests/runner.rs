@@ -455,3 +455,28 @@ fn a_parent_destroyed_before_its_children_is_caught() {
     let message = caught.downcast_ref::<String>().cloned().unwrap_or_default();
     assert!(message.contains("while children"), "{message}");
 }
+
+/// A clickable surface with its title in a label (a themed button, WS-2B
+/// #29): a click located by the title lands on the surface, on both
+/// reference targets.
+#[test]
+fn a_click_on_a_label_inside_a_clickable_surface_reaches_the_surface() {
+    fn app() -> App {
+        let clicks = signal(0u32);
+        App::new().window(Window::new("w", move || {
+            Column::new()
+                .child(
+                    Surface::new()
+                        .on_click(move || clicks.set(clicks.get() + 1))
+                        .child(Text::new("Press me")),
+                )
+                .child(Text::dynamic(move || format!("clicks {}", clicks.get())))
+                .into()
+        }))
+    }
+    let scenario = Scenario::new("themed-button", app)
+        .click("Press me")
+        .expect_text(Locator::nth(WidgetKind::Label, 1), "clicks 1");
+    run(&scenario, &mut HeadlessTarget::new(scenario.app())).expect("headless");
+    run(&scenario, &mut RecordingTarget::new(scenario.app())).expect("recorder");
+}

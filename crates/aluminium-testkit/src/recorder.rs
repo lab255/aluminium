@@ -670,6 +670,7 @@ impl Mirror {
                     order: positions.get(id).copied().unwrap_or(u64::MAX),
                     placeholder: w.placeholder.clone(),
                     test_id: w.test_id.clone(),
+                    clickable: w.clickable,
                     state: Some(self.snapshot(*id, w)),
                 })
                 .collect(),
