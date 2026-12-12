@@ -152,7 +152,8 @@ fn the_schema_module_is_the_cores() {
     // The package's schema.js is generated from the core (the capi crate
     // bless-checks it); make sure the copy the runtime embeds agrees, so
     // the coverage check above and the runtime see the same vocabulary.
-    let embedded = package_file("schema.js");
+    // A Windows checkout may have turned the committed LFs into CRLFs.
+    let embedded = package_file("schema.js").replace("\r\n", "\n");
     assert_eq!(
         embedded,
         aluminium_capi::schema::schema_module(),

@@ -14,7 +14,10 @@ fn check(path: &Path, actual: &str) {
         std::fs::write(path, actual).expect("write generated file");
         return;
     }
-    let expected = std::fs::read_to_string(path).unwrap_or_default();
+    // A Windows checkout may have turned the committed LFs into CRLFs.
+    let expected = std::fs::read_to_string(path)
+        .unwrap_or_default()
+        .replace("\r\n", "\n");
     assert!(
         expected == actual,
         "{} is stale; regenerate with ALUMINIUM_BLESS=1 cargo test -p aluminium-capi --test generated",
