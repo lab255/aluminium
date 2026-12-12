@@ -40,6 +40,10 @@ pub const TESTS: &[(&str, fn())] = &[
         the_app_activates_once_for_its_first_window,
     ),
     (
+        "threading::a_windowless_app_starts_idle_and_opens_a_window_from_a_background_thread",
+        a_windowless_app_starts_idle_and_opens_a_window_from_a_background_thread,
+    ),
+    (
         "threading::with_no_windows_app_timers_keep_firing",
         with_no_windows_app_timers_keep_firing,
     ),
@@ -272,6 +276,45 @@ fn the_app_activates_once_for_its_first_window() {
     });
     assert!(opened, "windows: {:?}", native_titles(&driver));
     assert_eq!(driver.activations(), 1, "a later window activated again");
+}
+
+/// The menu-bar companion's start: an app with no windows launches (with
+/// the default quit policy, which applies only once a window has closed),
+/// shows nothing, keeps running and does not take the focus from the app
+/// in front. A background thread opens a window through `UiHandle`, which
+/// appears natively, and the app activates for it then.
+fn a_windowless_app_starts_idle_and_opens_a_window_from_a_background_thread() {
+    let mut driver = driver(App::new());
+    driver.pump(Duration::from_millis(200));
+    assert!(!driver.is_quit(), "a windowless app quit at startup");
+    assert!(
+        native_titles(&driver).is_empty(),
+        "{:?}",
+        native_titles(&driver)
+    );
+    assert_eq!(driver.activations(), 0, "activated with no window to show");
+    let handle = driver.core().handle();
+    std::thread::spawn(move || {
+        handle
+            .run_on_ui(|| {
+                aluminium_core::runtime::open_window(Window::new("Companion", || {
+                    Text::new("opened later").into()
+                }));
+            })
+            .expect("the UI accepts work");
+    })
+    .join()
+    .expect("the posting thread");
+    let opened = pump_until(&mut driver, Duration::from_secs(2), |d| {
+        native_titles(d).iter().any(|t| t == "Companion")
+    });
+    assert!(opened, "windows: {:?}", native_titles(&driver));
+    assert_eq!(
+        driver.activations(),
+        1,
+        "the first window activates the app"
+    );
+    assert!(!driver.is_quit());
 }
 
 /// Titles of this app's open native windows.

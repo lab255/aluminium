@@ -47,6 +47,10 @@ pub const TESTS: &[(&str, fn())] = &[
         "pointer::a_cursor_is_set_over_its_widget",
         a_cursor_is_set_over_its_widget,
     ),
+    (
+        "pointer::a_press_on_a_view_that_tracks_the_mouse_is_released_in_its_loop",
+        a_press_on_a_view_that_tracks_the_mouse_is_released_in_its_loop,
+    ),
 ];
 
 thread_local! {
@@ -462,4 +466,100 @@ fn a_cursor_is_set_over_its_widget() {
     assert_eq!(NSCursor::currentCursor(), NSCursor::crosshairCursor());
     NSCursor::arrowCursor().set();
     driver.pump(SETTLE);
+}
+
+thread_local! {
+    /// What the tracking view's loop saw: `Some(true)` for the release.
+    static TRACKED: std::cell::Cell<Option<bool>> = const { std::cell::Cell::new(None) };
+}
+
+objc2::define_class!(
+    /// A native view that handles a press as `NSButton` and `NSSlider` do:
+    /// by pulling events in its own loop until the release (here at most
+    /// three seconds, so a missing release fails instead of hanging).
+    #[unsafe(super(objc2_app_kit::NSView))]
+    #[thread_kind = MainThreadOnly]
+    struct TrackingView;
+
+    impl TrackingView {
+        #[unsafe(method(mouseDown:))]
+        fn mouse_down(&self, _event: &objc2_app_kit::NSEvent) {
+            use objc2_app_kit::{NSEventMask, NSEventTrackingRunLoopMode, NSEventType};
+            let window = self.window().expect("in a window");
+            let deadline = objc2_foundation::NSDate::dateWithTimeIntervalSinceNow(3.0);
+            loop {
+                // SAFETY: the mode is an immutable NSString constant
+                // exported by AppKit.
+                let event = window.nextEventMatchingMask_untilDate_inMode_dequeue(
+                    NSEventMask::LeftMouseUp | NSEventMask::LeftMouseDragged,
+                    Some(&deadline),
+                    unsafe { NSEventTrackingRunLoopMode },
+                    true,
+                );
+                match event {
+                    None => {
+                        TRACKED.set(Some(false));
+                        return;
+                    }
+                    Some(event) if event.r#type() == NSEventType::LeftMouseUp => {
+                        TRACKED.set(Some(true));
+                        return;
+                    }
+                    Some(_) => {}
+                }
+            }
+        }
+    }
+);
+
+/// A press on a native view that tracks the mouse in its own loop (as a
+/// button does) ends: the driver releases it inside that loop, rather than
+/// waiting there forever for the release it sends after the press, and the
+/// pointer is free for the next press.
+fn a_press_on_a_view_that_tracks_the_mouse_is_released_in_its_loop() {
+    let mut driver = driver(pad());
+    let window = make_key(&mut driver, WindowId(1));
+    let mtm = MainThreadMarker::new().expect("main thread");
+    let content = window.contentView().expect("content view");
+    let size = content.frame().size;
+    // SAFETY: `init` on a freshly allocated plain NSView subclass.
+    let tracker: objc2::rc::Retained<TrackingView> = unsafe {
+        objc2::msg_send![
+            TrackingView::alloc(mtm),
+            initWithFrame: NSRect::new(NSPoint::new(0.0, 0.0), size)
+        ]
+    };
+    content.addSubview(&tracker);
+    // The tracker covers the content, above the app's views.
+    let y = 10.0;
+    TRACKED.set(None);
+    driver
+        .pointer_down(WindowId(1), 10.0, y, PointerButton::Primary)
+        .unwrap();
+    assert_eq!(
+        TRACKED.get(),
+        Some(true),
+        "the tracking loop never saw the release"
+    );
+    driver
+        .pointer_up(WindowId(1), 10.0, y, PointerButton::Primary)
+        .unwrap();
+    tracker.removeFromSuperview();
+    driver.pump(SETTLE);
+    take_log();
+    let (pad, _, _) = pad_ids(&driver);
+    let (x, py) = origin(&driver, pad);
+    driver
+        .pointer_down(WindowId(1), x + 5.0, py + 5.0, PointerButton::Primary)
+        .unwrap();
+    driver
+        .pointer_up(WindowId(1), x + 5.0, py + 5.0, PointerButton::Primary)
+        .unwrap();
+    driver.pump(SETTLE);
+    let log = take_log();
+    assert!(
+        log.iter().any(|e| e.starts_with("pad down"))
+            && log.iter().any(|e| e.starts_with("pad up")),
+        "the next press: {log:?}"
+    );
 }

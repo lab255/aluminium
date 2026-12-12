@@ -22,7 +22,10 @@ use objc2_app_kit::{
     NSControlSize, NSControlStateValueOn, NSEvent, NSEventMask, NSEventModifierFlags, NSEventType,
     NSLineBreakMode, NSResponder, NSTextView, NSView, NSWindow,
 };
-use objc2_foundation::{NSDate, NSDefaultRunLoopMode, NSObjectProtocol, NSRange, NSString};
+use objc2_foundation::{
+    NSDate, NSDefaultRunLoopMode, NSObjectProtocol, NSRange, NSRunLoop, NSRunLoopCommonModes,
+    NSString, NSTimer,
+};
 
 use super::app::{LaunchOptions, Shared};
 use super::keyboard;
@@ -71,6 +74,9 @@ pub struct MacosTestDriver {
     /// The buttons this driver's `pointer_down` holds, so `pointer_move`
     /// drags with them.
     held: Vec<PointerButton>,
+    /// Buttons whose release the driver already delivered inside a native
+    /// control's own tracking loop (see `send_mouse`).
+    released_in_tracking: Vec<PointerButton>,
 }
 
 impl MacosTestDriver {
@@ -116,9 +122,6 @@ impl MacosTestDriver {
                 "the AppKit test driver must run on the main thread".into(),
             ));
         };
-        if app.windows.is_empty() {
-            return Err(AluError::Setup("App has no windows".into()));
-        }
         let options = LaunchOptions {
             frame_autosave,
             platform_metrics,
@@ -134,6 +137,7 @@ impl MacosTestDriver {
             mtm,
             compositions: HashMap::new(),
             held: Vec::new(),
+            released_in_tracking: Vec::new(),
             appearance_simulated: false,
         })
     }
@@ -647,8 +651,11 @@ impl MacosTestDriver {
             PointerButton::Secondary => NSEventType::RightMouseDown,
             other => return Err(format!("cannot synthesize {other:?} presses")),
         };
-        self.send_mouse(window, kind, x, y, modifiers, click_count)?;
-        self.held.push(button);
+        if self.send_mouse(window, kind, x, y, modifiers, click_count)? {
+            self.released_in_tracking.push(button);
+        } else {
+            self.held.push(button);
+        }
         Ok(())
     }
 
@@ -661,6 +668,7 @@ impl MacosTestDriver {
             None => NSEventType::MouseMoved,
         };
         self.send_mouse(window, kind, x, y, Modifiers::NONE, 0)
+            .map(drop)
     }
 
     /// Release `button` at `(x, y)` in `window`.
@@ -677,9 +685,28 @@ impl MacosTestDriver {
             other => return Err(format!("cannot synthesize {other:?} releases")),
         };
         self.held.retain(|b| *b != button);
+        if let Some(i) = self.released_in_tracking.iter().position(|b| *b == button) {
+            // Already released inside the control's tracking loop.
+            self.released_in_tracking.remove(i);
+            return Ok(());
+        }
         self.send_mouse(window, kind, x, y, Modifiers::NONE, 1)
+            .map(drop)
     }
 
+    /// Deliver a mouse event through `-[NSApplication sendEvent:]`, as the
+    /// run loop does. Returns whether a press was released inside a nested
+    /// tracking loop.
+    ///
+    /// A native control (`NSButton`, `NSSlider`, ...) handles a press by
+    /// running its own event loop until the release arrives, inside
+    /// `sendEvent:`, so a press on one would wait there forever for the
+    /// release this driver sends only after it returns (some AppKit
+    /// versions give up on their own, others do not). A timer that runs in
+    /// the tracking mode posts the release into that loop, at the press's
+    /// position, as a user letting go; the later `pointer_up` is then not
+    /// sent again. A press that returns at once (a surface, a label)
+    /// leaves the timer unfired.
     fn send_mouse(
         &mut self,
         window: WindowId,
@@ -688,7 +715,47 @@ impl MacosTestDriver {
         y: f32,
         modifiers: Modifiers,
         click_count: u32,
-    ) -> Result<(), String> {
+    ) -> Result<bool, String> {
+        let event = self.mouse_event(window, kind, x, y, modifiers, click_count)?;
+        let release = match kind {
+            NSEventType::LeftMouseDown => Some(NSEventType::LeftMouseUp),
+            NSEventType::RightMouseDown => Some(NSEventType::RightMouseUp),
+            _ => None,
+        };
+        let Some(release) = release else {
+            NSApplication::sharedApplication(self.mtm).sendEvent(&event);
+            return Ok(false);
+        };
+        let up = self.mouse_event(window, release, x, y, modifiers, click_count)?;
+        let released = Rc::new(Cell::new(false));
+        let flag = released.clone();
+        let block = block2::StackBlock::new(move |_timer: std::ptr::NonNull<NSTimer>| {
+            if !flag.replace(true) {
+                let mtm = MainThreadMarker::new().expect("timers fire on the main thread");
+                NSApplication::sharedApplication(mtm).postEvent_atStart(&up, true);
+            }
+        })
+        .copy();
+        // SAFETY: the block takes the timer, as the API requires.
+        let timer = unsafe { NSTimer::timerWithTimeInterval_repeats_block(0.1, false, &block) };
+        // SAFETY: the mode is an immutable NSString constant exported by
+        // Foundation, and the timer is valid.
+        unsafe { NSRunLoop::currentRunLoop().addTimer_forMode(&timer, NSRunLoopCommonModes) };
+        NSApplication::sharedApplication(self.mtm).sendEvent(&event);
+        timer.invalidate();
+        Ok(released.get())
+    }
+
+    /// A mouse event at `(x, y)` in `window`'s content (top-left origin).
+    fn mouse_event(
+        &self,
+        window: WindowId,
+        kind: NSEventType,
+        x: f32,
+        y: f32,
+        modifiers: Modifiers,
+        click_count: u32,
+    ) -> Result<Retained<NSEvent>, String> {
         let native = self
             .window(window)
             .ok_or_else(|| format!("no window {}", window.0))?;
@@ -717,8 +784,7 @@ impl MacosTestDriver {
             1.0,
         )
         .ok_or("no mouse event")?;
-        NSApplication::sharedApplication(self.mtm).sendEvent(&event);
-        Ok(())
+        Ok(event)
     }
 
     /// The cursor `Prop::Cursor` set on widget `id`.
