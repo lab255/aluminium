@@ -707,8 +707,35 @@ impl SemanticPass<'_> {
         }
         // First baselines: per row (one row unless this is a grid), the
         // lowest margin-top + baseline, then each child's top margin makes
-        // up its difference.
+        // up its difference. A child with no text (a slider, a switch) is
+        // centred on the row's first line of text: its middle goes where
+        // the middle of that line's glyphs is. In a row with no text at
+        // all, children align their bottom edges.
         if axis != Axis::Column {
+            let row_of = |child: &Node| match axis {
+                Axis::Grid => child
+                    .style
+                    .semantics()
+                    .and_then(|s| s.cell)
+                    .map_or(0, |cell| cell.row),
+                _ => 0,
+            };
+            // Per row, how far the first text child's baseline is below the
+            // middle of its glyphs.
+            let mut middles: HashMap<u16, f32> = HashMap::new();
+            let mut anchors: Vec<Option<f32>> = vec![None; parent.children.len()];
+            for (i, &c) in parent.children.iter().enumerate() {
+                let child = &nodes[c];
+                if !Self::aligns_baseline(parent, axis, child) {
+                    continue;
+                }
+                anchors[i] = self.baseline(c);
+                if anchors[i].is_some() {
+                    if let Some(middle) = self.glyph_middle(c) {
+                        middles.entry(row_of(child)).or_insert(middle);
+                    }
+                }
+            }
             let mut lowest: HashMap<u16, f32> = HashMap::new();
             let mut tops: Vec<Option<(u16, f32)>> = vec![None; parent.children.len()];
             for (i, &c) in parent.children.iter().enumerate() {
@@ -716,16 +743,12 @@ impl SemanticPass<'_> {
                 if !Self::aligns_baseline(parent, axis, child) {
                     continue;
                 }
-                let row = match axis {
-                    Axis::Grid => child
-                        .style
-                        .semantics()
-                        .and_then(|s| s.cell)
-                        .map_or(0, |cell| cell.row),
-                    _ => 0,
-                };
+                let row = row_of(child);
                 let height = self.layout(c).size.height;
-                let baseline = self.baseline(c).unwrap_or(height);
+                let baseline = anchors[i].unwrap_or_else(|| match middles.get(&row) {
+                    Some(middle) => height / 2.0 + middle,
+                    None => height,
+                });
                 let at = margins[i].top + baseline;
                 tops[i] = Some((row, at));
                 let max = lowest.entry(row).or_insert(at);
@@ -756,6 +779,39 @@ impl SemanticPass<'_> {
             .taffy
             .layout(self.nodes[key].taffy)
             .expect("taffy layout")
+    }
+
+    /// How far the node's first baseline is below the middle of its first
+    /// line's glyphs (half of ascent minus descent), found the way
+    /// [`Self::baseline`] finds the line; `None` without text.
+    fn glyph_middle(&self, key: LKey) -> Option<f32> {
+        let nodes = self.nodes;
+        let node = &nodes[key];
+        if node.hidden {
+            return None;
+        }
+        if !node.children.is_empty() {
+            if node.kind == ElementKind::Scroll {
+                return None;
+            }
+            let axis = Self::axis(node);
+            let visible = || node.children.iter().copied().filter(|&c| !nodes[c].hidden);
+            let first = visible()
+                .find(|&c| Self::aligns_baseline(node, axis, &nodes[c]))
+                .or_else(|| visible().next())?;
+            return self.glyph_middle(first);
+        }
+        let kind = widget_kind(node.kind)?;
+        let m = control_metrics(kind, node.style.control_size, self.metrics);
+        if m.text_inset.is_none() && !has_text(kind) {
+            return None;
+        }
+        let text_style = self.taffy.get_node_context(node.taffy).map_or_else(
+            || node.style.text_style(self.metrics),
+            |ctx| ctx.text_style.clone(),
+        );
+        let font = self.measurer.font_metrics(&text_style);
+        Some((font.ascent - font.descent) / 2.0)
     }
 
     /// The node's first baseline from the top of its frame in the current

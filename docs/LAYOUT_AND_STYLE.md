@@ -102,7 +102,10 @@ title 20pt lower and a field 16pt lower (both read back from rendered
 pixels), and their neighbours follow the text, not the frame
 (`ControlMetrics::first_baseline_in`). The font's ascent comes from
 `TextMeasurer::font_metrics`. A container's first baseline is its first
-child's; a view with no text (a slider, an image) aligns its bottom edge.
+child's. A view with no text (a slider, a switch, an image) is centred
+on the row's first line of text: its middle goes to the middle of that
+line's glyphs, so a label sits level with its slider. In a row with no
+text at all, children align their bottom edges.
 
 A text control whose backend reports no text inset (Win32 and GTK until
 their Phase D metrics) is taken to centre its first line in its frame:

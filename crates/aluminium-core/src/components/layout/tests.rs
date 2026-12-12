@@ -1218,3 +1218,30 @@ fn a_component_built_inside_a_scope_reads_its_size() {
     ui.get("Small");
     assert_eq!(ui.get("in").control_size, ControlSize::Small);
 }
+
+/// A control with no text (a slider) in a baseline row is centred on the
+/// row's line of text, not aligned by its bottom edge (which put a label
+/// 9pt below its slider's middle in the colour mixer). A row with no text
+/// still aligns bottom edges.
+#[test]
+fn a_control_without_text_is_centred_on_the_rows_text() {
+    let ui = run(LayoutMetrics::macos(), 500.0, 300.0, || {
+        Column::new()
+            .child(
+                HStack::new()
+                    .child(Text::new("R"))
+                    .child(crate::view::Slider::new(0.0, 1.0).grow().test_id("slider"))
+                    .child(Text::new("big").font_size(30.0)),
+            )
+            .into()
+    });
+    let font = HeuristicMeasurer.font_metrics(&TextStyle::default());
+    let glyph_middle = first_baseline(&ui, "R", 13.0) - (font.ascent - font.descent) / 2.0;
+    let slider = ui.absolute_frame(ui.find_by_test_id("slider").unwrap());
+    let middle = slider.y + slider.height / 2.0;
+    assert!(
+        (middle - glyph_middle).abs() <= PIXEL,
+        "{middle} vs {glyph_middle}"
+    );
+    assert_baselines_meet(&ui, &[("R", 13.0), ("big", 30.0)], PIXEL);
+}
