@@ -181,11 +181,13 @@ fn a_progress_view_is_inline_or_labelled() {
     let done = signal(0.25);
     let mut ui = run(super::macos(), 400.0, 200.0, move || {
         Column::new()
-            .child(ProgressView::new(move || done.get()))
+            // Plain data: a signal.
+            .child(ProgressView::new(done))
+            // The Rust adapters.
             .child(
-                ProgressView::new(move || done.get())
+                ProgressView::tracking(move || done.get())
                     .label("Downloading")
-                    .value_label(move || format!("{:.0}%", done.get() * 100.0)),
+                    .value_label_with(move || format!("{:.0}%", done.get() * 100.0)),
             )
             .child(ProgressView::indeterminate().label("Connecting"))
             .into()
@@ -220,7 +222,7 @@ fn a_progress_view_is_inline_or_labelled() {
     assert_eq!(ui.widgets[&bars[1]].value, 0.5);
     let tree = ui.a11y_tree();
     assert!(
-        tree.contains(r#"progress "Connecting" value=indeterminate"#),
+        tree.contains(r#"progress "Connecting" id="progress.bar" value=indeterminate"#),
         "{tree}"
     );
 }

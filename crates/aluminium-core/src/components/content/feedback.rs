@@ -1,7 +1,7 @@
 //! `EmptyState`, `Banner` and `ProgressView`.
 
 use super::form::scoped;
-use super::slot::{tagged, tags, TextSource};
+use super::slot::{bound_text, tagged, tags, Bound};
 use super::style;
 use crate::protocol::{ButtonStyle, TextAlign};
 use crate::reactive::memo;
@@ -122,7 +122,10 @@ impl From<EmptyState> for View {
             ));
         }
         if let (Some(title), Some(on_action)) = (props.action, on_action) {
-            column = column.child(Button::new(title).on_click(move || on_action()));
+            column = column.child(tagged(
+                Button::new(title).on_click(move || on_action()),
+                tags::EMPTY_ACTION,
+            ));
         }
         column.into()
     }
@@ -268,14 +271,18 @@ impl From<Banner> for View {
         }
         row = row.child(text);
         if let (Some(title), Some(on_action)) = (props.action, on_action) {
-            row = row.child(Button::new(title).on_click(move || on_action()));
+            row = row.child(tagged(
+                Button::new(title).on_click(move || on_action()),
+                tags::BANNER_ACTION,
+            ));
         }
         if let Some(on_dismiss) = on_dismiss {
-            row = row.child(
+            row = row.child(tagged(
                 Button::new(props.dismiss_title)
                     .button_style(ButtonStyle::Plain)
                     .on_click(move || on_dismiss()),
-            );
+                tags::BANNER_DISMISS,
+            ));
         }
         let surface = Surface::new()
             .padding(Insets::ROW)
@@ -293,8 +300,8 @@ impl From<Banner> for View {
 // ---------------------------------------------------------------------------
 // ProgressView
 
-/// The props of a [`ProgressView`].
-#[derive(Clone, PartialEq, Debug)]
+/// The props of a [`ProgressView`]: plain data (rule 10).
+#[derive(Clone, Debug)]
 #[non_exhaustive]
 pub struct ProgressViewProps {
     /// What is in progress, shown above the bar and as its accessible name.
@@ -302,6 +309,10 @@ pub struct ProgressViewProps {
     /// The value range (`0.0..=1.0` by default).
     pub min: f64,
     pub max: f64,
+    /// The current value, a number or a signal; `None` is indeterminate.
+    pub value: Option<Bound<f64>>,
+    /// Text for the current value, shown at the trailing end of the label.
+    pub value_label: Option<Bound<String>>,
 }
 
 impl Default for ProgressViewProps {
@@ -310,6 +321,8 @@ impl Default for ProgressViewProps {
             label: None,
             min: 0.0,
             max: 1.0,
+            value: None,
+            value_label: None,
         }
     }
 }
@@ -321,28 +334,43 @@ impl Default for ProgressViewProps {
 /// use aluminium_core::prelude::*;
 /// use aluminium_core::components::content::ProgressView;
 /// let done = signal(0.25);
-/// let progress: View = ProgressView::new(move || done.get())
+/// let progress: View = ProgressView::new(done)
 ///     .label("Downloading")
-///     .value_label(move || format!("{:.0}%", done.get() * 100.0))
+///     .value_label_with(move || format!("{:.0}%", done.get() * 100.0))
 ///     .into();
 /// ```
 #[derive(Clone)]
 pub struct ProgressView {
     /// The view's props.
     pub props: ProgressViewProps,
-    /// The current value; `None` is indeterminate.
-    pub value: Option<Rc<dyn Fn() -> f64>>,
-    /// Text for the current value, shown at the trailing end of the label.
-    pub value_label: Option<TextSource>,
+    /// A Rust adapter for the value (see [`ProgressView::tracking`]). When
+    /// set it replaces `props.value`.
+    pub value_with: Option<Rc<dyn Fn() -> f64>>,
+    /// A Rust adapter for the value text (see
+    /// [`ProgressView::value_label_with`]). When set it replaces
+    /// `props.value_label`.
+    pub value_label_with: Option<Rc<dyn Fn() -> String>>,
 }
 
 impl ProgressView {
-    /// Determinate progress following `value`.
-    pub fn new(value: impl Fn() -> f64 + 'static) -> Self {
+    /// Determinate progress at `value`: a number, or a `Signal<f64>`.
+    pub fn new(value: impl Into<Bound<f64>>) -> Self {
         Self {
-            props: ProgressViewProps::default(),
-            value: Some(Rc::new(value)),
-            value_label: None,
+            props: ProgressViewProps {
+                value: Some(value.into()),
+                ..ProgressViewProps::default()
+            },
+            value_with: None,
+            value_label_with: None,
+        }
+    }
+
+    /// Determinate progress computed from app state, re-run when what it
+    /// reads changes: a Rust adapter over [`ProgressViewProps::value`].
+    pub fn tracking(value: impl Fn() -> f64 + 'static) -> Self {
+        Self {
+            value_with: Some(Rc::new(value)),
+            ..Self::indeterminate()
         }
     }
 
@@ -350,8 +378,8 @@ impl ProgressView {
     pub fn indeterminate() -> Self {
         Self {
             props: ProgressViewProps::default(),
-            value: None,
-            value_label: None,
+            value_with: None,
+            value_label_with: None,
         }
     }
 
@@ -366,9 +394,17 @@ impl ProgressView {
         self
     }
 
-    /// Text for the current value: a string or a closure.
-    pub fn value_label(mut self, text: impl Into<TextSource>) -> Self {
-        self.value_label = Some(text.into());
+    /// Text for the current value: a string or a `Signal<String>`.
+    pub fn value_label(mut self, text: impl Into<Bound<String>>) -> Self {
+        self.props.value_label = Some(text.into());
+        self.value_label_with = None;
+        self
+    }
+
+    /// Text for the current value, computed from app state: a Rust adapter
+    /// over [`ProgressViewProps::value_label`].
+    pub fn value_label_with(mut self, text: impl Fn() -> String + 'static) -> Self {
+        self.value_label_with = Some(Rc::new(text));
         self
     }
 }
@@ -377,10 +413,11 @@ impl From<ProgressView> for View {
     fn from(progress: ProgressView) -> View {
         let ProgressView {
             props,
-            value,
-            value_label,
+            value_with,
+            value_label_with,
         } = progress;
         let mut bar = ProgressBar::new().range(props.min, props.max);
+        let value = value_with.or_else(|| props.value.as_ref().map(Bound::reader));
         bar = match value {
             Some(value) => bar.value(move || value()),
             None => bar.indeterminate(|| true),
@@ -388,18 +425,17 @@ impl From<ProgressView> for View {
         if let Some(label) = &props.label {
             bar = bar.a11y_label(label.clone());
         }
-        if props.label.is_none() && value_label.is_none() {
+        let bar = tagged(bar, tags::PROGRESS_BAR);
+        let has_value_label = value_label_with.is_some() || props.value_label.is_some();
+        if props.label.is_none() && !has_value_label {
             return bar.into();
         }
         let mut heading = Row::new().gap(Space::Control);
         if let Some(label) = props.label {
             heading = heading.child(tagged(Text::new(label).grow(), tags::PROGRESS_LABEL));
         }
-        if let Some(value_label) = value_label {
-            let text = match value_label {
-                TextSource::Static(s) => Text::new(s),
-                TextSource::Dynamic(f) => Text::dynamic(move || f()),
-            };
+        if has_value_label {
+            let text = bound_text(props.value_label.as_ref(), value_label_with.as_ref());
             heading = heading.child(
                 text.text_style(TextRole::Callout)
                     .color(ColorToken::SecondaryLabel),

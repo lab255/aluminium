@@ -9,7 +9,7 @@
 //! later wave (`DESIGN_SYSTEM.md` §10.2, wave 6).
 
 use super::form::scoped;
-use super::slot::{self, tagged, tags, Slot};
+use super::slot::{self, tagged, tags, Bound, Slot};
 use super::style;
 use crate::protocol::{
     AccessibilityRole, ColorValue, ControlSize, Key, Modifiers, PointerButton, PointerEvent,
@@ -20,9 +20,9 @@ use crate::runtime::FocusHandle;
 use crate::style::Align;
 use crate::theme::{use_theme, Color, ColorToken, ControlState, Space, TextRole, ThemeHandle};
 use crate::view::{
-    list_keyed, show, Column, ElementBuilder, Image, Menu, Row, Scroll, Surface, Text, View,
+    list_keyed, Column, ElementBuilder, Image, Menu, Row, Scroll, Surface, Text, View,
 };
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::collections::HashSet;
 use std::hash::Hash;
 use std::rc::Rc;
@@ -68,15 +68,56 @@ impl<K: 'static> Selection<K> {
     }
 }
 
-/// The props of a [`List`].
-#[derive(Clone, PartialEq, Debug, Default)]
+/// One row of a [`List`] as data: its key and what it shows.
+#[derive(Clone, PartialEq, Debug)]
+pub struct ListItem<K> {
+    /// Unique among the list's items and stable across updates: the row's
+    /// identity for selection and for reusing its widgets.
+    pub key: K,
+    /// What the row shows.
+    pub row: ListRowProps,
+}
+
+impl<K> ListItem<K> {
+    pub fn new(key: K, row: ListRowProps) -> Self {
+        Self { key, row }
+    }
+}
+
+impl<K: Clone + 'static> From<Vec<ListItem<K>>> for Bound<Vec<ListItem<K>>> {
+    fn from(items: Vec<ListItem<K>>) -> Self {
+        Bound::Value(items)
+    }
+}
+
+/// The props of a [`List`]: plain data (rule 10). The items are keyed
+/// rows (a value, or a signal the app writes); the selection is a signal
+/// of keys.
 #[non_exhaustive]
-pub struct ListProps {
+pub struct ListProps<K: 'static> {
     /// The list's accessible name ("Virtual machines").
     pub label: Option<String>,
+    /// The rows, in order.
+    pub items: Bound<Vec<ListItem<K>>>,
+    /// The selection the list reads and writes.
+    pub selection: Selection<K>,
+}
+
+impl<K: Clone + 'static> Clone for ListProps<K> {
+    fn clone(&self) -> Self {
+        Self {
+            label: self.label.clone(),
+            items: self.items.clone(),
+            selection: self.selection,
+        }
+    }
 }
 
 /// A list of keyed rows.
+///
+/// Its props are data: [`ListItem`]s (key and row) and a selection signal
+/// ([`List::from_items`]). [`List::new`] is the Rust adapter that derives
+/// the items from app values with a key and a row function.
 ///
 /// ```
 /// use aluminium_core::prelude::*;
@@ -102,45 +143,75 @@ pub struct ListProps {
 /// .empty(|| EmptyState::new("No Virtual Machines"))
 /// .into();
 /// ```
-pub struct List<T: 'static, K: 'static> {
+pub struct List<K: 'static> {
     /// The list's props.
-    pub props: ListProps,
-    /// The items, read reactively.
-    pub items: Rc<dyn Fn() -> Vec<T>>,
-    /// Each item's key: unique and stable across updates.
-    pub key: Rc<dyn Fn(&T) -> K>,
-    /// The `row` slot: each item's row.
-    pub row: Rc<dyn Fn(&T) -> ListRow>,
-    /// The selection the list reads and writes.
-    pub selection: Selection<K>,
+    pub props: ListProps<K>,
     /// The `activate` event (Return, or a double click), with the rows it
-    /// acts on, in list order.
+    /// acts on, in list order. Only rows in the list are passed.
     pub on_activate: Option<Rc<dyn Fn(Vec<K>)>>,
     /// The `context_menu` hook: builds the menu for the rows a context
     /// click acts on, in list order (see [`List::context_menu`]).
     pub context_menu: Option<Rc<dyn Fn(Vec<K>) -> Menu>>,
     /// The `empty` slot: shown instead of the rows while there are none.
     pub empty: Option<Slot>,
+    /// The `accessory` slot of a data row, by key (see
+    /// [`List::accessory`]).
+    pub accessory: Option<Accessory<K>>,
+    /// The [`List::new`] adapter: mounts the list from app values instead
+    /// of `props.items`.
+    adapter: Option<Adapter<K>>,
 }
 
-impl<T: 'static, K: Eq + Hash + Clone + 'static> List<T, K> {
-    /// A list of `items`, keyed by `key`, each shown as the row `row`
-    /// builds.
-    pub fn new(
+/// A data row's accessory, by key (see [`List::accessory`]).
+pub type Accessory<K> = Rc<dyn Fn(&K) -> Option<View>>;
+
+/// Builds a row's view-level description from an item.
+type RowFn<T> = Rc<dyn Fn(&T) -> ListRow>;
+
+/// Mounts a list from app values (see [`List::new`]).
+type Adapter<K> = Box<dyn FnOnce(Parts<K>) -> View>;
+
+/// Everything a list mounts with besides its rows.
+struct Parts<K: 'static> {
+    label: Option<String>,
+    selection: Selection<K>,
+    on_activate: Option<Rc<dyn Fn(Vec<K>)>>,
+    context_menu: Option<Rc<dyn Fn(Vec<K>) -> Menu>>,
+    empty: Option<Slot>,
+}
+
+impl<K: Eq + Hash + Clone + 'static> List<K> {
+    /// A list of the keyed rows `items`: a `Vec<ListItem<K>>`, or a signal
+    /// of one.
+    pub fn from_items(items: impl Into<Bound<Vec<ListItem<K>>>>) -> Self {
+        Self {
+            props: ListProps {
+                label: None,
+                items: items.into(),
+                selection: Selection::None,
+            },
+            on_activate: None,
+            context_menu: None,
+            empty: None,
+            accessory: None,
+            adapter: None,
+        }
+    }
+
+    /// A list of app values `items`, keyed by `key`, each shown as the row
+    /// `row` builds: a Rust adapter over [`List::from_items`]. `items` is
+    /// read reactively; a row may carry an accessory view.
+    pub fn new<T: 'static>(
         items: impl Fn() -> Vec<T> + 'static,
         key: impl Fn(&T) -> K + 'static,
         row: impl Fn(&T) -> ListRow + 'static,
     ) -> Self {
-        Self {
-            props: ListProps::default(),
-            items: Rc::new(items),
-            key: Rc::new(key),
-            row: Rc::new(row),
-            selection: Selection::None,
-            on_activate: None,
-            context_menu: None,
-            empty: None,
-        }
+        let mut list = Self::from_items(Vec::new());
+        let items: Rc<dyn Fn() -> Vec<T>> = Rc::new(items);
+        let key: Rc<dyn Fn(&T) -> K> = Rc::new(key);
+        let row: RowFn<T> = Rc::new(row);
+        list.adapter = Some(Box::new(move |parts| mount(parts, items, key, row)));
+        list
     }
 
     /// The accessible name of the list.
@@ -151,20 +222,22 @@ impl<T: 'static, K: Eq + Hash + Clone + 'static> List<T, K> {
 
     /// Single selection, read from and written to `selection`.
     pub fn selection(mut self, selection: Signal<Option<K>>) -> Self {
-        self.selection = Selection::Single(selection);
+        self.props.selection = Selection::Single(selection);
         self
     }
 
     /// Multiple selection, read from and written to `selection` (kept in
     /// list order).
     pub fn multi_selection(mut self, selection: Signal<Vec<K>>) -> Self {
-        self.selection = Selection::Multiple(selection);
+        self.props.selection = Selection::Multiple(selection);
         self
     }
 
     /// Called with the rows to act on when the user presses Return in the
-    /// list (the selection) or double-clicks a row (the selection, which
-    /// the click has just made include that row).
+    /// list or double-clicks a row: the selection (which a double click
+    /// has just made include that row), or, in a list that does not
+    /// select, the row last clicked. Keys in the selection that are not
+    /// in the list (yet) are never passed.
     pub fn on_activate(mut self, f: impl Fn(Vec<K>) + 'static) -> Self {
         self.on_activate = Some(Rc::new(f));
         self
@@ -179,7 +252,9 @@ impl<T: 'static, K: Eq + Hash + Clone + 'static> List<T, K> {
     /// - on the list itself (the Menu key, or a click below the rows): the
     ///   selection, possibly empty.
     ///
-    /// Return an empty menu to show none.
+    /// Only rows in the list are passed: selected keys whose rows have not
+    /// arrived (a selection restored before its items load) stay selected
+    /// but are not acted on. Return an empty menu to show none.
     pub fn context_menu(mut self, menu: impl Fn(Vec<K>) -> Menu + 'static) -> Self {
         self.context_menu = Some(Rc::new(menu));
         self
@@ -189,6 +264,13 @@ impl<T: 'static, K: Eq + Hash + Clone + 'static> List<T, K> {
     /// [`EmptyState`](super::EmptyState).
     pub fn empty<V: Into<View>>(mut self, empty: impl Fn() -> V + 'static) -> Self {
         self.empty = Some(slot::slot(empty));
+        self
+    }
+
+    /// A trailing view for the data row with each key ([`List::from_items`];
+    /// a [`List::new`] row sets its own with [`ListRow::accessory`]).
+    pub fn accessory(mut self, accessory: impl Fn(&K) -> Option<View> + 'static) -> Self {
+        self.accessory = Some(Rc::new(accessory));
         self
     }
 }
@@ -205,6 +287,26 @@ pub struct ListRowProps {
     /// A platform symbol name at the leading edge (an SF Symbol on macOS;
     /// the semantic `Icon` vocabulary replaces it in WS-1 Phase D).
     pub icon: Option<String>,
+}
+
+impl ListRowProps {
+    pub fn new(title: impl Into<String>) -> Self {
+        Self {
+            title: title.into(),
+            ..Self::default()
+        }
+    }
+
+    pub fn subtitle(mut self, subtitle: impl Into<String>) -> Self {
+        self.subtitle = Some(subtitle.into());
+        self
+    }
+
+    /// A platform symbol name (see [`ListRowProps::icon`]).
+    pub fn icon(mut self, symbol: impl Into<String>) -> Self {
+        self.icon = Some(symbol.into());
+        self
+    }
 }
 
 /// One row of a [`List`]: an optional icon, a title, an optional subtitle,
@@ -261,6 +363,9 @@ struct State<K: 'static> {
     cursor: Signal<Option<K>>,
     /// Whether the list has keyboard focus.
     focused: Signal<bool>,
+    /// Whether `focused` has been read from the bound widget once: a list
+    /// rebuilt in place keeps a widget that may already have focus.
+    focus_synced: Cell<bool>,
     focus: FocusHandle,
     on_activate: Option<Rc<dyn Fn(Vec<K>)>>,
 }
@@ -294,6 +399,14 @@ impl<K: Eq + Hash + Clone + 'static> State<K> {
             ordered.sort_by_key(|(index, _)| index.unwrap_or(usize::MAX));
             ordered.into_iter().map(|(_, k)| k).collect()
         })
+    }
+
+    /// The selected keys whose rows are in the list, in list order: what
+    /// actions act on.
+    fn targets(&self) -> Vec<K> {
+        let mut keys = self.selected_keys();
+        keys.retain(|k| self.index_of(k).is_some());
+        keys
     }
 
     /// Whether `key` is selected now (see [`State::selected_keys`]).
@@ -377,11 +490,14 @@ impl<K: Eq + Hash + Clone + 'static> State<K> {
             SelectionMode::None => self.cursor.set(Some(key.clone())),
             _ => self.select_only(key),
         }
+        // A modified click edits the selection only.
+        let modified =
+            modifiers.contains(Modifiers::SHIFT) || modifiers.contains(Modifiers::PRIMARY);
         // The second press of a double click (or a later one).
-        if clicks >= 2 && !modifiers.contains(Modifiers::SHIFT | Modifiers::PRIMARY) {
+        if clicks >= 2 && !modified {
             let targets = match self.mode() {
                 SelectionMode::None => vec![key.clone()],
-                _ => self.selected_keys(),
+                _ => self.targets(),
             };
             self.activate(targets);
         }
@@ -393,12 +509,33 @@ impl<K: Eq + Hash + Clone + 'static> State<K> {
         }
     }
 
+    /// The row the keyboard moves from: the row last clicked or moved to,
+    /// while it is still selected; otherwise the last selected row in the
+    /// list (the bound selection may have changed since).
+    fn keyboard_origin(&self, selected: &[K]) -> Option<usize> {
+        untrack(|| self.cursor.get())
+            .filter(|c| selected.contains(c))
+            .or_else(|| selected.last().cloned())
+            .and_then(|k| self.index_of(&k))
+    }
+
     /// A key pressed while the list has focus.
     fn key_down(&self, key: Key, modifiers: Modifiers) {
         let count = untrack(|| self.keys.with(Vec::len));
         let mode = self.mode();
         match key {
-            Key::Enter if modifiers.is_empty() => self.activate(self.selected_keys()),
+            Key::Enter if modifiers.is_empty() => {
+                let targets = match mode {
+                    // A list that does not select activates the row last
+                    // clicked.
+                    SelectionMode::None => untrack(|| self.cursor.get())
+                        .filter(|c| self.index_of(c).is_some())
+                        .into_iter()
+                        .collect(),
+                    _ => self.targets(),
+                };
+                self.activate(targets);
+            }
             Key::Character('a') if modifiers == Modifiers::PRIMARY => {
                 if mode == SelectionMode::Multiple {
                     self.select(untrack(|| self.keys.get()));
@@ -407,14 +544,10 @@ impl<K: Eq + Hash + Clone + 'static> State<K> {
             Key::ArrowUp | Key::ArrowDown | Key::Home | Key::End
                 if count > 0 && mode != SelectionMode::None =>
             {
-                let cursor = untrack(|| self.cursor.get())
-                    .and_then(|c| self.index_of(&c))
-                    .or_else(|| {
-                        let selected = self.selected_keys();
-                        selected.last().and_then(|k| self.index_of(k))
-                    });
+                let selected = self.targets();
+                let origin = self.keyboard_origin(&selected);
                 let last = count - 1;
-                let next = match (key, cursor) {
+                let next = match (key, origin) {
                     (Key::Home, _) => 0,
                     (Key::End, _) => last,
                     (Key::ArrowDown, Some(i)) => (i + 1).min(last),
@@ -425,14 +558,15 @@ impl<K: Eq + Hash + Clone + 'static> State<K> {
                 let next_key = untrack(|| self.keys.with(|k| k[next].clone()));
                 let extend = mode == SelectionMode::Multiple && modifiers == Modifiers::SHIFT;
                 if extend {
+                    // The range runs from the anchor while it is selected,
+                    // else from where the keyboard starts.
                     let anchor = untrack(|| self.anchor.get())
+                        .filter(|a| selected.contains(a))
                         .and_then(|a| self.index_of(&a))
-                        .or(cursor)
+                        .or(origin)
                         .unwrap_or(next);
-                    if untrack(|| self.anchor.get()).is_none() {
-                        let anchor_key = untrack(|| self.keys.with(|k| k[anchor].clone()));
-                        self.anchor.set(Some(anchor_key));
-                    }
+                    let anchor_key = untrack(|| self.keys.with(|k| k[anchor].clone()));
+                    self.anchor.set(Some(anchor_key));
                     self.select(self.range(anchor, next));
                     self.cursor.set(Some(next_key));
                 } else if modifiers.is_empty() {
@@ -447,7 +581,7 @@ impl<K: Eq + Hash + Clone + 'static> State<K> {
     /// [`List::context_menu`]).
     fn targets_for(&self, key: &K) -> Vec<K> {
         if self.is_selected_now(key) {
-            return self.selected_keys();
+            return self.targets();
         }
         if self.mode() != SelectionMode::None {
             self.select_only(key);
@@ -457,6 +591,11 @@ impl<K: Eq + Hash + Clone + 'static> State<K> {
 
     /// The state a row is drawn in.
     fn row_state(&self, key: &K) -> ControlState {
+        if !self.focus_synced.replace(true) && self.focus.is_focused() {
+            // Rows mount after the list's widget is bound, so this is the
+            // first moment its focus can be read.
+            self.focused.set(true);
+        }
         if !self.is_selected(key) {
             ControlState::Rest
         } else if self.focused.get() {
@@ -503,23 +642,60 @@ impl<K: Eq + Hash + Clone + 'static> State<K> {
 // ---------------------------------------------------------------------------
 // Presentation
 
-impl<T: 'static, K: Eq + Hash + Clone + 'static> From<List<T, K>> for View {
-    fn from(list: List<T, K>) -> View {
-        scoped(move || mount(list))
+impl<K: Eq + Hash + Clone + 'static> From<List<K>> for View {
+    fn from(list: List<K>) -> View {
+        let List {
+            props,
+            on_activate,
+            context_menu,
+            empty,
+            accessory,
+            adapter,
+        } = list;
+        let ListProps {
+            label,
+            items,
+            selection,
+        } = props;
+        let parts = Parts {
+            label,
+            selection,
+            on_activate,
+            context_menu,
+            empty,
+        };
+        scoped(move || match adapter {
+            Some(adapter) => adapter(parts),
+            None => {
+                let items: Rc<dyn Fn() -> Vec<ListItem<K>>> = items.reader();
+                let row: RowFn<ListItem<K>> = Rc::new(move |item| ListRow {
+                    props: item.row.clone(),
+                    accessory: accessory.as_ref().and_then(|a| a(&item.key)),
+                });
+                mount(
+                    parts,
+                    items,
+                    Rc::new(|item: &ListItem<K>| item.key.clone()),
+                    row,
+                )
+            }
+        })
     }
 }
 
-fn mount<T: 'static, K: Eq + Hash + Clone + 'static>(list: List<T, K>) -> View {
-    let List {
-        props,
-        items,
-        key,
-        row,
+fn mount<T: 'static, K: Eq + Hash + Clone + 'static>(
+    parts: Parts<K>,
+    items: Rc<dyn Fn() -> Vec<T>>,
+    key: Rc<dyn Fn(&T) -> K>,
+    row: RowFn<T>,
+) -> View {
+    let Parts {
+        label,
         selection,
         on_activate,
         context_menu,
         empty,
-    } = list;
+    } = parts;
     let theme = use_theme();
     let look = memo(move || RowLook::resolve(&theme));
     let keys = {
@@ -540,6 +716,7 @@ fn mount<T: 'static, K: Eq + Hash + Clone + 'static>(list: List<T, K>) -> View {
         anchor: signal(None),
         cursor: signal(None),
         focused: signal(false),
+        focus_synced: Cell::new(false),
         focus: FocusHandle::default(),
         on_activate,
     });
@@ -592,11 +769,18 @@ fn mount<T: 'static, K: Eq + Hash + Clone + 'static>(list: List<T, K>) -> View {
         .a11y_role(AccessibilityRole::List)
         .focus_handle(&state.focus)
         .child(scroll);
-    if let Some(label) = props.label {
+    if let Some(label) = label {
         surface = surface.a11y_label(label);
     }
     if let Some(empty) = empty {
-        surface = surface.child(show(is_empty, move || slot::build(&empty)));
+        // Takes the list's whole frame while shown, so an empty state
+        // centres in the list.
+        surface = surface.child(
+            Column::new()
+                .grow()
+                .hidden(move || !is_empty())
+                .child(slot::build(&empty)),
+        );
     }
     {
         let state = state.clone();
@@ -608,7 +792,7 @@ fn mount<T: 'static, K: Eq + Hash + Clone + 'static>(list: List<T, K>) -> View {
     }
     if let Some(menu) = context_menu {
         let state = state.clone();
-        surface = surface.context_menu(move || menu(state.selected_keys()));
+        surface = surface.context_menu(move || menu(state.targets()));
     }
     tagged(
         style::paint(surface, |c| c.list, || ControlState::Rest, None),

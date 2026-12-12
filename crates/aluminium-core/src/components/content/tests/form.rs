@@ -139,9 +139,21 @@ fn grouped_rows_use_the_row_insets_and_row_height() {
             .filter(|(_, w)| w.kind == WidgetKind::Divider)
             .count();
         assert_eq!(divider, 2, "{name}: one between each pair of rows");
-        let size = frame_of(&ui, "Text size");
-        let row_top = select.y.min(size.y) - layout.row_inset_vertical;
+        // The last row runs from the divider above it to the group's end.
+        let divider = ui
+            .widgets
+            .iter()
+            .filter(|(id, w)| w.kind == WidgetKind::Divider && !ui.is_hidden(**id))
+            .map(|(id, _)| ui.absolute_frame(*id))
+            .filter(|f| f.y < group.y + group.height)
+            .fold(f32::MIN, |top, f| top.max(f.y + f.height));
+        let row_top = divider;
         let row_bottom = group.y + group.height;
+        let size = frame_of(&ui, "Text size");
+        assert!(
+            size.y >= row_top + layout.row_inset_vertical - 0.01,
+            "{name}: the top inset"
+        );
         assert!(
             row_bottom - row_top >= layout.row_height(ControlSize::Regular) - 0.01,
             "{name}: row height"
@@ -196,19 +208,20 @@ fn every_control_is_labelled_by_its_field_and_described_by_its_help() {
 
 #[test]
 fn an_error_shows_while_set_and_is_read_before_the_help() {
-    let error = signal(String::new());
+    let error = signal(None::<String>);
     for (name, theme) in IDIOMS {
         for style in [FormStyle::Grouped, FormStyle::Stacked] {
-            error.set(String::new());
+            error.set(None);
             let mut ui = run(theme(), 400.0, 300.0, move || {
-                Form::new()
-                    .style(style)
-                    .field(
-                        Field::new("Email", TextInput::new)
-                            .help("We never share it.")
-                            .error(move || error.get()),
-                    )
-                    .into()
+                let field = Field::new("Email", TextInput::new).help("We never share it.");
+                // The plain-data prop (a signal) in one presenter, the
+                // closure adapter in the other.
+                let field = if style == FormStyle::Grouped {
+                    field.error(error)
+                } else {
+                    field.error_with(move || error.get())
+                };
+                Form::new().style(style).field(field).into()
             });
             let what = format!("{name} {style:?}");
             let input = ui.only(WidgetKind::TextInput);
@@ -219,7 +232,7 @@ fn an_error_shows_while_set_and_is_read_before_the_help() {
                 "{what}"
             );
             let before = ui.absolute_frame(input);
-            error.set("Enter an address like name@example.com.".to_string());
+            error.set(Some("Enter an address like name@example.com.".to_string()));
             ui.flush();
             assert_eq!(tagged(&ui, tags::FORM_ERROR).len(), 1, "{what}");
             assert_eq!(
@@ -413,5 +426,119 @@ fn a_group_titles_its_content_on_the_group_surface() {
         assert_eq!(group.a11y_label.as_deref(), Some("Network"));
         assert_eq!(group.corner_radius, theme.metrics.radius.large, "{name}");
         spacing_on_scale(&ui, &theme).unwrap_or_else(|e| panic!("{name}: {e}"));
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Review regressions (PR #28): each failed before its fix.
+
+/// An uncontrolled text field (no binding) keeps its widget, its text and
+/// its focus through every idiom switch: the form never rebuilds its
+/// controls.
+#[test]
+fn an_unbound_text_field_survives_an_idiom_switch() {
+    let theme = signal(macos());
+    let mut ui = HeadlessUi::new(
+        App::new()
+            .window(
+                Window::new("t", || {
+                    Form::new()
+                        .context(FormContext::Dialog)
+                        .field(Field::new("Name", TextInput::new))
+                        .into()
+                })
+                .size(500.0, 300.0),
+            )
+            .theme(theme),
+    );
+    let id = ui.only(WidgetKind::TextInput);
+    ui.focus(id);
+    ui.type_text(id, "unsaved draft");
+    for (step, next) in [
+        ("gnome", gnome()),
+        ("windows", windows()),
+        ("macos", macos()),
+    ] {
+        theme.set(next);
+        ui.flush();
+        let now = ui.only(WidgetKind::TextInput);
+        assert_eq!(
+            (now, ui.widgets[&now].text.as_str(), ui.focused()),
+            (id, "unsaved draft", Some(id)),
+            "{step}"
+        );
+    }
+}
+
+/// A deferred builder before the control (a `Dyn` status line, a scoped
+/// decoration) does not take the field's label from it.
+#[test]
+fn a_deferred_view_before_the_control_does_not_take_its_label() {
+    use crate::view::{Column, Dyn};
+    let decorations: [fn() -> View; 2] = [
+        || Dyn::new(|| Text::new("Status").into()).into(),
+        || crate::components::content::form::scoped(|| Text::new("Status").into()),
+    ];
+    for decoration in decorations {
+        let ui = run(macos(), 500.0, 300.0, move || {
+            Field::new("Name", move || {
+                Column::new().child(decoration()).child(TextInput::new())
+            })
+            .help("Full name")
+            .into()
+        });
+        let input = &ui.widgets[&ui.only(WidgetKind::TextInput)];
+        assert_eq!(
+            (input.a11y_label.as_deref(), input.a11y_help.as_deref()),
+            (Some("Name"), Some("Full name"))
+        );
+    }
+}
+
+/// A control the field only learns of when a deferred builder runs is
+/// still labelled, and a static control after it is not labelled twice.
+#[test]
+fn a_control_inside_a_deferred_view_is_labelled_when_it_builds() {
+    use crate::view::{Column, Dyn};
+    let ui = run(macos(), 500.0, 300.0, || {
+        Field::new("Name", || Dyn::new(|| TextInput::new().into()))
+            .help("Full name")
+            .into()
+    });
+    let input = &ui.widgets[&ui.only(WidgetKind::TextInput)];
+    assert_eq!(input.a11y_label.as_deref(), Some("Name"));
+    let ui = run(macos(), 500.0, 300.0, || {
+        Field::new("Name", || {
+            Column::new()
+                .child(TextInput::new().test_id("first"))
+                .child(Dyn::new(|| TextInput::new().test_id("second").into()))
+        })
+        .into()
+    });
+    let label_of = |tag: &str| {
+        let (_, w) = ui
+            .widgets
+            .iter()
+            .find(|(_, w)| w.a11y_identifier.as_deref() == Some(tag))
+            .unwrap();
+        w.a11y_label.clone()
+    };
+    assert_eq!(label_of("first").as_deref(), Some("Name"));
+    assert_eq!(label_of("second"), None);
+}
+
+/// In a stacked form a control that is not a text entry keeps its own
+/// width.
+#[test]
+fn a_stacked_button_keeps_its_own_width() {
+    for (name, theme) in IDIOMS {
+        let ui = run(theme(), 500.0, 300.0, || {
+            Form::new()
+                .style(FormStyle::Stacked)
+                .field(Field::new("Retry", || crate::view::Button::new("Go")))
+                .into()
+        });
+        let f = ui.absolute_frame(ui.only(WidgetKind::Button));
+        assert!(f.width < 250.0, "{name}: {f:?}");
     }
 }

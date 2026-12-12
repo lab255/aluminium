@@ -65,12 +65,10 @@ pub(super) fn tagged(ui: &HeadlessUi, tag: &str) -> Vec<WidgetId> {
     hits.into_iter().map(|(_, id)| id).collect()
 }
 
-/// The window-relative frame of the widget showing `text`.
+/// The window-relative frame of the visible widget showing `text` (a
+/// form keeps each label in both presenters' places, one of them hidden).
 pub(super) fn frame_of(ui: &HeadlessUi, text: &str) -> Rect {
-    let id = ui
-        .find_by_text(text)
-        .unwrap_or_else(|| panic!("no widget shows {text:?}"));
-    ui.absolute_frame(id)
+    ui.absolute_frame(visible_text(ui, text))
 }
 
 /// The visible widget showing `text` (hidden duplicates are skipped).

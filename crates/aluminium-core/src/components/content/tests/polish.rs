@@ -50,6 +50,9 @@ fn all_tagged(ui: &HeadlessUi) -> Vec<WidgetId> {
 ///
 /// - Consecutive tagged native siblings, one below the other and
 ///   overlapping horizontally: the vertical gap between them.
+/// - Consecutive tagged native siblings side by side: the horizontal gap,
+///   unless the second is pinned at its tagged container's trailing inset
+///   (a grouped row's control), where the gap is the line's slack.
 /// - A tagged widget inside a tagged container: its leading or its
 ///   trailing inset.
 pub(super) fn spacing_on_scale(ui: &HeadlessUi, theme: &Theme) -> Result<(), String> {
@@ -65,25 +68,39 @@ pub(super) fn spacing_on_scale(ui: &HeadlessUi, theme: &Theme) -> Result<(), Str
             .into_iter()
             .filter(|id| tagged.contains(id))
             .collect();
-        for pair in siblings.windows(2) {
-            let (a, b) = (ui.absolute_frame(pair[0]), ui.absolute_frame(pair[1]));
-            let below = b.y >= a.y + a.height - EPSILON;
-            let overlap = b.x < a.x + a.width && a.x < b.x + b.width;
-            if below && overlap {
-                let gap = b.y - (a.y + a.height);
-                if !on_scale(gap, &scale) {
-                    failures.push(format!(
-                        "gap {gap} between {} and {}",
-                        describe(ui, pair[0]),
-                        describe(ui, pair[1])
-                    ));
-                }
-            }
-        }
         let container = match parent {
             NativeParent::SurfaceContent(c) | NativeParent::ScrollContent(c) => Some(c),
             _ => None,
         };
+        // A widget pinned at its tagged container's trailing inset: the
+        // space before it is the line's slack, not a gap anyone chose.
+        let pinned_trailing = |id: WidgetId| {
+            container.filter(|c| tagged.contains(c)).is_some_and(|c| {
+                let (f, outer) = (ui.widgets[&id].frame, ui.widgets[&c].frame);
+                on_scale(outer.width - (f.x + f.width), &scale)
+            })
+        };
+        for pair in siblings.windows(2) {
+            let (a, b) = (ui.absolute_frame(pair[0]), ui.absolute_frame(pair[1]));
+            let below = b.y >= a.y + a.height - EPSILON;
+            let overlap_x = b.x < a.x + a.width && a.x < b.x + b.width;
+            let beside = b.x >= a.x + a.width - EPSILON;
+            let overlap_y = b.y < a.y + a.height && a.y < b.y + b.height;
+            let gap = if below && overlap_x {
+                Some(b.y - (a.y + a.height))
+            } else if beside && overlap_y && !pinned_trailing(pair[1]) {
+                Some(b.x - (a.x + a.width))
+            } else {
+                None
+            };
+            if let Some(gap) = gap.filter(|g| !on_scale(*g, &scale)) {
+                failures.push(format!(
+                    "gap {gap} between {} and {}",
+                    describe(ui, pair[0]),
+                    describe(ui, pair[1])
+                ));
+            }
+        }
         if let Some(container) = container.filter(|c| tagged.contains(c)) {
             let outer = ui.widgets[&container].frame;
             for id in &siblings {
@@ -152,7 +169,8 @@ pub(super) fn form_columns_align(ui: &HeadlessUi, grouped: bool) -> Result<(), S
 }
 
 /// `no_clipped_text`: no visible label's text, measured as layout measures
-/// it, is larger than its frame (wider, or taller once wrapped to it).
+/// it, is larger than its frame: wider, or (wrapped) taller once wrapped to
+/// it or with a word wider than it.
 pub(super) fn no_clipped_text(ui: &HeadlessUi) -> Result<(), String> {
     let mut failures = Vec::new();
     for (id, w) in &ui.widgets {
@@ -167,7 +185,12 @@ pub(super) fn no_clipped_text(ui: &HeadlessUi) -> Result<(), String> {
         let f = w.frame;
         let fits = if w.wrap {
             let size = HeuristicMeasurer.measure(&w.text, &style, Some(f.width));
-            size.height <= f.height + EPSILON
+            // Wrapping breaks between words, never inside one: every word
+            // must fit the width on its own.
+            let words_fit = w.text.split_whitespace().all(|word| {
+                HeuristicMeasurer.measure(word, &style, None).width <= f.width + EPSILON
+            });
+            words_fit && size.height <= f.height + EPSILON
         } else {
             let size = HeuristicMeasurer.measure(&w.text, &style, None);
             size.width <= f.width + EPSILON && size.height <= f.height + EPSILON
@@ -260,5 +283,37 @@ fn a_squeezed_label_fails_no_clipped_text() {
     };
     let text = HeuristicMeasurer.measure("Hello, world", &style, None);
     ui.widgets.get_mut(&id).unwrap().frame.width = text.width - 1.0;
+    assert!(no_clipped_text(&ui).is_err());
+}
+
+/// A horizontal off-scale gap between tagged siblings fails
+/// `spacing_on_scale`.
+#[test]
+fn an_off_scale_horizontal_gap_fails_spacing_on_scale() {
+    use crate::view::Row;
+    let theme = macos();
+    let ui = run(theme.clone(), 400.0, 300.0, || {
+        // Seven points: no space in any table.
+        Row::new()
+            .gap(7.0)
+            .child(Text::new("a").test_id(tags::FORM_LABEL))
+            .child(Text::new("b").test_id(tags::FORM_CONTROL))
+            .into()
+    });
+    assert!(spacing_on_scale(&ui, &theme).is_err());
+}
+
+/// A wrapped word wider than its frame fails `no_clipped_text`, however
+/// tall the frame.
+#[test]
+fn a_word_wider_than_its_wrapped_frame_fails_no_clipped_text() {
+    let mut ui = run(macos(), 400.0, 300.0, || {
+        Text::new("Component").wrap().into()
+    });
+    no_clipped_text(&ui).expect("fits as laid out");
+    let id = ui.find_by_text("Component").unwrap();
+    let frame = &mut ui.widgets.get_mut(&id).unwrap().frame;
+    frame.width = 2.0;
+    frame.height = 100.0;
     assert!(no_clipped_text(&ui).is_err());
 }

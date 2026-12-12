@@ -36,6 +36,8 @@ pub use form::{
     Field, FieldProps, Form, FormProps, FormRow, LabeledContent, Section, SectionProps,
 };
 pub use group::{Group, GroupProps};
-pub use list::{List, ListProps, ListRow, ListRowProps, Selection, SelectionMode};
-pub use slot::{slot, tags, Slot, TextSource};
+pub use list::{
+    Accessory, List, ListItem, ListProps, ListRow, ListRowProps, Selection, SelectionMode,
+};
+pub use slot::{slot, tags, Bound, Slot};
 pub use style::{content_styles, ContentStyles};

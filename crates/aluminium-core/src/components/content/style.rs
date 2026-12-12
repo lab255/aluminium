@@ -78,9 +78,6 @@ pub fn content_styles(_theme: &Theme) -> ContentStyles {
     ContentStyles::default()
 }
 
-/// Which container style a surface takes.
-pub(crate) type Pick = fn(&ContentStyles) -> ComponentStyle;
-
 /// Paint `surface` with a container style in a state chosen reactively:
 /// background, border colour and width, and corner radius, each a
 /// reactive prop that follows the theme in scope (and `state` and
@@ -88,16 +85,17 @@ pub(crate) type Pick = fn(&ContentStyles) -> ComponentStyle;
 /// a surface re-presented in another state never keeps a stale value.
 pub(crate) fn paint(
     mut surface: Surface,
-    pick: Pick,
+    pick: impl Fn(&ContentStyles) -> ComponentStyle + 'static,
     state: impl Fn() -> ControlState + 'static,
     override_border: Option<Rc<dyn Fn() -> Color>>,
 ) -> Surface {
     let state = Rc::new(state);
+    let pick = Rc::new(pick);
     // One theme lookup per prop, made on the prop's first run (at mount,
     // where the scope and window are known).
     let el = surface.el_mut();
     {
-        let state = state.clone();
+        let (state, pick) = (state.clone(), pick.clone());
         let theme = Rc::new(theme::LazyTheme::default());
         el.push_dyn_prop(
             Prop::Background(CLEAR.into()),
@@ -109,7 +107,7 @@ pub(crate) fn paint(
         );
     }
     {
-        let state = state.clone();
+        let (state, pick) = (state.clone(), pick.clone());
         let theme = Rc::new(theme::LazyTheme::default());
         el.push_dyn_prop(
             Prop::BorderColor(CLEAR.into()),
@@ -127,7 +125,7 @@ pub(crate) fn paint(
         );
     }
     {
-        let state = state.clone();
+        let (state, pick) = (state.clone(), pick.clone());
         let theme = Rc::new(theme::LazyTheme::default());
         el.push_dyn_prop(
             Prop::BorderWidth(0.0),

@@ -9,23 +9,23 @@
 //! | Grouped rows | `Grouped`, and `Automatic` on every page | Each section's rows on one group surface, separated by inset dividers. A row has the label (and help) at the leading row inset and the control at the trailing one. |
 //! | Stacked labels | `Stacked`, and `Columns` until WS-9 Phase B's `Grid` lands | Each label above its control, [`Space::Related`] apart; help and errors under the control. |
 //!
-//! Both presenters build the same element skeleton, so switching between
-//! them (an idiom change, a theme switch) patches the form in place: every
-//! control keeps its native widget, its value and its keyboard focus. Only
-//! labels and help text move between the leading column and the lines
-//! above and below the control.
+//! A form is built once: what differs between the presenters is shown,
+//! hidden or restyled reactively, so switching between them (an idiom
+//! change, a theme switch) rebuilds no control. Every control keeps its
+//! native widget, its value (bound or not) and its keyboard focus.
 
-use super::slot::{self, label_control, tagged, tags, ControlA11y, Slot, TextSource};
+use super::slot::{self, label_control, tagged, tags, Bound, ControlA11y, Slot};
 use super::style::{self, ContentStyles};
 use crate::protocol::ControlSize;
-use crate::reactive::{memo, Signal};
+use crate::reactive::{memo, Memo, Signal};
 use crate::style::{Align, Dim};
 use crate::theme::{
     use_theme, ColorToken, ComponentStyle, ControlState, FormContext, FormStyle, Insets, Length,
     Space, TextRole, Theme,
 };
 use crate::view::{
-    Column, Divider, Dyn, ElementKind, Row, ScopedView, Surface, Switch, Text, View, ViewNode,
+    Column, Divider, Dyn, ElementBuilder, ElementKind, Row, ScopedView, Surface, Switch, Text,
+    View, ViewNode,
 };
 use std::rc::Rc;
 
@@ -59,9 +59,9 @@ impl Default for FormProps {
 /// | Grouped rows | `Grouped`, and `Automatic` on every page | Each section's rows on one group surface, separated by inset dividers. A row has the label (and help) at the leading row inset and the control at the trailing one. |
 /// | Stacked labels | `Stacked`, and `Columns` until WS-9 Phase B's `Grid` lands | Each label above its control, [`Space::Related`] apart; help and errors under the control. |
 ///
-/// Switching between them (an idiom change, a theme switch) patches the
-/// form in place: every control keeps its native widget, its value and its
-/// keyboard focus.
+/// Switching between them (an idiom change, a theme switch) rebuilds no
+/// control: every control keeps its native widget, its value (bound to a
+/// signal or not) and its keyboard focus.
 ///
 /// ```
 /// use aluminium_core::prelude::*;
@@ -226,9 +226,11 @@ pub struct FieldProps {
     /// Help text: shown under the label (grouped) or the control
     /// (stacked), and the control's accessible description.
     pub help: Option<String>,
-    /// An error, shown in the danger colour while it is not empty and read
-    /// before the help text. Usually follows a validation signal.
-    pub error: Option<TextSource>,
+    /// An error, shown in the danger colour while it is `Some` and not
+    /// empty, and read before the help text: a value, or a signal the app's
+    /// validation writes. ([`Field::error_with`] derives it from a closure
+    /// instead.)
+    pub error: Bound<Option<String>>,
     /// Marks the label with an asterisk.
     pub required: bool,
 }
@@ -244,6 +246,9 @@ pub struct Field {
     pub props: FieldProps,
     /// The `control` slot.
     pub control: Slot,
+    /// A Rust adapter for the error (see [`Field::error_with`]). When set
+    /// it replaces `props.error`.
+    pub error_with: Option<Rc<dyn Fn() -> Option<String>>>,
 }
 
 impl Field {
@@ -255,6 +260,7 @@ impl Field {
                 ..FieldProps::default()
             },
             control: slot::slot(control),
+            error_with: None,
         }
     }
 
@@ -270,11 +276,36 @@ impl Field {
         self
     }
 
-    /// An error message: a string, or a closure that returns the current
-    /// one (empty for none).
-    pub fn error(mut self, error: impl Into<TextSource>) -> Self {
-        self.props.error = Some(error.into());
+    /// An error message: a string, an `Option<String>`, or a
+    /// `Signal<Option<String>>` the app's validation writes (`None` or
+    /// empty for none).
+    pub fn error(mut self, error: impl Into<Bound<Option<String>>>) -> Self {
+        self.props.error = error.into();
+        self.error_with = None;
         self
+    }
+
+    /// The error as a closure of app state, re-run when what it reads
+    /// changes: a Rust adapter over [`FieldProps::error`] (`None` or empty
+    /// for none).
+    pub fn error_with(mut self, error: impl Fn() -> Option<String> + 'static) -> Self {
+        self.error_with = Some(Rc::new(error));
+        self
+    }
+
+    /// The current error, tracked: the adapter if there is one, else the
+    /// prop. Empty for none.
+    fn error_reader(&self) -> Rc<dyn Fn() -> String> {
+        let read: Rc<dyn Fn() -> Option<String>> = match &self.error_with {
+            Some(f) => f.clone(),
+            None => self.props.error.reader(),
+        };
+        Rc::new(move || read().unwrap_or_default())
+    }
+
+    /// Whether the field can show an error at all.
+    fn may_err(&self) -> bool {
+        self.error_with.is_some() || !matches!(self.props.error, Bound::Value(None))
     }
 
     /// Mark the field as required.
@@ -328,26 +359,15 @@ impl Presenter {
     }
 }
 
-/// Everything about the theme a presentation depends on beyond tokens
-/// (which follow the theme by themselves). The form is rebuilt, in place,
-/// only when this changes.
-#[derive(Clone, Copy, PartialEq, Debug)]
+/// What a form's presentation follows, beyond tokens (which follow the
+/// theme by themselves): read reactively by the nodes that differ between
+/// presenters, so nothing is rebuilt.
+#[derive(Clone, Copy)]
 struct Presentation {
-    presenter: Presenter,
-    row_height: f32,
-}
-
-impl Presentation {
-    fn of(props: FormProps, theme: &Theme) -> Self {
-        Self {
-            presenter: Presenter::resolve(props, theme),
-            row_height: theme.layout.row_height(ControlSize::Regular),
-        }
-    }
-
-    fn grouped(self) -> bool {
-        self.presenter == Presenter::Grouped
-    }
+    /// Grouped rows (else stacked labels).
+    grouped: Memo<bool>,
+    /// A grouped row's minimum height.
+    row_height: Memo<f32>,
 }
 
 /// A view built at mount inside a reactive scope of its own, where the
@@ -363,12 +383,17 @@ pub(crate) fn scoped(build: impl FnOnce() -> View + 'static) -> View {
 
 impl From<Form> for View {
     fn from(form: Form) -> View {
-        let form = Rc::new(form);
         scoped(move || {
             let theme = use_theme();
             let props = form.props;
-            let presentation = memo(move || theme.with(|t| Presentation::of(props, t)));
-            Dyn::new(move || present_form(&form, presentation.get())).into()
+            let p = Presentation {
+                grouped: {
+                    let theme = theme.clone();
+                    memo(move || theme.with(|t| Presenter::resolve(props, t) == Presenter::Grouped))
+                },
+                row_height: memo(move || theme.with(|t| t.layout.row_height(ControlSize::Regular))),
+            };
+            present_form(&form, p)
         })
     }
 }
@@ -398,11 +423,6 @@ fn present_form(form: &Form, p: Presentation) -> View {
         .into()
 }
 
-/// No container chrome: what a stacked form's section surface takes.
-fn bare(_: &ContentStyles) -> ComponentStyle {
-    ComponentStyle::default()
-}
-
 fn present_section(section: &Section, p: Presentation) -> View {
     let mut column = Column::new().gap(Space::SectionHeader);
     if let Some(title) = &section.props.title {
@@ -417,16 +437,24 @@ fn present_section(section: &Section, p: Presentation) -> View {
         .iter()
         .enumerate()
         .map(|(i, row)| present_row(row, p, i + 1 == count));
-    let (pick, gap): (style::Pick, Length) = if p.grouped() {
-        (|c| c.group, Length::Points(0.0))
-    } else {
-        (bare, Space::Control.into())
-    };
-    let mut surface = Surface::new().gap(gap).children(rows);
+    let mut surface = Surface::new().children(rows);
     if let Some(title) = &section.props.title {
         surface = surface.a11y_label(title.clone());
     }
-    let surface = style::paint(surface, pick, || ControlState::Rest, None);
+    // The group surface's chrome while grouped; none while stacked.
+    let grouped = p.grouped;
+    let surface = style::paint(
+        surface,
+        move |c: &ContentStyles| {
+            if grouped.get() {
+                c.group
+            } else {
+                ComponentStyle::default()
+            }
+        },
+        || ControlState::Rest,
+        None,
+    );
     column = column.child(tagged(surface, tags::FORM_GROUP));
     if let Some(footer) = &section.props.footer {
         column = column.child(tagged(
@@ -440,22 +468,30 @@ fn present_section(section: &Section, p: Presentation) -> View {
     column.into()
 }
 
+/// What a row shows besides its control.
+struct Line<'a> {
+    label: String,
+    help: Option<&'a str>,
+    /// The error, tracked (empty for none), if the row can have one.
+    error: Option<Rc<dyn Fn() -> String>>,
+}
+
 fn present_row(row: &FormRow, p: Presentation, last: bool) -> View {
     match row {
         FormRow::Field(field) => {
             let FieldProps {
                 label,
                 help,
-                error,
                 required,
+                ..
             } = &field.props;
+            let error = field.may_err().then(|| field.error_reader());
             let mut control = slot::build(&field.control);
-            let description = describe(help.clone(), error.clone());
             label_control(
                 &mut control,
                 &Rc::new(ControlA11y {
                     label: label.clone(),
-                    description,
+                    description: describe(help.clone(), error.clone()),
                 }),
             );
             let shown = if *required {
@@ -466,22 +502,35 @@ fn present_row(row: &FormRow, p: Presentation, last: bool) -> View {
             } else {
                 label.clone()
             };
-            present_line(&shown, help.as_deref(), error.as_ref(), control, p, last)
+            let line = Line {
+                label: shown,
+                help: help.as_deref(),
+                error,
+            };
+            present_line(line, control, p, last)
         }
         FormRow::Content(content) => {
             let view = slot::build(&content.content);
-            present_line(&content.label, None, None, view, p, last)
+            let line = Line {
+                label: content.label.clone(),
+                help: None,
+                error: None,
+            };
+            present_line(line, view, p, last)
         }
     }
 }
 
 /// The accessible description of a field's control: its error (while
 /// there is one), then its help.
-fn describe(help: Option<String>, error: Option<TextSource>) -> Option<Rc<dyn Fn() -> String>> {
+fn describe(
+    help: Option<String>,
+    error: Option<Rc<dyn Fn() -> String>>,
+) -> Option<Rc<dyn Fn() -> String>> {
     match (help, error) {
         (None, None) => None,
         (help, error) => Some(Rc::new(move || {
-            let error = error.as_ref().map(TextSource::get).unwrap_or_default();
+            let error = error.as_ref().map(|e| e()).unwrap_or_default();
             match (&help, error.is_empty()) {
                 (Some(help), false) => format!("{error} {help}"),
                 (Some(help), true) => help.clone(),
@@ -510,116 +559,181 @@ fn help_text(help: &str) -> View {
     .into()
 }
 
-fn error_text(error: &TextSource) -> View {
-    let text = match error {
-        TextSource::Static(s) => Text::new(s.clone()),
-        TextSource::Dynamic(f) => {
-            let f = f.clone();
-            Text::dynamic(move || f())
-        }
-    };
-    let shown = error.clone();
+fn error_text(error: &Rc<dyn Fn() -> String>) -> View {
+    let (text, shown) = (error.clone(), error.clone());
     tagged(
-        text.text_style(TextRole::Footnote)
+        Text::dynamic(move || text())
+            .text_style(TextRole::Footnote)
             .color(ColorToken::Danger)
             .wrap()
-            .hidden(move || shown.get().is_empty()),
+            .hidden(move || shown().is_empty()),
         tags::FORM_ERROR,
     )
     .into()
 }
 
-/// Under a stacked label, a text field, secure field or text area spans
-/// the form, as data-entry forms do on every platform, unless the app gave
-/// it a width. Other controls keep their own size.
-fn stretch_text_entry(mut view: View) -> View {
+/// Whether `view` is a text field, secure field or text area the app gave
+/// no width: under a stacked label it spans the form, as data-entry forms
+/// do on every platform. Other controls keep their own size.
+fn is_stretchy_entry(view: &View) -> bool {
+    matches!(&view.node, ViewNode::Element(el)
+        if matches!(el.kind, ElementKind::TextInput | ElementKind::SecureInput | ElementKind::TextArea)
+            && el.style.width == Dim::Auto)
+}
+
+/// Give a stretchy text entry (see [`is_stretchy_entry`]) all of its
+/// column's width.
+fn stretch(mut view: View) -> View {
     if let ViewNode::Element(el) = &mut view.node {
-        let entry = matches!(
-            el.kind,
-            ElementKind::TextInput | ElementKind::SecureInput | ElementKind::TextArea
-        );
-        if entry && el.style.width == Dim::Auto {
-            // All of the column's width: a proportion, not a size.
-            el.style.width = Dim::Percent(100.0);
-        }
+        // All of the column's width: a proportion, not a size.
+        el.style.width = Dim::Percent(100.0);
     }
     view
 }
 
-/// One form row. The skeleton is the same in both presenters, so a
-/// re-presentation reuses every node down to the control:
+/// `column` growing from nothing rather than from its content, so columns
+/// that share a line split it evenly whatever they hold (a grouped row's
+/// label column and a text entry beside it), and an error appearing under
+/// a label does not move the control.
+fn from_zero(mut column: Column) -> Column {
+    column.el_mut().style.flex_basis = Dim::Px(0.0);
+    column
+}
+
+/// An empty column whose only size is `insets`: a spacer that is shown
+/// while grouped, in place of padding (padding is not reactive).
+fn inset_spacer(insets: Insets, grouped: Memo<bool>) -> Column {
+    Column::new().padding(insets).hidden(move || !grouped.get())
+}
+
+/// Insets with one edge set.
+fn edge(left: Length, top: Length, right: Length, bottom: Length) -> Insets {
+    Insets {
+        left,
+        top,
+        right,
+        bottom,
+    }
+}
+
+/// One form row. Built once: switching presenter only hides and shows
+/// nodes, so the control is never rebuilt and keeps its native widget, its
+/// text (bound or not), and its focus.
 ///
 /// ```text
 /// Column outer
-///   Column field         grouped: row insets, row height
-///     Column above       stacked: [label]          (hidden when grouped)
-///     Row line
-///       Column lead      grouped: [label, help, error]  (hidden when stacked)
-///       Column trail     [control]
-///     Column below       stacked: [help, error]    (hidden when grouped or empty)
-///   Divider              grouped, between rows
+///   Row field                     align Center
+///     spacer        grouped: leading row inset
+///     Dyn strut     grouped: the row height
+///     Column body   grow
+///       spacer      grouped: top row inset
+///       Column above        stacked: [label], Related above the line
+///       Row line
+///         Column lead       grouped: [label, help, error], grows
+///         Column control    [control]; grows for a text entry
+///         Column filler     stacked: the rest of the line, so a control
+///                           keeps its own width
+///       Column below        stacked: [help, error], Related under the line
+///       spacer      grouped: bottom row inset
+///     spacer        grouped: trailing row inset
+///   Divider          grouped, between rows
+///   spacer           stacked, between rows: Space::Control
 /// ```
-fn present_line(
-    label: &str,
-    help: Option<&str>,
-    error: Option<&TextSource>,
-    control: View,
-    p: Presentation,
-    last: bool,
-) -> View {
-    let grouped = p.grouped();
+fn present_line(line: Line<'_>, control: View, p: Presentation, last: bool) -> View {
+    let grouped = p.grouped;
+    let stacked = move || !grouped.get();
+    let zero = Length::Points(0.0);
+    let Line { label, help, error } = line;
+
     // Children at their own width, so a label's frame is its text.
-    let mut lead = Column::new()
+    let lead = from_zero(Column::new())
         .gap(Space::Xxs)
         .grow()
         .align(Align::Start)
-        .hidden(!grouped);
-    let mut above = Column::new().hidden(grouped);
-    let mut below = Column::new().gap(Space::Xxs);
-    if grouped {
-        lead = lead.child(label_text(label));
-        lead = lead.children(help.map(help_text));
-        lead = lead.children(error.map(error_text));
-        below = below.hidden(true);
-    } else {
-        above = above.child(label_text(label));
-        below = below.children(help.map(help_text));
-        below = below.children(error.map(error_text));
-        // Hidden while there is nothing under the control, so no gap is
-        // left for it.
+        .margin(edge(zero, zero, Space::Control.into(), zero))
+        .hidden(stacked)
+        .child(label_text(&label))
+        .children(help.map(help_text))
+        .children(error.as_ref().map(error_text));
+    let above = Column::new()
+        .margin(edge(zero, zero, zero, Space::Related.into()))
+        .hidden(move || grouped.get())
+        .child(label_text(&label));
+    let below = {
         let has_help = help.is_some();
-        let error = error.cloned();
-        below =
-            below.hidden(move || !has_help && error.as_ref().is_none_or(|e| e.get().is_empty()));
-    }
-    let trail = if grouped {
-        // The control keeps its own size at the trailing row inset.
-        Column::new().align(Align::End).child(control)
-    } else {
-        Column::new().grow().child(stretch_text_entry(control))
+        let err = error.clone();
+        Column::new()
+            .gap(Space::Xxs)
+            .margin(edge(zero, Space::Related.into(), zero, zero))
+            // Hidden while there is nothing under the control, so no gap is
+            // left for it.
+            .hidden(move || {
+                grouped.get() || (!has_help && err.as_ref().is_none_or(|e| e().is_empty()))
+            })
+            .children(help.map(help_text))
+            .children(error.as_ref().map(error_text))
     };
+    let stretchy = is_stretchy_entry(&control);
+    let control = if stretchy {
+        from_zero(Column::new()).grow().child(stretch(control))
+    } else {
+        Column::new().child(control)
+    };
+    let filler = Column::new()
+        .grow()
+        .hidden(move || grouped.get() || stretchy);
     let line = Row::new()
         .align(Align::Center)
-        .gap(Space::Control)
         .child(lead)
-        .child(trail);
-    let mut field = Column::new()
-        .gap(Space::Related)
+        .child(control)
+        .child(filler);
+
+    let strut = Dyn::new(move || {
+        if grouped.get() {
+            Column::new().min_height(p.row_height.get()).into()
+        } else {
+            Column::new().into()
+        }
+    });
+    let body = Column::new()
+        .grow()
+        .child(inset_spacer(
+            edge(zero, Space::RowInsetVertical.into(), zero, zero),
+            grouped,
+        ))
         .child(above)
         .child(line)
-        .child(below);
-    if grouped {
-        field = field.padding(Insets::ROW).min_height(p.row_height);
-    }
+        .child(below)
+        .child(inset_spacer(
+            edge(zero, zero, zero, Space::RowInsetVertical.into()),
+            grouped,
+        ));
+    let field = Row::new()
+        .align(Align::Center)
+        .child(inset_spacer(
+            edge(Space::RowInsetHorizontal.into(), zero, zero, zero),
+            grouped,
+        ))
+        .child(strut)
+        .child(body)
+        .child(inset_spacer(
+            edge(zero, zero, Space::RowInsetHorizontal.into(), zero),
+            grouped,
+        ));
+
     let mut outer = Column::new().child(field);
-    if grouped && !last {
-        // Inset at the leading edge, like the platforms' grouped lists.
-        outer = outer.child(Divider::new().margin(Insets {
-            left: Space::RowInsetHorizontal.into(),
-            top: Length::Points(0.0),
-            right: Length::Points(0.0),
-            bottom: Length::Points(0.0),
-        }));
+    if !last {
+        outer = outer
+            // Inset at the leading edge, like the platforms' grouped lists.
+            .child(
+                Divider::new()
+                    .margin(edge(Space::RowInsetHorizontal.into(), zero, zero, zero))
+                    .hidden(stacked),
+            )
+            .child(
+                inset_spacer(edge(zero, Space::Control.into(), zero, zero), grouped)
+                    .hidden(move || grouped.get()),
+            );
     }
     outer.into()
 }
