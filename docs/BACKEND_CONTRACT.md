@@ -129,8 +129,11 @@ front of (`None` appends it), and `Reorder { id, before }` moves an existing
 widget the same way. Keyboard focus order (the key-view loop on AppKit, Tab
 order on Win32, focus chain on GTK) and the accessibility tree's child order
 follow sibling order, so they follow document order too. Z-order between
-siblings follows it as well, later siblings above earlier ones, though the
-core's layouts do not overlap widgets. `UiCore::document_order()` returns the
+siblings follows it as well: later siblings are drawn above earlier ones and
+get pointer events first. Widgets can overlap (the overlay layer, absolutely
+placed views; see [Z-order](#z-order-and-the-overlay-layer)), so a backend
+must keep native z-order equal to sibling order, not just the frames
+apart. `UiCore::document_order()` returns the
 expected order per native parent, and the headless backend asserts after
 every batch that its tracked sibling order equals it.
 
@@ -208,7 +211,7 @@ debug; ignore in release).
 | `AccessibilityLabel`, `AccessibilityHelp`, `AccessibilityHidden`, `AccessibilityIdentifier` | every kind | See [Accessibility](#accessibility). |
 | `AccessibilityRole` | Surface, Image                  | See [Accessibility](#accessibility). |
 | `Focusable`     | Surface                             | See [Focus and keyboard](#focus-and-keyboard). |
-| `KeyEquivalent`, `ButtonRole` | Button                | See [Focus and keyboard](#focus-and-keyboard). |
+| `KeyEquivalent`, `ButtonRole` | Button (`ButtonRole` also on a clickable Surface, with `surface_button_roles`) | See [Focus and keyboard](#focus-and-keyboard). |
 | `ButtonStyle`   | Button                              | `Bordered` (default), `Prominent` (accent-filled primary action), `Plain` (borderless), `Link` (hyperlink-styled). AppKit bezel style and tint; GTK CSS classes (`suggested-action`, `flat`, `link`); themed component variant on Win32. |
 | `ControlSize`   | Button, TextInput, SecureInput, Checkbox, Slider, Select, Switch, RadioGroup, NumberInput | `Small`, `Regular` (default), `Large`. AppKit `NSControlSize`; GTK CSS classes; may be a no-op on Win32. Intrinsic sizes per control size come from the platform metrics (WS-2), not from the backend resizing frames. |
 | `LineLimit`     | Label                               | At most this many lines (`0`: no limit). The core measures at most that many lines; draw at most that many, truncating the last according to `Truncation`. |
@@ -499,7 +502,9 @@ consumes it ends dispatch. "Plain" means no modifiers.
      emits `Clicked` and the key is consumed, provided the surface still has
      focus and can take it once the core's reply to `KeyDown` is applied.
      (The reply can hide, disable or destroy the surface, or move focus.) Other keys continue, so window
-     shortcuts still work while a custom control has focus.
+     shortcuts still work while a custom control has focus. Plain Return
+     clicks it only where the platform gives Return to the focused
+     control: see "Who owns Return" after step 4.
    * Sliders, selects and radio groups consume the arrows, Home, End, Page
      Up/Down and Space for their own adjustment.
 3. **Key equivalents.** The first visible, enabled button in document order
@@ -509,10 +514,46 @@ consumes it ends dispatch. "Plain" means no modifiers.
    matches is chosen (see
    [Menu shortcuts in keyboard dispatch](#menu-shortcuts-in-keyboard-dispatch)).
 4. **Button roles.** Plain Return clicks the window's first visible, enabled
-   `Default` button, and plain Escape its `Cancel` button. A focused push
-   button does not take Return: on Win32 the backend keeps the declared
-   default button as the dialog default instead of moving `BS_DEFPUSHBUTTON`
-   to the focused button.
+   `Default` button, and plain Escape its `Cancel` button, unless the
+   focused widget took the key in step 2 (see "Who owns Return" below).
+   Where the platform gives Return to the focused control
+   (`ReturnKey::FocusedControl`: Windows, GNOME), a focused push button
+   takes plain Return in step 2: it emits `Clicked`, and the default button
+   does not fire. On Win32 the focused push button takes the default
+   emphasis (`BS_DEFPUSHBUTTON`) while it has focus, which is standard
+   dialog behaviour. On macOS (`ReturnKey::DefaultButton`) a focused push
+   button does not take Return; Space presses it. The default button fires
+   only when focus is on a widget that does not handle Return.
+   With `surface_button_roles`, a visible clickable Surface may carry
+   `ButtonRole::Default` or `ButtonRole::Cancel` too. Such surfaces come
+   first, topmost (last in document order) first, then buttons in document
+   order. The core gives a popover's scrim the Cancel role, so Escape
+   dismisses the popover from any control in it, once, and does not also
+   reach the window's Cancel button.
+
+**Who owns Return.** Each press of Return has exactly one owner. The
+focused widget gets the first claim. If it handles Return, it consumes the
+key and the window's default button does not fire. Otherwise the default
+button, if any, fires (step 4). Whether a focused clickable surface handles
+Return (and so does a focused native push button) follows the platform's idiom, `ReturnKey::for_platform`:
+
+| Platform | Focused push button or clickable surface (and themed buttons built on one) |
+|----------|-----------------------------------------------------------------------------|
+| Windows, GNOME | Plain Return emits `Clicked` and is consumed (`ReturnKey::FocusedControl`). |
+| macOS | Return is not taken; it goes to the default button. Space presses the focused control (`ReturnKey::DefaultButton`). |
+
+* The surface still reports `KeyDown` first. As for Space, it is clicked
+  only if it still has focus and can take it once the core's reply is
+  applied.
+* Plain Space presses a focused clickable surface on every platform.
+* A list that activates its selected row on Return handles Return on every
+  platform.
+* Themed controls read the idiom with `return_key()` while building, and a
+  backend's own code reads it with `UiCore::return_key()`. Both derive it
+  from `PlatformMetrics::platform`, not from the theme: a kit changes how
+  controls look, not how the keyboard behaves.
+* The headless reference follows the platform of its metrics
+  (`HeadlessUi::with_metrics`). Its default metrics report macOS.
 
 `HeadlessUi::press_key(window, key, modifiers)` is the reference for this
 order, and `key_down(id, …)` runs it with `id` focused. `HeadlessUi::tab`
@@ -1317,3 +1358,304 @@ The new events wrap a struct (`FileDialogFinished(FileDialogResult)`,
 `Pointer(PointerEvent)`, `EnvironmentChanged(Environment)`) instead of
 being struct variants, so fields can be added to them without breaking a
 backend's patterns (see [Protocol evolution](#protocol-evolution-and-capabilities)).
+
+# Chrome, icons and overlays (WS-1 Phase D)
+
+Every addition here has a `Capabilities` flag that defaults to `false`. The
+core never sends a mutation or prop for a capability the backend does not
+declare. It falls back where it can (listed per feature) and otherwise
+leaves the feature out. In debug builds it prints one warning per missing
+capability, the first time an app asks for it. `ScrollToVisible` and the
+accessibility states need no capability.
+
+## Window styles and insets
+
+`CreateWindow` carries `style: WindowStyle` and `subtitle`.
+`SetWindowSubtitle` changes the subtitle.
+
+* `Plain` is an ordinary title bar.
+* Without `window_styles` the core sends `Plain` and an empty subtitle,
+  whatever the app asked for.
+* `Unified` merges the title bar and the toolbar into one band (AppKit
+  `NSWindowToolbarStyleUnified`). Elsewhere it is the platform's default
+  title bar and toolbar.
+* `FullSizeContent` extends the content under the title bar (AppKit
+  `NSWindowStyleMaskFullSizeContentView` with a transparent title bar).
+  The backend must report the area the title bar and window buttons cover
+  as `WindowInsetsChanged { window, insets }`. It sends one report after
+  creating the window, and another whenever the area changes (a toolbar is
+  set or removed, full screen, a scale change). It sends nothing while the
+  area is unchanged.
+
+The core keeps content where the backend puts it. Apps pad by the insets
+with `use_window_insets()` or `SafeArea`. Requires `window_styles`;
+reporting insets requires `window_insets`. Without `window_insets` a backend
+sends no `WindowInsetsChanged`, keeps the content below its title bar, and
+the core ignores any report, so the insets an app pads by stay zero. `TRANSPARENT_TITLEBAR_INSET` is
+deprecated in favour of the reported insets.
+
+## Toolbars
+
+`SetToolbar { window, toolbar }` replaces the window's toolbar, or removes it
+with `None`. A `NativeToolbar` is plain data, shaped like the menu model.
+Each `NativeToolbarItem` has an id, a title, an optional `Icon`, a
+`ToolbarPlacement`, a kind (`Button`, `Search { placeholder }`,
+`FlexibleSpace`, `Separator`), an enabled flag and an optional checked
+state. Item ids are new for every `SetToolbar`, as for `SetMenuBar`.
+`SetToolbarItemState` updates one item's enabled and checked state in
+place.
+
+* Clicking an enabled button item reports `ToolbarAction { window, item }`.
+  A disabled item reports nothing, and a test driver's action on it does
+  nothing.
+* Editing a search item reports `ToolbarSearchChanged { window, item, text }`.
+* Placements map to the platform's regions: AppKit's navigation, principal
+  and trailing areas, GTK's `AdwHeaderBar` start, title and end. Win32 has
+  no native toolbar worth using, so it declares the capability off.
+
+Without `toolbars`, the core composes the toolbar from ordinary widgets
+(buttons, a text input for search items, spacers and dividers) in a row
+above the window's content.
+
+## Split views
+
+`WidgetKind::SplitView` holds two or three panes. Its children use the
+native parent `NativeParent::SplitPane { split, pane }`, one container per
+pane, and their frames are relative to that pane.
+
+* `Prop::SplitPanes(Vec<SplitPane>)` gives each pane's size, minimum,
+  maximum, whether it can collapse, and whether it is collapsed. The core
+  owns the sizes, which are the panes' *preferred* sizes. Each pane but
+  the last is shown at its size, the last takes the rest, and dividers are
+  `SPLIT_DIVIDER_THICKNESS` wide. When the split view is too short for
+  every pane at its size (the window shrank), the backend shows the panes
+  shrunk as flexbox shrinks them, in proportion to their sizes and never
+  below their minimums, so the last pane keeps its minimum inside the
+  split view. That clamp is display only: the backend does not report it,
+  and the preferred sizes return when the split view grows again.
+  `split_shown_sizes(panes, extent)` and `split_pane_offsets_in(panes,
+  extent)` compute the shown sizes and pane origins; the core lays the
+  panes' content out the same way.
+* The backend draws the dividers. When the user drags one, the backend
+  clamps the new size to the pane's limits and to the room the later panes
+  leave (each later fixed pane at its laid-out size, the last at its
+  minimum), so no pane leaves the split view; it collapses a collapsible
+  pane dragged below half its minimum, and reports
+  `SplitChanged(SplitChange { id, sizes, collapsed })`. It does not move
+  the panes itself: the core answers with `SplitPanes` and new frames.
+* A collapsed pane takes no space, and its container is hidden. Its
+  widgets are hidden with it, not destroyed, and its size is kept, so
+  expanding it restores the same divider position.
+* `Prop::SplitAutosave(name)` names the divider state for the platform to
+  persist where it does so (AppKit `autosaveName`). It may be empty.
+
+Requires `split_views`. Without it the core lays the panes out as an
+ordinary row (the same sizes, collapsing and `collapse_below`) with no
+`SplitView` widget, no `SplitPane` parents and no draggable dividers. A
+split view's pane count is fixed for its widget: a rebuild with another
+count mounts a new `SplitView`. The headless backend is the reference for
+clamping and collapse.
+
+## Z-order and the overlay layer
+
+Native z-order is sibling order. A later sibling is drawn above an earlier
+one, and the topmost widget under the pointer gets the pointer event. This
+holds everywhere, because frames can overlap.
+
+Each window has an overlay layer: a virtual container mounted after the
+window's content and absolutely positioned over the whole window. Overlays
+(popovers, toasts, in-window dialogs) are laid out against the window and
+take no space in the content's layout. Each overlay is built once, in its
+own scope: showing or closing another never rebuilds it. The layer exists
+before the window's content is built, so an app may show an overlay from
+its window builder. Their widgets are created after
+the content's widgets in the same native parent, so they are drawn above
+the content and hit first. Where an overlay has no widget, the pointer
+reaches the content beneath it. The overlay layer needs nothing new from a
+backend: only correct z-order, which the headless backend checks with
+`hit_test`.
+
+A popover is a full-window overlay holding two widgets. The first is a
+transparent, clickable scrim, hidden from accessibility, which dismisses
+the popover when clicked; with `surface_button_roles` it carries
+`ButtonRole::Cancel`, so Escape dismisses the popover wherever focus is in
+it (without the capability, Escape dismisses it only while the panel has
+focus). The second is a focused `SurfaceRole::Popover` surface placed on
+the anchor's preferred edge. It flips to the opposite edge when that side
+has less than a third of the window and the opposite side has more, and it
+is kept inside the window (less an 8-point margin) along the other axis.
+While it is open it follows its anchor when the window resizes, on the
+edge it opened on, without rebuilding its content.
+
+## Surface roles
+
+`Prop::SurfaceRole(Option<SurfaceRole>)` takes one of `Group`, `Sidebar`,
+`Toolbar`, `Card`, `Banner` or `Popover`. A backend with `surface_roles`
+paints the platform's own background, border and corner radius for the
+role (AppKit `NSVisualEffectView` materials and box styles, libadwaita
+style classes, Fluent layers). Without the capability, the core sends the
+theme's background, border and radius for the role as ordinary Surface
+props instead: `GroupBackground` for `Group`, `SidebarBackground` for
+`Sidebar`, read from the surface's own theme scope.
+
+## Icons
+
+`Prop::Icon(Option<Icon>)` sets an image widget's content to a semantic
+icon. There are about 80 names (`Add`, `Search`, `Sidebar`, `ChevronLeft`
+and so on). Each backend maps the names to its platform's symbols (SF
+Symbols, the Adwaita icon theme, Segoe Fluent Icons), tinted by
+`ImageTint`. Without `icons`, the core draws the bundled fallback path
+(`fallback_path(icon)`, from Lucide, ISC licence) as a `Shape` with a
+stroke 2/24 of the icon's size wide.
+
+## Text weight and line height
+
+`TextStyle` has a numeric weight (`FontWeight`, 1 to 1000 as in CSS). `is_bold()`
+(600 and above) keeps working for backends that only know bold.
+
+* `Prop::FontWeight(FontWeight)` requires `font_weights`. Without it, the
+  core sends `Bold(weight.is_bold())`.
+* `Prop::LineHeight(Option<f32>)` is a multiple of the font's natural line
+  height (`None` restores it). It requires `line_height`, and without it
+  the core sends nothing.
+* Measurement must use the same weight and line height that the label
+  draws with.
+
+An ops client sends `FontWeight` and `LineHeight` whatever the backend, and
+its ops may run before the backend declares its capabilities. The core
+lowers them as each batch's mutations leave it (and measures accordingly),
+as it does a window's style and subtitle without `window_styles`, so a
+backend never receives a prop it did not declare.
+
+## Web views
+
+`WidgetKind::WebView` shows the page at `Prop::Url`. Requires `web_view`.
+Without it, the core shows the URL as a label.
+
+* **Navigation policy.** When the page would go somewhere the app did not
+  set with `Url` (a link, a form, a redirect, a script, back or forward),
+  the backend holds the navigation and sends
+  `NavigationRequested(NavigationRequest { id, navigation, url, kind, new_window })`.
+  The core answers in the batch for that event with exactly one
+  `DecideNavigation { id, navigation, allow }`. A request for a new window
+  (`target="_blank"`, `window.open`) is denied unless the app allows it.
+  If allowed, the page loads in the same web view: a web view never opens
+  windows itself.
+* A committed navigation reports `WebViewNavigated { id, url }`. A title
+  change reports `WebViewTitleChanged { id, title }`.
+* **Messages.** The backend injects `window.aluminium` into every page,
+  before the page's scripts run. `window.aluminium.postMessage(string)`
+  reports `WebViewMessage { id, message }`. `PostWebMessage { id, message }`
+  calls `window.aluminium.onmessage(message)` if the page has set it.
+  Messages are delivered in order, and one sent before the page loads
+  waits for it.
+* The accessibility role is `WebArea`. The page's own accessibility tree
+  belongs to the engine.
+
+## Log views
+
+`WidgetKind::LogView` is a read-only, scrolling, monospaced text view for
+output that only grows. Requires `log_view`. Without it, the core uses a
+scroll view holding a label.
+
+* `AppendText { id, text }` appends text. Text already shown never crosses
+  the protocol again.
+* `Prop::MaxLines(n)` keeps only the last `n` lines after each append
+  (`0`: no limit). The view must stay responsive at 10,000 lines.
+* `Prop::FollowTail(true)` scrolls to the end after an append, unless the
+  user has scrolled up. Scrolling back to the end resumes following.
+* The accessibility role is `Log`.
+
+## Status items, activation policy and Reopen
+
+* `SetStatusItem { id, item }` shows, updates or removes (`None`) an item
+  in the menu bar (macOS) or the system tray (Windows, and Linux through
+  StatusNotifierItem). A `NativeStatusItem` has a title, a tooltip, an
+  optional `Icon` and an optional `NativeMenu`. An item with a menu opens
+  it on click and reports choices as `MenuAction`. An item without a menu
+  reports `StatusItemClicked { id, button }`. Requires `status_items`.
+* `SetActivationPolicy { policy }` is sent in `init`'s batch when the
+  policy is `Accessory`: no Dock icon and no taskbar presence. Its windows
+  still open and take focus. Requires `activation_policy`.
+* `Reopen { has_visible_windows }` reports a click on the Dock icon, or the
+  app being launched again while it runs (AppKit
+  `applicationShouldHandleReopen:hasVisibleWindows:`). Requires `reopen`.
+
+## Quit requests
+
+`QuitRequested` reports a platform request to quit: the Quit command,
+logout, restart or shutdown. Requires `quit_requests`. The core asks every
+open window to close in ascending id order, as `WindowCloseRequested`
+would, and stops at the first refusal. If no window refuses, the batch ends
+with `Quit`, even for an app that keeps running without windows. A batch
+without `Quit` means the app refused. This is the batched form of the
+[Termination](#termination) sequence: a backend sends either
+`QuitRequested` or the per-window sequence, never both.
+
+`request_quit()` and `UiHandle::request_quit()` let the app start the same
+sequence itself.
+
+The builder layer's windows answer at once. Then each open window of the
+ops client gets `CloseRequested`, as for a user's close, and the quit
+waits for its answers: it happens in the batch where the last of them
+closes (`Op::CloseWindow`), and is refused if one is still open once the
+client's answers to those events have run (the next drain of posted work:
+a client answers from its app-event sink, or before the next event).
+
+## Clipboard and URLs
+
+* `SetClipboardText { text }` replaces the system clipboard's contents.
+  Requires `clipboard_write`.
+* `OpenUrl { url }` opens a URL in the default browser, or in the app
+  registered for its scheme. Requires `open_url`.
+* Neither reports anything back. `set_clipboard_text` and `open_url`
+  return `false` when the backend lacks the capability.
+
+## Scroll to visible
+
+`ScrollToVisible { id }` scrolls every scroll view that contains `id` by the
+least distance that brings the widget's frame into view, after the whole
+batch is applied. It does nothing if the widget is already in view or in
+no scroll view. It needs no capability; `FocusHandle::scroll_to_visible()`
+sends it.
+
+## Accessibility states
+
+* `Prop::AccessibilitySelected(bool)` marks a widget as selected: a list
+  row or a tab (AppKit `accessibilitySelected`, UIA `SelectionItem`, AT-SPI
+  `SELECTED`).
+* `Prop::AccessibilityRequired(bool)` marks a form field as required
+  (AppKit `accessibilityRequired`, UIA `IsRequiredForForm`, AT-SPI
+  `REQUIRED`).
+* Both appear in `a11y_tree` dumps as ` selected` and ` required`.
+* A `Tooltip` is the accessibility help when no `AccessibilityHelp` is set.
+  AppKit and GTK do this themselves; Win32 sets UIA `HelpText` from it. An
+  explicit `AccessibilityHelp` wins.
+* Polish tags (`.polish_tag(...)`) are core-only metadata and never reach a
+  backend (see `inspect.rs`).
+
+## Phase D capabilities
+
+| Capability | Covers |
+|------------|--------|
+| `window_styles` | `WindowStyle` other than `Plain`, `SetWindowSubtitle`. |
+| `window_insets` | `WindowInsetsChanged`. |
+| `toolbars` | `SetToolbar`, `SetToolbarItemState`, `ToolbarAction`, `ToolbarSearchChanged`. |
+| `split_views` | `WidgetKind::SplitView`, `SplitPanes`, `SplitAutosave`, `SplitChanged`. |
+| `surface_roles` | `Prop::SurfaceRole`. |
+| `icons` | `Prop::Icon`. |
+| `font_weights`, `line_height` | `Prop::FontWeight`, `Prop::LineHeight`. |
+| `web_view` | `WidgetKind::WebView` and its props, mutations and events. |
+| `log_view` | `WidgetKind::LogView`, `AppendText`, `MaxLines`, `FollowTail`. |
+| `status_items` | `SetStatusItem`, `StatusItemClicked`. |
+| `activation_policy` | `SetActivationPolicy`. |
+| `reopen` | `Event::Reopen`. |
+| `quit_requests` | `Event::QuitRequested`. |
+| `clipboard_write`, `open_url` | `SetClipboardText`, `OpenUrl`. |
+| `surface_button_roles` | `ButtonRole` on a clickable Surface (keyboard dispatch step 4). |
+
+The headless reference claims all of these except `surface_roles` and
+`icons`. The wire format is `PROTOCOL_VERSION` 2 from this phase on:
+`CreateWindow` and `WindowOptions` gained `style` and `subtitle`, so a
+version 1 message is refused with a version error. It validates both, but does not claim them, because it draws
+nothing.

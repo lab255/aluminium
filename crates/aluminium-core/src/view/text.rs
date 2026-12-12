@@ -1,7 +1,7 @@
 //! Text labels.
 
 use super::{Element, ElementBuilder, ElementKind, View, ViewNode};
-use crate::protocol::{FontFamily, Prop, TextAlign};
+use crate::protocol::{FontFamily, FontWeight, Prop, TextAlign};
 use crate::style::{Align, Dim, Style};
 use crate::theme::{self, Color};
 
@@ -39,7 +39,43 @@ impl Text {
     /// weight; a later one overrides it.
     pub fn bold(mut self) -> Self {
         self.el.style.bold = true;
+        self.el.style.font_weight = None;
+        self.el.clear_prop(Prop::FontWeight(FontWeight::REGULAR));
         self.el.push_static_prop(Prop::Bold(true));
+        self
+    }
+    /// A numeric weight (`FontWeight::SEMIBOLD`, `FontWeight(450)`), shown
+    /// and measured at that weight. Like `bold`, the last weight setter
+    /// wins. A backend without
+    /// [`Capabilities::font_weights`](crate::Capabilities::font_weights)
+    /// shows (and measures) 600 and above as bold, the rest as regular.
+    pub fn weight(mut self, weight: FontWeight) -> Self {
+        debug_assert!(weight.is_valid(), "font weight {weight:?} is out of range");
+        self.el.style.bold = weight.is_bold();
+        self.el.clear_prop(Prop::Bold(false));
+        self.el.clear_prop(Prop::FontWeight(FontWeight::REGULAR));
+        if super::chrome::supports(|c| c.font_weights, "font_weights", "a numeric font weight") {
+            self.el.style.font_weight = Some(weight);
+            self.el.push_static_prop(Prop::FontWeight(weight));
+        } else {
+            self.el.style.font_weight = None;
+            self.el.push_static_prop(Prop::Bold(weight.is_bold()));
+        }
+        self
+    }
+    /// Line height as a multiple of the font's natural line height (1.0 is
+    /// the default), for every line including a single one. Ignored, with
+    /// a warning in debug builds, by a backend without
+    /// [`Capabilities::line_height`](crate::Capabilities::line_height).
+    pub fn line_height(mut self, multiple: f32) -> Self {
+        debug_assert!(
+            multiple.is_finite() && multiple > 0.0,
+            "line height {multiple} must be positive"
+        );
+        if super::chrome::supports(|c| c.line_height, "line_height", "a line height") {
+            self.el.style.line_height = Some(multiple);
+            self.el.push_static_prop(Prop::LineHeight(Some(multiple)));
+        }
         self
     }
     /// Reserve the bold text footprint while leaving rendered weight reactive.
@@ -77,6 +113,8 @@ impl Text {
     }
     /// Weight computed reactively. The last weight setter wins.
     pub fn dynamic_bold(mut self, f: impl Fn() -> bool + 'static) -> Self {
+        self.el.style.font_weight = None;
+        self.el.clear_prop(Prop::FontWeight(FontWeight::REGULAR));
         self.el.push_dynamic(Prop::Bold, f);
         self
     }

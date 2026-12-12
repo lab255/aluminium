@@ -1,4 +1,5 @@
-//! The conformance scenarios exercise every `Prop` and `Event` variant.
+//! The conformance scenarios exercise every `Prop`, `Event` and `Mutation`
+//! variant.
 //!
 //! The variants are enumerated from the source of
 //! `aluminium-core/src/protocol.rs` (the enums are `#[non_exhaustive]`, so
@@ -97,7 +98,11 @@ fn scenario_coverage() -> Coverage {
 /// and covered names that are not variants.
 fn problems(source: &str, coverage: &Coverage, exempt: &BTreeMap<String, String>) -> Vec<String> {
     let mut out = Vec::new();
-    for (enum_name, seen) in [("Prop", &coverage.props), ("Event", &coverage.events)] {
+    for (enum_name, seen) in [
+        ("Prop", &coverage.props),
+        ("Event", &coverage.events),
+        ("Mutation", &coverage.mutations),
+    ] {
         let all = variants(source, enum_name);
         for variant in &all {
             let key = format!("{enum_name}::{variant}");
@@ -127,7 +132,7 @@ fn problems(source: &str, coverage: &Coverage, exempt: &BTreeMap<String, String>
             .is_some_and(|(e, v)| variants(source, e).iter().any(|x| x == v));
         if !known {
             out.push(format!(
-                "uncovered.txt exempts {key}, which is not a Prop or Event variant"
+                "uncovered.txt exempts {key}, which is not a Prop, Event or Mutation variant"
             ));
         }
     }
@@ -169,7 +174,7 @@ fn the_variant_parser_reads_protocol_rs() {
 }
 
 #[test]
-fn every_prop_and_event_variant_has_a_scenario() {
+fn every_prop_event_and_mutation_variant_has_a_scenario() {
     let problems = problems(PROTOCOL, &scenario_coverage(), &exemptions(UNCOVERED));
     assert!(problems.is_empty(), "\n{}", problems.join("\n"));
 }
@@ -185,6 +190,7 @@ fn a_new_variant_without_a_scenario_fails() {
     for (enum_name, anchor) in [
         ("Prop", "pub enum Prop {\n"),
         ("Event", "pub enum Event {\n"),
+        ("Mutation", "pub enum Mutation {\n"),
     ] {
         let source = protocol.replacen(
             anchor,

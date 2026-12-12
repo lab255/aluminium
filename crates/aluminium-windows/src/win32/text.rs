@@ -147,11 +147,11 @@ impl Win32Measurer {
     fn font(&self, style: &TextStyle, dpi: u32) -> (HFONT, i32) {
         // TODO: select a tabular-figure face for MonoDigits. Omitting family
         // from this cache/path deliberately falls back to the System face.
-        let cache_key = (style.size.to_bits(), style.bold, dpi);
+        let cache_key = (style.size.to_bits(), style.is_bold(), dpi);
         if let Some(entry) = self.fonts.borrow().get(&cache_key) {
             return *entry;
         }
-        let font = create_font(&self.face, style.size, style.bold, dpi);
+        let font = create_font(&self.face, style.size, style.is_bold(), dpi);
         let line_px = text_metrics(self.hdc, font)
             .map(|tm| tm.tmHeight)
             .unwrap_or_else(|| (style.size * 1.4 * dpi as f32 / 96.0).ceil() as i32);

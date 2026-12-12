@@ -17,12 +17,12 @@ use super::context::{CurrentCoreGuard, CurrentWindowGuard};
 use super::tree::TextOutcome;
 use super::UiCore;
 use crate::protocol::{
-    Appearance, Environment, Event, FileDialogResult, Key, Modifiers, Mutation, PointerEvent, Size,
-    TextEdit, WidgetId, WindowId,
+    Appearance, Environment, Event, FileDialogResult, Key, Modifiers, Mutation, NavigationRequest,
+    PointerEvent, Size, SplitChange, TextEdit, WidgetId, WindowId, WindowInsets,
 };
 use crate::reactive::batch;
-use crate::view::presentation;
 use crate::view::Handlers;
+use crate::view::{chrome, presentation};
 use std::path::PathBuf;
 use std::rc::Rc;
 
@@ -110,7 +110,15 @@ impl UiCore {
             | Event::ContextMenuRequested { id, .. }
             | Event::ContextMenuClosed { id, .. }
             | Event::Pointer(PointerEvent { id, .. }) => self.window_of_widget(*id),
-            Event::WindowAppearanceChanged { window, .. }
+            Event::SplitChanged(SplitChange { id, .. })
+            | Event::NavigationRequested(NavigationRequest { id, .. })
+            | Event::WebViewNavigated { id, .. }
+            | Event::WebViewTitleChanged { id, .. }
+            | Event::WebViewMessage { id, .. } => self.window_of_widget(*id),
+            Event::WindowInsetsChanged { window, .. }
+            | Event::ToolbarAction { window, .. }
+            | Event::ToolbarSearchChanged { window, .. }
+            | Event::WindowAppearanceChanged { window, .. }
             | Event::WindowResized { window, .. }
             | Event::WindowScaleChanged { window, .. }
             | Event::WindowCloseRequested { window } => Some(*window),
@@ -127,7 +135,11 @@ impl UiCore {
             Event::AlertCompleted { id, .. } => {
                 presentation::alert_window(&mut *self.inner.borrow_mut(), *id)
             }
-            Event::EnvironmentChanged(_) | Event::Wake => None,
+            Event::EnvironmentChanged(_)
+            | Event::Wake
+            | Event::StatusItemClicked { .. }
+            | Event::Reopen { .. }
+            | Event::QuitRequested => None,
             // A timer ticks in the window that was current when it was
             // registered (M8).
             Event::Tick { id } => self.inner.borrow().timers.get(id).and_then(|t| t.window),
@@ -194,6 +206,51 @@ impl UiCore {
             // The same as `UiCore::wake`: `dispatch` drains the queue after
             // every event.
             Event::Wake => Flow::Finish,
+            // Chrome, split views, web views, status items and quitting
+            // (WS-1 Phase D): the logic is in `view::chrome`.
+            Event::WindowInsetsChanged { window, insets } => {
+                self.window_insets_changed(window, insets)
+            }
+            Event::ToolbarAction { item, .. } => {
+                chrome::toolbar_action(&super::context::host_handle(&self.inner), item);
+                Flow::Finish
+            }
+            Event::ToolbarSearchChanged { item, text, .. } => {
+                chrome::toolbar_search(&super::context::host_handle(&self.inner), item, text);
+                Flow::Finish
+            }
+            Event::SplitChanged(change) => self.call_bound(
+                change.id,
+                |h| (h.split_writeback.clone(), h.on_split.clone()),
+                change,
+            ),
+            Event::NavigationRequested(request) => self.navigation_requested(request),
+            Event::WebViewNavigated { id, url } => {
+                self.call(id, |h| h.on_navigated.clone(), |f| f(url))
+            }
+            Event::WebViewTitleChanged { id, title } => {
+                self.call(id, |h| h.on_title_changed.clone(), |f| f(title))
+            }
+            Event::WebViewMessage { id, message } => {
+                self.call(id, |h| h.on_message.clone(), |f| f(message))
+            }
+            Event::StatusItemClicked { id, button } => {
+                chrome::status_item_clicked(&super::context::host_handle(&self.inner), id, button);
+                Flow::Finish
+            }
+            Event::Reopen {
+                has_visible_windows,
+            } => {
+                chrome::reopen(
+                    &super::context::host_handle(&self.inner),
+                    has_visible_windows,
+                );
+                Flow::Finish
+            }
+            Event::QuitRequested => {
+                self.quit_requested();
+                Flow::Finish
+            }
         }
     }
 
@@ -438,6 +495,133 @@ impl UiCore {
             batch(|| callback(button));
         }
         Flow::Finish
+    }
+
+    fn window_insets_changed(&self, window: WindowId, insets: WindowInsets) -> Flow {
+        // Without the capability the content starts below the title bar,
+        // so the insets an app pads by stay zero.
+        if !self.inner.borrow().capabilities.window_insets {
+            return Flow::Skip;
+        }
+        if !insets.is_valid() {
+            debug_assert!(false, "WindowInsetsChanged with invalid insets {insets:?}");
+            return Flow::Skip;
+        }
+        let open = self
+            .inner
+            .borrow()
+            .windows
+            .iter()
+            .any(|w| w.id == window && w.open);
+        let signal = chrome::insets_signal(&mut *self.inner.borrow_mut());
+        let (true, Some(signal)) = (open, signal) else {
+            return Flow::Skip;
+        };
+        let unchanged = signal
+            .with_untracked(|map| map.get(&window).copied().unwrap_or(WindowInsets::ZERO))
+            == insets;
+        if unchanged {
+            return Flow::Skip;
+        }
+        batch(|| {
+            signal.update(|map| {
+                map.insert(window, insets);
+            })
+        });
+        Flow::Finish
+    }
+
+    /// Answer a web view's navigation request in the same batch: the
+    /// widget's policy decides, else navigation in place is allowed and a
+    /// new window is denied. A request for a destroyed widget is dropped
+    /// (the backend cancels navigation of a web view it destroys).
+    fn navigation_requested(&self, request: NavigationRequest) -> Flow {
+        if self.window_of_widget(request.id).is_none() {
+            return Flow::Skip;
+        }
+        let policy = self
+            .inner
+            .borrow()
+            .handlers
+            .get(&request.id)
+            .and_then(|h| h.on_navigation.clone());
+        let allow = match policy {
+            Some(policy) => batch(|| policy(&request)),
+            None => !request.new_window,
+        };
+        // The policy may have removed the web view; a destroyed widget gets
+        // no answer (its backend dropped the navigation with it).
+        if self.window_of_widget(request.id).is_none() {
+            return Flow::Finish;
+        }
+        self.inner
+            .borrow_mut()
+            .tree
+            .mutations
+            .push(Mutation::DecideNavigation {
+                id: request.id,
+                navigation: request.navigation,
+                allow,
+            });
+        Flow::Finish
+    }
+
+    /// The platform asks the app to quit (the Dock's Quit, logout, the
+    /// Quit menu role without a handler): every open window is asked to
+    /// close, in id order, as for `WindowCloseRequested`. If none refuses,
+    /// the batch ends with `Quit` whatever the last-window policy; a batch
+    /// without `Quit` means the app refused.
+    ///
+    /// The builder layer's windows answer at once. Then each open window
+    /// of the ops client gets `CloseRequested`, as for a user's close, and
+    /// the quit waits for its answers: it happens in the batch where the
+    /// last of them closes, and is refused if one is still open once the
+    /// client's answers to those events have been applied (the next drain:
+    /// a client answers from its sink, or before the next event).
+    pub(super) fn quit_requested(&self) {
+        if self.inner.borrow().client_quit.is_some() {
+            return; // already asked; waiting for the client
+        }
+        let open: Vec<WindowId> = {
+            let inner = self.inner.borrow();
+            let mut open: Vec<WindowId> = inner
+                .windows
+                .iter()
+                .filter(|w| w.open)
+                .map(|w| w.id)
+                .collect();
+            open.sort();
+            open
+        };
+        for window in open {
+            let _current = CurrentWindowGuard::enter(Some(window));
+            if !self.request_close(window) {
+                return;
+            }
+        }
+        let mut inner = self.inner.borrow_mut();
+        let mut clients: Vec<WindowId> = inner
+            .tree
+            .windows
+            .iter()
+            .filter(|w| w.client)
+            .map(|w| w.id)
+            .collect();
+        clients.sort();
+        if clients.is_empty() {
+            inner.request_quit();
+            return;
+        }
+        for &window in &clients {
+            inner.app_events.push(crate::tree::AppEvent::Window {
+                window,
+                kind: crate::tree::WindowEventKind::CloseRequested,
+            });
+        }
+        inner.client_quit = Some(super::ClientQuit {
+            waiting: clients,
+            delivered: false,
+        });
     }
 
     fn environment_changed(&self, environment: Environment) -> Flow {

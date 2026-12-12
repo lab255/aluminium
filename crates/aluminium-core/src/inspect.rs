@@ -1,17 +1,95 @@
-//! Types for native backend test drivers.
+//! The native backends' test-driver interface.
 //!
 //! A backend that can be driven by the conformance suite implements
 //! [`BackendTestDriver`]: it pumps its native event loop, reads a widget's
-//! native state back as a [`WidgetSnapshot`], and performs a
-//! [`NativeAction`] the way a user would, so the resulting events flow
-//! through the backend's real event path. The suite runs the same scripted
-//! scenario against the headless backend and compares snapshots.
+//! native state back as a [`WidgetSnapshot`], performs a [`NativeAction`]
+//! the way a user would, and offers the inputs and readbacks below, so the
+//! resulting events flow through the backend's real event path. The suite
+//! runs the same scripted scenario against the headless backend
+//! ([`HeadlessUi`](crate::headless::HeadlessUi), which implements every
+//! method) and compares.
 //!
-//! This module defines the types only. Implementations live in the backend
-//! crates and the test kit.
+//! # The driver methods
+//!
+//! Every method beyond `pump`, `snapshot` and `perform` has a default that
+//! refuses with [`missing_hook`]'s message (`the test driver has no
+//! `name``), so a backend implements what it supports and a scenario that
+//! needs the rest fails visibly instead of passing silently. Inputs must
+//! go through the platform's real event delivery where one exists (a
+//! synthesized `NSEvent` sent through `NSApplication`, a `SendInput` or
+//! posted message, an injected GDK event), never by calling the backend's
+//! handlers.
+//!
+//! | Group | Method |
+//! |---|---|
+//! | Loop | [`pump`](BackendTestDriver::pump), [`run_for`](BackendTestDriver::run_for) |
+//! | Widgets | [`snapshot`](BackendTestDriver::snapshot), [`snapshot_fields`](BackendTestDriver::snapshot_fields), [`perform`](BackendTestDriver::perform), [`cursor`](BackendTestDriver::cursor) |
+//! | Windows | [`window_snapshot`](BackendTestDriver::window_snapshot), [`resize_window`](BackendTestDriver::resize_window), [`request_window_close`](BackendTestDriver::request_window_close), [`capture`](BackendTestDriver::capture) |
+//! | Keyboard and IME | [`send_key`](BackendTestDriver::send_key), [`ime_compose`](BackendTestDriver::ime_compose), [`ime_commit`](BackendTestDriver::ime_commit), [`ime_cancel`](BackendTestDriver::ime_cancel) |
+//! | Pointer | [`pointer_down`](BackendTestDriver::pointer_down), [`pointer_move`](BackendTestDriver::pointer_move), [`pointer_up`](BackendTestDriver::pointer_up), [`pointer_cancel`](BackendTestDriver::pointer_cancel), [`secondary_click`](BackendTestDriver::secondary_click) |
+//! | Menus and dialogs | [`choose_menu_item`](BackendTestDriver::choose_menu_item), [`respond_to_next_context_menu`](BackendTestDriver::respond_to_next_context_menu), [`respond_to_next_alert`](BackendTestDriver::respond_to_next_alert), [`respond_to_next_file_panel`](BackendTestDriver::respond_to_next_file_panel) |
+//! | System | [`simulate_backing_scale`](BackendTestDriver::simulate_backing_scale), [`simulate_appearance`](BackendTestDriver::simulate_appearance), [`simulate_environment`](BackendTestDriver::simulate_environment), [`simulate_reopen`](BackendTestDriver::simulate_reopen), [`simulate_quit_request`](BackendTestDriver::simulate_quit_request) |
+//! | Chrome | [`click_toolbar_item`](BackendTestDriver::click_toolbar_item), [`click_status_item`](BackendTestDriver::click_status_item), [`drag_split_divider`](BackendTestDriver::drag_split_divider) |
+//! | Readbacks | [`accessibility_tree`](BackendTestDriver::accessibility_tree), [`clipboard_text`](BackendTestDriver::clipboard_text) |
+//!
+//! # Mapping from the wave 2 and 3 driver names
+//!
+//! The backends grew these as inherent methods under different names, and
+//! the test kit calls them through `aluminium_testkit::native::hooks`.
+//! Backends rename theirs to the trait's in wave 4; the test kit then
+//! drops its hooks. The trait's names deliberately differ from the test
+//! kit's hook names, so both can coexist until then.
+//!
+//! | Trait method | AppKit (`MacosTestDriver`) | GTK (`GtkTestDriver`) | Win32 (`Win32TestDriver`) | Test-kit hook |
+//! |---|---|---|---|---|
+//! | `send_key(window, key, mods)` | `key_press` | `key_press` | `key_press` | `key_press` |
+//! | `ime_compose(id, text)` | `compose_text` | `compose_text` | `compose_text` | `compose_text` |
+//! | `ime_commit(id, text)` | `commit_composition` | `commit_composition` | `commit_composition` | `commit_composition` |
+//! | `ime_cancel(id)` | `cancel_composition` | `cancel_composition` | `cancel_composition` | `cancel_composition` |
+//! | `pointer_down(window, x, y, press)` | `pointer_down_with(window, x, y, button, mods, clicks)` | `pointer_move(id, x, y)` then `pointer_button(b, true)` | `pointer_down(window, (x, y), button, mods)` | — |
+//! | `pointer_move(window, x, y, mods)` | `pointer_move(window, x, y)` | `pointer_move(id, x, y)` (widget coordinates) | `pointer_move(window, (x, y), mods)` | — |
+//! | `pointer_up(window, x, y, press)` | `pointer_up(window, x, y, button)` | `pointer_button(b, false)` | `pointer_up(window, (x, y), button, mods)` | — |
+//! | `pointer_cancel(window)` | — | — | `cancel_pointer()` | — |
+//! | `secondary_click(id, x, y)` | `context_click(id, x, y, false)` | `secondary_click(id)` (centre) | via `pointer_down`/`pointer_up` with `Secondary` | — |
+//! | `choose_menu_item(window, path)` | `choose_menu_item(path)` | `choose_menu_item(window, path)` | `choose_menu_item(window, path)` | — |
+//! | `respond_to_next_context_menu(path)` | `respond_to_next_context_menu(Option<Vec<String>>)` | `choose_context_menu_item(path)` after it opens | `respond_to_next_context_menu(Option<&[&str]>)` | — |
+//! | `respond_to_next_alert(response)` | `respond_to_next_alert(button)`, `respond_to_next_alert_with_key(key)` | `respond_to_alert(id, button)` after it opens | `respond_to_next_alert(button)` | — |
+//! | `respond_to_next_file_panel(paths)` | `respond_to_next_file_dialog` | `respond_to_next_file_dialog`, `cancel_file_dialogs` | `respond_to_next_file_dialog`, `cancel_file_dialogs` | `respond_to_next_file_dialog` |
+//! | `simulate_backing_scale(window, scale)` | `simulate_scale` | `simulate_scale` | `simulate_scale` | `simulate_scale` |
+//! | `simulate_appearance(appearance)` | `simulate_system_appearance` | `simulate_system_appearance` | `simulate_system_appearance` | `simulate_system_appearance` |
+//! | `simulate_environment(env)` | `simulate_environment` | — | `simulate_environment` | — |
+//! | `window_snapshot(window).scale` | `window_scale` | `window_scale` | `window_scale` | `window_scale` |
+//! | `window_snapshot(window)` | test kit `TestDriverExt::window` | same | same | `window` |
+//! | `resize_window`, `request_window_close` | test kit `TestDriverExt::perform_window` | same | same | `perform_window` |
+//! | `run_for(duration)` | `run_for` | test kit `advance` | test kit `advance` | `advance` |
+//! | `accessibility_tree()` | `a11y_tree` | `a11y_tree` | `a11y_tree` | `a11y_tree` |
+//! | `capture(window)` | — | `capture(window) -> Option<Capture>` | — | — |
+//! | `cursor(id)` | `cursor(id) -> NSCursor` | `cursor(id) -> CSS name` | `cursor_at(window, point)` at the widget's centre | — |
+//! | `snapshot(id).tooltip` and the other [`SnapshotFields`] | `tooltip`, `selectable`, `line_limit`, `truncation`, `control_size`, `button_style`, `indeterminate` | same | same | same names |
+//!
+//! # Polish tags
+//!
+//! Components tag their widgets with a semantic role for polish assertions
+//! (`.polish_tag("form.label")`, `"form.control"`, `"list.row"`,
+//! `"empty_state.title"`). The tag is core-only metadata: it never goes on
+//! the wire, to a backend or to assistive technology. Read it through the
+//! core — [`UiCore::polish_tag`](crate::UiCore::polish_tag),
+//! [`UiCore::widgets_with_polish_tag`](crate::UiCore::widgets_with_polish_tag),
+//! [`HeadlessUi::find_by_polish_tag`](crate::headless::HeadlessUi::find_by_polish_tag)
+//! — and in [`WidgetSnapshot::polish_tag`], which `HeadlessUi` fills and
+//! the test kit fills for native drivers from the core.
+//!
+//! New in Phase D, with no backend method yet: `click_toolbar_item`,
+//! `click_status_item`, `drag_split_divider`, `simulate_reopen`,
+//! `simulate_quit_request`, `clipboard_text`, and the snapshot's
+//! `first_baseline` and `alignment_rect`.
 
-use crate::protocol::{Rect, WidgetId, WidgetKind};
-use std::time::Duration;
+use crate::protocol::{
+    Appearance, ButtonStyle, ControlSize, CursorKind, Environment, Key, Modifiers, PointerButton,
+    Rect, StatusItemId, ToolbarItemId, Truncation, WidgetId, WidgetKind, WindowId, WindowInsets,
+};
+use std::path::PathBuf;
+use std::time::{Duration, Instant};
 
 /// A widget's state as read back from the native toolkit.
 ///
@@ -41,6 +119,31 @@ pub struct WidgetSnapshot {
     pub a11y_role: Option<String>,
     /// The accessibility label the platform reports.
     pub a11y_label: Option<String>,
+    /// The tooltip the platform shows (`None`: none, or not readable; see
+    /// [`BackendTestDriver::snapshot_fields`] for which fields a driver
+    /// reads).
+    pub tooltip: Option<String>,
+    /// Whether a label's text can be selected.
+    pub selectable: Option<bool>,
+    /// A label's line limit (0: none).
+    pub line_limit: Option<u32>,
+    pub truncation: Option<Truncation>,
+    pub control_size: Option<ControlSize>,
+    pub button_style: Option<ButtonStyle>,
+    /// Whether a progress bar is indeterminate.
+    pub indeterminate: Option<bool>,
+    /// The y of the control's first text baseline, in the frame's
+    /// coordinate space (the same space as `frame`), as the platform lays
+    /// the text out.
+    pub first_baseline: Option<f32>,
+    /// The control's alignment rect (its visible bounds, without bezel
+    /// overhang or text-cell insets), in the frame's coordinate space.
+    pub alignment_rect: Option<Rect>,
+    /// The component's polish tag (`.polish_tag("form.label")`): core-only
+    /// metadata the backend never sees. A native driver leaves it `None`;
+    /// the test kit fills it from [`UiCore::polish_tag`](crate::UiCore::polish_tag),
+    /// so polish assertions find "every form label" on any backend.
+    pub polish_tag: Option<&'static str>,
 }
 
 impl WidgetSnapshot {
@@ -59,6 +162,16 @@ impl WidgetSnapshot {
             focused: false,
             a11y_role: None,
             a11y_label: None,
+            tooltip: None,
+            selectable: None,
+            line_limit: None,
+            truncation: None,
+            control_size: None,
+            button_style: None,
+            indeterminate: None,
+            first_baseline: None,
+            alignment_rect: None,
+            polish_tag: None,
         }
     }
 }
@@ -67,11 +180,9 @@ impl WidgetSnapshot {
 /// performs it through the native control (or the closest native
 /// equivalent), so the events it causes take the same path as a real user's.
 ///
-/// Every action targets a widget. Window-level actions are not covered yet:
-/// there is no way to resize a window (to drive `WindowResized` and the
-/// breakpoint and layout tests that depend on it) or to request a close.
-/// WS-7 adds them, either as variants here or as a separate window-action
-/// method on [`BackendTestDriver`].
+/// Every action targets a widget. Window-level actions are driver methods
+/// ([`BackendTestDriver::resize_window`],
+/// [`BackendTestDriver::request_window_close`]).
 #[derive(Clone, PartialEq, Debug)]
 #[non_exhaustive]
 pub enum NativeAction {
@@ -96,7 +207,158 @@ pub enum NativeAction {
     Focus,
 }
 
-/// Drives a real backend for conformance tests.
+/// Which optional [`WidgetSnapshot`] fields a driver reads from the native
+/// toolkit. A field the driver does not read is always `None`; one it
+/// reads is `None` only when it does not apply to the widget's kind.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug, Default)]
+pub struct SnapshotFields(u16);
+
+impl SnapshotFields {
+    pub const NONE: SnapshotFields = SnapshotFields(0);
+    pub const TOOLTIP: SnapshotFields = SnapshotFields(1);
+    pub const SELECTABLE: SnapshotFields = SnapshotFields(1 << 1);
+    pub const LINE_LIMIT: SnapshotFields = SnapshotFields(1 << 2);
+    pub const TRUNCATION: SnapshotFields = SnapshotFields(1 << 3);
+    pub const CONTROL_SIZE: SnapshotFields = SnapshotFields(1 << 4);
+    pub const BUTTON_STYLE: SnapshotFields = SnapshotFields(1 << 5);
+    pub const INDETERMINATE: SnapshotFields = SnapshotFields(1 << 6);
+    pub const FIRST_BASELINE: SnapshotFields = SnapshotFields(1 << 7);
+    pub const ALIGNMENT_RECT: SnapshotFields = SnapshotFields(1 << 8);
+    pub const ALL: SnapshotFields = SnapshotFields((1 << 9) - 1);
+
+    pub const fn contains(self, other: SnapshotFields) -> bool {
+        self.0 & other.0 == other.0
+    }
+}
+
+impl std::ops::BitOr for SnapshotFields {
+    type Output = SnapshotFields;
+    fn bitor(self, rhs: SnapshotFields) -> SnapshotFields {
+        SnapshotFields(self.0 | rhs.0)
+    }
+}
+
+/// A window's state as read back from the native toolkit.
+#[derive(Clone, PartialEq, Debug)]
+#[non_exhaustive]
+pub struct WindowSnapshot {
+    pub title: String,
+    /// Content-area size in logical points.
+    pub width: f32,
+    pub height: f32,
+    /// The window is open and visible.
+    pub open: bool,
+    /// Device pixels per logical point.
+    pub scale: f32,
+    /// The area the title bar and window buttons cover.
+    pub insets: WindowInsets,
+}
+
+impl WindowSnapshot {
+    /// An open window at scale 1 with no insets.
+    pub fn new(title: impl Into<String>, width: f32, height: f32) -> Self {
+        Self {
+            title: title.into(),
+            width,
+            height,
+            open: true,
+            scale: 1.0,
+            insets: WindowInsets::ZERO,
+        }
+    }
+}
+
+/// A window's pixels, read back by [`BackendTestDriver::capture`]: 8-bit
+/// sRGB RGBA, not premultiplied, rows top to bottom, `width × height × 4`
+/// bytes, at the window's backing scale.
+#[derive(Clone, PartialEq, Eq, Debug)]
+#[non_exhaustive]
+pub struct WindowCapture {
+    /// In device pixels.
+    pub width: u32,
+    pub height: u32,
+    pub rgba: Vec<u8>,
+}
+
+impl WindowCapture {
+    pub fn new(width: u32, height: u32, rgba: Vec<u8>) -> Self {
+        assert_eq!(
+            rgba.len(),
+            width as usize * height as usize * 4,
+            "a capture holds width × height RGBA pixels"
+        );
+        Self {
+            width,
+            height,
+            rgba,
+        }
+    }
+}
+
+/// A pointer button press for [`BackendTestDriver::pointer_down`] and
+/// [`BackendTestDriver::pointer_up`].
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+#[non_exhaustive]
+pub struct PointerPress {
+    pub button: PointerButton,
+    pub modifiers: Modifiers,
+    /// 1 for a single press, 2 for the second press of a double click.
+    pub click_count: u32,
+}
+
+impl PointerPress {
+    /// A single press of `button` with no modifiers.
+    pub fn new(button: PointerButton) -> Self {
+        Self {
+            button,
+            modifiers: Modifiers::NONE,
+            click_count: 1,
+        }
+    }
+
+    pub fn modifiers(mut self, modifiers: Modifiers) -> Self {
+        self.modifiers = modifiers;
+        self
+    }
+
+    pub fn click_count(mut self, click_count: u32) -> Self {
+        self.click_count = click_count;
+        self
+    }
+}
+
+/// How the driver answers the next alert, for
+/// [`BackendTestDriver::respond_to_next_alert`].
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+#[non_exhaustive]
+pub enum AlertResponse {
+    /// Click the button at this index into the alert's buttons as sent.
+    Button(usize),
+    /// Press this key in the alert (Return for the default button, Escape
+    /// for the cancel button).
+    Key(Key),
+    /// Close the alert without a button (as Escape does when it has no
+    /// cancel button, or as closing its window does).
+    Dismiss,
+}
+
+/// What a driver method returns: `Err` explains why it could not act.
+pub type DriverResult<T = ()> = Result<T, String>;
+
+/// The error of a driver that lacks the method `name`. The test kit
+/// recognises the prefix and lists the scenario as needing that method.
+pub fn missing_hook(name: &str) -> String {
+    format!("the test driver has no `{name}`")
+}
+
+/// Drives a real backend for conformance tests. See the
+/// [module documentation](self) for the methods and their mapping from the
+/// backends' earlier names.
+///
+/// Coordinates are logical points with a top-left origin: window methods
+/// take positions in the window's content area, widget methods relative to
+/// the widget's frame origin. Call [`pump`](Self::pump) after an input to
+/// let its events and mutation batches settle.
 pub trait BackendTestDriver {
     /// Run the native event loop until it is idle or `max` has elapsed.
     fn pump(&mut self, max: Duration);
@@ -108,6 +370,243 @@ pub trait BackendTestDriver {
     /// Perform a user action on a widget. Call [`BackendTestDriver::pump`]
     /// afterwards to let the resulting events and mutation batches settle.
     fn perform(&mut self, id: WidgetId, action: NativeAction);
+
+    /// Which optional snapshot fields [`snapshot`](Self::snapshot) reads.
+    fn snapshot_fields(&self) -> SnapshotFields {
+        SnapshotFields::NONE
+    }
+
+    /// Run the event loop for the whole of `duration`, so timers fire on
+    /// their own. The default pumps repeatedly until it has elapsed.
+    fn run_for(&mut self, duration: Duration) {
+        let end = Instant::now() + duration;
+        loop {
+            let now = Instant::now();
+            if now >= end {
+                break;
+            }
+            self.pump(end - now);
+        }
+    }
+
+    // ---- windows ----------------------------------------------------------
+
+    /// Read a window back, or `None` if the driver cannot (or there is no
+    /// such window: a closed window reads back with `open: false`).
+    fn window_snapshot(&self, window: WindowId) -> Option<WindowSnapshot> {
+        let _ = window;
+        None
+    }
+
+    /// Resize the window's content area as the user would (the backend
+    /// then reports `WindowResized`).
+    fn resize_window(&mut self, window: WindowId, width: f32, height: f32) -> DriverResult {
+        let _ = (window, width, height);
+        Err(missing_hook("resize_window"))
+    }
+
+    /// Ask to close the window as its close button does.
+    fn request_window_close(&mut self, window: WindowId) -> DriverResult {
+        let _ = window;
+        Err(missing_hook("request_window_close"))
+    }
+
+    /// The window's content as rendered, or `None` if the driver cannot
+    /// read pixels back.
+    fn capture(&self, window: WindowId) -> Option<WindowCapture> {
+        let _ = window;
+        None
+    }
+
+    // ---- keyboard and IME ------------------------------------------------
+
+    /// Press and release `key` with `modifiers` in `window`, delivered to
+    /// whatever has focus.
+    fn send_key(&mut self, window: WindowId, key: Key, modifiers: Modifiers) -> DriverResult {
+        let _ = (window, key, modifiers);
+        Err(missing_hook("send_key"))
+    }
+
+    /// Set marked (uncommitted) text in input `id` through the input-method
+    /// path. Until it is committed or cancelled, keys go to the simulated
+    /// input method and are consumed.
+    fn ime_compose(&mut self, id: WidgetId, text: &str) -> DriverResult {
+        let _ = (id, text);
+        Err(missing_hook("ime_compose"))
+    }
+
+    /// Commit `text`, ending the composition.
+    fn ime_commit(&mut self, id: WidgetId, text: &str) -> DriverResult {
+        let _ = (id, text);
+        Err(missing_hook("ime_commit"))
+    }
+
+    /// Cancel the composition (the backend reports
+    /// `TextEdit::cancelled(true)`).
+    fn ime_cancel(&mut self, id: WidgetId) -> DriverResult {
+        let _ = id;
+        Err(missing_hook("ime_cancel"))
+    }
+
+    // ---- pointer -----------------------------------------------------------
+
+    /// Press a button at `(x, y)` in `window`.
+    fn pointer_down(
+        &mut self,
+        window: WindowId,
+        x: f32,
+        y: f32,
+        press: PointerPress,
+    ) -> DriverResult {
+        let _ = (window, x, y, press);
+        Err(missing_hook("pointer_down"))
+    }
+
+    /// Move the pointer to `(x, y)` in `window`: a drag while a button is
+    /// held, a hover otherwise.
+    fn pointer_move(
+        &mut self,
+        window: WindowId,
+        x: f32,
+        y: f32,
+        modifiers: Modifiers,
+    ) -> DriverResult {
+        let _ = (window, x, y, modifiers);
+        Err(missing_hook("pointer_move"))
+    }
+
+    /// Release a button at `(x, y)` in `window`.
+    fn pointer_up(
+        &mut self,
+        window: WindowId,
+        x: f32,
+        y: f32,
+        press: PointerPress,
+    ) -> DriverResult {
+        let _ = (window, x, y, press);
+        Err(missing_hook("pointer_up"))
+    }
+
+    /// End the pointer capture in `window` as the system does when it takes
+    /// over a gesture (the capturing widget gets `Cancel`).
+    fn pointer_cancel(&mut self, window: WindowId) -> DriverResult {
+        let _ = window;
+        Err(missing_hook("pointer_cancel"))
+    }
+
+    /// A secondary (right) click at `(x, y)` relative to widget `id`'s
+    /// frame: asks for its context menu.
+    fn secondary_click(&mut self, id: WidgetId, x: f32, y: f32) -> DriverResult {
+        let _ = (id, x, y);
+        Err(missing_hook("secondary_click"))
+    }
+
+    /// The cursor the platform shows over widget `id`, as a
+    /// [`CursorKind`].
+    fn cursor(&self, id: WidgetId) -> DriverResult<Option<CursorKind>> {
+        let _ = id;
+        Err(missing_hook("cursor"))
+    }
+
+    // ---- menus and dialogs ----------------------------------------------
+
+    /// Choose a menu-bar item by its titles (menu, submenus, item), as a
+    /// click does. A disabled item does nothing (an error).
+    fn choose_menu_item(&mut self, window: WindowId, path: &[&str]) -> DriverResult {
+        let _ = (window, path);
+        Err(missing_hook("choose_menu_item"))
+    }
+
+    /// Arm the answer to the next context menu: the titles of the item to
+    /// choose (submenus, then the item), or `None` to dismiss it. Answers
+    /// are used in order; a menu shown with none armed is dismissed.
+    fn respond_to_next_context_menu(&mut self, path: Option<Vec<String>>) -> DriverResult {
+        let _ = path;
+        Err(missing_hook("respond_to_next_context_menu"))
+    }
+
+    /// Arm the answer to the next alert. Answers are used in order; an
+    /// alert shown with none armed is dismissed.
+    fn respond_to_next_alert(&mut self, response: AlertResponse) -> DriverResult {
+        let _ = response;
+        Err(missing_hook("respond_to_next_alert"))
+    }
+
+    /// Arm the answer to the next file panel: the chosen paths, or `None`
+    /// to cancel. A panel shown with none armed is cancelled.
+    fn respond_to_next_file_panel(&mut self, paths: Option<Vec<PathBuf>>) -> DriverResult {
+        let _ = paths;
+        Err(missing_hook("respond_to_next_file_panel"))
+    }
+
+    // ---- system ------------------------------------------------------------
+
+    /// Report `scale` as the window's backing scale, as moving it to such a
+    /// display would.
+    fn simulate_backing_scale(&mut self, window: WindowId, scale: f32) -> DriverResult {
+        let _ = (window, scale);
+        Err(missing_hook("simulate_backing_scale"))
+    }
+
+    /// Report `appearance` as the system's and hold it until called with
+    /// `None`, which returns to the real one.
+    fn simulate_appearance(&mut self, appearance: Option<Appearance>) -> DriverResult {
+        let _ = appearance;
+        Err(missing_hook("simulate_appearance"))
+    }
+
+    /// Report `environment` as the platform's and hold it until called with
+    /// `None`.
+    fn simulate_environment(&mut self, environment: Option<Environment>) -> DriverResult {
+        let _ = environment;
+        Err(missing_hook("simulate_environment"))
+    }
+
+    /// Ask the app to reopen, as clicking its Dock icon does (`Reopen`).
+    fn simulate_reopen(&mut self) -> DriverResult {
+        Err(missing_hook("simulate_reopen"))
+    }
+
+    /// Ask the app to quit as the platform does (`QuitRequested`). Returns
+    /// whether it quit.
+    fn simulate_quit_request(&mut self) -> DriverResult<bool> {
+        Err(missing_hook("simulate_quit_request"))
+    }
+
+    // ---- chrome ------------------------------------------------------------
+
+    /// Click toolbar item `item` of `window`.
+    fn click_toolbar_item(&mut self, window: WindowId, item: ToolbarItemId) -> DriverResult {
+        let _ = (window, item);
+        Err(missing_hook("click_toolbar_item"))
+    }
+
+    /// Click status item `id` with `button`.
+    fn click_status_item(&mut self, id: StatusItemId, button: PointerButton) -> DriverResult {
+        let _ = (id, button);
+        Err(missing_hook("click_status_item"))
+    }
+
+    /// Drag divider `divider` (0 between the first two panes) of split view
+    /// `id` so that it sits `position` points from the split view's leading
+    /// edge.
+    fn drag_split_divider(&mut self, id: WidgetId, divider: usize, position: f32) -> DriverResult {
+        let _ = (id, divider, position);
+        Err(missing_hook("drag_split_divider"))
+    }
+
+    // ---- readbacks -------------------------------------------------------
+
+    /// The platform accessibility tree, as text in the test kit's
+    /// `a11y` format.
+    fn accessibility_tree(&self) -> DriverResult<String> {
+        Err(missing_hook("accessibility_tree"))
+    }
+
+    /// The text on the system clipboard (`None`: no text).
+    fn clipboard_text(&self) -> DriverResult<Option<String>> {
+        Err(missing_hook("clipboard_text"))
+    }
 }
 
 #[cfg(test)]
@@ -125,5 +624,46 @@ mod tests {
     #[test]
     fn driver_trait_is_object_safe() {
         fn _accepts(_: &mut dyn BackendTestDriver) {}
+    }
+
+    /// A driver that implements only the three required methods.
+    struct Bare;
+    impl BackendTestDriver for Bare {
+        fn pump(&mut self, _: Duration) {}
+        fn snapshot(&self, _: WidgetId) -> Option<WidgetSnapshot> {
+            None
+        }
+        fn perform(&mut self, _: WidgetId, _: NativeAction) {}
+    }
+
+    #[test]
+    fn unimplemented_methods_refuse_naming_themselves() {
+        let mut bare = Bare;
+        let w = WindowId(1);
+        assert_eq!(
+            bare.send_key(w, Key::Enter, Modifiers::NONE),
+            Err("the test driver has no `send_key`".to_string())
+        );
+        assert!(bare
+            .accessibility_tree()
+            .unwrap_err()
+            .contains("`accessibility_tree`"));
+        assert!(bare
+            .respond_to_next_alert(AlertResponse::Dismiss)
+            .unwrap_err()
+            .contains("`respond_to_next_alert`"));
+        assert_eq!(bare.window_snapshot(w), None);
+        assert_eq!(bare.capture(w), None);
+        assert_eq!(bare.snapshot_fields(), SnapshotFields::NONE);
+        // The default `run_for` returns once the time is up.
+        let start = Instant::now();
+        bare.run_for(Duration::from_millis(5));
+        assert!(start.elapsed() >= Duration::from_millis(5));
+    }
+
+    #[test]
+    #[should_panic(expected = "width × height RGBA")]
+    fn a_capture_must_hold_every_pixel() {
+        let _ = WindowCapture::new(2, 2, vec![0; 15]);
     }
 }

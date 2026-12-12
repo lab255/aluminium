@@ -76,6 +76,27 @@ macro_rules! accessibility_methods {
                 self.el_mut().push_reactive(hidden, Prop::AccessibilityHidden);
                 self
             }
+            /// Mark the widget as the selected one of its group (a list
+            /// row, a tab), for assistive technology.
+            pub fn a11y_selected(mut self, selected: impl IntoReactive<bool>) -> Self {
+                self.el_mut().push_reactive(selected, Prop::AccessibilitySelected);
+                self
+            }
+            /// Mark a control as required before its form is submitted, for
+            /// assistive technology.
+            pub fn a11y_required(mut self, required: impl IntoReactive<bool>) -> Self {
+                self.el_mut().push_reactive(required, Prop::AccessibilityRequired);
+                self
+            }
+            /// A semantic role tag for polish assertions (`"form.label"`,
+            /// `"list.row"`), set by components. Core-only metadata: never
+            /// sent to the backend nor exposed to assistive technology; read
+            /// it with [`UiCore::polish_tag`](crate::UiCore::polish_tag) or
+            /// [`WidgetSnapshot::polish_tag`](crate::inspect::WidgetSnapshot::polish_tag).
+            pub fn polish_tag(mut self, tag: &'static str) -> Self {
+                self.el_mut().handlers.polish_tag = Some(tag);
+                self
+            }
             /// A stable identifier for UI tests. Never read aloud.
             pub fn test_id(mut self, id: impl Into<String>) -> Self {
                 self.el_mut()

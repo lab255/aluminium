@@ -131,10 +131,7 @@ impl PlatformMetrics for Win32Metrics {
     }
 
     fn body_font(&self) -> TextStyle {
-        TextStyle {
-            size: self.body,
-            ..TextStyle::default()
-        }
+        TextStyle::new(self.body)
     }
 
     fn system_color(&self, color: SystemColor, appearance: Appearance) -> Rgba {

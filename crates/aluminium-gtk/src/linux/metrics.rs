@@ -179,10 +179,7 @@ impl PlatformMetrics for Metrics {
     }
 
     fn body_font(&self) -> TextStyle {
-        TextStyle {
-            size: DEFAULT_FONT_SIZE,
-            ..TextStyle::default()
-        }
+        TextStyle::new(DEFAULT_FONT_SIZE)
     }
 
     fn system_color(&self, color: SystemColor, appearance: Appearance) -> Rgba {
@@ -372,10 +369,7 @@ impl<'a> Lab<'a> {
 
 /// The measurement style at `size`.
 fn style(size: f32) -> TextStyle {
-    TextStyle {
-        size,
-        ..TextStyle::default()
-    }
+    TextStyle::new(size)
 }
 
 fn font(size: f32) -> FontState {

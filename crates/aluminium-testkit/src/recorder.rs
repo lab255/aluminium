@@ -512,12 +512,15 @@ fn apply_prop(w: &mut MirrorWidget, prop: &Prop) {
 pub struct Coverage {
     pub props: BTreeSet<String>,
     pub events: BTreeSet<String>,
+    /// The `Mutation` variants the core sent.
+    pub mutations: BTreeSet<String>,
 }
 
 impl Coverage {
     pub fn extend(&mut self, other: &Coverage) {
         self.props.extend(other.props.iter().cloned());
         self.events.extend(other.events.iter().cloned());
+        self.mutations.extend(other.mutations.iter().cloned());
     }
 }
 
@@ -590,7 +593,7 @@ impl RecordingTarget {
         &self.log
     }
 
-    /// The `Prop` and `Event` variants seen so far.
+    /// The `Prop`, `Event` and `Mutation` variants seen so far.
     pub fn coverage(&self) -> &Coverage {
         &self.coverage
     }
@@ -598,6 +601,7 @@ impl RecordingTarget {
     fn apply(&mut self, batch: Vec<Mutation>) {
         for m in &batch {
             let _ = writeln!(self.log, "{m:?}");
+            self.coverage.mutations.insert(variant_name(m));
             match m {
                 Mutation::Create { props, .. } => {
                     for prop in props {

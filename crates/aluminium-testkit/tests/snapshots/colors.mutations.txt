@@ -1,18 +1,18 @@
 # Mutation stream of colors-rs: init, then its scenario.
 > init
-CreateWindow { window: WindowId(1), title: "Color Mixer", width: 460.0, height: 440.0, min_width: 440.0, min_height: 410.0, titlebar_transparent: false, background: Default, movable_by_background: false, appearance: System }
+CreateWindow { window: WindowId(1), title: "Color Mixer", width: 460.0, height: 440.0, min_width: 440.0, min_height: 410.0, titlebar_transparent: false, background: Default, movable_by_background: false, appearance: System, style: Plain, subtitle: "" }
 Create { id: WidgetId(1), kind: Scroll, parent: Window(WindowId(1)), props: [], before: None }
-Create { id: WidgetId(2), kind: Label, parent: ScrollContent(WidgetId(1)), props: [Text("R"), FontSize(13.0), Bold(true), FontFamily(System)], before: None }
+Create { id: WidgetId(2), kind: Label, parent: ScrollContent(WidgetId(1)), props: [Text("R"), FontSize(13.0), FontWeight(FontWeight(700)), FontFamily(System)], before: None }
 Create { id: WidgetId(3), kind: Slider, parent: ScrollContent(WidgetId(1)), props: [Range { min: 0.0, max: 255.0 }, Value(58.0)], before: None }
 Create { id: WidgetId(4), kind: Label, parent: ScrollContent(WidgetId(1)), props: [Align(End), Text("58")], before: None }
-Create { id: WidgetId(5), kind: Label, parent: ScrollContent(WidgetId(1)), props: [Text("G"), FontSize(13.0), Bold(true), FontFamily(System)], before: None }
+Create { id: WidgetId(5), kind: Label, parent: ScrollContent(WidgetId(1)), props: [Text("G"), FontSize(13.0), FontWeight(FontWeight(700)), FontFamily(System)], before: None }
 Create { id: WidgetId(6), kind: Slider, parent: ScrollContent(WidgetId(1)), props: [Range { min: 0.0, max: 255.0 }, Value(123.0)], before: None }
 Create { id: WidgetId(7), kind: Label, parent: ScrollContent(WidgetId(1)), props: [Align(End), Text("123")], before: None }
-Create { id: WidgetId(8), kind: Label, parent: ScrollContent(WidgetId(1)), props: [Text("B"), FontSize(13.0), Bold(true), FontFamily(System)], before: None }
+Create { id: WidgetId(8), kind: Label, parent: ScrollContent(WidgetId(1)), props: [Text("B"), FontSize(13.0), FontWeight(FontWeight(700)), FontFamily(System)], before: None }
 Create { id: WidgetId(9), kind: Slider, parent: ScrollContent(WidgetId(1)), props: [Range { min: 0.0, max: 255.0 }, Value(213.0)], before: None }
 Create { id: WidgetId(10), kind: Label, parent: ScrollContent(WidgetId(1)), props: [Align(End), Text("213")], before: None }
 Create { id: WidgetId(11), kind: Surface, parent: ScrollContent(WidgetId(1)), props: [BorderWidth(1.0), CornerRadius(10.0), Background(Rgba(Rgba { r: 58, g: 123, b: 213, a: 255 })), BorderColor(System(Separator))], before: None }
-Create { id: WidgetId(12), kind: Label, parent: ScrollContent(WidgetId(1)), props: [Text("#3A7BD5"), FontSize(17.0), Bold(false), FontFamily(System)], before: None }
+Create { id: WidgetId(12), kind: Label, parent: ScrollContent(WidgetId(1)), props: [Text("#3A7BD5"), FontSize(17.0), FontWeight(FontWeight(400)), FontFamily(System)], before: None }
 Create { id: WidgetId(13), kind: Label, parent: ScrollContent(WidgetId(1)), props: [Text("rgb(58, 123, 213)"), TextColor(Some(System(SecondaryLabel)))], before: None }
 Create { id: WidgetId(14), kind: Button, parent: ScrollContent(WidgetId(1)), props: [Text("Coral")], before: None }
 Create { id: WidgetId(15), kind: Button, parent: ScrollContent(WidgetId(1)), props: [Text("Mint")], before: None }
