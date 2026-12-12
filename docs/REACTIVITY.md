@@ -415,13 +415,16 @@ List(
   does not, only that row's memo updates, so only what reads it
   re-renders. Each row is its own `Dyn`: a row that reads the memo while it
   builds (`Text::new(row.get().name)`) is rebuilt alone, and a reactive
-  prop (`Text::dynamic(move || row.get().name)`) just updates. Changing one
+  prop (`Text::dynamic(move || row.get().name)`) just updates. That `Dyn`
+  is layout-transparent: a row's size, percentages, margins and flex
+  fields resolve against the list exactly as under `list_keyed`. Changing one
   field of one item in a 500-row list costs a single `SetProp` either way,
   where `list_keyed` re-renders all 500 rows to find it. Keys arriving,
   leaving or moving behave as in `list_keyed`: new keys always mount fresh
   rows, and `render` runs again for the rows that stay, so keep state that
   must survive that outside `render`. A removed row's memo lives until its
-  views are torn down, so its cleanups may still read it. Needs
+  views are torn down, so its cleanups, and the destructors of whatever its
+  handlers captured, may still read it. Needs
   `T: Clone + PartialEq`.
 
 `Dyn` itself takes no style methods except `container_style(Style)` and
