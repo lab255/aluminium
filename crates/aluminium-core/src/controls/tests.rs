@@ -300,8 +300,11 @@ fn minimal() -> Capabilities {
 
 #[test]
 fn auto_resolves_per_the_tier_table() {
+    use super::{resolve_auto, AUTO_RESOLVES_THEMED};
     use ControlKind::*;
     let auto = ControlStyle::Auto;
+    // The switch is off in this wave: `Auto` is native everywhere.
+    const { assert!(!AUTO_RESOLVES_THEMED) };
     for kind in [
         Button,
         Checkbox,
@@ -311,19 +314,18 @@ fn auto_resolves_per_the_tier_table() {
         TextInput,
         ProgressBar,
     ] {
-        assert_eq!(resolve_tier(kind, None, auto, &mac_like()), Tier::Native);
-        assert_eq!(
-            resolve_tier(kind, None, auto, &windows_like()),
-            Tier::Themed
-        );
-        assert_eq!(resolve_tier(kind, None, auto, &minimal()), Tier::Native);
+        for caps in [mac_like(), windows_like(), minimal()] {
+            assert_eq!(resolve_tier(kind, None, auto, &caps), Tier::Native);
+        }
+        // With the switch on, the section 3.1 table: themed only where the
+        // native controls fall short and the themed primitives exist.
+        assert_eq!(resolve_auto(kind, &mac_like(), true), Tier::Native);
+        assert_eq!(resolve_auto(kind, &windows_like(), true), Tier::Themed);
+        assert_eq!(resolve_auto(kind, &minimal(), true), Tier::Native);
     }
     // A divider is native under Auto everywhere; kinds with no native
     // widget are themed everywhere.
-    assert_eq!(
-        resolve_tier(Divider, None, auto, &windows_like()),
-        Tier::Native
-    );
+    assert_eq!(resolve_auto(Divider, &windows_like(), true), Tier::Native);
     for caps in [mac_like(), windows_like(), minimal()] {
         assert_eq!(resolve_tier(Segmented, None, auto, &caps), Tier::Themed);
         assert_eq!(
@@ -334,7 +336,12 @@ fn auto_resolves_per_the_tier_table() {
     // An explicit choice wins over the theme, which wins over Auto.
     let caps = windows_like();
     assert_eq!(
-        resolve_tier(Button, Some(ControlStyle::Native), auto, &caps),
+        resolve_tier(
+            Button,
+            Some(ControlStyle::Native),
+            ControlStyle::Themed,
+            &caps
+        ),
         Tier::Native
     );
     assert_eq!(
@@ -348,21 +355,12 @@ fn auto_resolves_per_the_tier_table() {
 }
 
 #[test]
-fn auto_mounts_the_resolved_tier_for_three_capability_sets() {
+fn auto_mounts_native_for_all_three_capability_sets_while_the_switch_is_off() {
     let view = || Button::new("Save").test_id("b").into();
-    for (caps, native) in [
-        (mac_like(), true),
-        (windows_like(), false),
-        (minimal(), true),
-    ] {
+    for caps in [mac_like(), windows_like(), minimal()] {
         let ui = ui_with(caps, view);
         let kind = ui.widget(ui.find_by_test_id("b").unwrap()).kind;
-        let expected = if native {
-            WidgetKind::Button
-        } else {
-            WidgetKind::Surface
-        };
-        assert_eq!(kind, expected);
+        assert_eq!(kind, WidgetKind::Button);
     }
 }
 

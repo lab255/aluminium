@@ -22,9 +22,11 @@
 //!    theme's button styles and control sizes:
 //!    [`native_controls_meet_the_bar`]) **and** the backend implements the
 //!    primitive contract the themed tier is built on
-//!    ([`themed_tier_supported`]). Otherwise it is native. On today's
-//!    backends that is native on macOS and GTK, themed on Win32, and
-//!    native headless (which draws nothing, so claims no shapes).
+//!    ([`themed_tier_supported`]). Otherwise it is native. Until
+//!    [`AUTO_RESOLVES_THEMED`] is switched on (wave 4), `Auto` is native
+//!    everywhere; with it on, that is native on macOS and GTK, themed on
+//!    Win32, and native headless (which draws nothing, so claims no
+//!    shapes).
 //!
 //! Labels, images, scroll views, text areas, menus, dialogs and tooltips
 //! are always native. Text inputs keep their native editor (and so the
@@ -157,6 +159,19 @@ pub const fn themed_tier_supported(caps: &Capabilities) -> bool {
         && caps.surface_corner_radii
 }
 
+/// Whether `Auto` may resolve to the themed tier at all.
+///
+/// Off for now: `Auto` is native on every backend, so a backend that
+/// claims the themed tier's primitives (Win32 does) still shows native
+/// controls unless the app asks for `Themed`. Section 3.1 of
+/// `docs/design/DESIGN_REVIEW.md` makes Windows themed by default; that
+/// switch-on lands in wave 4 (WS-5D), together with the Win32 test harness
+/// pinning `Native` where it tests native widgets and the conformance
+/// reference resolving tiers with the backend's capabilities. Whether
+/// themed-on-Windows should be the default at all is still an open
+/// question in the design review.
+pub const AUTO_RESOLVES_THEMED: bool = false;
+
 /// The tier a control of `kind` uses: its own choice (`explicit`), else
 /// the theme's (`theme`), with `Auto` decided by `caps` as the module
 /// docs describe. A kind with no native widget is always themed. An
@@ -174,16 +189,23 @@ pub fn resolve_tier(
     match explicit.unwrap_or(theme) {
         ControlStyle::Native => Tier::Native,
         ControlStyle::Themed => Tier::Themed,
-        _ => {
-            if kind.themed_by_auto()
-                && !native_controls_meet_the_bar(caps)
-                && themed_tier_supported(caps)
-            {
-                Tier::Themed
-            } else {
-                Tier::Native
-            }
-        }
+        _ => resolve_auto(kind, caps, AUTO_RESOLVES_THEMED),
+    }
+}
+
+/// What `Auto` resolves to for `kind` on a backend with `caps`, with the
+/// themed tier allowed by `Auto` or not ([`AUTO_RESOLVES_THEMED`]):
+/// themed when allowed, the kind is themed by `Auto`, the native controls
+/// fall short of the bar and the backend implements the themed primitives.
+pub fn resolve_auto(kind: ControlKind, caps: &Capabilities, themed_allowed: bool) -> Tier {
+    if themed_allowed
+        && kind.themed_by_auto()
+        && !native_controls_meet_the_bar(caps)
+        && themed_tier_supported(caps)
+    {
+        Tier::Themed
+    } else {
+        Tier::Native
     }
 }
 
