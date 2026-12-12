@@ -781,6 +781,9 @@ fn mount<T: 'static, K: Eq + Hash + Clone + 'static>(
     } = parts;
     let theme = use_theme();
     let look = memo(move || RowLook::resolve(&theme));
+    // What a row's layout reads: a theme change that only repaints rows
+    // leaves it equal, so no row is rebuilt.
+    let metrics = memo(move || look.with(RowLook::metrics));
     let keys = {
         let (items, key) = (items.clone(), key.clone());
         memo(move || items().iter().map(|item| key(item)).collect::<Vec<K>>())
@@ -822,6 +825,9 @@ fn mount<T: 'static, K: Eq + Hash + Clone + 'static>(
             // arrive, later: what the previous build left has expired.
             if first.replace(false) && now.is_empty() {
                 state.memory_expired.set(true);
+                // Released as the widget is bound, not when rows next
+                // appear.
+                state.focus.decline_carried();
             }
             let gone: HashSet<K> = {
                 let present: HashSet<&K> = now.iter().collect();
@@ -845,7 +851,15 @@ fn mount<T: 'static, K: Eq + Hash + Clone + 'static>(
         list_keyed(
             move || items(),
             move |item| key(item),
-            move |_, item| row_view(&state, key_of(item), row(item), look, context_menu.clone()),
+            move |_, item| {
+                row_view(
+                    &state,
+                    key_of(item),
+                    row(item),
+                    (look, metrics),
+                    context_menu.clone(),
+                )
+            },
         )
     };
 
@@ -979,22 +993,24 @@ impl RowLook {
         }
     }
 
-    fn states(&self) -> impl Iterator<Item = RowPaint> {
-        [self.rest, self.selected, self.unfocused, self.focused].into_iter()
+    fn metrics(&self) -> RowMetrics {
+        RowMetrics {
+            height: self.height,
+            inset_horizontal: self.inset_horizontal,
+            inset_vertical: self.inset_vertical,
+            gap: self.gap,
+        }
     }
+}
 
-    /// Whether any state draws a border: rows are many, so the border
-    /// props are left off rows of a style without one.
-    fn has_border(&self) -> bool {
-        self.states().any(|p| p.border_width > 0.0)
-    }
-
-    /// The radius every state shares, if they share one (then it is a
-    /// static prop rather than a reactive one).
-    fn shared_radius(&self) -> Option<f32> {
-        let r = self.rest.radius;
-        self.states().all(|p| p.radius == r).then_some(r)
-    }
+/// A row's layout: its size and spacing, the part of [`RowLook`] a row is
+/// built from (its paint is applied through reactive props).
+#[derive(Clone, Copy, PartialEq, Debug)]
+struct RowMetrics {
+    height: f32,
+    inset_horizontal: f32,
+    inset_vertical: f32,
+    gap: f32,
 }
 
 /// A reactive prop on `el` from the row's paint in its current state.
@@ -1017,13 +1033,15 @@ fn row_view<K: Eq + Hash + Clone + 'static>(
     state: &Rc<State<K>>,
     key: K,
     row: ListRow,
-    look: Memo<RowLook>,
+    (look, metrics): (Memo<RowLook>, Memo<RowMetrics>),
     context_menu: Option<Rc<dyn Fn(Vec<K>) -> Menu>>,
 ) -> View {
     let ListRow { props, accessory } = row;
-    // Read tracked: the list re-renders its rows when the theme changes
-    // what does not depend on the selection.
-    let l = look.get();
+    // Only the layout is read tracked: a theme change that moves rows
+    // rebuilds them, one that only repaints them reaches the reactive
+    // props below and keeps every widget (an accessory's editor and its
+    // draft included).
+    let l = metrics.get();
     let row_state: Rc<dyn Fn() -> ControlState> = {
         let (state, key) = (state.clone(), key.clone());
         Rc::new(move || state.row_state(&key))
@@ -1110,23 +1128,18 @@ fn row_view<K: Eq + Hash + Clone + 'static>(
         &row_state,
         |p| Prop::Background(p.background),
     );
-    surface = match l.shared_radius() {
-        Some(radius) => surface.corner_radius(radius),
-        None => row_prop(surface, Prop::CornerRadius(0.0), look, &row_state, |p| {
-            Prop::CornerRadius(p.radius)
-        }),
-    };
-    if l.has_border() {
-        surface = row_prop(
-            surface,
-            Prop::BorderColor(style::CLEAR.into()),
-            look,
-            &row_state,
-            |p| Prop::BorderColor(p.border),
-        );
-        surface = row_prop(surface, Prop::BorderWidth(0.0), look, &row_state, |p| {
-            Prop::BorderWidth(p.border_width)
-        });
-    }
+    surface = row_prop(surface, Prop::CornerRadius(0.0), look, &row_state, |p| {
+        Prop::CornerRadius(p.radius)
+    });
+    surface = row_prop(
+        surface,
+        Prop::BorderColor(style::CLEAR.into()),
+        look,
+        &row_state,
+        |p| Prop::BorderColor(p.border),
+    );
+    surface = row_prop(surface, Prop::BorderWidth(0.0), look, &row_state, |p| {
+        Prop::BorderWidth(p.border_width)
+    });
     tagged(surface, tags::LIST_ROW).into()
 }

@@ -901,13 +901,13 @@ fn present_line(line: Line<'_>, control: View, p: Presentation, last: bool) -> R
         .child(control)
         .child(filler);
 
-    let strut = Dyn::new(move || {
-        if grouped.get() {
+    // Hidden outside grouped rows, so the line's first baseline is the
+    // control's rather than an empty spacer's.
+    let strut = Column::new()
+        .hidden(move || !grouped.get())
+        .child(Dyn::new(move || {
             Column::new().min_height(p.row_height.get()).into()
-        } else {
-            Column::new().into()
-        }
-    });
+        }));
     let body = Column::new()
         .grow()
         .child(inset_spacer(

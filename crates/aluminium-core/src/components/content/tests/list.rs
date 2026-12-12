@@ -1071,3 +1071,82 @@ fn component_tags_leave_the_test_identifier_to_the_app() {
     assert_eq!(ui.widgets[&row].a11y_identifier, None);
     assert!(!ui.a11y_tree().contains("list.row"), "never exposed");
 }
+
+/// A theme change that only repaints rows (here a 3pt row border, then
+/// none) reaches the rows through reactive props: no row is rebuilt, so
+/// an accessory's editor keeps its widget and its unsaved text.
+#[test]
+fn a_repainting_theme_change_keeps_rows_and_their_accessories() {
+    use crate::theme::{Color, Length};
+    use crate::view::TextInput;
+    let bordered = signal(true);
+    let mut ui = ui_for(Theme::system(), move || {
+        crate::ThemeScope::modify(
+            move |t| {
+                if bordered.get() {
+                    let row = &mut t.components.list_row;
+                    row.rest.border = Some(Color::Rgba(crate::protocol::Rgba::rgb(9, 9, 9)));
+                    row.rest.border_width = Some(Length::Points(3.0));
+                }
+            },
+            List::new(
+                || vms(2),
+                |v| v.id,
+                |v| ListRow::new(v.name.clone()).accessory(TextInput::new()),
+            ),
+        )
+        .into()
+    });
+    let row_id = row_widget(&ui, "vm 1");
+    assert_eq!(ui.widgets[&row_id].border_width, 3.0);
+    let editor = *ui
+        .widgets
+        .iter()
+        .filter(|(_, w)| w.kind == crate::protocol::WidgetKind::TextInput)
+        .min_by_key(|(_, w)| w.order)
+        .expect("an editor")
+        .0;
+    ui.type_text(editor, "Unsaved");
+    bordered.set(false);
+    ui.flush();
+    assert_eq!(row_widget(&ui, "vm 1"), row_id, "the same row");
+    assert_eq!(ui.widgets[&row_id].border_width, 0.0, "repainted");
+    assert!(ui.widgets.contains_key(&editor), "the same editor");
+    assert_eq!(ui.widgets[&editor].text, "Unsaved", "with its draft");
+}
+
+/// A list rebuilt with no rows releases what its previous build left at
+/// once, not when rows next appear.
+#[test]
+fn a_list_rebuilt_empty_releases_the_old_cursor_at_once() {
+    let first = Rc::new(1_u32);
+    let weak = Rc::downgrade(&first);
+    let items = signal(vec![first, Rc::new(2_u32)]);
+    let redraw = signal(0_u32);
+    let mut ui = ui_for(Theme::system(), move || {
+        crate::view::Dyn::new(move || {
+            // The rebuild's list is built empty; the list before it never
+            // sees its rows go (it reads them untracked).
+            let empty = redraw.get() == 1;
+            List::new(
+                move || {
+                    if empty {
+                        Vec::new()
+                    } else {
+                        crate::reactive::untrack(|| items.get())
+                    }
+                },
+                |k: &Rc<u32>| k.clone(),
+                |k| ListRow::new(format!("vm {k}")),
+            )
+            .on_activate(|_| {})
+            .into()
+        })
+        .into()
+    });
+    click(&mut ui, "vm 1", Modifiers::NONE, 1);
+    items.set(Vec::new());
+    redraw.set(1);
+    ui.flush();
+    assert!(weak.upgrade().is_none(), "the old cursor's key is released");
+}

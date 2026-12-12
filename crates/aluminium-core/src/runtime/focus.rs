@@ -40,6 +40,9 @@ struct FocusSlot {
     /// State a component keeps for the widget across rebuilds (see
     /// [`FocusHandle::take_carried`]).
     carry: RefCell<Option<Rc<dyn std::any::Any>>>,
+    /// Drop, rather than take over, the state a previous handle carries
+    /// when this one binds (see [`FocusHandle::decline_carried`]).
+    decline: Cell<bool>,
 }
 
 impl std::fmt::Debug for FocusHandle {
@@ -124,6 +127,15 @@ impl FocusHandle {
         self.slot.carry.borrow_mut().take()
     }
 
+    /// Drop whatever state a previous handle carries for the widget when
+    /// this one binds to it, instead of carrying it over: for a build that
+    /// knows before mounting that the old state no longer applies (a list
+    /// built with no rows), so it is released at once.
+    pub(crate) fn decline_carried(&self) {
+        self.slot.decline.set(true);
+        drop(self.take_carried());
+    }
+
     fn same(&self, other: &FocusHandle) -> bool {
         Rc::ptr_eq(&self.slot, &other.slot)
     }
@@ -151,8 +163,11 @@ pub(super) fn bind(core: &Rc<RefCell<CoreInner>>, id: WidgetId, handle: Option<F
         unbind(&previous, id);
         // The widget outlives the build that bound `previous`: its
         // component state carries over to the new handle.
-        if let (Some(handle), Some(state)) = (&handle, previous.slot.carry.borrow_mut().take()) {
-            *handle.slot.carry.borrow_mut() = Some(state);
+        let state = previous.slot.carry.borrow_mut().take();
+        if let (Some(handle), Some(state)) = (&handle, state) {
+            if !handle.slot.decline.get() {
+                *handle.slot.carry.borrow_mut() = Some(state);
+            }
         }
     }
     if let Some(handle) = handle {

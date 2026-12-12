@@ -764,6 +764,37 @@ fn a_label_shares_its_controls_first_baseline_whatever_its_help() {
     }
 }
 
+/// The label finds the first baseline of a control with its own font
+/// size, not that of an empty spacer beside it.
+#[test]
+fn a_label_finds_the_baseline_of_a_large_text_input() {
+    use crate::style::Align;
+    use crate::view::Row;
+    let big = || TextInput::new().font_size(28.0);
+    let row = run(macos(), 480.0, 400.0, move || {
+        Row::new()
+            .align(Align::Baseline)
+            .child(Text::new("Email"))
+            .child(big())
+            .into()
+    });
+    let expected = frame_of(&row, "Email").y - ui_input(&row).y;
+    let ui = run(macos(), 480.0, 400.0, move || {
+        Page::new()
+            .child(
+                Form::new()
+                    .context(FormContext::Dialog)
+                    .field(Field::new("Email", big)),
+            )
+            .into()
+    });
+    let offset = frame_of(&ui, "Email").y - ui_input(&ui).y;
+    assert!(
+        (offset - expected).abs() < 0.5,
+        "label {offset} below the control's top, expected {expected}"
+    );
+}
+
 fn ui_input(ui: &HeadlessUi) -> crate::protocol::Rect {
     ui.absolute_frame(ui.only(WidgetKind::TextInput))
 }
