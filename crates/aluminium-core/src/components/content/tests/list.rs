@@ -451,10 +451,16 @@ fn work_on_a_500_row_list_is_proportional_to_what_changed() {
     assert_eq!(selection.get(), vec![1]);
     let moved = down(&mut ui, Modifiers::NONE);
     assert_eq!(selection.get(), vec![2]);
-    assert!(moved <= 2 * 4 + 1, "moving the selection: {moved} mutations");
+    assert!(
+        moved <= 2 * 4 + 1,
+        "moving the selection: {moved} mutations"
+    );
     let extended = down(&mut ui, Modifiers::SHIFT);
     assert_eq!(selection.get(), vec![2, 3]);
-    assert!(extended <= 4 + 1, "extending it by a row: {extended} mutations");
+    assert!(
+        extended <= 4 + 1,
+        "extending it by a row: {extended} mutations"
+    );
     // Select all, and every row repaints once (four props).
     let all = ui.deliver(Event::KeyDown {
         id: list,
@@ -851,7 +857,11 @@ fn a_selected_row_takes_the_selected_content_colours() {
             vec![Some(rgba(T::Label)), Some(rgba(T::SecondaryLabel))],
             "{name}: a row at rest"
         );
-        assert_eq!(ui.widgets[&list].background, Some(own), "{name}: the theme's list style");
+        assert_eq!(
+            ui.widgets[&list].background,
+            Some(own),
+            "{name}: the theme's list style"
+        );
     }
 }
 
@@ -883,25 +893,35 @@ fn rows_honour_the_whole_list_row_style() {
         let w = &ui.widgets[&row_widget(ui, title)];
         (w.border_color, w.border_width, w.corner_radius)
     };
-    assert_eq!(look(&ui, "vm 2"), (Some(rgb(8, 8, 8)), 3.0, 18.0), "selected, focused");
+    assert_eq!(
+        look(&ui, "vm 2"),
+        (Some(rgb(8, 8, 8)), 3.0, 18.0),
+        "selected, focused"
+    );
     assert_eq!(look(&ui, "vm 1"), (Some(rgb(9, 9, 9)), 3.0, 7.0), "at rest");
     ui.blur();
     ui.flush();
-    assert_eq!(look(&ui, "vm 2"), (Some(rgb(9, 9, 9)), 1.0, 7.0), "selected, unfocused");
+    assert_eq!(
+        look(&ui, "vm 2"),
+        (Some(rgb(9, 9, 9)), 1.0, 7.0),
+        "selected, unfocused"
+    );
     // A list that does not select: the row last clicked, in a focused
     // list, is the style's `focused`.
-    let mut ui = ui_for(theme, move || {
-        List::new(|| vms(3), |v| v.id, row_fn).into()
-    });
+    let mut ui = ui_for(theme, move || List::new(|| vms(3), |v| v.id, row_fn).into());
     click(&mut ui, "vm 3", Modifiers::NONE, 1);
-    assert_eq!(look(&ui, "vm 3"), (Some(rgb(9, 9, 9)), 3.0, 11.0), "focused");
+    assert_eq!(
+        look(&ui, "vm 3"),
+        (Some(rgb(9, 9, 9)), 3.0, 11.0),
+        "focused"
+    );
     assert_eq!(look(&ui, "vm 1").2, 7.0, "at rest");
 }
 
 /// The colours of a row's title and subtitle (`vm {id}` and its state).
 fn text_colours(ui: &HeadlessUi, title: &str) -> Vec<Option<crate::protocol::Rgba>> {
     let id: u32 = title[3..].parse().expect("vm id");
-    let state = if id % 2 == 0 { "Stopped" } else { "Running" };
+    let state = vms(id).last().expect("the vm").state;
     [title, state]
         .into_iter()
         .map(|text| {
@@ -987,7 +1007,11 @@ fn a_list_rebuilt_empty_needs_a_fresh_click() {
     restored.set(true);
     ui.flush();
     key(&mut ui, Key::Enter, Modifiers::NONE);
-    assert_eq!(calls.get(), Vec::<Vec<u32>>::new(), "nothing clicked since the rebuild");
+    assert_eq!(
+        calls.get(),
+        Vec::<Vec<u32>>::new(),
+        "nothing clicked since the rebuild"
+    );
     click(&mut ui, "vm 2", Modifiers::NONE, 1);
     key(&mut ui, Key::Enter, Modifiers::NONE);
     assert_eq!(calls.get(), vec![vec![2]]);
@@ -1022,11 +1046,17 @@ fn a_keyboard_move_scrolls_its_row_into_view() {
         single_list(signal(vms(40)), selection, Shared::default())
     });
     click(&mut ui, "vm 1", Modifiers::NONE, 1);
-    assert!(ui.chrome.scrolled_into_view.is_empty(), "a click scrolls nothing");
+    assert!(
+        ui.chrome.scrolled_into_view.is_empty(),
+        "a click scrolls nothing"
+    );
     key(&mut ui, Key::End, Modifiers::NONE);
     assert_eq!(ui.chrome.scrolled_into_view, vec![row_widget(&ui, "vm 40")]);
     key(&mut ui, Key::ArrowUp, Modifiers::NONE);
-    assert_eq!(ui.chrome.scrolled_into_view.last(), Some(&row_widget(&ui, "vm 39")));
+    assert_eq!(
+        ui.chrome.scrolled_into_view.last(),
+        Some(&row_widget(&ui, "vm 39"))
+    );
 }
 
 /// Component tags are polish tags: core-only, never an accessibility
@@ -1034,8 +1064,7 @@ fn a_keyboard_move_scrolls_its_row_into_view() {
 #[test]
 fn component_tags_leave_the_test_identifier_to_the_app() {
     let ui = ui_for(Theme::system(), || {
-        List::new(|| vms(1), |v| v.id, |v| ListRow::new(v.name.clone()))
-            .into()
+        List::new(|| vms(1), |v| v.id, |v| ListRow::new(v.name.clone())).into()
     });
     let row = row_widget(&ui, "vm 1");
     assert_eq!(ui.core().polish_tag(row), Some(tags::LIST_ROW));

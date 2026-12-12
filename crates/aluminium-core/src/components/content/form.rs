@@ -7,22 +7,27 @@
 //! | Presenter | Used for | Structure |
 //! |---|---|---|
 //! | Grouped rows | `Grouped`, and `Automatic` on every page | Each section's rows on one group surface, separated by inset dividers. A row has the label (and help) at the leading row inset and the control at the trailing one. |
-//! | Stacked labels | `Stacked`, and `Columns` until WS-9 Phase B's `Grid` lands | Each label above its control, [`Space::Related`] apart; help and errors under the control. |
+//! | Label column | `Columns` (`Automatic` in macOS dialogs) | One label column through the whole form, as wide as its widest label up to [`LABEL_COLUMN_SHARE`] of the form (longer labels wrap), labels at the idiom's [`LabelAlignment`] edge; every control starts at one edge, label and control on one first baseline; help and errors under the control. |
+//! | Stacked labels | `Stacked`, and `Columns` in a window too narrow for a label column beside a [`MIN_CONTROL_WIDTH`] control | Each label above its control, [`Space::Related`] apart; help and errors under the control. |
 //!
-//! A form is built once: what differs between the presenters is shown,
-//! hidden or restyled reactively, so switching between them (an idiom
-//! change, a theme switch) rebuilds no control. Every control keeps its
-//! native widget, its value (bound or not) and its keyboard focus.
+//! A form is one [`Grid`]: each row is a grid row of its label cell and
+//! its line, with its help and errors in a row under the line, and each
+//! section's group surface lies behind its rows. It is built once: what
+//! differs between the presenters is shown, hidden or restyled
+//! reactively, so switching between them (an idiom change, a theme
+//! switch, a window crossing the label column's width) rebuilds no
+//! control. Every control keeps its native widget, its value (bound or
+//! not) and its keyboard focus.
 
 use super::slot::{self, label_control, tagged, tags, Bound, ControlA11y, Slot};
 use super::style::{self, ContentStyles};
-use crate::components::layout::{Grid, GridColumn, GridItem};
-use crate::protocol::ControlSize;
+use crate::components::layout::{ColumnWidth, Grid, GridColumn, GridItem};
+use crate::protocol::{ControlSize, TextAlign};
 use crate::reactive::{memo, Memo, Signal};
 use crate::style::{Align, Dim};
 use crate::theme::{
-    use_theme, ColorToken, ComponentStyle, ControlState, FormContext, FormStyle, Insets, Length,
-    Space, TextRole, Theme,
+    use_theme, ColorToken, ComponentStyle, ControlState, FormContext, FormStyle, Insets,
+    LabelAlignment, Length, Space, TextRole, Theme,
 };
 use crate::view::{
     Column, Divider, Dyn, ElementBuilder, ElementKind, Row, ScopedView, Surface, Switch, Text,
@@ -58,11 +63,13 @@ impl Default for FormProps {
 /// | Presenter | Used for | Structure |
 /// |---|---|---|
 /// | Grouped rows | `Grouped`, and `Automatic` on every page | Each section's rows on one group surface, separated by inset dividers. A row has the label (and help) at the leading row inset and the control at the trailing one. |
-/// | Stacked labels | `Stacked`, and `Columns` until WS-9 Phase B's `Grid` lands | Each label above its control, [`Space::Related`] apart; help and errors under the control. |
+/// | Label column | `Columns` (`Automatic` in macOS dialogs) | One label column through the whole form, capped at a share of its width (long labels wrap) and aligned to the idiom's label edge; every control starts at one edge, on its label's first baseline; help and errors under the control. |
+/// | Stacked labels | `Stacked`, and `Columns` in a window too narrow for a label column | Each label above its control, [`Space::Related`] apart; help and errors under the control. |
 ///
-/// Switching between them (an idiom change, a theme switch) rebuilds no
-/// control: every control keeps its native widget, its value (bound to a
-/// signal or not) and its keyboard focus.
+/// Switching between them (an idiom change, a theme switch, the window
+/// crossing the width a label column needs) rebuilds no control: every
+/// control keeps its native widget, its value (bound to a signal or not)
+/// and its keyboard focus.
 ///
 /// ```
 /// use aluminium_core::prelude::*;
@@ -374,6 +381,35 @@ struct Presentation {
     columns: Memo<bool>,
     /// A grouped row's minimum height.
     row_height: Memo<f32>,
+    /// The widest a label in the label column may be, in points: labels
+    /// wrap rather than take the controls' width.
+    label_cap: Memo<f32>,
+    /// Labels in the label column sit against its trailing edge (the
+    /// idiom's [`LabelAlignment`]).
+    trailing: Memo<bool>,
+}
+
+/// The share of the form's width the label column may take at most.
+pub(crate) const LABEL_COLUMN_SHARE: f32 = 0.4;
+
+/// The narrowest a control beside the label column may be, in points:
+/// about 25 characters of a text field at body size. A form whose window
+/// cannot give its controls this beside the label column (at most
+/// [`LABEL_COLUMN_SHARE`]) stacks its labels instead (`DESIGN_SYSTEM.md`
+/// §6.6).
+pub(crate) const MIN_CONTROL_WIDTH: f32 = 200.0;
+
+/// The width a form in a window `width` wide lays out in: the window less
+/// its margins.
+fn form_width(width: f32, theme: &Theme) -> f32 {
+    let margin = theme.layout.window_margin;
+    width - (margin + margin)
+}
+
+/// Whether a label column fits a form `width` wide: the column at its
+/// widest, the gap after it, and the narrowest control.
+fn label_column_fits(width: f32, theme: &Theme) -> bool {
+    width * (1.0 - LABEL_COLUMN_SHARE) - theme.space(Space::Control) >= MIN_CONTROL_WIDTH
 }
 
 /// A view built at mount inside a reactive scope of its own, where the
@@ -393,14 +429,39 @@ impl From<Form> for View {
         scoped(move || {
             let theme = use_theme();
             let props = form.props;
+            // The form's width, from its window's (a form built outside a
+            // window has room for anything).
+            let window = crate::runtime::current_window_size();
+            let width = {
+                let theme = theme.clone();
+                memo(move || {
+                    window.map_or(f32::INFINITY, |w| {
+                        theme.with(|t| form_width(w.get().width, t))
+                    })
+                })
+            };
             let presenter = {
                 let theme = theme.clone();
-                memo(move || theme.with(|t| Presenter::resolve(props, t)))
+                memo(move || {
+                    theme.with(|t| match Presenter::resolve(props, t) {
+                        // Too narrow for a label column: labels stack.
+                        Presenter::Columns if !label_column_fits(width.get(), t) => {
+                            Presenter::Stacked
+                        }
+                        presenter => presenter,
+                    })
+                })
+            };
+            let trailing = {
+                let theme = theme.clone();
+                memo(move || theme.with(|t| t.idiom.label_alignment == LabelAlignment::Trailing))
             };
             let p = Presentation {
                 grouped: memo(move || presenter.get() == Presenter::Grouped),
                 columns: memo(move || presenter.get() == Presenter::Columns),
                 row_height: memo(move || theme.with(|t| t.layout.row_height(ControlSize::Regular))),
+                label_cap: memo(move || (width.get() * LABEL_COLUMN_SHARE).floor()),
+                trailing,
             };
             present_form(&form, p)
         })
@@ -421,42 +482,64 @@ impl From<LabeledContent> for View {
     }
 }
 
+/// The whole form is one grid, so its label column is as wide as the
+/// widest label in the form and every control starts at one edge
+/// (`DESIGN_SYSTEM.md` §6.4). Each form row is a grid row of its label
+/// cell and its line, with its help and error in a row of their own under
+/// the line; a section's group surface lies behind its rows. Nothing
+/// changes parent between presenters, so switching rebuilds nothing.
 fn present_form(form: &Form, p: Presentation) -> View {
-    Column::new()
-        .gap(Space::Group)
-        .children(
-            form.sections
-                .iter()
-                .map(|section| present_section(section, p)),
-        )
-        .into()
+    let mut grid = Grid::new()
+        .columns([GridColumn::new(ColumnWidth::Fit), GridColumn::fill()])
+        .spacing(Length::Points(0.0));
+    for (i, section) in form.sections.iter().enumerate() {
+        grid = present_section(grid, section, p, i == 0);
+    }
+    grid.into()
 }
 
-fn present_section(section: &Section, p: Presentation) -> View {
-    let mut column = Column::new().gap(Space::SectionHeader);
+/// The form grid's columns: the label column, then the lines.
+const FORM_COLUMNS: u16 = 2;
+
+/// A cell across both columns, at its own width at the leading edge.
+fn across(view: impl Into<View>) -> GridItem {
+    GridItem::new(view).span(FORM_COLUMNS).justify(Align::Start)
+}
+
+fn present_section(mut grid: Grid, section: &Section, p: Presentation, first: bool) -> Grid {
+    let zero = Length::Points(0.0);
+    if !first {
+        grid = grid.row([across(Column::new().padding(edge(
+            zero,
+            Space::Group.into(),
+            zero,
+            zero,
+        )))]);
+    }
     if let Some(title) = &section.props.title {
-        column = column.child(tagged(
-            Text::new(title.clone()).text_style(TextRole::Headline),
-            tags::FORM_SECTION_HEADER,
-        ));
+        grid = grid.row([across(
+            Column::new()
+                .margin(edge(zero, zero, zero, Space::SectionHeader.into()))
+                .child(tagged(
+                    Text::new(title.clone()).text_style(TextRole::Headline),
+                    tags::FORM_SECTION_HEADER,
+                )),
+        )]);
     }
     let count = section.rows.len();
-    // One grid row per form row: the label column's cell (shown only in
-    // that presenter, so the column is empty, and takes no width, in the
-    // others) and the row itself. The control never changes parent, so
-    // switching presenter rebuilds nothing.
-    let mut grid = Grid::new()
-        .columns([GridColumn::fit().align(Align::End), GridColumn::fill()])
-        .spacing(Length::Points(0.0));
-    for (i, row) in section.rows.iter().enumerate() {
-        let (label, body) = present_row(row, p, i + 1 == count);
-        grid = grid.row([GridItem::new(label), GridItem::new(body)]);
-    }
-    let mut surface = Surface::new().child(grid);
-    if let Some(title) = &section.props.title {
-        surface = surface.a11y_label(title.clone());
-    }
-    // The group surface's chrome while grouped; none otherwise.
+    let cells: Vec<RowCells> = section
+        .rows
+        .iter()
+        .enumerate()
+        .map(|(i, row)| present_row(row, p, i + 1 == count))
+        .collect();
+    let spanned: usize = cells.iter().map(RowCells::grid_rows).sum();
+    // The group surface's chrome while grouped, none otherwise: behind the
+    // section's rows, not their parent, so the label column runs through
+    // every section.
+    // Decoration only: it holds no rows, so assistive technology skips it
+    // (the section's header names the section).
+    let surface = Surface::new().a11y_hidden(true);
     let grouped = p.grouped;
     let surface = style::paint(
         surface,
@@ -469,17 +552,64 @@ fn present_section(section: &Section, p: Presentation) -> View {
         },
         || ControlState::Rest,
     );
-    column = column.child(tagged(surface, tags::FORM_GROUP));
-    if let Some(footer) = &section.props.footer {
-        column = column.child(tagged(
-            Text::new(footer.clone())
-                .text_style(TextRole::Footnote)
-                .color(ColorToken::SecondaryLabel)
-                .wrap(),
-            tags::FORM_SECTION_FOOTER,
-        ));
+    let mut background = Some(
+        GridItem::new(tagged(surface, tags::FORM_GROUP))
+            .span(FORM_COLUMNS)
+            .row_span(u16::try_from(spanned.max(1)).unwrap_or(u16::MAX))
+            .behind()
+            .justify(Align::Stretch)
+            .align(Align::Stretch),
+    );
+    for row in cells {
+        let mut line: Vec<GridItem> = background.take().into_iter().collect();
+        line.push(GridItem::new(row.label));
+        line.push(GridItem::new(row.line));
+        grid = grid.row(line);
+        if let Some(below) = row.below {
+            grid = grid.row([GridItem::new(Column::new()), GridItem::new(below)]);
+        }
+        if let Some(separator) = row.separator {
+            grid = grid.row([GridItem::new(separator).span(FORM_COLUMNS)]);
+        }
     }
-    column.into()
+    if let Some(background) = background {
+        // A section without rows: its surface alone.
+        grid = grid.row([background]);
+    }
+    if let Some(footer) = &section.props.footer {
+        grid = grid.row([across(
+            Column::new()
+                .margin(edge(zero, Space::SectionHeader.into(), zero, zero))
+                .child(tagged(
+                    Text::new(footer.clone())
+                        .text_style(TextRole::Footnote)
+                        .color(ColorToken::SecondaryLabel)
+                        .wrap(),
+                    tags::FORM_SECTION_FOOTER,
+                )),
+        )]);
+    }
+    grid
+}
+
+/// A form row's grid cells.
+struct RowCells {
+    /// The label column's cell.
+    label: View,
+    /// The line: the control, and the label and help where the presenter
+    /// puts them beside or above it.
+    line: View,
+    /// Help and error under the control, in a row of their own (so the
+    /// label aligns with the control, not with them), if the row has any.
+    below: Option<View>,
+    /// What separates the row from the next, if there is a next.
+    separator: Option<View>,
+}
+
+impl RowCells {
+    fn grid_rows(&self) -> usize {
+        1 + usize::from(self.below.is_some()) + usize::from(self.separator.is_some())
+    }
 }
 
 /// What a row shows besides its control.
@@ -490,8 +620,8 @@ struct Line<'a> {
     error: Option<Rc<dyn Fn() -> String>>,
 }
 
-/// A form row's two grid cells: its label-column cell and the row.
-fn present_row(row: &FormRow, p: Presentation, last: bool) -> (View, View) {
+/// A form row's grid cells.
+fn present_row(row: &FormRow, p: Presentation, last: bool) -> RowCells {
     match row {
         FormRow::Field(field) => {
             let FieldProps {
@@ -562,6 +692,18 @@ fn label_text(label: &str) -> View {
     tagged(
         Text::new(label.to_string())
             .text_style(TextRole::Body)
+            .wrap(),
+        tags::FORM_LABEL,
+    )
+    .into()
+}
+
+/// [`label_text`] with its lines aligned to `align`.
+fn label_text_aligned(label: &str, align: TextAlign) -> View {
+    tagged(
+        Text::new(label.to_string())
+            .text_style(TextRole::Body)
+            .align_text(align)
             .wrap(),
         tags::FORM_LABEL,
     )
@@ -657,13 +799,31 @@ fn edge(left: Length, top: Length, right: Length, bottom: Length) -> Insets {
 }
 
 /// The label column's cell for `label`: shown only in that presenter,
-/// `Space::Control` before the control.
-fn label_cell(label: &str, columns: Memo<bool>) -> View {
+/// `Space::Control` before the control, at most [`Presentation::label_cap`]
+/// wide (it wraps) and against the edge the idiom puts labels at. Only
+/// text: it is rebuilt when the cap or the alignment changes.
+fn label_cell(label: &str, p: Presentation) -> View {
     let zero = Length::Points(0.0);
+    let (columns, cap, trailing) = (p.columns, p.label_cap, p.trailing);
+    let label = label.to_string();
     Column::new()
         .margin(edge(zero, zero, Space::Control.into(), zero))
         .hidden(move || !columns.get())
-        .child(label_text(label))
+        .child(Dyn::new(move || {
+            let (align, text_align) = if trailing.get() {
+                (Align::End, TextAlign::End)
+            } else {
+                (Align::Start, TextAlign::Start)
+            };
+            Column::new()
+                .align(align)
+                .child(
+                    Column::new()
+                        .max_width(cap.get())
+                        .child(label_text_aligned(&label, text_align)),
+                )
+                .into()
+        }))
         .into()
 }
 
@@ -672,25 +832,26 @@ fn label_cell(label: &str, columns: Memo<bool>) -> View {
 /// text (bound or not), and its focus.
 ///
 /// ```text
-/// Column outer
-///   Row field                     align Center
-///     spacer        grouped: leading row inset
-///     Dyn strut     grouped: the row height
-///     Column body   grow
-///       spacer      grouped: top row inset
-///       Column above        stacked: [label], Related above the line
-///       Row line
-///         Column lead       grouped: [label, help, error], grows
-///         Column control    [control]; grows for a text entry
-///         Column filler     stacked: the rest of the line, so a control
-///                           keeps its own width
-///       Column below        stacked: [help, error], Related under the line
-///       spacer      grouped: bottom row inset
-///     spacer        grouped: trailing row inset
-///   Divider          grouped, between rows
-///   spacer           stacked, between rows: Space::Control
+/// label cell                      columns: [label], capped, wraps
+/// Row field                       align Center
+///   spacer        grouped: leading row inset
+///   Dyn strut     grouped: the row height
+///   Column body   grow
+///     spacer      grouped: top row inset
+///     Column above        stacked: [label], Related above the line
+///     Row line
+///       Column lead       grouped: [label, help, error], grows
+///       Column control    [control]; grows for a text entry
+///       Column filler     not grouped: the rest of the line, so a
+///                         control keeps its own width
+///     spacer      grouped: bottom row inset
+///   spacer        grouped: trailing row inset
+/// Column below    not grouped: [help, error], Related under the line
+/// Column separator
+///   Divider       grouped, between rows
+///   spacer        not grouped, between rows: Space::Control
 /// ```
-fn present_line(line: Line<'_>, control: View, p: Presentation, last: bool) -> (View, View) {
+fn present_line(line: Line<'_>, control: View, p: Presentation, last: bool) -> RowCells {
     let (grouped, columns) = (p.grouped, p.columns);
     let stacked = move || !grouped.get();
     let zero = Length::Points(0.0);
@@ -710,7 +871,7 @@ fn present_line(line: Line<'_>, control: View, p: Presentation, last: bool) -> (
         .margin(edge(zero, zero, zero, Space::Related.into()))
         .hidden(move || grouped.get() || columns.get())
         .child(label_text(&label));
-    let below = {
+    let below = (help.is_some() || error.is_some()).then(|| {
         let has_help = help.is_some();
         let err = error.clone();
         Column::new()
@@ -723,7 +884,8 @@ fn present_line(line: Line<'_>, control: View, p: Presentation, last: bool) -> (
             })
             .children(help.map(help_text))
             .children(error.as_ref().map(error_text))
-    };
+            .into()
+    });
     let stretchy = is_stretchy_entry(&control);
     let control = if stretchy {
         from_zero(Column::new()).grow().child(stretch(control))
@@ -754,7 +916,6 @@ fn present_line(line: Line<'_>, control: View, p: Presentation, last: bool) -> (
         ))
         .child(above)
         .child(line)
-        .child(below)
         .child(inset_spacer(
             edge(zero, zero, zero, Space::RowInsetVertical.into()),
             grouped,
@@ -772,9 +933,8 @@ fn present_line(line: Line<'_>, control: View, p: Presentation, last: bool) -> (
             grouped,
         ));
 
-    let mut outer = Column::new().child(field);
-    if !last {
-        outer = outer
+    let separator = (!last).then(|| {
+        Column::new()
             // Inset at the leading edge, like the platforms' grouped lists.
             .child(
                 Divider::new()
@@ -784,7 +944,13 @@ fn present_line(line: Line<'_>, control: View, p: Presentation, last: bool) -> (
             .child(
                 inset_spacer(edge(zero, Space::Control.into(), zero, zero), grouped)
                     .hidden(move || grouped.get()),
-            );
+            )
+            .into()
+    });
+    RowCells {
+        label: label_cell(&label, p),
+        line: field.into(),
+        below,
+        separator,
     }
-    (label_cell(&label, columns), outer.into())
 }

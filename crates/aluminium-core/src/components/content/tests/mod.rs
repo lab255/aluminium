@@ -91,7 +91,10 @@ pub(super) fn visible_text(ui: &HeadlessUi, text: &str) -> WidgetId {
 pub(super) fn distinct(
     mut theme: Theme,
     tokens: &[crate::theme::ColorToken],
-) -> (Theme, impl Fn(crate::theme::ColorToken) -> crate::protocol::Rgba) {
+) -> (
+    Theme,
+    impl Fn(crate::theme::ColorToken) -> crate::protocol::Rgba,
+) {
     let colour = |i: usize| crate::protocol::Rgba::rgb(10 + i as u8 * 7, 200 - i as u8 * 5, 3);
     for (i, token) in tokens.iter().enumerate() {
         theme = theme.with_color(*token, crate::theme::Color::Rgba(colour(i)));

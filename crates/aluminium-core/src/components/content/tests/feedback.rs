@@ -164,7 +164,10 @@ fn a_banner_shows_its_severity_and_reports_its_events() {
             let w = &ui.widgets[&tagged(&ui, tags::BANNER)[0]];
             assert_eq!(w.background, Some(rgba(fill)), "{name} {severity:?}");
             assert_eq!(w.border_color, Some(rgba(edge)), "{name} {severity:?}");
-            assert_eq!(w.corner_radius, 13.0, "{name} {severity:?}: the theme's banner style");
+            assert_eq!(
+                w.corner_radius, 13.0,
+                "{name} {severity:?}: the theme's banner style"
+            );
         }
         let colors: Vec<_> = [
             Severity::Info,

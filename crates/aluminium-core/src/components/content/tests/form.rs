@@ -633,3 +633,218 @@ fn a_long_grouped_label_wraps_and_leaves_the_control_room() {
         }
     }
 }
+
+const LONG_LABEL: &str = "Please enter the email address we should use to recover your account";
+
+/// A macOS dialog form with a long label: the label column.
+fn long_label_ui(width: f32) -> HeadlessUi {
+    run(macos(), width, 400.0, || {
+        Page::new()
+            .child(
+                Form::new()
+                    .context(FormContext::Dialog)
+                    .field(Field::new(LONG_LABEL, TextInput::new))
+                    .field(Field::new("Name", TextInput::new)),
+            )
+            .into()
+    })
+}
+
+/// A long label never takes its control's room (#28's rule, in the label
+/// column): the column is capped at a share of the form and its labels
+/// wrap; each control keeps at least `MIN_CONTROL_WIDTH`, inside the
+/// window; and a window too narrow for that stacks the labels.
+#[test]
+fn a_long_label_wraps_and_leaves_its_control_room() {
+    use crate::components::content::form::{LABEL_COLUMN_SHARE, MIN_CONTROL_WIDTH};
+    for width in [320.0, 480.0, 800.0] {
+        let ui = long_label_ui(width);
+        let what = format!("{width}pt");
+        no_clipped_text(&ui).unwrap_or_else(|e| panic!("{what}: {e}"));
+        let controls = tagged(&ui, tags::FORM_CONTROL);
+        let long = frame_of(&ui, LONG_LABEL);
+        let margin = macos().layout.window_margin;
+        for c in &controls {
+            let f = ui.absolute_frame(*c);
+            assert!(
+                f.x + f.width <= width - margin + 0.5,
+                "{what}: inside the window"
+            );
+        }
+        if width < 400.0 {
+            // No room for a label column: labels above their controls.
+            form_columns_align(&ui, FormLayout::Stacked).unwrap_or_else(|e| panic!("{what}: {e}"));
+            let input = ui.absolute_frame(controls[0]);
+            assert!(input.y >= long.y + long.height, "{what}: above");
+            continue;
+        }
+        form_columns_align(&ui, FormLayout::Columns).unwrap_or_else(|e| panic!("{what}: {e}"));
+        let form_width = width - 2.0 * margin;
+        assert!(
+            long.width <= (form_width * LABEL_COLUMN_SHARE).floor() + 0.5,
+            "{what}: the label column is capped ({})",
+            long.width
+        );
+        for c in &controls {
+            let f = ui.absolute_frame(*c);
+            assert!(f.width >= MIN_CONTROL_WIDTH, "{what}: control {}", f.width);
+        }
+        let name = frame_of(&ui, "Name");
+        assert!(long.height > name.height, "{what}: the long label wraps");
+    }
+}
+
+/// A form re-presents when its window crosses the width a label column
+/// needs, and keeps its controls (and their values) while it does.
+#[test]
+fn a_narrowed_window_stacks_the_label_column_without_rebuilding() {
+    let mut ui = long_label_ui(800.0);
+    let input = tagged(&ui, tags::FORM_CONTROL)[1];
+    ui.type_text(input, "Ada");
+    let window = ui.window_of(input);
+    ui.resize(window, 320.0, 400.0);
+    form_columns_align(&ui, FormLayout::Stacked).expect("stacked");
+    assert_eq!(
+        tagged(&ui, tags::FORM_CONTROL)[1],
+        input,
+        "the same control"
+    );
+    assert_eq!(ui.widgets[&input].text, "Ada");
+    ui.resize(window, 800.0, 400.0);
+    form_columns_align(&ui, FormLayout::Columns).expect("a label column again");
+}
+
+/// The label and its control share their first baseline (§6.4) whatever
+/// help the field has: help and errors are in a row of their own under the
+/// control, not in what the label aligns with.
+#[test]
+fn a_label_shares_its_controls_first_baseline_whatever_its_help() {
+    use crate::style::Align;
+    use crate::view::Row;
+    // The offset a baseline-aligned row gives a label beside a text field.
+    let row = run(macos(), 480.0, 400.0, || {
+        Row::new()
+            .align(Align::Baseline)
+            .child(Text::new("Email"))
+            .child(TextInput::new())
+            .into()
+    });
+    let expected = frame_of(&row, "Email").y - ui_input(&row).y;
+    let helps: [Option<&str>; 3] = [
+        None,
+        Some("Shown in the sidebar."),
+        Some(
+            "We send a link to this address when you forget your password, \
+             and never share it with anyone else for any reason at all.",
+        ),
+    ];
+    for help in helps {
+        let ui = run(macos(), 480.0, 400.0, move || {
+            let mut field = Field::new("Email", TextInput::new);
+            if let Some(help) = help {
+                field = field.help(help);
+            }
+            Page::new()
+                .child(Form::new().context(FormContext::Dialog).field(field))
+                .into()
+        });
+        let offset = frame_of(&ui, "Email").y - ui_input(&ui).y;
+        assert!(
+            (offset - expected).abs() < 0.5,
+            "help {help:?}: label {offset} from the control, expected {expected}"
+        );
+        if let Some(help) = help {
+            let (h, input) = (frame_of(&ui, help), ui_input(&ui));
+            assert!(
+                h.y >= input.y + input.height,
+                "the help is under the control"
+            );
+            assert!((h.x - input.x).abs() < 0.5, "at the control's edge");
+        }
+    }
+}
+
+fn ui_input(ui: &HeadlessUi) -> crate::protocol::Rect {
+    ui.absolute_frame(ui.only(WidgetKind::TextInput))
+}
+
+/// An idiom whose labels sit at the leading edge keeps them there in the
+/// label column.
+#[test]
+fn the_label_column_follows_the_idioms_label_alignment() {
+    use crate::theme::LabelAlignment;
+    for (alignment, trailing) in [
+        (LabelAlignment::Leading, false),
+        (LabelAlignment::Trailing, true),
+    ] {
+        let mut theme = macos();
+        theme.idiom.label_alignment = alignment;
+        let ui = run(theme, 560.0, 400.0, || {
+            Page::new()
+                .child(
+                    Form::new()
+                        .style(FormStyle::Columns)
+                        .field(Field::new("Name", TextInput::new))
+                        .field(Field::new("Email address", TextInput::new)),
+                )
+                .into()
+        });
+        let (name, email) = (frame_of(&ui, "Name"), frame_of(&ui, "Email address"));
+        let (leading, end) = (
+            (name.x - email.x).abs() < 0.5,
+            (name.x + name.width - (email.x + email.width)).abs() < 0.5,
+        );
+        assert_eq!((leading, end), (!trailing, trailing), "{alignment:?}");
+        form_columns_align(&ui, FormLayout::Columns).unwrap_or_else(|e| panic!("{e}"));
+    }
+}
+
+/// One control edge through every section, even when a section holds only
+/// labelled content (no tagged control).
+#[test]
+fn every_section_shares_the_label_column() {
+    let ui = run(macos(), 560.0, 400.0, || {
+        Page::new()
+            .child(
+                Form::new()
+                    .style(FormStyle::Columns)
+                    .section(Section::new("Account").field(Field::new("Name", TextInput::new)))
+                    .section(
+                        Section::new("About")
+                            .content(LabeledContent::new("Installed version", || {
+                                Text::new("1.2")
+                            })),
+                    )
+                    .section(
+                        Section::new("Sync").field(Field::new("Server address", TextInput::new)),
+                    ),
+            )
+            .into()
+    });
+    form_columns_align(&ui, FormLayout::Columns).unwrap_or_else(|e| panic!("{e}"));
+    let value = frame_of(&ui, "1.2");
+    let control = ui.absolute_frame(tagged(&ui, tags::FORM_CONTROL)[0]);
+    assert!(
+        (value.x - control.x).abs() < 3.0,
+        "content starts at the control edge"
+    );
+}
+
+/// A grouped section's surface takes the theme's own `group` style.
+#[test]
+fn a_grouped_section_takes_the_themes_group_style() {
+    let mut theme = macos();
+    theme.components.group.rest.radius = Some(crate::theme::Length::Points(13.0));
+    theme.components.group.rest.background = Some(crate::theme::Color::Rgba(
+        crate::protocol::Rgba::rgb(1, 2, 3),
+    ));
+    let ui = run(theme, 560.0, 400.0, || {
+        Form::new()
+            .style(FormStyle::Grouped)
+            .section(Section::new("Account").field(Field::new("Name", TextInput::new)))
+            .into()
+    });
+    let group = &ui.widgets[&tagged(&ui, tags::FORM_GROUP)[0]];
+    assert_eq!(group.corner_radius, 13.0);
+    assert_eq!(group.background, Some(crate::protocol::Rgba::rgb(1, 2, 3)));
+}
