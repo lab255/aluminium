@@ -8,7 +8,7 @@ use objc2_app_kit::{
     NSBezelStyle, NSButton, NSColor, NSControlStateValueOff, NSControlStateValueOn, NSSwitch,
     NSTextAlignment, NSView,
 };
-use objc2_foundation::{ns_string, NSObjectProtocol, NSPoint, NSRect, NSString};
+use objc2_foundation::{ns_string, NSPoint, NSRect, NSString};
 
 use super::widget::{NativeWidget, WidgetEntry};
 
@@ -95,7 +95,7 @@ pub(super) fn apply_role(entry: &WidgetEntry) {
     button.setKeyEquivalent(&NSString::from_str(equivalent));
     // `hasDestructiveAction` is macOS 11+; this crate supports earlier
     // systems, so ask before sending it.
-    if button.respondsToSelector(sel!(setHasDestructiveAction:)) {
+    if super::availability::responds(&**button, sel!(setHasDestructiveAction:)) {
         let destructive = role == ButtonRole::Destructive;
         // SAFETY: the selector exists (checked above) and takes a BOOL.
         let _: () = unsafe { msg_send![&**button, setHasDestructiveAction: destructive] };
@@ -129,7 +129,7 @@ pub(super) fn apply_style(entry: &WidgetEntry, style: ButtonStyle) {
         button.setBezelStyle(NSBezelStyle::Push);
     }
     button.setBezelColor(bezel.as_deref());
-    if button.respondsToSelector(sel!(setContentTintColor:)) {
+    if super::availability::responds(&**button, sel!(setContentTintColor:)) {
         button.setContentTintColor(tint.as_deref());
     }
 }
