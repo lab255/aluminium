@@ -169,6 +169,62 @@ impl TestDriverExt for NativeDriver {
         }
     }
 
+    /// Render the window through a `GtkWidgetPaintable` with its own GSK
+    /// renderer (in process, nothing read back from the screen), at the
+    /// surface's scale, cropped to the root canvas: the window paints its
+    /// own background, so dark windows come out as they appear. Focus is
+    /// cleared first, so no caret is drawn.
+    fn capture(&mut self, window: WindowId) -> Result<crate::visual::Image, String> {
+        use gtk4::{gdk, graphene};
+        let native = self
+            .driver
+            .window(window)
+            .ok_or_else(|| format!("no window {}", window.0))?;
+        GtkWindowExt::set_focus(&native, None::<&gtk4::Widget>);
+        self.driver.pump(Duration::from_millis(50));
+        let canvas = native
+            .child()
+            .and_then(|child| find_by_type(&child, CANVAS_TYPE).or(Some(child)))
+            .ok_or("the window has no content")?;
+        let bounds = canvas
+            .compute_bounds(&native)
+            .ok_or("the canvas is not inside its window")?;
+        let scale = native.scale_factor().max(1) as f32;
+        let paintable = gtk4::WidgetPaintable::new(Some(&native));
+        let snapshot = gtk4::Snapshot::new();
+        snapshot.scale(scale, scale);
+        paintable.snapshot(&snapshot, native.width() as f64, native.height() as f64);
+        let node = snapshot.to_node().ok_or("the window painted nothing")?;
+        let renderer = native.renderer().ok_or("the window has no renderer")?;
+        let viewport = graphene::Rect::new(
+            bounds.x() * scale,
+            bounds.y() * scale,
+            bounds.width() * scale,
+            bounds.height() * scale,
+        );
+        let texture: gdk::Texture = renderer.render_texture(&node, Some(&viewport));
+        let (w, h) = (texture.width() as usize, texture.height() as usize);
+        let stride = w * 4;
+        let mut data = vec![0u8; stride * h];
+        // GDK_MEMORY_DEFAULT: B, G, R, A in memory, premultiplied.
+        texture.download(&mut data, stride);
+        let mut pixels = Vec::with_capacity(w * h * 4);
+        for px in data.as_chunks::<4>().0 {
+            let [b, g, r, a] = *px;
+            let un = |c: u8| match a {
+                0 => 0,
+                a => ((c as u32 * 255 + a as u32 / 2) / a as u32).min(255) as u8,
+            };
+            pixels.extend_from_slice(&[un(r), un(g), un(b), a]);
+        }
+        Ok(crate::visual::Image {
+            width: w as u32,
+            height: h as u32,
+            scale,
+            pixels,
+        })
+    }
+
     hooked_methods!(driver, before_input = emulate_file_dialog_response);
 }
 
