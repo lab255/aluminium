@@ -27,3 +27,17 @@ gtk4 = { workspace = true, features = ["v4_10"] }
 [[test]]
 name = "native"
 harness = false
+
+# The HiDPI case: GTK reads `GDK_SCALE` once, when it opens the display,
+# so it needs a process of its own.
+[[test]]
+name = "native_hidpi"
+harness = false
+
+[[test]]
+name = "native_wayland"
+harness = false
+
+[dev-dependencies]
+# The conformance suite runs every example scenario through the driver.
+aluminium-testkit = { path = "../aluminium-testkit" }

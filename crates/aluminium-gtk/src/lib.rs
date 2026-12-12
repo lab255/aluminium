@@ -28,9 +28,46 @@
 //! the same absolute pixel font sizes the widgets render with, so layout
 //! matches rendering.
 //!
+//! Beyond layout, the backend implements the interaction vocabulary:
+//!
+//! * **Order and visibility.** Native child order is document order
+//!   (`Create { before }`, `Reorder`), and Tab follows it, not geometry.
+//!   `Hidden` hides the native widget, keeping its state.
+//! * **Focus.** `Focus` requests move GTK's focus; every change is reported
+//!   with `FocusChanged` (loss before gain). GTK's own initial focus is
+//!   taken back: a window opens with nothing focused unless the app asks.
+//! * **Keyboard.** A capture-phase key controller on each window runs the
+//!   contract's dispatch: the input method's keys while it composes, the
+//!   focused control's own keys, then key equivalents, then Return and
+//!   Escape for the `Default` and `Cancel` buttons (Return commits a typed
+//!   number first). A focusable surface reports `KeyDown`.
+//! * **Input methods.** Preedit text is reported as it changes
+//!   (`TextEdited` with `composing`), a programmatic `Text` is held while
+//!   it exists, and the end of a composition is one report, marked
+//!   `cancelled` when the input method cancelled it.
+//! * **Accessibility.** Labels, help, identifiers (the widget name), roles,
+//!   values and hidden state go to GTK's accessible objects, so AT-SPI sees
+//!   them; a clickable surface offers a press action.
+//! * **Styles.** `ButtonStyle`, the `Default` role and `ControlSize` are CSS
+//!   classes (`suggested-action`, `flat`, `alu-size-small`, ...); tooltips,
+//!   truncation, line limits and selectable labels map to GTK directly.
+//! * **Metrics.** The core's `PlatformMetrics` are measured from prototype
+//!   GTK widgets at start-up, per kind and control size, so the core never
+//!   sizes a control below GTK's minimum for it.
+//! * **Scale.** The window's surface scale is reported with
+//!   `WindowScaleChanged`; layout stays in logical points.
+//!
+//! libadwaita is not used. Adopting it would be a cargo feature that builds
+//! windows as `AdwApplicationWindow`, follows `AdwStyleManager` for the
+//! system appearance, and re-measures the metrics against its stylesheet
+//! (the prototypes in `metrics` would pick that up unchanged).
+//!
 //! The real implementation only compiles on Linux (the `gtk4` dependency is
 //! target-gated); on other platforms [`GtkBackend::run`] returns an
 //! [`AluError::Backend`] error so the crate still builds everywhere.
+//!
+//! A panic in app code is contained by the core, which quits; `run` then
+//! returns the panic's message as its error.
 //!
 //! On Linux the crate also exports `GtkTestDriver`, a
 //! [`BackendTestDriver`](aluminium_core::inspect::BackendTestDriver) for

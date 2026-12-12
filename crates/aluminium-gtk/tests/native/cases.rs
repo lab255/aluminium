@@ -423,16 +423,23 @@ fn clickable_surface_produces_clicked() {
     driver.perform(surface, NativeAction::Click);
     driver.pump(SETTLE);
     // The driver clicks with the real pointer, which enters the surface
-    // on its way.
+    // on its way, and puts it back afterwards (a click leaves no hover, as
+    // in the headless reference).
     let (hovers, others) = split_hovers(driver.events());
     assert_eq!(others, vec![Event::Clicked { id: surface }]);
     assert_eq!(
         hovers,
-        vec![Event::HoverChanged {
-            id: surface,
-            hovered: true
-        }],
-        "the click moved the real pointer over the surface"
+        vec![
+            Event::HoverChanged {
+                id: surface,
+                hovered: true
+            },
+            Event::HoverChanged {
+                id: surface,
+                hovered: false
+            }
+        ],
+        "the click moved the real pointer over the surface and back"
     );
     find_text(&driver, "clicks 1");
 
