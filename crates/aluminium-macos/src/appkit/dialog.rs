@@ -12,7 +12,8 @@
 //!
 //! An app-modal dialog runs `runModal`, a nested loop in which events,
 //! timers and posts keep reaching the core; a sheet begins and returns at
-//! once, and its completion handler reports the result. Closing a dialog's
+//! once, and holds its window's place until AppKit has detached it, when
+//! its result is reported (see [`Shared::begin_sheet`]). Closing a dialog's
 //! window ends the dialog silently (the core has dropped its callback), and
 //! drops its window's queued requests.
 //!
@@ -132,6 +133,17 @@ enum Dialog {
 }
 
 impl Dialog {
+    /// What the test driver's `presented_dialogs` calls it.
+    fn title(&self) -> String {
+        match self {
+            Self::Alert(alert) => alert.messageText().to_string(),
+            Self::Panel(panel) if panel.downcast_ref::<NSOpenPanel>().is_some() => {
+                "open panel".into()
+            }
+            Self::Panel(_) => "save panel".into(),
+        }
+    }
+
     fn window(&self) -> Retained<NSWindow> {
         match self {
             Self::Alert(alert) => alert.window(),
@@ -414,6 +426,13 @@ impl Shared {
         let silent = Rc::new(Cell::new(false));
         {
             let mut st = self.state.borrow_mut();
+            if st.test_driver {
+                let over = NSApplication::sharedApplication(st.mtm)
+                    .modalWindow()
+                    .is_some()
+                    || built.host.attachedSheet().is_some();
+                st.presented_dialogs.push((built.dialog.title(), over));
+            }
             st.modal_up = Some(ModalUp {
                 window: built.window,
                 silent: silent.clone(),
@@ -446,31 +465,70 @@ impl Shared {
     }
 
     /// Begin a sheet on its window; its completion handler reports it.
+    ///
+    /// AppKit calls the handler while the sheet is still attached (and,
+    /// where beginning or ending a sheet animates in a nested loop, from
+    /// inside that loop). Reporting there would present the window's next
+    /// dialog over the one ending, from inside its presentation. So the
+    /// handler only stops the answer timer; the sheet keeps its window's
+    /// slot until AppKit has detached it, and is reported from a timer on
+    /// a clean stack (see [`after_detach`]).
     fn begin_sheet(self: &Rc<Self>, built: Built) {
         let silent = Rc::new(Cell::new(false));
         let sheet = built.dialog.window();
         let window = built.window;
         let weak: Weak<Self> = Rc::downgrade(self);
-        let finish = built.finish;
+        let finish: Rc<dyn Fn(NSModalResponse) -> Outcome> = Rc::from(built.finish);
         let ended = silent.clone();
+        let host = built.host.clone();
+        let ending = sheet.clone();
         let handler = RcBlock::new(move |response: NSModalResponse| {
             let Some(shared) = weak.upgrade() else {
                 return;
             };
-            if let Some(up) = shared.state.borrow_mut().sheets_up.remove(&window) {
-                if let Some(timer) = up.answer {
-                    timer.invalidate();
+            let answer = shared
+                .state
+                .borrow_mut()
+                .sheets_up
+                .get_mut(&window)
+                .filter(|up| up.sheet == ending)
+                .and_then(|up| up.answer.take());
+            if let Some(timer) = answer {
+                timer.invalidate();
+            }
+            let (weak, ended, finish, ending) =
+                (weak.clone(), ended.clone(), finish.clone(), ending.clone());
+            after_detach(host.clone(), ending.clone(), move || {
+                let Some(shared) = weak.upgrade() else {
+                    return;
+                };
+                {
+                    let mut st = shared.state.borrow_mut();
+                    if st
+                        .sheets_up
+                        .get(&window)
+                        .is_some_and(|up| up.sheet == ending)
+                    {
+                        st.sheets_up.remove(&window);
+                    }
                 }
-            }
-            if ended.get() || shared.state.borrow().quit {
-                return;
-            }
-            shared.dispatch(finish(response).event());
+                if ended.get() || shared.state.borrow().quit {
+                    return;
+                }
+                shared.dispatch(finish(response).event());
+            });
         });
         let answer = built
             .answer
             .map(|answer| answer_dialog(sheet.clone(), Some(built.host.clone()), answer));
-        self.state.borrow_mut().sheets_up.insert(
+        let mut st = self.state.borrow_mut();
+        if st.test_driver {
+            let over = built.host.attachedSheet().is_some()
+                || st.sheets_up.contains_key(&window)
+                || st.modal_up.as_ref().is_some_and(|up| up.window == window);
+            st.presented_dialogs.push((built.dialog.title(), over));
+        }
+        st.sheets_up.insert(
             window,
             SheetUp {
                 sheet,
@@ -478,6 +536,7 @@ impl Shared {
                 answer,
             },
         );
+        drop(st);
         match &built.dialog {
             Dialog::Alert(alert) => {
                 alert.beginSheetModalForWindow_completionHandler(&built.host, Some(&handler))
@@ -586,6 +645,35 @@ fn unarmed(what: &str, hook: &str) {
              dismissing it"
         );
     }
+}
+
+/// Run `then` once `host` no longer has `sheet` attached (at most two
+/// seconds on), from a timer in the common modes: a fresh pass of the run
+/// loop, whatever nested loop AppKit is running, outside the completion
+/// handler that ended the sheet.
+fn after_detach(
+    host: Retained<NSWindow>,
+    sheet: Retained<NSWindow>,
+    then: impl FnOnce() + 'static,
+) {
+    let then = Cell::new(Some(Box::new(then) as Box<dyn FnOnce()>));
+    let ticks = Cell::new(0u32);
+    let block = RcBlock::new(move |timer: NonNull<NSTimer>| {
+        ticks.set(ticks.get() + 1);
+        let attached = host.attachedSheet().is_some_and(|w| w == sheet);
+        if attached && ticks.get() < 200 {
+            return;
+        }
+        // SAFETY: the timer is alive while its block runs.
+        unsafe { timer.as_ref() }.invalidate();
+        if let Some(then) = then.take() {
+            then();
+        }
+    });
+    // SAFETY: the block takes the timer, as the API requires.
+    let timer = unsafe { NSTimer::timerWithTimeInterval_repeats_block(0.01, true, &block) };
+    // SAFETY: as in `answer_dialog`.
+    unsafe { NSRunLoop::currentRunLoop().addTimer_forMode(&timer, NSRunLoopCommonModes) };
 }
 
 /// A timer in the common modes (which include the modal-panel mode, so it
