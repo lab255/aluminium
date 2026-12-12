@@ -168,6 +168,12 @@ pub(super) struct WidgetData {
     /// The position of the last `WM_MOUSEMOVE`, reported or not, device
     /// pixels: Windows repeats the message for a pointer that did not move.
     pub(super) last_move: Option<(i32, i32)>,
+    /// A Surface's corner radii, shadow and opacity, and a Shape's
+    /// drawing props (`draw.rs`).
+    pub(super) radii: aluminium_core::protocol::CornerRadii,
+    pub(super) shadow: Option<aluminium_core::protocol::Shadow>,
+    pub(super) opacity: f32,
+    pub(super) shape: Option<Box<super::draw::ShapeData>>,
     /// Multi-click counting for the widget's presses.
     pub(super) clicks: crate::logic::ClickCounter,
     /// The pointer is over a hoverable surface (`HoverChanged` sent).
@@ -294,6 +300,8 @@ pub(super) struct Shared {
     /// Decoded images by path, shared by every `Image` showing that file
     /// and reused when a frame changes size (`images.rs`).
     pub(super) images: RefCell<HashMap<String, CachedImage>>,
+    /// Direct2D, created on first use (`draw.rs`).
+    pub(super) d2d: RefCell<Option<super::draw::D2d>>,
     /// The DPI the text measurer measures at, shared with it: the DPI of the
     /// most recently created or rescaled window.
     pub(super) measure_dpi: Rc<Cell<u32>>,

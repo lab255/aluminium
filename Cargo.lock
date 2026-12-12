@@ -108,6 +108,7 @@ dependencies = [
  "aluminium-core",
  "windows",
  "windows-core",
+ "windows-numerics",
 ]
 
 [[package]]

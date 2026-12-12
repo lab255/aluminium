@@ -44,6 +44,7 @@ mod appearance;
 mod comctl;
 mod dialogs;
 mod dispatch;
+mod draw;
 pub(crate) mod driver;
 mod environment;
 mod focus;
@@ -198,6 +199,11 @@ fn capabilities() -> Capabilities {
     c.environment = true;
     c.file_dialog_multiple = true;
     c.file_dialog_directories = true;
+    c.surface_corner_radii = true;
+    c.surface_shadow = true;
+    c.shapes = true;
+    // Layered child windows need the executable to declare Windows 8.
+    c.surface_opacity = draw::layered_children_supported();
     c
 }
 
@@ -283,6 +289,7 @@ impl Session {
             error: RefCell::new(None),
             wic: RefCell::new(None),
             images: RefCell::new(HashMap::new()),
+            d2d: RefCell::new(None),
             measure_dpi,
             event_log: RefCell::new(log_events.then(Vec::new)),
             focus_request: Cell::new(None),

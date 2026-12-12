@@ -5,8 +5,8 @@ use std::rc::Rc;
 
 use aluminium_core::layout::RADIO_ROW_GAP;
 use aluminium_core::protocol::{
-    ButtonRole, Event, ImageFit, NativeParent, PointerMask, Prop, Rect, Rgba, Size, TextAlign,
-    Truncation, WidgetId, WidgetKind,
+    ButtonRole, CornerRadii, Event, ImageFit, NativeParent, PointerMask, Prop, Rect, Rgba, Size,
+    TextAlign, Truncation, WidgetId, WidgetKind,
 };
 use aluminium_core::AluError;
 
@@ -176,6 +176,8 @@ pub(super) fn create_widget(
         // Painted surface class (GDI fill + border). Material is intentionally
         // ignored below; native blur has no faithful Win32 equivalent.
         WidgetKind::Surface => (ALU_SURFACE_CLASS, WS_CHILD | WS_VISIBLE | WS_CLIPCHILDREN),
+        // Drawn with Direct2D by the surface class (`draw.rs`).
+        WidgetKind::Shape => (ALU_SURFACE_CLASS, WS_CHILD | WS_VISIBLE),
         // An empty STATIC keeps the id valid for the frames, props and
         // destroy the core will still send for it.
         other => {
@@ -189,7 +191,7 @@ pub(super) fn create_widget(
     // top-level windows).
     let container = matches!(
         kind,
-        WidgetKind::Scroll | WidgetKind::RadioGroup | WidgetKind::Surface
+        WidgetKind::Scroll | WidgetKind::RadioGroup | WidgetKind::Surface | WidgetKind::Shape
     );
     let create_params = container.then(|| Rc::into_raw(shared.clone()) as *const c_void);
     // Containers are control parents, so the dialog manager's Tab and
@@ -290,6 +292,10 @@ pub(super) fn create_widget(
                 hoverable: false,
                 context_menu: false,
                 pointer_mask: PointerMask::NONE,
+                radii: Default::default(),
+                shadow: None,
+                opacity: 1.0,
+                shape: (kind == WidgetKind::Shape).then(Default::default),
                 cursor: None,
                 capture: None,
                 last_pointer: (0.0, 0.0),
@@ -840,8 +846,59 @@ pub(super) fn apply_prop(shared: &Rc<Shared>, id: WidgetId, prop: Prop) {
                 }
             }
         }
-        Prop::CornerRadius(_) | Prop::Material(_) => {
-            // GDI fallback is rectangular and has no native material blur.
+        Prop::CornerRadius(r) => set_radii(shared, id, CornerRadii::all(r)),
+        Prop::CornerRadii(radii) => set_radii(shared, id, radii),
+        Prop::Material(_) => {
+            // No native material blur on Win32.
+        }
+        Prop::Shadow(shadow) => {
+            if kind == K::Surface {
+                let mut st = shared.state.borrow_mut();
+                if let Some(w) = st.widgets.get_mut(&id.0) {
+                    if w.shadow != shadow {
+                        w.shadow = shadow;
+                        super::draw::invalidate_shadow(w.hwnd);
+                    }
+                }
+            }
+        }
+        Prop::Opacity(opacity) => {
+            let opacity = if opacity.is_finite() {
+                opacity.clamp(0.0, 1.0)
+            } else {
+                1.0
+            };
+            if let Some(w) = shared.state.borrow_mut().widgets.get_mut(&id.0) {
+                w.opacity = opacity;
+            }
+            match kind {
+                K::Surface => super::draw::apply_opacity(hwnd, opacity),
+                // SAFETY: hwnd is a live shape window.
+                K::Shape => unsafe {
+                    let _ = InvalidateRect(Some(hwnd), None, false);
+                },
+                _ => {}
+            }
+        }
+        Prop::Path(_) | Prop::Fill(_) | Prop::Stroke(_) => {
+            if let Some(shape) = shared
+                .state
+                .borrow_mut()
+                .widgets
+                .get_mut(&id.0)
+                .and_then(|w| w.shape.as_mut())
+            {
+                match prop {
+                    Prop::Path(path) => shape.path = path.validate().is_ok().then_some(path),
+                    Prop::Fill(fill) => shape.fill = fill,
+                    Prop::Stroke(stroke) => shape.stroke = stroke,
+                    _ => {}
+                }
+            }
+            // SAFETY: hwnd is a live window of this thread.
+            unsafe {
+                let _ = InvalidateRect(Some(hwnd), None, false);
+            }
         }
         Prop::FontFamily(_) => {
             // TODO: implement MonoDigits; all families currently fall back
@@ -877,6 +934,7 @@ pub(super) fn apply_prop(shared: &Rc<Shared>, id: WidgetId, prop: Prop) {
         }
         Prop::Hidden(hidden) => {
             set_hidden(shared, id, hidden);
+            super::draw::shadow_changed(&shared.state.borrow(), id.0);
             hover_prop_changed(shared, id);
             if hidden {
                 super::menus::widget_hidden(shared);
@@ -1686,6 +1744,7 @@ pub(super) fn spin_number(shared: &Rc<Shared>, id: WidgetId, delta: i32) {
 
 pub(super) fn destroy_widget(shared: &Rc<Shared>, id: WidgetId) {
     remove_tooltip(shared, id);
+    super::draw::shadow_changed(&shared.state.borrow(), id.0);
     super::menus::widget_destroyed(shared, id);
     let (hwnd, image_bitmap, updown, brush) = {
         let mut st = shared.state.borrow_mut();
@@ -1764,6 +1823,24 @@ pub(super) fn set_style_bit(hwnd: HWND, bit: u32, on: bool) {
             SetWindowLongPtrW(hwnd, GWL_STYLE, updated);
         }
     }
+}
+
+/// Apply `CornerRadius`/`CornerRadii` to a surface: it repaints, and so
+/// does its parent when it casts a shadow (which follows the corners).
+fn set_radii(shared: &Rc<Shared>, id: WidgetId, radii: CornerRadii) {
+    let mut st = shared.state.borrow_mut();
+    let Some(w) = st.widgets.get_mut(&id.0) else {
+        return;
+    };
+    if w.kind != WidgetKind::Surface || w.radii == radii {
+        return;
+    }
+    w.radii = radii;
+    // SAFETY: a live window of this thread.
+    unsafe {
+        let _ = InvalidateRect(Some(w.hwnd), None, false);
+    }
+    super::draw::shadow_changed(&st, id.0);
 }
 
 /// Apply `Hidden`: hide or show the widget's window (and a NumberInput's

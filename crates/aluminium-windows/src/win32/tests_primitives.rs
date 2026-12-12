@@ -4,8 +4,8 @@
 use aluminium_core::inspect::BackendTestDriver;
 use aluminium_core::prelude::*;
 use aluminium_core::protocol::{
-    CursorKind, Event, Modifiers, PointerButton, PointerEvent, PointerMask, PointerPhase, Rect,
-    WidgetKind, WindowId,
+    CornerRadii, CursorKind, Event, Modifiers, PathCommand, PointerButton, PointerEvent,
+    PointerMask, PointerPhase, Rect, Rgba, Shadow, ShapePath, Size, Stroke, WidgetKind, WindowId,
 };
 
 use super::tests::{nth, screen_rect, serial, start, window, SETTLE};
@@ -405,4 +405,382 @@ fn the_nearest_widget_cursor_shows_over_it_and_its_content() {
     let at = (frame.x + frame.width / 2.0, frame.y + frame.height / 2.0);
     assert_eq!(driver.cursor_at(W, at), Some(CursorKind::PointingHand));
     assert_eq!(driver.cursor_at(W, (4.0, 4.0)), None);
+}
+
+// ---- Drawing ---------------------------------------------------------------------
+
+/// The client area of `hwnd` as the compositor shows it (`PrintWindow`
+/// with `PW_RENDERFULLCONTENT`, which includes layered children), as
+/// `(width, pixels)` of 0x00RRGGBB, rows top-down.
+fn capture(hwnd: HWND) -> (i32, i32, Vec<u32>) {
+    use windows::Win32::Graphics::Gdi::{
+        CreateCompatibleDC, CreateDIBSection, DeleteDC, DeleteObject, GetDC, ReleaseDC,
+        SelectObject, BITMAPINFO, BITMAPINFOHEADER, BI_RGB, DIB_RGB_COLORS,
+    };
+    use windows::Win32::Storage::Xps::{PrintWindow, PRINT_WINDOW_FLAGS};
+    use windows::Win32::UI::WindowsAndMessaging::GetClientRect;
+    let mut rect = Default::default();
+    // SAFETY: GDI objects created here are released here; bits points into
+    // the DIB, alive until it is deleted, and is read before that.
+    unsafe {
+        let _ = GetClientRect(hwnd, &mut rect);
+        let (w, h) = (rect.right, rect.bottom);
+        let screen = GetDC(None);
+        let dc = CreateCompatibleDC(Some(screen));
+        let info = BITMAPINFO {
+            bmiHeader: BITMAPINFOHEADER {
+                biSize: std::mem::size_of::<BITMAPINFOHEADER>() as u32,
+                biWidth: w,
+                biHeight: -h,
+                biPlanes: 1,
+                biBitCount: 32,
+                biCompression: BI_RGB.0,
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        let mut bits = std::ptr::null_mut();
+        let dib = CreateDIBSection(Some(dc), &info, DIB_RGB_COLORS, &mut bits, None, 0).unwrap();
+        let old = SelectObject(dc, dib.into());
+        // PW_CLIENTONLY | PW_RENDERFULLCONTENT
+        let _ = PrintWindow(hwnd, dc, PRINT_WINDOW_FLAGS(0x1 | 0x2));
+        let pixels = std::slice::from_raw_parts(bits as *const u32, (w * h) as usize)
+            .iter()
+            .map(|p| p & 0x00FF_FFFF)
+            .collect();
+        SelectObject(dc, old);
+        let _ = DeleteObject(dib.into());
+        let _ = DeleteDC(dc);
+        ReleaseDC(None, screen);
+        (w, h, pixels)
+    }
+}
+
+/// The pixel at logical point `(x, y)` of `window`'s client area.
+fn pixel(driver: &super::driver::Win32TestDriver, (x, y): (f32, f32)) -> u32 {
+    let hwnd = driver.window_hwnd(W).unwrap();
+    let scale = driver.window_scale(W);
+    let (w, h, pixels) = capture(hwnd);
+    let (px, py) = ((x * scale) as i32, (y * scale) as i32);
+    assert!(
+        px >= 0 && py >= 0 && px < w && py < h,
+        "({x}, {y}) is outside"
+    );
+    pixels[(py * w + px) as usize]
+}
+
+fn rgb(c: u32) -> (u8, u8, u8) {
+    ((c >> 16) as u8, (c >> 8) as u8, c as u8)
+}
+
+/// Whether `c` is within 24 per channel of `(r, g, b)`.
+fn near(c: u32, (r, g, b): (u8, u8, u8)) -> bool {
+    let (cr, cg, cb) = rgb(c);
+    [(cr, r), (cg, g), (cb, b)]
+        .iter()
+        .all(|(a, b)| a.abs_diff(*b) <= 24)
+}
+
+const RED: (u8, u8, u8) = (220, 30, 30);
+
+fn red() -> Rgba {
+    Rgba::rgb(RED.0, RED.1, RED.2)
+}
+
+/// A rounded surface paints its fill inside the corners and its parent's
+/// colour outside them (antialiased by Direct2D).
+#[test]
+fn a_rounded_surface_shows_its_parent_in_the_corners() {
+    let _serial = serial();
+    let driver = start(window(|| {
+        Column::new()
+            .padding(20.0)
+            .child(
+                Surface::new()
+                    .width(120.0)
+                    .height(80.0)
+                    .background(red())
+                    .corner_radius(24.0),
+            )
+            .into()
+    }));
+    let face = pixel(&driver, (4.0, 4.0));
+    assert!(
+        near(pixel(&driver, (80.0, 60.0)), RED),
+        "the middle is not red"
+    );
+    // Just inside the top-left corner's bounding square: outside the arc.
+    let corner = pixel(&driver, (21.0, 21.0));
+    assert!(
+        !near(corner, RED),
+        "the corner is filled: {:?}",
+        rgb(corner)
+    );
+    assert_eq!(corner, face, "the corner is not the window's colour");
+    // On the straight top edge, past the radius: filled.
+    assert!(near(pixel(&driver, (80.0, 21.0)), RED));
+}
+
+/// Per-corner radii: only the rounded corners show the parent.
+#[test]
+fn corner_radii_round_only_their_corners() {
+    let _serial = serial();
+    let driver = start(window(|| {
+        Column::new()
+            .padding(20.0)
+            .child(
+                Surface::new()
+                    .width(120.0)
+                    .height(80.0)
+                    .background(red())
+                    .corner_radii(CornerRadii::new(0.0, 30.0, 0.0, 30.0)),
+            )
+            .into()
+    }));
+    assert!(
+        near(pixel(&driver, (21.0, 21.0)), RED),
+        "top-left is square"
+    );
+    assert!(
+        !near(pixel(&driver, (138.0, 21.0)), RED),
+        "top-right is round"
+    );
+    assert!(
+        near(pixel(&driver, (138.0, 98.0)), RED),
+        "bottom-right is square"
+    );
+    assert!(
+        !near(pixel(&driver, (21.0, 98.0)), RED),
+        "bottom-left is round"
+    );
+}
+
+/// The parent draws a child surface's shadow outside the child's bounds,
+/// offset as asked; hiding the surface takes the shadow away.
+#[test]
+fn a_surface_shadow_is_drawn_outside_it_and_goes_when_it_hides() {
+    let _serial = serial();
+    let hidden = signal(false);
+    let mut driver = start(window(move || {
+        Column::new()
+            .padding(20.0)
+            // Room below the surface for its shadow, clear of the button.
+            .gap(40.0)
+            .child(
+                Surface::new()
+                    .width(120.0)
+                    .height(60.0)
+                    .background(Rgba::rgb(255, 255, 255))
+                    .hidden(move || hidden.get())
+                    .shadow(Shadow::new(Rgba::rgb(0, 0, 0), 0.0, 12.0, 0.0)),
+            )
+            .child(Button::new("Toggle").on_click(move || hidden.update(|h| *h = !*h)))
+            .into()
+    }));
+    let face = pixel(&driver, (4.0, 4.0));
+    // Below the surface (which ends at y = 80), inside the 12 pt offset.
+    assert!(
+        near(pixel(&driver, (80.0, 86.0)), (0, 0, 0)),
+        "no shadow below: {:?}",
+        rgb(pixel(&driver, (80.0, 86.0)))
+    );
+    // Above it: the offset moves the shadow down, so nothing there.
+    assert_eq!(pixel(&driver, (80.0, 16.0)), face);
+    driver.perform(
+        nth(&driver, WidgetKind::Button, 0),
+        aluminium_core::inspect::NativeAction::Click,
+    );
+    driver.pump(SETTLE);
+    assert_eq!(pixel(&driver, (80.0, 86.0)), face, "the shadow stayed");
+}
+
+/// A shape fills its path, scaled from the view box to its frame, and
+/// shows its parent outside it.
+#[test]
+fn a_shape_fills_its_path_scaled_to_its_frame() {
+    let _serial = serial();
+    let driver = start(window(|| {
+        // A right triangle in a 10x10 view box: the lower-left half.
+        let triangle = ShapePath::new(
+            Size::new(10.0, 10.0),
+            vec![
+                PathCommand::MoveTo { x: 0.0, y: 0.0 },
+                PathCommand::LineTo { x: 0.0, y: 10.0 },
+                PathCommand::LineTo { x: 10.0, y: 10.0 },
+                PathCommand::Close,
+            ],
+        );
+        Column::new()
+            .padding(20.0)
+            .child(Shape::new(triangle).fill(red()).width(100.0).height(100.0))
+            .into()
+    }));
+    let face = pixel(&driver, (4.0, 4.0));
+    assert!(
+        near(pixel(&driver, (30.0, 100.0)), RED),
+        "inside is not filled"
+    );
+    assert_eq!(pixel(&driver, (100.0, 30.0)), face, "outside is filled");
+}
+
+/// A shape's stroke is drawn in points, centred on the path; with no fill
+/// the inside shows the parent.
+#[test]
+fn a_shape_strokes_its_outline_without_a_fill() {
+    let _serial = serial();
+    let driver = start(window(|| {
+        let square = ShapePath::new(
+            Size::new(100.0, 100.0),
+            vec![
+                PathCommand::MoveTo { x: 10.0, y: 10.0 },
+                PathCommand::LineTo { x: 90.0, y: 10.0 },
+                PathCommand::LineTo { x: 90.0, y: 90.0 },
+                PathCommand::LineTo { x: 10.0, y: 90.0 },
+                PathCommand::Close,
+            ],
+        );
+        Column::new()
+            .padding(20.0)
+            .child(
+                Shape::new(square)
+                    .no_fill()
+                    .stroke(Stroke::new(red(), 6.0))
+                    .width(100.0)
+                    .height(100.0),
+            )
+            .into()
+    }));
+    let face = pixel(&driver, (4.0, 4.0));
+    assert!(
+        near(pixel(&driver, (70.0, 30.0)), RED),
+        "no stroke on the top edge"
+    );
+    assert_eq!(pixel(&driver, (70.0, 70.0)), face, "the inside is filled");
+}
+
+/// Surface opacity makes the surface a layered child window at that alpha
+/// when the system has layered children, and reports the capability to
+/// match; full opacity stops layering it.
+#[test]
+fn surface_opacity_layers_the_surface_when_supported() {
+    use windows::Win32::UI::WindowsAndMessaging::{
+        GetLayeredWindowAttributes, GetWindowLongPtrW, GWL_EXSTYLE,
+        LAYERED_WINDOW_ATTRIBUTES_FLAGS, WS_EX_LAYERED,
+    };
+    let _serial = serial();
+    let faded = signal(true);
+    let mut driver = start(window(move || {
+        Column::new()
+            .padding(20.0)
+            .child(
+                Surface::new()
+                    .width(100.0)
+                    .height(60.0)
+                    .background(red())
+                    .opacity(move || if faded.get() { 0.5 } else { 1.0 }),
+            )
+            .child(Button::new("Solid").on_click(move || faded.set(false)))
+            .into()
+    }));
+    let supported = driver.core().capabilities().surface_opacity;
+    assert_eq!(supported, super::draw::layered_children_supported());
+    let surface = driver.hwnd(nth(&driver, WidgetKind::Surface, 0)).unwrap();
+    let layered = || {
+        // SAFETY: plain query.
+        let ex = unsafe { GetWindowLongPtrW(surface, GWL_EXSTYLE) };
+        ex & WS_EX_LAYERED.0 as isize != 0
+    };
+    if !supported {
+        assert!(!layered());
+        return;
+    }
+    assert!(layered(), "a half-opaque surface is not layered");
+    let mut alpha = 0u8;
+    let mut flags = LAYERED_WINDOW_ATTRIBUTES_FLAGS(0);
+    // SAFETY: out-pointers valid for writes.
+    unsafe { GetLayeredWindowAttributes(surface, None, Some(&mut alpha), Some(&mut flags)) }
+        .unwrap();
+    assert_eq!(alpha, 128);
+    driver.perform(
+        nth(&driver, WidgetKind::Button, 0),
+        aluminium_core::inspect::NativeAction::Click,
+    );
+    driver.pump(SETTLE);
+    assert!(!layered(), "an opaque surface stayed layered");
+}
+
+fn square_path() -> ShapePath {
+    ShapePath::new(
+        Size::new(10.0, 10.0),
+        vec![
+            PathCommand::MoveTo { x: 0.0, y: 0.0 },
+            PathCommand::LineTo { x: 10.0, y: 0.0 },
+            PathCommand::LineTo { x: 10.0, y: 10.0 },
+            PathCommand::LineTo { x: 0.0, y: 10.0 },
+            PathCommand::Close,
+        ],
+    )
+}
+
+/// A labelled shape is an image to UI Automation; an unlabelled one is
+/// decoration and not exposed.
+#[test]
+fn a_labelled_shape_is_an_image_and_an_unlabelled_one_is_hidden() {
+    let _serial = serial();
+    let driver = start(window(|| {
+        Column::new()
+            .padding(20.0)
+            .child(
+                Shape::new(square_path())
+                    .fill(red())
+                    .width(40.0)
+                    .height(40.0)
+                    .a11y_label("Logo"),
+            )
+            .child(
+                Shape::new(square_path())
+                    .fill(red())
+                    .width(40.0)
+                    .height(40.0),
+            )
+            .into()
+    }));
+    let tree = driver.a11y_tree().expect("UI Automation dump");
+    assert!(tree.contains("image \"Logo\""), "{tree}");
+    assert_eq!(tree.matches("image").count(), 1, "{tree}");
+}
+
+/// A shape with pointer events takes presses like a surface; one without
+/// lets them through to what is beneath.
+#[test]
+fn a_shape_reports_pointer_events_when_asked() {
+    let _serial = serial();
+    let mut driver = start(window(|| {
+        Column::new()
+            .padding(20.0)
+            .child(
+                Shape::new(square_path())
+                    .fill(red())
+                    .width(60.0)
+                    .height(60.0)
+                    .on_pointer(|_| {}),
+            )
+            .into()
+    }));
+    let shape = nth(&driver, WidgetKind::Shape, 0);
+    driver
+        .pointer_down(W, (30.0, 40.0), PointerButton::Primary, Modifiers::NONE)
+        .unwrap();
+    driver
+        .pointer_up(W, (30.0, 40.0), PointerButton::Primary, Modifiers::NONE)
+        .unwrap();
+    let events = pointer_events(&driver.take_events());
+    assert_eq!(
+        summary(&events),
+        vec![
+            (PointerPhase::Down, P, 10, 20, 1),
+            (PointerPhase::Up, P, 10, 20, 1),
+        ]
+    );
+    assert!(events.iter().all(|e| e.id == shape));
 }

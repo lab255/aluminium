@@ -409,6 +409,48 @@ pub(crate) fn key_from_vk(vk: u16, mapped: Option<char>) -> Option<Key> {
     })
 }
 
+/// Per-corner radii (top-left, top-right, bottom-right, bottom-left) fitted
+/// to a `width` x `height` rectangle the way CSS does: when two radii on
+/// one side add up to more than that side, every radius shrinks by the
+/// same factor. Negative or non-finite radii count as 0.
+pub(crate) fn fit_radii(radii: [f32; 4], width: f32, height: f32) -> [f32; 4] {
+    let r = radii.map(|r| if r.is_finite() && r > 0.0 { r } else { 0.0 });
+    let sides = [
+        (r[0] + r[1], width),
+        (r[1] + r[2], height),
+        (r[2] + r[3], width),
+        (r[3] + r[0], height),
+    ];
+    let factor = sides
+        .iter()
+        .filter(|(sum, _)| *sum > 0.0)
+        .map(|(sum, side)| (side.max(0.0) / sum).min(1.0))
+        .fold(1.0f32, f32::min);
+    r.map(|r| r * factor)
+}
+
+/// The rounded rectangles that approximate a shadow blurred by `blur`
+/// (pixels) at opacity `alpha`: `(spread, alpha)` per layer, each the
+/// shape grown by `spread` (negative shrinks it) and filled at that alpha
+/// over the layers before it. The layers stack to `alpha` in the middle,
+/// about half of it at the shape's edge, and fade out `blur / 2` beyond it,
+/// as a Gaussian of deviation `blur / 2` does. No blur is one layer.
+pub(crate) fn shadow_layers(blur: f32, alpha: f32) -> Vec<(f32, f32)> {
+    let alpha = alpha.clamp(0.0, 1.0);
+    if !(blur.is_finite() && blur >= 1.0) {
+        return vec![(0.0, alpha)];
+    }
+    let count = (blur.round() as usize).clamp(2, 16);
+    // Each layer's alpha so that `count` of them stack to `alpha`.
+    let each = 1.0 - (1.0 - alpha).powf(1.0 / count as f32);
+    (0..count)
+        .map(|i| {
+            let t = (i as f32 + 0.5) / count as f32;
+            (blur * (0.5 - t), each)
+        })
+        .collect()
+}
+
 /// `NumberInput` cases shared by the reference-backend comparisons here and
 /// in the native tests: a typed value, the range and the step.
 #[cfg(test)]
@@ -428,6 +470,34 @@ pub(crate) const NUMBER_CASES: [(f64, f64, f64, f64); 10] = [
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn radii_shrink_together_when_a_side_is_too_short() {
+        assert_eq!(fit_radii([4.0; 4], 100.0, 50.0), [4.0; 4]);
+        // 60 + 60 on a 100-wide side: everything scales by 100/120.
+        let fitted = fit_radii([60.0, 60.0, 0.0, 0.0], 100.0, 200.0);
+        assert!((fitted[0] - 50.0).abs() < 1e-4 && (fitted[1] - 50.0).abs() < 1e-4);
+        // A pill: radii of half the height.
+        assert_eq!(fit_radii([100.0; 4], 200.0, 40.0), [20.0; 4]);
+        assert_eq!(
+            fit_radii([-1.0, f32::NAN, 2.0, 0.0], 10.0, 10.0),
+            [0.0, 0.0, 2.0, 0.0]
+        );
+    }
+
+    #[test]
+    fn shadow_layers_stack_to_the_shadow_alpha_and_spread_around_the_edge() {
+        assert_eq!(shadow_layers(0.0, 0.5), vec![(0.0, 0.5)]);
+        let layers = shadow_layers(8.0, 0.5);
+        assert_eq!(layers.len(), 8);
+        let stacked = 1.0 - layers.iter().fold(1.0, |rest, (_, a)| rest * (1.0 - a));
+        assert!((stacked - 0.5).abs() < 1e-4, "{stacked}");
+        // From the outermost (largest spread) inwards, symmetric about the
+        // edge, within half the blur.
+        assert!(layers[0].0 > 0.0 && layers[7].0 < 0.0);
+        assert!((layers[0].0 + layers[7].0).abs() < 1e-4);
+        assert!(layers.iter().all(|(spread, _)| spread.abs() <= 4.0));
+    }
 
     #[test]
     fn font_height_uses_geometry_units() {

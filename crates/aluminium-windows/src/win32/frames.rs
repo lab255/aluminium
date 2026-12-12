@@ -144,6 +144,7 @@ fn defer_moves(group: &[&Move]) {
 
 /// Kind-specific work after a widget's native window moved.
 fn after_move(shared: &Rc<Shared>, id: WidgetId, hwnd: HWND) {
+    super::draw::shadow_changed(&shared.state.borrow(), id.0);
     let Some(kind) = shared.state.borrow().widgets.get(&id.0).map(|w| w.kind) else {
         return;
     };
