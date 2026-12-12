@@ -57,6 +57,22 @@ pub const CASES: &[Case] = &[
         "a_window_opened_and_closed_in_one_handler_is_never_shown",
         a_window_opened_and_closed_in_one_handler_is_never_shown,
     ),
+    (
+        "a_modal_alert_blocks_an_open_sheet",
+        a_modal_alert_blocks_an_open_sheet,
+    ),
+    (
+        "two_file_sheets_block_their_window_until_both_end",
+        two_file_sheets_block_their_window_until_both_end,
+    ),
+    (
+        "closing_a_window_cancels_its_open_panel",
+        closing_a_window_cancels_its_open_panel,
+    ),
+    (
+        "ordinary_updates_do_not_reread_the_palette",
+        ordinary_updates_do_not_reread_the_palette,
+    ),
 ];
 
 const MAIN: WindowId = WindowId(1);
@@ -558,4 +574,317 @@ fn a_window_opened_and_closed_in_one_handler_is_never_shown() {
         .collect();
     assert!(!titles.iter().any(|t| t == "Blink"), "{titles:?}");
     assert!(pump_until(&mut driver, SETTLE, |d| !d.is_quit()));
+}
+
+// ---- round 3: modality -----------------------------------------------------
+
+/// A sheet is up in one window when another window's app-modal alert goes
+/// up: the sheet is blocked too (a real click on its button does nothing)
+/// until the app-modal alert ends.
+fn a_modal_alert_blocks_an_open_sheet() {
+    let mut driver = boot(
+        App::new()
+            .window(
+                Window::new("Sheet owner", || {
+                    Button::new("Show sheet")
+                        .on_click(|| {
+                            show_alert(
+                                AlertOptions::new("Existing sheet")
+                                    .button(AlertButton::new("Sheet choice"))
+                                    .presentation(DialogPresentation::Sheet),
+                                |_| {},
+                            );
+                        })
+                        .into()
+                })
+                .size(200.0, 80.0),
+            )
+            .window(
+                Window::new("Modal owner", || {
+                    Button::new("Show modal")
+                        .on_click(|| {
+                            show_alert(
+                                AlertOptions::new("Global alert")
+                                    .button(AlertButton::new("Modal choice")),
+                                |_| {},
+                            );
+                        })
+                        .into()
+                })
+                .size(200.0, 80.0),
+            ),
+    );
+    for title in ["Show sheet", "Show modal"] {
+        let button = find_text(&driver, title);
+        driver.perform(button, NativeAction::Click);
+        driver.pump(SETTLE);
+    }
+    let alerts = driver.alerts();
+    assert_eq!(alerts.len(), 2, "{alerts:?}");
+    let sheet = alerts.iter().find(|a| a.1 == MAIN).unwrap().0;
+    let modal = alerts.iter().find(|a| a.1 != MAIN).unwrap().0;
+    // Apart, so the click on the sheet lands on the sheet.
+    let modal_window = driver.alert_window(modal).unwrap();
+    driver.place_native_window(&modal_window, 600, 400).unwrap();
+    driver.pump(SETTLE);
+
+    driver.respond_to_alert(sheet, Some(0)).unwrap();
+    driver.pump(SETTLE);
+    assert_eq!(
+        driver.alerts().len(),
+        2,
+        "the sheet took a click while an app-modal alert was up"
+    );
+
+    // The app-modal alert ends (back at the origin, where the driver's
+    // clicks expect a toplevel): the sheet answers again.
+    driver.place_native_window(&modal_window, 0, 0).unwrap();
+    driver.respond_to_alert(modal, Some(0)).unwrap();
+    driver.pump(SETTLE);
+    assert_eq!(
+        driver.alerts().iter().map(|a| a.0).collect::<Vec<_>>(),
+        [sheet]
+    );
+    driver.respond_to_alert(sheet, Some(0)).unwrap();
+    assert!(
+        pump_until(&mut driver, Duration::from_secs(2), |d| d
+            .alerts()
+            .is_empty()),
+        "the sheet answered once the app-modal alert ended"
+    );
+}
+
+/// The FileChooser portal requests this process sends (when a desktop
+/// portal owns the chooser): seen by a filter on the shared session bus
+/// connection, which GTK's portal client uses.
+pub(crate) struct PortalWatch {
+    connection: Option<gtk4::gio::DBusConnection>,
+    filter: Option<gtk4::gio::FilterId>,
+    seen: std::sync::Arc<std::sync::Mutex<Vec<PortalRequest>>>,
+}
+
+/// One FileChooser portal call: its method, parent window handle and the
+/// `multiple` and `directory` options.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct PortalRequest {
+    pub method: String,
+    pub parent: String,
+    pub multiple: bool,
+    pub directory: bool,
+}
+
+impl PortalWatch {
+    pub(crate) fn start() -> Self {
+        use gtk4::gio;
+        let seen: std::sync::Arc<std::sync::Mutex<Vec<PortalRequest>>> = Default::default();
+        let connection = gio::bus_get_sync(gio::BusType::Session, gio::Cancellable::NONE).ok();
+        let filter = connection.as_ref().map(|c| {
+            let seen = seen.clone();
+            c.add_filter(move |_, message, incoming| {
+                if !incoming
+                    && message.message_type() == gio::DBusMessageType::MethodCall
+                    && message.interface().as_deref() == Some("org.freedesktop.portal.FileChooser")
+                {
+                    if let Some(body) = message.body() {
+                        let options = gtk4::glib::VariantDict::new(Some(&body.child_value(2)));
+                        let flag =
+                            |key: &str| options.lookup::<bool>(key).ok().flatten().unwrap_or(false);
+                        seen.lock().unwrap().push(PortalRequest {
+                            method: message.member().map(|m| m.to_string()).unwrap_or_default(),
+                            parent: body.child_value(0).get::<String>().unwrap_or_default(),
+                            multiple: flag("multiple"),
+                            directory: flag("directory"),
+                        });
+                    }
+                }
+                Some(message.clone())
+            })
+        });
+        PortalWatch {
+            connection,
+            filter,
+            seen,
+        }
+    }
+
+    pub(crate) fn requests(&self) -> Vec<PortalRequest> {
+        self.seen.lock().unwrap().clone()
+    }
+}
+
+impl Drop for PortalWatch {
+    fn drop(&mut self) {
+        if let (Some(connection), Some(filter)) = (&self.connection, self.filter.take()) {
+            connection.remove_filter(filter);
+        }
+    }
+}
+
+/// One handler asks for two file sheets on one window: the window stays
+/// blocked (a real click does nothing) until both have ended, not just
+/// the first to end, and nothing warns (the harness fails on a GTK
+/// critical). With a desktop portal the portal owns both choosers and
+/// their modality: then both requests are sent, each parented to the
+/// window.
+fn two_file_sheets_block_their_window_until_both_end() {
+    let portal = PortalWatch::start();
+    let mut driver = boot(
+        App::new().window(
+            Window::new("Owner", || {
+                Column::new()
+                    .child(Button::new("Ask").on_click(|| {
+                        for title in ["First", "Second"] {
+                            choose_files(
+                                FileDialogOptions::new(title)
+                                    .presentation(DialogPresentation::Sheet),
+                                |_| {},
+                            );
+                        }
+                    }))
+                    .child(Button::new("Owner edit").on_click(|| {}))
+                    .into()
+            })
+            .size(220.0, 150.0),
+        ),
+    );
+    let ask = find_text(&driver, "Ask");
+    let edit = find_text(&driver, "Owner edit");
+    driver.clear_events();
+    real_click(&mut driver, edit);
+    assert!(clicked(&driver, edit), "the owner answers before");
+
+    driver.perform(ask, NativeAction::Click);
+    let opened = pump_until(&mut driver, Duration::from_secs(5), |d| {
+        d.file_chooser_windows().len() == 2 || portal.requests().len() == 2
+    });
+    assert!(opened, "both choosers opened");
+    if driver.file_chooser_windows().is_empty() {
+        let requests = portal.requests();
+        assert!(
+            requests.iter().all(|r| r.parent.starts_with("x11:")),
+            "{requests:?}"
+        );
+        driver.cancel_file_dialogs();
+        driver.pump(SETTLE);
+        return;
+    }
+    // Clear of the owner, so a click on the owner reaches it.
+    let choosers = driver.file_chooser_windows();
+    for chooser in &choosers {
+        driver.place_native_window(chooser, 400, 0).unwrap();
+    }
+    driver.pump(SETTLE);
+    driver.clear_events();
+    real_click(&mut driver, edit);
+    assert!(
+        !clicked(&driver, edit),
+        "the owner is blocked by both sheets"
+    );
+
+    let titled = |d: &GtkTestDriver, title: &str| {
+        d.file_chooser_windows()
+            .into_iter()
+            .find(|w| w.title().as_deref() == Some(title))
+    };
+    let second = titled(&driver, "Second").expect("the Second chooser");
+    driver.cancel_file_chooser(&second).unwrap();
+    assert!(
+        pump_until(&mut driver, Duration::from_secs(3), |d| d
+            .open_file_dialogs()
+            == 1),
+        "the Second sheet ended"
+    );
+    assert!(
+        titled(&driver, "First").is_some(),
+        "the First sheet is still up"
+    );
+    driver.clear_events();
+    real_click(&mut driver, edit);
+    assert!(
+        !clicked(&driver, edit),
+        "the owner took a click while the First sheet was still up"
+    );
+
+    let first = titled(&driver, "First").unwrap();
+    driver.cancel_file_chooser(&first).unwrap();
+    assert!(
+        pump_until(&mut driver, Duration::from_secs(3), |d| d
+            .open_file_dialogs()
+            == 0),
+        "the First sheet ended"
+    );
+    driver.pump(SETTLE);
+    driver.clear_events();
+    real_click(&mut driver, edit);
+    assert!(clicked(&driver, edit), "the owner answers once both ended");
+}
+
+/// The user closes a window while its file panel is open: the panel is
+/// cancelled (one cancelled `FileDialogFinished`) and goes. With a desktop
+/// portal, cancelling it after its window was destroyed crashed GTK.
+fn closing_a_window_cancels_its_open_panel() {
+    let portal = PortalWatch::start();
+    let mut driver = boot(
+        App::new().quit_on_last_window_closed(false).window(
+            Window::new("Panel owner", || {
+                Button::new("Open")
+                    .on_click(|| choose_files(FileDialogOptions::new("Pick"), |_| {}))
+                    .into()
+            })
+            .size(200.0, 80.0),
+        ),
+    );
+    let open = find_text(&driver, "Open");
+    real_click(&mut driver, open);
+    assert!(
+        pump_until(&mut driver, Duration::from_secs(5), |d| {
+            !d.file_chooser_windows().is_empty() || !portal.requests().is_empty()
+        }),
+        "the panel opened"
+    );
+    driver.clear_events();
+    driver.request_close(MAIN);
+    assert!(
+        pump_until(&mut driver, Duration::from_secs(3), |d| {
+            d.open_file_dialogs() == 0 && d.file_chooser_windows().is_empty()
+        }),
+        "the panel went with its window"
+    );
+    let finished: Vec<Event> = driver
+        .events()
+        .into_iter()
+        .filter(|e| matches!(e, Event::FileDialogFinished(_)))
+        .collect();
+    assert_eq!(finished.len(), 1, "{finished:?}");
+}
+
+// ---- round 3: palette ------------------------------------------------------
+
+/// Ordinary updates (a label's text, through real clicks) never re-read
+/// the system palette: only a theme or appearance change does.
+fn ordinary_updates_do_not_reread_the_palette() {
+    let mut driver = boot(
+        App::new().window(
+            Window::new("Counter", || {
+                let n = signal(0);
+                Column::new()
+                    .child(Button::new("Next").on_click(move || n.set(n.get() + 1)))
+                    .child(Text::dynamic(move || format!("count {}", n.get())))
+                    .into()
+            })
+            .size(200.0, 100.0),
+        ),
+    );
+    let next = find_text(&driver, "Next");
+    let before = driver.palette_reads();
+    for _ in 0..10 {
+        real_click(&mut driver, next);
+    }
+    driver.pump(SETTLE);
+    find_text(&driver, "count 10");
+    assert_eq!(
+        driver.palette_reads(),
+        before,
+        "ten text updates re-read the palette"
+    );
 }

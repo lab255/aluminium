@@ -1482,8 +1482,9 @@ fn file_dialogs_choose_several_files_and_folders() {
     );
 }
 
-/// The real panel (GTK's own chooser: no portal under the test display)
-/// opens in the mode asked for: files or folders, one or several.
+/// The real panel opens in the mode asked for: files or folders, one or
+/// several. Without a desktop portal that is GTK's own chooser, read
+/// back; with one, the portal request's `directory` and `multiple`.
 fn file_dialogs_open_gtk_in_the_requested_mode() {
     use gtk4::FileChooserAction as A;
     let modes = [
@@ -1492,6 +1493,7 @@ fn file_dialogs_open_gtk_in_the_requested_mode() {
         ("One folder", true, false, A::SelectFolder, false),
         ("Folders", true, true, A::SelectFolder, true),
     ];
+    let portal = crate::review_c::PortalWatch::start();
     let mut driver = boot(
         App::new().window(
             Window::new("Modes", move || {
@@ -1511,16 +1513,29 @@ fn file_dialogs_open_gtk_in_the_requested_mode() {
             .size(300.0, 200.0),
         ),
     );
-    for (title, _, _, action, multiple) in modes {
+    for (title, directories, _, action, multiple) in modes {
         driver.clear_events();
+        let sent = portal.requests().len();
         click_text(&mut driver, title);
         assert!(
-            pump_until(&mut driver, Duration::from_secs(5), |d| !d
-                .file_choosers()
-                .is_empty()),
-            "{title}: GTK's chooser opened"
+            pump_until(&mut driver, Duration::from_secs(5), |d| {
+                !d.file_choosers().is_empty() || portal.requests().len() > sent
+            }),
+            "{title}: a chooser opened (GTK's own, or the portal's)"
         );
-        assert_eq!(driver.file_choosers(), [(action, multiple)], "{title}");
+        match portal.requests().get(sent) {
+            // A desktop portal owns the chooser: the request carries the
+            // mode.
+            Some(request) => {
+                assert_eq!(request.method, "OpenFile", "{title}");
+                assert_eq!(
+                    (request.directory, request.multiple),
+                    (directories, multiple),
+                    "{title}: {request:?}"
+                );
+            }
+            None => assert_eq!(driver.file_choosers(), [(action, multiple)], "{title}"),
+        }
         driver.cancel_file_dialogs();
         assert!(
             pump_until(&mut driver, Duration::from_secs(3), |d| {
@@ -1530,8 +1545,9 @@ fn file_dialogs_open_gtk_in_the_requested_mode() {
             "{title}: cancelled"
         );
     }
-    // With an old portal on the bus, GTK warns that it cannot choose
-    // folders through it, and uses its own chooser: that warning only.
+    // With an old portal (or none) on the bus, GTK warns that it cannot
+    // choose folders through it, and uses its own chooser: that warning
+    // only.
     let unexpected: Vec<String> = crate::harness::take_warnings()
         .into_iter()
         .filter(|w| {
