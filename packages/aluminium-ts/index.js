@@ -699,6 +699,31 @@ class V {
   }
   accessibilityHidden(b = true) { return this._set('AccessibilityHidden', b, (v) => !!v); }
   testId(s) { return this._set('AccessibilityIdentifier', s, String); }
+  accessibilitySelected(b = true) { return this._set('AccessibilitySelected', b, (v) => !!v); }
+  accessibilityRequired(b = true) { return this._set('AccessibilityRequired', b, (v) => !!v); }
+
+  // ---- text (WS-1 Phase D) ----------------------------------------------
+  // The core lowers these for a backend without the capability: a numeric
+  // weight becomes bold or regular, and a line height is dropped.
+  fontWeight(n) {
+    if (this.kind !== 'text') throw new ViewError(`fontWeight() is for Text, not ${this.kind}`);
+    return this._set('FontWeight', n, (v) => {
+      const w = num(v, 'fontWeight');
+      if (!Number.isInteger(w) || w < 1 || w > 1000) {
+        throw new ViewError(`invalid fontWeight ${v}: expected a whole number from 1 to 1000`);
+      }
+      return w;
+    });
+  }
+  lineHeight(n) {
+    if (this.kind !== 'text') throw new ViewError(`lineHeight() is for Text, not ${this.kind}`);
+    return this._set('LineHeight', n, (v) => {
+      if (v === null) return null;
+      const m = num(v, 'lineHeight');
+      if (!(m > 0)) throw new ViewError(`invalid lineHeight ${v}: expected a positive multiple`);
+      return m;
+    });
+  }
 
   /** A controlled text input: programmatic writes echo the edit seq. */
   _controlled(f) {
@@ -1345,6 +1370,10 @@ export const __coverage = {
     Path: 'path',
     Fill: 'fill',
     Stroke: 'stroke',
+    FontWeight: 'fontWeight',
+    LineHeight: 'lineHeight',
+    AccessibilitySelected: 'accessibilitySelected',
+    AccessibilityRequired: 'accessibilityRequired',
   },
   events: {
     Clicked: 'onClick',

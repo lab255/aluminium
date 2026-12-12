@@ -131,7 +131,8 @@ libgtk-4-dev` (or your distro's equivalent).
 ```
 
 The core owns everything platform-agnostic; backends speak a small protocol
-(15 mutations, 17 events) and hold no layout logic at all. Containers are
+(32 mutations and 36 events, most of the newer ones behind `Capabilities`
+flags) and hold no layout logic at all. Containers are
 virtual — only leaf controls and scroll viewports exist natively — so native
 trees stay flat and cheap. The whole UI is testable without a display: the
 headless backend applies the same protocol to an in-memory tree and validates
@@ -150,7 +151,8 @@ the contract's invariants on every batch.
 * [docs/EXAMPLES.md](docs/EXAMPLES.md) — a guided tour of the examples.
 * [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) — the full tour.
 * [docs/BACKEND_CONTRACT.md](docs/BACKEND_CONTRACT.md) — the normative spec a
-  backend implements (a new platform is 16 widget kinds and an event loop).
+  backend implements (a new platform is 20 widget kinds, several of them optional, and an
+  event loop).
 * [docs/MIGRATING.md](docs/MIGRATING.md) — source changes needed when
   upgrading across breaking releases.
 

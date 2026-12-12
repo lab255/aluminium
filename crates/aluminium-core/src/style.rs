@@ -119,6 +119,10 @@ pub struct Style {
     /// Font size in logical points; `None` is the platform body size.
     pub font_size: Option<f32>,
     pub bold: bool,
+    /// A numeric weight set with `Text::weight`; overrides `bold` when set.
+    pub font_weight: Option<crate::protocol::FontWeight>,
+    /// Line height as a multiple of the natural one (`Text::line_height`).
+    pub line_height: Option<f32>,
     pub font_family: FontFamily,
     /// The concrete text colour set with `Text::color`, if any. Token,
     /// system and adaptive colours are applied as props and not mirrored
@@ -145,6 +149,10 @@ pub struct Style {
     /// whatever they held before. Boxed, and `None` when nothing is a
     /// token, so a plain style stays small (views carry styles by value).
     pub(crate) tokens: Option<Box<LayoutTokens>>,
+    /// Taken out of flex layout and placed against the parent's box at
+    /// these insets (left, top, right, bottom; `None` leaves that edge
+    /// free). The overlay layer (WS-1 Phase D) uses it; not public.
+    pub(crate) absolute: Option<[Option<f32>; 4]>,
     /// Layout semantics the layout primitives set (alignment rects, grid
     /// tracks and cells). Boxed and `None` for raw flexbox, like `tokens`.
     pub(crate) semantics: Option<Box<LayoutSemantics>>,
@@ -288,6 +296,8 @@ impl Default for Style {
             align_self: None,
             font_size: None,
             bold: false,
+            font_weight: None,
+            line_height: None,
             font_family: FontFamily::System,
             text_color: None,
             wrap: false,
@@ -295,6 +305,7 @@ impl Default for Style {
             control_size: ControlSize::Regular,
             control_kind: None,
             tokens: None,
+            absolute: None,
             semantics: None,
         }
     }
@@ -445,10 +456,13 @@ impl Style {
     /// The font this style measures with. An unset size is the platform body
     /// size from [`PlatformMetrics::body_font`].
     pub(crate) fn text_style(&self, metrics: &dyn PlatformMetrics) -> crate::protocol::TextStyle {
-        crate::protocol::TextStyle {
-            size: self.font_size.unwrap_or_else(|| metrics.body_font().size),
-            bold: self.bold,
-            family: self.font_family,
-        }
+        crate::protocol::TextStyle::new(self.font_size.unwrap_or_else(|| metrics.body_font().size))
+            .weight(self.font_weight.unwrap_or(if self.bold {
+                crate::protocol::FontWeight::BOLD
+            } else {
+                crate::protocol::FontWeight::REGULAR
+            }))
+            .family(self.font_family)
+            .line_height(self.line_height)
     }
 }

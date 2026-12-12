@@ -75,10 +75,7 @@ pub fn settings(fault: Fault) -> impl Fn() -> View + Clone + 'static {
         let trailing = theme.idiom.label_alignment == LabelAlignment::Trailing;
         // The body font in scope (the platform's, through the type scale),
         // which unstyled labels are measured at.
-        let body = TextStyle {
-            size: handle.type_style(TextRole::Body).size,
-            ..TextStyle::default()
-        };
+        let body = TextStyle::new(handle.type_style(TextRole::Body).size);
         // The label column is as wide as the widest label plus the label
         // cell's chrome (what a grid's auto column gives).
         let widest = FIELDS

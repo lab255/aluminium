@@ -323,6 +323,9 @@ impl FrameEmitter<'_> {
         } else {
             native
         };
+        // Each child of a split view is a pane: its content is relative to
+        // the pane's own origin.
+        let split = node.kind == ElementKind::SplitView;
         let child_visibility = Visibility {
             virtual_hidden: node.widget.is_none() && (visibility.virtual_hidden || node.hidden),
             subtree_hidden,
@@ -356,6 +359,11 @@ impl FrameEmitter<'_> {
         let hidden: Vec<bool> = node.children.iter().map(|&c| nodes[c].hidden).collect();
         let boxes = snapping::snap_children(&content, &raw, &hidden, scale);
         for (&child, child_edges) in node.children.iter().zip(boxes) {
+            let child_native = if split {
+                (child_edges[0].snapped_near, child_edges[1].snapped_near)
+            } else {
+                child_native
+            };
             self.emit(child, child_edges, child_native, child_visibility);
         }
     }

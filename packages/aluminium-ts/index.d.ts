@@ -306,6 +306,10 @@ export interface ViewMethods extends View {
   accessibilityHidden(b?: Reactive<boolean>): this;
   /** A stable identifier for UI tests. */
   testId(s: Reactive<string>): this;
+  /** Tell assistive technology the view is selected. */
+  accessibilitySelected(b?: Reactive<boolean>): this;
+  /** Tell assistive technology the field must be filled in. */
+  accessibilityRequired(b?: Reactive<boolean>): this;
   /** The pointer entered (`true`) or left (`false`) the view. */
   onHover(f: (hovered: boolean) => void): this;
   /** The view gained (`true`) or lost (`false`) keyboard focus. */
@@ -427,6 +431,17 @@ export interface TextBuilder extends LayoutMethods, ViewMethods, FontSizeMethod 
   truncation(t: Reactive<Truncation>): this;
   /** Let the user select and copy the text. */
   selectable(b?: Reactive<boolean>): this;
+  /**
+   * A numeric font weight, 1 to 1000 (400 regular, 600 semibold, 700
+   * bold). A backend without numeric weights shows bold from 600 up.
+   */
+  fontWeight(n: Reactive<number>): this;
+  /**
+   * Line height as a multiple of the font's natural line height (`1.5`
+   * spaces lines half again as far apart), or `null` for the natural one.
+   * A backend without line heights keeps the natural one.
+   */
+  lineHeight(n: Reactive<number | null>): this;
 }
 
 /** A `Button`. */

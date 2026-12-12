@@ -524,7 +524,7 @@ impl<D: TestDriverExt> ScenarioTarget for DriverTarget<D> {
     /// The driver's rendering of the window, after letting it settle.
     fn capture(&mut self, window: WindowId) -> Result<crate::visual::Image, String> {
         self.driver.pump(self.settle);
-        self.driver.capture(window)
+        TestDriverExt::capture(&mut self.driver, window)
     }
 
     /// The driver's dump, if it equals the shadow's; otherwise every

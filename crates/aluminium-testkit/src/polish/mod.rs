@@ -812,7 +812,7 @@ pub fn button_order(layout: &Layout) -> Vec<Violation> {
 /// The minimum contrast for text: 4.5:1, or 3:1 for large text (18pt, or
 /// 14pt bold), as WCAG 2 AA sets it.
 pub fn minimum_contrast(font: &TextStyle) -> f64 {
-    if font.size >= 18.0 || (font.bold && font.size >= 14.0) {
+    if font.size >= 18.0 || (font.is_bold() && font.size >= 14.0) {
         3.0
     } else {
         4.5

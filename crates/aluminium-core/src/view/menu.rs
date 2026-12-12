@@ -217,6 +217,8 @@ impl MenuItem {
 pub(crate) enum MenuOwner {
     Bar,
     Context(WidgetId),
+    /// A status item's menu.
+    Status(crate::protocol::StatusItemId),
 }
 
 /// The core's record of a live menu item.

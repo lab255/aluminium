@@ -26,7 +26,10 @@ export type AccessibilityRole =
   | 'ScrollArea'
   | 'Separator'
   | 'List'
-  | 'ListItem';
+  | 'ListItem'
+  | 'WebArea'
+  | 'Log'
+  | 'SplitGroup';
 
 export type AppEvent =
   | { Node: {
@@ -99,6 +102,105 @@ export type FontFamily =
   | 'System'
   | 'Mono'
   | 'MonoDigits';
+
+export type FontWeight = number;
+
+export type Icon =
+  | 'Add'
+  | 'Remove'
+  | 'Close'
+  | 'Check'
+  | 'Delete'
+  | 'Edit'
+  | 'Search'
+  | 'Settings'
+  | 'Share'
+  | 'Refresh'
+  | 'Download'
+  | 'Upload'
+  | 'Copy'
+  | 'Cut'
+  | 'Paste'
+  | 'Undo'
+  | 'Redo'
+  | 'Save'
+  | 'Print'
+  | 'Filter'
+  | 'Sort'
+  | 'More'
+  | 'MoreVertical'
+  | 'Menu'
+  | 'Sidebar'
+  | 'Inspector'
+  | 'ChevronLeft'
+  | 'ChevronRight'
+  | 'ChevronUp'
+  | 'ChevronDown'
+  | 'ArrowLeft'
+  | 'ArrowRight'
+  | 'ArrowUp'
+  | 'ArrowDown'
+  | 'Home'
+  | 'Info'
+  | 'Warning'
+  | 'Error'
+  | 'Success'
+  | 'Help'
+  | 'Star'
+  | 'Heart'
+  | 'Bookmark'
+  | 'Flag'
+  | 'Tag'
+  | 'Folder'
+  | 'FolderOpen'
+  | 'File'
+  | 'Document'
+  | 'Image'
+  | 'Link'
+  | 'ExternalLink'
+  | 'Mail'
+  | 'Send'
+  | 'Calendar'
+  | 'Clock'
+  | 'User'
+  | 'Users'
+  | 'Lock'
+  | 'Unlock'
+  | 'Key'
+  | 'Eye'
+  | 'EyeOff'
+  | 'Bell'
+  | 'Play'
+  | 'Pause'
+  | 'Stop'
+  | 'SkipForward'
+  | 'SkipBack'
+  | 'Volume'
+  | 'VolumeOff'
+  | 'Microphone'
+  | 'Camera'
+  | 'Location'
+  | 'Globe'
+  | 'Cloud'
+  | 'Sun'
+  | 'Moon'
+  | 'Grid'
+  | 'List'
+  | 'ZoomIn'
+  | 'ZoomOut'
+  | 'Fullscreen'
+  | 'ExitFullscreen'
+  | 'Pin'
+  | 'Terminal'
+  | 'Code'
+  | 'Bug'
+  | 'Power'
+  | 'LogOut'
+  | 'Attachment'
+  | 'Chat'
+  | 'Phone'
+  | 'Wifi'
+  | 'Bolt';
 
 export type ImageFit =
   | 'Contain'
@@ -332,7 +434,18 @@ export type Prop =
   | { CornerRadii: CornerRadii }
   | { Path: ShapePath }
   | { Fill: ColorValue | null }
-  | { Stroke: Stroke | null };
+  | { Stroke: Stroke | null }
+  | { FontWeight: FontWeight }
+  | { LineHeight: number | null }
+  | { Icon: Icon | null }
+  | { SurfaceRole: SurfaceRole | null }
+  | { SplitPanes: SplitPane[] }
+  | { SplitAutosave: string }
+  | { Url: string }
+  | { MaxLines: number }
+  | { FollowTail: boolean }
+  | { AccessibilitySelected: boolean }
+  | { AccessibilityRequired: boolean };
 
 export interface Rgba {
   r: number;
@@ -364,12 +477,28 @@ export interface Size {
   height: number;
 }
 
+export interface SplitPane {
+  size: number;
+  min: number;
+  max: number;
+  collapsible: boolean;
+  collapsed: boolean;
+}
+
 export interface Stroke {
   color: ColorValue;
   width: number;
   cap: LineCap;
   join: LineJoin;
 }
+
+export type SurfaceRole =
+  | 'Group'
+  | 'Sidebar'
+  | 'Toolbar'
+  | 'Card'
+  | 'Banner'
+  | 'Popover';
 
 export type SystemColor =
   | 'Label'
@@ -424,7 +553,14 @@ export interface WindowOptions {
   background: WindowBackground;
   movable_by_background: boolean;
   appearance: WindowAppearance;
+  style: WindowStyle;
+  subtitle: string;
 }
+
+export type WindowStyle =
+  | 'Plain'
+  | 'Unified'
+  | 'FullSizeContent';
 
 export type WireAlign =
   | 'Start'

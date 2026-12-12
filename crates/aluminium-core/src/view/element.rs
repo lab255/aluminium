@@ -1,7 +1,7 @@
 //! The untyped element model the builders fill in and the runtime mounts.
 
 use super::{FocusHandle, IntoReactive, Reactive, View};
-use crate::protocol::{Key, Modifiers, PointerEvent, Prop};
+use crate::protocol::{Key, Modifiers, NavigationRequest, PointerEvent, Prop, SplitChange};
 use crate::style::Style;
 use std::mem::{discriminant, Discriminant};
 use std::rc::Rc;
@@ -30,6 +30,10 @@ pub(crate) enum ElementKind {
     Surface,
     SecureInput,
     Shape,
+    /// WS-1 Phase D: each child is a pane (see `NativeParent::SplitPane`).
+    SplitView,
+    WebView,
+    LogView,
 }
 
 // `Rc`, not `Box`: the runtime's reconciler clones each closure into its
@@ -86,6 +90,19 @@ pub(crate) struct Handlers {
     pub toggle_writeback: Option<Rc<dyn Fn(bool)>>,
     pub change_writeback: Option<Rc<dyn Fn(f64)>>,
     pub select_writeback: Option<Rc<dyn Fn(usize)>>,
+    /// A split view's divider moved or a pane collapsed (WS-1 Phase D):
+    /// the split's own state is written back first, then the user handler.
+    pub split_writeback: Option<Rc<dyn Fn(SplitChange)>>,
+    pub on_split: Option<Rc<dyn Fn(SplitChange)>>,
+    /// A web view's navigation policy: allow or deny. Without one, the
+    /// default policy allows navigation in place and denies new windows.
+    pub on_navigation: Option<NavigationPolicy>,
+    pub on_navigated: Option<Rc<dyn Fn(String)>>,
+    pub on_title_changed: Option<Rc<dyn Fn(String)>>,
+    pub on_message: Option<Rc<dyn Fn(String)>>,
+    /// Core-only polish metadata (`.polish_tag`), kept with the handlers so
+    /// it lives exactly as long as the widget. Never sent to a backend.
+    pub polish_tag: Option<&'static str>,
 }
 
 pub(crate) struct Element {
@@ -118,7 +135,17 @@ pub(crate) struct Interaction {
     pub autofocus: bool,
     /// `.focus_handle(..)`: bound to the widget while it is mounted.
     pub focus_handle: Option<FocusHandle>,
+    /// Adjust the node's layout style from signals: run in an effect after
+    /// theme tokens are resolved, so the node moves (keeping its widgets)
+    /// when what it reads changes. Used by `SafeArea` and split panes.
+    pub restyle: Option<Restyle>,
 }
+
+/// A web view's navigation policy: `true` allows.
+pub(crate) type NavigationPolicy = Rc<dyn Fn(&NavigationRequest) -> bool>;
+
+/// See [`Interaction::restyle`].
+pub(crate) type Restyle = Rc<dyn Fn(&mut Style)>;
 
 impl Element {
     pub(crate) fn new(kind: ElementKind) -> Self {
@@ -159,6 +186,14 @@ impl Element {
         }
         self.dyn_props.retain(|d| d.kind != kind);
         self.props.push(prop);
+    }
+
+    /// Drop every setter of the prop `kind` (only its variant is used), for
+    /// setters that override a related prop (`weight` and `bold`).
+    pub(crate) fn clear_prop(&mut self, kind: Prop) {
+        let kind = discriminant(&kind);
+        self.props.retain(|p| discriminant(p) != kind);
+        self.dyn_props.retain(|d| d.kind != kind);
     }
 
     /// Set a reactive prop, overriding earlier setters of the same prop.

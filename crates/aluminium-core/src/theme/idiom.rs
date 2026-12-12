@@ -39,6 +39,37 @@ impl Platform {
     }
 }
 
+/// Whether a focused clickable control handles plain Return, or the
+/// window's default button does. Return has exactly one owner per press:
+/// the focused widget gets the first claim, and only if it does not take
+/// the key does the default button fire. See "Keyboard dispatch" in
+/// `docs/BACKEND_CONTRACT.md`. Space presses a focused clickable control
+/// on every platform.
+///
+/// This follows the backend's platform, not the theme: a kit changes how
+/// controls look, not how the keyboard behaves. Read it with
+/// [`return_key`](crate::return_key).
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+#[non_exhaustive]
+pub enum ReturnKey {
+    /// Return goes to the default button; a focused clickable surface or
+    /// themed button does not take it (macOS).
+    DefaultButton,
+    /// Return activates the focused clickable surface or themed button,
+    /// and the default button does not fire (Windows, GNOME).
+    FocusedControl,
+}
+
+impl ReturnKey {
+    /// The convention of `platform`.
+    pub const fn for_platform(platform: Platform) -> Self {
+        match platform {
+            Platform::Windows | Platform::Linux => ReturnKey::FocusedControl,
+            _ => ReturnKey::DefaultButton,
+        }
+    }
+}
+
 /// Where a dialog's default (affirmative) button sits relative to its
 /// cancel button.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]

@@ -2,7 +2,7 @@
 //! vetoing a user's close request, and the quit-on-last-close policy.
 
 use super::context::{BuildContextGuard, CurrentWindowGuard, CURRENT_CORE, CURRENT_WINDOW_ID};
-use super::mount::{mount_view, unmount_children};
+use super::mount::{mount_view_at, unmount_children};
 use super::tree::WindowOptions;
 use super::{CoreInner, UiCore, WindowState};
 use crate::app::Window;
@@ -205,6 +205,23 @@ pub fn quit() {
     }
 }
 
+/// Ask the app to quit the way the platform's Quit does: when the current
+/// event (or flush) finishes, every open window is asked to close, in
+/// order, running its `on_close_requested` handler; if none refuses, the
+/// batch ends with `Quit` whatever
+/// [`quit_on_last_window_closed`] says. Unlike [`quit`], a window can veto
+/// it (to ask about unsaved changes). Does nothing outside a window build
+/// or event handling; from another thread use
+/// [`UiHandle::request_quit`](crate::UiHandle::request_quit).
+pub fn request_quit() {
+    if let Some(core) = CURRENT_CORE
+        .with(|slot| slot.borrow().clone())
+        .and_then(|c| c.upgrade())
+    {
+        core.borrow_mut().quit_request_pending = true;
+    }
+}
+
 impl UiCore {
     /// Open a window from outside the core's callbacks (a backend, a test,
     /// or a [`UiHandle::run_on_ui`](crate::runtime::UiHandle::run_on_ui)
@@ -394,6 +411,16 @@ fn build_window_in(rc: &Rc<RefCell<CoreInner>>, spec: &Window, root_scope: bool)
             )
             .expect("fresh builder node id");
         tree.open_window(window, &WindowOptions::from(spec), key, false);
+        let styled = spec.style != crate::protocol::WindowStyle::Plain || !spec.subtitle.is_empty();
+        let supported = inner.capabilities.window_styles;
+        if styled {
+            crate::view::chrome::require(
+                &mut *inner,
+                supported,
+                "window_styles",
+                "a window style or subtitle",
+            );
+        }
         (window, root)
     };
     // The window scope owns everything created while building this window's
@@ -433,9 +460,35 @@ fn build_window_in(rc: &Rc<RefCell<CoreInner>>, spec: &Window, root_scope: bool)
         if let Some(app) = app {
             crate::theme::provide_app_theme(&app);
         }
+        // WS-1 Phase D: the overlay layer exists before the builder runs, so
+        // the builder can show overlays; it goes when the window does.
+        super::overlay::create_layer(rc, window, root_key);
+        {
+            let handle = super::context::host_handle(rc);
+            crate::reactive::on_cleanup(move || {
+                handle(&mut |host| super::overlay::forget_window(host.presentation(), window));
+            });
+        }
         // The app's root view fills the window (DESIGN_SYSTEM.md §6.3).
-        let view = crate::layout::fill_window(builder());
-        mount_view(rc, view, root_key);
+        let mut view = crate::layout::fill_window(builder());
+        if let Some(toolbar) = spec.toolbar.clone() {
+            // WS-1 Phase D: a native toolbar, or one composed from widgets
+            // above the content when the backend has none.
+            if rc.borrow().capabilities.toolbars {
+                crate::view::chrome::install_toolbar(
+                    super::context::host_handle(rc),
+                    window,
+                    toolbar,
+                );
+            } else {
+                view = crate::view::chrome::with_fallback_toolbar(toolbar, view);
+                let mut inner = rc.borrow_mut();
+                crate::view::chrome::require(&mut *inner, false, "toolbars", "a window toolbar");
+            }
+        }
+        // The content goes before the overlay layer (created above), so its
+        // widgets are below the overlays in native order.
+        mount_view_at(rc, view, root_key, Some(0));
     });
     window
 }

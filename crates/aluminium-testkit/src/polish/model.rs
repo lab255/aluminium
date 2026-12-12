@@ -76,11 +76,9 @@ impl PlatformMetrics for PresetMetrics {
     }
 
     fn body_font(&self) -> TextStyle {
-        let body = DefaultMetrics.body_font();
-        TextStyle {
-            size: body.size * self.text_scale,
-            ..body
-        }
+        let mut body = DefaultMetrics.body_font();
+        body.size *= self.text_scale;
+        body
     }
 
     fn system_color(&self, color: SystemColor, appearance: Appearance) -> Rgba {
@@ -464,7 +462,8 @@ impl Node {
         match prop {
             Prop::Text(t) => self.text = t.clone(),
             Prop::FontSize(s) => self.font.size = *s,
-            Prop::Bold(b) => self.font.bold = *b,
+            Prop::Bold(b) => self.font = self.font.clone().bold(*b),
+            Prop::FontWeight(w) => self.font.weight = *w,
             Prop::FontFamily(f) => self.font.family = *f,
             Prop::Wrap(w) => self.wrap = *w,
             Prop::Align(a) => self.align = *a,

@@ -35,23 +35,9 @@ impl TextRole {
     ];
 }
 
-/// A font weight on the usual 100–900 scale.
-#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Debug)]
-#[cfg_attr(feature = "wire", derive(serde::Serialize, serde::Deserialize))]
-pub struct FontWeight(pub u16);
-
-impl FontWeight {
-    pub const REGULAR: FontWeight = FontWeight(400);
-    pub const MEDIUM: FontWeight = FontWeight(500);
-    pub const SEMIBOLD: FontWeight = FontWeight(600);
-    pub const BOLD: FontWeight = FontWeight(700);
-
-    /// Whether the protocol's `Bold` flag renders this weight. The protocol
-    /// has only regular and bold, so semibold and heavier are bold.
-    pub const fn is_bold(self) -> bool {
-        self.0 >= 600
-    }
-}
+/// A font weight on the usual 100–900 scale: the protocol's own type, so a
+/// role's weight reaches labels as `Prop::FontWeight`.
+pub use crate::protocol::FontWeight;
 
 /// The font of one text role.
 #[derive(Clone, Copy, PartialEq, Debug)]
@@ -86,11 +72,9 @@ impl TypeStyle {
 
     /// The protocol text style this measures and renders with.
     pub fn text_style(&self) -> TextStyle {
-        TextStyle {
-            size: self.size,
-            bold: self.weight.is_bold(),
-            family: self.family,
-        }
+        TextStyle::new(self.size)
+            .weight(self.weight)
+            .family(self.family)
     }
 }
 
@@ -173,17 +157,36 @@ impl Text {
     /// `style` already replaces its whole layout [`Style`](crate::Style).
     pub fn text_style(mut self, role: TextRole) -> Self {
         let el = self.el_mut();
+        // The role's weight replaces an earlier numeric `weight`, in what is
+        // sent and in what is measured.
+        el.clear_prop(Prop::FontWeight(FontWeight::REGULAR));
+        el.style.font_weight = None;
         let theme = Rc::new(LazyTheme::default());
         let size = theme.clone();
         el.push_dyn_prop(
             Prop::FontSize(0.0),
             Rc::new(move || Prop::FontSize(size.get().type_style(role).size)),
         );
+        // The ramp's own weight (Fluent's semibold headline, say) where the
+        // backend shows numeric weights; bold or regular where it does not,
+        // as `Text::weight` falls back (without its warning: a role is
+        // fine either way).
         let weight = theme.clone();
-        el.push_dyn_prop(
-            Prop::Bold(false),
-            Rc::new(move || Prop::Bold(weight.get().type_style(role).weight.is_bold())),
-        );
+        let numeric =
+            crate::runtime::with_current_host(|host, _, _| host.capabilities().font_weights)
+                .unwrap_or(true);
+        if numeric {
+            el.clear_prop(Prop::Bold(false));
+            el.push_dyn_prop(
+                Prop::FontWeight(FontWeight::REGULAR),
+                Rc::new(move || Prop::FontWeight(weight.get().type_style(role).weight)),
+            );
+        } else {
+            el.push_dyn_prop(
+                Prop::Bold(false),
+                Rc::new(move || Prop::Bold(weight.get().type_style(role).weight.is_bold())),
+            );
+        }
         el.push_dyn_prop(
             Prop::FontFamily(FontFamily::System),
             Rc::new(move || Prop::FontFamily(theme.get().type_style(role).family)),
