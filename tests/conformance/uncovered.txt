@@ -27,7 +27,6 @@ Event::Wake: new in #12; a wake from another thread has no backend-neutral scena
 # Added by WS-1 Phase D. Each needs a conformance scenario, written by WS-7
 # Phase D against the BackendTestDriver names in inspect.rs. Delete each
 # line in the PR that adds its scenario.
-Prop::FontWeight: new in WS-1D; weight readback scenario pending (WS-7 Phase D)
 Prop::LineHeight: new in WS-1D; line-height scenario pending (WS-7 Phase D)
 Prop::Icon: new in WS-1D; native icon scenario pending, needs Capabilities::icons on a backend (WS-7 Phase D)
 Prop::SurfaceRole: new in WS-1D; surface-role scenario pending, needs Capabilities::surface_roles on a backend (WS-7 Phase D)
