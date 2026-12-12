@@ -1,0 +1,12 @@
+//! Runtime tests that need crate-private state (the reactive runtime's
+//! per-call state, the build context) or a core driven directly.
+
+mod controlled;
+mod handle;
+mod ime;
+mod panic_safety;
+mod rereview;
+mod review;
+mod scale;
+mod select;
+mod windows;

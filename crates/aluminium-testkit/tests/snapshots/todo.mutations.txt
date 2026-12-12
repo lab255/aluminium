@@ -53,7 +53,6 @@ SetFrame { id: WidgetId(7), frame: Rect { x: 226.0, y: 187.0, width: 138.0, heig
 # step 4: snapshot "two-todos"
 # step 5: Toggle on "Buy milk"
 > Toggled { id: WidgetId(8), value: true }
-SetProp { id: WidgetId(8), prop: Checked(true) }
 SetProp { id: WidgetId(6), prop: Text("1 left · 1 done") }
 SetProp { id: WidgetId(7), prop: Enabled(true) }
 # step 6: Click on "Clear completed"

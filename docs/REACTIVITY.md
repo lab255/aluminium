@@ -49,9 +49,16 @@ The Rust `Signal<T>` has a few more tools:
 count.with(|c| *c * 2);      // read by reference (subscribes) — for big values
 count.get_untracked();       // read WITHOUT subscribing
 count.with_untracked(|c| c.len());
-count.try_get();             // Option<T>: None if the owning scope is gone
+count.try_get();             // Option<T>: None if the owning scope is gone (untracked)
+count.try_with(|c| c.len()); // Result: tracked read, Err(SignalError) instead of a panic
+count.try_set(v);            // Result: Err(Disposed) or Err(Borrowed) instead of a panic
+count.try_update(|c| *c += 1);
 count.set_untracked(v);      // write without notifying anyone (rare)
 ```
+
+The `try_` forms never panic. `try_get` does not subscribe (it doubles as a
+"still alive?" check anywhere); `try_with` subscribes like `with`. `Memo` has
+`try_get` and `try_with` with the same meaning.
 
 TypeScript signals expose only `get` / `set` / `update`, and their values must
 be JSON-serializable (plain objects, arrays, strings, numbers, booleans) —
@@ -226,7 +233,8 @@ Consequences of disposal, in Rust:
   when you stash a handle created *inside* a `Dyn` builder somewhere
   long-lived and the `Dyn` rebuilds. Keep long-lived state *outside* the
   builder.
-* `try_get()` is the safe read — it returns `None` instead of panicking.
+* `try_get()` is the safe read — it returns `None` instead of panicking;
+  `try_set` / `try_update` / `try_with` return `Err(SignalError::Disposed)`.
 * `set_untracked` on a disposed signal is a silent no-op.
 
 For advanced embedding, Rust exposes the scope machinery directly — `Scope`,
@@ -486,9 +494,45 @@ handlers, effects, `Dyn` builders, dynamic props) are invoked by the runtime
 on the main thread, so there is never a lock to take or a race to fear.
 
 The flip side: handles are `Copy`/`'static` for closure ergonomics, **not**
-for crossing threads. A `Signal` used from another thread finds that thread's
-own (empty) runtime and panics. Do not move handles into spawned threads;
-keep all signal reads and writes on the main thread.
+for crossing threads, and the compiler enforces it: `Signal<T>` and `Memo<T>`
+are neither `Send` nor `Sync`, so moving one into `std::thread::spawn` does
+not compile.
+
+Work from other threads reaches the UI thread through a `UiHandle`, the one
+`Send + Sync` type: get it with `ui_handle()` while building (or
+`UiCore::handle()` in a backend), and post closures that run on the UI
+thread, batched like an event handler:
+
+```rust
+let handle = ui_handle().unwrap();
+std::thread::spawn(move || {
+    let result = expensive_work();
+    // Runs on the UI thread; look the signal up there (it can't cross).
+    let _ = handle.run_on_ui(move || STATUS.with(|s| s.set(result)));
+});
+```
+
+For async work that stays on the UI thread, `spawn_local(future)` polls a
+`!Send` future there, woken from any thread. See [BINDINGS.md](BINDINGS.md)
+for the queue, the waker a backend installs, and ops clients.
+
+## Panics
+
+A panic in app code (a handler, effect, builder, timer callback or cleanup)
+is contained by default (`PanicPolicy::Quit`): the `UiCore` entry point that
+called it catches the panic, tears the core down as at quit (every window's
+cleanups run), ends the batch with `Quit`, and keeps the message for
+`UiCore::take_panic`. A native event loop is never unwound through, which
+on most platforms would abort. Panics in cleanups and destructors during
+teardown are always contained, one window or task at a time, so none skips
+another's.
+
+The reactive runtime restores its own state as the panic leaves app code
+(batch depth, the running observer and scope, the flush flag, the current
+window and core). An embedder or test harness that would rather catch the
+panic itself opts in with `core.set_panic_policy(PanicPolicy::Unwind)`; the
+panic then unwinds out of the entry point, and later writes update the UI as
+usual. `HeadlessUi` selects `Unwind`, so a test's panic fails the test.
 
 ## Where to next
 
