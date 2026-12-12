@@ -1,0 +1,141 @@
+//! A backend's measurer and metrics reach nodes that already exist: an ops
+//! client's first batch (applied before `run`), and a running UI handed new
+//! metrics after `init` (a theme change).
+
+use aluminium_core::headless::{headless_capabilities, HeadlessUi};
+use aluminium_core::protocol::{
+    ControlSize, HeuristicMeasurer, Mutation, Prop, Size, TextMeasurer, TextStyle, WidgetKind,
+};
+use aluminium_core::tree::{NodeId, NodeKind, Op, WindowOptions};
+use aluminium_core::{
+    App, Appearance, ControlMetrics, DefaultMetrics, PlatformMetrics, Rgba, SystemColor, UiCore,
+    WindowId,
+};
+
+/// The heuristic measurer with a classic (Win32-style) scrollbar gutter.
+struct Gutter(f32);
+
+impl TextMeasurer for Gutter {
+    fn measure(&self, text: &str, style: &TextStyle, max_width: Option<f32>) -> Size {
+        HeuristicMeasurer.measure(text, style, max_width)
+    }
+    fn scrollbar_inset(&self) -> f32 {
+        self.0
+    }
+}
+
+/// The default metrics with wider button chrome.
+struct WideButtons;
+
+impl PlatformMetrics for WideButtons {
+    fn control_metrics(&self, kind: WidgetKind, size: ControlSize) -> ControlMetrics {
+        let mut metrics = DefaultMetrics.control_metrics(kind, size);
+        if kind == WidgetKind::Button {
+            metrics.chrome.width += 40.0;
+            metrics.chrome.height += 10.0;
+        }
+        metrics
+    }
+    fn body_font(&self) -> TextStyle {
+        DefaultMetrics.body_font()
+    }
+    fn system_color(&self, color: SystemColor, appearance: Appearance) -> Rgba {
+        DefaultMetrics.system_color(color, appearance)
+    }
+}
+
+fn window(root: u64, width: f32, height: f32) -> Op {
+    let mut options = WindowOptions::new("t");
+    options.width = width;
+    options.height = height;
+    Op::OpenWindow {
+        window: WindowId(1),
+        options,
+        root: NodeId(root),
+    }
+}
+
+fn create(id: u64, kind: NodeKind) -> Op {
+    Op::CreateNode {
+        id: NodeId(id),
+        kind,
+    }
+}
+
+fn insert(parent: u64, child: u64) -> Op {
+    Op::InsertChild {
+        parent: NodeId(parent),
+        child: NodeId(child),
+        before: None,
+    }
+}
+
+#[test]
+fn a_client_scroll_prepared_before_the_measurer_reserves_its_gutter() {
+    // The client's first batch is applied before the backend installs its
+    // measurer, as a script's or a C host's is before `run`.
+    let core = UiCore::new(App::new());
+    core.apply_ops(&[
+        create(1, NodeKind::Column),
+        create(2, NodeKind::Scroll),
+        create(3, NodeKind::Surface),
+        insert(2, 3),
+        insert(1, 2),
+        window(1, 200.0, 200.0),
+    ])
+    .unwrap();
+    core.set_measurer(Gutter(18.0));
+    let mut ui = HeadlessUi::from_core(core, headless_capabilities());
+    let batch = ui.core().init();
+    ui.apply_mutations(batch);
+    let scroll = ui.only(WidgetKind::Scroll);
+    let content = ui.only(WidgetKind::Surface);
+    assert_eq!(ui.widget(scroll).frame.width, 200.0);
+    assert_eq!(
+        ui.widget(content).frame.width,
+        182.0,
+        "the content sits beside the 18-pt gutter, as a Rust app's does"
+    );
+}
+
+#[test]
+fn new_metrics_after_init_grow_buttons_with_set_frame_only() {
+    let core = UiCore::new(App::new());
+    core.apply_ops(&[
+        create(1, NodeKind::Column),
+        create(2, NodeKind::Button),
+        Op::SetProp {
+            id: NodeId(2),
+            prop: Prop::Text("Save".into()),
+        },
+        insert(1, 2),
+        window(1, 300.0, 200.0),
+    ])
+    .unwrap();
+    core.set_measurer(HeuristicMeasurer);
+    let mut ui = HeadlessUi::from_core(core, headless_capabilities());
+    let batch = ui.core().init();
+    ui.apply_mutations(batch);
+    let button = ui.only(WidgetKind::Button);
+    let before = ui.widget(button).frame;
+
+    ui.core().set_metrics(WideButtons);
+    let batch = ui.core().flush();
+    assert!(
+        batch
+            .iter()
+            .any(|m| matches!(m, Mutation::SetFrame { id, .. } if *id == button)),
+        "the button moved: {batch:?}"
+    );
+    assert!(
+        batch.iter().all(|m| matches!(m, Mutation::SetFrame { .. })),
+        "only frames change: {batch:?}"
+    );
+    ui.apply_mutations(batch);
+    let after = ui.widget(button).frame;
+    assert_eq!(
+        after.height,
+        before.height + 10.0,
+        "{before:?} -> {after:?}"
+    );
+}

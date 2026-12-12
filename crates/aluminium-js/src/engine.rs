@@ -1,6 +1,22 @@
 //! The QuickJS host: engine lifecycle, the module loader, and the host
-//! functions that bind the JavaScript `aluminium` module to real
-//! aluminium-core signals and effects.
+//! functions that connect the JavaScript `aluminium` module to a core
+//! through the tree-ops seam (`docs/BINDINGS.md`).
+//!
+//! # How a script runs
+//!
+//! [`load_app`] creates a [`UiCore`] with no windows and installs this
+//! engine as its ops client: the core's app-event sink hands every event
+//! batch to the JS runtime, as JSON. The entry module is evaluated; its
+//! `run(...)` calls declare windows, which the JS runtime then builds into
+//! op batches (`Op[]` as JSON) and sends back through the host. The views,
+//! the reconciler and the signals all live in JavaScript
+//! (`packages/aluminium-ts`), the same code Node and Bun will run.
+//!
+//! Ops sent while the script loads are applied to the core at once, so the
+//! backend's first batch shows the whole UI. Ops sent while JS handles an
+//! event batch (inside the sink, which must not call into the core) are
+//! posted through the core's [`UiHandle`] and applied in its next drain,
+//! the one the backend's waker asks for.
 //!
 //! # Threading and re-entrancy
 //!
@@ -9,19 +25,15 @@
 //! entered while another `with` is active on the same thread. All JS entry
 //! points therefore go through [`Engine::with_js`], which keeps a
 //! thread-local stack of the currently active raw context: nested entries
-//! (e.g. a core effect created *while* JS is executing, whose first run must
-//! call back into JS) reuse the active context instead of re-locking.
+//! (a host function calling back into JS) reuse the active context instead
+//! of re-locking.
 //!
 //! # Lifetimes
 //!
-//! JS closures (dynamic props, handlers, `Dyn` builders) are stored as
-//! [`Persistent`] function handles inside `'static` Rust closures owned by
-//! the core for the app's whole life. Each such closure also owns an
-//! `Rc<Engine>`, so the QuickJS runtime outlives the UI. In addition every
-//! engine is intentionally leaked (one per [`build_app`](crate::build_app)
-//! call): a `Persistent` must never outlive its runtime, and closures owned
-//! by thread-local reactive state can be dropped during thread teardown in
-//! an unspecified order — a leaked runtime makes those drops always safe.
+//! Every engine is intentionally leaked (one per [`load_app`] call): a
+//! `Persistent` must never outlive its runtime, and the core's sink, which
+//! holds the engine weakly, can be dropped in any order. The engine never
+//! holds the core strongly, so dropping the app tears the core down.
 //!
 //! # Errors
 //!
@@ -32,16 +44,16 @@
 //! running (one broken handler must not take the UI down), but the log lets
 //! `alu run` exit non-zero so CI catches it.
 
-use crate::descriptor;
 use crate::sourcemap;
 use crate::transpile::{is_typescript, transpile_mapped};
-use aluminium_core::reactive::{self, Scope, Signal};
-use aluminium_core::{AluError, App, IntervalHandle, Size, Window};
+use aluminium_core::headless::{headless_capabilities, HeadlessUi};
+use aluminium_core::tree::{AppEvent, Op};
+use aluminium_core::{AluError, App, Backend, UiCore, UiHandle};
 use rquickjs::loader::{ImportAttributes, Loader, Resolver};
 use rquickjs::module::Declared;
 use rquickjs::prelude::Func;
 use rquickjs::{
-    Context, Ctx, Error as JsError, Exception, Function, Module, Object, Persistent, Runtime, Value,
+    Context, Ctx, Error as JsError, Exception, Function, Module, Persistent, Runtime, Value,
 };
 use std::cell::{Cell, RefCell};
 use std::collections::{BTreeMap, HashMap};
@@ -50,10 +62,25 @@ use std::path::{Path, PathBuf};
 use std::ptr::NonNull;
 use std::rc::{Rc, Weak};
 
-/// The JavaScript source of the built-in `aluminium` module.
-const ALUMINIUM_JS: &str = include_str!("../../../packages/aluminium-ts/index.js");
+/// The built-in modules: the `aluminium` package, served from the embedded
+/// sources. `index.js` imports the others relatively.
+const BUILTINS: [(&str, &str); 3] = [
+    (
+        "aluminium",
+        include_str!("../../../packages/aluminium-ts/index.js"),
+    ),
+    (
+        "aluminium/reactive.js",
+        include_str!("../../../packages/aluminium-ts/reactive.js"),
+    ),
+    (
+        "aluminium/schema.js",
+        include_str!("../../../packages/aluminium-ts/schema.js"),
+    ),
+];
 
-/// The runtime globals (`console`, timers), evaluated once per engine.
+/// The runtime globals (`console`, timers, the host object), evaluated once
+/// per engine.
 const PRELUDE_JS: &str = include_str!("prelude.js");
 
 /// Longest timer delay: Win32's `USER_TIMER_MAXIMUM` (about 24.8 days), the
@@ -63,11 +90,9 @@ const MAX_TIMER_MS: u64 = 0x7FFF_FFFF;
 /// How many error messages an [`ErrorLog`] keeps; later ones are counted.
 const MAX_LOGGED_ERRORS: usize = 100;
 
-/// Default window geometry, mirroring [`Window::new`].
-const DEFAULT_WIDTH: f32 = 480.0;
-const DEFAULT_HEIGHT: f32 = 360.0;
-const DEFAULT_MIN_WIDTH: f32 = 200.0;
-const DEFAULT_MIN_HEIGHT: f32 = 150.0;
+/// How many drains [`ScriptUi`] runs after an action before giving up on
+/// work that keeps posting more work.
+const MAX_SETTLE_DRAINS: usize = 1000;
 
 thread_local! {
     /// Stack of contexts currently entered via [`Engine::with_js`]. Non-empty
@@ -147,14 +172,170 @@ impl ErrorLog {
     }
 }
 
-/// A loaded script app: the [`App`] to run plus the log its JavaScript
-/// reports uncaught errors to. Check the log after the app returns.
+/// A loaded script: the app, plus the log its JavaScript reports uncaught
+/// errors to. Run the app on a backend, or drive it headless; check the
+/// log afterwards.
 #[non_exhaustive]
 pub struct ScriptApp {
-    pub app: App,
+    /// The app, ready to run.
+    pub app: ScriptCore,
+    /// Every uncaught JavaScript error.
     pub errors: ErrorLog,
     /// Introspection into the script's runtime state.
     pub runtime: ScriptRuntime,
+}
+
+/// A script's app: a core with the script's windows already in it, and the
+/// script attached as its ops client. Dropping it (run or not) releases
+/// the script's timers and their callbacks.
+pub struct ScriptCore {
+    core: UiCore,
+    engine: Rc<Engine>,
+    teardown: Rc<AppTeardown>,
+}
+
+impl ScriptCore {
+    /// Build and open the script's windows, the moment the app starts
+    /// running (as a Rust app's window builders run at `init`). Their ops
+    /// are applied at once, so the backend's first batch shows them.
+    fn open_windows(&self) {
+        let start = self
+            .engine
+            .runtime
+            .borrow()
+            .as_ref()
+            .map(|r| r.start.clone());
+        let Some(start) = start else { return };
+        *self.engine.loading_core.borrow_mut() = Some(self.core.clone());
+        if let Err(message) = self.engine.call_js::<(), ()>(&start, ()) {
+            self.engine
+                .report("error while opening the windows", &message);
+        }
+        self.engine.loading_core.borrow_mut().take();
+    }
+
+    /// The core the script drives.
+    pub fn core(&self) -> &UiCore {
+        &self.core
+    }
+
+    /// Run on the platform's native backend (or the headless one when
+    /// `ALUMINIUM_HEADLESS` is set) until the app quits.
+    pub fn run(self) -> Result<(), AluError> {
+        self.open_windows();
+        let ScriptCore { core, teardown, .. } = self;
+        let result = aluminium_capi::platform::run(core);
+        drop(teardown);
+        result
+    }
+
+    /// Run on `backend` until the app quits. The script's timers and
+    /// callbacks are released when this returns, whether or not the
+    /// backend closed the windows.
+    pub fn run_with(self, backend: impl Backend) -> Result<(), AluError> {
+        self.open_windows();
+        let ScriptCore { core, teardown, .. } = self;
+        let result = backend.run(core);
+        drop(teardown);
+        result
+    }
+
+    /// Drive the app with the headless reference backend, for tests: the
+    /// first batch is applied, and every action of the returned driver runs
+    /// the work it causes to completion.
+    pub fn headless(self) -> ScriptUi {
+        self.open_windows();
+        let ScriptCore { core, teardown, .. } = self;
+        let mut ui = HeadlessUi::from_core(core, headless_capabilities());
+        let batch = ui.core().init();
+        ui.apply_mutations(batch);
+        let mut ui = ScriptUi {
+            ui,
+            _teardown: teardown,
+        };
+        ui.settle();
+        ui
+    }
+}
+
+/// A script app on the headless backend ([`ScriptCore::headless`]).
+///
+/// The script answers events from the core's app-event sink, where it may
+/// not call into the core, so its answers are posted and applied in the
+/// core's next drain. A native backend's waker asks for that drain; the
+/// headless driver has no event loop, so each action here runs the drains
+/// itself (`settle`) before returning, and the UI is up to date when the
+/// action returns. Reads go to the [`HeadlessUi`] through `Deref`.
+pub struct ScriptUi {
+    ui: HeadlessUi,
+    _teardown: Rc<AppTeardown>,
+}
+
+impl std::ops::Deref for ScriptUi {
+    type Target = HeadlessUi;
+    fn deref(&self) -> &HeadlessUi {
+        &self.ui
+    }
+}
+
+macro_rules! settled {
+    ($( $(#[$doc:meta])* fn $name:ident($($arg:ident: $ty:ty),*); )*) => {
+        $(
+            $(#[$doc])*
+            pub fn $name(&mut self, $($arg: $ty),*) {
+                self.ui.$name($($arg),*);
+                self.settle();
+            }
+        )*
+    };
+}
+
+impl ScriptUi {
+    /// Run posted work until none is left (what a backend's waker does).
+    pub fn settle(&mut self) {
+        for _ in 0..MAX_SETTLE_DRAINS {
+            if !self.ui.core().has_posted_work() {
+                return;
+            }
+            self.ui.flush();
+        }
+        panic!("posted work never settled after {MAX_SETTLE_DRAINS} drains");
+    }
+
+    /// The headless driver itself, for actions not wrapped here; call
+    /// [`ScriptUi::settle`] after them.
+    pub fn driver(&mut self) -> &mut HeadlessUi {
+        &mut self.ui
+    }
+
+    settled! {
+        /// [`HeadlessUi::flush`], then settle.
+        fn flush();
+        /// [`HeadlessUi::click`], then settle.
+        fn click(label: &str);
+        /// [`HeadlessUi::type_text`], then settle.
+        fn type_text(id: aluminium_core::WidgetId, text: &str);
+        /// [`HeadlessUi::submit`], then settle.
+        fn submit(id: aluminium_core::WidgetId);
+        /// [`HeadlessUi::toggle`], then settle.
+        fn toggle(label: &str);
+        /// [`HeadlessUi::flip`], then settle.
+        fn flip(id: aluminium_core::WidgetId);
+        /// [`HeadlessUi::set_slider`], then settle.
+        fn set_slider(id: aluminium_core::WidgetId, value: f64);
+        /// [`HeadlessUi::select`], then settle.
+        fn select(id: aluminium_core::WidgetId, index: usize);
+        /// [`HeadlessUi::spin`], then settle.
+        fn spin(id: aluminium_core::WidgetId, up: bool);
+        /// [`HeadlessUi::commit_number`], then settle.
+        fn commit_number(id: aluminium_core::WidgetId, value: f64);
+        /// [`HeadlessUi::resize`], then settle.
+        fn resize(window: aluminium_core::WindowId, width: f32, height: f32);
+        /// [`HeadlessUi::request_close`], then settle.
+        fn request_close(window: aluminium_core::WindowId);
+        /// [`HeadlessUi::advance_timers`], then settle.
+        fn advance_timers(ms: u64);
+    }
 }
 
 /// A read-only view of a loaded script's runtime state, for embedders and
@@ -165,7 +346,8 @@ pub struct ScriptRuntime {
 }
 
 impl ScriptRuntime {
-    /// Host-side timer slots: timers started on (or queued for) the core.
+    /// Host-side timer slots: timers started on the core and not yet
+    /// finished, stopped or torn down.
     pub fn timer_slots(&self) -> usize {
         self.engine.timers.borrow().len()
     }
@@ -178,6 +360,20 @@ impl ScriptRuntime {
             self.engine
                 .call_js::<(), u32>(&count, ())
                 .map_or(0, |n| n as usize)
+        })
+    }
+
+    /// Collect garbage, then evaluate `source` as a global script and
+    /// return its value as a string. For tests that probe what the runtime
+    /// still holds (a `WeakRef` to something an app captured); not part of
+    /// the stable API.
+    #[doc(hidden)]
+    pub fn collect_and_eval(&self, source: &str) -> Result<String, String> {
+        self.engine._runtime.run_gc();
+        self.engine.with_js(|ctx| {
+            ctx.eval::<rquickjs::Coerced<String>, _>(source)
+                .map(|text| text.0)
+                .map_err(|e| js_error_message(ctx, e))
         })
     }
 }
@@ -285,30 +481,7 @@ impl<T> PendingRejections<T> {
     }
 }
 
-/// A JavaScript timer as the host tracks it.
-enum TimerSlot {
-    /// Created during module evaluation, before a UI core exists; started
-    /// when the first window builds.
-    Pending { ms: u64, repeat: bool },
-    /// Registered with the core. The per-timer scope parents the core
-    /// interval's cleanup, so clearing the timer frees everything.
-    Active {
-        scope: Scope,
-        handle: IntervalHandle,
-    },
-}
-
-/// One `run(options, root)` call recorded from JavaScript.
-pub(crate) struct RunCall {
-    title: String,
-    width: Option<f32>,
-    height: Option<f32>,
-    min_width: Option<f32>,
-    min_height: Option<f32>,
-    root: Persistent<Function<'static>>,
-}
-
-/// A live QuickJS runtime bound to the aluminium-core reactive system.
+/// A live QuickJS runtime, attached to a core as its ops client.
 pub(crate) struct Engine {
     /// Kept for ownership; the context holds its own reference too.
     _runtime: Runtime,
@@ -317,14 +490,6 @@ pub(crate) struct Engine {
     /// the stack is shared by every engine on the thread, so a frame may
     /// only be reused when it is this engine's own.
     raw_ctx: NonNull<rquickjs::qjs::JSContext>,
-    /// JSON-valued signals handed out to JavaScript, by handle.
-    signals: RefCell<HashMap<u32, Signal<String>>>,
-    next_handle: Cell<u32>,
-    /// `run(...)` calls recorded during module evaluation.
-    runs: RefCell<Vec<RunCall>>,
-    /// True once [`build_app`] has collected the startup `run(...)` calls;
-    /// later calls must fail loudly instead of leaking into `runs`.
-    started: Cell<bool>,
     /// Unhandled promise rejections recorded by the host tracker, keyed by
     /// promise identity. Entries are removed when a rejection is handled
     /// (the tracker fires unhandled-then-handled for e.g.
@@ -333,27 +498,26 @@ pub(crate) struct Engine {
     rejections: Rc<RefCell<PendingRejections>>,
     /// Every uncaught error, for the caller's exit status.
     errors: ErrorLog,
-    /// Root scope that owns every timer, so a timer's lifetime follows
-    /// `setTimeout`/`clearTimeout` semantics instead of whichever reactive
-    /// scope happened to be current when it was created.
-    timer_root: Scope,
-    /// JavaScript timers by their JS-visible id.
-    timers: RefCell<BTreeMap<u32, TimerSlot>>,
-    /// The prelude's tick dispatcher, `fire(id)`.
-    timer_fire: RefCell<Option<Persistent<Function<'static>>>>,
+    /// The core being loaded: ops sent while the script loads are applied
+    /// to it directly, so the backend's first batch shows the whole UI.
+    /// Cleared once loading ends; the engine never keeps the core alive.
+    loading_core: RefCell<Option<UiCore>>,
+    /// Posts ops to the core once loading is over.
+    handle: RefCell<Option<UiHandle>>,
+    /// The JS runtime's `loaded()`, `start()` and `dispatch(events)`.
+    runtime: RefCell<Option<JsRuntime>>,
+    /// Host-side timer slots, by JS timer id: whether each repeats. A
+    /// one-shot slot is freed when its tick passes through the sink.
+    timers: RefCell<BTreeMap<u32, bool>>,
     /// The prelude's `count()`: how many callbacks it holds.
     timer_count: RefCell<Option<Persistent<Function<'static>>>>,
     /// The prelude's `reset()`: drop every callback.
     timer_reset: RefCell<Option<Persistent<Function<'static>>>>,
-    /// Windows whose UI was built and whose scope is not yet disposed. When
-    /// the last one closes, the app is over and its timers are torn down
-    /// (as they are when the app is dropped; see [`AppTeardown`]).
-    open_windows: Cell<usize>,
 }
 
 impl Engine {
-    /// Create a runtime + context with the module loader and the `__alu_*`
-    /// host functions installed.
+    /// Create a runtime + context with the module loader, the host
+    /// functions and the prelude installed.
     pub(crate) fn new() -> Result<Rc<Engine>, AluError> {
         let runtime = Runtime::new()
             .map_err(|e| AluError::Script(format!("failed to create the JS runtime: {e}")))?;
@@ -390,23 +554,18 @@ impl Engine {
         )));
 
         let raw_ctx = context.with(|ctx| ctx.as_raw());
-        let (timer_root, ()) = reactive::create_scope(|| ());
         let engine = Rc::new(Engine {
             _runtime: runtime,
             context,
             raw_ctx,
-            signals: RefCell::new(HashMap::new()),
-            next_handle: Cell::new(1),
-            runs: RefCell::new(Vec::new()),
-            started: Cell::new(false),
             rejections,
             errors: ErrorLog::default(),
-            timer_root,
+            loading_core: RefCell::new(None),
+            handle: RefCell::new(None),
+            runtime: RefCell::new(None),
             timers: RefCell::new(BTreeMap::new()),
-            timer_fire: RefCell::new(None),
             timer_count: RefCell::new(None),
             timer_reset: RefCell::new(None),
-            open_windows: Cell::new(0),
         });
 
         // Pin the runtime for the life of the thread/process: `Persistent`
@@ -550,56 +709,72 @@ impl Engine {
         }
     }
 
-    /// Start (or, during module evaluation, queue) the JS timer `id`.
-    fn start_timer(self: &Rc<Self>, id: u32, ms: u64, repeat: bool) {
-        if !self.started.get() {
-            self.timers
-                .borrow_mut()
-                .insert(id, TimerSlot::Pending { ms, repeat });
+    /// Send an op batch to the core: applied at once while the script
+    /// loads, posted afterwards (the sink may not call into the core, and
+    /// outside it the posted work is drained just the same).
+    fn send(&self, ops: Vec<Op>) {
+        if let Some(core) = self.loading_core.borrow().as_ref() {
+            if let Err(error) = core.apply_ops(&ops) {
+                self.report(
+                    "the core rejected an op batch (a bug in aluminium)",
+                    &error.to_string(),
+                );
+            }
             return;
         }
-        let weak = Rc::downgrade(self);
-        let (scope, handle) = reactive::run_in_scope(self.timer_root, || {
-            reactive::create_scope(|| {
-                aluminium_core::interval(ms, move || fire_timer(&weak, id, repeat))
-            })
-        });
-        self.timers
-            .borrow_mut()
-            .insert(id, TimerSlot::Active { scope, handle });
-    }
-
-    /// Start the timers queued during module evaluation. Called when a
-    /// window builds, the first moment a UI core is available.
-    pub(crate) fn start_pending_timers(self: &Rc<Self>) {
-        let pending: Vec<(u32, u64, bool)> = self
-            .timers
-            .borrow()
-            .iter()
-            .filter_map(|(id, slot)| match slot {
-                TimerSlot::Pending { ms, repeat } => Some((*id, *ms, *repeat)),
-                TimerSlot::Active { .. } => None,
-            })
-            .collect();
-        for (id, ms, repeat) in pending {
-            self.start_timer(id, ms, repeat);
+        let handle = self.handle.borrow().clone();
+        // A closed core means the app is over; its last ops have nowhere to
+        // go, and that is not an error.
+        if let Some(handle) = handle {
+            let _ = handle.post_ops(ops);
         }
     }
 
-    /// Track a window whose UI is being built. Must be called inside the
-    /// window's reactive scope: its disposal (the window closing) counts the
-    /// window back out, and the last one out tears the timers down.
-    pub(crate) fn track_window(self: &Rc<Self>) {
-        self.open_windows.set(self.open_windows.get() + 1);
-        let weak = Rc::downgrade(self);
-        reactive::on_cleanup(move || {
-            let Some(engine) = weak.upgrade() else { return };
-            let open = engine.open_windows.get().saturating_sub(1);
-            engine.open_windows.set(open);
-            if open == 0 {
-                engine.teardown_timers();
+    /// Start JS timer `id` on the core.
+    fn start_timer(&self, id: u32, ms: u64, repeat: bool) {
+        self.timers.borrow_mut().insert(id, repeat);
+        self.send(vec![Op::StartTimer {
+            id: u64::from(id),
+            ms,
+            repeat,
+        }]);
+    }
+
+    /// Stop JS timer `id` on the core. Unknown ids are ignored.
+    fn stop_timer(&self, id: u32) {
+        if self.timers.borrow_mut().remove(&id).is_some() {
+            self.send(vec![Op::StopTimer { id: u64::from(id) }]);
+        }
+    }
+
+    /// The core's event sink: hand a batch of app events to the JS
+    /// runtime's `dispatch`.
+    fn deliver(&self, events: Vec<AppEvent>) {
+        {
+            // The core stopped a one-shot timer when it fired.
+            let mut timers = self.timers.borrow_mut();
+            for event in &events {
+                if let AppEvent::Timer { id } = event {
+                    if let Ok(id) = u32::try_from(*id) {
+                        if timers.get(&id) == Some(&false) {
+                            timers.remove(&id);
+                        }
+                    }
+                }
             }
-        });
+        }
+        let dispatch = self.runtime.borrow().as_ref().map(|r| r.dispatch.clone());
+        let Some(dispatch) = dispatch else { return };
+        let json = match serde_json::to_string(&events) {
+            Ok(json) => json,
+            Err(error) => {
+                self.report("cannot encode an event batch", &error.to_string());
+                return;
+            }
+        };
+        if let Err(message) = self.call_js::<(String,), ()>(&dispatch, (json,)) {
+            self.report("uncaught error while dispatching events", &message);
+        }
     }
 
     /// App teardown: stop every timer and release every JS callback, with
@@ -618,65 +793,29 @@ impl Engine {
             }
         }
     }
-
-    /// Cancel the JS timer `id` and free its scope. Unknown ids are ignored.
-    fn stop_timer(&self, id: u32) {
-        // Take the slot out first: disposing runs cleanups, which must not
-        // find the map borrowed.
-        let slot = self.timers.borrow_mut().remove(&id);
-        if let Some(TimerSlot::Active { scope, handle }) = slot {
-            handle.cancel();
-            drop(handle);
-            reactive::dispose_scope(scope);
-        }
-    }
-
-    /// Register a JSON-valued signal and return its JS-side handle. The
-    /// registry entry is removed when the creating reactive scope is
-    /// disposed (e.g. a `Dyn` rebuild), so stale JS handles fail cleanly.
-    pub(crate) fn register_signal(self: &Rc<Self>, sig: Signal<String>) -> u32 {
-        let id = self.next_handle.get();
-        self.next_handle.set(id + 1);
-        self.signals.borrow_mut().insert(id, sig);
-        let weak = Rc::downgrade(self);
-        reactive::on_cleanup(move || {
-            if let Some(engine) = weak.upgrade() {
-                engine.signals.borrow_mut().remove(&id);
-            }
-        });
-        id
-    }
-
-    /// Look up a live signal handle or throw a descriptive JS exception.
-    fn live_signal(&self, ctx: &Ctx<'_>, id: u32) -> rquickjs::Result<Signal<String>> {
-        let sig = self.signals.borrow().get(&id).copied();
-        match sig {
-            Some(sig) if sig.try_get().is_some() => Ok(sig),
-            _ => Err(Exception::throw_message(
-                ctx,
-                &format!(
-                    "aluminium signal #{id} is no longer alive — it was created inside a \
-                     Dyn/Show/List subtree that has since been rebuilt; create app state \
-                     outside the builder instead"
-                ),
-            )),
-        }
-    }
 }
 
-/// Build an [`App`] from a TypeScript or JavaScript entry file.
+/// The JS runtime's entry points, from `attach`.
+struct JsRuntime {
+    loaded: Persistent<Function<'static>>,
+    start: Persistent<Function<'static>>,
+    dispatch: Persistent<Function<'static>>,
+    stop: Persistent<Function<'static>>,
+}
+
+/// Build an app from a TypeScript or JavaScript entry file.
 ///
 /// The script is executed on QuickJS; its `run(options, root)` calls (via
-/// the built-in `aluminium` module) become windows of the returned app. The
-/// caller picks the backend: `app.run_with(HeadlessBackend)` for CI, or the
-/// platform backend via the umbrella crate's `AppExt::run`.
+/// the built-in `aluminium` module) become the app's windows. The caller
+/// picks the backend: [`ScriptCore::run`] for the platform's, or
+/// [`ScriptCore::run_with`] / [`ScriptCore::headless`] for CI and tests.
 ///
-/// The JS engine stays alive for the life of the returned app — view
-/// closures call back into JavaScript whenever the UI updates.
+/// The JS engine stays alive for the life of the returned app: the script
+/// answers the core's events.
 ///
 /// Uncaught errors are printed to stderr but not returned; use
 /// [`load_app`] to also get the [`ErrorLog`].
-pub fn build_app(path: &Path) -> Result<App, AluError> {
+pub fn build_app(path: &Path) -> Result<ScriptCore, AluError> {
     load_app(path).map(|script| script.app)
 }
 
@@ -686,42 +825,27 @@ pub fn build_app(path: &Path) -> Result<App, AluError> {
 /// call) are returned as `Err` instead.
 pub fn load_app(path: &Path) -> Result<ScriptApp, AluError> {
     let engine = Engine::new()?;
+    let core = UiCore::new(App::new());
+    *engine.handle.borrow_mut() = Some(core.handle());
+    *engine.loading_core.borrow_mut() = Some(core.clone());
+    let weak = Rc::downgrade(&engine);
+    core.set_app_event_sink(move |events| {
+        if let Some(engine) = weak.upgrade() {
+            engine.deliver(events);
+        }
+    });
     // Before evaluating: the module can create timers and then fail (throw,
     // or never call `run`), and the early return must release them too.
     let teardown = Rc::new(AppTeardown(Rc::downgrade(&engine)));
-    engine.eval_entry(path)?;
-    let runs: Vec<RunCall> = engine.runs.borrow_mut().drain(..).collect();
-    // Startup is over: `__alu_run` rejects later calls with a JS exception
-    // (which the handler/effect error paths print) instead of accepting a
-    // window that would never open.
-    engine.started.set(true);
-    if runs.is_empty() {
-        return Err(AluError::Script(format!(
-            "{}: the script never called run(...) from the 'aluminium' module",
-            path.display()
-        )));
-    }
-    let mut app = App::new();
-    for call in runs {
-        let eng = engine.clone();
-        let root = call.root;
-        let teardown = teardown.clone();
-        let window = Window::new(call.title, move || {
-            let _app_alive = &teardown;
-            descriptor::build_root(&eng, &root)
-        })
-        .size(
-            call.width.unwrap_or(DEFAULT_WIDTH),
-            call.height.unwrap_or(DEFAULT_HEIGHT),
-        )
-        .min_size(
-            call.min_width.unwrap_or(DEFAULT_MIN_WIDTH),
-            call.min_height.unwrap_or(DEFAULT_MIN_HEIGHT),
-        );
-        app = app.window(window);
-    }
+    let loaded = load_windows(&engine, path);
+    engine.loading_core.borrow_mut().take();
+    loaded?;
     Ok(ScriptApp {
-        app,
+        app: ScriptCore {
+            core,
+            engine: engine.clone(),
+            teardown,
+        },
         errors: engine.errors.clone(),
         runtime: ScriptRuntime {
             engine: engine.clone(),
@@ -729,33 +853,51 @@ pub fn load_app(path: &Path) -> Result<ScriptApp, AluError> {
     })
 }
 
-/// Shared by every window builder of one app, so it drops with the app:
-/// when `run_with` returns, or when an app is dropped running or unrun. If
+/// Evaluate the entry module, and check that it declared windows with
+/// `run(...)`. They open when the app runs ([`ScriptCore`]).
+fn load_windows(engine: &Rc<Engine>, path: &Path) -> Result<(), AluError> {
+    engine.eval_entry(path)?;
+    let never_ran = || {
+        AluError::Script(format!(
+            "{}: the script never called run(...) from the 'aluminium' module",
+            path.display()
+        ))
+    };
+    let loaded = engine.runtime.borrow().as_ref().map(|r| r.loaded.clone());
+    let loaded = loaded.ok_or_else(never_ran)?;
+    let windows = engine
+        .call_js::<(), u32>(&loaded, ())
+        .map_err(AluError::Script)?;
+    if windows == 0 {
+        return Err(never_ran());
+    }
+    Ok(())
+}
+
+/// Shared by the app and its headless driver, so it drops with the app:
+/// when a run returns, or when an app is dropped running or unrun. If
 /// loading fails, it drops on the early return instead.
 /// Closing the last window is not the only way an app ends (a backend can
 /// return with windows still open), and the engine is pinned for the
-/// thread's life, so this is what releases the timers then.
+/// thread's life, so this is what ends the app then: windows still open
+/// run their cleanups and dispose their scopes (the JS runtime's `stop`),
+/// and the timers are released.
 struct AppTeardown(Weak<Engine>);
 
 impl Drop for AppTeardown {
     fn drop(&mut self) {
         if let Some(engine) = self.0.upgrade() {
+            // Windows still open run their cleanups first, as an explicit
+            // close would; a cleanup may stop its timers.
+            let stop = engine.runtime.borrow().as_ref().map(|r| r.stop.clone());
+            if let Some(stop) = stop {
+                if let Err(message) = engine.call_js::<(), ()>(&stop, ()) {
+                    engine.report("error while closing the windows", &message);
+                }
+            }
             engine.teardown_timers();
+            engine.handle.borrow_mut().take();
         }
-    }
-}
-
-/// A core tick for JS timer `id`: free a one-shot timer, then let the
-/// prelude's dispatcher call the JS callback.
-fn fire_timer(weak: &Weak<Engine>, id: u32, repeat: bool) {
-    let Some(engine) = weak.upgrade() else { return };
-    if !repeat {
-        engine.stop_timer(id);
-    }
-    let fire = engine.timer_fire.borrow().clone();
-    let Some(fire) = fire else { return };
-    if let Err(message) = engine.call_js::<(u32,), ()>(&fire, (id,)) {
-        engine.report("uncaught error in timer callback", &message);
     }
 }
 
@@ -823,43 +965,39 @@ fn engine_of(weak: &Weak<Engine>, ctx: &Ctx<'_>) -> rquickjs::Result<Rc<Engine>>
         .ok_or_else(|| Exception::throw_message(ctx, "the aluminium engine has shut down"))
 }
 
-/// Install the `__alu_*` host functions on `globalThis`.
-///
-/// Every closure names the registration lifetime `'js` explicitly so its
-/// `Ctx`/`Function` parameters unify (rquickjs requires a single `'js`).
+/// Install the private host functions the prelude wraps into the host
+/// object (`globalThis[Symbol.for('aluminium.host')]`) and the timer
+/// globals. The prelude captures them and deletes them from `globalThis`.
 fn install_host_functions<'js>(ctx: &Ctx<'js>, weak: Weak<Engine>) -> rquickjs::Result<()> {
     let globals = ctx.globals();
 
     let w = weak.clone();
     globals.set(
-        "__alu_signal_new",
-        Func::from(
-            move |ctx: Ctx<'js>, json: String| -> rquickjs::Result<u32> {
-                let engine = engine_of(&w, &ctx)?;
-                Ok(engine.register_signal(reactive::signal(json)))
-            },
-        ),
-    )?;
-
-    let w = weak.clone();
-    globals.set(
-        "__alu_signal_get",
-        Func::from(move |ctx: Ctx<'js>, id: u32| -> rquickjs::Result<String> {
+        "__alu_host_send",
+        Func::from(move |ctx: Ctx<'js>, json: String| -> rquickjs::Result<()> {
             let engine = engine_of(&w, &ctx)?;
-            // `.get()` subscribes the currently-running effect (a core prop
-            // effect, a Dyn rebuild, or a JS effect) — this is the bridge's
-            // whole dependency-tracking story.
-            Ok(engine.live_signal(&ctx, id)?.get())
+            match aluminium_capi::decode_ops(aluminium_capi::ALU_FORMAT_JSON, json.as_bytes()) {
+                Ok(ops) => engine.send(ops),
+                Err(error) => engine.report(
+                    "the aluminium module sent a malformed op batch (a bug in aluminium)",
+                    &error,
+                ),
+            }
+            Ok(())
         }),
     )?;
 
     let w = weak.clone();
     globals.set(
-        "__alu_signal_set",
+        "__alu_host_report",
         Func::from(
-            move |ctx: Ctx<'js>, id: u32, json: String| -> rquickjs::Result<()> {
+            move |ctx: Ctx<'js>, context: String, error: Value<'js>| -> rquickjs::Result<()> {
                 let engine = engine_of(&w, &ctx)?;
-                engine.live_signal(&ctx, id)?.set(json);
+                let message = match error.as_string() {
+                    Some(text) => text.to_string()?,
+                    None => thrown_text(&error),
+                };
+                engine.report(&context, &message);
                 Ok(())
             },
         ),
@@ -867,103 +1005,33 @@ fn install_host_functions<'js>(ctx: &Ctx<'js>, weak: Weak<Engine>) -> rquickjs::
 
     let w = weak.clone();
     globals.set(
-        "__alu_effect",
-        Func::from(
-            move |ctx: Ctx<'js>, f: Function<'js>| -> rquickjs::Result<()> {
-                engine_of(&w, &ctx)?; // fail fast if the engine is gone
-                let persistent = Persistent::save(&ctx, f);
-                let weak = w.clone();
-                reactive::effect(move || {
-                    let Some(engine) = weak.upgrade() else { return };
-                    if let Err(message) = engine.call_js::<(), ()>(&persistent, ()) {
-                        engine.report("uncaught error in effect", &message);
-                    }
-                });
-                Ok(())
-            },
-        ),
-    )?;
-
-    globals.set(
-        "__alu_batch",
-        Func::from(move |f: Function<'js>| -> rquickjs::Result<()> {
-            reactive::batch(|| f.call::<_, ()>(()))
-        }),
-    )?;
-
-    let w = weak.clone();
-    globals.set(
-        "__alu_use_window_size",
-        Func::from(move |ctx: Ctx<'js>| -> rquickjs::Result<u32> {
-            let engine = engine_of(&w, &ctx)?;
-            // Panics with a clear message when called outside UI building,
-            // matching the Rust API's contract.
-            let size = aluminium_core::use_window_size();
-            let mirror = reactive::signal(size_json(size.get_untracked()));
-            reactive::effect(move || {
-                // Both signals live in the current build scope, so they are
-                // disposed together; the tracked read keeps this in sync.
-                mirror.set(size_json(size.get()));
-            });
-            Ok(engine.register_signal(mirror))
-        }),
-    )?;
-
-    let w = weak.clone();
-    globals.set(
-        "__alu_use_breakpoint",
-        Func::from(move |ctx: Ctx<'js>| -> rquickjs::Result<u32> {
-            let engine = engine_of(&w, &ctx)?;
-            let breakpoint = aluminium_core::use_breakpoint();
-            let mirror = reactive::signal(breakpoint_json(breakpoint.get_untracked()));
-            reactive::effect(move || {
-                // The memo has an equality cutoff, so this effect (and any
-                // JS subscriber) runs only when the breakpoint changes.
-                mirror.set(breakpoint_json(breakpoint.get()));
-            });
-            Ok(engine.register_signal(mirror))
-        }),
-    )?;
-
-    let w = weak.clone();
-    globals.set(
-        "__alu_run",
+        "__alu_host_attach",
         Func::from(
             move |ctx: Ctx<'js>,
-                  options: Object<'js>,
-                  root: Function<'js>|
+                  loaded: Function<'js>,
+                  start: Function<'js>,
+                  dispatch: Function<'js>,
+                  stop: Function<'js>|
                   -> rquickjs::Result<()> {
                 let engine = engine_of(&w, &ctx)?;
-                if engine.started.get() {
-                    return Err(Exception::throw_message(
-                        &ctx,
-                        "run() must be called during module evaluation; windows cannot be \
-                         opened after startup",
-                    ));
-                }
-                let title = match options.get::<_, Option<String>>("title")? {
-                    Some(title) => title,
-                    None => {
-                        return Err(Exception::throw_type(
-                            &ctx,
-                            "run(): options.title is required and must be a string",
-                        ))
-                    }
-                };
-                let dim = |key: &str| -> rquickjs::Result<Option<f32>> {
-                    Ok(options.get::<_, Option<f64>>(key)?.map(|v| v as f32))
-                };
-                engine.runs.borrow_mut().push(RunCall {
-                    title,
-                    width: dim("width")?,
-                    height: dim("height")?,
-                    min_width: dim("minWidth")?,
-                    min_height: dim("minHeight")?,
-                    root: Persistent::save(&ctx, root),
+                *engine.runtime.borrow_mut() = Some(JsRuntime {
+                    loaded: Persistent::save(&ctx, loaded),
+                    start: Persistent::save(&ctx, start),
+                    dispatch: Persistent::save(&ctx, dispatch),
+                    stop: Persistent::save(&ctx, stop),
                 });
                 Ok(())
             },
         ),
+    )?;
+
+    let w = weak.clone();
+    globals.set(
+        "__alu_host_teardown",
+        Func::from(move |ctx: Ctx<'js>| -> rquickjs::Result<()> {
+            engine_of(&w, &ctx)?.teardown_timers();
+            Ok(())
+        }),
     )?;
 
     globals.set(
@@ -991,12 +1059,10 @@ fn install_host_functions<'js>(ctx: &Ctx<'js>, weak: Weak<Engine>) -> rquickjs::
         "__alu_timer_install",
         Func::from(
             move |ctx: Ctx<'js>,
-                  fire: Function<'js>,
                   count: Function<'js>,
                   reset: Function<'js>|
                   -> rquickjs::Result<()> {
                 let engine = engine_of(&w, &ctx)?;
-                *engine.timer_fire.borrow_mut() = Some(Persistent::save(&ctx, fire));
                 *engine.timer_count.borrow_mut() = Some(Persistent::save(&ctx, count));
                 *engine.timer_reset.borrow_mut() = Some(Persistent::save(&ctx, reset));
                 Ok(())
@@ -1016,7 +1082,7 @@ fn install_host_functions<'js>(ctx: &Ctx<'js>, weak: Weak<Engine>) -> rquickjs::
         ),
     )?;
 
-    let w = weak.clone();
+    let w = weak;
     globals.set(
         "__alu_timer_stop",
         Func::from(move |ctx: Ctx<'js>, id: u32| -> rquickjs::Result<()> {
@@ -1028,23 +1094,11 @@ fn install_host_functions<'js>(ctx: &Ctx<'js>, weak: Weak<Engine>) -> rquickjs::
     Ok(())
 }
 
-fn size_json(size: Size) -> String {
-    format!("{{\"width\":{},\"height\":{}}}", size.width, size.height)
-}
-
-fn breakpoint_json(bp: aluminium_core::Breakpoint) -> String {
-    match bp {
-        aluminium_core::Breakpoint::Compact => "\"compact\"".to_string(),
-        aluminium_core::Breakpoint::Medium => "\"medium\"".to_string(),
-        aluminium_core::Breakpoint::Expanded => "\"expanded\"".to_string(),
-    }
-}
-
 // ---------------------------------------------------------------------------
 // Module loading
 
-/// Resolves `"aluminium"` (built-in) plus relative and absolute file
-/// imports. Relative specifiers resolve against the importing module's
+/// Resolves the built-in modules (`"aluminium"`, and the files it imports
+/// relatively) plus relative and absolute file imports. Relative specifiers resolve against the importing module's
 /// directory, trying the name as written, then with `.ts`, then `.js`.
 struct AluResolver;
 
@@ -1056,8 +1110,22 @@ impl Resolver for AluResolver {
         name: &str,
         _attributes: Option<ImportAttributes<'js>>,
     ) -> rquickjs::Result<String> {
-        if name == "aluminium" {
+        if builtin(name).is_some() {
             return Ok(name.to_string());
+        }
+        // A built-in module's relative imports name other built-ins.
+        if builtin(base).is_some() {
+            if let Some(file) = name.strip_prefix("./") {
+                let resolved = format!("aluminium/{file}");
+                if builtin(&resolved).is_some() {
+                    return Ok(resolved);
+                }
+            }
+            return Err(JsError::new_resolving_message(
+                base,
+                name,
+                "not a module of the aluminium package",
+            ));
         }
         let candidate = if name.starts_with("./") || name.starts_with("../") {
             let base_dir = Path::new(base).parent().unwrap_or_else(|| Path::new(""));
@@ -1103,7 +1171,15 @@ fn resolve_with_extensions(path: &Path) -> Option<String> {
     None
 }
 
-/// Loads the built-in `aluminium` module from the embedded source and file
+/// The source of built-in module `name`, if it is one.
+fn builtin(name: &str) -> Option<&'static str> {
+    BUILTINS
+        .iter()
+        .find(|(builtin, _)| *builtin == name)
+        .map(|(_, source)| *source)
+}
+
+/// Loads the built-in modules from the embedded source and file
 /// modules from disk, transpiling TypeScript on the way in.
 struct AluLoader;
 
@@ -1114,8 +1190,8 @@ impl Loader for AluLoader {
         name: &str,
         _attributes: Option<ImportAttributes<'js>>,
     ) -> rquickjs::Result<Module<'js, Declared>> {
-        if name == "aluminium" {
-            return Module::declare(ctx.clone(), "aluminium", ALUMINIUM_JS);
+        if let Some(source) = builtin(name) {
+            return Module::declare(ctx.clone(), name, source);
         }
         let path = Path::new(name);
         let source = std::fs::read_to_string(path)

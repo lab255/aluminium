@@ -1,6 +1,8 @@
-// Runtime globals for the QuickJS host: `console` and the timer functions.
-// Evaluated as a classic script once per engine, before any module. Node and
-// Bun provide these natively, so this file is QuickJS-only.
+// Runtime globals for the QuickJS host: `console`, the timer functions, and
+// the host object the `aluminium` module talks to. Evaluated as a classic
+// script once per engine, before any module. Node and Bun provide console
+// and timers natively and install their own host, so this file is
+// QuickJS-only.
 //
 // The private host functions it uses are captured here and removed from
 // globalThis, so app code cannot reach them:
@@ -9,9 +11,13 @@
 //   __alu_map_stack(stack)           rewrite frames to TypeScript positions
 //   __alu_timer_start(id, ms, repeat)
 //   __alu_timer_stop(id)
-//   __alu_timer_install(fire, count, reset)
-//                                    fire(id) on every tick; count() and
-//                                    reset() for introspection and teardown
+//   __alu_timer_install(count, reset)
+//                                    count() and reset() for introspection
+//                                    and teardown
+//   __alu_host_send(json)            an Op[] batch, as JSON
+//   __alu_host_report(context, error)
+//   __alu_host_attach(loaded, start, dispatch, stop)
+//   __alu_host_teardown()            the app's last window closed
 (() => {
   'use strict';
   const g = globalThis;
@@ -20,15 +26,37 @@
   const timerStart = g.__alu_timer_start;
   const timerStop = g.__alu_timer_stop;
   const timerInstall = g.__alu_timer_install;
+  const hostSend = g.__alu_host_send;
+  const hostReport = g.__alu_host_report;
+  const hostAttach = g.__alu_host_attach;
+  const hostTeardown = g.__alu_host_teardown;
   for (const name of [
     '__alu_print',
     '__alu_map_stack',
     '__alu_timer_start',
     '__alu_timer_stop',
     '__alu_timer_install',
+    '__alu_host_send',
+    '__alu_host_report',
+    '__alu_host_attach',
+    '__alu_host_teardown',
   ]) {
     delete g[name];
   }
+
+  // The host the `aluminium` module sends op batches to (index.js documents
+  // the interface).
+  Object.defineProperty(g, Symbol.for('aluminium.host'), {
+    value: Object.freeze({
+      send: (batch) => hostSend(String(batch)),
+      report: (context, error) => hostReport(String(context), error),
+      attach: ({ loaded, start, dispatch, stop }) => hostAttach(loaded, start, dispatch, stop),
+      teardown: () => hostTeardown(),
+    }),
+    writable: false,
+    configurable: false,
+    enumerable: false,
+  });
 
   // -------------------------------------------------------------------------
   // Value formatting, close to Node's util.inspect for common values.
@@ -274,14 +302,23 @@
     if (pending.delete(n)) timerStop(n);
   }
 
+  // fire(id): a core tick for timer `id`, delivered by the `aluminium`
+  // module with the rest of its event batch.
+  Object.defineProperty(g, Symbol.for('aluminium.timers'), {
+    value: Object.freeze({
+      fire(id) {
+        const timer = pending.get(id);
+        if (!timer) return;
+        if (!timer.repeat) pending.delete(id);
+        timer.callback(...timer.args);
+      },
+    }),
+    writable: false,
+    configurable: false,
+    enumerable: false,
+  });
+
   timerInstall(
-    // fire(id): a core tick for timer `id`.
-    (id) => {
-      const timer = pending.get(id);
-      if (!timer) return;
-      if (!timer.repeat) pending.delete(id);
-      timer.callback(...timer.args);
-    },
     // count(): callbacks still held (introspection for embedders and tests).
     () => pending.size,
     // reset(): app teardown; release every callback and what it captured.
