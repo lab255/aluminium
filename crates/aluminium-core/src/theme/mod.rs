@@ -23,6 +23,7 @@
 //! closures. See `docs/THEMING.md`.
 
 mod color;
+mod components;
 mod presets;
 mod tokens;
 mod typography;
@@ -31,9 +32,9 @@ mod typography;
 mod tests;
 
 pub use color::{Color, ColorToken, Palette, MAX_TOKEN_ALIASES};
+pub use components::{ButtonStyles, ComponentStyle, Components, ControlState, StateStyle};
 pub use tokens::{
-    ButtonStyles, ComponentStyle, Components, ControlState, ControlStyle, Easing, Insets, Length,
-    MetricToken, Motion, Radii, Shadow, Spacing, StateStyle, ThemeMetrics,
+    ControlStyle, Easing, Insets, Length, MetricToken, Motion, Radii, Shadow, Spacing, ThemeMetrics,
 };
 pub use typography::{FontWeight, TextRole, TypeScale, TypeStyle};
 

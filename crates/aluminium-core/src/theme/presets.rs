@@ -1,9 +1,9 @@
 //! Built-in themes: [`Theme::system`] and [`Theme::aluminium`].
 
 use super::color::{Color, ColorToken, Palette};
+use super::components::{ButtonStyles, ComponentStyle, Components, StateStyle};
 use super::tokens::{
-    ButtonStyles, ComponentStyle, Components, ControlStyle, Easing, MetricToken, Motion, Radii,
-    Shadow, Spacing, StateStyle, ThemeMetrics,
+    ControlStyle, Easing, MetricToken, Motion, Radii, Shadow, Spacing, ThemeMetrics,
 };
 use super::typography::{FontWeight, TypeScale, TypeStyle};
 use super::Theme;
