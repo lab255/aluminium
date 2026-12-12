@@ -9,8 +9,7 @@
 mod calc;
 
 use aluminium::headless::HeadlessUi;
-use aluminium::prelude::*;
-use aluminium::{Rect, WidgetKind, WindowId};
+use aluminium::{DefaultMetrics, PlatformMetrics, Rect, WidgetKind, WindowId};
 
 const WINDOW: WindowId = WindowId(1);
 
@@ -30,7 +29,8 @@ fn the_keypad_stays_one_group_at_every_window_size() {
         (spec.width, spec.height),
         (1280.0, 900.0),
     ];
-    let layout = Theme::system().layout;
+    // `HeadlessUi` lays out with `DefaultMetrics`, whatever the host.
+    let layout = DefaultMetrics.layout_metrics();
     let mut key_heights = Vec::new();
     for (w, h) in sizes {
         let mut ui = HeadlessUi::new(calc::app());

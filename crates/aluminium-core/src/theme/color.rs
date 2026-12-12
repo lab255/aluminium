@@ -40,11 +40,43 @@ pub enum ColorToken {
     Warning,
     /// Success and confirmation.
     Success,
+    /// Link text.
+    Link,
+    /// The background of selected content: a selected list row, a selected
+    /// sidebar item.
+    SelectedBackground,
+    /// Text and glyphs on [`ColorToken::SelectedBackground`].
+    SelectedLabel,
+    /// The background of a grouped form section or a card on the window
+    /// background.
+    GroupBackground,
+    /// A sidebar's background.
+    SidebarBackground,
+    /// Placeholder text in an empty field.
+    Placeholder,
+    /// The dimming layer behind a modal dialog or sheet.
+    Scrim,
+    /// Information: neutral notices and banners.
+    Info,
+    /// The subtle background of a danger banner or error field.
+    DangerBackground,
+    /// The subtle background of a warning banner.
+    WarningBackground,
+    /// The subtle background of a success banner.
+    SuccessBackground,
+    /// The subtle background of an information banner.
+    InfoBackground,
+    /// The regular stroke around a control (a field, a bordered button).
+    /// [`ColorToken::Separator`] is the hairline stroke.
+    Border,
+    /// The strong stroke: an unchecked checkbox, a radio ring, a slider
+    /// track's edge: anything that must stand out at 3:1.
+    StrongBorder,
 }
 
 impl ColorToken {
     /// Every token, in declaration order.
-    pub const ALL: [ColorToken; 16] = [
+    pub const ALL: [ColorToken; 30] = [
         ColorToken::Label,
         ColorToken::SecondaryLabel,
         ColorToken::TertiaryLabel,
@@ -61,6 +93,20 @@ impl ColorToken {
         ColorToken::Danger,
         ColorToken::Warning,
         ColorToken::Success,
+        ColorToken::Link,
+        ColorToken::SelectedBackground,
+        ColorToken::SelectedLabel,
+        ColorToken::GroupBackground,
+        ColorToken::SidebarBackground,
+        ColorToken::Placeholder,
+        ColorToken::Scrim,
+        ColorToken::Info,
+        ColorToken::DangerBackground,
+        ColorToken::WarningBackground,
+        ColorToken::SuccessBackground,
+        ColorToken::InfoBackground,
+        ColorToken::Border,
+        ColorToken::StrongBorder,
     ];
 }
 
@@ -112,32 +158,77 @@ impl Color {
     /// theme's [`Palette`]; a palette entry may itself be a token (an
     /// alias). Up to [`MAX_TOKEN_ALIASES`] aliases are followed; a longer
     /// chain, which includes any cycle, resolves to the requested token's
-    /// [`Theme::system`] colour.
+    /// [`Theme::macos`] colour.
+    ///
+    /// The theme's [`Theme::contrast`] applies: under
+    /// [`Contrast::High`](super::Contrast::High) a token's entry in
+    /// [`Theme::high_contrast`] replaces its palette entry. Under
+    /// [`Contrast::System`](super::Contrast::System) this resolves at
+    /// standard contrast; the reactive path
+    /// ([`ThemeHandle::resolve`](super::ThemeHandle::resolve)) follows the
+    /// platform's setting instead.
     pub fn resolve(self, theme: &Theme, appearance: Appearance) -> ColorValue {
-        self.terminal(theme).resolve_leaf(appearance)
+        self.resolve_with(theme, appearance, false)
+    }
+
+    /// Like [`Color::resolve`], with `increase_contrast` standing for the
+    /// platform's setting when the theme's contrast is
+    /// [`Contrast::System`](super::Contrast::System).
+    pub fn resolve_with(
+        self,
+        theme: &Theme,
+        appearance: Appearance,
+        increase_contrast: bool,
+    ) -> ColorValue {
+        self.resolve_at(theme, appearance, theme.contrast.is_high(increase_contrast))
+    }
+
+    /// Resolve with the contrast already decided.
+    pub(crate) fn resolve_at(
+        self,
+        theme: &Theme,
+        appearance: Appearance,
+        high: bool,
+    ) -> ColorValue {
+        self.terminal(theme, high).resolve_leaf(appearance)
     }
 
     /// Whether resolving this colour reads the window's appearance, given
-    /// the theme. Used to subscribe to appearance changes only when they can
-    /// change the result.
-    pub(crate) fn reads_appearance(self, theme: &Theme) -> bool {
-        matches!(self.terminal(theme), Color::Adaptive { .. })
+    /// the theme and contrast. Used to subscribe to appearance changes only
+    /// when they can change the result.
+    pub(crate) fn reads_appearance(self, theme: &Theme, high: bool) -> bool {
+        matches!(self.terminal(theme, high), Color::Adaptive { .. })
+    }
+
+    /// Whether resolving this colour can depend on the platform's contrast
+    /// setting under `theme`: the theme follows the system and some token on
+    /// the alias chain has a high-contrast entry.
+    pub(crate) fn reads_contrast(self, theme: &Theme) -> bool {
+        theme.contrast == super::Contrast::System
+            && !theme.high_contrast.is_empty()
+            && self.terminal(theme, false) != self.terminal(theme, true)
     }
 
     /// The non-token colour this colour stands for in `theme`, following
-    /// palette aliases (see [`Color::resolve`]).
-    fn terminal(self, theme: &Theme) -> Color {
+    /// palette aliases (see [`Color::resolve`]); `high` reads the
+    /// high-contrast overrides first.
+    pub(crate) fn terminal(self, theme: &Theme, high: bool) -> Color {
         let Color::Token(requested) = self else {
             return self;
         };
-        let mut color = theme.colors.get(requested);
+        let entry = |token| {
+            high.then(|| theme.high_contrast.get(token))
+                .flatten()
+                .unwrap_or_else(|| theme.colors.get(token))
+        };
+        let mut color = entry(requested);
         let mut aliases = 0;
         while let Color::Token(token) = color {
             if aliases == MAX_TOKEN_ALIASES {
-                return super::presets::system_palette().get(requested);
+                return super::presets::macos_palette().get(requested);
             }
             aliases += 1;
-            color = theme.colors.get(token);
+            color = entry(token);
         }
         color
     }
@@ -187,6 +278,44 @@ impl From<ColorValue> for Color {
     }
 }
 
+/// `token`'s field of a palette, borrowed with `$($r)*` (`&` or `&mut`).
+macro_rules! palette_slots {
+    ($p:ident, $token:ident, $($r:tt)*) => {
+        match $token {
+            ColorToken::Label => $($r)* $p.label,
+            ColorToken::SecondaryLabel => $($r)* $p.secondary_label,
+            ColorToken::TertiaryLabel => $($r)* $p.tertiary_label,
+            ColorToken::Accent => $($r)* $p.accent,
+            ColorToken::OnAccent => $($r)* $p.on_accent,
+            ColorToken::WindowBackground => $($r)* $p.window_background,
+            ColorToken::ControlBackground => $($r)* $p.control_background,
+            ColorToken::ElevatedBackground => $($r)* $p.elevated_background,
+            ColorToken::Separator => $($r)* $p.separator,
+            ColorToken::FillHover => $($r)* $p.fill_hover,
+            ColorToken::FillPressed => $($r)* $p.fill_pressed,
+            ColorToken::FillDisabled => $($r)* $p.fill_disabled,
+            ColorToken::FocusRing => $($r)* $p.focus_ring,
+            ColorToken::Danger => $($r)* $p.danger,
+            ColorToken::Warning => $($r)* $p.warning,
+            ColorToken::Success => $($r)* $p.success,
+            ColorToken::Link => $($r)* $p.link,
+            ColorToken::SelectedBackground => $($r)* $p.selected_background,
+            ColorToken::SelectedLabel => $($r)* $p.selected_label,
+            ColorToken::GroupBackground => $($r)* $p.group_background,
+            ColorToken::SidebarBackground => $($r)* $p.sidebar_background,
+            ColorToken::Placeholder => $($r)* $p.placeholder,
+            ColorToken::Scrim => $($r)* $p.scrim,
+            ColorToken::Info => $($r)* $p.info,
+            ColorToken::DangerBackground => $($r)* $p.danger_background,
+            ColorToken::WarningBackground => $($r)* $p.warning_background,
+            ColorToken::SuccessBackground => $($r)* $p.success_background,
+            ColorToken::InfoBackground => $($r)* $p.info_background,
+            ColorToken::Border => $($r)* $p.border,
+            ColorToken::StrongBorder => $($r)* $p.strong_border,
+        }
+    };
+}
+
 /// The theme's colour for every [`ColorToken`]. An entry may be any
 /// [`Color`], including another token (an alias resolved through the same
 /// palette).
@@ -209,6 +338,20 @@ pub struct Palette {
     pub danger: Color,
     pub warning: Color,
     pub success: Color,
+    pub link: Color,
+    pub selected_background: Color,
+    pub selected_label: Color,
+    pub group_background: Color,
+    pub sidebar_background: Color,
+    pub placeholder: Color,
+    pub scrim: Color,
+    pub info: Color,
+    pub danger_background: Color,
+    pub warning_background: Color,
+    pub success_background: Color,
+    pub info_background: Color,
+    pub border: Color,
+    pub strong_border: Color,
 }
 
 impl Palette {
@@ -229,44 +372,66 @@ impl Palette {
     }
 
     fn slot(&self, token: ColorToken) -> &Color {
-        match token {
-            ColorToken::Label => &self.label,
-            ColorToken::SecondaryLabel => &self.secondary_label,
-            ColorToken::TertiaryLabel => &self.tertiary_label,
-            ColorToken::Accent => &self.accent,
-            ColorToken::OnAccent => &self.on_accent,
-            ColorToken::WindowBackground => &self.window_background,
-            ColorToken::ControlBackground => &self.control_background,
-            ColorToken::ElevatedBackground => &self.elevated_background,
-            ColorToken::Separator => &self.separator,
-            ColorToken::FillHover => &self.fill_hover,
-            ColorToken::FillPressed => &self.fill_pressed,
-            ColorToken::FillDisabled => &self.fill_disabled,
-            ColorToken::FocusRing => &self.focus_ring,
-            ColorToken::Danger => &self.danger,
-            ColorToken::Warning => &self.warning,
-            ColorToken::Success => &self.success,
-        }
+        palette_slots!(self, token, &)
     }
 
     fn slot_mut(&mut self, token: ColorToken) -> &mut Color {
-        match token {
-            ColorToken::Label => &mut self.label,
-            ColorToken::SecondaryLabel => &mut self.secondary_label,
-            ColorToken::TertiaryLabel => &mut self.tertiary_label,
-            ColorToken::Accent => &mut self.accent,
-            ColorToken::OnAccent => &mut self.on_accent,
-            ColorToken::WindowBackground => &mut self.window_background,
-            ColorToken::ControlBackground => &mut self.control_background,
-            ColorToken::ElevatedBackground => &mut self.elevated_background,
-            ColorToken::Separator => &mut self.separator,
-            ColorToken::FillHover => &mut self.fill_hover,
-            ColorToken::FillPressed => &mut self.fill_pressed,
-            ColorToken::FillDisabled => &mut self.fill_disabled,
-            ColorToken::FocusRing => &mut self.focus_ring,
-            ColorToken::Danger => &mut self.danger,
-            ColorToken::Warning => &mut self.warning,
-            ColorToken::Success => &mut self.success,
+        palette_slots!(self, token, &mut)
+    }
+}
+
+/// Colours that replace palette entries at high contrast (see
+/// [`Theme::high_contrast`](super::Theme::high_contrast)). Sparse: a token
+/// with no entry keeps its palette colour, so an app that edits
+/// [`Theme::colors`](super::Theme::colors) changes both contrasts unless
+/// the theme overrides that token here.
+#[derive(Clone, PartialEq, Eq, Debug, Default)]
+pub struct PaletteOverrides {
+    entries: Vec<(ColorToken, Color)>,
+}
+
+impl PaletteOverrides {
+    /// No overrides.
+    pub const fn new() -> Self {
+        Self {
+            entries: Vec::new(),
         }
+    }
+
+    /// The override for `token`, if any.
+    pub fn get(&self, token: ColorToken) -> Option<Color> {
+        self.entries
+            .iter()
+            .find_map(|&(t, color)| (t == token).then_some(color))
+    }
+
+    /// Override `token`.
+    pub fn set(&mut self, token: ColorToken, color: impl Into<Color>) {
+        let color = color.into();
+        match self.entries.iter_mut().find(|(t, _)| *t == token) {
+            Some(entry) => entry.1 = color,
+            None => self.entries.push((token, color)),
+        }
+    }
+
+    /// Builder form of [`PaletteOverrides::set`].
+    pub fn with(mut self, token: ColorToken, color: impl Into<Color>) -> Self {
+        self.set(token, color);
+        self
+    }
+
+    /// Remove the override for `token`, so it uses its palette colour.
+    pub fn remove(&mut self, token: ColorToken) {
+        self.entries.retain(|(t, _)| *t != token);
+    }
+
+    /// Whether there are no overrides.
+    pub fn is_empty(&self) -> bool {
+        self.entries.is_empty()
+    }
+
+    /// Every override, in the order they were first set.
+    pub fn iter(&self) -> impl Iterator<Item = (ColorToken, Color)> + '_ {
+        self.entries.iter().copied()
     }
 }

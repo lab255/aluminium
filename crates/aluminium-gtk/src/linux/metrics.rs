@@ -42,6 +42,7 @@ use aluminium_core::protocol::{
     Appearance, ControlSize, Rect, Rgba, SystemColor, TextMeasurer, TextStyle, WidgetKind,
 };
 use aluminium_core::style::DEFAULT_FONT_SIZE;
+use aluminium_core::theme::{LayoutMetrics, Platform};
 use gtk4::prelude::*;
 use std::rc::Rc;
 
@@ -141,6 +142,25 @@ const KINDS: [WidgetKind; 16] = [
 ];
 
 impl PlatformMetrics for Metrics {
+    // The test driver's heuristic mode is the core's defaults throughout,
+    // platform included: the headless reference reports macOS, and
+    // `Theme::system()` picks its preset (and spacing) from these two.
+    fn platform(&self) -> Platform {
+        if matches!(&*self.0, Table::CoreDefault) {
+            DefaultMetrics.platform()
+        } else {
+            Platform::Linux
+        }
+    }
+
+    fn layout_metrics(&self) -> LayoutMetrics {
+        if matches!(&*self.0, Table::CoreDefault) {
+            DefaultMetrics.layout_metrics()
+        } else {
+            LayoutMetrics::for_platform(Platform::Linux)
+        }
+    }
+
     fn control_metrics(&self, kind: WidgetKind, size: ControlSize) -> ControlMetrics {
         match &*self.0 {
             Table::CoreDefault => DefaultMetrics.control_metrics(kind, size),
@@ -430,4 +450,19 @@ fn wrap(child: &impl IsA<gtk4::Widget>) -> gtk4::Widget {
     let wrapper = Canvas::new();
     wrapper.put(child, Rect::default());
     wrapper.upcast()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The heuristic mode must agree with the headless reference on the
+    /// platform too, or `Theme::system()` picks Adwaita natively and the
+    /// macOS preset headlessly, and every frame and colour differs.
+    #[test]
+    fn core_default_reports_the_default_platform_and_spacing() {
+        let metrics = Metrics::core_default();
+        assert_eq!(metrics.platform(), DefaultMetrics.platform());
+        assert_eq!(metrics.layout_metrics(), DefaultMetrics.layout_metrics());
+    }
 }

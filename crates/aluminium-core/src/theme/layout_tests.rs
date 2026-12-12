@@ -126,7 +126,7 @@ fn layout_metrics_get_and_set_cover_every_semantic_space() {
 
 #[test]
 fn theme_space_reads_layout_metrics_and_the_spacing_scale() {
-    let mut theme = Theme::system();
+    let mut theme = Theme::macos();
     theme.layout = LayoutMetrics::gnome();
     theme.metrics.spacing.md = 13.0;
     assert_eq!(theme.space(Space::WindowMargin), 12.0);
@@ -153,12 +153,26 @@ fn theme_space_reads_layout_metrics_and_the_spacing_scale() {
 }
 
 #[test]
-fn presets_carry_the_macos_layout_and_idiom_until_phase_c() {
-    for theme in [Theme::system(), Theme::aluminium()] {
-        assert_eq!(theme.layout, LayoutMetrics::macos(), "{}", theme.name);
-        assert_eq!(theme.idiom, Idiom::macos(), "{}", theme.name);
+fn presets_carry_their_platform_layout_and_idiom() {
+    // Phase A gave every preset macOS's; Phase C gives each its own.
+    for (theme, layout, idiom) in [
+        (Theme::macos(), LayoutMetrics::macos(), Idiom::macos()),
+        (Theme::fluent(), LayoutMetrics::windows(), Idiom::windows()),
+        (Theme::adwaita(), LayoutMetrics::gnome(), Idiom::gnome()),
+    ] {
+        assert_eq!(theme.layout, layout, "{}", theme.name);
+        assert_eq!(theme.idiom, idiom, "{}", theme.name);
     }
-    let theme = Theme::system()
+    // Outside a core, the system theme and a kit's idiom follow the
+    // platform this binary was compiled for.
+    let compiled = Platform::current();
+    assert_eq!(Theme::system().idiom, Idiom::for_platform(compiled));
+    assert_eq!(
+        Theme::system().layout,
+        LayoutMetrics::for_platform(compiled)
+    );
+    assert_eq!(Theme::aluminium().idiom, Idiom::for_platform(compiled));
+    let theme = Theme::macos()
         .with_layout(LayoutMetrics::windows())
         .with_idiom(Idiom::windows());
     assert_eq!(theme.layout, LayoutMetrics::windows());
@@ -291,7 +305,7 @@ fn a_space_gap_resolves_to_the_theme_value() {
         let ui = HeadlessUi::new(
             App::new()
                 .window(Window::new("t", || three_labels(Space::Control.into())))
-                .theme(Theme::system().with_layout(layout)),
+                .theme(Theme::macos().with_layout(layout)),
         );
         assert_eq!(gap_between(&ui, "a", "b"), expected, "{layout:?}");
         assert_eq!(gap_between(&ui, "b", "c"), expected);
@@ -308,7 +322,7 @@ fn a_space_gap_resolves_to_the_theme_value() {
 
 #[test]
 fn token_padding_and_margin_resolve_against_the_theme() {
-    let theme = Theme::system().with_layout(LayoutMetrics::windows());
+    let theme = Theme::macos().with_layout(LayoutMetrics::windows());
     let ui = HeadlessUi::new(
         App::new()
             .window(Window::new("t", || {
@@ -337,7 +351,7 @@ fn token_padding_and_margin_resolve_against_the_theme() {
 
 #[test]
 fn the_last_spacing_call_wins_whether_static_or_token() {
-    let theme = Theme::system().with_layout(LayoutMetrics::macos().with(Space::Control, 30.0));
+    let theme = Theme::macos().with_layout(LayoutMetrics::macos().with(Space::Control, 30.0));
     let ui = HeadlessUi::new(
         App::new()
             .window(Window::new("t", || {
@@ -378,7 +392,7 @@ fn the_last_spacing_call_wins_whether_static_or_token() {
 // Acceptance: a theme switch that changes a token gap emits SetFrame only.
 #[test]
 fn a_theme_switch_that_changes_a_token_gap_emits_set_frame_only() {
-    let theme = signal(Theme::system());
+    let theme = signal(Theme::macos());
     let core = UiCore::new(
         App::new()
             .window(Window::new("t", move || {
@@ -414,7 +428,7 @@ fn a_theme_switch_that_changes_a_token_gap_emits_set_frame_only() {
     assert_eq!(moved, vec![b, c], "only the labels after a gap move");
 
     // A theme change that leaves the gap alone moves nothing.
-    let theme2 = signal(Theme::system());
+    let theme2 = signal(Theme::macos());
     let core = UiCore::new(
         App::new()
             .window(Window::new("t", move || {
@@ -465,7 +479,7 @@ fn a_theme_scope_changes_token_gaps_inside_it_only() {
 #[test]
 fn token_gaps_survive_a_dyn_rebuild_and_follow_a_scoped_theme_switch() {
     let flip = signal(false);
-    let scoped = signal(Theme::system());
+    let scoped = signal(Theme::macos());
     let mut ui = HeadlessUi::new(App::new().window(Window::new("t", move || {
         Column::new()
             .child(Button::new("flip").on_click(move || flip.update(|f| *f = !*f)))
