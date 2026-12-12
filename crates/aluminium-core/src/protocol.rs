@@ -1367,6 +1367,20 @@ impl Default for TextStyle {
     }
 }
 
+/// The vertical metrics of a font at a [`TextStyle`], in logical points:
+/// what first-baseline alignment needs. A line of text is `ascent +
+/// descent + line_gap` tall, and its baseline is `ascent` below the top of
+/// its text box.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct FontMetrics {
+    /// From the top of the line to the baseline.
+    pub ascent: f32,
+    /// From the baseline to the bottom of the glyphs (positive).
+    pub descent: f32,
+    /// Extra leading below the descent, to the next line.
+    pub line_gap: f32,
+}
+
 /// Measures text so the layout engine can size labels, buttons, and
 /// checkboxes. Provided by the backend (platform text APIs give exact
 /// results); the headless backend uses a heuristic.
@@ -1396,6 +1410,22 @@ pub trait TextMeasurer {
     fn supports_family(&self, family: FontFamily) -> bool {
         let _ = family;
         true
+    }
+
+    /// The vertical metrics of the font at `style`. Backends with real
+    /// fonts report the font's own (Core Text, Pango, DirectWrite). The
+    /// default approximates a system UI font (ascent 0.95 em, descent
+    /// 0.25 em) and gives the rest of the measured empty-line height to the
+    /// line gap, so the three add up to the line height `measure` reports.
+    fn font_metrics(&self, style: &TextStyle) -> FontMetrics {
+        let ascent = style.size * 0.95;
+        let descent = style.size * 0.25;
+        let line = self.measure("", style, None).height;
+        FontMetrics {
+            ascent,
+            descent,
+            line_gap: (line - ascent - descent).max(0.0),
+        }
     }
 }
 

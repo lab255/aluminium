@@ -162,17 +162,24 @@ and installs it with `UiCore::set_metrics` before `init`. `ControlMetrics`
 holds the chrome around measured text, the default width and height, and
 how much a text field's default height grows per font point above the body
 size. It also carries three newer fields, all "none" by default:
-`min_size` (see below), `baseline` (the first-baseline offset at the body
-font) and `alignment_insets` (how far the visible bezel is inside the
-frame); WS-9 Phase B lays out by the last two. `body_font()` is the size
+`min_size` (see below), `baseline` (the text inset: from the top of the
+frame to the top of the first line's text box) and `alignment_insets` (how
+far the visible bezel is inside the frame); WS-9 Phase B lays out by the
+last two. A control's first baseline is its text inset plus the font's
+ascent, `ControlMetrics::first_baseline(&FontMetrics)`, where
+`TextMeasurer::font_metrics(&TextStyle)` gives the ascent, descent and line
+gap (the heuristic measurer approximates them). `body_font()` is the size
 used for text whose style sets none. `platform()` and `layout_metrics()`
 say whose design system applies and what its spacing is; `DefaultMetrics`
 reports macOS and the macOS table on every host, so headless layout is the
 same everywhere.
 
-**Minimum sizes.** Flex shrink never takes a control below its
-`ControlMetrics::min_size` on an axis the app left `Auto`; an explicit
-`.min_width(..)`/`.min_height(..)` still wins. `DefaultMetrics` reports
+**Minimum sizes.** Flex shrink never takes a control below its effective
+minimum, `ControlMetrics::effective_min_size` (`min_size` capped at the
+default size), on an axis where the app set neither a size nor a minimum:
+an explicit `.width(..)`/`.height(..)` or `.min_width(..)`/`.min_height(..)`
+still wins. A divider's 1pt thickness is always its minimum along its
+stack's axis, whatever the metrics report. `DefaultMetrics` reports
 1×1 for a `Divider` (it stays visible in a crowded row), 54×24 for a
 `Switch` (it does not scale), 24×24 for a `Slider` (one knob), and the
 natural bezel height for text fields (24) and progress bars (12).

@@ -146,3 +146,46 @@ fn a_page_inside_a_container_fills_it_and_follows_a_theme_scope() {
         Insets::all(Space::WindowMargin)
     );
 }
+
+/// First baselines from the Phase A API: a control's text inset plus its
+/// font's ascent. An `HStack` centres its children, so a label at 13pt and
+/// a button at 22pt sit at different heights and their baselines differ;
+/// Phase B aligns them. This pins the arithmetic the alignment will use.
+#[test]
+fn first_baselines_in_a_mixed_font_hstack() {
+    use crate::metrics::{DefaultMetrics, PlatformMetrics};
+    use crate::protocol::{ControlSize, HeuristicMeasurer, TextMeasurer, TextStyle, WidgetKind};
+    let ui = run(LayoutMetrics::macos(), 400.0, 300.0, || {
+        HStack::new()
+            .child(Text::new("small"))
+            .child(Button::new("big").font_size(22.0))
+            .into()
+    });
+    let measurer = HeuristicMeasurer;
+    let body = TextStyle::default();
+    let big = TextStyle {
+        size: 22.0,
+        ..TextStyle::default()
+    };
+    let baseline = |text: &str, kind: WidgetKind, style: &TextStyle| {
+        let inset = DefaultMetrics.control_metrics(kind, ControlSize::Regular);
+        let font = measurer.font_metrics(style);
+        frame(&ui, text).y + inset.first_baseline(&font).expect("a text inset")
+    };
+    let small = baseline("small", WidgetKind::Label, &body);
+    let large = baseline("big", WidgetKind::Button, &big);
+    // Label: centred, no inset. Its text box is its frame.
+    let label = frame(&ui, "small");
+    let font = measurer.font_metrics(&body);
+    assert_eq!(small, label.y + font.ascent);
+    // Button: 4pt inset above a 22pt line.
+    let button = frame(&ui, "big");
+    assert_eq!(large, button.y + 4.0 + 22.0 * 0.95);
+    assert!(large > small, "unaligned until Phase B: {small} vs {large}");
+    // The default font metrics add up to the measured line height.
+    for style in [body, big] {
+        let f = measurer.font_metrics(&style);
+        let line = measurer.measure("", &style, None).height;
+        assert!((f.ascent + f.descent + f.line_gap - line).abs() < 1e-4);
+    }
+}

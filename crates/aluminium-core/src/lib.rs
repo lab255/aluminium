@@ -48,12 +48,12 @@ pub use protocol::{
     AccessibilityRole, AlertButton, AlertOptions, AlertStyle, AnimationCurve, Appearance,
     ButtonRole, ButtonStyle, Capabilities, ColorValue, ControlSize, CornerRadii, CursorKind,
     DialogPresentation, Environment, Event, FileDialogKind, FileDialogOptions, FileDialogResult,
-    FillRule, FontFamily, HeuristicMeasurer, ImageFit, Key, LineCap, LineJoin, Material,
-    MenuItemId, MenuRole, Modifiers, Mutation, NativeMenu, NativeMenuEntry, NativeMenuItem,
-    NativeParent, PathCommand, PointerButton, PointerEvent, PointerMask, PointerPhase, Prop, Rect,
-    Rgba, Shadow, ShapePath, Shortcut, Size, Stroke, SubmenuRole, SystemColor, TextAlign, TextEdit,
-    TextMeasurer, TextStyle, Truncation, WidgetId, WidgetKind, WindowAppearance, WindowBackground,
-    WindowId,
+    FillRule, FontFamily, FontMetrics, HeuristicMeasurer, ImageFit, Key, LineCap, LineJoin,
+    Material, MenuItemId, MenuRole, Modifiers, Mutation, NativeMenu, NativeMenuEntry,
+    NativeMenuItem, NativeParent, PathCommand, PointerButton, PointerEvent, PointerMask,
+    PointerPhase, Prop, Rect, Rgba, Shadow, ShapePath, Shortcut, Size, Stroke, SubmenuRole,
+    SystemColor, TextAlign, TextEdit, TextMeasurer, TextStyle, Truncation, WidgetId, WidgetKind,
+    WindowAppearance, WindowBackground, WindowId,
 };
 pub use reactive::{batch, effect, memo, on_cleanup, signal, untrack, Memo, Signal};
 pub use responsive::{use_breakpoint, use_window_size, Breakpoint};
