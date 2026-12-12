@@ -8,7 +8,9 @@ use std::time::{Duration, Instant};
 
 use aluminium_core::inspect::BackendTestDriver;
 use aluminium_core::prelude::*;
-use aluminium_core::protocol::{Environment, Event, Rgba, WidgetKind, WindowId};
+use aluminium_core::protocol::{
+    Environment, Event, Key, MenuRole, Modifiers, Rgba, WidgetKind, WindowId,
+};
 use aluminium_core::reactive::{create_scope, dispose_scope, run_in_scope};
 use aluminium_core::runtime::CloseDecision;
 
@@ -441,4 +443,80 @@ fn a_window_opened_from_a_worker_thread_appears() {
         labels.iter().any(|t| t == "opened from a thread"),
         "{labels:?}"
     );
+}
+
+// ---- Explicit quit ----------------------------------------------------------------
+
+/// A background app (policy off) whose window may veto its close.
+fn background_app(veto: bool, bar: bool) -> App {
+    let mut app = App::new().quit_on_last_window_closed(false).window(
+        Window::new("Companion", move || {
+            if veto {
+                on_close_requested(|| CloseDecision::Cancel);
+            }
+            Text::new("companion").into()
+        })
+        .size(260.0, 140.0),
+    );
+    if bar {
+        app = app.menu_bar(|| {
+            MenuBar::new().menu(Menu::new("File").item(MenuItem::role(MenuRole::Quit)))
+        });
+    }
+    app
+}
+
+/// Ctrl-Q in a background app asks the core, and once every window has
+/// closed the loop ends: explicit termination works whatever the
+/// quit-on-last-window-closed policy says.
+#[test]
+fn ctrl_q_ends_a_background_app_once_its_windows_agree() {
+    let _serial = serial();
+    let mut driver = start(background_app(false, false));
+    driver
+        .key_press(WindowId(1), Key::Character('q'), Modifiers::CONTROL)
+        .unwrap();
+    driver.pump(SETTLE);
+    assert!(driver.windows().is_empty());
+    assert!(driver.is_stopped(), "an agreed Ctrl-Q left the app running");
+}
+
+/// The Quit role from the menu bar does the same.
+#[test]
+fn the_quit_role_ends_a_background_app() {
+    let _serial = serial();
+    let mut driver = start(background_app(false, true));
+    driver
+        .choose_menu_item(WindowId(1), &["File", "Quit"])
+        .unwrap();
+    driver.pump(SETTLE);
+    assert!(driver.is_stopped(), "an agreed Quit left the app running");
+}
+
+/// A window that vetoes its close cancels the quit: the app and the window
+/// keep running.
+#[test]
+fn a_vetoed_ctrl_q_keeps_a_background_app_running() {
+    let _serial = serial();
+    let mut driver = start(background_app(true, false));
+    driver
+        .key_press(WindowId(1), Key::Character('q'), Modifiers::CONTROL)
+        .unwrap();
+    driver.pump(SETTLE);
+    assert!(!driver.is_stopped(), "a veto did not cancel the quit");
+    assert_eq!(driver.windows(), vec![WindowId(1)]);
+}
+
+/// Closing the last window the ordinary way keeps a background app
+/// running.
+#[test]
+fn closing_the_last_window_keeps_a_background_app_running() {
+    let _serial = serial();
+    let mut driver = start(background_app(false, false));
+    let hwnd = driver.window_hwnd(WindowId(1)).unwrap();
+    // SAFETY: posting to a live window of this thread.
+    unsafe { PostMessageW(Some(hwnd), WM_CLOSE, WPARAM(0), LPARAM(0)) }.unwrap();
+    driver.pump(SETTLE);
+    assert!(driver.windows().is_empty());
+    assert!(!driver.is_stopped(), "closing the last window quit the app");
 }

@@ -159,6 +159,22 @@ fn open_windows(shared: &Shared) -> Vec<WindowId> {
 /// open window, ascending, applying each reply before the next, until a
 /// `Quit` has been applied. Returns whether the app agreed to end: it
 /// quit, or it had no window left open to refuse with.
+/// An explicit request to quit the app from inside it (the `Quit` role, the
+/// standard Ctrl-Q): ask the core as for any termination request and, if
+/// it agreed (every window closed, or `Quit` applied), end the loop,
+/// whatever the quit-on-last-window-closed policy says. A veto keeps
+/// everything running.
+pub(super) fn quit_explicitly(shared: &Rc<Shared>) {
+    if shared.dispatching.get() {
+        // Never answered without the core: a nested loop delivered this.
+        return;
+    }
+    if request_termination(shared) {
+        shared.quit.set(true);
+        wake_loop(shared);
+    }
+}
+
 pub(super) fn request_termination(shared: &Rc<Shared>) -> bool {
     if shared.quit.get() {
         return true;

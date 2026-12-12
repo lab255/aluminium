@@ -50,7 +50,7 @@ use aluminium_core::protocol::{
 
 use super::dispatch::{dispatch_event, WINDOW_EX_STYLE_TOP_LEVEL, WINDOW_STYLE_TOP_LEVEL};
 use super::focus::focus_owner;
-use super::lifecycle::request_termination;
+use super::lifecycle::quit_explicitly;
 use super::state::{Shared, State};
 use super::util::{key, signed_x, signed_y, wide};
 use crate::logic::to_pt;
@@ -491,9 +491,7 @@ fn perform_role(shared: &Rc<Shared>, role: MenuRole, window: Option<WindowId>) {
                 }
             }
         }
-        MenuRole::Quit => {
-            request_termination(shared);
-        }
+        MenuRole::Quit => quit_explicitly(shared),
         // Redo (an EDIT has none), About (no standard box), Settings (sent
         // disabled) and the macOS-only roles (omitted) do nothing.
         _ => {}
@@ -523,7 +521,7 @@ pub(super) fn perform_shortcut(
         },
         None if modifiers == Modifiers::CONTROL => match key_pressed {
             Key::Character('q') => {
-                request_termination(shared);
+                quit_explicitly(shared);
                 true
             }
             Key::Character('w') => {
