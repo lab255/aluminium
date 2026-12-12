@@ -25,6 +25,10 @@ pub const CASES: &[Case] = &[
         the_app_stays_running_with_zero_windows,
     ),
     (
+        "the_production_loop_runs_with_zero_windows",
+        the_production_loop_runs_with_zero_windows,
+    ),
+    (
         "the_menu_bar_shows_the_apps_menus",
         the_menu_bar_shows_the_apps_menus,
     ),
@@ -136,6 +140,10 @@ pub const CASES: &[Case] = &[
     (
         "file_dialogs_choose_several_files_and_folders",
         file_dialogs_choose_several_files_and_folders,
+    ),
+    (
+        "file_dialogs_open_gtk_in_the_requested_mode",
+        file_dialogs_open_gtk_in_the_requested_mode,
     ),
 ];
 
@@ -316,6 +324,92 @@ fn the_app_stays_running_with_zero_windows() {
     let window = driver.window(WindowId(2)).unwrap();
     assert_eq!(window.title().as_deref(), Some("Again"));
     assert!(find_text(&driver, "back").is_some());
+}
+
+static LOOP_TICKS: AtomicUsize = AtomicUsize::new(0);
+static ZERO_WINDOW_TICKS: AtomicUsize = AtomicUsize::new(0);
+static REOPENED_SHOWN: AtomicUsize = AtomicUsize::new(0);
+
+/// The titles of the running application's visible windows (earlier cases
+/// in this process leave windows of their own, outside any application).
+fn visible_titles() -> Vec<String> {
+    gtk4::Window::list_toplevels()
+        .into_iter()
+        .filter_map(|w| w.downcast::<gtk4::Window>().ok())
+        .filter(|w| w.is_visible() && w.application().is_some())
+        .filter_map(|w| w.title().map(|t| t.to_string()))
+        .collect()
+}
+
+/// The production loop (`GtkBackend::run`, a real `GtkApplication`): an
+/// app that keeps running with no windows is held, its timer keeps
+/// ticking, and it can open a window again. Without the hold, GTK ends
+/// the application when its last window closes.
+fn the_production_loop_runs_with_zero_windows() {
+    use aluminium_gtk::GtkBackend;
+    LOOP_TICKS.store(0, Ordering::SeqCst);
+    ZERO_WINDOW_TICKS.store(0, Ordering::SeqCst);
+    REOPENED_SHOWN.store(0, Ordering::SeqCst);
+    // A guard against a hang: the core quits by itself after this.
+    std::env::set_var("ALUMINIUM_SMOKE_MS", "8000");
+    let app = App::new()
+        .quit_on_last_window_closed(false)
+        .window(Window::new("Launcher", || {
+            // A timer that belongs to no window: started from a post.
+            let handle = aluminium_core::ui_handle().expect("a core");
+            std::thread::spawn(move || {
+                let _ = handle.run_on_ui(|| {
+                    interval(30, || {
+                        let tick = LOOP_TICKS.fetch_add(1, Ordering::SeqCst) + 1;
+                        let titles = visible_titles();
+                        match tick {
+                            // Closed as the user closes it.
+                            2 => {
+                                for w in gtk4::Window::list_toplevels() {
+                                    if let Ok(w) = w.downcast::<gtk4::Window>() {
+                                        if w.title().as_deref() == Some("Launcher") {
+                                            w.close();
+                                        }
+                                    }
+                                }
+                            }
+                            4..=13 if titles.is_empty() => {
+                                ZERO_WINDOW_TICKS.fetch_add(1, Ordering::SeqCst);
+                            }
+                            14 => {
+                                open_window(
+                                    Window::new("Again", || Text::new("again").into())
+                                        .size(200.0, 80.0),
+                                );
+                            }
+                            18 => {
+                                if titles.iter().any(|t| t == "Again") {
+                                    REOPENED_SHOWN.store(1, Ordering::SeqCst);
+                                }
+                                quit();
+                            }
+                            _ => {}
+                        }
+                    })
+                    .detach();
+                });
+            });
+            Text::new("launcher").into()
+        }));
+    let result = app.run_with(GtkBackend::new().application_id("dev.aluminium.NativeTests"));
+    std::env::remove_var("ALUMINIUM_SMOKE_MS");
+    assert!(result.is_ok(), "{result:?}");
+    // Ticks 4 to 13, less any before the close took effect.
+    assert!(
+        ZERO_WINDOW_TICKS.load(Ordering::SeqCst) >= 8,
+        "the timer ticked with zero windows ({} ticks in all)",
+        LOOP_TICKS.load(Ordering::SeqCst)
+    );
+    assert_eq!(
+        REOPENED_SHOWN.load(Ordering::SeqCst),
+        1,
+        "a window opened again"
+    );
 }
 
 // ---- menu bar --------------------------------------------------------------
@@ -1385,4 +1479,63 @@ fn file_dialogs_choose_several_files_and_folders() {
         *chosen.borrow(),
         [vec![a, b], vec![std::path::PathBuf::from("/tmp")]]
     );
+}
+
+/// The real panel (GTK's own chooser: no portal under the test display)
+/// opens in the mode asked for: files or folders, one or several.
+fn file_dialogs_open_gtk_in_the_requested_mode() {
+    use gtk4::FileChooserAction as A;
+    let modes = [
+        ("One file", false, false, A::Open, false),
+        ("Files", false, true, A::Open, true),
+        ("One folder", true, false, A::SelectFolder, false),
+        ("Folders", true, true, A::SelectFolder, true),
+    ];
+    let mut driver = boot(
+        App::new().window(
+            Window::new("Modes", move || {
+                let mut column = Column::new();
+                for (title, directories, multiple, _, _) in modes {
+                    column = column.child(Button::new(title).on_click(move || {
+                        choose_files(
+                            FileDialogOptions::new(title)
+                                .directories(directories)
+                                .multiple(multiple),
+                            |_| {},
+                        );
+                    }));
+                }
+                column.into()
+            })
+            .size(300.0, 200.0),
+        ),
+    );
+    for (title, _, _, action, multiple) in modes {
+        driver.clear_events();
+        click_text(&mut driver, title);
+        assert!(
+            pump_until(&mut driver, Duration::from_secs(5), |d| !d
+                .file_choosers()
+                .is_empty()),
+            "{title}: GTK's chooser opened"
+        );
+        assert_eq!(driver.file_choosers(), [(action, multiple)], "{title}");
+        driver.cancel_file_dialogs();
+        assert!(
+            pump_until(&mut driver, Duration::from_secs(3), |d| {
+                d.file_choosers().is_empty()
+                    && has_event(d, |e| matches!(e, Event::FileDialogFinished(_)))
+            }),
+            "{title}: cancelled"
+        );
+    }
+    // With an old portal on the bus, GTK warns that it cannot choose
+    // folders through it, and uses its own chooser: that warning only.
+    let unexpected: Vec<String> = crate::harness::take_warnings()
+        .into_iter()
+        .filter(|w| {
+            !w.contains("not supported by GtkFileChooserNativePortal because portal is too old")
+        })
+        .collect();
+    assert!(unexpected.is_empty(), "{unexpected:#?}");
 }

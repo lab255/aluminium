@@ -36,6 +36,9 @@ mod primitives;
 #[path = "native/review.rs"]
 mod review;
 #[cfg(target_os = "linux")]
+#[path = "native/review_c.rs"]
+mod review_c;
+#[cfg(target_os = "linux")]
 #[path = "native/vocabulary.rs"]
 mod vocabulary;
 
@@ -49,6 +52,7 @@ fn main() {
             composition::CASES,
             conformance::CASES,
             primitives::CASES,
+            review_c::CASES,
         ]
         .concat(),
     ));
