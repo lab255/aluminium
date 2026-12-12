@@ -183,6 +183,26 @@ pub(crate) struct LayoutTokens {
     pub row_gap: Option<Length>,
     /// A maximum width from the theme's layout metrics.
     pub max_width: Option<WidthToken>,
+    /// A minimum height from the theme's layout metrics.
+    pub min_height: Option<HeightToken>,
+}
+
+/// A height the theme's [`LayoutMetrics`](crate::theme::LayoutMetrics)
+/// defines.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(crate) enum HeightToken {
+    /// The least a list in a scrolling page keeps: three regular rows.
+    ListFloor,
+}
+
+impl HeightToken {
+    fn resolve(self, theme: &Theme) -> Dim {
+        match self {
+            // Three rows: enough to show it is a list and scroll it. No
+            // layout metric names this, so the count is written here.
+            HeightToken::ListFloor => Dim::Px(theme.layout.row_height_regular * 3.0),
+        }
+    }
 }
 
 /// A width the theme's [`LayoutMetrics`](crate::theme::LayoutMetrics)
@@ -209,6 +229,7 @@ impl LayoutTokens {
             && self.margin.is_none()
             && self.row_gap.is_none()
             && self.max_width.is_none()
+            && self.min_height.is_none()
     }
 }
 
@@ -312,6 +333,12 @@ impl Style {
         self.edit_tokens(false, |t| t.max_width = Some(width));
     }
 
+    /// Set the minimum height to a theme height, resolved like token
+    /// spacing.
+    pub(crate) fn set_min_height_token(&mut self, height: HeightToken) {
+        self.edit_tokens(false, |t| t.min_height = Some(height));
+    }
+
     /// The layout semantics, created on first use.
     pub(crate) fn semantics_mut(&mut self) -> &mut LayoutSemantics {
         self.semantics.get_or_insert_with(Default::default)
@@ -345,6 +372,9 @@ impl Style {
         }
         if let Some(width) = tokens.max_width {
             style.max_width = width.resolve(theme);
+        }
+        if let Some(height) = tokens.min_height {
+            style.min_height = height.resolve(theme);
         }
         if let Some(gap) = tokens.gap {
             style.gap = gap.resolve(theme);

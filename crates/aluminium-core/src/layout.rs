@@ -13,6 +13,7 @@ use crate::style::{Align, Dim, Edges, Justify, Style};
 use crate::view::{ElementKind, View, ViewNode};
 use slotmap::SlotMap;
 use std::cell::RefCell;
+use std::collections::HashMap;
 use std::rc::Rc;
 use taffy::prelude::*;
 
@@ -190,8 +191,19 @@ fn default_size(
     let m = control_metrics(kind, style.control_size, metrics);
     let font_size = style.text_style(metrics).size;
     let body_size = metrics.body_font().size;
+    // The platform's default width is a preferred width: in a grid cell
+    // that stretches its content (a `fill` column), the control takes the
+    // cell's width instead.
+    let stretched = style
+        .semantics()
+        .and_then(|s| s.cell)
+        .is_some_and(|cell| cell.justify.is_none() || cell.justify == Some(Align::Stretch));
     (
-        m.default_width.map_or_else(auto, length),
+        if stretched {
+            auto()
+        } else {
+            m.default_width.map_or_else(auto, length)
+        },
         m.default_height_for(font_size, body_size)
             .map_or_else(auto, length),
     )
@@ -327,6 +339,16 @@ pub(crate) fn to_taffy(
     style
 }
 
+/// The most rows or columns a grid addresses; cells and spans past it are
+/// clamped (taffy's grid lines are `i16`).
+pub(crate) const GRID_MAX_TRACKS: u16 = 1 << 14;
+
+/// The one-based grid line that starts zero-based track `index`, clamped.
+fn grid_line(index: u16) -> i16 {
+    // At most GRID_MAX_TRACKS (16384), which fits an i16.
+    i16::try_from(index.min(GRID_MAX_TRACKS - 1) + 1).unwrap_or(i16::MAX)
+}
+
 /// The taffy display mode of a visible node with `s`: a grid for the
 /// `Grid` primitive, else a flex container.
 pub(crate) fn display(s: &Style) -> Display {
@@ -353,12 +375,12 @@ fn apply_grid(style: &mut taffy::Style, s: &Style) {
     }
     if let Some(cell) = semantics.cell {
         style.grid_row = taffy::Line {
-            start: line(i16::try_from(cell.row).unwrap_or(i16::MAX - 1) + 1),
+            start: line(grid_line(cell.row)),
             end: span(1),
         };
         style.grid_column = taffy::Line {
-            start: line(i16::try_from(cell.column).unwrap_or(i16::MAX - 1) + 1),
-            end: span(cell.span.max(1)),
+            start: line(grid_line(cell.column)),
+            end: span(cell.span.clamp(1, GRID_MAX_TRACKS)),
         };
         style.justify_self = cell.justify.map(align_items);
     }
@@ -543,12 +565,14 @@ fn items_extent(ctx: &MeasureCtx, measurer: &dyn TextMeasurer) -> (f32, f32) {
     (width, line_h)
 }
 
-/// How many times a layout may be recomputed after the semantic pass moves
+/// The most times a layout is recomputed after the semantic pass moves
 /// children. A pass reads the frames of the previous layout, so nested
-/// baseline rows settle one level per round; real trees settle in one or
-/// two. The cap only bounds a pathological tree, which is then left at its
-/// last round.
-pub(crate) const SEMANTIC_ROUNDS: usize = 4;
+/// baseline rows settle about one level per round and the layout runs to a
+/// fixpoint: the pass is monotone (each round only moves children that
+/// still differ by more than [`MARGIN_EPSILON`]), so it stops long before
+/// this. Reaching the cap means a tree that does not settle, a bug: debug
+/// builds assert, release builds keep the last round.
+pub(crate) const SEMANTIC_ROUNDS: usize = 64;
 
 /// The layout semantics that need a node's parent and its computed frames,
 /// applied as margins on taffy styles between layout computations:
@@ -685,7 +709,7 @@ impl SemanticPass<'_> {
         // lowest margin-top + baseline, then each child's top margin makes
         // up its difference.
         if axis != Axis::Column {
-            let mut lowest: Vec<(u16, f32)> = Vec::new();
+            let mut lowest: HashMap<u16, f32> = HashMap::new();
             let mut tops: Vec<Option<(u16, f32)>> = vec![None; parent.children.len()];
             for (i, &c) in parent.children.iter().enumerate() {
                 let child = &nodes[c];
@@ -704,18 +728,12 @@ impl SemanticPass<'_> {
                 let baseline = self.baseline(c).unwrap_or(height);
                 let at = margins[i].top + baseline;
                 tops[i] = Some((row, at));
-                match lowest.iter_mut().find(|(r, _)| *r == row) {
-                    Some((_, max)) => *max = max.max(at),
-                    None => lowest.push((row, at)),
-                }
+                let max = lowest.entry(row).or_insert(at);
+                *max = max.max(at);
             }
             for (i, top) in tops.into_iter().enumerate() {
                 if let Some((row, at)) = top {
-                    let max = lowest
-                        .iter()
-                        .find(|(r, _)| *r == row)
-                        .map_or(at, |(_, max)| *max);
-                    margins[i].top += max - at;
+                    margins[i].top += lowest.get(&row).copied().unwrap_or(at) - at;
                 }
             }
         }
@@ -765,7 +783,9 @@ impl SemanticPass<'_> {
         }
         let kind = widget_kind(node.kind)?;
         let m = control_metrics(kind, node.style.control_size, self.metrics);
-        m.text_inset?;
+        if m.text_inset.is_none() && !has_text(kind) {
+            return None;
+        }
         let layout = self.layout(key);
         let ctx = self.taffy.get_node_context(node.taffy);
         let text_style = ctx.map_or_else(
@@ -774,6 +794,15 @@ impl SemanticPass<'_> {
         );
         let font = self.measurer.font_metrics(&text_style);
         let frame_height = layout.size.height;
+        if m.text_inset.is_none() {
+            // A text control whose backend reports no text inset (Win32 and
+            // GTK until their Phase D): assume its first line is centred in
+            // its frame, which is how push buttons, fields and one-line
+            // labels draw on every platform, rather than aligning its
+            // bottom edge as if it had no text.
+            let line = self.measurer.measure("", &text_style, None).height;
+            return Some((frame_height - line) / 2.0 + font.ascent);
+        }
         let natural_height = match m.content_placement {
             ContentPlacement::Top => frame_height,
             _ => match ctx {
@@ -823,6 +852,33 @@ impl SemanticPass<'_> {
         self.taffy.set_style(node, style).expect("taffy set_style");
         self.changed = true;
     }
+}
+
+/// Whether a native `kind` draws text, so has a first baseline even when
+/// its backend reports no text inset.
+fn has_text(kind: WidgetKind) -> bool {
+    matches!(
+        kind,
+        WidgetKind::Label
+            | WidgetKind::Button
+            | WidgetKind::Checkbox
+            | WidgetKind::RadioGroup
+            | WidgetKind::Select
+            | WidgetKind::TextInput
+            | WidgetKind::SecureInput
+            | WidgetKind::NumberInput
+    )
+}
+
+/// Whether two styles differ in what the semantic pass reads but taffy's
+/// style does not show: `Align::Start` and `Align::Baseline` both map to
+/// taffy's flex-start, and alignment rects and grid cells live outside it.
+/// The store relays out when this is true, so a switch from start to
+/// baseline alignment (or back) is not skipped as "no change".
+pub(crate) fn semantics_differ(old: &Style, new: &Style) -> bool {
+    old.align_items != new.align_items
+        || old.align_self != new.align_self
+        || old.semantics != new.semantics
 }
 
 /// Margins closer than this are equal, so float noise between two layouts

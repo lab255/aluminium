@@ -120,14 +120,29 @@ impl Tree {
             compute(taffy);
             // Alignment rects and first baselines (WS-9 Phase B) move
             // children by margin from the computed frames; lay out again
-            // only when they did.
+            // until they stop moving (a fixpoint, normally one or two
+            // rounds; see `layout::SEMANTIC_ROUNDS`).
+            let mut settled = false;
             for _ in 0..layout::SEMANTIC_ROUNDS {
                 if !layout::apply_semantics(nodes, taffy, root, measurer.as_ref(), metrics.as_ref())
                 {
+                    settled = true;
                     break;
                 }
                 compute(taffy);
             }
+            debug_assert!(
+                settled
+                    || !layout::apply_semantics(
+                        nodes,
+                        taffy,
+                        root,
+                        measurer.as_ref(),
+                        metrics.as_ref()
+                    ),
+                "layout semantics did not settle in {} rounds",
+                layout::SEMANTIC_ROUNDS
+            );
 
             let root_layout = *taffy.layout(root_taffy).expect("taffy layout");
             let root_box = snapping::root_box(

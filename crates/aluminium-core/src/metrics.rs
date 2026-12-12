@@ -21,7 +21,7 @@ use crate::theme::{LayoutMetrics, Platform};
 /// height ([`ControlMetrics::first_baseline_in`]): an AppKit push button
 /// stretched from 24pt to 64pt draws its title 20pt lower (centred), while
 /// a text field keeps its text at the top.
-#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
+#[derive(Clone, Copy, PartialEq, Debug, Default)]
 #[non_exhaustive]
 pub enum ContentPlacement {
     /// The content stays at the top of the frame (labels, text fields, the
@@ -31,6 +31,12 @@ pub enum ContentPlacement {
     /// The content is centred vertically in the frame (push buttons,
     /// pop-up buttons, checkboxes).
     Center,
+    /// The content stays at the top until the frame is this many points
+    /// taller than its natural height, then is centred in the rest:
+    /// Aluminium's AppKit text field cell, whose drawing rect is inset 4pt
+    /// top and bottom and centres the text only once it has room past
+    /// that (24 → 64pt moves the text 16pt, not 20).
+    CenterPast(f32),
     /// The content sits at the bottom of the frame.
     Bottom,
 }
@@ -164,6 +170,7 @@ impl ControlMetrics {
         let shift = match self.content_placement {
             ContentPlacement::Top => 0.0,
             ContentPlacement::Center => extra / 2.0,
+            ContentPlacement::CenterPast(past) => (extra - past).max(0.0) / 2.0,
             ContentPlacement::Bottom => extra,
         };
         self.text_inset.map(|inset| inset + shift)
@@ -306,16 +313,23 @@ impl PlatformMetrics for DefaultMetrics {
             // that adds 1.2pt, rounded: an approximation of how the bezel
             // grows around taller text.
             // The bezel never draws shorter than its natural 24pt.
+            // The text sits 4pt below the top of the bezel (AppKit's
+            // first baseline is 17 = 4 + 12.6 ascent at 13pt), and the
+            // backend's field cell centres it once the frame is 8pt
+            // taller than its natural height (pixels read back from a
+            // rendered field: 24 → 64pt moves the text 16pt).
             WidgetKind::TextInput | WidgetKind::SecureInput => ControlMetrics::fixed(180.0, 24.0)
                 .with_chrome(12.0, 10.0)
                 .with_height_per_font_point(1.2)
                 .with_min_size(0.0, 24.0)
-                .with_text_inset(5.0),
+                .with_text_inset(4.0)
+                .with_content_placement(ContentPlacement::CenterPast(8.0)),
             WidgetKind::NumberInput => ControlMetrics::fixed(200.0, 24.0)
                 .with_chrome(12.0, 10.0)
                 .with_height_per_font_point(1.2)
                 .with_min_size(0.0, 24.0)
-                .with_text_inset(5.0),
+                .with_text_inset(4.0)
+                .with_content_placement(ContentPlacement::CenterPast(8.0)),
             // Bezel, chevron control, and cell margins around the widest
             // item title (measured on AppKit). No fixed default: a Select is
             // text-measured, so a long option list never truncates to an
@@ -443,9 +457,11 @@ mod tests {
     }
 
     /// Review item 2 (WS-9A): a control's first baseline in a frame taller
-    /// than its content follows how it places the content. An AppKit push
-    /// button centres its title: 24 → 64pt moves it 20pt. A text field and
-    /// a label keep theirs at the top.
+    /// than its content follows how it places the content. Read back from
+    /// AppKit controls rendered at 24 and 64pt (rows of glyph ink): a push
+    /// button, checkbox and pop-up centre the title (it moves 20pt); a
+    /// label keeps it at the top; Aluminium's text field cell moves it
+    /// 16pt (centred past an 8pt allowance).
     #[test]
     fn the_first_baseline_follows_how_a_control_places_its_content() {
         let font = FontMetrics {
@@ -467,9 +483,17 @@ mod tests {
         assert_eq!(button.first_baseline_in(20.0, 24.0, &font), Some(14.0));
         for kind in [
             WidgetKind::TextInput,
-            WidgetKind::Label,
-            WidgetKind::RadioGroup,
+            WidgetKind::SecureInput,
+            WidgetKind::NumberInput,
         ] {
+            let field = m(kind);
+            assert_eq!(field.content_placement, ContentPlacement::CenterPast(8.0));
+            assert_eq!(field.text_top_in(24.0, 24.0), Some(4.0), "{kind:?}");
+            assert_eq!(field.text_top_in(32.0, 24.0), Some(4.0), "{kind:?}");
+            assert_eq!(field.text_top_in(44.0, 24.0), Some(10.0), "{kind:?}");
+            assert_eq!(field.text_top_in(64.0, 24.0), Some(20.0), "{kind:?}");
+        }
+        for kind in [WidgetKind::Label, WidgetKind::RadioGroup] {
             let top = m(kind);
             assert_eq!(top.content_placement, ContentPlacement::Top, "{kind:?}");
             assert_eq!(

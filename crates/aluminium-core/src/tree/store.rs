@@ -805,7 +805,9 @@ impl Tree {
             {
                 new_style.min_size.height = current.min_size.height;
             }
-            *current != new_style
+            // The semantic pass reads alignment the taffy style cannot
+            // show (start and baseline are both flex-start there).
+            *current != new_style || layout::semantics_differ(&node.style, style)
         };
         node.relax_min_height = new_relax;
         node.style = style.clone();

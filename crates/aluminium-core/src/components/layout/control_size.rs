@@ -15,7 +15,11 @@ use std::rc::Rc;
 ///
 /// A sidebar or a status bar uses [`ControlSize::Small`] on macOS
 /// (`DESIGN_SYSTEM.md` §6.6). Components built inside can read the size
-/// with [`use_control_size`].
+/// with [`use_control_size`] while building: in a `Dyn`, or in the
+/// `build` function of [`ControlSizeScope::new_with`]. Content passed to
+/// [`ControlSizeScope::new`] was built before the scope existed, so a
+/// component that reads the size eagerly there sees the enclosing one; the
+/// controls it made still inherit the scope's size.
 ///
 /// ```
 /// use aluminium_core::prelude::*;
@@ -29,8 +33,13 @@ use std::rc::Rc;
 pub struct ControlSizeScope {
     /// The size the content's controls inherit.
     pub size: ControlSize,
-    /// The `content` slot.
-    pub content: View,
+    content: Content,
+}
+
+/// A scope's content: built already, or built inside the scope.
+enum Content {
+    Built(View),
+    Build(Box<dyn FnOnce() -> View>),
 }
 
 impl ControlSizeScope {
@@ -38,7 +47,25 @@ impl ControlSizeScope {
     pub fn new(size: ControlSize, content: impl Into<View>) -> Self {
         Self {
             size,
-            content: content.into(),
+            content: Content::Built(content.into()),
+        }
+    }
+
+    /// Like [`ControlSizeScope::new`], but `build` runs inside the scope,
+    /// so a component built there reads `size` with [`use_control_size`].
+    ///
+    /// ```
+    /// use aluminium_core::prelude::*;
+    /// use aluminium_core::components::layout::{use_control_size, ControlSizeScope};
+    /// let status_bar: View = ControlSizeScope::new_with(ControlSize::Small, || {
+    ///     Text::new(format!("{:?}", use_control_size())) // "Small"
+    /// })
+    /// .into();
+    /// ```
+    pub fn new_with<V: Into<View>>(size: ControlSize, build: impl FnOnce() -> V + 'static) -> Self {
+        Self {
+            size,
+            content: Content::Build(Box::new(move || build().into())),
         }
     }
 }
@@ -57,12 +84,18 @@ pub fn use_control_size() -> ControlSize {
 impl From<ControlSizeScope> for View {
     fn from(scope: ControlSizeScope) -> View {
         let ControlSizeScope { size, content } = scope;
-        let content = inherit(content, size);
+        let content = match content {
+            Content::Built(view) => Content::Built(inherit(view, size)),
+            build => build,
+        };
         View {
             node: ViewNode::Scoped(ScopedView {
                 build: Box::new(move || {
                     provide_context(InheritedControlSize(size));
-                    content
+                    match content {
+                        Content::Built(view) => view,
+                        Content::Build(build) => inherit(build(), size),
+                    }
                 }),
                 scope: None,
             }),

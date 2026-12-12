@@ -2,7 +2,7 @@
 
 use super::{aligning_visible_edges, edit_style, ControlSizeScope};
 use crate::protocol::ControlSize;
-use crate::style::{Align, Dim, Edges, WidthToken};
+use crate::style::{Align, Dim, Edges, HeightToken, WidthToken};
 use crate::theme::{Insets, Length, Space};
 use crate::view::{Column, ElementKind, Scroll, View, ViewNode};
 
@@ -10,13 +10,15 @@ use crate::view::{Column, ElementKind, Scroll, View, ViewNode};
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
 #[non_exhaustive]
 pub enum PageScroll {
-    /// Scroll when the content is taller than the page, unless one of the
-    /// page's own children is a `Scroll` (a list, say): the page then fits
-    /// its container and that child scrolls instead.
+    /// The page's content is in a scroll view, which scrolls when the
+    /// content is taller than the page. A growing `Scroll` among the
+    /// page's own children (a list) fills the height the other children
+    /// leave, so it scrolls itself while they fit, and keeps a few rows'
+    /// height when they do not, so everything stays reachable. The page's
+    /// structure does not depend on its children: adding a list never
+    /// recreates the rest (a field being edited keeps its edit).
     #[default]
     Automatic,
-    /// Always put the content in a scroll view.
-    Always,
     /// Never scroll: the page is its container's height and its content
     /// overflows (or a growing child shrinks) inside it.
     Never,
@@ -57,7 +59,8 @@ impl Default for PageProps {
 /// - clamps its content to the theme's
 ///   [`content_max_width`](crate::theme::LayoutMetrics::content_max_width)
 ///   (none on macOS, 1000 on Windows, 600 on GNOME), centred;
-/// - scrolls when its content is taller than it (see [`PageScroll`]);
+/// - scrolls when its content is taller than it, a growing list inside it
+///   filling the room the rest leaves (see [`PageScroll`]);
 /// - pads by the window's insets (zero until the window reports them; WS-1
 ///   Phase D adds the event).
 ///
@@ -127,6 +130,29 @@ impl Page {
     }
 }
 
+/// A growing `Scroll` child of a scrolling page (a list) takes only the
+/// height the other children leave (flex basis 0, not its whole content),
+/// and never less than the theme's list floor, so it scrolls itself while
+/// the page fits and stays usable when the page has to scroll. An app's own
+/// basis or minimum height wins.
+fn list_fills_the_rest(child: View) -> View {
+    let ViewNode::Element(mut el) = child.node else {
+        return child;
+    };
+    let s = &mut el.style;
+    if el.kind == ElementKind::Scroll && s.flex_grow > 0.0 {
+        if s.flex_basis == Dim::Auto {
+            s.flex_basis = Dim::Px(0.0);
+        }
+        if s.min_height == Dim::Auto {
+            s.set_min_height_token(HeightToken::ListFloor);
+        }
+    }
+    View {
+        node: ViewNode::Element(el),
+    }
+}
+
 /// The window's insets: the parts of it that content must keep clear of (a
 /// transparent title bar, rounded corners). A constant until the window
 /// reports them (WS-1 Phase D); then a page follows the window's.
@@ -142,12 +168,11 @@ impl From<Page> for View {
             scroll,
             control_size,
         } = page.props;
-        let scrolls = match scroll {
-            PageScroll::Always => true,
-            PageScroll::Never => false,
-            PageScroll::Automatic => !page.content.iter().any(|child| {
-                matches!(&child.node, ViewNode::Element(el) if el.kind == ElementKind::Scroll)
-            }),
+        let scrolls = scroll == PageScroll::Automatic;
+        let content: Vec<View> = if scrolls {
+            page.content.into_iter().map(list_fills_the_rest).collect()
+        } else {
+            page.content
         };
         // The readable column: as wide as the page up to the theme's
         // maximum, and as tall as the page, so a growing child gets the
@@ -158,7 +183,7 @@ impl From<Page> for View {
             .grow()
             .min_height(0.0)
             .width_percent(100.0)
-            .children(page.content);
+            .children(content);
         let content = edit_style(aligning_visible_edges(content.into()), |s| {
             s.set_max_width_token(WidthToken::ContentMax)
         });

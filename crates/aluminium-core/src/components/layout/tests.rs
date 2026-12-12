@@ -132,7 +132,7 @@ fn a_page_fills_and_keeps_the_window_margin() {
         let ui = run(layout, 500.0, 400.0, || {
             Page::new()
                 .child(Text::new("first"))
-                .child(Scroll::new(Column::new()).grow())
+                .child(Scroll::new(Column::new()).grow().test_id("list"))
                 .child(Text::new("last"))
                 .into()
         });
@@ -144,9 +144,8 @@ fn a_page_fills_and_keeps_the_window_margin() {
         assert_eq!(first.width, 500.0 - 2.0 * m, "{name}");
         let last = frame(&ui, "last");
         assert_eq!(last.y + last.height, 400.0 - m, "{name}: at the bottom");
-        let scroll = ui
-            .widget(ui.only(crate::protocol::WidgetKind::Scroll))
-            .frame;
+        // The page's own scroll view holds the list's.
+        let scroll = ui.widget(ui.find_by_test_id("list").expect("list")).frame;
         assert!(scroll.height > 0.0, "{name}: the scroll gets the room");
         assert_eq!(scroll.y - (first.y + first.height), layout.control);
     }
@@ -257,6 +256,18 @@ fn first_baseline(ui: &HeadlessUi, text: &str, font_size: f32) -> f32 {
     let id = ui
         .find_by_text(text)
         .unwrap_or_else(|| panic!("no {text:?}"));
+    baseline_of(ui, id, font_size)
+}
+
+/// The first baseline of the widget with a test id (a text field).
+fn baseline_by_test_id(ui: &HeadlessUi, test_id: &str, font_size: f32) -> f32 {
+    let id = ui
+        .find_by_test_id(test_id)
+        .unwrap_or_else(|| panic!("no {test_id:?}"));
+    baseline_of(ui, id, font_size)
+}
+
+fn baseline_of(ui: &HeadlessUi, id: crate::protocol::WidgetId, font_size: f32) -> f32 {
     let w = ui.widget(id);
     let frame = ui.absolute_frame(id);
     let m = DefaultMetrics.control_metrics(w.kind, ControlSize::Regular);
@@ -307,12 +318,7 @@ fn a_label_a_field_and_a_button_in_an_hstack_share_a_first_baseline() {
                 .into()
         });
         // Frames are snapped to whole points at scale 1.
-        let field = ui.find_by_test_id("field").expect("the field");
-        let field_baseline = {
-            let f = ui.absolute_frame(field);
-            let font = HeuristicMeasurer.font_metrics(&TextStyle::default());
-            f.y + 5.0 + font.ascent
-        };
+        let field_baseline = baseline_by_test_id(&ui, "field", 13.0);
         assert_baselines_meet(&ui, &[("Name", 13.0), ("Save", 13.0)], PIXEL);
         let label = first_baseline(&ui, "Name", 13.0);
         assert!((label - field_baseline).abs() <= PIXEL, "{name}: field");
@@ -534,6 +540,9 @@ fn in_a_two_column_grid_the_first_column_is_as_wide_as_its_widest_label() {
         }
         let a = ui.absolute_frame(ui.find_by_test_id("a").unwrap());
         let b = ui.absolute_frame(ui.find_by_test_id("b").unwrap());
+        // A default field in a stretching fill column fills it (review
+        // minor): it ends at the grid's trailing edge, the window's.
+        assert_eq!(a.x + a.width, 600.0, "{name}: the field fills its column");
         let choose = frame(&ui, "Choose");
         for x in [a.x, b.x, choose.x] {
             assert_eq!(
@@ -545,13 +554,10 @@ fn in_a_two_column_grid_the_first_column_is_as_wide_as_its_widest_label() {
         // Row gap is the theme's control gap.
         assert_eq!(b.y - (a.y + a.height), layout.control, "{name}: row gap");
         // Each label shares its control's first baseline.
-        let font = HeuristicMeasurer.font_metrics(&TextStyle::default());
-        for (label, field) in [("Name:", a), ("Email address:", b)] {
+        for (label, field) in [("Name:", "a"), ("Email address:", "b")] {
             let l = first_baseline(&ui, label, 13.0);
-            assert!(
-                (l - (field.y + 5.0 + font.ascent)).abs() <= PIXEL,
-                "{name}: {label}"
-            );
+            let f = baseline_by_test_id(&ui, field, 13.0);
+            assert!((l - f).abs() <= PIXEL, "{name}: {label}");
         }
         assert_baselines_meet(&ui, &[("Role:", 13.0), ("Choose", 13.0)], PIXEL);
     }
@@ -690,8 +696,20 @@ struct Native(std::collections::HashMap<String, NativeWidget>);
 
 impl Native {
     fn new(view: fn() -> View, metrics: impl PlatformMetrics + 'static) -> Native {
+        Native::themed(view, metrics, None)
+    }
+
+    fn themed(
+        view: impl Fn() -> View + 'static,
+        metrics: impl PlatformMetrics + 'static,
+        layout: Option<LayoutMetrics>,
+    ) -> Native {
         use crate::protocol::{Mutation, Prop};
-        let core = crate::UiCore::new(App::new().window(Window::new("t", view).size(400.0, 300.0)));
+        let mut app = App::new().window(Window::new("t", view).size(400.0, 300.0));
+        if let Some(layout) = layout {
+            app = app.theme(Theme::system().with_layout(layout));
+        }
+        let core = crate::UiCore::new(app);
         core.set_metrics(metrics);
         let mut names = std::collections::HashMap::new();
         let mut widgets = std::collections::HashMap::new();
@@ -873,4 +891,330 @@ fn dividers_and_spacers_stay_out_of_baseline_alignment() {
     assert_eq!(divider.y, 0.0);
     assert_eq!(divider.height, row_height);
     assert_baselines_meet(&ui, &[("big", 30.0), ("b", 13.0)], PIXEL);
+}
+
+// ---------------------------------------------------------------------
+// WS-9 Phase B review (Astra): regressions.
+// ---------------------------------------------------------------------
+
+/// Review finding 1: a page's structure does not depend on its children.
+/// Adding a list (a growing `Scroll`) to a page while a field in it is
+/// being edited keeps the field: same widget, still focused, text kept.
+/// (A field without a binding is remounted by any rebuild once typed in,
+/// page or not: the reconciler's rule, so the probe binds it.)
+#[test]
+fn adding_a_list_to_a_page_keeps_the_field_being_edited() {
+    use crate::reactive::signal;
+    let list = signal(false);
+    let name = signal(String::new());
+    let mut ui = HeadlessUi::new(App::new().window(Window::new("t", move || {
+        crate::view::Dyn::new(move || {
+            let mut page = Page::new()
+                .child(Text::new("Name"))
+                .child(TextInput::new().bind(name).test_id("field"));
+            if list.get() {
+                page = page.child(Scroll::new(Column::new().child(Text::new("item"))).grow());
+            }
+            page.into()
+        })
+        .into()
+    })));
+    let field = ui.find_by_test_id("field").expect("the field");
+    let root = ui.native_children(crate::protocol::NativeParent::Window(crate::WindowId(1)));
+    ui.focus(field);
+    ui.type_text(field, "draft");
+    list.set(true);
+    ui.flush();
+    assert!(ui.has_text("item"), "the list is shown");
+    assert_eq!(ui.find_by_test_id("field"), Some(field), "not remounted");
+    assert_eq!(ui.focused(), Some(field));
+    assert_eq!(ui.widget(field).text, "draft");
+    assert_eq!(
+        ui.native_children(crate::protocol::NativeParent::Window(crate::WindowId(1))),
+        root,
+        "the page's root view is the same"
+    );
+    list.set(false);
+    ui.flush();
+    assert_eq!(ui.find_by_test_id("field"), Some(field));
+    assert_eq!(ui.widget(field).text, "draft");
+}
+
+/// Review finding 1: a page with a list and more other content than fits
+/// scrolls, so everything stays reachable, and the list keeps at least
+/// three rows' height (the theme's list floor).
+#[test]
+fn a_page_with_a_list_and_too_much_else_keeps_everything_reachable() {
+    for (name, table) in TABLES {
+        let layout = table();
+        let ui = run(layout, 300.0, 200.0, || {
+            Page::new()
+                .child(
+                    Scroll::new(
+                        Column::new().children((0..50).map(|i| Text::new(format!("item {i}")))),
+                    )
+                    .grow()
+                    .test_id("list"),
+                )
+                .children((0..20).map(|i| Text::new(format!("row {i}"))))
+                .child(Button::new("footer"))
+                .into()
+        });
+        let windows = ui.native_children(crate::protocol::NativeParent::Window(crate::WindowId(1)));
+        let [outer] = windows[..] else {
+            panic!("{name}: one root view, got {windows:?}")
+        };
+        let outer = ui.widget(outer);
+        assert_eq!(outer.kind, WidgetKind::Scroll, "{name}");
+        let (_, content_height) = outer.scroll_content.expect("a content size");
+        let footer = ui.widget(ui.find_by_text("footer").unwrap()).frame;
+        assert!(
+            footer.y + footer.height <= content_height,
+            "{name}: the footer is inside the page's scrolling content"
+        );
+        assert!(content_height > 200.0, "{name}: the page scrolls");
+        let list = ui.widget(ui.find_by_test_id("list").unwrap()).frame;
+        assert!(
+            list.height >= layout.row_height_regular * 3.0,
+            "{name}: the list keeps three rows: {}",
+            list.height
+        );
+    }
+}
+
+/// Review finding 2: switching a row from start to baseline alignment
+/// takes effect without a resize (the Taffy style is the same either way,
+/// so the store has to compare the semantics).
+#[test]
+fn entering_baseline_alignment_moves_children_at_once() {
+    use crate::reactive::signal;
+    let baseline = signal(false);
+    let mut ui = HeadlessUi::new(App::new().window(Window::new("t", move || {
+        crate::view::Dyn::new(move || {
+            let align = if baseline.get() {
+                Align::Baseline
+            } else {
+                Align::Start
+            };
+            Row::new()
+                .align(align)
+                .child(Text::new("big").font_size(36.0))
+                .child(Text::new("small"))
+                .into()
+        })
+        .into()
+    })));
+    assert_eq!(frame(&ui, "small").y, 0.0);
+    baseline.set(true);
+    ui.flush();
+    assert!(frame(&ui, "small").y > 0.0, "moved down to the baseline");
+    assert_baselines_meet(&ui, &[("big", 36.0), ("small", 13.0)], PIXEL);
+}
+
+/// Review finding 3: a text field drawn taller than its natural height
+/// keeps its text near the top until it has 8pt to spare, then centres
+/// what is left, as the AppKit cell does; a label next to it meets it.
+#[test]
+fn a_tall_field_shares_a_baseline_with_its_label() {
+    for height in [22.0, 32.0, 64.0] {
+        let ui = run(LayoutMetrics::macos(), 600.0, 300.0, move || {
+            HStack::new()
+                .child(Text::new("Name"))
+                .child(TextInput::new().height(height).test_id("field"))
+                .into()
+        });
+        let label = first_baseline(&ui, "Name", 13.0);
+        let field = baseline_by_test_id(&ui, "field", 13.0);
+        assert!(
+            (label - field).abs() <= PIXEL,
+            "{height}: {label} vs {field}"
+        );
+    }
+}
+
+/// Faithful copies of the Win32 backend's metric constructors at 96 DPI
+/// with Segoe UI 9pt (`aluminium-windows/src/win32/metrics.rs`): no text
+/// insets, one size class.
+#[derive(Clone)]
+struct Win32Like;
+impl PlatformMetrics for Win32Like {
+    fn control_metrics(&self, kind: WidgetKind, size: ControlSize) -> ControlMetrics {
+        let base = DefaultMetrics.control_metrics(kind, size);
+        let (body, edit_height) = (12.0, 23.0);
+        match kind {
+            WidgetKind::Label => ControlMetrics::chrome(2.0, 0.0),
+            // BCM_GETIDEALSIZE minus the text: 23px tall with a 16px line.
+            WidgetKind::Button => ControlMetrics::chrome(16.0, 7.0),
+            WidgetKind::Checkbox | WidgetKind::RadioGroup => ControlMetrics::chrome(20.0, 1.0),
+            WidgetKind::Select => ControlMetrics::chrome(30.0, 8.0),
+            WidgetKind::TextInput | WidgetKind::SecureInput | WidgetKind::NumberInput => {
+                ControlMetrics::fixed(base.default_width.unwrap_or(180.0), edit_height)
+                    .with_chrome(base.chrome.width, edit_height - body)
+                    .with_height_per_font_point(base.height_per_font_point)
+            }
+            _ => base,
+        }
+    }
+    fn body_font(&self) -> TextStyle {
+        TextStyle {
+            size: 12.0,
+            ..TextStyle::default()
+        }
+    }
+    fn system_color(&self, color: SystemColor, appearance: Appearance) -> Rgba {
+        DefaultMetrics.system_color(color, appearance)
+    }
+}
+
+/// Faithful copies of what the GTK backend measures under Adwaita
+/// (`aluminium-gtk/src/linux/metrics.rs`): 34px buttons and entries, no
+/// text insets.
+#[derive(Clone)]
+struct GtkLike;
+impl PlatformMetrics for GtkLike {
+    fn control_metrics(&self, kind: WidgetKind, size: ControlSize) -> ControlMetrics {
+        let base = DefaultMetrics.control_metrics(kind, size);
+        let line = 13.0 * 1.2;
+        match kind {
+            WidgetKind::Label => ControlMetrics::chrome(4.0, 0.0),
+            WidgetKind::Button | WidgetKind::Select => {
+                ControlMetrics::chrome(34.0, 34.0 - line).with_default_size(None, Some(34.0))
+            }
+            WidgetKind::Checkbox | WidgetKind::RadioGroup => ControlMetrics::chrome(28.0, 4.0),
+            WidgetKind::TextInput | WidgetKind::SecureInput | WidgetKind::NumberInput => {
+                ControlMetrics::fixed(180.0, 34.0).with_chrome(base.chrome.width, 34.0 - 13.0)
+            }
+            _ => base,
+        }
+    }
+    fn body_font(&self) -> TextStyle {
+        DefaultMetrics.body_font()
+    }
+    fn system_color(&self, color: SystemColor, appearance: Appearance) -> Rgba {
+        DefaultMetrics.system_color(color, appearance)
+    }
+}
+
+/// Review finding 4: under each platform's own metrics and layout table, a
+/// label, a field, a 64pt button and a checkbox in an `HStack` share a
+/// first baseline. Win32 and GTK report no text inset, so their controls
+/// are taken to centre their first line: the label is not aligned to the
+/// tall button's bottom edge.
+#[test]
+fn baselines_meet_under_each_platforms_metrics() {
+    fn view() -> View {
+        HStack::new()
+            .child(Text::new("Name"))
+            .child(TextInput::new().test_id("field"))
+            .child(Button::new("Tall").height(64.0))
+            .child(Checkbox::new("Check"))
+            .into()
+    }
+    fn check(name: &str, metrics: impl PlatformMetrics + Clone + 'static, layout: LayoutMetrics) {
+        let ui = Native::themed(view, metrics.clone(), Some(layout));
+        let style = metrics.body_font();
+        let font = HeuristicMeasurer.font_metrics(&style);
+        let line = HeuristicMeasurer.measure("", &style, None).height;
+        // Computed here, not by the layout pass: each control's first line
+        // is where its metrics put it, or centred without a text inset.
+        let baseline = |name: &str, kind: WidgetKind| {
+            let f = ui.get(name).frame;
+            let m = metrics.control_metrics(kind, ControlSize::Regular);
+            let natural = m
+                .default_height_for(style.size, style.size)
+                .unwrap_or(line + m.chrome.height);
+            f.y + m
+                .first_baseline_in(f.height, natural, &font)
+                .unwrap_or((f.height - line) / 2.0 + font.ascent)
+        };
+        let label = baseline("Name", WidgetKind::Label);
+        for (other, kind) in [
+            ("field", WidgetKind::TextInput),
+            ("Tall", WidgetKind::Button),
+            ("Check", WidgetKind::Checkbox),
+        ] {
+            let b = baseline(other, kind);
+            assert!(
+                (label - b).abs() <= PIXEL,
+                "{name}: Name {label} vs {other} {b}"
+            );
+        }
+        let tall = ui.get("Tall").frame;
+        assert!(
+            label < tall.y + tall.height - line,
+            "{name}: the label is not at the button's bottom"
+        );
+    }
+    check("macos", DefaultMetrics, LayoutMetrics::macos());
+    check("windows", Win32Like, LayoutMetrics::windows());
+    check("gnome", GtkLike, LayoutMetrics::gnome());
+}
+
+/// Review finding 5: baselines propagate through any nesting depth on the
+/// first layout. Six nested rows, each with a bigger label than the one
+/// inside: the first frames are the settled ones (a resize that changes no
+/// height moves nothing).
+#[test]
+fn deeply_nested_rows_are_settled_on_first_mount() {
+    fn nest(depth: u32) -> View {
+        let label = Text::new(format!("depth {depth}")).font_size(10.0 + depth as f32 * 4.0);
+        if depth == 0 {
+            return HStack::new().child(label).child(Button::new("leaf")).into();
+        }
+        HStack::new().child(nest(depth - 1)).child(label).into()
+    }
+    let mut ui = run(LayoutMetrics::macos(), 900.0, 300.0, || nest(6));
+    let names: Vec<String> = (0..=6)
+        .map(|d| format!("depth {d}"))
+        .chain(["leaf".to_string()])
+        .collect();
+    let first: Vec<Rect> = names.iter().map(|n| window_frame(&ui, n)).collect();
+    ui.resize(crate::WindowId(1), 901.0, 300.0);
+    let again: Vec<Rect> = names.iter().map(|n| window_frame(&ui, n)).collect();
+    assert_eq!(first, again);
+    let texts: Vec<(&str, f32)> = names
+        .iter()
+        .enumerate()
+        .map(|(d, n)| {
+            (
+                n.as_str(),
+                if d == 7 { 13.0 } else { 10.0 + d as f32 * 4.0 },
+            )
+        })
+        .collect();
+    assert_baselines_meet(&ui, &texts, PIXEL);
+}
+
+/// Review minor: a span past the grid's track limit is clamped, not a
+/// panic in Taffy's line arithmetic.
+#[test]
+fn a_huge_grid_span_is_clamped() {
+    let ui = run(LayoutMetrics::macos(), 400.0, 300.0, || {
+        Grid::new()
+            .row([
+                GridItem::new(Text::new("wide")).span(u16::MAX),
+                GridItem::new(Text::new("next")),
+            ])
+            .row([GridItem::new(Text::new("below")).span(32767)])
+            .into()
+    });
+    assert!(ui.has_text("next") && ui.has_text("below"));
+}
+
+/// Review minor: inside `ControlSizeScope::new_with`, a component reads the
+/// scope's size while it is being built.
+#[test]
+fn a_component_built_inside_a_scope_reads_its_size() {
+    let ui = sized(|| {
+        ControlSizeScope::new_with(ControlSize::Small, || {
+            let size = use_control_size();
+            Column::new()
+                .align(Align::Start)
+                .child(Text::new(format!("{size:?}")))
+                .child(Button::new("in"))
+        })
+        .into()
+    });
+    ui.get("Small");
+    assert_eq!(ui.get("in").control_size, ControlSize::Small);
 }
