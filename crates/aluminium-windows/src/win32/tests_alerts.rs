@@ -1,0 +1,204 @@
+//! Native tests for alerts (`alerts.rs`): task dialogs opened from the
+//! loop and answered through their own buttons.
+
+use std::cell::RefCell;
+use std::rc::Rc;
+
+use aluminium_core::inspect::{BackendTestDriver, NativeAction};
+use aluminium_core::prelude::*;
+use aluminium_core::protocol::{
+    AlertButton, AlertOptions, AlertStyle, ButtonRole, DialogPresentation, Event, WidgetKind,
+    WindowId,
+};
+use aluminium_core::show_alert;
+
+use super::alerts::{display_order, reported_button};
+use super::tests::{nth, pump_until_joined, serial, start, watch_modal_dialog, SETTLE};
+
+type Results = Rc<RefCell<Vec<Option<usize>>>>;
+
+fn options(cancel: bool) -> AlertOptions {
+    let mut options = AlertOptions::new("Delete the file?")
+        .message("This cannot be undone.")
+        .style(AlertStyle::Warning)
+        .button(AlertButton::new("Delete").role(ButtonRole::Destructive))
+        .button(AlertButton::new("Keep").role(ButtonRole::Default));
+    if cancel {
+        options = options.button(AlertButton::new("Cancel").role(ButtonRole::Cancel));
+    }
+    options
+}
+
+/// A window whose button shows `count` alerts from one handler.
+fn alert_app(results: Results, count: usize, cancel: bool) -> App {
+    App::new().window(
+        Window::new("Alerts", move || {
+            let results = results.clone();
+            Column::new()
+                .padding(12.0)
+                .child(Button::new("Ask").on_click(move || {
+                    for _ in 0..count {
+                        let results = results.clone();
+                        show_alert(options(cancel), move |b| results.borrow_mut().push(b));
+                    }
+                }))
+                .into()
+        })
+        .size(300.0, 160.0),
+    )
+}
+
+#[test]
+fn buttons_are_shown_in_windows_order_and_reported_as_sent() {
+    let buttons = options(true).buttons;
+    assert_eq!(display_order(&buttons), [0, 1, 2], "Cancel already last");
+    let cancel_first = vec![
+        AlertButton::new("Cancel").role(ButtonRole::Cancel),
+        AlertButton::new("OK").role(ButtonRole::Default),
+    ];
+    assert_eq!(display_order(&cancel_first), [1, 0], "Cancel goes last");
+    assert_eq!(reported_button(&cancel_first, 101), Some(1));
+    // Escape or the close box: the Cancel button, else nothing.
+    assert_eq!(reported_button(&cancel_first, 2), Some(0));
+    assert_eq!(reported_button(&options(false).buttons, 2), None);
+    assert_eq!(reported_button(&cancel_first, 102), None, "out of range");
+}
+
+#[test]
+fn an_alert_reports_the_pressed_button_once() {
+    let _serial = serial();
+    let results = Results::default();
+    let mut driver = start(alert_app(results.clone(), 1, true));
+    driver.respond_to_next_alert(Some(1));
+    driver.perform(nth(&driver, WidgetKind::Button, 0), NativeAction::Click);
+    driver.pump(SETTLE * 4);
+    assert_eq!(*results.borrow(), [Some(1)]);
+    let completed: Vec<_> = driver
+        .take_events()
+        .into_iter()
+        .filter(|e| matches!(e, Event::AlertCompleted { .. }))
+        .collect();
+    assert_eq!(completed.len(), 1, "{completed:?}");
+    assert!(driver.alert_dialog().is_none(), "the dialog is gone");
+    assert!(driver.take_error().is_none());
+}
+
+#[test]
+fn dismissing_chooses_the_cancel_button_or_reports_none() {
+    let _serial = serial();
+    let with_cancel = Results::default();
+    let mut driver = start(alert_app(with_cancel.clone(), 1, true));
+    driver.respond_to_next_alert(None);
+    driver.perform(nth(&driver, WidgetKind::Button, 0), NativeAction::Click);
+    driver.pump(SETTLE * 4);
+    assert_eq!(*with_cancel.borrow(), [Some(2)], "Escape chose Cancel");
+    drop(driver);
+
+    let without = Results::default();
+    let mut driver = start(alert_app(without.clone(), 1, false));
+    driver.respond_to_next_alert(None);
+    driver.perform(nth(&driver, WidgetKind::Button, 0), NativeAction::Click);
+    driver.pump(SETTLE * 4);
+    assert_eq!(*without.borrow(), [None]);
+}
+
+#[test]
+fn alerts_from_one_handler_show_one_at_a_time_in_request_order() {
+    let _serial = serial();
+    let results = Results::default();
+    let mut driver = start(alert_app(results.clone(), 3, true));
+    driver.respond_to_next_alert(Some(0));
+    driver.respond_to_next_alert(Some(1));
+    driver.respond_to_next_alert(Some(2));
+    driver.perform(nth(&driver, WidgetKind::Button, 0), NativeAction::Click);
+    driver.pump(SETTLE * 6);
+    assert_eq!(*results.borrow(), [Some(0), Some(1), Some(2)]);
+}
+
+#[test]
+fn an_alert_whose_window_closed_first_never_opens_or_reports() {
+    let _serial = serial();
+    let results = Results::default();
+    let app = {
+        let results = results.clone();
+        App::new()
+            .window(Window::new("Keep", || Text::new("keep").into()).size(200.0, 100.0))
+            .window(
+                Window::new("Closing", move || {
+                    let results = results.clone();
+                    Button::new("Ask and close")
+                        .on_click(move || {
+                            let results = results.clone();
+                            show_alert(
+                                options(true).presentation(DialogPresentation::Sheet),
+                                move |b| results.borrow_mut().push(b),
+                            );
+                            WindowHandle::current().unwrap().close();
+                        })
+                        .into()
+                })
+                .size(200.0, 100.0),
+            )
+    };
+    let mut driver = start(app);
+    driver.respond_to_next_alert(Some(0));
+    driver.perform(nth(&driver, WidgetKind::Button, 0), NativeAction::Click);
+    driver.pump(SETTLE * 2);
+    assert_eq!(driver.windows(), vec![WindowId(1)]);
+    assert!(results.borrow().is_empty(), "the callback was dropped");
+    assert!(!driver
+        .take_events()
+        .iter()
+        .any(|e| matches!(e, Event::AlertCompleted { .. })));
+    assert!(driver.take_error().is_none());
+}
+
+#[test]
+fn a_modal_alert_completes_and_enables_the_other_windows_again() {
+    let _serial = serial();
+    use windows::Win32::UI::Input::KeyboardAndMouse::IsWindowEnabled;
+    let seen = Rc::new(RefCell::new(None));
+    let app = {
+        let seen = seen.clone();
+        App::new()
+            .window(
+                Window::new("Main", move || {
+                    let seen = seen.clone();
+                    Button::new("Ask")
+                        .on_click(move || {
+                            let seen = seen.clone();
+                            show_alert(
+                                options(true).presentation(DialogPresentation::Modal),
+                                move |b| *seen.borrow_mut() = Some(b),
+                            );
+                        })
+                        .into()
+                })
+                .size(200.0, 100.0),
+            )
+            .window(Window::new("Other", || Text::new("other").into()).size(200.0, 100.0))
+    };
+    let mut driver = start(app);
+    let main = driver.window_hwnd(WindowId(1)).unwrap();
+    let other = driver.window_hwnd(WindowId(2)).unwrap();
+    driver.respond_to_next_alert(Some(1));
+    driver.perform(nth(&driver, WidgetKind::Button, 0), NativeAction::Click);
+    driver.pump(SETTLE * 4);
+    assert_eq!(*seen.borrow(), Some(Some(1)));
+    // Left unanswered, the alert stays open while a helper looks at the
+    // other window, then cancels it.
+    driver.leave_unarmed_dialogs_open();
+    let watcher = watch_modal_dialog(main, other);
+    driver.perform(nth(&driver, WidgetKind::Button, 0), NativeAction::Click);
+    assert_eq!(
+        pump_until_joined(&mut driver, watcher),
+        Some(false),
+        "the other window is disabled while the alert shows"
+    );
+    assert_eq!(*seen.borrow(), Some(Some(2)), "cancelled");
+    // SAFETY: plain query.
+    assert!(
+        unsafe { IsWindowEnabled(other) }.as_bool(),
+        "enabled again afterwards"
+    );
+}

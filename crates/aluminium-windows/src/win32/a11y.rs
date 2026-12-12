@@ -183,6 +183,8 @@ fn annotated_role(kind: WidgetKind, a: &A11yData, clickable: bool) -> Option<Acc
             AccessibilityRole::Group
         })),
         WidgetKind::Image => Some(a.role.unwrap_or(AccessibilityRole::Image)),
+        // A labelled shape is an image; an unlabelled one is hidden.
+        WidgetKind::Shape => Some(AccessibilityRole::Image),
         WidgetKind::Divider => Some(AccessibilityRole::Separator),
         WidgetKind::RadioGroup => Some(AccessibilityRole::RadioGroup),
         WidgetKind::Scroll => Some(AccessibilityRole::ScrollArea),
@@ -205,7 +207,10 @@ pub(super) fn refresh(shared: &Rc<Shared>, id: WidgetId) {
             w.a11y.clone(),
             w.clickable,
             w.number.as_ref().map(|n| n.updown),
-            w.a11y.hidden || inherited_hidden(&st, w.parent),
+            w.a11y.hidden
+                || inherited_hidden(&st, w.parent)
+                // An unlabelled shape is decoration (contract).
+                || (w.kind == WidgetKind::Shape && w.a11y.label.is_empty()),
         )
     };
     let defaults = A11yData::default();

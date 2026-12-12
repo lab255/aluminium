@@ -66,6 +66,12 @@ type SetWindowSubclassFn = unsafe extern "system" fn(HWND, SUBCLASSPROC, usize, 
 type RemoveWindowSubclassFn = unsafe extern "system" fn(HWND, SUBCLASSPROC, usize) -> BOOL;
 type DefSubclassProcFn = unsafe extern "system" fn(HWND, u32, WPARAM, LPARAM) -> LRESULT;
 type DllGetVersionFn = unsafe extern "system" fn(*mut DLLVERSIONINFO) -> HRESULT;
+type TaskDialogIndirectFn = unsafe extern "system" fn(
+    *const windows::Win32::UI::Controls::TASKDIALOGCONFIG,
+    *mut i32,
+    *mut i32,
+    *mut BOOL,
+) -> HRESULT;
 
 /// The comctl32 functions the backend calls, resolved from the module that
 /// loaded under the 6.0 activation context.
@@ -74,6 +80,8 @@ pub(super) struct Comctl32 {
     remove_window_subclass: RemoveWindowSubclassFn,
     def_subclass_proc: DefSubclassProcFn,
     dll_get_version: Option<DllGetVersionFn>,
+    /// Only comctl32 6.0 exports it.
+    task_dialog_indirect: Option<TaskDialogIndirectFn>,
 }
 
 static COMCTL32: OnceLock<Comctl32> = OnceLock::new();
@@ -131,6 +139,34 @@ impl Comctl32 {
     ) -> LRESULT {
         // SAFETY: forwarded to the caller.
         unsafe { (self.def_subclass_proc)(hwnd, msg, wparam, lparam) }
+    }
+
+    /// Whether `TaskDialogIndirect` is available (comctl32 6.0).
+    pub(super) fn has_task_dialog(&self) -> bool {
+        self.task_dialog_indirect.is_some()
+    }
+
+    /// `TaskDialogIndirect`; `None` without comctl32 6.0.
+    ///
+    /// # Safety
+    /// `config` must be fully initialized, with every pointer in it valid
+    /// for the call; runs a modal loop on this thread.
+    pub(super) unsafe fn task_dialog_indirect(
+        &self,
+        config: &windows::Win32::UI::Controls::TASKDIALOGCONFIG,
+    ) -> Option<(HRESULT, i32)> {
+        let f = self.task_dialog_indirect?;
+        let mut button = 0i32;
+        // SAFETY: forwarded to the caller; the out-pointers are valid.
+        let hr = unsafe {
+            f(
+                config,
+                &mut button,
+                std::ptr::null_mut(),
+                std::ptr::null_mut(),
+            )
+        };
+        Some((hr, button))
     }
 
     /// The loaded comctl32's `(major, minor)` version from `DllGetVersion`.
@@ -331,6 +367,7 @@ fn resolve(module: HMODULE) -> Result<Comctl32, String> {
         remove_window_subclass: proc_address(module, s!("RemoveWindowSubclass"))?,
         def_subclass_proc: proc_address(module, s!("DefSubclassProc"))?,
         dll_get_version: proc_address(module, s!("DllGetVersion")).ok(),
+        task_dialog_indirect: proc_address(module, s!("TaskDialogIndirect")).ok(),
     })
 }
 

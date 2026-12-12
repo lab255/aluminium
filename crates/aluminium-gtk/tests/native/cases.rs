@@ -1266,11 +1266,13 @@ fn file_dialog_completes_exactly_once() {
     let completions: Vec<Event> = driver
         .events()
         .into_iter()
-        .filter(|e| matches!(e, Event::FileDialogCompleted { .. }))
+        .filter(|e| matches!(e, Event::FileDialogFinished(_)))
         .collect();
     assert_eq!(
         completions,
-        vec![Event::FileDialogCompleted { id: 1, path: None }]
+        vec![Event::FileDialogFinished(
+            aluminium_core::protocol::FileDialogResult::cancelled(1)
+        )]
     );
     assert_eq!(driver.open_file_dialogs(), 0);
     find_text(&driver, "result cancelled");
@@ -1318,7 +1320,7 @@ fn file_dialog_completions(driver: &GtkTestDriver) -> Vec<Event> {
     driver
         .events()
         .into_iter()
-        .filter(|e| matches!(e, Event::FileDialogCompleted { .. }))
+        .filter(|e| matches!(e, Event::FileDialogFinished(_)))
         .collect()
 }
 
@@ -1340,7 +1342,9 @@ fn file_dialog_is_cancelled_when_its_window_closes() {
     assert_eq!(driver.open_file_dialogs(), 0);
     assert_eq!(
         file_dialog_completions(&driver),
-        vec![Event::FileDialogCompleted { id: 1, path: None }]
+        vec![Event::FileDialogFinished(
+            aluminium_core::protocol::FileDialogResult::cancelled(1)
+        )]
     );
 }
 
