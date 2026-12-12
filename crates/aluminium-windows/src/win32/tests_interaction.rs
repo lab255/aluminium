@@ -1211,6 +1211,48 @@ fn only_the_focused_widget_is_marked_focused_in_the_dump() {
     );
 }
 
+/// UI Automation's `HeadingLevel` for a widget's window.
+fn uia_heading_level(hwnd: HWND) -> i32 {
+    use windows::Win32::System::Com::{CoCreateInstance, CLSCTX_INPROC_SERVER};
+    use windows::Win32::UI::Accessibility::{
+        CUIAutomation, IUIAutomation, UIA_HeadingLevelPropertyId,
+    };
+    let _com = super::util::ComGuard::init();
+    // SAFETY: COM on this thread; standard in-process activation and
+    // calls on live objects.
+    unsafe {
+        let automation: IUIAutomation =
+            CoCreateInstance(&CUIAutomation, None, CLSCTX_INPROC_SERVER).expect("UIA");
+        let element = automation.ElementFromHandle(hwnd).expect("element");
+        let value = element
+            .GetCurrentPropertyValue(UIA_HeadingLevelPropertyId)
+            .expect("HeadingLevel");
+        i32::try_from(&value).expect("an integer HeadingLevel")
+    }
+}
+
+#[test]
+fn headings_report_a_heading_level_to_ui_automation() {
+    use windows::Win32::UI::Accessibility::{HeadingLevel1, HeadingLevel_None};
+    let _serial = serial();
+    let driver = start(window(|| {
+        Column::new()
+            .child(
+                Surface::new()
+                    .a11y_role(AccessibilityRole::Heading)
+                    .a11y_label("Section")
+                    .child(Text::new("Section")),
+            )
+            .child(Surface::new().a11y_label("Plain").child(Text::new("Plain")))
+            .into()
+    }));
+    let surface = nth(&driver, WidgetKind::Surface, 0);
+    let plain = nth(&driver, WidgetKind::Surface, 1);
+    let level = |id| uia_heading_level(driver.hwnd(id).unwrap());
+    assert_eq!(level(surface), HeadingLevel1.0, "heading");
+    assert_eq!(level(plain), HeadingLevel_None.0, "plain");
+}
+
 /// Invoke a widget's control through UI Automation's Invoke pattern, as a
 /// screen reader does. `Err` when the element offers no Invoke pattern.
 fn uia_invoke(hwnd: HWND) -> windows::core::Result<()> {

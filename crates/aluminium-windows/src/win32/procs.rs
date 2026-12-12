@@ -198,6 +198,8 @@ pub(super) unsafe fn handle_lifecycle(hwnd: HWND, msg: u32, lparam: LPARAM) {
             }
         }
     } else if msg == WM_NCDESTROY {
+        // A heading surface may have handed UIA a provider.
+        super::uia_provider::disconnect(hwnd);
         // SAFETY: take back the pointer stored at WM_NCCREATE (if any).
         let ptr = unsafe { SetWindowLongPtrW(hwnd, GWLP_USERDATA, 0) } as *const Shared;
         if !ptr.is_null() {
@@ -206,6 +208,15 @@ pub(super) unsafe fn handle_lifecycle(hwnd: HWND, msg: u32, lparam: LPARAM) {
             unsafe { drop(Rc::from_raw(ptr)) };
         }
     }
+}
+
+/// Whether `hwnd` is the window of a widget with the `Heading` role.
+pub(super) fn is_heading(shared: &Shared, hwnd: HWND) -> bool {
+    let st = shared.state.borrow();
+    st.widget_ids
+        .get(&key(hwnd))
+        .and_then(|id| st.widgets.get(&id.0))
+        .is_some_and(|w| w.a11y.role == Some(aluminium_core::protocol::AccessibilityRole::Heading))
 }
 
 /// A message handler for one of the registered classes. `None` falls
@@ -367,6 +378,11 @@ pub(super) fn handle_surface_message(
             .and_then(|id| st.widgets.get(&id.0))
             .is_some_and(|w| w.clickable)
     };
+    if msg == WM_GETOBJECT && is_heading(shared, hwnd) {
+        if let Some(result) = super::uia_provider::get_object(hwnd, wparam, lparam) {
+            return Some(result);
+        }
+    }
     if msg == WM_GETOBJECT && clickable() {
         return surface_acc::get_object(hwnd, wparam, lparam);
     }

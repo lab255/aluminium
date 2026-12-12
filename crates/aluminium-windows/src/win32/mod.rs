@@ -63,6 +63,7 @@ mod tests_interaction;
 mod text;
 mod tooltip;
 mod uia;
+mod uia_provider;
 mod util;
 mod widgets;
 
