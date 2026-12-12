@@ -7,5 +7,3 @@
 # Only that exact failure is accepted; anything else, a pass, or a process
 # failure (crash, panic, hang) fails CI. See tests/conformance/README.md.
 # Remove an entry in the PR that makes the scenario pass.
-
-ime-tab: step 2 mismatch #2.text — Tab during a composition makes the AppKit backend report the unchanged marked text again (a second composing TextEdited, so the app sees two edits); the reference consumes the Tab silently (WS-4 Phase B)
