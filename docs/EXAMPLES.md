@@ -1,16 +1,22 @@
 # A tour of the examples
 
 The `examples/` directory is a learning path: eight small apps, ordered
-roughly by how much of the library each one exercises. Seven exist twice —
-once in Rust (a workspace crate, `examples/<name>-rs/`) and once in
-TypeScript (`examples/<name>.ts`, run with the `alu` CLI) — as direct ports
-of each other, so you can diff the two languages line by line. The eighth,
-the gallery, is Rust-only and doubles as the manual QA app for backends.
+roughly by how much of the library each one exercises, plus `theme-rs`, a
+tour of the theme engine. Seven of the eight exist twice — once in Rust (a
+workspace crate, `examples/<name>-rs/`) and once in TypeScript
+(`examples/<name>.ts`, run with the `alu` CLI) — with the same state,
+behaviour and handlers. They are no longer line-for-line ports: the Rust
+versions have moved to the design system (below) and differ in structure
+where it gives them better primitives, such as the colour swatch and
+calc's keypad. The eighth, the gallery, is Rust-only and doubles as the
+manual QA app for backends.
 
 **Layout and type come from the theme.** The Rust examples take their
 spacing, text sizes and colours from the design system rather than from
-numbers: `Page` is each window's content root (it fills the window and
-applies the platform's window margin), `VStack` and `HStack` space their
+numbers. Most windows use `Page` as their content root (it fills the window
+and applies the platform's window margin); todo narrows its margin to the
+16pt `Space::Lg` step, and `theme-rs` keeps a raw `Row` of sidebar and
+scroll view, which a page does not fit. `VStack` and `HStack` space their
 children by `Space::Control` unless told otherwise, headings use a
 `TextRole`, and secondary text uses `ColorToken::SecondaryLabel`. A
 number left in an example carries a comment saying why no token fits. The
@@ -319,11 +325,11 @@ Text::dynamic(move || {
 
 ## Running everything in CI
 
-All eight examples smoke-test without a display; the whole set is a few
-lines of shell:
+All nine Rust examples and the seven TypeScript ones smoke-test without a
+display; the whole set is a few lines of shell:
 
 ```sh
-for ex in counter todo calc temperature colors tictactoe crud gallery; do
+for ex in counter todo calc temperature colors tictactoe crud gallery theme; do
   ALUMINIUM_HEADLESS=1 cargo run -p "$ex-rs"
 done
 for ex in counter todo calc temperature colors tictactoe crud; do
