@@ -557,7 +557,10 @@ fn the_built_in_kits() {
     let a = DesignKit::aluminium().build();
     assert_eq!(a, Theme::aluminium());
     assert_eq!(a.name, "Aluminium");
-    assert_eq!(a.metrics.control_height_regular, 30.0);
+    // On macOS; elsewhere raised to the platform's hit target (see
+    // `the_aluminium_kit_fits_each_platforms_hit_target`).
+    let mac = DesignKit::aluminium().build_for(Platform::MacOS);
+    assert_eq!(mac.metrics.control_height_regular, 30.0);
     assert_eq!(a.type_scale.body.size, 14.0);
     let f = DesignKit::fluent().build();
     assert_eq!(f.name, "Fluent");
@@ -696,8 +699,12 @@ fn validate_reports_a_failing_pair_of_a_system_accent_kit() {
 #[test]
 fn undersized_controls_are_reported_against_the_platform_minimum() {
     let kit = DesignKit::aluminium()
+        .fit_hit_target(false)
         .density(Density::Factor(0.5))
         .control_height(16.0);
+    // Fitted, the same kit's controls are raised to the minimum instead.
+    let fitted = kit.clone().fit_hit_target(true).build_for(Platform::MacOS);
+    assert_eq!(fitted.metrics.control_height_regular, 20.0);
     let theme = kit.build();
     assert_eq!(
         theme.layout.min_hit_target,
@@ -712,16 +719,52 @@ fn undersized_controls_are_reported_against_the_platform_minimum() {
         }),
         "{warnings:?}"
     );
-    // Aluminium's 30pt controls meet macOS's 20pt minimum but not
-    // Windows' 32 or GNOME's 34; Fluent's 32 meets Windows'.
     let hit = |kit: &DesignKit, platform| {
         kit.validate_for(platform)
             .into_iter()
             .any(|w| matches!(w, KitWarning::HitTarget { .. }))
     };
-    assert!(!hit(&DesignKit::aluminium(), Platform::MacOS));
-    assert!(hit(&DesignKit::aluminium(), Platform::Windows));
+    // Without `fit_hit_target`, Aluminium's 30pt controls meet macOS's
+    // 20pt minimum but not Windows' 32 or GNOME's 34.
+    let unfitted = DesignKit::aluminium().fit_hit_target(false);
+    assert!(!hit(&unfitted, Platform::MacOS));
+    assert!(hit(&unfitted, Platform::Windows));
+    assert!(hit(&unfitted, Platform::Linux));
     assert!(!hit(&DesignKit::fluent(), Platform::Windows));
+}
+
+/// Coordinator decision: `DesignKit::aluminium()`'s regular control is
+/// max(30, the platform's minimum hit target): 30pt on macOS, 32 on
+/// Windows, 34 on GNOME. So the built-in kit validates on every platform.
+#[test]
+fn the_aluminium_kit_fits_each_platforms_hit_target() {
+    let kit = DesignKit::aluminium();
+    for (platform, height) in [
+        (Platform::MacOS, 30.0),
+        (Platform::Windows, 32.0),
+        (Platform::Linux, 34.0),
+    ] {
+        let theme = kit.build_for(platform);
+        assert_eq!(theme.metrics.control_height_regular, height, "{platform:?}");
+        assert_eq!(
+            theme.layout.min_hit_target,
+            crate::theme::LayoutMetrics::for_platform(platform).min_hit_target
+        );
+        assert_eq!(theme.idiom, Idiom::for_platform(platform));
+        assert!(
+            kit.validate_for(platform).is_empty(),
+            "{platform:?}: {:?}",
+            kit.validate_for(platform)
+        );
+    }
+    // A taller kit is left alone.
+    let tall = DesignKit::aluminium().control_height(40.0);
+    assert_eq!(
+        tall.build_for(Platform::Linux)
+            .metrics
+            .control_height_regular,
+        40.0
+    );
 }
 
 /// Review finding: font weights outside 1–1000 are clamped with a
@@ -765,4 +808,28 @@ fn the_focus_ring_style_reaches_the_theme() {
     assert_eq!(Theme::adwaita().metrics.focus_ring_style, S::Outline);
     let inset = DesignKit::aluminium().focus_ring(FocusRing::new(2.0, 0.0).with_style(S::Inset));
     assert_eq!(inset.build().metrics.focus_ring_style, S::Inset);
+}
+
+/// Review round 2: an exception needs the preset's colours as composited
+/// over their actual backdrop. A black window behind macOS's translucent
+/// group background leaves the group token unchanged but makes secondary
+/// text unreadable on it: a failure, not a native exception.
+#[test]
+fn a_native_exception_needs_the_presets_composited_colours() {
+    let theme = Theme::macos().with_color(ColorToken::WindowBackground, Rgba::rgb(0, 0, 0));
+    let report = theme.contrast_report(Platform::MacOS);
+    let pair = |i: &&ContrastIssue| {
+        i.foreground == ColorToken::SecondaryLabel
+            && i.background == ColorToken::GroupBackground
+            && i.appearance == Appearance::Light
+            && !i.high_contrast
+    };
+    let issue = report
+        .issues
+        .iter()
+        .find(pair)
+        .unwrap_or_else(|| panic!("not a failure: {report:?}"));
+    assert!((issue.ratio - 1.0).abs() < 0.01, "{issue}");
+    assert!(issue.native_exception.is_none());
+    assert!(!report.native_exceptions.iter().any(|i| pair(&i)));
 }

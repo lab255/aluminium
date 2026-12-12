@@ -621,9 +621,8 @@ fn a_computed_system_theme_keeps_the_backends_platform() {
 // The platform's accent
 
 /// Review finding: on Linux, `Theme::system()`'s accent is the backend's
-/// `SystemColor::Accent` (GTK resolves it from the active theme and the
-/// desktop's accent, and re-applies it when that changes), not a fixed
-/// blue. Likewise the link and focus ring, on every platform that reports
+/// `SystemColor::Accent` (GTK resolves it from the active theme and
+/// re-applies it when the theme or appearance changes), not a fixed blue. Likewise the link and focus ring, on every platform that reports
 /// an accent; libadwaita's #3584E4 is only the reference value.
 #[test]
 fn the_system_preset_follows_the_platforms_accent() {
@@ -655,17 +654,22 @@ fn the_system_preset_follows_the_platforms_accent() {
     ] {
         assert_eq!(colours(&init, id(text)), [system(color)], "{text}");
     }
-    // A new desktop accent is the backend's to paint: no prop goes literal.
+    // A new desktop accent is the backend's to paint. The limit of this
+    // test: the core sends nothing for it (the props already say
+    // `System(Accent)`), so the repaint itself is only observable natively.
+    // GTK re-reads its palette when the theme or appearance changes; a
+    // portal-only accent change with the same theme and appearance is not
+    // repainted yet (its palette is cached by theme name and appearance), a
+    // WS-6 fix with its own native test.
     let green = core.handle_event(Event::EnvironmentChanged(Environment {
         accent: Some(Rgba::rgb(46, 194, 126)),
         ..Environment::default()
     }));
     for text in ["accent", "link", "focus"] {
-        assert!(
-            colours(&green, id(text))
-                .iter()
-                .all(|p| matches!(p, Prop::TextColor(Some(ColorValue::System(_))))),
-            "{text}: {green:?}"
+        assert_eq!(
+            colours(&green, id(text)),
+            [],
+            "{text}: the core must not replace a system colour with a literal: {green:?}"
         );
     }
     // Every platform preset that has a platform accent uses it.

@@ -3,7 +3,7 @@
 use super::color_space::{contrast_ratio, ensure_contrast, to_oklch, to_rgba, with_alpha, Oklch};
 use super::{Accent, DesignKit, ElevationStyle, KitWarning, RadiusStyle};
 use crate::protocol::{Rgba, SystemColor};
-use crate::theme::presets::{components, current_platform};
+use crate::theme::presets::components;
 use crate::theme::tokens::{
     Easing, ElevationLevel, Elevations, Motion, Radii, Shadow, Spacing, Strokes, ThemeMetrics,
 };
@@ -185,8 +185,12 @@ pub(super) fn hit_target_warning(theme: &Theme, platform: Platform) -> Option<Ki
     })
 }
 
-pub(super) fn build(kit: &DesignKit) -> Theme {
-    let (p, _) = params(kit);
+pub(super) fn build(kit: &DesignKit, platform: Platform) -> Theme {
+    let (mut p, _) = params(kit);
+    let min_hit_target = LayoutMetrics::for_platform(platform).min_hit_target;
+    if kit.fit_hit_target && p.control_height * p.density < min_hit_target {
+        p.control_height = min_hit_target / p.density;
+    }
     let (colors, high_contrast) = palette(kit, &p);
     Theme {
         name: Cow::Owned(kit.name.clone()),
@@ -196,9 +200,9 @@ pub(super) fn build(kit: &DesignKit) -> Theme {
         motion: motion(&p),
         components: components(),
         control_style: ControlStyle::Themed,
-        layout: layout(&p),
+        layout: layout(&p, min_hit_target),
         // A kit changes appearance, not behaviour (DESIGN_SYSTEM.md §2.4).
-        idiom: Idiom::for_platform(current_platform()),
+        idiom: Idiom::for_platform(platform),
         elevation: elevation(kit, &p),
         contrast: kit.contrast,
         high_contrast,
@@ -607,7 +611,7 @@ fn metrics(kit: &DesignKit, p: &Params) -> ThemeMetrics {
     }
 }
 
-fn layout(p: &Params) -> LayoutMetrics {
+fn layout(p: &Params, min_hit_target: f32) -> LayoutMetrics {
     let f = p.density;
     let mut layout = LayoutMetrics::macos();
     layout.window_margin = pt(20.0 * f);
@@ -625,7 +629,7 @@ fn layout(p: &Params) -> LayoutMetrics {
     layout.sidebar_width = WidthRange::new(180.0, 240.0, 320.0);
     // The platform's minimum, not the kit's own smallest control: a check
     // against it must catch an undersized kit (see `hit_target_warning`).
-    layout.min_hit_target = LayoutMetrics::for_platform(current_platform()).min_hit_target;
+    layout.min_hit_target = min_hit_target;
     layout
 }
 

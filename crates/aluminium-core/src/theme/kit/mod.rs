@@ -24,8 +24,6 @@
 //!    along their own lightness in OKLCH. There are no fixed steps: each
 //!    token samples the ramp where its contrast target lands, so steps are
 //!    perceptually even and every text colour passes by construction.
-//!    (`DESIGN_SYSTEM.md` §4.1 sketched 10- and 12-step reference ramps;
-//!    nothing reads intermediate steps, so none are stored.)
 //! 2. **Semantic tokens.** Ramp samples are mapped onto the [`Palette`]
 //!    (with high-contrast overrides), and the other parameters onto
 //!    [`TypeScale`], [`ThemeMetrics`], [`LayoutMetrics`], [`Elevations`]
@@ -437,6 +435,11 @@ pub struct DesignKit {
     /// points (small is × 0.8, large × 1.2, then each scaled by density).
     /// Clamped to 16–64.
     pub control_height: f32,
+    /// Raise the regular control height (after density) to the minimum
+    /// hit target of the platform the kit is built for, so controls are
+    /// never smaller than the platform allows. Off by default: the height
+    /// is then exactly `control_height`.
+    pub fit_hit_target: bool,
     pub elevation: ElevationStyle,
     pub stroke: Stroke,
     pub motion: MotionStyle,
@@ -461,6 +464,7 @@ impl DesignKit {
             density: Density::Regular,
             type_scale: TypeRamp::new(FontFamily::System, 13.0, 1.2),
             control_height: 28.0,
+            fit_hit_target: false,
             elevation: ElevationStyle::Shadow,
             stroke: Stroke::default(),
             motion: MotionStyle::default(),
@@ -478,7 +482,10 @@ impl DesignKit {
             neutral: Neutral::tinted(275.0, 0.008),
             radius: RadiusScale::rounded(8.0),
             type_scale: TypeRamp::new(FontFamily::System, 14.0, 1.2),
+            // 30pt on macOS; Windows' 32 and GNOME's 34 where those are
+            // the platform's minimum hit target.
             control_height: 30.0,
+            fit_hit_target: true,
             ..Self::new("Aluminium")
         }
     }
@@ -570,11 +577,24 @@ impl DesignKit {
         self
     }
 
-    /// Derive the complete theme. Never panics: out-of-range or non-finite
+    pub fn fit_hit_target(mut self, fit: bool) -> Self {
+        self.fit_hit_target = fit;
+        self
+    }
+
+    /// Derive the complete theme for the platform the app runs on (see
+    /// [`DesignKit::build_for`]). Never panics: out-of-range or non-finite
     /// parameters are clamped or replaced by their defaults (and reported by
     /// [`DesignKit::validate`]).
     pub fn build(&self) -> Theme {
-        build::build(self)
+        self.build_for(super::presets::current_platform())
+    }
+
+    /// Derive the complete theme for `platform`, whose conventions it keeps:
+    /// its idiom, its minimum hit target and, with
+    /// [`DesignKit::fit_hit_target`], controls at least that tall.
+    pub fn build_for(&self, platform: Platform) -> Theme {
+        build::build(self, platform)
     }
 
     /// Check the kit for the platform the app runs on: parameters out of
@@ -596,7 +616,7 @@ impl DesignKit {
     /// [`Accent::System`]) and its minimum hit target.
     pub fn validate_for(&self, platform: Platform) -> Vec<KitWarning> {
         let mut warnings = build::parameter_warnings(self);
-        let theme = self.build();
+        let theme = self.build_for(platform);
         warnings.extend(build::hit_target_warning(&theme, platform));
         warnings.extend(
             theme

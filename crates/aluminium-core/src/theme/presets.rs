@@ -390,7 +390,9 @@ const fn fluent_elevation() -> Elevations {
 /// and the focus ring are system colours: GTK resolves them from the
 /// active theme (libadwaita's `accent_bg_color` and `accent_color`, or the
 /// desktop's accent where the platform reports one) and re-applies them
-/// when it changes; libadwaita 1.5's blue is their reference value. Two
+/// when the theme or appearance changes (not yet on a portal-only accent
+/// change, a WS-6 follow-up); libadwaita 1.5's blue is their reference
+/// value. Two
 /// deliberate departures, both for WCAG 1.4.11: the focus ring is the
 /// accent at full strength (libadwaita draws it at 50%, about 2.2:1 on the
 /// window), and the strong border (no libadwaita equivalent) is 45%
@@ -401,9 +403,10 @@ pub(crate) const fn adwaita_palette() -> Palette {
         // `.dim-label`: 55% of the foreground.
         secondary_label: adaptive(rgba(0, 0, 0, 112), rgba(255, 255, 255, 140)),
         tertiary_label: adaptive(rgba(0, 0, 0, 77), rgba(255, 255, 255, 89)),
-        // The desktop's accent, which GTK resolves from the theme (and the
-        // portal's accent setting) and keeps live; libadwaita 1.5's default
-        // blue (#3584E4) is only the reference the contrast check uses.
+        // The desktop's accent, which GTK resolves from the theme;
+        // libadwaita 1.5's default blue (#3584E4) is only the reference the
+        // contrast check uses. GTK repaints it when the theme or appearance
+        // changes; a portal-only accent change is not repainted yet (WS-6).
         accent: sys(SystemColor::Accent),
         on_accent: Color::Rgba(WHITE),
         window_background: adaptive(rgb(250, 250, 250), rgb(36, 36, 36)),

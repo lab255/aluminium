@@ -186,65 +186,84 @@ impl Theme {
         let native = (self.native_palette == Some(platform)).then(|| Theme::for_platform(platform));
         for high in [false, true] {
             for appearance in [Appearance::Light, Appearance::Dark] {
-                let concrete = |token: ColorToken| {
-                    let value =
-                        crate::theme::Color::Token(token).resolve_at(self, appearance, high);
-                    match value {
-                        ColorValue::System(s) => {
-                            reference_system_color(platform, s, appearance, high)
-                        }
-                        ColorValue::Rgba(c) => c,
-                    }
-                };
-                let base = match appearance {
-                    Appearance::Dark => Rgba::rgb(0, 0, 0),
-                    _ => Rgba::rgb(255, 255, 255),
-                };
-                let window = composite(concrete(ColorToken::WindowBackground), base);
                 for &(fg, bg, class) in CONTRAST_PAIRS {
-                    let bg_color = if bg == ColorToken::WindowBackground {
-                        window
-                    } else {
-                        composite(concrete(bg), window)
-                    };
-                    let fg_color = composite(concrete(fg), bg_color);
+                    let (fg_color, bg_color) = measured(self, platform, appearance, high, fg, bg);
                     let ratio = contrast_ratio(fg_color, bg_color);
                     let minimum = class.minimum(high);
                     // A hair of tolerance for 8-bit rounding.
-                    if ratio + 1e-3 < minimum {
-                        let unchanged = |token: ColorToken| {
-                            native.as_ref().is_some_and(|preset| {
-                                crate::theme::Color::Token(token).terminal(self, high)
-                                    == crate::theme::Color::Token(token).terminal(preset, high)
-                            })
+                    if ratio + 1e-3 >= minimum {
+                        continue;
+                    }
+                    // Waived only for the preset's own pair: the same tokens
+                    // and the same colours as composited over the actual
+                    // backdrop, so an edited background (or window behind a
+                    // translucent one) is never excused.
+                    let native_pair = native.as_ref().is_some_and(|preset| {
+                        let same_token = |token: ColorToken| {
+                            crate::theme::Color::Token(token).terminal(self, high)
+                                == crate::theme::Color::Token(token).terminal(preset, high)
                         };
-                        let native_exception = NATIVE_EXCEPTIONS.iter().find(|e| {
-                            e.platform == platform
-                                && e.foreground == fg
-                                && e.background == bg
-                                && unchanged(fg)
-                                && unchanged(bg)
-                        });
-                        let issue = ContrastIssue {
-                            native_exception,
-                            foreground: fg,
-                            background: bg,
-                            appearance,
-                            high_contrast: high,
-                            class,
-                            ratio,
-                            minimum,
-                        };
-                        match native_exception {
-                            Some(_) => report.native_exceptions.push(issue),
-                            None => report.issues.push(issue),
-                        }
+                        same_token(fg)
+                            && same_token(bg)
+                            && measured(preset, platform, appearance, high, fg, bg)
+                                == (fg_color, bg_color)
+                    });
+                    let native_exception = NATIVE_EXCEPTIONS.iter().find(|e| {
+                        native_pair
+                            && e.platform == platform
+                            && e.foreground == fg
+                            && e.background == bg
+                    });
+                    let issue = ContrastIssue {
+                        native_exception,
+                        foreground: fg,
+                        background: bg,
+                        appearance,
+                        high_contrast: high,
+                        class,
+                        ratio,
+                        minimum,
+                    };
+                    match native_exception {
+                        Some(_) => report.native_exceptions.push(issue),
+                        None => report.issues.push(issue),
                     }
                 }
             }
         }
         report
     }
+}
+
+/// A pair's colours as `theme` shows them on `platform`: system colours at
+/// their reference values, the window background over white or black, any
+/// other background over the window, and the foreground over its
+/// background.
+fn measured(
+    theme: &Theme,
+    platform: Platform,
+    appearance: Appearance,
+    high: bool,
+    fg: ColorToken,
+    bg: ColorToken,
+) -> (Rgba, Rgba) {
+    let concrete = |token: ColorToken| match crate::theme::Color::Token(token)
+        .resolve_at(theme, appearance, high)
+    {
+        ColorValue::System(s) => reference_system_color(platform, s, appearance, high),
+        ColorValue::Rgba(c) => c,
+    };
+    let base = match appearance {
+        Appearance::Dark => Rgba::rgb(0, 0, 0),
+        _ => Rgba::rgb(255, 255, 255),
+    };
+    let window = composite(concrete(ColorToken::WindowBackground), base);
+    let bg_color = if bg == ColorToken::WindowBackground {
+        window
+    } else {
+        composite(concrete(bg), window)
+    };
+    (composite(concrete(fg), bg_color), bg_color)
 }
 
 /// The native exceptions, by platform. Filled from what the presets
