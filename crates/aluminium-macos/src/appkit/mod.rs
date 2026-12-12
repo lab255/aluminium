@@ -22,6 +22,7 @@
 //!   groups), [`range`] (sliders, progress bars, number inputs), [`image`],
 //!   [`surface`], and [`container`] (scroll views, dividers, placeholders).
 //! * [`color`] — colour conversion.
+//! * [`wake`] — the cross-thread waker and the app's life without windows.
 
 use std::fmt;
 
@@ -46,6 +47,7 @@ mod metrics;
 mod range;
 mod surface;
 mod text;
+mod wake;
 mod widget;
 mod window;
 

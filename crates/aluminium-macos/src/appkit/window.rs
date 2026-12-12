@@ -247,9 +247,9 @@ impl Shared {
         entry.window.orderOut(None);
         entry.window.close();
         drop(editor);
-        if self.state.borrow().windows.is_empty() {
-            self.stop_all_timers();
-        }
+        // Timers keep running: zero windows is a running state, and the
+        // core stops the timers that die with a window itself (see "Lifecycle
+        // and quit policy" in `docs/BACKEND_CONTRACT.md`).
     }
 }
 

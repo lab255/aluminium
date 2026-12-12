@@ -4,7 +4,7 @@
 
 use std::rc::{Rc, Weak};
 
-use aluminium_core::protocol::{Event, WindowId};
+use aluminium_core::protocol::Event;
 
 use objc2::rc::Retained;
 use objc2::runtime::AnyObject;
@@ -231,12 +231,7 @@ define_class!(
             let Some(shared) = self.ivars().shared.upgrade() else {
                 return;
             };
-            let mut ids: Vec<WindowId> =
-                shared.state.borrow().windows.keys().copied().collect();
-            ids.sort();
-            for window in ids {
-                shared.dispatch(Event::WindowCloseRequested { window });
-            }
+            shared.request_app_quit();
         }
     }
 
@@ -532,19 +527,26 @@ define_class!(
                 // nothing is left to shut down in order.
                 return NSApplicationTerminateReply::TerminateNow;
             };
-            if !shared.state.borrow().quit {
-                let mut ids: Vec<WindowId> =
-                    shared.state.borrow().windows.keys().copied().collect();
-                ids.sort();
-                for window in ids {
-                    shared.dispatch(Event::WindowCloseRequested { window });
-                }
-            }
-            if shared.state.borrow().quit {
+            // With no window left open the app agreed, even when its policy
+            // kept the core running without windows: `request_app_quit`
+            // then asks the core to quit. Only a window the core kept open
+            // is a refusal.
+            if shared.request_app_quit() {
                 NSApplicationTerminateReply::TerminateNow
             } else {
                 NSApplicationTerminateReply::TerminateCancel
             }
+        }
+
+        // Zero windows is a running state: the core, not AppKit, decides
+        // when the app quits after its last window closes.
+        // SAFETY: the signature matches the protocol method.
+        #[unsafe(method(applicationShouldTerminateAfterLastWindowClosed:))]
+        fn application_should_terminate_after_last_window_closed(
+            &self,
+            _sender: &NSApplication,
+        ) -> bool {
+            false
         }
     }
 );

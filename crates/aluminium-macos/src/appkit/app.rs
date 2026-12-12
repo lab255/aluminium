@@ -257,6 +257,9 @@ pub(super) struct State {
     /// A window's backing scale may have changed while a batch was being
     /// applied; checked after it.
     pub(super) scale_dirty: bool,
+    /// A wake (see `wake.rs`) arrived while a batch was being applied; it
+    /// is dispatched after the batch.
+    pub(super) wake_pending: bool,
 }
 
 /// The controller: the core plus all native handles, everything on the main
@@ -281,6 +284,14 @@ pub(super) struct Shared {
     /// measurer, when it is one, and the metrics' chrome probe), sharing
     /// their caches: cleared when the system fonts change.
     pub(super) text_measurers: Vec<MacTextMeasurer>,
+    /// This controller's number in the waker's registry (`wake.rs`).
+    pub(super) wake_key: Cell<u64>,
+}
+
+impl Drop for Shared {
+    fn drop(&mut self) {
+        super::wake::unregister(self.wake_key.get());
+    }
 }
 
 impl Shared {
@@ -342,11 +353,13 @@ impl Shared {
                 in_event: 0,
                 scales: HashMap::new(),
                 scale_dirty: false,
+                wake_pending: false,
             }),
             field_editors: RefCell::new(HashMap::new()),
             materials_held: Cell::new(false),
             metrics,
             text_measurers,
+            wake_key: Cell::new(0),
         });
         let delegate = AluDelegate::new(mtm, Rc::downgrade(&shared));
         shared.state.borrow_mut().delegate = Some(delegate.clone());
@@ -356,6 +369,9 @@ impl Shared {
         app.setDelegate(Some(ProtocolObject::from_ref(&*delegate)));
 
         install_main_menu(mtm, &app, &delegate);
+        // Before `init`, so work posted while the windows are built is
+        // drained once the loop runs.
+        super::wake::install_waker(&shared);
         if shared.metrics.is_some() || !shared.text_measurers.is_empty() {
             observe_system_fonts(&delegate);
         }
@@ -455,6 +471,8 @@ impl Shared {
         if quit {
             self.stop_all_timers();
             self.stop_event_loop(mtm);
+        } else {
+            self.finish_wake();
         }
     }
 
