@@ -465,7 +465,13 @@ fn process_message(shared: &Rc<Shared>, msg: &MSG) {
         Some(root) => keyboard::before_dispatch(shared, root, msg),
         None => keyboard::KeyRoute::Normal,
     };
-    if route != keyboard::KeyRoute::Consumed
+    if route == keyboard::KeyRoute::ToInputMethod {
+        // SAFETY: msg came from GetMessageW/PeekMessageW on this thread.
+        unsafe {
+            let _ = TranslateMessage(msg);
+            DispatchMessageW(msg);
+        }
+    } else if route != keyboard::KeyRoute::Consumed
         && !dialog.is_some_and(|root| keyboard::tab_from_window(root, msg))
     {
         // SAFETY: msg came from GetMessageW/PeekMessageW on this thread;

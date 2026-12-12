@@ -359,3 +359,34 @@ fn a_committed_composition_wins_over_the_write_held_during_it() {
         "the user's commit beats the held write"
     );
 }
+
+/// #11's `ime-tab`: while the input composes, Tab belongs to the input
+/// method, so focus stays in the input; after the commit Tab moves on.
+#[test]
+fn tab_during_a_composition_keeps_focus_in_the_input() {
+    let _serial = serial();
+    let mut driver = start(window(|| {
+        Column::new()
+            .child(TextInput::new().placeholder("Compose here"))
+            .child(Button::new("Reset"))
+            .into()
+    }));
+    let input = nth(&driver, WidgetKind::TextInput, 0);
+    driver.perform(input, NativeAction::Focus);
+    driver.pump(SETTLE);
+    driver.compose_text(input, "draftか").unwrap();
+    driver
+        .key_press(WindowId(1), Key::Tab, Modifiers::NONE)
+        .unwrap();
+    assert_eq!(driver.focused(), Some(input), "Tab left a composing input");
+    driver.commit_composition(input, "draft漢").unwrap();
+    assert_eq!(
+        driver.snapshot(input).unwrap().text.as_deref(),
+        Some("draft漢")
+    );
+    // Not composing any more: Tab navigates as usual.
+    driver
+        .key_press(WindowId(1), Key::Tab, Modifiers::NONE)
+        .unwrap();
+    assert_eq!(driver.focused(), Some(button_named(&driver, "Reset")));
+}

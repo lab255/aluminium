@@ -35,7 +35,7 @@ use windows::Win32::UI::Input::KeyboardAndMouse::{
     VK_LWIN, VK_MENU, VK_PROCESSKEY, VK_RWIN, VK_SHIFT, VK_TAB,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
-    GetNextDlgTabItem, IsWindowVisible, MSG, WM_KEYDOWN, WM_SYSKEYDOWN,
+    GetNextDlgTabItem, IsWindowVisible, MSG, WM_KEYDOWN, WM_KEYFIRST, WM_KEYLAST, WM_SYSKEYDOWN,
 };
 
 /// What the loop does with a key message after [`before_dispatch`].
@@ -47,6 +47,10 @@ pub(super) enum KeyRoute {
     Consumed,
     /// Process it as usual, then call [`after_dispatch`] with this key.
     ThenButtons(Key, Modifiers),
+    /// The focused input is composing: the key belongs to the input method,
+    /// so it goes straight to the control (no dialog navigation, no key
+    /// dispatch to the core).
+    ToInputMethod,
 }
 
 /// The modifier keys held now, from the thread's key state (which is that
@@ -80,8 +84,24 @@ fn message_key(msg: &MSG) -> Option<Key> {
     key_from_vk(vk, mapped)
 }
 
+/// Whether the control with keyboard focus belongs to an input that is
+/// composing (between `WM_IME_STARTCOMPOSITION` and its end).
+fn composing_focus(shared: &Shared) -> bool {
+    let Ok(st) = shared.state.try_borrow() else {
+        return false;
+    };
+    // SAFETY: plain query.
+    let focus = unsafe { GetFocus() };
+    focus_owner(&st, focus)
+        .and_then(|id| st.widgets.get(&id.0))
+        .is_some_and(|w| w.composing)
+}
+
 /// Route a key message of window `root` before the dialog manager.
 pub(super) fn before_dispatch(shared: &Rc<Shared>, root: HWND, msg: &MSG) -> KeyRoute {
+    if (WM_KEYFIRST..=WM_KEYLAST).contains(&msg.message) && composing_focus(shared) {
+        return KeyRoute::ToInputMethod;
+    }
     if msg.message != WM_KEYDOWN && msg.message != WM_SYSKEYDOWN {
         return KeyRoute::Normal;
     }
