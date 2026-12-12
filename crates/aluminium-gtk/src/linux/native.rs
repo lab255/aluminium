@@ -179,7 +179,7 @@ pub(super) fn create(
     // role a surface or image is created with comes from its props.
     let role = super::a11y::initial_role(kind, &props);
     let native = build(shared, id, kind, role);
-    super::keys::track_preedit(&native);
+    super::ime::track(shared, id, &native);
     let before_widget = before.and_then(|b| {
         let state = shared.state.borrow();
         let found = state.widgets.get(&b).map(|e| e.native.root());
@@ -349,6 +349,9 @@ fn build(
             let weak = Rc::downgrade(shared);
             view.buffer().connect_changed(move |buffer| {
                 if let Some(shared) = weak.upgrade() {
+                    if super::ime::absorb_edit(&shared, id) {
+                        return;
+                    }
                     let (start, end) = buffer.bounds();
                     dispatch(
                         &shared,
@@ -478,11 +481,15 @@ fn build(
     }
 }
 
-/// `TextChanged` after every user edit of an entry or password entry.
+/// `TextChanged` after every user edit of an entry or password entry,
+/// except a composition's commit, which `ime` reports.
 fn connect_editable(shared: &Rc<Shared>, id: WidgetId, editable: &impl IsA<gtk4::Editable>) {
     let weak = Rc::downgrade(shared);
     editable.connect_changed(move |editable| {
         if let Some(shared) = weak.upgrade() {
+            if super::ime::absorb_edit(&shared, id) {
+                return;
+            }
             dispatch(
                 &shared,
                 Event::TextChanged {

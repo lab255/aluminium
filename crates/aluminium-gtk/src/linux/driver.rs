@@ -3,8 +3,8 @@
 use super::check::{self, AllocationMismatch, FrameCheck};
 use super::native::{self, Native};
 use super::{
-    a11y, dispatch, focus, props, stop_timers, sync_appearance, window_scale, xtest, Shared,
-    WidgetEntry,
+    a11y, dispatch, focus, props, stop_timers, sync_appearance, test_im, window_scale, xtest,
+    Shared, WidgetEntry,
 };
 use aluminium_core::inspect::{BackendTestDriver, NativeAction, WidgetSnapshot};
 use aluminium_core::metrics::ControlMetrics;
@@ -59,6 +59,7 @@ impl GtkTestDriver {
 
     fn build(app: App, measurer: Option<Rc<dyn TextMeasurer>>) -> Result<Self, AluError> {
         gtk4::init().map_err(|e| AluError::Backend(format!("GTK could not start: {e}")))?;
+        test_im::install();
         let shared = Shared::new(
             UiCore::new(app),
             None,
@@ -387,6 +388,93 @@ impl GtkTestDriver {
             .get_or_insert_with(Default::default)
             .push_back(paths);
         Ok(())
+    }
+
+    /// Set the input method's marked (preedit) text in text input `id` so
+    /// that the input reads `text`: the input's text with the preedit at
+    /// the caret. Starts a composition if none is open; the caret is first
+    /// placed where `text` fits the input's text. Goes through the
+    /// driver's input method (see `test_im`), which GTK delivers to the
+    /// widget as any input method's preedit. The input must have had
+    /// focus, which is when GTK attaches its input method.
+    pub fn compose_text(&mut self, id: WidgetId, text: &str) -> Result<(), String> {
+        let (widget, im) = self.input_method(id)?;
+        let composing = !im.preedit().is_empty();
+        let preedit = preedit_for(&widget, text, !composing)
+            .ok_or_else(|| format!("{text:?} does not extend the text of {id}"))?;
+        if preedit.is_empty() {
+            return Err(format!("{text:?} adds no marked text to {id}"));
+        }
+        im.set_preedit(&preedit);
+        self.pump(SETTLE * 2);
+        Ok(())
+    }
+
+    /// Commit the open composition in `id` so that the input reads `text`,
+    /// as `GtkIMContextSimple` does: the preedit is cleared, then the
+    /// commit is inserted at the caret.
+    pub fn commit_composition(&mut self, id: WidgetId, text: &str) -> Result<(), String> {
+        self.commit(id, text, false)
+    }
+
+    /// [`GtkTestDriver::commit_composition`] in IBus's order: the commit
+    /// is inserted before the preedit is cleared.
+    pub fn commit_composition_before_clearing(
+        &mut self,
+        id: WidgetId,
+        text: &str,
+    ) -> Result<(), String> {
+        self.commit(id, text, true)
+    }
+
+    fn commit(&mut self, id: WidgetId, text: &str, commit_first: bool) -> Result<(), String> {
+        let (widget, im) = self.input_method(id)?;
+        if im.preedit().is_empty() {
+            return Err(format!("no composition is open in {id}"));
+        }
+        let commit = preedit_for(&widget, text, false)
+            .ok_or_else(|| format!("{text:?} does not extend the text of {id}"))?;
+        im.commit(&commit, commit_first);
+        self.pump(SETTLE * 2);
+        Ok(())
+    }
+
+    /// Cancel the open composition in `id`, as Escape does in most input
+    /// methods: the marked text goes and nothing is committed.
+    pub fn cancel_composition(&mut self, id: WidgetId) -> Result<(), String> {
+        let (_, im) = self.input_method(id)?;
+        if im.preedit().is_empty() {
+            return Err(format!("no composition is open in {id}"));
+        }
+        im.cancel();
+        self.pump(SETTLE * 2);
+        Ok(())
+    }
+
+    /// The text widget GTK's input method types into for input `id`, and
+    /// the driver's input method attached to it.
+    fn input_method(&self, id: WidgetId) -> Result<(gtk4::Widget, test_im::TestIm), String> {
+        let widget: gtk4::Widget = {
+            let state = self.shared.state.borrow();
+            let entry = state
+                .widgets
+                .get(&id)
+                .ok_or_else(|| format!("no widget {id}"))?;
+            match &entry.native {
+                Native::Entry(e) => e.delegate().map(|d| d.upcast()),
+                Native::Password(e) => e.delegate().map(|d| d.upcast()),
+                Native::TextArea { view, .. } => Some(view.clone().upcast()),
+                _ => None,
+            }
+            .ok_or_else(|| format!("{id} is not a text input"))?
+        };
+        let im = test_im::TestIm::for_widget(&widget).ok_or_else(|| {
+            format!(
+                "{id} has no input method: it never had focus, or GTK_IM_MODULE \
+                 overrides the driver's"
+            )
+        })?;
+        Ok((widget, im))
     }
 
     /// The tooltip GTK shows for `id`, read from the widget.
@@ -965,5 +1053,54 @@ impl Drop for GtkTestDriver {
         while context.pending() {
             context.iteration(false);
         }
+    }
+}
+
+/// The text to insert at the caret of `widget` (a `GtkText` or
+/// `GtkTextView`) so that it reads `text`. With `place_caret`, the caret
+/// is first moved where that is possible (and any selection dropped).
+fn preedit_for(widget: &gtk4::Widget, text: &str, place_caret: bool) -> Option<String> {
+    let (current, caret) = if let Some(editable) = widget.dynamic_cast_ref::<gtk4::Editable>() {
+        (editable.text().to_string(), editable.position())
+    } else {
+        let view = widget.downcast_ref::<gtk4::TextView>()?;
+        let buffer = view.buffer();
+        let (start, end) = buffer.bounds();
+        (
+            buffer.text(&start, &end, true).to_string(),
+            buffer.cursor_position(),
+        )
+    };
+    let chars: Vec<char> = current.chars().collect();
+    let fits = |at: usize| {
+        let before: String = chars[..at].iter().collect();
+        let after: String = chars[at..].iter().collect();
+        (text.len() >= before.len() + after.len()
+            && text.starts_with(&before)
+            && text.ends_with(&after))
+        .then(|| text[before.len()..text.len() - after.len()].to_string())
+    };
+    let caret = (caret.max(0) as usize).min(chars.len());
+    if let Some(insert) = fits(caret) {
+        if place_caret {
+            set_caret(widget, caret as i32);
+        }
+        return Some(insert);
+    }
+    if !place_caret {
+        return None;
+    }
+    let at = (0..=chars.len()).rev().find(|&at| fits(at).is_some())?;
+    set_caret(widget, at as i32);
+    fits(at)
+}
+
+fn set_caret(widget: &gtk4::Widget, at: i32) {
+    if let Some(editable) = widget.dynamic_cast_ref::<gtk4::Editable>() {
+        editable.select_region(at, at);
+    } else if let Some(view) = widget.downcast_ref::<gtk4::TextView>() {
+        let buffer = view.buffer();
+        let iter = buffer.iter_at_offset(at);
+        buffer.place_cursor(&iter);
     }
 }

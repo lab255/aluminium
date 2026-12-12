@@ -47,6 +47,13 @@ pub(super) fn apply(shared: &Rc<Shared>, id: WidgetId, entry: &mut WidgetEntry, 
         return;
     }
     match prop {
+        // Contract: a programmatic `Text` is held while the input method
+        // has marked text in the input.
+        Prop::Text(_)
+            if matches!(
+                entry.native,
+                Native::Entry(_) | Native::Password(_) | Native::TextArea { .. }
+            ) && super::ime::hold_text(shared, id) => {}
         Prop::Text(text) => match &entry.native {
             Native::Label(label) => label.set_text(&text),
             Native::Button { label, .. } | Native::Check { label, .. } => label.set_text(&text),

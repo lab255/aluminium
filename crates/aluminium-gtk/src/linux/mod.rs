@@ -44,12 +44,14 @@ mod dialogs;
 mod driver;
 mod focus;
 mod font;
+mod ime;
 mod keys;
 mod measure;
 mod metrics;
 mod native;
 mod number;
 mod props;
+mod test_im;
 mod xtest;
 
 pub use check::{AllocationMismatch, CHECK_FRAMES_ENV};
@@ -119,6 +121,8 @@ pub(crate) struct Shared {
     /// Scripted file-panel responses from the test driver, used in order;
     /// `None` until it scripts one (panels are then real GTK panels).
     dialog_script: RefCell<Option<std::collections::VecDeque<Option<Vec<std::path::PathBuf>>>>>,
+    /// Open input-method compositions, by input.
+    compositions: RefCell<HashMap<WidgetId, ime::Composition>>,
 }
 
 impl Drop for Shared {
@@ -226,9 +230,8 @@ fn capabilities() -> Capabilities {
     caps.text_truncation = true;
     caps.selectable_text = true;
     caps.window_scale = true;
-    // Composition is not observed yet: text edits report `composing:
-    // false` and a programmatic `Text` is never held.
-    caps.ime_composition = false;
+    // Preedit is followed through `preedit-changed`; see `ime`.
+    caps.ime_composition = true;
     caps
 }
 
@@ -282,6 +285,7 @@ impl Shared {
             quit: Cell::new(false),
             event_log: RefCell::new(None),
             dialog_script: RefCell::new(None),
+            compositions: RefCell::new(HashMap::new()),
             frame_check,
             settings_handlers: RefCell::new(Vec::new()),
             focus_reported: Cell::new(None),
@@ -366,9 +370,15 @@ pub(crate) fn run(core: UiCore, application_id: Option<&str>) -> Result<(), AluE
     // `Shared` holds the `Application` while the Application's signal
     // closures hold `holder`: that loop must be broken explicitly on
     // shutdown or `Shared` and the whole `UiCore` would outlive `run`.
+    // The message of a panic the core contained (it then sent `Quit`),
+    // taken before `Shared` and its core are dropped.
+    let panic: Rc<RefCell<Option<String>>> = Rc::new(RefCell::new(None));
     let holder_shutdown = holder.clone();
+    let panic_shutdown = panic.clone();
     app.connect_shutdown(move |_| {
-        holder_shutdown.borrow_mut().take();
+        if let Some(shared) = holder_shutdown.borrow_mut().take() {
+            panic_shutdown.replace(shared.core.take_panic());
+        }
     });
 
     let check = frame_check.clone();
@@ -389,6 +399,9 @@ pub(crate) fn run(core: UiCore, application_id: Option<&str>) -> Result<(), AluE
         return Err(AluError::Backend(format!(
             "the GTK application exited ({status:?}) before activating"
         )));
+    }
+    if let Some(message) = panic.take() {
+        return Err(AluError::Backend(format!("panic in app code: {message}")));
     }
     frame_check.finish()
 }
@@ -541,8 +554,10 @@ fn apply_mutation(shared: &Rc<Shared>, mutation: Mutation, after: &mut AfterBatc
             }
         }
         Mutation::Destroy { id } => {
-            // A destroyed widget's focus loss is not reported.
+            // A destroyed widget's focus loss is not reported, nor the
+            // end of a composition in it.
             focus::forget(shared, id);
+            ime::forget(shared, id);
             let removed = {
                 let mut state = shared.state.borrow_mut();
                 let removed = state.widgets.remove(&id);

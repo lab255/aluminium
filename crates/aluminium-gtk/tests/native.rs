@@ -21,6 +21,9 @@ mod apps;
 #[path = "native/cases.rs"]
 mod cases;
 #[cfg(target_os = "linux")]
+#[path = "native/composition.rs"]
+mod composition;
+#[cfg(target_os = "linux")]
 #[path = "native/conformance.rs"]
 mod conformance;
 #[cfg(target_os = "linux")]
@@ -40,6 +43,7 @@ fn main() {
             cases::ALL,
             vocabulary::CASES,
             review::CASES,
+            composition::CASES,
             conformance::CASES,
         ]
         .concat(),

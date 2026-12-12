@@ -41,6 +41,10 @@
 //!   focused control's own keys, then key equivalents, then Return and
 //!   Escape for the `Default` and `Cancel` buttons (Return commits a typed
 //!   number first). A focusable surface reports `KeyDown`.
+//! * **Input methods.** Preedit text is reported as it changes
+//!   (`TextEdited` with `composing`), a programmatic `Text` is held while
+//!   it exists, and the end of a composition is one report, marked
+//!   `cancelled` when the input method cancelled it.
 //! * **Accessibility.** Labels, help, identifiers (the widget name), roles,
 //!   values and hidden state go to GTK's accessible objects, so AT-SPI sees
 //!   them; a clickable surface offers a press action.
@@ -61,6 +65,9 @@
 //! The real implementation only compiles on Linux (the `gtk4` dependency is
 //! target-gated); on other platforms [`GtkBackend::run`] returns an
 //! [`AluError::Backend`] error so the crate still builds everywhere.
+//!
+//! A panic in app code is contained by the core, which quits; `run` then
+//! returns the panic's message as its error.
 //!
 //! On Linux the crate also exports `GtkTestDriver`, a
 //! [`BackendTestDriver`](aluminium_core::inspect::BackendTestDriver) for
