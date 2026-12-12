@@ -9,20 +9,32 @@ fn root() -> PathBuf {
 }
 
 /// Compare `actual` with the committed file, or rewrite it when blessing.
+/// Line endings are compared as LF: a Windows checkout may have turned the
+/// committed file's LFs into CRLFs.
 fn check(path: &Path, actual: &str) {
+    let actual = actual.replace("\r\n", "\n");
     if std::env::var_os("ALUMINIUM_BLESS").is_some() {
-        std::fs::write(path, actual).expect("write generated file");
+        std::fs::write(path, &actual).expect("write generated file");
         return;
     }
-    // A Windows checkout may have turned the committed LFs into CRLFs.
     let expected = std::fs::read_to_string(path)
         .unwrap_or_default()
         .replace("\r\n", "\n");
-    assert!(
-        expected == actual,
-        "{} is stale; regenerate with ALUMINIUM_BLESS=1 cargo test -p aluminium-capi --test generated",
-        path.display()
-    );
+    if expected != actual {
+        let (line, (want, got)) = expected
+            .lines()
+            .chain(std::iter::repeat(""))
+            .zip(actual.lines().chain(std::iter::repeat("")))
+            .enumerate()
+            .find(|(_, (want, got))| want != got)
+            .unwrap_or((0, ("", "")));
+        panic!(
+            "{} is stale; regenerate with ALUMINIUM_BLESS=1 cargo test -p aluminium-capi --test generated\n\
+             first difference, line {}:\n  committed: {want:?}\n  generated: {got:?}",
+            path.display(),
+            line + 1
+        );
+    }
 }
 
 fn header() -> String {
