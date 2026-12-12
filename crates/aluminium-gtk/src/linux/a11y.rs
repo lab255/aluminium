@@ -57,6 +57,11 @@ pub(crate) fn gtk_role(role: AccessibilityRole) -> gtk4::AccessibleRole {
 /// props: an explicit `AccessibilityRole`, else a button for a clickable
 /// surface. `None` keeps the widget's own role.
 pub(super) fn initial_role(kind: WidgetKind, props: &[Prop]) -> Option<gtk4::AccessibleRole> {
+    // A shape is an image to assistive technology (when it has a label;
+    // `sync_hidden` hides it otherwise).
+    if kind == WidgetKind::Shape {
+        return Some(gtk4::AccessibleRole::Img);
+    }
     if !matches!(kind, WidgetKind::Surface | WidgetKind::Image) {
         return None;
     }
@@ -99,6 +104,10 @@ pub(super) fn apply(entry: &mut WidgetEntry, prop: &Prop) -> bool {
                 }
                 entry.state.a11y_label = Some(label.clone());
             }
+            // A shape is exposed only while it has a label.
+            if entry.kind == WidgetKind::Shape {
+                sync_hidden(entry);
+            }
         }
         Prop::AccessibilityHelp(help) => {
             if help.is_empty() {
@@ -110,35 +119,8 @@ pub(super) fn apply(entry: &mut WidgetEntry, prop: &Prop) -> bool {
             }
         }
         Prop::AccessibilityHidden(hidden) => {
-            // On the root: the whole widget (a surface's content too). GTK's
-            // AT-SPI bridge leaves it out of its parent's children and sends
-            // a children-changed removal (an addition when it clears). It
-            // can change either way at any time.
-            let root = entry.native.root();
-            root.update_state(&[gtk4::accessible::State::Hidden(*hidden)]);
-            if !entry.state.a11y_hidden_watched {
-                // Mapping the widget clears the state: set again then.
-                entry.state.a11y_hidden_watched = true;
-                root.connect_map(|root| {
-                    // GTK marks a widget not hidden as it maps it, after
-                    // this handler: set the app's value again once it has.
-                    let weak = root.downgrade();
-                    gtk4::glib::idle_add_local_full(gtk4::glib::Priority::HIGH, move || {
-                        if let Some(root) = weak.upgrade() {
-                            // SAFETY: the key only ever holds a `bool`.
-                            let hidden =
-                                unsafe { root.data::<bool>(HIDDEN_KEY).map(|p| *p.as_ref()) };
-                            if hidden == Some(true) && root.is_mapped() {
-                                root.update_state(&[gtk4::accessible::State::Hidden(true)]);
-                            }
-                        }
-                        gtk4::glib::ControlFlow::Break
-                    });
-                });
-            }
-            // SAFETY: as above.
-            unsafe { root.set_data(HIDDEN_KEY, *hidden) };
             entry.state.a11y_hidden = *hidden;
+            sync_hidden(entry);
         }
         Prop::AccessibilityIdentifier(identifier) => {
             node.set_widget_name(identifier);
@@ -158,7 +140,45 @@ pub(super) fn apply(entry: &mut WidgetEntry, prop: &Prop) -> bool {
     true
 }
 
-/// Object data holding a widget's `AccessibilityHidden`.
+/// Whether assistive technology must not see the widget: the app hid it,
+/// or it is a shape without a label (decoration, per contract).
+pub(crate) fn effectively_hidden(entry: &WidgetEntry) -> bool {
+    entry.state.a11y_hidden || (entry.kind == WidgetKind::Shape && entry.state.a11y_label.is_none())
+}
+
+/// Put [`effectively_hidden`] on the root's accessible `hidden` state. On
+/// the root: the whole widget (a surface's content too). GTK's AT-SPI
+/// bridge leaves it out of its parent's children and sends a
+/// children-changed removal (an addition when it clears). It can change
+/// either way at any time.
+pub(super) fn sync_hidden(entry: &mut WidgetEntry) {
+    let hidden = effectively_hidden(entry);
+    let root = entry.native.root();
+    root.update_state(&[gtk4::accessible::State::Hidden(hidden)]);
+    if !entry.state.a11y_hidden_watched {
+        // Mapping the widget clears the state: set again then.
+        entry.state.a11y_hidden_watched = true;
+        root.connect_map(|root| {
+            // GTK marks a widget not hidden as it maps it, after this
+            // handler: set the app's value again once it has.
+            let weak = root.downgrade();
+            gtk4::glib::idle_add_local_full(gtk4::glib::Priority::HIGH, move || {
+                if let Some(root) = weak.upgrade() {
+                    // SAFETY: the key only ever holds a `bool`.
+                    let hidden = unsafe { root.data::<bool>(HIDDEN_KEY).map(|p| *p.as_ref()) };
+                    if hidden == Some(true) && root.is_mapped() {
+                        root.update_state(&[gtk4::accessible::State::Hidden(true)]);
+                    }
+                }
+                gtk4::glib::ControlFlow::Break
+            });
+        });
+    }
+    // SAFETY: the key only ever holds a `bool`.
+    unsafe { root.set_data(HIDDEN_KEY, hidden) };
+}
+
+/// Object data holding a widget's effective accessible `hidden` state.
 const HIDDEN_KEY: &str = "alu-a11y-hidden";
 
 /// Reading GTK's accessibility tree back from AT-SPI, for the test driver.
@@ -428,7 +448,12 @@ pub(crate) mod atspi {
             .iter()
             .filter(|child| child.is_visible())
             .filter_map(|child| state.roots.get(child).copied())
-            .filter(|id| state.widgets.get(id).is_some_and(|e| !e.state.a11y_hidden))
+            .filter(|id| {
+                state
+                    .widgets
+                    .get(id)
+                    .is_some_and(|e| !super::effectively_hidden(e))
+            })
             .filter_map(|id| {
                 let entry = state.widgets.get(&id)?;
                 let control = match &entry.native {
@@ -505,12 +530,20 @@ pub(crate) mod atspi {
         let found = (|| {
             let mut found: Vec<Option<(Node, Node)>> = vec![None; canvases.len()];
             for top in top_levels {
-                let Some(content) = bus.children(top)?.into_iter().next() else {
-                    continue;
-                };
-                let description = bus.string_property(&content, "Description");
-                if let Some(i) = (0..canvases.len()).find(|&i| description == marker(i)) {
-                    found[i] = Some((top.clone(), content));
+                // The root canvas is the window's content: its first child,
+                // or one level further down, below the window's layout box
+                // (which also holds the menu bar).
+                let mut candidates = Vec::new();
+                for child in bus.children(top)? {
+                    candidates.extend(bus.children(&child)?);
+                    candidates.insert(0, child);
+                }
+                for content in candidates {
+                    let description = bus.string_property(&content, "Description");
+                    if let Some(i) = (0..canvases.len()).find(|&i| description == marker(i)) {
+                        found[i] = Some((top.clone(), content));
+                        break;
+                    }
                 }
             }
             Ok(found)

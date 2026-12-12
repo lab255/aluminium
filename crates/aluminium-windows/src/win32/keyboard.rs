@@ -27,7 +27,9 @@ use super::dispatch::dispatch_event;
 use super::focus::{can_take_focus, focus_owner};
 use super::order::native_children;
 use super::state::{Shared, State};
-use crate::logic::{activated_button, focused_key, key_from_vk, FocusedKey, KeyButton};
+use crate::logic::{
+    equivalent_button, focused_key, key_from_vk, role_button, FocusedKey, KeyButton,
+};
 
 use windows::Win32::Foundation::HWND;
 use windows::Win32::UI::Input::KeyboardAndMouse::{
@@ -182,9 +184,11 @@ fn root_matches(st: &State, window: WindowId, root: HWND) -> bool {
     st.windows.get(&window.0).is_some_and(|w| w.hwnd == root)
 }
 
-/// Click the button `key` activates in window `root`, if any.
+/// Steps 3 to 4 for window `root`: click the button whose key equivalent
+/// is `key`, else let a menu item's shortcut take it (`menus.rs`), else
+/// click the button the key's role activates. Whether anything did.
 fn click_matching_button(shared: &Rc<Shared>, root: HWND, key: Key, modifiers: Modifiers) -> bool {
-    let hit = {
+    let buttons = {
         let Ok(st) = shared.state.try_borrow() else {
             return false;
         };
@@ -196,8 +200,12 @@ fn click_matching_button(shared: &Rc<Shared>, root: HWND, key: Key, modifiers: M
         else {
             return false;
         };
-        let buttons = buttons_in_order(&st, NativeParent::Window(window));
-        activated_button(&buttons, key, modifiers)
+        buttons_in_order(&st, NativeParent::Window(window))
+    };
+    let hit = match equivalent_button(&buttons, key, modifiers) {
+        Some(id) => Some(id),
+        None if super::menus::perform_shortcut(shared, root, key, modifiers) => return true,
+        None => role_button(&buttons, key, modifiers),
     };
     match hit {
         Some(id) => {

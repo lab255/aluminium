@@ -17,8 +17,14 @@
 //!    typed there (`ValueChanged`) and continues.
 //! 3. The first visible, enabled button in document order whose
 //!    `KeyEquivalent` matches is clicked.
-//! 4. Plain Return clicks the first visible, enabled `Default` button and
+//! 4. The first enabled item of the app's menu bar whose shortcut matches
+//!    is chosen; without an app bar, Ctrl-Q quits and Ctrl-W closes the
+//!    window (see `menu`).
+//! 5. Plain Return clicks the first visible, enabled `Default` button and
 //!    plain Escape the first `Cancel` button.
+//!
+//! The Menu key and Shift-F10 ask for the focused widget's context menu
+//! when it has one.
 //!
 //! Plain Return is consumed whether or not anything matched, so GTK never
 //! activates a focused push button, check button or drop-down with it:
@@ -46,6 +52,13 @@ pub(super) fn attach(shared: &Rc<Shared>, window: WindowId, gtk_window: &gtk4::A
         };
         if shared.suppress.get() {
             return glib::Propagation::Proceed;
+        }
+        // The Menu key asks for the focused widget's context menu.
+        if keyval == gdk::Key::Menu
+            && !composing(&shared, window)
+            && request_context_menu(&shared, window)
+        {
+            return glib::Propagation::Stop;
         }
         let Some((key, modifiers)) = translate(controller, keyval, keycode, state) else {
             return glib::Propagation::Proceed;
@@ -166,6 +179,10 @@ pub(super) fn on_key(
         return false;
     }
     let plain = modifiers.is_empty();
+    // Shift-F10, like the Menu key, asks for a context menu.
+    if key == Key::F(10) && modifiers == Modifiers::SHIFT && request_context_menu(shared, window) {
+        return true;
+    }
     let focused = focused_in(shared, window);
     if let Some((id, kind)) = focused {
         let (focusable, clickable, entry_widget) = {
@@ -255,14 +272,50 @@ pub(super) fn on_key(
             _ => {}
         }
     }
-    if let Some(button) = shortcut_target(shared, window, key, modifiers) {
-        // `clicked` at once, which reports `Clicked`. (`activate` would
-        // animate a press and emit it from a timeout, after the key event
-        // has been handled.)
+    // `clicked` at once, which reports `Clicked`. (`activate` would
+    // animate a press and emit it from a timeout, after the key event has
+    // been handled.)
+    if let Some(button) = equivalent_target(shared, window, key, modifiers) {
+        button.emit_clicked();
+        return true;
+    }
+    // Between key equivalents and button roles: menu shortcuts.
+    if super::menu::shortcut(shared, window, key, modifiers) {
+        return true;
+    }
+    if let Some(button) = role_target(shared, window, key, modifiers) {
         button.emit_clicked();
         return true;
     }
     key == Key::Enter && plain
+}
+
+/// The Menu key or Shift-F10: ask for the context menu of the focused
+/// widget of `window`, at its centre, when it has one. `true` when asked.
+fn request_context_menu(shared: &Rc<Shared>, window: WindowId) -> bool {
+    let Some((id, _)) = focused_in(shared, window) else {
+        return false;
+    };
+    let target = {
+        let state = shared.state.borrow();
+        state
+            .widgets
+            .get(&id)
+            .filter(|entry| entry.state.context_menu)
+            .and_then(|entry| entry.frame)
+    };
+    let Some(frame) = target else {
+        return false;
+    };
+    dispatch(
+        shared,
+        Event::ContextMenuRequested {
+            id,
+            x: frame.width / 2.0,
+            y: frame.height / 2.0,
+        },
+    );
+    true
 }
 
 /// Whether the widget GTK has focused in `window` has preedit text.
@@ -311,40 +364,53 @@ fn still_focused(shared: &Shared, id: WidgetId) -> bool {
     has_focus && focus::can_take_focus(entry)
 }
 
-/// Steps 3 and 4: the button a key equivalent or button role selects.
-fn shortcut_target(
-    shared: &Shared,
-    window: WindowId,
-    key: Key,
-    modifiers: Modifiers,
-) -> Option<gtk4::Button> {
+/// The visible, enabled buttons of `window`, in document order.
+fn buttons(shared: &Shared, window: WindowId) -> Vec<(super::WidgetState, gtk4::Button)> {
     let order = focus::document_order(shared, window, true);
     let state = shared.state.borrow();
-    let buttons: Vec<(&super::WidgetEntry, gtk4::Button)> = order
+    order
         .iter()
         .filter_map(|id| {
             let entry = state.widgets.get(id)?;
             let Native::Button { button, .. } = &entry.native else {
                 return None;
             };
-            button.is_sensitive().then(|| (entry, button.clone()))
+            button
+                .is_sensitive()
+                .then(|| (entry.state.clone(), button.clone()))
         })
-        .collect();
+        .collect()
+}
+
+/// Step 3: the first button whose key equivalent matches.
+fn equivalent_target(
+    shared: &Shared,
+    window: WindowId,
+    key: Key,
+    modifiers: Modifiers,
+) -> Option<gtk4::Button> {
     let shortcut = Shortcut::new(key, modifiers);
-    if let Some((_, button)) = buttons
-        .iter()
-        .find(|(entry, _)| entry.state.key_equivalent == Some(shortcut))
-    {
-        return Some(button.clone());
-    }
+    buttons(shared, window)
+        .into_iter()
+        .find(|(state, _)| state.key_equivalent == Some(shortcut))
+        .map(|(_, button)| button)
+}
+
+/// Step 4: plain Return's `Default` button, plain Escape's `Cancel` one.
+fn role_target(
+    shared: &Shared,
+    window: WindowId,
+    key: Key,
+    modifiers: Modifiers,
+) -> Option<gtk4::Button> {
     let role = match (key, modifiers.is_empty()) {
         (Key::Enter, true) => ButtonRole::Default,
         (Key::Escape, true) => ButtonRole::Cancel,
         _ => return None,
     };
-    buttons
+    buttons(shared, window)
         .into_iter()
-        .find(|(entry, _)| entry.state.button_role == role)
+        .find(|(state, _)| state.button_role == role)
         .map(|(_, button)| button)
 }
 

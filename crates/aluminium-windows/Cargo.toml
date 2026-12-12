@@ -18,9 +18,13 @@ aluminium = { workspace = true }
 [target.'cfg(target_os = "windows")'.dependencies]
 windows = { workspace = true, features = [
     "Win32_Foundation",
+    "Win32_Graphics_Direct2D",
+    "Win32_Graphics_Direct2D_Common",
     "Win32_Graphics_Dwm",
+    "Win32_Graphics_Dxgi_Common",
     "Win32_Graphics_Gdi",
     "Win32_Graphics_Imaging",
+    "Win32_Storage_Xps",
     "Win32_System_ApplicationInstallationAndServicing",
     "Win32_System_Com",
     "Win32_System_LibraryLoader",
@@ -43,3 +47,5 @@ windows = { workspace = true, features = [
 # The COM `implement` macro (the accessible object of a clickable surface)
 # expands to `windows_core` paths; the version the `windows` crate uses.
 windows-core = "0.62"
+# Direct2D's point and matrix types (`draw.rs`); the version `windows` uses.
+windows-numerics = "0.3"

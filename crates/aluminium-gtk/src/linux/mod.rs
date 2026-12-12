@@ -34,33 +34,58 @@
 //! * **Metrics** ([`metrics`]). Control sizes come from prototype GTK
 //!   widgets measured at startup, so the core never sizes a control below
 //!   the theme's minimum.
+//!
+//! * **Window layout.** A window's child is a vertical box: the menu bar,
+//!   when the app has one ([`menu`]), then the root canvas.
+//!
+//! * **After the batch.** Work that must not run while a batch is applied
+//!   (presenting alerts and context menus, pointer cancels for widgets the
+//!   batch hid) is queued in `Shared::after_batch` and run once it is.
+//!
+//! * **Threads** ([`waker`]). The waker is `Send`: it schedules a zero
+//!   timeout on the GLib main context, which finds the backend through a
+//!   thread-local registry and dispatches `Event::Wake`.
+//!
+//! * **Presentation** ([`shape`], [`animate`], [`pointer`], [`alerts`],
+//!   [`palette`]). Shapes, transactions on tick callbacks, pointer events,
+//!   alerts and system colours.
 
 mod a11y;
+mod alerts;
+mod animate;
 mod appearance;
 mod canvas;
 mod check;
 mod css;
 mod dialogs;
 mod driver;
+mod driver_c;
 mod focus;
 mod font;
 mod ime;
 mod keys;
 mod measure;
+mod menu;
 mod metrics;
 mod native;
 mod number;
+mod palette;
+mod pointer;
 mod props;
+mod shape;
+mod sheets;
 mod test_im;
+mod waker;
 mod xtest;
 
 pub use check::{AllocationMismatch, CHECK_FRAMES_ENV};
 pub use driver::GtkTestDriver;
+pub use driver_c::{Capture, ShapeColors, SurfacePaint};
 
 use aluminium_core::protocol::{
-    AccessibilityRole, Appearance, ButtonRole, ButtonStyle, Capabilities, ControlSize, Event,
-    FontFamily, Mutation, Rect, Shortcut, Size, TextMeasurer, TextStyle, Truncation, WidgetId,
-    WidgetKind, WindowAppearance, WindowId,
+    AccessibilityRole, Appearance, ButtonRole, ButtonStyle, Capabilities, ControlSize,
+    DialogPresentation, Event, FileDialogResult, FontFamily, Mutation, Prop, Rect, Shortcut, Size,
+    TextMeasurer, TextStyle, Truncation, WidgetId, WidgetKind, WindowAppearance, WindowId,
 };
 use aluminium_core::{AluError, UiCore};
 use canvas::Canvas;
@@ -123,10 +148,29 @@ pub(crate) struct Shared {
     dialog_script: RefCell<Option<std::collections::VecDeque<Option<Vec<std::path::PathBuf>>>>>,
     /// Open input-method compositions, by input.
     compositions: RefCell<HashMap<WidgetId, ime::Composition>>,
+    /// The menu bar and the context menu on screen.
+    menus: RefCell<menu::Menus>,
+    /// Alerts on screen and queued.
+    alerts: RefCell<alerts::Alerts>,
+    /// Sheet groups, and what app-modal dialogs block.
+    sheets: RefCell<sheets::Sheets>,
+    /// The environment last reported to the core.
+    environment: Cell<aluminium_core::protocol::Environment>,
+    /// The transaction in force while a batch is applied.
+    transaction: Cell<Option<animate::Transaction>>,
+    /// Running animations, by widget and channel.
+    animations: RefCell<HashMap<(WidgetId, animate::Channel), animate::Running>>,
+    /// Work a batch left for after it is applied (a pointer capture its
+    /// hiding cancelled): run, in order, once `suppress` is off.
+    after_batch: RefCell<Vec<AfterBatchFn>>,
+    /// This instance's entry in the waker registry ([`waker`]); 0 before
+    /// `boot`.
+    waker_id: Cell<u64>,
 }
 
 impl Drop for Shared {
     fn drop(&mut self) {
+        waker::unregister(self.waker_id.get());
         let handlers = self.settings_handlers.take();
         if let Some(settings) = gtk4::Settings::default() {
             for handler in handlers {
@@ -151,8 +195,13 @@ pub(crate) struct State {
 
 pub(crate) struct WindowEntry {
     window: gtk4::ApplicationWindow,
+    /// The window's child: the menu bar (when the app has one) above the
+    /// root canvas.
+    layout: gtk4::Box,
     /// The canvas widgets with a `Window` parent are placed in.
     root: Canvas,
+    /// The window's menu bar and its actions.
+    menu: menu::WindowMenu,
     /// The window's requested appearance.
     appearance: WindowAppearance,
     /// When `appearance` was last set to an override.
@@ -178,6 +227,11 @@ pub(crate) struct WidgetEntry {
     frame: Option<Rect>,
     /// Interaction state the backend needs beyond the native widget.
     state: WidgetState,
+    /// Pointer events, when the widget reports them.
+    pointer: Option<pointer::Pointer>,
+    /// The gestures that ask for a context menu (secondary click, touch
+    /// long press), when the widget has one.
+    context_gesture: Option<(gtk4::GestureClick, gtk4::GestureLongPress)>,
 }
 
 /// Props a widget's behaviour depends on after they are applied: keyboard
@@ -200,6 +254,15 @@ pub(crate) struct WidgetState {
     button_role: ButtonRole,
     button_style: ButtonStyle,
     control_size: ControlSize,
+    /// Asks for a context menu (`Prop::ContextMenu`).
+    context_menu: bool,
+    /// Surfaces and shapes: the pointer events reported.
+    pointer_mask: aluminium_core::protocol::PointerMask,
+    /// The cursor the app set, if any.
+    cursor: Option<aluminium_core::protocol::CursorKind>,
+    /// Props that paint a system colour, one per kind, re-applied when the
+    /// appearance flips.
+    pub(crate) system_props: Vec<Prop>,
     /// Labels.
     wrap: bool,
     line_limit: u32,
@@ -232,7 +295,43 @@ fn capabilities() -> Capabilities {
     caps.window_scale = true;
     // Preedit is followed through `preedit-changed`; see `ime`.
     caps.ime_composition = true;
+    // Phase C: see `menu`, `alerts`, `dialogs`, `pointer`, `shape`,
+    // `animate` and `appearance`.
+    caps.menu_bar = true;
+    caps.context_menus = true;
+    caps.alerts = true;
+    // A sheet is a modal dialog transient for its window, the contract's
+    // GTK mapping (and what `Modal` is too: GTK 4 has no app-modal).
+    caps.sheets = true;
+    caps.file_dialog_multiple = true;
+    caps.file_dialog_directories = true;
+    caps.pointer_events = true;
+    caps.cursors = true;
+    caps.surface_shadow = true;
+    caps.surface_opacity = true;
+    caps.surface_corner_radii = true;
+    caps.shapes = true;
+    caps.transactions = true;
+    caps.system_colors = true;
+    caps.environment = true;
     caps
+}
+
+/// Deferred work, see [`Shared::after_batch`].
+pub(crate) type AfterBatchFn = Box<dyn FnOnce(&Rc<Shared>)>;
+
+/// Run the work batches left behind (see [`Shared::after_batch`]).
+pub(crate) fn run_after_batch(shared: &Rc<Shared>) {
+    loop {
+        let next = {
+            let mut queue = shared.after_batch.borrow_mut();
+            (!queue.is_empty()).then(|| queue.remove(0))
+        };
+        match next {
+            Some(work) => work(shared),
+            None => break,
+        }
+    }
 }
 
 /// Lets the core own a handle to a shared measurer.
@@ -263,10 +362,13 @@ impl Shared {
         // the core's default metrics, so frames equal the headless
         // backend's.
         let css = css::AppCss::new();
+        // Before any window: the read flips the theme's variant.
+        let palette = palette::Palette::read();
+        palette::install(palette);
         let metrics = if layout_measurer.is_some() {
             metrics::Metrics::core_default()
         } else {
-            metrics::Metrics::measured(&measurer, &css)
+            metrics::Metrics::measured(&measurer, &css, palette)
         };
         let layout_measurer = layout_measurer.unwrap_or_else(|| Rc::new(measurer.clone()));
         let hold = app.as_ref().map(|app| app.hold());
@@ -292,6 +394,14 @@ impl Shared {
             syncing_focus: Cell::new(false),
             defaults_dirty: Cell::new(false),
             metrics,
+            waker_id: Cell::new(0),
+            menus: RefCell::new(menu::Menus::default()),
+            alerts: RefCell::new(alerts::Alerts::default()),
+            sheets: RefCell::new(sheets::Sheets::default()),
+            environment: Cell::new(aluminium_core::protocol::Environment::default()),
+            after_batch: RefCell::new(Vec::new()),
+            transaction: Cell::new(None),
+            animations: RefCell::new(HashMap::new()),
         })
     }
 
@@ -302,6 +412,8 @@ impl Shared {
         self.core
             .set_measurer(MeasurerHandle(self.layout_measurer.clone()));
         self.core.set_metrics(self.metrics.clone());
+        // Work posted through a `UiHandle` from any thread wakes the loop.
+        self.waker_id.set(waker::install(self));
         let mut handlers = Vec::new();
         if let Some(settings) = gtk4::Settings::default() {
             // The measurer's base font comes from these settings.
@@ -320,6 +432,8 @@ impl Shared {
                 if let Some(shared) = weak.upgrade() {
                     shared.css.refresh_theme_rules();
                     shared.css.flush();
+                    // System colours come from the theme: re-read them.
+                    sync_appearance(&shared);
                 }
             }));
         }
@@ -329,9 +443,18 @@ impl Shared {
                 sync_appearance(&shared);
             }
         }));
+        let weak = Rc::downgrade(self);
+        handlers.extend(self.system_appearance.connect_environment_changed(move || {
+            if let Some(shared) = weak.upgrade() {
+                sync_environment(&shared);
+            }
+        }));
         self.settings_handlers.replace(handlers);
         let batch = self.core.init();
         apply(self, batch);
+        // After `init`'s batch: the environment, when it is not the
+        // default.
+        sync_environment(self);
     }
 }
 
@@ -388,6 +511,16 @@ pub(crate) fn run(core: UiCore, application_id: Option<&str>) -> Result<(), AluE
             return;
         };
         let shared = Shared::new(core, Some(app.clone()), None, check.clone());
+        // The application's `quit` action (the desktop's Quit for the app)
+        // goes through termination, never around the core.
+        let quit_action = gio::SimpleAction::new("quit", None);
+        let weak = Rc::downgrade(&shared);
+        quit_action.connect_activate(move |_, _| {
+            if let Some(shared) = weak.upgrade() {
+                terminate(&shared);
+            }
+        });
+        app.add_action(&quit_action);
         shared.boot();
         booted_flag.set(true);
         holder.borrow_mut().replace(shared);
@@ -429,6 +562,7 @@ struct AfterBatch {
     /// `Focus` requests, applied in order once everything else is.
     focus: Vec<WidgetId>,
     dialogs: Vec<dialogs::DialogRequest>,
+    alerts: Vec<alerts::AlertRequest>,
     /// Panels taken down with their window, still owed a completion.
     cancelled_dialogs: Vec<u64>,
     quit: bool,
@@ -439,17 +573,24 @@ struct AfterBatch {
 pub(crate) fn apply(shared: &Rc<Shared>, batch: Vec<Mutation>) {
     let mut after = AfterBatch::default();
     shared.suppress.set(true);
+    // Every batch starts without a transaction.
+    shared.transaction.set(None);
     for mutation in batch {
         apply_mutation(shared, mutation, &mut after);
     }
+    shared.transaction.set(None);
     // Font classes added by this batch, in one stylesheet reload.
     shared.css.flush();
     keys::refresh_defaults(shared);
     shared.suppress.set(false);
 
+    run_after_batch(shared);
     // Exactly one completion per request, even when its window closed.
     for id in after.cancelled_dialogs {
-        dispatch(shared, Event::FileDialogCompleted { id, path: None });
+        dispatch(
+            shared,
+            Event::FileDialogFinished(FileDialogResult::cancelled(id)),
+        );
     }
     if after.quit {
         quit(shared);
@@ -461,6 +602,7 @@ pub(crate) fn apply(shared: &Rc<Shared>, batch: Vec<Mutation>) {
     let quiet = shared.syncing_focus.replace(true);
     let presented = !after.to_show.is_empty();
     for window in after.to_show {
+        menu::fit_default_size(shared, &window);
         window.present();
         // GTK focuses the first focusable widget of a window it shows.
         // The contract has no such initial focus (the core asks for one
@@ -484,6 +626,10 @@ pub(crate) fn apply(shared: &Rc<Shared>, batch: Vec<Mutation>) {
     for request in after.dialogs {
         dialogs::present(shared, request);
     }
+    for request in after.alerts {
+        alerts::request(shared, request);
+    }
+    menu::after_batch(shared);
 }
 
 fn apply_mutation(shared: &Rc<Shared>, mutation: Mutation, after: &mut AfterBatch) {
@@ -540,8 +686,22 @@ fn apply_mutation(shared: &Rc<Shared>, mutation: Mutation, after: &mut AfterBatc
             let mut state = shared.state.borrow_mut();
             match state.widgets.get_mut(&id) {
                 Some(entry) => {
-                    entry.frame = Some(frame);
-                    entry.container.set_frame(&entry.native.root(), frame);
+                    // A widget's first frame never animates.
+                    let had_frame = entry.frame.replace(frame).is_some();
+                    let root = entry.native.root();
+                    let container = entry.container.clone();
+                    let from = container.frame_of(&root).unwrap_or(frame);
+                    let target = root.clone();
+                    animate::change(
+                        shared,
+                        id,
+                        animate::Channel::Frame,
+                        &root,
+                        had_frame,
+                        move |t| {
+                            container.set_frame(&target, animate::lerp_rect(from, frame, t));
+                        },
+                    );
                     native::frame_changed(shared, entry, frame);
                 }
                 None => debug_assert!(false, "SetFrame for unknown widget {id}"),
@@ -558,6 +718,10 @@ fn apply_mutation(shared: &Rc<Shared>, mutation: Mutation, after: &mut AfterBatc
             // end of a composition in it.
             focus::forget(shared, id);
             ime::forget(shared, id);
+            // Its context menu closes with no report, its animations stop
+            // and its pointer capture ends silently.
+            menu::forget_widget(shared, id);
+            animate::forget(shared, id);
             let removed = {
                 let mut state = shared.state.borrow_mut();
                 let removed = state.widgets.remove(&id);
@@ -587,7 +751,22 @@ fn apply_mutation(shared: &Rc<Shared>, mutation: Mutation, after: &mut AfterBatc
             }
         }
         Mutation::CloseWindow { window } => {
+            // Its alerts go first, with no report, while their parent is
+            // alive: GtkAlertDialog tears its window down on cancel, and
+            // would destroy one already gone with its parent.
+            alerts::close_window(shared, window);
+            after.alerts.retain(|a| a.window != window);
+            // Its modal panels too, while their parent is alive (GTK would
+            // leave them on screen): a portal panel's hide unexports its
+            // parent, and crashes on one already destroyed.
+            after
+                .cancelled_dialogs
+                .extend(dialogs::cancel_for_window(shared, window));
             let removed = shared.state.borrow_mut().windows.remove(&window);
+            // Opened and closed in one batch: never shown.
+            if let Some(entry) = &removed {
+                after.to_show.retain(|w| w != &entry.window);
+            }
             match removed {
                 // `destroy()` (not `close()`): `close()` would re-emit
                 // `close-request`, which the contract reserves for the
@@ -596,13 +775,9 @@ fn apply_mutation(shared: &Rc<Shared>, mutation: Mutation, after: &mut AfterBatc
                 Some(entry) => entry.window.destroy(),
                 None => debug_assert!(false, "CloseWindow for unknown {window:?}"),
             }
-            // Its modal panels go with it (GTK would leave them on screen).
-            after
-                .cancelled_dialogs
-                .extend(dialogs::cancel_for_window(shared, window));
-            if shared.state.borrow().windows.is_empty() {
-                stop_timers(shared);
-            }
+            // Zero windows is a running state: timers keep firing until
+            // the core stops them (it already sent `StopTimer` for the
+            // window's own) or quits.
         }
         Mutation::Quit => after.quit = true,
         Mutation::SetWindowAppearance { window, appearance } => {
@@ -645,6 +820,39 @@ fn apply_mutation(shared: &Rc<Shared>, mutation: Mutation, after: &mut AfterBatc
             kind,
             options,
         }),
+        Mutation::ShowAlert {
+            id,
+            window,
+            style,
+            title,
+            message,
+            buttons,
+            presentation,
+            ..
+        } => after.alerts.push(alerts::AlertRequest {
+            id,
+            window,
+            style,
+            title,
+            message,
+            buttons,
+            sheet: presentation == DialogPresentation::Sheet,
+        }),
+        Mutation::SetMenuBar { menus } => menu::set_bar(shared, menus),
+        Mutation::SetMenuItemState {
+            item,
+            enabled,
+            checked,
+        } => menu::set_item_state(shared, item, enabled, checked),
+        Mutation::ShowContextMenu {
+            id,
+            menu,
+            x,
+            y,
+            opening,
+        } => menu::show_context(shared, id, menu, x, y, opening),
+        Mutation::CloseContextMenu { id, opening } => menu::close_context(shared, id, opening),
+        Mutation::Transaction { duration_ms, curve } => animate::begin(shared, duration_ms, curve),
         other => aluminium_core::unhandled!("gtk", "Mutation", &other),
     }
 }
@@ -671,6 +879,7 @@ fn stop_timers(shared: &Shared) {
 /// Exit the loop: stop timers, take down file panels, release the hold.
 fn quit(shared: &Rc<Shared>) {
     stop_timers(shared);
+    alerts::close_all(shared);
     // Normally empty: closing each window already took its panels down.
     let mut leftover: Vec<(u64, gio::Cancellable)> = shared
         .state
@@ -682,7 +891,10 @@ fn quit(shared: &Rc<Shared>) {
     leftover.sort_by_key(|(id, _)| *id);
     for (id, cancellable) in leftover {
         cancellable.cancel();
-        dispatch(shared, Event::FileDialogCompleted { id, path: None });
+        dispatch(
+            shared,
+            Event::FileDialogFinished(FileDialogResult::cancelled(id)),
+        );
     }
     shared.quit.set(true);
     // Only `Quit` may end the loop; dropping the guard keeps the use count
@@ -691,6 +903,55 @@ fn quit(shared: &Rc<Shared>) {
     if let Some(app) = &shared.app {
         app.quit();
     }
+}
+
+/// The platform asked to quit the whole app (the `Quit` role without a
+/// handler, Ctrl-Q with the standard bar, the application's `quit`
+/// action): ask the core to close every open window, in ascending id
+/// order, until a `Quit` has been applied. A window the app keeps open
+/// refuses the quit ("Termination" in the contract).
+pub(crate) fn terminate(shared: &Rc<Shared>) {
+    let mut open: Vec<WindowId> = shared.state.borrow().windows.keys().copied().collect();
+    open.sort();
+    for window in open {
+        if shared.quit.get() {
+            return;
+        }
+        if shared.state.borrow().windows.contains_key(&window) {
+            dispatch(shared, Event::WindowCloseRequested { window });
+        }
+    }
+    // No window refused (none is left open) but the app did not quit: its
+    // policy keeps it running without windows. A platform quit request
+    // still ends the app, whether or not windows are open.
+    if !shared.quit.get() && shared.state.borrow().windows.is_empty() {
+        quit(shared);
+    }
+}
+
+/// Whether widget `id` is hidden, itself or through a native ancestor
+/// below its window (or is not in a window at all).
+pub(crate) fn widget_hidden(shared: &Shared, id: WidgetId) -> bool {
+    let Some(root) = shared
+        .state
+        .borrow()
+        .widgets
+        .get(&id)
+        .map(|entry| entry.native.root())
+    else {
+        return true;
+    };
+    let mut current = Some(root);
+    while let Some(widget) = current {
+        if widget.is::<gtk4::Window>() {
+            return false;
+        }
+        if !widget.is_visible() {
+            return true;
+        }
+        current = widget.parent();
+    }
+    true
 }
 
 /// Build a window: `ApplicationWindow` → root [`Canvas`].
@@ -722,7 +983,12 @@ fn create_window(
 
     let root = Canvas::new();
     root.set_size_request(min_width.round() as i32, min_height.round() as i32);
-    window.set_child(Some(&root));
+    root.set_hexpand(true);
+    root.set_vexpand(true);
+    let layout = gtk4::Box::new(gtk4::Orientation::Vertical, 0);
+    layout.append(&root);
+    window.set_child(Some(&layout));
+    let window_menu = menu::WindowMenu::new(&window);
     let weak = Rc::downgrade(shared);
     root.connect_resized(move |w, h| {
         if let Some(shared) = weak.upgrade() {
@@ -762,7 +1028,9 @@ fn create_window(
         id,
         WindowEntry {
             window: window.clone(),
+            layout,
             root,
+            menu: window_menu,
             appearance,
             override_seq,
             reported: None,
@@ -770,6 +1038,8 @@ fn create_window(
             simulated_scale: None,
         },
     );
+    // The app's menu bar is in every window, dynamic ones included.
+    menu::install_bar(shared, id);
     window
 }
 
@@ -845,6 +1115,18 @@ pub(crate) fn sync_scales(shared: &Rc<Shared>) {
     }
 }
 
+/// Report the environment when it differs from the last report (the
+/// default before the first).
+pub(crate) fn sync_environment(shared: &Rc<Shared>) {
+    if shared.quit.get() || shared.suppress.get() {
+        return;
+    }
+    let environment = shared.system_appearance.environment();
+    if shared.environment.replace(environment) != environment {
+        dispatch(shared, Event::EnvironmentChanged(environment));
+    }
+}
+
 /// Most reports one [`sync_appearance`] delivers per window: a bound for
 /// apps whose report handlers keep flipping the override.
 const APPEARANCE_ROUNDS_PER_WINDOW: usize = 8;
@@ -889,7 +1171,37 @@ fn sync_appearance(shared: &Rc<Shared>) {
             );
         }
     }
+    // System colours paint the variant the windows render.
+    if let Some(effective) = effective_appearance(shared) {
+        if palette::refresh(effective == Appearance::Dark) {
+            refresh_system_colors(shared);
+        }
+    }
     shared.syncing_appearance.set(false);
+}
+
+/// Re-apply every prop that paints a system colour (the appearance
+/// flipped). Not a change the app made, so nothing is reported.
+fn refresh_system_colors(shared: &Rc<Shared>) {
+    let ids: Vec<WidgetId> = shared
+        .state
+        .borrow()
+        .widgets
+        .iter()
+        .filter(|(_, e)| !e.state.system_props.is_empty())
+        .map(|(id, _)| *id)
+        .collect();
+    let was = shared.suppress.replace(true);
+    for id in ids {
+        let taken = shared.state.borrow_mut().widgets.remove(&id);
+        if let Some(mut entry) = taken {
+            for prop in entry.state.system_props.clone() {
+                props::apply(shared, id, &mut entry, prop);
+            }
+            shared.state.borrow_mut().widgets.insert(id, entry);
+        }
+    }
+    shared.suppress.set(was);
 }
 
 /// Render the current effective appearance and pick the first window whose

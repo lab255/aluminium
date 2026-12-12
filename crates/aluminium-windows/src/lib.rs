@@ -78,6 +78,8 @@
 #[cfg(any(target_os = "windows", test))]
 mod logic;
 #[cfg(any(target_os = "windows", test))]
+mod menu_logic;
+#[cfg(any(target_os = "windows", test))]
 mod skipped;
 #[cfg(target_os = "windows")]
 mod win32;
