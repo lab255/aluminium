@@ -13,8 +13,8 @@ use std::time::{Duration, Instant};
 
 use aluminium_core::inspect::{BackendTestDriver, NativeAction, WidgetSnapshot};
 use aluminium_core::protocol::{
-    Appearance, ButtonStyle, ControlSize, CursorKind, Event, Key, Modifiers, NativeParent,
-    PointerButton, Rect, TextMeasurer, Truncation, WidgetId, WidgetKind, WindowId,
+    Appearance, ButtonStyle, ControlSize, CursorKind, Environment, Event, Key, Modifiers,
+    NativeParent, PointerButton, Rect, TextMeasurer, Truncation, WidgetId, WidgetKind, WindowId,
 };
 use aluminium_core::{AluError, App, UiCore};
 
@@ -936,6 +936,26 @@ impl Win32TestDriver {
     /// ends.
     pub fn cancel_composition(&mut self, id: WidgetId) -> Result<(), String> {
         self.end_composition(id, None)
+    }
+
+    /// Stand `environment` in for the system's settings (`None`: the
+    /// system's again), then broadcast `WM_SETTINGCHANGE` as Windows does
+    /// when one changes.
+    pub fn simulate_environment(&mut self, environment: Option<Environment>) {
+        let shared = self.session.shared.clone();
+        shared.environment_override.set(environment);
+        let broadcast = shared.state.borrow().broadcast_hwnd;
+        // SAFETY: a message to the session's live broadcast window (sent:
+        // Windows refuses to post WM_SETTINGCHANGE).
+        unsafe {
+            SendMessageW(
+                broadcast,
+                WM_SETTINGCHANGE,
+                Some(WPARAM(0)),
+                Some(LPARAM(0)),
+            );
+        }
+        self.pump(HOOK_SETTLE);
     }
 
     /// Press `button` at `(x, y)`, logical points from `window`'s client

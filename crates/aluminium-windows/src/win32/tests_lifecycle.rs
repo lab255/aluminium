@@ -8,11 +8,11 @@ use std::time::{Duration, Instant};
 
 use aluminium_core::inspect::BackendTestDriver;
 use aluminium_core::prelude::*;
-use aluminium_core::protocol::{Event, WidgetKind, WindowId};
+use aluminium_core::protocol::{Environment, Event, Rgba, WidgetKind, WindowId};
 use aluminium_core::reactive::{create_scope, dispose_scope, run_in_scope};
 use aluminium_core::runtime::CloseDecision;
 
-use super::tests::{nth, serial, start, SETTLE};
+use super::tests::{nth, serial, start, window, SETTLE};
 
 use windows::Win32::Foundation::{HWND, LPARAM, WPARAM};
 use windows::Win32::UI::WindowsAndMessaging::{
@@ -344,4 +344,62 @@ fn a_logoff_with_no_window_open_is_agreed_to() {
     assert_eq!(agreed.0, 1, "nothing refused");
     drop(driver);
     dispose_scope(scope);
+}
+
+// ---- Environment ---------------------------------------------------------------
+
+fn environment_events(events: &[Event]) -> Vec<Environment> {
+    events
+        .iter()
+        .filter_map(|e| match e {
+            Event::EnvironmentChanged(env) => Some(*env),
+            _ => None,
+        })
+        .collect()
+}
+
+/// The session reports the system's environment once after the initial
+/// batch when it is not the default (Windows always has an accent colour
+/// in the registry once personalised), with the registry's accent.
+#[test]
+fn the_initial_environment_is_reported_when_it_is_not_the_default() {
+    let _serial = serial();
+    let mut driver =
+        super::driver::Win32TestDriver::new(window(|| Text::new("Env").into())).unwrap();
+    driver.pump(SETTLE);
+    let reported = environment_events(&driver.take_events());
+    match super::appearance::user_accent() {
+        Some(accent) => {
+            assert_eq!(reported.len(), 1, "{reported:?}");
+            assert_eq!(reported[0].accent, Some(accent));
+        }
+        None => assert!(
+            reported.iter().all(|e| *e != Environment::default()),
+            "{reported:?}"
+        ),
+    }
+}
+
+/// A setting change broadcast re-reads the environment; the same
+/// environment again is not reported; the core's view follows.
+#[test]
+fn a_setting_change_reports_a_different_environment_once() {
+    let _serial = serial();
+    let mut driver = start(window(|| {
+        let environment = use_environment();
+        Text::dynamic(move || format!("scale {}", environment().text_scale)).into()
+    }));
+    let mut env = Environment::default();
+    env.reduce_motion = true;
+    env.increase_contrast = true;
+    env.accent = Some(Rgba::rgb(10, 20, 30));
+    env.text_scale = 1.5;
+    driver.simulate_environment(Some(env));
+    assert_eq!(environment_events(&driver.take_events()), vec![env]);
+    driver.simulate_environment(Some(env));
+    assert_eq!(environment_events(&driver.take_events()), vec![]);
+    env.text_scale = 2.0;
+    driver.simulate_environment(Some(env));
+    assert_eq!(environment_events(&driver.take_events()), vec![env]);
+    assert_eq!(label_text(&driver).as_deref(), Some("scale 2"));
 }

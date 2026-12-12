@@ -24,8 +24,12 @@
 //! * `order` — native sibling order (z-order = document order).
 //! * `focus` and `keyboard` — focus requests and reports, and keyboard
 //!   dispatch (focused widget, key equivalents, button roles).
-//! * `pointer` — click, hover and focus on surfaces.
-//! * `dialogs` — open and save dialogs.
+//! * `pointer` — click, hover and focus on surfaces, pointer events with
+//!   capture, pass-through hit testing and cursors.
+//! * `dialogs` — open and save dialogs; `alerts` — task-dialog alerts.
+//! * `menus` — the menu bar, menu shortcuts and context menus.
+//! * `lifecycle` — the waker, logoff and shutdown, the broadcast window.
+//! * `environment` — motion, contrast, accent and text-size settings.
 //! * `appearance` — light/dark, high contrast, system colours, Mica.
 //! * `tooltip` and `a11y` — tooltips and accessibility annotations;
 //!   `uia` dumps the UI Automation tree for the test driver.
@@ -41,6 +45,7 @@ mod comctl;
 mod dialogs;
 mod dispatch;
 pub(crate) mod driver;
+mod environment;
 mod focus;
 mod frames;
 mod images;
@@ -190,6 +195,7 @@ fn capabilities() -> Capabilities {
     c.sheets = true;
     c.pointer_events = true;
     c.cursors = true;
+    c.environment = true;
     c
 }
 
@@ -290,6 +296,8 @@ impl Session {
             context_responses: RefCell::new(None),
             alerts: RefCell::new(Default::default()),
             alert_responses: RefCell::new(None),
+            environment: Cell::new(Default::default()),
+            environment_override: Cell::new(None),
         });
         let session = Session { shared, styles };
 
@@ -331,6 +339,7 @@ impl Session {
             apply_batch(shared, shared.core.init())?;
         }
         show_created_windows(shared);
+        environment::report_initial(shared);
         // Deliver what the batch queued meanwhile (a window created at
         // another monitor's DPI is rescaled while it applies).
         pump(shared);

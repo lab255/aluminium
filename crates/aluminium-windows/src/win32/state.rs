@@ -341,4 +341,8 @@ pub(super) struct Shared {
     /// in order (`None` dismisses). An alert that opens with none armed is
     /// dismissed.
     pub(super) alert_responses: RefCell<Option<VecDeque<Option<usize>>>>,
+    /// The environment last reported (`environment.rs`), and a test
+    /// driver's stand-in for the system's.
+    pub(super) environment: Cell<aluminium_core::protocol::Environment>,
+    pub(super) environment_override: Cell<Option<aluminium_core::protocol::Environment>>,
 }
