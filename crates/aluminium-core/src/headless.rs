@@ -23,10 +23,14 @@ use crate::protocol::{
     TextEdit, TextMeasurer, Truncation, WidgetId, WidgetKind, WindowAppearance, WindowBackground,
     WindowId,
 };
+use crate::protocol::{NativeToolbar, WindowInsets, WindowStyle};
 use crate::runtime::{PanicPolicy, UiCore};
 use std::collections::{HashMap, HashSet};
 use std::fmt::Write as _;
 use std::path::PathBuf;
+
+mod chrome;
+pub use chrome::{AppChrome, WidgetChrome, HEADLESS_TITLEBAR_INSETS};
 
 /// In-memory stand-in for a native widget.
 #[derive(Debug)]
@@ -110,6 +114,9 @@ pub struct FakeWidget {
     pub stroke: Option<Stroke>,
     /// Creation order, for stable iteration in assertions.
     pub order: u64,
+    /// Weight, line height, icon, surface role, split panes, web view and
+    /// log view state (WS-1 Phase D).
+    pub chrome: WidgetChrome,
 }
 
 impl FakeWidget {
@@ -174,6 +181,7 @@ impl FakeWidget {
             fill: None,
             stroke: None,
             order,
+            chrome: WidgetChrome::default(),
         }
     }
 
@@ -341,6 +349,12 @@ pub struct FakeWindow {
     pub effective_appearance: Appearance,
     /// Backing scale factor, as last reported with `WindowScaleChanged`.
     pub scale: f32,
+    pub style: WindowStyle,
+    pub subtitle: String,
+    /// The insets last reported with `WindowInsetsChanged`.
+    pub insets: WindowInsets,
+    /// The toolbar as last set.
+    pub toolbar: Option<NativeToolbar>,
 }
 
 /// Test driver: owns a [`UiCore`] plus the fake native tree.
@@ -378,6 +392,9 @@ pub struct HeadlessUi {
     press_target: Option<WidgetId>,
     /// The pointer buttons held down, in press order.
     buttons_down: Vec<PointerButton>,
+    /// Status items, the clipboard, opened URLs and navigation decisions
+    /// (WS-1 Phase D).
+    pub chrome: AppChrome,
 }
 
 /// What the headless reference implements: the behaviour it models and
@@ -412,6 +429,23 @@ pub fn headless_capabilities() -> Capabilities {
         pointer_events: true,
         transactions: true,
         environment: true,
+        // WS-1 Phase D. Not claimed, since nothing is drawn: surface roles
+        // and icons (so headless exercises the composed fallbacks).
+        window_styles: true,
+        window_insets: true,
+        toolbars: true,
+        split_views: true,
+        font_weights: true,
+        line_height: true,
+        web_view: true,
+        log_view: true,
+        status_items: true,
+        activation_policy: true,
+        reopen: true,
+        clipboard_write: true,
+        open_url: true,
+        quit_requests: true,
+        surface_button_roles: true,
         ..Capabilities::default()
     }
 }
@@ -439,7 +473,8 @@ impl HeadlessUi {
 
     /// Build and initialise `app` with the core laid out and styled by
     /// `metrics` (another platform's control sizes or idiom, say) and the
-    /// headless capabilities.
+    /// headless capabilities. The platform it reports also decides the
+    /// headless keyboard conventions ([`UiCore::return_key`]).
     pub fn with_metrics(app: App, metrics: impl crate::metrics::PlatformMetrics + 'static) -> Self {
         let core = UiCore::new(app);
         core.set_metrics(metrics);
@@ -511,6 +546,7 @@ impl HeadlessUi {
             capture: None,
             press_target: None,
             buttons_down: Vec::new(),
+            chrome: AppChrome::default(),
         }
     }
 
@@ -575,6 +611,8 @@ impl HeadlessUi {
                     background,
                     movable_by_background,
                     appearance,
+                    style,
+                    subtitle,
                     ..
                 } => {
                     assert!(
@@ -606,9 +644,20 @@ impl HeadlessUi {
                             appearance,
                             effective_appearance,
                             scale: 1.0,
+                            style,
+                            subtitle,
+                            insets: WindowInsets::ZERO,
+                            toolbar: None,
                         },
                     );
                     appearance_reports.push((window, effective_appearance));
+                    // A backend that does not declare `window_insets`
+                    // reports none (its content starts below the title bar).
+                    let insets = Self::insets_for(style);
+                    if insets != WindowInsets::ZERO && self.core.capabilities().window_insets {
+                        self.windows.get_mut(&window).expect("created").insets = insets;
+                        self.chrome.inset_reports.push((window, insets));
+                    }
                 }
                 Mutation::SetWindowTitle { window, title } => {
                     self.windows
@@ -642,6 +691,13 @@ impl HeadlessUi {
                                 panic!("widget {id} created in unknown surface {s}")
                             });
                             assert_eq!(sw.kind, WidgetKind::Surface);
+                        }
+                        NativeParent::SplitPane { split, pane } => {
+                            let sw = self.widgets.get(&split).unwrap_or_else(|| {
+                                panic!("widget {id} created in unknown split view {split}")
+                            });
+                            assert_eq!(sw.kind, WidgetKind::SplitView);
+                            assert!(pane < 3, "split view pane {pane} out of range");
                         }
                         #[allow(unreachable_patterns)]
                         other => unreferenced_variant("NativeParent", &other),
@@ -739,7 +795,18 @@ impl HeadlessUi {
                         Some(pending) => Some(&mut pending.menu),
                         None => self.context_menu.as_mut().map(|c| &mut c.menu),
                     };
-                    let menus = self.menu_bar.iter_mut().flatten().chain(shown);
+                    // Status item menus too (WS-1 Phase D).
+                    let status = self
+                        .chrome
+                        .status_items
+                        .values_mut()
+                        .filter_map(|s| s.menu.as_mut());
+                    let menus = self
+                        .menu_bar
+                        .iter_mut()
+                        .flatten()
+                        .chain(shown)
+                        .chain(status);
                     for menu in menus {
                         if let Some(found) = find_item_mut(menu, item) {
                             found.enabled = enabled;
@@ -834,7 +901,7 @@ impl HeadlessUi {
                     let inside: Vec<WidgetId> = self
                         .widgets
                         .iter()
-                        .filter(|(_, w)| matches!(w.parent, NativeParent::ScrollContent(p) | NativeParent::SurfaceContent(p) if p == id))
+                        .filter(|(_, w)| w.parent.container() == Some(id))
                         .map(|(id, _)| *id)
                         .collect();
                     assert!(
@@ -914,8 +981,8 @@ impl HeadlessUi {
                         },
                     );
                 }
-                #[allow(unreachable_patterns)]
-                other => unreferenced_variant("Mutation", &other),
+                // WS-1 Phase D's mutations (`headless/chrome.rs`).
+                other => self.apply_chrome(other),
             }
         }
         // Contract: every Create is followed by a SetFrame in the same batch.
@@ -998,6 +1065,7 @@ impl HeadlessUi {
                 .handle_event(Event::WindowAppearanceChanged { window, appearance });
             self.apply(batch);
         }
+        self.report_insets();
     }
 
     /// Apply the mutations caused by signal writes made outside an event
@@ -1356,13 +1424,10 @@ impl HeadlessUi {
             let Some(w) = self.widgets.get(&id) else {
                 return false;
             };
-            if w.hidden {
+            if w.hidden || self.parent_hides(w.parent) {
                 return true;
             }
-            current = match w.parent {
-                NativeParent::ScrollContent(p) | NativeParent::SurfaceContent(p) => Some(p),
-                _ => None,
-            };
+            current = w.parent.container();
         }
         false
     }
@@ -1378,9 +1443,10 @@ impl HeadlessUi {
         loop {
             match self.widgets[&id].parent {
                 NativeParent::Window(window) => return window,
-                NativeParent::ScrollContent(p) | NativeParent::SurfaceContent(p) => id = p,
-                #[allow(unreachable_patterns)]
-                other => unreferenced_variant("NativeParent", &other),
+                other => match other.container() {
+                    Some(p) => id = p,
+                    None => unreferenced_variant("NativeParent", &other),
+                },
             }
         }
     }
@@ -1391,10 +1457,8 @@ impl HeadlessUi {
         fn walk(ui: &HeadlessUi, parent: NativeParent, out: &mut Vec<WidgetId>) {
             for &id in ui.children.get(&parent).map(Vec::as_slice).unwrap_or(&[]) {
                 out.push(id);
-                match ui.widgets[&id].kind {
-                    WidgetKind::Scroll => walk(ui, NativeParent::ScrollContent(id), out),
-                    WidgetKind::Surface => walk(ui, NativeParent::SurfaceContent(id), out),
-                    _ => {}
+                for content in ui.content_parents(id) {
+                    walk(ui, content, out);
                 }
             }
         }
@@ -1500,14 +1564,20 @@ impl HeadlessUi {
     ///    * a text input or secure input reports plain Return as
     ///      `Submitted` and lets it continue;
     ///    * plain Space clicks a focused button and toggles a focused
-    ///      checkbox or switch;
+    ///      checkbox or switch; plain Return clicks a focused button too
+    ///      where the metrics' platform gives Return to the focused control
+    ///      (Windows, GNOME), and the default button then does not fire;
     ///    * a focusable surface reports every key as `KeyDown`; a key its
     ///      handler consumed ([`UiCore::key_consumed`]) stops there (no
     ///      click, key equivalent or button role). A surface with the
     ///      `List` role consumes plain Return (a list activates its rows on
     ///      Return). Otherwise plain Space then clicks it if it is clickable
     ///      (a clickable surface is a button to assistive technology, so the
-    ///      keyboard must activate it); other keys continue;
+    ///      keyboard must activate it), and so does plain Return where the
+    ///      metrics' platform gives Return to the focused control
+    ///      ([`ReturnKey::FocusedControl`](crate::theme::ReturnKey)), which
+    ///      is then consumed, so the default button does not fire. Other
+    ///      keys continue;
     ///    * sliders, selects and radio groups consume arrows, Home, End,
     ///      Page Up/Down and Space.
     /// 3. **Key equivalents.** A visible, enabled button whose
@@ -1546,7 +1616,13 @@ impl HeadlessUi {
                 WidgetKind::TextInput | WidgetKind::SecureInput if key == Key::Enter && plain => {
                     self.event(Event::Submitted { id });
                 }
-                WidgetKind::Button if key == Key::Space && plain => {
+                WidgetKind::Button
+                    if plain
+                        && (key == Key::Space
+                            || (key == Key::Enter
+                                && self.core.return_key()
+                                    == crate::theme::ReturnKey::FocusedControl)) =>
+                {
                     self.event(Event::Clicked { id });
                     return Some(id);
                 }
@@ -1573,8 +1649,14 @@ impl HeadlessUi {
                     // The key handler runs app code: activate only if the
                     // surface still has focus and can take it (it may have
                     // hidden, disabled or destroyed itself, or moved focus).
+                    // Space presses it everywhere; Return only where the
+                    // platform gives Return to the focused control, and
+                    // then the default button does not also fire.
+                    let presses = key == Key::Space
+                        || (key == Key::Enter
+                            && self.core.return_key() == crate::theme::ReturnKey::FocusedControl);
                     if clickable
-                        && key == Key::Space
+                        && presses
                         && plain
                         && self.focused == Some(id)
                         && self.can_take_focus(id)
@@ -1605,8 +1687,22 @@ impl HeadlessUi {
         if !self.windows.get(&window).is_some_and(|w| w.open) {
             return None;
         }
-        let buttons: Vec<WidgetId> = self
-            .widgets_in_order(window)
+        let in_order = self.widgets_in_order(window);
+        // Role surfaces (a popover's scrim): the topmost, last in document
+        // order, comes first.
+        let role_surfaces: Vec<WidgetId> = in_order
+            .iter()
+            .rev()
+            .copied()
+            .filter(|id| {
+                let w = &self.widgets[id];
+                w.kind == WidgetKind::Surface
+                    && w.clickable
+                    && w.button_role != ButtonRole::Normal
+                    && !self.is_hidden(*id)
+            })
+            .collect();
+        let buttons: Vec<WidgetId> = in_order
             .into_iter()
             .filter(|id| {
                 let w = &self.widgets[id];
@@ -1624,8 +1720,9 @@ impl HeadlessUi {
                 (Key::Escape, true) => ButtonRole::Cancel,
                 _ => return None,
             };
-            buttons
+            role_surfaces
                 .iter()
+                .chain(&buttons)
                 .copied()
                 .find(|id| self.widgets[id].button_role == role)
         };
@@ -1786,6 +1883,7 @@ impl HeadlessUi {
         snap.focused = self.focused == Some(id);
         snap.a11y_role = Some(w.role().name().to_string());
         snap.a11y_label = w.accessible_name().map(str::to_string);
+        snap.polish_tag = self.core.polish_tag(id);
         Some(snap)
     }
 
@@ -1811,13 +1909,10 @@ impl HeadlessUi {
         let mut current = Some(id);
         while let Some(id) = current {
             let w = &self.widgets[&id];
-            if w.hidden || w.a11y_hidden {
+            if w.hidden || w.a11y_hidden || self.parent_hides(w.parent) {
                 return false;
             }
-            current = match w.parent {
-                NativeParent::ScrollContent(p) | NativeParent::SurfaceContent(p) => Some(p),
-                _ => None,
-            };
+            current = w.parent.container();
         }
         true
     }
@@ -1904,6 +1999,12 @@ impl HeadlessUi {
             if !w.enabled {
                 let _ = write!(out, " disabled");
             }
+            if w.chrome.a11y_selected {
+                let _ = write!(out, " selected");
+            }
+            if w.chrome.a11y_required {
+                let _ = write!(out, " required");
+            }
             // A surface given a control's role (a themed control) is
             // focusable as that control is; only a plain surface says so.
             let control_role = w.a11y_role.is_some_and(|r| r.is_interactive());
@@ -1914,14 +2015,10 @@ impl HeadlessUi {
                 let _ = write!(out, " focused");
             }
             out.push('\n');
-            match w.kind {
-                WidgetKind::Scroll => {
-                    self.a11y_children(NativeParent::ScrollContent(id), depth + 1, out)
+            for content in self.content_parents(id) {
+                if !self.parent_hides(content) {
+                    self.a11y_children(content, depth + 1, out);
                 }
-                WidgetKind::Surface => {
-                    self.a11y_children(NativeParent::SurfaceContent(id), depth + 1, out)
-                }
-                _ => {}
             }
         }
     }
@@ -2000,6 +2097,11 @@ impl HeadlessUi {
             return;
         }
         match item.role {
+            // A backend with `quit_requests` hands the whole quit to the
+            // core, which quits whatever the last-window policy.
+            Some(MenuRole::Quit) if self.core.capabilities().quit_requests => {
+                self.event(Event::QuitRequested);
+            }
             Some(MenuRole::Quit) => {
                 let mut open: Vec<WindowId> = self
                     .windows
@@ -2148,10 +2250,11 @@ impl HeadlessUi {
         let w = &self.widgets[&id];
         let mut frame = w.frame;
         let mut parent = w.parent;
-        while let NativeParent::ScrollContent(p) | NativeParent::SurfaceContent(p) = parent {
+        while let Some(p) = parent.container() {
             let pw = &self.widgets[&p];
-            frame.x += pw.frame.x;
-            frame.y += pw.frame.y;
+            let (ox, oy) = self.content_origin(parent);
+            frame.x += pw.frame.x + ox;
+            frame.y += pw.frame.y + oy;
             parent = pw.parent;
         }
         frame
@@ -2179,13 +2282,14 @@ impl HeadlessUi {
             if !(x >= f.x && x < f.x + f.width && y >= f.y && y < f.y + f.height) {
                 continue;
             }
-            let content = match w.kind {
-                WidgetKind::Surface => Some(NativeParent::SurfaceContent(id)),
-                WidgetKind::Scroll => Some(NativeParent::ScrollContent(id)),
-                _ => None,
-            };
-            if let Some(hit) = content.and_then(|c| self.hit_in(c, x, y)) {
-                return Some(hit);
+            let hit = self
+                .content_parents(id)
+                .into_iter()
+                .rev()
+                .filter(|c| !self.parent_hides(*c))
+                .find_map(|c| self.hit_in(c, x, y));
+            if hit.is_some() {
+                return hit;
             }
             let takes_pointer = match w.kind {
                 WidgetKind::Surface | WidgetKind::Shape => {
@@ -2555,8 +2659,8 @@ fn apply_prop(w: &mut FakeWidget, prop: Prop) {
                 s
             });
         }
-        #[allow(unreachable_patterns)]
-        other => unreferenced_variant("Prop", &other),
+        // WS-1 Phase D's props (`headless/chrome.rs`).
+        other => chrome::apply_prop(w, other),
     }
 }
 

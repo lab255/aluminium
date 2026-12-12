@@ -9,7 +9,7 @@ use crate::protocol::WidgetId;
 use crate::reactive::effect;
 use crate::style::Style;
 use crate::view::ElementKind;
-use crate::view::{Interaction, Reactive};
+use crate::view::{Interaction, Reactive, Restyle};
 use std::cell::RefCell;
 use std::rc::Rc;
 
@@ -27,6 +27,8 @@ pub(super) fn attach(
         hidden,
         autofocus,
         focus_handle,
+        // Taken by `attach_style_tokens`.
+        restyle: _,
     } = interaction;
     match hidden {
         // A reused node may have been hidden by its previous element.
@@ -61,22 +63,30 @@ fn set_hidden(rc: &Rc<RefCell<CoreInner>>, node: NodeId, hidden: bool) {
 /// for the node just created or reused with it. The nearest theme is looked
 /// up here, at mount, so a `ThemeScope` around the node applies; an effect
 /// re-resolves when that theme changes, which patches the node's layout
-/// style and so moves frames without touching widgets. A style without
-/// tokens costs nothing.
+/// style and so moves frames without touching widgets. A `restyle` (see
+/// [`Interaction::restyle`]) runs in the same effect, after the tokens. A
+/// style without tokens or restyle costs nothing.
 pub(super) fn attach_style_tokens(
     rc: &Rc<RefCell<CoreInner>>,
     node: NodeId,
     kind: ElementKind,
     style: &Style,
+    restyle: Option<Restyle>,
 ) {
-    if !style.has_tokens() {
+    if !style.has_tokens() && restyle.is_none() {
         return;
     }
-    let theme = crate::theme::use_theme();
+    let theme = style.has_tokens().then(crate::theme::use_theme);
     let base = style.clone();
     let rc = rc.clone();
     effect(move || {
-        let resolved = theme.with(|t| base.resolved(t));
+        let mut resolved = match &theme {
+            Some(theme) => theme.with(|t| base.resolved(t)),
+            None => base.clone(),
+        };
+        if let Some(restyle) = &restyle {
+            restyle(&mut resolved);
+        }
         let mut inner = rc.borrow_mut();
         let Ok(key) = inner.tree.key(node) else {
             return; // unmounted; the effect is about to be disposed

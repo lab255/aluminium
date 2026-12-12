@@ -21,6 +21,61 @@ fn package_file(name: &str) -> String {
     std::fs::read_to_string(&path).unwrap_or_else(|e| panic!("{}: {e}", path.display()))
 }
 
+/// Props of the core's vocabulary that the package deliberately has no
+/// method for yet, each with the reason. They stay in the generated wire
+/// vocabulary (`wire.d.ts`, `schema.js`, and `View.prop` as the escape
+/// hatch); the parity checks skip them, and fail if one gains a method
+/// (move it out of this list) or leaves the schema (a stale entry).
+const EXEMPT_PROPS: &[(&str, &str)] = &[
+    // No ops node kind takes these: split, web and log views are builder
+    // widgets until WS-3 Phase B brings them below the seam.
+    ("SplitPanes", "split views are not an ops node kind yet"),
+    ("SplitAutosave", "split views are not an ops node kind yet"),
+    ("Url", "web views are not an ops node kind yet"),
+    ("MaxLines", "log views are not an ops node kind yet"),
+    ("FollowTail", "log views are not an ops node kind yet"),
+    // The fallback for a backend without the capability is builder-layer
+    // (a bundled Lucide shape; the theme's role look, which follows theme
+    // changes), so an ops client could not get it: deferred until the
+    // components move below the seam (WS-3 Phase B).
+    (
+        "Icon",
+        "the bundled-shape fallback is not reachable from ops",
+    ),
+    (
+        "SurfaceRole",
+        "the theme-look fallback is not reachable from ops",
+    ),
+];
+
+/// Props the package has a method for whose sample cannot be mounted,
+/// because no ops node kind takes them: each is an expected failure with
+/// an owner. The behaviour check still runs them through the core's
+/// decoder; the mount is skipped.
+const UNMOUNTABLE_PROPS: &[(&str, &str)] = &[
+    // Shapes are not an ops node kind, and headless refuses these on a
+    // Surface. Owner: WS-8 (a Shape node, or defer the methods).
+    ("Path", "WS-8: no ops node kind takes a shape path"),
+    ("Fill", "WS-8: no ops node kind takes a shape fill"),
+    ("Stroke", "WS-8: no ops node kind takes a shape stroke"),
+];
+
+/// The exempt prop names, as a JS array literal.
+fn exempt_js() -> String {
+    serde_json::to_string(&EXEMPT_PROPS.iter().map(|(p, _)| *p).collect::<Vec<_>>()).expect("names")
+}
+
+/// The unmountable prop names, as a JS array literal.
+fn unmountable_js() -> String {
+    serde_json::to_string(
+        &UNMOUNTABLE_PROPS
+            .iter()
+            .map(|(p, _)| *p)
+            .collect::<Vec<_>>(),
+    )
+    .expect("names")
+}
+
 fn names(schema: &Value, key: &str) -> Vec<String> {
     schema[key]
         .as_array()
@@ -45,6 +100,7 @@ import {{ Text, run }} from 'aluminium';
 
 // Exported by the core for this test run, not taken from the package.
 const schema: any = {schema};
+const exempt: string[] = {exempt};
 const coverage: any = (alu as any).__coverage;
 const missing: string[] = [];
 const covered = {{ builders: [] as string[], methods: [] as string[] }};
@@ -69,7 +125,10 @@ const methods = (table: any, what: string, list: string[]) => {{
     covered.methods.push(method);
   }}
 }};
-methods(coverage.props, 'prop', schema.props);
+methods(coverage.props, 'prop', schema.props.filter((p: string) => !exempt.includes(p)));
+for (const prop of exempt) {{
+  if (coverage.props[prop]) missing.push(`exempt prop ${{prop}} has a method: drop the exemption`);
+}}
 methods(coverage.events, 'node event', schema.nodeEvents);
 // Nothing stale either: every table entry names something the core has.
 for (const kind of Object.keys(coverage.kinds)) {{
@@ -83,7 +142,8 @@ for (const event of Object.keys(coverage.events)) {{
 }}
 
 run({{ title: 'parity' }}, () => Text(JSON.stringify({{ missing, covered }})));
-"#
+"#,
+        exempt = exempt_js()
     );
     std::fs::write(&path, source).expect("write parity.ts");
     let script = aluminium_js::load_app(&path).expect("load parity.ts");
@@ -118,8 +178,24 @@ fn the_package_covers_every_node_kind_prop_and_event_of_the_core() {
     assert_eq!(builders.len(), names(&schema, "nodeKinds").len());
     assert_eq!(
         methods.len(),
-        names(&schema, "props").len() + names(&schema, "nodeEvents").len()
+        names(&schema, "props").len() - EXEMPT_PROPS.len() + names(&schema, "nodeEvents").len()
     );
+}
+
+#[test]
+fn every_exempt_prop_is_in_the_schema_with_a_reason() {
+    let props = names(&aluminium_capi::schema::schema(), "props");
+    for (prop, reason) in EXEMPT_PROPS {
+        assert!(props.iter().any(|p| p == prop), "stale exemption {prop}");
+        assert!(!reason.is_empty(), "{prop} needs a reason");
+    }
+    for (prop, reason) in UNMOUNTABLE_PROPS {
+        assert!(
+            props.iter().any(|p| p == prop),
+            "stale unmountable entry {prop}"
+        );
+        assert!(reason.starts_with("WS-"), "{prop} needs an owner");
+    }
 }
 
 #[test]
@@ -179,6 +255,8 @@ import { Text, run } from 'aluminium';
 const A: any = alu;
 const coverage: any = A.__coverage;
 const schema: any = SCHEMA;
+const exempt: string[] = EXEMPT;
+const unmountable: string[] = UNMOUNTABLE;
 
 // Builder arguments by builder name (none when absent).
 const ARGS: Record<string, unknown[]> = {
@@ -235,11 +313,15 @@ const PROPS: Record<string, [string, unknown[]]> = {
   PointerEvents: ['Surface', [{ press: true }]],
   Cursor: ['Surface', ['pointingHand']],
   Shadow: ['Surface', [{ color: '#000000', y: 2, blur: 4 }]],
-  Opacity: ['Button', [0.5]],
+  Opacity: ['Surface', [0.5]],
   CornerRadii: ['Surface', [{ topLeft: 4 }]],
   Path: ['Surface', [{ view_box: { width: 1, height: 1 }, commands: [{ MoveTo: { x: 0, y: 0 } }], fill_rule: 'NonZero' }]],
   Fill: ['Surface', ['#ff0000']],
   Stroke: ['Surface', [{ color: '#000000', width: 1 }]],
+  FontWeight: ['Text', [600]],
+  LineHeight: ['Text', [1.5]],
+  AccessibilitySelected: ['Button', [true]],
+  AccessibilityRequired: ['TextInput', [true]],
 };
 // Handler hosts by node event.
 const EVENTS: Record<string, string> = {
@@ -261,7 +343,12 @@ for (const kind of schema.nodeKinds) {
   const builder = coverage.kinds[kind];
   report.kinds[kind] = render(() => build(builder));
 }
+// Every sample counted as supported is also mounted in a real window, so
+// the headless backend validates it: a prop sent to a node kind that does
+// not take it panics there and fails the test.
+const mounts: [string, () => any][] = [];
 for (const prop of schema.props) {
+  if (exempt.includes(prop)) continue;
   const sample = PROPS[prop];
   if (!sample) { report.missing.push(`prop ${prop}: no sample`); continue; }
   const method = coverage.props[prop];
@@ -269,6 +356,12 @@ for (const prop of schema.props) {
     base: render(() => build(sample[0])),
     with: render(() => build(sample[0])[method](...sample[1])),
   };
+  if (!unmountable.includes(prop)) {
+    mounts.push([`prop ${prop}`, () => build(sample[0])[method](...sample[1])]);
+  }
+}
+for (const kind of schema.nodeKinds) {
+  mounts.push([`kind ${kind}`, () => build(coverage.kinds[kind])]);
 }
 for (const event of schema.nodeEvents) {
   const host = EVENTS[event];
@@ -287,6 +380,7 @@ for (const [what, f] of [
 }
 
 run({ title: 'behaviour' }, () => Text(JSON.stringify(report)));
+for (const [title, f] of mounts) run({ title }, () => alu.Column(f()));
 "#;
 
 fn behaviour_report() -> Value {
@@ -297,7 +391,10 @@ fn behaviour_report() -> Value {
     let path = dir.join("behaviour.ts");
     std::fs::write(
         &path,
-        BEHAVIOUR_SCRIPT.replace("SCHEMA", &schema.to_string()),
+        BEHAVIOUR_SCRIPT
+            .replace("SCHEMA", &schema.to_string())
+            .replace("EXEMPT", &exempt_js())
+            .replace("UNMOUNTABLE", &unmountable_js()),
     )
     .expect("write behaviour.ts");
     let script = aluminium_js::load_app(&path).expect("load behaviour.ts");

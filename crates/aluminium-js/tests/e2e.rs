@@ -1098,6 +1098,86 @@ run({ title: 'Second' }, () => Column(Text(() => `second:${ticks.get()}`)));
     assert!(script.errors.is_empty(), "{:?}", script.errors.messages());
 }
 
+const WEIGHTED: &str = r#"
+import { Column, Text, run } from 'aluminium';
+run({ title: 'Type' }, () => Column(Text('semibold').fontWeight(600).lineHeight(1.5)));
+"#;
+
+#[test]
+fn a_numeric_weight_and_line_height_reach_a_backend_that_has_them() {
+    let (script, _) = load("weighted", WEIGHTED);
+    let ui = script.app.headless();
+    let label = &ui.widgets[&ui.find_by_text("semibold").unwrap()];
+    assert_eq!(
+        label.chrome.font_weight,
+        Some(aluminium_core::FontWeight::SEMIBOLD)
+    );
+    assert_eq!(label.chrome.line_height, Some(1.5));
+}
+
+#[test]
+fn without_the_capabilities_the_core_lowers_weight_to_bold_and_drops_line_height() {
+    let (script, _) = load("weightedoff", WEIGHTED);
+    let mut caps = aluminium_core::headless::headless_capabilities();
+    caps.font_weights = false;
+    caps.line_height = false;
+    let ui = script.app.headless_with(caps);
+    let label = &ui.widgets[&ui.find_by_text("semibold").unwrap()];
+    assert_eq!(label.chrome.font_weight, None, "no FontWeight sent");
+    assert!(label.bold, "semibold shows bold");
+    assert_eq!(label.chrome.line_height, None, "no LineHeight sent");
+}
+
+/// Two windows: `Keep` refuses to close while `dirty` is set.
+const VETO: &str = r#"
+import { Column, Text, run } from 'aluminium';
+
+let dirty = true;
+(globalThis as any).setDirty = (d: boolean) => { dirty = d; };
+run({ title: 'Other' }, () => Column(Text('other')));
+run({ title: 'Keep', onCloseRequested: () => !dirty }, () => Column(Text('unsaved')));
+"#;
+
+#[test]
+fn a_platform_quit_asks_script_windows_and_honours_a_veto() {
+    let (script, _) = load("quitveto", VETO);
+    let mut ui = script.app.headless();
+    ui.request_close(WindowId(2));
+    assert!(ui.windows[&WindowId(2)].open, "a close is vetoed");
+
+    ui.request_quit();
+    assert!(!ui.is_quit(), "the quit is vetoed too");
+    assert!(ui.windows[&WindowId(2)].open, "and the window stays");
+    assert!(script.errors.is_empty(), "{:?}", script.errors.messages());
+}
+
+#[test]
+fn a_host_request_quit_asks_script_windows_and_honours_a_veto() {
+    let (script, _) = load("hostquitveto", VETO);
+    let mut ui = script.app.headless();
+    ui.core().handle().request_quit().unwrap();
+    ui.flush();
+    assert!(!ui.is_quit(), "vetoed");
+    assert!(ui.windows[&WindowId(2)].open);
+}
+
+#[test]
+fn a_platform_quit_closes_agreeing_script_windows_and_quits() {
+    let (script, _) = load(
+        "quitok",
+        r#"
+import { Column, Text, run } from 'aluminium';
+run({ title: 'One', onCloseRequested: () => true }, () => Column(Text('one')));
+run({ title: 'Two' }, () => Column(Text('two')));
+"#,
+    );
+    let mut ui = script.app.headless();
+    ui.request_quit();
+    assert!(ui.is_quit());
+    assert!(ui.windows.values().all(|w| !w.open));
+    assert!(script.errors.is_empty(), "{:?}", script.errors.messages());
+}
+
 /// A script with one timer from module evaluation and one from the root.
 const TWO_TIMERS: &str = r#"
 import { signal, Column, Text, run } from 'aluminium';

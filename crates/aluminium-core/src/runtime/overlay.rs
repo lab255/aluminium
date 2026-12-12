@@ -1,0 +1,159 @@
+//! The per-window overlay layer (WS-1 Phase D), runtime side.
+//!
+//! Each window's root holds its content and, after it, a layer node
+//! absolutely positioned over the whole window. An overlay is a host node
+//! in that layer whose content is built once, in its own reactive scope
+//! under the window's scope, and unmounted when the overlay closes. Showing
+//! or closing one overlay never rebuilds another (`view::overlay` has the
+//! public API).
+
+use super::context::{CURRENT_CORE, CURRENT_WINDOW_ID};
+use super::mount::{insert_node, set_host, spawn_dyn_effect};
+use super::tree::NodeId;
+use super::{CoreInner, HostRole};
+use crate::protocol::WindowId;
+use crate::reactive::{create_scope, dispose_scope, run_in_scope, signal, untrack, Scope, Signal};
+use crate::style::Style;
+use crate::view::{Column, ElementKind, View};
+use std::cell::RefCell;
+use std::rc::{Rc, Weak};
+
+/// One shown (or closed but not yet swept) overlay.
+pub(crate) struct OverlayRecord {
+    window: WindowId,
+    host: NodeId,
+    scope: Scope,
+    open: Signal<bool>,
+}
+
+/// The style of the layer: over the whole window, out of the content's
+/// flow.
+fn layer_style() -> Style {
+    Style {
+        absolute: Some([Some(0.0); 4]),
+        ..Style::default()
+    }
+}
+
+/// Create `window`'s overlay layer as the last child of its root `root`.
+/// Called before the window's builder runs, so `show_overlay` works in it.
+pub(super) fn create_layer(rc: &Rc<RefCell<CoreInner>>, window: WindowId, root: NodeId) {
+    let layer = insert_node(
+        rc,
+        ElementKind::Column,
+        &layer_style(),
+        Vec::new(),
+        root,
+        None,
+    );
+    rc.borrow_mut()
+        .presentation
+        .chrome
+        .overlay_layers
+        .insert(window, layer);
+}
+
+/// Forget `window`'s layer and overlays (its tree and scope are going).
+pub(super) fn forget_window(
+    presentation: &mut crate::view::presentation::PresentationState,
+    window: WindowId,
+) {
+    let chrome = &mut presentation.chrome;
+    chrome.overlay_layers.remove(&window);
+    chrome.overlays.retain(|r| r.window != window);
+}
+
+/// A shown overlay, as `view::overlay` holds it.
+#[derive(Clone)]
+pub(crate) struct OverlayMount {
+    core: Weak<RefCell<CoreInner>>,
+    open: Signal<bool>,
+}
+
+impl OverlayMount {
+    /// Unmount the overlay's content. Returns whether it was open.
+    pub(crate) fn close(&self) -> bool {
+        let was_open = self.open.try_get().unwrap_or(false);
+        if was_open {
+            let _ = self.open.try_set(false);
+            if let Some(core) = self.core.upgrade() {
+                super::context::release_parked(&core);
+            }
+        }
+        was_open
+    }
+
+    pub(crate) fn is_open(&self) -> bool {
+        self.open.try_get().unwrap_or(false)
+    }
+}
+
+/// Show `content` in the current window's overlay layer, in a host styled
+/// `style`. `None` outside a window's build or events.
+pub(crate) fn mount_overlay(style: Style, content: Rc<dyn Fn() -> View>) -> Option<OverlayMount> {
+    let window = CURRENT_WINDOW_ID.with(|slot| *slot.borrow())?;
+    let rc = CURRENT_CORE.with(|slot| slot.borrow().clone())?.upgrade()?;
+    sweep(&rc, window);
+    let (layer, window_scope) = {
+        let inner = rc.try_borrow().ok()?;
+        let layer = *inner.presentation.chrome.overlay_layers.get(&window)?;
+        let state = inner.windows.iter().find(|w| w.id == window && w.open)?;
+        (layer, state.scope)
+    };
+    let (scope, (host, open)) = run_in_scope(window_scope, || {
+        create_scope(|| {
+            let open = signal(true);
+            let host = insert_node(&rc, ElementKind::Column, &style, Vec::new(), layer, None);
+            set_host(&rc, host, HostRole::Dyn);
+            // Built once: reads while building do not rebuild it, so its
+            // local state lives as long as the overlay.
+            spawn_dyn_effect(
+                &rc,
+                host,
+                Rc::new(move || {
+                    if open.get() {
+                        untrack(|| content())
+                    } else {
+                        Column::new().into()
+                    }
+                }),
+            );
+            (host, open)
+        })
+    });
+    rc.borrow_mut()
+        .presentation
+        .chrome
+        .overlays
+        .push(OverlayRecord {
+            window,
+            host,
+            scope,
+            open,
+        });
+    Some(OverlayMount {
+        core: Rc::downgrade(&rc),
+        open,
+    })
+}
+
+/// Remove the (already empty) hosts of `window`'s closed overlays.
+fn sweep(rc: &Rc<RefCell<CoreInner>>, window: WindowId) {
+    let closed: Vec<OverlayRecord> = {
+        let Ok(mut inner) = rc.try_borrow_mut() else {
+            return;
+        };
+        let overlays = &mut inner.presentation.chrome.overlays;
+        let (closed, open): (Vec<_>, Vec<_>) = std::mem::take(overlays)
+            .into_iter()
+            .partition(|r| r.window == window && !r.open.try_get().unwrap_or(false));
+        *overlays = open;
+        closed
+    };
+    for record in closed {
+        dispose_scope(record.scope);
+        let mut inner = rc.borrow_mut();
+        super::mount::remove_node(&mut inner, record.host);
+    }
+    super::context::release_parked(rc);
+}

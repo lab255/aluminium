@@ -101,6 +101,25 @@ pub enum WidgetKind {
     /// themed tier's checkmarks, chevrons, radio dots and thumbs. A leaf.
     /// AppKit: `CAShapeLayer`. GTK: snapshot drawing. Win32: Direct2D.
     Shape,
+    /// Two or three side-by-side panes separated by draggable dividers
+    /// ([`Prop::SplitPanes`]). Each pane is a native container: widgets
+    /// placed in pane `i` have the parent [`NativeParent::SplitPane`].
+    /// AppKit: `NSSplitView` (or `NSSplitViewController` items). GTK:
+    /// nested `GtkPaned`, or `AdwNavigationSplitView`/`AdwOverlaySplitView`.
+    /// Win32: a drawn divider host. See "Split view" in the contract.
+    SplitView,
+    /// An embedded web page ([`Prop::Url`]), with a navigation policy the
+    /// core answers and a string message channel to its JavaScript. A leaf.
+    /// AppKit: `WKWebView`. Win32: WebView2 (Evergreen). GTK: WebKitGTK 6.
+    /// See "Web view" in the contract.
+    WebView,
+    /// Read-only, monospaced, append-only text: a log. Text arrives with
+    /// [`Mutation::AppendText`]; [`Prop::MaxLines`] caps it by dropping the
+    /// oldest lines and [`Prop::FollowTail`] keeps the newest line in view.
+    /// A leaf with its own scrolling. AppKit: `NSTextView` in an
+    /// `NSScrollView`. GTK: `GtkTextView`. Win32: a read-only `EDIT` or
+    /// RichEdit control. See "Log view" in the contract.
+    LogView,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -453,6 +472,12 @@ pub enum AccessibilityRole {
     Separator,
     List,
     ListItem,
+    /// The content area of a web view.
+    WebArea,
+    /// A log: read-only text that grows as entries are appended.
+    Log,
+    /// A container of panes separated by dividers.
+    SplitGroup,
 }
 
 impl AccessibilityRole {
@@ -480,6 +505,9 @@ impl AccessibilityRole {
             AccessibilityRole::Separator => "separator",
             AccessibilityRole::List => "list",
             AccessibilityRole::ListItem => "list-item",
+            AccessibilityRole::WebArea => "web-area",
+            AccessibilityRole::Log => "log",
+            AccessibilityRole::SplitGroup => "split-group",
         }
     }
 
@@ -526,6 +554,9 @@ impl WidgetKind {
             WidgetKind::Surface => AccessibilityRole::Group,
             WidgetKind::SecureInput => AccessibilityRole::SecureTextField,
             WidgetKind::Shape => AccessibilityRole::Image,
+            WidgetKind::SplitView => AccessibilityRole::SplitGroup,
+            WidgetKind::WebView => AccessibilityRole::WebArea,
+            WidgetKind::LogView => AccessibilityRole::Log,
         }
     }
 }
@@ -825,6 +856,60 @@ pub struct Capabilities {
     pub transactions: bool,
     /// Reports `Event::EnvironmentChanged`.
     pub environment: bool,
+    /// Honours `CreateWindow`'s `style` ([`WindowStyle::Unified`] and
+    /// [`WindowStyle::FullSizeContent`]) and `subtitle`, and
+    /// `SetWindowSubtitle`.
+    pub window_styles: bool,
+    /// Reports `Event::WindowInsetsChanged` for windows whose content runs
+    /// under the title bar.
+    pub window_insets: bool,
+    /// Installs `Mutation::SetToolbar` toolbars natively, applies
+    /// `SetToolbarItemState` and reports `ToolbarAction` and
+    /// `ToolbarSearchChanged`. Without it the core composes a toolbar from
+    /// ordinary widgets.
+    pub toolbars: bool,
+    /// Creates `WidgetKind::SplitView` with native dividers and reports
+    /// `Event::SplitChanged`. Without it the core composes the split view
+    /// from surfaces (fixed dividers the user cannot drag).
+    pub split_views: bool,
+    /// Paints the platform's own background for `Prop::SurfaceRole`.
+    /// Without it the core sends the theme's colours, border and radius as
+    /// ordinary surface props instead of the role.
+    pub surface_roles: bool,
+    /// Renders `Prop::Icon` images from the platform's icon set (SF
+    /// Symbols, Segoe Fluent Icons, the symbolic icon theme). Without it
+    /// the core draws icons from its bundled fallback set as shapes.
+    pub icons: bool,
+    /// Renders `Prop::FontWeight` with intermediate weights (otherwise
+    /// weights of 600 and above are bold and the rest regular).
+    pub font_weights: bool,
+    /// Applies `Prop::LineHeight`.
+    pub line_height: bool,
+    /// Creates `WidgetKind::WebView`, asks the core about navigations and
+    /// carries web messages both ways.
+    pub web_view: bool,
+    /// Creates `WidgetKind::LogView` and applies `AppendText`.
+    pub log_view: bool,
+    /// Shows `Mutation::SetStatusItem` items in the menu bar or system
+    /// tray and reports `StatusItemClicked`.
+    pub status_items: bool,
+    /// Honours `Mutation::SetActivationPolicy`.
+    pub activation_policy: bool,
+    /// Reports `Event::Reopen`.
+    pub reopen: bool,
+    /// Writes text to the system clipboard on `SetClipboardText`.
+    pub clipboard_write: bool,
+    /// Opens URLs in the user's default browser on `OpenUrl`.
+    pub open_url: bool,
+    /// Reports platform quit requests (the Quit menu item, logout,
+    /// shutdown, the Dock's Quit) as `Event::QuitRequested` and honours the
+    /// core's answer.
+    pub quit_requests: bool,
+    /// Accepts `ButtonRole::Default` and `ButtonRole::Cancel` on a clickable
+    /// `Surface`: plain Return or Escape clicks the topmost such surface
+    /// before any button (see "Keyboard dispatch"). The core gives a
+    /// popover's scrim the Cancel role, so Escape dismisses it.
+    pub surface_button_roles: bool,
 }
 
 /// A settable property of a native widget.
@@ -859,6 +944,11 @@ pub struct Capabilities {
 /// and `KeyEquivalent`; the controls (`Button`, `TextInput`, `SecureInput`,
 /// `Checkbox`, `Slider`, `Select`, `Switch`, `RadioGroup`, `NumberInput`)
 /// take `ControlSize`.
+///
+/// Added by WS-1 Phase D: `Label` takes `FontWeight` and `LineHeight`;
+/// `Image` takes `Icon`; `Surface` takes `SurfaceRole`; `SplitView` takes
+/// `SplitPanes` and `SplitAutosave`; `WebView` takes `Url`; `LogView` takes
+/// `Text` (replacing everything), `FontSize`, `MaxLines` and `FollowTail`.
 ///
 /// Backends must ignore props that don't apply to a widget's kind.
 #[derive(Clone, PartialEq, Debug)]
@@ -991,6 +1081,50 @@ pub enum Prop {
     Fill(Option<ColorValue>),
     /// A `Shape`'s outline; `None` draws no outline. Animatable.
     Stroke(Option<Stroke>),
+    /// A label's numeric font weight. Supersedes `Bold`: the later of the
+    /// two wins. A backend without [`Capabilities::font_weights`] renders
+    /// weights of 600 and above bold ([`FontWeight::is_bold`]).
+    FontWeight(FontWeight),
+    /// A label's line height as a multiple of the font's natural line
+    /// height (`1.0`); `None` restores the natural height. The core
+    /// measures with it; see "Text" in the contract.
+    LineHeight(Option<f32>),
+    /// An `Image` showing a semantic icon, rendered from the platform's
+    /// icon set and tinted with `ImageTint`; `None` removes it. Sent only
+    /// to a backend with [`Capabilities::icons`]; otherwise the core draws
+    /// the icon itself as a `Shape`.
+    Icon(Option<Icon>),
+    /// What a `Surface` is, so a backend can paint the platform's own
+    /// background for it (a sidebar's vibrancy, a card's fill). Sent only
+    /// to a backend with [`Capabilities::surface_roles`]; `None` removes
+    /// it.
+    SurfaceRole(Option<SurfaceRole>),
+    /// A `SplitView`'s panes, in order: each pane's current size along the
+    /// split axis and its limits. Resent whole on any change. See "Split
+    /// view" in the contract.
+    SplitPanes(Vec<SplitPane>),
+    /// A name under which the backend may persist the divider positions
+    /// across launches (`NSSplitView.autosaveName`). Empty for none. The
+    /// core does not read it back: positions return through `SplitChanged`.
+    SplitAutosave(String),
+    /// The page a `WebView` shows. Setting it starts a navigation the
+    /// backend performs without asking the core (it is the app's own).
+    Url(String),
+    /// A `LogView`'s line cap: when appending makes it longer, the oldest
+    /// lines are dropped. `0` (the default) keeps everything.
+    MaxLines(u32),
+    /// A `LogView` keeps its last line in view as text is appended, unless
+    /// the user has scrolled away from the end (then it stays put until
+    /// they scroll back). Defaults to `true`.
+    FollowTail(bool),
+    /// The widget is the selected one of its group (a list row, a tab, a
+    /// segment): AppKit's `accessibilitySelected`, ATK's `SELECTED` state,
+    /// UIA's `SelectionItem.IsSelected`. Any native widget takes it.
+    AccessibilitySelected(bool),
+    /// The control must be filled in before its form is submitted: AppKit's
+    /// `accessibilityRequired`, ATK's `REQUIRED` state, UIA's
+    /// `IsRequiredForForm`. Any native widget takes it.
+    AccessibilityRequired(bool),
 }
 
 /// Where a native widget is attached and what its frames are relative to.
@@ -1006,6 +1140,22 @@ pub enum NativeParent {
     ScrollContent(WidgetId),
     /// Child of a Surface. Frames are relative to the surface's bounds.
     SurfaceContent(WidgetId),
+    /// Child of pane `pane` (from 0, in order) of a `SplitView`. Frames are
+    /// relative to the pane's top-left corner, which the backend places
+    /// from [`Prop::SplitPanes`].
+    SplitPane { split: WidgetId, pane: u32 },
+}
+
+impl NativeParent {
+    /// The widget whose content this is: the scroll view, surface or split
+    /// view. `None` for a window's content area.
+    pub fn container(self) -> Option<WidgetId> {
+        match self {
+            NativeParent::ScrollContent(w) | NativeParent::SurfaceContent(w) => Some(w),
+            NativeParent::SplitPane { split, .. } => Some(split),
+            _ => None,
+        }
+    }
 }
 
 /// A rectangle in logical points, y-down, relative to the widget's
@@ -1065,6 +1215,12 @@ pub enum Mutation {
         background: WindowBackground,
         movable_by_background: bool,
         appearance: WindowAppearance,
+        /// How the title bar and the content relate. `Plain` is the
+        /// classic separate title bar.
+        style: WindowStyle,
+        /// A secondary line under (or beside) the title, where the
+        /// platform has one; empty for none.
+        subtitle: String,
     },
     SetWindowTitle {
         window: WindowId,
@@ -1200,6 +1356,75 @@ pub enum Mutation {
     Transaction {
         duration_ms: u32,
         curve: AnimationCurve,
+    },
+    /// Replace the window's subtitle (empty removes it).
+    SetWindowSubtitle {
+        window: WindowId,
+        subtitle: String,
+    },
+    /// Replace the window's toolbar, or remove it with `None`. Every item
+    /// id in it is new. Destructure with `..`: fields may be added.
+    SetToolbar {
+        window: WindowId,
+        toolbar: Option<NativeToolbar>,
+    },
+    /// Update the state of an item of the window's current toolbar. Ignore
+    /// an id that is not in it (a toolbar replaced since).
+    SetToolbarItemState {
+        window: WindowId,
+        item: ToolbarItemId,
+        enabled: bool,
+        checked: Option<bool>,
+    },
+    /// Answer `Event::NavigationRequested` for web view `id`: let the
+    /// navigation `navigation` proceed, or cancel it. Exactly one per
+    /// request, in the batch that answers its event.
+    DecideNavigation {
+        id: WidgetId,
+        navigation: u64,
+        allow: bool,
+    },
+    /// Deliver `message` to the JavaScript of web view `id` (see "Web
+    /// view" in the contract for the page-side API). Messages are delivered
+    /// in order; one sent before the page loads waits for it.
+    PostWebMessage {
+        id: WidgetId,
+        message: String,
+    },
+    /// Append `text` to log view `id`, then drop the oldest lines beyond
+    /// its `MaxLines`. Only the new text crosses the protocol: a log never
+    /// resends what it already shows.
+    AppendText {
+        id: WidgetId,
+        text: String,
+    },
+    /// Show, update or (with `None`) remove the status item `id` in the
+    /// menu bar (macOS) or the system tray (Windows, Linux). Item ids of
+    /// its menu are new, as for `SetMenuBar`.
+    SetStatusItem {
+        id: StatusItemId,
+        item: Option<NativeStatusItem>,
+    },
+    /// How the app appears in the Dock or taskbar. Sent in `init`'s batch
+    /// when it is not `Regular`.
+    SetActivationPolicy {
+        policy: ActivationPolicy,
+    },
+    /// Replace the system clipboard's contents with `text`.
+    SetClipboardText {
+        text: String,
+    },
+    /// Open `url` in the user's default browser (or the app registered for
+    /// its scheme). Nothing is reported back.
+    OpenUrl {
+        url: String,
+    },
+    /// Scroll every scroll view containing `id` the least distance that
+    /// brings the widget's frame into view (none if it already is), after
+    /// the whole batch is applied, so its frames are current. Ignored for a
+    /// widget in no scroll view. Always supported.
+    ScrollToVisible {
+        id: WidgetId,
     },
 }
 
@@ -1345,25 +1570,184 @@ pub enum Event {
     /// [`UiHandle`](crate::UiHandle)s. Same as
     /// [`UiCore::wake`](crate::UiCore::wake); a backend may call either.
     Wake,
+    /// The part of the window's content area the title bar, toolbar and
+    /// window buttons cover changed. Sent after the window is created when
+    /// the insets are not zero (a [`WindowStyle::FullSizeContent`] window),
+    /// and whenever they change (a toolbar appears, the window enters full
+    /// screen). Never sent for a `Plain` window, whose content starts below
+    /// the title bar.
+    WindowInsetsChanged {
+        window: WindowId,
+        insets: WindowInsets,
+    },
+    /// The user activated toolbar item `item` of `window` (a click, its
+    /// keyboard shortcut, or Return in a search item).
+    ToolbarAction {
+        window: WindowId,
+        item: ToolbarItemId,
+    },
+    /// The user edited the text of the toolbar search item `item`.
+    ToolbarSearchChanged {
+        window: WindowId,
+        item: ToolbarItemId,
+        text: String,
+    },
+    /// The user moved a split view's divider or collapsed or expanded a
+    /// pane.
+    SplitChanged(SplitChange),
+    /// A web view is about to navigate somewhere the app did not ask for
+    /// (a link, a redirect, a script, a request for a new window). The
+    /// backend holds the navigation until the core answers with
+    /// `DecideNavigation`.
+    NavigationRequested(NavigationRequest),
+    /// A web view committed a navigation: it now shows `url`.
+    WebViewNavigated {
+        id: WidgetId,
+        url: String,
+    },
+    /// The title of a web view's page changed.
+    WebViewTitleChanged {
+        id: WidgetId,
+        title: String,
+    },
+    /// The page in a web view posted `message` to the host.
+    WebViewMessage {
+        id: WidgetId,
+        message: String,
+    },
+    /// The user clicked status item `id` (one without a menu: a status
+    /// item with a menu opens it instead, and reports its choice as
+    /// `MenuAction`).
+    StatusItemClicked {
+        id: StatusItemId,
+        button: PointerButton,
+    },
+    /// The user asked to reopen the app while it was running: clicked its
+    /// Dock icon or launched it again. `has_visible_windows` says whether
+    /// any of its windows was visible.
+    Reopen {
+        has_visible_windows: bool,
+    },
+    /// The platform asked the app to quit: its Quit command, logout,
+    /// restart or shutdown. The core asks every open window to close, in
+    /// ascending id order, as `WindowCloseRequested` would. If none
+    /// refuses, the batch ends with `Quit`, whether or not the app keeps
+    /// running without windows; a batch without `Quit` means the app
+    /// refused. See "Termination" in the contract.
+    QuitRequested,
 }
 
 /// Font parameters that affect text measurement.
+///
+/// `#[non_exhaustive]` (§3.4): build one with [`TextStyle::new`] and the
+/// builder methods, or start from [`TextStyle::default`].
+///
+/// ```
+/// use aluminium_core::{FontFamily, FontWeight, TextStyle};
+/// let style = TextStyle::new(13.0).weight(FontWeight::SEMIBOLD).family(FontFamily::Mono);
+/// assert!(style.is_bold());
+/// assert_eq!(TextStyle::new(13.0).bold(true).weight, FontWeight::BOLD);
+/// ```
 #[derive(Clone, PartialEq, Debug)]
 #[cfg_attr(feature = "wire", derive(serde::Serialize, serde::Deserialize))]
+#[non_exhaustive]
 pub struct TextStyle {
     /// Size in logical units, the same units as geometry.
     pub size: f32,
-    pub bold: bool,
+    /// The numeric weight (400 regular, 700 bold). A measurer or backend
+    /// that has only regular and bold uses [`TextStyle::is_bold`].
+    pub weight: FontWeight,
     pub family: FontFamily,
+    /// Line height as a multiple of the font's natural line height;
+    /// `None` is the natural height. A measurer that honours it scales
+    /// each line's height (the [`HeuristicMeasurer`] does).
+    pub line_height: Option<f32>,
+}
+
+impl TextStyle {
+    /// Regular system text at `size`.
+    pub fn new(size: f32) -> Self {
+        Self {
+            size,
+            ..Self::default()
+        }
+    }
+
+    pub fn weight(mut self, weight: FontWeight) -> Self {
+        self.weight = weight;
+        self
+    }
+
+    /// Bold (700) or regular (400).
+    pub fn bold(mut self, bold: bool) -> Self {
+        self.weight = if bold {
+            FontWeight::BOLD
+        } else {
+            FontWeight::REGULAR
+        };
+        self
+    }
+
+    pub fn family(mut self, family: FontFamily) -> Self {
+        self.family = family;
+        self
+    }
+
+    pub fn line_height(mut self, line_height: Option<f32>) -> Self {
+        self.line_height = line_height;
+        self
+    }
+
+    /// Whether a font with only regular and bold faces should use bold:
+    /// weights of 600 (semibold) and above.
+    pub const fn is_bold(&self) -> bool {
+        self.weight.is_bold()
+    }
 }
 
 impl Default for TextStyle {
     fn default() -> Self {
         Self {
             size: crate::style::DEFAULT_FONT_SIZE,
-            bold: false,
+            weight: FontWeight::REGULAR,
             family: FontFamily::System,
+            line_height: None,
         }
+    }
+}
+
+/// A numeric font weight, 1 to 1000, as in CSS and OpenType: 400 is
+/// regular and 700 bold.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Debug)]
+#[cfg_attr(feature = "wire", derive(serde::Serialize, serde::Deserialize))]
+pub struct FontWeight(pub u16);
+
+impl FontWeight {
+    pub const THIN: FontWeight = FontWeight(100);
+    pub const EXTRA_LIGHT: FontWeight = FontWeight(200);
+    pub const LIGHT: FontWeight = FontWeight(300);
+    pub const REGULAR: FontWeight = FontWeight(400);
+    pub const MEDIUM: FontWeight = FontWeight(500);
+    pub const SEMIBOLD: FontWeight = FontWeight(600);
+    pub const BOLD: FontWeight = FontWeight(700);
+    pub const HEAVY: FontWeight = FontWeight(800);
+    pub const BLACK: FontWeight = FontWeight(900);
+
+    /// Weights of 600 and above: what a font with only regular and bold
+    /// faces draws bold.
+    pub const fn is_bold(self) -> bool {
+        self.0 >= 600
+    }
+
+    /// Whether the weight is in CSS's range, 1 to 1000.
+    pub const fn is_valid(self) -> bool {
+        self.0 >= 1 && self.0 <= 1000
+    }
+}
+
+impl Default for FontWeight {
+    fn default() -> Self {
+        FontWeight::REGULAR
     }
 }
 
@@ -1449,8 +1833,18 @@ impl TextMeasurer for HeuristicMeasurer {
     fn measure(&self, text: &str, style: &TextStyle, max_width: Option<f32>) -> Size {
         // The heuristic has no font faces, so MonoDigits intentionally uses
         // the same metrics as System (with stable equal-width characters).
-        let char_w = style.size * if style.bold { 0.62 } else { 0.58 };
-        let line_h = (style.size * 1.4).ceil();
+        // Wider glyphs as the weight grows: 0.58 em at regular (400),
+        // 0.62 em at bold (700), and in proportion between and beyond, so
+        // a semibold label measures between the two.
+        // The two classic weights keep their exact factors, so existing
+        // layouts do not move.
+        let em = match style.weight {
+            FontWeight::REGULAR => 0.58,
+            FontWeight::BOLD => 0.62,
+            w => 0.58 + (f32::from(w.0.clamp(100, 900)) - 400.0) * (0.04 / 300.0),
+        };
+        let char_w = style.size * em;
+        let line_h = (style.size * 1.4 * style.line_height.unwrap_or(1.0)).ceil();
         if text.is_empty() {
             return Size::new(0.0, line_h);
         }
@@ -2296,4 +2690,795 @@ impl Default for Environment {
             text_scale: 1.0,
         }
     }
+}
+
+// ---- Window chrome (WS-1 Phase D) ------------------------------------------
+
+/// How a window's title bar and its content relate, carried by
+/// `CreateWindow`.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug, Default)]
+#[non_exhaustive]
+#[cfg_attr(feature = "wire", derive(serde::Serialize, serde::Deserialize))]
+pub enum WindowStyle {
+    /// A separate title bar above the content.
+    #[default]
+    Plain,
+    /// The toolbar shares the title bar's row (AppKit's unified toolbar,
+    /// libadwaita's header bar, a Windows title bar hosting commands).
+    Unified,
+    /// The content runs under a transparent title bar to the window's top
+    /// edge; the backend reports the covered area with
+    /// `Event::WindowInsetsChanged`.
+    FullSizeContent,
+}
+
+/// The part of a window's content area that its title bar, toolbar and
+/// window buttons cover, in logical points from each edge. `leading` and
+/// `trailing` follow the reading direction (leading is left in
+/// left-to-right layouts). Build one with [`WindowInsets::new`].
+#[derive(Clone, Copy, PartialEq, Debug, Default)]
+#[non_exhaustive]
+#[cfg_attr(feature = "wire", derive(serde::Serialize, serde::Deserialize))]
+pub struct WindowInsets {
+    pub top: f32,
+    pub leading: f32,
+    pub trailing: f32,
+}
+
+impl WindowInsets {
+    /// Nothing covered.
+    pub const ZERO: WindowInsets = WindowInsets::new(0.0, 0.0, 0.0);
+
+    pub const fn new(top: f32, leading: f32, trailing: f32) -> Self {
+        Self {
+            top,
+            leading,
+            trailing,
+        }
+    }
+
+    /// Whether every inset is finite and non-negative.
+    pub fn is_valid(&self) -> bool {
+        [self.top, self.leading, self.trailing]
+            .iter()
+            .all(|v| v.is_finite() && *v >= 0.0)
+    }
+}
+
+/// Identifies one item of a toolbar the core sent with
+/// [`Mutation::SetToolbar`]. Allocated by the core and never reused: a
+/// replaced toolbar gets new ids, so a report for an old id is stale and
+/// ignored.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Debug)]
+#[cfg_attr(feature = "wire", derive(serde::Serialize, serde::Deserialize))]
+pub struct ToolbarItemId(pub u64);
+
+/// Where a toolbar item goes. Each platform places the groups by its own
+/// conventions (`DESIGN_SYSTEM.md` §5.2).
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug, Default)]
+#[non_exhaustive]
+#[cfg_attr(feature = "wire", derive(serde::Serialize, serde::Deserialize))]
+pub enum ToolbarPlacement {
+    /// Back, forward and sidebar toggles: the leading edge.
+    Navigation,
+    /// The main commands: the trailing edge (AppKit, libadwaita's end) or
+    /// the command bar's start (Windows).
+    #[default]
+    Primary,
+    /// Less frequent commands: into the overflow first.
+    Secondary,
+    /// The centre: a title, a segmented control.
+    Principal,
+    /// The search field's slot.
+    Search,
+}
+
+/// What a toolbar item is.
+#[derive(Clone, PartialEq, Eq, Debug, Default)]
+#[non_exhaustive]
+#[cfg_attr(feature = "wire", derive(serde::Serialize, serde::Deserialize))]
+pub enum ToolbarItemKind {
+    /// A button: reports `ToolbarAction`. With `checked: Some(_)`, a
+    /// toggle.
+    #[default]
+    Button,
+    /// A search field: reports `ToolbarSearchChanged` on every edit and
+    /// `ToolbarAction` on Return.
+    Search { placeholder: String },
+    /// Space that grows to push the items after it to the far edge.
+    FlexibleSpace,
+    /// A visual separator between groups.
+    Separator,
+}
+
+/// One item of a [`NativeToolbar`]. Build it with
+/// [`NativeToolbarItem::new`].
+#[derive(Clone, PartialEq, Debug)]
+#[non_exhaustive]
+#[cfg_attr(feature = "wire", derive(serde::Serialize, serde::Deserialize))]
+pub struct NativeToolbarItem {
+    pub id: ToolbarItemId,
+    /// The label (shown under or beside the icon, in the overflow menu, and
+    /// as the accessible name).
+    pub title: String,
+    pub icon: Option<Icon>,
+    pub placement: ToolbarPlacement,
+    pub kind: ToolbarItemKind,
+    /// A disabled item is shown dimmed and reports nothing.
+    pub enabled: bool,
+    /// `Some` for a toggle button: shown pressed when `true`.
+    pub checked: Option<bool>,
+    /// Help text; empty for none.
+    pub tooltip: String,
+}
+
+impl NativeToolbarItem {
+    /// An enabled button in the primary group.
+    pub fn new(id: ToolbarItemId, title: impl Into<String>) -> Self {
+        Self {
+            id,
+            title: title.into(),
+            icon: None,
+            placement: ToolbarPlacement::Primary,
+            kind: ToolbarItemKind::Button,
+            enabled: true,
+            checked: None,
+            tooltip: String::new(),
+        }
+    }
+}
+
+/// A window's toolbar as the core sends it: plain data, every item with its
+/// current state, in display order within each placement.
+#[derive(Clone, PartialEq, Debug, Default)]
+#[non_exhaustive]
+#[cfg_attr(feature = "wire", derive(serde::Serialize, serde::Deserialize))]
+pub struct NativeToolbar {
+    pub items: Vec<NativeToolbarItem>,
+}
+
+impl NativeToolbar {
+    pub fn new(items: Vec<NativeToolbarItem>) -> Self {
+        Self { items }
+    }
+}
+
+// ---- Split view ----------------------------------------------------------------
+
+/// The thickness, in logical points, the core leaves between two panes of a
+/// `SplitView` for the backend's divider. A backend whose divider is
+/// thicker draws it over the panes' edges; its hit area may be larger.
+pub const SPLIT_DIVIDER_THICKNESS: f32 = 1.0;
+
+/// One pane of a `SplitView`, carried by [`Prop::SplitPanes`].
+#[derive(Clone, Copy, PartialEq, Debug)]
+#[non_exhaustive]
+#[cfg_attr(feature = "wire", derive(serde::Serialize, serde::Deserialize))]
+pub struct SplitPane {
+    /// The pane's current width, in logical points. 0 while collapsed.
+    pub size: f32,
+    /// The narrowest the user may drag it (when not collapsed).
+    pub min: f32,
+    /// The widest the user may drag it; `f32::INFINITY` for no limit.
+    pub max: f32,
+    /// The user may collapse it (dragging past `min`, or the platform's
+    /// collapse gesture).
+    pub collapsible: bool,
+    pub collapsed: bool,
+}
+
+impl SplitPane {
+    pub fn new(size: f32) -> Self {
+        Self {
+            size,
+            min: 0.0,
+            max: f32::INFINITY,
+            collapsible: false,
+            collapsed: false,
+        }
+    }
+
+    pub fn limits(mut self, min: f32, max: f32) -> Self {
+        self.min = min;
+        self.max = max;
+        self
+    }
+
+    pub fn collapsible(mut self, collapsible: bool) -> Self {
+        self.collapsible = collapsible;
+        self
+    }
+
+    pub fn collapsed(mut self, collapsed: bool) -> Self {
+        self.collapsed = collapsed;
+        self
+    }
+
+    /// Whether the sizes are finite (or an infinite `max`), non-negative
+    /// and ordered.
+    pub fn is_valid(&self) -> bool {
+        self.size.is_finite()
+            && self.min.is_finite()
+            && self.size >= 0.0
+            && self.min >= 0.0
+            && self.max >= self.min
+            && !self.max.is_nan()
+    }
+}
+
+/// Where each pane of a split view starts along its axis, relative to the
+/// split view's frame: a collapsed pane takes no space, and every visible
+/// pane but the last is followed by [`SPLIT_DIVIDER_THICKNESS`]. The last
+/// visible pane fills the rest of the split view, whatever its `size`.
+pub fn split_pane_offsets(panes: &[SplitPane]) -> Vec<f32> {
+    let mut at = 0.0;
+    panes
+        .iter()
+        .map(|pane| {
+            let offset = at;
+            if !pane.collapsed {
+                at += pane.size + SPLIT_DIVIDER_THICKNESS;
+            }
+            offset
+        })
+        .collect()
+}
+
+/// The sizes a split view `extent` points long shows its panes at. Each
+/// visible pane but the last shows its `size` while every pane fits; when
+/// they do not (the window shrank), they shrink as flexbox shrinks them, in
+/// proportion to their sizes and never below their minimums, so the last
+/// pane keeps at least its minimum inside the split view. The panes' `size`
+/// is the preferred size, kept for when the split view grows again: a
+/// backend shows these sizes without reporting them as a change. A
+/// collapsed pane shows 0; the last visible pane's entry is the rest.
+pub fn split_shown_sizes(panes: &[SplitPane], extent: f32) -> Vec<f32> {
+    let visible: Vec<usize> = (0..panes.len()).filter(|&i| !panes[i].collapsed).collect();
+    let mut shown = vec![0.0; panes.len()];
+    let Some((&last, fixed)) = visible.split_last() else {
+        return shown;
+    };
+    for &i in fixed {
+        shown[i] = panes[i].size;
+    }
+    let dividers = SPLIT_DIVIDER_THICKNESS * fixed.len() as f32;
+    let room = extent - dividers - panes[last].min;
+    let mut frozen = vec![false; panes.len()];
+    // Flexbox's shrink loop: share the overflow by size, freezing a pane
+    // that would go below its minimum at the minimum, until it fits.
+    loop {
+        let used: f32 = fixed.iter().map(|&i| shown[i]).sum();
+        let over = used - room;
+        let free: Vec<usize> = fixed.iter().copied().filter(|&i| !frozen[i]).collect();
+        let basis: f32 = free.iter().map(|&i| panes[i].size).sum();
+        if over <= 0.0 || free.is_empty() || basis <= 0.0 {
+            break;
+        }
+        let mut froze = false;
+        for &i in &free {
+            let target = shown[i] - over * panes[i].size / basis;
+            if target <= panes[i].min {
+                shown[i] = panes[i].min;
+                frozen[i] = true;
+                froze = true;
+            }
+        }
+        if !froze {
+            for &i in &free {
+                shown[i] -= over * panes[i].size / basis;
+            }
+            break;
+        }
+    }
+    let used: f32 = fixed.iter().map(|&i| shown[i]).sum();
+    shown[last] = (extent - dividers - used).max(panes[last].min);
+    shown
+}
+
+/// [`split_pane_offsets`] for the sizes the panes show in a split view
+/// `extent` points long ([`split_shown_sizes`]).
+pub fn split_pane_offsets_in(panes: &[SplitPane], extent: f32) -> Vec<f32> {
+    let shown = split_shown_sizes(panes, extent);
+    let mut at = 0.0;
+    panes
+        .iter()
+        .zip(shown)
+        .map(|(pane, size)| {
+            let offset = at;
+            if !pane.collapsed {
+                at += size + SPLIT_DIVIDER_THICKNESS;
+            }
+            offset
+        })
+        .collect()
+}
+
+/// What the user did to a split view, reported by [`Event::SplitChanged`]:
+/// every pane's new size and collapsed state, in order. Build it with
+/// [`SplitChange::new`].
+#[derive(Clone, PartialEq, Debug)]
+#[non_exhaustive]
+#[cfg_attr(feature = "wire", derive(serde::Serialize, serde::Deserialize))]
+pub struct SplitChange {
+    pub id: WidgetId,
+    pub sizes: Vec<f32>,
+    pub collapsed: Vec<bool>,
+}
+
+impl SplitChange {
+    pub fn new(id: WidgetId, sizes: Vec<f32>, collapsed: Vec<bool>) -> Self {
+        Self {
+            id,
+            sizes,
+            collapsed,
+        }
+    }
+}
+
+// ---- Surface roles and icons -------------------------------------------------
+
+/// What a `Surface` is, carried by [`Prop::SurfaceRole`]. Generalises
+/// [`Material`]: a backend with [`Capabilities::surface_roles`] paints the
+/// platform's own background for the role.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+#[non_exhaustive]
+#[cfg_attr(feature = "wire", derive(serde::Serialize, serde::Deserialize))]
+pub enum SurfaceRole {
+    /// A grouped box of related rows (a System Settings group, a boxed
+    /// list, a settings card).
+    Group,
+    /// A sidebar's background (vibrant on macOS).
+    Sidebar,
+    /// A toolbar or command bar's background.
+    Toolbar,
+    /// A raised card.
+    Card,
+    /// An inline message strip.
+    Banner,
+    /// A popover's background.
+    Popover,
+}
+
+/// A semantic icon. Backends with [`Capabilities::icons`] map each name to
+/// the platform's own symbol (an SF Symbol, a Segoe Fluent Icons glyph, a
+/// symbolic icon-theme name); the core carries a bundled fallback drawing
+/// of every name (`view::icons`). Use `Image::symbol` for a
+/// platform-specific symbol name.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+#[non_exhaustive]
+#[cfg_attr(feature = "wire", derive(serde::Serialize, serde::Deserialize))]
+pub enum Icon {
+    Add,
+    Remove,
+    Close,
+    Check,
+    /// A bin: delete.
+    Delete,
+    Edit,
+    Search,
+    Settings,
+    Share,
+    Refresh,
+    Download,
+    Upload,
+    Copy,
+    Cut,
+    Paste,
+    Undo,
+    Redo,
+    Save,
+    Print,
+    Filter,
+    Sort,
+    /// Three dots in a row: more actions.
+    More,
+    /// Three dots stacked: more actions, in a vertical layout.
+    MoreVertical,
+    Menu,
+    /// Show or hide the sidebar.
+    Sidebar,
+    /// Show or hide the inspector (trailing pane).
+    Inspector,
+    ChevronLeft,
+    ChevronRight,
+    ChevronUp,
+    ChevronDown,
+    ArrowLeft,
+    ArrowRight,
+    ArrowUp,
+    ArrowDown,
+    Home,
+    Info,
+    /// A warning triangle.
+    Warning,
+    /// A cross in a circle.
+    Error,
+    /// A check in a circle.
+    Success,
+    /// A question mark in a circle.
+    Help,
+    Star,
+    Heart,
+    Bookmark,
+    Flag,
+    Tag,
+    Folder,
+    FolderOpen,
+    File,
+    /// A page with lines of text.
+    Document,
+    Image,
+    Link,
+    ExternalLink,
+    Mail,
+    Send,
+    Calendar,
+    Clock,
+    User,
+    Users,
+    Lock,
+    Unlock,
+    Key,
+    Eye,
+    EyeOff,
+    Bell,
+    Play,
+    Pause,
+    /// A filled-square stop control.
+    Stop,
+    SkipForward,
+    SkipBack,
+    Volume,
+    VolumeOff,
+    Microphone,
+    Camera,
+    /// A map pin.
+    Location,
+    Globe,
+    Cloud,
+    Sun,
+    Moon,
+    /// A grid of four tiles: a grid layout.
+    Grid,
+    List,
+    ZoomIn,
+    ZoomOut,
+    /// Enter full screen.
+    Fullscreen,
+    /// Leave full screen.
+    ExitFullscreen,
+    Pin,
+    Terminal,
+    Code,
+    Bug,
+    Power,
+    /// Sign out.
+    LogOut,
+    /// A paper clip.
+    Attachment,
+    /// A speech bubble.
+    Chat,
+    Phone,
+    Wifi,
+    /// A lightning bolt.
+    Bolt,
+}
+
+impl Icon {
+    /// Every icon, in declaration order.
+    pub const ALL: &'static [Icon] = &[
+        Icon::Add,
+        Icon::Remove,
+        Icon::Close,
+        Icon::Check,
+        Icon::Delete,
+        Icon::Edit,
+        Icon::Search,
+        Icon::Settings,
+        Icon::Share,
+        Icon::Refresh,
+        Icon::Download,
+        Icon::Upload,
+        Icon::Copy,
+        Icon::Cut,
+        Icon::Paste,
+        Icon::Undo,
+        Icon::Redo,
+        Icon::Save,
+        Icon::Print,
+        Icon::Filter,
+        Icon::Sort,
+        Icon::More,
+        Icon::MoreVertical,
+        Icon::Menu,
+        Icon::Sidebar,
+        Icon::Inspector,
+        Icon::ChevronLeft,
+        Icon::ChevronRight,
+        Icon::ChevronUp,
+        Icon::ChevronDown,
+        Icon::ArrowLeft,
+        Icon::ArrowRight,
+        Icon::ArrowUp,
+        Icon::ArrowDown,
+        Icon::Home,
+        Icon::Info,
+        Icon::Warning,
+        Icon::Error,
+        Icon::Success,
+        Icon::Help,
+        Icon::Star,
+        Icon::Heart,
+        Icon::Bookmark,
+        Icon::Flag,
+        Icon::Tag,
+        Icon::Folder,
+        Icon::FolderOpen,
+        Icon::File,
+        Icon::Document,
+        Icon::Image,
+        Icon::Link,
+        Icon::ExternalLink,
+        Icon::Mail,
+        Icon::Send,
+        Icon::Calendar,
+        Icon::Clock,
+        Icon::User,
+        Icon::Users,
+        Icon::Lock,
+        Icon::Unlock,
+        Icon::Key,
+        Icon::Eye,
+        Icon::EyeOff,
+        Icon::Bell,
+        Icon::Play,
+        Icon::Pause,
+        Icon::Stop,
+        Icon::SkipForward,
+        Icon::SkipBack,
+        Icon::Volume,
+        Icon::VolumeOff,
+        Icon::Microphone,
+        Icon::Camera,
+        Icon::Location,
+        Icon::Globe,
+        Icon::Cloud,
+        Icon::Sun,
+        Icon::Moon,
+        Icon::Grid,
+        Icon::List,
+        Icon::ZoomIn,
+        Icon::ZoomOut,
+        Icon::Fullscreen,
+        Icon::ExitFullscreen,
+        Icon::Pin,
+        Icon::Terminal,
+        Icon::Code,
+        Icon::Bug,
+        Icon::Power,
+        Icon::LogOut,
+        Icon::Attachment,
+        Icon::Chat,
+        Icon::Phone,
+        Icon::Wifi,
+        Icon::Bolt,
+    ];
+
+    /// A stable kebab-case name (`"chevron-left"`), for text dumps,
+    /// bindings and backends' mapping tables.
+    pub const fn name(self) -> &'static str {
+        match self {
+            Icon::Add => "add",
+            Icon::Remove => "remove",
+            Icon::Close => "close",
+            Icon::Check => "check",
+            Icon::Delete => "delete",
+            Icon::Edit => "edit",
+            Icon::Search => "search",
+            Icon::Settings => "settings",
+            Icon::Share => "share",
+            Icon::Refresh => "refresh",
+            Icon::Download => "download",
+            Icon::Upload => "upload",
+            Icon::Copy => "copy",
+            Icon::Cut => "cut",
+            Icon::Paste => "paste",
+            Icon::Undo => "undo",
+            Icon::Redo => "redo",
+            Icon::Save => "save",
+            Icon::Print => "print",
+            Icon::Filter => "filter",
+            Icon::Sort => "sort",
+            Icon::More => "more",
+            Icon::MoreVertical => "more-vertical",
+            Icon::Menu => "menu",
+            Icon::Sidebar => "sidebar",
+            Icon::Inspector => "inspector",
+            Icon::ChevronLeft => "chevron-left",
+            Icon::ChevronRight => "chevron-right",
+            Icon::ChevronUp => "chevron-up",
+            Icon::ChevronDown => "chevron-down",
+            Icon::ArrowLeft => "arrow-left",
+            Icon::ArrowRight => "arrow-right",
+            Icon::ArrowUp => "arrow-up",
+            Icon::ArrowDown => "arrow-down",
+            Icon::Home => "home",
+            Icon::Info => "info",
+            Icon::Warning => "warning",
+            Icon::Error => "error",
+            Icon::Success => "success",
+            Icon::Help => "help",
+            Icon::Star => "star",
+            Icon::Heart => "heart",
+            Icon::Bookmark => "bookmark",
+            Icon::Flag => "flag",
+            Icon::Tag => "tag",
+            Icon::Folder => "folder",
+            Icon::FolderOpen => "folder-open",
+            Icon::File => "file",
+            Icon::Document => "document",
+            Icon::Image => "image",
+            Icon::Link => "link",
+            Icon::ExternalLink => "external-link",
+            Icon::Mail => "mail",
+            Icon::Send => "send",
+            Icon::Calendar => "calendar",
+            Icon::Clock => "clock",
+            Icon::User => "user",
+            Icon::Users => "users",
+            Icon::Lock => "lock",
+            Icon::Unlock => "unlock",
+            Icon::Key => "key",
+            Icon::Eye => "eye",
+            Icon::EyeOff => "eye-off",
+            Icon::Bell => "bell",
+            Icon::Play => "play",
+            Icon::Pause => "pause",
+            Icon::Stop => "stop",
+            Icon::SkipForward => "skip-forward",
+            Icon::SkipBack => "skip-back",
+            Icon::Volume => "volume",
+            Icon::VolumeOff => "volume-off",
+            Icon::Microphone => "microphone",
+            Icon::Camera => "camera",
+            Icon::Location => "location",
+            Icon::Globe => "globe",
+            Icon::Cloud => "cloud",
+            Icon::Sun => "sun",
+            Icon::Moon => "moon",
+            Icon::Grid => "grid",
+            Icon::List => "list",
+            Icon::ZoomIn => "zoom-in",
+            Icon::ZoomOut => "zoom-out",
+            Icon::Fullscreen => "fullscreen",
+            Icon::ExitFullscreen => "exit-fullscreen",
+            Icon::Pin => "pin",
+            Icon::Terminal => "terminal",
+            Icon::Code => "code",
+            Icon::Bug => "bug",
+            Icon::Power => "power",
+            Icon::LogOut => "log-out",
+            Icon::Attachment => "attachment",
+            Icon::Chat => "chat",
+            Icon::Phone => "phone",
+            Icon::Wifi => "wifi",
+            Icon::Bolt => "bolt",
+        }
+    }
+
+    /// The icon with this [`name`](Icon::name).
+    pub fn from_name(name: &str) -> Option<Icon> {
+        Icon::ALL.iter().copied().find(|icon| icon.name() == name)
+    }
+}
+
+// ---- Web view --------------------------------------------------------------------
+
+/// Why a web view wants to navigate, in a [`NavigationRequest`].
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug, Default)]
+#[non_exhaustive]
+#[cfg_attr(feature = "wire", derive(serde::Serialize, serde::Deserialize))]
+pub enum NavigationKind {
+    /// The user activated a link.
+    LinkActivated,
+    /// A form was submitted.
+    FormSubmitted,
+    /// Back or forward in the history.
+    BackForward,
+    Reload,
+    /// A server or script redirect.
+    Redirect,
+    /// Anything else (a script setting `location`, say).
+    #[default]
+    Other,
+}
+
+/// A navigation a web view holds until the core answers it with
+/// [`Mutation::DecideNavigation`]. Build it with [`NavigationRequest::new`].
+#[derive(Clone, PartialEq, Eq, Debug)]
+#[non_exhaustive]
+#[cfg_attr(feature = "wire", derive(serde::Serialize, serde::Deserialize))]
+pub struct NavigationRequest {
+    pub id: WidgetId,
+    /// Identifies this request in the answer; allocated by the backend,
+    /// unique per web view.
+    pub navigation: u64,
+    pub url: String,
+    pub kind: NavigationKind,
+    /// The page asked for a new window (`target="_blank"`,
+    /// `window.open`). A web view never opens windows itself: if the app
+    /// allows such a request, the page loads in the same web view.
+    pub new_window: bool,
+}
+
+impl NavigationRequest {
+    pub fn new(id: WidgetId, navigation: u64, url: impl Into<String>) -> Self {
+        Self {
+            id,
+            navigation,
+            url: url.into(),
+            kind: NavigationKind::Other,
+            new_window: false,
+        }
+    }
+
+    pub fn kind(mut self, kind: NavigationKind) -> Self {
+        self.kind = kind;
+        self
+    }
+
+    pub fn new_window(mut self, new_window: bool) -> Self {
+        self.new_window = new_window;
+        self
+    }
+}
+
+// ---- Status items and app activation -------------------------------------------
+
+/// Identifies a status (menu-bar or tray) item. Allocated by the core.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Debug)]
+#[cfg_attr(feature = "wire", derive(serde::Serialize, serde::Deserialize))]
+pub struct StatusItemId(pub u64);
+
+/// A status item as the core sends it with [`Mutation::SetStatusItem`].
+#[derive(Clone, PartialEq, Debug, Default)]
+#[non_exhaustive]
+#[cfg_attr(feature = "wire", derive(serde::Serialize, serde::Deserialize))]
+pub struct NativeStatusItem {
+    /// Text shown in the menu bar beside (or instead of) the icon. Tray
+    /// icons on Windows and Linux show no title; it becomes the accessible
+    /// name.
+    pub title: String,
+    pub tooltip: String,
+    pub icon: Option<Icon>,
+    /// Shown when the item is clicked. Without one the item reports
+    /// `StatusItemClicked`.
+    pub menu: Option<NativeMenu>,
+}
+
+impl NativeStatusItem {
+    pub fn new(title: impl Into<String>) -> Self {
+        Self {
+            title: title.into(),
+            ..Self::default()
+        }
+    }
+}
+
+/// How the app presents itself to the platform, carried by
+/// [`Mutation::SetActivationPolicy`].
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug, Default)]
+#[non_exhaustive]
+#[cfg_attr(feature = "wire", derive(serde::Serialize, serde::Deserialize))]
+pub enum ActivationPolicy {
+    /// An ordinary app: a Dock icon or taskbar buttons, and (on macOS) the
+    /// menu bar while it is active.
+    #[default]
+    Regular,
+    /// A menu-bar or tray app: no Dock icon and no taskbar presence. Its
+    /// windows still open and take focus. AppKit:
+    /// `NSApplicationActivationPolicyAccessory`; Win32: tool windows
+    /// (`WS_EX_TOOLWINDOW`); GTK: windows skip the taskbar where the
+    /// desktop allows.
+    Accessory,
 }

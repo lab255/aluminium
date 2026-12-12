@@ -202,30 +202,42 @@ macro_rules! control_view {
 }
 
 mod choice;
+pub(crate) mod chrome;
 mod containers;
 mod dynamic;
 mod element;
+pub(crate) mod icons;
 mod inputs;
 mod interaction;
 mod media;
 pub(crate) mod menu;
+pub(crate) mod overlay;
 pub(crate) mod presentation;
 mod primitives;
+pub(crate) mod split;
 mod text;
 mod value;
+pub(crate) mod web;
 
 pub use crate::runtime::FocusHandle;
 pub use choice::{Checkbox, RadioGroup, Select, Switch};
+pub use chrome::{
+    open_url, set_clipboard_text, use_window_insets, SafeArea, StatusItem, Toolbar, ToolbarItem,
+};
 pub use containers::{Column, Row, Scroll, Spacer, Surface};
 pub use dynamic::{list, list_keyed, list_keyed_with, show, Dyn};
 pub(crate) use element::{
     DynProp, DynView, Element, ElementBuilder, ElementKind, Handlers, Interaction, KeyedDriver,
-    KeyedView, ScopedView,
+    KeyedView, Restyle, ScopedView,
 };
+pub use icons::{fallback_path, icon, IconView};
 pub use inputs::{Button, NumberInput, SecureInput, Slider, TextArea, TextInput};
 pub use media::{Divider, Image, ProgressBar};
 pub use menu::{Menu, MenuBar, MenuItem};
+pub use overlay::{show_overlay, Edge, OverlayHandle, OverlayPlacement, Popover, POPOVER_GAP};
 pub use presentation::Animation;
 pub use primitives::{PathBuilder, Shape};
+pub use split::{Pane, SplitView};
 pub use text::Text;
 pub use value::{IntoReactive, Reactive};
+pub use web::{LogHandle, LogView, WebView, WebViewHandle};

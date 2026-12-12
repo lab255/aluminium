@@ -175,11 +175,11 @@ impl UiKitMeasurer {
     fn font(&self, style: &TextStyle) -> Retained<UIFont> {
         // TODO: use monospacedDigitSystemFont for MonoDigits. Until then the
         // UIKit backend intentionally falls back to the System font.
-        let key = (style.size.to_bits(), style.bold);
+        let key = (style.size.to_bits(), style.is_bold());
         if let Some(font) = self.fonts.borrow().get(&key) {
             return font.clone();
         }
-        let font = if style.bold {
+        let font = if style.is_bold() {
             UIFont::boldSystemFontOfSize(style.size as CGFloat)
         } else {
             UIFont::systemFontOfSize(style.size as CGFloat)
@@ -926,7 +926,7 @@ impl Shared {
             WidgetEntry {
                 native,
                 font_size: default_style.size,
-                bold: default_style.bold,
+                bold: default_style.is_bold(),
             },
         );
         // UIKit's default control font (17 pt) differs from the core's

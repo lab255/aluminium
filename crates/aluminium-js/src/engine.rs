@@ -244,9 +244,16 @@ impl ScriptCore {
     /// first batch is applied, and every action of the returned driver runs
     /// the work it causes to completion.
     pub fn headless(self) -> ScriptUi {
+        self.headless_with(headless_capabilities())
+    }
+
+    /// [`ScriptCore::headless`] for a backend that declares only
+    /// `capabilities` (to check what the core lowers for one that lacks a
+    /// feature).
+    pub fn headless_with(self, capabilities: aluminium_core::Capabilities) -> ScriptUi {
         self.open_windows();
         let ScriptCore { core, teardown, .. } = self;
-        let mut ui = HeadlessUi::from_core(core, headless_capabilities());
+        let mut ui = HeadlessUi::from_core(core, capabilities);
         let batch = ui.core().init();
         ui.apply_mutations(batch);
         let mut ui = ScriptUi {
@@ -335,6 +342,9 @@ impl ScriptUi {
         fn request_close(window: aluminium_core::WindowId);
         /// [`HeadlessUi::advance_timers`], then settle.
         fn advance_timers(ms: u64);
+        /// [`HeadlessUi::request_quit`] (the platform's Quit), then settle:
+        /// the script's windows answer their close requests.
+        fn request_quit();
     }
 }
 

@@ -29,6 +29,14 @@ pub(crate) trait PresentationHost {
     fn window_is_open(&self, window: WindowId) -> bool;
     /// What the backend declared it supports.
     fn capabilities(&self) -> Capabilities;
+    /// A live widget's box in window coordinates, laying the tree out
+    /// first if it changed (a resize in this batch, say).
+    fn widget_rect(&mut self, id: WidgetId) -> Option<crate::protocol::Rect>;
+    /// An open window's content size.
+    fn window_size(&self, window: WindowId) -> Option<crate::protocol::Size>;
+    /// An open window's content-size signal (it changes as the window
+    /// resizes).
+    fn window_size_signal(&self, window: WindowId) -> Option<crate::Signal<crate::protocol::Size>>;
     /// The frame the core last laid a live widget out at, relative to its
     /// native parent; `None` before its first layout or once it is
     /// destroyed. Themed controls read it to turn a pointer position into
@@ -107,6 +115,8 @@ pub(crate) struct PresentationState {
     /// the core was borrowed. The runtime drops them once it releases the
     /// core, because their captures' `Drop` may touch the UI.
     parked: Vec<Box<dyn Any>>,
+    /// Toolbars, window insets, status items and reopen (WS-1 Phase D).
+    pub(crate) chrome: super::chrome::ChromeState,
 }
 
 impl PresentationState {
@@ -164,6 +174,7 @@ impl PresentationState {
             batch_animation: self.batch_animation.take(),
             dispatch_depth: Rc::new(Cell::new(0)),
             parked: std::mem::take(&mut self.parked),
+            chrome: self.chrome.take_for_shutdown(),
         }
     }
 
@@ -192,11 +203,23 @@ impl PresentationState {
 /// Create the app-lifetime scope and the environment signal. Called by
 /// `UiCore::init` before any window is built, so `use_environment` works
 /// while building.
-pub(crate) fn init_app(host: &mut dyn PresentationHost) {
-    let (scope, env) = create_scope(|| signal(Environment::default()));
+pub(crate) fn init_app(host: &mut dyn PresentationHost, reopen: Option<Rc<dyn Fn(bool)>>) {
+    let (scope, (env, insets)) = create_scope(|| {
+        (
+            signal(Environment::default()),
+            signal(HashMap::<WindowId, crate::protocol::WindowInsets>::new()),
+        )
+    });
     let state = host.presentation();
     state.app_scope = Some(scope);
     state.environment = Some(env);
+    state.chrome.insets = Some(insets);
+    state.chrome.set_reopen(reopen);
+}
+
+/// The app-lifetime scope (gone after shutdown).
+pub(crate) fn app_scope(host: &mut dyn PresentationHost) -> Option<Scope> {
+    host.presentation().app_scope
 }
 
 /// Tear down presentation state at shutdown: window-level state first
@@ -220,6 +243,7 @@ pub(crate) fn shutdown(state: &mut PresentationState) {
     }
     state.environment = None;
     state.batch_animation = None;
+    drop(std::mem::take(&mut state.chrome));
     if let Some(scope) = state.app_scope.take() {
         dispose_scope(scope);
     }
@@ -233,7 +257,13 @@ pub(crate) fn shutdown(state: &mut PresentationState) {
 /// `UiCore::init` after the windows are built.
 pub(crate) fn install_menu_bar(handle: HostHandle, builder: Rc<dyn Fn() -> MenuBar>) {
     let mut app_scope = None;
-    handle(&mut |host| app_scope = host.presentation().app_scope);
+    handle(&mut |host| {
+        let has = host.capabilities().menu_bar;
+        // A backend without menus would only report an unhandled mutation.
+        if super::chrome::require(host, has, "menu_bar", "App::menu_bar") {
+            app_scope = host.presentation().app_scope;
+        }
+    });
     let Some(app_scope) = app_scope else {
         return;
     };
@@ -339,7 +369,7 @@ pub(crate) fn menu_action_window(
     }
     match host.presentation().menu_items.get(&item)?.owner {
         MenuOwner::Context(widget) => host.widget_window(widget),
-        MenuOwner::Bar => None,
+        MenuOwner::Bar | MenuOwner::Status(_) => None,
     }
 }
 

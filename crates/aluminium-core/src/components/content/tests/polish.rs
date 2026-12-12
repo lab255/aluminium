@@ -177,11 +177,12 @@ pub(super) fn no_clipped_text(ui: &HeadlessUi) -> Result<(), String> {
         if w.kind != WidgetKind::Label || ui.is_hidden(*id) || w.text.is_empty() {
             continue;
         }
-        let style = TextStyle {
-            size: w.font_size.unwrap_or(DEFAULT_FONT_SIZE),
-            bold: w.bold,
-            family: w.font_family,
-        };
+        let mut style = TextStyle::new(w.font_size.unwrap_or(DEFAULT_FONT_SIZE)).bold(w.bold);
+        style.family = w.font_family;
+        if let Some(weight) = w.chrome.font_weight {
+            style.weight = weight;
+        }
+        style.line_height = w.chrome.line_height;
         let f = w.frame;
         let fits = if w.wrap {
             let size = HeuristicMeasurer.measure(&w.text, &style, Some(f.width));

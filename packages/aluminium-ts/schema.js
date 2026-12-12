@@ -47,6 +47,8 @@ export const schema = {
       "min_height": 150.0,
       "min_width": 200.0,
       "movable_by_background": false,
+      "style": "Plain",
+      "subtitle": "",
       "title": "",
       "titlebar_transparent": false,
       "width": 480.0
@@ -147,9 +149,20 @@ export const schema = {
     "CornerRadii",
     "Path",
     "Fill",
-    "Stroke"
+    "Stroke",
+    "FontWeight",
+    "LineHeight",
+    "Icon",
+    "SurfaceRole",
+    "SplitPanes",
+    "SplitAutosave",
+    "Url",
+    "MaxLines",
+    "FollowTail",
+    "AccessibilitySelected",
+    "AccessibilityRequired"
   ],
-  "protocolVersion": 1,
+  "protocolVersion": 2,
   "registry": {
     "AccessibilityRole": {
       "ENUM": {
@@ -191,6 +204,15 @@ export const schema = {
         },
         "2": {
           "Heading": "UNIT"
+        },
+        "20": {
+          "WebArea": "UNIT"
+        },
+        "21": {
+          "Log": "UNIT"
+        },
+        "22": {
+          "SplitGroup": "UNIT"
         },
         "3": {
           "Button": "UNIT"
@@ -420,6 +442,298 @@ export const schema = {
         },
         "2": {
           "MonoDigits": "UNIT"
+        }
+      }
+    },
+    "FontWeight": {
+      "NEWTYPESTRUCT": "U16"
+    },
+    "Icon": {
+      "ENUM": {
+        "0": {
+          "Add": "UNIT"
+        },
+        "1": {
+          "Remove": "UNIT"
+        },
+        "10": {
+          "Download": "UNIT"
+        },
+        "11": {
+          "Upload": "UNIT"
+        },
+        "12": {
+          "Copy": "UNIT"
+        },
+        "13": {
+          "Cut": "UNIT"
+        },
+        "14": {
+          "Paste": "UNIT"
+        },
+        "15": {
+          "Undo": "UNIT"
+        },
+        "16": {
+          "Redo": "UNIT"
+        },
+        "17": {
+          "Save": "UNIT"
+        },
+        "18": {
+          "Print": "UNIT"
+        },
+        "19": {
+          "Filter": "UNIT"
+        },
+        "2": {
+          "Close": "UNIT"
+        },
+        "20": {
+          "Sort": "UNIT"
+        },
+        "21": {
+          "More": "UNIT"
+        },
+        "22": {
+          "MoreVertical": "UNIT"
+        },
+        "23": {
+          "Menu": "UNIT"
+        },
+        "24": {
+          "Sidebar": "UNIT"
+        },
+        "25": {
+          "Inspector": "UNIT"
+        },
+        "26": {
+          "ChevronLeft": "UNIT"
+        },
+        "27": {
+          "ChevronRight": "UNIT"
+        },
+        "28": {
+          "ChevronUp": "UNIT"
+        },
+        "29": {
+          "ChevronDown": "UNIT"
+        },
+        "3": {
+          "Check": "UNIT"
+        },
+        "30": {
+          "ArrowLeft": "UNIT"
+        },
+        "31": {
+          "ArrowRight": "UNIT"
+        },
+        "32": {
+          "ArrowUp": "UNIT"
+        },
+        "33": {
+          "ArrowDown": "UNIT"
+        },
+        "34": {
+          "Home": "UNIT"
+        },
+        "35": {
+          "Info": "UNIT"
+        },
+        "36": {
+          "Warning": "UNIT"
+        },
+        "37": {
+          "Error": "UNIT"
+        },
+        "38": {
+          "Success": "UNIT"
+        },
+        "39": {
+          "Help": "UNIT"
+        },
+        "4": {
+          "Delete": "UNIT"
+        },
+        "40": {
+          "Star": "UNIT"
+        },
+        "41": {
+          "Heart": "UNIT"
+        },
+        "42": {
+          "Bookmark": "UNIT"
+        },
+        "43": {
+          "Flag": "UNIT"
+        },
+        "44": {
+          "Tag": "UNIT"
+        },
+        "45": {
+          "Folder": "UNIT"
+        },
+        "46": {
+          "FolderOpen": "UNIT"
+        },
+        "47": {
+          "File": "UNIT"
+        },
+        "48": {
+          "Document": "UNIT"
+        },
+        "49": {
+          "Image": "UNIT"
+        },
+        "5": {
+          "Edit": "UNIT"
+        },
+        "50": {
+          "Link": "UNIT"
+        },
+        "51": {
+          "ExternalLink": "UNIT"
+        },
+        "52": {
+          "Mail": "UNIT"
+        },
+        "53": {
+          "Send": "UNIT"
+        },
+        "54": {
+          "Calendar": "UNIT"
+        },
+        "55": {
+          "Clock": "UNIT"
+        },
+        "56": {
+          "User": "UNIT"
+        },
+        "57": {
+          "Users": "UNIT"
+        },
+        "58": {
+          "Lock": "UNIT"
+        },
+        "59": {
+          "Unlock": "UNIT"
+        },
+        "6": {
+          "Search": "UNIT"
+        },
+        "60": {
+          "Key": "UNIT"
+        },
+        "61": {
+          "Eye": "UNIT"
+        },
+        "62": {
+          "EyeOff": "UNIT"
+        },
+        "63": {
+          "Bell": "UNIT"
+        },
+        "64": {
+          "Play": "UNIT"
+        },
+        "65": {
+          "Pause": "UNIT"
+        },
+        "66": {
+          "Stop": "UNIT"
+        },
+        "67": {
+          "SkipForward": "UNIT"
+        },
+        "68": {
+          "SkipBack": "UNIT"
+        },
+        "69": {
+          "Volume": "UNIT"
+        },
+        "7": {
+          "Settings": "UNIT"
+        },
+        "70": {
+          "VolumeOff": "UNIT"
+        },
+        "71": {
+          "Microphone": "UNIT"
+        },
+        "72": {
+          "Camera": "UNIT"
+        },
+        "73": {
+          "Location": "UNIT"
+        },
+        "74": {
+          "Globe": "UNIT"
+        },
+        "75": {
+          "Cloud": "UNIT"
+        },
+        "76": {
+          "Sun": "UNIT"
+        },
+        "77": {
+          "Moon": "UNIT"
+        },
+        "78": {
+          "Grid": "UNIT"
+        },
+        "79": {
+          "List": "UNIT"
+        },
+        "8": {
+          "Share": "UNIT"
+        },
+        "80": {
+          "ZoomIn": "UNIT"
+        },
+        "81": {
+          "ZoomOut": "UNIT"
+        },
+        "82": {
+          "Fullscreen": "UNIT"
+        },
+        "83": {
+          "ExitFullscreen": "UNIT"
+        },
+        "84": {
+          "Pin": "UNIT"
+        },
+        "85": {
+          "Terminal": "UNIT"
+        },
+        "86": {
+          "Code": "UNIT"
+        },
+        "87": {
+          "Bug": "UNIT"
+        },
+        "88": {
+          "Power": "UNIT"
+        },
+        "89": {
+          "LogOut": "UNIT"
+        },
+        "9": {
+          "Refresh": "UNIT"
+        },
+        "90": {
+          "Attachment": "UNIT"
+        },
+        "91": {
+          "Chat": "UNIT"
+        },
+        "92": {
+          "Phone": "UNIT"
+        },
+        "93": {
+          "Wifi": "UNIT"
+        },
+        "94": {
+          "Bolt": "UNIT"
         }
       }
     },
@@ -1320,9 +1634,80 @@ export const schema = {
             }
           }
         },
+        "51": {
+          "FontWeight": {
+            "NEWTYPE": {
+              "TYPENAME": "FontWeight"
+            }
+          }
+        },
+        "52": {
+          "LineHeight": {
+            "NEWTYPE": {
+              "OPTION": "F32"
+            }
+          }
+        },
+        "53": {
+          "Icon": {
+            "NEWTYPE": {
+              "OPTION": {
+                "TYPENAME": "Icon"
+              }
+            }
+          }
+        },
+        "54": {
+          "SurfaceRole": {
+            "NEWTYPE": {
+              "OPTION": {
+                "TYPENAME": "SurfaceRole"
+              }
+            }
+          }
+        },
+        "55": {
+          "SplitPanes": {
+            "NEWTYPE": {
+              "SEQ": {
+                "TYPENAME": "SplitPane"
+              }
+            }
+          }
+        },
+        "56": {
+          "SplitAutosave": {
+            "NEWTYPE": "STR"
+          }
+        },
+        "57": {
+          "Url": {
+            "NEWTYPE": "STR"
+          }
+        },
+        "58": {
+          "MaxLines": {
+            "NEWTYPE": "U32"
+          }
+        },
+        "59": {
+          "FollowTail": {
+            "NEWTYPE": "BOOL"
+          }
+        },
         "6": {
           "FontSize": {
             "NEWTYPE": "F32"
+          }
+        },
+        "60": {
+          "AccessibilitySelected": {
+            "NEWTYPE": "BOOL"
+          }
+        },
+        "61": {
+          "AccessibilityRequired": {
+            "NEWTYPE": "BOOL"
           }
         },
         "7": {
@@ -1425,6 +1810,25 @@ export const schema = {
         }
       ]
     },
+    "SplitPane": {
+      "STRUCT": [
+        {
+          "size": "F32"
+        },
+        {
+          "min": "F32"
+        },
+        {
+          "max": "F32"
+        },
+        {
+          "collapsible": "BOOL"
+        },
+        {
+          "collapsed": "BOOL"
+        }
+      ]
+    },
     "Stroke": {
       "STRUCT": [
         {
@@ -1446,6 +1850,28 @@ export const schema = {
           }
         }
       ]
+    },
+    "SurfaceRole": {
+      "ENUM": {
+        "0": {
+          "Group": "UNIT"
+        },
+        "1": {
+          "Sidebar": "UNIT"
+        },
+        "2": {
+          "Toolbar": "UNIT"
+        },
+        "3": {
+          "Card": "UNIT"
+        },
+        "4": {
+          "Banner": "UNIT"
+        },
+        "5": {
+          "Popover": "UNIT"
+        }
+      }
     },
     "SystemColor": {
       "ENUM": {
@@ -1603,8 +2029,29 @@ export const schema = {
           "appearance": {
             "TYPENAME": "WindowAppearance"
           }
+        },
+        {
+          "style": {
+            "TYPENAME": "WindowStyle"
+          }
+        },
+        {
+          "subtitle": "STR"
         }
       ]
+    },
+    "WindowStyle": {
+      "ENUM": {
+        "0": {
+          "Plain": "UNIT"
+        },
+        "1": {
+          "Unified": "UNIT"
+        },
+        "2": {
+          "FullSizeContent": "UNIT"
+        }
+      }
     },
     "WireAlign": {
       "ENUM": {

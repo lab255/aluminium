@@ -23,7 +23,7 @@ pub const TESTS: &[(&str, fn())] = &[
 ];
 
 fn style(size: f32, bold: bool, family: FontFamily) -> TextStyle {
-    TextStyle { size, bold, family }
+    TextStyle::new(size).bold(bold).family(family)
 }
 
 /// The core's min-content probe: a wrapping label measured at width 1. The
@@ -56,7 +56,7 @@ fn label(text: &str, style: &TextStyle) -> objc2::rc::Retained<NSTextField> {
     let mtm = MainThreadMarker::new().expect("main thread");
     let label = NSTextField::labelWithString(&NSString::from_str(text), mtm);
     // SAFETY: plain CGFloat constants exported by AppKit.
-    let weight = if style.bold {
+    let weight = if style.is_bold() {
         unsafe { NSFontWeightBold }
     } else {
         unsafe { NSFontWeightRegular }
@@ -97,7 +97,9 @@ fn measured_sizes_match_label_cells() {
         ] {
             let what = format!(
                 "{text:?} at {}pt bold={} {:?}",
-                style.size, style.bold, style.family
+                style.size,
+                style.is_bold(),
+                style.family
             );
             let field = label(text, &style);
             let cell = field.cell().expect("cell");

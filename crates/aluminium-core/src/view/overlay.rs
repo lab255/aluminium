@@ -1,0 +1,493 @@
+//! The overlay layer (WS-1 Phase D): views shown above a window's content
+//! — popovers, banners, sheets drawn by the app — laid out against the
+//! window and kept out of the content's flex layout.
+//!
+//! Each window has one overlay layer, after its content in its root, so
+//! overlay widgets come after the content's in native sibling order: they
+//! are drawn above it and get pointer events first (see "Z-order" in
+//! `docs/BACKEND_CONTRACT.md`). The layer and each overlay's wrappers are
+//! virtual: where an overlay has no widget, the pointer reaches the content
+//! beneath. Each overlay is built once, in its own scope, so showing or
+//! closing one never rebuilds another (`runtime::overlay`).
+
+use super::{Column, ElementBuilder, Row, Surface, View};
+use crate::protocol::{ButtonRole, Key, Prop, Rect, Size, SurfaceRole, WindowId};
+use crate::runtime::overlay::{mount_overlay, OverlayMount};
+use crate::runtime::FocusHandle;
+use crate::style::{Align, Dim, Justify, Style};
+use std::cell::{Cell, RefCell};
+use std::rc::Rc;
+
+/// The gap between a popover and its anchor, in points.
+pub const POPOVER_GAP: f32 = 6.0;
+/// The margin overlays keep from the window's edges, in points.
+const EDGE_MARGIN: f32 = 8.0;
+
+/// Where an overlay sits in its window.
+#[derive(Clone)]
+#[non_exhaustive]
+pub enum OverlayPlacement {
+    /// Centred in the window, at its natural size.
+    Center,
+    /// Centred horizontally at the top (a banner, a toast).
+    Top,
+    /// Centred horizontally at the bottom.
+    Bottom,
+    /// Filling the window (a custom sheet or scrim).
+    Fill,
+    /// Next to a widget, on its `edge` side when there is room (the
+    /// opposite side otherwise), and kept inside the window.
+    Anchored { anchor: FocusHandle, edge: Edge },
+}
+
+/// A side of a widget, for anchoring popovers. Leading and trailing are
+/// left and right in left-to-right layouts.
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
+#[non_exhaustive]
+pub enum Edge {
+    Top,
+    #[default]
+    Bottom,
+    Leading,
+    Trailing,
+}
+
+/// A shown overlay: close it, or ask whether it is still shown.
+#[derive(Clone)]
+pub struct OverlayHandle {
+    mount: OverlayMount,
+    on_close: Option<Rc<dyn Fn()>>,
+}
+
+impl OverlayHandle {
+    /// Take the overlay down (its widgets are destroyed). Runs the
+    /// popover's `on_dismiss`, once. Does nothing once closed.
+    pub fn close(&self) {
+        if self.mount.close() {
+            if let Some(f) = &self.on_close {
+                crate::reactive::batch(|| f());
+            }
+        }
+    }
+
+    /// Whether the overlay is still shown.
+    pub fn is_open(&self) -> bool {
+        self.mount.is_open()
+    }
+}
+
+/// An absolutely positioned wrapper with `insets` (left, top, right,
+/// bottom; `None` leaves an edge free).
+fn absolute(insets: [Option<f32>; 4]) -> Style {
+    Style {
+        absolute: Some(insets),
+        ..Style::default()
+    }
+}
+
+fn fill() -> Style {
+    absolute([Some(0.0); 4])
+}
+
+/// Where an anchored overlay goes: the region it may use, the side of the
+/// anchor it is on, and how far along the region's free axis the anchor
+/// starts.
+pub(crate) struct Anchored {
+    /// Insets of the region (left, top, right, bottom).
+    pub insets: [Option<f32>; 4],
+    pub edge: Edge,
+    /// The anchor's offset along the region's other axis, from the region's
+    /// start. The panel starts there unless it would leave the region.
+    pub lead: f32,
+}
+
+/// The region for a popover on `edge` of `anchor` in a window of `size`,
+/// flipping to the opposite edge when the preferred side has less than a
+/// third of the window and the other side has more room. The region runs
+/// from the anchor (plus the gap) to the window's margin, and spans the
+/// window (less margins) along the other axis.
+pub(crate) fn anchored(anchor: Rect, size: Size, edge: Edge) -> Anchored {
+    let below = size.height - (anchor.y + anchor.height);
+    let above = anchor.y;
+    let after = size.width - (anchor.x + anchor.width);
+    let before = anchor.x;
+    let edge = match edge {
+        Edge::Bottom if below < size.height / 3.0 && above > below => Edge::Top,
+        Edge::Top if above < size.height / 3.0 && below > above => Edge::Bottom,
+        Edge::Trailing if after < size.width / 3.0 && before > after => Edge::Leading,
+        Edge::Leading if before < size.width / 3.0 && after > before => Edge::Trailing,
+        other => other,
+    };
+    anchored_on(anchor, size, edge)
+}
+
+/// The region for a popover on `edge` of `anchor`, without flipping.
+fn anchored_on(anchor: Rect, size: Size, edge: Edge) -> Anchored {
+    let m = Some(EDGE_MARGIN);
+    let (insets, lead) = match edge {
+        Edge::Bottom => (
+            [m, Some(anchor.y + anchor.height + POPOVER_GAP), m, m],
+            anchor.x - EDGE_MARGIN,
+        ),
+        Edge::Top => (
+            [m, m, m, Some(size.height - anchor.y + POPOVER_GAP)],
+            anchor.x - EDGE_MARGIN,
+        ),
+        Edge::Trailing => (
+            [Some(anchor.x + anchor.width + POPOVER_GAP), m, m, m],
+            anchor.y - EDGE_MARGIN,
+        ),
+        Edge::Leading => (
+            [m, m, Some(size.width - anchor.x + POPOVER_GAP), m],
+            anchor.y - EDGE_MARGIN,
+        ),
+    };
+    Anchored {
+        insets,
+        edge,
+        lead: lead.max(0.0),
+    }
+}
+
+/// Recomputes an anchored overlay's region, on the edge it opened on, from
+/// the layout as of now; paired with the window's size signal, whose
+/// changes re-run it.
+type Regeometry = (crate::Signal<Size>, Rc<dyn Fn() -> Option<Anchored>>);
+
+/// `panel` placed in its region: after a spacer of `lead` along the free
+/// axis that shrinks when the panel would otherwise leave the region, and
+/// against the anchor along the other. With `regeometry`, the region and
+/// the lead follow the anchor when the window resizes; the panel and its
+/// content stay as they are.
+fn place_anchored(panel: View, at: &Anchored, regeometry: Option<Regeometry>) -> View {
+    let horizontal = matches!(at.edge, Edge::Top | Edge::Bottom);
+    let mut spacer = Column::new();
+    {
+        let s = &mut spacer.el_mut().style;
+        s.flex_shrink = 1.0;
+        if horizontal {
+            s.width = Dim::Px(at.lead);
+            s.min_width = Dim::Px(0.0);
+        } else {
+            s.height = Dim::Px(at.lead);
+            s.min_height = Dim::Px(0.0);
+        }
+    }
+    if let Some(regeometry) = &regeometry {
+        let (size, regeometry) = regeometry.clone();
+        // The first run is the mount, already placed (and mid-mount, so no
+        // time to lay the tree out); later runs follow a resize. Every run
+        // reads the size, so each resize re-runs it.
+        let mounted = Cell::new(false);
+        spacer.el_mut().interaction.restyle = Some(Rc::new(move |s| {
+            let _ = size.get();
+            if !mounted.replace(true) {
+                return;
+            }
+            if let Some(at) = regeometry() {
+                if horizontal {
+                    s.width = Dim::Px(at.lead);
+                } else {
+                    s.height = Dim::Px(at.lead);
+                }
+            }
+        }));
+    }
+    let mut panel_box = Column::new().child(panel);
+    panel_box.el_mut().style.flex_shrink = 0.0;
+    let mut region = if horizontal {
+        let mut row = Row::new().child(spacer).child(panel_box);
+        row.el_mut().style.align_items = Some(Align::Start);
+        Column::new().child(row)
+    } else {
+        Column::new().child(spacer).child(panel_box)
+    };
+    let mut style = absolute(at.insets);
+    match at.edge {
+        Edge::Top => style.justify_content = Some(Justify::End),
+        Edge::Bottom => style.justify_content = Some(Justify::Start),
+        Edge::Leading => style.align_items = Some(Align::End),
+        Edge::Trailing => style.align_items = Some(Align::Start),
+    }
+    region.el_mut().style = style;
+    if let Some((size, regeometry)) = regeometry {
+        let mounted = Cell::new(false);
+        region.el_mut().interaction.restyle = Some(Rc::new(move |s| {
+            let _ = size.get();
+            if !mounted.replace(true) {
+                return;
+            }
+            if let Some(at) = regeometry() {
+                s.absolute = Some(at.insets);
+            }
+        }));
+    }
+    region.into()
+}
+
+/// `content` placed in the window for `placement`. An anchored overlay
+/// follows its anchor when `size` (the window's size signal) changes.
+fn place(
+    content: View,
+    placement: &OverlayPlacement,
+    window: WindowId,
+    size: Option<crate::Signal<Size>>,
+) -> View {
+    let mut style = fill();
+    match placement {
+        OverlayPlacement::Fill => style.align_items = Some(Align::Stretch),
+        OverlayPlacement::Center => {
+            style.justify_content = Some(Justify::Center);
+            style.align_items = Some(Align::Center);
+        }
+        OverlayPlacement::Top => {
+            style.justify_content = Some(Justify::Start);
+            style.align_items = Some(Align::Center);
+            style.padding.top = EDGE_MARGIN;
+        }
+        OverlayPlacement::Bottom => {
+            style.justify_content = Some(Justify::End);
+            style.align_items = Some(Align::Center);
+            style.padding.bottom = EDGE_MARGIN;
+        }
+        OverlayPlacement::Anchored { anchor, edge } => {
+            if let Some(at) = anchor_geometry(anchor, window, *edge) {
+                let regeometry = size.map(|size| -> Regeometry {
+                    let (anchor, edge) = (anchor.clone(), at.edge);
+                    (
+                        size,
+                        Rc::new(move || anchor_geometry_on(&anchor, window, edge)),
+                    )
+                });
+                return place_anchored(content, &at, regeometry);
+            }
+            // Not mounted, or no layout yet (shown while the window is
+            // built): centred.
+            style.justify_content = Some(Justify::Center);
+            style.align_items = Some(Align::Center);
+        }
+    }
+    let mut wrapper = Column::new().child(content);
+    wrapper.el_mut().style = style;
+    wrapper.into()
+}
+
+fn anchor_geometry(anchor: &FocusHandle, window: WindowId, edge: Edge) -> Option<Anchored> {
+    anchor_rect(anchor, window).map(|(rect, size)| anchored(rect, size, edge))
+}
+
+/// [`anchor_geometry`] on `edge`, without flipping.
+fn anchor_geometry_on(anchor: &FocusHandle, window: WindowId, edge: Edge) -> Option<Anchored> {
+    anchor_rect(anchor, window).map(|(rect, size)| anchored_on(rect, size, edge))
+}
+
+/// The anchor's box and the window's size, laid out as of now.
+fn anchor_rect(anchor: &FocusHandle, window: WindowId) -> Option<(Rect, Size)> {
+    let id = anchor.widget()?;
+    crate::runtime::with_current_host(|host, _, _| {
+        Some((host.widget_rect(id)?, host.window_size(window)?))
+    })
+    .flatten()
+}
+
+fn window_size_signal(window: WindowId) -> Option<crate::Signal<Size>> {
+    crate::runtime::with_current_host(|host, _, _| host.window_size_signal(window)).flatten()
+}
+
+fn current_window() -> Option<WindowId> {
+    crate::runtime::with_current_host(|_, window, _| window).flatten()
+}
+
+/// Show `content` on the current window's overlay layer at `placement`.
+/// Call it while building a window (an anchored overlay is then centred,
+/// as nothing is laid out yet) or handling one of its events. The overlay
+/// stays until [`OverlayHandle::close`] or its window closes. Its content
+/// is built once: a later overlay, or a change elsewhere, never rebuilds
+/// it, so state created in `content` lasts as long as the overlay.
+pub fn show_overlay(
+    placement: OverlayPlacement,
+    content: impl Fn() -> View + 'static,
+) -> OverlayHandle {
+    let window = current_window()
+        .expect("show_overlay() must be called while building a window or handling its events");
+    let size = window_size_signal(window);
+    let body: Rc<dyn Fn() -> View> = Rc::new(move || place(content(), &placement, window, size));
+    let mount = mount_overlay(fill(), body).expect("the window has an overlay layer");
+    OverlayHandle {
+        mount,
+        on_close: None,
+    }
+}
+
+/// A popover: content in a platform-styled surface next to an anchor
+/// widget, dismissed by a click outside it, by Escape (from anywhere in
+/// it, including a focused text field), or by [`OverlayHandle::close`].
+///
+/// ```no_run
+/// use aluminium_core::view::{Button, Popover, Text};
+/// use aluminium_core::FocusHandle;
+/// let anchor = FocusHandle::new();
+/// let a = anchor.clone();
+/// let button = Button::new("Info")
+///     .focus_handle(&anchor)
+///     .on_click(move || {
+///         Popover::new(|| Text::new("Details").into()).anchor(&a).show();
+///     });
+/// # let _ = button;
+/// ```
+pub struct Popover {
+    content: Rc<dyn Fn() -> View>,
+    anchor: Option<FocusHandle>,
+    edge: Edge,
+    on_dismiss: Option<Rc<dyn Fn()>>,
+}
+
+impl Popover {
+    pub fn new(content: impl Fn() -> View + 'static) -> Self {
+        Self {
+            content: Rc::new(content),
+            anchor: None,
+            edge: Edge::Bottom,
+            on_dismiss: None,
+        }
+    }
+
+    /// The widget the popover points at (bound with `.focus_handle`).
+    /// Without one it is centred in the window.
+    pub fn anchor(mut self, anchor: &FocusHandle) -> Self {
+        self.anchor = Some(anchor.clone());
+        self
+    }
+
+    /// The anchor's side to show on (and so the arrow's edge) when there
+    /// is room. Bottom by default.
+    pub fn edge(mut self, edge: Edge) -> Self {
+        self.edge = edge;
+        self
+    }
+
+    /// Run `f` once when the popover goes, however it is dismissed.
+    pub fn on_dismiss(mut self, f: impl Fn() + 'static) -> Self {
+        self.on_dismiss = Some(Rc::new(f));
+        self
+    }
+
+    /// Show it on the current window's overlay layer.
+    pub fn show(self) -> OverlayHandle {
+        let Popover {
+            content,
+            anchor,
+            edge,
+            on_dismiss,
+        } = self;
+        let window = current_window().expect(
+            "Popover::show() must be called while building a window or handling its events",
+        );
+        let size = window_size_signal(window);
+        let placement = match anchor {
+            Some(anchor) => OverlayPlacement::Anchored { anchor, edge },
+            None => OverlayPlacement::Center,
+        };
+        // A backend that takes a Cancel role on a surface sends Escape to
+        // the scrim, wherever focus is in the popover; otherwise the panel
+        // dismisses on Escape while it has focus itself.
+        let roles = super::chrome::supports(
+            |c| c.surface_button_roles,
+            "surface_button_roles",
+            "Escape dismissing a popover from any control in it",
+        );
+        // The handle is known only after showing; the views reach it here.
+        let slot: Rc<RefCell<Option<OverlayHandle>>> = Rc::default();
+        let dismiss = {
+            let slot = slot.clone();
+            move || {
+                let handle = slot.borrow().clone();
+                if let Some(handle) = handle {
+                    handle.close();
+                }
+            }
+        };
+        let built = Rc::new(Cell::new(false));
+        let body: Rc<dyn Fn() -> View> = Rc::new(move || {
+            debug_assert!(!built.replace(true), "a popover is built once");
+            let (outside, escape) = (dismiss.clone(), dismiss.clone());
+            // A transparent scrim under the popover catches clicks outside
+            // (and, with the role, Escape).
+            let mut scrim = Surface::new()
+                .on_click(outside)
+                .focusable(false)
+                .a11y_hidden(true);
+            scrim.el_mut().style = fill();
+            if roles {
+                scrim
+                    .el_mut()
+                    .push_static_prop(Prop::ButtonRole(ButtonRole::Cancel));
+            }
+            let mut panel = Surface::new()
+                .role(SurfaceRole::Popover)
+                .padding(12.0)
+                .autofocus()
+                .child(content());
+            panel = if roles {
+                panel.focusable(true)
+            } else {
+                panel.on_key_down(move |key, _| {
+                    if key == Key::Escape {
+                        escape();
+                    }
+                })
+            };
+            Column::new()
+                .grow()
+                .child(scrim)
+                .child(place(panel.into(), &placement, window, size))
+                .into()
+        });
+        let mount = mount_overlay(fill(), body).expect("the window has an overlay layer");
+        let handle = OverlayHandle {
+            mount,
+            on_close: on_dismiss,
+        };
+        *slot.borrow_mut() = Some(handle.clone());
+        handle
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const WINDOW: Size = Size {
+        width: 600.0,
+        height: 400.0,
+    };
+
+    #[test]
+    fn a_popover_region_starts_past_the_anchor_on_its_edge() {
+        let anchor = Rect::new(200.0, 150.0, 80.0, 30.0);
+        let (g, m) = (POPOVER_GAP, Some(EDGE_MARGIN));
+        let at = anchored(anchor, WINDOW, Edge::Bottom);
+        assert_eq!(at.insets, [m, Some(180.0 + g), m, m]);
+        assert_eq!(at.lead, 200.0 - EDGE_MARGIN);
+        let at = anchored(anchor, WINDOW, Edge::Top);
+        assert_eq!(at.insets, [m, m, m, Some(250.0 + g)]);
+        let at = anchored(anchor, WINDOW, Edge::Trailing);
+        assert_eq!(at.insets, [Some(280.0 + g), m, m, m]);
+        assert_eq!(at.lead, 150.0 - EDGE_MARGIN);
+        let at = anchored(anchor, WINDOW, Edge::Leading);
+        assert_eq!(at.insets, [m, m, Some(400.0 + g), m]);
+    }
+
+    #[test]
+    fn a_popover_flips_when_its_edge_has_no_room() {
+        let near_bottom = Rect::new(10.0, 350.0, 80.0, 30.0);
+        assert_eq!(anchored(near_bottom, WINDOW, Edge::Bottom).edge, Edge::Top);
+        let near_right = Rect::new(560.0, 10.0, 30.0, 30.0);
+        assert_eq!(
+            anchored(near_right, WINDOW, Edge::Trailing).edge,
+            Edge::Leading
+        );
+        let middle = Rect::new(10.0, 100.0, 80.0, 30.0);
+        assert_eq!(anchored(middle, WINDOW, Edge::Bottom).edge, Edge::Bottom);
+    }
+}

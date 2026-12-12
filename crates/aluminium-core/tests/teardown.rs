@@ -413,6 +413,8 @@ fn rebuilding_the_menu_bar_drops_the_old_items_after_releasing_the_core() {
                 })))
             }),
     );
+    // A backend with menus: without one the bar is never built.
+    core.set_capabilities(aluminium_core::headless::headless_capabilities());
     run(&live, core);
     version.set(1);
     with_core(&live, |core| core.flush());

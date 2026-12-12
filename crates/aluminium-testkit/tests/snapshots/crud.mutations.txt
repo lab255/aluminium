@@ -1,6 +1,6 @@
 # Mutation stream of crud-rs: init, then its scenario.
 > init
-CreateWindow { window: WindowId(1), title: "Contacts", width: 560.0, height: 420.0, min_width: 340.0, min_height: 380.0, titlebar_transparent: false, background: Default, movable_by_background: false, appearance: System }
+CreateWindow { window: WindowId(1), title: "Contacts", width: 560.0, height: 420.0, min_width: 340.0, min_height: 380.0, titlebar_transparent: false, background: Default, movable_by_background: false, appearance: System, style: Plain, subtitle: "" }
 Create { id: WidgetId(1), kind: Scroll, parent: Window(WindowId(1)), props: [], before: None }
 Create { id: WidgetId(2), kind: Label, parent: ScrollContent(WidgetId(1)), props: [Text("Filter:")], before: None }
 Create { id: WidgetId(3), kind: TextInput, parent: ScrollContent(WidgetId(1)), props: [Placeholder("Surname prefix"), Text("")], before: None }

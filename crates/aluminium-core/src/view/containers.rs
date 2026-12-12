@@ -1,9 +1,9 @@
 //! Container builders: stacks, surfaces, spacers and scroll viewports.
 
 use super::{Element, ElementBuilder, ElementKind, View, ViewNode};
-use crate::protocol::{Material, Prop};
+use crate::protocol::{Material, Prop, SurfaceRole};
 use crate::style::{Align, Dim, Justify, Style};
-use crate::theme::{self, Color};
+use crate::theme::{self, Color, ColorToken};
 use std::rc::Rc;
 
 // ---------------------------------------------------------------------------
@@ -88,6 +88,48 @@ impl Surface {
         self.el.push_static_prop(Prop::CornerRadius(v));
         self
     }
+    /// What the surface is: a group box, sidebar, toolbar, card, banner or
+    /// popover. A backend with
+    /// [`Capabilities::surface_roles`](crate::Capabilities::surface_roles)
+    /// paints the platform's own background, border and radius for the
+    /// role; on others the surface gets the theme's (its background,
+    /// border and corner radius props), which later `background`,
+    /// `border_color`, `border_width` and `corner_radius` calls override.
+    pub fn role(mut self, role: SurfaceRole) -> Self {
+        if super::chrome::supports(|c| c.surface_roles, "surface_roles", "a surface role") {
+            self.el.push_static_prop(Prop::SurfaceRole(Some(role)));
+            return self;
+        }
+        let look = role_look(role);
+        self = self.background(look.background);
+        // Metrics are read when the surface mounts, from the theme in scope
+        // there (an enclosing `ThemeScope`), and follow theme changes.
+        let theme = Rc::new(theme::LazyTheme::default());
+        if look.border {
+            self = self.border_color(ColorToken::Separator);
+            let theme = theme.clone();
+            self.el.push_dyn_prop(
+                Prop::BorderWidth(1.0),
+                Rc::new(move || Prop::BorderWidth(theme.get().with(|t| t.metrics.border_width))),
+            );
+        }
+        self.el.props.retain(|p| !matches!(p, Prop::CornerRadii(_)));
+        let radius = look.radius;
+        self.el.push_dyn_prop(
+            Prop::CornerRadius(0.0),
+            Rc::new(move || {
+                Prop::CornerRadius(theme.get().with(|t| {
+                    let r = &t.metrics.radius;
+                    match radius {
+                        RoleRadius::None => 0.0,
+                        RoleRadius::Medium => r.medium,
+                        RoleRadius::Large => r.large,
+                    }
+                }))
+            }),
+        );
+        self
+    }
     pub fn material(mut self, v: Option<Material>) -> Self {
         self.el.push_static_prop(Prop::Material(v));
         self
@@ -101,6 +143,36 @@ impl Surface {
         self
     }
 }
+/// The theme's look for a surface role, on backends without native roles.
+struct RoleLook {
+    background: ColorToken,
+    border: bool,
+    radius: RoleRadius,
+}
+
+#[derive(Clone, Copy)]
+enum RoleRadius {
+    None,
+    Medium,
+    Large,
+}
+
+fn role_look(role: SurfaceRole) -> RoleLook {
+    let look = |background, border, radius| RoleLook {
+        background,
+        border,
+        radius,
+    };
+    match role {
+        SurfaceRole::Group => look(ColorToken::GroupBackground, true, RoleRadius::Medium),
+        SurfaceRole::Sidebar => look(ColorToken::SidebarBackground, false, RoleRadius::None),
+        SurfaceRole::Toolbar => look(ColorToken::WindowBackground, true, RoleRadius::None),
+        SurfaceRole::Card => look(ColorToken::ElevatedBackground, true, RoleRadius::Large),
+        SurfaceRole::Banner => look(ColorToken::ElevatedBackground, true, RoleRadius::Medium),
+        SurfaceRole::Popover => look(ColorToken::ElevatedBackground, true, RoleRadius::Large),
+    }
+}
+
 element_builder!(Surface);
 style_methods!(Surface);
 container_methods!(Surface);

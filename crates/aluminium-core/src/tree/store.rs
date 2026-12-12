@@ -5,8 +5,8 @@ use super::{EventMask, NodeId, OpError};
 use crate::layout::{self, MeasureCtx};
 use crate::metrics::{DefaultMetrics, PlatformMetrics};
 use crate::protocol::{
-    FontFamily, HeuristicMeasurer, Mutation, NativeParent, Prop, Rect, Size, TextMeasurer,
-    Truncation, WidgetId, WidgetKind, WindowId,
+    FontFamily, FontWeight, HeuristicMeasurer, Mutation, NativeParent, Prop, Rect, Size,
+    TextMeasurer, Truncation, WidgetId, WidgetKind, WindowId,
 };
 use crate::style::Style;
 use crate::view::ElementKind;
@@ -127,6 +127,11 @@ pub(crate) struct Tree {
     pub windows: Vec<TreeWindow>,
     /// Every window id ever opened; ids are never reused.
     pub used_windows: HashSet<WindowId>,
+    /// What the backend declared (mirrored from `set_capabilities`).
+    /// Without `window_styles` a window opens `Plain` with no subtitle;
+    /// a client's numeric weight or line height is lowered without
+    /// `font_weights` or `line_height`.
+    pub capabilities: crate::protocol::Capabilities,
     /// Client node ids that were removed; ids are never reused.
     pub retired: HashSet<NodeId>,
     pub mutations: Vec<Mutation>,
@@ -182,7 +187,31 @@ pub(crate) fn native_kind(kind: ElementKind) -> Option<WidgetKind> {
         ElementKind::Surface => Some(WidgetKind::Surface),
         ElementKind::SecureInput => Some(WidgetKind::SecureInput),
         ElementKind::Shape => Some(WidgetKind::Shape),
+        ElementKind::SplitView => Some(WidgetKind::SplitView),
+        ElementKind::WebView => Some(WidgetKind::WebView),
+        ElementKind::LogView => Some(WidgetKind::LogView),
         ElementKind::Column | ElementKind::Row | ElementKind::Spacer => None,
+    }
+}
+
+/// The native parent of child `index` of a node of `kind` (whose widget is
+/// `widget`, and whose own native parent is `own`): a scroll view's or
+/// surface's content, a split view's pane (each child is one pane), or
+/// `own` for virtual containers and leaves.
+fn content_parent(
+    kind: ElementKind,
+    widget: Option<WidgetId>,
+    index: usize,
+    own: NativeParent,
+) -> NativeParent {
+    match (kind, widget) {
+        (ElementKind::Scroll, Some(w)) => NativeParent::ScrollContent(w),
+        (ElementKind::Surface, Some(w)) => NativeParent::SurfaceContent(w),
+        (ElementKind::SplitView, Some(w)) => NativeParent::SplitPane {
+            split: w,
+            pane: index as u32,
+        },
+        _ => own,
     }
 }
 
@@ -213,11 +242,132 @@ fn affects_measure(prop: &Prop) -> bool {
             | Prop::Path(_)
             | Prop::FontSize(_)
             | Prop::Bold(_)
+            | Prop::FontWeight(_)
+            | Prop::LineHeight(_)
             | Prop::Wrap(_)
             | Prop::Items(_)
             | Prop::FontFamily(_)
             | Prop::ControlSize(_)
     )
+}
+
+/// The weight a label is measured at, from its props (`FontWeight`
+/// supersedes `Bold`; `fallback` when it has neither), at least bold when
+/// the builder reserves bold metrics.
+fn live_weight(props: &[Prop], fallback: FontWeight, reserve_bold: bool) -> FontWeight {
+    let weight = props
+        .iter()
+        .rev()
+        .find_map(|p| match p {
+            Prop::FontWeight(w) => Some(*w),
+            _ => None,
+        })
+        .or_else(|| {
+            props.iter().rev().find_map(|p| match p {
+                Prop::Bold(true) => Some(FontWeight::BOLD),
+                Prop::Bold(false) => Some(FontWeight::REGULAR),
+                _ => None,
+            })
+        })
+        .unwrap_or(fallback);
+    if reserve_bold {
+        weight.max(FontWeight::BOLD)
+    } else {
+        weight
+    }
+}
+
+/// The weight a backend with `caps` shows for `weight`: itself with
+/// numeric weights, else bold from semibold up (the builders' fallback).
+fn shown_weight(caps: &crate::protocol::Capabilities, weight: FontWeight) -> FontWeight {
+    if caps.font_weights {
+        weight
+    } else if weight.is_bold() {
+        FontWeight::BOLD
+    } else {
+        FontWeight::REGULAR
+    }
+}
+
+/// The line height a backend with `caps` shows: none without the
+/// capability (the font's own).
+fn shown_line_height(
+    caps: &crate::protocol::Capabilities,
+    line_height: Option<f32>,
+) -> Option<f32> {
+    line_height.filter(|_| caps.line_height)
+}
+
+/// `prop` as a backend with `caps` receives it: a numeric weight becomes
+/// `Bold` without `font_weights`, and a line height is dropped without
+/// `line_height`. An ops client sends them whatever the backend, and its
+/// ops may run before the backend declares its capabilities, so this is
+/// applied as each batch's mutations leave the tree.
+fn lower_prop(caps: &crate::protocol::Capabilities, prop: Prop) -> Option<Prop> {
+    match prop {
+        Prop::FontWeight(weight) if !caps.font_weights => Some(Prop::Bold(weight.is_bold())),
+        Prop::LineHeight(_) if !caps.line_height => None,
+        prop => Some(prop),
+    }
+}
+
+/// `mutation` as a backend with `caps` receives it (see [`lower_prop`]);
+/// without `window_styles` a window opens `Plain` with no subtitle.
+fn lower_mutation(caps: &crate::protocol::Capabilities, mutation: Mutation) -> Option<Mutation> {
+    Some(match mutation {
+        Mutation::SetProp { id, prop } => Mutation::SetProp {
+            id,
+            prop: lower_prop(caps, prop)?,
+        },
+        Mutation::Create {
+            id,
+            kind,
+            parent,
+            props,
+            before,
+        } => Mutation::Create {
+            id,
+            kind,
+            parent,
+            props: props
+                .into_iter()
+                .filter_map(|p| lower_prop(caps, p))
+                .collect(),
+            before,
+        },
+        Mutation::CreateWindow {
+            window,
+            title,
+            width,
+            height,
+            min_width,
+            min_height,
+            titlebar_transparent,
+            background,
+            movable_by_background,
+            appearance,
+            style,
+            subtitle,
+        } if !caps.window_styles
+            && (style != crate::protocol::WindowStyle::Plain || !subtitle.is_empty()) =>
+        {
+            Mutation::CreateWindow {
+                window,
+                title,
+                width,
+                height,
+                min_width,
+                min_height,
+                titlebar_transparent,
+                background,
+                movable_by_background,
+                appearance,
+                style: crate::protocol::WindowStyle::Plain,
+                subtitle: String::new(),
+            }
+        }
+        other => other,
+    })
 }
 
 /// The taffy display mode of a node with `style`: none when hidden, else
@@ -246,6 +396,7 @@ impl Tree {
             widget_lookup: HashMap::new(),
             windows: Vec::new(),
             used_windows: HashSet::new(),
+            capabilities: crate::protocol::Capabilities::default(),
             retired: HashSet::new(),
             mutations: Vec::new(),
             pending_creates: HashMap::new(),
@@ -273,6 +424,25 @@ impl Tree {
 
     pub(crate) fn widget(&self, id: NodeId) -> Option<WidgetId> {
         self.ids.get(&id).and_then(|k| self.nodes[*k].widget)
+    }
+
+    /// A live widget's box in its window's coordinates, from the last
+    /// layout (scroll offsets are not applied). For anchoring overlays.
+    pub(crate) fn window_rect(&self, widget: WidgetId) -> Option<crate::protocol::Rect> {
+        let mut key = *self.widget_lookup.get(&widget)?;
+        let size = self.taffy.layout(self.nodes.get(key)?.taffy).ok()?.size;
+        let (mut x, mut y) = (0.0, 0.0);
+        loop {
+            let node = self.nodes.get(key)?;
+            let location = self.taffy.layout(node.taffy).ok()?.location;
+            x += location.x;
+            y += location.y;
+            match node.parent {
+                Some(parent) => key = parent,
+                None => break,
+            }
+        }
+        Some(crate::protocol::Rect::new(x, y, size.width, size.height))
     }
 
     pub(crate) fn node_of(&self, widget: WidgetId) -> Option<NodeId> {
@@ -407,7 +577,12 @@ impl Tree {
                     })
                     .unwrap_or_default();
                 let mut text_style = style.text_style(&*self.metrics);
-                text_style.bold |= reserve_bold;
+                text_style.weight = shown_weight(
+                    &self.capabilities,
+                    live_weight(&props, text_style.weight, reserve_bold),
+                );
+                text_style.line_height =
+                    shown_line_height(&self.capabilities, text_style.line_height);
                 // The backend applies the create props in order and skips
                 // families it does not support (see set_prop), so the font
                 // on screen is the last supported family, else its default.
@@ -480,11 +655,7 @@ impl Tree {
         }
         let p = &self.nodes[parent];
         if let (Some(native_parent), Some(window)) = (p.native_parent, p.window) {
-            let native_parent = match (p.kind, p.widget) {
-                (ElementKind::Scroll, Some(w)) => NativeParent::ScrollContent(w),
-                (ElementKind::Surface, Some(w)) => NativeParent::SurfaceContent(w),
-                _ => native_parent,
-            };
+            let native_parent = content_parent(p.kind, p.widget, index, native_parent);
             self.attach(child, native_parent, window);
         }
     }
@@ -520,12 +691,9 @@ impl Tree {
             self.layout_dirty = true;
         }
         let node = &self.nodes[key];
-        let child_parent = match (node.kind, node.widget) {
-            (ElementKind::Scroll, Some(w)) => NativeParent::ScrollContent(w),
-            (ElementKind::Surface, Some(w)) => NativeParent::SurfaceContent(w),
-            _ => native_parent,
-        };
-        for child in node.children.clone() {
+        let (kind, widget) = (node.kind, node.widget);
+        for (index, child) in node.children.clone().into_iter().enumerate() {
+            let child_parent = content_parent(kind, widget, index, native_parent);
             self.attach(child, child_parent, window);
         }
     }
@@ -670,6 +838,7 @@ impl Tree {
         let unsupported_family =
             matches!(prop, Prop::FontFamily(f) if !self.measurer.supports_family(f));
         if affects_measure(&prop) && !unsupported_family {
+            let caps = self.capabilities;
             let taffy_node = self.nodes[key].taffy;
             if let Some(ctx) = self.taffy.get_node_context_mut(taffy_node) {
                 // A new path re-measures only when its view box changed.
@@ -678,7 +847,16 @@ impl Tree {
                     Prop::Path(path) => ctx.view_box = Some(path.view_box),
                     Prop::Text(t) => ctx.text = t.clone(),
                     Prop::FontSize(s) => ctx.text_style.size = *s,
-                    Prop::Bold(b) => ctx.text_style.bold = *b || ctx.reserve_bold,
+                    Prop::Bold(_) | Prop::FontWeight(_) => {
+                        let applied = &self.nodes[key].applied_props;
+                        ctx.text_style.weight = shown_weight(
+                            &caps,
+                            live_weight(applied, ctx.text_style.weight, ctx.reserve_bold),
+                        );
+                    }
+                    Prop::LineHeight(l) => {
+                        ctx.text_style.line_height = shown_line_height(&caps, *l);
+                    }
                     Prop::FontFamily(f) => ctx.text_style.family = *f,
                     Prop::Wrap(w) => ctx.wrap = *w,
                     Prop::Items(i) => ctx.items = i.clone(),
@@ -947,6 +1125,31 @@ impl Tree {
                 (node.kind, node.style.clone())
             };
             self.set_style(key, kind, &style);
+            // The weight and line height measured follow the backend's
+            // capabilities, which may have arrived after the props.
+            let caps = self.capabilities;
+            let taffy_node = self.nodes[key].taffy;
+            let node = &self.nodes[key];
+            let props: Vec<&Prop> = node
+                .create_props
+                .iter()
+                .chain(&node.applied_props)
+                .collect();
+            let line_height = props
+                .iter()
+                .rev()
+                .find_map(|p| match p {
+                    Prop::LineHeight(l) => Some(*l),
+                    _ => None,
+                })
+                .unwrap_or(style.line_height);
+            let owned: Vec<Prop> = props.into_iter().cloned().collect();
+            if let Some(ctx) = self.taffy.get_node_context_mut(taffy_node) {
+                let fallback = style.text_style(&*self.metrics).weight;
+                ctx.text_style.weight =
+                    shown_weight(&caps, live_weight(&owned, fallback, ctx.reserve_bold));
+                ctx.text_style.line_height = shown_line_height(&caps, line_height);
+            }
             let explicit_size = style.font_size.is_some()
                 || self.nodes[key]
                     .applied_props
@@ -992,28 +1195,24 @@ impl Tree {
     /// a label is reused. These never reach a backend; they affect only
     /// intrinsic size.
     pub(crate) fn set_measure_policy(&mut self, key: LKey, reserve_bold: bool, min_lines: usize) {
-        let live_bold = self.nodes[key]
-            .applied_props
-            .iter()
-            .find_map(|prop| match prop {
-                Prop::Bold(value) => Some(*value),
-                _ => None,
-            })
-            .unwrap_or(false);
         let taffy_node = self.nodes[key].taffy;
+        let applied = &self.nodes[key].applied_props;
         let Some(ctx) = self.taffy.get_node_context_mut(taffy_node) else {
             return;
         };
-        let measured_bold = live_bold || reserve_bold;
+        let measured = shown_weight(
+            &self.capabilities,
+            live_weight(applied, FontWeight::REGULAR, reserve_bold),
+        );
         if ctx.reserve_bold == reserve_bold
             && ctx.min_lines == min_lines
-            && ctx.text_style.bold == measured_bold
+            && ctx.text_style.weight == measured
         {
             return;
         }
         ctx.reserve_bold = reserve_bold;
         ctx.min_lines = min_lines;
-        ctx.text_style.bold = measured_bold;
+        ctx.text_style.weight = measured;
         self.taffy.mark_dirty(taffy_node).expect("taffy mark_dirty");
         self.layout_dirty = true;
     }
@@ -1073,6 +1272,8 @@ impl Tree {
         client: bool,
     ) {
         self.used_windows.insert(window);
+        // Lowered for a backend without `window_styles` in `finish`.
+        let (style, subtitle) = (options.style, options.subtitle.clone());
         self.mutations.push(Mutation::CreateWindow {
             window,
             title: options.title.clone(),
@@ -1084,6 +1285,8 @@ impl Tree {
             background: options.background,
             movable_by_background: options.movable_by_background,
             appearance: options.appearance,
+            style,
+            subtitle,
         });
         self.nodes[root].is_root = true;
         self.windows.push(TreeWindow {
@@ -1122,7 +1325,11 @@ impl Tree {
             }
         }
         self.pending_creates.clear();
+        let caps = self.capabilities;
         std::mem::take(&mut self.mutations)
+            .into_iter()
+            .filter_map(|m| lower_mutation(&caps, m))
+            .collect()
     }
 
     /// The native widgets of every open window in document order, grouped

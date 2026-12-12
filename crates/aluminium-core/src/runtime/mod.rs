@@ -107,6 +107,12 @@ struct CoreInner {
     /// Windows to close when the current batch finishes
     /// ([`WindowHandle::close`]).
     pending_closes: Vec<WindowId>,
+    /// [`request_quit`] was called: ask every window to close, then quit,
+    /// when the current batch finishes (WS-1 Phase D).
+    quit_request_pending: bool,
+    /// A quit waiting for the ops client's windows to answer their close
+    /// requests (see `quit_requested`).
+    client_quit: Option<ClientQuit>,
     /// Quit when the last open window closes (the default).
     quit_on_last_window_closed: bool,
     /// Counter for close-handler registrations.
@@ -190,6 +196,36 @@ impl CoreInner {
     }
 }
 
+/// A quit asked of the ops client's windows: it happens once every one of
+/// them has closed, and is refused if one is still open once the client's
+/// answers have run.
+struct ClientQuit {
+    /// The client windows asked to close.
+    waiting: Vec<WindowId>,
+    /// Their `CloseRequested` events have gone to the client, so the next
+    /// drain runs its answers.
+    delivered: bool,
+}
+
+impl CoreInner {
+    /// Settle a pending client quit after the client's ops ran: quit once
+    /// every asked window has closed; with `final_answer`, a window still
+    /// open refuses it.
+    fn settle_client_quit(&mut self, final_answer: bool) {
+        let Some(pending) = &mut self.client_quit else {
+            return;
+        };
+        let tree = &self.tree;
+        pending.waiting.retain(|w| tree.window(*w).is_some());
+        if pending.waiting.is_empty() {
+            self.client_quit = None;
+            self.request_quit();
+        } else if final_answer && pending.delivered {
+            self.client_quit = None;
+        }
+    }
+}
+
 /// A registered timer: its callback, and the window that was current when
 /// it was registered, which is current again while it ticks (M8).
 struct Timer {
@@ -213,6 +249,7 @@ mod events;
 mod focus;
 mod interaction;
 mod mount;
+pub(crate) mod overlay;
 mod panic;
 mod props;
 mod reconcile;
@@ -221,8 +258,8 @@ mod windows;
 pub use focus::FocusHandle;
 pub use panic::PanicPolicy;
 pub use windows::{
-    on_close_requested, open_window, quit, quit_on_last_window_closed, try_open_window,
-    CloseDecision, OpenWindowError, WindowHandle,
+    on_close_requested, open_window, quit, quit_on_last_window_closed, request_quit,
+    try_open_window, CloseDecision, OpenWindowError, WindowHandle,
 };
 
 pub use crate::timer::try_interval;
@@ -282,6 +319,8 @@ impl UiCore {
             app: Rc::downgrade(&app),
             next_window: 1,
             pending_closes: Vec::new(),
+            quit_request_pending: false,
+            client_quit: None,
             quit_on_last_window_closed: !app.keep_running_without_windows,
             next_close_handler: 1,
             panic_policy: PanicPolicy::default(),
@@ -325,6 +364,35 @@ impl UiCore {
         inner.tree.refresh_metrics();
     }
 
+    /// Who handles plain Return while a clickable control has focus, by
+    /// the convention of the installed metrics' platform (see
+    /// [`ReturnKey`](crate::theme::ReturnKey)).
+    pub fn return_key(&self) -> crate::theme::ReturnKey {
+        crate::theme::ReturnKey::for_platform(self.inner.borrow().tree.metrics.platform())
+    }
+
+    /// The polish tag a component gave widget `id` (`.polish_tag`), if
+    /// any. Core-only metadata, for polish assertions on any backend.
+    pub fn polish_tag(&self, id: WidgetId) -> Option<&'static str> {
+        self.inner.borrow().handlers.get(&id)?.polish_tag
+    }
+
+    /// Every live widget tagged `tag`, in document order.
+    pub fn widgets_with_polish_tag(&self, tag: &str) -> Vec<WidgetId> {
+        let order = self.document_order();
+        let inner = self.inner.borrow();
+        order
+            .into_iter()
+            .flat_map(|(_, ids)| ids)
+            .filter(|id| {
+                inner
+                    .handlers
+                    .get(id)
+                    .is_some_and(|h| h.polish_tag == Some(tag))
+            })
+            .collect()
+    }
+
     /// The native widgets of every open window in document order, grouped
     /// by native parent (parents with no native children are left out).
     ///
@@ -338,7 +406,14 @@ impl UiCore {
     /// Declare what the backend supports. Call before [`UiCore::init`].
     /// Until a backend calls this, every capability reads as unsupported.
     pub fn set_capabilities(&self, capabilities: Capabilities) {
-        self.inner.borrow_mut().capabilities = capabilities;
+        let mut inner = self.inner.borrow_mut();
+        inner.capabilities = capabilities;
+        if inner.tree.capabilities != capabilities {
+            inner.tree.capabilities = capabilities;
+            // Text an ops client prepared before the backend declared its
+            // capabilities is re-measured as the backend will show it.
+            inner.tree.refresh_metrics();
+        }
     }
 
     /// Whether the handler of the last [`Event::KeyDown`] the core handled
@@ -369,13 +444,25 @@ impl UiCore {
 
     fn init_windows(&self) -> Vec<Mutation> {
         let _dispatch = self.inner.borrow_mut().presentation.enter_dispatch();
-        crate::view::presentation::init_app(&mut *self.inner.borrow_mut());
         let app = self.app.clone();
+        crate::view::presentation::init_app(&mut *self.inner.borrow_mut(), app.on_reopen.clone());
+        crate::view::chrome::init_activation_policy(
+            &mut *self.inner.borrow_mut(),
+            app.activation_policy,
+        );
         for spec in &app.windows {
             self.build_window(spec);
         }
         if let Some(builder) = app.menu_bar.clone() {
             crate::view::presentation::install_menu_bar(context::host_handle(&self.inner), builder);
+        }
+        let app_scope = crate::view::presentation::app_scope(&mut *self.inner.borrow_mut());
+        if let Some(app_scope) = app_scope {
+            crate::view::chrome::install_status_items(
+                context::host_handle(&self.inner),
+                app_scope,
+                app.status_items.clone(),
+            );
         }
         if let Some(ms) = smoke_ms_from_env() {
             self.arm_smoke_timer(ms);
@@ -435,6 +522,10 @@ impl UiCore {
     fn finish(&self) -> Vec<Mutation> {
         self.run_owed_completions();
         self.close_pending_windows();
+        let quit_requested = std::mem::take(&mut self.inner.borrow_mut().quit_request_pending);
+        if quit_requested && self.inner.borrow().running() {
+            self.quit_requested();
+        }
         context::release_parked(&self.inner);
         let mut inner = self.inner.borrow_mut();
         let mut out = inner.tree.finish();
@@ -447,6 +538,9 @@ impl UiCore {
         let quitting = inner.lifecycle == Lifecycle::Quitting;
         if quitting {
             out.push(Mutation::Quit);
+        }
+        if let Some(pending) = &mut inner.client_quit {
+            pending.delivered = true;
         }
         drop(inner);
         self.deliver_app_events();
@@ -578,6 +672,17 @@ pub(crate) fn current_metrics() -> Option<Rc<dyn PlatformMetrics>> {
     let core = CURRENT_CORE.with(|slot| slot.borrow().clone())?.upgrade()?;
     let metrics = core.try_borrow().ok()?.tree.metrics.clone();
     Some(metrics)
+}
+
+/// Who handles plain Return while a clickable control has focus, by the
+/// convention of the backend's platform ([`PlatformMetrics::platform`]).
+/// Themed controls built from surfaces read this to decide whether to
+/// take Return. Outside a core, the platform this binary was built for.
+pub fn return_key() -> crate::theme::ReturnKey {
+    let platform = current_metrics()
+        .map(|m| m.platform())
+        .unwrap_or_else(crate::theme::Platform::current);
+    crate::theme::ReturnKey::for_platform(platform)
 }
 
 /// Environment variable that turns on the smoke hook: after `init`, the core

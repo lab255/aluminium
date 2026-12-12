@@ -57,7 +57,7 @@ pub(super) fn mount_view_at(
     }
 }
 
-fn set_host(rc: &Rc<RefCell<CoreInner>>, node: NodeId, role: HostRole) {
+pub(super) fn set_host(rc: &Rc<RefCell<CoreInner>>, node: NodeId, role: HostRole) {
     rc.borrow_mut()
         .hosts
         .insert(node, Host { role, scope: None });
@@ -221,7 +221,7 @@ fn mount_element(rc: &Rc<RefCell<CoreInner>>, mut el: Element, parent: NodeId, a
         children,
         reserve_bold,
         min_lines,
-        interaction,
+        mut interaction,
     } = el;
 
     let node = {
@@ -234,7 +234,7 @@ fn mount_element(rc: &Rc<RefCell<CoreInner>>, mut el: Element, parent: NodeId, a
         node
     };
     insert_existing(rc, node, parent, at);
-    interaction::attach_style_tokens(rc, node, kind, &style);
+    interaction::attach_style_tokens(rc, node, kind, &style, interaction.restyle.take());
     let widget = rc.borrow().tree.widget(node);
     if let Some(id) = widget {
         rc.borrow_mut().handlers.insert(id, handlers);
@@ -259,7 +259,7 @@ fn mount_element(rc: &Rc<RefCell<CoreInner>>, mut el: Element, parent: NodeId, a
 }
 
 /// Create a node and insert it under `parent` at child position `at`.
-fn insert_node(
+pub(super) fn insert_node(
     rc: &Rc<RefCell<CoreInner>>,
     kind: ElementKind,
     style: &Style,

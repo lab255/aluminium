@@ -55,7 +55,7 @@ mod tests;
 
 use crate::protocol::{
     Appearance, Event, Key, Modifiers, Mutation, Prop, TextMeasurer, WidgetId, WindowAppearance,
-    WindowBackground, WindowId,
+    WindowBackground, WindowId, WindowStyle,
 };
 use crate::style::Style;
 use crate::view::ElementKind;
@@ -65,7 +65,11 @@ pub(crate) use store::{TextOutcome, Tree};
 
 /// The version of the op and event vocabulary, and of its wire encoding.
 /// Bumped whenever a change would make an older client misread a batch.
-pub const PROTOCOL_VERSION: u32 = 1;
+///
+/// Version 2 (WS-1 Phase D): `WindowOptions` and `Mutation::CreateWindow`
+/// gained `style` and `subtitle`, and the vocabulary gained the Phase D
+/// props, mutations and events.
+pub const PROTOCOL_VERSION: u32 = 2;
 
 /// A node, named by the client. Ids are allocated by the client and never
 /// reused. Ids with the top bit set are reserved for the core's own Rust
@@ -220,6 +224,12 @@ pub struct WindowOptions {
     pub background: WindowBackground,
     pub movable_by_background: bool,
     pub appearance: WindowAppearance,
+    /// `Plain` when a JSON client leaves it out (it predates styles).
+    #[cfg_attr(feature = "wire", serde(default))]
+    pub style: WindowStyle,
+    /// Empty when a JSON client leaves it out.
+    #[cfg_attr(feature = "wire", serde(default))]
+    pub subtitle: String,
 }
 
 impl WindowOptions {
@@ -235,6 +245,8 @@ impl WindowOptions {
             background: WindowBackground::Default,
             movable_by_background: false,
             appearance: WindowAppearance::System,
+            style: WindowStyle::Plain,
+            subtitle: String::new(),
         }
     }
 
@@ -258,6 +270,8 @@ impl From<&crate::app::Window> for WindowOptions {
             background: w.background,
             movable_by_background: w.movable_by_background,
             appearance: w.appearance,
+            style: w.style,
+            subtitle: w.subtitle.clone(),
         }
     }
 }
