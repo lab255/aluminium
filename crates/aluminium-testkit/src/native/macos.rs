@@ -91,5 +91,54 @@ impl TestDriverExt for NativeDriver {
         self.driver.run_for(Duration::from_millis(ms));
     }
 
-    hooked_methods!(driver);
+    hooked_methods!(driver, before_input = make_key_before_key_press);
+}
+
+/// How long each activation attempt waits for the window to become key,
+/// in order. AppKit activates asynchronously, and a machine in interactive
+/// use (or a busy CI runner) can take well over the driver's own 300 ms.
+const KEY_WINDOW_WAITS: [Duration; 4] = [
+    Duration::from_millis(300),
+    Duration::from_millis(600),
+    Duration::from_millis(1200),
+    Duration::from_millis(2400),
+];
+
+impl NativeDriver {
+    /// Before a key press, make its window key, retrying the activation
+    /// with longer waits ([`KEY_WINDOW_WAITS`]). The driver's `key_press`
+    /// tries once for 300 ms and fails with "could not become key"; that
+    /// flaked on CI's macOS runner and on a Mac in use. Never handles the
+    /// input itself: the press still goes through `key_press`, which then
+    /// finds the window key (or fails as before, after about 4.5 s).
+    fn make_key_before_key_press(&mut self, input: &crate::Input) -> Option<Result<(), String>> {
+        if let crate::Input::Key { window, .. } = input {
+            make_key(&mut self.driver, *window, &KEY_WINDOW_WAITS);
+        }
+        None
+    }
+}
+
+/// Activate the app and order `window` front as key, retrying after each
+/// wait in `waits` until it is key. Returns whether it became key.
+fn make_key(driver: &mut MacosTestDriver, window: WindowId, waits: &[Duration]) -> bool {
+    let Some(native) = driver.window(window) else {
+        return false;
+    };
+    let Some(mtm) = MainThreadMarker::new() else {
+        return false;
+    };
+    let app = NSApplication::sharedApplication(mtm);
+    for wait in waits {
+        if native.isKeyWindow() {
+            return true;
+        }
+        // Not the cooperative `activate` (macOS 14): it declines while
+        // another app is frontmost, which a test run usually has.
+        #[allow(deprecated)]
+        app.activateIgnoringOtherApps(true);
+        native.makeKeyAndOrderFront(None);
+        driver.pump(*wait);
+    }
+    native.isKeyWindow()
 }

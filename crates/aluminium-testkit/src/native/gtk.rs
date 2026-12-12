@@ -92,13 +92,20 @@ impl NativeDriver {
         }
     }
 
-    /// The content area of a window: its child, the backend's root.
+    /// The content area of a window: the backend's root canvas. The
+    /// window's child may wrap it (with a menu bar above it since WS-6C),
+    /// so the canvas is found by type, breadth first; a window with no
+    /// canvas falls back to its child, then to itself.
     fn content_size(window: &gtk4::ApplicationWindow) -> (f32, f32) {
+        let size = |w: &gtk4::Widget| (w.width() as f32, w.height() as f32);
         match window.child() {
-            Some(child) => (child.width() as f32, child.height() as f32),
+            Some(child) => find_by_type(&child, CANVAS_TYPE)
+                .map(|canvas| size(&canvas))
+                .unwrap_or_else(|| size(&child)),
             None => (window.width() as f32, window.height() as f32),
         }
     }
+
 }
 
 impl TestDriverExt for NativeDriver {
@@ -112,7 +119,20 @@ impl TestDriverExt for NativeDriver {
         match action {
             WindowAction::Resize { width, height } => {
                 self.driver.clear_events();
-                native.set_default_size(*width as i32, *height as i32);
+                // The default size includes whatever sits above the canvas
+                // (a menu bar since WS-6C), so add it: the content area is
+                // what the core lays out and what the scenario asked for.
+                let (extra_w, extra_h) = match native.child() {
+                    Some(child) => {
+                        let (cw, ch) = Self::content_size(&native);
+                        (child.width() as f32 - cw, child.height() as f32 - ch)
+                    }
+                    None => (0.0, 0.0),
+                };
+                native.set_default_size(
+                    (*width + extra_w.max(0.0)).round() as i32,
+                    (*height + extra_h.max(0.0)).round() as i32,
+                );
                 let want = (*width, *height);
                 let deadline = Instant::now() + RESIZE_TIMEOUT;
                 while Instant::now() < deadline {
@@ -151,4 +171,51 @@ impl TestDriverExt for NativeDriver {
     }
 
     hooked_methods!(driver, before_input = emulate_file_dialog_response);
+}
+
+/// The GType name of the backend's canvas (`aluminium-gtk`'s
+/// `linux/canvas.rs`), which every window's content and every surface's
+/// content is laid out in.
+const CANVAS_TYPE: &str = "AluminiumCanvas";
+
+/// The first widget whose type is named `type_name`, at or under `widget`,
+/// breadth first.
+fn find_by_type(widget: &gtk4::Widget, type_name: &str) -> Option<gtk4::Widget> {
+    let mut queue = std::collections::VecDeque::from([widget.clone()]);
+    while let Some(w) = queue.pop_front() {
+        if w.type_().name() == type_name {
+            return Some(w);
+        }
+        let mut child = w.first_child();
+        while let Some(c) = child {
+            child = c.next_sibling();
+            queue.push_back(c);
+        }
+    }
+    None
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// With a menu bar (WS-6C), the window's child is a vertical box: the
+    /// menu bar, then the canvas. The search must find the widget of the
+    /// canvas's type under the box, not stop at the box. A drawing area
+    /// stands in for the canvas. Needs a display; skipped without one.
+    #[test]
+    fn the_root_canvas_is_found_under_a_menu_bar_box() {
+        if gtk4::init().is_err() {
+            eprintln!("no display: skipped");
+            return;
+        }
+        let canvas = gtk4::DrawingArea::new();
+        let menu_bar = gtk4::Label::new(Some("menu"));
+        let layout = gtk4::Box::new(gtk4::Orientation::Vertical, 0);
+        layout.append(&menu_bar);
+        layout.append(&canvas);
+        let found = find_by_type(layout.upcast_ref(), "GtkDrawingArea").expect("the canvas");
+        assert_eq!(found, canvas.upcast::<gtk4::Widget>());
+        assert!(find_by_type(menu_bar.upcast_ref(), "GtkDrawingArea").is_none());
+    }
 }
