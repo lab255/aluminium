@@ -904,3 +904,145 @@ fn removing_a_row_drops_its_handlers_while_its_memo_is_alive() {
     assert_eq!(core.take_panic(), None, "the removal returned {batch:?}");
     assert_eq!(released.get(), Some(1));
 }
+
+/// The frames of two button rows styled by `mode`, under `list_keyed_with`
+/// (`reactive`) or `list_keyed`, in a `w`×`h` window.
+fn row_frames(reactive: bool, mode: u32, w: f32, h: f32) -> Vec<crate::protocol::Rect> {
+    use crate::style::{Align, Dim, Style};
+    let ui = HeadlessUi::new(
+        App::new().window(
+            Window::new("main", move || {
+                let row = move |i: usize| -> View {
+                    let mut s = Style::default();
+                    match mode {
+                        0 => s.height = Dim::Percent(50.0),
+                        1 => {
+                            s.height = Dim::Px(65.0);
+                            s.flex_shrink = if i == 0 { 0.0 } else { 1.0 };
+                            s.min_height = Dim::Px(0.0);
+                        }
+                        2 => {
+                            s.flex_grow = (i + 1) as f32;
+                            s.min_height = Dim::Px(0.0);
+                        }
+                        3 => {
+                            s.width = Dim::Percent(75.0);
+                            s.align_self = Some(Align::End);
+                        }
+                        4 => {
+                            s.height = Dim::Px(100.0);
+                            s.max_height = Dim::Percent(50.0);
+                        }
+                        _ => {}
+                    }
+                    Button::new(format!("row {i}")).style(s).into()
+                };
+                let items = || vec![0usize, 1];
+                let list = if reactive {
+                    list_keyed_with(items, |v: &usize| *v, move |r: Memo<usize>| row(r.get()))
+                } else {
+                    list_keyed(items, |v: &usize| *v, move |_, r| row(*r))
+                };
+                Column::new().child(list).into()
+            })
+            .size(w, h),
+        ),
+    );
+    (0..2)
+        .map(|i| {
+            ui.widget(ui.find_by_text(&format!("row {i}")).unwrap())
+                .frame
+        })
+        .collect()
+}
+
+/// The per-row boundary is layout-transparent: two half-height buttons get
+/// the frames they get under `list_keyed`.
+#[test]
+fn half_height_rows_lay_out_as_under_list_keyed() {
+    assert_eq!(
+        row_frames(true, 0, 400.0, 400.0),
+        row_frames(false, 0, 400.0, 400.0)
+    );
+}
+
+/// The same for percentage widths, flex grow and shrink, and percentage
+/// maximums, at three window sizes.
+#[test]
+fn reactive_rows_lay_out_as_under_list_keyed() {
+    for (w, h) in [(400.0, 400.0), (128.0, 100.0), (210.0, 50.0)] {
+        for mode in 0..5 {
+            assert_eq!(
+                row_frames(true, mode, w, h),
+                row_frames(false, mode, w, h),
+                "mode {mode} in {w}x{h}"
+            );
+        }
+    }
+}
+
+/// Transparency survives a row rebuilding itself (its child is replaced)
+/// and a reorder, and a row whose root is a `Dyn` (a real container) lays
+/// out as under `list_keyed`.
+#[test]
+fn reactive_rows_keep_their_layout_through_rebuilds_and_reorders() {
+    use crate::style::{Dim, Style};
+    fn half(label: String) -> View {
+        let s = Style {
+            height: Dim::Percent(50.0),
+            ..Style::default()
+        };
+        Button::new(label).style(s).into()
+    }
+    let frames = |ui: &HeadlessUi, labels: &[&str]| -> Vec<crate::protocol::Rect> {
+        labels
+            .iter()
+            .map(|l| ui.widget(ui.find_by_text(l).unwrap()).frame)
+            .collect()
+    };
+    let items = signal(vec![(0, "a"), (1, "b")]);
+    let mut reactive = HeadlessUi::new(
+        App::new().window(
+            Window::new("main", move || {
+                Column::new()
+                    .child(list_keyed_with(
+                        move || items.get(),
+                        |i: &(i32, &str)| i.0,
+                        // An eager read: a value change rebuilds the row.
+                        |row: Memo<(i32, &str)>| half(row.get().1.to_string()),
+                    ))
+                    .into()
+            })
+            .size(400.0, 400.0),
+        ),
+    );
+    let expected = row_frames(false, 0, 400.0, 400.0);
+    assert_eq!(frames(&reactive, &["a", "b"]), expected);
+    items.update(|v| v[0].1 = "a2");
+    reactive.flush();
+    assert_eq!(frames(&reactive, &["a2", "b"]), expected, "after a rebuild");
+    items.update(|v| v.reverse());
+    reactive.flush();
+    assert_eq!(frames(&reactive, &["b", "a2"]), expected, "after a reorder");
+
+    let nested = |reactive: bool| {
+        let ui = HeadlessUi::new(
+            App::new().window(
+                Window::new("main", move || {
+                    let row =
+                        |i: usize| -> View { Dyn::new(move || half(format!("row {i}"))).into() };
+                    let items = || vec![0usize, 1];
+                    let list = if reactive {
+                        list_keyed_with(items, |v: &usize| *v, move |r: Memo<usize>| row(r.get()))
+                    } else {
+                        list_keyed(items, |v: &usize| *v, move |_, r| row(*r))
+                    };
+                    Column::new().child(list).into()
+                })
+                .size(400.0, 400.0),
+            ),
+        );
+        frames(&ui, &["row 0", "row 1"])
+    };
+    assert_eq!(nested(true), nested(false), "a Dyn row root");
+}

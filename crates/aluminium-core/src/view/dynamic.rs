@@ -288,6 +288,8 @@ fn sync_rows<T, K>(
 /// The [`KeyedDriver`] behind [`list_keyed_with`]. Each row is its own
 /// [`Dyn`] over `render(memo)`, so reads while a row builds subscribe that
 /// row alone, never the keyed host (which tracks only the key sequence).
+/// The row's `Dyn` host is layout-transparent: the row lays out against
+/// the list exactly as under [`list_keyed`].
 struct RowsDriver<K, T> {
     keys: Signal<Vec<(K, usize)>>,
     rows: Rc<RefCell<Rows<K, T>>>,
@@ -305,6 +307,10 @@ where
     K: Eq + Hash + Clone + 'static,
     T: 'static,
 {
+    fn rows_are_boundaries(&self) -> bool {
+        true
+    }
+
     fn plan(&mut self) -> Vec<(Option<usize>, View)> {
         // The rows whose key left are still referenced by their old views:
         // the host has run those views' cleanups (it disposed its previous
