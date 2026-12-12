@@ -25,10 +25,10 @@
 //!   96 DPI.
 //! * Text is measured with `DrawTextW(DT_CALCRECT)` at the DPI of the most
 //!   recently created or rescaled window and converted back to points. On a
-//!   DPI change the backend re-applies every frame and font at the new DPI,
-//!   but a change that keeps the window's logical size is not re-measured
-//!   or laid out again until the core handles a `WindowScaleChanged` event
-//!   (requested from WS-1/WS-3; see `win32/core_shim.rs`).
+//!   DPI change the backend reports `WindowScaleChanged`, and the core
+//!   forgets the window's text measurements and lays it out again, even
+//!   when its logical size is unchanged; the backend re-applies every frame
+//!   and font at the new DPI.
 //! * The backend never posts `WM_QUIT`: it always belongs to the host. A
 //!   session stops on its own flag and wakes its loop with a private
 //!   registered message sent to a message-only window it owns. When

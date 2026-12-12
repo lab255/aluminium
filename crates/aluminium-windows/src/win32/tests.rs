@@ -768,6 +768,26 @@ fn a_dpi_change_publishes_the_new_dpi_before_the_nested_relayout() {
     drop(driver);
 }
 
+/// Counts the measurements of `text`, delegating to the headless measurer.
+struct CountingMeasurer {
+    text: &'static str,
+    calls: std::rc::Rc<std::cell::Cell<u32>>,
+}
+
+impl aluminium_core::protocol::TextMeasurer for CountingMeasurer {
+    fn measure(
+        &self,
+        text: &str,
+        style: &aluminium_core::protocol::TextStyle,
+        max_width: Option<f32>,
+    ) -> aluminium_core::protocol::Size {
+        if text == self.text {
+            self.calls.set(self.calls.get() + 1);
+        }
+        aluminium_core::HeuristicMeasurer.measure(text, style, max_width)
+    }
+}
+
 #[test]
 fn a_dpi_change_while_the_core_is_busy_is_invalidated_afterwards() {
     let _serial = serial();
@@ -777,6 +797,7 @@ fn a_dpi_change_while_the_core_is_busy_is_invalidated_afterwards() {
             // The handler runs inside `handle_event`; the DPI change it
             // raises arrives while the core is busy.
             Column::new()
+                .child(Text::new("measured at the old DPI"))
                 .child(Button::new("Rescale").on_click(move || {
                     let title = super::util::wide(title);
                     // SAFETY: plain window-manager calls on this thread's
@@ -787,7 +808,12 @@ fn a_dpi_change_while_the_core_is_busy_is_invalidated_afterwards() {
                             windows::core::PCWSTR(title.as_ptr()),
                         )
                         .expect("the window");
-                        let rect = screen_rect(top);
+                        // Grow the window with the DPI, as Windows suggests,
+                        // so its logical size stays the same: only the scale
+                        // change can make the core measure again.
+                        let mut rect = screen_rect(top);
+                        rect.right = rect.left + (rect.right - rect.left) * 3 / 2;
+                        rect.bottom = rect.top + (rect.bottom - rect.top) * 3 / 2;
                         let dpis = 144usize << 16 | 144;
                         SendMessageW(
                             top,
@@ -801,21 +827,31 @@ fn a_dpi_change_while_the_core_is_busy_is_invalidated_afterwards() {
         })
         .size(300.0, 200.0),
     );
-    let mut driver = start(app);
+    let calls = std::rc::Rc::new(std::cell::Cell::new(0));
+    let measurer = CountingMeasurer {
+        text: "measured at the old DPI",
+        calls: calls.clone(),
+    };
+    let mut driver = Win32TestDriver::with_measurer(app, measurer).expect("start");
+    driver.pump(SETTLE);
+    driver.take_events();
     let window = {
         let st = driver.session().shared.state.borrow();
         WindowId(*st.windows.keys().next().expect("a top-level window"))
     };
-    let _ = super::core_shim::take_invalidated();
+    calls.set(0);
     let button = nth(&driver, WidgetKind::Button, 0);
     driver.perform(button, NativeAction::Click);
     driver.pump(SETTLE);
-    assert_eq!(
-        super::core_shim::take_invalidated(),
-        vec![window],
-        "the DPI change raised mid-dispatch was dropped"
+    let events = driver.take_events();
+    assert!(
+        events.contains(&Event::WindowScaleChanged { window, scale: 1.5 }),
+        "the DPI change raised mid-dispatch never reached the core: {events:?}"
     );
-    assert!(driver.session().shared.pending_scale.borrow().is_empty());
+    assert!(
+        calls.get() > 0,
+        "the core did not measure the text again at the new DPI"
+    );
     assert!(driver.take_error().is_none());
 }
 

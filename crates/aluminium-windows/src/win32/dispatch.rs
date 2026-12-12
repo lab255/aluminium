@@ -10,7 +10,6 @@ use aluminium_core::protocol::{
 use aluminium_core::AluError;
 
 use super::appearance::{apply_backdrop, update_window, Palette};
-use super::core_shim::ScaleChange;
 use super::dialogs;
 use super::focus::{apply_focus_request, next_focus_event, request_focus};
 use super::frames::{apply_frame, apply_scroll_content, flush_frames};
@@ -71,9 +70,7 @@ impl Drop for Dispatching<'_> {
 }
 
 /// Drain the pending event queue, one `handle_event` + batch at a time,
-/// then the measurement invalidations of windows rescaled meanwhile
-/// (`Shared::pending_scale`), then focus reports (`focus.rs`), until there
-/// is nothing left.
+/// then focus reports (`focus.rs`), until there is nothing left.
 pub(super) fn pump(shared: &Rc<Shared>) {
     if shared.dispatching.get() {
         return;
@@ -89,23 +86,15 @@ pub(super) fn pump(shared: &Rc<Shared>) {
                 shared.core.handle_event(event)
             }
             None => {
-                let rescaled = shared.pending_scale.borrow_mut().pop_front();
-                if let Some(window) = rescaled {
-                    match shared.core.invalidate_measurements(window) {
-                        Some(batch) => batch,
-                        None => continue,
-                    }
-                } else {
-                    // Idle: report a focus change, one at a time (the reply
-                    // decides what is reported next).
-                    let Some(event) = next_focus_event(shared) else {
-                        break;
-                    };
-                    if let Some(log) = shared.event_log.borrow_mut().as_mut() {
-                        log.push(event.clone());
-                    }
-                    shared.core.handle_event(event)
+                // Idle: report a focus change, one at a time (the reply
+                // decides what is reported next).
+                let Some(event) = next_focus_event(shared) else {
+                    break;
+                };
+                if let Some(log) = shared.event_log.borrow_mut().as_mut() {
+                    log.push(event.clone());
                 }
+                shared.core.handle_event(event)
             }
         };
         match apply_batch(shared, batch) {
@@ -119,7 +108,6 @@ pub(super) fn pump(shared: &Rc<Shared>) {
     }
     if shared.quit.get() {
         shared.pending.borrow_mut().clear();
-        shared.pending_scale.borrow_mut().clear();
     }
 }
 

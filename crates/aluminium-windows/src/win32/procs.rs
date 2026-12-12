@@ -16,12 +16,8 @@ use aluminium_core::protocol::{Event, NativeParent, TextEdit, WidgetId, WidgetKi
 use super::appearance::{
     dark_control_colorref, default_text, on_setting_change, Palette, DARK_TEXT,
 };
-use super::core_shim::ScaleChange;
 use super::dialogs::{dialog_message, show_pending};
-use super::dispatch::{
-    apply_batch, dispatch_event, pump, Dispatching, WINDOW_EX_STYLE_TOP_LEVEL,
-    WINDOW_STYLE_TOP_LEVEL,
-};
+use super::dispatch::{dispatch_event, WINDOW_EX_STYLE_TOP_LEVEL, WINDOW_STYLE_TOP_LEVEL};
 use super::frames::{apply_frame, flush_frames, scroll_to, snapshot_scroll};
 use super::pointer;
 use super::state::{Shared, State};
@@ -974,8 +970,10 @@ pub(super) fn on_dpi_changed(
     // WindowResized runs the core's layout, which measures text.
     shared.measure_dpi.set(new_dpi);
     // Tell the core the new backing scale before the resize lays the window
-    // out, so frames snap to the new pixel grid (queued behind the batch
-    // being applied, if any).
+    // out: it forgets the window's text measurements (stale at the old DPI
+    // even where the logical layout does not change), lays it out again and
+    // snaps frames to the new pixel grid. Queued behind the batch being
+    // applied, if any, like any event.
     dispatch_event(
         shared,
         Event::WindowScaleChanged {
@@ -1001,47 +999,8 @@ pub(super) fn on_dpi_changed(
             );
         }
     }
-    // Text measured at the old DPI is stale even where the logical layout
-    // did not change.
-    invalidate_measurements(shared, id);
     refresh_window_widgets(shared, id);
     Some(LRESULT(0))
-}
-
-/// Ask the core to drop `window`'s intrinsic sizes and lay it out again
-/// (see [`ScaleChange`]), applying the batch like any event's. While the
-/// core is busy (a DPI change raised by the batch being applied) it must
-/// not be re-entered: the window is queued instead, and `dispatch::pump`
-/// invalidates it once the core is free.
-fn invalidate_measurements(shared: &Rc<Shared>, window: WindowId) {
-    if shared.quit.get() {
-        return;
-    }
-    if shared.dispatching.get() {
-        let mut queued = shared.pending_scale.borrow_mut();
-        if !queued.contains(&window) {
-            queued.push_back(window);
-        }
-        return;
-    }
-    // Native events raised while the batch applies queue up behind it, as
-    // during `dispatch::pump`.
-    let applied = {
-        let _dispatching = Dispatching::enter(shared);
-        shared
-            .core
-            .invalidate_measurements(window)
-            .map(|batch| apply_batch(shared, batch))
-    };
-    match applied {
-        Some(Ok(())) => pump(shared),
-        Some(Err(err)) => {
-            *shared.error.borrow_mut() = Some(err);
-            shared.quit.set(true);
-            wake_loop(shared);
-        }
-        None => {}
-    }
 }
 
 /// Re-apply every widget frame + font of `window` at its current DPI.

@@ -37,7 +37,6 @@
 mod a11y;
 mod appearance;
 mod comctl;
-mod core_shim;
 mod dialogs;
 mod dispatch;
 pub(crate) mod driver;
@@ -245,7 +244,6 @@ impl Session {
             suppress: Cell::new(0),
             dispatching: Cell::new(false),
             pending: RefCell::new(VecDeque::new()),
-            pending_scale: RefCell::new(VecDeque::new()),
             pending_show: RefCell::new(Vec::new()),
             quit: Cell::new(false),
             panic: RefCell::new(None),

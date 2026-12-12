@@ -245,10 +245,6 @@ pub(super) struct Shared {
     /// re-entrantly during that time are queued in `pending`.
     pub(super) dispatching: Cell<bool>,
     pub(super) pending: RefCell<VecDeque<Event>>,
-    /// Windows whose DPI changed while the core was busy (`dispatching`):
-    /// their measurement invalidation runs from `dispatch::pump`, in turn
-    /// with `pending`, once the core is free.
-    pub(super) pending_scale: RefCell<VecDeque<WindowId>>,
     /// Windows created by the batch currently being applied. They are
     /// created hidden and shown only after the whole batch (including their
     /// first layout) has been applied — for every batch, not just `init`.
