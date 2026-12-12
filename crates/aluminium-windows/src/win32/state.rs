@@ -6,8 +6,9 @@ use std::collections::{HashMap, VecDeque};
 use std::rc::Rc;
 
 use aluminium_core::protocol::{
-    AccessibilityRole, Appearance, ButtonRole, ColorValue, Event, ImageFit, NativeParent, Rect,
-    Rgba, Shortcut, Size, TextAlign, Truncation, WidgetId, WidgetKind, WindowAppearance, WindowId,
+    AccessibilityRole, Appearance, ButtonRole, ColorValue, CursorKind, Event, ImageFit,
+    NativeParent, PointerButton, PointerMask, Rect, Rgba, Shortcut, Size, TextAlign, Truncation,
+    WidgetId, WidgetKind, WindowAppearance, WindowId,
 };
 use aluminium_core::{AluError, UiCore};
 
@@ -156,6 +157,19 @@ pub(super) struct WidgetData {
     pub(super) hoverable: bool,
     /// The app gave the widget a context menu (`Prop::ContextMenu`).
     pub(super) context_menu: bool,
+    /// The pointer events a surface or shape reports (`pointer.rs`).
+    pub(super) pointer_mask: PointerMask,
+    /// The cursor over the widget (`Prop::Cursor`); `None` until set.
+    pub(super) cursor: Option<CursorKind>,
+    /// The button holding a pointer capture for the widget (`PRESS`),
+    /// and the last position reported, logical points.
+    pub(super) capture: Option<PointerButton>,
+    pub(super) last_pointer: (f32, f32),
+    /// The position of the last `WM_MOUSEMOVE`, reported or not, device
+    /// pixels: Windows repeats the message for a pointer that did not move.
+    pub(super) last_move: Option<(i32, i32)>,
+    /// Multi-click counting for the widget's presses.
+    pub(super) clicks: crate::logic::ClickCounter,
     /// The pointer is over a hoverable surface (`HoverChanged` sent).
     pub(super) hovered: bool,
     /// A clickable surface saw the button go down and has the capture.

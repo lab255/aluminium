@@ -5,8 +5,8 @@ use std::rc::Rc;
 
 use aluminium_core::layout::RADIO_ROW_GAP;
 use aluminium_core::protocol::{
-    ButtonRole, Event, ImageFit, NativeParent, Prop, Rect, Rgba, Size, TextAlign, Truncation,
-    WidgetId, WidgetKind,
+    ButtonRole, Event, ImageFit, NativeParent, PointerMask, Prop, Rect, Rgba, Size, TextAlign,
+    Truncation, WidgetId, WidgetKind,
 };
 use aluminium_core::AluError;
 
@@ -289,6 +289,12 @@ pub(super) fn create_widget(
                 clickable: false,
                 hoverable: false,
                 context_menu: false,
+                pointer_mask: PointerMask::NONE,
+                cursor: None,
+                capture: None,
+                last_pointer: (0.0, 0.0),
+                last_move: None,
+                clicks: Default::default(),
                 hovered: false,
                 pressed: false,
                 a11y: A11yData::default(),
@@ -874,6 +880,19 @@ pub(super) fn apply_prop(shared: &Rc<Shared>, id: WidgetId, prop: Prop) {
             hover_prop_changed(shared, id);
             if hidden {
                 super::menus::widget_hidden(shared);
+                super::pointer::capture_hidden(shared);
+            }
+        }
+        Prop::PointerEvents(mask) => {
+            if matches!(kind, K::Surface | K::Shape) {
+                if let Some(w) = shared.state.borrow_mut().widgets.get_mut(&id.0) {
+                    w.pointer_mask = mask;
+                }
+            }
+        }
+        Prop::Cursor(cursor) => {
+            if let Some(w) = shared.state.borrow_mut().widgets.get_mut(&id.0) {
+                w.cursor = Some(cursor);
             }
         }
         Prop::ContextMenu(on) => {

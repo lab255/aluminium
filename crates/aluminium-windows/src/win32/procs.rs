@@ -44,15 +44,15 @@ use windows::Win32::UI::WindowsAndMessaging::{
     DefWindowProcW, GetAncestor, GetClientRect, GetScrollInfo, GetWindowLongPtrW, GetWindowRect,
     IsChild, IsWindow, PostMessageW, RegisterWindowMessageW, SendMessageW, SetWindowLongPtrW,
     SetWindowPos, SystemParametersInfoW, WindowFromPoint, BM_GETCHECK, BN_CLICKED, CBN_SELCHANGE,
-    CB_GETCURSEL, CREATESTRUCTW, EN_CHANGE, EN_KILLFOCUS, GA_ROOT, GWLP_USERDATA, MINMAXINFO,
-    SB_BOTTOM, SB_LINEDOWN, SB_LINEUP, SB_PAGEDOWN, SB_PAGEUP, SB_THUMBPOSITION, SB_THUMBTRACK,
-    SB_TOP, SB_VERT, SCROLLBAR_COMMAND, SCROLLINFO, SIF_TRACKPOS, SIZE_MINIMIZED,
+    CB_GETCURSEL, CREATESTRUCTW, EN_CHANGE, EN_KILLFOCUS, GA_ROOT, GWLP_USERDATA, HTCLIENT,
+    MINMAXINFO, SB_BOTTOM, SB_LINEDOWN, SB_LINEUP, SB_PAGEDOWN, SB_PAGEUP, SB_THUMBPOSITION,
+    SB_THUMBTRACK, SB_TOP, SB_VERT, SCROLLBAR_COMMAND, SCROLLINFO, SIF_TRACKPOS, SIZE_MINIMIZED,
     SPI_GETWHEELSCROLLLINES, SWP_NOACTIVATE, SWP_NOZORDER, SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS,
     WA_INACTIVE, WM_ACTIVATE, WM_CLOSE, WM_COMMAND, WM_CONTEXTMENU, WM_CTLCOLORBTN,
     WM_CTLCOLOREDIT, WM_CTLCOLORLISTBOX, WM_CTLCOLORSTATIC, WM_DPICHANGED, WM_ERASEBKGND,
     WM_GETMINMAXINFO, WM_GETOBJECT, WM_HSCROLL, WM_KILLFOCUS, WM_MOUSEWHEEL, WM_NCCREATE,
-    WM_NCDESTROY, WM_NOTIFY, WM_NULL, WM_PAINT, WM_SETFOCUS, WM_SETTINGCHANGE, WM_SIZE, WM_TIMER,
-    WM_VSCROLL,
+    WM_NCDESTROY, WM_NOTIFY, WM_NULL, WM_PAINT, WM_SETCURSOR, WM_SETFOCUS, WM_SETTINGCHANGE,
+    WM_SIZE, WM_TIMER, WM_VSCROLL,
 };
 
 // ---------------------------------------------------------------------------
@@ -617,6 +617,11 @@ pub(super) fn handle_top_level(
         m if m == super::menus::context_message() => {
             super::menus::open_pending(shared);
             Some(LRESULT(0))
+        }
+        // The cursor of the widget under the pointer, passed up by the
+        // default procedure of each window from it to here.
+        WM_SETCURSOR if loword_l(lparam) as u32 == HTCLIENT => {
+            super::pointer::set_cursor(shared, HWND(wparam.0 as *mut _))
         }
         // A menu bar item (lParam 0, notification code 0).
         WM_COMMAND if lparam.0 == 0 && hiword_w(wparam) == 0 => {

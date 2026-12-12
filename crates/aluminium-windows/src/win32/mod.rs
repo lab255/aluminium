@@ -188,6 +188,8 @@ fn capabilities() -> Capabilities {
     // contract's terms); `Modal` alerts also disable the app's other
     // windows.
     c.sheets = true;
+    c.pointer_events = true;
+    c.cursors = true;
     c
 }
 

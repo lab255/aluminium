@@ -271,6 +271,62 @@ fn is_editing_key(key: Key, modifiers: Modifiers) -> bool {
     }
 }
 
+/// The platform's multi-click count for pointer presses: a press counts on
+/// from the previous one when it is of the same button, within the
+/// double-click time (`GetDoubleClickTime`) and within the double-click
+/// rectangle (`SM_CXDOUBLECLK` by `SM_CYDOUBLECLK`) centred on it.
+#[derive(Clone, Copy, Debug, Default)]
+pub(crate) struct ClickCounter {
+    last: Option<LastPress>,
+}
+
+#[derive(Clone, Copy, Debug)]
+struct LastPress {
+    time: u32,
+    x: i32,
+    y: i32,
+    button: u8,
+    count: u32,
+}
+
+impl ClickCounter {
+    /// Count a press of `button` at device pixel `(x, y)` at message time
+    /// `time` (milliseconds, wrapping). `limits` is the double-click time
+    /// and rectangle size.
+    pub(crate) fn press(
+        &mut self,
+        time: u32,
+        (x, y): (i32, i32),
+        button: u8,
+        (max_ms, width, height): (u32, i32, i32),
+    ) -> u32 {
+        let count = match self.last {
+            Some(last)
+                if last.button == button
+                    && time.wrapping_sub(last.time) <= max_ms
+                    && (x - last.x).abs() <= width / 2
+                    && (y - last.y).abs() <= height / 2 =>
+            {
+                last.count + 1
+            }
+            _ => 1,
+        };
+        self.last = Some(LastPress {
+            time,
+            x,
+            y,
+            button,
+            count,
+        });
+        count
+    }
+
+    /// The count of the press in progress (its `Up` repeats it).
+    pub(crate) fn current(&self) -> u32 {
+        self.last.map_or(1, |l| l.count)
+    }
+}
+
 /// A push button as keyboard dispatch sees it: visible and enabled ones
 /// only, in document order.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -716,5 +772,23 @@ mod tests {
             }
         }
         assert!(mismatches.is_empty(), "{}", mismatches.join("\n"));
+    }
+
+    #[test]
+    fn clicks_count_on_within_time_and_distance_for_the_same_button() {
+        let limits = (500, 4, 4);
+        let mut c = ClickCounter::default();
+        assert_eq!(c.press(1000, (10, 10), 0, limits), 1);
+        assert_eq!(c.press(1300, (11, 9), 0, limits), 2);
+        assert_eq!(c.current(), 2);
+        assert_eq!(c.press(1700, (11, 9), 0, limits), 3);
+        // Too late, too far, another button: a new click.
+        assert_eq!(c.press(2300, (11, 9), 0, limits), 1);
+        assert_eq!(c.press(2400, (20, 9), 0, limits), 1);
+        assert_eq!(c.press(2500, (20, 9), 1, limits), 1);
+        // The message clock wraps.
+        let mut w = ClickCounter::default();
+        assert_eq!(w.press(u32::MAX - 100, (0, 0), 0, limits), 1);
+        assert_eq!(w.press(100, (0, 0), 0, limits), 2);
     }
 }

@@ -13,8 +13,8 @@ use std::time::{Duration, Instant};
 
 use aluminium_core::inspect::{BackendTestDriver, NativeAction, WidgetSnapshot};
 use aluminium_core::protocol::{
-    Appearance, ButtonStyle, ControlSize, Event, Key, Modifiers, NativeParent, Rect, TextMeasurer,
-    Truncation, WidgetId, WidgetKind, WindowId,
+    Appearance, ButtonStyle, ControlSize, CursorKind, Event, Key, Modifiers, NativeParent,
+    PointerButton, Rect, TextMeasurer, Truncation, WidgetId, WidgetKind, WindowId,
 };
 use aluminium_core::{AluError, App, UiCore};
 
@@ -26,7 +26,7 @@ use super::{absorb_panic, process_message, Session, PROGRESS_TICKS, SLIDER_TICKS
 use crate::logic::format_number;
 
 use windows::Win32::Foundation::{HWND, LPARAM, POINT, RECT, WAIT_TIMEOUT, WPARAM};
-use windows::Win32::Graphics::Gdi::MapWindowPoints;
+use windows::Win32::Graphics::Gdi::{ClientToScreen, MapWindowPoints, ScreenToClient};
 use windows::Win32::System::SystemServices::{SS_ELLIPSISMASK, SS_ENDELLIPSIS, SS_PATHELLIPSIS};
 use windows::Win32::UI::Controls::{
     BST_CHECKED, EM_REPLACESEL, EM_SETMODIFY, EM_SETSEL, PBM_GETPOS, PBS_MARQUEE, TBM_SETPOS,
@@ -34,18 +34,22 @@ use windows::Win32::UI::Controls::{
 };
 use windows::Win32::UI::Input::Ime::GCS_RESULTSTR;
 use windows::Win32::UI::Input::KeyboardAndMouse::{
-    GetActiveWindow, GetFocus, GetKeyboardState, IsWindowEnabled, SetActiveWindow, SetFocus,
-    SetKeyboardState, VkKeyScanW, VIRTUAL_KEY, VK_CONTROL, VK_DOWN, VK_LCONTROL, VK_LMENU,
-    VK_LSHIFT, VK_LWIN, VK_MENU, VK_RETURN, VK_SHIFT, VK_UP,
+    GetActiveWindow, GetCapture, GetFocus, GetKeyboardState, IsWindowEnabled, SetActiveWindow,
+    SetFocus, SetKeyboardState, VkKeyScanW, VIRTUAL_KEY, VK_CONTROL, VK_DOWN, VK_LCONTROL,
+    VK_LMENU, VK_LSHIFT, VK_LWIN, VK_MENU, VK_RETURN, VK_SHIFT, VK_UP,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     GetAncestor, GetClientRect, GetParent, GetWindowLongW, GetWindowRect, IsWindowVisible,
     MsgWaitForMultipleObjects, PeekMessageW, PostMessageW, PostQuitMessage, SendMessageW,
-    SetCursorPos, SetForegroundWindow, BM_CLICK, BM_GETCHECK, BS_DEFPUSHBUTTON, BS_PUSHBUTTON,
-    CBN_SELCHANGE, CB_GETCURSEL, CB_SETCURSEL, GA_ROOT, GWL_STYLE, MSG, PM_REMOVE, QS_ALLINPUT,
-    WM_COMMAND, WM_DPICHANGED, WM_HSCROLL, WM_IME_COMPOSITION, WM_IME_ENDCOMPOSITION,
-    WM_IME_STARTCOMPOSITION, WM_KEYDOWN, WM_KEYUP, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEMOVE,
-    WM_QUIT, WM_SETTINGCHANGE, WM_SYSKEYDOWN, WM_SYSKEYUP,
+    SetCursorPos, SetForegroundWindow, WindowFromPoint, BM_CLICK, BM_GETCHECK, BS_DEFPUSHBUTTON,
+    BS_PUSHBUTTON, CBN_SELCHANGE, CB_GETCURSEL, CB_SETCURSEL, GA_ROOT, GWL_STYLE, MSG, PM_REMOVE,
+    QS_ALLINPUT, WM_CANCELMODE, WM_COMMAND, WM_DPICHANGED, WM_HSCROLL, WM_IME_COMPOSITION,
+    WM_IME_ENDCOMPOSITION, WM_IME_STARTCOMPOSITION, WM_KEYDOWN, WM_KEYUP, WM_LBUTTONDOWN,
+    WM_LBUTTONUP, WM_MBUTTONDOWN, WM_MBUTTONUP, WM_MOUSEMOVE, WM_QUIT, WM_RBUTTONDOWN,
+    WM_RBUTTONUP, WM_SETTINGCHANGE, WM_SYSKEYDOWN, WM_SYSKEYUP,
+};
+use windows::Win32::UI::WindowsAndMessaging::{
+    SetWindowPos, HWND_TOPMOST, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE,
 };
 
 /// How long the queue must stay empty for [`BackendTestDriver::pump`] to
@@ -68,6 +72,8 @@ pub struct Win32TestDriver {
     /// Each composing input's text before its composition began, for
     /// [`Win32TestDriver::cancel_composition`].
     composition_base: HashMap<WidgetId, String>,
+    /// The `MK_*` button flags the pointer hooks hold down.
+    held_buttons: usize,
 }
 
 impl Win32TestDriver {
@@ -103,6 +109,7 @@ impl Win32TestDriver {
         let driver = Win32TestDriver {
             session,
             composition_base: HashMap::new(),
+            held_buttons: 0,
         };
         // Best effort: keyboard focus behaves as for a user when the window
         // is in the foreground.
@@ -489,6 +496,15 @@ fn send_key(hwnd: HWND, key: VIRTUAL_KEY) {
             Some(WPARAM(key.0 as usize)),
             Some(LPARAM(0xC000_0001u32 as isize)),
         );
+    }
+}
+
+/// The down and up messages of `button`, each with its `MK_*` flag.
+fn button_messages(button: PointerButton) -> ((u32, usize), (u32, usize)) {
+    match button {
+        PointerButton::Secondary => ((WM_RBUTTONDOWN, 0x0002), (WM_RBUTTONUP, 0x0002)),
+        PointerButton::Middle => ((WM_MBUTTONDOWN, 0x0010), (WM_MBUTTONUP, 0x0010)),
+        _ => ((WM_LBUTTONDOWN, 0x0001), (WM_LBUTTONUP, 0x0001)),
     }
 }
 
@@ -920,6 +936,155 @@ impl Win32TestDriver {
     /// ends.
     pub fn cancel_composition(&mut self, id: WidgetId) -> Result<(), String> {
         self.end_composition(id, None)
+    }
+
+    /// Press `button` at `(x, y)`, logical points from `window`'s client
+    /// origin, with `modifiers` (Shift and Control) held. See
+    /// [`Win32TestDriver::pointer_move`] for how the press is delivered.
+    pub fn pointer_down(
+        &mut self,
+        window: WindowId,
+        at: (f32, f32),
+        button: PointerButton,
+        modifiers: Modifiers,
+    ) -> Result<(), String> {
+        let (msg, flag) = button_messages(button).0;
+        self.held_buttons |= flag;
+        self.mouse(window, at, msg, modifiers)
+    }
+
+    /// Release `button` at `(x, y)` (see [`Win32TestDriver::pointer_down`]).
+    pub fn pointer_up(
+        &mut self,
+        window: WindowId,
+        at: (f32, f32),
+        button: PointerButton,
+        modifiers: Modifiers,
+    ) -> Result<(), String> {
+        let (msg, flag) = button_messages(button).1;
+        self.held_buttons &= !flag;
+        self.mouse(window, at, msg, modifiers)
+    }
+
+    /// Move the pointer to `(x, y)`, logical points from `window`'s client
+    /// origin (with the buttons the hooks hold down). The real cursor
+    /// moves there; the message goes to the capture window if this thread
+    /// has one, else to the window `WindowFromPoint` finds there (which
+    /// hit-tests with `WM_NCHITTEST`, so a window answering
+    /// `HTTRANSPARENT` passes it on), posted with its client coordinates,
+    /// as the mouse delivers it.
+    pub fn pointer_move(
+        &mut self,
+        window: WindowId,
+        at: (f32, f32),
+        modifiers: Modifiers,
+    ) -> Result<(), String> {
+        self.mouse(window, at, WM_MOUSEMOVE, modifiers)
+    }
+
+    /// The system takes the pointer away (`WM_CANCELMODE`, as for a system
+    /// gesture or modal UI), ending any capture.
+    pub fn cancel_pointer(&mut self) {
+        self.held_buttons = 0;
+        // SAFETY: plain capture query; posting to a live window.
+        unsafe {
+            let capture = GetCapture();
+            if !capture.0.is_null() {
+                let _ = PostMessageW(Some(capture), WM_CANCELMODE, WPARAM(0), LPARAM(0));
+            }
+        }
+        self.pump(HOOK_SETTLE);
+    }
+
+    /// The cursor the backend shows over `(x, y)` (logical points in
+    /// `window`): the widget `WindowFromPoint` finds there, or its nearest
+    /// ancestor, that set one; `None` leaves the window's own.
+    pub fn cursor_at(&mut self, window: WindowId, at: (f32, f32)) -> Option<CursorKind> {
+        let (screen, _) = self.screen_point(window, at).ok()?;
+        // SAFETY: plain hit-test query.
+        let under = unsafe {
+            let _ = SetWindowPos(
+                self.window_hwnd(window)?,
+                Some(HWND_TOPMOST),
+                0,
+                0,
+                0,
+                0,
+                SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE,
+            );
+            WindowFromPoint(screen)
+        };
+        super::pointer::cursor_for(&self.session.shared, under)
+    }
+
+    fn screen_point(&self, window: WindowId, (x, y): (f32, f32)) -> Result<(POINT, HWND), String> {
+        let root = self
+            .window_hwnd(window)
+            .ok_or_else(|| format!("no window {window:?}"))?;
+        let scale = self.window_scale(window);
+        let mut point = POINT {
+            x: (x * scale).round() as i32,
+            y: (y * scale).round() as i32,
+        };
+        // SAFETY: point is valid for reads and writes.
+        unsafe {
+            let _ = ClientToScreen(root, &mut point);
+        }
+        Ok((point, root))
+    }
+
+    fn mouse(
+        &mut self,
+        window: WindowId,
+        at: (f32, f32),
+        msg: u32,
+        modifiers: Modifiers,
+    ) -> Result<(), String> {
+        let (screen, root) = self.screen_point(window, at)?;
+        activate_root(root);
+        // SAFETY: plain cursor and hit-test calls; posting to a live window
+        // of this thread.
+        unsafe {
+            // Over any other window (a console, say), so hit testing finds
+            // ours, without needing the foreground.
+            let _ = SetWindowPos(
+                root,
+                Some(HWND_TOPMOST),
+                0,
+                0,
+                0,
+                0,
+                SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE,
+            );
+            let _ = SetCursorPos(screen.x, screen.y);
+            let capture = GetCapture();
+            let target = if capture.0.is_null() {
+                WindowFromPoint(screen)
+            } else {
+                capture
+            };
+            let ours = GetAncestor(target, GA_ROOT) == root || !capture.0.is_null();
+            if target.0.is_null() || !ours {
+                return Err(format!("the point {at:?} is not over {window:?}"));
+            }
+            let mut client = screen;
+            let _ = ScreenToClient(target, &mut client);
+            let mut flags = self.held_buttons;
+            if modifiers.contains(Modifiers::SHIFT) {
+                flags |= 0x0004;
+            }
+            if modifiers.contains(Modifiers::CONTROL) {
+                flags |= 0x0008;
+            }
+            let _ = PostMessageW(
+                Some(target),
+                msg,
+                WPARAM(flags),
+                mouse_lparam(client.x, client.y),
+            );
+        }
+        self.pump(HOOK_SETTLE);
+        Ok(())
     }
 
     /// Move `window` to a display with backing scale `scale`: the
