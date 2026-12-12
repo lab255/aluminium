@@ -748,4 +748,35 @@ fn a_presentational_surface_is_skipped_for_its_content() {
     }]);
     assert!(view.isAccessibilityElement());
     assert!(driver.a11y_tree().contains("group \"Name field\""));
+    // Unnamed again, a help or a test identifier still keeps it an
+    // element.
+    for prop in [
+        Prop::AccessibilityHelp("Your full name".into()),
+        Prop::AccessibilityIdentifier("name-chrome".into()),
+    ] {
+        driver.apply(vec![
+            Mutation::SetProp {
+                id: surface,
+                prop: Prop::AccessibilityLabel(String::new()),
+            },
+            Mutation::SetProp { id: surface, prop },
+        ]);
+        assert!(
+            view.isAccessibilityElement(),
+            "{tree}",
+            tree = driver.a11y_tree()
+        );
+        assert!(driver.a11y_tree().contains("group"));
+        driver.apply(vec![
+            Mutation::SetProp {
+                id: surface,
+                prop: Prop::AccessibilityHelp(String::new()),
+            },
+            Mutation::SetProp {
+                id: surface,
+                prop: Prop::AccessibilityIdentifier(String::new()),
+            },
+        ]);
+        assert!(!view.isAccessibilityElement(), "presentational again");
+    }
 }

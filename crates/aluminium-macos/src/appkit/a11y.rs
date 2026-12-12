@@ -272,6 +272,9 @@ pub(super) fn apply_prop(entry: &mut WidgetEntry, prop: &Prop) -> bool {
         }
         Prop::AccessibilityHelp(help) => {
             entry.has_a11y_help = !help.is_empty();
+            if let NativeWidget::Surface(surface) = &entry.widget {
+                surface.set_explicit_help(!help.is_empty());
+            }
             let help = optional(help);
             for target in targets(view) {
                 target.set_help(help.as_deref());

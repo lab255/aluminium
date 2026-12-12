@@ -213,6 +213,9 @@ pub(super) struct SurfaceViewIvars {
     explicit_role: Cell<Option<AccessibilityRole>>,
     /// `AccessibilityHidden`: no element, and no children.
     a11y_hidden: Cell<bool>,
+    /// Whether `AccessibilityHelp` set a help (AppKit also reports the
+    /// tooltip as help, so the attribute alone does not say).
+    explicit_help: Cell<bool>,
     /// The state a surface with a control's role (a themed control)
     /// reports to assistive technology.
     control: RefCell<ControlState>,
@@ -513,6 +516,7 @@ impl SurfaceView {
             border: RefCell::new(None),
             explicit_role: Cell::new(None),
             a11y_hidden: Cell::new(false),
+            explicit_help: Cell::new(false),
             control: RefCell::new(ControlState::default()),
         });
         unsafe { msg_send![super(this), initWithFrame: NSRect::ZERO] }
@@ -547,14 +551,18 @@ impl SurfaceView {
     }
 
     /// Whether this is a presentational surface: an explicit `Group` role,
-    /// no accessible name, and nothing the user can do with it (not
-    /// clickable or focusable, no pointer events): themed chrome around a
-    /// native editor. Assistive technology skips it and sees its content
-    /// in its place, as in the headless tree.
+    /// no accessible name, help or test identifier, and nothing the user
+    /// can do with it (not clickable or focusable, no pointer events):
+    /// themed chrome around a native editor. Assistive technology skips it
+    /// and sees its content in its place, as in the headless tree.
     pub(super) fn is_presentational(&self) -> bool {
         let ivars = self.ivars();
         ivars.explicit_role.get() == Some(AccessibilityRole::Group)
             && self.explicit_label().is_none()
+            && !ivars.explicit_help.get()
+            && self
+                .accessibilityIdentifier()
+                .is_none_or(|id| id.length() == 0)
             && !ivars.clickable.get()
             && !ivars.focusable.get()
             && ivars.pointer.get().is_empty()
@@ -630,6 +638,10 @@ impl SurfaceView {
 
     pub(super) fn set_explicit_role(&self, role: Option<AccessibilityRole>) {
         self.ivars().explicit_role.set(role);
+    }
+
+    pub(super) fn set_explicit_help(&self, help: bool) {
+        self.ivars().explicit_help.set(help);
     }
 
     pub(super) fn set_a11y_hidden(&self, hidden: bool) {
