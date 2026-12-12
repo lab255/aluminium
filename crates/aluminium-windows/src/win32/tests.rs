@@ -1785,8 +1785,8 @@ fn differences(id: WidgetId, native: &WidgetSnapshot, headless: &WidgetSnapshot)
 }
 
 /// The headless backend's view of a widget, in [`WidgetSnapshot`] terms
-/// (the fields the Win32 driver reports for that kind), focus from its
-/// focus model.
+/// (the fields the Win32 driver reports for that kind), with focus from
+/// the headless focus model.
 fn headless_snapshot(ui: &HeadlessUi, id: WidgetId) -> WidgetSnapshot {
     let w = ui.widget(id);
     let mut s = WidgetSnapshot::new(w.kind, w.frame);
@@ -1881,7 +1881,7 @@ fn driver_snapshots_for_the_scripted_form_equal_headless() {
     assert!(driver.take_error().is_none());
     // Typing into the text area (EM_REPLACESEL) does not move focus, on
     // either backend.
-    assert_eq!(headless.focused(), Some(number));
+    assert_eq!(headless.focused(), Some(number), "headless focus");
 
     let mut headless_ids: Vec<WidgetId> = headless.widgets.keys().copied().collect();
     headless_ids.sort();

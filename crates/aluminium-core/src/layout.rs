@@ -4,7 +4,7 @@
 //! Layout runs centrally in the core so every platform produces identical
 //! geometry; backends only ever receive final frames. Control chrome and
 //! default sizes come from the backend's
-//! [`PlatformMetrics`](crate::metrics::PlatformMetrics).
+//! [`PlatformMetrics`].
 
 use crate::metrics::{ControlMetrics, PlatformMetrics};
 use crate::protocol::{ControlSize, Size, TextMeasurer, TextStyle, WidgetKind};
@@ -27,6 +27,8 @@ pub(crate) struct MeasureCtx {
     pub word_floor: WordFloor,
     /// The control's size class; picks its [`ControlMetrics`].
     pub control_size: ControlSize,
+    /// `Shape` only: its path's view box, the shape's natural size.
+    pub view_box: Option<crate::protocol::Size>,
 }
 
 /// The native widget an element kind becomes, if any (`Column`, `Row` and
@@ -49,6 +51,7 @@ fn widget_kind(kind: ElementKind) -> Option<WidgetKind> {
         ElementKind::Divider => WidgetKind::Divider,
         ElementKind::Surface => WidgetKind::Surface,
         ElementKind::SecureInput => WidgetKind::SecureInput,
+        ElementKind::Shape => WidgetKind::Shape,
         ElementKind::Column | ElementKind::Row | ElementKind::Spacer => return None,
     })
 }
@@ -250,6 +253,13 @@ pub(crate) fn measure(
             height: known.height.unwrap_or(0.0),
         };
     };
+    if ctx.kind == WidgetKind::Shape {
+        let natural = ctx.view_box.unwrap_or_default();
+        return taffy::Size {
+            width: known.width.unwrap_or(natural.width),
+            height: known.height.unwrap_or(natural.height),
+        };
+    }
     let insets = chrome(ctx, metrics);
     // A RadioGroup measures as a stack of rows: each item is one text line
     // plus the per-row chrome, rows separated by `RADIO_ROW_GAP`; the width

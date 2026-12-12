@@ -179,6 +179,7 @@ pub(crate) fn native_kind(kind: ElementKind) -> Option<WidgetKind> {
         ElementKind::Divider => Some(WidgetKind::Divider),
         ElementKind::Surface => Some(WidgetKind::Surface),
         ElementKind::SecureInput => Some(WidgetKind::SecureInput),
+        ElementKind::Shape => Some(WidgetKind::Shape),
         ElementKind::Column | ElementKind::Row | ElementKind::Spacer => None,
     }
 }
@@ -191,6 +192,7 @@ fn is_measured(kind: WidgetKind) -> bool {
             | WidgetKind::Checkbox
             | WidgetKind::RadioGroup
             | WidgetKind::Select
+            | WidgetKind::Shape
     )
 }
 
@@ -206,6 +208,7 @@ fn affects_measure(prop: &Prop) -> bool {
     matches!(
         prop,
         Prop::Text(_)
+            | Prop::Path(_)
             | Prop::FontSize(_)
             | Prop::Bold(_)
             | Prop::Wrap(_)
@@ -412,7 +415,13 @@ impl Tree {
                         _ => None,
                     })
                     .unwrap_or(FontFamily::System);
+                // A Shape's natural size is its path's view box.
+                let view_box = props.iter().rev().find_map(|p| match p {
+                    Prop::Path(path) => Some(path.view_box),
+                    _ => None,
+                });
                 let ctx = MeasureCtx {
+                    view_box,
                     kind: wkind,
                     text,
                     items,
@@ -645,7 +654,10 @@ impl Tree {
         if affects_measure(&prop) && !unsupported_family {
             let taffy_node = self.nodes[key].taffy;
             if let Some(ctx) = self.taffy.get_node_context_mut(taffy_node) {
+                // A new path re-measures only when its view box changed.
+                let same_box = matches!(&prop, Prop::Path(p) if ctx.view_box == Some(p.view_box));
                 match &prop {
+                    Prop::Path(path) => ctx.view_box = Some(path.view_box),
                     Prop::Text(t) => ctx.text = t.clone(),
                     Prop::FontSize(s) => ctx.text_style.size = *s,
                     Prop::Bold(b) => ctx.text_style.bold = *b || ctx.reserve_bold,
@@ -655,8 +667,10 @@ impl Tree {
                     Prop::ControlSize(s) => ctx.control_size = *s,
                     _ => {}
                 }
-                self.taffy.mark_dirty(taffy_node).expect("taffy mark_dirty");
-                self.layout_dirty = true;
+                if !same_box {
+                    self.taffy.mark_dirty(taffy_node).expect("taffy mark_dirty");
+                    self.layout_dirty = true;
+                }
             }
         }
 

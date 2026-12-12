@@ -151,7 +151,7 @@ impl PlatformMetrics for DefaultMetrics {
             // NSSwitch's natural 54×24 footprint; backends may centre the
             // native control inside this frame.
             WidgetKind::Switch => ControlMetrics::fixed(54.0, 24.0),
-            WidgetKind::Scroll | WidgetKind::Divider | WidgetKind::Surface => {
+            WidgetKind::Scroll | WidgetKind::Divider | WidgetKind::Surface | WidgetKind::Shape => {
                 ControlMetrics::default()
             }
         }

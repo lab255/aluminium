@@ -121,6 +121,12 @@ fn index_mutation(value: &Mutation) -> u8 {
         Mutation::ShowFileDialog { .. } => 12,
         Mutation::Reorder { .. } => 13,
         Mutation::Focus { .. } => 14,
+        Mutation::SetMenuBar { .. } => 15,
+        Mutation::SetMenuItemState { .. } => 16,
+        Mutation::ShowContextMenu { .. } => 17,
+        Mutation::CloseContextMenu { .. } => 18,
+        Mutation::ShowAlert { .. } => 19,
+        Mutation::Transaction { .. } => 20,
     }
 }
 
@@ -143,6 +149,14 @@ fn index_event(value: &Event) -> u8 {
         Event::FocusChanged { .. } => 14,
         Event::KeyDown { .. } => 15,
         Event::WindowScaleChanged { .. } => 16,
+        Event::MenuAction { .. } => 17,
+        Event::ContextMenuRequested { .. } => 18,
+        Event::ContextMenuClosed { .. } => 19,
+        Event::AlertCompleted { .. } => 20,
+        Event::FileDialogFinished(..) => 21,
+        Event::Pointer(..) => 22,
+        Event::EnvironmentChanged(..) => 23,
+        Event::Wake => 24,
     }
 }
 
@@ -190,6 +204,15 @@ fn index_prop(value: &Prop) -> u8 {
         Prop::LineLimit(..) => 39,
         Prop::Truncation(..) => 40,
         Prop::Selectable(..) => 41,
+        Prop::ContextMenu(..) => 42,
+        Prop::PointerEvents(..) => 43,
+        Prop::Cursor(..) => 44,
+        Prop::Shadow(..) => 45,
+        Prop::Opacity(..) => 46,
+        Prop::CornerRadii(..) => 47,
+        Prop::Path(..) => 48,
+        Prop::Fill(..) => 49,
+        Prop::Stroke(..) => 50,
     }
 }
 
@@ -211,6 +234,7 @@ fn index_widget_kind(value: &WidgetKind) -> u8 {
         WidgetKind::Divider => 13,
         WidgetKind::Surface => 14,
         WidgetKind::SecureInput => 15,
+        WidgetKind::Shape => 16,
     }
 }
 
@@ -383,6 +407,133 @@ fn index_accessibility_role(value: &AccessibilityRole) -> u8 {
         AccessibilityRole::Separator => 17,
         AccessibilityRole::List => 18,
         AccessibilityRole::ListItem => 19,
+    }
+}
+
+fn index_menu_role(value: &MenuRole) -> u8 {
+    match value {
+        MenuRole::About => 0,
+        MenuRole::Settings => 1,
+        MenuRole::Quit => 2,
+        MenuRole::Hide => 3,
+        MenuRole::HideOthers => 4,
+        MenuRole::ShowAll => 5,
+        MenuRole::Services => 6,
+        MenuRole::Undo => 7,
+        MenuRole::Redo => 8,
+        MenuRole::Cut => 9,
+        MenuRole::Copy => 10,
+        MenuRole::Paste => 11,
+        MenuRole::Delete => 12,
+        MenuRole::SelectAll => 13,
+        MenuRole::CloseWindow => 14,
+        MenuRole::Minimize => 15,
+        MenuRole::Zoom => 16,
+        MenuRole::BringAllToFront => 17,
+    }
+}
+
+fn index_submenu_role(value: &SubmenuRole) -> u8 {
+    match value {
+        SubmenuRole::Window => 0,
+        SubmenuRole::Help => 1,
+    }
+}
+
+fn index_native_menu_entry(value: &NativeMenuEntry) -> u8 {
+    match value {
+        NativeMenuEntry::Item(..) => 0,
+        NativeMenuEntry::Submenu(..) => 1,
+        NativeMenuEntry::Separator => 2,
+    }
+}
+
+fn index_alert_style(value: &AlertStyle) -> u8 {
+    match value {
+        AlertStyle::Informational => 0,
+        AlertStyle::Warning => 1,
+        AlertStyle::Critical => 2,
+    }
+}
+
+fn index_dialog_presentation(value: &DialogPresentation) -> u8 {
+    match value {
+        DialogPresentation::Modal => 0,
+        DialogPresentation::Sheet => 1,
+    }
+}
+
+fn index_pointer_phase(value: &PointerPhase) -> u8 {
+    match value {
+        PointerPhase::Down => 0,
+        PointerPhase::Move => 1,
+        PointerPhase::Up => 2,
+        PointerPhase::Cancel => 3,
+    }
+}
+
+fn index_pointer_button(value: &PointerButton) -> u8 {
+    match value {
+        PointerButton::Primary => 0,
+        PointerButton::Secondary => 1,
+        PointerButton::Middle => 2,
+    }
+}
+
+fn index_cursor_kind(value: &CursorKind) -> u8 {
+    match value {
+        CursorKind::Default => 0,
+        CursorKind::PointingHand => 1,
+        CursorKind::Text => 2,
+        CursorKind::Crosshair => 3,
+        CursorKind::Move => 4,
+        CursorKind::Grab => 5,
+        CursorKind::Grabbing => 6,
+        CursorKind::ResizeHorizontal => 7,
+        CursorKind::ResizeVertical => 8,
+        CursorKind::NotAllowed => 9,
+    }
+}
+
+fn index_path_command(value: &PathCommand) -> u8 {
+    match value {
+        PathCommand::MoveTo { .. } => 0,
+        PathCommand::LineTo { .. } => 1,
+        PathCommand::QuadTo { .. } => 2,
+        PathCommand::CubicTo { .. } => 3,
+        PathCommand::Close => 4,
+    }
+}
+
+fn index_fill_rule(value: &FillRule) -> u8 {
+    match value {
+        FillRule::NonZero => 0,
+        FillRule::EvenOdd => 1,
+    }
+}
+
+fn index_line_cap(value: &LineCap) -> u8 {
+    match value {
+        LineCap::Butt => 0,
+        LineCap::Round => 1,
+        LineCap::Square => 2,
+    }
+}
+
+fn index_line_join(value: &LineJoin) -> u8 {
+    match value {
+        LineJoin::Miter => 0,
+        LineJoin::Round => 1,
+        LineJoin::Bevel => 2,
+    }
+}
+
+fn index_animation_curve(value: &AnimationCurve) -> u8 {
+    match value {
+        AnimationCurve::Linear => 0,
+        AnimationCurve::EaseIn => 1,
+        AnimationCurve::EaseOut => 2,
+        AnimationCurve::EaseInOut => 3,
     }
 }
 
@@ -652,8 +803,38 @@ fn every_variant_encodes_as_its_declaration_index() {
             before: None,
         },
         Mutation::Focus { id: WidgetId(1) },
+        Mutation::SetMenuBar { menus: None },
+        Mutation::SetMenuItemState {
+            item: MenuItemId(1),
+            enabled: true,
+            checked: None,
+        },
+        Mutation::ShowContextMenu {
+            id: WidgetId(1),
+            menu: NativeMenu::new(""),
+            x: 0.0,
+            y: 0.0,
+            opening: 1,
+        },
+        Mutation::CloseContextMenu {
+            id: WidgetId(1),
+            opening: 1,
+        },
+        Mutation::ShowAlert {
+            id: 1,
+            window: WindowId(1),
+            style: AlertStyle::Informational,
+            title: String::new(),
+            message: String::new(),
+            buttons: Vec::new(),
+            presentation: DialogPresentation::Modal,
+        },
+        Mutation::Transaction {
+            duration_ms: 1,
+            curve: AnimationCurve::Linear,
+        },
     ];
-    assert_eq!(samples.len(), 15, "one sample per variant of Mutation");
+    assert_eq!(samples.len(), 21, "one sample per variant of Mutation");
     for (i, value) in samples.iter().enumerate() {
         assert_eq!(
             index_mutation(value) as usize,
@@ -718,8 +899,29 @@ fn every_variant_encodes_as_its_declaration_index() {
             window: WindowId(1),
             scale: 0.0,
         },
+        Event::MenuAction {
+            item: MenuItemId(1),
+            window: None,
+        },
+        Event::ContextMenuRequested {
+            id: WidgetId(1),
+            x: 0.0,
+            y: 0.0,
+        },
+        Event::ContextMenuClosed {
+            id: WidgetId(1),
+            opening: 1,
+        },
+        Event::AlertCompleted {
+            id: 1,
+            button: None,
+        },
+        Event::FileDialogFinished(FileDialogResult::cancelled(1)),
+        Event::Pointer(PointerEvent::new(WidgetId(1), PointerPhase::Down, 0.0, 0.0)),
+        Event::EnvironmentChanged(Environment::default()),
+        Event::Wake,
     ];
-    assert_eq!(samples.len(), 17, "one sample per variant of Event");
+    assert_eq!(samples.len(), 25, "one sample per variant of Event");
     for (i, value) in samples.iter().enumerate() {
         assert_eq!(
             index_event(value) as usize,
@@ -774,8 +976,20 @@ fn every_variant_encodes_as_its_declaration_index() {
         Prop::LineLimit(0),
         Prop::Truncation(Truncation::None),
         Prop::Selectable(false),
+        Prop::ContextMenu(false),
+        Prop::PointerEvents(PointerMask::NONE),
+        Prop::Cursor(CursorKind::Default),
+        Prop::Shadow(None),
+        Prop::Opacity(1.0),
+        Prop::CornerRadii(CornerRadii::all(0.0)),
+        Prop::Path(ShapePath::new(
+            Size::new(1.0, 1.0),
+            vec![PathCommand::MoveTo { x: 0.0, y: 0.0 }],
+        )),
+        Prop::Fill(None),
+        Prop::Stroke(None),
     ];
-    assert_eq!(samples.len(), 42, "one sample per variant of Prop");
+    assert_eq!(samples.len(), 51, "one sample per variant of Prop");
     for (i, value) in samples.iter().enumerate() {
         assert_eq!(
             index_prop(value) as usize,
@@ -801,8 +1015,9 @@ fn every_variant_encodes_as_its_declaration_index() {
         WidgetKind::Divider,
         WidgetKind::Surface,
         WidgetKind::SecureInput,
+        WidgetKind::Shape,
     ];
-    assert_eq!(samples.len(), 16, "one sample per variant of WidgetKind");
+    assert_eq!(samples.len(), 17, "one sample per variant of WidgetKind");
     for (i, value) in samples.iter().enumerate() {
         assert_eq!(
             index_widget_kind(value) as usize,
@@ -1140,6 +1355,267 @@ fn every_variant_encodes_as_its_declaration_index() {
             tag(value),
             index_accessibility_role(value),
             "AccessibilityRole tag of {value:?}"
+        );
+    }
+    let samples: Vec<MenuRole> = vec![
+        MenuRole::About,
+        MenuRole::Settings,
+        MenuRole::Quit,
+        MenuRole::Hide,
+        MenuRole::HideOthers,
+        MenuRole::ShowAll,
+        MenuRole::Services,
+        MenuRole::Undo,
+        MenuRole::Redo,
+        MenuRole::Cut,
+        MenuRole::Copy,
+        MenuRole::Paste,
+        MenuRole::Delete,
+        MenuRole::SelectAll,
+        MenuRole::CloseWindow,
+        MenuRole::Minimize,
+        MenuRole::Zoom,
+        MenuRole::BringAllToFront,
+    ];
+    assert_eq!(samples.len(), 18, "one sample per variant of MenuRole");
+    for (i, value) in samples.iter().enumerate() {
+        assert_eq!(
+            index_menu_role(value) as usize,
+            i,
+            "MenuRole samples are in declaration order"
+        );
+        assert_eq!(
+            tag(value),
+            index_menu_role(value),
+            "MenuRole tag of {value:?}"
+        );
+    }
+    let samples: Vec<SubmenuRole> = vec![SubmenuRole::Window, SubmenuRole::Help];
+    assert_eq!(samples.len(), 2, "one sample per variant of SubmenuRole");
+    for (i, value) in samples.iter().enumerate() {
+        assert_eq!(
+            index_submenu_role(value) as usize,
+            i,
+            "SubmenuRole samples are in declaration order"
+        );
+        assert_eq!(
+            tag(value),
+            index_submenu_role(value),
+            "SubmenuRole tag of {value:?}"
+        );
+    }
+    let samples: Vec<NativeMenuEntry> = vec![
+        NativeMenuEntry::Item(NativeMenuItem::new(MenuItemId(1), "")),
+        NativeMenuEntry::Submenu(NativeMenu::new("")),
+        NativeMenuEntry::Separator,
+    ];
+    assert_eq!(
+        samples.len(),
+        3,
+        "one sample per variant of NativeMenuEntry"
+    );
+    for (i, value) in samples.iter().enumerate() {
+        assert_eq!(
+            index_native_menu_entry(value) as usize,
+            i,
+            "NativeMenuEntry samples are in declaration order"
+        );
+        assert_eq!(
+            tag(value),
+            index_native_menu_entry(value),
+            "NativeMenuEntry tag of {value:?}"
+        );
+    }
+    let samples: Vec<AlertStyle> = vec![
+        AlertStyle::Informational,
+        AlertStyle::Warning,
+        AlertStyle::Critical,
+    ];
+    assert_eq!(samples.len(), 3, "one sample per variant of AlertStyle");
+    for (i, value) in samples.iter().enumerate() {
+        assert_eq!(
+            index_alert_style(value) as usize,
+            i,
+            "AlertStyle samples are in declaration order"
+        );
+        assert_eq!(
+            tag(value),
+            index_alert_style(value),
+            "AlertStyle tag of {value:?}"
+        );
+    }
+    let samples: Vec<DialogPresentation> =
+        vec![DialogPresentation::Modal, DialogPresentation::Sheet];
+    assert_eq!(
+        samples.len(),
+        2,
+        "one sample per variant of DialogPresentation"
+    );
+    for (i, value) in samples.iter().enumerate() {
+        assert_eq!(
+            index_dialog_presentation(value) as usize,
+            i,
+            "DialogPresentation samples are in declaration order"
+        );
+        assert_eq!(
+            tag(value),
+            index_dialog_presentation(value),
+            "DialogPresentation tag of {value:?}"
+        );
+    }
+    let samples: Vec<PointerPhase> = vec![
+        PointerPhase::Down,
+        PointerPhase::Move,
+        PointerPhase::Up,
+        PointerPhase::Cancel,
+    ];
+    assert_eq!(samples.len(), 4, "one sample per variant of PointerPhase");
+    for (i, value) in samples.iter().enumerate() {
+        assert_eq!(
+            index_pointer_phase(value) as usize,
+            i,
+            "PointerPhase samples are in declaration order"
+        );
+        assert_eq!(
+            tag(value),
+            index_pointer_phase(value),
+            "PointerPhase tag of {value:?}"
+        );
+    }
+    let samples: Vec<PointerButton> = vec![
+        PointerButton::Primary,
+        PointerButton::Secondary,
+        PointerButton::Middle,
+    ];
+    assert_eq!(samples.len(), 3, "one sample per variant of PointerButton");
+    for (i, value) in samples.iter().enumerate() {
+        assert_eq!(
+            index_pointer_button(value) as usize,
+            i,
+            "PointerButton samples are in declaration order"
+        );
+        assert_eq!(
+            tag(value),
+            index_pointer_button(value),
+            "PointerButton tag of {value:?}"
+        );
+    }
+    let samples: Vec<CursorKind> = vec![
+        CursorKind::Default,
+        CursorKind::PointingHand,
+        CursorKind::Text,
+        CursorKind::Crosshair,
+        CursorKind::Move,
+        CursorKind::Grab,
+        CursorKind::Grabbing,
+        CursorKind::ResizeHorizontal,
+        CursorKind::ResizeVertical,
+        CursorKind::NotAllowed,
+    ];
+    assert_eq!(samples.len(), 10, "one sample per variant of CursorKind");
+    for (i, value) in samples.iter().enumerate() {
+        assert_eq!(
+            index_cursor_kind(value) as usize,
+            i,
+            "CursorKind samples are in declaration order"
+        );
+        assert_eq!(
+            tag(value),
+            index_cursor_kind(value),
+            "CursorKind tag of {value:?}"
+        );
+    }
+    let samples: Vec<PathCommand> = vec![
+        PathCommand::MoveTo { x: 0.0, y: 0.0 },
+        PathCommand::LineTo { x: 0.0, y: 0.0 },
+        PathCommand::QuadTo {
+            cx: 0.0,
+            cy: 0.0,
+            x: 0.0,
+            y: 0.0,
+        },
+        PathCommand::CubicTo {
+            c1x: 0.0,
+            c1y: 0.0,
+            c2x: 0.0,
+            c2y: 0.0,
+            x: 0.0,
+            y: 0.0,
+        },
+        PathCommand::Close,
+    ];
+    assert_eq!(samples.len(), 5, "one sample per variant of PathCommand");
+    for (i, value) in samples.iter().enumerate() {
+        assert_eq!(
+            index_path_command(value) as usize,
+            i,
+            "PathCommand samples are in declaration order"
+        );
+        assert_eq!(
+            tag(value),
+            index_path_command(value),
+            "PathCommand tag of {value:?}"
+        );
+    }
+    let samples: Vec<FillRule> = vec![FillRule::NonZero, FillRule::EvenOdd];
+    assert_eq!(samples.len(), 2, "one sample per variant of FillRule");
+    for (i, value) in samples.iter().enumerate() {
+        assert_eq!(
+            index_fill_rule(value) as usize,
+            i,
+            "FillRule samples are in declaration order"
+        );
+        assert_eq!(
+            tag(value),
+            index_fill_rule(value),
+            "FillRule tag of {value:?}"
+        );
+    }
+    let samples: Vec<LineCap> = vec![LineCap::Butt, LineCap::Round, LineCap::Square];
+    assert_eq!(samples.len(), 3, "one sample per variant of LineCap");
+    for (i, value) in samples.iter().enumerate() {
+        assert_eq!(
+            index_line_cap(value) as usize,
+            i,
+            "LineCap samples are in declaration order"
+        );
+        assert_eq!(
+            tag(value),
+            index_line_cap(value),
+            "LineCap tag of {value:?}"
+        );
+    }
+    let samples: Vec<LineJoin> = vec![LineJoin::Miter, LineJoin::Round, LineJoin::Bevel];
+    assert_eq!(samples.len(), 3, "one sample per variant of LineJoin");
+    for (i, value) in samples.iter().enumerate() {
+        assert_eq!(
+            index_line_join(value) as usize,
+            i,
+            "LineJoin samples are in declaration order"
+        );
+        assert_eq!(
+            tag(value),
+            index_line_join(value),
+            "LineJoin tag of {value:?}"
+        );
+    }
+    let samples: Vec<AnimationCurve> = vec![
+        AnimationCurve::Linear,
+        AnimationCurve::EaseIn,
+        AnimationCurve::EaseOut,
+        AnimationCurve::EaseInOut,
+    ];
+    assert_eq!(samples.len(), 4, "one sample per variant of AnimationCurve");
+    for (i, value) in samples.iter().enumerate() {
+        assert_eq!(
+            index_animation_curve(value) as usize,
+            i,
+            "AnimationCurve samples are in declaration order"
+        );
+        assert_eq!(
+            tag(value),
+            index_animation_curve(value),
+            "AnimationCurve tag of {value:?}"
         );
     }
 }

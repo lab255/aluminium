@@ -45,6 +45,29 @@
 //! The contact search sorts each parent's edges, so it is `O(n log n)` in
 //! the number of children, however many share an edge.
 
+#[cfg(test)]
+thread_local! {
+    /// Steps the contact search has taken on this thread: sort
+    /// comparisons, sweep visits and union-find steps. Tests compare it at
+    /// two sizes to check the search's complexity without timing it.
+    /// Test builds only.
+    static OPERATIONS: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+}
+
+/// Count `steps` of the contact search. A no-op outside test builds.
+#[inline(always)]
+fn count(_steps: u64) {
+    #[cfg(test)]
+    OPERATIONS.with(|ops| ops.set(ops.get() + _steps));
+}
+
+/// The contact-search steps taken on this thread so far (see
+/// [`OPERATIONS`]). For complexity tests only.
+#[cfg(test)]
+pub(crate) fn operation_count() -> u64 {
+    OPERATIONS.with(std::cell::Cell::get)
+}
+
 /// A box's edges on one axis: raw window coordinates and their snapped
 /// positions in logical points.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
@@ -159,9 +182,13 @@ pub(super) fn snap_children(
         // form a group, and within a group a sweep across the other axis
         // joins every far edge to the near edges it overlaps.
         let mut edges: Vec<usize> = shown.iter().flat_map(|&i| [2 * i, 2 * i + 1]).collect();
-        edges.sort_by(|&a, &b| raw(a).total_cmp(&raw(b)));
+        edges.sort_by(|&a, &b| {
+            count(1);
+            raw(a).total_cmp(&raw(b))
+        });
         let mut group_start = 0;
         for k in 1..=edges.len() {
+            count(1);
             if k < edges.len() && touching(raw(edges[k - 1]), raw(edges[k])) {
                 continue;
             }
@@ -202,6 +229,7 @@ pub(super) fn snap_children(
             value[root].get_or_insert(snapped);
         }
         for (i, child) in out.iter_mut().enumerate() {
+            count(1);
             let mut edge = |e: usize| {
                 let root = sets.find(e);
                 *value[root].get_or_insert_with(|| snap(lowest[root], scale))
@@ -237,7 +265,10 @@ fn join_overlapping(sets: &mut UnionFind, group: &[usize], across: impl Fn(usize
         })
         .fold(0.0, f64::max);
     let mut order: Vec<usize> = group.to_vec();
-    order.sort_by(|&a, &b| across(a).0.total_cmp(&across(b).0));
+    order.sort_by(|&a, &b| {
+        count(1);
+        across(a).0.total_cmp(&across(b).0)
+    });
     // Open ranges, near edges in [0] and far edges in [1]: (end, edge).
     let mut open: [Vec<(f64, usize)>; 2] = [Vec::new(), Vec::new()];
     for e in order {
@@ -247,10 +278,14 @@ fn join_overlapping(sets: &mut UnionFind, group: &[usize], across: impl Fn(usize
         }
         let kind = e % 2;
         let others = &mut open[1 - kind];
-        others.retain(|&(other_end, _)| other_end - start > eps);
+        others.retain(|&(other_end, _)| {
+            count(1);
+            other_end - start > eps
+        });
         if !others.is_empty() {
             let mut reach = f64::NEG_INFINITY;
             for &(other_end, other) in others.iter() {
+                count(1);
                 sets.union(e, other);
                 reach = reach.max(other_end);
             }
@@ -270,6 +305,7 @@ impl UnionFind {
     }
     fn find(&mut self, mut e: usize) -> usize {
         while self.0[e] != e {
+            count(1);
             self.0[e] = self.0[self.0[e]];
             e = self.0[e];
         }

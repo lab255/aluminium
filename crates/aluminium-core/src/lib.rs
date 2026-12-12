@@ -34,20 +34,30 @@ pub mod theme;
 mod timer;
 pub mod view;
 
+#[cfg(test)]
+#[path = "../tests/unit/layout_scaling.rs"]
+mod layout_scaling;
+
 pub use app::{App, Window, TRANSPARENT_TITLEBAR_INSET};
 pub use backend::Backend;
 pub use error::AluError;
 pub use metrics::{ControlMetrics, DefaultMetrics, PlatformMetrics};
 pub use protocol::{
-    AccessibilityRole, Appearance, ButtonRole, ButtonStyle, Capabilities, ColorValue, ControlSize,
-    Event, FileDialogKind, FileDialogOptions, FontFamily, HeuristicMeasurer, ImageFit, Key,
-    Material, Modifiers, Mutation, NativeParent, Prop, Rect, Rgba, Shortcut, Size, SystemColor,
-    TextAlign, TextEdit, TextMeasurer, TextStyle, Truncation, WidgetId, WidgetKind,
-    WindowAppearance, WindowBackground, WindowId,
+    AccessibilityRole, AlertButton, AlertOptions, AlertStyle, AnimationCurve, Appearance,
+    ButtonRole, ButtonStyle, Capabilities, ColorValue, ControlSize, CornerRadii, CursorKind,
+    DialogPresentation, Environment, Event, FileDialogKind, FileDialogOptions, FileDialogResult,
+    FillRule, FontFamily, HeuristicMeasurer, ImageFit, Key, LineCap, LineJoin, Material,
+    MenuItemId, MenuRole, Modifiers, Mutation, NativeMenu, NativeMenuEntry, NativeMenuItem,
+    NativeParent, PathCommand, PointerButton, PointerEvent, PointerMask, PointerPhase, Prop, Rect,
+    Rgba, Shadow, ShapePath, Shortcut, Size, Stroke, SubmenuRole, SystemColor, TextAlign, TextEdit,
+    TextMeasurer, TextStyle, Truncation, WidgetId, WidgetKind, WindowAppearance, WindowBackground,
+    WindowId,
 };
 pub use reactive::{batch, effect, memo, on_cleanup, signal, untrack, Memo, Signal};
 pub use responsive::{use_breakpoint, use_window_size, Breakpoint};
+pub use runtime::tree;
 pub use runtime::UiCore;
+pub use runtime::{spawn_local, ui_handle, UiHandle};
 pub use style::{Align, Dim, Edges, Justify, Style};
 pub use theme::{
     use_control_style, use_theme, Color, ColorToken, ControlStyle, TextRole, Theme, ThemeHandle,
@@ -55,9 +65,10 @@ pub use theme::{
 };
 pub use timer::{interval, IntervalHandle};
 pub use view::{
-    list, list_keyed, show, Button, Checkbox, Column, Divider, Dyn, FocusHandle, Image,
-    IntoReactive, NumberInput, ProgressBar, RadioGroup, Reactive, Row, Scroll, SecureInput, Select,
-    Slider, Spacer, Surface, Switch, Text, TextArea, TextInput, View,
+    list, list_keyed, show, Animation, Button, Checkbox, Column, Divider, Dyn, FocusHandle, Image,
+    IntoReactive, Menu, MenuBar, MenuItem, NumberInput, PathBuilder, ProgressBar, RadioGroup,
+    Reactive, Row, Scroll, SecureInput, Select, Shape, Slider, Spacer, Surface, Switch, Text,
+    TextArea, TextInput, View,
 };
 
 /// Reactively read the effective light/dark appearance of the current window.
@@ -92,6 +103,21 @@ pub fn open_file_dialog(
     options: FileDialogOptions,
     on_complete: impl FnOnce(Option<std::path::PathBuf>) + 'static,
 ) {
+    runtime::request_file_dialog(FileDialogKind::Open, options, move |paths| {
+        on_complete(paths.into_iter().next())
+    });
+}
+
+/// Present a native open panel that can return several items: set
+/// [`FileDialogOptions::multiple`] to let the user pick more than one, and
+/// [`FileDialogOptions::directories`] to pick directories instead of files.
+/// `on_complete` receives every chosen path, or none when the user
+/// cancelled. Must be called while building a window or handling one of its
+/// events.
+pub fn choose_files(
+    options: FileDialogOptions,
+    on_complete: impl FnOnce(Vec<std::path::PathBuf>) + 'static,
+) {
     runtime::request_file_dialog(FileDialogKind::Open, options, on_complete);
 }
 
@@ -101,7 +127,91 @@ pub fn save_file_dialog(
     options: FileDialogOptions,
     on_complete: impl FnOnce(Option<std::path::PathBuf>) + 'static,
 ) {
-    runtime::request_file_dialog(FileDialogKind::Save, options, on_complete);
+    runtime::request_file_dialog(FileDialogKind::Save, options, move |paths| {
+        on_complete(paths.into_iter().next())
+    });
+}
+
+/// Present a native alert for the current window and receive the index of
+/// the button the user chose (in [`AlertOptions::buttons`] order), or `None`
+/// when the alert closed without one. The callback runs exactly once, or
+/// never if the window closes first. Must be called while building a window
+/// or handling one of its events.
+///
+/// ```no_run
+/// use aluminium_core::{show_alert, AlertButton, AlertOptions, AlertStyle, ButtonRole};
+/// show_alert(
+///     AlertOptions::new("Delete the draft?")
+///         .message("You can't undo this.")
+///         .style(AlertStyle::Warning)
+///         .button(AlertButton::new("Delete").role(ButtonRole::Destructive))
+///         .button(AlertButton::new("Cancel").role(ButtonRole::Cancel)),
+///     |choice| {
+///         if choice == Some(0) { /* delete */ }
+///     },
+/// );
+/// ```
+pub fn show_alert(options: AlertOptions, on_complete: impl FnOnce(Option<usize>) + 'static) {
+    let shown = runtime::with_current_host(|host, window, _| {
+        let window = window.expect(
+            "show_alert() must be called while building a window or handling one of its events",
+        );
+        view::presentation::request_alert(host, window, options, Box::new(on_complete));
+    });
+    shown.expect(
+        "show_alert() must be called while building a window or handling one of its events",
+    );
+}
+
+/// Run `f`, and animate the batch it is part of: every frame and
+/// animatable prop change (opacity, colours, radii, shadows, shape fill and
+/// stroke) that the current event batch sends moves to its new value over
+/// `animation`'s duration, including changes made before `with_animation`,
+/// those made by effects it triggers, and the relayout at the end. Changes
+/// in later batches are immediate unless they animate too.
+///
+/// One animation per batch: calling `with_animation` again in the same
+/// batch with the same animation (nesting) is fine; a different one is a
+/// bug, which panics in debug builds and is ignored in release (the first
+/// is kept). Called from an effect, it animates the batch that effect runs
+/// in. If `f` panics, the batch is no longer marked by this call.
+///
+/// When the user asked for reduced motion
+/// ([`Environment::reduce_motion`]), or outside an event handler, window
+/// build or effect of a running UI, `f` just runs and every change is
+/// immediate.
+pub fn with_animation<R>(animation: Animation, f: impl FnOnce() -> R) -> R {
+    /// Takes the mark back if `f` unwinds.
+    struct Unmark(bool);
+    impl Drop for Unmark {
+        fn drop(&mut self) {
+            if self.0 {
+                runtime::with_current_host(|host, _, _| view::presentation::unmark_animation(host));
+            }
+        }
+    }
+    let marked = runtime::with_current_host(|host, _, _| {
+        view::presentation::mark_animation(host, animation)
+    })
+    .unwrap_or(false);
+    let mut guard = Unmark(marked);
+    let out = f();
+    guard.0 = false;
+    out
+}
+
+/// Reactively read the platform's accessibility and display settings (see
+/// [`Environment`]). Until the backend reports them, they are
+/// [`Environment::default`]. Must be called while building a window or
+/// handling one of its events.
+pub fn use_environment() -> impl Fn() -> Environment {
+    let signal =
+        runtime::with_current_host(|host, _, _| view::presentation::environment_signal(host))
+            .flatten()
+            .expect(
+                "use_environment() must be called while building a window or handling an event",
+            );
+    move || signal.get()
 }
 
 /// Everything an app typically needs.
@@ -122,9 +232,21 @@ pub mod prelude {
         IntoReactive, NumberInput, ProgressBar, RadioGroup, Row, Scroll, SecureInput, Select,
         Slider, Spacer, Surface, Switch, Text, TextArea, TextInput, View,
     };
+    pub use crate::view::{Animation, Menu, MenuBar, MenuItem, PathBuilder, Shape};
+    // Windows, quitting, and the non-panicking forms of the window-scoped
+    // functions (WS-3A).
+    pub use crate::runtime::{
+        on_close_requested, open_window, quit, quit_on_last_window_closed, try_interval,
+        try_open_file_dialog, try_open_window, try_save_file_dialog, try_set_window_appearance,
+        try_use_appearance, try_use_appearance_setter, try_use_window_size, CloseDecision,
+        ContextError, OpenWindowError, TimerError, WindowHandle,
+    };
     pub use crate::{
-        interval, open_file_dialog, save_file_dialog, set_window_appearance, use_appearance,
-        use_appearance_setter, Appearance, FileDialogOptions, FontFamily, Material, SystemColor,
-        WindowAppearance, WindowBackground, TRANSPARENT_TITLEBAR_INSET,
+        choose_files, interval, open_file_dialog, save_file_dialog, set_window_appearance,
+        show_alert, use_appearance, use_appearance_setter, use_environment, with_animation,
+        AlertButton, AlertOptions, AlertStyle, Appearance, CornerRadii, CursorKind,
+        DialogPresentation, Environment, FileDialogOptions, FontFamily, LineCap, LineJoin,
+        Material, MenuRole, PointerButton, PointerEvent, PointerMask, PointerPhase, Shadow, Stroke,
+        SystemColor, WindowAppearance, WindowBackground, TRANSPARENT_TITLEBAR_INSET,
     };
 }

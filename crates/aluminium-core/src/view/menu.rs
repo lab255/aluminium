@@ -1,0 +1,330 @@
+//! Menus: the app's menu bar and per-widget context menus.
+//!
+//! A [`MenuBar`] or [`Menu`] is a description with closures: item handlers
+//! and reactive enabled and checked state. The core lowers it to the
+//! protocol's plain-data [`NativeMenu`], allocating a [`MenuItemId`] per
+//! item, and keeps the handlers. See "Menus" in `docs/BACKEND_CONTRACT.md`.
+
+use super::presentation::HostHandle;
+use super::value::{IntoReactive, Reactive};
+use crate::protocol::{
+    MenuItemId, MenuRole, Mutation, NativeMenu, NativeMenuEntry, NativeMenuItem, Shortcut,
+    SubmenuRole, WidgetId,
+};
+use crate::reactive::effect;
+use std::cell::Cell;
+use std::rc::Rc;
+
+/// The app's menu bar: its top-level menus, in order. Install it with
+/// [`App::menu_bar`](crate::App::menu_bar).
+///
+/// On macOS the backend also builds the app menu (named after the app)
+/// from the About, Settings and Quit items wherever they are in the bar,
+/// adding the standard Services, Hide, Hide Others and Show All items.
+/// Other platforms show those three items where they are and leave the
+/// macOS-only roles out.
+#[derive(Default)]
+pub struct MenuBar {
+    pub(crate) menus: Vec<Menu>,
+}
+
+impl MenuBar {
+    /// An empty menu bar.
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Append a top-level menu.
+    pub fn menu(mut self, menu: Menu) -> Self {
+        self.menus.push(menu);
+        self
+    }
+
+    /// The standard cross-platform menu bar: File (Close Window, Quit),
+    /// Edit (Undo, Redo, Cut, Copy, Paste, Delete, Select All), Window
+    /// (Minimize, Zoom, Bring All to Front) and Help. Every item has a
+    /// standard role, so the platform performs it. Extend it with more
+    /// menus, or build your own from [`Menu::standard_edit`] and friends.
+    pub fn standard() -> Self {
+        Self::new()
+            .menu(Menu::standard_file())
+            .menu(Menu::standard_edit())
+            .menu(Menu::standard_window())
+            .menu(Menu::new("Help").role(SubmenuRole::Help))
+    }
+}
+
+pub(crate) enum Entry {
+    Item(MenuItem),
+    Submenu(Menu),
+    Separator,
+}
+
+/// A menu: a titled list of items, submenus and separators. Used for the
+/// menu bar's menus, for submenus, and for context menus (whose title is
+/// not shown).
+pub struct Menu {
+    title: String,
+    entries: Vec<Entry>,
+    role: Option<SubmenuRole>,
+}
+
+impl Menu {
+    pub fn new(title: impl Into<String>) -> Self {
+        Self {
+            title: title.into(),
+            entries: Vec::new(),
+            role: None,
+        }
+    }
+
+    /// Append an item.
+    pub fn item(mut self, item: MenuItem) -> Self {
+        self.entries.push(Entry::Item(item));
+        self
+    }
+
+    /// Append a submenu.
+    pub fn submenu(mut self, menu: Menu) -> Self {
+        self.entries.push(Entry::Submenu(menu));
+        self
+    }
+
+    /// Append a separator line.
+    pub fn separator(mut self) -> Self {
+        self.entries.push(Entry::Separator);
+        self
+    }
+
+    /// Mark this as the Window or Help menu, which the platform treats
+    /// specially (AppKit lists open windows in the Window menu and adds a
+    /// search field to the Help menu).
+    pub fn role(mut self, role: SubmenuRole) -> Self {
+        self.role = Some(role);
+        self
+    }
+
+    /// File: Close Window, then Quit (which macOS moves to the app menu).
+    pub fn standard_file() -> Self {
+        Self::new("File")
+            .item(MenuItem::role(MenuRole::CloseWindow))
+            .separator()
+            .item(MenuItem::role(MenuRole::Quit))
+    }
+
+    /// Edit: Undo, Redo, Cut, Copy, Paste, Delete, Select All. The
+    /// platform sends each to the focused control.
+    pub fn standard_edit() -> Self {
+        Self::new("Edit")
+            .item(MenuItem::role(MenuRole::Undo))
+            .item(MenuItem::role(MenuRole::Redo))
+            .separator()
+            .item(MenuItem::role(MenuRole::Cut))
+            .item(MenuItem::role(MenuRole::Copy))
+            .item(MenuItem::role(MenuRole::Paste))
+            .item(MenuItem::role(MenuRole::Delete))
+            .item(MenuItem::role(MenuRole::SelectAll))
+    }
+
+    /// Window: Minimize, Zoom, Bring All to Front (macOS only).
+    pub fn standard_window() -> Self {
+        Self::new("Window")
+            .role(SubmenuRole::Window)
+            .item(MenuItem::role(MenuRole::Minimize))
+            .item(MenuItem::role(MenuRole::Zoom))
+            .separator()
+            .item(MenuItem::role(MenuRole::BringAllToFront))
+    }
+}
+
+/// One menu item: a title, an optional shortcut, reactive enabled and
+/// checked state, and the handler that runs when the user chooses it.
+pub struct MenuItem {
+    title: String,
+    shortcut: Option<Shortcut>,
+    role: Option<MenuRole>,
+    enabled: Reactive<bool>,
+    checked: Option<Reactive<bool>>,
+    on_select: Option<Rc<dyn Fn()>>,
+}
+
+impl MenuItem {
+    /// An enabled item that runs `on_select` when chosen.
+    pub fn new(title: impl Into<String>, on_select: impl Fn() + 'static) -> Self {
+        Self {
+            title: title.into(),
+            shortcut: None,
+            role: None,
+            enabled: Reactive::Static(true),
+            checked: None,
+            on_select: Some(Rc::new(on_select)),
+        }
+    }
+
+    /// A standard item with the role's title and shortcut, which the
+    /// platform performs itself. For About, Settings and Quit, add
+    /// [`MenuItem::on_select`] to handle it in the app instead.
+    pub fn role(role: MenuRole) -> Self {
+        Self {
+            title: role.title().to_string(),
+            shortcut: role.shortcut(),
+            role: Some(role),
+            enabled: Reactive::Static(true),
+            checked: None,
+            on_select: None,
+        }
+    }
+
+    /// Replace the title.
+    pub fn title(mut self, title: impl Into<String>) -> Self {
+        self.title = title.into();
+        self
+    }
+
+    /// The keyboard shortcut that chooses this item while the app is
+    /// active, for example `Shortcut::primary('s')`.
+    pub fn shortcut(mut self, shortcut: Shortcut) -> Self {
+        self.shortcut = Some(shortcut);
+        self
+    }
+
+    /// Whether the item can be chosen. Takes a `bool`, a closure or a
+    /// signal; a disabled item's handler never runs.
+    pub fn enabled(mut self, enabled: impl IntoReactive<bool>) -> Self {
+        self.enabled = enabled.into_reactive();
+        self
+    }
+
+    /// Make the item checkable, with a checkmark while `checked` is true.
+    /// Takes a `bool`, a closure or a signal.
+    pub fn checked(mut self, checked: impl IntoReactive<bool>) -> Self {
+        self.checked = Some(checked.into_reactive());
+        self
+    }
+
+    /// Run `f` when the item is chosen. On a role item (About, Settings,
+    /// Quit) this replaces the platform's standard behaviour; roles the
+    /// platform always performs (editing, window and macOS app roles)
+    /// ignore it.
+    pub fn on_select(mut self, f: impl Fn() + 'static) -> Self {
+        self.on_select = Some(Rc::new(f));
+        self
+    }
+}
+
+/// Which menu a registered item belongs to.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(crate) enum MenuOwner {
+    Bar,
+    Context(WidgetId),
+}
+
+/// The core's record of a live menu item.
+pub(crate) struct RegisteredItem {
+    pub owner: MenuOwner,
+    pub handler: Option<Rc<dyn Fn()>>,
+    /// Current `(enabled, checked)`, updated by the item's effect.
+    state: Rc<Cell<(bool, Option<bool>)>>,
+}
+
+impl RegisteredItem {
+    pub fn enabled(&self) -> bool {
+        self.state.get().0
+    }
+}
+
+/// Lower `menu` to plain data, registering each item. Reactive enabled and
+/// checked state becomes an effect (owned by the current scope) that emits
+/// `SetMenuItemState` through `handle` when it changes.
+pub(crate) fn lower(
+    menu: Menu,
+    owner: MenuOwner,
+    ids: &Rc<Cell<u64>>,
+    handle: &HostHandle,
+    items: &mut Vec<(MenuItemId, RegisteredItem)>,
+) -> NativeMenu {
+    let mut native = NativeMenu::new(menu.title);
+    native.role = menu.role;
+    for entry in menu.entries {
+        native.entries.push(match entry {
+            Entry::Separator => NativeMenuEntry::Separator,
+            Entry::Submenu(sub) => NativeMenuEntry::Submenu(lower(sub, owner, ids, handle, items)),
+            Entry::Item(item) => NativeMenuEntry::Item(lower_item(item, owner, ids, handle, items)),
+        });
+    }
+    native
+}
+
+fn lower_item(
+    item: MenuItem,
+    owner: MenuOwner,
+    ids: &Rc<Cell<u64>>,
+    handle: &HostHandle,
+    items: &mut Vec<(MenuItemId, RegisteredItem)>,
+) -> NativeMenuItem {
+    ids.set(ids.get() + 1);
+    let id = MenuItemId(ids.get());
+    let state = Rc::new(Cell::new((true, None)));
+    let MenuItem {
+        title,
+        shortcut,
+        role,
+        enabled,
+        checked,
+        on_select,
+    } = item;
+    // A role the platform always performs never reports an action; About,
+    // Settings and Quit report one only when the app handles them.
+    let action = match role {
+        None => true,
+        Some(role) => !role.is_always_native() && on_select.is_some(),
+    };
+    // Settings has no standard behaviour, so without a handler it is
+    // disabled whatever its own state says.
+    let forced_off = role == Some(MenuRole::Settings) && !action;
+    let reactive =
+        matches!(enabled, Reactive::Dynamic(_)) || matches!(checked, Some(Reactive::Dynamic(_)));
+    let read = move |enabled: &Reactive<bool>, checked: &Option<Reactive<bool>>| {
+        let value = |r: &Reactive<bool>| match r {
+            Reactive::Static(v) => *v,
+            Reactive::Dynamic(f) => f(),
+        };
+        (value(enabled) && !forced_off, checked.as_ref().map(value))
+    };
+    if reactive {
+        let state = state.clone();
+        let handle = handle.clone();
+        let first = Cell::new(true);
+        effect(move || {
+            let now = read(&enabled, &checked);
+            let before = state.replace(now);
+            if !first.replace(false) && before != now {
+                handle(&mut |host| {
+                    host.emit(Mutation::SetMenuItemState {
+                        item: id,
+                        enabled: now.0,
+                        checked: now.1,
+                    })
+                });
+            }
+        });
+    } else {
+        state.set(read(&enabled, &checked));
+    }
+    let (enabled, checked) = state.get();
+    let mut native = NativeMenuItem::new(id, title);
+    native.shortcut = shortcut;
+    native.enabled = enabled;
+    native.checked = checked;
+    native.role = role;
+    native.action = action;
+    items.push((
+        id,
+        RegisteredItem {
+            owner,
+            handler: if action { on_select } else { None },
+            state,
+        },
+    ));
+    native
+}

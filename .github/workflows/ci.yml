@@ -72,31 +72,23 @@ jobs:
       - name: clippy
         run: cargo clippy --workspace --all-targets --locked -- -D warnings
 
-      # aluminium-mobile is documented against its real target below. Two
-      # crates have one known rustdoc warning each, in files other
-      # workstreams own, so each is checked by its own step below:
-      # aluminium-core and aluminium-macos (WS-4) on every OS (off macOS,
-      # aluminium-macos is its stub).
+      # aluminium-mobile is documented against its real target below. One
+      # crate has one known rustdoc warning, in a file another
+      # workstream owns, so it is checked by its own step below:
+      # aluminium-macos (WS-4) on every OS (off macOS, it is its stub).
       - name: rustdoc (warnings denied)
         if: ${{ !cancelled() }}
         env:
           RUSTDOCFLAGS: -D warnings
         run: >-
           cargo doc --workspace --no-deps --locked
-          --exclude aluminium-mobile --exclude aluminium-macos --exclude aluminium-core
+          --exclude aluminium-mobile --exclude aluminium-macos
 
       # Blocking, with exactly one exception each, pinned to its file and
       # position: any other rustdoc warning in the crate fails, and so do
       # the same warning anywhere else and the known one reported twice.
       # When the owner fixes the warning, the script prints a notice; then
       # fold the crate back into the step above.
-      - name: rustdoc aluminium-core (warnings denied except one known link)
-        if: ${{ !cancelled() }}
-        shell: bash
-        run: >-
-          .github/scripts/rustdoc-known.sh aluminium-core
-          'warning: redundant explicit link target at crates/aluminium-core/src/layout.rs:7:25'
-
       # The same doc comment, so the same warning, on the AppKit backend
       # (macOS) and on the stub (Linux, Windows).
       - name: rustdoc aluminium-macos (warnings denied except one known link)
