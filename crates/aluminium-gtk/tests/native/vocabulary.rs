@@ -893,7 +893,7 @@ fn scripted_file_dialogs_respond_in_order() {
     let completions = driver
         .events()
         .into_iter()
-        .filter(|e| matches!(e, Event::FileDialogCompleted { .. }))
+        .filter(|e| matches!(e, Event::FileDialogFinished(_)))
         .count();
     assert_eq!(completions, 3);
     assert_eq!(driver.open_file_dialogs(), 0);

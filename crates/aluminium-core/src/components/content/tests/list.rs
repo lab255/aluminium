@@ -1,0 +1,759 @@
+//! `List` and `ListRow`.
+
+use super::{run, tagged, IDIOMS};
+use crate::components::content::{tags, EmptyState, List, ListRow};
+use crate::headless::HeadlessUi;
+use crate::protocol::{Event, Key, Modifiers, Mutation, PointerButton, WidgetId};
+use crate::reactive::{signal, Signal};
+use crate::runtime::UiCore;
+use crate::theme::Theme;
+use crate::view::{Menu, MenuItem, View};
+use crate::{App, Window};
+use std::cell::RefCell;
+use std::rc::Rc;
+
+#[derive(Clone, PartialEq, Debug)]
+struct Vm {
+    id: u32,
+    name: String,
+    state: &'static str,
+}
+
+fn vms(n: u32) -> Vec<Vm> {
+    (1..=n)
+        .map(|id| Vm {
+            id,
+            name: format!("vm {id}"),
+            state: if id % 2 == 0 { "Stopped" } else { "Running" },
+        })
+        .collect()
+}
+
+fn row(vm: &Vm) -> ListRow {
+    ListRow::new(vm.name.clone()).subtitle(vm.state)
+}
+
+/// What the list's handlers saw.
+#[derive(Default)]
+struct Log {
+    activated: Vec<Vec<u32>>,
+    menus: Vec<Vec<u32>>,
+    chosen: Vec<Vec<u32>>,
+}
+
+type Shared = Rc<RefCell<Log>>;
+
+fn multi_list(items: Signal<Vec<Vm>>, selection: Signal<Vec<u32>>, log: Shared) -> View {
+    let (activate, menu) = (log.clone(), log);
+    List::new(move || items.get(), |vm| vm.id, row)
+        .label("Virtual machines")
+        .multi_selection(selection)
+        .on_activate(move |ids| activate.borrow_mut().activated.push(ids))
+        .context_menu(move |ids| {
+            menu.borrow_mut().menus.push(ids.clone());
+            let log = menu.clone();
+            Menu::new("").item(MenuItem::new(format!("Stop {}", ids.len()), move || {
+                log.borrow_mut().chosen.push(ids.clone())
+            }))
+        })
+        .into()
+}
+
+fn single_list(items: Signal<Vec<Vm>>, selection: Signal<Option<u32>>, log: Shared) -> View {
+    List::new(move || items.get(), |vm| vm.id, row)
+        .label("Virtual machines")
+        .selection(selection)
+        .on_activate(move |ids| log.borrow_mut().activated.push(ids))
+        .into()
+}
+
+fn row_widget(ui: &HeadlessUi, title: &str) -> WidgetId {
+    tagged(ui, tags::LIST_ROW)
+        .into_iter()
+        .find(|id| ui.widgets[id].a11y_label.as_deref() == Some(title))
+        .unwrap_or_else(|| panic!("no row {title:?}"))
+}
+
+fn list_widget(ui: &HeadlessUi) -> WidgetId {
+    tagged(ui, tags::LIST)[0]
+}
+
+/// Press and release the primary button in the middle of a row.
+fn click(ui: &mut HeadlessUi, title: &str, modifiers: Modifiers, clicks: u32) {
+    let id = row_widget(ui, title);
+    let f = ui.absolute_frame(id);
+    let window = ui.window_of(id);
+    let (x, y) = (f.x + f.width / 2.0, f.y + f.height / 2.0);
+    let hit = ui.pointer_down_with(window, x, y, PointerButton::Primary, modifiers, clicks);
+    assert_eq!(hit, Some(id), "the row takes the press");
+    ui.pointer_up(window, x, y, PointerButton::Primary);
+}
+
+fn key(ui: &mut HeadlessUi, key: Key, modifiers: Modifiers) {
+    let list = list_widget(ui);
+    ui.key_down(list, key, modifiers);
+}
+
+fn ui_for(theme: Theme, view: impl Fn() -> View + 'static) -> HeadlessUi {
+    run(theme, 400.0, 600.0, view)
+}
+
+#[test]
+fn arrow_keys_move_a_single_selection_and_return_activates_it() {
+    for (name, theme) in IDIOMS {
+        let items = signal(vms(5));
+        let selection = signal(None::<u32>);
+        let log = Shared::default();
+        let l = log.clone();
+        let mut ui = ui_for(theme(), move || single_list(items, selection, l.clone()));
+        let list = list_widget(&ui);
+        ui.focus(list);
+        key(&mut ui, Key::ArrowDown, Modifiers::NONE);
+        assert_eq!(
+            selection.get(),
+            Some(1),
+            "{name}: Down from nothing selects the first row"
+        );
+        key(&mut ui, Key::ArrowDown, Modifiers::NONE);
+        key(&mut ui, Key::ArrowDown, Modifiers::NONE);
+        assert_eq!(selection.get(), Some(3), "{name}");
+        key(&mut ui, Key::ArrowUp, Modifiers::NONE);
+        assert_eq!(selection.get(), Some(2), "{name}");
+        key(&mut ui, Key::End, Modifiers::NONE);
+        assert_eq!(selection.get(), Some(5), "{name}");
+        key(&mut ui, Key::ArrowDown, Modifiers::NONE);
+        assert_eq!(selection.get(), Some(5), "{name}: stops at the last row");
+        key(&mut ui, Key::Home, Modifiers::NONE);
+        key(&mut ui, Key::ArrowUp, Modifiers::NONE);
+        assert_eq!(selection.get(), Some(1), "{name}: stops at the first row");
+        key(&mut ui, Key::Enter, Modifiers::NONE);
+        assert_eq!(log.borrow().activated, vec![vec![1]], "{name}");
+        // A click selects and focuses the list; a double click activates.
+        click(&mut ui, "vm 4", Modifiers::NONE, 1);
+        assert_eq!(selection.get(), Some(4), "{name}");
+        assert_eq!(
+            ui.focused(),
+            Some(list),
+            "{name}: the click focuses the list"
+        );
+        click(&mut ui, "vm 2", Modifiers::NONE, 2);
+        assert_eq!(log.borrow().activated, vec![vec![1], vec![2]], "{name}");
+        // In single selection, Command-click and Shift-click just select.
+        click(&mut ui, "vm 5", Modifiers::PRIMARY, 1);
+        assert_eq!(selection.get(), Some(5), "{name}");
+    }
+}
+
+#[test]
+fn multiple_selection_follows_the_platform_modifiers() {
+    let items = signal(vms(8));
+    let selection = signal(Vec::<u32>::new());
+    let log = Shared::default();
+    let l = log.clone();
+    let mut ui = ui_for(Theme::system(), move || {
+        multi_list(items, selection, l.clone())
+    });
+    click(&mut ui, "vm 2", Modifiers::NONE, 1);
+    assert_eq!(selection.get(), vec![2]);
+    click(&mut ui, "vm 5", Modifiers::PRIMARY, 1);
+    assert_eq!(selection.get(), vec![2, 5], "Command-click adds");
+    click(&mut ui, "vm 3", Modifiers::PRIMARY, 1);
+    assert_eq!(selection.get(), vec![2, 3, 5], "kept in list order");
+    click(&mut ui, "vm 2", Modifiers::PRIMARY, 1);
+    assert_eq!(selection.get(), vec![3, 5], "Command-click removes");
+    // The anchor is the last row clicked, even one just deselected (as in
+    // AppKit's and Win32's lists).
+    click(&mut ui, "vm 7", Modifiers::SHIFT, 1);
+    assert_eq!(
+        selection.get(),
+        vec![2, 3, 4, 5, 6, 7],
+        "Shift-click: anchor to row"
+    );
+    click(&mut ui, "vm 4", Modifiers::SHIFT, 1);
+    assert_eq!(selection.get(), vec![2, 3, 4], "the anchor stays");
+    key(&mut ui, Key::ArrowDown, Modifiers::SHIFT);
+    assert_eq!(selection.get(), vec![2, 3, 4, 5], "Shift-Down extends");
+    key(&mut ui, Key::ArrowUp, Modifiers::SHIFT);
+    key(&mut ui, Key::ArrowUp, Modifiers::SHIFT);
+    key(&mut ui, Key::ArrowUp, Modifiers::SHIFT);
+    assert_eq!(selection.get(), vec![2], "and shrinks back to the anchor");
+    key(&mut ui, Key::ArrowUp, Modifiers::SHIFT);
+    assert_eq!(selection.get(), vec![1, 2], "past it");
+    key(&mut ui, Key::ArrowDown, Modifiers::NONE);
+    assert_eq!(selection.get(), vec![2], "a plain arrow collapses");
+    key(&mut ui, Key::Character('a'), Modifiers::PRIMARY);
+    assert_eq!(selection.get(), (1..=8).collect::<Vec<_>>(), "select all");
+    key(&mut ui, Key::Enter, Modifiers::NONE);
+    assert_eq!(log.borrow().activated, vec![(1..=8).collect::<Vec<_>>()]);
+    // A double click makes the row part of the selection, then activates
+    // the selection.
+    click(&mut ui, "vm 6", Modifiers::NONE, 1);
+    click(&mut ui, "vm 6", Modifiers::NONE, 2);
+    assert_eq!(log.borrow().activated.last(), Some(&vec![6]));
+    // The selection can be set by the app, and the rows follow.
+    selection.set(vec![1, 8]);
+    ui.flush();
+    key(&mut ui, Key::Enter, Modifiers::NONE);
+    assert_eq!(log.borrow().activated.last(), Some(&vec![1, 8]));
+}
+
+#[cfg(target_vendor = "apple")]
+#[test]
+fn a_control_click_on_macos_is_left_to_the_context_menu() {
+    let items = signal(vms(4));
+    let selection = signal(vec![1, 2]);
+    let mut ui = ui_for(Theme::system(), move || {
+        multi_list(items, selection, Shared::default())
+    });
+    click(&mut ui, "vm 2", Modifiers::CONTROL, 1);
+    assert_eq!(selection.get(), vec![1, 2], "the selection is kept");
+}
+
+#[test]
+fn the_context_menu_acts_on_the_selection_or_the_clicked_row() {
+    let items = signal(vms(6));
+    let selection = signal(vec![2, 3]);
+    let log = Shared::default();
+    let l = log.clone();
+    let mut ui = ui_for(Theme::system(), move || {
+        multi_list(items, selection, l.clone())
+    });
+    // On a selected row: the whole selection.
+    let r3 = row_widget(&ui, "vm 3");
+    assert!(ui.request_context_menu(r3, 4.0, 4.0));
+    assert!(ui.context_menu_item(&["Stop 2"]).is_some());
+    ui.choose_context_menu_item(&["Stop 2"]).unwrap();
+    assert_eq!(log.borrow().chosen, vec![vec![2, 3]]);
+    assert_eq!(selection.get(), vec![2, 3], "unchanged");
+    // On a row outside it: that row, which becomes the selection.
+    let r5 = row_widget(&ui, "vm 5");
+    assert!(ui.request_context_menu(r5, 4.0, 4.0));
+    ui.choose_context_menu_item(&["Stop 1"]).unwrap();
+    assert_eq!(log.borrow().chosen.last(), Some(&vec![5]));
+    assert_eq!(selection.get(), vec![5]);
+    // On the list itself (the Menu key): the selection.
+    selection.set(vec![1, 4, 6]);
+    ui.flush();
+    let list = list_widget(&ui);
+    assert!(ui.request_context_menu(list, 4.0, 4.0));
+    ui.choose_context_menu_item(&["Stop 3"]).unwrap();
+    assert_eq!(log.borrow().chosen.last(), Some(&vec![1, 4, 6]));
+    assert_eq!(
+        log.borrow().menus,
+        vec![vec![2, 3], vec![5], vec![1, 4, 6]],
+        "the hook ran once per request"
+    );
+}
+
+#[test]
+fn the_list_and_its_rows_have_list_roles() {
+    let items = signal(vms(2));
+    let selection = signal(Vec::<u32>::new());
+    let ui = ui_for(Theme::system(), move || {
+        multi_list(items, selection, Shared::default())
+    });
+    let tree = ui.a11y_tree();
+    let lines: Vec<&str> = tree.lines().map(str::trim).collect();
+    assert!(
+        lines.contains(&r#"list "Virtual machines" id="list" focusable"#),
+        "{tree}"
+    );
+    assert!(
+        lines.contains(&r#"list-item "vm 1" id="list.row" help="Running""#),
+        "{tree}"
+    );
+    assert!(
+        lines.contains(&r#"list-item "vm 2" id="list.row" help="Stopped""#),
+        "{tree}"
+    );
+    // The row's own texts are folded into it.
+    assert!(
+        !lines.iter().any(|l| l.starts_with(r#"text "vm 1""#)),
+        "{tree}"
+    );
+}
+
+#[test]
+fn rows_show_the_selection_and_whether_the_list_has_focus() {
+    let items = signal(vms(3));
+    let selection = signal(Some(2));
+    let mut ui = ui_for(Theme::system(), move || {
+        single_list(items, selection, Shared::default())
+    });
+    let bg = |ui: &HeadlessUi, title: &str| ui.widgets[&row_widget(ui, title)].background;
+    let rest = bg(&ui, "vm 1");
+    let unfocused = bg(&ui, "vm 2");
+    assert_ne!(rest, unfocused, "selected without focus");
+    ui.focus(list_widget(&ui));
+    let focused = bg(&ui, "vm 2");
+    assert_ne!(
+        focused, unfocused,
+        "the selection is emphasised while focused"
+    );
+    assert_eq!(bg(&ui, "vm 1"), rest);
+    ui.blur();
+    assert_eq!(bg(&ui, "vm 2"), unfocused);
+}
+
+#[test]
+fn rows_that_leave_the_list_leave_the_selection() {
+    let items = signal(vms(5));
+    let selection = signal(vec![2, 4, 99]);
+    let mut ui = ui_for(Theme::system(), move || {
+        multi_list(items, selection, Shared::default())
+    });
+    // 99 was never in the list (a selection restored early): kept.
+    items.update(|v| v.retain(|vm| vm.id != 4));
+    ui.flush();
+    assert_eq!(selection.get(), vec![2, 99]);
+    items.update(|v| {
+        v.push(Vm {
+            id: 99,
+            name: "vm 99".into(),
+            state: "Running",
+        })
+    });
+    ui.flush();
+    assert_eq!(selection.get(), vec![2, 99]);
+    items.update(|v| v.retain(|vm| vm.id != 99));
+    ui.flush();
+    assert_eq!(selection.get(), vec![2]);
+    // A single selection whose row goes is cleared.
+    let items = signal(vms(3));
+    let single = signal(Some(3));
+    let mut ui = ui_for(Theme::system(), move || {
+        single_list(items, single, Shared::default())
+    });
+    items.update(|v| v.truncate(2));
+    ui.flush();
+    assert_eq!(single.get(), None);
+}
+
+#[test]
+fn an_empty_list_shows_its_empty_state() {
+    for (name, theme) in IDIOMS {
+        let items = signal(Vec::<Vm>::new());
+        let mut ui = ui_for(theme(), move || {
+            List::new(move || items.get(), |vm| vm.id, row)
+                .empty(|| EmptyState::new("No Virtual Machines"))
+                .into()
+        });
+        assert!(ui.has_text("No Virtual Machines"), "{name}");
+        assert!(
+            ui.is_hidden(ui.only(crate::protocol::WidgetKind::Scroll)),
+            "{name}"
+        );
+        items.set(vms(2));
+        ui.flush();
+        assert!(
+            ui.is_hidden(ui.find_by_text("No Virtual Machines").unwrap()),
+            "{name}"
+        );
+        assert!(
+            !ui.is_hidden(ui.only(crate::protocol::WidgetKind::Scroll)),
+            "{name}"
+        );
+        assert_eq!(tagged(&ui, tags::LIST_ROW).len(), 2, "{name}");
+    }
+}
+
+#[test]
+fn rows_are_at_least_the_idioms_row_height() {
+    for (name, theme) in IDIOMS {
+        let theme = theme();
+        let height = theme
+            .layout
+            .row_height(crate::protocol::ControlSize::Regular);
+        let items = signal(vms(3));
+        let ui = ui_for(theme, move || {
+            List::new(
+                move || items.get(),
+                |vm| vm.id,
+                |vm| ListRow::new(vm.name.clone()),
+            )
+            .into()
+        });
+        for id in tagged(&ui, tags::LIST_ROW) {
+            assert!(ui.widgets[&id].frame.height >= height, "{name}");
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Operation counts
+
+const ROWS: u32 = 500;
+
+/// Mutations to mount a window holding a `ROWS`-row list.
+fn mount_mutations(items: Signal<Vec<Vm>>, selection: Signal<Vec<u32>>) -> Vec<Mutation> {
+    let core = UiCore::new(
+        App::new().window(
+            Window::new("t", move || multi_list(items, selection, Shared::default()))
+                .size(400.0, 600.0),
+        ),
+    );
+    core.init()
+}
+
+/// The fixed budget, per row and overall, for mounting a list. Each row is
+/// three widgets (its surface, title and subtitle), created with their
+/// props and then given a frame: six mutations a row. The constant covers
+/// the window, the list surface, its scroll view and content size.
+const PER_ROW: usize = 6;
+const FIXED: usize = 12;
+
+#[test]
+fn a_500_row_list_mounts_within_a_fixed_operation_budget() {
+    let items = signal(vms(ROWS));
+    let selection = signal(Vec::<u32>::new());
+    let batch = mount_mutations(items, selection);
+    let creates = batch
+        .iter()
+        .filter(|m| matches!(m, Mutation::Create { .. }))
+        .count();
+    let rows = ROWS as usize;
+    assert_eq!(
+        creates,
+        3 * rows + 2,
+        "three widgets a row, plus list and scroll"
+    );
+    assert!(
+        batch.len() <= PER_ROW * rows + FIXED,
+        "{} mutations for {rows} rows, budget {}",
+        batch.len(),
+        PER_ROW * rows + FIXED
+    );
+}
+
+#[test]
+fn work_on_a_500_row_list_is_proportional_to_what_changed() {
+    let items = signal(vms(ROWS));
+    let selection = signal(Vec::<u32>::new());
+    let log = Shared::default();
+    let l = log.clone();
+    let mut ui = ui_for(Theme::system(), move || {
+        multi_list(items, selection, l.clone())
+    });
+    assert_eq!(tagged(&ui, tags::LIST_ROW).len(), ROWS as usize);
+    let list = list_widget(&ui);
+    ui.focus(list);
+    // Moving the selection repaints the row it leaves and the row it
+    // enters: background, title and subtitle colour each.
+    let down = |ui: &mut HeadlessUi, modifiers| {
+        ui.deliver(Event::KeyDown {
+            id: list,
+            key: Key::ArrowDown,
+            modifiers,
+        })
+    };
+    down(&mut ui, Modifiers::NONE);
+    assert_eq!(selection.get(), vec![1]);
+    let moved = down(&mut ui, Modifiers::NONE);
+    assert_eq!(selection.get(), vec![2]);
+    assert!(moved <= 6, "moving the selection: {moved} mutations");
+    let extended = down(&mut ui, Modifiers::SHIFT);
+    assert_eq!(selection.get(), vec![2, 3]);
+    assert!(extended <= 3, "extending it by a row: {extended} mutations");
+    // Select all, and every row repaints once.
+    let all = ui.deliver(Event::KeyDown {
+        id: list,
+        key: Key::Character('a'),
+        modifiers: Modifiers::PRIMARY,
+    });
+    assert!(all <= 3 * ROWS as usize, "select all: {all}");
+}
+
+#[test]
+fn item_changes_on_a_500_row_list_cost_only_the_rows_that_changed() {
+    let items = signal(vms(ROWS));
+    let selection = signal(Vec::<u32>::new());
+    let core = UiCore::new(
+        App::new().window(
+            Window::new("t", move || multi_list(items, selection, Shared::default()))
+                .size(400.0, 600.0),
+        ),
+    );
+    let mounted = core.init();
+    let created = |batch: &[Mutation]| {
+        batch
+            .iter()
+            .filter(|m| matches!(m, Mutation::Create { .. }))
+            .count()
+    };
+    let destroyed = |batch: &[Mutation]| {
+        batch
+            .iter()
+            .filter(|m| matches!(m, Mutation::Destroy { .. }))
+            .count()
+    };
+    assert_eq!(created(&mounted), 3 * ROWS as usize + 2);
+    // Appending a row mounts that row: its three widgets, their frames,
+    // and the scroll view's new content size.
+    items.update(|v| {
+        v.push(Vm {
+            id: ROWS + 1,
+            name: "vm new".into(),
+            state: "Running",
+        })
+    });
+    let appended = core.flush();
+    assert_eq!(created(&appended), 3, "{appended:#?}");
+    assert_eq!(destroyed(&appended), 0);
+    assert!(
+        appended.len() <= PER_ROW + 2,
+        "appending: {} mutations",
+        appended.len()
+    );
+    // Changing one row's subtitle patches that one widget.
+    items.update(|v| v[250].state = "Paused");
+    let patched = core.flush();
+    assert_eq!(
+        patched.len(),
+        2,
+        "the subtitle and the row's description: {patched:#?}"
+    );
+    // Removing the last row destroys its three widgets and nothing else
+    // moves.
+    items.update(|v| {
+        v.pop();
+    });
+    let removed = core.flush();
+    assert_eq!(destroyed(&removed), 3);
+    assert!(removed.len() <= 3 + 2, "removing: {removed:#?}");
+    // Moving a row to the top reorders its widgets; nothing is created or
+    // destroyed.
+    items.update(|v| {
+        let last = v.pop().unwrap();
+        v.insert(0, last);
+    });
+    let moved = core.flush();
+    assert_eq!(created(&moved), 0);
+    assert_eq!(destroyed(&moved), 0);
+    assert!(
+        moved.iter().any(|m| matches!(m, Mutation::Reorder { .. })),
+        "{moved:#?}"
+    );
+}
+
+// ---------------------------------------------------------------------------
+// Review regressions (PR #28): each failed before its fix.
+
+/// The keyboard starts from the bound selection, not a row the list
+/// remembered from an earlier click.
+#[test]
+fn arrow_keys_start_from_a_selection_the_app_changed() {
+    for (name, theme) in IDIOMS {
+        let items = signal(vms(8));
+        let single = signal(None);
+        let mut ui = ui_for(theme(), move || {
+            single_list(items, single, Shared::default())
+        });
+        click(&mut ui, "vm 2", Modifiers::NONE, 1);
+        single.set(Some(6));
+        ui.flush();
+        key(&mut ui, Key::ArrowDown, Modifiers::NONE);
+        assert_eq!(single.get(), Some(7), "{name}: single");
+
+        let multi = signal(Vec::new());
+        let mut ui = ui_for(theme(), move || multi_list(items, multi, Shared::default()));
+        click(&mut ui, "vm 2", Modifiers::NONE, 1);
+        multi.set(vec![5, 6]);
+        ui.flush();
+        key(&mut ui, Key::ArrowDown, Modifiers::SHIFT);
+        assert_eq!(
+            multi.get(),
+            vec![6, 7],
+            "{name}: extends from the new selection"
+        );
+    }
+}
+
+/// A modified double click edits the selection and activates nothing.
+#[test]
+fn a_modified_double_click_does_not_activate() {
+    for modifiers in [Modifiers::PRIMARY, Modifiers::SHIFT] {
+        let items = signal(vms(8));
+        let selection = signal(vec![1, 2]);
+        let log = Shared::default();
+        let l = log.clone();
+        let mut ui = ui_for(Theme::system(), move || {
+            multi_list(items, selection, l.clone())
+        });
+        click(&mut ui, "vm 4", modifiers, 2);
+        assert!(
+            log.borrow().activated.is_empty(),
+            "{modifiers:?}: {:?}",
+            log.borrow().activated
+        );
+    }
+}
+
+/// The empty state takes the list's frame, so it centres in the list.
+#[test]
+fn an_empty_lists_empty_state_centres_in_the_list() {
+    for (name, theme) in IDIOMS {
+        let ui = ui_for(theme(), || {
+            List::new(Vec::<Vm>::new, |vm| vm.id, row)
+                .empty(|| EmptyState::new("Empty"))
+                .into()
+        });
+        let list = ui.absolute_frame(list_widget(&ui));
+        let f = super::frame_of(&ui, "Empty");
+        let mid = |a: f32, len: f32| a + len / 2.0;
+        assert!(
+            (mid(f.y, f.height) - mid(list.y, list.height)).abs() <= 1.0,
+            "{name}: {f:?} in {list:?}"
+        );
+        assert!(
+            (mid(f.x, f.width) - mid(list.x, list.width)).abs() <= 1.0,
+            "{name}: {f:?} in {list:?}"
+        );
+    }
+}
+
+/// A focused list rebuilt in place (under an outer `Dyn`) keeps its
+/// widget and focus, and so keeps painting its selection as focused.
+#[test]
+fn a_focused_list_rebuilt_in_place_keeps_its_focused_selection() {
+    let rerender = signal(false);
+    let items = signal(vms(8));
+    let selected = signal(Some(2));
+    let mut ui = ui_for(Theme::system(), move || {
+        crate::view::Dyn::new(move || {
+            let _ = rerender.get();
+            single_list(items, selected, Shared::default())
+        })
+        .into()
+    });
+    let list = list_widget(&ui);
+    ui.focus(list);
+    let row = row_widget(&ui, "vm 2");
+    let active = ui.widgets[&row].background;
+    rerender.set(true);
+    ui.flush();
+    assert_eq!(ui.focused(), Some(list));
+    assert_eq!(ui.widgets[&row].background, active);
+}
+
+/// Return in a focused list activates its rows and is not also the
+/// default button's.
+#[test]
+fn return_in_a_list_does_not_also_press_the_default_button() {
+    use crate::protocol::ButtonRole;
+    use crate::view::{Button, Column};
+    let items = signal(vms(2));
+    let selection = signal(Some(1));
+    let log = Shared::default();
+    let l = log.clone();
+    let submits = signal(0_u32);
+    let mut ui = ui_for(Theme::system(), move || {
+        Column::new()
+            .child(single_list(items, selection, l.clone()))
+            .child(
+                Button::new("Submit")
+                    .role(ButtonRole::Default)
+                    .on_click(move || submits.update(|n| *n += 1)),
+            )
+            .into()
+    });
+    let list = list_widget(&ui);
+    ui.focus(list);
+    key(&mut ui, Key::Enter, Modifiers::NONE);
+    assert_eq!(log.borrow().activated, vec![vec![1]]);
+    assert_eq!(submits.get(), 0);
+}
+
+/// Selected keys whose rows are not in the list stay selected but are
+/// never acted on: not by the context menu, not by activation.
+#[test]
+fn keys_not_in_the_list_are_never_acted_on() {
+    let items = signal(vms(3));
+    let selection = signal(vec![2, 99]);
+    let log = Shared::default();
+    let l = log.clone();
+    let mut ui = ui_for(Theme::system(), move || {
+        multi_list(items, selection, l.clone())
+    });
+    let id = row_widget(&ui, "vm 2");
+    ui.request_context_menu(id, 4.0, 4.0);
+    assert_eq!(log.borrow().menus, vec![vec![2]]);
+    let list = list_widget(&ui);
+    ui.request_context_menu(list, 4.0, 4.0);
+    assert_eq!(log.borrow().menus[1], vec![2], "the list's own menu");
+    ui.focus(list);
+    key(&mut ui, Key::Enter, Modifiers::NONE);
+    assert_eq!(log.borrow().activated, vec![vec![2]]);
+    assert_eq!(
+        selection.get(),
+        vec![2, 99],
+        "the pending key stays selected"
+    );
+}
+
+/// A list that does not select activates the row last clicked on Return.
+#[test]
+fn a_list_without_selection_activates_the_clicked_row_on_return() {
+    let calls = signal(Vec::new());
+    let mut ui = ui_for(Theme::system(), move || {
+        List::new(|| vms(2), |v| v.id, row)
+            .on_activate(move |ids| calls.set(ids))
+            .into()
+    });
+    click(&mut ui, "vm 2", Modifiers::NONE, 1);
+    key(&mut ui, Key::Enter, Modifiers::NONE);
+    assert_eq!(calls.get(), vec![2]);
+}
+
+/// The plain-data form: keyed rows in a signal, with accessories by key.
+#[test]
+fn a_list_of_plain_data_rows() {
+    use crate::components::content::{ListItem, ListRowProps};
+    let items = signal(vec![
+        ListItem::new(1_u32, ListRowProps::new("build-01").subtitle("Running")),
+        ListItem::new(2, ListRowProps::new("build-02")),
+    ]);
+    let selection = signal(Vec::new());
+    let mut ui = ui_for(Theme::system(), move || {
+        List::from_items(items)
+            .multi_selection(selection)
+            .accessory(|k| (*k == 1).then(|| crate::view::Text::new("badge").into()))
+            .into()
+    });
+    assert_eq!(tagged(&ui, tags::LIST_ROW).len(), 2);
+    assert!(ui.has_text("badge"));
+    click(&mut ui, "build-02", Modifiers::NONE, 1);
+    assert_eq!(selection.get(), vec![2]);
+    items.update(|v| v.push(ListItem::new(3, ListRowProps::new("build-03"))));
+    ui.flush();
+    assert_eq!(tagged(&ui, tags::LIST_ROW).len(), 3);
+}
+
+// ---------------------------------------------------------------------------
+// Review round 2 regression (PR #28): failed before its fix.
+
+/// The row last clicked survives an unrelated rebuild of an ancestor that
+/// keeps the list's widget, so Return still activates it.
+#[test]
+fn the_last_clicked_row_survives_an_ancestor_rebuild() {
+    let calls = signal(Vec::new());
+    let redraw = signal(0_u32);
+    let mut ui = ui_for(Theme::system(), move || {
+        crate::view::Dyn::new(move || {
+            let _ = redraw.get();
+            List::new(|| vms(3), |v| v.id, row)
+                .on_activate(move |ids| calls.set(ids))
+                .into()
+        })
+        .into()
+    });
+    click(&mut ui, "vm 2", Modifiers::NONE, 1);
+    let (list, row2) = (list_widget(&ui), row_widget(&ui, "vm 2"));
+    for n in 1..=2 {
+        redraw.set(n);
+        ui.flush();
+        assert_eq!(ui.focused(), Some(list), "rebuild {n}: same focused list");
+        assert_eq!(row_widget(&ui, "vm 2"), row2, "rebuild {n}: same row");
+    }
+    key(&mut ui, Key::Enter, Modifiers::NONE);
+    assert_eq!(calls.get(), vec![2]);
+}

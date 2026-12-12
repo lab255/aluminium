@@ -1,0 +1,693 @@
+//! Direct2D drawing for the presentation primitives: rounded surfaces,
+//! surface shadows, surface opacity and `Shape`.
+//!
+//! * **Rounded surfaces** (`CornerRadius`, `CornerRadii`). A surface with
+//!   any radius paints itself with Direct2D, antialiased: its parent's
+//!   colour in the corners, then its fill and border as one rounded path
+//!   (radii fitted as CSS does, `logic::fit_radii`). Native child windows
+//!   are clipped to the surface's rectangle, not to its rounded corners.
+//! * **Shadows** (`Shadow`). A child window cannot draw outside its
+//!   bounds, so the *parent* draws each child surface's shadow when it
+//!   paints its own background (a surface's `WM_PAINT`, a window's or
+//!   scroll view's `WM_ERASEBKGND`), under the child: the surface's rounded
+//!   shape offset and blurred, approximated by stacked translucent layers
+//!   (`logic::shadow_layers`). Moving, hiding or restyling a surface with a
+//!   shadow repaints its parent.
+//! * **Opacity** (`Opacity`). A surface with opacity below 1 becomes a
+//!   layered child window (`WS_EX_LAYERED`, `SetLayeredWindowAttributes`),
+//!   which the desktop compositor blends with everything inside it as one
+//!   group. Layered child windows need Windows 8 and an executable that
+//!   declares it in its manifest; `layered_children_supported` probes for
+//!   them once, and `Capabilities::surface_opacity` reports the result. A
+//!   shape draws its own opacity as a Direct2D layer, so shapes always
+//!   have it. Opacity 0 is drawn at 1/255 so the surface keeps taking
+//!   pointer input, as the contract asks.
+//! * **Shapes.** A `Shape` is a surface-class window that paints its
+//!   parent's colour, then the path (`ID2D1PathGeometry`, the view box
+//!   scaled to the frame on each axis; stroke widths are points, not
+//!   scaled) filled, then stroked, inside a layer at the shape's opacity.
+//!   Because the window paints its parent's colour behind the path, a
+//!   shape over a sibling (an image, say) hides the sibling's pixels in its
+//!   rectangle.
+//!
+//! This is Direct2D drawing into each window's DC (an `ID2D1DCRenderTarget`
+//! the session keeps), not a DirectComposition visual tree.
+
+use aluminium_core::protocol::{
+    ColorValue, CornerRadii, FillRule, LineCap, LineJoin, PathCommand, Rgba, ShapePath, Stroke,
+};
+
+use super::appearance::{resolve, Palette};
+use super::state::{Shared, State, WidgetData};
+use crate::logic::{fit_radii, shadow_layers};
+
+use windows::core::Result;
+use windows::Win32::Foundation::{HWND, POINT, RECT};
+use windows::Win32::Graphics::Direct2D::Common::{
+    D2D1_ALPHA_MODE_PREMULTIPLIED, D2D1_BEZIER_SEGMENT, D2D1_COLOR_F, D2D1_FIGURE_BEGIN_FILLED,
+    D2D1_FIGURE_END_CLOSED, D2D1_FIGURE_END_OPEN, D2D1_FILL_MODE_ALTERNATE, D2D1_FILL_MODE_WINDING,
+    D2D1_PIXEL_FORMAT, D2D_RECT_F, D2D_SIZE_F,
+};
+use windows::Win32::Graphics::Direct2D::{
+    D2D1CreateFactory, ID2D1DCRenderTarget, ID2D1Factory, ID2D1GeometrySink, ID2D1PathGeometry,
+    ID2D1RenderTarget, ID2D1StrokeStyle, D2D1_ANTIALIAS_MODE_PER_PRIMITIVE, D2D1_ARC_SEGMENT,
+    D2D1_ARC_SIZE_SMALL, D2D1_CAP_STYLE_FLAT, D2D1_CAP_STYLE_ROUND, D2D1_CAP_STYLE_SQUARE,
+    D2D1_DASH_STYLE_SOLID, D2D1_FACTORY_TYPE_SINGLE_THREADED, D2D1_FEATURE_LEVEL_DEFAULT,
+    D2D1_LAYER_OPTIONS_NONE, D2D1_LAYER_PARAMETERS, D2D1_LINE_JOIN_BEVEL,
+    D2D1_LINE_JOIN_MITER_OR_BEVEL, D2D1_LINE_JOIN_ROUND, D2D1_QUADRATIC_BEZIER_SEGMENT,
+    D2D1_RENDER_TARGET_PROPERTIES, D2D1_RENDER_TARGET_TYPE_DEFAULT, D2D1_RENDER_TARGET_USAGE_NONE,
+    D2D1_STROKE_STYLE_PROPERTIES, D2D1_SWEEP_DIRECTION_CLOCKWISE,
+};
+use windows::Win32::Graphics::Dxgi::Common::DXGI_FORMAT_B8G8R8A8_UNORM;
+use windows::Win32::Graphics::Gdi::{InvalidateRect, MapWindowPoints, HDC};
+use windows::Win32::UI::WindowsAndMessaging::{
+    CreateWindowExW, DestroyWindow, GetParent, GetWindowLongPtrW, GetWindowRect, IsWindowVisible,
+    SetLayeredWindowAttributes, SetWindowLongPtrW, GWL_EXSTYLE, LWA_ALPHA, WINDOW_EX_STYLE,
+    WS_CHILD, WS_EX_LAYERED, WS_POPUP,
+};
+use windows_numerics::Vector2 as D2D_POINT_2F;
+
+/// A shape's drawing props (`WidgetData::shape`).
+#[derive(Default)]
+pub(super) struct ShapeData {
+    pub(super) path: Option<ShapePath>,
+    pub(super) fill: Option<ColorValue>,
+    pub(super) stroke: Option<Stroke>,
+}
+
+/// The session's Direct2D objects, created on first use.
+pub(super) struct D2d {
+    factory: ID2D1Factory,
+    target: Option<ID2D1DCRenderTarget>,
+}
+
+/// `D2DERR_RECREATE_TARGET`: the render target must be created again.
+const RECREATE_TARGET: i32 = 0x8899_000Cu32 as i32;
+
+fn color(c: Rgba, opacity: f32) -> D2D1_COLOR_F {
+    D2D1_COLOR_F {
+        r: f32::from(c.r) / 255.0,
+        g: f32::from(c.g) / 255.0,
+        b: f32::from(c.b) / 255.0,
+        a: f32::from(c.a) / 255.0 * opacity,
+    }
+}
+
+fn point(x: f32, y: f32) -> D2D_POINT_2F {
+    D2D_POINT_2F { X: x, Y: y }
+}
+
+/// Paint into `hdc` (whose client area is `rect`, pixels) with `draw`,
+/// on the session's render target. Returns false when Direct2D is not
+/// available, so the caller can paint with GDI instead.
+fn with_target(
+    shared: &Shared,
+    hdc: HDC,
+    rect: &RECT,
+    draw: impl FnOnce(&ID2D1Factory, &ID2D1RenderTarget) -> Result<()>,
+) -> bool {
+    let mut slot = shared.d2d.borrow_mut();
+    if slot.is_none() {
+        // SAFETY: creates a single-threaded factory used on this thread.
+        let factory =
+            unsafe { D2D1CreateFactory::<ID2D1Factory>(D2D1_FACTORY_TYPE_SINGLE_THREADED, None) };
+        match factory {
+            Ok(factory) => {
+                *slot = Some(D2d {
+                    factory,
+                    target: None,
+                })
+            }
+            Err(_) => return false,
+        }
+    }
+    let Some(d2d) = slot.as_mut() else {
+        return false;
+    };
+    if d2d.target.is_none() {
+        let props = D2D1_RENDER_TARGET_PROPERTIES {
+            r#type: D2D1_RENDER_TARGET_TYPE_DEFAULT,
+            pixelFormat: D2D1_PIXEL_FORMAT {
+                format: DXGI_FORMAT_B8G8R8A8_UNORM,
+                alphaMode: D2D1_ALPHA_MODE_PREMULTIPLIED,
+            },
+            // Device pixels: the callers convert points themselves.
+            dpiX: 96.0,
+            dpiY: 96.0,
+            usage: D2D1_RENDER_TARGET_USAGE_NONE,
+            minLevel: D2D1_FEATURE_LEVEL_DEFAULT,
+        };
+        // SAFETY: props is fully initialized.
+        match unsafe { d2d.factory.CreateDCRenderTarget(&props) } {
+            Ok(target) => d2d.target = Some(target),
+            Err(_) => return false,
+        }
+    }
+    let (Some(target), factory) = (d2d.target.clone(), d2d.factory.clone()) else {
+        return false;
+    };
+    drop(slot);
+    // SAFETY: hdc is the DC being painted and rect its client area; the
+    // drawing calls are bracketed by BeginDraw/EndDraw.
+    let ok = unsafe {
+        if target.BindDC(hdc, rect).is_err() {
+            return false;
+        }
+        target.BeginDraw();
+        target.SetAntialiasMode(D2D1_ANTIALIAS_MODE_PER_PRIMITIVE);
+        let drawn = draw(&factory, &target);
+        let ended = target.EndDraw(None, None);
+        if let Err(e) = &ended {
+            if e.code().0 == RECREATE_TARGET {
+                if let Some(d2d) = shared.d2d.borrow_mut().as_mut() {
+                    d2d.target = None;
+                }
+            }
+        }
+        drawn.is_ok() && ended.is_ok()
+    };
+    ok
+}
+
+/// A rounded rectangle path in `rect` (pixels) with radii already fitted.
+fn rounded_path(
+    factory: &ID2D1Factory,
+    rect: D2D_RECT_F,
+    r: [f32; 4],
+) -> Result<ID2D1PathGeometry> {
+    // SAFETY: COM calls on objects of this thread; the sink is closed
+    // before the geometry is used.
+    unsafe {
+        let path = factory.CreatePathGeometry()?;
+        let sink = path.Open()?;
+        let (l, t, rt, b) = (rect.left, rect.top, rect.right, rect.bottom);
+        let arc = |sink: &ID2D1GeometrySink, x: f32, y: f32, radius: f32| {
+            if radius > 0.0 {
+                sink.AddArc(&D2D1_ARC_SEGMENT {
+                    point: point(x, y),
+                    size: D2D_SIZE_F {
+                        width: radius,
+                        height: radius,
+                    },
+                    rotationAngle: 0.0,
+                    sweepDirection: D2D1_SWEEP_DIRECTION_CLOCKWISE,
+                    arcSize: D2D1_ARC_SIZE_SMALL,
+                });
+            } else {
+                sink.AddLine(point(x, y));
+            }
+        };
+        sink.BeginFigure(point(l + r[0], t), D2D1_FIGURE_BEGIN_FILLED);
+        sink.AddLine(point(rt - r[1], t));
+        arc(&sink, rt, t + r[1], r[1]);
+        sink.AddLine(point(rt, b - r[2]));
+        arc(&sink, rt - r[2], b, r[2]);
+        sink.AddLine(point(l + r[3], b));
+        arc(&sink, l, b - r[3], r[3]);
+        sink.AddLine(point(l, t + r[0]));
+        arc(&sink, l + r[0], t, r[0]);
+        sink.EndFigure(D2D1_FIGURE_END_CLOSED);
+        sink.Close()?;
+        Ok(path)
+    }
+}
+
+fn radii_px(radii: CornerRadii, dpi: u32) -> [f32; 4] {
+    let s = dpi as f32 / 96.0;
+    [
+        radii.top_left * s,
+        radii.top_right * s,
+        radii.bottom_right * s,
+        radii.bottom_left * s,
+    ]
+}
+
+fn has_radius(radii: CornerRadii) -> bool {
+    [
+        radii.top_left,
+        radii.top_right,
+        radii.bottom_right,
+        radii.bottom_left,
+    ]
+    .iter()
+    .any(|r| *r > 0.0)
+}
+
+/// Whether surface `w` paints itself with Direct2D (rounded, or a shape).
+pub(super) fn paints_with_d2d(w: &WidgetData) -> bool {
+    w.shape.is_some() || has_radius(w.radii)
+}
+
+/// What a surface paints: resolved in `paint_surface` from its state.
+pub(super) struct SurfacePaint {
+    pub(super) behind: Rgba,
+    pub(super) fill: Rgba,
+    pub(super) border: Option<(Rgba, f32)>,
+    pub(super) radii: CornerRadii,
+    pub(super) dpi: u32,
+}
+
+/// Paint a rounded surface: `behind` (its parent's colour) in the
+/// corners, then its fill and border, then its children's shadows.
+pub(super) fn paint_rounded_surface(
+    shared: &Shared,
+    hwnd: HWND,
+    hdc: HDC,
+    rect: &RECT,
+    paint: &SurfacePaint,
+) -> bool {
+    let shadows = child_shadows(shared, hwnd);
+    with_target(shared, hdc, rect, |factory, target| {
+        // SAFETY: drawing between BeginDraw and EndDraw on this thread.
+        unsafe {
+            target.Clear(Some(&color(paint.behind, 1.0)));
+            let (w, h) = (
+                (rect.right - rect.left) as f32,
+                (rect.bottom - rect.top) as f32,
+            );
+            let r = fit_radii(radii_px(paint.radii, paint.dpi), w, h);
+            let outer = D2D_RECT_F {
+                left: 0.0,
+                top: 0.0,
+                right: w,
+                bottom: h,
+            };
+            let fill = target.CreateSolidColorBrush(&color(paint.fill, 1.0), None)?;
+            target.FillGeometry(&rounded_path(factory, outer, r)?, &fill, None);
+            if let Some((border, width)) = paint.border {
+                let half = width / 2.0;
+                let inset = D2D_RECT_F {
+                    left: half,
+                    top: half,
+                    right: w - half,
+                    bottom: h - half,
+                };
+                let inner = fit_radii(r.map(|r| (r - half).max(0.0)), w - width, h - width);
+                let brush = target.CreateSolidColorBrush(&color(border, 1.0), None)?;
+                target.DrawGeometry(&rounded_path(factory, inset, inner)?, &brush, width, None);
+            }
+            draw_shadows(factory, target, &shadows)?;
+        }
+        Ok(())
+    })
+}
+
+/// One child surface's shadow, resolved for painting by its parent.
+pub(super) struct ChildShadow {
+    /// The child's rectangle in the parent's client pixels.
+    rect: D2D_RECT_F,
+    radii: [f32; 4],
+    color: Rgba,
+    offset: (f32, f32),
+    blur: f32,
+}
+
+/// The shadows of `parent`'s visible child surfaces, in the parent's
+/// client pixels.
+pub(super) fn child_shadows(shared: &Shared, parent: HWND) -> Vec<ChildShadow> {
+    let st = shared.state.borrow();
+    st.widgets
+        .values()
+        .filter_map(|w| {
+            let shadow = w.shadow?;
+            // SAFETY: plain window-manager queries on live windows.
+            unsafe {
+                if GetParent(w.hwnd).ok()? != parent || !IsWindowVisible(w.hwnd).as_bool() {
+                    return None;
+                }
+            }
+            let mut rect = RECT::default();
+            // SAFETY: rect is valid for writes; two RECT corners are two
+            // POINTs.
+            unsafe {
+                GetWindowRect(w.hwnd, &mut rect).ok()?;
+                let points =
+                    std::slice::from_raw_parts_mut(&mut rect as *mut RECT as *mut POINT, 2);
+                MapWindowPoints(None, Some(parent), points);
+            }
+            let dpi = st.windows.get(&w.window.0).map_or(96, |d| d.dpi);
+            let s = dpi as f32 / 96.0;
+            let (width, height) = (
+                (rect.right - rect.left) as f32,
+                (rect.bottom - rect.top) as f32,
+            );
+            Some(ChildShadow {
+                rect: D2D_RECT_F {
+                    left: rect.left as f32,
+                    top: rect.top as f32,
+                    right: rect.right as f32,
+                    bottom: rect.bottom as f32,
+                },
+                radii: fit_radii(radii_px(w.radii, dpi), width, height),
+                color: resolve(shadow.color, Palette::of(&st, w.window)),
+                offset: (shadow.offset_x * s, shadow.offset_y * s),
+                blur: shadow.blur * s,
+            })
+        })
+        .collect()
+}
+
+fn draw_shadows(
+    factory: &ID2D1Factory,
+    target: &ID2D1RenderTarget,
+    shadows: &[ChildShadow],
+) -> Result<()> {
+    for s in shadows {
+        let alpha = f32::from(s.color.a) / 255.0;
+        for (spread, layer_alpha) in shadow_layers(s.blur, alpha) {
+            let rect = D2D_RECT_F {
+                left: s.rect.left + s.offset.0 - spread,
+                top: s.rect.top + s.offset.1 - spread,
+                right: s.rect.right + s.offset.0 + spread,
+                bottom: s.rect.bottom + s.offset.1 + spread,
+            };
+            if rect.right <= rect.left || rect.bottom <= rect.top {
+                continue;
+            }
+            let radii = fit_radii(
+                s.radii.map(|r| (r + spread).max(0.0)),
+                rect.right - rect.left,
+                rect.bottom - rect.top,
+            );
+            let opaque = Rgba { a: 255, ..s.color };
+            // SAFETY: drawing between BeginDraw and EndDraw on this thread.
+            unsafe {
+                let brush = target.CreateSolidColorBrush(&color(opaque, layer_alpha), None)?;
+                target.FillGeometry(&rounded_path(factory, rect, radii)?, &brush, None);
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Paint `parent`'s children's shadows over the background it just
+/// filled with `behind` (a window's or scroll view's `WM_ERASEBKGND`).
+/// Returns false (and paints nothing) when no child has a shadow.
+pub(super) fn paint_background_with_shadows(
+    shared: &Shared,
+    parent: HWND,
+    hdc: HDC,
+    rect: &RECT,
+    behind: Rgba,
+) -> bool {
+    let shadows = child_shadows(shared, parent);
+    if shadows.is_empty() {
+        return false;
+    }
+    with_target(shared, hdc, rect, |factory, target| {
+        // SAFETY: drawing between BeginDraw and EndDraw on this thread.
+        unsafe {
+            target.Clear(Some(&color(behind, 1.0)));
+        }
+        draw_shadows(factory, target, &shadows)
+    })
+}
+
+/// Paint shape `hwnd`: `behind` (its parent's colour), then its path.
+#[allow(clippy::too_many_arguments)]
+pub(super) fn paint_shape(
+    shared: &Shared,
+    hdc: HDC,
+    rect: &RECT,
+    behind: Rgba,
+    path: Option<&ShapePath>,
+    fill: Option<Rgba>,
+    stroke: Option<(Rgba, f32, LineCap, LineJoin)>,
+    opacity: f32,
+) -> bool {
+    with_target(shared, hdc, rect, |factory, target| {
+        // SAFETY: drawing between BeginDraw and EndDraw on this thread.
+        unsafe {
+            target.Clear(Some(&color(behind, 1.0)));
+            let Some(path) = path else {
+                return Ok(());
+            };
+            let (w, h) = (
+                (rect.right - rect.left) as f32,
+                (rect.bottom - rect.top) as f32,
+            );
+            let geometry = shape_geometry(factory, path, w, h)?;
+            let layer = target.CreateLayer(None)?;
+            target.PushLayer(
+                &D2D1_LAYER_PARAMETERS {
+                    contentBounds: D2D_RECT_F {
+                        left: 0.0,
+                        top: 0.0,
+                        right: w,
+                        bottom: h,
+                    },
+                    geometricMask: std::mem::ManuallyDrop::new(None),
+                    maskAntialiasMode: D2D1_ANTIALIAS_MODE_PER_PRIMITIVE,
+                    maskTransform: Default::default(),
+                    opacity: opacity.clamp(0.0, 1.0),
+                    opacityBrush: std::mem::ManuallyDrop::new(None),
+                    layerOptions: D2D1_LAYER_OPTIONS_NONE,
+                },
+                &layer,
+            );
+            if let Some(fill) = fill {
+                let brush = target.CreateSolidColorBrush(&color(fill, 1.0), None)?;
+                target.FillGeometry(&geometry, &brush, None);
+            }
+            if let Some((c, width, cap, join)) = stroke {
+                if width > 0.0 {
+                    let brush = target.CreateSolidColorBrush(&color(c, 1.0), None)?;
+                    let style = stroke_style(factory, cap, join)?;
+                    target.DrawGeometry(&geometry, &brush, width, &style);
+                }
+            }
+            target.PopLayer();
+        }
+        Ok(())
+    })
+}
+
+fn stroke_style(factory: &ID2D1Factory, cap: LineCap, join: LineJoin) -> Result<ID2D1StrokeStyle> {
+    let cap = match cap {
+        LineCap::Round => D2D1_CAP_STYLE_ROUND,
+        LineCap::Square => D2D1_CAP_STYLE_SQUARE,
+        _ => D2D1_CAP_STYLE_FLAT,
+    };
+    let join = match join {
+        LineJoin::Round => D2D1_LINE_JOIN_ROUND,
+        LineJoin::Bevel => D2D1_LINE_JOIN_BEVEL,
+        _ => D2D1_LINE_JOIN_MITER_OR_BEVEL,
+    };
+    // SAFETY: the properties are fully initialized; no dashes.
+    unsafe {
+        factory.CreateStrokeStyle(
+            &D2D1_STROKE_STYLE_PROPERTIES {
+                startCap: cap,
+                endCap: cap,
+                dashCap: cap,
+                lineJoin: join,
+                miterLimit: 10.0,
+                dashStyle: D2D1_DASH_STYLE_SOLID,
+                dashOffset: 0.0,
+            },
+            None,
+        )
+    }
+}
+
+/// `path` scaled from its view box to `width` x `height` pixels.
+fn shape_geometry(
+    factory: &ID2D1Factory,
+    path: &ShapePath,
+    width: f32,
+    height: f32,
+) -> Result<ID2D1PathGeometry> {
+    let sx = width / path.view_box.width;
+    let sy = height / path.view_box.height;
+    let p = |x: f32, y: f32| point(x * sx, y * sy);
+    // SAFETY: COM calls on objects of this thread; the sink is closed
+    // before the geometry is used.
+    unsafe {
+        let geometry = factory.CreatePathGeometry()?;
+        let sink = geometry.Open()?;
+        sink.SetFillMode(match path.fill_rule {
+            FillRule::EvenOdd => D2D1_FILL_MODE_ALTERNATE,
+            _ => D2D1_FILL_MODE_WINDING,
+        });
+        // SVG semantics: a figure is open from MoveTo to the next MoveTo or
+        // Close; after a Close the pen is back at the figure's start.
+        let mut open = false;
+        let mut start = (0.0, 0.0);
+        let mut current = (0.0, 0.0);
+        let begin = |sink: &ID2D1GeometrySink, open: &mut bool, at: (f32, f32)| {
+            if !*open {
+                sink.BeginFigure(p(at.0, at.1), D2D1_FIGURE_BEGIN_FILLED);
+                *open = true;
+            }
+        };
+        for command in &path.commands {
+            match *command {
+                PathCommand::MoveTo { x, y } => {
+                    if open {
+                        sink.EndFigure(D2D1_FIGURE_END_OPEN);
+                        open = false;
+                    }
+                    start = (x, y);
+                    current = (x, y);
+                    begin(&sink, &mut open, start);
+                }
+                PathCommand::LineTo { x, y } => {
+                    begin(&sink, &mut open, current);
+                    sink.AddLine(p(x, y));
+                    current = (x, y);
+                }
+                PathCommand::QuadTo { cx, cy, x, y } => {
+                    begin(&sink, &mut open, current);
+                    sink.AddQuadraticBezier(&D2D1_QUADRATIC_BEZIER_SEGMENT {
+                        point1: p(cx, cy),
+                        point2: p(x, y),
+                    });
+                    current = (x, y);
+                }
+                PathCommand::CubicTo {
+                    c1x,
+                    c1y,
+                    c2x,
+                    c2y,
+                    x,
+                    y,
+                } => {
+                    begin(&sink, &mut open, current);
+                    sink.AddBezier(&D2D1_BEZIER_SEGMENT {
+                        point1: p(c1x, c1y),
+                        point2: p(c2x, c2y),
+                        point3: p(x, y),
+                    });
+                    current = (x, y);
+                }
+                PathCommand::Close => {
+                    if open {
+                        sink.EndFigure(D2D1_FIGURE_END_CLOSED);
+                        open = false;
+                    }
+                    current = start;
+                }
+                _ => {}
+            }
+        }
+        if open {
+            sink.EndFigure(D2D1_FIGURE_END_OPEN);
+        }
+        sink.Close()?;
+        Ok(geometry)
+    }
+}
+
+/// Repaint the parent of `hwnd` (where its shadow is drawn).
+pub(super) fn invalidate_shadow(hwnd: HWND) {
+    // SAFETY: plain window-manager calls on live windows.
+    unsafe {
+        if let Ok(parent) = GetParent(hwnd) {
+            let _ = InvalidateRect(Some(parent), None, true);
+        }
+    }
+}
+
+/// After a change that moves or reshapes widget `w`'s shadow.
+pub(super) fn shadow_changed(st: &State, id: u64) {
+    if let Some(w) = st.widgets.get(&id) {
+        if w.shadow.is_some() {
+            invalidate_shadow(w.hwnd);
+        }
+    }
+}
+
+/// Whether child windows can be layered (`WS_EX_LAYERED` on `WS_CHILD`),
+/// which surface opacity needs: probed once with a throwaway pair of
+/// windows.
+pub(super) fn layered_children_supported() -> bool {
+    static SUPPORTED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *SUPPORTED.get_or_init(|| {
+        // SAFETY: creates and destroys two windows of a system class on
+        // this thread; nothing else sees them.
+        unsafe {
+            let class = windows::core::w!("STATIC");
+            let Ok(host) = CreateWindowExW(
+                WINDOW_EX_STYLE(0),
+                class,
+                None,
+                WS_POPUP,
+                0,
+                0,
+                10,
+                10,
+                None,
+                None,
+                None,
+                None,
+            ) else {
+                return false;
+            };
+            let child = CreateWindowExW(
+                WS_EX_LAYERED,
+                class,
+                None,
+                WS_CHILD,
+                0,
+                0,
+                5,
+                5,
+                Some(host),
+                None,
+                None,
+                None,
+            );
+            let ok = match child {
+                Ok(child) => {
+                    let layered =
+                        GetWindowLongPtrW(child, GWL_EXSTYLE) & WS_EX_LAYERED.0 as isize != 0;
+                    layered
+                        && SetLayeredWindowAttributes(child, Default::default(), 128, LWA_ALPHA)
+                            .is_ok()
+                }
+                Err(_) => false,
+            };
+            let _ = DestroyWindow(host);
+            ok
+        }
+    })
+}
+
+/// Apply surface opacity to `hwnd` as a layered child window; fully
+/// opaque surfaces stop being layered.
+pub(super) fn apply_opacity(hwnd: HWND, opacity: f32) {
+    if !layered_children_supported() {
+        return;
+    }
+    // SAFETY: style and layering calls on a live child window.
+    unsafe {
+        let ex = GetWindowLongPtrW(hwnd, GWL_EXSTYLE);
+        if opacity >= 1.0 {
+            if ex & WS_EX_LAYERED.0 as isize != 0 {
+                SetWindowLongPtrW(hwnd, GWL_EXSTYLE, ex & !(WS_EX_LAYERED.0 as isize));
+            }
+            return;
+        }
+        if ex & WS_EX_LAYERED.0 as isize == 0 {
+            SetWindowLongPtrW(hwnd, GWL_EXSTYLE, ex | WS_EX_LAYERED.0 as isize);
+        }
+        let alpha = (opacity.clamp(0.0, 1.0) * 255.0).round().max(1.0) as u8;
+        let _ = SetLayeredWindowAttributes(hwnd, Default::default(), alpha, LWA_ALPHA);
+    }
+}
+
+/// The resolved stroke of a shape, in pixels.
+pub(super) fn stroke_px(
+    stroke: Option<Stroke>,
+    palette: Palette,
+    dpi: u32,
+) -> Option<(Rgba, f32, LineCap, LineJoin)> {
+    stroke.map(|s| {
+        (
+            resolve(s.color, palette),
+            s.width * dpi as f32 / 96.0,
+            s.cap,
+            s.join,
+        )
+    })
+}

@@ -60,12 +60,14 @@ pub use responsive::{use_breakpoint, use_window_size, Breakpoint};
 pub use runtime::tree;
 pub use runtime::UiCore;
 pub use runtime::{spawn_local, ui_handle, UiHandle};
+pub use runtime::{SetterError, SignalSetter};
 pub use style::{Align, Dim, Edges, Justify, Style};
 pub use theme::{
     use_control_style, use_theme, Color, ColorToken, ControlStyle, Idiom, Insets, LayoutMetrics,
     Length, Platform, Space, TextRole, Theme, ThemeHandle, ThemeScope, ThemeSource,
 };
 pub use timer::{interval, IntervalHandle};
+pub use view::list_keyed_with;
 pub use view::{
     list, list_keyed, show, Animation, Button, Checkbox, Column, Divider, Dyn, FocusHandle, Image,
     IntoReactive, Menu, MenuBar, MenuItem, NumberInput, PathBuilder, ProgressBar, RadioGroup,
@@ -220,6 +222,11 @@ pub fn use_environment() -> impl Fn() -> Environment {
 pub mod prelude {
     pub use crate::app::{App, Window};
     pub use crate::components::{HStack, Inset, Page, VStack};
+    // Content components (WS-10A).
+    pub use crate::components::content::{
+        Banner, EmptyState, Field, Form, Group, LabeledContent, List, ListRow, ProgressView,
+        Section, Selection, Severity,
+    };
     pub use crate::protocol::{
         AccessibilityRole, ButtonRole, ButtonStyle, ControlSize, ImageFit, Key, Modifiers, Rgba,
         Shortcut, TextAlign, Truncation,
@@ -237,6 +244,10 @@ pub mod prelude {
         Slider, Spacer, Surface, Switch, Text, TextArea, TextInput, View,
     };
     pub use crate::view::{Animation, Menu, MenuBar, MenuItem, PathBuilder, Shape};
+    // Background data (WS-3 Phase A2): worker threads reach the UI through
+    // a handle or a signal setter; keyed lists can have reactive rows.
+    pub use crate::runtime::{spawn_local, ui_handle, SignalSetter, UiHandle};
+    pub use crate::view::list_keyed_with;
     // Windows, quitting, and the non-panicking forms of the window-scoped
     // functions (WS-3A).
     pub use crate::runtime::{
