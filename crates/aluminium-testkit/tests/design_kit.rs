@@ -25,16 +25,17 @@ fn switching_kits_in_theme_rs_patches_props_and_frames_only() {
             _ => None,
         })
         .expect("the theme picker");
-    let (mut props, mut frames) = (0, 0);
+    let (mut props, mut frames, mut scroll_sizes) = (0, 0, 0);
     for index in [0, 2, 0, 1, 2, 1] {
         let batch = core.handle_event(Event::SelectionChanged { id: picker, index });
         assert!(!batch.is_empty(), "theme {index} changed nothing");
         for m in &batch {
             match m {
                 Mutation::SetProp { .. } => props += 1,
-                // Geometry: frames, and the scroll view's content size that
-                // follows them.
-                Mutation::SetFrame { .. } | Mutation::SetScrollContentSize { .. } => frames += 1,
+                Mutation::SetFrame { .. } => frames += 1,
+                // The scroll view's content size, which follows the frames;
+                // allowed, but it does not count as a frame change.
+                Mutation::SetScrollContentSize { .. } => scroll_sizes += 1,
                 other => panic!("theme {index}: unexpected {other:?}"),
             }
         }
@@ -42,5 +43,8 @@ fn switching_kits_in_theme_rs_patches_props_and_frames_only() {
     // The system preset and the kit have different type scales, so frames
     // move as well as colours.
     assert!(props > 0, "no SetProp");
-    assert!(frames > 0, "no SetFrame");
+    assert!(
+        frames > 0,
+        "no SetFrame ({scroll_sizes} scroll content sizes)"
+    );
 }

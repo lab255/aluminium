@@ -380,7 +380,7 @@ window 1 "Theme" 720x520
     Surface #80 [20,584 89x89]
       Surface #81 [8,8 73x28]
       Label #82 "Link" [8,42 73x16]
-      Label #83 "#5A82FF" [8,64 73x17]
+      Label #83 "#5C84FF" [8,64 73x17]
     Surface #84 [117,584 155x89]
       Surface #85 [8,8 139x28]
       Label #86 "SelectedBackground" [8,42 139x16]

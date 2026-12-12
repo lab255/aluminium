@@ -411,9 +411,9 @@ SetProp { id: WidgetId(79), prop: Text("#53BE70") }
 SetProp { id: WidgetId(79), prop: TextColor(Some(Rgba(Rgba { r: 118, g: 119, b: 124, a: 255 }))) }
 SetProp { id: WidgetId(80), prop: Background(Rgba(Rgba { r: 26, g: 26, b: 27, a: 255 })) }
 SetProp { id: WidgetId(80), prop: BorderColor(Rgba(Rgba { r: 248, g: 248, b: 248, a: 36 })) }
-SetProp { id: WidgetId(81), prop: Background(Rgba(Rgba { r: 90, g: 130, b: 255, a: 255 })) }
+SetProp { id: WidgetId(81), prop: Background(Rgba(Rgba { r: 92, g: 132, b: 255, a: 255 })) }
 SetProp { id: WidgetId(81), prop: BorderColor(Rgba(Rgba { r: 248, g: 248, b: 248, a: 36 })) }
-SetProp { id: WidgetId(83), prop: Text("#5A82FF") }
+SetProp { id: WidgetId(83), prop: Text("#5C84FF") }
 SetProp { id: WidgetId(83), prop: TextColor(Some(Rgba(Rgba { r: 118, g: 119, b: 124, a: 255 }))) }
 SetProp { id: WidgetId(84), prop: Background(Rgba(Rgba { r: 26, g: 26, b: 27, a: 255 })) }
 SetProp { id: WidgetId(84), prop: BorderColor(Rgba(Rgba { r: 248, g: 248, b: 248, a: 36 })) }
