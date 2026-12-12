@@ -277,6 +277,7 @@ pub(super) fn create_widget(
                 key_equivalent: None,
                 truncation: Truncation::None,
                 line_limit: 0,
+                rendered: None,
                 focusable: false,
                 clickable: false,
                 hoverable: false,
@@ -305,6 +306,11 @@ pub(super) fn create_widget(
                     Some(LPARAM(SLIDER_TICKS as isize)),
                 );
             }
+        }
+        WidgetKind::Label => {
+            // Paints itself when wrapping to a line limit with a final
+            // ellipsis; otherwise the STATIC draws it.
+            super::label_paint::install(shared, hwnd, id);
         }
         WidgetKind::ProgressBar => {
             // Fixed 0..=PROGRESS_TICKS integer range; f64 values map onto

@@ -44,6 +44,7 @@ mod focus;
 mod frames;
 mod images;
 mod keyboard;
+mod label_paint;
 mod metrics;
 mod order;
 mod pointer;

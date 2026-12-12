@@ -155,6 +155,21 @@ fn after_move(shared: &Rc<Shared>, id: WidgetId, hwnd: HWND) {
         WidgetKind::RadioGroup => layout_radio_rows(shared, id),
         WidgetKind::Divider => update_divider_style(shared, id),
         WidgetKind::Select => fit_select_field(shared, id),
+        WidgetKind::Label => {
+            // A label that paints itself lays its lines out to its width.
+            let repaint = shared
+                .state
+                .borrow()
+                .widgets
+                .get(&id.0)
+                .is_some_and(super::label_paint::paints_itself);
+            if repaint {
+                // SAFETY: hwnd is a live label of this thread.
+                unsafe {
+                    let _ = windows::Win32::Graphics::Gdi::InvalidateRect(Some(hwnd), None, true);
+                }
+            }
+        }
         WidgetKind::NumberInput => {
             // Re-attach the buddy: UDM_SETBUDDY re-tiles the up-down into
             // the (just moved) EDIT's right edge; moving the EDIT alone

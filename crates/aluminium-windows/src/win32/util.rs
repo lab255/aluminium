@@ -63,7 +63,9 @@ pub(super) fn colorref(c: Rgba) -> COLORREF {
 /// limit of 1) gets `SS_ENDELLIPSIS` or, for `Middle`, `SS_PATHELLIPSIS`
 /// (`DT_PATH_ELLIPSIS` puts the ellipsis in the middle of text without
 /// backslashes); both force a single line. A multi-line limit is clipped
-/// at the frame, which the core sizes to the limit, with no ellipsis.
+/// at the frame, which the core sizes to the limit; with `End`, the label
+/// paints itself instead and ends its last line with an ellipsis
+/// (`label_paint.rs`).
 pub(super) fn static_style_bits(
     align: TextAlign,
     wrap: bool,

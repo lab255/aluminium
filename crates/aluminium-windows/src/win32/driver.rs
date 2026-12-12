@@ -858,18 +858,49 @@ impl Win32TestDriver {
         (self.kind(id)? == WidgetKind::Label).then_some(false)
     }
 
-    /// A Label's line limit (0: none). Win32 has no native limit: one line
-    /// is a single-line STATIC style, and more are clipped at the frame
-    /// the core sizes to the limit, so this reports the limit applied.
+    /// A Label's line limit (0: none). Win32 has no native limit. A label
+    /// that paints itself (a multi-line limit with `End` truncation)
+    /// reports the limit its painted lines were laid out to; otherwise one
+    /// line is a single-line STATIC style, and more are clipped at the
+    /// frame the core sizes to the limit, so this reports the limit
+    /// applied.
     pub fn line_limit(&self, id: WidgetId) -> Option<u32> {
+        if let Some(rendered) = self.rendered(id) {
+            return Some(rendered.limit);
+        }
         let st = self.session.shared.state.borrow();
         let w = st.widgets.get(&id.0)?;
         (w.kind == WidgetKind::Label).then_some(w.line_limit)
     }
 
-    /// A Label's truncation, read from its STATIC style: `SS_ENDELLIPSIS`
-    /// is `End`, `SS_PATHELLIPSIS` is `Middle`.
+    /// The lines a Label that paints itself (a multi-line limit with `End`
+    /// truncation) drew, top to bottom, the last ending with `…` when text
+    /// was left over; `None` for any other label or kind. Repaints first.
+    pub fn rendered_lines(&self, id: WidgetId) -> Option<Vec<String>> {
+        self.rendered(id).map(|r| r.lines)
+    }
+
+    fn rendered(&self, id: WidgetId) -> Option<super::label_paint::RenderedLabel> {
+        if self.kind(id)? != WidgetKind::Label {
+            return None;
+        }
+        let hwnd = self.hwnd(id)?;
+        // SAFETY: a live label of this thread; UpdateWindow paints it now.
+        unsafe {
+            let _ = windows::Win32::Graphics::Gdi::InvalidateRect(Some(hwnd), None, true);
+            let _ = windows::Win32::Graphics::Gdi::UpdateWindow(hwnd);
+        }
+        let st = self.session.shared.state.borrow();
+        st.widgets.get(&id.0)?.rendered.clone()
+    }
+
+    /// A Label's truncation: `End` for a label that painted its own final
+    /// ellipsis, else read from its STATIC style: `SS_ENDELLIPSIS` is
+    /// `End`, `SS_PATHELLIPSIS` is `Middle`.
     pub fn truncation(&self, id: WidgetId) -> Option<Truncation> {
+        if self.rendered(id).is_some() {
+            return Some(Truncation::End);
+        }
         if self.kind(id)? != WidgetKind::Label {
             return None;
         }

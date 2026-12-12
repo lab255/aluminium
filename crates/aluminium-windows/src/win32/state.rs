@@ -147,6 +147,9 @@ pub(super) struct WidgetData {
     /// A Label's text policy.
     pub(super) truncation: Truncation,
     pub(super) line_limit: u32,
+    /// What the label last painted when it paints itself (a final
+    /// ellipsis under a line limit; `label_paint.rs`), else `None`.
+    pub(super) rendered: Option<super::label_paint::RenderedLabel>,
     /// A Surface's interaction props.
     pub(super) focusable: bool,
     pub(super) clickable: bool,

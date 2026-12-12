@@ -449,3 +449,54 @@ fn tab_during_a_composition_keeps_focus_in_the_input() {
         .unwrap();
     assert_eq!(driver.focused(), Some(button_named(&driver, "Reset")));
 }
+
+#[test]
+fn a_line_limit_with_end_truncation_ends_its_last_line_with_an_ellipsis() {
+    let _serial = serial();
+    const TEXT: &str = "The quick brown fox jumps over the lazy dog, again and again, \
+                        until the story runs well past two lines";
+    let driver = start(
+        App::new().window(
+            Window::new("Aluminium native test", || {
+                Column::new()
+                    .padding(8.0)
+                    .child(
+                        Text::new(TEXT)
+                            .wrap()
+                            .line_limit(2)
+                            .truncation(Truncation::End),
+                    )
+                    .child(
+                        Text::new("short")
+                            .wrap()
+                            .line_limit(2)
+                            .truncation(Truncation::End),
+                    )
+                    .into()
+            })
+            .size(200.0, 240.0),
+        ),
+    );
+    let label = |n| nth(&driver, WidgetKind::Label, n);
+    let lines = driver
+        .rendered_lines(label(0))
+        .expect("the label paints its lines");
+    assert_eq!(lines.len(), 2, "{lines:?}");
+    assert!(
+        !lines[0].is_empty() && TEXT.starts_with(&lines[0]),
+        "{lines:?}"
+    );
+    assert!(lines[1].ends_with('…'), "no final ellipsis: {lines:?}");
+    assert_eq!(driver.line_limit(label(0)), Some(2));
+    assert_eq!(driver.truncation(label(0)), Some(Truncation::End));
+    // The window text, and so the accessible name, is the whole string.
+    assert_eq!(
+        driver.snapshot(label(0)).unwrap().text.as_deref(),
+        Some(TEXT)
+    );
+    // Text that fits gets no ellipsis.
+    assert_eq!(
+        driver.rendered_lines(label(1)),
+        Some(vec!["short".to_string()])
+    );
+}
