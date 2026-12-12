@@ -297,12 +297,23 @@ fn build_deferred(
     if !eligible {
         return;
     }
-    if !walk(view, a11y, claim, Some(index)) {
-        // It held the label and no longer has a control: release it.
-        let mut c = claim.borrow_mut();
-        if c.deferred == Some(index) {
-            c.deferred = None;
-        }
+    if walk(view, a11y, claim, Some(index)) {
+        // The builder runs in the reactive scope of the subtree it builds:
+        // when that subtree is disposed (a `Dyn` rebuilding, a `show`
+        // hiding it), the label is free for whatever replaces it.
+        let claim = claim.clone();
+        crate::reactive::on_cleanup(move || release(&claim, index));
+    } else {
+        // It held the label and no longer has a control.
+        release(claim, index);
+    }
+}
+
+/// Free the label if deferred builder `index` holds it.
+fn release(claim: &Rc<RefCell<Claim>>, index: usize) {
+    let mut c = claim.borrow_mut();
+    if c.deferred == Some(index) {
+        c.deferred = None;
     }
 }
 

@@ -540,9 +540,13 @@ fn describe(
     }
 }
 
+/// A field's label. It wraps, so a long label beside a control takes more
+/// lines rather than the control's width.
 fn label_text(label: &str) -> View {
     tagged(
-        Text::new(label.to_string()).text_style(TextRole::Body),
+        Text::new(label.to_string())
+            .text_style(TextRole::Body)
+            .wrap(),
         tags::FORM_LABEL,
     )
     .into()

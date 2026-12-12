@@ -47,7 +47,7 @@ let form: View = Form::new()
 
 A **field** is a label, a control, optional help text, an optional error, and a required flag. `Field::toggle(label, signal)` is a field whose control is a switch. `.error(..)` takes a string, an `Option<String>` or a `Signal<Option<String>>` that the app's validation writes; `.error_with(|| ..)` derives it from a closure instead. The error shows in the danger colour while it is `Some` and not empty. `.required(true)` adds an asterisk to the visible label.
 
-**Accessibility.** The first control in a field's slot gets the field's label as its accessible name, and the error (while there is one) followed by the help text as its description. An `a11y_label` or `a11y_help` the app set on the control is kept. A `Dyn` or scoped view in the slot does not count as the control before it builds: in `[Dyn(status), TextInput]` the text field is labelled, and a control that only a deferred view builds is labelled when it does, unless a control known earlier already has the label. The label and help widgets are still in the tree, so screen readers that read in order find them. The required mark is visual only until the protocol has an accessibility property for it.
+**Accessibility.** The first control in a field's slot gets the field's label as its accessible name, and the error (while there is one) followed by the help text as its description. An `a11y_label` or `a11y_help` the app set on the control is kept. A `Dyn` or scoped view in the slot does not count as the control before it builds: in `[Dyn(status), TextInput]` the text field is labelled, and a control that only a deferred view builds is labelled when it does, unless a control known earlier already has the label. A deferred view that is disposed (hidden by `show`, rebuilt by `Dyn`) gives the label back to whatever replaces it. The label and help widgets are still in the tree, so screen readers that read in order find them. The required mark is visual only until the protocol has an accessibility property for it.
 
 **`LabeledContent`** is a row that is not a field: a label beside a value, a status or a button. Its content is not labelled for assistive technology.
 
@@ -61,7 +61,7 @@ A **field** is a label, a control, optional help text, an optional error, and a 
 
 | Presenter | Structure | Spacing |
 |---|---|---|
-| Grouped rows | Each section's rows share one group surface, with dividers between rows inset at the leading edge. The label (and help and error under it) sits at the leading row inset; a control keeps its own size at the trailing one, and a text field shares the row evenly with its label. Content is centred in rows taller than it. | `Space::RowInsetHorizontal` × `Space::RowInsetVertical` inside each row; rows at least `layout.row_height`; `Space::Control` between label and control; `Space::SectionHeader` under the header; `Space::Group` between sections. |
+| Grouped rows | Each section's rows share one group surface, with dividers between rows inset at the leading edge. The label (and help and error under it) sits at the leading row inset; a control keeps its own size at the trailing one, and a text field shares the row evenly with its label. Labels wrap, so a long label takes more lines rather than the control's width. Content is centred in rows taller than it. | `Space::RowInsetHorizontal` × `Space::RowInsetVertical` inside each row; rows at least `layout.row_height`; `Space::Control` between label and control; `Space::SectionHeader` under the header; `Space::Group` between sections. |
 | Stacked labels | Each label above its control; help and error under the control. Text fields, secure fields and text areas span the form; other controls keep their own width. | `Space::Related` from label to control and control to help; `Space::Control` between fields. |
 
 `FormStyle::Columns`, the label column, presents as stacked labels until WS-9 Phase B's `Grid` lands; then it becomes a grid whose first column is as wide as the widest label.
@@ -109,7 +109,7 @@ let list: View = List::new(move || vms.get(), |vm| vm.id, |vm| {
 | ⌘A (Ctrl+A) | | select every row |
 | Return, double click | activate | activate the selection |
 
-The keyboard starts from the row last clicked or moved to while it is still selected, and otherwise from the selection the app set. A modified double click (⌘ or Shift) edits the selection and activates nothing. In a list that does not select, Return and a double click activate the row last clicked.
+The keyboard starts from the row last clicked or moved to while it is still selected, and otherwise from the selection the app set. A modified double click (⌘ or Shift) edits the selection and activates nothing. In a list that does not select, Return and a double click activate the row last clicked. The row last clicked and the range anchor survive an ancestor rebuilding the list in place (the list keeps its widget, so it keeps its place).
 
 Actions only ever receive keys whose rows are in the list: a key the app put in the selection before its row arrived stays selected but is not passed to `on_activate` or the context menu.
 

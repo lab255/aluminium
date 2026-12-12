@@ -542,3 +542,78 @@ fn a_stacked_button_keeps_its_own_width() {
         assert!(f.width < 250.0, "{name}: {f:?}");
     }
 }
+
+// ---------------------------------------------------------------------------
+// Review round 2 regressions (PR #28): each failed before its fix.
+
+/// A control inside a nested deferred view (`show` around a
+/// `ThemeScope`) is labelled again when it is hidden and shown: the
+/// disposed subtree gives the label back.
+#[test]
+fn a_remounted_nested_control_is_labelled_again() {
+    let visible = signal(true);
+    let mut ui = run(macos(), 400.0, 220.0, move || {
+        Field::new("Name", move || {
+            crate::view::show(
+                move || visible.get(),
+                || crate::theme::ThemeScope::new(macos(), TextInput::new()).into(),
+            )
+        })
+        .help("Full name")
+        .into()
+    });
+    let check = |ui: &HeadlessUi, stage: &str| {
+        let w = &ui.widgets[&ui.only(WidgetKind::TextInput)];
+        assert_eq!(
+            (w.a11y_label.as_deref(), w.a11y_help.as_deref()),
+            (Some("Name"), Some("Full name")),
+            "{stage}"
+        );
+    };
+    check(&ui, "first mount");
+    for round in 0..2 {
+        visible.set(false);
+        ui.flush();
+        visible.set(true);
+        ui.flush();
+        check(&ui, &format!("remount {round}"));
+    }
+}
+
+/// A long grouped label wraps, so the control beside it keeps a usable
+/// width inside the form at every window width.
+#[test]
+fn a_long_grouped_label_wraps_and_leaves_the_control_room() {
+    const LABEL: &str = "Email address to use for account recovery";
+    let controls: [fn() -> View; 3] = [
+        || TextInput::new().into(),
+        || Select::new(["Small", "Medium", "Large"]).into(),
+        || crate::view::Switch::new().into(),
+    ];
+    for (name, theme) in IDIOMS {
+        for width in [320.0, 480.0, 800.0] {
+            for control in controls {
+                let ui = run(theme(), width, 400.0, move || {
+                    Form::new()
+                        .style(FormStyle::Grouped)
+                        .field(Field::new(LABEL, control))
+                        .into()
+                });
+                let what = format!("{name} at {width}");
+                let label = frame_of(&ui, LABEL);
+                let id = tagged(&ui, tags::FORM_CONTROL)[0];
+                let c = ui.absolute_frame(id);
+                assert!(c.width >= 40.0, "{what}: control {c:?}");
+                assert!(
+                    label.x + label.width <= c.x,
+                    "{what}: {label:?} overlaps {c:?}"
+                );
+                assert!(
+                    c.x + c.width <= width,
+                    "{what}: control {c:?} off the window"
+                );
+                no_clipped_text(&ui).unwrap_or_else(|e| panic!("{what}: {e}"));
+            }
+        }
+    }
+}

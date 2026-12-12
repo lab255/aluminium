@@ -727,3 +727,33 @@ fn a_list_of_plain_data_rows() {
     ui.flush();
     assert_eq!(tagged(&ui, tags::LIST_ROW).len(), 3);
 }
+
+// ---------------------------------------------------------------------------
+// Review round 2 regression (PR #28): failed before its fix.
+
+/// The row last clicked survives an unrelated rebuild of an ancestor that
+/// keeps the list's widget, so Return still activates it.
+#[test]
+fn the_last_clicked_row_survives_an_ancestor_rebuild() {
+    let calls = signal(Vec::new());
+    let redraw = signal(0_u32);
+    let mut ui = ui_for(Theme::system(), move || {
+        crate::view::Dyn::new(move || {
+            let _ = redraw.get();
+            List::new(|| vms(3), |v| v.id, row)
+                .on_activate(move |ids| calls.set(ids))
+                .into()
+        })
+        .into()
+    });
+    click(&mut ui, "vm 2", Modifiers::NONE, 1);
+    let (list, row2) = (list_widget(&ui), row_widget(&ui, "vm 2"));
+    for n in 1..=2 {
+        redraw.set(n);
+        ui.flush();
+        assert_eq!(ui.focused(), Some(list), "rebuild {n}: same focused list");
+        assert_eq!(row_widget(&ui, "vm 2"), row2, "rebuild {n}: same row");
+    }
+    key(&mut ui, Key::Enter, Modifiers::NONE);
+    assert_eq!(calls.get(), vec![2]);
+}

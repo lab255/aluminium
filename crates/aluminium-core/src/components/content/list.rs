@@ -13,15 +13,16 @@ use super::slot::{self, tagged, tags, Bound, Slot};
 use super::style;
 use crate::protocol::{
     AccessibilityRole, ColorValue, ControlSize, Key, Modifiers, PointerButton, PointerEvent,
-    PointerPhase, Prop,
+    PointerPhase, Prop, WidgetId,
 };
-use crate::reactive::{effect, memo, signal, untrack, Memo, Signal};
+use crate::reactive::{effect, memo, on_cleanup, signal, untrack, Memo, Signal};
 use crate::runtime::FocusHandle;
 use crate::style::Align;
 use crate::theme::{use_theme, Color, ColorToken, ControlState, Space, TextRole, ThemeHandle};
 use crate::view::{
     list_keyed, Column, ElementBuilder, Image, Menu, Row, Scroll, Surface, Text, View,
 };
+use std::any::Any;
 use std::cell::{Cell, RefCell};
 use std::collections::HashSet;
 use std::hash::Hash;
@@ -591,10 +592,14 @@ impl<K: Eq + Hash + Clone + 'static> State<K> {
 
     /// The state a row is drawn in.
     fn row_state(&self, key: &K) -> ControlState {
-        if !self.focus_synced.replace(true) && self.focus.is_focused() {
+        if !self.focus_synced.replace(true) {
             // Rows mount after the list's widget is bound, so this is the
-            // first moment its focus can be read.
-            self.focused.set(true);
+            // first moment its focus, and what an earlier build of the
+            // same widget remembered, can be read.
+            if self.focus.is_focused() {
+                self.focused.set(true);
+            }
+            self.adopt_memory();
         }
         if !self.is_selected(key) {
             ControlState::Rest
@@ -603,6 +608,39 @@ impl<K: Eq + Hash + Clone + 'static> State<K> {
         } else {
             // A selection in a list without focus: the style's `pressed`.
             ControlState::Pressed
+        }
+    }
+
+    /// Pick up the cursor and anchor a previous build of this list left
+    /// for its widget (see [`Memory`]).
+    fn adopt_memory(&self) {
+        let Some(id) = self.focus.widget() else {
+            return;
+        };
+        let Some(memory) = Memory::take(id) else {
+            return;
+        };
+        if let Ok(memory) = memory.downcast::<(Option<K>, Option<K>)>() {
+            let (cursor, anchor) = *memory;
+            let present = |k: &Option<K>| k.as_ref().is_some_and(|k| self.index_of(k).is_some());
+            if present(&cursor) && untrack(|| self.cursor.get()).is_none() {
+                self.cursor.set(cursor);
+            }
+            if present(&anchor) && untrack(|| self.anchor.get()).is_none() {
+                self.anchor.set(anchor);
+            }
+        }
+    }
+
+    /// Leave the cursor and anchor for the next build of this list's
+    /// widget (see [`Memory`]).
+    fn leave_memory(&self) {
+        let Some(id) = self.focus.widget() else {
+            return;
+        };
+        let (cursor, anchor) = untrack(|| (self.cursor.get(), self.anchor.get()));
+        if cursor.is_some() || anchor.is_some() {
+            Memory::put(id, Box::new((cursor, anchor)));
         }
     }
 
@@ -636,6 +674,44 @@ impl<K: Eq + Hash + Clone + 'static> State<K> {
                 slot.set(None);
             }
         }
+    }
+}
+
+/// Where a list's cursor and anchor wait while an ancestor rebuilds the
+/// list. The rebuilt list reuses the same native widget but is a new list
+/// with new state; the row last clicked (which Return activates when the
+/// list does not select) must survive. A list leaves its memory under its
+/// widget's id when its build is disposed, and the next build of that
+/// widget takes it once its rows mount (the old build is always disposed
+/// before the new one runs).
+struct Memory;
+
+/// Memories kept at most: entries left by lists that were unmounted
+/// rather than rebuilt are never taken, so the oldest are dropped.
+const MEMORY_CAPACITY: usize = 16;
+
+thread_local! {
+    static MEMORY: RefCell<Vec<(WidgetId, Box<dyn Any>)>> = const { RefCell::new(Vec::new()) };
+}
+
+impl Memory {
+    fn put(id: WidgetId, memory: Box<dyn Any>) {
+        MEMORY.with(|m| {
+            let mut m = m.borrow_mut();
+            m.retain(|(other, _)| *other != id);
+            m.push((id, memory));
+            if m.len() > MEMORY_CAPACITY {
+                m.remove(0);
+            }
+        });
+    }
+
+    fn take(id: WidgetId) -> Option<Box<dyn Any>> {
+        MEMORY.with(|m| {
+            let mut m = m.borrow_mut();
+            let at = m.iter().position(|(other, _)| *other == id)?;
+            Some(m.remove(at).1)
+        })
     }
 }
 
@@ -720,6 +796,11 @@ fn mount<T: 'static, K: Eq + Hash + Clone + 'static>(
         focus: FocusHandle::default(),
         on_activate,
     });
+
+    {
+        let state = state.clone();
+        on_cleanup(move || state.leave_memory());
+    }
 
     // Prune the selection of rows that leave the list.
     {
