@@ -131,6 +131,10 @@ pub struct Style {
     /// whatever they held before. Boxed, and `None` when nothing is a
     /// token, so a plain style stays small (views carry styles by value).
     pub(crate) tokens: Option<Box<LayoutTokens>>,
+    /// Taken out of flex layout and placed against the parent's box at
+    /// these insets (left, top, right, bottom; `None` leaves that edge
+    /// free). The overlay layer (WS-1 Phase D) uses it; not public.
+    pub(crate) absolute: Option<[Option<f32>; 4]>,
 }
 
 /// The spacing fields of a [`Style`] that were set with theme tokens.
@@ -175,6 +179,7 @@ impl Default for Style {
             text_align: TextAlign::Start,
             control_size: ControlSize::Regular,
             tokens: None,
+            absolute: None,
         }
     }
 }

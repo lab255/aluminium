@@ -293,6 +293,20 @@ pub(crate) fn to_taffy(
 
     apply_min_size(&mut style, kind, s, metrics);
 
+    if let Some([left, top, right, bottom]) = s.absolute {
+        let inset = |v: Option<f32>| match v {
+            Some(v) => LengthPercentageAuto::length(v),
+            None => LengthPercentageAuto::auto(),
+        };
+        style.position = Position::Absolute;
+        style.inset = taffy::Rect {
+            left: inset(left),
+            right: inset(right),
+            top: inset(top),
+            bottom: inset(bottom),
+        };
+    }
+
     if kind == ElementKind::Scroll {
         style.overflow = taffy::Point {
             x: taffy::style::Overflow::Hidden,

@@ -106,6 +106,7 @@ where
                 render,
                 prev: Vec::new(),
             })),
+            style: Style::default(),
         }),
     }
 }

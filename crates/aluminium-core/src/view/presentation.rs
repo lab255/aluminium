@@ -29,6 +29,10 @@ pub(crate) trait PresentationHost {
     fn window_is_open(&self, window: WindowId) -> bool;
     /// What the backend declared it supports.
     fn capabilities(&self) -> Capabilities;
+    /// A live widget's box in window coordinates, from the last layout.
+    fn widget_rect(&self, id: WidgetId) -> Option<crate::protocol::Rect>;
+    /// An open window's content size.
+    fn window_size(&self, window: WindowId) -> Option<crate::protocol::Size>;
 }
 
 /// Runs a closure against the core, if it is still alive and not borrowed,

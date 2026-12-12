@@ -90,6 +90,7 @@ fn try_patch(rc: &Rc<RefCell<CoreInner>>, key: NodeId, view: View) -> Result<(),
             // A fresh driver has no key memory; its first plan degrades to
             // the positional pass — the soundest reuse available when the
             // keyed host itself was rebuilt by an ancestor.
+            patch_style(rc, key, ElementKind::Column, &kv.style);
             spawn_keyed_effect(rc, key, kv.driver);
             Ok(())
         }

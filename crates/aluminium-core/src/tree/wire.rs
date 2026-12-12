@@ -272,6 +272,8 @@ mod style {
             // call (a version bump). An ops client sends `bold`.
             font_weight: _,
             line_height: _,
+            // The overlay layer is built by the core, never by an ops client.
+            absolute: _,
         } = style.clone();
         WireStyle {
             width: dim(width),
@@ -328,6 +330,7 @@ mod style {
             tokens: None,
             font_weight: None,
             line_height: None,
+            absolute: None,
         })
     }
 
@@ -537,6 +540,7 @@ mod tests {
             tokens: None,
             font_weight: None,
             line_height: None,
+            absolute: None,
         }
     }
 

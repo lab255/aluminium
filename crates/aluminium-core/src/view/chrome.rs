@@ -238,6 +238,9 @@ pub(crate) struct ChromeState {
     reopen: Option<Rc<dyn Fn(bool)>>,
     /// Capabilities already warned about.
     warned: HashSet<&'static str>,
+    /// Each open window's overlay layer (registered by its overlay host).
+    pub(crate) overlays: HashMap<WindowId, Signal<Vec<super::overlay::OverlayEntry>>>,
+    pub(crate) next_overlay: u64,
 }
 
 impl ChromeState {
@@ -251,6 +254,8 @@ impl ChromeState {
             status_items: std::mem::take(&mut self.status_items),
             reopen: self.reopen.take(),
             warned: self.warned.clone(),
+            overlays: std::mem::take(&mut self.overlays),
+            next_overlay: self.next_overlay,
         }
     }
 

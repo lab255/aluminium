@@ -324,6 +324,25 @@ impl Tree {
         self.ids.get(&id).and_then(|k| self.nodes[*k].widget)
     }
 
+    /// A live widget's box in its window's coordinates, from the last
+    /// layout (scroll offsets are not applied). For anchoring overlays.
+    pub(crate) fn window_rect(&self, widget: WidgetId) -> Option<crate::protocol::Rect> {
+        let mut key = *self.widget_lookup.get(&widget)?;
+        let size = self.taffy.layout(self.nodes.get(key)?.taffy).ok()?.size;
+        let (mut x, mut y) = (0.0, 0.0);
+        loop {
+            let node = self.nodes.get(key)?;
+            let location = self.taffy.layout(node.taffy).ok()?.location;
+            x += location.x;
+            y += location.y;
+            match node.parent {
+                Some(parent) => key = parent,
+                None => break,
+            }
+        }
+        Some(crate::protocol::Rect::new(x, y, size.width, size.height))
+    }
+
     pub(crate) fn node_of(&self, widget: WidgetId) -> Option<NodeId> {
         self.widget_lookup.get(&widget).map(|k| self.nodes[*k].id)
     }

@@ -895,3 +895,153 @@ fn the_clipboard_and_urls_are_ops_with_capabilities() {
     assert_eq!(without.chrome.clipboard, None);
     assert!(without.chrome.opened_urls.is_empty());
 }
+
+// ---- overlay layer and popovers ---------------------------------------------
+
+fn overlay_app(shown: Rc<RefCell<Option<aluminium_core::OverlayHandle>>>) -> HeadlessUi {
+    HeadlessUi::new(
+        App::new().window(
+            Window::new("Overlay", move || {
+                let shown = shown.clone();
+                Column::new()
+                    .child(Button::new("Show").on_click(move || {
+                        let handle = aluminium_core::show_overlay(
+                            aluminium_core::OverlayPlacement::Center,
+                            || {
+                                Surface::new()
+                                    .width(100.0)
+                                    .height(50.0)
+                                    .on_click(|| {})
+                                    .test_id("panel")
+                                    .into()
+                            },
+                        );
+                        *shown.borrow_mut() = Some(handle);
+                    }))
+                    .child(Surface::new().grow().on_click(|| {}).test_id("content"))
+                    .into()
+            })
+            .size(400.0, 300.0),
+        ),
+    )
+}
+
+#[test]
+fn an_overlay_is_laid_out_against_the_window_hit_first_and_takes_no_space() {
+    let shown = Rc::new(RefCell::new(None));
+    let mut ui = overlay_app(shown.clone());
+    let window = WindowId(1);
+    let content = ui.find_by_test_id("content").unwrap();
+    let before = ui.absolute_frame(content);
+    assert_eq!(ui.hit_test(window, 200.0, 150.0), Some(content));
+
+    ui.click("Show");
+    let panel = ui.find_by_test_id("panel").expect("overlay shown");
+    // Centred in the whole window, not in the content's remaining space.
+    let frame = ui.absolute_frame(panel);
+    assert_eq!((frame.x, frame.y), (150.0, 125.0), "{frame:?}");
+    assert_eq!((frame.width, frame.height), (100.0, 50.0));
+    // The content's layout is untouched.
+    assert_eq!(ui.absolute_frame(content), before);
+    assert_eq!(ui.find_by_test_id("content"), Some(content), "same widget");
+    // Above the content: the pointer reaches the overlay first, and the
+    // content where the overlay has no widget.
+    assert_eq!(ui.hit_test(window, 200.0, 150.0), Some(panel));
+    assert_eq!(ui.hit_test(window, 20.0, 280.0), Some(content));
+
+    let handle = shown.borrow().clone().unwrap();
+    assert!(handle.is_open());
+    handle.close();
+    ui.flush();
+    assert_eq!(ui.find_by_test_id("panel"), None, "closed");
+    assert!(!handle.is_open());
+    assert_eq!(ui.hit_test(window, 200.0, 150.0), Some(content));
+}
+
+fn popover_app(
+    edge: aluminium_core::Edge,
+    dismissed: Rc<Cell<u32>>,
+    at_bottom: bool,
+) -> HeadlessUi {
+    HeadlessUi::new(
+        App::new().window(
+            Window::new("Popover", move || {
+                let anchor = FocusHandle::new();
+                let a = anchor.clone();
+                let dismissed = dismissed.clone();
+                let button = Button::new("Info")
+                    .focus_handle(&anchor)
+                    .test_id("anchor")
+                    .on_click(move || {
+                        let dismissed = dismissed.clone();
+                        aluminium_core::Popover::new(|| {
+                            Text::new("Details").test_id("details").into()
+                        })
+                        .anchor(&a)
+                        .edge(edge)
+                        .on_dismiss(move || dismissed.set(dismissed.get() + 1))
+                        .show();
+                    });
+                let column = Column::new().padding(20.0);
+                if at_bottom {
+                    column.child(Spacer::new()).child(button).into()
+                } else {
+                    column.child(button).child(Spacer::new()).into()
+                }
+            })
+            .size(400.0, 300.0),
+        ),
+    )
+}
+
+#[test]
+fn a_popover_shows_on_its_preferred_edge_and_a_click_outside_dismisses_it() {
+    let dismissed = Rc::new(Cell::new(0));
+    let mut ui = popover_app(aluminium_core::Edge::Bottom, dismissed.clone(), false);
+    let window = WindowId(1);
+    let anchor = ui.find_by_test_id("anchor").unwrap();
+    let a = ui.absolute_frame(anchor);
+    ui.click("Info");
+    let details = ui.find_by_test_id("details").expect("popover shown");
+    let d = ui.absolute_frame(details);
+    assert!(
+        d.y >= a.y + a.height + aluminium_core::view::POPOVER_GAP,
+        "{d:?} below the anchor {a:?}"
+    );
+    assert!(d.x >= a.x, "{d:?} lined up with the anchor {a:?}");
+    // The panel is a popover surface, focused so Escape reaches it.
+    let panel = ui.focused().expect("the popover takes focus");
+    assert_eq!(ui.widgets[&panel].kind, WidgetKind::Surface);
+
+    // A click outside lands on the scrim, not the content beneath.
+    let outside = ui.hit_test(window, 390.0, 290.0).expect("the scrim");
+    assert_ne!(outside, anchor);
+    ui.click_id(outside);
+    assert_eq!(ui.find_by_test_id("details"), None, "dismissed");
+    assert_eq!(dismissed.get(), 1);
+    assert_eq!(ui.hit_test(window, a.x + 1.0, a.y + 1.0), Some(anchor));
+}
+
+#[test]
+fn escape_dismisses_a_popover_once() {
+    let dismissed = Rc::new(Cell::new(0));
+    let mut ui = popover_app(aluminium_core::Edge::Bottom, dismissed.clone(), false);
+    let window = WindowId(1);
+    ui.click("Info");
+    assert!(ui.find_by_test_id("details").is_some());
+    ui.press_key(window, Key::Escape, Modifiers::NONE);
+    assert_eq!(ui.find_by_test_id("details"), None);
+    assert_eq!(dismissed.get(), 1);
+    ui.press_key(window, Key::Escape, Modifiers::NONE);
+    assert_eq!(dismissed.get(), 1, "once");
+}
+
+#[test]
+fn a_popover_without_room_on_its_edge_flips_to_the_other_side() {
+    let mut ui = popover_app(aluminium_core::Edge::Bottom, Rc::default(), true);
+    let anchor = ui.find_by_test_id("anchor").unwrap();
+    let a = ui.absolute_frame(anchor);
+    ui.click("Info");
+    let d = ui.absolute_frame(ui.find_by_test_id("details").unwrap());
+    assert!(d.y + d.height <= a.y, "{d:?} above the anchor {a:?}");
+}

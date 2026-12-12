@@ -468,6 +468,9 @@ fn build_window_in(rc: &Rc<RefCell<CoreInner>>, spec: &Window, root_scope: bool)
             }
         }
         mount_view(rc, view, root_key);
+        // WS-1 Phase D: the overlay layer, after the content so its widgets
+        // are above it in native order (and so hit first).
+        mount_view(rc, crate::view::overlay::overlay_host(window), root_key);
     });
     window
 }

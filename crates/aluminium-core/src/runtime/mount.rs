@@ -40,14 +40,7 @@ pub(super) fn mount_view_at(
             spawn_dyn_effect(rc, host, dv.builder);
         }
         ViewNode::Keyed(kv) => {
-            let host = insert_node(
-                rc,
-                ElementKind::Column,
-                &Style::default(),
-                Vec::new(),
-                parent,
-                at,
-            );
+            let host = insert_node(rc, ElementKind::Column, &kv.style, Vec::new(), parent, at);
             set_host(rc, host, HostRole::Keyed);
             spawn_keyed_effect(rc, host, kv.driver);
         }

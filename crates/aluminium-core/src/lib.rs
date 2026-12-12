@@ -268,8 +268,9 @@ mod chrome_exports {
     };
     pub use crate::runtime::request_quit;
     pub use crate::view::{
-        icon, open_url, set_clipboard_text, use_window_insets, IconView, LogHandle, LogView, Pane,
-        SafeArea, SplitView, StatusItem, Toolbar, ToolbarItem, WebView, WebViewHandle,
+        icon, open_url, set_clipboard_text, show_overlay, use_window_insets, Edge, IconView,
+        LogHandle, LogView, OverlayHandle, OverlayPlacement, Pane, Popover, SafeArea, SplitView,
+        StatusItem, Toolbar, ToolbarItem, WebView, WebViewHandle,
     };
 }
 pub use chrome_exports::*;

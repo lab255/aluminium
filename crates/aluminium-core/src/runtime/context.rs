@@ -181,6 +181,15 @@ impl PresentationHost for CoreInner {
     fn capabilities(&self) -> crate::protocol::Capabilities {
         self.capabilities
     }
+    fn widget_rect(&self, id: WidgetId) -> Option<crate::protocol::Rect> {
+        self.tree.window_rect(id)
+    }
+    fn window_size(&self, window: WindowId) -> Option<crate::protocol::Size> {
+        self.windows
+            .iter()
+            .find(|w| w.id == window && w.open)
+            .map(|w| w.size_signal.get_untracked())
+    }
 }
 
 /// Drop what was parked while the core was borrowed (see
