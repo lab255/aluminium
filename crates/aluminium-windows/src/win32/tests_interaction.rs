@@ -1122,3 +1122,148 @@ fn a_clickable_surface_is_pressed_through_ui_automation_invoke() {
         .iter()
         .any(|e| matches!(e, Event::Clicked { .. })));
 }
+
+// ---- accessibility props that change back --------------------------------
+
+/// The line of `tree` for the widget named `name`, if it is exposed.
+fn line_of<'a>(tree: &'a str, name: &str) -> Option<&'a str> {
+    let quoted = format!("{name:?}");
+    tree.lines().find(|l| l.contains(&quoted))
+}
+
+#[test]
+fn accessibility_props_set_and_cleared_reach_ui_automation_both_ways() {
+    let _serial = serial();
+    let mut driver = start(window(|| {
+        let on = signal(true);
+        Column::new()
+            .child(Text::new("Shy").a11y_hidden(move || on.get()))
+            .child(Text::new("Helped").a11y_help(move || {
+                if on.get() {
+                    "Some help".to_string()
+                } else {
+                    String::new()
+                }
+            }))
+            .child(Button::new("Flip").on_click(move || on.update(|v| *v = !*v)))
+            .into()
+    }));
+    let flip = button_named(&driver, "Flip");
+    let tree = driver.a11y_tree().expect("dump");
+    assert!(
+        line_of(&tree, "Shy").is_none(),
+        "hidden label exposed:\n{tree}"
+    );
+    assert!(
+        line_of(&tree, "Helped").is_some_and(|l| l.contains("help=\"Some help\"")),
+        "{tree}"
+    );
+    // Back to the defaults: un-hidden, no help.
+    driver.perform(flip, NativeAction::Click);
+    driver.pump(SETTLE);
+    let tree = driver.a11y_tree().expect("dump");
+    assert!(
+        line_of(&tree, "Shy").is_some(),
+        "un-hidden label still hidden:\n{tree}"
+    );
+    assert!(
+        line_of(&tree, "Helped").is_some_and(|l| !l.contains("help=")),
+        "cleared help still annotated:\n{tree}"
+    );
+    // And set again.
+    driver.perform(flip, NativeAction::Click);
+    driver.pump(SETTLE);
+    let tree = driver.a11y_tree().expect("dump");
+    assert!(line_of(&tree, "Shy").is_none(), "{tree}");
+    assert!(
+        line_of(&tree, "Helped").is_some_and(|l| l.contains("help=\"Some help\"")),
+        "{tree}"
+    );
+}
+
+#[test]
+fn a_cleared_test_identifier_leaves_ui_automation() {
+    use aluminium_core::protocol::{Mutation, Prop};
+    let _serial = serial();
+    let driver = start(window(|| {
+        Column::new()
+            .child(Text::new("Tagged").test_id("tag"))
+            .into()
+    }));
+    let label = nth(&driver, WidgetKind::Label, 0);
+    let tree = driver.a11y_tree().expect("dump");
+    assert!(
+        line_of(&tree, "Tagged").is_some_and(|l| l.contains("id=\"tag\"")),
+        "{tree}"
+    );
+    // The view API sets identifiers once; clear it the way a core update
+    // would, through the backend's batch.
+    let shared = &driver.session().shared;
+    let clear = |value: &str| {
+        super::dispatch::apply_batch(
+            shared,
+            vec![Mutation::SetProp {
+                id: label,
+                prop: Prop::AccessibilityIdentifier(value.into()),
+            }],
+        )
+        .expect("apply");
+    };
+    clear("");
+    let tree = driver.a11y_tree().expect("dump");
+    assert!(
+        line_of(&tree, "Tagged").is_some_and(|l| !l.contains("id=")),
+        "cleared identifier still annotated:\n{tree}"
+    );
+    clear("again");
+    let tree = driver.a11y_tree().expect("dump");
+    assert!(
+        line_of(&tree, "Tagged").is_some_and(|l| l.contains("id=\"again\"")),
+        "{tree}"
+    );
+}
+
+#[test]
+fn hiding_a_surface_hides_its_subtree_from_ui_automation() {
+    let _serial = serial();
+    let mut driver = start(window(|| {
+        let hidden = signal(true);
+        Column::new()
+            .child(
+                Surface::new()
+                    .a11y_hidden(move || hidden.get())
+                    .child(Button::new("Inside"))
+                    .child(RadioGroup::new(["Uno", "Dos"])),
+            )
+            .child(Button::new("Toggle").on_click(move || hidden.update(|h| *h = !*h)))
+            .into()
+    }));
+    let toggle = button_named(&driver, "Toggle");
+    // The radio group is one line (its rows are its inner parts).
+    let group = |tree: &str| {
+        tree.lines()
+            .any(|l| l.trim_start().starts_with("radio-group"))
+    };
+    let tree = driver.a11y_tree().expect("dump");
+    assert!(
+        line_of(&tree, "Inside").is_none(),
+        "button exposed:\n{tree}"
+    );
+    assert!(!group(&tree), "radio group exposed:\n{tree}");
+    driver.perform(toggle, NativeAction::Click);
+    driver.pump(SETTLE);
+    let tree = driver.a11y_tree().expect("dump");
+    assert!(
+        line_of(&tree, "Inside").is_some(),
+        "button still hidden:\n{tree}"
+    );
+    assert!(group(&tree), "radio group still hidden:\n{tree}");
+    driver.perform(toggle, NativeAction::Click);
+    driver.pump(SETTLE);
+    let tree = driver.a11y_tree().expect("dump");
+    assert!(
+        line_of(&tree, "Inside").is_none(),
+        "button exposed again:\n{tree}"
+    );
+    assert!(!group(&tree), "radio group exposed again:\n{tree}");
+}

@@ -33,9 +33,11 @@
 
 use std::rc::Rc;
 
-use aluminium_core::protocol::{AccessibilityRole, Prop, WidgetId, WidgetKind};
+use aluminium_core::protocol::{
+    AccessibilityRole, NativeParent, Prop, WidgetId, WidgetKind, WindowId,
+};
 
-use super::state::{A11yData, Shared};
+use super::state::{A11yData, Shared, State};
 
 use windows::core::{GUID, PCWSTR};
 use windows::Win32::Foundation::HWND;
@@ -97,6 +99,11 @@ fn services(shared: &Shared) -> Option<IAccPropServices> {
 
 /// Apply one accessibility prop to widget `id`.
 pub(super) fn apply(shared: &Rc<Shared>, id: WidgetId, prop: Prop) {
+    let prop_kind = if matches!(prop, Prop::AccessibilityHidden(_)) {
+        PropKind::Hidden
+    } else {
+        PropKind::Other
+    };
     {
         let mut st = shared.state.borrow_mut();
         let Some(w) = st.widgets.get_mut(&id.0) else {
@@ -118,6 +125,48 @@ pub(super) fn apply(shared: &Rc<Shared>, id: WidgetId, prop: Prop) {
         }
     }
     refresh(shared, id);
+    if matches!(prop_kind, PropKind::Hidden) {
+        // Hiding a container hides its whole subtree (and showing it shows
+        // it again): every descendant re-reads its inherited state.
+        let descendants: Vec<WidgetId> = {
+            let st = shared.state.borrow();
+            st.widgets
+                .iter()
+                .filter(|(_, w)| ancestors(&st, w.parent).any(|a| a == id))
+                .map(|(k, _)| WidgetId(*k))
+                .collect()
+        };
+        for d in descendants {
+            refresh(shared, d);
+        }
+    }
+}
+
+#[derive(Clone, Copy)]
+enum PropKind {
+    Hidden,
+    Other,
+}
+
+/// The container widgets (Surface and Scroll contents) above `parent`,
+/// nearest first.
+fn ancestors<'a>(st: &'a State, parent: NativeParent) -> impl Iterator<Item = WidgetId> + 'a {
+    let mut next = parent;
+    std::iter::from_fn(move || match next {
+        NativeParent::SurfaceContent(p) | NativeParent::ScrollContent(p) => {
+            next = st
+                .widgets
+                .get(&p.0)
+                .map_or(NativeParent::Window(WindowId(0)), |w| w.parent);
+            Some(p)
+        }
+        _ => None,
+    })
+}
+
+/// Whether an enclosing container is hidden from assistive technology.
+fn inherited_hidden(st: &State, parent: NativeParent) -> bool {
+    ancestors(st, parent).any(|a| st.widgets.get(&a.0).is_some_and(|w| w.a11y.hidden))
 }
 
 /// The role to annotate, if the widget's own provider would report the
@@ -141,7 +190,7 @@ fn annotated_role(kind: WidgetKind, a: &A11yData, clickable: bool) -> Option<Acc
 /// Re-annotate widget `id` from its stored props (also after `Clickable`
 /// changes, which decides a surface's implicit role).
 pub(super) fn refresh(shared: &Rc<Shared>, id: WidgetId) {
-    let (hwnd, kind, a, clickable, updown) = {
+    let (hwnd, kind, a, clickable, updown, hidden) = {
         let st = shared.state.borrow();
         let Some(w) = st.widgets.get(&id.0) else {
             return;
@@ -152,6 +201,7 @@ pub(super) fn refresh(shared: &Rc<Shared>, id: WidgetId) {
             w.a11y.clone(),
             w.clickable,
             w.number.as_ref().map(|n| n.updown),
+            w.a11y.hidden || inherited_hidden(&st, w.parent),
         )
     };
     let defaults = A11yData::default();
@@ -162,11 +212,11 @@ pub(super) fn refresh(shared: &Rc<Shared>, id: WidgetId) {
     let label_text = (kind == WidgetKind::Label && a.label.is_empty())
         .then(|| super::widgets::get_window_text(hwnd))
         .filter(|t| t.contains('&'));
-    if a == defaults && role.is_none() && names_itself(kind) && label_text.is_none() {
-        // Nothing to override; drop a name annotated for an earlier text.
-        if let Some(services) = shared.acc_props.borrow().clone() {
-            clear(&services, hwnd, PROPID_ACC_NAME);
-        }
+    if a == defaults && !hidden && role.is_none() && names_itself(kind) && label_text.is_none() {
+        // Nothing to override: drop every annotation an earlier state set
+        // (a name for an earlier text, hidden, help, identifier).
+        forget(shared, hwnd);
+        set_internal_children_hidden(shared, hwnd, false);
         return;
     }
     let Some(services) = services(shared) else {
@@ -204,7 +254,7 @@ pub(super) fn refresh(shared: &Rc<Shared>, id: WidgetId) {
         IsControlElement_Property_GUID,
         IsContentElement_Property_GUID,
     ] {
-        if a.hidden {
+        if hidden {
             set(&services, hwnd, prop, VARIANT::from(false));
         } else {
             clear(&services, hwnd, prop);
@@ -213,6 +263,7 @@ pub(super) fn refresh(shared: &Rc<Shared>, id: WidgetId) {
             set(&services, updown, prop, VARIANT::from(false));
         }
     }
+    set_internal_children_hidden(shared, hwnd, hidden);
     // UIA has no heading control type: a heading is a Text element whose
     // localized control type says so (as a Switch is a check box).
     let localized = if kind == WidgetKind::Switch {
@@ -228,6 +279,40 @@ pub(super) fn refresh(shared: &Rc<Shared>, id: WidgetId) {
         LocalizedControlType_Property_GUID,
         localized,
     );
+}
+
+/// Hide (or stop hiding) the child windows of `hwnd` that are not widgets
+/// themselves: the inner parts of a composite control (a radio group's
+/// rows), which UIA's control view would otherwise promote when their
+/// widget is hidden.
+fn set_internal_children_hidden(shared: &Rc<Shared>, hwnd: HWND, hidden: bool) {
+    use windows::Win32::UI::WindowsAndMessaging::{GetWindow, GW_CHILD, GW_HWNDNEXT};
+    let Some(services) = shared.acc_props.borrow().clone() else {
+        return;
+    };
+    // SAFETY: plain window-manager queries on live windows of this thread.
+    let mut child = unsafe { GetWindow(hwnd, GW_CHILD) }.unwrap_or_default();
+    while !child.0.is_null() {
+        let is_widget = shared
+            .state
+            .borrow()
+            .widget_ids
+            .contains_key(&super::util::key(child));
+        if !is_widget {
+            for prop in [
+                IsControlElement_Property_GUID,
+                IsContentElement_Property_GUID,
+            ] {
+                if hidden {
+                    set(&services, child, prop, VARIANT::from(false));
+                } else {
+                    clear(&services, child, prop);
+                }
+            }
+        }
+        // SAFETY: as above.
+        child = unsafe { GetWindow(child, GW_HWNDNEXT) }.unwrap_or_default();
+    }
 }
 
 /// The localized control type a `Heading` reports (see `refresh`).
