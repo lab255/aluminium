@@ -965,6 +965,39 @@ fn ideal_size(hwnd: HWND) -> (i32, i32) {
     (size.cx, size.cy)
 }
 
+/// The closed height, in pixels, of a fresh drop-down list in `font`,
+/// created beside the control under test: the combo box sizes its
+/// selection field to the font itself, whatever height it is given.
+fn fresh_drop_down_height(parent: HWND, font: WPARAM) -> i32 {
+    use windows::Win32::UI::WindowsAndMessaging::{
+        CreateWindowExW, DestroyWindow, CBS_DROPDOWNLIST, WINDOW_EX_STYLE, WINDOW_STYLE,
+        WM_SETFONT, WS_CHILD,
+    };
+    // SAFETY: a child control of a live window on this thread, destroyed
+    // before returning.
+    unsafe {
+        let combo = CreateWindowExW(
+            WINDOW_EX_STYLE(0),
+            windows::core::w!("COMBOBOX"),
+            None,
+            WS_CHILD | WINDOW_STYLE(CBS_DROPDOWNLIST as u32),
+            0,
+            0,
+            200,
+            300,
+            Some(parent),
+            None,
+            None,
+            None,
+        )
+        .expect("a drop-down list");
+        SendMessageW(combo, WM_SETFONT, Some(font), Some(LPARAM(0)));
+        let rect = screen_rect(combo);
+        let _ = DestroyWindow(combo);
+        rect.bottom - rect.top
+    }
+}
+
 #[test]
 fn controls_get_the_size_windows_measures_for_them() {
     let _serial = serial();
@@ -994,15 +1027,29 @@ fn controls_get_the_size_windows_measures_for_them() {
         );
     }
 
-    // A drop-down list fixes its own closed height; the frame matches it,
-    // so the backend never has to stretch the selection field.
+    // A drop-down list fixes its own closed height from its font; the
+    // core's frame matches what a fresh one in the same font measures, so
+    // the backend never has to stretch the selection field. (The Select
+    // itself is sized to the frame, so it cannot be the reference.)
     let select = nth(&driver, WidgetKind::Select, 0);
-    let rect = screen_rect(driver.hwnd(select).unwrap());
+    let hwnd = driver.hwnd(select).unwrap();
+    // SAFETY: plain queries on a live window.
+    let (font, parent) = unsafe {
+        (
+            SendMessageW(
+                hwnd,
+                windows::Win32::UI::WindowsAndMessaging::WM_GETFONT,
+                None,
+                None,
+            ),
+            windows::Win32::UI::WindowsAndMessaging::GetParent(hwnd).unwrap(),
+        )
+    };
+    let native = fresh_drop_down_height(parent, WPARAM(font.0 as usize));
     let frame = driver.snapshot(select).unwrap().frame;
     assert!(
-        (px(frame.height) - (rect.bottom - rect.top)).abs() <= 1,
-        "select frame {frame:?}, native {}px",
-        rect.bottom - rect.top
+        (px(frame.height) - native).abs() <= 1,
+        "select frame {frame:?} at {dpi} DPI, a fresh drop-down list measures {native}px"
     );
 }
 
