@@ -631,3 +631,172 @@ fn the_shared_container_styles_are_filled_in() {
         );
     }
 }
+
+// ---- Review fixes (Astra, #29) ----
+
+fn counter() -> (Rc<Cell<u32>>, impl Fn() + Clone + 'static) {
+    let n = Rc::new(Cell::new(0));
+    let c = n.clone();
+    (n, move || c.set(c.get() + 1))
+}
+
+/// Return has one owner: a focused themed button takes it, and the
+/// window's native default button does not also fire.
+#[test]
+fn return_on_a_focused_themed_button_does_not_also_fire_the_default_button() {
+    use crate::protocol::ButtonRole;
+    let (preview, on_preview) = counter();
+    let (submit, on_submit) = counter();
+    let mut ui = ui(move || {
+        Column::new()
+            .child(
+                Button::new("Preview")
+                    .on_click(on_preview.clone())
+                    .test_id("preview")
+                    .control_style(ControlStyle::Themed),
+            )
+            .child(
+                Button::new("Submit")
+                    .role(ButtonRole::Default)
+                    .on_click(on_submit.clone()),
+            )
+            .into()
+    });
+    let id = ui.find_by_test_id("preview").unwrap();
+    focus(&mut ui, id);
+    let window = ui.window_of(id);
+    ui.press_key(window, Key::Enter, Modifiers::NONE);
+    assert_eq!((preview.get(), submit.get()), (1, 0));
+    // An independent accessibility press right after still works (no
+    // flag swallows it).
+    ui.click_id(id);
+    assert_eq!(preview.get(), 2);
+    // With focus elsewhere, Return reaches the default button.
+    ui.blur();
+    ui.press_key(window, Key::Enter, Modifiers::NONE);
+    assert_eq!((preview.get(), submit.get()), (2, 1));
+}
+
+/// A surface's `on_key_press` claims a key by returning `true`;
+/// `on_key_down` never does.
+#[test]
+fn a_key_a_surface_consumes_goes_no_further() {
+    use crate::protocol::ButtonRole;
+    use crate::view::Surface;
+    let (submit, on_submit) = counter();
+    let mut ui = ui(move || {
+        Column::new()
+            .child(
+                Surface::new()
+                    .test_id("claims")
+                    .on_key_press(|key, _| key == Key::Enter)
+                    .child(Text::new("a")),
+            )
+            .child(
+                Surface::new()
+                    .test_id("listens")
+                    .on_key_down(|_, _| {})
+                    .child(Text::new("b")),
+            )
+            .child(
+                Button::new("Submit")
+                    .role(ButtonRole::Default)
+                    .on_click(on_submit.clone()),
+            )
+            .into()
+    });
+    let window = ui.window_of(ui.find_by_test_id("claims").unwrap());
+    let claims = ui.find_by_test_id("claims").unwrap();
+    ui.focus(claims);
+    ui.press_key(window, Key::Enter, Modifiers::NONE);
+    assert_eq!(submit.get(), 0, "consumed");
+    ui.press_key(window, Key::Escape, Modifiers::NONE);
+    let listens = ui.find_by_test_id("listens").unwrap();
+    ui.focus(listens);
+    ui.press_key(window, Key::Enter, Modifiers::NONE);
+    assert_eq!(submit.get(), 1, "on_key_down does not consume");
+}
+
+/// A rebuild that reuses the focused widget keeps its focus ring.
+#[test]
+fn a_rebuild_that_keeps_the_focused_widget_keeps_its_focus_ring() {
+    use crate::view::Dyn;
+    let tick = signal(0u32);
+    let mut ui = ui(move || {
+        Dyn::new(move || {
+            let _ = tick.get();
+            ThemeScope::new(
+                crate::theme::Theme::aluminium(),
+                Button::new("Save")
+                    .test_id("b")
+                    .control_style(ControlStyle::Themed),
+            )
+            .into()
+        })
+        .into()
+    });
+    let id = ui.find_by_test_id("b").unwrap();
+    let rest = ui.widget(id).border_color;
+    focus(&mut ui, id);
+    let ring = ui.widget(id).border_color;
+    assert_ne!(ring, rest, "focus draws the ring");
+    tick.set(1);
+    ui.flush();
+    assert_eq!(ui.find_by_test_id("b"), Some(id), "the widget is reused");
+    assert_eq!(ui.focused(), Some(id));
+    assert_eq!(ui.widget(id).border_color, ring, "the ring stays");
+}
+
+/// A secondary-button press does not move a slider.
+#[test]
+fn a_secondary_press_does_not_move_a_themed_slider() {
+    let level = signal(0.0);
+    let mut ui = ui(move || {
+        Slider::new(0.0, 1.0)
+            .bind(level)
+            .a11y_label("Volume")
+            .width(200.0)
+            .control_style(ControlStyle::Themed)
+            .into()
+    });
+    let id = by_role(&ui, AccessibilityRole::Slider);
+    let f = ui.absolute_frame(id);
+    let window = ui.window_of(id);
+    let (x, y) = (f.x + f.width * 0.75, f.y + f.height / 2.0);
+    ui.pointer_down(window, x, y, PointerButton::Secondary);
+    ui.pointer_up(window, x, y, PointerButton::Secondary);
+    assert_eq!(level.get(), 0.0);
+}
+
+/// A Select's open menu belongs to the build that opened it: a rebuild
+/// that keeps the widget retires it, and choosing from the stale menu
+/// never reads the disposed build.
+#[test]
+fn a_rebuild_retires_an_open_themed_select_menu() {
+    use crate::view::Dyn;
+    let tick = signal(0u32);
+    let pick = signal(0usize);
+    let mut ui = ui(move || {
+        Dyn::new(move || {
+            let _ = tick.get();
+            Select::new(["Small", "Large"])
+                .bind(pick)
+                .a11y_label("Size")
+                .control_style(ControlStyle::Themed)
+                .into()
+        })
+        .into()
+    });
+    let id = by_role(&ui, AccessibilityRole::PopUpButton);
+    click_at_centre(&mut ui, id);
+    assert!(ui.context_menu_item(&["Large"]).is_some());
+    tick.set(1);
+    ui.flush();
+    assert_eq!(by_role(&ui, AccessibilityRole::PopUpButton), id, "reused");
+    let _ = ui.choose_context_menu_item(&["Large"]);
+    assert_eq!(pick.get(), 0, "the stale menu does nothing");
+    // The rebuilt control opens a working menu.
+    click_at_centre(&mut ui, id);
+    ui.choose_context_menu_item(&["Large"]).unwrap();
+    assert_eq!(pick.get(), 1);
+}

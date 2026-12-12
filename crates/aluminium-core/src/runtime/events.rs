@@ -44,6 +44,11 @@ impl UiCore {
     }
 
     fn dispatch(&self, event: Event) -> Vec<Mutation> {
+        // Every key starts unconsumed: only a handler that claims it (below)
+        // consumes it, so a stale claim never outlives its key.
+        if matches!(event, Event::KeyDown { .. }) {
+            self.inner.borrow_mut().key_consumed = false;
+        }
         if !self.inner.borrow().running() {
             return self.quit_batch();
         }
@@ -233,7 +238,14 @@ impl UiCore {
     }
 
     fn key_down(&self, id: WidgetId, key: Key, modifiers: Modifiers) -> Flow {
-        self.call(id, |h| h.on_key_down.clone(), |f| f(key, modifiers))
+        let consumed = std::cell::Cell::new(false);
+        let flow = self.call(
+            id,
+            |h| h.on_key_down.clone(),
+            |f| consumed.set(f(key, modifiers)),
+        );
+        self.inner.borrow_mut().key_consumed = consumed.get();
+        flow
     }
 
     fn focus_changed(&self, id: WidgetId, focused: bool) -> Flow {

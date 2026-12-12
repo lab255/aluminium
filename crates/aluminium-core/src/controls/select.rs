@@ -77,6 +77,9 @@ fn build(props: SelectProps, events: ChoiceEvents, mut common: Common) -> View {
         .get_or_insert_with(crate::view::FocusHandle::new)
         .clone();
     let open_choice = choice.clone();
+    // The menu belongs to this build of the control: disposing it (a
+    // rebuild, even one that keeps the widget) retires an open menu.
+    let owner = crate::reactive::current_scope();
     let open = Rc::new(move || {
         let Some(widget) = handle.widget() else {
             return;
@@ -96,7 +99,7 @@ fn build(props: SelectProps, events: ChoiceEvents, mut common: Common) -> View {
                 }
                 menu
             }),
-            owner: crate::reactive::current_scope(),
+            owner,
         };
         if let Some(Some(handle)) = crate::runtime::with_current_host(|host, _, handle| {
             host.widget_window(widget).map(|_| handle)

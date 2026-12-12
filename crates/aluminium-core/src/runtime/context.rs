@@ -239,6 +239,21 @@ pub(crate) fn with_current_host<R>(
     Some(out)
 }
 
+/// Run `f` once the current core entry point is finishing, after the
+/// views it built are mounted (so focus handles are bound) and before its
+/// batch is sent: a signal `f` writes is in the same batch. Returns `false`
+/// (and drops `f`) outside a window's build or events.
+pub(crate) fn after_batch(f: impl FnOnce() + 'static) -> bool {
+    let Ok((window, core)) = current_window_in_core() else {
+        return false;
+    };
+    let Ok(mut inner) = core.try_borrow_mut() else {
+        return false;
+    };
+    inner.presentation.defer(window, Box::new(f));
+    true
+}
+
 pub(crate) fn request_file_dialog(
     kind: FileDialogKind,
     options: FileDialogOptions,

@@ -3,10 +3,11 @@
 
 use super::dispatch::Common;
 use super::state::{Machine, Painter};
-use crate::protocol::{AccessibilityRole, Key, Modifiers, PointerEvent, PointerMask, Prop};
+use crate::protocol::{
+    AccessibilityRole, Key, Modifiers, PointerButton, PointerEvent, PointerMask, Prop,
+};
 use crate::style::{Align, Dim, Justify};
 use crate::view::{ElementBuilder, Surface, View};
-use std::cell::Cell;
 use std::rc::Rc;
 
 /// What a control does when the user presses it (a click, Space, Return,
@@ -61,27 +62,34 @@ impl Shell {
         let on_focus = common.on_focus.take();
 
         if interactive {
-            // A Return press is reported as a key and, on backends that
-            // press a focused clickable surface on Return, as a click right
-            // after it. `skip` drops that click; anything else the user
-            // does in between (a pointer press, another key, a focus
-            // change) clears it, so a later click is never lost.
-            let skip = Rc::new(Cell::new(false));
             let m = machine.clone();
-            let s = skip.clone();
-            surface = surface.on_focus(move |focused| {
-                s.set(false);
-                m.focus(focused, &on_focus);
+            surface = surface.on_focus(move |focused| m.focus(focused, &on_focus));
+            // A rebuild that keeps the widget (and its focus) builds a new,
+            // unfocused machine and no focus event follows: read the focus
+            // back once the new build is mounted, so the ring stays.
+            let handle = common
+                .interaction
+                .focus_handle
+                .get_or_insert_with(crate::view::FocusHandle::new)
+                .clone();
+            let focused = machine.focused;
+            crate::runtime::after_batch(move || {
+                if handle.is_focused() {
+                    let _ = focused.try_set(true);
+                }
             });
             let m = machine.clone();
-            let s = skip.clone();
             let mask = if drag.is_some() {
                 PointerMask::PRESS | PointerMask::DRAG
             } else {
                 PointerMask::PRESS
             };
             surface = surface.on_pointer_events(mask, move |event| {
-                s.set(false);
+                // Only the primary button presses or drags a control; a
+                // secondary press is the context menu's.
+                if event.button != Some(PointerButton::Primary) {
+                    return;
+                }
                 m.pointer(&event);
                 if let Some(drag) = &drag {
                     drag(event);
@@ -89,31 +97,29 @@ impl Shell {
             });
             if let Some(activate) = activate.clone() {
                 let m = machine.clone();
-                let s = skip.clone();
                 surface = surface.on_click(move || {
-                    if s.replace(false) || !m.is_enabled() {
-                        return;
+                    if m.is_enabled() {
+                        activate();
                     }
-                    activate();
                 });
             }
+            // The focused control has the first claim on a key: Return
+            // presses it (and is consumed, so the window's default button
+            // does not also fire), the control's own keys are consumed when
+            // used, and anything else continues. Space presses through the
+            // click the backend reports for it.
             let m = machine.clone();
-            surface = surface.on_key_down(move |key, modifiers| {
-                skip.set(false);
+            surface = surface.on_key_press(move |key, modifiers| {
                 if !m.is_enabled() {
-                    return;
+                    return false;
                 }
-                // Space presses through the click the backend reports.
                 if key == Key::Enter && modifiers.is_empty() {
                     if let Some(activate) = &activate {
                         activate();
-                        skip.set(true);
-                        return;
+                        return true;
                     }
                 }
-                if let Some(keys) = &keys {
-                    keys(key, modifiers);
-                }
+                keys.as_ref().is_some_and(|keys| keys(key, modifiers))
             });
         } else if on_focus.is_some() {
             let m = machine.clone();

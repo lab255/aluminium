@@ -223,6 +223,11 @@ pub(super) fn on_key(
             }
             WidgetKind::Surface if focusable => {
                 dispatch(shared, Event::KeyDown { id, key, modifiers });
+                // A key the surface's handler consumed goes no further: not
+                // a click, key equivalent or button role.
+                if shared.core.key_consumed() {
+                    return true;
+                }
                 // The reply may have hidden, disabled or destroyed the
                 // surface, or moved focus: click only if it still has focus
                 // and can take it.

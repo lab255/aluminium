@@ -73,7 +73,8 @@ pub(crate) struct Handlers {
     pub on_select: Option<Rc<dyn Fn(usize)>>,
     pub on_hover: Option<Rc<dyn Fn(bool)>>,
     pub on_focus: Option<Rc<dyn Fn(bool)>>,
-    pub on_key_down: Option<Rc<dyn Fn(Key, Modifiers)>>,
+    /// Returns whether the key was consumed (see `UiCore::key_consumed`).
+    pub on_key_down: Option<Rc<dyn Fn(Key, Modifiers) -> bool>>,
     pub on_pointer: Option<Rc<dyn Fn(PointerEvent)>>,
     /// Builds the widget's context menu when the user asks for one.
     pub context_menu: Option<super::presentation::ContextMenuSource>,
