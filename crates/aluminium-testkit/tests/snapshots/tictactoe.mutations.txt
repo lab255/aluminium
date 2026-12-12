@@ -1,30 +1,30 @@
 # Mutation stream of tictactoe-rs: init, then its scenario.
 > init
 CreateWindow { window: WindowId(1), title: "Tic-Tac-Toe", width: 340.0, height: 460.0, min_width: 300.0, min_height: 420.0, titlebar_transparent: false, background: Default, movable_by_background: false, appearance: System }
-Create { id: WidgetId(1), kind: Label, parent: Window(WindowId(1)), props: [FontSize(20.0), Bold(true), Text("X to move")], before: None }
-Create { id: WidgetId(2), kind: Button, parent: Window(WindowId(1)), props: [FontSize(24.0), Text(""), Enabled(true)], before: None }
-Create { id: WidgetId(3), kind: Button, parent: Window(WindowId(1)), props: [FontSize(24.0), Text(""), Enabled(true)], before: None }
-Create { id: WidgetId(4), kind: Button, parent: Window(WindowId(1)), props: [FontSize(24.0), Text(""), Enabled(true)], before: None }
-Create { id: WidgetId(5), kind: Button, parent: Window(WindowId(1)), props: [FontSize(24.0), Text(""), Enabled(true)], before: None }
-Create { id: WidgetId(6), kind: Button, parent: Window(WindowId(1)), props: [FontSize(24.0), Text(""), Enabled(true)], before: None }
-Create { id: WidgetId(7), kind: Button, parent: Window(WindowId(1)), props: [FontSize(24.0), Text(""), Enabled(true)], before: None }
-Create { id: WidgetId(8), kind: Button, parent: Window(WindowId(1)), props: [FontSize(24.0), Text(""), Enabled(true)], before: None }
-Create { id: WidgetId(9), kind: Button, parent: Window(WindowId(1)), props: [FontSize(24.0), Text(""), Enabled(true)], before: None }
-Create { id: WidgetId(10), kind: Button, parent: Window(WindowId(1)), props: [FontSize(24.0), Text(""), Enabled(true)], before: None }
+Create { id: WidgetId(1), kind: Label, parent: Window(WindowId(1)), props: [Text("X to move"), FontSize(17.0), Bold(false), FontFamily(System)], before: None }
+Create { id: WidgetId(2), kind: Button, parent: Window(WindowId(1)), props: [ControlSize(Large), Text(""), Enabled(true)], before: None }
+Create { id: WidgetId(3), kind: Button, parent: Window(WindowId(1)), props: [ControlSize(Large), Text(""), Enabled(true)], before: None }
+Create { id: WidgetId(4), kind: Button, parent: Window(WindowId(1)), props: [ControlSize(Large), Text(""), Enabled(true)], before: None }
+Create { id: WidgetId(5), kind: Button, parent: Window(WindowId(1)), props: [ControlSize(Large), Text(""), Enabled(true)], before: None }
+Create { id: WidgetId(6), kind: Button, parent: Window(WindowId(1)), props: [ControlSize(Large), Text(""), Enabled(true)], before: None }
+Create { id: WidgetId(7), kind: Button, parent: Window(WindowId(1)), props: [ControlSize(Large), Text(""), Enabled(true)], before: None }
+Create { id: WidgetId(8), kind: Button, parent: Window(WindowId(1)), props: [ControlSize(Large), Text(""), Enabled(true)], before: None }
+Create { id: WidgetId(9), kind: Button, parent: Window(WindowId(1)), props: [ControlSize(Large), Text(""), Enabled(true)], before: None }
+Create { id: WidgetId(10), kind: Button, parent: Window(WindowId(1)), props: [ControlSize(Large), Text(""), Enabled(true)], before: None }
 Create { id: WidgetId(11), kind: Button, parent: Window(WindowId(1)), props: [Text("New round")], before: None }
-Create { id: WidgetId(12), kind: Label, parent: Window(WindowId(1)), props: [TextColor(Some(Rgba(Rgba { r: 130, g: 130, b: 130, a: 255 }))), Text("X 0 · O 0 · draws 0")], before: None }
-SetFrame { id: WidgetId(1), frame: Rect { x: 112.0, y: 56.0, width: 116.0, height: 28.0 } }
-SetFrame { id: WidgetId(2), frame: Rect { x: 54.0, y: 98.0, width: 72.0, height: 72.0 } }
-SetFrame { id: WidgetId(3), frame: Rect { x: 134.0, y: 98.0, width: 72.0, height: 72.0 } }
-SetFrame { id: WidgetId(4), frame: Rect { x: 214.0, y: 98.0, width: 72.0, height: 72.0 } }
-SetFrame { id: WidgetId(5), frame: Rect { x: 54.0, y: 178.0, width: 72.0, height: 72.0 } }
-SetFrame { id: WidgetId(6), frame: Rect { x: 134.0, y: 178.0, width: 72.0, height: 72.0 } }
-SetFrame { id: WidgetId(7), frame: Rect { x: 214.0, y: 178.0, width: 72.0, height: 72.0 } }
-SetFrame { id: WidgetId(8), frame: Rect { x: 54.0, y: 258.0, width: 72.0, height: 72.0 } }
-SetFrame { id: WidgetId(9), frame: Rect { x: 134.0, y: 258.0, width: 72.0, height: 72.0 } }
-SetFrame { id: WidgetId(10), frame: Rect { x: 214.0, y: 258.0, width: 72.0, height: 72.0 } }
-SetFrame { id: WidgetId(11), frame: Rect { x: 124.0, y: 344.0, width: 92.0, height: 27.0 } }
-SetFrame { id: WidgetId(12), frame: Rect { x: 96.0, y: 385.0, width: 148.0, height: 19.0 } }
+Create { id: WidgetId(12), kind: Label, parent: Window(WindowId(1)), props: [Text("X 0 · O 0 · draws 0"), TextColor(Some(System(SecondaryLabel)))], before: None }
+SetFrame { id: WidgetId(1), frame: Rect { x: 124.0, y: 67.0, width: 93.0, height: 24.0 } }
+SetFrame { id: WidgetId(2), frame: Rect { x: 54.0, y: 99.0, width: 72.0, height: 72.0 } }
+SetFrame { id: WidgetId(3), frame: Rect { x: 134.0, y: 99.0, width: 72.0, height: 72.0 } }
+SetFrame { id: WidgetId(4), frame: Rect { x: 214.0, y: 99.0, width: 72.0, height: 72.0 } }
+SetFrame { id: WidgetId(5), frame: Rect { x: 54.0, y: 179.0, width: 72.0, height: 72.0 } }
+SetFrame { id: WidgetId(6), frame: Rect { x: 134.0, y: 179.0, width: 72.0, height: 72.0 } }
+SetFrame { id: WidgetId(7), frame: Rect { x: 214.0, y: 179.0, width: 72.0, height: 72.0 } }
+SetFrame { id: WidgetId(8), frame: Rect { x: 54.0, y: 259.0, width: 72.0, height: 72.0 } }
+SetFrame { id: WidgetId(9), frame: Rect { x: 134.0, y: 259.0, width: 72.0, height: 72.0 } }
+SetFrame { id: WidgetId(10), frame: Rect { x: 214.0, y: 259.0, width: 72.0, height: 72.0 } }
+SetFrame { id: WidgetId(11), frame: Rect { x: 124.0, y: 339.0, width: 92.0, height: 27.0 } }
+SetFrame { id: WidgetId(12), frame: Rect { x: 96.0, y: 374.0, width: 148.0, height: 19.0 } }
 > WindowAppearanceChanged { window: WindowId(1), appearance: Light }
 # step 0: Click on Button[0]
 > Clicked { id: WidgetId(2) }
@@ -56,7 +56,7 @@ SetProp { id: WidgetId(8), prop: Enabled(false) }
 SetProp { id: WidgetId(9), prop: Enabled(false) }
 SetProp { id: WidgetId(10), prop: Enabled(false) }
 SetProp { id: WidgetId(12), prop: Text("X 1 · O 0 · draws 0") }
-SetFrame { id: WidgetId(1), frame: Rect { x: 69.0, y: 56.0, width: 203.0, height: 28.0 } }
+SetFrame { id: WidgetId(1), frame: Rect { x: 89.0, y: 67.0, width: 162.0, height: 24.0 } }
 # step 5: snapshot "x-wins"
 # step 6: Click on "New round"
 > Clicked { id: WidgetId(11) }
@@ -75,5 +75,5 @@ SetProp { id: WidgetId(7), prop: Enabled(true) }
 SetProp { id: WidgetId(8), prop: Enabled(true) }
 SetProp { id: WidgetId(9), prop: Enabled(true) }
 SetProp { id: WidgetId(10), prop: Enabled(true) }
-SetFrame { id: WidgetId(1), frame: Rect { x: 112.0, y: 56.0, width: 116.0, height: 28.0 } }
+SetFrame { id: WidgetId(1), frame: Rect { x: 124.0, y: 67.0, width: 93.0, height: 24.0 } }
 # step 7: expect Button[0] Text("")
