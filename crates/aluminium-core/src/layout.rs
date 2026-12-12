@@ -140,13 +140,30 @@ pub(crate) const DIVIDER_THICKNESS: f32 = 1.0;
 /// the main axis and stretched across the cross axis (full width in a
 /// `Column`, full height in a `Row`). Explicit user dimensions and
 /// alignment still win.
+///
+/// The thickness is also the divider's minimum along the main axis, set
+/// here in the core whatever the backend's metrics report, so a crowded
+/// stack cannot shrink a divider to nothing (GTK's measured metrics have no
+/// divider minimum; it collapsed to 0 at 320 × 400).
 pub(crate) fn divider_axis(taffy_style: &mut taffy::Style, s: &Style, parent_is_row: bool) {
+    let floor = |min: &mut Dimension| {
+        let current = min.into_option().unwrap_or(0.0);
+        if current < DIVIDER_THICKNESS {
+            *min = length(DIVIDER_THICKNESS);
+        }
+    };
     if parent_is_row {
         if s.width == Dim::Auto {
             taffy_style.size.width = length(DIVIDER_THICKNESS);
+            if s.min_width == Dim::Auto {
+                floor(&mut taffy_style.min_size.width);
+            }
         }
     } else if s.height == Dim::Auto {
         taffy_style.size.height = length(DIVIDER_THICKNESS);
+        if s.min_height == Dim::Auto {
+            floor(&mut taffy_style.min_size.height);
+        }
     }
     if s.align_self.is_none() {
         taffy_style.align_self = Some(AlignItems::STRETCH);
@@ -1093,5 +1110,53 @@ mod tests {
         }
         let sliders = frames_of_kind(300.0, slider, Short, WidgetKind::Slider);
         assert_eq!(sliders[0].height, 16.0);
+    }
+
+    /// Astra: GTK's measured metrics have no divider minimum, and a crowded
+    /// row shrank its divider to 0 × 233. The thickness is enforced by the
+    /// core whatever the backend reports.
+    #[test]
+    fn a_divider_keeps_its_thickness_when_the_metrics_give_no_minimum() {
+        struct Bare;
+        impl PlatformMetrics for Bare {
+            fn control_metrics(&self, kind: WidgetKind, size: ControlSize) -> ControlMetrics {
+                match kind {
+                    WidgetKind::Divider => ControlMetrics::default(),
+                    _ => DefaultMetrics.control_metrics(kind, size),
+                }
+            }
+            fn body_font(&self) -> TextStyle {
+                DefaultMetrics.body_font()
+            }
+            fn system_color(&self, color: SystemColor, appearance: Appearance) -> Rgba {
+                DefaultMetrics.system_color(color, appearance)
+            }
+        }
+        fn crowded_row() -> View {
+            Row::new()
+                .child(crate::view::Slider::new(0.0, 1.0))
+                .child(crate::view::Divider::new())
+                .child(crate::view::Slider::new(0.0, 1.0))
+                .into()
+        }
+        let divider = frames_of_kind(100.0, crowded_row, Bare, WidgetKind::Divider);
+        assert_eq!(
+            divider[0].width,
+            crate::layout::DIVIDER_THICKNESS,
+            "{divider:?}"
+        );
+        fn crowded_column() -> View {
+            Column::new()
+                .child(Text::new("a").height(200.0))
+                .child(crate::view::Divider::new())
+                .child(Text::new("b").height(200.0))
+                .into()
+        }
+        let divider = frames_of_kind(100.0, crowded_column, Bare, WidgetKind::Divider);
+        assert_eq!(
+            divider[0].height,
+            crate::layout::DIVIDER_THICKNESS,
+            "{divider:?}"
+        );
     }
 }
