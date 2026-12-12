@@ -300,14 +300,23 @@ impl UiCore {
 
     /// Install the backend's text measurer. Call before [`UiCore::init`].
     pub fn set_measurer(&self, measurer: impl TextMeasurer + 'static) {
-        self.inner.borrow_mut().tree.measurer = Rc::new(measurer);
+        let mut inner = self.inner.borrow_mut();
+        inner.tree.measurer = Rc::new(measurer);
+        // Nodes an ops client prepared before the backend took over keep
+        // the old measurer's scroll gutter until re-derived.
+        inner.tree.refresh_metrics();
     }
 
     /// Install the backend's platform metrics (control sizes, body font,
-    /// system colours). Call before [`UiCore::init`]. Until a backend calls
-    /// this, layout uses [`DefaultMetrics`](crate::metrics::DefaultMetrics).
+    /// system colours). Until a backend calls this, layout uses
+    /// [`DefaultMetrics`](crate::metrics::DefaultMetrics). Nodes that exist
+    /// already (an ops client's first batch, or a running UI after `init`,
+    /// on a theme change) are re-derived: the next flush re-lays out every
+    /// window and moves what changed with `SetFrame` only.
     pub fn set_metrics(&self, metrics: impl PlatformMetrics + 'static) {
-        self.inner.borrow_mut().tree.metrics = Rc::new(metrics);
+        let mut inner = self.inner.borrow_mut();
+        inner.tree.metrics = Rc::new(metrics);
+        inner.tree.refresh_metrics();
     }
 
     /// The native widgets of every open window in document order, grouped
