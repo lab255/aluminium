@@ -3,6 +3,8 @@
 //! `components.rs`.
 
 use super::color::Color;
+use super::layout::Space;
+use super::Theme;
 use crate::protocol::ControlSize;
 use crate::style::Edges;
 use std::time::Duration;
@@ -129,22 +131,38 @@ impl ThemeMetrics {
     }
 }
 
-/// A length in a component style: fixed points, or a [`MetricToken`]
-/// (times a factor) read from the theme's metrics when the style is
-/// resolved, so editing `theme.metrics` carries through to every style that
-/// refers to it.
+/// A length that may refer to the theme: fixed points, a [`MetricToken`]
+/// or a [`Space`] (each times a factor), read from the theme when the
+/// length is resolved, so editing the theme carries through to every style
+/// and layout that refers to it.
+///
+/// Component styles use it, and so do `.gap()`, `.padding()` and
+/// `.margin()` on views, where a token length is a reactive style value:
+/// it is resolved against the theme in scope and re-resolved (patching
+/// frames only) when that theme changes.
 #[derive(Clone, Copy, PartialEq, Debug)]
+#[non_exhaustive]
 pub enum Length {
     Points(f32),
     Metric(MetricToken, f32),
+    Space(Space, f32),
 }
 
 impl Length {
-    /// The length in logical points under `metrics`.
-    pub fn resolve(self, metrics: &ThemeMetrics) -> f32 {
+    /// The length in logical points under `theme`.
+    pub fn resolve(self, theme: &Theme) -> f32 {
         match self {
             Length::Points(points) => points,
-            Length::Metric(token, factor) => metrics.get(token) * factor,
+            Length::Metric(token, factor) => theme.metrics.get(token) * factor,
+            Length::Space(space, factor) => theme.space(space) * factor,
+        }
+    }
+
+    /// The length in points when it needs no theme.
+    pub const fn as_points(self) -> Option<f32> {
+        match self {
+            Length::Points(points) => Some(points),
+            _ => None,
         }
     }
 }
@@ -158,6 +176,12 @@ impl From<f32> for Length {
 impl From<MetricToken> for Length {
     fn from(token: MetricToken) -> Self {
         Length::Metric(token, 1.0)
+    }
+}
+
+impl From<Space> for Length {
+    fn from(space: Space) -> Self {
+        Length::Space(space, 1.0)
     }
 }
 
@@ -187,14 +211,33 @@ impl Insets {
         }
     }
 
-    /// The insets in logical points under `metrics`.
-    pub fn resolve(self, metrics: &ThemeMetrics) -> Edges {
+    /// The inside of a grouped row: [`Space::RowInsetHorizontal`] by
+    /// [`Space::RowInsetVertical`].
+    pub const ROW: Insets = Insets {
+        left: Length::Space(Space::RowInsetHorizontal, 1.0),
+        top: Length::Space(Space::RowInsetVertical, 1.0),
+        right: Length::Space(Space::RowInsetHorizontal, 1.0),
+        bottom: Length::Space(Space::RowInsetVertical, 1.0),
+    };
+
+    /// The insets in logical points under `theme`.
+    pub fn resolve(self, theme: &Theme) -> Edges {
         Edges {
-            left: self.left.resolve(metrics),
-            top: self.top.resolve(metrics),
-            right: self.right.resolve(metrics),
-            bottom: self.bottom.resolve(metrics),
+            left: self.left.resolve(theme),
+            top: self.top.resolve(theme),
+            right: self.right.resolve(theme),
+            bottom: self.bottom.resolve(theme),
         }
+    }
+
+    /// The insets in points when they need no theme.
+    pub fn as_edges(self) -> Option<Edges> {
+        Some(Edges {
+            left: self.left.as_points()?,
+            top: self.top.as_points()?,
+            right: self.right.as_points()?,
+            bottom: self.bottom.as_points()?,
+        })
     }
 }
 
@@ -218,6 +261,18 @@ impl From<f32> for Insets {
 impl From<MetricToken> for Insets {
     fn from(token: MetricToken) -> Self {
         Insets::all(token)
+    }
+}
+
+impl From<Space> for Insets {
+    fn from(space: Space) -> Self {
+        Insets::all(space)
+    }
+}
+
+impl From<Length> for Insets {
+    fn from(length: Length) -> Self {
+        Insets::all(length)
     }
 }
 

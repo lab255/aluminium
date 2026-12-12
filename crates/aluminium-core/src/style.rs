@@ -7,6 +7,7 @@
 
 use crate::metrics::PlatformMetrics;
 use crate::protocol::{ControlSize, FontFamily, Rgba, TextAlign};
+use crate::theme::{Insets, Length, Theme};
 
 /// The body font size of [`DefaultMetrics`](crate::metrics::DefaultMetrics)
 /// (AppKit's 13pt system font). Layout no longer assumes it: text with no
@@ -120,6 +121,26 @@ pub struct Style {
     /// when `.style(..)` replaces the rest). Layout sizes the control from
     /// the platform's metrics for it.
     pub(crate) control_size: ControlSize,
+    /// Spacing set with theme tokens (`.gap(Space::Control)`), resolved
+    /// against the theme in scope when the view is mounted and again when
+    /// that theme changes. Until then the concrete fields above hold
+    /// whatever they held before. Boxed, and `None` when nothing is a
+    /// token, so a plain style stays small (views carry styles by value).
+    pub(crate) tokens: Option<Box<LayoutTokens>>,
+}
+
+/// The spacing fields of a [`Style`] that were set with theme tokens.
+#[derive(Clone, Copy, PartialEq, Debug, Default)]
+pub(crate) struct LayoutTokens {
+    pub gap: Option<Length>,
+    pub padding: Option<Insets>,
+    pub margin: Option<Insets>,
+}
+
+impl LayoutTokens {
+    pub(crate) fn is_empty(&self) -> bool {
+        self.gap.is_none() && self.padding.is_none() && self.margin.is_none()
+    }
 }
 
 impl Default for Style {
@@ -147,11 +168,81 @@ impl Default for Style {
             wrap: false,
             text_align: TextAlign::Start,
             control_size: ControlSize::Regular,
+            tokens: None,
         }
     }
 }
 
 impl Style {
+    /// Edit the token spacing, dropping the box when nothing is left.
+    fn edit_tokens(&mut self, edit: impl FnOnce(&mut LayoutTokens)) {
+        let mut tokens = self.tokens.take().unwrap_or_default();
+        edit(&mut tokens);
+        if !tokens.is_empty() {
+            self.tokens = Some(tokens);
+        }
+    }
+
+    /// Set the gap: concrete at once when it needs no theme, else as a
+    /// token resolved at mount. Either way it replaces an earlier gap.
+    pub(crate) fn set_gap(&mut self, gap: Length) {
+        let token = match gap.as_points() {
+            Some(points) => {
+                self.gap = points;
+                None
+            }
+            None => Some(gap),
+        };
+        self.edit_tokens(|t| t.gap = token);
+    }
+
+    /// Set the padding (see [`Style::set_gap`]).
+    pub(crate) fn set_padding(&mut self, padding: Insets) {
+        let token = match padding.as_edges() {
+            Some(edges) => {
+                self.padding = edges;
+                None
+            }
+            None => Some(padding),
+        };
+        self.edit_tokens(|t| t.padding = token);
+    }
+
+    /// Set the margin (see [`Style::set_gap`]).
+    pub(crate) fn set_margin(&mut self, margin: Insets) {
+        let token = match margin.as_edges() {
+            Some(edges) => {
+                self.margin = edges;
+                None
+            }
+            None => Some(margin),
+        };
+        self.edit_tokens(|t| t.margin = token);
+    }
+
+    /// Whether any spacing is a theme token that needs resolving.
+    pub(crate) fn has_tokens(&self) -> bool {
+        self.tokens.is_some()
+    }
+
+    /// This style with its token spacing resolved against `theme`.
+    pub(crate) fn resolved(&self, theme: &Theme) -> Style {
+        let mut style = self.clone();
+        let Some(tokens) = self.tokens.as_deref().copied() else {
+            return style;
+        };
+        if let Some(gap) = tokens.gap {
+            style.gap = gap.resolve(theme);
+        }
+        if let Some(padding) = tokens.padding {
+            style.padding = padding.resolve(theme);
+        }
+        if let Some(margin) = tokens.margin {
+            style.margin = margin.resolve(theme);
+        }
+        style
+    }
+
     /// The font this style measures with. An unset size is the platform body
     /// size from [`PlatformMetrics::body_font`].
     pub(crate) fn text_style(&self, metrics: &dyn PlatformMetrics) -> crate::protocol::TextStyle {
