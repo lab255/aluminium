@@ -550,7 +550,7 @@ D6): the harness exits 0 unless `ALUMINIUM_VISUAL_GATE=1`.
 ```sh
 cargo test -p aluminium-testkit --test visual                       # headless layouts
 ALUMINIUM_VISUAL=native cargo test -p aluminium-testkit --test visual   # needs a display
-ALUMINIUM_VISUAL=native ALUMINIUM_RUNNER_IMAGE=macos-15 ALUMINIUM_BLESS=1 \
+ALUMINIUM_VISUAL=native ALUMINIUM_RUNNER_IMAGE=macos-26 ALUMINIUM_BLESS=1 \
   cargo test -p aluminium-testkit --test visual                     # write baselines
 ALUMINIUM_VISUAL=native cargo test -p aluminium-testkit --test visual -- --tune
 ```
@@ -621,7 +621,7 @@ result with `run_until`.
 
 ## CI (`.github/workflows/ci.yml`)
 
-Runner images are pinned (`macos-15`, `ubuntu-24.04`, `windows-2025`), so a
+Runner images are pinned (`macos-26`, `ubuntu-26.04`, `windows-2025`; macOS 26's SDK at least, since the AppKit backend links `NSAccessibilityHeadingRole`), so a
 GitHub image roll-over cannot move the visual baselines or the benchmark
 numbers without a commit. `ALUMINIUM_RUNNER_IMAGE` is the matrix image.
 

@@ -66,7 +66,7 @@ decide "draft, native label"             true  pull_request true  $'docs\nnative
 decide "draft touching a backend"        true  pull_request true  ""                 "$backend"
 decide "draft touching the test kit"     true  pull_request true  "" "crates/aluminium-testkit/src/lib.rs"
 decide "draft touching a list"           true  pull_request true  "" "tests/conformance/expected-fail/linux.txt"
-decide "draft touching a visual baseline" true pull_request true  "" "tests/visual/baselines/macos-15/gallery.light.png"
+decide "draft touching a visual baseline" true pull_request true  "" "tests/visual/baselines/macos-26/gallery.light.png"
 decide "draft touching CI"               true  pull_request true  "" ".github/workflows/ci.yml"
 decide "draft touching the core only"    false pull_request true  "" "crates/aluminium-core/src/lib.rs"
 

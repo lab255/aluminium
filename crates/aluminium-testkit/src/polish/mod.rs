@@ -11,7 +11,7 @@
 //!
 //! # How it works
 //!
-//! [`mount`] builds a view in one window of a fixed size on a [`UiCore`],
+//! [`mount`] builds a view in one window of a fixed size on a [`UiCore`](aluminium_core::UiCore),
 //! under one of the three platform [`Preset`]s: the preset's theme
 //! ([`LayoutMetrics`], [`Idiom`]) and its stand-in [`PresetMetrics`]
 //! (control sizes), measuring text with the headless heuristic. It applies

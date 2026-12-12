@@ -82,7 +82,7 @@ pub(crate) fn alert_button(
 /// Runs scenarios against [`HeadlessUi`].
 ///
 /// File panels, context menus and alerts are answered as a native test
-/// driver answers them (see [`Armed`]), after every step, oldest first:
+/// driver answers them (from the answers armed by the steps), after every step, oldest first:
 /// file panels, then the context menu, then alerts, repeating while an
 /// answer opens another.
 pub struct HeadlessTarget {

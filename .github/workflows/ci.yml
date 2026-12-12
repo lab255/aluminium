@@ -73,7 +73,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [macos-15, ubuntu-24.04, windows-2025]
+        os: [macos-26, ubuntu-26.04, windows-2025]
     runs-on: ${{ matrix.os }}
     timeout-minutes: 45
     steps:
@@ -303,7 +303,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [macos-15, windows-2025, ubuntu-24.04]
+        os: [macos-26, windows-2025, ubuntu-26.04]
     runs-on: ${{ matrix.os }}
     timeout-minutes: 30
     steps:
@@ -415,7 +415,7 @@ jobs:
   # before WS-7 Phase C, which the comparison reports and passes.
   bench:
     name: bench
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-26.04
     timeout-minutes: 30
     env:
       CRITERION_HOME: ${{ github.workspace }}/target/criterion
@@ -466,8 +466,10 @@ jobs:
         run: |
           rm -rf target/criterion
           $BENCH --save-baseline head --noplot
-          ALUMINIUM_BENCH_SLOWDOWN=2 .github/scripts/bench-check.sh head 3
-          code=$?
+          # Actions runs bash with -e: capture the status instead of
+          # letting the expected failure end the step.
+          code=0
+          ALUMINIUM_BENCH_SLOWDOWN=2 .github/scripts/bench-check.sh head 3 || code=$?
           if [[ $code -eq 0 ]]; then
             echo "::error::a 2x slowdown passed the regression check"; exit 1
           elif [[ $code -ne 1 ]]; then
@@ -477,7 +479,7 @@ jobs:
 
   msrv:
     name: msrv
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-26.04
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@v4
@@ -517,7 +519,7 @@ jobs:
   # new one fails CI until it is fixed or triaged there.
   deny:
     name: cargo deny
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-26.04
     timeout-minutes: 10
     steps:
       - uses: actions/checkout@v4
@@ -531,7 +533,7 @@ jobs:
   # tree from before WS-8 Phase A, whatever the merge order.
   typescript:
     name: typescript (typecheck, node and bun tests)
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-26.04
     timeout-minutes: 10
     steps:
       - uses: actions/checkout@v4
@@ -587,7 +589,7 @@ jobs:
     name: ci-ok
     if: always()
     needs: [check, native, bench, msrv, deny, typescript]
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-26.04
     timeout-minutes: 5
     steps:
       - uses: actions/checkout@v4
