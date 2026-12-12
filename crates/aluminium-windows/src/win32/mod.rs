@@ -405,8 +405,10 @@ fn close_open_windows(shared: &Rc<Shared>) {
 /// controls and their `Rc<Shared>` references with it.
 fn release_leftovers(shared: &Rc<Shared>) {
     shared.quit.set(true);
-    // The session's COM interfaces, then the COM initialization they were
-    // created under.
+    // The session's COM interfaces (decoded images the core never
+    // destroyed included: a vetoed close, a panicking cleanup), then the
+    // COM initialization they were created under.
+    shared.images.borrow_mut().clear();
     shared.acc_props.borrow_mut().take();
     shared.wic.borrow_mut().take();
     shared.com.borrow_mut().take();

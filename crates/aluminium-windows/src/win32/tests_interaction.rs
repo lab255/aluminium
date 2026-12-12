@@ -934,6 +934,46 @@ fn a_session_on_a_multithreaded_apartment_thread_leaves_it_joined() {
     );
 }
 
+/// A 1x1 24-bit BMP.
+const ONE_PIXEL_BMP: [u8; 58] = [
+    b'B', b'M', 58, 0, 0, 0, 0, 0, 0, 0, 54, 0, 0, 0, // file header
+    40, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 24, 0, 0, 0, 0, 0, 4, 0, 0, 0, // info
+    0x13, 0x0B, 0, 0, 0x13, 0x0B, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, // header
+    0, 0, 255, 0, // one red pixel, padded to 4 bytes
+];
+
+#[test]
+fn decoded_images_are_released_before_com_when_a_session_ends() {
+    let _serial = serial();
+    let dir = std::env::temp_dir().join(format!("alu-wic-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let file = dir.join("pixel.bmp");
+    std::fs::write(&file, ONE_PIXEL_BMP).unwrap();
+    let source = file.to_string_lossy().into_owned();
+    let mut driver = start(window(move || {
+        // The close is vetoed, so the core never destroys the image and
+        // its decoded bitmap stays cached until the session ends.
+        on_close_requested(|| CloseDecision::Cancel);
+        Column::new().child(Image::new(source.clone())).into()
+    }));
+    driver.pump(SETTLE);
+    let shared = driver.session().shared.clone();
+    assert!(
+        !shared.images.borrow().is_empty(),
+        "the image was not decoded"
+    );
+    drop(driver);
+    // Released with the session's other COM objects, before COM itself.
+    assert!(
+        shared.images.borrow().is_empty(),
+        "a decoded image outlived COM"
+    );
+    assert!(shared.wic.borrow().is_none());
+    assert!(shared.com.borrow().is_none());
+    drop(shared);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 #[test]
 fn an_open_dialog_returns_the_file_the_user_picks() {
     let _serial = serial();
