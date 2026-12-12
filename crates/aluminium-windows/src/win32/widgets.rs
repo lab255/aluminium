@@ -5,8 +5,8 @@ use std::rc::Rc;
 
 use aluminium_core::layout::RADIO_ROW_GAP;
 use aluminium_core::protocol::{
-    ButtonRole, Event, ImageFit, NativeParent, Prop, Rect, Rgba, Size, TextAlign, Truncation,
-    WidgetId, WidgetKind,
+    ButtonRole, CornerRadii, Event, ImageFit, NativeParent, PointerMask, Prop, Rect, Rgba, Size,
+    TextAlign, Truncation, WidgetId, WidgetKind,
 };
 use aluminium_core::AluError;
 
@@ -41,7 +41,7 @@ use windows::Win32::Graphics::Gdi::{
     HBITMAP, HBRUSH, HFONT, RDW_ALLCHILDREN, RDW_ERASE, RDW_INVALIDATE,
 };
 use windows::Win32::System::SystemServices::{
-    SS_BITMAP, SS_ETCHEDHORZ, SS_ETCHEDVERT, SS_TYPEMASK,
+    SS_BITMAP, SS_ETCHEDHORZ, SS_ETCHEDVERT, SS_REALSIZECONTROL, SS_TYPEMASK,
 };
 use windows::Win32::UI::Controls::{
     BCM_GETIDEALSIZE, BST_CHECKED, BST_UNCHECKED, EM_GETMODIFY, EM_GETSEL, EM_SETCUEBANNER,
@@ -141,7 +141,14 @@ pub(super) fn create_widget(
                 | WS_VSCROLL
                 | WINDOW_STYLE((ES_MULTILINE | ES_AUTOVSCROLL | ES_WANTRETURN) as u32),
         ),
-        WidgetKind::Image => (WC_STATIC, WS_CHILD | WS_VISIBLE | WINDOW_STYLE(SS_BITMAP.0)),
+        // SS_REALSIZECONTROL: a bitmap STATIC otherwise resizes itself to
+        // its bitmap on every STM_SETIMAGE, to 0x0 for an image that failed
+        // to load (or has no source yet), undoing the core's frame. The
+        // DIB is rendered at the frame's pixel size, so nothing stretches.
+        WidgetKind::Image => (
+            WC_STATIC,
+            WS_CHILD | WS_VISIBLE | WINDOW_STYLE(SS_BITMAP.0 | SS_REALSIZECONTROL.0),
+        ),
         WidgetKind::ProgressBar => (PROGRESS_CLASSW, WS_CHILD | WS_VISIBLE),
         WidgetKind::Select => (
             WC_COMBOBOX,
@@ -169,6 +176,8 @@ pub(super) fn create_widget(
         // Painted surface class (GDI fill + border). Material is intentionally
         // ignored below; native blur has no faithful Win32 equivalent.
         WidgetKind::Surface => (ALU_SURFACE_CLASS, WS_CHILD | WS_VISIBLE | WS_CLIPCHILDREN),
+        // Drawn with Direct2D by the surface class (`draw.rs`).
+        WidgetKind::Shape => (ALU_SURFACE_CLASS, WS_CHILD | WS_VISIBLE),
         // An empty STATIC keeps the id valid for the frames, props and
         // destroy the core will still send for it.
         other => {
@@ -182,7 +191,7 @@ pub(super) fn create_widget(
     // top-level windows).
     let container = matches!(
         kind,
-        WidgetKind::Scroll | WidgetKind::RadioGroup | WidgetKind::Surface
+        WidgetKind::Scroll | WidgetKind::RadioGroup | WidgetKind::Surface | WidgetKind::Shape
     );
     let create_params = container.then(|| Rc::into_raw(shared.clone()) as *const c_void);
     // Containers are control parents, so the dialog manager's Tab and
@@ -281,6 +290,19 @@ pub(super) fn create_widget(
                 focusable: false,
                 clickable: false,
                 hoverable: false,
+                context_menu: false,
+                pointer_mask: PointerMask::NONE,
+                radii: Default::default(),
+                shadow: None,
+                opacity: 1.0,
+                shape: (kind == WidgetKind::Shape).then(Default::default),
+                presented: None,
+                framed: false,
+                cursor: None,
+                capture: None,
+                last_pointer: (0.0, 0.0),
+                last_move: None,
+                clicks: Default::default(),
                 hovered: false,
                 pressed: false,
                 a11y: A11yData::default(),
@@ -826,8 +848,59 @@ pub(super) fn apply_prop(shared: &Rc<Shared>, id: WidgetId, prop: Prop) {
                 }
             }
         }
-        Prop::CornerRadius(_) | Prop::Material(_) => {
-            // GDI fallback is rectangular and has no native material blur.
+        Prop::CornerRadius(r) => set_radii(shared, id, CornerRadii::all(r)),
+        Prop::CornerRadii(radii) => set_radii(shared, id, radii),
+        Prop::Material(_) => {
+            // No native material blur on Win32.
+        }
+        Prop::Shadow(shadow) => {
+            if kind == K::Surface {
+                let mut st = shared.state.borrow_mut();
+                if let Some(w) = st.widgets.get_mut(&id.0) {
+                    if w.shadow != shadow {
+                        w.shadow = shadow;
+                        super::draw::invalidate_shadow(w.hwnd);
+                    }
+                }
+            }
+        }
+        Prop::Opacity(opacity) => {
+            let opacity = if opacity.is_finite() {
+                opacity.clamp(0.0, 1.0)
+            } else {
+                1.0
+            };
+            if let Some(w) = shared.state.borrow_mut().widgets.get_mut(&id.0) {
+                w.opacity = opacity;
+            }
+            match kind {
+                K::Surface => super::draw::apply_opacity(hwnd, opacity),
+                // SAFETY: hwnd is a live shape window.
+                K::Shape => unsafe {
+                    let _ = InvalidateRect(Some(hwnd), None, false);
+                },
+                _ => {}
+            }
+        }
+        Prop::Path(_) | Prop::Fill(_) | Prop::Stroke(_) => {
+            if let Some(shape) = shared
+                .state
+                .borrow_mut()
+                .widgets
+                .get_mut(&id.0)
+                .and_then(|w| w.shape.as_mut())
+            {
+                match prop {
+                    Prop::Path(path) => shape.path = path.validate().is_ok().then_some(path),
+                    Prop::Fill(fill) => shape.fill = fill,
+                    Prop::Stroke(stroke) => shape.stroke = stroke,
+                    _ => {}
+                }
+            }
+            // SAFETY: hwnd is a live window of this thread.
+            unsafe {
+                let _ = InvalidateRect(Some(hwnd), None, false);
+            }
         }
         Prop::FontFamily(_) => {
             // TODO: implement MonoDigits; all families currently fall back
@@ -863,7 +936,31 @@ pub(super) fn apply_prop(shared: &Rc<Shared>, id: WidgetId, prop: Prop) {
         }
         Prop::Hidden(hidden) => {
             set_hidden(shared, id, hidden);
+            super::draw::shadow_changed(&shared.state.borrow(), id.0);
             hover_prop_changed(shared, id);
+            if hidden {
+                super::menus::widget_hidden(shared);
+                super::pointer::capture_hidden(shared);
+            }
+        }
+        Prop::PointerEvents(mask) => {
+            if matches!(kind, K::Surface | K::Shape) {
+                if let Some(w) = shared.state.borrow_mut().widgets.get_mut(&id.0) {
+                    w.pointer_mask = mask;
+                }
+            }
+        }
+        Prop::Cursor(cursor) => {
+            if let Some(w) = shared.state.borrow_mut().widgets.get_mut(&id.0) {
+                w.cursor = Some(cursor);
+            }
+        }
+        Prop::ContextMenu(on) => {
+            // Text inputs keep the EDIT's own editing menu (it handles
+            // WM_CONTEXTMENU itself), as the contract asks.
+            if let Some(w) = shared.state.borrow_mut().widgets.get_mut(&id.0) {
+                w.context_menu = on;
+            }
         }
         Prop::Tooltip(text) => set_tooltip(shared, id, text),
         Prop::ButtonRole(role) => {
@@ -1649,6 +1746,8 @@ pub(super) fn spin_number(shared: &Rc<Shared>, id: WidgetId, delta: i32) {
 
 pub(super) fn destroy_widget(shared: &Rc<Shared>, id: WidgetId) {
     remove_tooltip(shared, id);
+    super::draw::shadow_changed(&shared.state.borrow(), id.0);
+    super::menus::widget_destroyed(shared, id);
     let (hwnd, image_bitmap, updown, brush) = {
         let mut st = shared.state.borrow_mut();
         match st.widgets.remove(&id.0) {
@@ -1726,6 +1825,24 @@ pub(super) fn set_style_bit(hwnd: HWND, bit: u32, on: bool) {
             SetWindowLongPtrW(hwnd, GWL_STYLE, updated);
         }
     }
+}
+
+/// Apply `CornerRadius`/`CornerRadii` to a surface: it repaints, and so
+/// does its parent when it casts a shadow (which follows the corners).
+fn set_radii(shared: &Rc<Shared>, id: WidgetId, radii: CornerRadii) {
+    let mut st = shared.state.borrow_mut();
+    let Some(w) = st.widgets.get_mut(&id.0) else {
+        return;
+    };
+    if w.kind != WidgetKind::Surface || w.radii == radii {
+        return;
+    }
+    w.radii = radii;
+    // SAFETY: a live window of this thread.
+    unsafe {
+        let _ = InvalidateRect(Some(w.hwnd), None, false);
+    }
+    super::draw::shadow_changed(&st, id.0);
 }
 
 /// Apply `Hidden`: hide or show the widget's window (and a NumberInput's

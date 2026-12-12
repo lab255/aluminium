@@ -138,7 +138,7 @@ fn high_contrast_appearance() -> Appearance {
     }
 }
 
-fn registry_dword(subkey: PCWSTR, value: PCWSTR) -> Option<u32> {
+pub(super) fn registry_dword(subkey: PCWSTR, value: PCWSTR) -> Option<u32> {
     let mut data = 0u32;
     let mut size = std::mem::size_of::<u32>() as u32;
     // SAFETY: data and size are valid for writes; the strings are static.
@@ -179,16 +179,19 @@ fn accent() -> Rgba {
     if let Some(accent) = ACCENT_OVERRIDE.with(|a| a.get()) {
         return accent;
     }
+    user_accent().unwrap_or(DEFAULT_ACCENT)
+}
+
+/// The user's accent colour as the registry has it, if it does.
+pub(super) fn user_accent() -> Option<Rgba> {
     // AccentColor is 0xAABBGGRR.
-    registry_dword(w!("Software\\Microsoft\\Windows\\DWM"), w!("AccentColor"))
-        .map(|c| {
-            Rgba::rgb(
-                (c & 0xFF) as u8,
-                ((c >> 8) & 0xFF) as u8,
-                ((c >> 16) & 0xFF) as u8,
-            )
-        })
-        .unwrap_or(DEFAULT_ACCENT)
+    registry_dword(w!("Software\\Microsoft\\Windows\\DWM"), w!("AccentColor")).map(|c| {
+        Rgba::rgb(
+            (c & 0xFF) as u8,
+            ((c >> 8) & 0xFF) as u8,
+            ((c >> 16) & 0xFF) as u8,
+        )
+    })
 }
 
 /// How a window paints: the three cases system colours and brushes
