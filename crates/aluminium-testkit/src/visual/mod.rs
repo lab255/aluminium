@@ -139,7 +139,9 @@ pub fn compare(capture: Capture, dir: &Path, tolerance: &Tolerance) -> SceneResu
         };
     }
     let outcome = match (&capture.image, &baseline) {
-        (None, _) => Outcome::NoPixels(
+        // A layout-only baseline (the headless reference's), matched.
+        (None, None) => Outcome::Pass,
+        (None, Some(_)) => Outcome::NoPixels(
             capture
                 .no_image
                 .clone()

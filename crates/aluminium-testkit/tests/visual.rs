@@ -15,8 +15,8 @@
 //!
 //! | Variable | Meaning |
 //! |---|---|
-//! | `ALUMINIUM_VISUAL` | `native` (needs a display), `headless` (the default: layouts only, nothing compared) or `off` |
-//! | `ALUMINIUM_RUNNER_IMAGE` | the baseline directory's name (CI: the pinned image) |
+//! | `ALUMINIUM_VISUAL` | `native` (needs a display), `headless` (the default: layouts only, compared with `baselines/headless-<os>/`) or `off` |
+//! | `ALUMINIUM_RUNNER_IMAGE` | the native baseline directory's name (CI: the pinned image) |
 //! | `ALUMINIUM_VISUAL_REPORT` | where the report goes (default `target/visual-report`) |
 //! | `ALUMINIUM_VISUAL_GATE` | `1`: exit 1 when a scene fails (wave 3 is report-only, so CI leaves it unset) |
 //! | `ALUMINIUM_BLESS` | `1`: write every capture as the new baseline |
@@ -305,7 +305,12 @@ fn parent() -> i32 {
         println!("visual snapshots: off (ALUMINIUM_VISUAL=off)");
         return 0;
     }
-    let image = visual::runner_image();
+    // Headless layouts do not depend on the runner image, only on the
+    // platform compiled for (the default metrics follow its layout table).
+    let image = match mode {
+        Mode::Headless => format!("headless-{}", std::env::consts::OS),
+        _ => visual::runner_image(),
+    };
     let actual = target_dir().join("visual").join(&image);
     let _ = std::fs::remove_dir_all(&actual);
     if args.iter().any(|a| a == "--tune") {
@@ -337,10 +342,6 @@ fn parent() -> i32 {
             errors += 1;
             continue;
         };
-        if mode == Mode::Headless {
-            println!("{}: layout only (headless)", spec.name);
-            continue;
-        }
         if bless {
             if let Err(e) = visual::bless(&capture, &baselines) {
                 println!("{}: could not bless: {e}", spec.name);
@@ -359,7 +360,7 @@ fn parent() -> i32 {
         );
         results.push(result);
     }
-    if mode == Mode::Native && !bless {
+    if !bless {
         let dir = std::env::var_os("ALUMINIUM_VISUAL_REPORT")
             .map(PathBuf::from)
             .unwrap_or_else(|| target_dir().join("visual-report"));
