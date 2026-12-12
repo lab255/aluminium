@@ -34,7 +34,10 @@
 //!   [`alu_app_free`] or [`alu_app_run`]. `alu_app_run` consumes it: from
 //!   the moment it is called (during the run, inside callbacks, and after it
 //!   returns) the app pointer is invalid and must not be passed to any
-//!   function.
+//!   function. The one exception: called from a thread other than the
+//!   app's, it returns [`AluStatus::WrongThread`] without consuming the
+//!   app, which is still the caller's to run from its own thread or free
+//!   there.
 //! * An [`AluHandle`] is created by [`alu_app_handle`] (take it *before*
 //!   `alu_app_run`) and freed by [`alu_handle_free`]. It may outlive the
 //!   app: once the app is freed or has finished running, its calls fail
@@ -695,13 +698,18 @@ pub unsafe extern "C" fn alu_handle_free(handle: *mut AluHandle) -> AluStatus {
 }
 
 /// Run the app on a backend ([`ALU_BACKEND_PLATFORM`] or
-/// [`ALU_BACKEND_HEADLESS`]) until it quits. Consumes the app: the pointer
-/// is invalid from this call on (inside callbacks too), whatever the
-/// result; use a handle taken before. Blocks the calling thread, which
-/// must be the app's own (on macOS, the main thread).
+/// [`ALU_BACKEND_HEADLESS`]) until it quits. Blocks the calling thread,
+/// which must be the app's own (on macOS, the main thread).
+///
+/// Consumes the app: the pointer is invalid from this call on (inside
+/// callbacks too), whatever the result, including an unknown backend; use
+/// a handle taken before. The exception is a call from another thread: it
+/// returns [`AluStatus::WrongThread`] before taking the app, which stays
+/// the caller's, to run from its own thread or free there.
 ///
 /// # Safety
-/// `app` is a live app pointer, not used again.
+/// `app` is a live app pointer, not used again unless the call returned
+/// [`AluStatus::WrongThread`].
 #[no_mangle]
 pub unsafe extern "C" fn alu_app_run(app: *mut AluApp, backend: u32) -> AluStatus {
     guard(|| {

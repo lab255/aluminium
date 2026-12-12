@@ -77,7 +77,7 @@ fn a_linked_c_client_follows_the_handle_only_callback_contract() {
         compile.arg(lib.join("aluminium_capi.dll.lib"));
     } else {
         compile
-            .args(["-std=c99", "-Wall", "-Werror"])
+            .args(["-std=c99", "-Wall", "-Werror", "-pthread"])
             .arg("-L")
             .arg(&lib)
             .arg("-laluminium_capi")

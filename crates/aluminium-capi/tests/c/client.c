@@ -3,11 +3,18 @@
  * It follows the contract in aluminium.h: take a handle before
  * alu_app_run(), answer from the event callback through that handle, never
  * touch the app pointer after the run starts. A second, unstarted app shows
- * that the callback deferral belongs to the delivering app alone.
+ * that the callback deferral belongs to the delivering app alone. A run
+ * attempted from another thread fails without consuming the app, which
+ * then runs from its own thread.
  * Prints one line per check; exits 0 when every check passed. */
 #include "aluminium.h"
 #include <stdio.h>
 #include <string.h>
+#ifdef _WIN32
+#include <windows.h>
+#else
+#include <pthread.h>
+#endif
 
 static int failures = 0;
 
@@ -62,6 +69,41 @@ static void on_events(void *user_data, const uint8_t *bytes, size_t len) {
   }
 }
 
+/* alu_app_run() from a thread that does not own the app. */
+struct elsewhere {
+  AluApp *app;
+  enum AluStatus status;
+};
+
+#ifdef _WIN32
+static DWORD WINAPI run_elsewhere(LPVOID arg) {
+  struct elsewhere *e = arg;
+  e->status = alu_app_run(e->app, ALU_BACKEND_HEADLESS);
+  return 0;
+}
+static enum AluStatus run_on_another_thread(AluApp *app) {
+  struct elsewhere e = {app, ALU_STATUS_OK};
+  HANDLE thread = CreateThread(NULL, 0, run_elsewhere, &e, 0, NULL);
+  if (!thread) return ALU_STATUS_OK; /* fails the check: no thread ran */
+  WaitForSingleObject(thread, INFINITE);
+  CloseHandle(thread);
+  return e.status;
+}
+#else
+static void *run_elsewhere(void *arg) {
+  struct elsewhere *e = arg;
+  e->status = alu_app_run(e->app, ALU_BACKEND_HEADLESS);
+  return NULL;
+}
+static enum AluStatus run_on_another_thread(AluApp *app) {
+  struct elsewhere e = {app, ALU_STATUS_OK};
+  pthread_t thread;
+  if (pthread_create(&thread, NULL, run_elsewhere, &e) != 0) return ALU_STATUS_OK; /* fails the check: no thread ran */
+  pthread_join(thread, NULL);
+  return e.status;
+}
+#endif
+
 int main(void) {
   const uint8_t *schema;
   size_t schema_len;
@@ -88,6 +130,10 @@ int main(void) {
                    "\"titlebar_transparent\":false,\"movable_by_background\":false,"
                    "\"appearance\":\"System\",\"background\":\"Default\"}}}]"),
         ALU_STATUS_OK);
+
+  /* From another thread the run fails and leaves `app` with us. */
+  check("run from another thread", run_on_another_thread(app), ALU_STATUS_WRONG_THREAD);
+  check("app still ours after the wrong-thread run", apply_text(app, "[]"), ALU_STATUS_OK);
 
   /* The run consumes `app`; it is not used again. */
   check("headless run", alu_app_run(app, ALU_BACKEND_HEADLESS), ALU_STATUS_OK);

@@ -17,6 +17,9 @@
  *   during the run it is the only way to reach the app. A handle is freed
  *   with alu_handle_free() and may outlive its app: its calls then return
  *   ALU_STATUS_CLOSED.
+ *   One exception: alu_app_run() called from a thread other than the
+ *   app's returns ALU_STATUS_WRONG_THREAD WITHOUT consuming the app. It is
+ *   still the caller's: run it from its own thread, or free it there.
  *   Input buffers are borrowed for the call. The event batch passed to the
  *   callback is valid only during the call. alu_schema() and alu_version()
  *   return memory valid for the life of the process.
@@ -246,13 +249,18 @@ bool alu_handle_is_open(const struct AluHandle *handle);
 enum AluStatus alu_handle_free(struct AluHandle *handle);
 
 // Run the app on a backend ([`ALU_BACKEND_PLATFORM`] or
-// [`ALU_BACKEND_HEADLESS`]) until it quits. Consumes the app: the pointer
-// is invalid from this call on (inside callbacks too), whatever the
-// result; use a handle taken before. Blocks the calling thread, which
-// must be the app's own (on macOS, the main thread).
+// [`ALU_BACKEND_HEADLESS`]) until it quits. Blocks the calling thread,
+// which must be the app's own (on macOS, the main thread).
+//
+// Consumes the app: the pointer is invalid from this call on (inside
+// callbacks too), whatever the result, including an unknown backend; use
+// a handle taken before. The exception is a call from another thread: it
+// returns [`AluStatus::WrongThread`] before taking the app, which stays
+// the caller's, to run from its own thread or free there.
 //
 // # Safety
-// `app` is a live app pointer, not used again.
+// `app` is a live app pointer, not used again unless the call returned
+// [`AluStatus::WrongThread`].
 enum AluStatus alu_app_run(struct AluApp *app, uint32_t backend);
 
 #ifdef __cplusplus
