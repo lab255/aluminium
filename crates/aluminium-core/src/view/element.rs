@@ -252,9 +252,6 @@ pub(crate) struct ScopedView {
 
 pub(crate) struct KeyedView {
     pub driver: Rc<std::cell::RefCell<dyn KeyedDriver>>,
-    /// The host container's style (default for `list_keyed`; the overlay
-    /// layer fills its window with it).
-    pub style: Style,
 }
 
 /// Runtime-facing face of a keyed list ([`list_keyed`]). Each call re-reads

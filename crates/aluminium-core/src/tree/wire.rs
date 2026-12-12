@@ -421,7 +421,7 @@ mod tests {
     #[test]
     fn golden_bytes() {
         let cases: Vec<(Vec<u8>, &str)> = vec![
-            // version 1, Vec len 3, CreateNode(0) id 1 kind Label(3),
+            // version 2, Vec len 3, CreateNode(0) id 1 kind Label(3),
             // InsertChild(3) 1 2 None, RemoveNode(4) 300 (varint ac 02).
             (
                 encode(&vec![
@@ -437,7 +437,7 @@ mod tests {
                     Op::RemoveNode { id: NodeId(300) },
                 ])
                 .unwrap(),
-                "01030001030301020004ac02",
+                "02030001030301020004ac02",
             ),
             // SetProp(1) id 2, Prop::Text(0) "hi"; Listen(5) mask 1.
             (
@@ -452,7 +452,7 @@ mod tests {
                     },
                 ])
                 .unwrap(),
-                "0102010200026869050201",
+                "0202010200026869050201",
             ),
             // SetText(10) id 7 "a" seq 3.
             (
@@ -462,7 +462,7 @@ mod tests {
                     seq: 3,
                 })
                 .unwrap(),
-                "010a07016103",
+                "020a07016103",
             ),
             // AppEvent::Node(0) id 3 seq 0 Clicked(0); Timer(2) 9.
             (
@@ -475,7 +475,7 @@ mod tests {
                     AppEvent::Timer { id: 9 },
                 ])
                 .unwrap(),
-                "0102000300000209",
+                "0202000300000209",
             ),
             // AppEvent::Rejected(3), OpError::UnknownNode(0) 4.
             (
@@ -483,16 +483,16 @@ mod tests {
                     error: OpError::UnknownNode(NodeId(4)),
                 })
                 .unwrap(),
-                "01030004",
+                "02030004",
             ),
             // Mutation::Destroy(6) 5; Event::Clicked(2) 5.
             (
                 encode(&Mutation::Destroy { id: WidgetId(5) }).unwrap(),
-                "010605",
+                "020605",
             ),
             (
                 encode(&Event::Clicked { id: WidgetId(5) }).unwrap(),
-                "010205",
+                "020205",
             ),
         ];
         for (bytes, want) in cases {
@@ -554,7 +554,7 @@ mod tests {
         // Small.
         assert_eq!(
             hex(&encode(&full_style()).unwrap()),
-            "010100002041020000484200010000803f020000c84201000000400000803f\
+            "020100002041020000484200010000803f020000c84201000000400000803f\
              00000000020000c8410000803f0000004000004040000080400000a0400000\
              c0400000e04000000041000010410103010501010100005041010101ff0080\
              ff010100"
@@ -578,7 +578,7 @@ mod tests {
         let want: Vec<String> = (0..6)
             .map(|tag| {
                 format!(
-                    "01000000000000000000000000803f00000000000000000000000000000000\
+                    "02000000000000000000000000803f00000000000000000000000000000000\
                      0000000000000000000000000000000000000000000001{tag:02x}0000000000000001"
                 )
             })
@@ -591,10 +591,20 @@ mod tests {
     /// anywhere) must be an error, never a panic or a wrong value.
     #[test]
     fn an_older_shaped_or_truncated_text_edit_is_an_error() {
-        // Version 1, Event::TextEdited (13), widget 5, "hello", composing
-        // false, discarded_text false: no `cancelled`.
+        // The current version, Event::TextEdited (13), widget 5, "hello",
+        // composing false, discarded_text false: no `cancelled`.
         let older = [
-            0x01, 0x0d, 0x04, 0x05, b'h', b'e', b'l', b'l', b'o', 0x00, 0x00,
+            PROTOCOL_VERSION as u8,
+            0x0d,
+            0x04,
+            0x05,
+            b'h',
+            b'e',
+            b'l',
+            b'l',
+            b'o',
+            0x00,
+            0x00,
         ];
         assert!(matches!(
             decode::<Event>(&older),
@@ -616,12 +626,30 @@ mod tests {
         }
     }
 
+    /// A version 1 message (before WS-1 Phase D added `style` and
+    /// `subtitle` to `OpenWindow`) is refused with a version error, never
+    /// misread or reported as a short buffer.
+    #[test]
+    fn a_version_1_message_is_a_clean_version_error() {
+        let mut v1 = encode(&vec![Op::OpenWindow {
+            window: WindowId(1),
+            options: WindowOptions::new("Old client"),
+            root: NodeId(1),
+        }])
+        .unwrap();
+        assert_eq!(v1[0], 2, "the version varint");
+        v1[0] = 1;
+        let err = decode::<Vec<Op>>(&v1).unwrap_err();
+        assert_eq!(err, WireError::Version { found: 1 });
+        assert!(err.to_string().contains("protocol version 1, expected 2"));
+    }
+
     #[test]
     fn bad_input_is_an_error_not_a_panic() {
         let ok = encode(&Op::RemoveNode { id: NodeId(1) }).unwrap();
         assert_eq!(
-            decode::<Op>(&[2, 5, 1]),
-            Err(WireError::Version { found: 2 })
+            decode::<Op>(&[9, 5, 1]),
+            Err(WireError::Version { found: 9 })
         );
         assert!(matches!(
             decode::<Op>(&ok[..ok.len() - 1]),
@@ -634,7 +662,7 @@ mod tests {
             Err(WireError::Malformed(_))
         ));
         assert!(matches!(
-            decode::<Op>(&[1, 200]),
+            decode::<Op>(&[PROTOCOL_VERSION as u8, 200]),
             Err(WireError::Malformed(_))
         ));
         // Arbitrary bytes never panic the decoder.
@@ -643,7 +671,7 @@ mod tests {
             let len = rng.below(24) as usize;
             let mut bytes: Vec<u8> = (0..len).map(|_| rng.next() as u8).collect();
             if !bytes.is_empty() {
-                bytes[0] = 1;
+                bytes[0] = PROTOCOL_VERSION as u8;
             }
             let _ = decode::<Vec<Op>>(&bytes);
             let _ = decode::<Vec<AppEvent>>(&bytes);

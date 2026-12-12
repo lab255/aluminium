@@ -486,6 +486,11 @@ impl UiCore {
     }
 
     fn window_insets_changed(&self, window: WindowId, insets: WindowInsets) -> Flow {
+        // Without the capability the content starts below the title bar,
+        // so the insets an app pads by stay zero.
+        if !self.inner.borrow().capabilities.window_insets {
+            return Flow::Skip;
+        }
         if !insets.is_valid() {
             debug_assert!(false, "WindowInsetsChanged with invalid insets {insets:?}");
             return Flow::Skip;
@@ -532,6 +537,11 @@ impl UiCore {
             Some(policy) => batch(|| policy(&request)),
             None => !request.new_window,
         };
+        // The policy may have removed the web view; a destroyed widget gets
+        // no answer (its backend dropped the navigation with it).
+        if self.window_of_widget(request.id).is_none() {
+            return Flow::Finish;
+        }
         self.inner
             .borrow_mut()
             .tree

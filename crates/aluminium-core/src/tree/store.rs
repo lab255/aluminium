@@ -127,6 +127,9 @@ pub(crate) struct Tree {
     pub windows: Vec<TreeWindow>,
     /// Every window id ever opened; ids are never reused.
     pub used_windows: HashSet<WindowId>,
+    /// The backend declared `Capabilities::window_styles`. Without it a
+    /// window opens `Plain` with no subtitle (WS-1 Phase D).
+    pub window_styles: bool,
     /// Client node ids that were removed; ids are never reused.
     pub retired: HashSet<NodeId>,
     pub mutations: Vec<Mutation>,
@@ -297,6 +300,7 @@ impl Tree {
             widget_lookup: HashMap::new(),
             windows: Vec::new(),
             used_windows: HashSet::new(),
+            window_styles: false,
             retired: HashSet::new(),
             mutations: Vec::new(),
             pending_creates: HashMap::new(),
@@ -1088,6 +1092,11 @@ impl Tree {
         client: bool,
     ) {
         self.used_windows.insert(window);
+        let (style, subtitle) = if self.window_styles {
+            (options.style, options.subtitle.clone())
+        } else {
+            (crate::protocol::WindowStyle::Plain, String::new())
+        };
         self.mutations.push(Mutation::CreateWindow {
             window,
             title: options.title.clone(),
@@ -1099,8 +1108,8 @@ impl Tree {
             background: options.background,
             movable_by_background: options.movable_by_background,
             appearance: options.appearance,
-            style: options.style,
-            subtitle: options.subtitle.clone(),
+            style,
+            subtitle,
         });
         self.nodes[root].is_root = true;
         self.windows.push(TreeWindow {

@@ -65,7 +65,11 @@ pub(crate) use store::{TextOutcome, Tree};
 
 /// The version of the op and event vocabulary, and of its wire encoding.
 /// Bumped whenever a change would make an older client misread a batch.
-pub const PROTOCOL_VERSION: u32 = 1;
+///
+/// Version 2 (WS-1 Phase D): `WindowOptions` and `Mutation::CreateWindow`
+/// gained `style` and `subtitle`, and the vocabulary gained the Phase D
+/// props, mutations and events.
+pub const PROTOCOL_VERSION: u32 = 2;
 
 /// A node, named by the client. Ids are allocated by the client and never
 /// reused. Ids with the top bit set are reserved for the core's own Rust

@@ -40,7 +40,14 @@ pub(super) fn mount_view_at(
             spawn_dyn_effect(rc, host, dv.builder);
         }
         ViewNode::Keyed(kv) => {
-            let host = insert_node(rc, ElementKind::Column, &kv.style, Vec::new(), parent, at);
+            let host = insert_node(
+                rc,
+                ElementKind::Column,
+                &Style::default(),
+                Vec::new(),
+                parent,
+                at,
+            );
             set_host(rc, host, HostRole::Keyed);
             spawn_keyed_effect(rc, host, kv.driver);
         }
@@ -50,7 +57,7 @@ pub(super) fn mount_view_at(
     }
 }
 
-fn set_host(rc: &Rc<RefCell<CoreInner>>, node: NodeId, role: HostRole) {
+pub(super) fn set_host(rc: &Rc<RefCell<CoreInner>>, node: NodeId, role: HostRole) {
     rc.borrow_mut()
         .hosts
         .insert(node, Host { role, scope: None });
@@ -252,7 +259,7 @@ fn mount_element(rc: &Rc<RefCell<CoreInner>>, mut el: Element, parent: NodeId, a
 }
 
 /// Create a node and insert it under `parent` at child position `at`.
-fn insert_node(
+pub(super) fn insert_node(
     rc: &Rc<RefCell<CoreInner>>,
     kind: ElementKind,
     style: &Style,

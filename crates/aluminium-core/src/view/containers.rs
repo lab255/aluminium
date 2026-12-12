@@ -101,26 +101,34 @@ impl Surface {
             return self;
         }
         let look = role_look(role);
-        let (radius, border) = crate::runtime::with_current_host(|_, _, _| ())
-            .map(|_| {
-                crate::theme::use_theme().with(|t| {
+        self = self.background(look.background);
+        // Metrics are read when the surface mounts, from the theme in scope
+        // there (an enclosing `ThemeScope`), and follow theme changes.
+        let theme = Rc::new(theme::LazyTheme::default());
+        if look.border {
+            self = self.border_color(ColorToken::Separator);
+            let theme = theme.clone();
+            self.el.push_dyn_prop(
+                Prop::BorderWidth(1.0),
+                Rc::new(move || Prop::BorderWidth(theme.get().with(|t| t.metrics.border_width))),
+            );
+        }
+        self.el.props.retain(|p| !matches!(p, Prop::CornerRadii(_)));
+        let radius = look.radius;
+        self.el.push_dyn_prop(
+            Prop::CornerRadius(0.0),
+            Rc::new(move || {
+                Prop::CornerRadius(theme.get().with(|t| {
                     let r = &t.metrics.radius;
-                    let radius = match look.radius {
+                    match radius {
                         RoleRadius::None => 0.0,
                         RoleRadius::Medium => r.medium,
                         RoleRadius::Large => r.large,
-                    };
-                    (radius, t.metrics.border_width)
-                })
-            })
-            .unwrap_or((look.radius.default_points(), 1.0));
-        self = self.background(look.background);
-        if look.border {
-            self = self
-                .border_color(ColorToken::Separator)
-                .border_width(border);
-        }
-        self.corner_radius(radius)
+                    }
+                }))
+            }),
+        );
+        self
     }
     pub fn material(mut self, v: Option<Material>) -> Self {
         self.el.push_static_prop(Prop::Material(v));
@@ -147,17 +155,6 @@ enum RoleRadius {
     None,
     Medium,
     Large,
-}
-
-impl RoleRadius {
-    /// The default theme's radii, for a surface built outside a core.
-    fn default_points(self) -> f32 {
-        match self {
-            RoleRadius::None => 0.0,
-            RoleRadius::Medium => 8.0,
-            RoleRadius::Large => 12.0,
-        }
-    }
 }
 
 fn role_look(role: SurfaceRole) -> RoleLook {

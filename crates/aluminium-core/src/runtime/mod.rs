@@ -213,6 +213,7 @@ mod events;
 mod focus;
 mod interaction;
 mod mount;
+pub(crate) mod overlay;
 mod panic;
 mod props;
 mod reconcile;
@@ -356,7 +357,9 @@ impl UiCore {
     /// Declare what the backend supports. Call before [`UiCore::init`].
     /// Until a backend calls this, every capability reads as unsupported.
     pub fn set_capabilities(&self, capabilities: Capabilities) {
-        self.inner.borrow_mut().capabilities = capabilities;
+        let mut inner = self.inner.borrow_mut();
+        inner.capabilities = capabilities;
+        inner.tree.window_styles = capabilities.window_styles;
     }
 
     /// The capabilities the backend declared with

@@ -128,6 +128,9 @@ struct LogState {
     pending: RefCell<String>,
     /// The composed fallback's text, on a backend without log views.
     fallback: RefCell<Option<(Signal<String>, u32)>>,
+    /// The line cap of the last view built, applied to `pending` too, so a
+    /// handle that outlives its view does not grow without bound.
+    cap: std::cell::Cell<u32>,
 }
 
 /// Appends to a [`LogView`]. Cheap to clone; keep one where the output is
@@ -142,15 +145,21 @@ impl LogHandle {
 
     /// Append `text` (include the `\n`s). Only the new text is sent, so a
     /// log of any length costs the same per append. Text appended before
-    /// the view is built is shown when it is.
+    /// the view is built, or after its window closed, is kept (up to the
+    /// last view's line cap) and shown by the next view built.
     pub fn append(&self, text: impl Into<String>) {
         let text = text.into();
-        if let Some((sig, max)) = *self.0.fallback.borrow() {
-            sig.update(|all| {
+        let fallback = *self.0.fallback.borrow();
+        if let Some((sig, max)) = fallback {
+            let shown = sig.try_update(|all| {
                 all.push_str(&text);
                 trim_to_lines(all, max);
             });
-            return;
+            if shown.is_ok() {
+                return;
+            }
+            // The fallback view's window closed: keep the text instead.
+            *self.0.fallback.borrow_mut() = None;
         }
         if !self
             .0
@@ -160,7 +169,9 @@ impl LogHandle {
                 text: text.clone(),
             })
         {
-            self.0.pending.borrow_mut().push_str(&text);
+            let mut pending = self.0.pending.borrow_mut();
+            pending.push_str(&text);
+            trim_to_lines(&mut pending, self.0.cap.get());
         }
     }
 }
@@ -242,6 +253,7 @@ impl From<LogView> for View {
         } = log;
         let mut initial = std::mem::take(&mut *handle.0.pending.borrow_mut());
         trim_to_lines(&mut initial, max_lines);
+        handle.0.cap.set(max_lines);
         if !native {
             let text = signal(initial);
             *handle.0.fallback.borrow_mut() = Some((text, max_lines));

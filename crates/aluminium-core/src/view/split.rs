@@ -196,28 +196,35 @@ impl From<SplitView> for View {
             .collect();
         let state = state.unwrap_or_else(|| signal(initial));
         let last = panes.len() - 1;
+        let native = super::chrome::supports(|c| c.split_views, "split_views", "a split view");
 
-        let mut el = Element::new(ElementKind::SplitView);
+        // Without the capability: an ordinary row of panes, the same sizes
+        // and collapsing, with no native dividers to drag.
+        let mut el = Element::new(if native {
+            ElementKind::SplitView
+        } else {
+            ElementKind::Row
+        });
         el.style.flex_grow = 1.0;
         el.style.align_self = Some(Align::Stretch);
         el.style.gap = SPLIT_DIVIDER_THICKNESS;
-        if let Some(id) = test_id {
+        if let (true, Some(id)) = (native, test_id) {
             el.props.push(Prop::AccessibilityIdentifier(id));
         }
-        {
+        if native {
             let specs = specs.clone();
             el.push_dyn_prop(
                 Prop::SplitPanes(Vec::new()),
                 Rc::new(move || Prop::SplitPanes(state.with(|s| native_panes(&specs, s)))),
             );
         }
-        if !autosave.is_empty() {
+        if native && !autosave.is_empty() {
             el.push_static_prop(Prop::SplitAutosave(autosave));
         }
 
         // The backend's report: the sizes it shows, clamped to the limits.
         // A collapsed pane reports 0 and keeps the size it had.
-        {
+        if native {
             let specs = specs.clone();
             el.handlers.split_writeback = Some(Rc::new(move |change: SplitChange| {
                 state.update(|panes| {

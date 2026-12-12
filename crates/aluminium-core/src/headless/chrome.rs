@@ -8,7 +8,7 @@ use crate::inspect::{
     AlertResponse, BackendTestDriver, DriverResult, PointerPress, SnapshotFields, WindowSnapshot,
 };
 use crate::protocol::*;
-use std::collections::{BTreeMap, HashSet};
+use std::collections::{BTreeMap, HashSet, VecDeque};
 use std::path::PathBuf;
 use std::time::Duration;
 
@@ -58,6 +58,16 @@ pub struct AppChrome {
     pub scrolled_into_view: Vec<WidgetId>,
     /// Insets to report after the batch.
     pub(super) inset_reports: Vec<(WindowId, WindowInsets)>,
+    /// Answers a [`BackendTestDriver`] armed for menus and dialogs not
+    /// shown yet, used in order as they appear.
+    armed: Armed,
+}
+
+#[derive(Debug, Default)]
+struct Armed {
+    context_menus: VecDeque<Option<Vec<String>>>,
+    alerts: VecDeque<AlertResponse>,
+    file_panels: VecDeque<Option<Vec<PathBuf>>>,
 }
 
 /// Apply a Phase D prop; panics for a prop sent to a kind it does not
@@ -261,10 +271,72 @@ impl HeadlessUi {
         }
     }
 
-    /// Report the insets queued while applying a batch.
+    /// Report the insets queued while applying a batch, then answer any
+    /// menu or dialog on screen that a driver armed an answer for.
     pub(super) fn report_insets(&mut self) {
         for (window, insets) in std::mem::take(&mut self.chrome.inset_reports) {
             self.event(Event::WindowInsetsChanged { window, insets });
+        }
+        self.answer_armed();
+    }
+
+    /// Use armed answers on the menus and dialogs on screen, oldest first.
+    /// Each answer is an event whose batch may show more (answered by the
+    /// nested call), so this loops until nothing armed has a target.
+    fn answer_armed(&mut self) {
+        loop {
+            if self.context_menu.is_some() {
+                if let Some(path) = self.chrome.armed.context_menus.pop_front() {
+                    match path {
+                        Some(path) => {
+                            let path: Vec<&str> = path.iter().map(String::as_str).collect();
+                            // A missing or disabled item leaves the menu up;
+                            // dismiss it, as a user giving up would.
+                            if self.choose_context_menu_item(&path).is_err() {
+                                self.dismiss_context_menu();
+                            }
+                        }
+                        None => self.dismiss_context_menu(),
+                    }
+                    continue;
+                }
+            }
+            if !self.chrome.armed.alerts.is_empty() {
+                if let Some(id) = self.oldest_front_alert() {
+                    let response = self.chrome.armed.alerts.pop_front().expect("armed");
+                    let button = self.alert_button(id, response);
+                    self.complete_alert(id, button);
+                    continue;
+                }
+            }
+            if !self.chrome.armed.file_panels.is_empty() {
+                if let Some(&id) = self.file_dialogs.keys().min() {
+                    let paths = self.chrome.armed.file_panels.pop_front().expect("armed");
+                    self.finish_file_dialog(id, paths.unwrap_or_default());
+                    continue;
+                }
+            }
+            break;
+        }
+    }
+
+    /// The earliest alert that is in front in its window.
+    fn oldest_front_alert(&self) -> Option<u64> {
+        let mut ids: Vec<u64> = self.alerts.keys().copied().collect();
+        ids.sort();
+        ids.into_iter()
+            .find(|&id| self.front_alert(self.alerts[&id].window) == Some(id))
+    }
+
+    /// The button `response` chooses on alert `id` (`None` closes it).
+    fn alert_button(&self, id: u64, response: AlertResponse) -> Option<usize> {
+        let alert = &self.alerts[&id];
+        let role = |role| alert.buttons.iter().position(|b| b.role == role);
+        match response {
+            AlertResponse::Button(i) => Some(i),
+            AlertResponse::Key(Key::Enter) => role(ButtonRole::Default),
+            AlertResponse::Key(Key::Escape) => role(ButtonRole::Cancel),
+            _ => None,
         }
     }
 
@@ -318,8 +390,12 @@ impl HeadlessUi {
     // ---- driver hooks for Phase D ---------------------------------------
 
     /// Change the insets a window reports (the title bar grew, or the
-    /// window entered full screen), as a native backend would.
+    /// window entered full screen), as a native backend would. Does
+    /// nothing when the declared capabilities lack `window_insets`.
     pub fn set_window_insets(&mut self, window: WindowId, insets: WindowInsets) {
+        if !self.core.capabilities().window_insets {
+            return;
+        }
         let w = self.windows.get_mut(&window).expect("unknown window");
         if w.insets == insets {
             return;
@@ -379,8 +455,11 @@ impl HeadlessUi {
 
     /// The user drags divider `divider` (0: between panes 0 and 1) of a
     /// split view to `position` along its axis, relative to the split
-    /// view's frame. Panes keep their limits; dragging a collapsible pane
-    /// below half its minimum collapses it, as AppKit does. Reports
+    /// view's frame. Panes keep their limits, and no pane is pushed out of
+    /// the split view: the dragged pane grows at most into the room the
+    /// later panes leave (fixed panes at their laid-out size, the last at
+    /// its minimum). Dragging a collapsible pane below half its minimum
+    /// collapses it, as AppKit does. Reports
     /// `SplitChanged` when anything changed.
     pub fn drag_divider(&mut self, id: WidgetId, divider: usize, position: f32) -> DriverResult {
         let w = self
@@ -403,14 +482,20 @@ impl HeadlessUi {
             pane.collapsed = true;
         } else {
             pane.collapsed = false;
-            // The panes after it keep at least their minimums.
+            // The panes after it stay in the window: a fixed (not last)
+            // pane keeps the size it is laid out at, and the last pane,
+            // which takes the rest, keeps at least its minimum.
+            let last = panes.len() - 1;
             let after: f32 = panes[divider + 1..]
                 .iter()
-                .map(|p| {
+                .enumerate()
+                .map(|(k, p)| {
                     if p.collapsed {
                         0.0
-                    } else {
+                    } else if divider + 1 + k == last {
                         p.min + SPLIT_DIVIDER_THICKNESS
+                    } else {
+                        p.size + SPLIT_DIVIDER_THICKNESS
                     }
                 })
                 .sum();
@@ -456,12 +541,22 @@ impl HeadlessUi {
                 .kind(kind)
                 .new_window(new_window),
         ));
+        if !self.widgets.contains_key(&id) {
+            // The policy removed the web view: nothing to answer or load.
+            assert!(
+                !self.chrome.navigation_decisions.contains_key(&navigation),
+                "the core answered navigation {navigation} for a destroyed web view"
+            );
+            return false;
+        }
         let allow = *self
             .chrome
             .navigation_decisions
             .get(&navigation)
             .unwrap_or_else(|| panic!("the core did not decide navigation {navigation}"));
-        if allow && !new_window && self.widgets.contains_key(&id) {
+        // An allowed request for a new window loads in the same view: a web
+        // view never opens windows itself.
+        if allow {
             self.widgets.get_mut(&id).expect("live").chrome.current_url = url.to_string();
             self.event(Event::WebViewNavigated {
                 id,
@@ -558,7 +653,15 @@ impl BackendTestDriver for HeadlessUi {
     }
 
     fn snapshot_fields(&self) -> SnapshotFields {
-        SnapshotFields::ALL
+        // Headless does no text layout, so it has no baseline or alignment
+        // rect to report.
+        SnapshotFields::TOOLTIP
+            | SnapshotFields::SELECTABLE
+            | SnapshotFields::LINE_LIMIT
+            | SnapshotFields::TRUNCATION
+            | SnapshotFields::CONTROL_SIZE
+            | SnapshotFields::BUTTON_STYLE
+            | SnapshotFields::INDETERMINATE
     }
 
     fn run_for(&mut self, duration: Duration) {
@@ -675,35 +778,30 @@ impl BackendTestDriver for HeadlessUi {
         HeadlessUi::choose_menu_item(self, path)
     }
 
+    // Each answer is armed, then used at once if its menu or dialog is on
+    // screen, or when the next one appears. (Headless leaves one shown
+    // with nothing armed on screen, for a test to answer later.)
+
+    fn respond_to_next_context_menu(&mut self, path: Option<Vec<String>>) -> DriverResult {
+        self.chrome.armed.context_menus.push_back(path);
+        self.answer_armed();
+        Ok(())
+    }
+
     fn respond_to_next_alert(&mut self, response: AlertResponse) -> DriverResult {
-        let (id, alert) = {
-            let mut ids: Vec<_> = self.alerts.keys().copied().collect();
-            ids.sort();
-            let id = *ids.first().ok_or("no alert is shown")?;
-            (id, self.alerts[&id].clone())
-        };
-        let button = match response {
-            AlertResponse::Button(i) => Some(i),
-            AlertResponse::Key(Key::Enter) => alert
-                .buttons
-                .iter()
-                .position(|b| b.role == ButtonRole::Default),
-            AlertResponse::Key(Key::Escape) => alert
-                .buttons
-                .iter()
-                .position(|b| b.role == ButtonRole::Cancel),
-            AlertResponse::Key(other) => return Err(format!("alerts do not answer {other:?}")),
-            _ => None,
-        };
-        self.complete_alert(id, button);
+        if let AlertResponse::Key(key) = response {
+            if !matches!(key, Key::Enter | Key::Escape) {
+                return Err(format!("alerts do not answer {key:?}"));
+            }
+        }
+        self.chrome.armed.alerts.push_back(response);
+        self.answer_armed();
         Ok(())
     }
 
     fn respond_to_next_file_panel(&mut self, paths: Option<Vec<PathBuf>>) -> DriverResult {
-        let mut ids: Vec<_> = self.file_dialogs.keys().copied().collect();
-        ids.sort();
-        let id = *ids.first().ok_or("no file panel is shown")?;
-        self.finish_file_dialog(id, paths.unwrap_or_default());
+        self.chrome.armed.file_panels.push_back(paths);
+        self.answer_armed();
         Ok(())
     }
 
@@ -740,10 +838,14 @@ impl BackendTestDriver for HeadlessUi {
     }
 
     fn click_status_item(&mut self, id: StatusItemId, button: PointerButton) -> DriverResult {
-        if !self.chrome.status_items.contains_key(&id) {
+        let Some(item) = self.chrome.status_items.get(&id) else {
             return Err(format!("no status item {id:?}"));
+        };
+        // An item with a menu opens it instead; choices come back as
+        // `MenuAction` (`choose_status_menu_item`), never as a click.
+        if item.menu.is_none() {
+            self.event(Event::StatusItemClicked { id, button });
         }
-        self.event(Event::StatusItemClicked { id, button });
         Ok(())
     }
 

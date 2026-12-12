@@ -90,7 +90,6 @@ fn try_patch(rc: &Rc<RefCell<CoreInner>>, key: NodeId, view: View) -> Result<(),
             // A fresh driver has no key memory; its first plan degrades to
             // the positional pass — the soundest reuse available when the
             // keyed host itself was rebuilt by an ancestor.
-            patch_style(rc, key, ElementKind::Column, &kv.style);
             spawn_keyed_effect(rc, key, kv.driver);
             Ok(())
         }
@@ -131,8 +130,13 @@ fn patch_element(
                 .applied_props(key)
                 .iter()
                 .any(|p| !seen.contains(&std::mem::discriminant(p)));
+            // A split view's pane count is fixed for its widget (each child
+            // is a native pane), so a different count mounts a new one.
+            let panes_changed = el.kind == ElementKind::SplitView
+                && inner.tree.children(key).len() != el.children.len();
             // Editable text is tracked in `native_text`, not `applied_props`.
             missing
+                || panes_changed
                 || (is_editable(el.kind)
                     && inner.tree.native_text.contains_key(&id)
                     && !seen.contains(&std::mem::discriminant(&Prop::Text(String::new()))))

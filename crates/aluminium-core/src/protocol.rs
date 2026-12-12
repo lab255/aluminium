@@ -905,6 +905,11 @@ pub struct Capabilities {
     /// shutdown, the Dock's Quit) as `Event::QuitRequested` and honours the
     /// core's answer.
     pub quit_requests: bool,
+    /// Accepts `ButtonRole::Default` and `ButtonRole::Cancel` on a clickable
+    /// `Surface`: plain Return or Escape clicks the topmost such surface
+    /// before any button (see "Keyboard dispatch"). The core gives a
+    /// popover's scrim the Cancel role, so Escape dismisses it.
+    pub surface_button_roles: bool,
 }
 
 /// A settable property of a native widget.

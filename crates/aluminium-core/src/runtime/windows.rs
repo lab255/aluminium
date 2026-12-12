@@ -2,7 +2,7 @@
 //! vetoing a user's close request, and the quit-on-last-close policy.
 
 use super::context::{BuildContextGuard, CurrentWindowGuard, CURRENT_CORE, CURRENT_WINDOW_ID};
-use super::mount::{mount_view, unmount_children};
+use super::mount::{mount_view_at, unmount_children};
 use super::tree::WindowOptions;
 use super::{CoreInner, UiCore, WindowState};
 use crate::app::Window;
@@ -411,6 +411,16 @@ fn build_window_in(rc: &Rc<RefCell<CoreInner>>, spec: &Window, root_scope: bool)
             )
             .expect("fresh builder node id");
         tree.open_window(window, &WindowOptions::from(spec), key, false);
+        let styled = spec.style != crate::protocol::WindowStyle::Plain || !spec.subtitle.is_empty();
+        let supported = inner.capabilities.window_styles;
+        if styled {
+            crate::view::chrome::require(
+                &mut *inner,
+                supported,
+                "window_styles",
+                "a window style or subtitle",
+            );
+        }
         (window, root)
     };
     // The window scope owns everything created while building this window's
@@ -450,6 +460,15 @@ fn build_window_in(rc: &Rc<RefCell<CoreInner>>, spec: &Window, root_scope: bool)
         if let Some(app) = app {
             crate::theme::provide_app_theme(&app);
         }
+        // WS-1 Phase D: the overlay layer exists before the builder runs, so
+        // the builder can show overlays; it goes when the window does.
+        super::overlay::create_layer(rc, window, root_key);
+        {
+            let handle = super::context::host_handle(rc);
+            crate::reactive::on_cleanup(move || {
+                handle(&mut |host| super::overlay::forget_window(host.presentation(), window));
+            });
+        }
         // The app's root view fills the window (DESIGN_SYSTEM.md §6.3).
         let mut view = crate::layout::fill_window(builder());
         if let Some(toolbar) = spec.toolbar.clone() {
@@ -467,10 +486,9 @@ fn build_window_in(rc: &Rc<RefCell<CoreInner>>, spec: &Window, root_scope: bool)
                 crate::view::chrome::require(&mut *inner, false, "toolbars", "a window toolbar");
             }
         }
-        mount_view(rc, view, root_key);
-        // WS-1 Phase D: the overlay layer, after the content so its widgets
-        // are above it in native order (and so hit first).
-        mount_view(rc, crate::view::overlay::overlay_host(window), root_key);
+        // The content goes before the overlay layer (created above), so its
+        // widgets are below the overlays in native order.
+        mount_view_at(rc, view, root_key, Some(0));
     });
     window
 }

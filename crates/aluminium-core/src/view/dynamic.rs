@@ -111,7 +111,6 @@ where
                 render,
                 prev: Vec::new(),
             })),
-            style: Style::default(),
         }),
     }
 }
@@ -210,7 +209,6 @@ where
                             render: Rc::new(render),
                             prev: Vec::new(),
                         })),
-                        style: Style::default(),
                     }),
                 }
             }),

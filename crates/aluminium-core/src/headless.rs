@@ -408,6 +408,7 @@ pub fn headless_capabilities() -> Capabilities {
         clipboard_write: true,
         open_url: true,
         quit_requests: true,
+        surface_button_roles: true,
         ..Capabilities::default()
     }
 }
@@ -593,8 +594,10 @@ impl HeadlessUi {
                         },
                     );
                     appearance_reports.push((window, effective_appearance));
+                    // A backend that does not declare `window_insets`
+                    // reports none (its content starts below the title bar).
                     let insets = Self::insets_for(style);
-                    if insets != WindowInsets::ZERO {
+                    if insets != WindowInsets::ZERO && self.core.capabilities().window_insets {
                         self.windows.get_mut(&window).expect("created").insets = insets;
                         self.chrome.inset_reports.push((window, insets));
                     }
@@ -735,7 +738,18 @@ impl HeadlessUi {
                         Some(pending) => Some(&mut pending.menu),
                         None => self.context_menu.as_mut().map(|c| &mut c.menu),
                     };
-                    let menus = self.menu_bar.iter_mut().flatten().chain(shown);
+                    // Status item menus too (WS-1 Phase D).
+                    let status = self
+                        .chrome
+                        .status_items
+                        .values_mut()
+                        .filter_map(|s| s.menu.as_mut());
+                    let menus = self
+                        .menu_bar
+                        .iter_mut()
+                        .flatten()
+                        .chain(shown)
+                        .chain(status);
                     for menu in menus {
                         if let Some(found) = find_item_mut(menu, item) {
                             found.enabled = enabled;
@@ -1601,8 +1615,22 @@ impl HeadlessUi {
         if !self.windows.get(&window).is_some_and(|w| w.open) {
             return None;
         }
-        let buttons: Vec<WidgetId> = self
-            .widgets_in_order(window)
+        let in_order = self.widgets_in_order(window);
+        // Role surfaces (a popover's scrim): the topmost, last in document
+        // order, comes first.
+        let role_surfaces: Vec<WidgetId> = in_order
+            .iter()
+            .rev()
+            .copied()
+            .filter(|id| {
+                let w = &self.widgets[id];
+                w.kind == WidgetKind::Surface
+                    && w.clickable
+                    && w.button_role != ButtonRole::Normal
+                    && !self.is_hidden(*id)
+            })
+            .collect();
+        let buttons: Vec<WidgetId> = in_order
             .into_iter()
             .filter(|id| {
                 let w = &self.widgets[id];
@@ -1620,8 +1648,9 @@ impl HeadlessUi {
                 (Key::Escape, true) => ButtonRole::Cancel,
                 _ => return None,
             };
-            buttons
+            role_surfaces
                 .iter()
+                .chain(&buttons)
                 .copied()
                 .find(|id| self.widgets[id].button_role == role)
         };
@@ -1984,6 +2013,11 @@ impl HeadlessUi {
             return;
         }
         match item.role {
+            // A backend with `quit_requests` hands the whole quit to the
+            // core, which quits whatever the last-window policy.
+            Some(MenuRole::Quit) if self.core.capabilities().quit_requests => {
+                self.event(Event::QuitRequested);
+            }
             Some(MenuRole::Quit) => {
                 let mut open: Vec<WindowId> = self
                     .windows

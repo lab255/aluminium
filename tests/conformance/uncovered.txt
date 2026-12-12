@@ -1,4 +1,4 @@
-# Prop and Event variants no conformance scenario produces, one per line:
+# Prop, Event and Mutation variants no conformance scenario produces, one per line:
 #   Enum::Variant: reason
 # crates/aluminium-testkit/tests/coverage.rs fails on any variant that is
 # neither produced by a scenario nor listed here, and on a listed variant
@@ -54,3 +54,25 @@ Event::Reopen: new in WS-1D; reopen scenario pending, uses simulate_reopen (WS-7
 Event::QuitRequested: new in WS-1D; quit-request scenario pending, uses simulate_quit_request (WS-7 Phase D)
 Prop::AccessibilitySelected: new in WS-1D (for WS-10A lists); accessibility-state scenario pending, reads accessibility_tree() (WS-7 Phase D)
 Prop::AccessibilityRequired: new in WS-1D (for WS-10A forms); accessibility-state scenario pending, reads accessibility_tree() (WS-7 Phase D)
+
+# Mutation variants, inventoried since WS-1 Phase D (#26). The older ones
+# predate the inventory; each needs a scenario from WS-7. Delete each line
+# in the PR that adds its scenario.
+Mutation::SetWindowTitle: no scenario retitles an open window yet (WS-7 follow-up)
+Mutation::SetMenuBar: new in #12; menu scenario pending (WS-7 follow-up)
+Mutation::SetMenuItemState: new in #12; menu scenario pending (WS-7 follow-up)
+Mutation::ShowContextMenu: new in #12; context menu scenario pending (WS-7 follow-up)
+Mutation::CloseContextMenu: new in #12; context menu scenario pending (WS-7 follow-up)
+Mutation::ShowAlert: new in #12; alert scenario pending, needs a respond-to-alert driver hook (WS-7 follow-up)
+Mutation::Transaction: new in #12; animation scenario pending (WS-7 follow-up)
+Mutation::SetWindowSubtitle: new in WS-1D; the core has no API that changes a subtitle after the window opens yet, so nothing sends it (WS-1 follow-up, then WS-7 Phase D)
+Mutation::SetToolbar: new in WS-1D; toolbar scenario pending, uses click_toolbar_item (WS-7 Phase D)
+Mutation::SetToolbarItemState: new in WS-1D; toolbar scenario pending (WS-7 Phase D)
+Mutation::DecideNavigation: new in WS-1D; web view scenario pending, backends implement WebView in wave 4 (WS-7 Phase D)
+Mutation::PostWebMessage: new in WS-1D; web view scenario pending, backends implement WebView in wave 4 (WS-7 Phase D)
+Mutation::AppendText: new in WS-1D; log view scenario pending, backends implement LogView in wave 4 (WS-7 Phase D)
+Mutation::SetStatusItem: new in WS-1D; status item scenario pending, uses click_status_item (WS-7 Phase D)
+Mutation::SetActivationPolicy: new in WS-1D; activation policy scenario pending (WS-7 Phase D)
+Mutation::SetClipboardText: new in WS-1D; clipboard scenario pending, uses clipboard_text (WS-7 Phase D)
+Mutation::OpenUrl: new in WS-1D; open-URL scenario pending (WS-7 Phase D)
+Mutation::ScrollToVisible: new in WS-1D; scroll-to-visible scenario pending (WS-7 Phase D)

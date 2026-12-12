@@ -211,7 +211,7 @@ debug; ignore in release).
 | `AccessibilityLabel`, `AccessibilityHelp`, `AccessibilityHidden`, `AccessibilityIdentifier` | every kind | See [Accessibility](#accessibility). |
 | `AccessibilityRole` | Surface, Image                  | See [Accessibility](#accessibility). |
 | `Focusable`     | Surface                             | See [Focus and keyboard](#focus-and-keyboard). |
-| `KeyEquivalent`, `ButtonRole` | Button                | See [Focus and keyboard](#focus-and-keyboard). |
+| `KeyEquivalent`, `ButtonRole` | Button (`ButtonRole` also on a clickable Surface, with `surface_button_roles`) | See [Focus and keyboard](#focus-and-keyboard). |
 | `ButtonStyle`   | Button                              | `Bordered` (default), `Prominent` (accent-filled primary action), `Plain` (borderless), `Link` (hyperlink-styled). AppKit bezel style and tint; GTK CSS classes (`suggested-action`, `flat`, `link`); themed component variant on Win32. |
 | `ControlSize`   | Button, TextInput, SecureInput, Checkbox, Slider, Select, Switch, RadioGroup, NumberInput | `Small`, `Regular` (default), `Large`. AppKit `NSControlSize`; GTK CSS classes; may be a no-op on Win32. Intrinsic sizes per control size come from the platform metrics (WS-2), not from the backend resizing frames. |
 | `LineLimit`     | Label                               | At most this many lines (`0`: no limit). The core measures at most that many lines; draw at most that many, truncating the last according to `Truncation`. |
@@ -519,6 +519,12 @@ consumes it ends dispatch. "Plain" means no modifiers.
    dialog behaviour. On macOS (`ReturnKey::DefaultButton`) a focused push
    button does not take Return; Space presses it. The default button fires
    only when focus is on a widget that does not handle Return.
+   With `surface_button_roles`, a visible clickable Surface may carry
+   `ButtonRole::Default` or `ButtonRole::Cancel` too. Such surfaces come
+   first, topmost (last in document order) first, then buttons in document
+   order. The core gives a popover's scrim the Cancel role, so Escape
+   dismisses the popover from any control in it, once, and does not also
+   reach the window's Cancel button.
 
 **Who owns Return.** Each press of Return has exactly one owner. The
 focused widget gets the first claim. If it handles Return, it consumes the
@@ -1363,6 +1369,8 @@ accessibility states need no capability.
 `SetWindowSubtitle` changes the subtitle.
 
 * `Plain` is an ordinary title bar.
+* Without `window_styles` the core sends `Plain` and an empty subtitle,
+  whatever the app asked for.
 * `Unified` merges the title bar and the toolbar into one band (AppKit
   `NSWindowToolbarStyleUnified`). Elsewhere it is the platform's default
   title bar and toolbar.
@@ -1376,7 +1384,9 @@ accessibility states need no capability.
 
 The core keeps content where the backend puts it. Apps pad by the insets
 with `use_window_insets()` or `SafeArea`. Requires `window_styles`;
-reporting insets requires `window_insets`. `TRANSPARENT_TITLEBAR_INSET` is
+reporting insets requires `window_insets`. Without `window_insets` a backend
+sends no `WindowInsetsChanged`, keeps the content below its title bar, and
+the core ignores any report, so the insets an app pads by stay zero. `TRANSPARENT_TITLEBAR_INSET` is
 deprecated in favour of the reported insets.
 
 ## Toolbars
@@ -1414,8 +1424,10 @@ pane, and their frames are relative to that pane.
   takes the rest, and dividers are `SPLIT_DIVIDER_THICKNESS` wide
   (`split_pane_offsets` gives the pane origins).
 * The backend draws the dividers. When the user drags one, the backend
-  clamps the new size to the pane's limits, collapses a collapsible pane
-  dragged below half its minimum, and reports
+  clamps the new size to the pane's limits and to the room the later panes
+  leave (each later fixed pane at its laid-out size, the last at its
+  minimum), so no pane leaves the split view; it collapses a collapsible
+  pane dragged below half its minimum, and reports
   `SplitChanged(SplitChange { id, sizes, collapsed })`. It does not move
   the panes itself: the core answers with `SplitPanes` and new frames.
 * A collapsed pane takes no space, and its container is hidden. Its
@@ -1424,8 +1436,12 @@ pane, and their frames are relative to that pane.
 * `Prop::SplitAutosave(name)` names the divider state for the platform to
   persist where it does so (AppKit `autosaveName`). It may be empty.
 
-Requires `split_views`. The headless backend is the reference for clamping
-and collapse.
+Requires `split_views`. Without it the core lays the panes out as an
+ordinary row (the same sizes, collapsing and `collapse_below`) with no
+`SplitView` widget, no `SplitPane` parents and no draggable dividers. A
+split view's pane count is fixed for its widget: a rebuild with another
+count mounts a new `SplitView`. The headless backend is the reference for
+clamping and collapse.
 
 ## Z-order and the overlay layer
 
@@ -1436,7 +1452,10 @@ holds everywhere, because frames can overlap.
 Each window has an overlay layer: a virtual container mounted after the
 window's content and absolutely positioned over the whole window. Overlays
 (popovers, toasts, in-window dialogs) are laid out against the window and
-take no space in the content's layout. Their widgets are created after
+take no space in the content's layout. Each overlay is built once, in its
+own scope: showing or closing another never rebuilds it. The layer exists
+before the window's content is built, so an app may show an overlay from
+its window builder. Their widgets are created after
 the content's widgets in the same native parent, so they are drawn above
 the content and hit first. Where an overlay has no widget, the pointer
 reaches the content beneath it. The overlay layer needs nothing new from a
@@ -1445,10 +1464,13 @@ backend: only correct z-order, which the headless backend checks with
 
 A popover is a full-window overlay holding two widgets. The first is a
 transparent, clickable scrim, hidden from accessibility, which dismisses
-the popover when clicked. The second is a `SurfaceRole::Popover` surface,
-which is focused, dismisses on Escape, and is placed on the anchor's
-preferred edge. It flips to the opposite edge when that side has less than
-a third of the window and the opposite side has more.
+the popover when clicked; with `surface_button_roles` it carries
+`ButtonRole::Cancel`, so Escape dismisses the popover wherever focus is in
+it (without the capability, Escape dismisses it only while the panel has
+focus). The second is a focused `SurfaceRole::Popover` surface placed on
+the anchor's preferred edge. It flips to the opposite edge when that side
+has less than a third of the window and the opposite side has more, and it
+is kept inside the window (less an 8-point margin) along the other axis.
 
 ## Surface roles
 
@@ -1601,7 +1623,10 @@ sends it.
 | `reopen` | `Event::Reopen`. |
 | `quit_requests` | `Event::QuitRequested`. |
 | `clipboard_write`, `open_url` | `SetClipboardText`, `OpenUrl`. |
+| `surface_button_roles` | `ButtonRole` on a clickable Surface (keyboard dispatch step 4). |
 
 The headless reference claims all of these except `surface_roles` and
-`icons`. It validates both, but does not claim them, because it draws
+`icons`. The wire format is `PROTOCOL_VERSION` 2 from this phase on:
+`CreateWindow` and `WindowOptions` gained `style` and `subtitle`, so a
+version 1 message is refused with a version error. It validates both, but does not claim them, because it draws
 nothing.

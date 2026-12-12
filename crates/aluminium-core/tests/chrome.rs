@@ -292,12 +292,19 @@ fn without_the_capability_the_toolbar_is_composed_from_widgets() {
 type Look = (Option<SurfaceRole>, Option<Rgba>, Option<Rgba>, f32, f32);
 
 fn group_surface(capabilities: Capabilities) -> Look {
+    group_surface_in(capabilities, |surface| surface)
+}
+
+/// A Group surface, wrapped by `wrap` (for a theme scope).
+fn group_surface_in(capabilities: Capabilities, wrap: impl Fn(View) -> View + 'static) -> Look {
     let ui = HeadlessUi::with_capabilities(
-        App::new().window(Window::new("Main", || {
-            Surface::new()
-                .role(SurfaceRole::Group)
-                .child(Text::new("inside"))
-                .into()
+        App::new().window(Window::new("Main", move || {
+            wrap(
+                Surface::new()
+                    .role(SurfaceRole::Group)
+                    .child(Text::new("inside"))
+                    .into(),
+            )
         })),
         capabilities,
     );
@@ -317,8 +324,26 @@ fn a_group_surface_without_the_capability_gets_the_theme_look() {
     assert_eq!(role, None, "no role sent");
     assert!(background.is_some(), "theme background");
     assert!(border.is_some(), "theme border");
-    assert!(border_width > 0.0);
-    assert!(radius > 0.0, "theme radius");
+    let metrics = Theme::default().metrics;
+    assert_eq!(border_width, metrics.border_width);
+    assert_eq!(radius, metrics.radius.medium, "the theme's medium radius");
+}
+
+#[test]
+fn a_group_surface_without_the_capability_reads_its_own_theme_scope() {
+    let (role, _, _, border_width, radius) = group_surface_in(headless_capabilities(), |surface| {
+        ThemeScope::modify(
+            |t| {
+                t.metrics.radius.medium = 33.0;
+                t.metrics.border_width = 2.5;
+            },
+            surface,
+        )
+        .into()
+    });
+    assert_eq!(role, None);
+    assert_eq!(radius, 33.0, "the scope's medium radius, not the window's");
+    assert_eq!(border_width, 2.5, "the scope's border width");
 }
 
 #[test]
@@ -728,6 +753,85 @@ fn a_web_view_asks_the_app_about_navigation_and_denies_new_windows_by_default() 
 }
 
 #[test]
+fn a_navigation_policy_that_removes_its_web_view_sends_no_decision() {
+    use aluminium_core::view::WebView;
+    use aluminium_core::NavigationKind;
+    let shown = signal(true);
+    let mut ui = app(move || {
+        show(
+            move || shown.get(),
+            move || {
+                WebView::new("https://example.com/")
+                    .on_navigation(move |_| {
+                        shown.set(false);
+                        true
+                    })
+                    .into()
+            },
+        )
+    });
+    let web = ui.only(WidgetKind::WebView);
+    assert!(!ui.navigate(
+        web,
+        "https://example.com/a",
+        NavigationKind::LinkActivated,
+        false
+    ));
+    assert!(ui.chrome.navigation_decisions.is_empty());
+    assert!(!ui.widgets.contains_key(&web), "the view is gone");
+}
+
+#[test]
+fn an_allowed_new_window_navigation_loads_in_the_same_view() {
+    use aluminium_core::view::WebView;
+    use aluminium_core::NavigationKind;
+    let events = log();
+    let e = events.clone();
+    let mut ui = app(move || {
+        let e = e.clone();
+        WebView::new("https://example.com/")
+            .on_navigation(|_| true)
+            .on_navigated(move |url| e.borrow_mut().push(url))
+            .into()
+    });
+    let web = ui.only(WidgetKind::WebView);
+    assert!(ui.navigate(
+        web,
+        "https://example.com/popup",
+        NavigationKind::LinkActivated,
+        true
+    ));
+    assert_eq!(
+        ui.widgets[&web].chrome.current_url,
+        "https://example.com/popup"
+    );
+    assert_eq!(*events.borrow(), ["https://example.com/popup"]);
+}
+
+#[test]
+fn a_kept_log_handle_survives_its_fallback_view_closing() {
+    use aluminium_core::view::{LogHandle, LogView};
+    let handle = LogHandle::new();
+    let h = handle.clone();
+    let mut ui = HeadlessUi::with_capabilities(
+        App::new()
+            .quit_on_last_window_closed(false)
+            .window(Window::new("Log", move || {
+                LogView::new(&h).max_lines(3).into()
+            })),
+        caps(|c| c.log_view = false),
+    );
+    handle.append("shown\n");
+    ui.flush();
+    ui.request_close(WindowId(1));
+    assert!(!ui.windows[&WindowId(1)].open);
+    for i in 0..10 {
+        handle.append(format!("after {i}\n"));
+    }
+    ui.flush();
+}
+
+#[test]
 fn a_log_view_appends_without_resending_and_caps_its_lines() {
     use aluminium_core::view::{LogHandle, LogView};
     let handle = LogHandle::new();
@@ -761,7 +865,7 @@ fn a_log_view_appends_without_resending_and_caps_its_lines() {
 
 #[test]
 fn a_status_item_shows_its_menu_and_reports_clicks() {
-    use aluminium_core::{ActivationPolicy, PointerButton, StatusItem};
+    use aluminium_core::{ActivationPolicy, StatusItem};
     let events = log();
     let (e1, e2) = (events.clone(), events.clone());
     let mut ui = HeadlessUi::new(
@@ -784,13 +888,78 @@ fn a_status_item_shows_its_menu_and_reports_clicks() {
     assert_eq!(item.icon, Some(Icon::Bolt));
     assert_eq!(item.tooltip, "Appliance is running");
     ui.choose_status_menu_item(id, &["Open"]).unwrap();
-    aluminium_core::inspect::BackendTestDriver::click_status_item(
-        &mut ui,
-        id,
-        PointerButton::Secondary,
-    )
-    .unwrap();
-    assert_eq!(*events.borrow(), ["open", "Secondary"]);
+    assert_eq!(*events.borrow(), ["open"]);
+}
+
+#[test]
+fn a_status_item_with_a_menu_opens_it_instead_of_reporting_a_click() {
+    use aluminium_core::inspect::BackendTestDriver;
+    use aluminium_core::{PointerButton, StatusItem};
+    let events = log();
+    let (e1, e2) = (events.clone(), events.clone());
+    let mut ui = HeadlessUi::new(
+        App::new()
+            .window(Window::new("Main", || Text::new("x").into()))
+            .status_item(move || {
+                let e = e1.clone();
+                StatusItem::new("With menu")
+                    .menu(Menu::new("").item(MenuItem::new("Open", || {})))
+                    .on_click(move |button| e.borrow_mut().push(format!("menu {button:?}")))
+            })
+            .status_item(move || {
+                let e = e2.clone();
+                StatusItem::new("Plain")
+                    .on_click(move |button| e.borrow_mut().push(format!("plain {button:?}")))
+            }),
+    );
+    let (with_menu, _) = ui.status_item("With menu").unwrap();
+    let (plain, _) = ui.status_item("Plain").unwrap();
+    for button in [PointerButton::Primary, PointerButton::Secondary] {
+        BackendTestDriver::click_status_item(&mut ui, with_menu, button).unwrap();
+        BackendTestDriver::click_status_item(&mut ui, plain, button).unwrap();
+    }
+    assert_eq!(*events.borrow(), ["plain Primary", "plain Secondary"]);
+}
+
+#[test]
+fn a_status_menu_item_follows_its_enabled_signal() {
+    use aluminium_core::StatusItem;
+    let enabled = signal(false);
+    let mut ui = HeadlessUi::new(
+        App::new()
+            .window(Window::new("Main", || Text::new("x").into()))
+            .status_item(move || {
+                StatusItem::new("Tray")
+                    .menu(Menu::new("").item(MenuItem::new("Sync", || {}).enabled(enabled)))
+            }),
+    );
+    let (id, _) = ui.status_item("Tray").unwrap();
+    assert!(
+        ui.choose_status_menu_item(id, &["Sync"]).is_err(),
+        "disabled"
+    );
+    enabled.set(true);
+    ui.flush();
+    ui.choose_status_menu_item(id, &["Sync"])
+        .expect("SetMenuItemState reached the tray menu");
+}
+
+#[test]
+fn a_quit_item_in_a_tray_menu_quits_even_when_closing_windows_would_not() {
+    use aluminium_core::StatusItem;
+    let mut ui = HeadlessUi::new(
+        App::new()
+            .window(Window::new("Main", || Text::new("x").into()))
+            .quit_on_last_window_closed(false)
+            .status_item(|| {
+                StatusItem::new("Tray").menu(Menu::new("").item(MenuItem::role(MenuRole::Quit)))
+            }),
+    );
+    let (id, _) = ui.status_item("Tray").unwrap();
+    ui.choose_status_menu_item(id, &[MenuRole::Quit.title()])
+        .unwrap();
+    assert!(ui.windows.values().all(|w| !w.open), "windows closed");
+    assert!(ui.is_quit(), "and the app quit");
 }
 
 #[test]
@@ -1199,4 +1368,401 @@ fn a_focused_push_button_owns_return_where_the_platform_gives_it_return() {
             "exactly one owner on {platform:?}"
         );
     }
+}
+
+// ---- review fixes: capabilities off degrade ----------------------------------
+
+#[test]
+fn without_window_styles_a_window_opens_plain_with_no_subtitle() {
+    let ui = HeadlessUi::with_capabilities(
+        App::new().window(
+            Window::new("Plain", || Text::new("x").into())
+                .style(WindowStyle::FullSizeContent)
+                .subtitle("A subtitle"),
+        ),
+        caps(|c| {
+            c.window_styles = false;
+            c.window_insets = false;
+        }),
+    );
+    let w = &ui.windows[&WindowId(1)];
+    assert_eq!(w.style, WindowStyle::Plain);
+    assert_eq!(w.subtitle, "");
+    assert_eq!(w.insets, WindowInsets::ZERO);
+}
+
+#[test]
+fn without_window_insets_the_insets_an_app_pads_by_stay_zero() {
+    let mut ui = HeadlessUi::with_capabilities(
+        App::new().window(
+            Window::new("Inset", || {
+                SafeArea::new(Text::new("label").test_id("label")).into()
+            })
+            .style(WindowStyle::FullSizeContent)
+            .size(400.0, 300.0),
+        ),
+        caps(|c| c.window_insets = false),
+    );
+    let label = ui.find_by_test_id("label").unwrap();
+    assert_eq!(ui.windows[&WindowId(1)].style, WindowStyle::FullSizeContent);
+    assert_eq!(ui.windows[&WindowId(1)].insets, WindowInsets::ZERO);
+    assert_eq!(
+        (ui.absolute_frame(label).x, ui.absolute_frame(label).y),
+        (0.0, 0.0)
+    );
+    // A stray report changes nothing either.
+    ui.deliver(Event::WindowInsetsChanged {
+        window: WindowId(1),
+        insets: WindowInsets::new(52.0, 80.0, 0.0),
+    });
+    assert_eq!(ui.absolute_frame(label).y, 0.0);
+}
+
+#[test]
+fn without_split_views_a_split_view_is_an_ordinary_row_of_panes() {
+    let mut ui = HeadlessUi::with_capabilities(
+        App::new().window(
+            Window::new("Split", || {
+                SplitView::new()
+                    .pane(
+                        Pane::new(Text::new("sidebar").test_id("sidebar"))
+                            .size(220.0)
+                            .limits(150.0, 400.0)
+                            .collapsible(),
+                    )
+                    .pane(
+                        Pane::new(Text::new("content").test_id("content"))
+                            .limits(200.0, f32::INFINITY),
+                    )
+                    .collapse_below(600.0)
+                    .into()
+            })
+            .size(800.0, 500.0),
+        ),
+        caps(|c| c.split_views = false),
+    );
+    assert!(ui.widgets.values().all(|w| w.kind != WidgetKind::SplitView));
+    assert!(ui
+        .widgets
+        .values()
+        .all(|w| !matches!(w.parent, NativeParent::SplitPane { .. })));
+    let sidebar = ui.find_by_test_id("sidebar").unwrap();
+    let content = ui.find_by_test_id("content").unwrap();
+    assert_eq!(ui.absolute_frame(content).x, 221.0, "fixed sidebar width");
+    // Collapsing still works: hidden, not destroyed, then restored.
+    ui.resize(WindowId(1), 500.0, 500.0);
+    assert!(ui.is_hidden(sidebar));
+    assert_eq!(ui.absolute_frame(content).x, 0.0);
+    ui.resize(WindowId(1), 800.0, 500.0);
+    assert_eq!(ui.find_by_test_id("sidebar"), Some(sidebar));
+    assert!(!ui.is_hidden(sidebar));
+    assert_eq!(ui.absolute_frame(content).x, 221.0);
+}
+
+// ---- review fixes: split views -----------------------------------------------
+
+#[test]
+fn dragging_a_divider_never_pushes_a_pane_out_of_a_three_pane_split() {
+    let mut ui = HeadlessUi::new(
+        App::new().window(
+            Window::new("Three", || {
+                SplitView::new()
+                    .pane(
+                        Pane::new(Text::new("a").test_id("a"))
+                            .size(100.0)
+                            .limits(80.0, 300.0),
+                    )
+                    .pane(
+                        Pane::new(Text::new("b").test_id("b"))
+                            .size(200.0)
+                            .limits(80.0, 300.0),
+                    )
+                    .pane(Pane::new(Text::new("c").test_id("c")).limits(80.0, f32::INFINITY))
+                    .test_id("split")
+                    .into()
+            })
+            .size(400.0, 300.0),
+        ),
+    );
+    let split = ui.find_by_test_id("split").unwrap();
+    ui.drag_divider(split, 0, 249.0).unwrap();
+    let panes = &ui.widgets[&split].chrome.split_panes;
+    let offsets = aluminium_core::protocol::split_pane_offsets(panes);
+    let last_start = offsets[2];
+    assert!(
+        last_start + panes[2].min <= 400.0,
+        "the last pane starts at {last_start} in a 400-point split: {panes:?}"
+    );
+    let c = ui.find_by_test_id("c").unwrap();
+    assert!(ui.absolute_frame(c).x < 400.0);
+}
+
+#[test]
+fn adding_a_pane_mounts_a_new_split_view_instead_of_panicking() {
+    let inspector = signal(false);
+    let mut ui = HeadlessUi::new(App::new().window(Window::new("Grow", move || {
+        Dyn::new(move || {
+            let mut split = SplitView::new()
+                .pane(
+                    Pane::new(Text::new("sidebar"))
+                        .size(150.0)
+                        .limits(100.0, 300.0),
+                )
+                .pane(Pane::new(Text::new("content")).limits(100.0, f32::INFINITY));
+            if inspector.get() {
+                split = split.pane(Pane::new(Text::new("inspector")).limits(100.0, f32::INFINITY));
+            }
+            split.test_id("split").into()
+        })
+        .into()
+    })));
+    let before = ui.find_by_test_id("split").unwrap();
+    inspector.set(true);
+    ui.flush();
+    let after = ui.find_by_test_id("split").unwrap();
+    assert_ne!(before, after, "a new widget");
+    assert_eq!(ui.widgets[&after].chrome.split_panes.len(), 3);
+    assert!(ui.has_text("inspector"));
+}
+
+// ---- review fixes: overlays --------------------------------------------------
+
+#[test]
+fn an_overlay_shown_while_the_window_is_built_appears() {
+    let ui = HeadlessUi::new(App::new().window(Window::new("Toast", || {
+        aluminium_core::show_overlay(aluminium_core::OverlayPlacement::Top, || {
+            Text::new("Saved").test_id("toast").into()
+        });
+        Text::new("content").into()
+    })));
+    let toast = ui.find_by_test_id("toast").expect("shown from the builder");
+    assert!(!ui.is_hidden(toast));
+}
+
+#[test]
+fn a_second_overlay_never_rebuilds_the_first() {
+    let mut ui = HeadlessUi::new(App::new().window(Window::new("Two", || {
+        Column::new()
+            .child(Button::new("Dialog").on_click(|| {
+                aluminium_core::show_overlay(aluminium_core::OverlayPlacement::Center, || {
+                    let count = signal(0);
+                    Column::new()
+                        .child(Text::dynamic(move || format!("count {}", count.get())))
+                        .child(Button::new("More").on_click(move || count.update(|c| *c += 1)))
+                        .into()
+                });
+            }))
+            .child(Button::new("Toast").on_click(|| {
+                aluminium_core::show_overlay(aluminium_core::OverlayPlacement::Top, || {
+                    Text::new("toast").into()
+                });
+            }))
+            .into()
+    })));
+    ui.click("Dialog");
+    ui.click("More");
+    let label = ui.find_by_text("count 1").expect("the dialog counted");
+    ui.click("Toast");
+    assert!(ui.has_text("toast"));
+    assert_eq!(
+        ui.find_by_text("count 1"),
+        Some(label),
+        "same widget, same state"
+    );
+    ui.click("More");
+    assert!(ui.has_text("count 2"));
+}
+
+// ---- review fixes: popovers --------------------------------------------------
+
+fn field_popover_app(dismissed: Rc<Cell<u32>>, cancelled: Rc<Cell<u32>>) -> HeadlessUi {
+    HeadlessUi::new(
+        App::new().window(
+            Window::new("Popover", move || {
+                let anchor = FocusHandle::new();
+                let a = anchor.clone();
+                let (dismissed, cancelled) = (dismissed.clone(), cancelled.clone());
+                Column::new()
+                    .padding(20.0)
+                    .child(Button::new("Edit").focus_handle(&anchor).on_click(move || {
+                        let dismissed = dismissed.clone();
+                        aluminium_core::Popover::new(|| TextInput::new().test_id("field").into())
+                            .anchor(&a)
+                            .on_dismiss(move || dismissed.set(dismissed.get() + 1))
+                            .show();
+                    }))
+                    .child(
+                        Button::new("Cancel")
+                            .role(ButtonRole::Cancel)
+                            .on_click(move || cancelled.set(cancelled.get() + 1)),
+                    )
+                    .into()
+            })
+            .size(400.0, 300.0),
+        ),
+    )
+}
+
+#[test]
+fn escape_from_a_text_field_in_a_popover_dismisses_it_once_and_nothing_else() {
+    let (dismissed, cancelled) = (Rc::new(Cell::new(0)), Rc::new(Cell::new(0)));
+    let mut ui = field_popover_app(dismissed.clone(), cancelled.clone());
+    ui.click("Edit");
+    let field = ui.find_by_test_id("field").unwrap();
+    ui.focus(field);
+    ui.press_key(WindowId(1), Key::Escape, Modifiers::NONE);
+    assert_eq!(ui.find_by_test_id("field"), None, "dismissed");
+    assert_eq!((dismissed.get(), cancelled.get()), (1, 0));
+    // With the popover gone, Escape is the window's again.
+    ui.press_key(WindowId(1), Key::Escape, Modifiers::NONE);
+    assert_eq!((dismissed.get(), cancelled.get()), (1, 1));
+}
+
+#[test]
+fn escape_on_a_focused_popover_panel_does_not_also_cancel_the_window() {
+    let (dismissed, cancelled) = (Rc::new(Cell::new(0)), Rc::new(Cell::new(0)));
+    let mut ui = field_popover_app(dismissed.clone(), cancelled.clone());
+    ui.click("Edit");
+    let panel = ui.focused().expect("the panel takes focus");
+    assert_eq!(ui.widgets[&panel].kind, WidgetKind::Surface);
+    ui.press_key(WindowId(1), Key::Escape, Modifiers::NONE);
+    assert_eq!((dismissed.get(), cancelled.get()), (1, 0));
+}
+
+#[test]
+fn a_wide_popover_near_the_window_edge_stays_inside_it() {
+    let mut ui = HeadlessUi::new(
+        App::new().window(
+            Window::new("Edge", || {
+                let anchor = FocusHandle::new();
+                let a = anchor.clone();
+                Row::new()
+                    .child(Spacer::new())
+                    .child(Button::new("More").focus_handle(&anchor).on_click(move || {
+                        aluminium_core::Popover::new(|| {
+                            Surface::new()
+                                .width(200.0)
+                                .height(40.0)
+                                .test_id("wide")
+                                .into()
+                        })
+                        .anchor(&a)
+                        .show();
+                    }))
+                    .into()
+            })
+            .size(400.0, 300.0),
+        ),
+    );
+    ui.click("More");
+    let wide = ui.find_by_test_id("wide").unwrap();
+    let f = ui.absolute_frame(wide);
+    assert_eq!(f.width, 200.0);
+    assert!(
+        f.x >= 0.0 && f.x + f.width <= 400.0,
+        "{f:?} leaves the 400-point window"
+    );
+}
+
+#[test]
+fn a_text_role_after_a_numeric_weight_replaces_it_in_measurement_too() {
+    let seen = Rc::new(RefCell::new(Vec::new()));
+    let ui = HeadlessUi::with_measurer(
+        App::new().window(Window::new("x", || {
+            Column::new()
+                .child(
+                    Text::new("Role last")
+                        .weight(FontWeight::BOLD)
+                        .text_style(aluminium_core::theme::TextRole::Body)
+                        .test_id("role"),
+                )
+                .into()
+        })),
+        WeightMeasurer(seen.clone()),
+    );
+    let w = &ui.widgets[&ui.find_by_test_id("role").unwrap()];
+    assert_eq!(w.chrome.font_weight, None, "no stale FontWeight sent");
+    assert!(!w.bold, "the body role is regular");
+    let last = seen
+        .borrow()
+        .iter()
+        .rev()
+        .find(|(t, _)| t == "Role last")
+        .map(|(_, w)| *w);
+    assert_eq!(last, Some(FontWeight::REGULAR));
+}
+
+// ---- driver hooks -------------------------------------------------------------
+
+#[test]
+fn a_file_panel_answer_can_be_armed_before_the_panel_opens() {
+    use aluminium_core::inspect::BackendTestDriver;
+    use aluminium_core::{open_file_dialog, FileDialogOptions};
+    use std::path::PathBuf;
+    let got = Rc::new(RefCell::new(Vec::new()));
+    let g = got.clone();
+    let mut ui = app(move || {
+        let g = g.clone();
+        Button::new("Open")
+            .on_click(move || {
+                let g = g.clone();
+                open_file_dialog(FileDialogOptions::new("Open"), move |p| {
+                    g.borrow_mut().push(p)
+                });
+            })
+            .into()
+    });
+    ui.respond_to_next_file_panel(Some(vec!["/a.txt".into()]))
+        .unwrap();
+    ui.respond_to_next_file_panel(None).unwrap();
+    ui.click("Open");
+    ui.click("Open");
+    assert_eq!(*got.borrow(), [Some(PathBuf::from("/a.txt")), None]);
+    assert!(ui.file_dialogs.is_empty());
+    // With nothing armed the panel stays for the test to answer.
+    ui.click("Open");
+    assert_eq!(ui.file_dialogs.len(), 1);
+    ui.respond_to_next_file_panel(Some(vec!["/b.txt".into()]))
+        .unwrap();
+    assert_eq!(got.borrow().last(), Some(&Some(PathBuf::from("/b.txt"))));
+}
+
+#[test]
+fn a_context_menu_answer_can_be_armed_before_the_menu_opens() {
+    use aluminium_core::inspect::BackendTestDriver;
+    let events = log();
+    let e = events.clone();
+    let mut ui = app(move || {
+        let e = e.clone();
+        Surface::new()
+            .height(40.0)
+            .test_id("card")
+            .context_menu(move || {
+                let e = e.clone();
+                Menu::new("").item(MenuItem::new("Rename", move || {
+                    e.borrow_mut().push("rename".into())
+                }))
+            })
+            .into()
+    });
+    let card = ui.find_by_test_id("card").unwrap();
+    ui.respond_to_next_context_menu(Some(vec!["Rename".into()]))
+        .unwrap();
+    BackendTestDriver::secondary_click(&mut ui, card, 4.0, 4.0).unwrap();
+    assert_eq!(*events.borrow(), ["rename"]);
+    assert!(ui.context_menu.is_none());
+    ui.respond_to_next_context_menu(None).unwrap();
+    BackendTestDriver::secondary_click(&mut ui, card, 4.0, 4.0).unwrap();
+    assert!(ui.context_menu.is_none(), "dismissed");
+    assert_eq!(*events.borrow(), ["rename"]);
+}
+
+#[test]
+fn headless_claims_only_the_snapshot_fields_it_fills() {
+    use aluminium_core::inspect::{BackendTestDriver, SnapshotFields};
+    let ui = app(|| Text::new("x").into());
+    let fields = ui.snapshot_fields();
+    assert!(fields.contains(SnapshotFields::TOOLTIP));
+    assert!(!fields.contains(SnapshotFields::FIRST_BASELINE));
+    assert!(!fields.contains(SnapshotFields::ALIGNMENT_RECT));
 }

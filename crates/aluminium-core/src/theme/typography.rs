@@ -157,6 +157,10 @@ impl Text {
     /// `style` already replaces its whole layout [`Style`](crate::Style).
     pub fn text_style(mut self, role: TextRole) -> Self {
         let el = self.el_mut();
+        // The role's weight replaces an earlier numeric `weight`, in what is
+        // sent and in what is measured.
+        el.clear_prop(Prop::FontWeight(FontWeight::REGULAR));
+        el.style.font_weight = None;
         let theme = Rc::new(LazyTheme::default());
         let size = theme.clone();
         el.push_dyn_prop(
