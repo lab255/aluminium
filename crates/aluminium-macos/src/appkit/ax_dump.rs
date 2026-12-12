@@ -158,6 +158,15 @@ impl Shared {
         out: &mut String,
     ) {
         for child in children(element) {
+            // A presentational surface is not an element: its children
+            // are listed in its place.
+            if child
+                .downcast_ref::<SurfaceView>()
+                .is_some_and(SurfaceView::is_presentational)
+            {
+                self.dump_children(&child, depth, by_element, out);
+                continue;
+            }
             match by_element.get(&view_ptr(&child)) {
                 Some(&(id, kind)) => {
                     self.dump_element(&child, id, depth, out);
@@ -236,6 +245,11 @@ impl Shared {
             "pop-up-button" => {
                 let _ = write!(out, " selected={:?}", string(value).unwrap_or_default());
             }
+            // A themed radio group reports its selected item's text as
+            // its value; a native one has a selected row.
+            "radio-group" if surface.is_some() => {
+                let _ = write!(out, " selected={:?}", string(value).unwrap_or_default());
+            }
             "radio-group" => {
                 let selected = children(element)
                     .into_iter()
@@ -272,11 +286,12 @@ impl Shared {
         if !enabled {
             let _ = write!(out, " disabled");
         }
-        // A focusable surface, whatever its role (a clickable one is a
-        // button). Read from the surface, not from whether AppKit lets
-        // `AXFocused` be set, which depends on the user's keyboard
-        // navigation setting.
-        if surface.is_some_and(SurfaceView::is_focusable) {
+        // A focusable surface (a clickable one is a button), unless the
+        // app gave it a control's role (a themed control), which is
+        // focusable as that control is. Read from the surface, not from
+        // whether AppKit lets `AXFocused` be set, which depends on the
+        // user's keyboard navigation setting.
+        if surface.is_some_and(|s| s.is_focusable() && !s.has_control_role()) {
             let _ = write!(out, " focusable");
         }
         if focused {
@@ -308,6 +323,7 @@ impl Shared {
     fn indeterminate(&self, id: WidgetId) -> bool {
         match self.state.borrow().widgets.get(&id).map(|e| &e.widget) {
             Some(NativeWidget::ProgressBar(bar)) => bar.isIndeterminate(),
+            Some(NativeWidget::Surface(view)) => view.is_indeterminate(),
             _ => false,
         }
     }

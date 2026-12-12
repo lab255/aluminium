@@ -1455,7 +1455,8 @@ impl HeadlessUi {
     ///    * a focusable surface reports every key as `KeyDown`, and plain
     ///      Space then clicks it if it is clickable (a clickable surface is
     ///      a button to assistive technology, so the keyboard must activate
-    ///      it); other keys continue;
+    ///      it); a surface with the `List` role consumes plain Return (a
+    ///      list activates its rows on Return); other keys continue;
     ///    * sliders, selects and radio groups consume arrows, Home, End,
     ///      Page Up/Down and Space.
     /// 3. **Key equivalents.** A visible, enabled button whose
@@ -1505,7 +1506,14 @@ impl HeadlessUi {
                     return Some(id);
                 }
                 WidgetKind::Surface if focusable => {
+                    let list = w.a11y_role == Some(AccessibilityRole::List);
                     self.event(Event::KeyDown { id, key, modifiers });
+                    // A focused list activates its rows on Return, so the
+                    // key is the list's: it does not reach the default
+                    // button.
+                    if list && key == Key::Enter && plain {
+                        return Some(id);
+                    }
                     // The key handler runs app code: activate only if the
                     // surface still has focus and can take it (it may have
                     // hidden, disabled or destroyed itself, or moved focus).

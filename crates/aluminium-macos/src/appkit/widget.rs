@@ -7,7 +7,7 @@
 use std::rc::Rc;
 
 use aluminium_core::protocol::{
-    ButtonRole, ControlSize, NativeParent, Prop, Shortcut, WidgetId, WidgetKind,
+    ButtonRole, ControlSize, NativeParent, PointerMask, Prop, Shortcut, WidgetId, WidgetKind,
 };
 use aluminium_core::style::DEFAULT_FONT_SIZE;
 
@@ -86,6 +86,8 @@ pub(super) enum NativeWidget {
     /// Stand-in for a widget kind this backend does not implement: an empty
     /// view, so frames, props and destroy for its id stay valid.
     Placeholder(Retained<NSView>),
+    /// `Shape`: a view backed by a `CAShapeLayer` (`shape.rs`).
+    Shape(Retained<super::shape::ShapeView>),
     /// Background, border, material and pointer state live on the view
     /// (see [`SurfaceView`]), which re-resolves its colours per appearance.
     Surface(Retained<SurfaceView>),
@@ -120,6 +122,16 @@ pub(super) struct WidgetEntry {
     /// A label's `Wrap`, `LineLimit` and `Truncation`, which together
     /// decide its line-break mode (`text::apply_lines`).
     pub(super) lines: text::Lines,
+    /// `Prop::ContextMenu`: a secondary click asks the core for a menu
+    /// (see `context_menu.rs`).
+    pub(super) context_menu: bool,
+    /// `Prop::PointerEvents` (surfaces and shapes; see `pointer.rs`).
+    pub(super) pointer_mask: PointerMask,
+    /// `Prop::Cursor`: the tracking area that sets it.
+    pub(super) cursor: Option<super::pointer::CursorArea>,
+    /// The batch that gave the widget its first frame: later frames may
+    /// animate (`animation.rs`).
+    pub(super) first_frame: Option<u64>,
 }
 
 impl WidgetEntry {
@@ -140,6 +152,7 @@ impl WidgetEntry {
             NativeWidget::Divider(separator) => separator,
             NativeWidget::Surface(view) => view,
             NativeWidget::Placeholder(view) => view,
+            NativeWidget::Shape(view) => view,
         }
     }
 
@@ -161,7 +174,9 @@ impl WidgetEntry {
             | NativeWidget::RadioGroup { .. }
             | NativeWidget::NumberInput { .. }
             | NativeWidget::Divider(_) => None,
-            NativeWidget::Surface(_) | NativeWidget::Placeholder(_) => None,
+            NativeWidget::Surface(_) | NativeWidget::Placeholder(_) | NativeWidget::Shape(_) => {
+                None
+            }
         }
     }
 
@@ -235,6 +250,7 @@ impl Shared {
             WidgetKind::NumberInput => range::create_number_input(mtm, &delegate, target),
             WidgetKind::Divider => container::create_divider(mtm),
             WidgetKind::Surface => surface::create_surface(mtm, Rc::downgrade(self), id),
+            WidgetKind::Shape => super::shape::create_shape(mtm, Rc::downgrade(self)),
             other => {
                 // An empty view keeps the id valid for the frames, props and
                 // destroy the core will still send for it.
@@ -257,6 +273,10 @@ impl Shared {
             button_role: ButtonRole::Normal,
             control_size: ControlSize::Regular,
             lines: text::Lines::default(),
+            context_menu: false,
+            pointer_mask: PointerMask::NONE,
+            cursor: None,
+            first_frame: None,
         };
         // Match the core's measurement font (system font at the default
         // size) even before any FontSize prop arrives.
@@ -366,6 +386,8 @@ impl Shared {
         }
 
         let mut st = self.state.borrow_mut();
+        st.widget_by_view
+            .insert(entry.view() as *const NSView as usize, id);
         // Register widgets that emit events for pointer-based dispatch.
         for source in entry.event_sources() {
             st.widget_by_ptr
@@ -394,8 +416,14 @@ impl Shared {
                 st.widget_by_ptr
                     .remove(&(source as *const NSView as *const () as usize));
             }
+            st.widget_by_view
+                .remove(&(entry.view() as *const NSView as usize));
             entry
         };
+        self.context_menu_widget_destroyed(id);
+        self.pointer_widget_destroyed(id);
+        let mut entry = entry;
+        super::pointer::clear_cursor(&mut entry);
         match &entry.widget {
             // Detach the delegate so no callbacks arrive for a dead id.
             // SAFETY: clearing the delegate is always valid.
@@ -526,6 +554,16 @@ pub(super) fn apply_prop(entry: &mut WidgetEntry, prop: Prop) {
         // hidden widget is reported after the batch (`Shared::sync_focus`).
         Prop::Hidden(hidden) => entry.view().setHidden(hidden),
         Prop::KeyEquivalent(shortcut) => entry.key_equivalent = Some(shortcut),
+        Prop::ContextMenu(enabled) => entry.context_menu = enabled,
+        Prop::PointerEvents(mask) => {
+            entry.pointer_mask = mask;
+            match &entry.widget {
+                NativeWidget::Surface(view) => view.set_pointer_mask(mask),
+                NativeWidget::Shape(view) => view.set_pointer_mask(mask),
+                _ => {}
+            }
+        }
+        Prop::Cursor(kind) => super::pointer::set_cursor(entry, kind),
         Prop::ButtonRole(role) => {
             entry.button_role = role;
             button::apply_role(entry);
@@ -581,7 +619,13 @@ pub(super) fn apply_prop(entry: &mut WidgetEntry, prop: Prop) {
         | Prop::Material(_)
         | Prop::Clickable(_)
         | Prop::Focusable(_)
-        | Prop::Hoverable(_)) => match &entry.widget {
+        | Prop::Hoverable(_)
+        | Prop::Shadow(_)
+        | Prop::CornerRadii(_)
+        | Prop::Opacity(_)
+        | Prop::Path(_)
+        | Prop::Fill(_)
+        | Prop::Stroke(_)) => match &entry.widget {
             NativeWidget::Label(_)
             | NativeWidget::TextInput(_)
             | NativeWidget::SecureInput(_)
@@ -597,6 +641,7 @@ pub(super) fn apply_prop(entry: &mut WidgetEntry, prop: Prop) {
             | NativeWidget::NumberInput { .. } => range::apply_prop(entry, prop),
             NativeWidget::Image(_) => image::apply_prop(entry, prop),
             NativeWidget::Surface(_) => surface::apply_prop(entry, prop),
+            NativeWidget::Shape(_) => super::shape::apply_prop(entry, prop),
             // No family-specific prop applies to these.
             NativeWidget::Scroll { .. }
             | NativeWidget::Divider(_)
@@ -648,6 +693,8 @@ pub(super) fn apply_control_size(entry: &WidgetEntry) {
 
 fn apply_enabled(entry: &mut WidgetEntry, enabled: bool) {
     match &mut entry.widget {
+        // A themed control (a surface with a control's role) reports it.
+        NativeWidget::Surface(view) => view.set_enabled(enabled),
         // A text view is not a control: enabling maps to editability,
         // and the text stays selectable/copyable either way.
         NativeWidget::TextArea { text, .. } => {
