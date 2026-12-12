@@ -1,4 +1,4 @@
-platform accent not reported
+platform accent #0078D4
 window 1 "Settings" 480x360
   Scroll #1 [0,0 480x360]
     Label #2 "Account" [24,24 415x23]

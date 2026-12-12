@@ -1,4 +1,4 @@
-platform accent not reported
+platform accent #0078D4
 window 1 "Aluminium Gallery" 760x560
   Scroll #1 [0,0 760x560]
     Label #2 "Aluminium gallery" [24,24 695x32]

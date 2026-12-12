@@ -1,4 +1,4 @@
-platform accent not reported
+platform accent #0078D4
 window 1 "Theme" 720x520
   Surface #1 [0,0 178x520]
     Label #2 "Sidebar" [16,16 146x23]

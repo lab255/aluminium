@@ -167,8 +167,9 @@ fn expected_failure_lists_are_well_formed() {
 }
 
 /// A GTK-like driver for the `pointer` scenario: positions arrive with
-/// float error, there is no way to cancel the pointer, and (when
-/// `drop_moves`) moves are discarded.
+/// float error, a press is followed by a Move at its position, there is
+/// no way to cancel the pointer, and (when `drop_moves`) moves are
+/// discarded.
 struct PointerDriver {
     inner: HeadlessDriver,
     drop_moves: bool,
@@ -211,17 +212,27 @@ impl aluminium_testkit::TestDriverExt for PointerDriver {
                 y: y - ERROR,
                 modifiers,
             }),
+            // As GTK does: a Move at the press position, with the button
+            // held, right after the Down.
             Input::PointerDown {
                 window,
                 x,
                 y,
                 press,
-            } => self.inner.input(&Input::PointerDown {
-                window,
-                x: x - ERROR,
-                y: y - ERROR,
-                press,
-            }),
+            } => {
+                self.inner.input(&Input::PointerDown {
+                    window,
+                    x: x - ERROR,
+                    y: y - ERROR,
+                    press,
+                })?;
+                self.inner.input(&Input::PointerMove {
+                    window,
+                    x: x - ERROR,
+                    y: y - ERROR,
+                    modifiers: aluminium_core::Modifiers::NONE,
+                })
+            }
             Input::PointerCancel { .. } => aluminium_testkit::native::hooks::refuse_unified(input),
             other => self.inner.input(&other),
         }
@@ -242,9 +253,10 @@ fn pointer_failure(drop_moves: bool) -> conformance::Failure {
 }
 
 /// Astra (round 2): pointer positions are compared with a 0.01 pt
-/// tolerance, so GTK's float error passes and its entry names the first
-/// operation it lacks (the cancel); a backend that drops a move must then
-/// fail differently from that entry instead of hiding behind it.
+/// tolerance, so GTK's float error passes and its entry names its first
+/// real difference (the extra Move after a press, step 2); a backend that
+/// drops a move must then fail differently from that entry instead of
+/// hiding behind it.
 #[test]
 fn the_pointer_entry_accepts_float_error_but_not_a_dropped_move() {
     let linux = conformance::expected_failures("linux").unwrap();
