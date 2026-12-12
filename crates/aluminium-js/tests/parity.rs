@@ -13,6 +13,24 @@
 use serde_json::Value;
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicUsize, Ordering};
+
+/// A scratch directory of its own for each call. Tests run in parallel in
+/// one process, so a directory named only by the process id would be shared:
+/// one test could load a script another is still writing.
+fn scratch_dir(what: &str) -> PathBuf {
+    static NEXT: AtomicUsize = AtomicUsize::new(0);
+    let call = NEXT.fetch_add(1, Ordering::Relaxed);
+    let dir =
+        std::env::temp_dir().join(format!("aluminium-js-{what}-{}-{call}", std::process::id()));
+    std::fs::create_dir_all(&dir).expect("scratch dir");
+    dir
+}
+
+#[test]
+fn each_report_writes_its_script_to_a_directory_of_its_own() {
+    assert_ne!(scratch_dir("behaviour"), scratch_dir("behaviour"));
+}
 
 fn package_file(name: &str) -> String {
     let path = Path::new(env!("CARGO_MANIFEST_DIR"))
@@ -89,9 +107,7 @@ fn names(schema: &Value, key: &str) -> Vec<String> {
 /// coverage table *inside the JS runtime*, and return its report.
 fn coverage_report() -> Value {
     let schema = aluminium_capi::schema::schema();
-    let dir: PathBuf =
-        std::env::temp_dir().join(format!("aluminium-js-parity-{}", std::process::id()));
-    std::fs::create_dir_all(&dir).expect("scratch dir");
+    let dir = scratch_dir("parity");
     let path = dir.join("parity.ts");
     let source = format!(
         r#"
@@ -385,9 +401,7 @@ for (const [title, f] of mounts) run({ title }, () => alu.Column(f()));
 
 fn behaviour_report() -> Value {
     let schema = aluminium_capi::schema::schema();
-    let dir: PathBuf =
-        std::env::temp_dir().join(format!("aluminium-js-behaviour-{}", std::process::id()));
-    std::fs::create_dir_all(&dir).expect("scratch dir");
+    let dir = scratch_dir("behaviour");
     let path = dir.join("behaviour.ts");
     std::fs::write(
         &path,
