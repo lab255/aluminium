@@ -202,7 +202,7 @@ impl TextCache {
 /// options:attributes:context:` in the fonts the widgets render with, so the
 /// core's layout matches what AppKit draws.
 ///
-/// Fonts and results are cached (see [`TextCache`]). A repeat measure of a
+/// Fonts and results are cached (in a bounded `TextCache`). A repeat measure of a
 /// string is a pair of hash lookups by `&str` and allocates nothing. A
 /// wrapping measure returns the natural size when the text already fits,
 /// never measures narrower than the widest unbreakable run (so a min-content

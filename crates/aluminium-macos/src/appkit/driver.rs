@@ -400,7 +400,7 @@ impl MacosTestDriver {
     /// input `id` reads `text` (the whole text, as
     /// `HeadlessUi::compose_text` takes it), with `setMarkedText:
     /// selectedRange:replacementRange:`, the `NSTextInputClient` call an
-    /// input method makes. What changes is planned by [`plan_composition`]
+    /// input method makes. What changes is planned (`plan_composition`)
     /// from one snapshot of the editor.
     pub fn compose_text(&mut self, id: WidgetId, text: &str) -> Result<(), String> {
         let editor = self.text_editor(id)?;
