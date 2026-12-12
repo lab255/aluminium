@@ -587,6 +587,93 @@ fn grid_cells_span_and_align_and_gaps_follow_the_theme() {
     assert_eq!(GridProps::default().columns.len(), 2);
 }
 
+/// A cell can span rows: it covers them from its row down, behind the
+/// cells the rows below place over it, and stays out of their baseline
+/// alignment, so the rows lay out exactly as they would without it.
+#[test]
+fn a_grid_cell_can_span_rows_behind_their_cells() {
+    use crate::view::Surface;
+    let grid = |background: Option<Align>| {
+        move || -> View {
+            let mut first = vec![GridItem::new(Text::new("a")), GridItem::new(Text::new("b"))];
+            if let Some(align) = background {
+                // A cell whose first baseline is low: in the first row's
+                // baseline alignment it would move the row down.
+                let mut item = GridItem::new(
+                    Surface::new()
+                        .test_id("bg")
+                        .padding(30.0)
+                        .child(Text::new("1\n2\n3\n4").wrap()),
+                )
+                .span(2)
+                .row_span(2)
+                .behind()
+                .justify(Align::Stretch);
+                if align != Align::Baseline {
+                    item = item.align(align);
+                }
+                first.insert(0, item);
+            }
+            Grid::new()
+                .row(first)
+                .row([
+                    GridItem::new(Text::new("c")),
+                    GridItem::new(Button::new("d")),
+                ])
+                .row([GridItem::new(Text::new("e"))])
+                .into()
+        }
+    };
+    let plain = run(LayoutMetrics::macos(), 400.0, 300.0, grid(None));
+    let baseline = run(
+        LayoutMetrics::macos(),
+        400.0,
+        300.0,
+        grid(Some(Align::Baseline)),
+    );
+    for text in ["a", "b"] {
+        assert_eq!(
+            frame(&baseline, text),
+            frame(&plain, text),
+            "{text}: out of the baseline"
+        );
+    }
+    let ui = run(
+        LayoutMetrics::macos(),
+        400.0,
+        300.0,
+        grid(Some(Align::Stretch)),
+    );
+    for text in ["a", "b"] {
+        assert_eq!(
+            frame(&ui, text),
+            frame(&plain, text),
+            "{text} is where it was"
+        );
+    }
+    let bg = ui.widget(ui.find_by_test_id("bg").expect("the background"));
+    assert!(bg.chrome.backdrop, "a surface behind is a backdrop");
+    assert!(bg.a11y_hidden, "hidden from assistive technology");
+    let (a, c, e) = (frame(&ui, "a"), frame(&ui, "c"), frame(&ui, "e"));
+    let d = ui.widget(ui.find_by_text("d").expect("d")).frame;
+    assert_eq!(bg.frame.x, 0.0, "from the grid's leading edge");
+    assert_eq!(bg.frame.x + bg.frame.width, 400.0, "to the last");
+    assert!(
+        bg.frame.y <= a.y && bg.frame.y <= c.y.min(d.y),
+        "from the first row"
+    );
+    let second_row_bottom = (c.y + c.height).max(d.y + d.height);
+    assert!(
+        bg.frame.y + bg.frame.height >= second_row_bottom,
+        "over the second row"
+    );
+    assert!(bg.frame.y + bg.frame.height <= e.y, "not the third");
+    assert!(
+        ui.widget(ui.find_by_text("a").unwrap()).order > bg.order,
+        "the rows' cells come after it, drawn above"
+    );
+}
+
 /// Acceptance: a `Page` wider than `content_max_width` centres its content
 /// at that width; without a maximum (macOS) the content takes the width.
 #[test]

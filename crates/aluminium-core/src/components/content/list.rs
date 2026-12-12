@@ -13,7 +13,7 @@ use super::slot::{self, tagged, tags, Bound, Slot};
 use super::style;
 use crate::protocol::{
     AccessibilityRole, ColorValue, ControlSize, Key, Modifiers, PointerButton, PointerEvent,
-    PointerPhase, Prop, WidgetId,
+    PointerPhase, Prop,
 };
 use crate::reactive::{effect, memo, on_cleanup, signal, untrack, Memo, Signal};
 use crate::runtime::FocusHandle;
@@ -22,9 +22,8 @@ use crate::theme::{use_theme, Color, ColorToken, ControlState, Space, TextRole, 
 use crate::view::{
     list_keyed, Column, ElementBuilder, Image, Menu, Row, Scroll, Surface, Text, View,
 };
-use std::any::Any;
 use std::cell::{Cell, RefCell};
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::hash::Hash;
 use std::rc::Rc;
 
@@ -367,7 +366,13 @@ struct State<K: 'static> {
     /// Whether `focused` has been read from the bound widget once: a list
     /// rebuilt in place keeps a widget that may already have focus.
     focus_synced: Cell<bool>,
+    /// Whether what a previous build left (see [`Memory`]) is too old to
+    /// adopt: this build started with no rows.
+    memory_expired: Cell<bool>,
     focus: FocusHandle,
+    /// Each drawn row's handle, so a keyboard move can scroll its row into
+    /// view.
+    rows: RefCell<HashMap<K, FocusHandle>>,
     on_activate: Option<Rc<dyn Fn(Vec<K>)>>,
 }
 
@@ -504,9 +509,14 @@ impl<K: Eq + Hash + Clone + 'static> State<K> {
         }
     }
 
-    fn activate(&self, targets: Vec<K>) {
-        if let (Some(f), false) = (&self.on_activate, targets.is_empty()) {
-            f(targets);
+    /// Activate `targets`. Returns whether anything was activated.
+    fn activate(&self, targets: Vec<K>) -> bool {
+        match (&self.on_activate, targets.is_empty()) {
+            (Some(f), false) => {
+                f(targets);
+                true
+            }
+            _ => false,
         }
     }
 
@@ -520,8 +530,10 @@ impl<K: Eq + Hash + Clone + 'static> State<K> {
             .and_then(|k| self.index_of(&k))
     }
 
-    /// A key pressed while the list has focus.
-    fn key_down(&self, key: Key, modifiers: Modifiers) {
+    /// A key pressed while the list has focus. Returns whether the list
+    /// handled it, so the key goes no further: Return only when it
+    /// activated rows (otherwise the window's default button has it).
+    fn key_down(&self, key: Key, modifiers: Modifiers) -> bool {
         let count = untrack(|| self.keys.with(Vec::len));
         let mode = self.mode();
         match key {
@@ -535,12 +547,14 @@ impl<K: Eq + Hash + Clone + 'static> State<K> {
                         .collect(),
                     _ => self.targets(),
                 };
-                self.activate(targets);
+                self.activate(targets)
             }
             Key::Character('a') if modifiers == Modifiers::PRIMARY => {
-                if mode == SelectionMode::Multiple {
+                let multiple = mode == SelectionMode::Multiple;
+                if multiple {
                     self.select(untrack(|| self.keys.get()));
                 }
+                multiple
             }
             Key::ArrowUp | Key::ArrowDown | Key::Home | Key::End
                 if count > 0 && mode != SelectionMode::None =>
@@ -569,12 +583,25 @@ impl<K: Eq + Hash + Clone + 'static> State<K> {
                     let anchor_key = untrack(|| self.keys.with(|k| k[anchor].clone()));
                     self.anchor.set(Some(anchor_key));
                     self.select(self.range(anchor, next));
+                    self.reveal(&next_key);
                     self.cursor.set(Some(next_key));
+                    true
                 } else if modifiers.is_empty() {
                     self.select_only(&next_key);
+                    self.reveal(&next_key);
+                    true
+                } else {
+                    false
                 }
             }
-            _ => {}
+            _ => false,
+        }
+    }
+
+    /// Scroll the row `key` into view, as the keyboard moves to it.
+    fn reveal(&self, key: &K) {
+        if let Some(handle) = self.rows.borrow().get(key) {
+            handle.scroll_to_visible();
         }
     }
 
@@ -602,7 +629,14 @@ impl<K: Eq + Hash + Clone + 'static> State<K> {
             self.adopt_memory();
         }
         if !self.is_selected(key) {
-            ControlState::Rest
+            // The keyboard's row in a focused list (the row last clicked
+            // or moved to) takes the style's `focused`.
+            let cursor = self.focused.get() && self.cursor.with(|c| c.as_ref() == Some(key));
+            if cursor {
+                ControlState::Focused
+            } else {
+                ControlState::Rest
+            }
         } else if self.focused.get() {
             ControlState::Selected
         } else {
@@ -614,34 +648,37 @@ impl<K: Eq + Hash + Clone + 'static> State<K> {
     /// Pick up the cursor and anchor a previous build of this list left
     /// for its widget (see [`Memory`]).
     fn adopt_memory(&self) {
-        let Some(id) = self.focus.widget() else {
+        // Taken, so the old build's keys are released here whatever
+        // happens to them.
+        let Some(memory) = self.focus.take_carried() else {
             return;
         };
-        let Some(memory) = Memory::take(id) else {
+        if self.memory_expired.get() {
+            // The rows changed between the rebuild and this list's first
+            // rows (it was rebuilt empty): what was clicked then is no
+            // longer what the user sees, so a restored row needs a fresh
+            // click.
+            return;
+        }
+        let Ok(memory) = memory.downcast::<Memory<K>>() else {
             return;
         };
-        if let Ok(memory) = memory.downcast::<(Option<K>, Option<K>)>() {
-            let (cursor, anchor) = *memory;
-            let present = |k: &Option<K>| k.as_ref().is_some_and(|k| self.index_of(k).is_some());
-            if present(&cursor) && untrack(|| self.cursor.get()).is_none() {
-                self.cursor.set(cursor);
-            }
-            if present(&anchor) && untrack(|| self.anchor.get()).is_none() {
-                self.anchor.set(anchor);
-            }
+        let (cursor, anchor) = memory.borrow().clone();
+        let present = |k: &Option<K>| k.as_ref().is_some_and(|k| self.index_of(k).is_some());
+        if present(&cursor) && untrack(|| self.cursor.get()).is_none() {
+            self.cursor.set(cursor);
+        }
+        if present(&anchor) && untrack(|| self.anchor.get()).is_none() {
+            self.anchor.set(anchor);
         }
     }
 
     /// Leave the cursor and anchor for the next build of this list's
     /// widget (see [`Memory`]).
     fn leave_memory(&self) {
-        let Some(id) = self.focus.widget() else {
-            return;
-        };
-        let (cursor, anchor) = untrack(|| (self.cursor.get(), self.anchor.get()));
-        if cursor.is_some() || anchor.is_some() {
-            Memory::put(id, Box::new((cursor, anchor)));
-        }
+        let remembered = untrack(|| (self.cursor.get(), self.anchor.get()));
+        let memory: Rc<Memory<K>> = Rc::new(RefCell::new(remembered));
+        self.focus.set_carried(memory);
     }
 
     /// Drop selected keys, the anchor and the cursor when their rows leave
@@ -677,43 +714,13 @@ impl<K: Eq + Hash + Clone + 'static> State<K> {
     }
 }
 
-/// Where a list's cursor and anchor wait while an ancestor rebuilds the
-/// list. The rebuilt list reuses the same native widget but is a new list
-/// with new state; the row last clicked (which Return activates when the
-/// list does not select) must survive. A list leaves its memory under its
-/// widget's id when its build is disposed, and the next build of that
-/// widget takes it once its rows mount (the old build is always disposed
-/// before the new one runs).
-struct Memory;
-
-/// Memories kept at most: entries left by lists that were unmounted
-/// rather than rebuilt are never taken, so the oldest are dropped.
-const MEMORY_CAPACITY: usize = 16;
-
-thread_local! {
-    static MEMORY: RefCell<Vec<(WidgetId, Box<dyn Any>)>> = const { RefCell::new(Vec::new()) };
-}
-
-impl Memory {
-    fn put(id: WidgetId, memory: Box<dyn Any>) {
-        MEMORY.with(|m| {
-            let mut m = m.borrow_mut();
-            m.retain(|(other, _)| *other != id);
-            m.push((id, memory));
-            if m.len() > MEMORY_CAPACITY {
-                m.remove(0);
-            }
-        });
-    }
-
-    fn take(id: WidgetId) -> Option<Box<dyn Any>> {
-        MEMORY.with(|m| {
-            let mut m = m.borrow_mut();
-            let at = m.iter().position(|(other, _)| *other == id)?;
-            Some(m.remove(at).1)
-        })
-    }
-}
+/// What a list remembers for its widget across rebuilds: the row last
+/// clicked or moved to (the cursor) and the range anchor. An ancestor
+/// rebuilding the list reuses its native widget but makes a new list with
+/// new state, so the list leaves these on its focus handle, which hands
+/// them to the next handle bound to the same widget
+/// ([`FocusHandle::set_carried`]); they are dropped with the widget.
+type Memory<K> = RefCell<(Option<K>, Option<K>)>;
 
 // ---------------------------------------------------------------------------
 // Presentation
@@ -774,6 +781,9 @@ fn mount<T: 'static, K: Eq + Hash + Clone + 'static>(
     } = parts;
     let theme = use_theme();
     let look = memo(move || RowLook::resolve(&theme));
+    // What a row's layout reads: a theme change that only repaints rows
+    // leaves it equal, so no row is rebuilt.
+    let metrics = memo(move || look.with(RowLook::metrics));
     let keys = {
         let (items, key) = (items.clone(), key.clone());
         memo(move || items().iter().map(|item| key(item)).collect::<Vec<K>>())
@@ -793,7 +803,9 @@ fn mount<T: 'static, K: Eq + Hash + Clone + 'static>(
         cursor: signal(None),
         focused: signal(false),
         focus_synced: Cell::new(false),
+        memory_expired: Cell::new(false),
         focus: FocusHandle::default(),
+        rows: RefCell::new(HashMap::new()),
         on_activate,
     });
 
@@ -806,8 +818,17 @@ fn mount<T: 'static, K: Eq + Hash + Clone + 'static>(
     {
         let state = state.clone();
         let previous: RefCell<Vec<K>> = RefCell::new(Vec::new());
+        let first = Cell::new(true);
         effect(move || {
             let now = keys.get();
+            // A list built with no rows draws its first row only once rows
+            // arrive, later: what the previous build left has expired.
+            if first.replace(false) && now.is_empty() {
+                state.memory_expired.set(true);
+                // Released as the widget is bound, not when rows next
+                // appear.
+                state.focus.decline_carried();
+            }
             let gone: HashSet<K> = {
                 let present: HashSet<&K> = now.iter().collect();
                 previous
@@ -830,7 +851,15 @@ fn mount<T: 'static, K: Eq + Hash + Clone + 'static>(
         list_keyed(
             move || items(),
             move |item| key(item),
-            move |_, item| row_view(&state, key_of(item), row(item), look, context_menu.clone()),
+            move |_, item| {
+                row_view(
+                    &state,
+                    key_of(item),
+                    row(item),
+                    (look, metrics),
+                    context_menu.clone(),
+                )
+            },
         )
     };
 
@@ -869,14 +898,14 @@ fn mount<T: 'static, K: Eq + Hash + Clone + 'static>(
     }
     {
         let state = state.clone();
-        surface = surface.on_key_down(move |key, modifiers| state.key_down(key, modifiers));
+        surface = surface.on_key_press(move |key, modifiers| state.key_down(key, modifiers));
     }
     if let Some(menu) = context_menu {
         let state = state.clone();
         surface = surface.context_menu(move || menu(state.targets()));
     }
     tagged(
-        style::paint(surface, |c| c.list, || ControlState::Rest, None),
+        style::paint(surface, |c| c.list, || ControlState::Rest),
         tags::LIST,
     )
     .into()
@@ -888,7 +917,6 @@ fn mount<T: 'static, K: Eq + Hash + Clone + 'static>(
 #[derive(Clone, Copy, PartialEq, Debug)]
 struct RowLook {
     height: f32,
-    radius: f32,
     /// The row's padding and the gap between its parts, in points: rows
     /// are many, so their spacing is resolved here once rather than as
     /// token styles on every row.
@@ -898,49 +926,61 @@ struct RowLook {
     rest: RowPaint,
     selected: RowPaint,
     unfocused: RowPaint,
+    focused: RowPaint,
 }
 
+/// A row's paint in one state: every part of the shared `list_row` style
+/// a row draws.
 #[derive(Clone, Copy, PartialEq, Debug)]
 struct RowPaint {
     background: ColorValue,
     title: ColorValue,
     subtitle: ColorValue,
+    border: ColorValue,
+    border_width: f32,
+    radius: f32,
 }
 
 impl RowLook {
     fn resolve(theme: &ThemeHandle) -> Self {
-        let (style, height, radius, spaces) = theme.with(|t| {
-            let style = style::content_styles(t).list_row;
-            let radius = style.rest.radius.map_or(0.0, |r| r.resolve(t));
+        let (style, height, spaces) = theme.with(|t| {
             let spaces = (
                 t.space(Space::Sm),
                 t.space(Space::Xxs),
                 t.space(Space::Control),
             );
             (
-                style,
+                style::content_styles(t).list_row,
                 t.layout.row_height(ControlSize::Regular),
-                radius,
                 spaces,
             )
         });
         let paint = |state: ControlState, subtitle: ColorToken| {
             let s = style.resolve(state);
+            let (border_width, radius) = theme.with(|t| {
+                (
+                    s.border_width.map_or(0.0, |w| w.resolve(t)),
+                    s.radius.map_or(0.0, |r| r.resolve(t)),
+                )
+            });
             RowPaint {
                 background: theme.resolve(s.background.unwrap_or(Color::Rgba(style::CLEAR))),
                 title: theme.resolve(s.foreground.unwrap_or(ColorToken::Label.into())),
                 subtitle: theme.resolve(subtitle),
+                border: theme.resolve(s.border.unwrap_or(Color::Rgba(style::CLEAR))),
+                border_width,
+                radius,
             }
         };
         Self {
             height,
-            radius,
             inset_horizontal: spaces.0,
             inset_vertical: spaces.1,
             gap: spaces.2,
             rest: paint(ControlState::Rest, ColorToken::SecondaryLabel),
-            selected: paint(ControlState::Selected, ColorToken::OnAccent),
+            selected: paint(ControlState::Selected, ColorToken::SelectedLabel),
             unfocused: paint(ControlState::Pressed, ColorToken::SecondaryLabel),
+            focused: paint(ControlState::Focused, ColorToken::SecondaryLabel),
         }
     }
 
@@ -948,9 +988,29 @@ impl RowLook {
         match state {
             ControlState::Selected => self.selected,
             ControlState::Pressed => self.unfocused,
+            ControlState::Focused => self.focused,
             _ => self.rest,
         }
     }
+
+    fn metrics(&self) -> RowMetrics {
+        RowMetrics {
+            height: self.height,
+            inset_horizontal: self.inset_horizontal,
+            inset_vertical: self.inset_vertical,
+            gap: self.gap,
+        }
+    }
+}
+
+/// A row's layout: its size and spacing, the part of [`RowLook`] a row is
+/// built from (its paint is applied through reactive props).
+#[derive(Clone, Copy, PartialEq, Debug)]
+struct RowMetrics {
+    height: f32,
+    inset_horizontal: f32,
+    inset_vertical: f32,
+    gap: f32,
 }
 
 /// A reactive prop on `el` from the row's paint in its current state.
@@ -973,13 +1033,15 @@ fn row_view<K: Eq + Hash + Clone + 'static>(
     state: &Rc<State<K>>,
     key: K,
     row: ListRow,
-    look: Memo<RowLook>,
+    (look, metrics): (Memo<RowLook>, Memo<RowMetrics>),
     context_menu: Option<Rc<dyn Fn(Vec<K>) -> Menu>>,
 ) -> View {
     let ListRow { props, accessory } = row;
-    // Read tracked: the list re-renders its rows when the theme changes
-    // what does not depend on the selection.
-    let l = look.get();
+    // Only the layout is read tracked: a theme change that moves rows
+    // rebuilds them, one that only repaints them reaches the reactive
+    // props below and keeps every widget (an accessory's editor and its
+    // draft included).
+    let l = metrics.get();
     let row_state: Rc<dyn Fn() -> ControlState> = {
         let (state, key) = (state.clone(), key.clone());
         Rc::new(move || state.row_state(&key))
@@ -1006,7 +1068,6 @@ fn row_view<K: Eq + Hash + Clone + 'static>(
     let mut surface = Surface::new()
         .padding((l.inset_horizontal, l.inset_vertical))
         .min_height(l.height)
-        .corner_radius(l.radius)
         .justify(crate::style::Justify::Center)
         .a11y_role(AccessibilityRole::ListItem)
         .a11y_label(props.title);
@@ -1037,6 +1098,19 @@ fn row_view<K: Eq + Hash + Clone + 'static>(
     }
     {
         let (state, key) = (state.clone(), key.clone());
+        surface = surface.a11y_selected(move || state.is_selected(&key));
+    }
+    {
+        let handle = FocusHandle::default();
+        surface = surface.focus_handle(&handle);
+        state.rows.borrow_mut().insert(key.clone(), handle);
+        let (state, key) = (state.clone(), key.clone());
+        on_cleanup(move || {
+            state.rows.borrow_mut().remove(&key);
+        });
+    }
+    {
+        let (state, key) = (state.clone(), key.clone());
         surface = surface.on_pointer(move |e: PointerEvent| {
             if e.phase == PointerPhase::Down && e.button == Some(PointerButton::Primary) {
                 state.press(&key, e.modifiers, e.click_count);
@@ -1047,12 +1121,25 @@ fn row_view<K: Eq + Hash + Clone + 'static>(
         let (state, key) = (state.clone(), key.clone());
         surface = surface.context_menu(move || menu(state.targets_for(&key)));
     }
-    let surface = row_prop(
+    let mut surface = row_prop(
         surface,
         Prop::Background(style::CLEAR.into()),
         look,
         &row_state,
         |p| Prop::Background(p.background),
     );
+    surface = row_prop(surface, Prop::CornerRadius(0.0), look, &row_state, |p| {
+        Prop::CornerRadius(p.radius)
+    });
+    surface = row_prop(
+        surface,
+        Prop::BorderColor(style::CLEAR.into()),
+        look,
+        &row_state,
+        |p| Prop::BorderColor(p.border),
+    );
+    surface = row_prop(surface, Prop::BorderWidth(0.0), look, &row_state, |p| {
+        Prop::BorderWidth(p.border_width)
+    });
     tagged(surface, tags::LIST_ROW).into()
 }

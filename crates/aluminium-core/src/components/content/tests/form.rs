@@ -1,6 +1,6 @@
 //! `Form`, `Section`, `Field`, `LabeledContent` and `Group`.
 
-use super::polish::{form_columns_align, no_clipped_text, spacing_on_scale};
+use super::polish::{form_columns_align, no_clipped_text, spacing_on_scale, FormLayout};
 use super::{frame_of, gnome, macos, run, tagged, visible_text, windows, IDIOMS};
 use crate::components::content::{tags, Field, Form, Group, LabeledContent, Section};
 use crate::components::Page;
@@ -62,22 +62,17 @@ fn reference_ui(theme: Theme, context: FormContext, s: Settings) -> HeadlessUi {
     })
 }
 
-/// Whether `theme` presents a `context` form as grouped rows.
-fn grouped(theme: &Theme, context: FormContext) -> bool {
-    theme.idiom.form_style_for(context) == FormStyle::Grouped
-}
-
 #[test]
 fn the_reference_form_passes_the_polish_assertions_under_every_idiom() {
     for (name, theme) in IDIOMS {
         for context in [FormContext::Page, FormContext::Dialog] {
             let theme = theme();
             let ui = reference_ui(theme.clone(), context, Settings::new());
-            let grouped = grouped(&theme, context);
-            let what = format!("{name} {context:?} (grouped: {grouped})");
+            let layout = FormLayout::of(&theme, context);
+            let what = format!("{name} {context:?} ({layout:?})");
             assert_eq!(tagged(&ui, tags::FORM_LABEL).len(), 4, "{what}");
             assert_eq!(tagged(&ui, tags::FORM_CONTROL).len(), 4, "{what}");
-            form_columns_align(&ui, grouped).unwrap_or_else(|e| panic!("{what}: {e}"));
+            form_columns_align(&ui, layout).unwrap_or_else(|e| panic!("{what}: {e}"));
             spacing_on_scale(&ui, &theme).unwrap_or_else(|e| panic!("{what}: {e}"));
             no_clipped_text(&ui).unwrap_or_else(|e| panic!("{what}: {e}"));
         }
@@ -86,32 +81,34 @@ fn the_reference_form_passes_the_polish_assertions_under_every_idiom() {
 
 #[test]
 fn automatic_follows_the_idiom_for_pages_and_dialogs() {
-    // D5: grouped on every page; a label column (stacked until `Grid`) in
-    // macOS dialogs, stacked in Windows dialogs, grouped in GNOME's.
+    // D5: grouped on every page; a label column in macOS dialogs, stacked
+    // in Windows dialogs, grouped in GNOME's.
+    use FormLayout::{Columns, Grouped, Stacked};
     let cases = [
-        (macos(), FormContext::Page, true),
-        (macos(), FormContext::Dialog, false),
-        (windows(), FormContext::Page, true),
-        (windows(), FormContext::Dialog, false),
-        (gnome(), FormContext::Page, true),
-        (gnome(), FormContext::Dialog, true),
+        (macos(), FormContext::Page, Grouped),
+        (macos(), FormContext::Dialog, Columns),
+        (windows(), FormContext::Page, Grouped),
+        (windows(), FormContext::Dialog, Stacked),
+        (gnome(), FormContext::Page, Grouped),
+        (gnome(), FormContext::Dialog, Grouped),
     ];
-    for (theme, context, expect_grouped) in cases {
+    for (theme, context, expect) in cases {
         let what = format!("{:?} {context:?}", theme.idiom.platform);
         let ui = reference_ui(theme, context, Settings::new());
         let groups = tagged(&ui, tags::FORM_GROUP);
         assert_eq!(groups.len(), 2, "{what}");
         let group = &ui.widgets[&groups[0]];
         // Only a grouped section paints its surface.
-        assert_eq!(group.corner_radius > 0.0, expect_grouped, "{what}");
-        assert_eq!(group.border_width > 0.0, expect_grouped, "{what}");
+        assert_eq!(group.corner_radius > 0.0, expect == Grouped, "{what}");
+        assert_eq!(group.border_width > 0.0, expect == Grouped, "{what}");
         let label = frame_of(&ui, "Name");
         let control = ui.absolute_frame(tagged(&ui, tags::FORM_CONTROL)[0]);
-        if expect_grouped {
-            assert!(control.x > label.x + label.width, "{what}: beside");
-        } else {
+        if expect == Stacked {
             assert!(control.y >= label.y + label.height, "{what}: above");
+        } else {
+            assert!(control.x > label.x + label.width, "{what}: beside");
         }
+        form_columns_align(&ui, expect).unwrap_or_else(|e| panic!("{what}: {e}"));
     }
 }
 
@@ -188,10 +185,10 @@ fn every_control_is_labelled_by_its_field_and_described_by_its_help() {
             let ui = reference_ui(theme(), context, Settings::new());
             let tree = ui.a11y_tree();
             for line in [
-                r#"text-field "Name" id="form.control" value="Notes" help="Shown in the sidebar.""#,
-                r#"pop-up-button "Text size" id="form.control" selected="Medium""#,
-                r#"switch "Open at login" id="form.control" checked help="Start in the background when you sign in.""#,
-                r#"switch "Sync over mobile data" id="form.control""#,
+                r#"text-field "Name" value="Notes" help="Shown in the sidebar.""#,
+                r#"pop-up-button "Text size" selected="Medium""#,
+                r#"switch "Open at login" checked help="Start in the background when you sign in.""#,
+                r#"switch "Sync over mobile data""#,
             ] {
                 assert!(
                     tree.lines().any(|l| l.trim() == line),
@@ -265,11 +262,25 @@ fn an_explicit_accessible_name_or_test_id_wins() {
 #[test]
 fn a_required_field_marks_its_label_but_not_its_accessible_name() {
     let ui = run(macos(), 400.0, 300.0, || {
-        Field::new("Email", TextInput::new).required(true).into()
+        Form::new()
+            .field(Field::new("Email", TextInput::new).required(true))
+            .field(Field::new("Name", TextInput::new))
+            .into()
     });
     assert!(ui.find_by_text("Email *").is_some());
-    let input = &ui.widgets[&ui.only(WidgetKind::TextInput)];
-    assert_eq!(input.a11y_label.as_deref(), Some("Email"));
+    let mut required: Vec<(u64, Option<&str>, bool)> = ui
+        .widgets
+        .values()
+        .filter(|w| w.kind == WidgetKind::TextInput)
+        .map(|w| (w.order, w.a11y_label.as_deref(), w.chrome.a11y_required))
+        .collect();
+    required.sort_by_key(|r| r.0);
+    let required: Vec<_> = required.into_iter().map(|(_, l, r)| (l, r)).collect();
+    assert_eq!(
+        required,
+        vec![(Some("Email"), true), (Some("Name"), false)],
+        "the control is marked required for assistive technology"
+    );
 }
 
 #[test]
@@ -314,7 +325,7 @@ fn switching_idiom_re_presents_without_losing_values_or_focus() {
         let input = ui.absolute_frame(input);
         input.x > label.x + label.width
     };
-    assert!(!label_beside(&ui), "macOS dialogs stack the labels");
+    assert!(label_beside(&ui), "macOS dialogs have a label column");
     for (step, next) in [
         ("gnome", gnome()),
         ("windows", windows()),
@@ -331,9 +342,13 @@ fn switching_idiom_re_presents_without_losing_values_or_focus() {
         assert_eq!(ui.focused(), Some(input), "{step}: focus kept");
         assert_eq!(ui.widgets[&input].text, "Notes and more", "{step}");
         assert_eq!(ui.widgets[&select].selected, 1, "{step}");
-        assert_eq!(label_beside(&ui), step == "gnome", "{step}: presenter");
-        let grouped = step == "gnome";
-        form_columns_align(&ui, grouped).unwrap_or_else(|e| panic!("{step}: {e}"));
+        assert_eq!(label_beside(&ui), step != "windows", "{step}: presenter");
+        let layout = match step {
+            "gnome" => FormLayout::Grouped,
+            "windows" => FormLayout::Stacked,
+            _ => FormLayout::Columns,
+        };
+        form_columns_align(&ui, layout).unwrap_or_else(|e| panic!("{step}: {e}"));
     }
     // Typing still reaches the same signal.
     ui.type_text(input, "Notes and more!");
@@ -385,14 +400,15 @@ fn form_props_are_plain_data() {
     let section = Section::new("S").footer("f");
     assert_eq!(section.props.title.as_deref(), Some("S"));
     assert_eq!(section.props.footer.as_deref(), Some("f"));
-    // A label column presents as stacked labels until `Grid` lands.
+    // A label column: labels in a column of their own, controls beside.
     let ui = run(macos(), 400.0, 300.0, || {
         Form::new()
             .style(FormStyle::Columns)
             .field(Field::new("Name", TextInput::new))
+            .field(Field::new("Email address", TextInput::new))
             .into()
     });
-    form_columns_align(&ui, false).unwrap();
+    form_columns_align(&ui, FormLayout::Columns).unwrap();
 }
 
 #[test]
@@ -615,5 +631,282 @@ fn a_long_grouped_label_wraps_and_leaves_the_control_room() {
                 no_clipped_text(&ui).unwrap_or_else(|e| panic!("{what}: {e}"));
             }
         }
+    }
+}
+
+const LONG_LABEL: &str = "Please enter the email address we should use to recover your account";
+
+/// A macOS dialog form with a long label: the label column.
+fn long_label_ui(width: f32) -> HeadlessUi {
+    run(macos(), width, 400.0, || {
+        Page::new()
+            .child(
+                Form::new()
+                    .context(FormContext::Dialog)
+                    .field(Field::new(LONG_LABEL, TextInput::new))
+                    .field(Field::new("Name", TextInput::new)),
+            )
+            .into()
+    })
+}
+
+/// A long label never takes its control's room (#28's rule, in the label
+/// column): the column is capped at a share of the form and its labels
+/// wrap; each control keeps at least `MIN_CONTROL_WIDTH`, inside the
+/// window; and a window too narrow for that stacks the labels.
+#[test]
+fn a_long_label_wraps_and_leaves_its_control_room() {
+    use crate::components::content::form::{LABEL_COLUMN_SHARE, MIN_CONTROL_WIDTH};
+    for width in [320.0, 480.0, 800.0] {
+        let ui = long_label_ui(width);
+        let what = format!("{width}pt");
+        no_clipped_text(&ui).unwrap_or_else(|e| panic!("{what}: {e}"));
+        let controls = tagged(&ui, tags::FORM_CONTROL);
+        let long = frame_of(&ui, LONG_LABEL);
+        let margin = macos().layout.window_margin;
+        for c in &controls {
+            let f = ui.absolute_frame(*c);
+            assert!(
+                f.x + f.width <= width - margin + 0.5,
+                "{what}: inside the window"
+            );
+        }
+        if width < 400.0 {
+            // No room for a label column: labels above their controls.
+            form_columns_align(&ui, FormLayout::Stacked).unwrap_or_else(|e| panic!("{what}: {e}"));
+            let input = ui.absolute_frame(controls[0]);
+            assert!(input.y >= long.y + long.height, "{what}: above");
+            continue;
+        }
+        form_columns_align(&ui, FormLayout::Columns).unwrap_or_else(|e| panic!("{what}: {e}"));
+        let form_width = width - 2.0 * margin;
+        assert!(
+            long.width <= (form_width * LABEL_COLUMN_SHARE).floor() + 0.5,
+            "{what}: the label column is capped ({})",
+            long.width
+        );
+        for c in &controls {
+            let f = ui.absolute_frame(*c);
+            assert!(f.width >= MIN_CONTROL_WIDTH, "{what}: control {}", f.width);
+        }
+        let name = frame_of(&ui, "Name");
+        assert!(long.height > name.height, "{what}: the long label wraps");
+    }
+}
+
+/// A form re-presents when its window crosses the width a label column
+/// needs, and keeps its controls (and their values) while it does.
+#[test]
+fn a_narrowed_window_stacks_the_label_column_without_rebuilding() {
+    let mut ui = long_label_ui(800.0);
+    let input = tagged(&ui, tags::FORM_CONTROL)[1];
+    ui.type_text(input, "Ada");
+    let window = ui.window_of(input);
+    ui.resize(window, 320.0, 400.0);
+    form_columns_align(&ui, FormLayout::Stacked).expect("stacked");
+    assert_eq!(
+        tagged(&ui, tags::FORM_CONTROL)[1],
+        input,
+        "the same control"
+    );
+    assert_eq!(ui.widgets[&input].text, "Ada");
+    ui.resize(window, 800.0, 400.0);
+    form_columns_align(&ui, FormLayout::Columns).expect("a label column again");
+}
+
+/// The label and its control share their first baseline (§6.4) whatever
+/// help the field has: help and errors are in a row of their own under the
+/// control, not in what the label aligns with.
+#[test]
+fn a_label_shares_its_controls_first_baseline_whatever_its_help() {
+    use crate::style::Align;
+    use crate::view::Row;
+    // The offset a baseline-aligned row gives a label beside a text field.
+    let row = run(macos(), 480.0, 400.0, || {
+        Row::new()
+            .align(Align::Baseline)
+            .child(Text::new("Email"))
+            .child(TextInput::new())
+            .into()
+    });
+    let expected = frame_of(&row, "Email").y - ui_input(&row).y;
+    let helps: [Option<&str>; 3] = [
+        None,
+        Some("Shown in the sidebar."),
+        Some(
+            "We send a link to this address when you forget your password, \
+             and never share it with anyone else for any reason at all.",
+        ),
+    ];
+    for help in helps {
+        let ui = run(macos(), 480.0, 400.0, move || {
+            let mut field = Field::new("Email", TextInput::new);
+            if let Some(help) = help {
+                field = field.help(help);
+            }
+            Page::new()
+                .child(Form::new().context(FormContext::Dialog).field(field))
+                .into()
+        });
+        let offset = frame_of(&ui, "Email").y - ui_input(&ui).y;
+        assert!(
+            (offset - expected).abs() < 0.5,
+            "help {help:?}: label {offset} from the control, expected {expected}"
+        );
+        if let Some(help) = help {
+            let (h, input) = (frame_of(&ui, help), ui_input(&ui));
+            assert!(
+                h.y >= input.y + input.height,
+                "the help is under the control"
+            );
+            assert!((h.x - input.x).abs() < 0.5, "at the control's edge");
+        }
+    }
+}
+
+/// The label finds the first baseline of a control with its own font
+/// size, not that of an empty spacer beside it.
+#[test]
+fn a_label_finds_the_baseline_of_a_large_text_input() {
+    use crate::style::Align;
+    use crate::view::Row;
+    let big = || TextInput::new().font_size(28.0);
+    let row = run(macos(), 480.0, 400.0, move || {
+        Row::new()
+            .align(Align::Baseline)
+            .child(Text::new("Email"))
+            .child(big())
+            .into()
+    });
+    let expected = frame_of(&row, "Email").y - ui_input(&row).y;
+    let ui = run(macos(), 480.0, 400.0, move || {
+        Page::new()
+            .child(
+                Form::new()
+                    .context(FormContext::Dialog)
+                    .field(Field::new("Email", big)),
+            )
+            .into()
+    });
+    let offset = frame_of(&ui, "Email").y - ui_input(&ui).y;
+    assert!(
+        (offset - expected).abs() < 0.5,
+        "label {offset} below the control's top, expected {expected}"
+    );
+}
+
+fn ui_input(ui: &HeadlessUi) -> crate::protocol::Rect {
+    ui.absolute_frame(ui.only(WidgetKind::TextInput))
+}
+
+/// An idiom whose labels sit at the leading edge keeps them there in the
+/// label column.
+#[test]
+fn the_label_column_follows_the_idioms_label_alignment() {
+    use crate::theme::LabelAlignment;
+    for (alignment, trailing) in [
+        (LabelAlignment::Leading, false),
+        (LabelAlignment::Trailing, true),
+    ] {
+        let mut theme = macos();
+        theme.idiom.label_alignment = alignment;
+        let ui = run(theme, 560.0, 400.0, || {
+            Page::new()
+                .child(
+                    Form::new()
+                        .style(FormStyle::Columns)
+                        .field(Field::new("Name", TextInput::new))
+                        .field(Field::new("Email address", TextInput::new)),
+                )
+                .into()
+        });
+        let (name, email) = (frame_of(&ui, "Name"), frame_of(&ui, "Email address"));
+        let (leading, end) = (
+            (name.x - email.x).abs() < 0.5,
+            (name.x + name.width - (email.x + email.width)).abs() < 0.5,
+        );
+        assert_eq!((leading, end), (!trailing, trailing), "{alignment:?}");
+        form_columns_align(&ui, FormLayout::Columns).unwrap_or_else(|e| panic!("{e}"));
+    }
+}
+
+/// One control edge through every section, even when a section holds only
+/// labelled content (no tagged control).
+#[test]
+fn every_section_shares_the_label_column() {
+    let ui = run(macos(), 560.0, 400.0, || {
+        Page::new()
+            .child(
+                Form::new()
+                    .style(FormStyle::Columns)
+                    .section(Section::new("Account").field(Field::new("Name", TextInput::new)))
+                    .section(
+                        Section::new("About")
+                            .content(LabeledContent::new("Installed version", || {
+                                Text::new("1.2")
+                            })),
+                    )
+                    .section(
+                        Section::new("Sync").field(Field::new("Server address", TextInput::new)),
+                    ),
+            )
+            .into()
+    });
+    form_columns_align(&ui, FormLayout::Columns).unwrap_or_else(|e| panic!("{e}"));
+    let value = frame_of(&ui, "1.2");
+    let control = ui.absolute_frame(tagged(&ui, tags::FORM_CONTROL)[0]);
+    assert!(
+        (value.x - control.x).abs() < 3.0,
+        "content starts at the control edge"
+    );
+}
+
+/// A grouped section's surface takes the theme's own `group` style.
+#[test]
+fn a_grouped_section_takes_the_themes_group_style() {
+    let mut theme = macos();
+    theme.components.group.rest.radius = Some(crate::theme::Length::Points(13.0));
+    theme.components.group.rest.background = Some(crate::theme::Color::Rgba(
+        crate::protocol::Rgba::rgb(1, 2, 3),
+    ));
+    let ui = run(theme, 560.0, 400.0, || {
+        Form::new()
+            .style(FormStyle::Grouped)
+            .section(Section::new("Account").field(Field::new("Name", TextInput::new)))
+            .into()
+    });
+    let group = &ui.widgets[&tagged(&ui, tags::FORM_GROUP)[0]];
+    assert_eq!(group.corner_radius, 13.0);
+    assert_eq!(group.background, Some(crate::protocol::Rgba::rgb(1, 2, 3)));
+}
+
+/// A section's background is emitted as a backdrop (`Prop::Backdrop`,
+/// hidden from assistive technology) before its rows among their native
+/// siblings, so a backend draws it below them: by sibling order (AppKit,
+/// GTK) or by keeping backdrops at the bottom (Win32).
+#[test]
+fn a_sections_background_is_a_backdrop_before_its_rows() {
+    let ui = run(windows(), 560.0, 400.0, || {
+        Page::new()
+            .child(
+                Form::new().style(FormStyle::Grouped).section(
+                    Section::new("Account")
+                        .field(Field::new("Name", TextInput::new))
+                        .field(Field::new("Email", TextInput::new)),
+                ),
+            )
+            .into()
+    });
+    let group = tagged(&ui, tags::FORM_GROUP)[0];
+    let w = &ui.widgets[&group];
+    assert!(w.chrome.backdrop, "a backdrop");
+    assert!(w.a11y_hidden, "hidden from assistive technology");
+    let siblings = ui.native_children(w.parent);
+    let at = |id| siblings.iter().position(|s| *s == id).expect("a sibling");
+    for control in tagged(&ui, tags::FORM_CONTROL) {
+        assert!(
+            at(group) < at(control),
+            "the backdrop comes before the rows"
+        );
     }
 }

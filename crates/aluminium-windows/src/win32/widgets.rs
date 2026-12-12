@@ -281,6 +281,7 @@ pub(super) fn create_widget(
                 background_value: None,
                 border_value: None,
                 hidden: false,
+                backdrop: false,
                 tooltip: String::new(),
                 button_role: ButtonRole::Normal,
                 key_equivalent: None,
@@ -1014,6 +1015,17 @@ pub(super) fn apply_prop(shared: &Rc<Shared>, id: WidgetId, prop: Prop) {
                     w.truncation = truncation;
                 }
                 update_label_style(shared, id);
+            }
+        }
+        Prop::Backdrop(backdrop) => {
+            let changed = shared
+                .state
+                .borrow_mut()
+                .widgets
+                .get_mut(&id.0)
+                .is_some_and(|w| std::mem::replace(&mut w.backdrop, backdrop) != backdrop);
+            if changed {
+                super::order::restack(shared, id);
             }
         }
         Prop::AccessibilityLabel(_)

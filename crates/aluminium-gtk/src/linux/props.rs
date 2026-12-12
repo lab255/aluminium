@@ -460,6 +460,9 @@ pub(super) fn apply(shared: &Rc<Shared>, id: WidgetId, entry: &mut WidgetEntry, 
             refresh_pointer(shared, id, entry);
         }
         Prop::Hoverable(on) => set_hoverable(shared, id, entry, on),
+        // Sibling order already draws a backdrop below the later siblings
+        // over it (GTK draws children in order).
+        Prop::Backdrop(_) => {}
         other => aluminium_core::unhandled!("gtk", "Prop", &other),
     }
 }

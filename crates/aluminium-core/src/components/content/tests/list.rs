@@ -255,15 +255,15 @@ fn the_list_and_its_rows_have_list_roles() {
     let tree = ui.a11y_tree();
     let lines: Vec<&str> = tree.lines().map(str::trim).collect();
     assert!(
-        lines.contains(&r#"list "Virtual machines" id="list" focusable"#),
+        lines.contains(&r#"list "Virtual machines" focusable"#),
         "{tree}"
     );
     assert!(
-        lines.contains(&r#"list-item "vm 1" id="list.row" help="Running""#),
+        lines.contains(&r#"list-item "vm 1" help="Running""#),
         "{tree}"
     );
     assert!(
-        lines.contains(&r#"list-item "vm 2" id="list.row" help="Stopped""#),
+        lines.contains(&r#"list-item "vm 2" help="Stopped""#),
         "{tree}"
     );
     // The row's own texts are folded into it.
@@ -438,7 +438,8 @@ fn work_on_a_500_row_list_is_proportional_to_what_changed() {
     let list = list_widget(&ui);
     ui.focus(list);
     // Moving the selection repaints the row it leaves and the row it
-    // enters: background, title and subtitle colour each.
+    // enters (background, title and subtitle colour, and the accessible
+    // selected state, each) and scrolls the row it enters into view.
     let down = |ui: &mut HeadlessUi, modifiers| {
         ui.deliver(Event::KeyDown {
             id: list,
@@ -450,17 +451,23 @@ fn work_on_a_500_row_list_is_proportional_to_what_changed() {
     assert_eq!(selection.get(), vec![1]);
     let moved = down(&mut ui, Modifiers::NONE);
     assert_eq!(selection.get(), vec![2]);
-    assert!(moved <= 6, "moving the selection: {moved} mutations");
+    assert!(
+        moved <= 2 * 4 + 1,
+        "moving the selection: {moved} mutations"
+    );
     let extended = down(&mut ui, Modifiers::SHIFT);
     assert_eq!(selection.get(), vec![2, 3]);
-    assert!(extended <= 3, "extending it by a row: {extended} mutations");
-    // Select all, and every row repaints once.
+    assert!(
+        extended <= 4 + 1,
+        "extending it by a row: {extended} mutations"
+    );
+    // Select all, and every row repaints once (four props).
     let all = ui.deliver(Event::KeyDown {
         id: list,
         key: Key::Character('a'),
         modifiers: Modifiers::PRIMARY,
     });
-    assert!(all <= 3 * ROWS as usize, "select all: {all}");
+    assert!(all <= 4 * ROWS as usize, "select all: {all}");
 }
 
 #[test]
@@ -756,4 +763,390 @@ fn the_last_clicked_row_survives_an_ancestor_rebuild() {
     }
     key(&mut ui, Key::Enter, Modifiers::NONE);
     assert_eq!(calls.get(), vec![2]);
+}
+
+/// Return in a focused list that has nothing to activate is not the
+/// list's: the window's default button gets it (one owner per press).
+#[test]
+fn return_with_nothing_to_activate_presses_the_default_button() {
+    use crate::protocol::ButtonRole;
+    use crate::view::{Button, Column};
+    type MakeList = fn(Signal<Vec<Vm>>, Shared) -> View;
+    let cases: [(&str, MakeList); 3] = [
+        ("an empty selection", |items, log| {
+            single_list(items, signal(None), log)
+        }),
+        ("no activate handler", |items, _| {
+            List::new(move || items.get(), |vm| vm.id, row)
+                .selection(signal(Some(1)))
+                .into()
+        }),
+        (
+            "a list that does not select, nothing clicked",
+            |items, log| {
+                List::new(move || items.get(), |vm| vm.id, row)
+                    .on_activate(move |ids| log.borrow_mut().activated.push(ids))
+                    .into()
+            },
+        ),
+    ];
+    for (what, list) in cases {
+        let items = signal(vms(2));
+        let log = Shared::default();
+        let l = log.clone();
+        let submits = signal(0_u32);
+        let mut ui = ui_for(Theme::system(), move || {
+            Column::new()
+                .child(list(items, l.clone()))
+                .child(
+                    Button::new("Submit")
+                        .role(ButtonRole::Default)
+                        .on_click(move || submits.update(|n| *n += 1)),
+                )
+                .into()
+        });
+        let id = list_widget(&ui);
+        ui.focus(id);
+        key(&mut ui, Key::Enter, Modifiers::NONE);
+        assert!(log.borrow().activated.is_empty(), "{what}");
+        assert_eq!(submits.get(), 1, "{what}: the default button has it");
+    }
+}
+
+/// A focused list's selected row takes the selected-content colours, and
+/// the list takes the theme's own component style. Each token has a colour
+/// of its own, so painting a different token fails.
+#[test]
+fn a_selected_row_takes_the_selected_content_colours() {
+    use crate::theme::ColorToken as T;
+    for (name, theme) in IDIOMS {
+        let (mut theme, rgba) = super::distinct(
+            theme(),
+            &[
+                T::SelectedBackground,
+                T::SelectedLabel,
+                T::Accent,
+                T::OnAccent,
+                T::Label,
+                T::SecondaryLabel,
+            ],
+        );
+        // A list style no stock theme has, so a list that skips
+        // `theme.components` is caught.
+        let own = crate::protocol::Rgba::rgb(1, 2, 3);
+        theme.components.list.rest.background = Some(crate::theme::Color::Rgba(own));
+        let items = signal(vms(3));
+        let selection = signal(Some(2));
+        let mut ui = ui_for(theme, move || {
+            single_list(items, selection, Shared::default())
+        });
+        let list = list_widget(&ui);
+        ui.focus(list);
+        ui.flush();
+        let row = &ui.widgets[&row_widget(&ui, "vm 2")];
+        assert_eq!(row.background, Some(rgba(T::SelectedBackground)), "{name}");
+        let colours = text_colours(&ui, "vm 2");
+        assert_eq!(
+            colours,
+            vec![Some(rgba(T::SelectedLabel)), Some(rgba(T::SelectedLabel))],
+            "{name}: a selected row's title and subtitle"
+        );
+        let colours = text_colours(&ui, "vm 1");
+        assert_eq!(
+            colours,
+            vec![Some(rgba(T::Label)), Some(rgba(T::SecondaryLabel))],
+            "{name}: a row at rest"
+        );
+        assert_eq!(
+            ui.widgets[&list].background,
+            Some(own),
+            "{name}: the theme's list style"
+        );
+    }
+}
+
+/// A row draws every part of the shared `list_row` style in each state:
+/// border colour and width, and each state's radius.
+#[test]
+fn rows_honour_the_whole_list_row_style() {
+    use crate::theme::{Color, Length};
+    let rgb = crate::protocol::Rgba::rgb;
+    let mut theme = super::macos();
+    let row = &mut theme.components.list_row;
+    row.rest.border = Some(Color::Rgba(rgb(9, 9, 9)));
+    row.rest.border_width = Some(Length::Points(3.0));
+    row.rest.radius = Some(Length::Points(7.0));
+    row.selected.radius = Some(Length::Points(18.0));
+    row.selected.border = Some(Color::Rgba(rgb(8, 8, 8)));
+    row.focused.radius = Some(Length::Points(11.0));
+    row.pressed.border_width = Some(Length::Points(1.0));
+    // A selecting list: the focused selected row, then the same row with
+    // the list unfocused (the style's `pressed`).
+    let selection = signal(Some(2));
+    let mut ui = ui_for(theme.clone(), move || {
+        single_list(signal(vms(3)), selection, Shared::default())
+    });
+    let list = list_widget(&ui);
+    ui.focus(list);
+    ui.flush();
+    let look = |ui: &HeadlessUi, title| {
+        let w = &ui.widgets[&row_widget(ui, title)];
+        (w.border_color, w.border_width, w.corner_radius)
+    };
+    assert_eq!(
+        look(&ui, "vm 2"),
+        (Some(rgb(8, 8, 8)), 3.0, 18.0),
+        "selected, focused"
+    );
+    assert_eq!(look(&ui, "vm 1"), (Some(rgb(9, 9, 9)), 3.0, 7.0), "at rest");
+    ui.blur();
+    ui.flush();
+    assert_eq!(
+        look(&ui, "vm 2"),
+        (Some(rgb(9, 9, 9)), 1.0, 7.0),
+        "selected, unfocused"
+    );
+    // A list that does not select: the row last clicked, in a focused
+    // list, is the style's `focused`.
+    let mut ui = ui_for(theme, move || List::new(|| vms(3), |v| v.id, row_fn).into());
+    click(&mut ui, "vm 3", Modifiers::NONE, 1);
+    assert_eq!(
+        look(&ui, "vm 3"),
+        (Some(rgb(9, 9, 9)), 3.0, 11.0),
+        "focused"
+    );
+    assert_eq!(look(&ui, "vm 1").2, 7.0, "at rest");
+}
+
+/// The colours of a row's title and subtitle (`vm {id}` and its state).
+fn text_colours(ui: &HeadlessUi, title: &str) -> Vec<Option<crate::protocol::Rgba>> {
+    let id: u32 = title[3..].parse().expect("vm id");
+    let state = vms(id).last().expect("the vm").state;
+    [title, state]
+        .into_iter()
+        .map(|text| {
+            let row = ui.absolute_frame(row_widget(ui, title));
+            ui.widgets
+                .iter()
+                .filter(|(_, w)| w.text == text && w.kind == crate::protocol::WidgetKind::Label)
+                .find(|(id, _)| {
+                    let f = ui.absolute_frame(**id);
+                    f.y >= row.y && f.y < row.y + row.height
+                })
+                .and_then(|(_, w)| w.text_color)
+        })
+        .collect()
+}
+
+fn row_fn(vm: &Vm) -> ListRow {
+    row(vm)
+}
+
+/// A rebuilt list takes what its previous build left rather than keeping
+/// a reference to it: a key that leaves the list is released.
+#[test]
+fn a_rebuilt_list_releases_the_keys_it_no_longer_shows() {
+    let first = Rc::new(1_u32);
+    let weak = Rc::downgrade(&first);
+    let items = signal(vec![first, Rc::new(2_u32)]);
+    let redraw = signal(0_u32);
+    let mut ui = ui_for(Theme::system(), move || {
+        crate::view::Dyn::new(move || {
+            let _ = redraw.get();
+            List::new(
+                move || items.get(),
+                |k: &Rc<u32>| k.clone(),
+                |k| ListRow::new(format!("vm {k}")),
+            )
+            .on_activate(|_| {})
+            .into()
+        })
+        .into()
+    });
+    click(&mut ui, "vm 1", Modifiers::NONE, 1);
+    redraw.set(1);
+    ui.flush();
+    items.update(|v| {
+        v.remove(0);
+    });
+    ui.flush();
+    assert!(weak.upgrade().is_none(), "the removed key is released");
+}
+
+/// A list rebuilt with no rows forgets what was clicked before: when the
+/// rows come back, Return needs a fresh click.
+#[test]
+fn a_list_rebuilt_empty_needs_a_fresh_click() {
+    let calls = signal(Vec::<Vec<u32>>::new());
+    let redraw = signal(0_u32);
+    let restored = signal(false);
+    let mut ui = ui_for(Theme::system(), move || {
+        crate::view::Dyn::new(move || {
+            // The rebuild's list starts empty; the list before it never
+            // saw its rows go.
+            let empty = redraw.get() == 1;
+            List::new(
+                move || {
+                    if empty && !restored.get() {
+                        Vec::new()
+                    } else {
+                        vms(3)
+                    }
+                },
+                |v| v.id,
+                row,
+            )
+            .on_activate(move |ids| calls.update(|c| c.push(ids)))
+            .into()
+        })
+        .into()
+    });
+    click(&mut ui, "vm 2", Modifiers::NONE, 1);
+    redraw.set(1);
+    ui.flush();
+    restored.set(true);
+    ui.flush();
+    key(&mut ui, Key::Enter, Modifiers::NONE);
+    assert_eq!(
+        calls.get(),
+        Vec::<Vec<u32>>::new(),
+        "nothing clicked since the rebuild"
+    );
+    click(&mut ui, "vm 2", Modifiers::NONE, 1);
+    key(&mut ui, Key::Enter, Modifiers::NONE);
+    assert_eq!(calls.get(), vec![vec![2]]);
+}
+
+/// Rows tell assistive technology which of them are selected, and follow
+/// the selection.
+#[test]
+fn rows_report_their_selected_state() {
+    let selection = signal(vec![2_u32]);
+    let mut ui = ui_for(Theme::system(), move || {
+        multi_list(signal(vms(3)), selection, Shared::default())
+    });
+    let selected = |ui: &HeadlessUi| -> Vec<bool> {
+        ["vm 1", "vm 2", "vm 3"]
+            .iter()
+            .map(|t| ui.widgets[&row_widget(ui, t)].chrome.a11y_selected)
+            .collect()
+    };
+    assert_eq!(selected(&ui), vec![false, true, false]);
+    selection.set(vec![1, 3]);
+    ui.flush();
+    assert_eq!(selected(&ui), vec![true, false, true]);
+}
+
+/// A keyboard move scrolls the row it moves to into view; a click does
+/// not ask for a scroll.
+#[test]
+fn a_keyboard_move_scrolls_its_row_into_view() {
+    let selection = signal(None);
+    let mut ui = ui_for(Theme::system(), move || {
+        single_list(signal(vms(40)), selection, Shared::default())
+    });
+    click(&mut ui, "vm 1", Modifiers::NONE, 1);
+    assert!(
+        ui.chrome.scrolled_into_view.is_empty(),
+        "a click scrolls nothing"
+    );
+    key(&mut ui, Key::End, Modifiers::NONE);
+    assert_eq!(ui.chrome.scrolled_into_view, vec![row_widget(&ui, "vm 40")]);
+    key(&mut ui, Key::ArrowUp, Modifiers::NONE);
+    assert_eq!(
+        ui.chrome.scrolled_into_view.last(),
+        Some(&row_widget(&ui, "vm 39"))
+    );
+}
+
+/// Component tags are polish tags: core-only, never an accessibility
+/// identifier, so an app's own test identifier is the only one.
+#[test]
+fn component_tags_leave_the_test_identifier_to_the_app() {
+    let ui = ui_for(Theme::system(), || {
+        List::new(|| vms(1), |v| v.id, |v| ListRow::new(v.name.clone())).into()
+    });
+    let row = row_widget(&ui, "vm 1");
+    assert_eq!(ui.core().polish_tag(row), Some(tags::LIST_ROW));
+    assert_eq!(ui.widgets[&row].a11y_identifier, None);
+    assert!(!ui.a11y_tree().contains("list.row"), "never exposed");
+}
+
+/// A theme change that only repaints rows (here a 3pt row border, then
+/// none) reaches the rows through reactive props: no row is rebuilt, so
+/// an accessory's editor keeps its widget and its unsaved text.
+#[test]
+fn a_repainting_theme_change_keeps_rows_and_their_accessories() {
+    use crate::theme::{Color, Length};
+    use crate::view::TextInput;
+    let bordered = signal(true);
+    let mut ui = ui_for(Theme::system(), move || {
+        crate::ThemeScope::modify(
+            move |t| {
+                if bordered.get() {
+                    let row = &mut t.components.list_row;
+                    row.rest.border = Some(Color::Rgba(crate::protocol::Rgba::rgb(9, 9, 9)));
+                    row.rest.border_width = Some(Length::Points(3.0));
+                }
+            },
+            List::new(
+                || vms(2),
+                |v| v.id,
+                |v| ListRow::new(v.name.clone()).accessory(TextInput::new()),
+            ),
+        )
+        .into()
+    });
+    let row_id = row_widget(&ui, "vm 1");
+    assert_eq!(ui.widgets[&row_id].border_width, 3.0);
+    let editor = *ui
+        .widgets
+        .iter()
+        .filter(|(_, w)| w.kind == crate::protocol::WidgetKind::TextInput)
+        .min_by_key(|(_, w)| w.order)
+        .expect("an editor")
+        .0;
+    ui.type_text(editor, "Unsaved");
+    bordered.set(false);
+    ui.flush();
+    assert_eq!(row_widget(&ui, "vm 1"), row_id, "the same row");
+    assert_eq!(ui.widgets[&row_id].border_width, 0.0, "repainted");
+    assert!(ui.widgets.contains_key(&editor), "the same editor");
+    assert_eq!(ui.widgets[&editor].text, "Unsaved", "with its draft");
+}
+
+/// A list rebuilt with no rows releases what its previous build left at
+/// once, not when rows next appear.
+#[test]
+fn a_list_rebuilt_empty_releases_the_old_cursor_at_once() {
+    let first = Rc::new(1_u32);
+    let weak = Rc::downgrade(&first);
+    let items = signal(vec![first, Rc::new(2_u32)]);
+    let redraw = signal(0_u32);
+    let mut ui = ui_for(Theme::system(), move || {
+        crate::view::Dyn::new(move || {
+            // The rebuild's list is built empty; the list before it never
+            // sees its rows go (it reads them untracked).
+            let empty = redraw.get() == 1;
+            List::new(
+                move || {
+                    if empty {
+                        Vec::new()
+                    } else {
+                        crate::reactive::untrack(|| items.get())
+                    }
+                },
+                |k: &Rc<u32>| k.clone(),
+                |k| ListRow::new(format!("vm {k}")),
+            )
+            .on_activate(|_| {})
+            .into()
+        })
+        .into()
+    });
+    click(&mut ui, "vm 1", Modifiers::NONE, 1);
+    items.set(Vec::new());
+    redraw.set(1);
+    ui.flush();
+    assert!(weak.upgrade().is_none(), "the old cursor's key is released");
 }

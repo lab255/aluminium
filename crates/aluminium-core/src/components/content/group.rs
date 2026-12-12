@@ -105,7 +105,7 @@ impl From<Group> for View {
             surface = surface.a11y_label(title.clone());
         }
         let surface = tagged(
-            style::paint(surface, |c| c.group, || ControlState::Rest, None),
+            style::paint(surface, |c| c.group, || ControlState::Rest),
             tags::GROUP,
         );
         match title {

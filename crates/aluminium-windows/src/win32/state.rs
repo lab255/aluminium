@@ -140,6 +140,9 @@ pub(super) struct WidgetData {
     pub(super) border_value: Option<ColorValue>,
     /// The last `Hidden` applied.
     pub(super) hidden: bool,
+    /// A Surface behind its overlapping later siblings (`Prop::Backdrop`):
+    /// kept at the bottom of its siblings' z-order (`order.rs`).
+    pub(super) backdrop: bool,
     /// The tooltip text; empty when the widget has none.
     pub(super) tooltip: String,
     /// A Button's `ButtonRole` and `KeyEquivalent`.

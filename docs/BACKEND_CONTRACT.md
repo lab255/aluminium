@@ -1475,6 +1475,16 @@ reaches the content beneath it. The overlay layer needs nothing new from a
 backend: only correct z-order, which the headless backend checks with
 `hit_test`.
 
+**Backdrops.** `Prop::Backdrop(true)` marks a `Surface` that lies behind
+the later siblings overlapping it, such as a form section's background
+behind its rows. It is never focusable and is hidden from accessibility.
+AppKit and GTK need nothing for it: their z-order is sibling order, so the
+earlier backdrop is already drawn below. Win32 keeps every backdrop at the
+bottom of its siblings' z-order and never places another sibling below
+one, because there the first sibling is topmost (for Tab and UI Automation
+order); as backdrops are neither tab stops nor in the UIA tree, neither
+order changes.
+
 A popover is a full-window overlay holding two widgets. The first is a
 transparent, clickable scrim, hidden from accessibility, which dismisses
 the popover when clicked; with `surface_button_roles` it carries

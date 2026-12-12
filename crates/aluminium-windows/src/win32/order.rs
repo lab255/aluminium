@@ -13,6 +13,14 @@
 //! order and the accessibility tree are what the order is for, and the
 //! core's layouts never overlap siblings, so nothing paints differently.
 //!
+//! The exception is a backdrop (`Prop::Backdrop`): a surface that lies
+//! behind the later siblings overlapping it, such as a form section's
+//! background behind its rows. Above them it would paint over them, so a
+//! backdrop always sits at the bottom of its siblings' z-order, and no
+//! other sibling is ever placed below a backdrop. A backdrop is neither a
+//! tab stop nor in the UI Automation tree (it is AT-hidden), so moving it
+//! changes neither order.
+//!
 //! A `NumberInput` is two sibling windows, the `EDIT` and its up-down. The
 //! up-down always sits directly below its `EDIT`, so the pair moves as one
 //! and other widgets never land between them.
@@ -26,15 +34,18 @@ use super::util::key;
 
 use windows::Win32::Foundation::HWND;
 use windows::Win32::UI::WindowsAndMessaging::{
-    GetWindow, SetWindowPos, GW_CHILD, GW_HWNDNEXT, GW_HWNDPREV, HWND_BOTTOM, SWP_NOACTIVATE,
-    SWP_NOMOVE, SWP_NOOWNERZORDER, SWP_NOSIZE,
+    GetWindow, SetWindowPos, GW_CHILD, GW_HWNDLAST, GW_HWNDNEXT, GW_HWNDPREV, HWND_BOTTOM,
+    SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOOWNERZORDER, SWP_NOSIZE,
 };
 
 /// Place widget `id` immediately before its sibling `before` in z-order
 /// (document order), or last when `before` is `None` or unknown. A
 /// `before` that is not a sibling (a contract violation) appends.
+///
+/// A backdrop goes to the bottom instead, and a widget placed last (or
+/// before a backdrop) goes directly above its siblings' backdrops.
 pub(super) fn place(shared: &Rc<Shared>, id: WidgetId, before: Option<WidgetId>) {
-    let (hwnd, satellite, anchor) = {
+    let (hwnd, satellite, anchor, backdrop, backdrops) = {
         let st = shared.state.borrow();
         let Some(w) = st.widgets.get(&id.0) else {
             debug_assert!(false, "place: unknown widget {id}");
@@ -42,13 +53,34 @@ pub(super) fn place(shared: &Rc<Shared>, id: WidgetId, before: Option<WidgetId>)
         };
         let anchor = before.and_then(|b| {
             let sibling = st.widgets.get(&b.0)?;
-            (sibling.parent == w.parent && b != id).then_some(sibling.hwnd)
+            (sibling.parent == w.parent && b != id).then_some((sibling.hwnd, sibling.backdrop))
         });
         debug_assert!(
             before.is_none() || anchor.is_some(),
             "{id}: `before` {before:?} is not a sibling"
         );
-        (w.hwnd, w.number.as_ref().map(|n| n.updown), anchor)
+        let backdrops: Vec<HWND> = st
+            .widgets
+            .iter()
+            .filter(|(other, s)| **other != id.0 && s.parent == w.parent && s.backdrop)
+            .map(|(_, s)| s.hwnd)
+            .collect();
+        (
+            w.hwnd,
+            w.number.as_ref().map(|n| n.updown),
+            anchor,
+            w.backdrop,
+            backdrops,
+        )
+    };
+    if backdrop {
+        set_z(hwnd, HWND_BOTTOM);
+        return;
+    }
+    // A sibling never goes below a backdrop: "last" is directly above them.
+    let anchor = match anchor {
+        Some((_, true)) | None => above_backdrops(hwnd, satellite, &backdrops),
+        Some((anchor, false)) => Some(anchor),
     };
     // Already directly before `anchor` (or last), with the pair together.
     let joined = satellite.is_none_or(|s| next(hwnd) == Some(s));
@@ -72,6 +104,36 @@ pub(super) fn place(shared: &Rc<Shared>, id: WidgetId, before: Option<WidgetId>)
     if let Some(updown) = satellite {
         set_z(updown, hwnd);
     }
+}
+
+/// The window a widget placed last should sit directly above: the topmost
+/// of its siblings' backdrops (which stay at the bottom), or `None` (the
+/// bottom) when it has none. `hwnd` and its `satellite` are not counted.
+fn above_backdrops(hwnd: HWND, satellite: Option<HWND>, backdrops: &[HWND]) -> Option<HWND> {
+    if backdrops.is_empty() {
+        return None;
+    }
+    // From the bottom up, past the backdrops (and the widget itself).
+    // SAFETY: plain window-manager query on a live window.
+    let mut at = unsafe { GetWindow(hwnd, GW_HWNDLAST) }
+        .ok()
+        .filter(|h| !h.0.is_null());
+    let mut topmost = None;
+    while let Some(h) = at {
+        if backdrops.contains(&h) {
+            topmost = Some(h);
+        } else if h != hwnd && Some(h) != satellite {
+            break;
+        }
+        at = previous(h);
+    }
+    topmost
+}
+
+/// Restack widget `id` after its `Backdrop` prop changed: to the bottom as
+/// a backdrop, else last among its siblings (directly above any backdrops).
+pub(super) fn restack(shared: &Rc<Shared>, id: WidgetId) {
+    place(shared, id, None);
 }
 
 /// The sibling directly above `hwnd` in z-order.

@@ -160,7 +160,8 @@ export const schema = {
     "MaxLines",
     "FollowTail",
     "AccessibilitySelected",
-    "AccessibilityRequired"
+    "AccessibilityRequired",
+    "Backdrop"
   ],
   "protocolVersion": 2,
   "registry": {
@@ -1707,6 +1708,11 @@ export const schema = {
         },
         "61": {
           "AccessibilityRequired": {
+            "NEWTYPE": "BOOL"
+          }
+        },
+        "62": {
+          "Backdrop": {
             "NEWTYPE": "BOOL"
           }
         },

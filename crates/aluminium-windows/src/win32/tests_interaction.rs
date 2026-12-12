@@ -1601,3 +1601,104 @@ fn hiding_a_surface_hides_its_subtree_from_ui_automation() {
     );
     assert!(!group(&tree), "radio group exposed again:\n{tree}");
 }
+
+// ---- backdrops -------------------------------------------------------------
+
+/// A grouped form section's background is a backdrop (`Prop::Backdrop`):
+/// it lies behind the section's rows, so on Win32, where the first sibling
+/// is topmost for Tab and UI Automation order, it is kept at the bottom of
+/// the z-order. The rows' labels and inputs are above it (the topmost child
+/// at each of their centres), and Tab still visits the inputs in document
+/// order.
+#[test]
+fn a_backdrop_stays_below_the_rows_it_lies_behind() {
+    use aluminium_core::components::content::{Field, Form, Section};
+    use aluminium_core::theme::FormStyle;
+    use windows::Win32::Foundation::POINT;
+    use windows::Win32::Graphics::Gdi::ScreenToClient;
+    use windows::Win32::UI::WindowsAndMessaging::{
+        ChildWindowFromPointEx, GetParent, CWP_SKIPINVISIBLE,
+    };
+    let _serial = serial();
+    let mut driver = start(window(|| {
+        Form::new()
+            .style(FormStyle::Grouped)
+            .section(
+                Section::new("Account")
+                    .field(Field::new("Name", TextInput::new))
+                    .field(Field::new("Email", TextInput::new)),
+            )
+            .into()
+    }));
+    let children = window_children(&driver);
+    let backdrops: Vec<WidgetId> = {
+        let st = driver.session().shared.state.borrow();
+        children
+            .iter()
+            .copied()
+            .filter(|id| st.widgets.get(&id.0).is_some_and(|w| w.backdrop))
+            .collect()
+    };
+    assert_eq!(backdrops.len(), 1, "one section background");
+    assert_eq!(
+        children.last(),
+        backdrops.first(),
+        "the backdrop is at the bottom of the z-order"
+    );
+    let visible = |driver: &Win32TestDriver, kind: WidgetKind, text: Option<&str>| {
+        driver
+            .widgets()
+            .into_iter()
+            .filter(|id| {
+                driver.snapshot(*id).is_some_and(|s| {
+                    s.kind == kind && !s.hidden && (text.is_none() || s.text.as_deref() == text)
+                })
+            })
+            .filter(|id| {
+                // SAFETY: plain query.
+                unsafe { IsWindowVisible(driver.hwnd(*id).unwrap()) }.as_bool()
+            })
+            .collect::<Vec<_>>()
+    };
+    let inputs = visible(&driver, WidgetKind::TextInput, None);
+    assert_eq!(inputs.len(), 2);
+    let mut targets = inputs.clone();
+    targets.extend(visible(&driver, WidgetKind::Label, Some("Name")));
+    targets.extend(visible(&driver, WidgetKind::Label, Some("Email")));
+    assert_eq!(targets.len(), 4, "two inputs and their two labels");
+    for id in &targets {
+        let hwnd = driver.hwnd(*id).unwrap();
+        let r = screen_rect(hwnd);
+        // SAFETY: plain window-manager queries on live windows.
+        let (parent, top) = unsafe {
+            let parent = GetParent(hwnd).expect("a parent");
+            let mut at = POINT {
+                x: (r.left + r.right) / 2,
+                y: (r.top + r.bottom) / 2,
+            };
+            let _ = ScreenToClient(parent, &mut at);
+            (
+                parent,
+                ChildWindowFromPointEx(parent, at, CWP_SKIPINVISIBLE),
+            )
+        };
+        assert_ne!(top, parent, "{id}: a child is under its centre");
+        assert_eq!(
+            top,
+            hwnd,
+            "{id} ({:?}) is not the topmost child at its centre",
+            driver.snapshot(*id).and_then(|s| s.text)
+        );
+    }
+    // Tab order is unchanged: from the first input to the second.
+    driver.perform(inputs[0], NativeAction::Focus);
+    driver.pump(SETTLE);
+    driver.press_key(inputs[0], VK_TAB.0);
+    driver.pump(SETTLE);
+    assert_eq!(
+        driver.focused(),
+        Some(inputs[1]),
+        "Tab follows document order"
+    );
+    assert!(driver.take_error().is_none());
+}
