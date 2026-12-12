@@ -456,6 +456,25 @@ listed as expected failures).
 | `fn control_size(&self, id: WidgetId) -> Option<ControlSize>` | `Field::ControlSize` |
 | `fn button_style(&self, id: WidgetId) -> Option<ButtonStyle>` | `Field::ButtonStyle` |
 | `fn indeterminate(&self, id: WidgetId) -> Option<bool>` | `Field::Indeterminate` |
+| `fn opacity(&self, id: WidgetId) -> Option<f64>` | `Field::Opacity`: the opacity the platform presents a surface at, two decimals (GTK's driver has it; on AppKit the test kit reads the `NSView`'s `alphaValue`) |
+
+The #12 inputs are WS-1D's unified `BackendTestDriver` methods
+(`choose_menu_item(window, path)`, `respond_to_next_context_menu`,
+`secondary_click`, `respond_to_next_alert`, `pointer_down`/`pointer_move`/
+`pointer_up`/`pointer_cancel`, `simulate_environment`), which the backends
+adopt in wave 4. Until then their methods take other parameters, so each
+backend's module in `src/native/` forwards the inputs to the methods it
+has (`DriverHooks::unified_input`): AppKit's `choose_menu_item(path)`,
+`context_click` and `pointer_down_with`; Win32's `(x, y)` pointer methods
+and `cancel_pointer`; GTK's window-and-path `choose_menu_item`,
+`secondary_click(id)` (at the widget's centre), and its widget-relative
+`pointer_move` and `pointer_button`. GTK's context menus and alerts are
+answered by the test kit as they open, from the armed answers, through
+`choose_context_menu_item`, `dismiss_context_menu` and `respond_to_alert`.
+`respond_to_next_file_panel` goes to `respond_to_next_file_dialog`, which
+takes every path. An input with no backend method fails as `missing-hook`
+(AppKit and GTK `pointer_cancel`, GTK `simulate_environment`, Win32
+`secondary_click`).
 
 The readbacks return `None` when the property does not apply to the
 widget's kind, and read the native control, not what the backend last
@@ -532,11 +551,34 @@ changes no state: focus stays where it is and no blur fires; only the
 blinking caret is hidden for the capture (a transparent insertion point on
 AppKit, a `caret-color: transparent` style provider on GTK, `HideCaret` on
 Win32). The layout is read after the capture, from the same settled state
-(the `capture-keeps-focus` conformance scenario checks both). The system appearance is set by the
-scenario, and `ALUMINIUM_TEST_OPAQUE_MATERIALS=1` asks backends for opaque
-material fallbacks. Captures are taken at the runner's own backing scale,
-which the PNG records: a simulated `Step::Scale` relays out the core but
-cannot make a 1× display render 2× pixels.
+(the `capture-keeps-focus` conformance scenario checks both). Captures are
+taken at the runner's own backing scale, which the PNG records: a
+simulated `Step::Scale` relays out the core but cannot make a 1× display
+render 2× pixels.
+
+A native visual scene runs on the backend's **production** driver
+(`native::launch_production`: the platform's text measurer and measured
+control metrics, as a user sees the app), not the conformance driver's
+heuristic measurer, and is not compared with a headless shadow. Each run
+is made deterministic (§9.2):
+
+- **Opaque materials.** The harness sets `ALUMINIUM_TEST_OPAQUE_MATERIALS=1`
+  for each scene's process. AppKit then draws a glass window with the
+  default window background and a material surface with its own
+  background, with no effect view (a test-only flag, read when the window
+  or material is made). GTK and Win32 draw no material.
+- **Reduced motion.** `native::steady_for_capture` holds the environment
+  at reduced motion, normal contrast and no accent override through the
+  driver's `simulate_environment` (AppKit, Win32), or turns
+  `gtk-enable-animations` off (GTK).
+- **Accent.** Themed controls take the theme's accent. AppKit's native
+  controls draw with the platform accent, which the first line of each
+  native layout records (`platform accent #007AFF`), so a runner with
+  another accent shows as a layout difference. Win32 draws its controls
+  with the pinned environment. GTK's accent comes from the desktop portal,
+  which a CI display does not have, and is not read.
+- **No blank captures.** A capture or baseline with ≥ 99.5% of its pixels
+  one colour is `BLANK CAPTURE` and fails; `bless` refuses to write one.
 
 `tests/visual.rs` (its own harness, one child process per scene) captures
 the gallery and theme examples in light and dark and the polish settings
@@ -558,8 +600,13 @@ until then 2× visual coverage is not gated (D6).
 It writes `index.html` with the baseline, the capture and a diff mask per
 scene. `<image>` is `ALUMINIUM_RUNNER_IMAGE` (CI: the pinned matrix image)
 natively, and `headless-<os>` without a display (layouts only; the default
-metrics follow the compiled platform). Wave 3 is report-only (decision
-D6): the harness exits 0 unless `ALUMINIUM_VISUAL_GATE=1`.
+metrics follow the compiled platform). Every requested scene has a row in
+the report; one whose process failed or wrote nothing is `NOT CAPTURED`.
+Wave 3 is report-only for differences (decision D6): layout and pixel
+differences fail the run only with `ALUMINIUM_VISUAL_GATE=1`. The harness's
+own failures always fail it: a scene not captured or blank, a baseline or
+report that could not be written, and a run that compared no scene
+(`visual::run_fails`).
 
 ```sh
 cargo test -p aluminium-testkit --test visual                       # headless layouts

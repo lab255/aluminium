@@ -1585,7 +1585,9 @@ fn shapes() -> Scenario {
 }
 
 /// `Shadow`, `CornerRadii` and `Opacity` on a surface, and a change made
-/// in `with_animation` (a `Transaction` where the backend animates).
+/// in `with_animation` (a `Transaction` where the backend animates). The
+/// opacity is read back from the native view (`Field::Opacity`), before
+/// and after the animated change has settled.
 fn visual_props() -> Scenario {
     Scenario::new("visual-props", || {
         window("Visual", || {
@@ -1609,8 +1611,10 @@ fn visual_props() -> Scenario {
                 .into()
         })
     })
+    .expect_field(Locator::test_id("card"), Field::Opacity, Some("1.00"))
     .click("Fade")
     .expect_shown("faded true")
+    .expect_field(Locator::test_id("card"), Field::Opacity, Some("0.25"))
 }
 
 /// `EnvironmentChanged`: the app reads the platform's settings.

@@ -422,6 +422,7 @@ impl ScenarioTarget for HeadlessTarget {
                 control_size: format!("{:?}", w.control_size),
                 button_style: format!("{:?}", w.button_style),
                 indeterminate: w.indeterminate,
+                opacity: w.opacity,
             },
         ))
     }
@@ -455,6 +456,7 @@ pub(crate) struct FieldValues {
     pub control_size: String,
     pub button_style: String,
     pub indeterminate: bool,
+    pub opacity: f32,
 }
 
 /// `field` of a widget of `kind`: `None` where the field does not apply to
@@ -481,7 +483,15 @@ pub(crate) fn field_of(kind: WidgetKind, field: Field, v: FieldValues) -> Option
         Field::ControlSize => control.then_some(v.control_size),
         Field::ButtonStyle => (kind == K::Button).then_some(v.button_style),
         Field::Indeterminate => (kind == K::ProgressBar).then(|| v.indeterminate.to_string()),
+        Field::Opacity => (kind == K::Surface).then(|| opacity_text(v.opacity)),
     }
+}
+
+/// An opacity as [`Field::Opacity`] reads it: two decimals, so a native
+/// readback in another precision (AppKit's `CGFloat`, GTK's `double`)
+/// compares equal.
+pub fn opacity_text(opacity: f32) -> String {
+    format!("{opacity:.2}")
 }
 
 /// `Some(forward)` when `key` moves focus through the key-view loop: plain

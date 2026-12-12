@@ -1,15 +1,33 @@
 //! GTK 4: [`GtkTestDriver`] as a scenario driver.
 
-use super::hooks::{hooked_methods, DriverHooks};
+use super::hooks::{hooked_methods, refuse_unified, DriverHooks};
 use crate::driver::{TestDriverExt, WindowReadback};
-use crate::scenario::{Input, WindowAction};
+use crate::scenario::{AlertResponse, Input, WindowAction};
 use aluminium_core::inspect::{BackendTestDriver, NativeAction, WidgetSnapshot};
-use aluminium_core::{App, Event, HeuristicMeasurer, WidgetId, WindowId};
+use aluminium_core::{App, Event, HeuristicMeasurer, Modifiers, PointerButton, WidgetId, WindowId};
 use aluminium_gtk::GtkTestDriver;
 use gtk4::prelude::*;
+use std::collections::{HashSet, VecDeque};
 use std::time::{Duration, Instant};
 
-impl DriverHooks for GtkTestDriver {}
+/// The adapters from the test kit's inputs to the methods `GtkTestDriver`
+/// has under other parameters (see [`super::hooks`]). The armed answers
+/// (context menus, alerts) and the pointer, which need state or the
+/// window's widgets, are in [`NativeDriver::adapt_input`].
+impl DriverHooks for GtkTestDriver {
+    fn unified_input(&mut self, input: &Input) -> Result<(), String> {
+        match input {
+            Input::ChooseMenuItem { window, path } => {
+                let path: Vec<&str> = path.iter().map(String::as_str).collect();
+                self.choose_menu_item(*window, &path)
+            }
+            // `PointerCancel` and `SimulateEnvironment`: GTK's driver has
+            // no way to take the pointer away or to report another
+            // environment.
+            other => refuse_unified(other),
+        }
+    }
+}
 
 /// How long a resize may take to round-trip through the X server.
 const RESIZE_TIMEOUT: Duration = Duration::from_secs(5);
@@ -24,6 +42,15 @@ pub struct NativeDriver {
     /// Whether file panel responses are emulated (the driver has no
     /// `respond_to_next_file_dialog`).
     emulating: bool,
+    /// Armed context menu answers (`Some(path)` chooses, `None`
+    /// dismisses), used in order as menus open.
+    context_answers: VecDeque<Option<Vec<String>>>,
+    /// Armed alert answers (`Some(index)` clicks that button, `None`
+    /// dismisses), used in order as alerts open.
+    alert_answers: VecDeque<Option<usize>>,
+    /// The context menus (by opening) and alerts (by id) answered.
+    answered_menus: HashSet<u64>,
+    answered_alerts: HashSet<u64>,
 }
 
 /// Start `app` on GTK with the headless text measurer. Needs a display.
@@ -47,13 +74,30 @@ fn started(mut driver: GtkTestDriver) -> NativeDriver {
         driver,
         armed_cancels: 0,
         emulating: false,
+        context_answers: VecDeque::new(),
+        alert_answers: VecDeque::new(),
+        answered_menus: HashSet::new(),
+        answered_alerts: HashSet::new(),
     }
+}
+
+/// Make a visual capture deterministic (DESIGN_SYSTEM.md §9.2): animations
+/// off through `gtk-enable-animations`, which the backend reports as
+/// reduced motion. GTK's driver cannot hold another environment, and the
+/// accent (the desktop portal's) is not read.
+pub fn steady_for_capture(native: &mut NativeDriver) -> String {
+    if let Some(settings) = gtk4::Settings::default() {
+        settings.set_gtk_enable_animations(false);
+    }
+    native.driver.pump(super::STARTUP);
+    super::accent_line(None)
 }
 
 impl BackendTestDriver for NativeDriver {
     fn pump(&mut self, max: Duration) {
         self.driver.pump(max);
         self.cancel_opened_panels();
+        self.answer_menus_and_alerts();
     }
     fn snapshot(&self, id: WidgetId) -> Option<WidgetSnapshot> {
         self.driver.snapshot(id)
@@ -64,6 +108,137 @@ impl BackendTestDriver for NativeDriver {
 }
 
 impl NativeDriver {
+    /// The inputs GTK's driver takes in another form: armed context menu
+    /// and alert answers (kept here, used as each opens, see
+    /// [`answer_menus_and_alerts`](Self::answer_menus_and_alerts)), a
+    /// secondary click (GTK's `secondary_click` clicks the widget's
+    /// centre: it takes no point), and pointer input in window
+    /// coordinates (GTK's takes a widget's). Then the file dialog
+    /// emulation. Everything else goes to the hooks.
+    fn adapt_input(&mut self, input: &Input) -> Option<Result<(), String>> {
+        Some(match input {
+            Input::RespondToNextContextMenu(response) => {
+                self.context_answers.push_back(response.clone());
+                Ok(())
+            }
+            Input::RespondToNextAlert(response) => {
+                self.alert_answers.push_back(match response {
+                    AlertResponse::Button(index) => Some(*index),
+                    AlertResponse::Dismiss => None,
+                });
+                Ok(())
+            }
+            Input::SecondaryClick { id, .. } => self.driver.secondary_click(*id),
+            Input::PointerMove {
+                window,
+                x,
+                y,
+                modifiers,
+            } => {
+                if *modifiers != Modifiers::NONE {
+                    return Some(Err(
+                        "GtkTestDriver::pointer_move moves with no modifiers held".into(),
+                    ));
+                }
+                self.pointer_to(*window, *x, *y)
+            }
+            Input::PointerDown {
+                window,
+                x,
+                y,
+                press,
+            }
+            | Input::PointerUp {
+                window,
+                x,
+                y,
+                press,
+            } => {
+                if press.modifiers != Modifiers::NONE {
+                    return Some(Err(
+                        "GtkTestDriver::pointer_button presses with no modifiers held".into(),
+                    ));
+                }
+                let button = match press.button {
+                    PointerButton::Primary => 1,
+                    PointerButton::Middle => 2,
+                    PointerButton::Secondary => 3,
+                    other => return Some(Err(format!("cannot synthesize {other:?} presses"))),
+                };
+                let down = matches!(input, Input::PointerDown { .. });
+                self.pointer_to(*window, *x, *y)
+                    .and_then(|()| self.driver.pointer_button(button, down))
+            }
+            other => return self.emulate_file_dialog_response(other),
+        })
+    }
+
+    /// Move the pointer to `(x, y)` in `window`'s content: GTK's
+    /// `pointer_move` takes a widget's coordinates, so through the first
+    /// mapped widget of the window, offset by where it sits in the
+    /// window's root canvas.
+    fn pointer_to(&mut self, window: WindowId, x: f32, y: f32) -> Result<(), String> {
+        use gtk4::graphene::Point;
+        let native = self
+            .driver
+            .window(window)
+            .ok_or_else(|| format!("no window {}", window.0))?;
+        let canvas = native
+            .child()
+            .and_then(|child| find_by_type(&child, CANVAS_TYPE))
+            .ok_or("the window has no canvas")?;
+        let window_widget: gtk4::Widget = native.upcast();
+        let (id, origin) = self
+            .driver
+            .widgets()
+            .into_iter()
+            .find_map(|(id, _)| {
+                let widget = self.driver.native_widget(id)?;
+                let root: gtk4::Widget = widget.root()?.upcast();
+                if root != window_widget || !widget.is_mapped() {
+                    return None;
+                }
+                Some((id, widget.compute_point(&canvas, &Point::zero())?))
+            })
+            .ok_or("the window has no mapped widget")?;
+        self.driver.pointer_move(id, x - origin.x(), y - origin.y())
+    }
+
+    /// Answer each context menu and alert that has opened with the next
+    /// armed answer, or dismiss it when none is armed (the hooks'
+    /// contract). An answer is used once it succeeds: one whose menu or
+    /// dialog is not ready yet is tried again on the next pump.
+    fn answer_menus_and_alerts(&mut self) {
+        if let Some((_, opening)) = self.driver.context_menu() {
+            if !self.answered_menus.contains(&opening) {
+                let answer = self.context_answers.front().cloned().flatten();
+                let done = match &answer {
+                    Some(path) => {
+                        let path: Vec<&str> = path.iter().map(String::as_str).collect();
+                        self.driver.choose_context_menu_item(&path)
+                    }
+                    None => self.driver.dismiss_context_menu(),
+                };
+                if done.is_ok() {
+                    self.context_answers.pop_front();
+                    self.answered_menus.insert(opening);
+                    self.driver.pump(Duration::from_millis(50));
+                }
+            }
+        }
+        for (id, _, _) in self.driver.alerts() {
+            if self.answered_alerts.contains(&id) {
+                continue;
+            }
+            let answer = self.alert_answers.front().copied().flatten();
+            if self.driver.respond_to_alert(id, answer).is_ok() {
+                self.alert_answers.pop_front();
+                self.answered_alerts.insert(id);
+                self.driver.pump(Duration::from_millis(50));
+            }
+        }
+    }
+
     /// Until `GtkTestDriver` has `respond_to_next_file_dialog` itself, arm
     /// a cancel with the hook it has: the next action's panel is cancelled
     /// through `cancel_file_dialogs` once it opens. Choosing paths needs
@@ -206,7 +381,7 @@ impl TestDriverExt for NativeDriver {
         image
     }
 
-    hooked_methods!(driver, before_input = emulate_file_dialog_response);
+    hooked_methods!(driver, before_input = adapt_input);
 }
 
 /// The window rendered in process (see [`GtkDriver`]'s `capture`).

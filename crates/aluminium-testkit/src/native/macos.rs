@@ -1,16 +1,84 @@
 //! AppKit: [`MacosTestDriver`] as a scenario driver.
 
-use super::hooks::{hooked_methods, DriverHooks};
+use super::hooks::{hooked_methods, refuse_unified, DriverHooks};
 use crate::driver::{TestDriverExt, WindowReadback};
-use crate::scenario::WindowAction;
+use crate::scenario::{AlertResponse, Input, WindowAction};
 use aluminium_core::inspect::{BackendTestDriver, NativeAction, WidgetSnapshot};
-use aluminium_core::{App, HeuristicMeasurer, WidgetId, WindowId};
+use aluminium_core::{App, HeuristicMeasurer, Modifiers, WidgetId, WindowId};
 use aluminium_macos::MacosTestDriver;
 use objc2_app_kit::{NSAppearance, NSAppearanceNameAqua, NSApplication};
 use objc2_foundation::{MainThreadMarker, NSSize};
 use std::time::Duration;
 
-impl DriverHooks for MacosTestDriver {}
+/// The adapters from the test kit's inputs and fields to the methods
+/// `MacosTestDriver` has under other names or parameters (see
+/// [`super::hooks`]).
+impl DriverHooks for MacosTestDriver {
+    /// The surface's `NSView` `alphaValue`, which AppKit composites it with.
+    fn opacity(&self, id: WidgetId) -> Result<Option<f32>, String> {
+        Ok(self.view(id).map(|view| view.alphaValue() as f32))
+    }
+
+    fn unified_input(&mut self, input: &Input) -> Result<(), String> {
+        match input {
+            // The menu bar is the application's: one for every window.
+            Input::ChooseMenuItem { path, .. } => {
+                let path: Vec<&str> = path.iter().map(String::as_str).collect();
+                self.choose_menu_item(&path)
+            }
+            Input::RespondToNextContextMenu(response) => {
+                self.respond_to_next_context_menu(response.clone());
+                Ok(())
+            }
+            Input::SecondaryClick { id, x, y } => self.context_click(*id, *x, *y, false),
+            Input::RespondToNextAlert(response) => {
+                self.respond_to_next_alert(match response {
+                    AlertResponse::Button(index) => Some(*index),
+                    AlertResponse::Dismiss => None,
+                });
+                Ok(())
+            }
+            Input::PointerDown {
+                window,
+                x,
+                y,
+                press,
+            } => self.pointer_down_with(
+                *window,
+                *x,
+                *y,
+                press.button,
+                press.modifiers,
+                press.click_count,
+            ),
+            Input::PointerMove {
+                window,
+                x,
+                y,
+                modifiers,
+            } => {
+                if *modifiers != Modifiers::NONE {
+                    return Err("MacosTestDriver::pointer_move moves with no modifiers held".into());
+                }
+                self.pointer_move(*window, *x, *y)
+            }
+            Input::PointerUp {
+                window,
+                x,
+                y,
+                press,
+                ..
+            } => self.pointer_up(*window, *x, *y, press.button),
+            Input::SimulateEnvironment(environment) => {
+                self.simulate_environment(Some(*environment));
+                Ok(())
+            }
+            // `PointerCancel`: AppKit's driver has no way to take the
+            // pointer away.
+            other => refuse_unified(other),
+        }
+    }
+}
 
 /// The AppKit driver, with window actions through the `NSWindow`.
 pub struct NativeDriver {
@@ -50,6 +118,21 @@ pub fn launch_production(app: App) -> Result<NativeDriver, String> {
     super::start_light!(driver);
     driver.pump(super::STARTUP);
     Ok(NativeDriver { driver })
+}
+
+/// Make a visual capture deterministic (DESIGN_SYSTEM.md §9.2): hold the
+/// environment at reduced motion with no accent override and normal
+/// contrast, so no transition is caught mid-way and themed controls take
+/// the theme's own accent. Returns the line recorded with each capture:
+/// the platform's accent, which native controls still draw with, so a
+/// runner with another accent shows up as a layout difference.
+pub fn steady_for_capture(native: &mut NativeDriver) -> String {
+    let accent = native.driver.platform_environment().accent;
+    native
+        .driver
+        .simulate_environment(Some(super::steady_environment()));
+    native.driver.pump(super::STARTUP);
+    super::accent_line(accent)
 }
 
 impl BackendTestDriver for NativeDriver {

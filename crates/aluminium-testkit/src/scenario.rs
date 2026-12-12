@@ -905,10 +905,13 @@ pub enum Field {
     ButtonStyle,
     /// `ProgressBar`: whether it shows the indeterminate animation.
     Indeterminate,
+    /// `Surface`: the opacity the platform composites it with (the native
+    /// view's alpha), two decimals.
+    Opacity,
 }
 
 impl Field {
-    pub const ALL: [Field; 7] = [
+    pub const ALL: [Field; 8] = [
         Field::Tooltip,
         Field::Selectable,
         Field::LineLimit,
@@ -916,6 +919,7 @@ impl Field {
         Field::ControlSize,
         Field::ButtonStyle,
         Field::Indeterminate,
+        Field::Opacity,
     ];
 
     pub fn name(self) -> &'static str {
@@ -927,6 +931,7 @@ impl Field {
             Field::ControlSize => "control_size",
             Field::ButtonStyle => "button_style",
             Field::Indeterminate => "indeterminate",
+            Field::Opacity => "opacity",
         }
     }
 }

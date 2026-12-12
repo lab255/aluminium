@@ -2,9 +2,9 @@
 //! readbacks go through each window's top-level `HWND`, from
 //! [`Win32TestDriver::window_hwnd`].
 
-use super::hooks::{hooked_methods, DriverHooks};
+use super::hooks::{hooked_methods, refuse_unified, DriverHooks};
 use crate::driver::{TestDriverExt, WindowReadback};
-use crate::scenario::WindowAction;
+use crate::scenario::{AlertResponse, Input, WindowAction};
 use aluminium_core::inspect::{BackendTestDriver, NativeAction, WidgetSnapshot};
 use aluminium_core::{App, HeuristicMeasurer, WidgetId, WindowId};
 use aluminium_windows::Win32TestDriver;
@@ -15,7 +15,66 @@ use windows::Win32::UI::WindowsAndMessaging::{
     PostMessageW, SetWindowPos, SC_CLOSE, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOZORDER, WM_SYSCOMMAND,
 };
 
-impl DriverHooks for Win32TestDriver {}
+/// The adapters from the test kit's inputs to the methods
+/// `Win32TestDriver` has under other parameters (see [`super::hooks`]).
+impl DriverHooks for Win32TestDriver {
+    fn unified_input(&mut self, input: &Input) -> Result<(), String> {
+        match input {
+            Input::ChooseMenuItem { window, path } => {
+                let path: Vec<&str> = path.iter().map(String::as_str).collect();
+                self.choose_menu_item(*window, &path)
+            }
+            Input::RespondToNextContextMenu(response) => {
+                let path: Option<Vec<&str>> = response
+                    .as_ref()
+                    .map(|p| p.iter().map(String::as_str).collect());
+                self.respond_to_next_context_menu(path.as_deref());
+                Ok(())
+            }
+            Input::RespondToNextAlert(response) => {
+                self.respond_to_next_alert(match response {
+                    AlertResponse::Button(index) => Some(*index),
+                    AlertResponse::Dismiss => None,
+                });
+                Ok(())
+            }
+            Input::PointerDown {
+                window,
+                x,
+                y,
+                press,
+            } => {
+                if press.click_count > 1 {
+                    return Err("Win32TestDriver::pointer_down has no click count".into());
+                }
+                self.pointer_down(*window, (*x, *y), press.button, press.modifiers)
+            }
+            Input::PointerMove {
+                window,
+                x,
+                y,
+                modifiers,
+            } => self.pointer_move(*window, (*x, *y), *modifiers),
+            Input::PointerUp {
+                window,
+                x,
+                y,
+                press,
+            } => self.pointer_up(*window, (*x, *y), press.button, press.modifiers),
+            Input::PointerCancel { .. } => {
+                self.cancel_pointer();
+                Ok(())
+            }
+            Input::SimulateEnvironment(environment) => {
+                self.simulate_environment(Some(*environment));
+                Ok(())
+            }
+            // `SecondaryClick`: Win32's driver has no secondary click on a
+            // widget.
+            other => refuse_unified(other),
+        }
+    }
+}
 
 /// The Win32 driver, with window actions through the top-level `HWND`.
 pub struct NativeDriver {
@@ -40,6 +99,18 @@ pub fn launch_production(app: App) -> Result<NativeDriver, String> {
     super::start_light!(driver);
     driver.pump(super::STARTUP);
     Ok(NativeDriver { driver })
+}
+
+/// Make a visual capture deterministic (DESIGN_SYSTEM.md §9.2): hold the
+/// environment at reduced motion with no accent override and normal
+/// contrast. The backend draws its controls with the environment's accent,
+/// so this pins it; the platform's own is not read.
+pub fn steady_for_capture(native: &mut NativeDriver) -> String {
+    native
+        .driver
+        .simulate_environment(Some(super::steady_environment()));
+    native.driver.pump(super::STARTUP);
+    super::accent_line(None)
 }
 
 impl NativeDriver {

@@ -65,6 +65,7 @@ pub struct MirrorWidget {
     pub control_size: ControlSize,
     pub button_style: ButtonStyle,
     pub indeterminate: bool,
+    pub opacity: f32,
     /// `Prop::ContextMenu`.
     pub context_menu: bool,
     /// `Prop::PointerEvents`.
@@ -242,6 +243,7 @@ impl Mirror {
                         control_size: ControlSize::default(),
                         button_style: ButtonStyle::default(),
                         indeterminate: false,
+                        opacity: 1.0,
                         context_menu: false,
                         pointer_events: PointerMask::NONE,
                     };
@@ -758,6 +760,7 @@ fn apply_prop(w: &mut MirrorWidget, prop: &Prop) {
         Prop::ControlSize(size) => w.control_size = *size,
         Prop::ButtonStyle(style) => w.button_style = *style,
         Prop::Indeterminate(on) => w.indeterminate = *on,
+        Prop::Opacity(o) => w.opacity = *o,
         Prop::ContextMenu(on) => w.context_menu = *on,
         Prop::PointerEvents(mask) => w.pointer_events = *mask,
         // Recorded in the mutation log; not observed by scenarios.
@@ -1641,6 +1644,7 @@ impl ScenarioTarget for RecordingTarget {
                 control_size: format!("{:?}", w.control_size),
                 button_style: format!("{:?}", w.button_style),
                 indeterminate: w.indeterminate,
+                opacity: w.opacity,
             },
         ))
     }

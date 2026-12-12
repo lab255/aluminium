@@ -9,12 +9,9 @@
 # failure (crash, panic, hang) fails CI. See tests/conformance/README.md.
 # Remove an entry in the PR that makes the scenario pass.
 
-# The #12 scenarios (WS-7 Phase C). They drive their features through
-# WS-1D's unified BackendTestDriver methods, which the test kit calls once
-# the backends adopt the names; the backends implement none of #12 yet.
-menu-bar: step 0 missing-hook choose_menu_item — needs the menu bar (SetMenuBar, MenuAction) and the unified choose_menu_item driver method (WS-1D adoption by WS-4/WS-5/WS-6, wave 4)
-context-menu: step 0 missing-hook respond_to_next_context_menu — needs context menus (ShowContextMenu) and the unified respond_to_next_context_menu and secondary_click driver methods (WS-1D adoption by WS-4/WS-5/WS-6, wave 4)
-alert: step 0 missing-hook respond_to_next_alert — needs native alerts (ShowAlert) and the unified respond_to_next_alert driver method (WS-1D adoption by WS-4/WS-5/WS-6, wave 4)
-pointer: step 0 missing-hook pointer_move — needs PointerEvents and the unified pointer_move/pointer_down/pointer_up/pointer_cancel driver methods (WS-1D adoption by WS-4/WS-5/WS-6, wave 4)
-environment: step 0 missing-hook simulate_environment — needs EnvironmentChanged reports and the unified simulate_environment driver method (WS-1D adoption by WS-4/WS-5/WS-6, wave 4)
-file-panel-multiple: step 0 missing-hook respond_to_next_file_panel — needs the unified respond_to_next_file_panel driver method, answering a panel with every path (WS-1D adoption by WS-4/WS-5/WS-6, wave 4)
+# The #12 scenarios (WS-7 Phase C). The test kit forwards WS-1D's unified
+# BackendTestDriver inputs to the methods each backend has
+# (aluminium_testkit::native::hooks); only an input the backend has no
+# method for still fails, until the backend adopts the unified names in
+# wave 4.
+pointer: step 9 missing-hook pointer_cancel — MacosTestDriver has no way to take the pointer away, so a system cancel cannot be simulated (WS-1D's pointer_cancel; owner WS-4, wave 4)
