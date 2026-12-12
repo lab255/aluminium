@@ -41,6 +41,10 @@ pub const TESTS: &[(&str, fn())] = &[
         a_panicking_handler_ends_run_with_its_message,
     ),
     (
+        "lifecycle::an_app_launched_behind_another_is_active_once_its_window_shows",
+        an_app_launched_behind_another_is_active_once_its_window_shows,
+    ),
+    (
         "lifecycle::backend_run_returns_after_the_smoke_hook_quits",
         backend_run_returns_after_the_smoke_hook_quits,
     ),
@@ -166,11 +170,26 @@ fn a_panicking_handler_ends_run_with_its_message() {
     assert!(status.success(), "the scenario exited with {status}");
 }
 
+/// Started as a child process while another app (this test process, or
+/// whatever the user has in front) is active, as from a terminal, the app
+/// is active, its window key, once `run` has shown the window: not left
+/// behind with inactive traffic lights.
+fn an_app_launched_behind_another_is_active_once_its_window_shows() {
+    let status = run_scenario_process(
+        "activate-on-launch",
+        &[("ALUMINIUM_SMOKE_MS", "2500")],
+        Duration::from_secs(20),
+    );
+    let status = status.expect("the app was still running 20 s after its smoke timer");
+    assert!(status.success(), "the scenario exited with {status}");
+}
+
 /// Run the scenario `name` in this process; the exit status is the result.
 pub fn run_scenario(name: &str) -> i32 {
     match name {
         "modal-quit" => modal_quit(),
         "handler-panic" => handler_panic(),
+        "activate-on-launch" => activate_on_launch(),
         other => {
             eprintln!("unknown scenario {other:?}");
             2
@@ -251,7 +270,42 @@ fn handler_panic() -> i32 {
     }
 }
 
+/// A window, and a native timer that reads, once `-[NSApplication run]`
+/// is going, whether the app is active with the window key. Exits 0 if so;
+/// `ALUMINIUM_SMOKE_MS` (set by the parent test) ends the run.
+fn activate_on_launch() -> i32 {
+    let app = App::new().window(Window::new("Front", || Text::new("in front").into()));
+    let check = StackBlock::new(|_timer: std::ptr::NonNull<NSTimer>| {
+        let mtm = MainThreadMarker::new().expect("main thread");
+        let app = NSApplication::sharedApplication(mtm);
+        let key = app.keyWindow().map(|w| w.title().to_string());
+        ACTIVE.set(Some(app.isActive() && key.as_deref() == Some("Front")));
+        if !app.isActive() || key.is_none() {
+            eprintln!("active: {}, key window: {key:?}", app.isActive());
+        }
+    })
+    .copy();
+    // SAFETY: the block takes the timer, as the API requires.
+    let _timer =
+        unsafe { NSTimer::scheduledTimerWithTimeInterval_repeats_block(1.0, false, &check) };
+    match app.run_with(MacosBackend::new()) {
+        Ok(()) => match ACTIVE.get() {
+            Some(true) => 0,
+            Some(false) => 4,
+            None => {
+                eprintln!("the check never ran");
+                3
+            }
+        },
+        Err(error) => {
+            eprintln!("run failed: {error}");
+            1
+        }
+    }
+}
+
 thread_local! {
+    static ACTIVE: std::cell::Cell<Option<bool>> = const { std::cell::Cell::new(None) };
     static PRESSED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 

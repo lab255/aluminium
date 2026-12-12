@@ -4,7 +4,7 @@
 
 use std::rc::{Rc, Weak};
 
-use aluminium_core::protocol::{Event, WindowId};
+use aluminium_core::protocol::Event;
 
 use objc2::rc::Retained;
 use objc2::runtime::AnyObject;
@@ -13,8 +13,9 @@ use objc2::{
 };
 use objc2_app_kit::{
     NSApplication, NSApplicationDelegate, NSApplicationTerminateReply, NSControlStateValueOn,
-    NSControlTextEditingDelegate, NSSecureTextField, NSTextDelegate, NSTextField,
-    NSTextFieldDelegate, NSTextView, NSTextViewDelegate, NSView, NSWindow, NSWindowDelegate,
+    NSControlTextEditingDelegate, NSMenuItem, NSMenuItemValidation, NSSecureTextField,
+    NSTextDelegate, NSTextField, NSTextFieldDelegate, NSTextView, NSTextViewDelegate, NSView,
+    NSWindow, NSWindowDelegate,
 };
 use objc2_foundation::{NSNotification, NSObject, NSObjectProtocol};
 
@@ -223,6 +224,24 @@ define_class!(
             }
         }
 
+        // An app menu item that reports actions was chosen, from the bar
+        // or from a context menu (reported once that menu has closed).
+        // SAFETY: signature matches a standard `-(void)action:(id)sender`.
+        #[unsafe(method(aluMenuItem:))]
+        fn alu_menu_item(&self, sender: &AnyObject) {
+            let Some(shared) = self.ivars().shared.upgrade() else {
+                return;
+            };
+            if shared.state.borrow().applying {
+                return;
+            }
+            match shared.menu_item_id(sender) {
+                Some((id, Some(opening))) => shared.context_item_chosen(id, opening),
+                Some((id, None)) => shared.menu_bar_item_chosen(id),
+                None => {}
+            }
+        }
+
         // Quit menu item: ask the core to close every window; it responds
         // with `CloseWindow`s and a final `Quit`.
         // SAFETY: signature matches a standard `-(void)action:(id)sender`.
@@ -231,12 +250,21 @@ define_class!(
             let Some(shared) = self.ivars().shared.upgrade() else {
                 return;
             };
-            let mut ids: Vec<WindowId> =
-                shared.state.borrow().windows.keys().copied().collect();
-            ids.sort();
-            for window in ids {
-                shared.dispatch(Event::WindowCloseRequested { window });
-            }
+            shared.request_app_quit();
+        }
+    }
+
+    // SAFETY: `NSMenuItemValidation` has no safety requirements.
+    unsafe impl NSMenuItemValidation for AluDelegate {
+        // AppKit asks before showing an item that targets the delegate, and
+        // before performing its key equivalent: the model's `enabled`.
+        // SAFETY: the signature matches the protocol method.
+        #[unsafe(method(validateMenuItem:))]
+        fn validate_menu_item(&self, item: &NSMenuItem) -> bool {
+            self.ivars()
+                .shared
+                .upgrade()
+                .is_some_and(|shared| shared.menu_item_enabled(item))
         }
     }
 
@@ -532,19 +560,26 @@ define_class!(
                 // nothing is left to shut down in order.
                 return NSApplicationTerminateReply::TerminateNow;
             };
-            if !shared.state.borrow().quit {
-                let mut ids: Vec<WindowId> =
-                    shared.state.borrow().windows.keys().copied().collect();
-                ids.sort();
-                for window in ids {
-                    shared.dispatch(Event::WindowCloseRequested { window });
-                }
-            }
-            if shared.state.borrow().quit {
+            // With no window left open the app agreed, even when its policy
+            // kept the core running without windows: `request_app_quit`
+            // then asks the core to quit. Only a window the core kept open
+            // is a refusal.
+            if shared.request_app_quit() {
                 NSApplicationTerminateReply::TerminateNow
             } else {
                 NSApplicationTerminateReply::TerminateCancel
             }
+        }
+
+        // Zero windows is a running state: the core, not AppKit, decides
+        // when the app quits after its last window closes.
+        // SAFETY: the signature matches the protocol method.
+        #[unsafe(method(applicationShouldTerminateAfterLastWindowClosed:))]
+        fn application_should_terminate_after_last_window_closed(
+            &self,
+            _sender: &NSApplication,
+        ) -> bool {
+            false
         }
     }
 );

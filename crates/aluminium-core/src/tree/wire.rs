@@ -120,6 +120,7 @@ mod style {
         Center,
         End,
         Stretch,
+        Baseline,
     }
 
     #[derive(Serialize, Deserialize)]
@@ -204,6 +205,7 @@ mod style {
             Align::Center => WireAlign::Center,
             Align::End => WireAlign::End,
             Align::Stretch => WireAlign::Stretch,
+            Align::Baseline => WireAlign::Baseline,
         }
     }
 
@@ -213,6 +215,7 @@ mod style {
             WireAlign::Center => Align::Center,
             WireAlign::End => Align::End,
             WireAlign::Stretch => Align::Stretch,
+            WireAlign::Baseline => Align::Baseline,
         }
     }
 
@@ -274,6 +277,10 @@ mod style {
             line_height: _,
             // The overlay layer is built by the core, never by an ops client.
             absolute: _,
+            // Layout-primitive semantics (alignment rects, grid tracks and
+            // cells) are not on the wire yet either: the primitives move
+            // below the seam in WS-3 Phase B.
+            semantics: _,
         } = style.clone();
         WireStyle {
             width: dim(width),
@@ -331,6 +338,7 @@ mod style {
             font_weight: None,
             line_height: None,
             absolute: None,
+            semantics: None,
         })
     }
 
@@ -355,6 +363,7 @@ mod style {
                 Align::Center => 1,
                 Align::End => 2,
                 Align::Stretch => 3,
+                Align::Baseline => 4,
             }
         }
 
@@ -378,7 +387,13 @@ mod style {
             for d in [Dim::Auto, Dim::Px(1.0), Dim::Percent(1.0)] {
                 assert_eq!(tag(&dim(d)), index_dim(d), "{d:?}");
             }
-            for a in [Align::Start, Align::Center, Align::End, Align::Stretch] {
+            for a in [
+                Align::Start,
+                Align::Center,
+                Align::End,
+                Align::Stretch,
+                Align::Baseline,
+            ] {
                 assert_eq!(tag(&align(a)), index_align(a), "{a:?}");
             }
             for j in [
@@ -541,6 +556,7 @@ mod tests {
             font_weight: None,
             line_height: None,
             absolute: None,
+            semantics: None,
         }
     }
 

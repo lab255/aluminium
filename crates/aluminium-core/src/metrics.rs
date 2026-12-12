@@ -14,6 +14,33 @@ use crate::protocol::{
 use crate::style::{Edges, DEFAULT_FONT_SIZE};
 use crate::theme::{LayoutMetrics, Platform};
 
+/// Where a control draws its content (its text, glyph or bezel) when its
+/// frame is taller than the content's natural height, or shorter.
+///
+/// Layout reads it to find a control's first baseline in a frame of any
+/// height ([`ControlMetrics::first_baseline_in`]): an AppKit push button
+/// stretched from 24pt to 64pt draws its title 20pt lower (centred), while
+/// a text field keeps its text at the top.
+#[derive(Clone, Copy, PartialEq, Debug, Default)]
+#[non_exhaustive]
+pub enum ContentPlacement {
+    /// The content stays at the top of the frame (labels, text fields, the
+    /// first row of a radio group).
+    #[default]
+    Top,
+    /// The content is centred vertically in the frame (push buttons,
+    /// pop-up buttons, checkboxes).
+    Center,
+    /// The content stays at the top until the frame is this many points
+    /// taller than its natural height, then is centred in the rest:
+    /// Aluminium's AppKit text field cell, whose drawing rect is inset 4pt
+    /// top and bottom and centres the text only once it has room past
+    /// that (24 → 64pt moves the text 16pt, not 20).
+    CenterPast(f32),
+    /// The content sits at the bottom of the frame.
+    Bottom,
+}
+
 /// How a native control of one kind sizes itself, in logical points.
 #[derive(Clone, Copy, PartialEq, Debug, Default)]
 #[non_exhaustive]
@@ -47,6 +74,10 @@ pub struct ControlMetrics {
     /// plus the font's ascent ([`ControlMetrics::first_baseline`]), so the
     /// inset holds at any font size, which a baseline offset would not.
     pub text_inset: Option<f32>,
+    /// Where the control draws its content in a frame taller (or shorter)
+    /// than the content's natural height. [`ControlMetrics::text_inset`] is
+    /// measured at the natural height; this says how it moves from there.
+    pub content_placement: ContentPlacement,
     /// How far the visible edge of the control (its bezel or glyph) is
     /// inside its frame, per edge: AppKit's alignment-rect insets. Zero
     /// means the visible edge is the frame.
@@ -63,6 +94,7 @@ impl ControlMetrics {
             height_per_font_point: 0.0,
             min_size: None,
             text_inset: None,
+            content_placement: ContentPlacement::Top,
             alignment_insets: Edges::all(0.0),
         }
     }
@@ -76,6 +108,7 @@ impl ControlMetrics {
             height_per_font_point: 0.0,
             min_size: None,
             text_inset: None,
+            content_placement: ContentPlacement::Top,
             alignment_insets: Edges::all(0.0),
         }
     }
@@ -111,11 +144,49 @@ impl ControlMetrics {
         self
     }
 
+    /// Replace the content placement (see [`ContentPlacement`]).
+    pub const fn with_content_placement(mut self, placement: ContentPlacement) -> Self {
+        self.content_placement = placement;
+        self
+    }
+
     /// The distance from the top of the frame to the first baseline, for
-    /// text with `font`'s metrics: the text inset plus the ascent. `None`
-    /// when the control reports no text inset.
+    /// text with `font`'s metrics, when the frame is the control's natural
+    /// height: the text inset plus the ascent. `None` when the control
+    /// reports no text inset. For a frame of any other height use
+    /// [`ControlMetrics::first_baseline_in`].
     pub fn first_baseline(&self, font: &FontMetrics) -> Option<f32> {
         self.text_inset.map(|inset| inset + font.ascent)
+    }
+
+    /// Where the top of the first line's text box is in a frame
+    /// `frame_height` tall, for a control whose content is naturally
+    /// `natural_height` tall (the height layout gives it when nothing
+    /// constrains it): the text inset, moved as the
+    /// [`ContentPlacement`] says by the difference between the two heights.
+    /// `None` when the control reports no text inset.
+    pub fn text_top_in(&self, frame_height: f32, natural_height: f32) -> Option<f32> {
+        let extra = frame_height - natural_height;
+        let shift = match self.content_placement {
+            ContentPlacement::Top => 0.0,
+            ContentPlacement::Center => extra / 2.0,
+            ContentPlacement::CenterPast(past) => (extra - past).max(0.0) / 2.0,
+            ContentPlacement::Bottom => extra,
+        };
+        self.text_inset.map(|inset| inset + shift)
+    }
+
+    /// The first baseline in a frame `frame_height` tall (see
+    /// [`ControlMetrics::text_top_in`]) for text with `font`'s metrics.
+    /// Equal to [`ControlMetrics::first_baseline`] at the natural height.
+    pub fn first_baseline_in(
+        &self,
+        frame_height: f32,
+        natural_height: f32,
+        font: &FontMetrics,
+    ) -> Option<f32> {
+        self.text_top_in(frame_height, natural_height)
+            .map(|top| top + font.ascent)
     }
 
     /// Replace the alignment-rect insets.
@@ -124,13 +195,18 @@ impl ControlMetrics {
         self
     }
 
-    /// The minimum layout actually enforces for text at `font_size` (the
-    /// platform body size being `body_size`): [`ControlMetrics::min_size`]
-    /// capped on each axis at the control's default size. A backend that
-    /// builds its metrics from [`DefaultMetrics`] and reports a smaller
-    /// natural size (AppKit's 16pt slider) is therefore not stretched by a
-    /// minimum it inherited. Polish checks should read this, not
-    /// `min_size`, so they agree with layout.
+    /// [`ControlMetrics::min_size`] for text at `font_size` (the platform
+    /// body size being `body_size`), capped on each axis at the control's
+    /// default size. A backend that builds its metrics from
+    /// [`DefaultMetrics`] and reports a smaller natural size (AppKit's 16pt
+    /// slider) is therefore not stretched by a minimum it inherited.
+    ///
+    /// This is the backend's side of the floor only. The floor layout
+    /// applies also follows the app's style, which takes precedence per
+    /// axis: an explicit `min_width`/`min_height` replaces it (0 included),
+    /// an explicit size in points lowers it to that size, and a percentage
+    /// size removes it. A polish check comparing frames with this value
+    /// must skip or adjust the axes the app styled.
     pub fn effective_min_size(&self, font_size: f32, body_size: f32) -> Option<Size> {
         let min = self.min_size?;
         let cap = |min: f32, default: Option<f32>| default.map_or(min, |d| min.min(d));
@@ -202,40 +278,65 @@ impl PlatformMetrics for DefaultMetrics {
             // clip their last glyph.
             // Text insets: the text box is centred in the
             // vertical chrome, so each inset is half of it.
-            WidgetKind::Label => ControlMetrics::chrome(4.0, 0.0).with_text_inset(0.0),
+            // The visible text is that 2pt inside the frame on each side,
+            // so stacks align the text, not the frame (AppKit reports the
+            // label's alignment rect inset by 2pt left and right).
+            WidgetKind::Label => ControlMetrics::chrome(4.0, 0.0)
+                .with_text_inset(0.0)
+                .with_alignment_insets(Edges {
+                    left: 2.0,
+                    top: 0.0,
+                    right: 2.0,
+                    bottom: 0.0,
+                }),
             // AppKit's push-button fitting size is text + 24pt wide, text +
             // 8pt tall (24pt bezel at the 13pt default font); the bezel does
             // not stretch, so wider insets only add dead space around it.
-            WidgetKind::Button => ControlMetrics::chrome(24.0, 8.0).with_text_inset(4.0),
+            // A taller frame centres the title (24 → 64pt moves it 20pt).
+            WidgetKind::Button => ControlMetrics::chrome(24.0, 8.0)
+                .with_text_inset(4.0)
+                .with_content_placement(ContentPlacement::Center),
             // A RadioGroup row carries the same glyph + spacing chrome as a
             // Checkbox; its height inset applies per row. The native glyph
             // rides within the text's line box, so the vertical inset is
             // zero: a row is exactly one line tall (AppKit fitting: text +
             // 22pt × 16pt).
-            WidgetKind::Checkbox | WidgetKind::RadioGroup => {
-                ControlMetrics::chrome(22.0, 0.0).with_text_inset(0.0)
-            }
+            // A checkbox centres its glyph and title in a taller frame; a
+            // radio group's rows stay at the top.
+            WidgetKind::Checkbox => ControlMetrics::chrome(22.0, 0.0)
+                .with_text_inset(0.0)
+                .with_content_placement(ContentPlacement::Center),
+            WidgetKind::RadioGroup => ControlMetrics::chrome(22.0, 0.0).with_text_inset(0.0),
             // Text fields: 180pt wide by default (NumberInput adds 20pt for
             // the arrows). At the 13pt body font they are the natural AppKit
             // control height (24pt bezel), and each point of font size above
             // that adds 1.2pt, rounded: an approximation of how the bezel
             // grows around taller text.
             // The bezel never draws shorter than its natural 24pt.
+            // The text sits 4pt below the top of the bezel (AppKit's
+            // first baseline is 17 = 4 + 12.6 ascent at 13pt), and the
+            // backend's field cell centres it once the frame is 8pt
+            // taller than its natural height (pixels read back from a
+            // rendered field: 24 → 64pt moves the text 16pt).
             WidgetKind::TextInput | WidgetKind::SecureInput => ControlMetrics::fixed(180.0, 24.0)
                 .with_chrome(12.0, 10.0)
                 .with_height_per_font_point(1.2)
                 .with_min_size(0.0, 24.0)
-                .with_text_inset(5.0),
+                .with_text_inset(4.0)
+                .with_content_placement(ContentPlacement::CenterPast(8.0)),
             WidgetKind::NumberInput => ControlMetrics::fixed(200.0, 24.0)
                 .with_chrome(12.0, 10.0)
                 .with_height_per_font_point(1.2)
                 .with_min_size(0.0, 24.0)
-                .with_text_inset(5.0),
+                .with_text_inset(4.0)
+                .with_content_placement(ContentPlacement::CenterPast(8.0)),
             // Bezel, chevron control, and cell margins around the widest
             // item title (measured on AppKit). No fixed default: a Select is
             // text-measured, so a long option list never truncates to an
             // arbitrary width.
-            WidgetKind::Select => ControlMetrics::chrome(32.0, 8.0).with_text_inset(4.0),
+            WidgetKind::Select => ControlMetrics::chrome(32.0, 8.0)
+                .with_text_inset(4.0)
+                .with_content_placement(ContentPlacement::Center),
             // At least one knob wide (AppKit's regular knob is about 21pt),
             // and the knob's height.
             WidgetKind::Slider => ControlMetrics::fixed(180.0, 24.0).with_min_size(24.0, 24.0),
@@ -313,6 +414,133 @@ mod tests {
         }
         let label = DefaultMetrics.control_metrics(WidgetKind::Label, ControlSize::Regular);
         assert_eq!(label.default_height_for(30.0, DEFAULT_FONT_SIZE), None);
+    }
+
+    /// A measurer whose lines are `ratio` em tall.
+    struct Lines(f32);
+    impl crate::protocol::TextMeasurer for Lines {
+        fn measure(&self, _: &str, style: &TextStyle, _: Option<f32>) -> Size {
+            Size::new(0.0, style.size * self.0)
+        }
+    }
+
+    /// Review item 1 (WS-9A): with a line shorter than 1.2 em the default
+    /// ascent and descent overflowed it (48pt on a 56pt line: 57.6). They
+    /// are now scaled down in proportion to fill it, with no gap.
+    #[test]
+    fn default_font_metrics_fit_a_short_line() {
+        use crate::protocol::TextMeasurer;
+        let style = |size| TextStyle {
+            size,
+            ..TextStyle::default()
+        };
+        // 48pt on a 56pt line (7/6 em).
+        let f = Lines(56.0 / 48.0).font_metrics(&style(48.0));
+        assert!((f.ascent + f.descent - 56.0).abs() < 1e-4, "{f:?}");
+        assert_eq!(f.line_gap, 0.0);
+        assert!(
+            (f.ascent / f.descent - 0.95 / 0.25).abs() < 1e-4,
+            "proportions kept"
+        );
+        // A line of exactly 1 em, and a degenerate empty one.
+        let f = Lines(1.0).font_metrics(&style(20.0));
+        assert!((f.ascent + f.descent - 20.0).abs() < 1e-4, "{f:?}");
+        let f = Lines(0.0).font_metrics(&style(20.0));
+        assert_eq!((f.ascent, f.descent, f.line_gap), (0.0, 0.0, 0.0));
+        // A roomy line keeps the estimates and gives the rest to the gap.
+        let f = Lines(1.5).font_metrics(&style(20.0));
+        assert_eq!((f.ascent, f.descent), (19.0, 5.0));
+        assert!((f.line_gap - 6.0).abs() < 1e-4);
+        // The baseline stays inside its line in every case.
+        for ratio in [0.5, 1.0, 1.1, 7.0 / 6.0, 1.2, 1.4, 2.0] {
+            let f = Lines(ratio).font_metrics(&style(48.0));
+            assert!(
+                f.ascent + f.descent <= 48.0 * ratio + 1e-3,
+                "{ratio}: {f:?}"
+            );
+        }
+    }
+
+    /// Review item 2 (WS-9A): a control's first baseline in a frame taller
+    /// than its content follows how it places the content. Read back from
+    /// AppKit controls rendered at 24 and 64pt (rows of glyph ink): a push
+    /// button, checkbox and pop-up centre the title (it moves 20pt); a
+    /// label keeps it at the top; Aluminium's text field cell moves it
+    /// 16pt (centred past an 8pt allowance).
+    #[test]
+    fn the_first_baseline_follows_how_a_control_places_its_content() {
+        let font = FontMetrics {
+            ascent: 12.0,
+            descent: 3.0,
+            line_gap: 1.0,
+        };
+        let m = |kind| DefaultMetrics.control_metrics(kind, ControlSize::Regular);
+        let button = m(WidgetKind::Button);
+        assert_eq!(button.content_placement, ContentPlacement::Center);
+        assert_eq!(button.first_baseline_in(24.0, 24.0, &font), Some(16.0));
+        assert_eq!(button.first_baseline_in(64.0, 24.0, &font), Some(36.0));
+        assert_eq!(
+            button.first_baseline_in(24.0, 24.0, &font),
+            button.first_baseline(&font),
+            "the natural height is the Phase A baseline"
+        );
+        // Squeezed below its content, a centred title moves up.
+        assert_eq!(button.first_baseline_in(20.0, 24.0, &font), Some(14.0));
+        for kind in [
+            WidgetKind::TextInput,
+            WidgetKind::SecureInput,
+            WidgetKind::NumberInput,
+        ] {
+            let field = m(kind);
+            assert_eq!(field.content_placement, ContentPlacement::CenterPast(8.0));
+            assert_eq!(field.text_top_in(24.0, 24.0), Some(4.0), "{kind:?}");
+            assert_eq!(field.text_top_in(32.0, 24.0), Some(4.0), "{kind:?}");
+            assert_eq!(field.text_top_in(44.0, 24.0), Some(10.0), "{kind:?}");
+            assert_eq!(field.text_top_in(64.0, 24.0), Some(20.0), "{kind:?}");
+        }
+        for kind in [WidgetKind::Label, WidgetKind::RadioGroup] {
+            let top = m(kind);
+            assert_eq!(top.content_placement, ContentPlacement::Top, "{kind:?}");
+            assert_eq!(
+                top.first_baseline_in(64.0, 24.0, &font),
+                top.first_baseline(&font),
+                "{kind:?}"
+            );
+        }
+        for kind in [WidgetKind::Select, WidgetKind::Checkbox] {
+            assert_eq!(
+                m(kind).content_placement,
+                ContentPlacement::Center,
+                "{kind:?}"
+            );
+        }
+        let bottom = button.with_content_placement(ContentPlacement::Bottom);
+        assert_eq!(bottom.first_baseline_in(64.0, 24.0, &font), Some(56.0));
+        // No text inset, no baseline, whatever the placement.
+        let slider = m(WidgetKind::Slider);
+        assert_eq!(slider.first_baseline_in(64.0, 24.0, &font), None);
+    }
+
+    /// `DefaultMetrics` reports AppKit's alignment rects, as probed with
+    /// `alignmentRectInsets` on the WS-9B author's Mac (Darwin 27.2): a
+    /// label `NSTextField` is inset 2pt left and right; push buttons,
+    /// checkboxes, radio buttons, pop-ups and text fields report none.
+    #[test]
+    fn default_alignment_insets_are_appkits() {
+        let m = |kind| DefaultMetrics.control_metrics(kind, ControlSize::Regular);
+        let label = m(WidgetKind::Label).alignment_insets;
+        assert_eq!(
+            (label.left, label.top, label.right, label.bottom),
+            (2.0, 0.0, 2.0, 0.0)
+        );
+        for kind in [
+            WidgetKind::Button,
+            WidgetKind::TextInput,
+            WidgetKind::Checkbox,
+            WidgetKind::Select,
+        ] {
+            assert_eq!(m(kind).alignment_insets, Edges::default(), "{kind:?}");
+        }
     }
 
     #[test]

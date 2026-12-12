@@ -6,8 +6,7 @@ use std::path::PathBuf;
 use std::rc::Rc;
 
 use aluminium_core::protocol::{
-    Capabilities, Event, FileDialogKind, FileDialogOptions, Mutation, TextMeasurer, WidgetId,
-    WindowId,
+    Capabilities, Event, MenuItemId, Mutation, NativeMenu, TextMeasurer, WidgetId, WindowId,
 };
 use aluminium_core::{AluError, Backend, UiCore};
 
@@ -20,11 +19,11 @@ use objc2_app_kit::{
     NSWorkspaceAccessibilityDisplayOptionsDidChangeNotification,
 };
 use objc2_foundation::{
-    NSNotificationCenter, NSObjectProtocol, NSPoint, NSRunLoop, NSRunLoopCommonModes, NSSize,
-    NSString, NSTimer,
+    NSNotificationCenter, NSPoint, NSRunLoop, NSRunLoopCommonModes, NSSize, NSString, NSTimer,
 };
 
 use super::delegate::AluDelegate;
+use super::dialog::DialogRequest;
 use super::menu::install_main_menu;
 use super::widget::{apply_prop, NativeWidget, WidgetEntry};
 use super::window::{apply_window_appearance, WindowEntry};
@@ -71,17 +70,13 @@ impl Backend for MacosBackend {
         let options = LaunchOptions {
             frame_autosave: true,
             platform_metrics: true,
-            answer_file_dialogs: false,
+            test_driver: false,
             layout_measurer: Some(measurer.clone()),
         };
         let shared = Shared::launch(mtm, core, measurer, options);
 
         if !shared.state.borrow().quit {
-            // Required when launching unbundled (e.g. `cargo run`) so the
-            // window comes to the front.
-            let app = NSApplication::sharedApplication(mtm);
-            activate(&app);
-            app.run();
+            NSApplication::sharedApplication(mtm).run();
         }
         // The core contains a panic in app code (its default policy) by
         // tearing down and quitting; its message is the run's error.
@@ -92,16 +87,16 @@ impl Backend for MacosBackend {
     }
 }
 
-/// Bring the app to the front. `activate` exists from macOS 14; earlier
-/// systems only have `activateIgnoringOtherApps:`, and sending `activate`
-/// there would raise an unrecognized-selector exception.
+/// Bring the app to the front, as its first window is shown.
+///
+/// Not the cooperative `activate` (macOS 14): the system declines it while
+/// another app is active and has not yielded, which is exactly the case of
+/// an app started from a terminal, so the app would open behind it with
+/// inactive (grey) traffic lights. `activateIgnoringOtherApps:` is
+/// deprecated from macOS 14 but still activates, on every supported system.
 pub(super) fn activate(app: &NSApplication) {
-    if app.respondsToSelector(sel!(activate)) {
-        app.activate();
-    } else {
-        #[allow(deprecated)]
-        app.activateIgnoringOtherApps(true);
-    }
+    #[allow(deprecated)]
+    app.activateIgnoringOtherApps(true);
 }
 
 /// Call the delegate's `aluSystemFontsChanged:` when the installed fonts
@@ -139,11 +134,11 @@ pub(super) struct LaunchOptions {
     /// real controls. Off only for conformance tests, which compare frames
     /// with the headless backend's `DefaultMetrics`.
     pub(super) platform_metrics: bool,
-    /// The test driver answers file panels itself (see
-    /// `State::file_dialog_responses`), from the first batch on: a panel
-    /// the app opens while its windows are built must not block the
-    /// driver's construction.
-    pub(super) answer_file_dialogs: bool,
+    /// Built for the test driver, which answers file panels, alerts and
+    /// context menus itself (see `State::file_dialog_responses` and the
+    /// others), from the first batch on: a panel the app opens while its
+    /// windows are built must not block the driver's construction.
+    pub(super) test_driver: bool,
     /// A clone of the layout measurer, when it is the AppKit one, so its
     /// caches can be cleared when the system fonts change.
     pub(super) layout_measurer: Option<MacTextMeasurer>,
@@ -160,6 +155,20 @@ pub(super) fn capabilities() -> Capabilities {
     capabilities.surface_alpha = true;
     capabilities.surface_pointer = true;
     capabilities.file_dialogs = true;
+    capabilities.file_dialog_multiple = true;
+    capabilities.file_dialog_directories = true;
+    capabilities.alerts = true;
+    capabilities.sheets = true;
+    capabilities.menu_bar = true;
+    capabilities.context_menus = true;
+    capabilities.pointer_events = true;
+    capabilities.cursors = true;
+    capabilities.surface_shadow = true;
+    capabilities.surface_opacity = true;
+    capabilities.surface_corner_radii = true;
+    capabilities.shapes = true;
+    capabilities.transactions = true;
+    capabilities.environment = true;
     capabilities.symbol_images = true;
     capabilities.image_tint = true;
     capabilities.system_colors = true;
@@ -183,9 +192,6 @@ pub(super) fn capabilities() -> Capabilities {
     capabilities.ime_composition = true;
     capabilities
 }
-
-/// A `ShowFileDialog`: request id, window, kind and options.
-pub(super) type FileDialogRequest = (u64, WindowId, FileDialogKind, FileDialogOptions);
 
 /// Mutable backend state behind the [`Shared`] controller.
 pub(super) struct State {
@@ -213,14 +219,50 @@ pub(super) struct State {
     pub(super) timer_by_ptr: HashMap<usize, u64>,
     pub(super) appearances: HashMap<WindowId, aluminium_core::Appearance>,
     pub(super) pending_appearances: HashMap<WindowId, aluminium_core::Appearance>,
-    pub(super) pending_file_dialogs: Vec<FileDialogRequest>,
+    /// `ShowAlert`s and `ShowFileDialog`s not yet presented, in order
+    /// (see `dialog.rs`).
+    pub(super) pending_dialogs: VecDeque<super::dialog::DialogRequest>,
+    /// The sheet on screen on each window.
+    pub(super) sheets_up: HashMap<WindowId, super::dialog::SheetUp>,
+    /// The app-modal dialog running.
+    pub(super) modal_up: Option<super::dialog::ModalUp>,
+    /// The test driver's armed answers to the next alerts (`None` outside
+    /// the driver). See `MacosTestDriver::respond_to_next_alert`.
+    pub(super) alert_responses: Option<VecDeque<super::dialog::AlertAnswer>>,
+    /// The last alert and file panel presented, for the test driver.
+    pub(super) last_alert: Option<Retained<objc2_app_kit::NSAlert>>,
+    pub(super) last_file_panel: Option<Retained<objc2_app_kit::NSSavePanel>>,
     /// The test driver's armed answers to the next file panels, in order
     /// (`None` outside the driver): `None` cancels, `Some(paths)` chooses.
     /// See `MacosTestDriver::respond_to_next_file_dialog`.
     pub(super) file_dialog_responses: Option<VecDeque<Option<Vec<PathBuf>>>>,
-    /// How many file panels' modal loops are running (see
+    /// How many app-modal dialogs' loops are running (see
     /// `stop_event_loop`).
     pub(super) modal_depth: u32,
+    /// Built for the test driver (`LaunchOptions::test_driver`).
+    /// How many times the app activated itself for a window being shown:
+    /// once, for the first, unless it is not a regular app.
+    pub(super) activations: u32,
+    pub(super) test_driver: bool,
+    /// Every menu item built from a model (the app's bar and the context
+    /// menu), by id and by native pointer (see `menu.rs`).
+    pub(super) menu_items: HashMap<MenuItemId, super::menu::MenuItemEntry>,
+    pub(super) menu_item_by_ptr: HashMap<usize, MenuItemId>,
+    /// The app's menu bar model, for keyboard dispatch; `None` while the
+    /// standard bar is installed.
+    pub(super) menu_bar: Option<Vec<NativeMenu>>,
+    /// The context menu waiting for its batch to finish, the one on
+    /// screen, and whether its tracking loop is running (see
+    /// `context_menu.rs`).
+    pub(super) context_pending: Option<super::context_menu::PendingMenu>,
+    pub(super) context_shown: Option<super::context_menu::ShownMenu>,
+    pub(super) context_tracking: bool,
+    /// The test driver's armed answers to the next context menus, and the
+    /// last menu shown (`None` outside the driver).
+    pub(super) context_menu_responses: Option<super::context_menu::MenuResponses>,
+    pub(super) last_context_menu: Option<Retained<objc2_app_kit::NSMenu>>,
+    /// Each widget's outermost view pointer -> id, for hit testing.
+    pub(super) widget_by_view: HashMap<usize, WidgetId>,
     /// See [`LaunchOptions::frame_autosave`].
     pub(super) frame_autosave: bool,
     /// Where the next new window's top-left corner goes, so additional
@@ -257,6 +299,22 @@ pub(super) struct State {
     /// A window's backing scale may have changed while a batch was being
     /// applied; checked after it.
     pub(super) scale_dirty: bool,
+    /// A wake (see `wake.rs`) arrived while a batch was being applied; it
+    /// is dispatched after the batch.
+    /// The pointer capture, and the clickable surface holding a press
+    /// (see `pointer.rs`).
+    pub(super) pointer_capture: Option<super::pointer::Capture>,
+    pub(super) pressed_surface: Option<WidgetId>,
+    /// The `Transaction` in force while a batch is applied, and the
+    /// batch's number (see `animation.rs`).
+    pub(super) transaction: Option<super::animation::Transaction>,
+    pub(super) batch: u64,
+    /// The last environment reported, whether the test driver simulates
+    /// it, and the observers of its changes (see `environment.rs`).
+    pub(super) environment: aluminium_core::protocol::Environment,
+    pub(super) environment_simulated: bool,
+    pub(super) environment_observers: Option<super::environment::EnvironmentObservers>,
+    pub(super) wake_pending: bool,
 }
 
 /// The controller: the core plus all native handles, everything on the main
@@ -273,6 +331,13 @@ pub(super) struct Shared {
     /// Whether a surface holds a `Material` until a child's composition
     /// ends (see `Shared::apply_pending_materials`).
     pub(super) materials_held: Cell<bool>,
+    /// Set while a context click hit-tests: surfaces and shapes that do
+    /// not take the pointer are not transparent then, so a press on one
+    /// still finds the nearest widget with a menu (`context_menu.rs`).
+    pub(super) hit_all: Cell<bool>,
+    /// The transaction whose group is open, while a change inside one is
+    /// applied (`animation.rs`).
+    pub(super) animating: Cell<Option<super::animation::Transaction>>,
     /// The probed control metrics the core reads, when this backend
     /// installed its own (`LaunchOptions::platform_metrics`); cleared when
     /// the system fonts change.
@@ -281,6 +346,14 @@ pub(super) struct Shared {
     /// measurer, when it is one, and the metrics' chrome probe), sharing
     /// their caches: cleared when the system fonts change.
     pub(super) text_measurers: Vec<MacTextMeasurer>,
+    /// This controller's number in the waker's registry (`wake.rs`).
+    pub(super) wake_key: Cell<u64>,
+}
+
+impl Drop for Shared {
+    fn drop(&mut self) {
+        super::wake::unregister(self.wake_key.get());
+    }
 }
 
 impl Shared {
@@ -326,9 +399,25 @@ impl Shared {
                 timer_by_ptr: HashMap::new(),
                 appearances: HashMap::new(),
                 pending_appearances: HashMap::new(),
-                pending_file_dialogs: Vec::new(),
-                file_dialog_responses: options.answer_file_dialogs.then(VecDeque::new),
+                pending_dialogs: VecDeque::new(),
+                sheets_up: HashMap::new(),
+                modal_up: None,
+                alert_responses: options.test_driver.then(VecDeque::new),
+                last_alert: None,
+                last_file_panel: None,
+                file_dialog_responses: options.test_driver.then(VecDeque::new),
                 modal_depth: 0,
+                test_driver: options.test_driver,
+                activations: 0,
+                menu_items: HashMap::new(),
+                menu_item_by_ptr: HashMap::new(),
+                menu_bar: None,
+                context_pending: None,
+                context_shown: None,
+                context_tracking: false,
+                context_menu_responses: options.test_driver.then(VecDeque::new),
+                last_context_menu: None,
+                widget_by_view: HashMap::new(),
                 frame_autosave: options.frame_autosave,
                 cascade_from: None,
                 dispatches: 0,
@@ -342,11 +431,22 @@ impl Shared {
                 in_event: 0,
                 scales: HashMap::new(),
                 scale_dirty: false,
+                wake_pending: false,
+                pointer_capture: None,
+                pressed_surface: None,
+                transaction: None,
+                batch: 0,
+                environment: aluminium_core::protocol::Environment::default(),
+                environment_simulated: false,
+                environment_observers: None,
             }),
             field_editors: RefCell::new(HashMap::new()),
             materials_held: Cell::new(false),
+            hit_all: Cell::new(false),
+            animating: Cell::new(None),
             metrics,
             text_measurers,
+            wake_key: Cell::new(0),
         });
         let delegate = AluDelegate::new(mtm, Rc::downgrade(&shared));
         shared.state.borrow_mut().delegate = Some(delegate.clone());
@@ -356,12 +456,16 @@ impl Shared {
         app.setDelegate(Some(ProtocolObject::from_ref(&*delegate)));
 
         install_main_menu(mtm, &app, &delegate);
+        // Before `init`, so work posted while the windows are built is
+        // drained once the loop runs.
+        super::wake::install_waker(&shared);
         if shared.metrics.is_some() || !shared.text_measurers.is_empty() {
             observe_system_fonts(&delegate);
         }
 
         let batch = shared.core.init();
         shared.apply(batch);
+        shared.start_environment();
 
         shared.report_all_appearances();
         shared
@@ -382,21 +486,28 @@ impl Shared {
     /// Apply a mutation batch in order, then perform deferred work: show
     /// newly created windows and stop the event loop on `Quit`.
     pub(super) fn apply(self: &Rc<Self>, batch: Vec<Mutation>) {
-        self.state.borrow_mut().applying = true;
+        {
+            let mut st = self.state.borrow_mut();
+            st.applying = true;
+            st.batch += 1;
+            st.transaction = None;
+        }
         for mutation in batch {
             self.apply_mutation(mutation);
         }
-        let (pending, appearances, dialogs, quit, mtm) = {
+        let (pending, appearances, quit, mtm) = {
             let mut st = self.state.borrow_mut();
             st.applying = false;
+            st.transaction = None;
             (
                 std::mem::take(&mut st.pending_show),
                 std::mem::take(&mut st.pending_appearances),
-                std::mem::take(&mut st.pending_file_dialogs),
                 st.quit,
                 st.mtm,
             )
         };
+        self.check_pointer();
+        self.present_context_menus();
         // A removed or blurred composing child releases its parent's
         // held material.
         self.apply_pending_materials();
@@ -408,6 +519,9 @@ impl Shared {
             self.report_appearance(window, appearance);
         }
         let shown_any = !pending.is_empty();
+        if shown_any {
+            self.activate_for_first_window();
+        }
         for id in pending {
             let shown = {
                 let st = self.state.borrow();
@@ -451,34 +565,13 @@ impl Shared {
         if shown_any || std::mem::take(&mut self.state.borrow_mut().scale_dirty) {
             self.report_scales();
         }
-        let quit = quit || self.run_file_dialogs(dialogs);
+        let quit = quit || self.run_dialogs();
         if quit {
             self.stop_all_timers();
             self.stop_event_loop(mtm);
+        } else {
+            self.finish_wake();
         }
-    }
-
-    /// Run each file panel modally in turn and report its result. Returns
-    /// whether the core quit meanwhile.
-    fn run_file_dialogs(self: &Rc<Self>, dialogs: Vec<FileDialogRequest>) -> bool {
-        for (id, window, kind, options) in dialogs {
-            // The panel runs a nested modal loop; timers and events keep
-            // reaching the core meanwhile, and may quit it.
-            self.state.borrow_mut().modal_depth += 1;
-            let path = self.show_file_dialog(window, kind, options);
-            self.state.borrow_mut().modal_depth -= 1;
-            if self.state.borrow().quit {
-                // The quit ended the panel's loop. The core has closed the
-                // panel's window and dropped its callback; stop the outer
-                // loop too.
-                return true;
-            }
-            self.dispatch(Event::FileDialogCompleted { id, path });
-            if self.state.borrow().quit {
-                return true;
-            }
-        }
-        false
     }
 
     /// Apply one mutation.
@@ -490,6 +583,22 @@ impl Shared {
     /// callback starts by borrowing `state`, so a borrow held across the
     /// call would panic. Native handles are cloned out under a short
     /// borrow and the AppKit work happens after it is released.
+    /// Activate the app the first time it shows a window: launched from a
+    /// terminal (or `cargo run`), it would otherwise open behind it,
+    /// inactive. An app started with no windows (a menu-bar app) is not
+    /// activated until it opens one, and an app that is not a regular,
+    /// Dock-present app (accessory or background policy) never is.
+    fn activate_for_first_window(&self) {
+        let app = NSApplication::sharedApplication(self.state.borrow().mtm);
+        if self.state.borrow().activations > 0
+            || app.activationPolicy() != NSApplicationActivationPolicy::Regular
+        {
+            return;
+        }
+        self.state.borrow_mut().activations += 1;
+        activate(&app);
+    }
+
     fn apply_mutation(self: &Rc<Self>, mutation: Mutation) {
         match mutation {
             Mutation::CreateWindow {
@@ -535,6 +644,9 @@ impl Shared {
                 ..
             } => self.create_widget(id, kind, parent, props, before),
             Mutation::Reorder { id, before } => self.reorder_widget(id, before),
+            Mutation::Transaction { duration_ms, curve } => {
+                self.set_transaction(duration_ms, curve)
+            }
             Mutation::SetProp { id, prop } => {
                 // The entry is taken out of the map while the prop lands: a
                 // re-entrant callback looking the widget up mid-set finds
@@ -560,7 +672,8 @@ impl Shared {
                                         NativeWidget::RadioGroup { .. }
                                     )
                                 );
-                                apply_prop(&mut entry, prop);
+                                let animate = super::animation::animates(&prop);
+                                self.animated(animate, || apply_prop(&mut entry, prop));
                                 if rebuilds {
                                     self.state.borrow_mut().key_loop_dirty = true;
                                 }
@@ -594,10 +707,14 @@ impl Shared {
                         } else {
                             ns_rect(frame)
                         };
-                        view.setFrame(rect);
-                        // Composite widgets place their internal children
-                        // per frame (mechanical placement, not layout).
-                        self.place_children(id);
+                        let animate = self.frame_animates(id);
+                        self.animated(animate, || {
+                            view.setFrame(rect);
+                            // Composite widgets place their internal
+                            // children per frame (mechanical placement, not
+                            // layout).
+                            self.place_children(id);
+                        });
                     }
                     None => violation(format_args!("SetFrame for unknown widget {id}")),
                 }
@@ -646,11 +763,30 @@ impl Shared {
                 window,
                 kind,
                 options,
-            } => self
-                .state
-                .borrow_mut()
-                .pending_file_dialogs
-                .push((id, window, kind, options)),
+            } => self.queue_dialog(DialogRequest::File {
+                id,
+                window,
+                kind,
+                options,
+            }),
+            Mutation::ShowAlert {
+                id,
+                window,
+                style,
+                title,
+                message,
+                buttons,
+                presentation,
+                ..
+            } => self.queue_dialog(DialogRequest::Alert {
+                id,
+                window,
+                style,
+                title,
+                message,
+                buttons,
+                presentation,
+            }),
             Mutation::Focus { id } => {
                 let mut st = self.state.borrow_mut();
                 if st.widgets.contains_key(&id) {
@@ -660,6 +796,22 @@ impl Shared {
                     violation(format_args!("Focus for unknown widget {id}"));
                 }
             }
+            Mutation::SetMenuBar { menus, .. } => self.set_menu_bar(menus),
+            Mutation::SetMenuItemState {
+                item,
+                enabled,
+                checked,
+                ..
+            } => self.set_menu_item_state(item, enabled, checked),
+            Mutation::ShowContextMenu {
+                id,
+                menu,
+                x,
+                y,
+                opening,
+                ..
+            } => self.show_context_menu(id, &menu, x, y, opening),
+            Mutation::CloseContextMenu { id, opening, .. } => self.close_context_menu(id, opening),
             other => aluminium_core::unhandled!("appkit", "Mutation", &other),
         }
     }

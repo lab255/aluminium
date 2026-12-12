@@ -275,12 +275,13 @@ fn live_weight(props: &[Prop], fallback: FontWeight, reserve_bold: bool) -> Font
     }
 }
 
-/// The taffy display mode of a node (every element is a flex container).
-pub(crate) fn display_for(hidden: bool) -> taffy::Display {
+/// The taffy display mode of a node with `style`: none when hidden, else
+/// the style's own (a flex container, or a grid for a `Grid` primitive).
+pub(crate) fn display_for(hidden: bool, style: &Style) -> taffy::Display {
     if hidden {
         taffy::Display::None
     } else {
-        taffy::Display::Flex
+        layout::display(style)
     }
 }
 
@@ -534,7 +535,7 @@ impl Tree {
             let mut taffy_style =
                 layout::to_taffy(ElementKind::Divider, &child_node.style, &*self.metrics);
             layout::divider_axis(&mut taffy_style, &child_node.style, parent_is_row);
-            taffy_style.display = display_for(child_node.hidden);
+            taffy_style.display = display_for(child_node.hidden, &child_node.style);
             self.taffy
                 .set_style(child_node.taffy, taffy_style)
                 .expect("taffy set_style");
@@ -849,7 +850,7 @@ impl Tree {
         }
         node.hidden = hidden;
         let mut style = self.taffy.style(node.taffy).expect("taffy style").clone();
-        style.display = display_for(hidden);
+        style.display = display_for(hidden, &node.style);
         self.taffy
             .set_style(node.taffy, style)
             .expect("taffy set_style");
@@ -871,11 +872,18 @@ impl Tree {
         let keep_relaxed = node.relax_min_height
             && new_relax
             && matches!(kind, ElementKind::Column | ElementKind::Row);
+        // The semantic pass reads alignment the taffy style cannot show
+        // (start and baseline are both flex-start there): a change to it
+        // needs a layout even when the taffy style compares equal.
+        let semantics_changed = layout::semantics_differ(&node.style, style);
         node.relax_min_height = new_relax;
         node.style = style.clone();
         let own = self.own_taffy_style(key, kind);
         let new_style = self.with_transparency(key, own);
         self.apply_taffy_style(key, new_style, keep_relaxed);
+        if semantics_changed {
+            self.layout_dirty = true;
+        }
         self.refresh_transparent_parent(key);
     }
 
@@ -914,7 +922,7 @@ impl Tree {
             layout::divider_axis(&mut style, &node.style, parent_is_row);
         }
         // Visibility is not part of the style: keep a hidden node hidden.
-        style.display = display_for(node.hidden);
+        style.display = display_for(node.hidden, &node.style);
         style
     }
 

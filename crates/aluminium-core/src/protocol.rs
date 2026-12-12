@@ -1801,14 +1801,25 @@ pub trait TextMeasurer {
     /// default approximates a system UI font (ascent 0.95 em, descent
     /// 0.25 em) and gives the rest of the measured empty-line height to the
     /// line gap, so the three add up to the line height `measure` reports.
+    /// When that line is shorter than 1.2 em, the ascent and descent are
+    /// scaled down in proportion to fill it exactly, with no gap: a
+    /// baseline never falls below the line box it belongs to.
     fn font_metrics(&self, style: &TextStyle) -> FontMetrics {
-        let ascent = style.size * 0.95;
-        let descent = style.size * 0.25;
-        let line = self.measure("", style, None).height;
+        let (ascent, descent) = (style.size * 0.95, style.size * 0.25);
+        let line = self.measure("", style, None).height.max(0.0);
+        let glyphs = ascent + descent;
+        if glyphs > line {
+            let scale = if glyphs > 0.0 { line / glyphs } else { 0.0 };
+            return FontMetrics {
+                ascent: ascent * scale,
+                descent: descent * scale,
+                line_gap: 0.0,
+            };
+        }
         FontMetrics {
             ascent,
             descent,
-            line_gap: (line - ascent - descent).max(0.0),
+            line_gap: line - glyphs,
         }
     }
 }

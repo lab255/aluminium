@@ -1,0 +1,284 @@
+//! `Grid`.
+
+use super::{aligning_visible_edges, edit_style, ControlSizeScope};
+use crate::protocol::ControlSize;
+use crate::style::{Align, GridCell};
+use crate::theme::{Length, Space};
+use crate::view::{Column, View};
+
+/// How wide a [`GridColumn`] is.
+#[derive(Clone, Copy, PartialEq, Debug)]
+#[non_exhaustive]
+pub enum ColumnWidth {
+    /// As wide as its widest cell (a form's label column). It gives up
+    /// width, down to its cells' narrowest, only when the grid is too
+    /// narrow for every column's content.
+    Fit,
+    /// A share of the width the other columns leave: `Fill(1.0)` beside
+    /// `Fill(2.0)` gets a third.
+    Fill(f32),
+    /// A fixed width in points.
+    Points(f32),
+}
+
+/// A grid column: its width and how its cells align horizontally.
+#[derive(Clone, Copy, PartialEq, Debug)]
+#[non_exhaustive]
+pub struct GridColumn {
+    /// The column's width.
+    pub width: ColumnWidth,
+    /// How the column's cells sit across it; `None` stretches them to its
+    /// width. A cell can override it ([`GridItem::justify`]).
+    pub align: Option<Align>,
+}
+
+impl GridColumn {
+    /// A column as wide as its widest cell, its cells at its leading edge.
+    pub const fn fit() -> Self {
+        Self {
+            width: ColumnWidth::Fit,
+            align: Some(Align::Start),
+        }
+    }
+
+    /// A column taking the width left over (one share), its cells
+    /// stretched across it.
+    pub const fn fill() -> Self {
+        Self {
+            width: ColumnWidth::Fill(1.0),
+            align: None,
+        }
+    }
+
+    /// A column of `width`.
+    pub const fn new(width: ColumnWidth) -> Self {
+        Self { width, align: None }
+    }
+
+    /// How the column's cells sit across it.
+    pub const fn align(mut self, align: Align) -> Self {
+        self.align = Some(align);
+        self
+    }
+
+    /// The column's taffy track.
+    pub(crate) fn track(&self) -> taffy::GridTemplateComponent<String> {
+        use taffy::prelude::*;
+        let track: TrackSizingFunction = match self.width {
+            ColumnWidth::Fit => minmax(min_content(), max_content()),
+            ColumnWidth::Fill(share) => minmax(length(0.0_f32), fr(share.max(0.0))),
+            ColumnWidth::Points(points) => length(points.max(0.0)),
+        };
+        taffy::GridTemplateComponent::Single(track)
+    }
+}
+
+/// The props of a [`Grid`].
+#[derive(Clone, PartialEq, Debug)]
+#[non_exhaustive]
+pub struct GridProps {
+    /// The columns, leading to trailing.
+    pub columns: Vec<GridColumn>,
+    /// The gap between rows.
+    pub row_spacing: Length,
+    /// The gap between columns.
+    pub column_spacing: Length,
+    /// How cells sit in their row: [`Align::Baseline`] (the default) lines
+    /// up their first baselines; a cell can override it
+    /// ([`GridItem::align`]).
+    pub align: Align,
+    /// The control size the grid's controls inherit (see
+    /// [`ControlSizeScope`]); `None` leaves them as they are.
+    pub control_size: Option<ControlSize>,
+}
+
+impl Default for GridProps {
+    fn default() -> Self {
+        Self {
+            columns: vec![GridColumn::fit(), GridColumn::fill()],
+            row_spacing: Length::Space(Space::Control, 1.0),
+            column_spacing: Length::Space(Space::Control, 1.0),
+            align: Align::Baseline,
+            control_size: None,
+        }
+    }
+}
+
+/// One cell's content and how it sits in its cell.
+pub struct GridItem {
+    /// The `content` slot.
+    pub content: View,
+    /// How many columns the cell spans (at least one).
+    pub span: u16,
+    /// Horizontal alignment in the cell, overriding the column's.
+    pub justify: Option<Align>,
+    /// Vertical alignment in the row, overriding the grid's.
+    pub align: Option<Align>,
+}
+
+impl GridItem {
+    /// A one-column cell holding `content`.
+    pub fn new(content: impl Into<View>) -> Self {
+        Self {
+            content: content.into(),
+            span: 1,
+            justify: None,
+            align: None,
+        }
+    }
+
+    /// Span `columns` columns.
+    pub fn span(mut self, columns: u16) -> Self {
+        self.span = columns.max(1);
+        self
+    }
+
+    /// Horizontal alignment in the cell.
+    pub fn justify(mut self, justify: Align) -> Self {
+        self.justify = Some(justify);
+        self
+    }
+
+    /// Vertical alignment in the row.
+    pub fn align(mut self, align: Align) -> Self {
+        self.align = Some(align);
+        self
+    }
+}
+
+impl<V: Into<View>> From<V> for GridItem {
+    fn from(content: V) -> Self {
+        GridItem::new(content)
+    }
+}
+
+/// Rows and columns with shared column widths, on the layout engine's CSS
+/// grid: every cell in a column has the column's width, so a form's labels
+/// line up in a column as wide as the widest of them and its controls share
+/// a leading edge. Gaps are [`Space::Control`] unless set, and each row
+/// aligns its cells' first baselines.
+///
+/// Rows are added whole with [`Grid::row`]; a row with fewer cells than
+/// there are columns leaves the rest of it empty.
+///
+/// ```
+/// use aluminium_core::prelude::*;
+/// use aluminium_core::components::layout::{Grid, GridColumn, GridItem};
+/// let form: View = Grid::new()
+///     .columns([GridColumn::fit().align(Align::End), GridColumn::fill()])
+///     .row([GridItem::new(Text::new("Name:")), GridItem::new(TextInput::new())])
+///     .row([GridItem::new(Text::new("Email address:")), GridItem::new(TextInput::new())])
+///     .row([GridItem::new(Checkbox::new("Subscribe")).span(2)])
+///     .into();
+/// ```
+pub struct Grid {
+    /// The grid's props.
+    pub props: GridProps,
+    /// The `cells` slot: rows of cells, in order.
+    pub rows: Vec<Vec<GridItem>>,
+}
+
+impl Grid {
+    /// An empty grid with the default props: a fitted column, then a
+    /// filling one.
+    #[allow(clippy::new_without_default)]
+    pub fn new() -> Self {
+        Self::with_props(GridProps::default())
+    }
+
+    /// An empty grid with `props`.
+    pub fn with_props(props: GridProps) -> Self {
+        Self {
+            props,
+            rows: Vec::new(),
+        }
+    }
+
+    /// The columns, leading to trailing.
+    pub fn columns(mut self, columns: impl IntoIterator<Item = GridColumn>) -> Self {
+        self.props.columns = columns.into_iter().collect();
+        self
+    }
+
+    /// The gap between rows and between columns: a [`Space`] or points.
+    pub fn spacing(mut self, spacing: impl Into<Length>) -> Self {
+        let spacing = spacing.into();
+        self.props.row_spacing = spacing;
+        self.props.column_spacing = spacing;
+        self
+    }
+
+    /// The gap between rows.
+    pub fn row_spacing(mut self, spacing: impl Into<Length>) -> Self {
+        self.props.row_spacing = spacing.into();
+        self
+    }
+
+    /// The gap between columns.
+    pub fn column_spacing(mut self, spacing: impl Into<Length>) -> Self {
+        self.props.column_spacing = spacing.into();
+        self
+    }
+
+    /// How cells sit in their row.
+    pub fn align(mut self, align: Align) -> Self {
+        self.props.align = align;
+        self
+    }
+
+    /// The control size the grid's controls inherit.
+    pub fn control_size(mut self, size: ControlSize) -> Self {
+        self.props.control_size = Some(size);
+        self
+    }
+
+    /// Append a row of cells.
+    pub fn row(mut self, cells: impl IntoIterator<Item = impl Into<GridItem>>) -> Self {
+        self.rows.push(cells.into_iter().map(Into::into).collect());
+        self
+    }
+}
+
+impl From<Grid> for View {
+    fn from(grid: Grid) -> View {
+        let Grid { props, rows } = grid;
+        let mut cells = Vec::new();
+        for (row, items) in rows.into_iter().enumerate() {
+            let row = u16::try_from(row).unwrap_or(u16::MAX);
+            let mut column = 0u16;
+            for item in items {
+                let justify = item
+                    .justify
+                    .or_else(|| props.columns.get(usize::from(column)).and_then(|c| c.align));
+                let cell = GridCell {
+                    row,
+                    column,
+                    span: item.span,
+                    justify,
+                };
+                let align = item.align;
+                cells.push(edit_style(item.content, move |s| {
+                    s.semantics_mut().cell = Some(cell);
+                    if let Some(align) = align {
+                        s.align_self = Some(align);
+                    }
+                }));
+                column = column.saturating_add(item.span);
+            }
+        }
+        let columns = props.columns;
+        let row_spacing = props.row_spacing;
+        let container = Column::new()
+            .gap(props.column_spacing)
+            .align(props.align)
+            .children(cells);
+        let view = edit_style(aligning_visible_edges(container.into()), move |s| {
+            s.grid_mut().columns = columns;
+            s.set_row_gap(row_spacing);
+        });
+        match props.control_size {
+            Some(size) => ControlSizeScope::new(size, view).into(),
+            None => view,
+        }
+    }
+}

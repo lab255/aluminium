@@ -115,6 +115,7 @@ pub(super) fn element(widget: &NativeWidget) -> &NSView {
         NativeWidget::Divider(separator) => separator,
         NativeWidget::Surface(view) => view,
         NativeWidget::Placeholder(view) => view,
+        NativeWidget::Shape(view) => view,
     }
 }
 
@@ -152,6 +153,7 @@ pub(super) fn configure(entry: &WidgetEntry) {
         | NativeWidget::ProgressBar(_)
         | NativeWidget::Divider(_)
         | NativeWidget::Image(_)
+        | NativeWidget::Shape(_)
         | NativeWidget::TextArea { .. }
         | NativeWidget::RadioGroup { .. }
         | NativeWidget::NumberInput { .. } => element(&entry.widget).setAccessibilityEnabled(true),
@@ -271,6 +273,9 @@ pub(super) fn apply_prop(entry: &mut WidgetEntry, prop: &Prop) -> bool {
         }
         Prop::AccessibilityHelp(help) => {
             entry.has_a11y_help = !help.is_empty();
+            if let NativeWidget::Surface(surface) = &entry.widget {
+                surface.set_explicit_help(!help.is_empty());
+            }
             let help = optional(help);
             for target in targets(view) {
                 target.set_help(help.as_deref());
@@ -299,6 +304,8 @@ pub(super) fn apply_prop(entry: &mut WidgetEntry, prop: &Prop) -> bool {
                 // Out with its content: the surface and scroll view answer
                 // no children while hidden.
                 NativeWidget::Surface(surface) => surface.set_a11y_hidden(*hidden),
+                // Its element test reads its label; hidden overrides it.
+                NativeWidget::Shape(shape) => shape.set_a11y_hidden(*hidden),
                 NativeWidget::Scroll { scroll, content } => {
                     scroll.setAccessibilityElement(!*hidden);
                     content.set_a11y_hidden(*hidden);
