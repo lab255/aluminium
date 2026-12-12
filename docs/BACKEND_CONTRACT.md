@@ -497,10 +497,8 @@ consumes it ends dispatch. "Plain" means no modifiers.
      emits `Clicked` and the key is consumed, provided the surface still has
      focus and can take it once the core's reply to `KeyDown` is applied.
      (The reply can hide, disable or destroy the surface, or move focus.) Other keys continue, so window
-     shortcuts still work while a custom control has focus. Return does
-     **not** click a focused clickable surface, as it does not click a
-     focused push button: after `KeyDown` it continues to steps 3 and 4,
-     so it still activates the default button.
+     shortcuts still work while a custom control has focus. Return
+     continues too: see the note after step 4.
    * Sliders, selects and radio groups consume the arrows, Home, End, Page
      Up/Down and Space for their own adjustment.
 3. **Key equivalents.** The first visible, enabled button in document order
@@ -514,6 +512,14 @@ consumes it ends dispatch. "Plain" means no modifiers.
    button does not take Return: on Win32 the backend keeps the declared
    default button as the dialog default instead of moving `BS_DEFPUSHBUTTON`
    to the focused button.
+
+**Return on a focused clickable surface** is not decided yet. The headless
+reference does not click the surface (`tests/interaction.rs` pins this).
+AppKit adds a fifth step: plain Return that nothing above took (no key
+equivalent, no menu shortcut, no default button) presses a focused
+clickable surface that still has focus after its `KeyDown`. This matches
+AppKit with Full Keyboard Access. Until the contract adopts or rejects
+that step, conformance scenarios do not press Return on a focused surface.
 
 `HeadlessUi::press_key(window, key, modifiers)` is the reference for this
 order, and `key_down(id, …)` runs it with `id` focused. `HeadlessUi::tab`
