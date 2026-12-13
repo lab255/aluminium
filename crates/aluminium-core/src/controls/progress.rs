@@ -5,7 +5,7 @@ use super::dispatch::{reader, take_value, Common};
 use super::shell::Shell;
 use super::state::{Machine, Painter, CLEAR};
 use crate::protocol::{AccessibilityRole, Prop};
-use crate::reactive::{effect, signal};
+use crate::reactive::{effect, memo, signal};
 use crate::style::{Align, Dim};
 use crate::theme::{push_dynamic_color_prop, use_theme, Theme};
 use crate::view::{Dyn, Element, ElementBuilder, Reactive, Row, Surface, View};
@@ -83,8 +83,13 @@ fn build(props: ProgressProps, common: Common) -> View {
         // come between events, when no core is current.
         let context = crate::runtime::core_context();
         let ticking: Rc<RefCell<Option<crate::IntervalHandle>>> = Rc::default();
+        // Whether it moves, as a memo: the environment changes with every
+        // theme switch, and only a change to this restarts the sweep.
+        let moving = memo(move || {
+            indeterminate() && environment.is_some_and(|e| !e.with(|e| e.reduce_motion))
+        });
         effect(move || {
-            let moving = indeterminate() && environment.is_some_and(|e| !e.get().reduce_motion);
+            let moving = moving.get();
             let mut ticking = ticking.borrow_mut();
             // Each run starts afresh: the previous run's interval is
             // cancelled with it.
