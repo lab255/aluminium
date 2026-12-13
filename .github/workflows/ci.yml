@@ -155,6 +155,13 @@ jobs:
         if: runner.os == 'Linux'
         run: cargo clippy -p aluminium-core --features wire --all-targets --locked -- -D warnings
 
+      # The public `aluminium` crate's Linux features as an app gets them
+      # (WebKitGTK and libadwaita on by default, each optional): Cargo's
+      # resolution only, so Linux only and nothing is built.
+      - name: aluminium facade features (Linux)
+        if: runner.os == 'Linux'
+        run: .github/scripts/facade-features.sh
+
       # aluminium-mobile is documented against its real target below.
       - name: rustdoc (warnings denied)
         if: ${{ !cancelled() }}
