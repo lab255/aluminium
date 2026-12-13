@@ -615,7 +615,8 @@ fn child(name: &str) -> i32 {
 fn run_one(scenario: &Scenario, mode: Mode) -> Result<(), Failure> {
     match mode {
         Mode::Headless => {
-            let mut target = DriverTarget::new(HeadlessDriver::new(scenario.app()), scenario.app());
+            let mut target =
+                DriverTarget::new(HeadlessDriver::for_scenario(scenario), scenario.app());
             run(scenario, &mut target)
                 .map(drop)
                 .map_err(|e| Failure::of_error(&e))

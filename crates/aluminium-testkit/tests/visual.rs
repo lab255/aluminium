@@ -29,9 +29,10 @@
 use aluminium_core::Appearance;
 use aluminium_testkit::polish::scenes::{self, Fault};
 use aluminium_testkit::visual::{self, Capture, Image, Outcome, Tolerance};
-use aluminium_testkit::{examples, run, DriverTarget, HeadlessDriver, Scenario};
+use aluminium_testkit::{run, DriverTarget, HeadlessDriver, Scenario};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
+use std::rc::Rc;
 use std::time::{Duration, Instant};
 
 const CHILD_VAR: &str = "ALUMINIUM_VISUAL_CHILD";
@@ -67,20 +68,16 @@ fn mode() -> Mode {
 /// A scene: what to build, and in which appearance.
 struct SceneSpec {
     name: String,
-    build: fn() -> Scenario,
+    build: Rc<dyn Fn() -> Scenario>,
     appearance: Appearance,
 }
 
-fn gallery() -> Scenario {
-    examples::freeze_timers();
-    let example = examples::Example::named("gallery-rs");
-    Scenario::new("gallery", move || example.app())
-}
-
-fn theme() -> Scenario {
-    examples::freeze_timers();
-    let example = examples::Example::named("theme-rs");
-    Scenario::new("theme", move || example.app())
+fn spec(name: impl Into<String>, build: fn() -> Scenario, appearance: Appearance) -> SceneSpec {
+    SceneSpec {
+        name: name.into(),
+        build: Rc::new(build),
+        appearance,
+    }
 }
 
 fn settings() -> Scenario {
@@ -99,62 +96,49 @@ fn settings_with(fault: Fault) -> Scenario {
     })
 }
 
-/// Every scene: the gallery and the theme example in light and dark, and
-/// the polish settings scene in light. Each is captured at the runner's
-/// own backing scale (recorded in the PNG): a simulated `Step::Scale`
-/// relays out the core but cannot make a 1x display render 2x
-/// pixels, so scale variants would only duplicate the 1x captures.
-fn scenes() -> Vec<SceneSpec> {
+/// Every scene: each example's scenes from the registry
+/// (`visual::scenes`: every example's initial window, and the named
+/// states in `tests/visual/scenes/<example>.scenes`) in light and dark,
+/// and the polish settings scene in light. Each is captured at the
+/// runner's own backing scale (recorded in the PNG): a simulated
+/// `Step::Scale` relays out the core but cannot make a 1x display render
+/// 2x pixels, so scale variants would only duplicate the 1x captures
+/// (2x and 1.5x are deferred to wave 5). An error: the registry is
+/// malformed.
+fn scenes() -> Result<Vec<SceneSpec>, String> {
     let mut all = Vec::new();
-    for (base, build) in [("gallery", gallery as fn() -> Scenario), ("theme", theme)] {
-        for appearance in [Appearance::Light, Appearance::Dark] {
+    for scene in visual::scenes::all()? {
+        let scene = Rc::new(scene);
+        for (suffix, appearance) in [("light", Appearance::Light), ("dark", Appearance::Dark)] {
+            let scene = scene.clone();
             all.push(SceneSpec {
-                name: format!(
-                    "{base}.{}",
-                    if appearance == Appearance::Dark {
-                        "dark"
-                    } else {
-                        "light"
-                    }
-                ),
-                build,
+                name: format!("{}.{suffix}", scene.name()),
+                build: Rc::new(move || scene.scenario()),
                 appearance,
             });
         }
     }
-    all.push(SceneSpec {
-        name: "settings.light".into(),
-        build: settings,
-        appearance: Appearance::Light,
-    });
+    all.push(spec("settings.light", settings, Appearance::Light));
     // The small examples' capture scenes (WS-11 Phase B), in light and
     // dark. They have no baselines yet, so they are report-only until
     // WS-7 Phase D blesses them.
-    for scene in examples::capture_scenes() {
+    for scene in aluminium_testkit::examples::capture_scenes() {
         for (suffix, appearance) in [("light", Appearance::Light), ("dark", Appearance::Dark)] {
-            all.push(SceneSpec {
-                name: format!("{}.{suffix}", scene.name),
-                build: scene.scenario,
+            all.push(spec(
+                format!("{}.{suffix}", scene.name),
+                scene.scenario,
                 appearance,
-            });
+            ));
         }
     }
-    all
+    Ok(all)
 }
 
 /// The calibration scenes, run only by `--tune`.
 fn tune_scenes() -> Vec<SceneSpec> {
     vec![
-        SceneSpec {
-            name: "tune.settings".into(),
-            build: settings,
-            appearance: Appearance::Light,
-        },
-        SceneSpec {
-            name: "tune.settings-padded".into(),
-            build: settings_padded,
-            appearance: Appearance::Light,
-        },
+        spec("tune.settings", settings, Appearance::Light),
+        spec("tune.settings-padded", settings_padded, Appearance::Light),
     ]
 }
 
@@ -208,16 +192,12 @@ fn native_tree_probe(actual: &Path) -> Result<(), String> {
     Ok(())
 }
 
-fn find(name: &str) -> Option<SceneSpec> {
-    scenes()
+fn find(name: &str) -> Result<Option<SceneSpec>, String> {
+    Ok(scenes()?
         .into_iter()
         .chain(tune_scenes())
-        .chain([SceneSpec {
-            name: PROBE.into(),
-            build: reduced_motion_probe,
-            appearance: Appearance::Light,
-        }])
-        .find(|s| s.name == name)
+        .chain([spec(PROBE, reduced_motion_probe, Appearance::Light)])
+        .find(|s| s.name == name))
 }
 
 /// The scenario a scene runs: settle in the requested appearance, then
@@ -234,9 +214,16 @@ fn scenario(spec: &SceneSpec) -> Scenario {
 // ---- the child -------------------------------------------------------------
 
 fn child(name: &str) -> i32 {
-    let Some(spec) = find(name) else {
-        eprintln!("no scene {name}");
-        return 2;
+    let spec = match find(name) {
+        Ok(Some(spec)) => spec,
+        Ok(None) => {
+            eprintln!("no scene {name}");
+            return 2;
+        }
+        Err(e) => {
+            eprintln!("visual scenes: {e}");
+            return 2;
+        }
     };
     let out = PathBuf::from(std::env::var(OUT_VAR).unwrap_or_else(|_| ".".into()));
     let scenario = scenario(&spec);
@@ -375,8 +362,15 @@ fn parent() -> i32 {
         .filter(|a| !a.starts_with("--") || a == "--list" || a == "--tune")
         .collect();
     let mode = mode();
+    let all = match scenes() {
+        Ok(all) => all,
+        Err(e) => {
+            eprintln!("visual scenes: {e}");
+            return 2;
+        }
+    };
     if args.iter().any(|a| a == "--list") {
-        for s in scenes() {
+        for s in all {
             println!("{}: test", s.name);
         }
         return 0;
@@ -407,7 +401,7 @@ fn parent() -> i32 {
         return tune(&actual);
     }
     let filters: Vec<&String> = args.iter().filter(|a| !a.starts_with("--")).collect();
-    let chosen: Vec<SceneSpec> = scenes()
+    let chosen: Vec<SceneSpec> = all
         .into_iter()
         .filter(|s| filters.is_empty() || filters.iter().any(|f| s.name.contains(f.as_str())))
         .collect();

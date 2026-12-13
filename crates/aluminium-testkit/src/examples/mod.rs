@@ -1,6 +1,7 @@
 //! The repository's Rust examples, compiled into the test kit.
 //!
-//! `build.rs` copies each `examples/*-rs/src/main.rs` here with `aluminium::`
+//! `build.rs` copies each `examples/*-rs/src/main.rs` and
+//! `examples/showcase-*/src/main.rs` here with `aluminium::`
 //! paths redirected to [`shim`], so calling an example's `main` returns the
 //! exact [`App`] it would run, without starting any backend. See
 //! [`Example::app`].

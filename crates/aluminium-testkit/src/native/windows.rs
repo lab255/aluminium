@@ -78,7 +78,9 @@ impl DriverHooks for Win32TestDriver {
             Input::SecondaryClick { id, x, y } => {
                 BackendTestDriver::secondary_click(self, *id, *x, *y)
             }
-            other => refuse_unified(other),
+            other => {
+                super::hooks::forward_phase_d(self, other).unwrap_or_else(|| refuse_unified(other))
+            }
         }
     }
 }
@@ -146,9 +148,17 @@ impl BackendTestDriver for NativeDriver {
     fn perform(&mut self, id: WidgetId, action: NativeAction) {
         self.driver.perform(id, action);
     }
+    fn clipboard_text(&self) -> Result<Option<String>, String> {
+        BackendTestDriver::clipboard_text(&self.driver)
+    }
 }
 
 impl TestDriverExt for NativeDriver {
+    /// What the backend declared to its core, for the shadow.
+    fn capabilities(&self) -> Option<aluminium_core::Capabilities> {
+        Some(self.driver.core().capabilities())
+    }
+
     /// Every widget the backend holds. `Win32TestDriver` gives no widget's
     /// `HWND`, so the parents are not read back: the reference's stand,
     /// and a widget only the backend has is placed in the first window.
@@ -249,10 +259,12 @@ impl TestDriverExt for NativeDriver {
         }
     }
 
-    /// Render the client area with `PrintWindow(PW_CLIENTONLY |
-    /// PW_RENDERFULLCONTENT)` into a 32-bit DIB section: the window draws
-    /// itself into memory (DWM-composed content included), so nothing is
-    /// read back from the screen and an occluded window still captures.
+    /// The backend driver's capture (`BackendTestDriver::capture`), or,
+    /// while it has none, the client area rendered with
+    /// `PrintWindow(PW_CLIENTONLY | PW_RENDERFULLCONTENT)` into a 32-bit
+    /// DIB section: the window draws itself into memory (DWM-composed
+    /// content included), so nothing is read back from the screen and an
+    /// occluded window still captures.
     /// The capture changes no state: focus stays where it is, and the
     /// caret, which blinks, is hidden for the capture only.
     fn capture(&mut self, window: WindowId) -> Result<crate::visual::Image, String> {
@@ -265,7 +277,15 @@ impl TestDriverExt for NativeDriver {
         // nest, so the pair leaves it as it was.
         // SAFETY: hiding this thread's caret; an error if it has none.
         let hidden = unsafe { HideCaret(None) }.is_ok();
-        let image = print(hwnd, scale);
+        // The backend's own capture first; PrintWindow only when it has
+        // none (`visual::capture`).
+        let image = crate::visual::capture::driver_first(
+            &self.driver,
+            window,
+            scale,
+            "PrintWindow",
+            || print(hwnd, scale),
+        );
         if hidden {
             // SAFETY: undoes the HideCaret above.
             let _ = unsafe { ShowCaret(None) };
@@ -342,6 +362,7 @@ fn print(
             height: h as u32,
             scale,
             pixels,
+            source: None,
         })
     }
 }

@@ -28,6 +28,7 @@
 
 use crate::tree::{frame, NodeInfo, Tree};
 use aluminium_core::inspect::{NativeAction, WidgetSnapshot};
+use aluminium_core::protocol::{StatusItemId, ToolbarItemId};
 use aluminium_core::{
     App, Appearance, Environment, Key, Modifiers, PointerButton, Rect, WidgetId, WidgetKind,
     WindowId,
@@ -374,6 +375,54 @@ pub enum Step {
     /// answers are reported with the legacy single-path event. WS-1D's
     /// `respond_to_next_file_panel`.
     RespondToNextFilePanel(Option<Vec<PathBuf>>),
+    /// Click the toolbar button titled `title` on `window`'s native
+    /// toolbar. WS-1D's `click_toolbar_item`.
+    ClickToolbarItem { window: WindowId, title: String },
+    /// Type `text` into the toolbar search field whose placeholder is
+    /// `title` (a search field has no title of its own), reported
+    /// as `ToolbarSearchChanged`. The test kit's `type_in_toolbar_search`
+    /// hook (the core trait has no method for it yet).
+    TypeInToolbarSearch {
+        window: WindowId,
+        title: String,
+        text: String,
+    },
+    /// Click the status item titled `title` with `button`. WS-1D's
+    /// `click_status_item`.
+    ClickStatusItem {
+        title: String,
+        button: PointerButton,
+    },
+    /// Drag divider `divider` of a split view to `position` along its axis,
+    /// relative to the split view's frame. WS-1D's `drag_split_divider`.
+    DragSplitDivider {
+        target: Locator,
+        divider: usize,
+        position: f32,
+    },
+    /// The user reopens the app (clicks its Dock icon). WS-1D's
+    /// `simulate_reopen`.
+    SimulateReopen,
+    /// The platform asks the app to quit. WS-1D's `simulate_quit_request`.
+    SimulateQuitRequest,
+    /// The page in a web view navigates to `url` (a link), which the app's
+    /// policy decides. The test kit's `web_navigate` hook.
+    WebNavigate { target: Locator, url: String },
+    /// The page in a web view changes its title. The test kit's
+    /// `web_set_page_title` hook.
+    WebSetPageTitle { target: Locator, title: String },
+    /// The page's script posts `message` to the host. The test kit's
+    /// `web_post_from_page` hook.
+    WebPostFromPage { target: Locator, message: String },
+    /// From here on, `OpenUrl` is recorded instead of opening anything (a
+    /// conformance run must never launch a browser). The test kit's
+    /// `intercept_open_url` hook; put it before anything that opens a URL.
+    InterceptOpenUrl,
+    /// The text on the system clipboard, read back (WS-1D's
+    /// `clipboard_text`).
+    ExpectClipboard(Option<String>),
+    /// The URLs the app opened since [`Step::InterceptOpenUrl`], in order.
+    ExpectOpenedUrls(Vec<String>),
 }
 
 /// A pointer press: WS-1D's `inspect::PointerPress`, mirrored until that
@@ -494,6 +543,38 @@ impl fmt::Display for Step {
             Step::RespondToNextFilePanel(Some(paths)) => {
                 write!(f, "choose {paths:?} in the next file panel")
             }
+            Step::ClickToolbarItem { window, title } => {
+                write!(f, "click toolbar item {title:?} in window {}", window.0)
+            }
+            Step::TypeInToolbarSearch {
+                window,
+                title,
+                text,
+            } => write!(
+                f,
+                "type {text:?} in toolbar search {title:?} in window {}",
+                window.0
+            ),
+            Step::ClickStatusItem { title, button } => {
+                write!(f, "click status item {title:?} with {button:?}")
+            }
+            Step::DragSplitDivider {
+                target,
+                divider,
+                position,
+            } => write!(f, "drag divider {divider} of {target} to {position}"),
+            Step::SimulateReopen => write!(f, "reopen the app"),
+            Step::SimulateQuitRequest => write!(f, "the platform asks the app to quit"),
+            Step::WebNavigate { target, url } => write!(f, "page in {target} navigates to {url:?}"),
+            Step::WebSetPageTitle { target, title } => {
+                write!(f, "page in {target} sets its title to {title:?}")
+            }
+            Step::WebPostFromPage { target, message } => {
+                write!(f, "page in {target} posts {message:?}")
+            }
+            Step::InterceptOpenUrl => write!(f, "intercept opened URLs"),
+            Step::ExpectClipboard(text) => write!(f, "expect the clipboard to hold {text:?}"),
+            Step::ExpectOpenedUrls(urls) => write!(f, "expect opened URLs {urls:?}"),
         }
     }
 }
@@ -504,6 +585,9 @@ pub struct Scenario {
     pub name: String,
     app: Rc<dyn Fn() -> App>,
     pub steps: Vec<Step>,
+    /// The capabilities the reference targets declare for this scenario
+    /// (see [`Scenario::reference_capabilities`]).
+    capabilities: Option<aluminium_core::Capabilities>,
 }
 
 /// The first window an app creates.
@@ -515,7 +599,32 @@ impl Scenario {
             name: name.into(),
             app: Rc::new(app),
             steps: Vec::new(),
+            capabilities: None,
         }
+    }
+
+    /// Declare more than the headless capabilities on the reference
+    /// targets ([`HeadlessTarget::for_scenario`](crate::HeadlessTarget::for_scenario),
+    /// [`RecordingTarget::for_scenario`](crate::RecordingTarget::for_scenario)),
+    /// for a feature the core only sends to a backend that claims it (a
+    /// native icon, a surface role). A native target ignores this: its
+    /// shadow declares what the backend declares, so both sides take the
+    /// same path.
+    pub fn with_capabilities(
+        mut self,
+        change: impl FnOnce(&mut aluminium_core::Capabilities),
+    ) -> Self {
+        let mut caps = self.reference_capabilities();
+        change(&mut caps);
+        self.capabilities = Some(caps);
+        self
+    }
+
+    /// The capabilities the reference targets declare: the headless ones,
+    /// unless [`Scenario::with_capabilities`] changed them.
+    pub fn reference_capabilities(&self) -> aluminium_core::Capabilities {
+        self.capabilities
+            .unwrap_or_else(aluminium_core::headless::headless_capabilities)
     }
 
     /// Build a fresh instance of the scenario's app.
@@ -790,6 +899,84 @@ impl Scenario {
 
     /// Arm the next file panel's answer with every path (see
     /// [`Step::RespondToNextFilePanel`]).
+    pub fn click_toolbar_item(self, title: &str) -> Self {
+        self.step(Step::ClickToolbarItem {
+            window: MAIN_WINDOW,
+            title: title.to_string(),
+        })
+    }
+
+    pub fn type_in_toolbar_search(self, title: &str, text: &str) -> Self {
+        self.step(Step::TypeInToolbarSearch {
+            window: MAIN_WINDOW,
+            title: title.to_string(),
+            text: text.to_string(),
+        })
+    }
+
+    pub fn click_status_item(self, title: &str, button: PointerButton) -> Self {
+        self.step(Step::ClickStatusItem {
+            title: title.to_string(),
+            button,
+        })
+    }
+
+    pub fn drag_split_divider(
+        self,
+        target: impl Into<Locator>,
+        divider: usize,
+        position: f32,
+    ) -> Self {
+        self.step(Step::DragSplitDivider {
+            target: target.into(),
+            divider,
+            position,
+        })
+    }
+
+    pub fn simulate_reopen(self) -> Self {
+        self.step(Step::SimulateReopen)
+    }
+
+    pub fn simulate_quit_request(self) -> Self {
+        self.step(Step::SimulateQuitRequest)
+    }
+
+    pub fn web_navigate(self, target: impl Into<Locator>, url: &str) -> Self {
+        self.step(Step::WebNavigate {
+            target: target.into(),
+            url: url.to_string(),
+        })
+    }
+
+    pub fn web_set_page_title(self, target: impl Into<Locator>, title: &str) -> Self {
+        self.step(Step::WebSetPageTitle {
+            target: target.into(),
+            title: title.to_string(),
+        })
+    }
+
+    pub fn web_post_from_page(self, target: impl Into<Locator>, message: &str) -> Self {
+        self.step(Step::WebPostFromPage {
+            target: target.into(),
+            message: message.to_string(),
+        })
+    }
+
+    pub fn intercept_open_url(self) -> Self {
+        self.step(Step::InterceptOpenUrl)
+    }
+
+    pub fn expect_clipboard(self, text: Option<&str>) -> Self {
+        self.step(Step::ExpectClipboard(text.map(str::to_string)))
+    }
+
+    pub fn expect_opened_urls(self, urls: &[&str]) -> Self {
+        self.step(Step::ExpectOpenedUrls(
+            urls.iter().map(|u| u.to_string()).collect(),
+        ))
+    }
+
     pub fn respond_to_next_file_panel(self, paths: Option<Vec<PathBuf>>) -> Self {
         self.step(Step::RespondToNextFilePanel(paths))
     }
@@ -859,6 +1046,47 @@ pub enum Input {
     SimulateEnvironment(Environment),
     Wake,
     RespondToNextFilePanel(Option<Vec<PathBuf>>),
+    /// See [`Step::ClickToolbarItem`]. `item` is the id the reference gave
+    /// the item, filled in by a target that has one (a native target from
+    /// its shadow); `None` when the reference has no native toolbar item of
+    /// that title.
+    ClickToolbarItem {
+        window: WindowId,
+        title: String,
+        item: Option<ToolbarItemId>,
+    },
+    TypeInToolbarSearch {
+        window: WindowId,
+        title: String,
+        item: Option<ToolbarItemId>,
+        text: String,
+    },
+    /// See [`Step::ClickStatusItem`]; `item` as for toolbar items.
+    ClickStatusItem {
+        title: String,
+        item: Option<StatusItemId>,
+        button: PointerButton,
+    },
+    DragSplitDivider {
+        id: WidgetId,
+        divider: usize,
+        position: f32,
+    },
+    SimulateReopen,
+    SimulateQuitRequest,
+    WebNavigate {
+        id: WidgetId,
+        url: String,
+    },
+    WebSetPageTitle {
+        id: WidgetId,
+        title: String,
+    },
+    WebPostFromPage {
+        id: WidgetId,
+        message: String,
+    },
+    InterceptOpenUrl,
 }
 
 impl Input {
@@ -882,6 +1110,16 @@ impl Input {
             Input::SimulateEnvironment(_) => "environment changes",
             Input::Wake => "waking for posted work",
             Input::RespondToNextFilePanel(_) => "answering file panels with several paths",
+            Input::ClickToolbarItem { .. } => "clicking toolbar items",
+            Input::TypeInToolbarSearch { .. } => "typing in toolbar search fields",
+            Input::ClickStatusItem { .. } => "clicking status items",
+            Input::DragSplitDivider { .. } => "dragging split view dividers",
+            Input::SimulateReopen => "reopening the app",
+            Input::SimulateQuitRequest => "platform quit requests",
+            Input::WebNavigate { .. }
+            | Input::WebSetPageTitle { .. }
+            | Input::WebPostFromPage { .. } => "web page events",
+            Input::InterceptOpenUrl => "intercepting opened URLs",
         }
     }
 }
@@ -994,6 +1232,18 @@ pub trait ScenarioTarget {
     fn read_field(&self, id: WidgetId, field: Field) -> Result<Option<String>, String> {
         let _ = id;
         Err(format!("this target cannot read {field} back"))
+    }
+
+    /// The text on the clipboard ([`Step::ExpectClipboard`]). The default
+    /// refuses.
+    fn clipboard(&self) -> Result<Option<String>, String> {
+        Err("this target cannot read the clipboard".to_string())
+    }
+
+    /// The URLs opened since [`Step::InterceptOpenUrl`]
+    /// ([`Step::ExpectOpenedUrls`]). The default refuses.
+    fn opened_urls(&self) -> Result<Vec<String>, String> {
+        Err("this target cannot report opened URLs".to_string())
     }
 
     /// Render `window`'s pixels for [`Step::Capture`]. `Err` says why this
@@ -1242,6 +1492,30 @@ impl fmt::Display for ScenarioError {
 
 impl std::error::Error for ScenarioError {}
 
+/// Resolve the widget of a step whose input needs a native widget of a
+/// kind the core composes from other widgets when the backend lacks it (a
+/// split view, a web view). On a native target the shadow declares the
+/// backend's capabilities, so without the capability there is no such
+/// widget: the step fails as the driver method it would need, which an
+/// expected-failure list can name, rather than as an unresolved locator.
+/// The headless reference declares every capability, so a wrong locator
+/// still fails there.
+fn native_only(locator: &Locator, tree: &Tree, step: &str) -> Result<WidgetId, String> {
+    locator.resolve(tree).map_err(|why| {
+        let signature = match step {
+            "DragSplitDivider" => "drag_split_divider(&mut self, WidgetId, usize, f32)",
+            "WebNavigate" => "web_navigate(&mut self, WidgetId, &str)",
+            "WebSetPageTitle" => "web_set_page_title(&mut self, WidgetId, &str)",
+            _ => "web_post_from_page(&mut self, WidgetId, &str)",
+        };
+        format!(
+            "{}: {why}, so the backend has no native widget to act on (it does not \
+             declare the capability, and the core composed the view from other widgets)",
+            crate::native::hooks::missing_unified(signature)
+        )
+    })
+}
+
 /// Run `scenario` against `target`, stopping at the first failing step.
 ///
 /// The target must have been built from `scenario.app()`.
@@ -1396,6 +1670,83 @@ pub fn run(scenario: &Scenario, target: &mut dyn ScenarioTarget) -> Result<Repor
             Step::RespondToNextFilePanel(paths) => {
                 target.input(&Input::RespondToNextFilePanel(paths.clone()))
             }
+            Step::ClickToolbarItem { window, title } => target.input(&Input::ClickToolbarItem {
+                window: *window,
+                title: title.clone(),
+                item: None,
+            }),
+            Step::TypeInToolbarSearch {
+                window,
+                title,
+                text,
+            } => target.input(&Input::TypeInToolbarSearch {
+                window: *window,
+                title: title.clone(),
+                item: None,
+                text: text.clone(),
+            }),
+            Step::ClickStatusItem { title, button } => target.input(&Input::ClickStatusItem {
+                title: title.clone(),
+                item: None,
+                button: *button,
+            }),
+            Step::DragSplitDivider {
+                target: locator,
+                divider,
+                position,
+            } => native_only(locator, &target.tree(), "DragSplitDivider").and_then(|id| {
+                target.input(&Input::DragSplitDivider {
+                    id,
+                    divider: *divider,
+                    position: *position,
+                })
+            }),
+            Step::SimulateReopen => target.input(&Input::SimulateReopen),
+            Step::SimulateQuitRequest => target.input(&Input::SimulateQuitRequest),
+            Step::WebNavigate {
+                target: locator,
+                url,
+            } => native_only(locator, &target.tree(), "WebNavigate").and_then(|id| {
+                target.input(&Input::WebNavigate {
+                    id,
+                    url: url.clone(),
+                })
+            }),
+            Step::WebSetPageTitle {
+                target: locator,
+                title,
+            } => native_only(locator, &target.tree(), "WebSetPageTitle").and_then(|id| {
+                target.input(&Input::WebSetPageTitle {
+                    id,
+                    title: title.clone(),
+                })
+            }),
+            Step::WebPostFromPage {
+                target: locator,
+                message,
+            } => native_only(locator, &target.tree(), "WebPostFromPage").and_then(|id| {
+                target.input(&Input::WebPostFromPage {
+                    id,
+                    message: message.clone(),
+                })
+            }),
+            Step::InterceptOpenUrl => target.input(&Input::InterceptOpenUrl),
+            Step::ExpectClipboard(want) => target.clipboard().and_then(|have| {
+                if have == *want {
+                    Ok(())
+                } else {
+                    Err(format!(
+                        "expected the clipboard to hold {want:?}, found {have:?}"
+                    ))
+                }
+            }),
+            Step::ExpectOpenedUrls(want) => target.opened_urls().and_then(|have| {
+                if have == *want {
+                    Ok(())
+                } else {
+                    Err(format!("expected opened URLs {want:?}, found {have:?}"))
+                }
+            }),
             Step::ExpectField {
                 target: locator,
                 field,

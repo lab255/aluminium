@@ -1,0 +1,11 @@
+window 1 "Todos" 380x520
+  Scroll #1 [0,0 380x520]
+    TextInput #2 "" [16,16 293x24]
+    Button #3 "Add" [317,16 47x27] disabled
+    Scroll #5 [16,59 348x410]
+      Checkbox #8 "Buy milk" [0,6 83x19] unchecked
+      Button #9 "✕" [316,2 32x27]
+      Checkbox #10 "Walk" [0,37 53x19] unchecked
+      Button #11 "✕" [316,33 32x27]
+    Label #6 "2 left · 0 done" [16,481 118x19]
+    Button #7 "Clear completed" [226,477 138x27] disabled
