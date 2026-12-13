@@ -83,8 +83,77 @@ impl DriverHooks for MacosTestDriver {
             // Another window takes key for a moment: AppKit cancels the
             // capture on resigning key (WS-4D).
             Input::PointerCancel { window } => self.take_pointer(*window),
-            other => refuse_unified(other),
+            // The page's own events, raised in the page through WebKit:
+            // a navigation goes through the backend's navigation delegate
+            // (and the core's decision), a title through WebKit's title
+            // observation, a message through the bridge's
+            // `window.aluminium.postMessage`.
+            Input::WebNavigate { id, url } => {
+                self.run_in_page(*id, &format!("location.href = {}", js_string(url)))?;
+                let target = url.clone();
+                let id = *id;
+                self.pump_until(WEB_SETTLE, |d| {
+                    d.web_view_url(id).as_deref() == Some(&target)
+                });
+                Ok(())
+            }
+            Input::WebSetPageTitle { id, title } => {
+                self.run_in_page(*id, &format!("document.title = {}", js_string(title)))?;
+                self.pump(WEB_SETTLE);
+                Ok(())
+            }
+            Input::WebPostFromPage { id, message } => {
+                self.run_in_page(
+                    *id,
+                    &format!("window.aluminium.postMessage({})", js_string(message)),
+                )?;
+                self.pump(WEB_SETTLE);
+                Ok(())
+            }
+            // AppKit's test driver records every OpenUrl and never opens
+            // it (`MacosTestDriver::opened_urls`), so interception is on
+            // from the start.
+            Input::InterceptOpenUrl => Ok(()),
+            other => {
+                super::hooks::forward_phase_d(self, other).unwrap_or_else(|| refuse_unified(other))
+            }
         }
+    }
+}
+
+/// How long a page event may take to reach the core.
+const WEB_SETTLE: Duration = Duration::from_millis(2000);
+
+/// `text` as a JavaScript string literal (JSON's escaping is valid
+/// JavaScript).
+fn js_string(text: &str) -> String {
+    let mut out = String::with_capacity(text.len() + 2);
+    out.push('"');
+    for c in text.chars() {
+        match c {
+            '"' => out.push_str("\\\""),
+            '\\' => out.push_str("\\\\"),
+            '\n' => out.push_str("\\n"),
+            '\r' => out.push_str("\\r"),
+            '\u{2028}' => out.push_str("\\u2028"),
+            '\u{2029}' => out.push_str("\\u2029"),
+            c if (c as u32) < 0x20 => out.push_str(&format!("\\u{:04x}", c as u32)),
+            c => out.push(c),
+        }
+    }
+    out.push('"');
+    out
+}
+
+trait RunInPage {
+    fn run_in_page(&mut self, id: WidgetId, script: &str) -> Result<(), String>;
+}
+
+impl RunInPage for MacosTestDriver {
+    /// Run `script` in web view `id`'s page, returning once WebKit has.
+    fn run_in_page(&mut self, id: WidgetId, script: &str) -> Result<(), String> {
+        self.evaluate_js(id, &format!("({script}, \"\")"), WEB_SETTLE)
+            .map(drop)
     }
 }
 
@@ -147,11 +216,20 @@ impl BackendTestDriver for NativeDriver {
     fn pump(&mut self, max: Duration) {
         self.driver.pump(max);
     }
+    /// The driver's snapshot; a log view's text, which the snapshot
+    /// leaves out, from its text storage (`MacosTestDriver::log_text`).
     fn snapshot(&self, id: WidgetId) -> Option<WidgetSnapshot> {
-        self.driver.snapshot(id)
+        let mut snapshot = self.driver.snapshot(id)?;
+        if snapshot.kind == WidgetKind::LogView && snapshot.text.is_none() {
+            snapshot.text = self.driver.log_text(id);
+        }
+        Some(snapshot)
     }
     fn perform(&mut self, id: WidgetId, action: NativeAction) {
         self.driver.perform(id, action);
+    }
+    fn clipboard_text(&self) -> aluminium_core::inspect::DriverResult<Option<String>> {
+        BackendTestDriver::clipboard_text(&self.driver)
     }
 }
 
@@ -173,6 +251,12 @@ impl TestDriverExt for NativeDriver {
             clean(leading),
             clean(trailing),
         ))
+    }
+
+    /// The URLs `OpenUrl` asked to open, as the driver recorded them
+    /// (never opened).
+    fn opened_urls(&self) -> Result<Vec<String>, String> {
+        Ok(self.driver.opened_urls())
     }
 
     /// What the backend declared to its core, for the shadow.

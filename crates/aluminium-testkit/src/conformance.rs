@@ -2213,9 +2213,10 @@ fn backdrop() -> Scenario {
         })
     })
     .snapshot("backdrop below the card")
-    // The card's centre, over the section.
-    .pointer_down(76.0, 76.0, primary)
-    .pointer_up(76.0, 76.0, primary)
+    // The card's centre, over the section: the card sits at the top of
+    // its cell (a backdrop takes no part in the row's baseline).
+    .pointer_down(76.0, 36.0, primary)
+    .pointer_up(76.0, 36.0, primary)
     .expect_shown("card presses 1")
 }
 

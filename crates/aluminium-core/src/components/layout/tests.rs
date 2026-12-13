@@ -1730,6 +1730,36 @@ fn a_collapsed_grid_keeps_a_one_row_backdrop_behind_its_cells() {
     }
 }
 
+/// A backdrop has no baseline to share: a card in front of it stays at the
+/// top of the cell (a text-less surface's baseline is its bottom edge, so
+/// it used to push the card down to its foot), and a press on the card
+/// reaches the card, not the backdrop behind it.
+#[test]
+fn a_backdrop_does_not_move_or_cover_the_card_in_front_of_it() {
+    use crate::view::Surface;
+    let ui = run(LayoutMetrics::macos(), 420.0, 300.0, || {
+        Grid::new()
+            .row([
+                GridItem::new(Surface::new().width(200.0).height(80.0).test_id("section")).behind(),
+                GridItem::new(
+                    Surface::new()
+                        .width(120.0)
+                        .height(40.0)
+                        .on_click(|| {})
+                        .test_id("card"),
+                ),
+            ])
+            .into()
+    });
+    let section_id = ui.find_by_test_id("section").expect("section");
+    let card_id = ui.find_by_test_id("card").expect("card");
+    let section = ui.absolute_frame(section_id);
+    let card = ui.absolute_frame(card_id);
+    assert_eq!(card.y, section.y, "{card:?} over {section:?}");
+    let (x, y) = (card.x + card.width / 2.0, card.y + card.height / 2.0);
+    assert_eq!(ui.hit_test(crate::WindowId(1), x, y), Some(card_id));
+}
+
 /// A hidden cell takes no stacked row, so it leaves no extra gap.
 #[test]
 fn a_collapsed_grid_leaves_no_gap_for_a_hidden_cell() {

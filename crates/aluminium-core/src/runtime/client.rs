@@ -87,21 +87,23 @@ impl UiCore {
     /// The first op's error, or [`OpError::Quitting`] for the whole batch
     /// once the app is quitting or has quit.
     pub fn apply_ops(&self, ops: &[Op]) -> Result<(), OpError> {
-        let mut inner = self.inner.borrow_mut();
-        if !inner.running() {
+        if !self.inner.borrow().running() {
             return Err(OpError::Quitting);
         }
+        // Composites build views: the core is current while they do.
+        let _current_core = CurrentCoreGuard::enter(&self.inner);
         for op in ops {
             let closes = matches!(op, Op::CloseWindow { .. });
-            inner.tree.apply_client_op(op.clone())?;
+            super::tree::composite::host::apply_op(&self.inner, op.clone())?;
             // Each close that leaves no window open ends the app (under the
             // policy), wherever it falls in the batch.
+            let mut inner = self.inner.borrow_mut();
             if closes && inner.tree.windows.is_empty() && inner.quit_on_last_window_closed {
                 inner.request_quit();
             }
         }
         // A close may be the answer to a pending quit.
-        inner.settle_client_quit(false);
+        self.inner.borrow_mut().settle_client_quit(false);
         Ok(())
     }
 
@@ -256,6 +258,7 @@ impl UiCore {
 
     /// Let the tree handle an event for the ops client.
     pub(super) fn client_event(&self, event: Event) {
+        super::tree::composite::host::window_event(&self.inner, &event);
         let mut inner = self.inner.borrow_mut();
         let inner = &mut *inner;
         inner.tree.client_event(event, &mut inner.app_events);
