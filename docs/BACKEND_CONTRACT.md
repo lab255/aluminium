@@ -1537,6 +1537,21 @@ place.
   A disabled item reports nothing, and a test driver's action on it does
   nothing.
 * Editing a search item reports `ToolbarSearchChanged { window, item, text }`.
+* With `toolbar_search_control`, the core also writes and focuses search
+  items. `SetToolbarSearchText { window, item, text }` replaces the field's
+  text, as the app wrote it. It comes right after `SetToolbar` for a field
+  that starts with text. It is not reported back with `ToolbarSearchChanged`,
+  and the insertion point goes to the end. `FocusToolbarItem { window, item }`
+  gives the field keyboard focus without activating the window, revealing it
+  first if it is collapsed or in the overflow:
+  * AppKit: the `NSSearchToolbarItem`'s field becomes first responder.
+  * Win32: the edit control takes focus.
+  * GTK: the entry grabs focus, opening its search bar.
+
+  Both ignore an id that is not a search item of the current toolbar. When a
+  widget takes focus afterwards, the field loses it as usual. The core
+  sends neither without the capability: the field's text is then only
+  reported, and the app's attempt to write or focus it warns once.
 * Placements map to the platform's regions: AppKit's navigation, principal
   and trailing areas, GTK's `AdwHeaderBar` start, title and end. Win32 has
   no native toolbar worth using, so it declares the capability off.
@@ -1797,6 +1812,7 @@ nothing; the headless reference records each message in
 | `window_styles` | `WindowStyle` other than `Plain`, `SetWindowSubtitle`. |
 | `window_insets` | `WindowInsetsChanged`. |
 | `toolbars` | `SetToolbar`, `SetToolbarItemState`, `ToolbarAction`, `ToolbarSearchChanged`. |
+| `toolbar_search_control` | `SetToolbarSearchText`, `FocusToolbarItem` on a native toolbar's search item. |
 | `split_views` | `WidgetKind::SplitView`, `SplitPanes`, `SplitAutosave`, `SplitChanged`. |
 | `surface_roles` | `Prop::SurfaceRole`. |
 | `icons` | `Prop::Icon`. |

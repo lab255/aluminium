@@ -1362,3 +1362,136 @@ fn a_lists_gap_separates_its_rows() {
         assert_eq!(b.y - (a.y + a.height), gap, "{name}");
     }
 }
+
+/// Rows 2, 4 and 5 of five are disabled.
+fn disabled_row(vm: &Vm) -> ListRow {
+    let disabled = matches!(vm.id, 2 | 4 | 5);
+    row(vm).disabled(disabled).test_id(format!("vm.{}", vm.id))
+}
+
+/// Press and release the primary button on the row `title`, wherever the
+/// press lands.
+fn press(ui: &mut HeadlessUi, title: &str, modifiers: Modifiers) {
+    let id = row_widget(ui, title);
+    let f = ui.absolute_frame(id);
+    let window = ui.window_of(id);
+    let (x, y) = (f.x + f.width / 2.0, f.y + f.height / 2.0);
+    ui.pointer_down_with(window, x, y, PointerButton::Primary, modifiers, 1);
+    ui.pointer_up(window, x, y, PointerButton::Primary);
+}
+
+#[test]
+fn a_disabled_row_is_dimmed_and_never_selected_by_click_or_keyboard() {
+    for (name, theme) in IDIOMS {
+        let items = signal(vms(5));
+        let selection = signal(None::<u32>);
+        let log = Shared::default();
+        let l = log.clone();
+        let mut ui = ui_for(theme(), move || {
+            List::new(move || items.get(), |vm| vm.id, disabled_row)
+                .selection(selection)
+                .on_activate({
+                    let l = l.clone();
+                    move |ids| l.borrow_mut().activated.push(ids)
+                })
+                .into()
+        });
+        let list = list_widget(&ui);
+        ui.focus(list);
+        key(&mut ui, Key::ArrowDown, Modifiers::NONE);
+        assert_eq!(selection.get(), Some(1), "{name}");
+        key(&mut ui, Key::ArrowDown, Modifiers::NONE);
+        assert_eq!(
+            selection.get(),
+            Some(3),
+            "{name}: Down skips a disabled row"
+        );
+        key(&mut ui, Key::ArrowDown, Modifiers::NONE);
+        assert_eq!(
+            selection.get(),
+            Some(3),
+            "{name}: no enabled row below, so Down stays"
+        );
+        key(&mut ui, Key::End, Modifiers::NONE);
+        assert_eq!(
+            selection.get(),
+            Some(3),
+            "{name}: End is the last enabled row"
+        );
+        key(&mut ui, Key::ArrowUp, Modifiers::NONE);
+        assert_eq!(selection.get(), Some(1), "{name}: Up skips a disabled row");
+        press(&mut ui, "vm 4", Modifiers::NONE);
+        assert_eq!(
+            selection.get(),
+            Some(1),
+            "{name}: a click on a disabled row"
+        );
+        // Even when the app selects a disabled row, it is not activated.
+        selection.set(Some(2));
+        ui.flush();
+        key(&mut ui, Key::Enter, Modifiers::NONE);
+        assert!(log.borrow().activated.is_empty(), "{name}");
+
+        let row2 = row_widget(&ui, "vm 2");
+        assert!(!ui.widgets[&row2].enabled, "{name}: reported disabled");
+        assert!(ui.widgets[&row_widget(&ui, "vm 1")].enabled, "{name}");
+        assert_eq!(
+            ui.find_by_test_id("vm.2"),
+            Some(row2),
+            "{name}: its test id"
+        );
+        let title = |ui: &HeadlessUi, text: &str| {
+            ui.widgets
+                .values()
+                .find(|w| w.text == text)
+                .and_then(|w| w.text_color)
+        };
+        assert_ne!(
+            title(&ui, "vm 2"),
+            title(&ui, "vm 3"),
+            "{name}: a disabled row is dimmed"
+        );
+    }
+}
+
+#[test]
+fn select_all_and_shift_ranges_leave_out_disabled_rows() {
+    let items = signal(vms(5));
+    let selection = signal(Vec::<u32>::new());
+    let mut ui = ui_for(Theme::system(), move || {
+        List::new(move || items.get(), |vm| vm.id, disabled_row)
+            .multi_selection(selection)
+            .into()
+    });
+    ui.focus(list_widget(&ui));
+    key(&mut ui, Key::Character('a'), Modifiers::PRIMARY);
+    assert_eq!(selection.get(), vec![1, 3]);
+    click(&mut ui, "vm 1", Modifiers::NONE, 1);
+    press(&mut ui, "vm 3", Modifiers::SHIFT);
+    assert_eq!(selection.get(), vec![1, 3], "the range skips row 2");
+}
+
+#[test]
+fn a_pane_list_keeps_the_lists_background_without_its_box() {
+    use crate::components::content::ListStyle;
+    for (name, theme) in IDIOMS {
+        let surface = |style: ListStyle| {
+            let items = signal(vms(3));
+            let ui = ui_for(theme(), move || {
+                List::new(move || items.get(), |vm| vm.id, row)
+                    .style(style)
+                    .into()
+            });
+            let w = &ui.widgets[&list_widget(&ui)];
+            (w.background, w.border_width, w.corner_radius)
+        };
+        let (plain_bg, plain_border, plain_radius) = surface(ListStyle::Plain);
+        assert!(
+            plain_border > 0.0 || plain_radius > 0.0,
+            "{name}: a plain list is a box"
+        );
+        let (bg, border, radius) = surface(ListStyle::Pane);
+        assert_eq!(bg, plain_bg, "{name}: the list's background");
+        assert_eq!((border, radius), (0.0, 0.0), "{name}: no box");
+    }
+}

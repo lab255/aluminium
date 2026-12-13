@@ -607,17 +607,36 @@ fn present_section(mut grid: Grid, section: &Section, p: Presentation, first: bo
         grid = grid.row([background]);
     }
     if let Some(footer) = &section.props.footer {
-        grid = grid.row([across(
-            Column::new()
+        // Under grouped rows the footer starts where their text does, at
+        // the row inset, as the platforms' grouped lists draw it; it
+        // stretches across the form so it wraps inside the trailing inset.
+        let grouped = p.grouped;
+        // The label at its own width (it wraps at the column's).
+        let text = from_zero(Column::new())
+            .grow()
+            .align(Align::Start)
+            .child(tagged(
+                Text::new(footer.clone())
+                    .text_style(TextRole::Footnote)
+                    .color(ColorToken::SecondaryLabel)
+                    .wrap(),
+                tags::FORM_SECTION_FOOTER,
+            ));
+        grid = grid.row([GridItem::new(
+            Row::new()
                 .margin(edge(zero, Space::SectionHeader.into(), zero, zero))
-                .child(tagged(
-                    Text::new(footer.clone())
-                        .text_style(TextRole::Footnote)
-                        .color(ColorToken::SecondaryLabel)
-                        .wrap(),
-                    tags::FORM_SECTION_FOOTER,
+                .child(inset_spacer(
+                    edge(Space::RowInsetHorizontal.into(), zero, zero, zero),
+                    grouped,
+                ))
+                .child(text)
+                .child(inset_spacer(
+                    edge(zero, zero, Space::RowInsetHorizontal.into(), zero),
+                    grouped,
                 )),
-        )]);
+        )
+        .span(FORM_COLUMNS)
+        .justify(Align::Stretch)]);
     }
     grid
 }

@@ -623,3 +623,243 @@ fn a_composed_toolbar_keeps_command_state_and_placement() {
     let centre = mode.x + mode.width / 2.0;
     assert!((centre - 450.0).abs() <= 1.0, "centred: {centre}");
 }
+
+/// `app` mounted on a backend with `caps` but no menu bar.
+fn mount_menu_less(app: App, platform: Platform, caps: Caps) -> crate::headless::HeadlessUi {
+    let core = crate::runtime::UiCore::new(app.theme(super::theme(platform)));
+    core.set_metrics(super::On(platform));
+    let mut c = caps.capabilities();
+    c.menu_bar = false;
+    let mut ui = crate::headless::HeadlessUi::from_core(core, c);
+    let batch = ui.core().init();
+    ui.apply_mutations(batch);
+    assert!(ui.menu_bar.is_none());
+    ui
+}
+
+/// [`contacts`] without its toolbar: nothing but the menu bar would show
+/// most of its commands.
+fn contacts_without_a_toolbar(log: Signal<Vec<&'static str>>) -> App {
+    let mut app = contacts(log, signal(true));
+    app.windows[0].toolbar = None;
+    app
+}
+
+/// Review of #46, round 2: with no menu bar and no shell toolbar, the
+/// window still gets the primary menu, which holds every command.
+#[test]
+fn without_a_menu_bar_or_a_toolbar_the_primary_menu_still_reaches_every_command() {
+    for (name, platform) in PLATFORMS {
+        for caps in CAPS {
+            let mut ui =
+                mount_menu_less(contacts_without_a_toolbar(signal(vec![])), platform, caps);
+            let missing = command_reachability(&mut ui, W, &declared(platform));
+            assert!(
+                missing.is_empty(),
+                "{name} {caps:?}: unreachable {missing:?}"
+            );
+        }
+    }
+}
+
+/// With a menu bar, a window without a toolbar gets none.
+#[test]
+fn with_a_menu_bar_a_window_without_a_toolbar_gets_none() {
+    for (name, platform) in PLATFORMS {
+        let ui = mount(
+            contacts_without_a_toolbar(signal(vec![])),
+            platform,
+            Caps::Full,
+        );
+        assert!(
+            ui.windows[&W].toolbar.is_none(),
+            "{name}: no toolbar of the shell's"
+        );
+    }
+}
+
+/// Review of #46, round 2: with no menu bar, the commands' shortcuts
+/// still work, Ctrl+, (⌘,) opening Settings among them, with or without
+/// a toolbar; the keys that carry them are not in the accessibility tree.
+#[test]
+fn without_a_menu_bar_command_shortcuts_still_work() {
+    for (name, platform) in PLATFORMS {
+        for toolbar in [true, false] {
+            let log = signal(vec![]);
+            let app = if toolbar {
+                contacts(log, signal(true))
+            } else {
+                contacts_without_a_toolbar(log)
+            };
+            let mut ui = mount_menu_less(app, platform, Caps::Full);
+            ui.press_key(W, Key::Character('n'), Modifiers::PRIMARY);
+            assert_eq!(log.get(), vec!["new"], "{name} toolbar {toolbar}");
+            ui.press_key(W, Key::Character(','), Modifiers::PRIMARY);
+            ui.flush();
+            assert!(
+                ui.widgets
+                    .iter()
+                    .any(|(id, w)| w.text == "general" && !ui.is_hidden(*id)),
+                "{name} toolbar {toolbar}: Settings opened"
+            );
+            let keys: Vec<_> = ui
+                .widgets
+                .values()
+                .filter(|w| w.key_equivalent.is_some())
+                .collect();
+            assert!(!keys.is_empty(), "{name}");
+            for k in keys {
+                assert!(k.a11y_hidden, "{name}: {:?} is not read", k.text);
+                assert_eq!(
+                    (k.frame.width, k.frame.height),
+                    (0.0, 0.0),
+                    "{name}: {:?} takes no space",
+                    k.text
+                );
+            }
+        }
+    }
+}
+
+/// `confirm_with` builds the alert as the command is invoked, so it names
+/// what it acts on; `None` runs the command without asking.
+#[test]
+fn a_confirmation_built_per_invocation_names_what_it_acts_on() {
+    let ran = signal(Vec::<String>::new());
+    let note = signal(Some("Groceries".to_string()));
+    let app = App::new()
+        .commands(move || {
+            Commands::new().command(
+                CommandGroup::Edit,
+                Command::new("note.delete", "Delete Note")
+                    .role(CommandRole::Destructive)
+                    .confirm_with(move || {
+                        // Untracked inside, but read here as plain state.
+                        let title = note.get()?;
+                        Some(
+                            Alert::new(format!("Delete “{title}”?"))
+                                .action(AlertAction::destructive("Delete"))
+                                .action(AlertAction::cancel()),
+                        )
+                    })
+                    .on_invoke(move || {
+                        let title = note.get_untracked().unwrap_or_default();
+                        ran.update(|r| r.push(title));
+                    }),
+            )
+        })
+        .window(Window::new("Notes", || Column::new().into()));
+    let mut ui = mount(app, Platform::MacOS, Caps::Full);
+    ui.choose_menu_item(&["Edit", "Delete Note"]).unwrap();
+    let (id, alert) = ui.only_alert();
+    assert_eq!(alert.title, "Delete “Groceries”?");
+    let delete = alert
+        .buttons
+        .iter()
+        .position(|b| b.title == "Delete")
+        .unwrap();
+    ui.complete_alert(id, Some(delete));
+    assert_eq!(ran.get(), vec!["Groceries".to_string()]);
+
+    // Built again, for the note selected now.
+    note.set(Some("Ideas".into()));
+    ui.choose_menu_item(&["Edit", "Delete Note"]).unwrap();
+    let (id, alert) = ui.only_alert();
+    assert_eq!(alert.title, "Delete “Ideas”?");
+    ui.complete_alert(id, None);
+    assert_eq!(ran.get().len(), 1, "cancelled");
+
+    // No alert: it runs without asking.
+    note.set(None);
+    ui.choose_menu_item(&["Edit", "Delete Note"]).unwrap();
+    assert!(ui.alerts.is_empty(), "nothing asked");
+    assert_eq!(ran.get().len(), 2);
+}
+
+/// A toolbar choice: a toggle per option, the selected one pressed,
+/// picking one writes its index; in the centre unless placed.
+#[test]
+fn a_toolbar_choice_shows_and_writes_its_selection() {
+    for caps in [Caps::Full, Caps::NoToolbars] {
+        let mode = signal(0usize);
+        let app = App::new().window(Window::new("Gallery", || Text::new("x").into()).toolbar(
+            move || {
+                Toolbar::new()
+                    .item(
+                        ToolbarItem::choice("view.mode", ["Grid", "List"], mode)
+                            .icons([Icon::Grid, Icon::List]),
+                    )
+                    .into()
+            },
+        ));
+        let mut ui = mount(app, Platform::MacOS, caps);
+        if caps == Caps::Full {
+            let grid = ui.toolbar_item(W, "Grid").unwrap().clone();
+            let list = ui.toolbar_item(W, "List").unwrap().clone();
+            assert_eq!((grid.checked, list.checked), (Some(true), Some(false)));
+            assert_eq!(grid.placement, ToolbarPlacement::Principal);
+            assert_eq!(list.icon, Some(Icon::List));
+            ui.click_toolbar(W, list.id).unwrap();
+            ui.flush();
+            assert_eq!(mode.get(), 1);
+            assert_eq!(ui.toolbar_item(W, "List").unwrap().checked, Some(true));
+            assert_eq!(ui.toolbar_item(W, "Grid").unwrap().checked, Some(false));
+        } else {
+            ui.click("List");
+            assert_eq!(mode.get(), 1, "the composed toolbar's toggle");
+        }
+    }
+}
+
+/// A shell toolbar's search field is bound both ways and focused from a
+/// Find command, natively and composed.
+#[test]
+fn a_toolbar_search_is_bound_both_ways_and_focused_by_find() {
+    for caps in [Caps::Full, Caps::NoToolbars] {
+        let query = signal(String::new());
+        let find = crate::runtime::FocusHandle::new();
+        let (focus, bound) = (find.clone(), find.clone());
+        let app = App::new()
+            .commands(move || {
+                let find = focus.clone();
+                Commands::new().command(
+                    CommandGroup::Edit,
+                    Command::new("edit.find", "Find")
+                        .shortcut(Shortcut::primary('f'))
+                        .on_invoke(move || find.focus()),
+                )
+            })
+            .window(
+                Window::new("Notes", || Text::new("x").into()).toolbar(move || {
+                    Toolbar::new()
+                        .item(
+                            ToolbarItem::search("Search notes")
+                                .bind(query)
+                                .focus_handle(&bound),
+                        )
+                        .into()
+                }),
+            );
+        let mut ui = mount(app, Platform::MacOS, caps);
+        query.set("milk".into());
+        ui.flush();
+        ui.choose_menu_item(&["Edit", "Find"]).unwrap();
+        ui.flush();
+        if caps == Caps::Full {
+            assert_eq!(ui.toolbar_search_text(W, "Search notes"), Some("milk"));
+            assert!(
+                ui.windows[&W].focused_toolbar_item.is_some(),
+                "focused by Find"
+            );
+        } else {
+            let field = ui
+                .widgets
+                .iter()
+                .find(|(_, w)| w.placeholder == "Search notes")
+                .map(|(id, _)| *id)
+                .unwrap();
+            assert_eq!(ui.widgets[&field].text, "milk");
+            assert_eq!(ui.focused(), Some(field), "focused by Find");
+        }
+    }
+}

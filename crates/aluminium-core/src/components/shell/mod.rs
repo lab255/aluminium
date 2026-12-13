@@ -54,7 +54,7 @@ pub use status::{StatusBar, StatusBarProps};
 pub use toast::{use_toasts, Toast, ToastProps, Toasts, DEFAULT_TOAST_TIMEOUT_MS};
 pub use toolbar::{Toolbar, ToolbarItem, ToolbarItemProps, ToolbarItemRole};
 
-pub(crate) use app::{provide_window_shell, AppShell};
+pub(crate) use app::{menu_less_window, provide_window_shell, AppShell};
 
 /// The polish tags the shell components put on the widgets they create
 /// (see [`content::tags`](crate::components::content::tags)).
@@ -81,6 +81,8 @@ pub mod tags {
     pub const SIDEBAR_SHOW: &str = "sidebar.show";
     /// The primary menu's items, where the idiom has one.
     pub const PRIMARY_MENU_ITEM: &str = "primary.menu.item";
+    /// The row of a sidebar's footer actions.
+    pub const SIDEBAR_ACTIONS: &str = "sidebar.actions";
     /// A button made from a command ([`CommandButton`](super::CommandButton))
     /// is tagged this, then `:` and the command's id
     /// (`command.button:doc.save`).

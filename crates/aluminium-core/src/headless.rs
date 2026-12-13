@@ -356,6 +356,16 @@ pub struct FakeWindow {
     pub insets: WindowInsets,
     /// The toolbar as last set.
     pub toolbar: Option<NativeToolbar>,
+    /// The text of each search field of the toolbar, as typed
+    /// ([`HeadlessUi::search_toolbar`]) or written
+    /// (`SetToolbarSearchText`); a new toolbar starts them empty.
+    pub toolbar_search_text: HashMap<crate::protocol::ToolbarItemId, String>,
+    /// The toolbar search field with keyboard focus (`FocusToolbarItem`),
+    /// until a widget takes focus or the toolbar is replaced.
+    pub focused_toolbar_item: Option<crate::protocol::ToolbarItemId>,
+    /// How many `SetToolbarSearchText` the window has had, so tests can
+    /// tell an echo of the user's own typing.
+    pub toolbar_search_writes: usize,
 }
 
 /// Test driver: owns a [`UiCore`] plus the fake native tree.
@@ -449,6 +459,7 @@ pub fn headless_capabilities() -> Capabilities {
         surface_button_roles: true,
         announcements: true,
         modal_surfaces: true,
+        toolbar_search_control: true,
         ..Capabilities::default()
     }
 }
@@ -651,6 +662,9 @@ impl HeadlessUi {
                             subtitle,
                             insets: WindowInsets::ZERO,
                             toolbar: None,
+                            toolbar_search_text: HashMap::new(),
+                            focused_toolbar_item: None,
+                            toolbar_search_writes: 0,
                         },
                     );
                     appearance_reports.push((window, effective_appearance));
@@ -1580,6 +1594,13 @@ impl HeadlessUi {
     fn move_focus(&mut self, target: Option<WidgetId>) {
         if target.is_some_and(|id| !self.can_take_focus(id)) || self.focused == target {
             return;
+        }
+        // A widget taking focus takes it from a toolbar search field.
+        if let Some(id) = target {
+            let window = self.window_of(id);
+            if let Some(w) = self.windows.get_mut(&window) {
+                w.focused_toolbar_item = None;
+            }
         }
         if let Some(old) = self.focused.take() {
             self.event(Event::FocusChanged {

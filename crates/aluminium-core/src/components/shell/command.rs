@@ -145,6 +145,8 @@ pub struct Command {
     pub(crate) checked_with: Option<Rc<dyn Fn() -> bool>>,
     /// The confirmation's "Don't ask again" state, if it has one.
     pub(crate) confirm_suppressed: Option<crate::reactive::Signal<bool>>,
+    /// Rust adapter: the confirmation built as the command is invoked.
+    pub(crate) confirm_with: Option<Rc<dyn Fn() -> Option<Alert>>>,
 }
 
 impl Command {
@@ -156,6 +158,7 @@ impl Command {
             enabled_with: None,
             checked_with: None,
             confirm_suppressed: None,
+            confirm_with: None,
         }
     }
 
@@ -217,6 +220,18 @@ impl Command {
     pub fn confirm(mut self, alert: Alert) -> Self {
         self.props.confirm = Some(alert.props);
         self.confirm_suppressed = alert.suppressed;
+        self.confirm_with = None;
+        self
+    }
+
+    /// [`Command::confirm`] with the alert built each time the command is
+    /// invoked, so it can name what it acts on ("Delete “Groceries”?").
+    /// `None` runs the command without asking. It replaces a
+    /// [`Command::confirm`] alert, and is called untracked.
+    pub fn confirm_with(mut self, alert: impl Fn() -> Option<Alert> + 'static) -> Self {
+        self.props.confirm = None;
+        self.confirm_suppressed = None;
+        self.confirm_with = Some(Rc::new(alert));
         self
     }
 
@@ -376,20 +391,25 @@ pub(crate) fn invoke(command: &Command) -> bool {
     let Some(run) = command.on_invoke.clone() else {
         return true;
     };
-    match &command.props.confirm {
+    // The confirmation: built now, or declared.
+    let confirm: Option<(AlertProps, Option<crate::reactive::Signal<bool>>)> =
+        match &command.confirm_with {
+            Some(build) => crate::reactive::untrack(|| build()).map(|a| (a.props, a.suppressed)),
+            None => command
+                .props
+                .confirm
+                .clone()
+                .map(|props| (props, command.confirm_suppressed)),
+        };
+    match confirm {
         None => crate::reactive::batch(|| run()),
-        Some(_)
-            if command
-                .confirm_suppressed
-                .is_some_and(|s| s.get_untracked()) =>
-        {
+        Some((_, Some(suppressed))) if suppressed.get_untracked() => {
             // "Don't ask again" was confirmed.
             crate::reactive::batch(|| run());
         }
-        Some(alert) => {
-            let suppressed = command.confirm_suppressed;
+        Some((props, suppressed)) => {
             let alert = Alert {
-                props: alert.clone(),
+                props,
                 on_choose: None,
                 suppressed,
             };

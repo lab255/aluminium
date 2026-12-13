@@ -203,7 +203,32 @@ impl HeadlessUi {
                         );
                     }
                 }
-                self.windows.get_mut(&window).expect("open window").toolbar = toolbar;
+                let w = self.windows.get_mut(&window).expect("open window");
+                w.toolbar = toolbar;
+                w.toolbar_search_text.clear();
+                w.focused_toolbar_item = None;
+            }
+            Mutation::SetToolbarSearchText { window, item, text } => {
+                assert!(
+                    self.core.capabilities().toolbar_search_control,
+                    "SetToolbarSearchText without toolbar_search_control"
+                );
+                // Not reported back: the app wrote it.
+                if self.is_toolbar_search(window, item) {
+                    let w = self.windows.get_mut(&window).expect("open window");
+                    w.toolbar_search_text.insert(item, text);
+                    w.toolbar_search_writes += 1;
+                }
+            }
+            Mutation::FocusToolbarItem { window, item } => {
+                assert!(
+                    self.core.capabilities().toolbar_search_control,
+                    "FocusToolbarItem without toolbar_search_control"
+                );
+                if self.is_toolbar_search(window, item) {
+                    let w = self.windows.get_mut(&window).expect("open window");
+                    w.focused_toolbar_item = Some(item);
+                }
             }
             Mutation::SetToolbarItemState {
                 window,
@@ -456,6 +481,32 @@ impl HeadlessUi {
         Ok(())
     }
 
+    /// Whether `item` is a search field of `window`'s current toolbar.
+    fn is_toolbar_search(&self, window: WindowId, item: ToolbarItemId) -> bool {
+        self.windows
+            .get(&window)
+            .and_then(|w| w.toolbar.as_ref())
+            .is_some_and(|t| {
+                t.items
+                    .iter()
+                    .any(|i| i.id == item && matches!(i.kind, ToolbarItemKind::Search { .. }))
+            })
+    }
+
+    /// The text of the search field titled or placeholdered `placeholder`
+    /// on `window`'s toolbar: what the user typed or the app wrote.
+    pub fn toolbar_search_text(&self, window: WindowId, placeholder: &str) -> Option<&str> {
+        let w = self.windows.get(&window)?;
+        let item = w.toolbar.as_ref()?.items.iter().find(
+            |i| matches!(&i.kind, ToolbarItemKind::Search { placeholder: p } if p == placeholder),
+        )?;
+        Some(
+            w.toolbar_search_text
+                .get(&item.id)
+                .map_or("", String::as_str),
+        )
+    }
+
     /// Type into a toolbar search field.
     pub fn search_toolbar(&mut self, window: WindowId, item: ToolbarItemId, text: &str) {
         let found = self
@@ -468,6 +519,11 @@ impl HeadlessUi {
             matches!(found.kind, ToolbarItemKind::Search { .. }) && found.enabled,
             "toolbar item {item:?} is not an enabled search field"
         );
+        self.windows
+            .get_mut(&window)
+            .expect("open window")
+            .toolbar_search_text
+            .insert(item, text.to_string());
         self.event(Event::ToolbarSearchChanged {
             window,
             item,

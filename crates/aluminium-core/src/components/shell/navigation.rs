@@ -15,6 +15,7 @@ use crate::theme::{
     use_theme, ColorToken, ControlState, Platform, SettingsPresentation, Space, TextRole,
     WidthRange,
 };
+use crate::view::Menu;
 use crate::view::{
     show, show_overlay, Button, Column, ElementBuilder, OverlayHandle, OverlayPlacement, Pane, Row,
     Scroll, SplitView, Surface, Text, View,
@@ -37,6 +38,44 @@ pub const INSPECTOR_WIDTH: f32 = 1000.0;
 // ---------------------------------------------------------------------------
 // Sidebar
 
+/// The prefix of a sidebar row's default test id.
+const TEST_ID_PREFIX: &str = "nav.";
+
+/// A sidebar item's test id: its own, else `nav.<key>` for a string or
+/// integer key.
+fn sidebar_test_id<K: 'static>(item: &SidebarItemProps<K>) -> Option<String> {
+    use std::any::Any;
+    if let Some(id) = &item.test_id {
+        return Some(id.clone());
+    }
+    let key: &dyn Any = &item.key;
+    macro_rules! shown {
+        ($($t:ty),*) => {
+            $(if let Some(k) = key.downcast_ref::<$t>() {
+                return Some(format!("{TEST_ID_PREFIX}{k}"));
+            })*
+        };
+    }
+    shown!(
+        &'static str,
+        String,
+        char,
+        u8,
+        u16,
+        u32,
+        u64,
+        u128,
+        usize,
+        i8,
+        i16,
+        i32,
+        i64,
+        i128,
+        isize
+    );
+    None
+}
+
 /// The props of a [`SidebarItem`].
 #[derive(Clone, Debug)]
 #[non_exhaustive]
@@ -46,6 +85,9 @@ pub struct SidebarItemProps<K> {
     pub icon: Option<Icon>,
     /// A count or status at the trailing edge ("3").
     pub badge: Option<Bound<String>>,
+    /// The row's identifier for UI tests. Without one, a string or integer
+    /// key gives `nav.<key>` (see [`SidebarItem::test_id`]).
+    pub test_id: Option<String>,
 }
 
 /// One destination in a [`Sidebar`]: an icon, a title and a badge.
@@ -62,8 +104,17 @@ impl<K> SidebarItem<K> {
                 title: title.into(),
                 icon: None,
                 badge: None,
+                test_id: None,
             },
         }
+    }
+
+    /// The row's identifier for UI tests. Without one, an item whose key
+    /// is a string or an integer is `nav.<key>` (`nav.inbox`, `nav.3`);
+    /// any other key needs one here to be found.
+    pub fn test_id(mut self, id: impl Into<String>) -> Self {
+        self.props.test_id = Some(id.into());
+        self
     }
 
     pub fn icon(mut self, icon: Icon) -> Self {
@@ -136,6 +187,11 @@ pub struct Sidebar<K: 'static> {
     /// Items pinned at the foot of the sidebar (Settings, an account),
     /// sharing the selection.
     pub footer: Vec<SidebarItem<K>>,
+    /// The `context_menu` hook: the menu for the item context-clicked.
+    pub context_menu: Option<Rc<dyn Fn(K) -> Menu>>,
+    /// The `actions` slot: controls at the very foot of the sidebar ("New
+    /// Folder"), after the footer items.
+    pub actions: Vec<View>,
 }
 
 impl<K: Eq + Hash + Clone + 'static> Sidebar<K> {
@@ -145,7 +201,25 @@ impl<K: Eq + Hash + Clone + 'static> Sidebar<K> {
             selection,
             label: None,
             footer: Vec::new(),
+            context_menu: None,
+            actions: Vec::new(),
         }
+    }
+
+    /// The menu for an item the user context-clicks (or opens the menu on
+    /// from the keyboard), given its key. As in a source list, the click
+    /// leaves the selection where it was: the menu acts on the item
+    /// clicked, not the destination shown. An empty menu shows none.
+    pub fn context_menu(mut self, menu: impl Fn(K) -> Menu + 'static) -> Self {
+        self.context_menu = Some(Rc::new(menu));
+        self
+    }
+
+    /// Add a control at the very foot of the sidebar, after the footer
+    /// items: a "New Folder" button.
+    pub fn footer_action(mut self, action: impl Into<View>) -> Self {
+        self.actions.push(action.into());
+        self
     }
 
     /// Pin `item` at the foot of the sidebar.
@@ -172,7 +246,16 @@ impl<K: Eq + Hash + Clone + 'static> From<Sidebar<K>> for View {
             selection,
             label,
             footer,
+            context_menu,
+            actions,
         } = sidebar;
+        // The item's menu, for a list's context click (on no item: none).
+        let menu_for = context_menu.map(|menu| {
+            move |keys: Vec<K>| match keys.into_iter().next() {
+                Some(key) => menu(key),
+                None => Menu::new(""), // empty: no menu
+            }
+        });
         // Choosing a destination leaves a settings page shown in its place.
         if let Some(shell) = shell_context().and_then(|c| c.app) {
             let page = shell.settings.page();
@@ -217,8 +300,10 @@ impl<K: Eq + Hash + Clone + 'static> From<Sidebar<K>> for View {
                 .items
                 .into_iter()
                 .map(|i| {
+                    let test_id = sidebar_test_id(&i.props);
                     let mut row = ListRowProps::new(i.props.title);
                     row.icon = i.props.icon.map(Into::into);
+                    row.test_id = test_id;
                     ListItem::new(i.props.key, row)
                 })
                 .collect();
@@ -229,6 +314,9 @@ impl<K: Eq + Hash + Clone + 'static> From<Sidebar<K>> for View {
             // An untitled section's list is named by the sidebar.
             if let Some(title) = section.title.or_else(|| label.clone()) {
                 list = list.label(title);
+            }
+            if let Some(menu) = menu_for.clone() {
+                list = list.context_menu(menu);
             }
             if !badges.is_empty() {
                 list = list.accessory(move |key| {
@@ -246,19 +334,32 @@ impl<K: Eq + Hash + Clone + 'static> From<Sidebar<K>> for View {
             let items: Vec<ListItem<K>> = footer
                 .into_iter()
                 .map(|i| {
+                    let test_id = sidebar_test_id(&i.props);
                     let mut row = ListRowProps::new(i.props.title);
                     row.icon = i.props.icon.map(Into::into);
+                    row.test_id = test_id;
                     ListItem::new(i.props.key, row)
                 })
                 .collect();
-            surface = surface.child(
-                Column::new().padding(Space::Xs).child(
-                    List::from_items(items)
-                        .selection(selection)
-                        .style(ListStyle::Sidebar)
-                        .sizing(ListSizing::FitContent),
+            let mut list = List::from_items(items)
+                .selection(selection)
+                .style(ListStyle::Sidebar)
+                .sizing(ListSizing::FitContent);
+            if let Some(menu) = menu_for.clone() {
+                list = list.context_menu(menu);
+            }
+            surface = surface.child(Column::new().padding(Space::Xs).child(list));
+        }
+        if !actions.is_empty() {
+            surface = surface.child(slot_tagged(
+                Surface::new().padding(Space::Xs).child(
+                    Row::new()
+                        .gap(Space::Control)
+                        .align(Align::Center)
+                        .children(actions),
                 ),
-            );
+                tags::SIDEBAR_ACTIONS,
+            ));
         }
         if let Some(label) = label {
             surface = surface.a11y_label(label);
@@ -546,17 +647,46 @@ fn build_split(split: NavigationSplit) -> View {
             }
         });
     }
+    // While collapsed, the window's toolbar shows the sidebar toggle (a
+    // shell toolbar's leading item with the sidebar symbol); a window
+    // without one shows the same symbol as a button above the content.
+    let window_shell = shell_context().map(|c| c.window);
+    let show_sidebar: Rc<dyn Fn()> = Rc::new(show_sidebar);
+    if let Some(window) = window_shell.clone() {
+        let toggle = super::app::SidebarToggle {
+            title: props.sidebar_title.clone(),
+            show: show_sidebar.clone(),
+        };
+        let slot = window.sidebar_toggle;
+        effect(move || {
+            let next = compact.get().then(|| toggle.clone());
+            let had = untrack(|| slot.with(Option::is_some));
+            if had != next.is_some() {
+                untrack(|| slot.set(next));
+            }
+        });
+        crate::reactive::on_cleanup(move || {
+            if slot.try_get().flatten().is_some() {
+                slot.set(None);
+            }
+        });
+    }
+    let in_toolbar = move || window_shell.as_ref().is_some_and(|w| w.shell_toolbar.get());
     let sidebar_title = props.sidebar_title.clone();
     let reveal = show(
-        move || compact.get(),
+        move || compact.get() && !in_toolbar(),
         move || {
             let show_sidebar = show_sidebar.clone();
             Row::new()
                 .padding(Space::Xs)
                 .child(slot_tagged(
-                    Button::new(sidebar_title.clone())
-                        .button_style(ButtonStyle::Plain)
-                        .on_click(show_sidebar),
+                    Surface::new()
+                        .a11y_role(crate::protocol::AccessibilityRole::Button)
+                        .a11y_label(sidebar_title.clone())
+                        .tooltip(sidebar_title.clone())
+                        .padding(Space::Xxs)
+                        .on_click(move || show_sidebar())
+                        .child(crate::view::icons::icon(Icon::Sidebar)),
                     tags::SIDEBAR_SHOW,
                 ))
                 .into()

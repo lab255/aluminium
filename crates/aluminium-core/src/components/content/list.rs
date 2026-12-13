@@ -19,8 +19,8 @@ use crate::reactive::{effect, memo, on_cleanup, signal, untrack, Memo, Signal};
 use crate::runtime::FocusHandle;
 use crate::style::Align;
 use crate::theme::{
-    use_theme, Color, ColorToken, ComponentStyle, ControlState, Length, Space, TextRole,
-    ThemeHandle,
+    use_theme, Color, ColorToken, ComponentStyle, ControlState, Length, Space, StateStyle,
+    TextRole, ThemeHandle,
 };
 use crate::view::{
     list_keyed, Column, ElementBuilder, Image, Menu, Row, Scroll, Surface, Text, View,
@@ -122,6 +122,10 @@ pub enum ListStyle {
     /// A sidebar's source list: the `sidebar_row` style, with no list
     /// surface of its own (the sidebar's background shows through).
     Sidebar,
+    /// A list that fills a split pane edge to edge, as a mail or notes
+    /// app's middle column: the `list` style's background without its box
+    /// (no border, no rounded corners), and `list_row` rows.
+    Pane,
 }
 
 /// How tall a [`List`] is.
@@ -354,6 +358,13 @@ pub struct ListRowProps {
     pub subtitle: Option<String>,
     /// The icon at the leading edge, at the row icon size.
     pub icon: Option<RowIcon>,
+    /// Whether the row is shown but unavailable: dimmed, never selected
+    /// (by a click, the keyboard, type-to-select or Select All), skipped
+    /// by the arrow keys, never activated, and reported disabled to
+    /// assistive technology.
+    pub disabled: bool,
+    /// A stable identifier for UI tests on the row. Never read aloud.
+    pub test_id: Option<String>,
 }
 
 impl ListRowProps {
@@ -373,6 +384,18 @@ impl ListRowProps {
     /// [`RowIcon`]).
     pub fn icon(mut self, icon: impl Into<RowIcon>) -> Self {
         self.icon = Some(icon.into());
+        self
+    }
+
+    /// Show the row as unavailable (see [`ListRowProps::disabled`]).
+    pub fn disabled(mut self, disabled: bool) -> Self {
+        self.disabled = disabled;
+        self
+    }
+
+    /// A stable identifier for UI tests on the row.
+    pub fn test_id(mut self, id: impl Into<String>) -> Self {
+        self.test_id = Some(id.into());
         self
     }
 
@@ -534,6 +557,18 @@ impl ListRow {
         self.accessory = Some(accessory.into());
         self
     }
+
+    /// Show the row as unavailable (see [`ListRowProps::disabled`]).
+    pub fn disabled(mut self, disabled: bool) -> Self {
+        self.props.disabled = disabled;
+        self
+    }
+
+    /// A stable identifier for UI tests on the row.
+    pub fn test_id(mut self, id: impl Into<String>) -> Self {
+        self.props.test_id = Some(id.into());
+        self
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -564,10 +599,16 @@ struct State<K: 'static> {
     rows: RefCell<HashMap<K, FocusHandle>>,
     /// Each drawn row's title, for type-to-select.
     titles: RefCell<HashMap<K, String>>,
+    /// The drawn rows that are disabled: never selected nor activated.
+    disabled: RefCell<HashSet<K>>,
     /// What has been typed to select a row, until a pause clears it.
     typeahead: Rc<RefCell<String>>,
     typeahead_timer: RefCell<Option<crate::timer::IntervalHandle>>,
     on_activate: Option<Rc<dyn Fn(Vec<K>)>>,
+    /// Whether a context click on an unselected row selects it: not in a
+    /// sidebar, whose selection is the window's destination (a source
+    /// list's context click outlines the row and leaves the selection).
+    context_selects: bool,
 }
 
 /// How long a pause in typing ends a type-to-select search, in
@@ -609,7 +650,7 @@ impl<K: Eq + Hash + Clone + 'static> State<K> {
     /// The selected keys whose rows are in the list, in list order: what
     /// actions act on.
     fn targets(&self) -> Vec<K> {
-        let mut keys = self.selected_keys();
+        let mut keys = self.enabled_only(self.selected_keys());
         keys.retain(|k| self.index_of(k).is_some());
         keys
     }
@@ -623,12 +664,46 @@ impl<K: Eq + Hash + Clone + 'static> State<K> {
         })
     }
 
+    /// Whether the row `key` is disabled.
+    fn is_disabled(&self, key: &K) -> bool {
+        self.disabled.borrow().contains(key)
+    }
+
+    /// `keys` without the disabled rows.
+    fn enabled_only(&self, mut keys: Vec<K>) -> Vec<K> {
+        let disabled = self.disabled.borrow();
+        if !disabled.is_empty() {
+            keys.retain(|k| !disabled.contains(k));
+        }
+        keys
+    }
+
+    /// The nearest enabled row from index `from`, stepping by `step`
+    /// (`1` down, `-1` up) and stopping at the list's ends; `from` itself
+    /// if it is enabled.
+    fn enabled_from(&self, from: usize, step: isize) -> Option<usize> {
+        untrack(|| {
+            self.keys.with(|keys| {
+                let mut i = from;
+                loop {
+                    let key = keys.get(i)?;
+                    if !self.is_disabled(key) {
+                        return Some(i);
+                    }
+                    i = i.checked_add_signed(step)?;
+                }
+            })
+        })
+    }
+
     fn index_of(&self, key: &K) -> Option<usize> {
         untrack(|| self.keys.with(|keys| keys.iter().position(|k| k == key)))
     }
 
-    /// Replace the selection with `keys` (in list order).
+    /// Replace the selection with `keys` (in list order), leaving out
+    /// disabled rows.
     fn select(&self, keys: Vec<K>) {
+        let keys = self.enabled_only(keys);
         match self.selection {
             Selection::None => {}
             Selection::Single(sig) => {
@@ -664,6 +739,10 @@ impl<K: Eq + Hash + Clone + 'static> State<K> {
         // platform reports separately; elsewhere Control is the primary
         // modifier and toggles.
         if Modifiers::PRIMARY != Modifiers::CONTROL && modifiers.contains(Modifiers::CONTROL) {
+            return;
+        }
+        // A disabled row takes no click.
+        if self.is_disabled(key) {
             return;
         }
         self.focus.focus();
@@ -741,7 +820,7 @@ impl<K: Eq + Hash + Clone + 'static> State<K> {
                     // A list that does not select activates the row last
                     // clicked.
                     SelectionMode::None => untrack(|| self.cursor.get())
-                        .filter(|c| self.index_of(c).is_some())
+                        .filter(|c| self.index_of(c).is_some() && !self.is_disabled(c))
                         .into_iter()
                         .collect(),
                     _ => self.targets(),
@@ -773,15 +852,25 @@ impl<K: Eq + Hash + Clone + 'static> State<K> {
                 let origin = self.keyboard_origin(&selected);
                 let last = count - 1;
                 let page = self.page_rows();
-                let next = match (key, origin) {
-                    (Key::Home, _) => 0,
-                    (Key::End, _) => last,
-                    (Key::ArrowDown, Some(i)) => (i + 1).min(last),
-                    (Key::ArrowUp, Some(i)) => i.saturating_sub(1),
-                    (Key::PageDown, Some(i)) => (i + page).min(last),
-                    (Key::PageUp, Some(i)) => i.saturating_sub(page),
-                    (Key::ArrowDown | Key::PageDown, None) => 0,
-                    _ => last,
+                let (next, down) = match (key, origin) {
+                    (Key::Home, _) => (0, true),
+                    (Key::End, _) => (last, false),
+                    (Key::ArrowDown, Some(i)) => ((i + 1).min(last), true),
+                    (Key::ArrowUp, Some(i)) => (i.saturating_sub(1), false),
+                    (Key::PageDown, Some(i)) => ((i + page).min(last), true),
+                    (Key::PageUp, Some(i)) => (i.saturating_sub(page), false),
+                    (Key::ArrowDown | Key::PageDown, None) => (0, true),
+                    _ => (last, false),
+                };
+                // Past disabled rows the way the key moves, else back the
+                // other way (a disabled row at the end); with none
+                // enabled, the key does nothing.
+                let (on, back) = if down { (1, -1) } else { (-1, 1) };
+                let Some(next) = self
+                    .enabled_from(next, on)
+                    .or_else(|| self.enabled_from(next, back))
+                else {
+                    return true;
                 };
                 let next_key = untrack(|| self.keys.with(|k| k[next].clone()));
                 let extend = mode == SelectionMode::Multiple && modifiers == Modifiers::SHIFT;
@@ -886,9 +975,10 @@ impl<K: Eq + Hash + Clone + 'static> State<K> {
             (query.clone(), origin.unwrap_or(0))
         };
         let matches = |i: &usize| {
-            titles
-                .get(&keys[*i])
-                .is_some_and(|t| t.to_lowercase().starts_with(&search))
+            !self.is_disabled(&keys[*i])
+                && titles
+                    .get(&keys[*i])
+                    .is_some_and(|t| t.to_lowercase().starts_with(&search))
         };
         let found = (start..keys.len()).chain(0..start).find(matches);
         drop(titles);
@@ -911,10 +1001,13 @@ impl<K: Eq + Hash + Clone + 'static> State<K> {
     /// The keys a context click on the row `key` acts on (see
     /// [`List::context_menu`]).
     fn targets_for(&self, key: &K) -> Vec<K> {
+        if self.is_disabled(key) {
+            return Vec::new();
+        }
         if self.is_selected_now(key) {
             return self.targets();
         }
-        if self.mode() != SelectionMode::None {
+        if self.context_selects && self.mode() != SelectionMode::None {
             self.select_only(key);
         }
         vec![key.clone()]
@@ -922,6 +1015,9 @@ impl<K: Eq + Hash + Clone + 'static> State<K> {
 
     /// The state a row is drawn in.
     fn row_state(&self, key: &K) -> ControlState {
+        if self.is_disabled(key) {
+            return ControlState::Disabled;
+        }
         if !self.focus_synced.replace(true) {
             // Rows mount after the list's widget is bound, so this is the
             // first moment its focus, and what an earlier build of the
@@ -989,6 +1085,7 @@ impl<K: Eq + Hash + Clone + 'static> State<K> {
     /// before its items load) are kept.
     fn prune(&self, gone: &HashSet<K>) {
         self.titles.borrow_mut().retain(|k, _| !gone.contains(k));
+        self.disabled.borrow_mut().retain(|k| !gone.contains(k));
         let kept: Vec<K> = untrack(|| match self.selection {
             Selection::Multiple(sig) => sig.get(),
             Selection::Single(sig) => sig.get().into_iter().collect(),
@@ -1123,9 +1220,11 @@ fn mount<T: 'static, K: Eq + Hash + Clone + 'static>(
         focus: FocusHandle::default(),
         rows: RefCell::new(HashMap::new()),
         titles: RefCell::new(HashMap::new()),
+        disabled: RefCell::new(HashSet::new()),
         typeahead: Rc::default(),
         typeahead_timer: RefCell::new(None),
         on_activate,
+        context_selects: list_style != ListStyle::Sidebar,
     });
 
     {
@@ -1254,6 +1353,17 @@ fn mount<T: 'static, K: Eq + Hash + Clone + 'static>(
             |_| ComponentStyle::default(),
             || ControlState::Rest,
         ),
+        // The list's background, edge to edge: the pane's divider is its
+        // edge.
+        ListStyle::Pane => style::paint(
+            surface,
+            |c| {
+                let mut rest = StateStyle::default();
+                rest.background = c.list.rest.background;
+                ComponentStyle::new(rest)
+            },
+            || ControlState::Rest,
+        ),
     };
     tagged(surface, tags::LIST).into()
 }
@@ -1276,6 +1386,7 @@ struct RowLook {
     selected: RowPaint,
     unfocused: RowPaint,
     focused: RowPaint,
+    disabled: RowPaint,
 }
 
 /// A row's paint in one state: every part of the shared `list_row` style
@@ -1310,11 +1421,11 @@ impl RowLook {
             let styles = style::content_styles(t);
             (
                 match list_style {
-                    ListStyle::Plain => styles.list_row,
+                    ListStyle::Plain | ListStyle::Pane => styles.list_row,
                     ListStyle::Sidebar => styles.sidebar_row,
                 },
                 match list_style {
-                    ListStyle::Plain => t.layout.row_height(ControlSize::Regular),
+                    ListStyle::Plain | ListStyle::Pane => t.layout.row_height(ControlSize::Regular),
                     ListStyle::Sidebar => sidebar_row_height(t),
                 },
                 spaces,
@@ -1348,6 +1459,16 @@ impl RowLook {
             selected: paint(ControlState::Selected, ColorToken::SelectedLabel),
             unfocused: paint(ControlState::Pressed, ColorToken::SecondaryLabel),
             focused: paint(ControlState::Focused, ColorToken::SecondaryLabel),
+            disabled: RowPaint {
+                // The style's own disabled colour, else the dimmed label.
+                title: theme.resolve(
+                    style
+                        .disabled
+                        .foreground
+                        .unwrap_or(ColorToken::TertiaryLabel.into()),
+                ),
+                ..paint(ControlState::Disabled, ColorToken::TertiaryLabel)
+            },
         }
     }
 
@@ -1356,6 +1477,7 @@ impl RowLook {
             ControlState::Selected => self.selected,
             ControlState::Pressed => self.unfocused,
             ControlState::Focused => self.focused,
+            ControlState::Disabled => self.disabled,
             _ => self.rest,
         }
     }
@@ -1439,6 +1561,11 @@ fn row_view<K: Eq + Hash + Clone + 'static>(
         .titles
         .borrow_mut()
         .insert(key.clone(), props.title.clone());
+    if props.disabled {
+        state.disabled.borrow_mut().insert(key.clone());
+    } else {
+        state.disabled.borrow_mut().remove(&key);
+    }
     // Only the layout is read tracked: a theme change that moves rows
     // rebuilds them, one that only repaints them reaches the reactive
     // props below and keeps every widget (an accessory's editor and its
@@ -1490,6 +1617,12 @@ fn row_view<K: Eq + Hash + Clone + 'static>(
     };
     if let Some(subtitle) = props.subtitle {
         surface = surface.a11y_help(subtitle);
+    }
+    if props.disabled {
+        surface.el_mut().push_static_prop(Prop::Enabled(false));
+    }
+    if let Some(id) = props.test_id {
+        surface = surface.test_id(id);
     }
     {
         let (state, key) = (state.clone(), key.clone());

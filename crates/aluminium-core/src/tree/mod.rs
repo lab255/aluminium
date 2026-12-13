@@ -77,6 +77,9 @@ pub(crate) use store::{TextOutcome, Tree};
 ///
 /// Version 4 (WS-4D2): `SplitPane` gained `role`, a new `PaneRole`
 /// (content, sidebar or inspector).
+/// TODO(WS-10B2, at merge): the next free version: `Mutation` gained
+/// `SetToolbarSearchText` and `FocusToolbarItem`, and `Capabilities`
+/// gained `toolbar_search_control`.
 pub const PROTOCOL_VERSION: u32 = 4;
 
 /// A node, named by the client. Ids are allocated by the client and never

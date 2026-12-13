@@ -5,7 +5,7 @@ use crate::components::shell::{
     tags, Inspector, NavigationSplit, Sidebar, SidebarItem, SidebarSection, Tab, Tabs,
 };
 use crate::headless::HeadlessUi;
-use crate::protocol::{WidgetKind, WindowId};
+use crate::protocol::{Icon, ToolbarPlacement, WidgetKind, WindowId};
 use crate::reactive::{signal, Signal};
 use crate::theme::Platform;
 use crate::view::{Dyn, Text, TextInput};
@@ -360,4 +360,228 @@ fn a_collapsed_sidebar_over_the_content_keeps_the_settings_entry() {
         0,
         "opening settings hides the overlay"
     );
+}
+
+#[test]
+fn sidebar_rows_have_test_ids_from_their_keys_or_their_own() {
+    #[derive(Clone, PartialEq, Eq, Hash)]
+    enum Page {
+        Archive,
+    }
+    let words = signal(Some("inbox"));
+    let numbers = signal(Some(3u8));
+    let pages = signal(None::<Page>);
+    let app = App::new().window(Window::new("t", move || {
+        crate::view::Column::new()
+            .child(
+                Sidebar::new(words)
+                    .section(SidebarSection::new("Mail").item(SidebarItem::new("inbox", "Inbox")))
+                    .footer(SidebarItem::new("trash", "Trash").test_id("bin")),
+            )
+            .child(
+                Sidebar::new(numbers)
+                    .section(SidebarSection::untitled().item(SidebarItem::new(3u8, "Three"))),
+            )
+            .child(
+                Sidebar::new(pages).section(
+                    SidebarSection::untitled()
+                        .item(SidebarItem::new(Page::Archive, "Archive").test_id("nav.archive")),
+                ),
+            )
+            .into()
+    }));
+    let mut ui = mount(app, Platform::MacOS, Caps::Full);
+    for (id, title) in [
+        ("nav.inbox", "Inbox"),
+        ("bin", "Trash"),
+        ("nav.3", "Three"),
+        ("nav.archive", "Archive"),
+    ] {
+        let row = ui
+            .find_by_test_id(id)
+            .unwrap_or_else(|| panic!("no row with test id {id}"));
+        assert_eq!(ui.widgets[&row].a11y_label.as_deref(), Some(title));
+    }
+    assert!(ui.find_by_test_id("nav.trash").is_none(), "its own id wins");
+    // The test id is the row: clicking it chooses the destination.
+    let archive = ui.find_by_test_id("nav.archive").expect("archive");
+    let f = ui.absolute_frame(archive);
+    let window = ui.window_of(archive);
+    let (x, y) = (f.x + f.width / 2.0, f.y + f.height / 2.0);
+    let button = crate::protocol::PointerButton::Primary;
+    ui.pointer_down(window, x, y, button);
+    ui.pointer_up(window, x, y, button);
+    assert!(pages.get() == Some(Page::Archive));
+}
+
+/// [`mail`] with a shell toolbar.
+fn mail_with_toolbar(current: Signal<Option<&'static str>>) -> App {
+    use crate::components::shell::{Command, CommandGroup, Commands, Toolbar, ToolbarItem};
+    let mut app = mail(current, false).commands(|| {
+        Commands::new().command(CommandGroup::File, Command::new("mail.new", "New Message"))
+    });
+    let window = app
+        .windows
+        .remove(0)
+        .toolbar(|| Toolbar::new().item(ToolbarItem::command("mail.new")).into());
+    app.window(window)
+}
+
+/// The coordinator (WS-11C3 capture): the control that shows a collapsed
+/// sidebar is the toolbar's leading item with the sidebar symbol, not a
+/// text button above the content.
+#[test]
+fn a_collapsed_sidebar_is_shown_from_the_toolbars_sidebar_item() {
+    for (name, platform) in PLATFORMS {
+        let current = signal(Some("inbox"));
+        let mut ui = mount(mail_with_toolbar(current), platform, Caps::Full);
+        assert!(
+            ui.toolbar_item(W, "Show Sidebar").is_none(),
+            "{name}: not while the sidebar is in its pane"
+        );
+        ui.resize(W, 500.0, 500.0);
+        let item = ui
+            .toolbar_item(W, "Show Sidebar")
+            .unwrap_or_else(|| panic!("{name}: a toolbar item"))
+            .clone();
+        assert_eq!(item.icon, Some(Icon::Sidebar), "{name}");
+        assert_eq!(item.placement, ToolbarPlacement::Navigation, "{name}");
+        assert!(
+            tagged(&ui, tags::SIDEBAR_SHOW).is_empty(),
+            "{name}: nothing above the content"
+        );
+        ui.click_toolbar(W, item.id).unwrap();
+        ui.flush();
+        assert_eq!(visible(&ui, "Inbox"), 1, "{name}: shown over the content");
+        current.set(Some("sent"));
+        ui.flush();
+        assert_eq!(visible(&ui, "Inbox"), 0, "{name}: and hidden by a choice");
+        ui.resize(W, 1200.0, 500.0);
+        assert!(
+            ui.toolbar_item(W, "Show Sidebar").is_none(),
+            "{name}: gone once widened"
+        );
+    }
+}
+
+/// Without a toolbar, the control above the content is the sidebar symbol,
+/// named for assistive technology, rather than a text button.
+#[test]
+fn without_a_toolbar_the_sidebar_control_is_the_sidebar_symbol() {
+    let mut ui = mount(mail(signal(None), false), Platform::MacOS, Caps::Full);
+    ui.resize(W, 500.0, 500.0);
+    let show = tagged(&ui, tags::SIDEBAR_SHOW)[0];
+    let w = &ui.widgets[&show];
+    assert_ne!(w.kind, WidgetKind::Button, "not a text button");
+    assert_eq!(w.a11y_label.as_deref(), Some("Show Sidebar"));
+    assert!(
+        !ui.widgets.values().any(|w| w.text == "Show Sidebar"),
+        "no visible title"
+    );
+}
+
+/// Where the toolbar is composed, the sidebar item is in it too.
+#[test]
+fn a_composed_toolbar_has_the_sidebar_item_while_collapsed() {
+    let current = signal(Some("inbox"));
+    let mut ui = mount(
+        mail_with_toolbar(current),
+        Platform::Linux,
+        Caps::NoToolbars,
+    );
+    let shows = |ui: &HeadlessUi| {
+        ui.widgets
+            .iter()
+            .filter(|(id, w)| {
+                !ui.is_hidden(**id)
+                    && (w.text == "Show Sidebar" || w.a11y_label.as_deref() == Some("Show Sidebar"))
+            })
+            .map(|(id, _)| *id)
+            .collect::<Vec<_>>()
+    };
+    assert!(shows(&ui).is_empty());
+    ui.resize(W, 500.0, 500.0);
+    let found = shows(&ui);
+    assert_eq!(found.len(), 1, "one control: the toolbar's");
+    assert!(tagged(&ui, tags::SIDEBAR_SHOW).is_empty());
+    ui.click_id(found[0]);
+    assert_eq!(visible(&ui, "Inbox"), 1, "shown over the content");
+}
+
+/// A folder sidebar: a context menu per folder, and a "New Folder" action
+/// at its foot.
+fn folders(current: Signal<Option<&'static str>>, log: Signal<Vec<String>>) -> App {
+    use crate::view::{Button, Menu, MenuItem};
+    App::new().window(
+        Window::new("Notes", move || {
+            Sidebar::new(current)
+                .section(
+                    SidebarSection::new("Folders")
+                        .item(SidebarItem::new("notes", "Notes"))
+                        .item(SidebarItem::new("ideas", "Ideas")),
+                )
+                .footer(SidebarItem::new("trash", "Trash"))
+                .context_menu(move |key| {
+                    Menu::new("").item(MenuItem::new("Rename", move || {
+                        log.update(|l| l.push(format!("rename {key}")))
+                    }))
+                })
+                .footer_action(
+                    Button::new("New Folder")
+                        .on_click(move || log.update(|l| l.push("new".into()))),
+                )
+                .into()
+        })
+        .size(300.0, 500.0),
+    )
+}
+
+/// The row titled `title` in a sidebar.
+fn sidebar_row(ui: &HeadlessUi, title: &str) -> crate::protocol::WidgetId {
+    tagged(ui, crate::components::content::tags::LIST_ROW)
+        .into_iter()
+        .find(|id| ui.widgets[id].a11y_label.as_deref() == Some(title))
+        .unwrap_or_else(|| panic!("no row {title}"))
+}
+
+#[test]
+fn a_sidebar_items_context_menu_acts_on_it_and_keeps_the_destination() {
+    for (name, platform) in PLATFORMS {
+        let current = signal(Some("notes"));
+        let log = signal(Vec::<String>::new());
+        let mut ui = mount(folders(current, log), platform, Caps::Full);
+        for (title, key) in [("Ideas", "ideas"), ("Trash", "trash")] {
+            let row = sidebar_row(&ui, title);
+            assert!(ui.request_context_menu(row, 1.0, 1.0), "{name}: a menu");
+            ui.choose_context_menu_item(&["Rename"]).unwrap();
+            assert_eq!(
+                log.get().last().cloned(),
+                Some(format!("rename {key}")),
+                "{name}"
+            );
+            assert_eq!(
+                current.get(),
+                Some("notes"),
+                "{name}: the destination stays"
+            );
+        }
+    }
+}
+
+#[test]
+fn a_sidebars_footer_action_sits_at_its_foot() {
+    for (name, platform) in PLATFORMS {
+        let log = signal(Vec::<String>::new());
+        let mut ui = mount(folders(signal(Some("notes")), log), platform, Caps::Full);
+        let actions = tagged(&ui, tags::SIDEBAR_ACTIONS);
+        assert_eq!(actions.len(), 1, "{name}");
+        let trash = ui.absolute_frame(sidebar_row(&ui, "Trash"));
+        let row = ui.absolute_frame(actions[0]);
+        assert!(
+            row.y >= trash.y + trash.height,
+            "{name}: after the footer items"
+        );
+        ui.click("New Folder");
+        assert_eq!(log.get(), vec!["new".to_string()], "{name}");
+    }
 }

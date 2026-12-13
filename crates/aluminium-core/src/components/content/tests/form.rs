@@ -1208,3 +1208,37 @@ fn a_checkbox_row_aligns_to_the_control_column() {
         }
     }
 }
+
+#[test]
+fn a_grouped_sections_footer_sits_inside_the_group_inset() {
+    for (name, theme) in IDIOMS {
+        for style in [FormStyle::Grouped, FormStyle::Columns] {
+            let theme = theme();
+            let inset = theme.layout.row_inset_horizontal;
+            let ui = run(theme, 560.0, 560.0, move || {
+                let s = Settings::new();
+                Page::new()
+                    .child(reference(s, FormContext::Page).style(style))
+                    .into()
+            });
+            let footer = ui.absolute_frame(tagged(&ui, tags::FORM_SECTION_FOOTER)[0]);
+            let label = frame_of(&ui, "Name");
+            if style == FormStyle::Grouped {
+                let group = ui.absolute_frame(group_surfaces(&ui)[0]);
+                assert_eq!(
+                    footer.x - group.x,
+                    inset,
+                    "{name}: the footer starts at the row inset"
+                );
+                assert_eq!(footer.x, label.x, "{name}: with the rows' text");
+                assert!(
+                    footer.x + footer.width <= group.x + group.width - inset + 0.01,
+                    "{name}: and wraps inside the trailing inset"
+                );
+            } else {
+                let header = frame_of(&ui, "Library");
+                assert_eq!(footer.x, header.x, "{name}: at the form's edge");
+            }
+        }
+    }
+}
