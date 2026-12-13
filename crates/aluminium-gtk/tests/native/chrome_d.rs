@@ -38,12 +38,24 @@ pub const CASES: &[Case] = &[
         toolbar_items_are_placed_in_the_header_bar_and_report,
     ),
     (
+        "a_checked_secondary_command_keeps_its_check_mark",
+        a_checked_secondary_command_keeps_its_check_mark,
+    ),
+    (
+        "a_focused_toolbar_button_takes_return_and_space",
+        a_focused_toolbar_button_takes_return_and_space,
+    ),
+    (
         "app_menus_are_the_primary_menu_with_libadwaita",
         app_menus_are_the_primary_menu_with_libadwaita,
     ),
     (
         "every_icon_is_in_the_symbolic_icon_theme",
         every_icon_is_in_the_symbolic_icon_theme,
+    ),
+    (
+        "a_semantic_icon_is_drawn_in_its_tint",
+        a_semantic_icon_is_drawn_in_its_tint,
     ),
     (
         "surface_roles_paint_libadwaitas_surfaces",
@@ -201,7 +213,11 @@ fn toolbar_app(log: &Log, pinned: Signal<bool>) -> App {
     let log = log.clone();
     App::new().window(
         Window::new("Tools", || Text::new("x").into())
-            .size(560.0, 240.0)
+            // Wide enough for the core's composed toolbar (plain GTK),
+            // whose trailing half holds four buttons and the 180 pt search
+            // field: narrower, the core squeezes the field below GTK's
+            // minimum (a core layout issue, reported).
+            .size(960.0, 240.0)
             .toolbar(move || {
                 let push = |what: &'static str| {
                     let log = log.clone();
@@ -251,6 +267,62 @@ fn toolbar_app(log: &Log, pinned: Signal<bool>) -> App {
                     )
             }),
     )
+}
+
+/// Real Return and Space presses activate a focused header-bar toolbar
+/// button: the window's key dispatch leaves native chrome its keys (it
+/// used to consume plain Return, so nothing happened).
+fn a_focused_toolbar_button_takes_return_and_space() {
+    if !GtkTestDriver::uses_libadwaita() {
+        return;
+    }
+    let log: Log = Rc::default();
+    let mut driver = boot(toolbar_app(&log, signal(false)));
+    let (_, add) = item_named(&driver, "Add");
+    let add = add.expect("a header-bar button");
+    assert!(add.grab_focus(), "the button takes focus");
+    driver.pump(SETTLE);
+    driver.key_press(MAIN, Key::Enter, Modifiers::NONE);
+    driver.pump(SETTLE);
+    driver.key_press(MAIN, Key::Space, Modifiers::NONE);
+    driver.pump(SETTLE);
+    assert_eq!(*log.borrow(), ["add", "add"]);
+}
+
+/// A checked command moved into the primary menu keeps its check mark:
+/// its action has a boolean state, which follows the app's `checked`.
+fn a_checked_secondary_command_keeps_its_check_mark() {
+    if !GtkTestDriver::uses_libadwaita() {
+        return;
+    }
+    let pinned = signal(false);
+    let mut driver = boot(
+        App::new().window(
+            Window::new("Menu", || Text::new("x").into())
+                .size(560.0, 240.0)
+                .toolbar(move || {
+                    Toolbar::new().item(
+                        ToolbarItem::button("Pinned")
+                            .placement(ToolbarPlacement::Secondary)
+                            .checked(move || pinned.get())
+                            .on_action(move || pinned.set(!pinned.get())),
+                    )
+                }),
+        ),
+    );
+    let (pin, shown) = item_named(&driver, "Pinned");
+    assert!(shown.is_none(), "in the primary menu");
+    assert_eq!(driver.toolbar_item_checked(MAIN, pin), Some(false));
+    driver.click_toolbar_item(MAIN, pin).unwrap();
+    driver.pump(SETTLE);
+    assert_eq!(
+        driver.toolbar_item_checked(MAIN, pin),
+        Some(true),
+        "checked"
+    );
+    driver.click_toolbar_item(MAIN, pin).unwrap();
+    driver.pump(SETTLE);
+    assert_eq!(driver.toolbar_item_checked(MAIN, pin), Some(false));
 }
 
 fn item_named(driver: &GtkTestDriver, title: &str) -> (ToolbarItemId, Option<gtk4::Widget>) {
@@ -362,7 +434,7 @@ fn toolbar_items_are_placed_in_the_header_bar_and_report() {
     assert!(pinned.get().unwrap().get(), "the app saw the action");
     assert!(toggle.is_active(), "shown pressed");
     log.borrow_mut().clear();
-    driver.type_toolbar_search(MAIN, search, "cats").unwrap();
+    driver.type_in_toolbar_search(MAIN, search, "cats").unwrap();
     driver.pump(SETTLE);
     assert_eq!(*log.borrow(), ["search cats"]);
 }
@@ -413,6 +485,44 @@ fn every_icon_is_in_the_symbolic_icon_theme() {
         .filter(|(_, name)| !theme.has_icon(name))
         .collect();
     assert!(missing.is_empty(), "not in the icon theme: {missing:?}");
+}
+
+/// `Capabilities::icons`: a mounted semantic icon is the theme's symbolic
+/// icon, drawn in its tint (the core skips its own fallback drawing, so an
+/// unhandled `Prop::Icon` would leave the image blank).
+fn a_semantic_icon_is_drawn_in_its_tint() {
+    const RED: Rgba = Rgba::rgb(0xff, 0x00, 0x00);
+    let app = || {
+        App::new().window(
+            Window::new("Icon", || {
+                Row::new()
+                    .padding(20.0)
+                    .child(icon(Icon::Search).size(48.0).color(RED).test_id("search"))
+                    .into()
+            })
+            .size(200.0, 120.0),
+        )
+    };
+    let driver = boot(app());
+    let id = by_test_id(app(), "search");
+    let picture = driver
+        .native_widget(id)
+        .unwrap()
+        .downcast::<gtk4::Picture>()
+        .expect("an image");
+    assert!(picture.paintable().is_some(), "the icon has a paintable");
+    let capture = driver.capture(MAIN).unwrap();
+    let mut red = 0;
+    for y in 0..capture.height {
+        for x in 0..capture.width {
+            let p = capture.pixel(x, y).unwrap();
+            if p.r > 200 && p.g < 60 && p.b < 60 {
+                red += 1;
+            }
+        }
+    }
+    // A 48 pt magnifier's strokes cover a few hundred pixels.
+    assert!(red > 100, "the icon is drawn in its tint: {red} red pixels");
 }
 
 fn split_app(log: &Log) -> App {
@@ -683,6 +793,13 @@ fn layout_metrics_are_measured_from_libadwaitas_widgets() {
     #[cfg(feature = "libadwaita")]
     if GtkTestDriver::uses_libadwaita() {
         let s = GtkTestDriver::layout_metric_sources();
+        // Right to left, the same widgets measure the same spaces (B sits
+        // left of A in the header bar; a row's title inset is from its
+        // right edge), never a negative one.
+        gtk4::Widget::set_default_direction(gtk4::TextDirection::Rtl);
+        let rtl = GtkTestDriver::layout_metric_sources();
+        gtk4::Widget::set_default_direction(gtk4::TextDirection::Ltr);
+        assert_eq!(rtl, s, "right to left measures as left to right");
         // (metric, given to the core, measured from its source, libadwaita's value)
         let rows = [
             (

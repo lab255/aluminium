@@ -191,6 +191,11 @@ pub(crate) fn render(appearance: Option<Appearance>) -> bool {
     #[cfg(feature = "libadwaita")]
     if enabled() {
         let scheme = match appearance {
+            // What the style manager would choose itself: leave it the
+            // scheme, so its own preference (and later changes) stand.
+            Some(appearance) if system_dark() == Some(appearance == Appearance::Dark) => {
+                libadwaita::ColorScheme::Default
+            }
             Some(Appearance::Dark) => libadwaita::ColorScheme::ForceDark,
             Some(Appearance::Light) => libadwaita::ColorScheme::ForceLight,
             _ => libadwaita::ColorScheme::Default,
@@ -203,6 +208,30 @@ pub(crate) fn render(appearance: Option<Appearance>) -> bool {
     }
     let _ = appearance;
     false
+}
+
+#[cfg(feature = "libadwaita")]
+thread_local! {
+    /// The style manager's own preference, as last read while it chose.
+    static SYSTEM_DARK: std::cell::Cell<Option<bool>> = const { std::cell::Cell::new(None) };
+}
+
+/// The style manager's own dark preference (from the portal, or
+/// `ADW_DEBUG_COLOR_SCHEME`): its dark state while the app leaves the
+/// scheme to it, else as last read then (light before any). `None` without
+/// libadwaita.
+pub(crate) fn system_dark() -> Option<bool> {
+    #[cfg(feature = "libadwaita")]
+    if enabled() {
+        let manager = libadwaita::StyleManager::default();
+        if manager.color_scheme() == libadwaita::ColorScheme::Default {
+            let dark = manager.is_dark();
+            SYSTEM_DARK.with(|d| d.set(Some(dark)));
+            return Some(dark);
+        }
+        return Some(SYSTEM_DARK.with(|d| d.get()).unwrap_or(false));
+    }
+    None
 }
 
 /// Whether the style manager renders dark now (`None` without

@@ -149,6 +149,12 @@ pub(crate) fn end_modal_in(shared: &Shared, owner: &gtk4::Window) {
     sync(shared);
 }
 
+/// Windows were presented: an app-modal dialog drawn inside a window
+/// blocks those too (a timer or a worker may open one while it is up).
+pub(crate) fn windows_presented(shared: &Shared) {
+    sync(shared);
+}
+
 /// Make exactly the sheet groups' windows insensitive while an app-modal
 /// dialog is up (and, while an in-window one is, every other window), and
 /// give back what it no longer blocks.

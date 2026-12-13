@@ -305,9 +305,21 @@ pub(super) fn apply(shared: &Rc<Shared>, id: WidgetId, entry: &mut WidgetEntry, 
                 picture.set_filename(None::<&std::path::Path>);
             }
         }
-        Prop::ImageTint(_) => {
-            // Applies to symbols only, which GTK renders empty;
-            // `Capabilities::image_tint` stays false.
+        // `Capabilities::icons`: a semantic icon, tinted by `ImageTint`
+        // (symbols, which GTK renders empty, ignore the tint;
+        // `Capabilities::image_tint` stays false).
+        Prop::Icon(icon) => {
+            entry.state.icon = icon;
+            if let Native::Picture(picture) = &entry.native {
+                super::icons::show(picture, icon, entry.state.icon_tint);
+            }
+        }
+        Prop::ImageTint(tint) => {
+            let tint = resolve_color(tint);
+            entry.state.icon_tint = Some(tint);
+            if let (Native::Picture(picture), Some(icon)) = (&entry.native, entry.state.icon) {
+                super::icons::show(picture, Some(icon), Some(tint));
+            }
         }
         Prop::Fit(fit) => {
             if let Native::Picture(picture) = &entry.native {

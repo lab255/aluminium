@@ -59,15 +59,16 @@ pub(super) fn attach(shared: &Rc<Shared>, window: WindowId, gtk_window: &gtk4::A
         let Some(shared) = weak.upgrade() else {
             return glib::Propagation::Proceed;
         };
-        if shared.suppress.get() {
+        if shared.suppress.get() || native_owns(&shared, window, keyval, state) {
             return glib::Propagation::Proceed;
         }
-        // The Menu key asks for the focused widget's context menu.
-        if keyval == gdk::Key::Menu
-            && !composing(&shared, window)
-            && request_context_menu(&shared, window)
-        {
-            return glib::Propagation::Stop;
+        // The Menu key asks for the focused widget's context menu (not
+        // one behind a modal surface).
+        if keyval == gdk::Key::Menu && !composing(&shared, window) {
+            let modal = topmost_modal(&shared, window);
+            if request_context_menu(&shared, window, modal.as_ref()) {
+                return glib::Propagation::Stop;
+            }
         }
         let Some((key, modifiers)) = translate(controller, keyval, keycode, state) else {
             return glib::Propagation::Proceed;
@@ -79,6 +80,43 @@ pub(super) fn attach(shared: &Rc<Shared>, window: WindowId, gtk_window: &gtk4::A
         }
     });
     gtk_window.add_controller(controller);
+}
+
+/// Whether GTK, not the core's dispatch, gets this key: everything while
+/// a libadwaita alert is shown inside the window (its buttons and Escape
+/// answer it, and the content behind is inert), and plain Return or Space
+/// while focus is on native chrome outside the content (a header-bar
+/// toolbar button or search field), which activates that widget.
+fn native_owns(
+    shared: &Shared,
+    window: WindowId,
+    keyval: gdk::Key,
+    state: gdk::ModifierType,
+) -> bool {
+    if shared.alerts.borrow().in_window(window) {
+        return true;
+    }
+    let activates = matches!(
+        keyval,
+        gdk::Key::Return | gdk::Key::KP_Enter | gdk::Key::ISO_Enter | gdk::Key::space
+    );
+    let modifiers = gdk::ModifierType::SHIFT_MASK
+        | gdk::ModifierType::CONTROL_MASK
+        | gdk::ModifierType::ALT_MASK
+        | gdk::ModifierType::SUPER_MASK
+        | gdk::ModifierType::META_MASK;
+    if !activates || state.intersects(modifiers) {
+        return false;
+    }
+    let state = shared.state.borrow();
+    let Some(entry) = state.windows.get(&window) else {
+        return false;
+    };
+    let Some(focus) = gtk4::prelude::RootExt::focus(&entry.window) else {
+        return false;
+    };
+    let content: &gtk4::Widget = entry.root.upcast_ref();
+    !(focus == *content || focus.is_ancestor(content))
 }
 
 /// The protocol key and modifiers for a GDK key event. Letters are lower
@@ -220,10 +258,6 @@ pub(super) fn on_key(
         return false;
     }
     let plain = modifiers.is_empty();
-    // Shift-F10, like the Menu key, asks for a context menu.
-    if key == Key::F(10) && modifiers == Modifiers::SHIFT && request_context_menu(shared, window) {
-        return true;
-    }
     // `Capabilities::modal_surfaces`: while a modal surface is shown, the
     // widgets behind it are inert. A focused control outside it gets no key
     // (the key goes on to the modal's roles), and key equivalents and
@@ -240,6 +274,14 @@ pub(super) fn on_key(
     let all_focused = focused_in(shared, window);
     let focused =
         all_focused.filter(|(id, _)| modal.as_ref().is_none_or(|m| inside(shared, *id, m)));
+    // Shift-F10, like the Menu key, asks for the focused widget's context
+    // menu: not one behind a modal surface.
+    if key == Key::F(10)
+        && modifiers == Modifiers::SHIFT
+        && request_context_menu(shared, window, modal.as_ref())
+    {
+        return true;
+    }
     // Plain Return goes to a focused push button or clickable surface
     // first where the platform gives it to the focused control.
     let return_to_focused =
@@ -300,6 +342,11 @@ pub(super) fn on_key(
                 // the default button sees the committed value.
                 if let Some(commit) = entry_widget {
                     commit();
+                }
+                // A `ValueChanged` handler that showed or closed a modal
+                // took the key with it.
+                if topmost_modal(shared, window) != modal {
+                    return true;
                 }
             }
             WidgetKind::Button | WidgetKind::Checkbox | WidgetKind::Switch
@@ -410,10 +457,17 @@ fn inside(shared: &Shared, id: WidgetId, modal: &gtk4::Widget) -> bool {
 
 /// The Menu key or Shift-F10: ask for the context menu of the focused
 /// widget of `window`, at its centre, when it has one. `true` when asked.
-fn request_context_menu(shared: &Rc<Shared>, window: WindowId) -> bool {
+fn request_context_menu(
+    shared: &Rc<Shared>,
+    window: WindowId,
+    modal: Option<&gtk4::Widget>,
+) -> bool {
     let Some((id, _)) = focused_in(shared, window) else {
         return false;
     };
+    if modal.is_some_and(|m| !inside(shared, id, m)) {
+        return false;
+    }
     let target = {
         let state = shared.state.borrow();
         state

@@ -58,8 +58,16 @@ pub const CASES: &[Case] = &[
         scroll_to_visible_scrolls_the_least_distance,
     ),
     (
+        "scroll_to_visible_reaches_through_a_split_pane",
+        scroll_to_visible_reaches_through_a_split_pane,
+    ),
+    (
         "accent_is_the_fill_and_link_the_text_variant_in_both_appearances",
         accent_is_the_fill_and_link_the_text_variant_in_both_appearances,
+    ),
+    (
+        "an_accent_does_not_outlive_its_backend",
+        an_accent_does_not_outlive_its_backend,
     ),
     (
         "text_on_accent_and_selected_text_are_the_themes_foregrounds",
@@ -544,6 +552,61 @@ fn scroll_to_visible_scrolls_the_least_distance() {
     assert_eq!(scroll_value(&driver, scroll), 40.0);
 }
 
+thread_local! {
+    static PANE_TARGET: RefCell<Option<FocusHandle>> = const { RefCell::new(None) };
+}
+
+/// A target inside a split view's pane, the split view below the fold of a
+/// scroll view: `ScrollToVisible` walks up through the pane (offset by
+/// its place in the split view) to the scroll view and scrolls it.
+fn scroll_to_visible_reaches_through_a_split_pane() {
+    use aluminium_core::view::{Pane, SplitView};
+    let app = || {
+        App::new().window(
+            Window::new("Panes", || {
+                let target = FocusHandle::new();
+                PANE_TARGET.with(|t| *t.borrow_mut() = Some(target.clone()));
+                let split = SplitView::new()
+                    .pane(Pane::new(Text::new("Side")).size(80.0))
+                    .pane(Pane::new(
+                        Column::new().child(
+                            Surface::new()
+                                .height(20.0)
+                                .focus_handle(&target)
+                                .child(Text::new("Target")),
+                        ),
+                    ));
+                let document = Column::new()
+                    .child(Surface::new().height(300.0))
+                    .child(Surface::new().height(120.0).child(split));
+                Column::new()
+                    .padding(10.0)
+                    .child(Scroll::new(document).height(100.0).test_id("scroll"))
+                    .child(Button::new("Show").on_click(|| {
+                        PANE_TARGET.with(|t| t.borrow().as_ref().unwrap().scroll_to_visible());
+                    }))
+                    .into()
+            })
+            .size(300.0, 200.0),
+        )
+    };
+    let scroll = by_test_id(app(), "scroll");
+    let mut driver = boot(app());
+    assert_eq!(scroll_value(&driver, scroll), 0.0);
+    driver.perform(find_text(&driver, "Show").unwrap(), NativeAction::Click);
+    driver.pump(SETTLE);
+    let value = scroll_value(&driver, scroll);
+    let page = driver
+        .native_widget(scroll)
+        .and_downcast::<gtk4::ScrolledWindow>()
+        .unwrap()
+        .vadjustment()
+        .page_size();
+    // The target spans 300..320 in the document (the split view's pane
+    // starts at its top): its bottom at the view's bottom.
+    assert_eq!(value, 320.0 - page, "scrolled to the target in the pane");
+}
+
 // ---- accent ------------------------------------------------------------------
 
 fn swatch_app() -> App {
@@ -686,6 +749,29 @@ fn text_on_accent_and_selected_text_are_the_themes_foregrounds() {
     }
     driver.simulate_system_appearance(None);
     driver.pump(SETTLE);
+}
+
+/// The accent a backend defines goes with it: a backend created after it
+/// in the same process paints the theme's own accent, not the red the
+/// first one was left with.
+fn an_accent_does_not_outlive_its_backend() {
+    let red = Rgba::rgb(0xd3, 0x04, 0x03);
+    let theirs = theme_accent();
+    assert_ne!(theirs, Some(red));
+    {
+        let mut driver = boot(swatch_app());
+        let mut environment = Environment::default();
+        environment.accent = Some(red);
+        driver.simulate_environment(Some(environment)).unwrap();
+        driver.pump(SETTLE);
+        assert_eq!(theme_color("accent_bg_color"), Some(red), "defined");
+        // Dropped with the accent still set.
+    }
+    let mut driver = boot(swatch_app());
+    driver.pump(SETTLE);
+    let accent = by_test_id(swatch_app(), "accent");
+    assert_eq!(theme_accent(), theirs, "the theme's accent is back");
+    assert_eq!(paints(&driver, accent), theirs);
 }
 
 /// The desktop's accent changing (the portal's `accent-color`, simulated)

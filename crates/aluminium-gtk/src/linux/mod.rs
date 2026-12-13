@@ -287,6 +287,9 @@ pub(crate) struct WidgetState {
     disabled: bool,
     /// Surfaces: an in-window modal (`Prop::Modal`).
     modal: bool,
+    /// Images: the semantic icon shown (`Prop::Icon`) and its tint.
+    icon: Option<aluminium_core::protocol::Icon>,
+    icon_tint: Option<aluminium_core::protocol::Rgba>,
     button_style: ButtonStyle,
     control_size: ControlSize,
     /// Asks for a context menu (`Prop::ContextMenu`).
@@ -723,6 +726,7 @@ pub(crate) fn apply(shared: &Rc<Shared>, batch: Vec<Mutation>) {
     }
     shared.syncing_focus.set(quiet);
     if presented {
+        sheets::windows_presented(shared);
         // Showing a window and moving its focus can reset its default
         // widget.
         shared.defaults_dirty.set(true);

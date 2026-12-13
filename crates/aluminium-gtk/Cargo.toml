@@ -55,6 +55,12 @@ harness = false
 name = "native_hidpi"
 harness = false
 
+# libadwaita's style manager reads its debug preferences once, when it
+# starts, so these cases need a process of their own too.
+[[test]]
+name = "native_adw_env"
+harness = false
+
 [[test]]
 name = "native_wayland"
 harness = false

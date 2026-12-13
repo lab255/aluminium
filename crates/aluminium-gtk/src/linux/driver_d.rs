@@ -320,8 +320,9 @@ impl GtkTestDriver {
     }
 
     /// Replace the text of search item `item` of `window`, as typing would
-    /// (one `ToolbarSearchChanged`).
-    pub fn type_toolbar_search(
+    /// (one `ToolbarSearchChanged`). The test kit's
+    /// `Input::TypeInToolbarSearch` forwards here by this name.
+    pub fn type_in_toolbar_search(
         &mut self,
         window: WindowId,
         item: ToolbarItemId,
@@ -437,6 +438,19 @@ impl GtkTestDriver {
                 (item, shown)
             })
             .collect()
+    }
+
+    /// Whether toolbar item `item` of `window` shows as checked: a toggle's
+    /// state, or a primary-menu entry's check mark (its action's boolean
+    /// state). `None` for an item that shows no checked state.
+    pub fn toolbar_item_checked(&self, window: WindowId, item: ToolbarItemId) -> Option<bool> {
+        let state = self.shared.state.borrow();
+        let (_, widget) = state.windows.get(&window)?.chrome.item(item)?;
+        match widget {
+            ItemWidget::Toggle(t) => Some(t.is_active()),
+            ItemWidget::MenuEntry(a) => a.state()?.get::<bool>(),
+            _ => None,
+        }
     }
 
     /// The symbolic icon name `icon` is shown with, and every icon the
