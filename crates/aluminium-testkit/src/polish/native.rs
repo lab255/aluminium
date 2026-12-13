@@ -4,7 +4,7 @@
 //!
 //! A driver reads a widget back by id but cannot list its widgets or say
 //! what they are for, so [`mount_on`] mounts a headless shadow of the same
-//! app first ([`mount_with`]): it supplies each widget's kind, text, font,
+//! app first ([`mount_with`](super::mount_with)): it supplies each widget's kind, text, font,
 //! tags (test identifiers and `.polish_tag`), roles and colours. The
 //! driver supplies everything geometric: each widget's frame (composed
 //! from the native frames up its native parents), whether it or a native
@@ -21,7 +21,7 @@
 //! metrics the frames came from.
 
 use super::model::RESIZES;
-use super::{mount_with, Controls, Layout, MountOptions};
+use super::{mount_app, Controls, Layout, MountOptions};
 use crate::driver::{TestDriverExt, WindowReadback};
 use crate::scenario::WindowAction;
 use aluminium_core::{App, NativeParent, Rect, View, WidgetId, WindowId};
@@ -63,12 +63,16 @@ pub fn mount_native<D: TestDriverExt>(
     content: impl Fn() -> View + Clone + 'static,
 ) -> Result<Layout, String> {
     // The shadow composes what the backend composes: told the driver's
-    // capabilities, it gives each widget the backend's id.
+    // capabilities, it gives each widget the backend's id. It runs the app
+    // as the driver does (`shadow_app`): with Win32's capabilities `Auto`
+    // resolves themed, so a driver that pinned the native tier must have
+    // its shadow pinned too, or the two lay out different widgets.
     let options = match driver.capabilities() {
         Some(capabilities) => options.capabilities(capabilities),
         None => options,
     };
-    let mut layout = mount_with(options, content);
+    let app = driver.shadow_app(options.app(content));
+    let mut layout = mount_app(options, app);
     layout.installed = driver.installed_layout_metrics();
     // The widgets the shadow has after each resize (resized in lockstep,
     // as below): what the backend must show at that size. A widget the app
@@ -247,4 +251,100 @@ fn frames<D: TestDriverExt>(
         out.insert(*id, (frame, hidden, origin));
     }
     Ok(out)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::driver::HeadlessDriver;
+    use crate::polish::{scenes, Preset};
+    use aluminium_core::inspect::{BackendTestDriver, NativeAction, WidgetSnapshot};
+    use aluminium_core::{Capabilities, ControlStyle};
+
+    /// Capabilities under which `ControlStyle::Auto` resolves to the
+    /// themed tier, as Win32's do: the themed primitives, and native
+    /// controls short of the bar (no button styles or control sizes).
+    fn themed_by_auto() -> Capabilities {
+        let mut caps = aluminium_core::headless::headless_capabilities();
+        caps.shapes = true;
+        caps.surface_corner_radii = true;
+        caps
+    }
+
+    fn pin_native(app: App) -> App {
+        app.map_theme(|t| {
+            if t.control_style == ControlStyle::Auto {
+                t.with_control_style(ControlStyle::Native)
+            } else {
+                t
+            }
+        })
+    }
+
+    /// The loopback driver as Win32's `native::launch` runs: `Auto` pinned
+    /// to the native tier on a backend where it would resolve themed, with
+    /// the same pin for its shadow.
+    struct Pinned(HeadlessDriver);
+
+    impl BackendTestDriver for Pinned {
+        fn pump(&mut self, max: Duration) {
+            self.0.pump(max)
+        }
+        fn snapshot(&self, id: WidgetId) -> Option<WidgetSnapshot> {
+            self.0.snapshot(id)
+        }
+        fn perform(&mut self, id: WidgetId, action: NativeAction) {
+            self.0.perform(id, action)
+        }
+    }
+
+    impl TestDriverExt for Pinned {
+        fn perform_window(&mut self, window: WindowId, action: &WindowAction) {
+            self.0.perform_window(window, action)
+        }
+        fn window(&self, window: WindowId) -> WindowReadback {
+            self.0.window(window)
+        }
+        fn capabilities(&self) -> Option<Capabilities> {
+            self.0.capabilities()
+        }
+        fn installed_layout_metrics(
+            &self,
+        ) -> Option<(aluminium_core::Platform, aluminium_core::LayoutMetrics)> {
+            self.0.installed_layout_metrics()
+        }
+        fn shadow_app(&self, app: App) -> App {
+            pin_native(app)
+        }
+    }
+
+    /// The shadow runs the app as the driver does (`shadow_app`): with the
+    /// driver's capabilities alone it resolves `Auto` themed while the
+    /// driver shows native controls, and the readback finds widgets the
+    /// backend does not have ("TextInput #11 is not in the native tree").
+    #[test]
+    fn the_shadow_takes_the_drivers_pinned_control_tier() {
+        let caps = themed_by_auto();
+        assert_eq!(
+            aluminium_core::controls::resolve_auto(
+                aluminium_core::controls::ControlKind::Button,
+                &caps,
+                true
+            ),
+            aluminium_core::controls::Tier::Themed,
+            "Auto resolves themed under these capabilities"
+        );
+        let options = MountOptions::new(Preset::Windows, scenes::SIZE);
+        let layout = mount_on_heuristic(options, scenes::settings(scenes::Fault::None), |app| {
+            Ok::<_, String>(Pinned(HeadlessDriver::with_capabilities(
+                pin_native(app),
+                caps,
+            )))
+        })
+        .unwrap_or_else(|e| panic!("the readback matches the shadow: {e}"));
+        assert!(layout
+            .nodes
+            .iter()
+            .any(|n| n.kind == aluminium_core::WidgetKind::TextInput));
+    }
 }

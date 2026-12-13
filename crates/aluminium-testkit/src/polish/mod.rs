@@ -73,7 +73,7 @@ pub use contrast::{
     theme_contrast_with, CONTRAST_PAIRS,
 };
 pub use model::{
-    mount, mount_with, Controls, Layout, MountOptions, Node, PresetMetrics, WindowLayout,
+    mount, mount_app, mount_with, Controls, Layout, MountOptions, Node, PresetMetrics, WindowLayout,
 };
 
 use aluminium_core::protocol::ToolbarItemKind;
