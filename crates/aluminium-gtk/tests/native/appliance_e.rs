@@ -25,6 +25,10 @@ use std::time::{Duration, Instant};
 pub const CASES: &[Case] = &[
     // Web views.
     (
+        "web_without_the_webkit_feature_the_core_shows_its_fallback",
+        web_without_the_webkit_feature_the_core_shows_its_fallback,
+    ),
+    (
         "web_a_web_view_loads_its_url_and_reports_the_navigation_and_title",
         web_a_web_view_loads_its_url_and_reports_the_navigation_and_title,
     ),
@@ -295,6 +299,14 @@ fn web_supported(driver: &GtkTestDriver) -> bool {
 
 // ---- web view pages -----------------------------------------------------
 
+/// WebKit runs its web processes in a bubblewrap sandbox, which cannot
+/// create namespaces in containers or on runners that restrict
+/// unprivileged user namespaces (Ubuntu 24.04's AppArmor default). These
+/// tests load only their own local pages.
+fn no_webkit_sandbox() {
+    std::env::set_var("WEBKIT_DISABLE_SANDBOX_THIS_IS_DANGEROUS", "1");
+}
+
 /// A directory of local pages for this process.
 fn pages() -> PathBuf {
     let dir = std::env::temp_dir().join(format!("alu-gtk-web-{}", std::process::id()));
@@ -365,11 +377,7 @@ fn open_web(
         messages.clone(),
         default_clicks.clone(),
     );
-    // WebKit runs its web processes in a bubblewrap sandbox, which cannot
-    // create namespaces in containers or on runners that restrict
-    // unprivileged user namespaces (Ubuntu 24.04's AppArmor default).
-    // These tests load only their own local pages.
-    std::env::set_var("WEBKIT_DISABLE_SANDBOX_THIS_IS_DANGEROUS", "1");
+    no_webkit_sandbox();
     let start = start.to_owned();
     let app = App::new().window(
         Window::new("Web", move || {
@@ -521,6 +529,33 @@ fn parse_strings(json: &str) -> Vec<String> {
 }
 
 // ---- web view tests -----------------------------------------------------
+
+/// Built without `webkit` (`--no-default-features --features
+/// libadwaita`), `web_view` is off and the core composes its fallback, the
+/// URL as text. With the feature, a real web view and no fallback.
+fn web_without_the_webkit_feature_the_core_shows_its_fallback() {
+    no_webkit_sandbox();
+    let address = url("a");
+    let shown = address.clone();
+    let driver = boot(App::new().window(
+        Window::new("Fallback", move || WebView::new(shown.clone()).into()).size(400.0, 300.0),
+    ));
+    let web_views = driver
+        .widgets()
+        .iter()
+        .filter(|(_, k)| *k == WidgetKind::WebView)
+        .count();
+    if web_supported(&driver) {
+        assert_eq!(web_views, 1);
+        assert!(find_text(&driver, &address).is_none(), "no fallback text");
+    } else {
+        assert_eq!(web_views, 0, "no native web view");
+        assert!(
+            find_text(&driver, &address).is_some(),
+            "the URL is shown as text"
+        );
+    }
+}
 
 fn web_a_web_view_loads_its_url_and_reports_the_navigation_and_title() {
     let Some(w) = open_web(&url("a"), Some(|_| false)) else {
