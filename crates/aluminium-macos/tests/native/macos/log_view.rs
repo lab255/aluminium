@@ -51,6 +51,18 @@ pub const TESTS: &[(&str, fn())] = &[
         ten_thousand_lines_cost_only_what_is_appended,
     ),
     (
+        "log_view::a_log_opened_on_text_it_holds_starts_at_the_end_and_follows",
+        a_log_opened_on_text_it_holds_starts_at_the_end_and_follows,
+    ),
+    (
+        "log_view::a_clicked_log_keeps_first_responder_for_selecting_and_copying",
+        a_clicked_log_keeps_first_responder_for_selecting_and_copying,
+    ),
+    (
+        "log_view::the_snapshot_reports_the_logs_text",
+        the_snapshot_reports_the_logs_text,
+    ),
+    (
         "log_view::a_log_view_is_an_application_log_to_accessibility",
         a_log_view_is_an_application_log_to_accessibility,
     ),
@@ -315,5 +327,64 @@ fn a_log_view_is_an_application_log_to_accessibility() {
     assert!(
         tree.lines().any(|l| l.trim_start().starts_with("log")),
         "no log role in\n{tree}"
+    );
+}
+
+/// A log opened on text appended before it was built (a log window
+/// opened on demand) shows the end, and keeps following: its scroll
+/// position at the top is not the user scrolling up.
+fn a_log_opened_on_text_it_holds_starts_at_the_end_and_follows() {
+    let action: Action = Rc::default();
+    let handle = LogHandle::new();
+    handle.append(numbered(0, 200));
+    let h = handle.clone();
+    let mut driver = driver(log_app(&action, move || LogView::new(&h)));
+    let id = only(&driver, WidgetKind::LogView);
+    driver.pump(SETTLE);
+    assert_eq!(driver.log_line_count(id), Some(200));
+    assert_eq!(driver.log_at_end(id), Some(true), "opened at the end");
+    append(&mut driver, &action, &handle, numbered(200, 201));
+    assert_eq!(driver.log_at_end(id), Some(true), "and follows");
+}
+
+/// The driver's snapshot of a log view carries its text, as the
+/// conformance reference reports it.
+fn the_snapshot_reports_the_logs_text() {
+    let (mut driver, action, log, id) = setup(LogView::new);
+    append(&mut driver, &action, &log, "one\n".into());
+    append(&mut driver, &action, &log, "two\n".into());
+    assert_eq!(
+        driver.snapshot(id).and_then(|s| s.text).as_deref(),
+        Some("one\ntwo\n")
+    );
+}
+
+/// A click in the log makes its text view first responder (to select and
+/// copy, ⌘C), and the backend leaves it there although the core does not
+/// focus log views.
+fn a_clicked_log_keeps_first_responder_for_selecting_and_copying() {
+    let (mut driver, action, log, id) = setup(LogView::new);
+    append(&mut driver, &action, &log, numbered(0, 5));
+    let window = aluminium_core::WindowId(1);
+    let mtm = objc2::MainThreadMarker::new().expect("main thread");
+    #[allow(deprecated)]
+    objc2_app_kit::NSApplication::sharedApplication(mtm).activateIgnoringOtherApps(true);
+    let native = driver.window(window).expect("window");
+    native.makeKeyAndOrderFront(None);
+    driver.pump(SETTLE);
+    let frame = driver.snapshot(id).expect("snapshot").frame;
+    let (x, y) = (frame.x + 40.0, frame.y + 10.0);
+    driver
+        .pointer_down(window, x, y, PointerButton::Primary)
+        .expect("press");
+    driver
+        .pointer_up(window, x, y, PointerButton::Primary)
+        .expect("release");
+    driver.pump(SETTLE);
+    let responder = native.firstResponder().expect("a first responder");
+    assert!(
+        responder.downcast_ref::<NSTextView>().is_some(),
+        "the log's text view keeps first responder, not {:?}",
+        responder.class().name()
     );
 }

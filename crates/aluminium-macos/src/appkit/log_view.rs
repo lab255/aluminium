@@ -63,6 +63,10 @@ pub(super) struct LogView {
     attributes: Retained<NSDictionary<NSAttributedStringKey, AnyObject>>,
     /// A follow-the-tail scroll is queued for the end of the batch.
     scroll_queued: bool,
+    /// Text was set while following: the view belongs at the end as soon
+    /// as it has a size (a log opened on text it already holds), whatever
+    /// its initial scroll position says about the user.
+    pin_end: bool,
     /// What crossed into the text storage, for tests: UTF-16 units
     /// inserted and deleted, and edits made.
     pub(super) stats: LogStats,
@@ -122,6 +126,7 @@ pub(super) fn create_log_view(mtm: MainThreadMarker) -> NativeWidget {
         font_size: size,
         attributes: attributes(size),
         scroll_queued: false,
+        pin_end: false,
         stats: LogStats::default(),
     };
     log.text.setFont(Some(&monospaced(size)));
@@ -177,6 +182,7 @@ impl LogView {
         self.stats.inserted_units += self.length as u64;
         self.lines = lines.into();
         self.open = open;
+        self.pin_end = self.follow_tail && self.length > 0;
         self.trim();
     }
 
@@ -295,7 +301,10 @@ pub(super) fn apply_prop(entry: &mut WidgetEntry, prop: Prop) {
             log.max_lines = max;
             log.trim();
         }
-        Prop::FollowTail(follow) => log.follow_tail = follow,
+        Prop::FollowTail(follow) => {
+            log.follow_tail = follow;
+            log.pin_end &= follow;
+        }
         _ => {}
     }
 }
@@ -324,7 +333,7 @@ impl Shared {
             NativeWidget::LogView(log) => {
                 // Decide before the text lands: at the end now (or already
                 // following in this batch) means follow.
-                let follow = log.follow_tail && (log.scroll_queued || log.at_end());
+                let follow = log.follow_tail && (log.scroll_queued || log.pin_end || log.at_end());
                 log.append(text);
                 queue = follow && !log.scroll_queued;
                 log.scroll_queued |= follow;
@@ -337,13 +346,36 @@ impl Shared {
         }
     }
 
+    /// After `SetFrame`: a log pinned to its end (opened on text while
+    /// following) scrolls there once the batch is laid out.
+    pub(super) fn log_frame_changed(self: &Rc<Self>, id: WidgetId) {
+        let queue = {
+            let mut st = self.state.borrow_mut();
+            match st.widgets.get_mut(&id).map(|e| &mut e.widget) {
+                Some(NativeWidget::LogView(log)) if log.pin_end && !log.scroll_queued => {
+                    log.scroll_queued = true;
+                    true
+                }
+                _ => false,
+            }
+        };
+        if queue {
+            queue_follow(Rc::downgrade(self), id);
+        }
+    }
+
     /// Scroll log view `id` to its end, if a follow is still queued.
     fn follow_log(&self, id: WidgetId) {
         let target = {
             let mut st = self.state.borrow_mut();
             match st.widgets.get_mut(&id).map(|e| &mut e.widget) {
                 Some(NativeWidget::LogView(log)) => {
-                    std::mem::take(&mut log.scroll_queued).then(|| (log.text.clone(), log.length))
+                    let follow = std::mem::take(&mut log.scroll_queued);
+                    // Pinned until a scroll to the end happens at a size.
+                    if follow && log.scroll.frame().size.height > 0.0 {
+                        log.pin_end = false;
+                    }
+                    follow.then(|| (log.text.clone(), log.length))
                 }
                 _ => None,
             }

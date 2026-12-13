@@ -1702,8 +1702,11 @@ impl BackendTestDriver for MacosTestDriver {
             // `Enabled` on a surface (a themed control) is what assistive
             // technology is told.
             NativeWidget::Surface(view) => snapshot.enabled = view.is_enabled(),
-            // As headless: no text, value or selection for these.
-            NativeWidget::WebView(_) | NativeWidget::LogView(_) => {}
+            // A log's text, as the text storage holds it (what the
+            // conformance reference reports); a web view's page is the
+            // engine's.
+            NativeWidget::LogView(log) => snapshot.text = Some(log.string()),
+            NativeWidget::WebView(_) => {}
         }
         let (baseline, alignment) = super::metrics::readbacks(entry);
         snapshot.first_baseline = baseline;

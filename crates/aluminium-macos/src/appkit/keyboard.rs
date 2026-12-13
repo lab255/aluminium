@@ -391,6 +391,7 @@ impl Shared {
             Some(RoleTarget::Surface(surface))
                 if surface.window().is_some()
                     && surface.is_clickable()
+                    && surface.is_enabled()
                     && !surface.isHiddenOrHasHiddenAncestor() =>
             {
                 surface.perform_press();
@@ -494,7 +495,7 @@ impl Shared {
     }
 
     /// Steps 3 and 4: the button a key equivalent picks in `window`, and
-    /// what a role picks, if anything: a visible clickable surface with
+    /// what a role picks, if anything: a visible, enabled, clickable surface with
     /// the role (`surface_button_roles`; the topmost, last in document
     /// order, first: a popover's scrim), else the first visible, enabled
     /// button with it.
@@ -520,6 +521,7 @@ impl Shared {
                 };
                 (entry.button_role == role
                     && surface.is_clickable()
+                    && surface.is_enabled()
                     && !surface.isHiddenOrHasHiddenAncestor())
                 .then(|| surface.clone())
             })

@@ -27,7 +27,7 @@
 //! with the message, if the page set it. Messages are queued while a page
 //! is loading and delivered in order once it has finished loading.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 use std::ffi::c_void;
 use std::rc::{Rc, Weak};
 
@@ -83,14 +83,19 @@ pub(super) struct WebView {
     /// Navigations waiting for `DecideNavigation`, by id.
     held: HashMap<u64, Held>,
     next_navigation: u64,
-    /// The next main-frame navigation is one this backend started (the
-    /// app's `Url`, or a navigation the core allowed): it loads without
-    /// asking.
-    expected: bool,
+    /// URLs of main-frame loads this backend started (the app's `Url`s,
+    /// and new-window requests the core allowed), oldest first. A
+    /// navigation to one of them loads without asking; it also retires
+    /// the older ones, which a newer load superseded.
+    expected: VecDeque<String>,
     /// A main-frame navigation has started and not yet committed.
     provisional: bool,
-    /// The current page has finished loading: messages go straight in.
+    /// The current page has finished loading and no load is starting:
+    /// messages go straight in.
     loaded: bool,
+    /// The committed document has finished loading (whatever is starting
+    /// over it).
+    document_ready: bool,
     /// Messages waiting for the page to finish loading, in order.
     queued: Vec<String>,
     /// The title last reported.
@@ -147,6 +152,7 @@ define_class!(
             self.with_web(|web| {
                 web.provisional = false;
                 web.loaded = false;
+                web.document_ready = false;
             });
             // SAFETY: a plain property read on the main thread.
             let url = unsafe { web_view.URL() }
@@ -158,15 +164,19 @@ define_class!(
 
         #[unsafe(method(webView:didFinishNavigation:))]
         fn did_finish(&self, _web_view: &WKWebView, _navigation: Option<&WKNavigation>) {
-            let ready = self.with_web(|web| {
-                web.loaded = true;
-                (web.view.clone(), std::mem::take(&mut web.queued))
-            });
-            if let Some((view, queued)) = ready {
-                for message in queued {
-                    deliver(&view, &message);
-                }
-            }
+            self.document_finished();
+        }
+
+        /// A committed page that failed to finish loading is still the page
+        /// shown: messages go to it.
+        #[unsafe(method(webView:didFailNavigation:withError:))]
+        fn did_fail(
+            &self,
+            _web_view: &WKWebView,
+            _navigation: Option<&WKNavigation>,
+            _error: &objc2_foundation::NSError,
+        ) {
+            self.document_finished();
         }
 
         #[unsafe(method(webView:didFailProvisionalNavigation:withError:))]
@@ -176,7 +186,32 @@ define_class!(
             _navigation: Option<&WKNavigation>,
             _error: &objc2_foundation::NSError,
         ) {
-            self.with_web(|web| web.provisional = false);
+            // The page shown before is still shown. Unless another load
+            // is starting (a newer `Url` cancels the one before it), the
+            // messages that waited go to it if it had loaded; with no
+            // loaded page they are dropped, never handed to a later page.
+            let ready = self.with_web(|web| {
+                web.provisional = false;
+                // SAFETY: a plain property read on the main thread.
+                if unsafe { web.view.isLoading() } {
+                    return None;
+                }
+                web.loaded = web.document_ready;
+                let queued = std::mem::take(&mut web.queued);
+                if !web.loaded && !queued.is_empty() {
+                    eprintln!(
+                        "aluminium-macos: WebView: no page loaded; {} message(s) dropped",
+                        queued.len()
+                    );
+                    return None;
+                }
+                Some((web.view.clone(), queued))
+            });
+            if let Some(Some((view, queued))) = ready {
+                for message in queued {
+                    deliver(&view, &message);
+                }
+            }
         }
     }
 
@@ -252,6 +287,24 @@ define_class!(
 );
 
 impl WebDelegate {
+    /// The committed page finished (or failed) loading: deliver what
+    /// waited for it, unless a newer load is already starting over it.
+    fn document_finished(&self) {
+        let ready = self.with_web(|web| {
+            web.document_ready = true;
+            if web.provisional {
+                return None;
+            }
+            web.loaded = true;
+            Some((web.view.clone(), std::mem::take(&mut web.queued)))
+        });
+        if let Some(Some((view, queued))) = ready {
+            for message in queued {
+                deliver(&view, &message);
+            }
+        }
+    }
+
     fn new(mtm: MainThreadMarker, shared: Weak<Shared>, id: WidgetId) -> Retained<Self> {
         let this = Self::alloc(mtm).set_ivars(DelegateIvars { shared, id });
         // SAFETY: `NSObject`'s `init` on an allocated instance with ivars.
@@ -324,9 +377,10 @@ pub(super) fn create_web_view(
         controller,
         held: HashMap::new(),
         next_navigation: 0,
-        expected: false,
+        expected: VecDeque::new(),
         provisional: false,
         loaded: false,
+        document_ready: false,
         queued: Vec::new(),
         title: String::new(),
         url: String::new(),
@@ -341,7 +395,7 @@ impl WebView {
             eprintln!("aluminium-macos: WebView: not a URL: {url:?}");
             return;
         };
-        self.expected = true;
+        self.expected.push_back(url_string(&ns));
         // The page shown is on its way out: a message posted from here on
         // waits for the new page's `didFinish`, as the contract has it.
         self.loaded = false;
@@ -401,6 +455,19 @@ fn deliver(view: &WKWebView, message: &str) {
     // SAFETY: evaluating a script on the main thread, with no completion
     // handler.
     unsafe { view.evaluateJavaScript_completionHandler(&NSString::from_str(&script), None) };
+}
+
+/// `url`'s absolute string.
+fn url_string(url: &NSURL) -> String {
+    url.absoluteString()
+        .map(|s| s.to_string())
+        .unwrap_or_default()
+}
+
+/// Whether two absolute URLs name the same page: WebKit may report one
+/// with a trailing slash the app left out (`https://host`).
+fn same_url(a: &str, b: &str) -> bool {
+    a.trim_end_matches('/') == b.trim_end_matches('/')
 }
 
 /// `text` as a JavaScript string literal.
@@ -489,10 +556,13 @@ impl Shared {
                 }
                 return;
             };
-            if !new_window && std::mem::take(&mut web.expected) {
-                drop(st);
-                allow(&handler);
-                return;
+            if !new_window {
+                if let Some(index) = web.expected.iter().position(|u| same_url(u, &url)) {
+                    web.expected.drain(..=index);
+                    drop(st);
+                    allow(&handler);
+                    return;
+                }
             }
             web.next_navigation += 1;
             let navigation = web.next_navigation;
@@ -540,8 +610,10 @@ impl Shared {
                     let held = web.held.remove(&navigation);
                     // An allowed new window loads here instead: this load
                     // is the backend's own, so it is not asked about again.
-                    if allow && held.as_ref().is_some_and(|h| h.new_window) {
-                        web.expected = true;
+                    if let Some(held) = held.as_ref().filter(|h| allow && h.new_window) {
+                        if let Some(url) = held.request.URL() {
+                            web.expected.push_back(url_string(&url));
+                        }
                     }
                     held.map(|held| (held, web.view.clone()))
                 }

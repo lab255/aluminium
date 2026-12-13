@@ -236,8 +236,15 @@ impl Shared {
         if self.can_focus(id) {
             return Some(id);
         }
-        if kind != WidgetKind::Label {
-            // Disabled or hidden while focused: nothing has focus.
+        // A selectable label, a web view (its page's own fields and
+        // keyboard handling) and a log view (selecting and copying) hold
+        // first responder natively without being a focus target of the
+        // core's; anything else is disabled or hidden while focused, so
+        // nothing has focus.
+        if !matches!(
+            kind,
+            WidgetKind::Label | WidgetKind::WebView | WidgetKind::LogView
+        ) {
             window.makeFirstResponder(None);
         }
         None

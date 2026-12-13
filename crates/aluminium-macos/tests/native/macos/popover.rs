@@ -38,8 +38,8 @@ pub const TESTS: &[(&str, fn())] = &[
         escape_from_a_text_field_in_a_popover_dismisses_it_once_and_nothing_else,
     ),
     (
-        "popover::return_clicks_a_default_role_surface_before_the_default_button",
-        return_clicks_a_default_role_surface_before_the_default_button,
+        "popover::return_clicks_an_enabled_default_role_surface_before_the_default_button",
+        return_clicks_an_enabled_default_role_surface_before_the_default_button,
     ),
     (
         "popover::an_open_popover_follows_its_anchor_when_the_window_resizes",
@@ -211,7 +211,7 @@ fn escape_from_a_text_field_in_a_popover_dismisses_it_once_and_nothing_else() {
     assert_eq!((dismissed.get(), cancelled.get()), (1, 1));
 }
 
-fn return_clicks_a_default_role_surface_before_the_default_button() {
+fn return_clicks_an_enabled_default_role_surface_before_the_default_button() {
     let (surface, button) = (Rc::new(Cell::new(0)), Rc::new(Cell::new(0)));
     let (s, b) = (surface.clone(), button.clone());
     let show = signal(true);
@@ -269,6 +269,27 @@ fn return_clicks_a_default_role_surface_before_the_default_button() {
         (surface.get(), button.get()),
         (1, 1),
         "a hidden surface is skipped"
+    );
+    // Shown again but disabled: skipped too.
+    driver.apply(vec![
+        Mutation::SetProp {
+            id: target,
+            prop: Prop::Hidden(false),
+        },
+        Mutation::SetProp {
+            id: target,
+            prop: Prop::Enabled(false),
+        },
+    ]);
+    driver.pump(SETTLE);
+    driver
+        .key_press(WINDOW, Key::Enter, Modifiers::NONE)
+        .expect("Return");
+    driver.pump(SETTLE);
+    assert_eq!(
+        (surface.get(), button.get()),
+        (1, 2),
+        "a disabled surface is skipped"
     );
 }
 

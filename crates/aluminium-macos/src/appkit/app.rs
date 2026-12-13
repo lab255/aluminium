@@ -777,6 +777,7 @@ impl Shared {
                             // layout).
                             self.place_children(id);
                         });
+                        self.log_frame_changed(id);
                     }
                     None => violation(format_args!("SetFrame for unknown widget {id}")),
                 }

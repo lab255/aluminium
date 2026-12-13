@@ -380,9 +380,19 @@ impl Popover {
             edge,
             on_dismiss,
         } = self;
-        let window = current_window().expect(
-            "Popover::show() must be called while building a window or handling its events",
-        );
+        let Some(window) = current_window() else {
+            // A status item's handler, say, has no window to show it in.
+            // A popover anchored to a status item needs its own
+            // presentation (not yet in the protocol): show nothing.
+            eprintln!(
+                "aluminium: Popover::show() outside a window's build or events shows nothing \
+                 (popovers live in a window's overlay layer)"
+            );
+            return OverlayHandle {
+                mount: OverlayMount::closed(),
+                on_close: None,
+            };
+        };
         let size = window_size_signal(window);
         let placement = match anchor {
             Some(anchor) => OverlayPlacement::Anchored { anchor, edge },

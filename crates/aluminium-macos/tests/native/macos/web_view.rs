@@ -58,6 +58,18 @@ pub const TESTS: &[(&str, fn())] = &[
         a_message_sent_with_a_new_url_waits_for_the_new_page,
     ),
     (
+        "web_view::typing_reaches_a_field_in_the_page",
+        typing_reaches_a_field_in_the_page,
+    ),
+    (
+        "web_view::after_a_failed_load_messages_go_to_the_page_still_shown",
+        after_a_failed_load_messages_go_to_the_page_still_shown,
+    ),
+    (
+        "web_view::two_quick_url_changes_load_the_second_without_asking",
+        two_quick_url_changes_load_the_second_without_asking,
+    ),
+    (
         "web_view::a_web_view_is_a_web_area_to_accessibility",
         a_web_view_is_a_web_area_to_accessibility,
     ),
@@ -74,6 +86,7 @@ fn page(name: &str) -> String {
 </head><body>
 <a id="same" href="b.html">to b</a>
 <a id="blank" href="b.html" target="_blank">b in a new window</a>
+<input id="field" style="margin: 8px">
 <script>
   window.clicks = 0;
   document.addEventListener("click", function () {{ window.clicks += 1; }});
@@ -83,7 +96,7 @@ fn page(name: &str) -> String {
     )
 }
 
-/// A fresh directory holding `a.html` and `b.html`.
+/// A fresh directory holding `a.html`, `b.html` and `c.html`.
 fn pages() -> PathBuf {
     let dir = std::env::temp_dir().join(format!(
         "aluminium-web-view-{}-{}",
@@ -96,6 +109,7 @@ fn pages() -> PathBuf {
     std::fs::create_dir_all(&dir).expect("temp dir");
     std::fs::write(dir.join("a.html"), page("a")).expect("a.html");
     std::fs::write(dir.join("b.html"), page("b")).expect("b.html");
+    std::fs::write(dir.join("c.html"), page("c")).expect("c.html");
     dir
 }
 
@@ -504,5 +518,82 @@ fn a_web_view_is_a_web_area_to_accessibility() {
     assert!(
         tree.lines().any(|l| l.trim_start().starts_with("web-area")),
         "no web-area role in\n{tree}"
+    );
+}
+
+/// The web view keeps first responder once its page's field is clicked,
+/// so typed keys reach the field (the backend used to take first
+/// responder back, as the core does not focus web views).
+fn typing_reaches_a_field_in_the_page() {
+    let mut p = open(None);
+    p.click_until("field", |p| p.js("document.activeElement.id") == "field");
+    p.driver.pump(Duration::from_millis(200));
+    for c in ['h', 'i'] {
+        p.driver
+            .key_press(
+                p.window,
+                aluminium_core::Key::Character(c),
+                aluminium_core::Modifiers::NONE,
+            )
+            .expect("key");
+    }
+    let mut value = String::new();
+    for _ in 0..50 {
+        value = p.js("document.getElementById('field').value");
+        if value == "hi" {
+            break;
+        }
+        p.driver.pump(Duration::from_millis(50));
+    }
+    assert_eq!(value, "hi", "the keys reached the page's field");
+}
+
+/// A load that fails (a missing file) leaves the page before it shown;
+/// a message posted then goes to that page, and never to the page the
+/// app loads next.
+fn after_a_failed_load_messages_go_to_the_page_still_shown() {
+    let mut p = open(None);
+    let (url, missing) = (p.url, file_url(&p.dir, "missing.html"));
+    p.run(move || url.set(missing.clone()));
+    p.settle(Duration::from_millis(800));
+    assert_eq!(p.js("document.title"), "a", "a is still shown");
+    let handle = p.handle.clone();
+    p.run(move || assert!(handle.post_message("while a is shown")));
+    let seen = p.seen.clone();
+    assert!(
+        p.driver
+            .pump_until(WAIT, |_| !seen.messages.borrow().is_empty()),
+        "the message reached no page"
+    );
+    let (url, b) = (p.url, file_url(&p.dir, "b.html"));
+    p.run(move || url.set(b.clone()));
+    p.wait_loaded("b.html");
+    p.settle(Duration::from_millis(300));
+    assert_eq!(*p.seen.messages.borrow(), ["a:while a is shown"]);
+}
+
+/// Two `Url`s set in quick succession (before WebKit asks about the
+/// first) both count as the app's own: the second loads, and the policy
+/// that refuses every navigation is never asked.
+fn two_quick_url_changes_load_the_second_without_asking() {
+    let mut p = open(Some(Rc::new(|_| false)));
+    let (b, c) = (file_url(&p.dir, "b.html"), file_url(&p.dir, "c.html"));
+    let id = p.id;
+    p.driver
+        .apply(vec![aluminium_core::protocol::Mutation::SetProp {
+            id,
+            prop: aluminium_core::protocol::Prop::Url(b),
+        }]);
+    p.driver
+        .apply(vec![aluminium_core::protocol::Mutation::SetProp {
+            id,
+            prop: aluminium_core::protocol::Prop::Url(c),
+        }]);
+    p.wait_loaded("c.html");
+    assert_eq!(p.js("document.title"), "c");
+    assert!(
+        p.seen.requests.borrow().is_empty(),
+        "the app's own loads were asked about: {:?}",
+        p.seen.requests.borrow()
     );
 }

@@ -71,6 +71,14 @@ pub(crate) struct OverlayMount {
 }
 
 impl OverlayMount {
+    /// A mount that was never shown: closed from the start.
+    pub(crate) fn closed() -> Self {
+        Self {
+            core: Weak::new(),
+            open: signal(false),
+        }
+    }
+
     /// Unmount the overlay's content. Returns whether it was open.
     pub(crate) fn close(&self) -> bool {
         let was_open = self.open.try_get().unwrap_or(false);
