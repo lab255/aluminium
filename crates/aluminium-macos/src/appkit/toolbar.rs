@@ -595,7 +595,15 @@ impl Shared {
         } else {
             NSWindowTitleVisibility::Visible
         });
+        // `setToolbar:` grows the frame by the toolbar's whole height, but a
+        // unified toolbar takes in the title bar, so the content view would
+        // come out a title bar taller than the app asked for. Keep the
+        // content size the window had.
+        let content = super::window::content_size(&native);
         native.setToolbar(Some(&toolbar));
+        if super::window::content_size(&native) != content {
+            native.setContentSize(content);
+        }
         if let Some(entry) = self.state.borrow_mut().windows.get_mut(&window) {
             entry.toolbar = Some(Toolbar { toolbar, delegate });
         }

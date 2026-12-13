@@ -39,6 +39,10 @@ pub const TESTS: &[(&str, fn())] = &[
         the_toolbar_model_becomes_an_nstoolbar,
     ),
     (
+        "chrome::a_toolbar_keeps_the_content_size_and_the_core_agrees",
+        a_toolbar_keeps_the_content_size_and_the_core_agrees,
+    ),
+    (
         "chrome::a_toolbar_click_runs_its_handler_and_a_disabled_item_does_not",
         a_toolbar_click_runs_its_handler_and_a_disabled_item_does_not,
     ),
@@ -1048,4 +1052,39 @@ fn reported_insets_and_baselines_are_the_controls_own() {
             "{kind:?}: predicted baseline {predicted}, AppKit's {drawn}"
         );
     }
+}
+
+/// A window given a toolbar keeps the content size the app asked for; the
+/// toolbar takes its height from the frame. What the driver reads back and
+/// what the core lays out in are the content view's size, not
+/// `contentRectForFrameRect:`'s (which takes off the title bar only, so
+/// with a toolbar it said the content was taller than it is).
+fn a_toolbar_keeps_the_content_size_and_the_core_agrees() {
+    let app = App::new().window(
+        Window::new("Main", || {
+            Surface::new()
+                .child(Text::new("top"))
+                .test_id("root")
+                .into()
+        })
+        .style(WindowStyle::Unified)
+        .size(700.0, 300.0)
+        .toolbar(|| Toolbar::new().item(ToolbarItem::button("Add").on_action(|| {}))),
+    );
+    let driver = driver(app);
+    let window = WindowId(1);
+    let native = driver.window(window).unwrap();
+    let view = native.contentView().unwrap().frame().size;
+    assert_eq!((view.width, view.height), (700.0, 300.0));
+    let snapshot = driver.window_snapshot(window).unwrap();
+    assert_eq!((snapshot.width, snapshot.height), (700.0, 300.0));
+    // The core lays the root out in the content view's size, so the root's
+    // view fills it exactly rather than running 32 pt past it.
+    let root = driver.view(by_test_id(&driver, "root")).unwrap();
+    let frame = in_window(&root);
+    assert_eq!(
+        (frame.size.width, frame.size.height),
+        (700.0, 300.0),
+        "the core laid the root out at {frame:?}"
+    );
 }
