@@ -230,6 +230,27 @@ impl Carried {
                 });
             }
         };
+        // A carried value lasts while its source still gives what it gave
+        // at the edit, across any number of remounts: once the source
+        // moves (a binding's own write-back, or the app resetting or
+        // replacing the value), the edit is the app's to show, and is
+        // dropped for good. Watched here, for the control's lifetime, and
+        // not by each mount (which would not see a move made before it).
+        for sample in [
+            Prop::Checked(false),
+            Prop::Value(0.0),
+            Prop::Selected(0),
+            Prop::Text(String::new()),
+        ] {
+            if let Some(source) = source(el, &sample) {
+                let carried = carried.clone();
+                let kind = discriminant(&sample);
+                crate::reactive::effect(move || {
+                    let now = source.eval();
+                    crate::reactive::untrack(|| carried.current(kind, &now));
+                });
+            }
+        }
         let record = recorder(source(el, &Prop::Checked(false)));
         let next = el.handlers.toggle_writeback.take();
         el.handlers.toggle_writeback = Some(Rc::new(move |v| {
@@ -265,13 +286,28 @@ impl Carried {
         carried
     }
 
+    /// The carried value of prop `kind` given that its source now gives
+    /// `now`: the user's edit while the source still gives what it gave at
+    /// the edit, and `None` (dropping the edit for good) once it does not.
+    fn current(&self, kind: Discriminant<Prop>, now: &Prop) -> Option<Prop> {
+        let mut slots = self.slots.borrow_mut();
+        let i = slots.iter().position(|s| discriminant(&s.live) == kind)?;
+        if slots[i].source_then.as_ref() == Some(now) {
+            Some(slots[i].live.clone())
+        } else {
+            slots.remove(i);
+            None
+        }
+    }
+
     /// Give `el` the carried values. A static prop is replaced. A reactive
     /// one shows the carried value while its source still gives what it
-    /// gave at the user's edit, and the source once that changes: a
-    /// binding (whose write-back moved the source to the edit) and a
-    /// one-way source the user typed over both keep the edit, and both
-    /// follow the app afterwards. A value is carried only for an event the
-    /// control reported, so only for a prop of its kind.
+    /// gave at the user's edit, and the source once that changes (see
+    /// [`Carried::current`]): a one-way source the user typed over keeps
+    /// the edit until the app moves it, and a binding (whose write-back
+    /// moved its source to the edit) reads its source. A value is carried
+    /// only for an event the control reported, so only for a prop of its
+    /// kind.
     fn apply(&self, el: &mut Element) {
         for slot in self.slots.borrow().iter().cloned() {
             let kind = discriminant(&slot.live);
@@ -280,19 +316,12 @@ impl Carried {
                 continue;
             };
             let source = el.dyn_props.remove(i);
-            // Once the source has moved off its value at the edit, it
-            // decides from then on (even if it comes back to that value).
-            let moved = Cell::new(false);
+            let carried = self.clone();
             el.push_dyn_prop(
                 slot.live.clone(),
                 Rc::new(move || {
                     let now = source.eval();
-                    if !moved.get() && Some(&now) == slot.source_then.as_ref() {
-                        slot.live.clone()
-                    } else {
-                        moved.set(true);
-                        now
-                    }
+                    crate::reactive::untrack(|| carried.current(kind, &now)).unwrap_or(now)
                 }),
             );
         }

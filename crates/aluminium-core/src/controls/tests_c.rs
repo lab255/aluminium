@@ -1222,6 +1222,99 @@ fn a_tier_change_keeps_a_user_edit_under_a_one_way_source() {
     );
 }
 
+/// Review round 2, finding 2 (#47): a tier change does not bring back an
+/// edit the app has since reset. Bound to "A", the user types "B", the app
+/// resets the binding to "A" (and unticks the box the user ticked), and a
+/// theme change then shows "A" and an unticked box.
+#[test]
+fn a_tier_change_does_not_bring_back_an_edit_the_app_reset() {
+    use crate::inspect::NativeAction;
+    use crate::protocol::WidgetKind;
+    use crate::view::Checkbox;
+    let theme = signal(Theme::macos());
+    let name = signal(String::from("A"));
+    let ticked = signal(false);
+    let mut ui = ui(move || {
+        crate::theme::ThemeScope::new(
+            theme,
+            Column::new()
+                .child(
+                    TextInput::new()
+                        .bind(name)
+                        .a11y_label("Name")
+                        .test_id("name"),
+                )
+                .child(Checkbox::new("Notify").bind(ticked).test_id("notify")),
+        )
+        .into()
+    });
+    let id = |ui: &HeadlessUi, t: &str| ui.find_by_test_id(t).unwrap();
+    ui.type_text(id(&ui, "name"), "B");
+    ui.perform(id(&ui, "notify"), &NativeAction::Toggle)
+        .unwrap();
+    ui.flush();
+    assert_eq!(name.get(), "B");
+    assert!(ticked.get());
+
+    // Reset.
+    name.set("A".into());
+    ticked.set(false);
+    ui.flush();
+    assert_eq!(ui.widget(id(&ui, "name")).text, "A");
+
+    theme.set(Theme::aluminium());
+    ui.flush();
+    assert_eq!(tier_of(&ui, "notify"), WidgetKind::Surface, "themed now");
+    let tree = ui.a11y_tree();
+    assert_eq!(ui.widget(id(&ui, "name")).text, "A", "{tree}");
+    assert!(!tree.contains("id=\"notify\" checked"), "{tree}");
+}
+
+/// Review round 2, finding 2 (#47): under a one-way source, an edit the
+/// app has overridden stays gone however many tier changes follow, even
+/// if the source comes back to the value it had at the edit.
+#[test]
+fn a_one_way_edit_the_app_overrode_stays_gone_across_two_tier_changes() {
+    let theme = signal(Theme::macos());
+    let text = signal(String::from("initial"));
+    let mut ui = ui(move || {
+        crate::theme::ThemeScope::new(
+            theme,
+            Column::new().child(
+                TextInput::new()
+                    .text(move || text.get())
+                    .a11y_label("Name")
+                    .test_id("name"),
+            ),
+        )
+        .into()
+    });
+    let name = |ui: &HeadlessUi| ui.widget(ui.find_by_test_id("name").unwrap()).text.clone();
+    ui.type_text(ui.find_by_test_id("name").unwrap(), "user edit");
+    ui.flush();
+
+    theme.set(Theme::aluminium());
+    ui.flush();
+    assert_eq!(name(&ui), "user edit", "the first change keeps the edit");
+    theme.set(Theme::macos());
+    ui.flush();
+    assert_eq!(name(&ui), "user edit", "so does the second");
+
+    text.set("from the app".into());
+    ui.flush();
+    assert_eq!(name(&ui), "from the app");
+    text.set("initial".into());
+    ui.flush();
+    assert_eq!(name(&ui), "initial");
+
+    theme.set(Theme::aluminium());
+    ui.flush();
+    assert_eq!(name(&ui), "initial", "the overridden edit stays gone");
+    theme.set(Theme::macos());
+    ui.flush();
+    assert_eq!(name(&ui), "initial", "after a second change too");
+}
+
 /// Review finding 1 (#47): a theme change that changes a focused text
 /// editor's tier does not replace the editor mid-session (its selection,
 /// an input method's composition and its undo live in the native widget,
