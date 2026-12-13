@@ -305,6 +305,8 @@ pub(super) struct State {
     /// Requests the backend refused, with the reason, each logged once
     /// (`chrome::note`).
     pub(super) notes: Vec<String>,
+    /// Windows this session created and has since closed.
+    pub(super) closed_windows: std::collections::HashSet<u32>,
     /// Owned brushes of the light and dark window colours and the dark
     /// control colour (`appearance.rs`).
     pub(super) light_face_brush: HBRUSH,

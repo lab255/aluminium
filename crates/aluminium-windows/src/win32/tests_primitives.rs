@@ -1148,3 +1148,81 @@ fn deactivating_the_window_cancels_a_captured_drag() {
         ]
     );
 }
+
+/// `pointer_cancel` ends only that window's capture: cancelling another
+/// window leaves the drag going; cancelling its own ends it.
+#[test]
+fn a_pointer_cancel_for_another_window_leaves_the_drag() {
+    let _serial = serial();
+    let app = App::new()
+        .window(
+            Window::new("Main", || {
+                Column::new()
+                    .padding(20.0)
+                    .child(
+                        Surface::new()
+                            .width(100.0)
+                            .height(100.0)
+                            .on_pointer_events(PointerMask::PRESS | PointerMask::DRAG, |_| {}),
+                    )
+                    .into()
+            })
+            .size(200.0, 200.0),
+        )
+        .window(Window::new("Other", || Text::new("other").into()).size(200.0, 100.0));
+    let mut driver = start(app);
+    driver.take_events();
+    driver
+        .pointer_down(W, (40.0, 40.0), PointerButton::Primary, Modifiers::NONE)
+        .unwrap();
+    // SAFETY: plain capture query.
+    assert!(
+        !unsafe { GetCapture() }.0.is_null(),
+        "the press did not capture"
+    );
+    BackendTestDriver::pointer_cancel(&mut driver, WindowId(2)).unwrap();
+    driver.pump(SETTLE);
+    // SAFETY: as above.
+    assert!(
+        !unsafe { GetCapture() }.0.is_null(),
+        "another window's cancel ended the drag"
+    );
+    BackendTestDriver::pointer_cancel(&mut driver, W).unwrap();
+    driver.pump(SETTLE);
+    // SAFETY: as above.
+    assert!(
+        unsafe { GetCapture() }.0.is_null(),
+        "its own cancel left the capture"
+    );
+    assert_eq!(
+        summary(&pointer_events(&driver.take_events())),
+        vec![
+            (PointerPhase::Down, P, 20, 20, 1),
+            (PointerPhase::Cancel, P, 20, 20, 0),
+        ]
+    );
+}
+
+/// A closed window reads back closed; an id that never named a window
+/// does not read back at all.
+#[test]
+fn a_window_snapshot_tells_closed_from_never_existed() {
+    let _serial = serial();
+    let mut driver = start(
+        App::new()
+            .quit_on_last_window_closed(false)
+            .window(Window::new("Main", || Text::new("main").into()).size(200.0, 100.0))
+            .window(Window::new("Other", || Text::new("other").into()).size(200.0, 100.0)),
+    );
+    assert!(driver.window_snapshot(WindowId(2)).is_some_and(|s| s.open));
+    driver.request_window_close(WindowId(2)).unwrap();
+    driver.pump(SETTLE);
+    assert!(
+        driver.window_snapshot(WindowId(2)).is_some_and(|s| !s.open),
+        "a closed window"
+    );
+    assert!(
+        driver.window_snapshot(WindowId(99)).is_none(),
+        "an unknown id"
+    );
+}

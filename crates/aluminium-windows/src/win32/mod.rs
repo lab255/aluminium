@@ -255,6 +255,7 @@ impl Session {
                 reveal: Vec::new(),
                 lifted: Default::default(),
                 notes: Vec::new(),
+                closed_windows: Default::default(),
                 // SAFETY: plain GDI object creation; owned by the state.
                 light_face_brush: unsafe { CreateSolidBrush(colorref(appearance::LIGHT_FACE)) },
                 // SAFETY: as above.

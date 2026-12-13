@@ -612,7 +612,18 @@ impl BackendTestDriver for Win32TestDriver {
 
     fn window_snapshot(&self, window: WindowId) -> Option<WindowSnapshot> {
         let Some(hwnd) = self.window_hwnd(window) else {
-            // A closed window reads back closed.
+            // A closed window reads back closed; one that never existed
+            // does not read back.
+            if !self
+                .session
+                .shared
+                .state
+                .borrow()
+                .closed_windows
+                .contains(&window.0)
+            {
+                return None;
+            }
             let mut closed = WindowSnapshot::new("", 0.0, 0.0);
             closed.open = false;
             return Some(closed);
@@ -740,9 +751,18 @@ impl BackendTestDriver for Win32TestDriver {
     }
 
     fn pointer_cancel(&mut self, window: WindowId) -> DriverResult {
-        self.window_hwnd(window)
+        let hwnd = self
+            .window_hwnd(window)
             .ok_or_else(|| format!("no window {}", window.0))?;
-        self.cancel_pointer();
+        // Only a capture in this window: another window's drag goes on.
+        // SAFETY: plain capture and ancestry queries.
+        let ours = unsafe {
+            let capture = GetCapture();
+            !capture.0.is_null() && GetAncestor(capture, GA_ROOT) == hwnd
+        };
+        if ours {
+            self.cancel_pointer();
+        }
         Ok(())
     }
 
