@@ -676,10 +676,54 @@ impl SemanticPass<'_> {
         if node.children.is_empty() {
             return;
         }
+        if node.kind == ElementKind::Scroll {
+            self.scroll_gutter(key);
+        }
         for &child in &node.children {
             self.visit(child);
         }
         self.place_children(key);
+    }
+
+    /// The scroll gutter (WS-9 Phase D): when a scroll view's content
+    /// overflows its viewport vertically and the platform's scroll bars
+    /// take room from it ([`ScrollMetrics::reserved`] is positive), the
+    /// content is laid out in the viewport less the gutter, so nothing ends
+    /// under the scroll bar. Content that fits, or overlay scroll bars,
+    /// leave the layout as it was. A measurer's permanent
+    /// [`scrollbar_inset`](crate::protocol::TextMeasurer::scrollbar_inset)
+    /// is kept in every case.
+    ///
+    /// The decision reads the previous layout and cannot oscillate: the
+    /// narrower viewport only makes the content taller, so content that
+    /// overflowed without the gutter still overflows with it, and content
+    /// that fits with it fits without it.
+    ///
+    /// [`ScrollMetrics::reserved`]: crate::metrics::ScrollMetrics::reserved
+    fn scroll_gutter(&mut self, key: LKey) {
+        // The measurer's permanent gutter (`TextMeasurer::scrollbar_inset`,
+        // which Win32 reports and the tree reserves at creation) is the
+        // floor: it applies whether or not the content overflows.
+        let permanent = self.measurer.scrollbar_inset();
+        let gutter = self.metrics.scroll_metrics().reserved().max(permanent);
+        let taffy_node = self.nodes[key].taffy;
+        let current = self
+            .taffy
+            .style(taffy_node)
+            .expect("taffy style")
+            .scrollbar_width;
+        let layout = self.layout(key);
+        let overflows = layout.content_size.height > layout.size.height + MARGIN_EPSILON;
+        let want = if overflows { gutter } else { permanent };
+        if (want - current).abs() < MARGIN_EPSILON {
+            return;
+        }
+        let mut style = self.taffy.style(taffy_node).expect("taffy style").clone();
+        style.scrollbar_width = want;
+        self.taffy
+            .set_style(taffy_node, style)
+            .expect("taffy set_style");
+        self.changed = true;
     }
 
     fn axis(node: &Node) -> Axis {
