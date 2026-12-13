@@ -1947,6 +1947,32 @@ impl MacosTestDriver {
         metrics.layout_metrics()
     }
 
+    /// The sidebar row height for the user's sidebar icon size.
+    pub fn sidebar_row_height(&self) -> f32 {
+        super::metrics::sidebar_row_height(self.mtm)
+    }
+
+    /// The scroll bar's `(gutter, overlay)` for the user's scroller style.
+    pub fn scroll_gutter(&self) -> (f32, bool) {
+        super::metrics::scroll_gutter(self.mtm)
+    }
+
+    /// The control metrics this backend reports for `kind` at `size`,
+    /// probed from a fresh AppKit control.
+    pub fn control_metrics(
+        &self,
+        kind: aluminium_core::WidgetKind,
+        size: aluminium_core::ControlSize,
+    ) -> aluminium_core::metrics::ControlMetrics {
+        use aluminium_core::metrics::PlatformMetrics;
+        super::metrics::MacMetrics::new(
+            self.mtm,
+            super::metrics::MetricsCache::default(),
+            crate::measure::MacTextMeasurer::new(),
+        )
+        .control_metrics(kind, size)
+    }
+
     /// The SF Symbol this backend shows for `icon`.
     pub fn sf_symbol(icon: aluminium_core::Icon) -> Option<&'static str> {
         super::icons::sf_symbol(icon)
@@ -2122,10 +2148,37 @@ impl MacosTestDriver {
     /// resigns key (AppKit's `resignKeyWindow`), which ends its capture
     /// with `Cancel`; then `window` is made key again. Any button the
     /// driver held is released with it.
+    ///
+    /// Only a key window can resign, so `window` is made key first. An
+    /// error, not `Ok`, when it cannot be, when it does not resign, or when
+    /// a capture it held is still held afterwards: the `Cancel` was not
+    /// delivered.
     pub fn take_pointer(&mut self, window: WindowId) -> Result<(), String> {
         let host = self
             .window(window)
             .ok_or_else(|| format!("no window {}", window.0))?;
+        if !host.isKeyWindow() {
+            #[allow(deprecated)]
+            NSApplication::sharedApplication(self.mtm).activateIgnoringOtherApps(true);
+            host.makeKeyAndOrderFront(None);
+            let deadline = Instant::now() + Duration::from_secs(2);
+            while !host.isKeyWindow() && Instant::now() < deadline {
+                self.pump(Duration::from_millis(20));
+            }
+            if !host.isKeyWindow() {
+                return Err(format!(
+                    "window {} is not key and could not be made key, so it cannot lose the pointer",
+                    window.0
+                ));
+            }
+        }
+        let captured_here = |driver: &Self| {
+            let capture = driver.shared.state.borrow().pointer_capture.map(|c| c.id);
+            capture
+                .and_then(|id| driver.shared.window_of(id))
+                .is_some_and(|w| std::ptr::eq(&*w, &*host))
+        };
+        let had_capture = captured_here(self);
         let panel = objc2_app_kit::NSPanel::initWithContentRect_styleMask_backing_defer(
             <objc2_app_kit::NSPanel as objc2::MainThreadOnly>::alloc(self.mtm),
             objc2_foundation::NSRect::new(
@@ -2149,13 +2202,15 @@ impl MacosTestDriver {
         panel.close();
         host.makeKeyAndOrderFront(None);
         self.pump(Duration::from_millis(50));
+        if !resigned {
+            return Err("the window did not resign key".into());
+        }
+        if had_capture && captured_here(self) {
+            return Err("the window resigned key but kept its pointer capture".into());
+        }
         self.held.clear();
         self.released_in_tracking.clear();
-        if resigned {
-            Ok(())
-        } else {
-            Err("the window did not resign key".into())
-        }
+        Ok(())
     }
 
     /// The window's content as AppKit draws it, at its backing scale:

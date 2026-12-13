@@ -39,6 +39,42 @@ pub const TESTS: &[(&str, fn())] = &[
         the_toolbar_model_becomes_an_nstoolbar,
     ),
     (
+        "chrome::a_toolbar_keeps_the_content_size_and_the_core_agrees",
+        a_toolbar_keeps_the_content_size_and_the_core_agrees,
+    ),
+    (
+        "chrome::a_split_coming_and_going_keeps_the_toolbar_and_its_search_text",
+        a_split_coming_and_going_keeps_the_toolbar_and_its_search_text,
+    ),
+    (
+        "chrome::a_split_without_a_sidebar_toggle_keeps_the_title",
+        a_split_without_a_sidebar_toggle_keeps_the_title,
+    ),
+    (
+        "chrome::a_label_with_a_line_height_sits_on_the_shared_baseline",
+        a_label_with_a_line_height_sits_on_the_shared_baseline,
+    ),
+    (
+        "chrome::a_composite_reports_its_text_bearing_childs_baseline",
+        a_composite_reports_its_text_bearing_childs_baseline,
+    ),
+    (
+        "chrome::an_explicit_zero_beats_the_role_and_the_role_leaves_nothing_behind",
+        an_explicit_zero_beats_the_role_and_the_role_leaves_nothing_behind,
+    ),
+    (
+        "chrome::a_symbol_keeps_its_fit_outside_list_rows",
+        a_symbol_keeps_its_fit_outside_list_rows,
+    ),
+    (
+        "chrome::a_label_and_its_controls_share_a_baseline_in_a_row",
+        a_label_and_its_controls_share_a_baseline_in_a_row,
+    ),
+    (
+        "chrome::a_pill_radius_is_half_the_shorter_side_and_still_draws",
+        a_pill_radius_is_half_the_shorter_side_and_still_draws,
+    ),
+    (
         "chrome::a_toolbar_click_runs_its_handler_and_a_disabled_item_does_not",
         a_toolbar_click_runs_its_handler_and_a_disabled_item_does_not,
     ),
@@ -77,6 +113,14 @@ pub const TESTS: &[(&str, fn())] = &[
     (
         "chrome::layout_metrics_are_measured_from_appkit_containers",
         layout_metrics_are_measured_from_appkit_containers,
+    ),
+    (
+        "chrome::sidebar_rows_and_the_scroll_gutter_follow_the_user_settings",
+        sidebar_rows_and_the_scroll_gutter_follow_the_user_settings,
+    ),
+    (
+        "chrome::reported_insets_and_baselines_are_the_controls_own",
+        reported_insets_and_baselines_are_the_controls_own,
     ),
     (
         "chrome::alignment_rects_and_baselines_are_appkits",
@@ -500,6 +544,124 @@ fn the_toolbar_tracking_separator_lines_up_with_the_divider() {
     );
 }
 
+thread_local!(static SPLIT_ON: RefCell<Option<Signal<bool>>> = const { RefCell::new(None) });
+
+fn a_split_coming_and_going_keeps_the_toolbar_and_its_search_text() {
+    let app = App::new().window(
+        Window::new("Main", || {
+            let on = signal(false);
+            SPLIT_ON.with(|s| *s.borrow_mut() = Some(on));
+            aluminium_core::view::Dyn::new(move || {
+                if on.get() {
+                    SplitView::new()
+                        .pane(Pane::new(Text::new("sidebar")).size(220.0))
+                        .pane(Pane::new(Text::new("content")))
+                        .into()
+                } else {
+                    Text::new("no split").into()
+                }
+            })
+            .grow()
+            .into()
+        })
+        .style(WindowStyle::Unified)
+        .size(800.0, 400.0)
+        .toolbar(|| {
+            Toolbar::new()
+                .item(
+                    ToolbarItem::button("Sidebar")
+                        .icon(Icon::Sidebar)
+                        .placement(aluminium_core::ToolbarPlacement::Navigation),
+                )
+                .item(ToolbarItem::search("Search"))
+        }),
+    );
+    let mut driver = driver(app);
+    let window = WindowId(1);
+    driver.pump(SETTLE);
+    let toolbar = driver.native_toolbar(window).unwrap();
+    let search_id = item_id(&driver, "Search");
+    let field = |driver: &MacosTestDriver| {
+        driver
+            .toolbar_item(window, search_id)
+            .unwrap()
+            .downcast::<NSSearchToolbarItem>()
+            .unwrap()
+            .searchField()
+    };
+    field(&driver).setStringValue(&NSString::from_str("budget"));
+    let tracking = |driver: &MacosTestDriver| {
+        driver
+            .toolbar_order(window)
+            .iter()
+            .any(|o| o == "aluminium.tracking-separator")
+    };
+    let title = |driver: &MacosTestDriver| driver.window(window).unwrap().titleVisibility();
+    assert!(!tracking(&driver));
+    assert_eq!(
+        title(&driver),
+        objc2_app_kit::NSWindowTitleVisibility::Visible
+    );
+
+    let set = |driver: &mut MacosTestDriver, on: bool| {
+        SPLIT_ON.with(|s| s.borrow().unwrap().set(on));
+        let batch = driver.core().flush();
+        driver.apply(batch);
+        driver.pump(SETTLE);
+    };
+    set(&mut driver, true);
+    assert!(tracking(&driver), "{:?}", driver.toolbar_order(window));
+    assert_eq!(
+        toolbar.items().count(),
+        driver.toolbar_order(window).len(),
+        "the separator is in the toolbar itself"
+    );
+    assert_eq!(
+        title(&driver),
+        objc2_app_kit::NSWindowTitleVisibility::Hidden
+    );
+    assert!(
+        std::ptr::eq(&*driver.native_toolbar(window).unwrap(), &*toolbar),
+        "the toolbar was rebuilt"
+    );
+    assert_eq!(field(&driver).stringValue().to_string(), "budget");
+
+    set(&mut driver, false);
+    assert!(!tracking(&driver), "{:?}", driver.toolbar_order(window));
+    assert_eq!(toolbar.items().count(), driver.toolbar_order(window).len());
+    assert_eq!(
+        title(&driver),
+        objc2_app_kit::NSWindowTitleVisibility::Visible
+    );
+    assert!(std::ptr::eq(
+        &*driver.native_toolbar(window).unwrap(),
+        &*toolbar
+    ));
+    assert_eq!(field(&driver).stringValue().to_string(), "budget");
+}
+
+/// A content split under a toolbar with no sidebar toggle: nothing goes
+/// over a sidebar, so the title stays.
+fn a_split_without_a_sidebar_toggle_keeps_the_title() {
+    let app = App::new().window(
+        Window::new("Main", || {
+            SplitView::new()
+                .pane(Pane::new(Text::new("left")))
+                .pane(Pane::new(Text::new("right")))
+                .into()
+        })
+        .style(WindowStyle::Unified)
+        .size(800.0, 400.0)
+        .toolbar(|| Toolbar::new().item(ToolbarItem::button("Add").icon(Icon::Add))),
+    );
+    let mut driver = driver(app);
+    driver.pump(SETTLE);
+    assert_eq!(
+        driver.window(WindowId(1)).unwrap().titleVisibility(),
+        objc2_app_kit::NSWindowTitleVisibility::Visible
+    );
+}
+
 // ---- icons -----------------------------------------------------------------------
 
 fn every_icon_is_an_sf_symbol_on_this_system() {
@@ -543,6 +705,40 @@ fn an_icon_is_rendered_at_the_backing_scale() {
     );
     // SAFETY: reading the layer's contents on the main thread.
     assert!(unsafe { layer.contents() }.is_some(), "the symbol is drawn");
+}
+
+/// A symbol contained in its frame is rendered to fit and centred (crisp);
+/// one that stretches or covers its frame is scaled by the layer as the
+/// app's `Fit` says, as any image is.
+fn a_symbol_keeps_its_fit_outside_list_rows() {
+    use aluminium_core::ImageFit;
+    let symbol = |fit: ImageFit, id: &'static str| {
+        aluminium_core::Image::symbol("square")
+            .width(120.0)
+            .height(30.0)
+            .fit(fit)
+            .test_id(id)
+    };
+    let app = App::new().window(
+        Window::new("Fits", move || {
+            Column::new()
+                .padding(20.0)
+                .gap(10.0)
+                .child(symbol(ImageFit::Contain, "contain"))
+                .child(symbol(ImageFit::Stretch, "stretch"))
+                .child(symbol(ImageFit::Cover, "cover"))
+                .into()
+        })
+        .size(300.0, 200.0),
+    );
+    let driver = driver(app);
+    let gravity = |id: &str| {
+        let view = driver.view(by_test_id(&driver, id)).unwrap();
+        view.layer().unwrap().contentsGravity().to_string()
+    };
+    assert_eq!(gravity("contain"), "center");
+    assert_eq!(gravity("stretch"), "resize");
+    assert_eq!(gravity("cover"), "resizeAspectFill");
 }
 
 // ---- scrolling into view -------------------------------------------------------
@@ -689,6 +885,74 @@ fn alignment_rects_and_baselines_are_appkits() {
         assert!(baseline > rect.y && baseline <= rect.y + rect.height + 4.0);
     }
     assert!(insetted > 0, "AppKit insets some control's alignment rect");
+}
+
+/// A number input's baseline is its field's (not the wrapper's top), a
+/// radio group's its first row's, each where AppKit draws it, read in the
+/// window and compared with the readback in the widget's parent.
+fn a_composite_reports_its_text_bearing_childs_baseline() {
+    use objc2_app_kit::{NSButton, NSTextField};
+    let app = App::new().window(
+        Window::new("Composites", || {
+            Column::new()
+                .padding(20.0)
+                .gap(12.0)
+                .child(Text::new("Above"))
+                .child(NumberInput::new(0.0, 10.0).bind(signal(3.0)))
+                .child(RadioGroup::new(["Small", "Medium", "Large"]).bind(signal(0)))
+                .into()
+        })
+        .size(300.0, 300.0),
+    );
+    let driver = driver(app);
+    // The drawn baseline of `child` (a descendant of `view`), in window
+    // coordinates (y up).
+    let drawn = |child: &NSView| {
+        let rect = in_window(child);
+        rect.origin.y + rect.size.height - child.firstBaselineOffsetFromTop()
+    };
+    for kind in [WidgetKind::NumberInput, WidgetKind::RadioGroup] {
+        let id = only(&driver, kind);
+        let view = driver.view(id).unwrap();
+        let text: Retained<NSView> = match kind {
+            WidgetKind::NumberInput => find_subview::<NSTextField>(&view)
+                .expect("a field")
+                .into_super()
+                .into_super(),
+            _ => find_subview::<NSButton>(&view)
+                .expect("a radio row")
+                .into_super()
+                .into_super(),
+        };
+        let baseline = driver
+            .snapshot(id)
+            .unwrap()
+            .first_baseline
+            .unwrap_or_else(|| panic!("{kind:?} reports no baseline"));
+        // SAFETY: the view is in a window; its superview is valid.
+        let parent = unsafe { view.superview() }.unwrap();
+        let read = parent
+            .convertPoint_toView(NSPoint::new(0.0, f64::from(baseline)), None)
+            .y;
+        let expected = drawn(&text);
+        assert!(
+            (read - expected).abs() < 0.5,
+            "{kind:?}: read back at {read} in the window, drawn at {expected}"
+        );
+    }
+}
+
+/// The first subview of `view` (depth first, `view` excluded) of class `T`.
+fn find_subview<T: objc2::DowncastTarget>(view: &NSView) -> Option<Retained<T>> {
+    for sub in view.subviews().iter() {
+        if let Ok(found) = sub.clone().downcast::<T>() {
+            return Some(found);
+        }
+        if let Some(found) = find_subview::<T>(&sub) {
+            return Some(found);
+        }
+    }
+    None
 }
 
 // ---- pointer ---------------------------------------------------------------------
@@ -874,6 +1138,94 @@ fn line_height_is_rendered_and_measured_alike() {
     assert_eq!(tall.stringValue().to_string(), "two");
 }
 
+/// `LineHeight` moves AppKit's first baseline down (the extra leading goes
+/// above the glyphs), or up for a compressed line (the cut comes off the
+/// top); the measurer's font metrics say so, so a baseline-aligned row
+/// lines the label up with its neighbours.
+fn a_label_with_a_line_height_sits_on_the_shared_baseline() {
+    let app = App::new().window(
+        Window::new("Lines", || {
+            Row::new()
+                .padding(20.0)
+                .align(Align::Baseline)
+                .child(Text::new("plain").test_id("plain"))
+                .child(Text::new("big").font_size(36.0).test_id("big"))
+                .child(Text::new("tall").line_height(2.0).test_id("tall"))
+                .child(Text::new("tight").line_height(0.75).test_id("tight"))
+                .child(Text::new("tighter").line_height(0.5).test_id("tighter"))
+                .into()
+        })
+        .size(400.0, 200.0),
+    );
+    let driver = driver(app);
+    let baseline = |id: &str| {
+        let view = driver.view(by_test_id(&driver, id)).unwrap();
+        in_window(&view).origin.y + in_window(&view).size.height - view.firstBaselineOffsetFromTop()
+    };
+    let (plain, big, tall) = (baseline("plain"), baseline("big"), baseline("tall"));
+    let tight = baseline("tight");
+    assert!((plain - big).abs() <= 1.0, "plain {plain}, big {big}");
+    assert!((plain - tall).abs() <= 1.0, "plain {plain}, tall {tall}");
+    assert!((plain - tight).abs() <= 1.0, "plain {plain}, tight {tight}");
+    let tighter = baseline("tighter");
+    assert!(
+        (plain - tighter).abs() <= 1.0,
+        "plain {plain}, tighter {tighter}"
+    );
+}
+
+/// In a baseline-aligned row, a form label lines up with each kind of
+/// control beside it where AppKit draws them: the measured text insets and
+/// font metrics put the core's baselines where AppKit's are.
+fn a_label_and_its_controls_share_a_baseline_in_a_row() {
+    let row = |control: View, id: &'static str| -> View {
+        Row::new()
+            .align(Align::Baseline)
+            .gap(8.0)
+            .child(Text::new("Name").test_id(format!("{id}.label")))
+            .child(control)
+            .into()
+    };
+    let app = App::new().window(
+        Window::new("Rows", move || {
+            Column::new()
+                .padding(20.0)
+                .gap(12.0)
+                .child(row(TextInput::new().test_id("field").into(), "field"))
+                .child(row(
+                    Select::new(vec!["Small".to_string(), "Large".to_string()])
+                        .test_id("select")
+                        .into(),
+                    "select",
+                ))
+                .child(row(
+                    Checkbox::new("Open at login").test_id("check").into(),
+                    "check",
+                ))
+                .child(row(
+                    Button::new("Choose").test_id("button").into(),
+                    "button",
+                ))
+                .into()
+        })
+        .size(400.0, 300.0),
+    );
+    let driver = driver(app);
+    let drawn = |id: &str| {
+        let view = driver.view(by_test_id(&driver, id)).unwrap();
+        let rect = in_window(&view);
+        rect.origin.y + rect.size.height - view.firstBaselineOffsetFromTop()
+    };
+    let mut off = Vec::new();
+    for id in ["field", "select", "check", "button"] {
+        let (label, control) = (drawn(&format!("{id}.label")), drawn(id));
+        if (label - control).abs() > 1.0 {
+            off.push(format!("{id}: label at {label}, control at {control}"));
+        }
+    }
+    assert!(off.is_empty(), "{off:?}");
+}
+
 // ---- surface roles -------------------------------------------------------------
 
 /// With `surface_roles` the core sends only the role: a sidebar is AppKit's
@@ -955,4 +1307,330 @@ fn surface_roles_paint_appkits_own_looks() {
         "the card is the app's red: {colour:?}"
     );
     assert_eq!(card.layer().unwrap().cornerRadius(), 12.0);
+}
+
+/// The sidebar row height follows the user's sidebar icon size, and the
+/// scroll gutter the scroller style: zero for overlay scrollers, a legacy
+/// scroller's own width otherwise (read from a real scroll view).
+/// A card the app gives `CornerRadius(0)` and `BorderWidth(0)` is square
+/// and unoutlined; a card whose role is taken away loses the role's radius
+/// and outline.
+fn an_explicit_zero_beats_the_role_and_the_role_leaves_nothing_behind() {
+    use aluminium_core::protocol::{Mutation, Prop};
+    let card = |id: &'static str| {
+        Surface::new()
+            .role(aluminium_core::SurfaceRole::Card)
+            .width(200.0)
+            .height(60.0)
+            .test_id(id)
+    };
+    let app = App::new().window(
+        Window::new("Roles", move || {
+            Column::new()
+                .padding(20.0)
+                .gap(10.0)
+                .child(card("square").corner_radius(0.0).border_width(0.0))
+                .child(card("plain"))
+                .child(card("framed").border_width(2.0))
+                .child(
+                    Surface::new()
+                        .width(200.0)
+                        .height(20.0)
+                        .border_width(2.0)
+                        .test_id("roleless"),
+                )
+                .into()
+        })
+        .size(300.0, 200.0),
+    );
+    let mut driver = driver(app);
+    let square = driver.view(by_test_id(&driver, "square")).unwrap();
+    let layer = square.layer().unwrap();
+    assert_eq!(layer.cornerRadius(), 0.0, "an explicit zero radius");
+    assert_eq!(layer.borderWidth(), 0.0, "an explicit zero border");
+
+    let plain = by_test_id(&driver, "plain");
+    let layer = driver.view(plain).unwrap().layer().unwrap();
+    assert_eq!(layer.cornerRadius(), 12.0);
+    assert_eq!(layer.borderWidth(), 1.0);
+    driver.apply(vec![Mutation::SetProp {
+        id: plain,
+        prop: Prop::SurfaceRole(None),
+    }]);
+    driver.pump(SETTLE);
+    let layer = driver.view(plain).unwrap().layer().unwrap();
+    assert_eq!(layer.cornerRadius(), 0.0, "the role's radius went with it");
+    assert_eq!(layer.borderWidth(), 0.0, "the role's outline went with it");
+
+    // With the app's own border width, the role's colour goes and the
+    // border is drawn as on a surface that never had a role.
+    let framed = by_test_id(&driver, "framed");
+    driver.apply(vec![Mutation::SetProp {
+        id: framed,
+        prop: Prop::SurfaceRole(None),
+    }]);
+    driver.pump(SETTLE);
+    let colour = |id: WidgetId| {
+        let layer = driver.view(id).unwrap().layer().unwrap();
+        assert_eq!(layer.borderWidth(), 2.0);
+        let c = layer.borderColor().expect("a border colour");
+        let n = objc2_core_graphics::CGColor::number_of_components(Some(&c));
+        let p = objc2_core_graphics::CGColor::components(Some(&c));
+        // SAFETY: `components` points at `n` CGFloats owned by the colour.
+        let c = unsafe { std::slice::from_raw_parts(p, n) };
+        // As RGBA, whether the colour is grey or RGB.
+        match c {
+            [g, a] => [*g, *g, *g, *a],
+            [r, g, b, a] => [*r, *g, *b, *a],
+            other => panic!("unexpected colour components {other:?}"),
+        }
+    };
+    let roleless = by_test_id(&driver, "roleless");
+    assert_eq!(
+        colour(framed),
+        colour(roleless),
+        "the role's border colour stayed behind"
+    );
+}
+
+use objc2_app_kit::NSOutlineViewDataSource;
+
+objc2::define_class!(
+    // SAFETY: NSObject has no subclassing requirements; no `Drop` impl.
+    #[unsafe(super = objc2_foundation::NSObject)]
+    #[thread_kind = MainThreadOnly]
+    #[name = "AluminiumTestOneRowSource"]
+    /// An outline data source with one leaf row.
+    struct OneRow;
+
+    // SAFETY: `NSObjectProtocol` has no safety requirements.
+    unsafe impl NSObjectProtocol for OneRow {}
+
+    // SAFETY: the signatures match the protocol's methods.
+    unsafe impl NSOutlineViewDataSource for OneRow {
+        #[unsafe(method(outlineView:numberOfChildrenOfItem:))]
+        fn children(
+            &self,
+            _outline: &objc2_app_kit::NSOutlineView,
+            item: Option<&objc2::runtime::AnyObject>,
+        ) -> isize {
+            if item.is_none() {
+                1
+            } else {
+                0
+            }
+        }
+
+        #[unsafe(method_id(outlineView:child:ofItem:))]
+        fn child(
+            &self,
+            _outline: &objc2_app_kit::NSOutlineView,
+            _index: isize,
+            _item: Option<&objc2::runtime::AnyObject>,
+        ) -> Retained<objc2::runtime::AnyObject> {
+            NSString::from_str("Inbox").into_super().into_super()
+        }
+
+        #[unsafe(method(outlineView:isItemExpandable:))]
+        fn expandable(
+            &self,
+            _outline: &objc2_app_kit::NSOutlineView,
+            _item: &objc2::runtime::AnyObject,
+        ) -> bool {
+            false
+        }
+    }
+);
+
+impl OneRow {
+    fn new(mtm: MainThreadMarker) -> Retained<Self> {
+        let this = Self::alloc(mtm).set_ivars(());
+        // SAFETY: NSObject's `init` on an allocated instance.
+        unsafe { objc2::msg_send![super(this), init] }
+    }
+}
+
+/// A pill radius (999, as `RadiusStyle::Pill` sends) is limited to half the
+/// surface's shorter side, as AppKit draws nothing in a masking layer whose
+/// radius is larger; the surface still paints, and the limit follows a
+/// frame change.
+fn a_pill_radius_is_half_the_shorter_side_and_still_draws() {
+    let app = App::new().window(
+        Window::new("Pill", || {
+            Column::new()
+                .padding(20.0)
+                .child(
+                    Surface::new()
+                        .width(200.0)
+                        .height(40.0)
+                        .corner_radius(999.0)
+                        .background(aluminium_core::Rgba::rgb(255, 0, 0))
+                        .test_id("pill"),
+                )
+                .into()
+        })
+        .size(300.0, 120.0),
+    );
+    let driver = driver(app);
+    let pill = driver.view(by_test_id(&driver, "pill")).unwrap();
+    let layer = pill.layer().unwrap();
+    assert!(layer.masksToBounds());
+    assert_eq!(layer.cornerRadius(), 20.0);
+    let rep = super::common::render_layer(&pill);
+    let colour = super::common::densest_pixel(&rep);
+    assert!(
+        colour.redComponent() > 0.8 && colour.greenComponent() < 0.3,
+        "the pill is drawn: {colour:?}"
+    );
+    pill.setFrameSize(NSSize::new(200.0, 24.0));
+    assert_eq!(layer.cornerRadius(), 12.0, "after a frame change");
+}
+
+fn sidebar_rows_and_the_scroll_gutter_follow_the_user_settings() {
+    use objc2_app_kit::{NSScroller, NSScrollerStyle};
+    let mtm = MainThreadMarker::new().unwrap();
+    let driver = driver(App::new().window(Window::new("M", || Text::new("m").into())));
+    // A real source list's first row, at the user's setting (a sidebar's
+    // rows take the default row size style, as Interface Builder's
+    // source lists do).
+    let outline = objc2_app_kit::NSOutlineView::initWithFrame(
+        objc2_app_kit::NSOutlineView::alloc(mtm),
+        NSRect::new(NSPoint::new(0.0, 0.0), NSSize::new(200.0, 200.0)),
+    );
+    outline.setStyle(objc2_app_kit::NSTableViewStyle::SourceList);
+    outline.setRowSizeStyle(objc2_app_kit::NSTableViewRowSizeStyle::Default);
+    let column = objc2_app_kit::NSTableColumn::initWithIdentifier(
+        objc2_app_kit::NSTableColumn::alloc(mtm),
+        ns_string!("name"),
+    );
+    outline.addTableColumn(&column);
+    // SAFETY: the column was added to this outline and outlives it here.
+    unsafe { outline.setOutlineTableColumn(Some(&column)) };
+    let source = OneRow::new(mtm);
+    // SAFETY: `source` outlives every use of the outline in this test.
+    unsafe { outline.setDataSource(Some(objc2::runtime::ProtocolObject::from_ref(&*source))) };
+    outline.reloadData();
+    assert_eq!(outline.numberOfRows(), 1);
+    let row = outline.rectOfRow(0).size.height;
+    assert_eq!(f64::from(driver.sidebar_row_height()), row);
+
+    let (gutter, overlay) = driver.scroll_gutter();
+    let style = NSScroller::preferredScrollerStyle(mtm);
+    assert_eq!(overlay, style == NSScrollerStyle::Overlay);
+    let scroll = NSScrollView::initWithFrame(
+        NSScrollView::alloc(mtm),
+        NSRect::new(NSPoint::new(0.0, 0.0), NSSize::new(200.0, 200.0)),
+    );
+    scroll.setHasVerticalScroller(true);
+    scroll.setScrollerStyle(style);
+    let viewport = scroll.contentSize().width;
+    assert_eq!(
+        f64::from(gutter),
+        200.0 - viewport,
+        "the viewport loses the gutter"
+    );
+}
+
+/// Each kind's reported alignment insets are AppKit's `alignmentRectInsets`
+/// for that control, and the first baseline the core predicts from the
+/// reported text inset is where AppKit draws it.
+fn reported_insets_and_baselines_are_the_controls_own() {
+    let app = App::new().window(
+        Window::new("Controls", || {
+            Column::new()
+                .padding(20.0)
+                .gap(12.0)
+                .align(Align::Start)
+                .child(Button::new("Push"))
+                .child(Checkbox::new("Check"))
+                .child(TextInput::new())
+                .child(Select::new(vec!["One".to_string(), "Two".to_string()]))
+                .child(Text::new("Label"))
+                .into()
+        })
+        .size(300.0, 300.0),
+    );
+    let driver = driver(app);
+    let font = objc2_app_kit::NSFont::systemFontOfSize(objc2_app_kit::NSFont::systemFontSize());
+    for kind in [
+        WidgetKind::Button,
+        WidgetKind::Checkbox,
+        WidgetKind::TextInput,
+        WidgetKind::Select,
+        WidgetKind::Label,
+    ] {
+        let metrics = driver.control_metrics(kind, aluminium_core::ControlSize::Regular);
+        let id = only(&driver, kind);
+        let view = driver.view(id).unwrap();
+        let i = view.alignmentRectInsets();
+        let reported = metrics.alignment_insets;
+        let got = [reported.top, reported.left, reported.bottom, reported.right].map(f64::from);
+        let expected = [i.top, i.left, i.bottom, i.right];
+        for (g, e) in got.iter().zip(expected) {
+            assert!(
+                (g - e).abs() < 0.01,
+                "{kind:?}: insets {got:?}, AppKit {expected:?}"
+            );
+        }
+        let inset = metrics.text_inset.expect("a text inset");
+        let predicted = view.frame().origin.y + f64::from(inset) + font.ascender();
+        let drawn = f64::from(driver.snapshot(id).unwrap().first_baseline.unwrap());
+        assert!(
+            (predicted - drawn).abs() <= 0.5,
+            "{kind:?}: predicted baseline {predicted}, AppKit's {drawn}"
+        );
+    }
+}
+
+/// A window given a toolbar keeps the content size the app asked for; the
+/// toolbar takes its height from the frame. What the driver reads back and
+/// what the core lays out in are the content view's size, not
+/// `contentRectForFrameRect:`'s (which takes off the title bar only, so
+/// with a toolbar it said the content was taller than it is).
+fn a_toolbar_keeps_the_content_size_and_the_core_agrees() {
+    let app = App::new().window(
+        Window::new("Main", || {
+            Surface::new()
+                .child(Text::new("top"))
+                .test_id("root")
+                .into()
+        })
+        .style(WindowStyle::Unified)
+        .size(700.0, 300.0)
+        .toolbar(|| Toolbar::new().item(ToolbarItem::button("Add").on_action(|| {}))),
+    );
+    let driver = driver(app);
+    let window = WindowId(1);
+    let native = driver.window(window).unwrap();
+    let view = native.contentView().unwrap().frame().size;
+    assert_eq!((view.width, view.height), (700.0, 300.0));
+    let snapshot = driver.window_snapshot(window).unwrap();
+    assert_eq!((snapshot.width, snapshot.height), (700.0, 300.0));
+    // The core lays the root out in the content view's size, so the root's
+    // view fills it exactly rather than running 32 pt past it.
+    let root = driver.view(by_test_id(&driver, "root")).unwrap();
+    let frame = in_window(&root);
+    assert_eq!(
+        (frame.size.width, frame.size.height),
+        (700.0, 300.0),
+        "the core laid the root out at {frame:?}"
+    );
+
+    // Taking the toolbar away keeps the content size too: the frame, not
+    // the content, gives up the toolbar's height.
+    let mut driver = driver;
+    driver.apply(vec![aluminium_core::protocol::Mutation::SetToolbar {
+        window,
+        toolbar: None,
+    }]);
+    driver.pump(SETTLE);
+    assert!(driver.native_toolbar(window).is_none());
+    let view = native.contentView().unwrap().frame().size;
+    assert_eq!(
+        (view.width, view.height),
+        (700.0, 300.0),
+        "removing the toolbar"
+    );
+    let snapshot = driver.window_snapshot(window).unwrap();
+    assert_eq!((snapshot.width, snapshot.height), (700.0, 300.0));
 }

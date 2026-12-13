@@ -33,6 +33,15 @@
 //! A key none of these consume goes to AppKit, which moves focus on Tab,
 //! runs menu key equivalents, and so on.
 //!
+//! While a modal surface (`Prop::Modal`) is shown in the window, steps 2
+//! to 4 consider only the widgets inside the topmost one (the last in
+//! document order, which AppKit draws over the others): a focused control
+//! behind it gets no key, and only its buttons answer key equivalents and
+//! roles, so a dialog's default beats the document's. A handler that shows
+//! or closes a modal while the key is dispatched ends the dispatch: one
+//! key has one owner. Menu shortcuts are the app's, not the window's, and
+//! still run.
+//!
 //! Return never presses a focused clickable surface, themed or plain: it
 //! goes to the `Default` button (step 4), or does nothing when there is
 //! none. Only Space presses a focused surface.
@@ -341,13 +350,19 @@ impl Shared {
         let Some((key, modifiers)) = key_of(event) else {
             return native();
         };
+        // While a modal surface is shown, the widgets behind it are inert.
+        let modal = self.topmost_modal(window);
+        let inside = |id: WidgetId| match &modal {
+            Some(modal) => self.is_inside(id, modal),
+            None => true,
+        };
         // A web page's own keyboard handling comes first (Return in a
         // textarea is a newline). WebKit answers asynchronously, and sends
         // a key the page left unhandled back through `NSApp sendEvent:`;
         // that second pass runs the window's steps, then AppKit's.
-        if !is_command_key(event) && self.web_view_has_responder(window) {
+        if !is_command_key(event) && self.web_view_responder(window).is_some_and(inside) {
             if take_web_resend(event) {
-                return self.window_key(window, key, modifiers) || native();
+                return self.window_key(window, key, modifiers, modal.as_deref()) || native();
             }
             WEB_KEYS.with(|keys| {
                 let mut keys = keys.borrow_mut();
@@ -358,7 +373,7 @@ impl Shared {
             });
             return native();
         }
-        let focused = self.focused_in(window);
+        let focused = self.focused_in(window).filter(|&id| inside(id));
         let mut handled = false;
         if let Some(id) = focused {
             if key == Key::F(10)
@@ -383,30 +398,34 @@ impl Shared {
                 Focused::Consumed => return true,
                 Focused::Continue => {}
             }
+            // The focused widget's reply (a submit, a key handler) ran app
+            // code: one that showed or closed a modal took the key with it.
+            if !same_modal(&self.topmost_modal(window), &modal) {
+                return true;
+            }
         }
-        self.window_key(window, key, modifiers) || handled || native()
+        self.window_key(window, key, modifiers, modal.as_deref()) || handled || native()
     }
 
-    /// Whether the first responder of `window` is in a web view.
-    fn web_view_has_responder(&self, window: &NSWindow) -> bool {
-        let Some(responder) = window.firstResponder() else {
-            return false;
-        };
-        let Some(id) = self.widget_for_responder(&responder) else {
-            return false;
-        };
-        self.state
-            .borrow()
-            .widgets
-            .get(&id)
-            .is_some_and(|entry| entry.kind == WidgetKind::WebView)
+    /// The web view holding the first responder of `window`, if any.
+    fn web_view_responder(&self, window: &NSWindow) -> Option<WidgetId> {
+        let id = self.widget_for_responder(&*window.firstResponder()?)?;
+        let st = self.state.borrow();
+        (st.widgets.get(&id)?.kind == WidgetKind::WebView).then_some(id)
     }
 
     /// The window's steps for a key no focused widget took: a button's
-    /// key equivalent, a menu shortcut, then the Default or Cancel role.
-    /// Returns whether one of them handled the key.
-    fn window_key(self: &Rc<Self>, window: &NSWindow, key: Key, modifiers: Modifiers) -> bool {
-        let (by_equivalent, by_role) = self.buttons_for(window, key, modifiers);
+    /// key equivalent, a menu shortcut, then the Default or Cancel role;
+    /// only inside `modal` when one is shown. Returns whether one of them
+    /// handled the key.
+    fn window_key(
+        self: &Rc<Self>,
+        window: &NSWindow,
+        key: Key,
+        modifiers: Modifiers,
+        modal: Option<&NSView>,
+    ) -> bool {
+        let (by_equivalent, by_role) = self.buttons_for(window, key, modifiers, modal);
         if let Some(button) = by_equivalent {
             // SAFETY: `performClick:` takes a nullable sender; the button
             // sends its action, which reports `Clicked`.
@@ -533,16 +552,45 @@ impl Shared {
         }
     }
 
+    /// The topmost visible modal surface of `window`: the last in document
+    /// order, which AppKit draws over the others.
+    fn topmost_modal(&self, window: &NSWindow) -> Option<Retained<NSView>> {
+        let ids = self.widgets_in_order(window);
+        let st = self.state.borrow();
+        ids.iter()
+            .rev()
+            .find_map(|id| match st.widgets.get(id).map(|e| &e.widget) {
+                Some(NativeWidget::Surface(surface))
+                    if surface.is_modal() && !surface.isHiddenOrHasHiddenAncestor() =>
+                {
+                    Some(surface.clone().into_super())
+                }
+                _ => None,
+            })
+    }
+
+    /// Whether widget `id`'s view is `modal` or inside it.
+    fn is_inside(&self, id: WidgetId, modal: &NSView) -> bool {
+        let view = self
+            .state
+            .borrow()
+            .widgets
+            .get(&id)
+            .map(|e| objc2::Message::retain(e.view()));
+        view.is_some_and(|view| view.isDescendantOf(modal))
+    }
+
     /// Steps 3 and 4: the button a key equivalent picks in `window`, and
     /// what a role picks, if anything: a visible, enabled, clickable surface with
     /// the role (`surface_button_roles`; the topmost, last in document
     /// order, first: a popover's scrim), else the first visible, enabled
-    /// button with it.
+    /// button with it. Only inside `modal` when one is shown.
     fn buttons_for(
         &self,
         window: &NSWindow,
         key: Key,
         modifiers: Modifiers,
+        modal: Option<&NSView>,
     ) -> (Option<Retained<NSButton>>, Option<RoleTarget>) {
         let role = match (key, modifiers.is_empty()) {
             (Key::Enter, true) => Some(ButtonRole::Default),
@@ -561,7 +609,8 @@ impl Shared {
                 (entry.button_role == role
                     && surface.is_clickable()
                     && surface.is_enabled()
-                    && !surface.isHiddenOrHasHiddenAncestor())
+                    && !surface.isHiddenOrHasHiddenAncestor()
+                    && modal.is_none_or(|modal| surface.isDescendantOf(modal)))
                 .then(|| surface.clone())
             })
         });
@@ -572,8 +621,10 @@ impl Shared {
                 let NativeWidget::Button(button) = &entry.widget else {
                     return None;
                 };
-                (button.isEnabled() && !button.isHiddenOrHasHiddenAncestor())
-                    .then(|| (button.clone(), entry.key_equivalent, entry.button_role))
+                (button.isEnabled()
+                    && !button.isHiddenOrHasHiddenAncestor()
+                    && modal.is_none_or(|modal| button.isDescendantOf(modal)))
+                .then(|| (button.clone(), entry.key_equivalent, entry.button_role))
             })
             .collect();
         drop(st);
@@ -597,8 +648,15 @@ enum RoleTarget {
     Surface(Retained<super::surface::SurfaceView>),
 }
 
-/// Whether AppKit would deliver this key-down to `performKeyEquivalent:`
-/// first: one with Command held.
+/// Whether two topmost-modal readings are the same surface (or both none).
+fn same_modal(a: &Option<Retained<NSView>>, b: &Option<Retained<NSView>>) -> bool {
+    match (a, b) {
+        (Some(a), Some(b)) => std::ptr::eq(&**a, &**b),
+        (None, None) => true,
+        _ => false,
+    }
+}
+
 /// How many keys passed to a web view are remembered for WebKit's resend.
 /// WebKit answers within a few events; older ones were handled.
 const WEB_KEYS_KEPT: usize = 16;
@@ -631,6 +689,8 @@ pub(super) fn is_web_resend(event: &NSEvent) -> bool {
     WEB_KEYS.with(|keys| keys.borrow().iter().any(|k| std::ptr::eq(&**k, event)))
 }
 
+/// Whether AppKit would deliver this key-down to `performKeyEquivalent:`
+/// first: one with Command held.
 pub(super) fn is_command_key(event: &NSEvent) -> bool {
     event
         .modifierFlags()

@@ -187,6 +187,7 @@ define_class!(
             // SAFETY: the superclass implementation takes no arguments.
             let _: () = unsafe { msg_send![super(self), viewDidMoveToSuperview] };
             self.ivars().rendered_for.set(None);
+            self.apply_fit();
             self.rerender_if_changed();
         }
     }
@@ -210,13 +211,19 @@ impl ImageView {
         self.ivars().symbol.borrow().clone()
     }
 
-    /// The layer's gravity: centred for a symbol, which is rendered to fit
-    /// (see `update_symbol_image`), otherwise the app's `Fit`.
+    /// The layer's gravity: the app's `Fit`, except for a symbol rendered
+    /// to fit (see `update_symbol_image`), which is centred. A symbol is
+    /// rendered to fit when it is contained, or a list row's icon; a
+    /// symbol that covers or stretches its frame is scaled by the layer,
+    /// as any image is.
     fn apply_fit(&self) {
-        let gravity = if self.ivars().symbol.borrow().is_some() {
+        let fit = self.ivars().fit.get();
+        let fitted = self.ivars().symbol.borrow().is_some()
+            && (fit == ImageFit::Contain || super::surface::in_list_row(self));
+        let gravity = if fitted {
             Some(ns_string!("center"))
         } else {
-            gravity_for(self.ivars().fit.get())
+            gravity_for(fit)
         };
         if let (Some(layer), Some(gravity)) = (backing_layer(self), gravity) {
             // SAFETY: `contentsGravity` is a copied NSString property.

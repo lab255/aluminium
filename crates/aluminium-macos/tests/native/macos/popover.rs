@@ -22,6 +22,10 @@ use super::common::{driver, find_text, only, SETTLE};
 
 pub const TESTS: &[(&str, fn())] = &[
     (
+        "popover::a_themed_default_behind_a_modal_dialog_does_not_take_return",
+        a_themed_default_behind_a_modal_dialog_does_not_take_return,
+    ),
+    (
         "popover::a_popover_shows_on_its_preferred_edge_and_a_click_outside_dismisses_it",
         a_popover_shows_on_its_preferred_edge_and_a_click_outside_dismisses_it,
     ),
@@ -374,5 +378,69 @@ fn the_popover_panel_has_appkits_popover_look() {
         view.focusRingType(),
         objc2_app_kit::NSFocusRingType::None,
         "the focused panel draws no focus ring, as NSPopover draws none"
+    );
+}
+
+/// A themed default (a Default-role surface) behind a modal dialog is
+/// inert: Return does not press it, though nothing in the dialog takes
+/// Return either. A themed default inside the dialog does take it.
+fn a_themed_default_behind_a_modal_dialog_does_not_take_return() {
+    use aluminium_core::view::{show_modal_overlay, OverlayPlacement};
+    let (behind, inside) = (Rc::new(Cell::new(0)), Rc::new(Cell::new(0)));
+    let (b, i) = (behind.clone(), inside.clone());
+    let app = App::new().window(
+        Window::new("Modal", move || {
+            let (b, i) = (b.clone(), i.clone());
+            let show = signal(false);
+            show_modal_overlay(OverlayPlacement::Center, move || {
+                let i = i.clone();
+                Column::new()
+                    .padding(12.0)
+                    .child(Button::new("Offer OK").on_click(move || show.set(true)))
+                    .child(
+                        Surface::new()
+                            .width(60.0)
+                            .height(24.0)
+                            .hidden(move || !show.get())
+                            .on_click(move || i.set(i.get() + 1))
+                            .button_role(ButtonRole::Default),
+                    )
+                    .into()
+            });
+            Column::new()
+                .padding(20.0)
+                .child(
+                    Surface::new()
+                        .width(80.0)
+                        .height(30.0)
+                        .on_click(move || b.set(b.get() + 1))
+                        .button_role(ButtonRole::Default),
+                )
+                .into()
+        })
+        .size(400.0, 300.0),
+    );
+    let mut driver = driver(app);
+    assert!(driver.core().capabilities().modal_surfaces);
+    driver
+        .key_press(WINDOW, Key::Enter, Modifiers::NONE)
+        .expect("Return");
+    driver.pump(SETTLE);
+    assert_eq!(
+        (behind.get(), inside.get()),
+        (0, 0),
+        "nothing behind the dialog"
+    );
+    let offer = find_text(&driver, "Offer OK");
+    driver.perform(offer, NativeAction::Click);
+    driver.pump(SETTLE);
+    driver
+        .key_press(WINDOW, Key::Enter, Modifiers::NONE)
+        .expect("Return");
+    driver.pump(SETTLE);
+    assert_eq!(
+        (behind.get(), inside.get()),
+        (0, 1),
+        "the dialog's own default"
     );
 }

@@ -5,7 +5,9 @@ use std::cell::RefCell;
 use std::collections::HashMap;
 use std::rc::Rc;
 
-use aluminium_core::protocol::{FontFamily, FontWeight, Size, TextMeasurer, TextStyle};
+use aluminium_core::protocol::{
+    FontFamily, FontMetrics, FontWeight, Size, TextMeasurer, TextStyle,
+};
 use objc2::rc::Retained;
 use objc2::runtime::AnyObject;
 use objc2::AnyThread;
@@ -443,6 +445,30 @@ impl Default for MacTextMeasurer {
 impl TextMeasurer for MacTextMeasurer {
     fn supports_family(&self, family: FontFamily) -> bool {
         supports_family(family)
+    }
+
+    /// The font's own ascender and descender. A `LineHeight` multiple
+    /// changes AppKit's line at its top: a taller line puts the extra above
+    /// the glyphs, so the first baseline moves down by it, and a compressed
+    /// one (below 1) takes the cut off above them, so the baseline moves up
+    /// (the glyphs overflow the line's top). The ascent takes the change,
+    /// never below zero, and the line gap is what is left of the measured
+    /// line, so the three add up to the line height `measure` reports.
+    fn font_metrics(&self, style: &TextStyle) -> FontMetrics {
+        let font = self.font(style);
+        let ascender = font.ascender() as f32;
+        let descent = (-font.descender()) as f32;
+        let natural = ascender + descent + font.leading() as f32;
+        let change = style
+            .line_height
+            .map_or(0.0, |multiple| (multiple - 1.0) * natural);
+        let line = self.line_height(style);
+        let ascent = (ascender + change).max(0.0);
+        FontMetrics {
+            ascent,
+            descent,
+            line_gap: (line - ascent - descent).max(0.0),
+        }
     }
 
     fn measure(&self, text: &str, style: &TextStyle, max_width: Option<f32>) -> Size {

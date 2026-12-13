@@ -702,3 +702,11 @@ impl AluWindow {
         false
     }
 }
+
+/// The size of `window`'s content view, which is what the core lays out in.
+pub(super) fn content_size(window: &NSWindow) -> NSSize {
+    window
+        .contentView()
+        .map(|view| view.frame().size)
+        .unwrap_or_else(|| window.contentRectForFrameRect(window.frame()).size)
+}

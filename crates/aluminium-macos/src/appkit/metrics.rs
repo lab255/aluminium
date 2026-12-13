@@ -98,6 +98,25 @@ impl MacMetrics {
                 (fit.height as f32 - text.height).max(0.0).ceil(),
             )
         };
+        // AppKit's own alignment-rect insets and text inset for a control
+        // at its fitting size: the insets from `alignmentRectInsets`, and
+        // the inset from `firstBaselineOffsetFromTop` less the font's
+        // ascent (kept only for kinds that report a text inset).
+        let measured = |view: &NSView, metrics: ControlMetrics| -> ControlMetrics {
+            view.setFrameSize(view.fittingSize());
+            let i = view.alignmentRectInsets();
+            let mut metrics = metrics.with_alignment_insets(aluminium_core::Edges {
+                left: i.left as f32,
+                top: i.top as f32,
+                right: i.right as f32,
+                bottom: i.bottom as f32,
+            });
+            if metrics.text_inset.is_some() {
+                let inset = view.firstBaselineOffsetFromTop() - font.ascender();
+                metrics = metrics.with_text_inset((inset as f32).max(0.0));
+            }
+            metrics
+        };
         // The fitting height of a fixed-size control.
         let height = |view: &NSView| -> Option<f32> {
             let h = view.fittingSize().height as f32;
@@ -108,14 +127,14 @@ impl MacMetrics {
                 let label = NSTextField::labelWithString(&title, mtm);
                 let (w, _) = chrome(&label);
                 // A label is one line box tall: no vertical chrome.
-                default.with_chrome(w, 0.0)
+                measured(&label, default.with_chrome(w, 0.0))
             }
             WidgetKind::Button => {
                 // SAFETY: a nil target and action are valid.
                 let button =
                     unsafe { NSButton::buttonWithTitle_target_action(&title, None, None, mtm) };
                 let (w, h) = chrome(&button);
-                default.with_chrome(w, h)
+                measured(&button, default.with_chrome(w, h))
             }
             WidgetKind::Checkbox | WidgetKind::RadioGroup => {
                 // SAFETY: a nil target and action are valid.
@@ -127,7 +146,7 @@ impl MacMetrics {
                     }
                 };
                 let (w, h) = chrome(&button);
-                default.with_chrome(w, h)
+                measured(&button, default.with_chrome(w, h))
             }
             WidgetKind::Select => {
                 let popup = NSPopUpButton::initWithFrame_pullsDown(
@@ -137,7 +156,7 @@ impl MacMetrics {
                 );
                 popup.addItemWithTitle(&title);
                 let (w, h) = chrome(&popup);
-                default.with_chrome(w, h)
+                measured(&popup, default.with_chrome(w, h))
             }
             WidgetKind::TextInput | WidgetKind::SecureInput | WidgetKind::NumberInput => {
                 let field = NSTextField::textFieldWithString(ns_string!("0"), mtm);
@@ -152,7 +171,10 @@ impl MacMetrics {
                         (a, b) => a.or(b),
                     };
                 }
-                default.with_default_size(default.default_width, h.or(default.default_height))
+                measured(
+                    &field,
+                    default.with_default_size(default.default_width, h.or(default.default_height)),
+                )
             }
             WidgetKind::Slider => {
                 let slider = NSSlider::new(mtm);
@@ -307,6 +329,36 @@ pub(crate) fn measured_spacing(mtm: MainThreadMarker) -> MeasuredSpacing {
     }
 }
 
+/// The height of a sidebar (source list) row at the user's "Sidebar icon
+/// size" (System Settings → Appearance): measured from a source-list
+/// `NSOutlineView` at the default row size style, which AppKit resolves
+/// to that setting (24, 32 or 40 points on macOS 27). Reported as
+/// `LayoutMetrics::sidebar_row_height` once the core has it (WS-9D).
+pub(crate) fn sidebar_row_height(mtm: MainThreadMarker) -> f32 {
+    use objc2_app_kit::{NSOutlineView, NSTableViewRowSizeStyle, NSTableViewStyle};
+    let outline = NSOutlineView::new(mtm);
+    outline.setStyle(NSTableViewStyle::SourceList);
+    outline.setRowSizeStyle(NSTableViewRowSizeStyle::Default);
+    (outline.rowHeight() + outline.intercellSpacing().height) as f32
+}
+
+/// The scroll bar's claim on a viewport: `(gutter, overlay)`. Overlay
+/// scrollers (the default with a trackpad) take nothing; legacy ones
+/// ("Show scroll bars: Always", or a mouse) take their width. Reported as
+/// `ScrollMetrics` once the core has it (WS-9D).
+pub(crate) fn scroll_gutter(mtm: MainThreadMarker) -> (f32, bool) {
+    use objc2_app_kit::{NSScroller, NSScrollerStyle};
+    if NSScroller::preferredScrollerStyle(mtm) == NSScrollerStyle::Overlay {
+        return (0.0, true);
+    }
+    let width = NSScroller::scrollerWidthForControlSize_scrollerStyle(
+        NSControlSize::Regular,
+        NSScrollerStyle::Legacy,
+        mtm,
+    );
+    (width as f32, false)
+}
+
 /// The text kinds whose first baseline the driver reads back.
 fn has_baseline(kind: WidgetKind) -> bool {
     matches!(
@@ -340,8 +392,25 @@ pub(crate) fn alignment_rect_of(view: &NSView) -> aluminium_core::Rect {
 pub(super) fn readbacks(
     entry: &super::widget::WidgetEntry,
 ) -> (Option<f32>, Option<aluminium_core::Rect>) {
+    use super::widget::NativeWidget;
     let view = entry.view();
-    let baseline = has_baseline(entry.kind)
-        .then(|| (view.frame().origin.y + view.firstBaselineOffsetFromTop()) as f32);
+    // A composite's baseline is its text-bearing child's: the number
+    // field's (beside its stepper), the first radio row's.
+    let text: Option<&NSView> = match &entry.widget {
+        NativeWidget::NumberInput { field, .. } => Some(field),
+        NativeWidget::RadioGroup { buttons, .. } => buttons.first().map(|b| -> &NSView { b }),
+        _ if has_baseline(entry.kind) => Some(view),
+        _ => None,
+    };
+    let baseline = text.map(|text| {
+        // The child's top in the widget's frame (the container is flipped,
+        // the child need not be), then AppKit's offset from it.
+        let top = if std::ptr::eq(text, view) {
+            0.0
+        } else {
+            text.convertRect_toView(text.bounds(), Some(view)).origin.y
+        };
+        (view.frame().origin.y + top + text.firstBaselineOffsetFromTop()) as f32
+    });
     (baseline, Some(alignment_rect_of(view)))
 }

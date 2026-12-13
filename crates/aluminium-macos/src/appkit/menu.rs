@@ -132,6 +132,43 @@ fn app_name() -> String {
     NSProcessInfo::processInfo().processName().to_string()
 }
 
+/// The name an app bar's app menu and its About, Hide and Quit items use:
+/// the title of the app's first menu when that menu holds only app-menu
+/// items (About, Settings, Services, Hide, Quit; it is the app's own app
+/// menu, which the assembly empties) and at least one only an app menu
+/// has (About, Services, Hide, Hide Others), else the process name. A
+/// cross-platform File menu holding just Quit (or a Tools menu holding
+/// Settings) is not an app menu. The bold
+/// title AppKit draws in the menu bar is the bundle's name and is not
+/// ours to change; the menu's title is what assistive technology reads.
+fn app_menu_name(menus: &[NativeMenu]) -> String {
+    let own_app_menu = menus.first().filter(|menu| {
+        !menu.title.trim().is_empty()
+            && menu
+                .entries
+                .iter()
+                .any(|e| matches!(e, NativeMenuEntry::Item(_)))
+            && menu.entries.iter().all(|entry| match entry {
+                NativeMenuEntry::Item(item) => is_app_menu_role(item.role),
+                NativeMenuEntry::Separator => true,
+                _ => false,
+            })
+            && menu.entries.iter().any(|entry| {
+                matches!(
+                    entry,
+                    NativeMenuEntry::Item(item) if matches!(
+                        item.role,
+                        Some(MenuRole::About | MenuRole::Services | MenuRole::Hide | MenuRole::HideOthers)
+                    )
+                )
+            })
+    });
+    match own_app_menu {
+        Some(menu) => menu.title.clone(),
+        None => app_name(),
+    }
+}
+
 /// The standard Quit item: `aluQuit:` to the delegate, Command-Q.
 fn add_standard_quit(mtm: MainThreadMarker, menu: &NSMenu, name: &str, delegate: &AluDelegate) {
     let quit = add_item(mtm, menu, &format!("Quit {name}"), sel!(aluQuit:), "q");
@@ -424,7 +461,7 @@ impl Shared {
             install_main_menu(mtm, &app, &delegate);
             return;
         };
-        let name = app_name();
+        let name = app_menu_name(&menus);
         let mut rest = Vec::with_capacity(menus.len());
         let mut moved = Vec::new();
         for menu in &menus {

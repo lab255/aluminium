@@ -83,16 +83,19 @@ pub(super) fn apply_prop(entry: &mut WidgetEntry, prop: Prop) {
             view.refresh_colors();
         }
         Prop::BorderWidth(width) => {
+            view.ivars().explicit_border_width.set(true);
+            view.ivars().role_border_width.set(false);
             if let Some(layer) = backing_layer(view) {
                 let _: () = unsafe { msg_send![&*layer, setBorderWidth: f64::from(width)] };
             }
+            view.update_border_stroke();
         }
         Prop::CornerRadius(radius) => {
-            view.ivars().radii.set(CornerRadii::all(radius));
+            view.ivars().radii.set(Some(CornerRadii::all(radius)));
             view.update_shape();
         }
         Prop::CornerRadii(radii) => {
-            view.ivars().radii.set(radii);
+            view.ivars().radii.set(Some(radii));
             view.update_shape();
         }
         Prop::Shadow(shadow) => {
@@ -214,8 +217,21 @@ pub(super) struct SurfaceViewIvars {
     /// `Shadow`, with its colour kept as an `NSColor` to resolve again
     /// when the appearance changes.
     shadow: RefCell<Option<(Retained<NSColor>, Shadow)>>,
-    /// `CornerRadius` or `CornerRadii`.
-    radii: Cell<CornerRadii>,
+    /// `CornerRadius` or `CornerRadii`; `None` until the app sets one (an
+    /// explicit zero is kept over a role's radius).
+    radii: Cell<Option<CornerRadii>>,
+    /// Whether the app set `BorderWidth` (an explicit zero is kept over a
+    /// role's outline).
+    explicit_border_width: Cell<bool>,
+    /// Whether the layer's border width is the role's 1 pt outline, to
+    /// take away with the role.
+    role_border_width: Cell<bool>,
+    /// Whether the layer's border colour is the role's, to take away with
+    /// the role.
+    role_border_color: Cell<bool>,
+    /// `Modal`: while this is the window's topmost visible modal surface,
+    /// keys stay inside it (`keyboard.rs`).
+    modal: Cell<bool>,
     tracking: RefCell<Option<Retained<NSTrackingArea>>>,
     /// The `Material` prop; `None` draws `background` on this view's layer.
     material: Cell<Option<aluminium_core::Material>>,
@@ -244,6 +260,8 @@ pub(super) struct SurfaceViewIvars {
     /// `SurfaceRole`: the look painted where the app set none
     /// (`surface_role.rs`).
     role: Cell<Option<aluminium_core::SurfaceRole>>,
+    /// The border drawn along unequal corners (`update_border_stroke`).
+    border_stroke: RefCell<Option<Retained<CAShapeLayer>>>,
 }
 
 /// What a surface given a control's role reports as that control, from the
@@ -531,7 +549,11 @@ impl SurfaceView {
             pressed: Cell::new(false),
             pointer: Cell::new(PointerMask::NONE),
             shadow: RefCell::new(None),
-            radii: Cell::new(CornerRadii::all(0.0)),
+            radii: Cell::new(None),
+            explicit_border_width: Cell::new(false),
+            role_border_width: Cell::new(false),
+            role_border_color: Cell::new(false),
+            modal: Cell::new(false),
             tracking: RefCell::new(None),
             material: Cell::new(None),
             pending_material: Cell::new(None),
@@ -544,6 +566,7 @@ impl SurfaceView {
             explicit_help: Cell::new(false),
             control: RefCell::new(ControlState::default()),
             role: Cell::new(None),
+            border_stroke: RefCell::new(None),
         });
         unsafe { msg_send![super(this), initWithFrame: NSRect::ZERO] }
     }
@@ -729,12 +752,10 @@ impl SurfaceView {
     /// `CornerRadius`/`CornerRadii`, or the role's radius when the app set
     /// none.
     fn effective_radii(&self) -> CornerRadii {
-        let radii = self.ivars().radii.get();
-        if radii != CornerRadii::all(0.0) {
-            return radii;
-        }
-        self.role_look()
-            .map_or(radii, |look| CornerRadii::all(look.radius))
+        self.ivars()
+            .radii
+            .get()
+            .unwrap_or_else(|| CornerRadii::all(self.role_look().map_or(0.0, |look| look.radius)))
     }
 
     fn update_visual(&self) {
@@ -801,21 +822,91 @@ impl SurfaceView {
         };
         set_layer_color(self, self, LayerColor::Background, own);
         set_layer_color(&content, self, LayerColor::Background, tint);
-        // Without a BorderColor prop, keep Core Animation's default.
+        // Without a BorderColor prop or a role's, Core Animation's default
+        // (opaque black), put back when a role's colour goes with the role.
         if let Some(border) = &border {
             set_layer_color(self, self, LayerColor::Border, Some(border));
+        } else if self.ivars().role_border_color.get() {
+            set_layer_color(self, self, LayerColor::Border, Some(&NSColor::blackColor()));
         }
-        // A role's outline is 1 pt (a BorderWidth prop sets its own width).
-        if explicit_border.is_none() && role_border.is_some() {
-            if let Some(layer) = backing_layer(self) {
-                let width: f64 = unsafe { msg_send![&*layer, borderWidth] };
-                if width == 0.0 {
-                    let _: () = unsafe { msg_send![&*layer, setBorderWidth: 1.0f64] };
+        self.ivars()
+            .role_border_color
+            .set(explicit_border.is_none() && role_border.is_some());
+        // A role's outline is 1 pt (a BorderWidth prop sets its own width),
+        // and goes with the role.
+        if !self.ivars().explicit_border_width.get() {
+            let outlined = explicit_border.is_none() && role_border.is_some();
+            if outlined != self.ivars().role_border_width.get() {
+                if let Some(layer) = backing_layer(self) {
+                    let width = if outlined { 1.0f64 } else { 0.0 };
+                    let _: () = unsafe { msg_send![&*layer, setBorderWidth: width] };
                 }
+                self.ivars().role_border_width.set(outlined);
             }
         }
         let shadow = self.effective_shadow().map(|(c, _)| c);
         set_layer_color(self, self, LayerColor::Shadow, shadow.as_deref());
+        self.update_border_stroke();
+    }
+
+    /// The border along unequal corners. The layer's own border follows
+    /// one radius for every corner, and the mask that rounds each corner
+    /// apart cuts it off at the corners; so with unequal corners the border
+    /// is a stroke of the same rounded path, twice its width and masked to
+    /// the path (the inner half shows, inside the bounds as a layer border
+    /// is), and the layer's own border is hidden so a translucent colour
+    /// does not draw twice.
+    fn update_border_stroke(&self) {
+        let Some(host) = self.layer() else {
+            return;
+        };
+        let radii = self.effective_radii();
+        let bounds = self.bounds();
+        let top_is_min_y = {
+            let top = self.convertPointToLayer(NSPoint::new(0.0, 0.0));
+            top.y <= bounds.size.height / 2.0
+        };
+        let width = host.borderWidth();
+        let border = self
+            .ivars()
+            .border
+            .borrow()
+            .clone()
+            .or_else(|| self.role_look()?.border);
+        let existing = self.ivars().border_stroke.borrow().clone();
+        let stroked = !CornerSpec::of(radii, top_is_min_y).uniform && width > 0.0;
+        let (Some(border), true) = (border.clone(), stroked) else {
+            if let Some(stroke) = existing {
+                stroke.removeFromSuperlayer();
+                *self.ivars().border_stroke.borrow_mut() = None;
+                // The layer's own border again.
+                if let Some(border) = &border {
+                    set_layer_color(self, self, LayerColor::Border, Some(border));
+                }
+            }
+            return;
+        };
+        let stroke = existing.unwrap_or_else(|| {
+            let stroke = CAShapeLayer::new();
+            // Above the content's layer, as the layer's own border is.
+            stroke.setZPosition(1000.0);
+            host.addSublayer(&stroke);
+            *self.ivars().border_stroke.borrow_mut() = Some(stroke.clone());
+            stroke
+        });
+        let path = rounded_path(bounds, radii, top_is_min_y);
+        stroke.setFrame(CGRect::new(CGPoint::new(0.0, 0.0), bounds.size));
+        stroke.setPath(Some(&path));
+        stroke.setLineWidth(width * 2.0);
+        stroke.setFillColor(None);
+        let mask = shape_mask(&path, bounds);
+        // SAFETY: the mask is a new layer with no superlayer, owned by the
+        // stroke from here on.
+        unsafe { stroke.setMask(Some(&mask)) };
+        super::color::with_appearance_of(self, || {
+            stroke.setStrokeColor(Some(&border.CGColor()));
+        });
+        set_layer_color(self, self, LayerColor::Border, None);
     }
 
     fn set_clickable(&self, enabled: bool) {
@@ -984,10 +1075,20 @@ impl SurfaceView {
                 host.setShadowPath(None);
             }
         }
+        self.update_border_stroke();
     }
 
     pub(super) fn is_clickable(&self) -> bool {
         self.ivars().clickable.get()
+    }
+
+    /// `Modal`.
+    pub(super) fn set_modal(&self, modal: bool) {
+        self.ivars().modal.set(modal);
+    }
+
+    pub(super) fn is_modal(&self) -> bool {
+        self.ivars().modal.get()
     }
 
     /// The label set on the surface (`AccessibilityLabel`), without the
@@ -1232,8 +1333,15 @@ impl CornerSpec {
         }
     }
 
+    /// Set the radius and the rounded corners on `layer`. The radius is
+    /// limited to half the layer's shorter side, as `rounded_path` limits
+    /// it: past that Core Animation draws nothing in a masking layer, and a
+    /// pill radius (999) would make the surface vanish. The surface applies
+    /// it again whenever its frame changes (`update_shape`).
     fn apply(&self, layer: &CALayer) {
-        layer.setCornerRadius(self.radius);
+        let size = layer.bounds().size;
+        let limit = (size.width.min(size.height) / 2.0).max(0.0);
+        layer.setCornerRadius(self.radius.min(limit));
         // SAFETY: `maskedCorners` is a `CACornerMask` (NSUInteger) property.
         let _: () = unsafe { msg_send![layer, setMaskedCorners: self.masked] };
     }
