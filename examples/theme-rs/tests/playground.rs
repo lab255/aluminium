@@ -24,6 +24,18 @@ use playground::{contrast_table, Param, CONDITIONS, CUSTOM, PRESETS, SECTIONS};
 
 const WINDOW: WindowId = WindowId(1);
 
+/// Click the preview tab titled `title`: the tab strip's segment is the
+/// clickable surface around its title.
+fn open_tab(ui: &mut HeadlessUi, title: &str) {
+    let label = ui
+        .find_by_text(title)
+        .unwrap_or_else(|| panic!("no {title} tab"));
+    let aluminium::NativeParent::SurfaceContent(segment) = ui.widget(label).parent else {
+        panic!("the {title} title has no parent widget");
+    };
+    ui.click_id(segment);
+}
+
 fn id(ui: &HeadlessUi, test_id: &str) -> WidgetId {
     ui.find_by_test_id(test_id)
         .unwrap_or_else(|| panic!("no widget with test id {test_id:?}"))
@@ -565,12 +577,7 @@ fn the_swatch_grid_has_equal_columns_and_no_clipped_card_at_minimum_size() {
     let mut ui = HeadlessUi::new(playground::app());
     let spec = &playground::app().windows[0];
     ui.resize(WINDOW, spec.min_width, spec.min_height);
-    // The tab strip's segment: the clickable surface around its title.
-    let title = ui.find_by_text("Tokens").expect("the Tokens tab");
-    let aluminium::NativeParent::SurfaceContent(segment) = ui.widget(title).parent else {
-        panic!("the Tokens title has no parent widget");
-    };
-    ui.click_id(segment);
+    open_tab(&mut ui, "Tokens");
     let tokens = aluminium::ColorToken::ALL;
     let frames: Vec<_> = tokens
         .iter()
@@ -607,4 +614,27 @@ fn the_swatch_grid_has_equal_columns_and_no_clipped_card_at_minimum_size() {
             spec.min_width
         );
     }
+}
+
+/// Regression: the Tokens and Type tabs were built before entering the
+/// kit's scope, so their readouts described the window's theme.
+#[test]
+fn the_tokens_and_type_tabs_describe_the_kit() {
+    use aluminium::theme::TextRole;
+    use aluminium::{Appearance, ColorToken};
+    let mut ui = HeadlessUi::new(playground::app());
+    ui.select(id(&ui, "kit.preset"), 2);
+    let theme = playground::preset_kit(2).build();
+    open_tab(&mut ui, "Tokens");
+    let accent = ui.widget(id(&ui, "swatch.Accent.value")).text.clone();
+    assert_eq!(
+        accent,
+        playground::describe(theme.resolve(ColorToken::Accent, Appearance::Light))
+    );
+    open_tab(&mut ui, "Type");
+    let s = theme.type_scale.get(TextRole::LargeTitle);
+    assert_eq!(
+        ui.widget(id(&ui, "type.LargeTitle")).text,
+        format!("{:.0} / {:.0}  {}", s.size, s.line_height, s.weight.0)
+    );
 }

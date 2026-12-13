@@ -964,11 +964,12 @@ fn preview(state: State) -> View {
     // One build per change, shared by every scope that shows the kit.
     let theme = memo(move || kit.with(|k| k.build()));
     // Everything but the leading column of Preview is drawn with the kit.
-    let with_kit = move |child: View| -> View {
-        ThemeScope::new(
-            ThemeSource::computed(move || theme.get()),
-            ThemeScope::control_style(ControlStyle::Themed, child),
-        )
+    // Each part is built inside the scope, so the Tokens and Type tabs read
+    // the kit's values, not the window's, while building.
+    let with_kit = move |build: Box<dyn FnOnce() -> View>| -> View {
+        ThemeScope::new_with(ThemeSource::computed(move || theme.get()), move || {
+            ThemeScope::control_style(ControlStyle::Themed, build())
+        })
         .into()
     };
     // A plain padded column rather than a `Page`: layout cost grows with
@@ -983,13 +984,13 @@ fn preview(state: State) -> View {
                     side_by_side(with_kit)
                 }))
                 .tab(Tab::new(PreviewTab::Tokens, "Tokens", move || {
-                    with_kit(tokens())
+                    with_kit(Box::new(tokens))
                 }))
                 .tab(Tab::new(PreviewTab::Type, "Type", move || {
-                    with_kit(type_ramp())
+                    with_kit(Box::new(type_ramp))
                 }))
                 .tab(Tab::new(PreviewTab::Contrast, "Contrast", move || {
-                    with_kit(contrast(state))
+                    with_kit(Box::new(move || contrast(state)))
                 })),
         )
         .into()
@@ -1000,7 +1001,7 @@ const SAMPLE_PARTS: usize = 6;
 
 /// The platform default beside the kit: one grid, a row per part of the
 /// sample, so each part lines up with its twin.
-fn side_by_side(with_kit: impl Fn(View) -> View) -> View {
+fn side_by_side(with_kit: impl Fn(Box<dyn FnOnce() -> View>) -> View) -> View {
     // TODO(WS-2C): the columns are mounted with fixed tiers (native and
     // themed); once a theme change can swap how `Auto` resolves, the
     // leading column can be `Auto`.
@@ -1044,7 +1045,7 @@ fn side_by_side(with_kit: impl Fn(View) -> View) -> View {
                 "This kit",
                 "ThemeScope",
                 (0..SAMPLE_PARTS)
-                    .map(|p| with_kit(themed.part(p)))
+                    .map(|p| with_kit(Box::new(move || themed.part(p))))
                     .collect(),
             )),
     )
@@ -1310,12 +1311,13 @@ fn swatch(token: ColorToken) -> View {
             Text::dynamic(move || describe(theme.resolve(token)))
                 .text_style(TextRole::Footnote)
                 .font_family(FontFamily::MonoDigits)
-                .color(ColorToken::SecondaryLabel),
+                .color(ColorToken::SecondaryLabel)
+                .test_id(format!("swatch.{token:?}.value")),
         )
         .into()
 }
 
-fn describe(value: ColorValue) -> String {
+pub fn describe(value: ColorValue) -> String {
     match value {
         ColorValue::Rgba(c) if c.a == 255 => hex(c),
         ColorValue::Rgba(c) => format!("{} {}%", hex(c), u32::from(c.a) * 100 / 255),
@@ -1344,6 +1346,7 @@ fn type_ramp() -> View {
             })
             .font_family(FontFamily::MonoDigits)
             .color(ColorToken::SecondaryLabel)
+            .test_id(format!("type.{role:?}"))
             .into_view(),
         ]);
     }
