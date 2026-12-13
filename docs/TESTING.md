@@ -136,7 +136,7 @@ so the trees differ if focus does, and snapshots mark the focused widget
 
 ### Examples, golden files and layout snapshots
 
-`build.rs` compiles each `examples/*-rs/src/main.rs` into the kit. It
+`build.rs` compiles each `examples/*-rs/src/main.rs` and `examples/showcase-*/src/main.rs` into the kit (an example with `pub fn app() -> App` and no `fn main` gets a generated `main` that runs it). It
 redirects the example's `aluminium::` imports to a shim whose `run()`
 captures the `App`, so `Example::app()` returns exactly the app the
 example's own `main` builds. Examples are discovered from the directory, so
@@ -673,9 +673,9 @@ ALUMINIUM_VISUAL=native cargo test -p aluminium-testkit --test visual -- --tune
 On macOS the native run must be one unsandboxed command (AppKit needs
 the window server).
 
-**Scenes.** Every Rust example compiled into the test kit (`examples/*-rs`)
+**Scenes.** Every Rust example compiled into the test kit (`examples/*-rs`, `examples/showcase-*`)
 is captured in its initial window, light and dark, as `<example>.light` and
-`<example>.dark` (`<example>` without `-rs`); a new example needs no change
+`<example>.dark` (`<example>` without `-rs`, so `showcase-notes` stays as it is); a new example needs no change
 anywhere. Named states are added in one file per example,
 `tests/visual/scenes/<example>.scenes`, read when the harness runs (no CI
 or harness change). Each `scene <name>` block (lower-case letters, digits,

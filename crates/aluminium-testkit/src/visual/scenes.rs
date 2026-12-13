@@ -1,7 +1,7 @@
 //! The visual scene registry: what `tests/visual.rs` captures of each
 //! example (`DESIGN_SYSTEM.md` §8.1, §9.2).
 //!
-//! Every Rust example (`examples/*-rs`, discovered by the test kit's
+//! Every Rust example (`examples/*-rs` and `examples/showcase-*`, discovered by the test kit's
 //! `build.rs` into [`crate::examples::ALL`]) is captured in its initial
 //! window, in light and dark: scenes `<example>.light` and
 //! `<example>.dark`, where `<example>` is the short name (`counter`). A

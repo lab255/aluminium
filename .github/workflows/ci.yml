@@ -285,6 +285,10 @@ jobs:
           path: |
             target/debug/*-rs
             target/debug/*-rs.exe
+            target/debug/showcase-*
+            target/debug/showcase-*.exe
+            !target/debug/showcase-*.d
+            !target/debug/showcase-*.pdb
           if-no-files-found: error
           retention-days: 1
 
