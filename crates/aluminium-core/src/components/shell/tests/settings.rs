@@ -529,3 +529,112 @@ fn open_settings_works_from_a_click_handler() {
         assert!(visible(&ui, "bumped 0"), "{name}: shown");
     }
 }
+
+// ---------------------------------------------------------------------------
+// Pane navigation and size (WS-11C3 settings)
+
+use crate::components::shell::SettingsNavigation;
+
+fn sidebar_app(split: bool, navigation: SettingsNavigation) -> App {
+    let mut app = app(split);
+    app = app.settings(move || settings().navigation(navigation));
+    app
+}
+
+/// Asked for, a sidebar lists the panes whatever their count: in the
+/// settings window (no toolbar tabs) and on the settings page. GNOME's
+/// dialog keeps its view switcher.
+#[test]
+fn settings_may_list_a_few_panes_in_a_sidebar() {
+    for (name, platform) in PLATFORMS {
+        let mut ui = mount(
+            sidebar_app(true, SettingsNavigation::Sidebar),
+            platform,
+            Caps::Full,
+        );
+        shortcut(&mut ui);
+        if platform == Platform::Linux {
+            assert_eq!(tagged(&ui, tags::DIALOG).len(), 1, "{name}");
+            assert!(visible(&ui, "general pane"), "{name}");
+            continue;
+        }
+        let settings = *open_windows(&ui).last().unwrap();
+        assert!(
+            ui.windows[&settings]
+                .toolbar
+                .as_ref()
+                .is_none_or(|t| t.items.is_empty()),
+            "{name}: no toolbar tabs"
+        );
+        let row = ui
+            .find_by_test_id("settings.pane.1")
+            .expect("a sidebar row per pane");
+        assert!(ui.find_by_test_id("settings.pane.0").is_some(), "{name}");
+        assert!(visible(&ui, "general pane"), "{name}");
+        // Rows are chosen by the pointer, as in a list.
+        let f = ui.absolute_frame(row);
+        let window = ui.window_of(row);
+        let (x, y) = (f.x + f.width / 2.0, f.y + f.height / 2.0);
+        ui.pointer_down(window, x, y, PointerButton::Primary);
+        ui.pointer_up(window, x, y, PointerButton::Primary);
+        assert!(visible(&ui, "accounts pane"), "{name}");
+        assert!(!visible(&ui, "general pane"), "{name}");
+        if platform == Platform::MacOS {
+            assert_eq!(ui.windows[&settings].title, "Accounts", "{name}");
+        } else {
+            assert!(!visible(&ui, "note body"), "{name}: a page");
+        }
+    }
+}
+
+/// Tabs asked for keep toolbar tabs however many panes there are.
+#[test]
+fn settings_may_keep_toolbar_tabs_for_many_panes() {
+    let many = || {
+        (0..9)
+            .fold(Settings::new(), |s, i| {
+                s.pane(SettingsPane::new(
+                    format!("Pane {i}"),
+                    Icon::Settings,
+                    move || Text::new(format!("pane {i} body")),
+                ))
+            })
+            .navigation(SettingsNavigation::Tabs)
+    };
+    let ui = mount(App::new().settings_scene(many), Platform::MacOS, Caps::Full);
+    let settings = open_windows(&ui)[0];
+    assert!(ui.toolbar_item(settings, "Pane 8").is_some());
+    assert!(
+        ui.find_by_test_id("settings.pane.0").is_none(),
+        "no sidebar"
+    );
+}
+
+/// The app sizes its settings window; without, it opens at the form
+/// window size.
+#[test]
+fn settings_size_and_min_size_size_the_settings_window() {
+    let sized = crate::components::shell::settings::settings_window(
+        std::rc::Rc::new(settings().size(720.0, 540.0).min_size(500.0, 400.0)),
+        Platform::MacOS,
+        None,
+        None,
+    );
+    assert_eq!((sized.width, sized.height), (720.0, 540.0));
+    assert_eq!((sized.min_width, sized.min_height), (500.0, 400.0));
+    let default = crate::components::shell::settings::settings_window(
+        std::rc::Rc::new(settings()),
+        Platform::MacOS,
+        None,
+        None,
+    );
+    assert_eq!(
+        (default.width, default.height),
+        crate::components::shell::SETTINGS_WINDOW_SIZE
+    );
+    // And opened through the shell.
+    let app = App::new().settings_scene(|| settings().size(720.0, 540.0));
+    let ui = mount(app, Platform::MacOS, Caps::Full);
+    let w = &ui.windows[&open_windows(&ui)[0]];
+    assert_eq!((w.width, w.height), (720.0, 540.0));
+}

@@ -11,7 +11,7 @@ use crate::protocol::{Icon, ToolbarPlacement};
 use crate::reactive::{signal, Scope, Signal};
 use crate::runtime::WindowHandle;
 use crate::theme::{Platform, SettingsPresentation};
-use crate::view::{Column, Dyn, View};
+use crate::view::{Column, Dyn, ElementBuilder, Row, View};
 use crate::Window;
 use std::cell::RefCell;
 use std::rc::Rc;
@@ -21,6 +21,28 @@ use std::rc::Rc;
 /// for a few panes, a sidebar for many"). Seven toolbar items fill a
 /// typical settings window's toolbar; no token covers a count.
 pub const SETTINGS_TOOLBAR_MAX_PANES: usize = 7;
+
+/// How a settings window or page switches between its panes.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug, Default)]
+#[non_exhaustive]
+pub enum SettingsNavigation {
+    /// By the idiom and the count: toolbar tabs for up to
+    /// [`SETTINGS_TOOLBAR_MAX_PANES`] panes in a window, a sidebar for
+    /// more; tabs on a page; the view switcher in GNOME's dialog.
+    #[default]
+    Automatic,
+    /// Toolbar tabs in a window, tabs on a page, however many panes.
+    Tabs,
+    /// A sidebar of the panes for any count above one (System Settings,
+    /// the Windows Settings app), in a window and on a page. GNOME's
+    /// preferences dialog keeps its view switcher: a sidebar is not its
+    /// idiom.
+    Sidebar,
+}
+
+/// The size a settings window opens at unless the app sets one: a form
+/// window (System Settings), taller than [`Window`]'s default.
+pub const SETTINGS_WINDOW_SIZE: (f32, f32) = (600.0, 480.0);
 
 /// The props of a [`SettingsPane`].
 #[derive(Clone, PartialEq, Eq, Debug)]
@@ -66,6 +88,10 @@ impl SettingsPane {
 /// | Windows | A page in the content pane of the app's [`NavigationSplit`], whose sidebar gains a Settings button; choosing a destination leaves it. An app without one gets a window. |
 /// | GNOME | A dialog over the window, with a view switcher for several panes; Escape closes it. |
 ///
+/// [`navigation`](Self::navigation) chooses tabs or a sidebar of panes,
+/// and [`size`](Self::size) and [`min_size`](Self::min_size) size the
+/// settings window (they do not apply to a page or a dialog).
+///
 /// ```no_run
 /// use aluminium_core::prelude::*;
 /// use aluminium_core::components::content::{Field, Form, Section};
@@ -85,6 +111,12 @@ pub struct Settings {
     /// Override the idiom's presentation (behavioural; leave it `None`
     /// unless the app has a reason, `DESIGN_SYSTEM.md` §2.4).
     pub presentation: Option<SettingsPresentation>,
+    /// How the panes are switched between.
+    pub navigation: SettingsNavigation,
+    /// The settings window's size; `None`: [`SETTINGS_WINDOW_SIZE`].
+    pub size: Option<(f32, f32)>,
+    /// The settings window's minimum size; `None`: the window default.
+    pub min_size: Option<(f32, f32)>,
 }
 
 impl Settings {
@@ -100,6 +132,35 @@ impl Settings {
     pub fn presentation(mut self, presentation: SettingsPresentation) -> Self {
         self.presentation = Some(presentation);
         self
+    }
+
+    /// Switch panes with tabs or a sidebar rather than as the idiom and
+    /// the pane count choose.
+    pub fn navigation(mut self, navigation: SettingsNavigation) -> Self {
+        self.navigation = navigation;
+        self
+    }
+
+    /// The size the settings window opens at.
+    pub fn size(mut self, width: f32, height: f32) -> Self {
+        self.size = Some((width, height));
+        self
+    }
+
+    /// The smallest the user may make the settings window.
+    pub fn min_size(mut self, width: f32, height: f32) -> Self {
+        self.min_size = Some((width, height));
+        self
+    }
+
+    /// Whether a window or page lists the panes in a sidebar.
+    fn sidebar(&self, window: bool) -> bool {
+        let count = self.panes.len();
+        match self.navigation {
+            SettingsNavigation::Sidebar => count > 1,
+            SettingsNavigation::Tabs => false,
+            _ => window && count > SETTINGS_TOOLBAR_MAX_PANES,
+        }
     }
 }
 
@@ -246,7 +307,7 @@ pub(crate) fn open(shell: &Rc<ShellShared>) {
                 .to_string();
             let handle = Dialog::new(title, move || {
                 crate::reactive::on_cleanup(move || crate::reactive::dispose_scope(scope));
-                panes_view(&settings)
+                panes_view(&settings, false)
             })
             .action(AlertAction::new("Close", ActionRole::Cancel))
             .show();
@@ -292,62 +353,57 @@ pub(crate) fn settings_window(
             .to_string()
     });
     let current = crate::reactive::without_scope(|| signal(0usize));
-    let many = titles.len() > SETTINGS_TOOLBAR_MAX_PANES;
+    let many = settings.sidebar(true);
+    let (width, height) = settings.size.unwrap_or(SETTINGS_WINDOW_SIZE);
+    let min_size = settings.min_size;
     let content_settings = settings.clone();
     // A settings window is sized for a form, not by its content: the
     // `Window` default (480 × 360) is too short for a pane of sections.
     let pane_titles: Vec<String> = titles.iter().map(|t| t.0.clone()).collect();
-    let mut window =
-        Window::new(first, move || {
-            let settings = content_settings.clone();
-            if let Some(scope) = owned {
-                crate::reactive::on_cleanup(move || crate::reactive::dispose_scope(scope));
-            }
-            crate::reactive::provide_context(InSettings);
-            if let Some(shell) = scene.as_ref().and_then(std::rc::Weak::upgrade) {
-                *shell.settings.window.borrow_mut() = crate::runtime::WindowHandle::current();
-            }
-            // The window is titled with its pane (macOS System Settings). The
-            // first run is the title the window opened with.
-            if let Some(handle) = crate::runtime::WindowHandle::current() {
-                let titles = pane_titles.clone();
-                let opened = std::cell::Cell::new(true);
-                crate::reactive::effect(move || {
-                    let i = current.get();
-                    if !opened.replace(false) {
-                        if let Some(title) = titles.get(i) {
-                            handle.set_title(title.clone());
-                        }
+    let mut window = Window::new(first, move || {
+        let settings = content_settings.clone();
+        if let Some(scope) = owned {
+            crate::reactive::on_cleanup(move || crate::reactive::dispose_scope(scope));
+        }
+        crate::reactive::provide_context(InSettings);
+        if let Some(shell) = scene.as_ref().and_then(std::rc::Weak::upgrade) {
+            *shell.settings.window.borrow_mut() = crate::runtime::WindowHandle::current();
+        }
+        // The window is titled with its pane (macOS System Settings). The
+        // first run is the title the window opened with.
+        if let Some(handle) = crate::runtime::WindowHandle::current() {
+            let titles = pane_titles.clone();
+            let opened = std::cell::Cell::new(true);
+            crate::reactive::effect(move || {
+                let i = current.get();
+                if !opened.replace(false) {
+                    if let Some(title) = titles.get(i) {
+                        handle.set_title(title.clone());
                     }
-                });
-            }
-            if many {
-                let selection = signal(Some(current.get_untracked()));
-                crate::reactive::effect(move || {
-                    if let Some(i) = selection.get() {
-                        current.set(i);
-                    }
-                });
-                let titles = settings.panes.iter().enumerate().fold(
-                    SidebarSection::untitled(),
-                    |s, (i, p)| {
-                        let mut item = SidebarItem::new(i, p.props.title.clone());
-                        if let Some(icon) = p.props.icon {
-                            item = item.icon(icon);
-                        }
-                        s.item(item)
-                    },
-                );
-                NavigationSplit::new(
-                    move || Sidebar::new(selection).section(titles.clone()),
-                    move || pane_view(&settings, current),
-                )
-                .into()
-            } else {
-                pane_view(&settings, current)
-            }
-        })
-        .size(600.0, 480.0); // System Settings-like form window (see above)
+                }
+            });
+        }
+        if many {
+            let selection = signal(Some(current.get_untracked()));
+            crate::reactive::effect(move || {
+                if let Some(i) = selection.get() {
+                    current.set(i);
+                }
+            });
+            let titles = pane_section(&settings);
+            NavigationSplit::new(
+                move || Sidebar::new(selection).section(titles.clone()),
+                move || pane_view(&settings, current),
+            )
+            .into()
+        } else {
+            pane_view(&settings, current)
+        }
+    })
+    .size(width, height);
+    if let Some((w, h)) = min_size {
+        window = window.min_size(w, h);
+    }
     if !many && titles.len() > 1 {
         window = window.toolbar(move || {
             let mut toolbar = crate::view::Toolbar::new();
@@ -367,6 +423,64 @@ pub(crate) fn settings_window(
     window
 }
 
+/// A settings sidebar row's test id is this, then the pane's index
+/// (`settings.pane.0`).
+pub const PANE_TEST_ID_PREFIX: &str = "settings.pane.";
+
+/// The panes as one untitled sidebar section, keyed by index.
+fn pane_section(settings: &Settings) -> SidebarSection<usize> {
+    settings
+        .panes
+        .iter()
+        .enumerate()
+        .fold(SidebarSection::untitled(), |s, (i, p)| {
+            let mut item = SidebarItem::new(i, p.props.title.clone())
+                .test_id(format!("{PANE_TEST_ID_PREFIX}{i}"));
+            if let Some(icon) = p.props.icon {
+                item = item.icon(icon);
+            }
+            s.item(item)
+        })
+}
+
+/// The settings page's panes beside a sidebar of them (the Windows
+/// Settings app): the sidebar at the theme's sidebar width, the pane
+/// taking the rest. Not a [`NavigationSplit`]: the page is already in one's
+/// content pane, whose Show Sidebar item is the window's.
+fn sidebar_panes(settings: &Rc<Settings>) -> View {
+    let settings = settings.clone();
+    crate::components::content::scoped(move || {
+        crate::reactive::provide_context(InSettings);
+        sidebar_panes_in_scope(&settings)
+    })
+}
+
+fn sidebar_panes_in_scope(settings: &Rc<Settings>) -> View {
+    let current = signal(0usize);
+    let selection = signal(Some(0usize));
+    crate::reactive::effect(move || {
+        if let Some(i) = selection.get() {
+            current.set(i);
+        }
+    });
+    let width = crate::theme::use_theme().with(|t| t.layout.sidebar_width);
+    let section = pane_section(settings);
+    let mut list = Column::new()
+        .width(width.ideal.clamp(width.min, width.max.max(width.min)))
+        .child(Sidebar::new(selection).label("Settings").section(section));
+    list.el_mut().style.flex_shrink = 0.0;
+    list.el_mut().style.align_self = Some(crate::style::Align::Stretch);
+    let mut pane = Column::new().grow().child(pane_view(settings, current));
+    pane.el_mut().style.flex_basis = crate::style::Dim::Px(0.0);
+    Row::new()
+        .grow()
+        .align(crate::style::Align::Stretch)
+        .child(list)
+        .child(crate::view::Divider::new())
+        .child(pane)
+        .into()
+}
+
 /// The pane `current` shows, in a page.
 fn pane_view(settings: &Rc<Settings>, current: Signal<usize>) -> View {
     let settings = settings.clone();
@@ -380,8 +494,12 @@ fn pane_view(settings: &Rc<Settings>, current: Signal<usize>) -> View {
     .into()
 }
 
-/// Every pane: one pane alone, several behind [`Tabs`].
-fn panes_view(settings: &Settings) -> View {
+/// Every pane: one pane alone, several behind [`Tabs`] (or, on a page,
+/// beside a sidebar of them when the app asks for one).
+fn panes_view(settings: &Rc<Settings>, page: bool) -> View {
+    if page && settings.sidebar(false) {
+        return sidebar_panes(settings);
+    }
     match settings.panes.len() {
         0 => Column::new().into(),
         1 => build_slot(&settings.panes[0].content),
@@ -415,5 +533,9 @@ pub(crate) fn page_view(shell: &Rc<ShellShared>) -> View {
         }
         None => Rc::new(crate::reactive::untrack(|| build())),
     };
-    Page::new().child(panes_view(&settings)).into()
+    if settings.sidebar(false) {
+        // Each pane is a page of its own beside the sidebar.
+        return panes_view(&settings, true);
+    }
+    Page::new().child(panes_view(&settings, true)).into()
 }

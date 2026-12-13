@@ -48,7 +48,8 @@ pub use navigation::{
 };
 pub use reachability::{command_reachability, declared_commands};
 pub use settings::{
-    open_settings, Settings, SettingsPane, SettingsPaneProps, SETTINGS_TOOLBAR_MAX_PANES,
+    open_settings, Settings, SettingsNavigation, SettingsPane, SettingsPaneProps,
+    PANE_TEST_ID_PREFIX, SETTINGS_TOOLBAR_MAX_PANES, SETTINGS_WINDOW_SIZE,
 };
 pub use status::{StatusBar, StatusBarProps};
 pub use toast::{use_toasts, Toast, ToastProps, Toasts, DEFAULT_TOAST_TIMEOUT_MS};

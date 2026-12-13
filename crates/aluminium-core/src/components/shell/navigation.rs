@@ -256,8 +256,10 @@ impl<K: Eq + Hash + Clone + 'static> From<Sidebar<K>> for View {
                 None => Menu::new(""), // empty: no menu
             }
         });
-        // Choosing a destination leaves a settings page shown in its place.
-        if let Some(shell) = shell_context().and_then(|c| c.app) {
+        // Choosing a destination leaves a settings page shown in its place
+        // (choosing one of the settings' own panes does not).
+        let in_settings = crate::reactive::use_context::<super::settings::InSettings>().is_some();
+        if let Some(shell) = shell_context().and_then(|c| c.app).filter(|_| !in_settings) {
             let page = shell.settings.page();
             let first = std::cell::Cell::new(true);
             effect(move || {
