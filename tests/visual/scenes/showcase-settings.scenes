@@ -54,6 +54,11 @@ scene advanced-errors
   expect-shown "Enter a URL that starts with https://"
   expect-shown "Enter a port between 1 and 65535."
 
+# Compact: the sidebar collapses and the General pane keeps the window.
+# The toggle that brings the sidebar back is the shell toolbar's Show
+# Sidebar item (WS-10B2), not an in-content button, and a scene cannot
+# find a toolbar item; the collapsed rows stay mounted, so they cannot be
+# checked absent either.
 scene compact
   resize 420 480
-  expect-shown "Show Sidebar"
+  expect-shown "Language"
