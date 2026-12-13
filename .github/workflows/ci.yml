@@ -118,12 +118,13 @@ jobs:
 
       # at-spi2-core and dbus: the GTK suites check the AT-SPI tree, on a
       # session bus from dbus-run-session. libadwaita: aluminium-gtk's
-      # default `libadwaita` feature (D1, WS-6 Phase D).
+      # default `libadwaita` feature (D1, WS-6 Phase D). WebKitGTK 6:
+      # aluminium-gtk's default `webkit` feature (web views, WS-6 Phase E).
       - name: Install GTK 4 (Linux)
         if: runner.os == 'Linux'
         run: |
           sudo apt-get update
-          sudo apt-get install -y --no-install-recommends libgtk-4-dev libadwaita-1-dev xvfb at-spi2-core dbus
+          sudo apt-get install -y --no-install-recommends libgtk-4-dev libadwaita-1-dev libwebkitgtk-6.0-dev xvfb at-spi2-core dbus
 
       - uses: dtolnay/rust-toolchain@stable
         with:
@@ -153,6 +154,13 @@ jobs:
       - name: clippy aluminium-core --features wire (Linux)
         if: runner.os == 'Linux'
         run: cargo clippy -p aluminium-core --features wire --all-targets --locked -- -D warnings
+
+      # The public `aluminium` crate's Linux features as an app gets them
+      # (WebKitGTK and libadwaita on by default, each optional): Cargo's
+      # resolution only, so Linux only and nothing is built.
+      - name: aluminium facade features (Linux)
+        if: runner.os == 'Linux'
+        run: .github/scripts/facade-features.sh
 
       # aluminium-mobile is documented against its real target below.
       - name: rustdoc (warnings denied)
@@ -411,7 +419,7 @@ jobs:
         if: runner.os == 'Linux'
         run: |
           sudo apt-get update
-          sudo apt-get install -y --no-install-recommends libgtk-4-1 libadwaita-1-0 xvfb at-spi2-core dbus fonts-cantarell
+          sudo apt-get install -y --no-install-recommends libgtk-4-1 libadwaita-1-0 libwebkitgtk-6.0-4 xvfb at-spi2-core dbus fonts-cantarell
 
       - name: Run every example natively until its smoke timer quits it
         shell: bash
@@ -509,6 +517,25 @@ jobs:
       # PrintWindow), compared with tests/visual/baselines/<image>/. The
       # scenes are every example's initial window plus the named states in
       # tests/visual/scenes/<example>.scenes, light and dark, at 1x.
+      # GTK's default font (`gtk-font-name`) is GNOME's interface font, as
+      # on a GNOME desktop: without it GTK asks for "Sans" and fontconfig
+      # gives DejaVu Sans. Set for the visual steps only, through their own
+      # XDG_CONFIG_HOME (GTK reads gtk-4.0/settings.ini there). Adwaita
+      # Sans (GNOME 48 on) where the image has it, else Cantarell. Each
+      # capture's header names the face fontconfig resolved.
+      - name: Select GNOME's interface font for the GTK captures (Linux)
+        # Runs when an earlier step failed, as the visual steps do.
+        if: ${{ !cancelled() && runner.os == 'Linux' }}
+        shell: bash
+        run: |
+          sudo apt-get install -y --no-install-recommends fonts-adwaita || true
+          if fc-list | grep -q "Adwaita Sans"; then font="Adwaita Sans 11"; else font="Cantarell 11"; fi
+          dir="$RUNNER_TEMP/gtk-capture-config"
+          mkdir -p "$dir/gtk-4.0"
+          printf '[Settings]\ngtk-font-name=%s\n' "$font" > "$dir/gtk-4.0/settings.ini"
+          cat "$dir/gtk-4.0/settings.ini"
+          echo "GTK_CAPTURE_CONFIG=$dir" >> "$GITHUB_ENV"
+
       - name: Visual snapshots on the native backend (report-only)
         if: ${{ !cancelled() }}
         shell: bash
@@ -520,7 +547,8 @@ jobs:
           GSK_RENDERER: cairo
         run: |
           if [[ "$RUNNER_OS" == Linux ]]; then
-            dbus-run-session -- xvfb-run --auto-servernum -s "-screen 0 1920x1080x24" \
+            XDG_CONFIG_HOME="$GTK_CAPTURE_CONFIG" \
+              dbus-run-session -- xvfb-run --auto-servernum -s "-screen 0 1920x1080x24" \
               conformance-bin/visual
           else
             conformance-bin/visual
@@ -539,7 +567,8 @@ jobs:
           GSK_RENDERER: cairo
         run: |
           if [[ "$RUNNER_OS" == Linux ]]; then
-            dbus-run-session -- xvfb-run --auto-servernum -s "-screen 0 1920x1080x24" \
+            XDG_CONFIG_HOME="$GTK_CAPTURE_CONFIG" \
+              dbus-run-session -- xvfb-run --auto-servernum -s "-screen 0 1920x1080x24" \
               conformance-bin/visual --tune
           else
             conformance-bin/visual --tune
@@ -553,6 +582,7 @@ jobs:
           path: |
             visual-report/
             target/visual-tune-report/
+            target/visual/${{ matrix.os }}/
           if-no-files-found: warn
           retention-days: 14
 
@@ -579,7 +609,7 @@ jobs:
       - name: Install GTK 4 (the workspace links it on Linux)
         run: |
           sudo apt-get update
-          sudo apt-get install -y --no-install-recommends libgtk-4-dev libadwaita-1-dev
+          sudo apt-get install -y --no-install-recommends libgtk-4-dev libadwaita-1-dev libwebkitgtk-6.0-dev
 
       - uses: dtolnay/rust-toolchain@stable
 

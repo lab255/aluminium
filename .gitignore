@@ -25,3 +25,10 @@ node_modules/
 
 # macOS
 .DS_Store
+
+# Core dumps: a crashed native test (a WebKit web process that could not
+# start, say) writes one into its working directory. Only files: a `core`
+# directory or a `core.rs` is still tracked.
+core
+core.[0-9]*
+!core/
