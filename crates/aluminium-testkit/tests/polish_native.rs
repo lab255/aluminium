@@ -40,6 +40,22 @@ const CHILD_TIMEOUT: Duration = Duration::from_secs(90);
 /// A violation line on a child's stdout: `VIOLATION\t<assertion>\t<message>`.
 const LINE: &str = "VIOLATION";
 
+/// A criterion a child could not judge: `PENDING\t<criterion>\t<reason>`
+/// (see `polish::pending_criteria`). The parent lists each one after its
+/// pass/fail count, so it is never a silent pass.
+const PENDING: &str = "PENDING";
+
+/// The distinct pending criteria this run met, with their reasons.
+static PENDING_SEEN: std::sync::Mutex<std::collections::BTreeSet<(String, String)>> =
+    std::sync::Mutex::new(std::collections::BTreeSet::new());
+
+fn note_pending(criterion: &str, reason: &str) {
+    PENDING_SEEN
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .insert((criterion.to_string(), reason.to_string()));
+}
+
 fn main() {
     std::process::exit(match std::env::var(CHILD_VAR) {
         Ok(case) => child(&case),
@@ -238,6 +254,13 @@ fn check_on<D: aluminium_testkit::TestDriverExt>(
             );
         }
     }
+    for p in polish::pending_criteria(&layout) {
+        if std::env::var_os(CHILD_VAR).is_some() {
+            println!("{PENDING}\t{}\t{}", p.criterion, p.reason);
+        } else {
+            note_pending(p.criterion, &p.reason);
+        }
+    }
     let mut all = polish::check_layout(&layout);
     all.extend(polish::pixel_grid(&layout));
     Ok(all)
@@ -321,6 +344,11 @@ fn spawn(case: &str, preset: Preset) -> Result<Vec<Violation>, String> {
     }
     for line in out.lines().filter_map(|l| l.strip_prefix("WINDOW\t")) {
         println!("  {case}: {line}");
+    }
+    for line in out.lines().filter_map(|l| l.strip_prefix("PENDING\t")) {
+        if let Some((criterion, reason)) = line.split_once('\t') {
+            note_pending(criterion, reason);
+        }
     }
     Ok(out
         .lines()
@@ -518,5 +546,12 @@ fn parent() -> i32 {
         }
     }
     println!("polish native: {passed} passed, {failed} failed");
+    for (criterion, reason) in PENDING_SEEN
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .iter()
+    {
+        println!("polish native: pending {criterion}: {reason}");
+    }
     i32::from(failed > 0)
 }
