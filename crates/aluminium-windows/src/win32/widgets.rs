@@ -565,6 +565,15 @@ pub(super) fn apply_prop(shared: &Rc<Shared>, id: WidgetId, prop: Prop) {
     // A themed control's state on its outer surface, and the accessibility
     // states of any widget, are UI Automation annotations (`a11y.rs`).
     if super::a11y::is_state_prop(kind, &prop) {
+        // A disabled surface (a themed control) is a disabled window too:
+        // it takes no input, its standard accessible object reports it
+        // unavailable, and its inner widgets go with it.
+        if let (K::Surface, Prop::Enabled(enabled)) = (kind, &prop) {
+            // SAFETY: hwnd is live; raises no core-visible events.
+            unsafe {
+                let _ = EnableWindow(hwnd, *enabled);
+            }
+        }
         super::a11y::apply_state(shared, id, prop);
         return;
     }
