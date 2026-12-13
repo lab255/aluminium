@@ -86,7 +86,9 @@ pub(super) fn attach(shared: &Rc<Shared>, window: WindowId, gtk_window: &gtk4::A
 /// a libadwaita alert is shown inside the window (its buttons and Escape
 /// answer it, and the content behind is inert), and plain Return or Space
 /// while focus is on native chrome outside the content (a header-bar
-/// toolbar button or search field), which activates that widget.
+/// toolbar button or search field), which activates that widget, unless
+/// a modal surface is up: its scope decides first (chrome is behind it,
+/// so Return goes to the modal's default).
 fn native_owns(
     shared: &Shared,
     window: WindowId,
@@ -105,7 +107,7 @@ fn native_owns(
         | gdk::ModifierType::ALT_MASK
         | gdk::ModifierType::SUPER_MASK
         | gdk::ModifierType::META_MASK;
-    if !activates || state.intersects(modifiers) {
+    if !activates || state.intersects(modifiers) || topmost_modal(shared, window).is_some() {
         return false;
     }
     let state = shared.state.borrow();

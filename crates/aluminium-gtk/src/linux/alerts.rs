@@ -347,6 +347,21 @@ fn build_dialog(
 #[cfg(feature = "libadwaita")]
 const ALERT_MIN_WIDTH: i32 = 300;
 
+/// The host height at or below which libadwaita 1.6+ lays a dialog out
+/// for a compact height. There it can allocate an alert below its own
+/// minimum (libadwaita 1.9: a heading-only alert gets 135 px of the 144 it
+/// needs whatever the host's height, and warns), which a copy measured
+/// outside a mapped host cannot show: such a host is taken to be too
+/// small. libadwaita 1.5 has no compact layout.
+#[cfg(feature = "libadwaita")]
+const COMPACT_HOST_HEIGHT: i32 = 360;
+
+/// Whether libadwaita has the compact dialog layout (1.6+).
+#[cfg(feature = "libadwaita")]
+fn compact_dialogs() -> bool {
+    libadwaita::major_version() > 1 || libadwaita::minor_version() >= 6
+}
+
 /// Whether the alert `build` makes fits inside `parent`'s content as it
 /// is laid out now (an unallocated window is taken to fit). libadwaita
 /// draws an alert that does not squeezed, and warns. Its size is known
@@ -362,7 +377,7 @@ fn fits_inside(build: impl Fn() -> libadwaita::AlertDialog, parent: &gtk4::Windo
     if width == 0 || height == 0 {
         return true;
     }
-    if width < ALERT_MIN_WIDTH {
+    if width < ALERT_MIN_WIDTH || (compact_dialogs() && height <= COMPACT_HOST_HEIGHT) {
         return false;
     }
     let dialog = build();

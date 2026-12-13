@@ -22,6 +22,10 @@ use std::time::Duration;
 
 pub const CASES: &[Case] = &[
     (
+        "backend_instances_leave_no_libadwaita_resources_behind",
+        backend_instances_leave_no_libadwaita_resources_behind,
+    ),
+    (
         "the_header_bar_shows_the_title_and_subtitle",
         the_header_bar_shows_the_title_and_subtitle,
     ),
@@ -902,4 +906,23 @@ fn layout_metrics_are_measured_from_libadwaitas_widgets() {
             "HIG constants"
         );
     }
+}
+
+/// Three backend instances created and dropped in turn: the role rules
+/// are on the display once, and no style-manager handler outlives its
+/// instance (Astra round 2).
+fn backend_instances_leave_no_libadwaita_resources_behind() {
+    let (_, before) = GtkTestDriver::libadwaita_resources();
+    for _ in 0..3 {
+        let driver = boot(App::new().window(Window::new("Dispose", || Text::new("x").into())));
+        let (providers, handlers) = GtkTestDriver::libadwaita_resources();
+        if GtkTestDriver::uses_libadwaita() {
+            assert_eq!(providers, 1, "the role rules, once per display");
+            assert!(handlers > before, "the live instance's handlers");
+        }
+        drop(driver);
+    }
+    let (providers, handlers) = GtkTestDriver::libadwaita_resources();
+    assert_eq!(handlers, before, "no handler outlives its instance");
+    assert!(providers <= 1, "the role rules, once per display");
 }

@@ -53,6 +53,10 @@ name = "native_adw_env"
 harness = false
 
 [[test]]
+name = "native_a11y_fallback"
+harness = false
+
+[[test]]
 name = "native_wayland"
 harness = false
 

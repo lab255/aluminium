@@ -751,7 +751,10 @@ fn alert_app(answers: &Answers, times: usize) -> App {
                 })
                 .into()
         })
-        .size(400.0, 260.0),
+        // Above libadwaita 1.6+'s compact dialog height (a 360 px host),
+        // where alerts get a window of their own: this fixture is the
+        // in-window dialog's.
+        .size(400.0, 320.0),
     )
 }
 
@@ -868,14 +871,76 @@ fn return_answers_an_in_window_alert_with_its_default() {
     if !GtkTestDriver::uses_libadwaita() {
         return;
     }
+    // Behind the alert, a Cancel-role button with a shortcut: the core
+    // would give it Escape, Tab would move to it and its shortcut would
+    // click it if those keys reached the content, so only the in-window
+    // alert's own guard keeps them for the alert.
     let answers: Answers = Rc::default();
-    let mut driver = boot(alert_app(&answers, 1));
+    let behind: Rc<RefCell<u32>> = Rc::default();
+    let app = |answers: &Answers, behind: &Rc<RefCell<u32>>| {
+        let a = answers.clone();
+        let b = behind.clone();
+        App::new().window(
+            Window::new("Alerts", move || {
+                let a = a.clone();
+                let b = b.clone();
+                Row::new()
+                    .child(Button::new("Ask").on_click(move || {
+                        let a = a.clone();
+                        show_alert(
+                            AlertOptions::new("Delete?")
+                                .message("This cannot be undone.")
+                                .button(AlertButton::new("Delete").role(ButtonRole::Destructive))
+                                .button(AlertButton::new("Keep").role(ButtonRole::Default))
+                                .button(AlertButton::new("Cancel").role(ButtonRole::Cancel)),
+                            move |button| a.borrow_mut().push(button),
+                        );
+                    }))
+                    .child(
+                        Button::new("Back")
+                            .role(ButtonRole::Cancel)
+                            .shortcut(Shortcut::primary('d'))
+                            .on_click(move || *b.borrow_mut() += 1),
+                    )
+                    .into()
+            })
+            .size(400.0, 320.0),
+        )
+    };
+    let mut driver = boot(app(&answers, &behind));
     click_text(&mut driver, "Ask");
     assert_eq!(driver.alerts().len(), 1);
     driver.key_press(MAIN, Key::Enter, Modifiers::NONE);
     driver.pump(SETTLE);
     assert_eq!(*answers.borrow(), [Some(1)], "Keep, the default");
     assert!(driver.alerts().is_empty());
+    click_text(&mut driver, "Ask");
+    let alerts = driver.alerts();
+    assert_eq!(alerts.len(), 1);
+    // Tab moves within the alert, not to the content behind.
+    let dialog = driver
+        .alert_widget(alerts[0].0)
+        .expect("libadwaita's dialog");
+    let main = driver.window(MAIN).expect("the window");
+    for _ in 0..3 {
+        driver.key_press(MAIN, Key::Tab, Modifiers::NONE);
+        driver.pump(SETTLE);
+        let focus = gtk4::prelude::RootExt::focus(&main);
+        assert!(
+            focus.as_ref().is_some_and(|f| f.is_ancestor(&dialog)),
+            "Tab stays in the alert: {focus:?}"
+        );
+    }
+    // The shortcut of the button behind does nothing while the alert is up.
+    driver.key_press(MAIN, Key::Character('d'), Modifiers::CONTROL);
+    driver.pump(SETTLE);
+    assert_eq!(*behind.borrow(), 0, "no shortcut behind the alert");
+    assert_eq!(driver.alerts().len(), 1, "the alert is still up");
+    driver.key_press(MAIN, Key::Escape, Modifiers::NONE);
+    driver.pump(SETTLE);
+    assert_eq!(*answers.borrow(), [Some(1), Some(2)], "Cancel, the alert's");
+    assert!(driver.alerts().is_empty());
+    assert_eq!(*behind.borrow(), 0, "nothing behind the alert");
 }
 
 /// With libadwaita, an alert too big for its window is GTK's alert dialog

@@ -690,10 +690,10 @@ fn window_appearance_follows_the_gtk_color_scheme() {
     settings.set_property_from_value(COLOR_SCHEME, &original);
     if GtkTestDriver::uses_libadwaita() {
         // libadwaita's style manager owns the setting: it writes the scheme
-        // it renders there and puts it back over any other write, so a
-        // write there is no system change (the manager reads the system's
-        // preference from the portal itself; `native_adw_env` checks that
-        // its preference stands).
+        // it renders there, overwriting any other write on its next style
+        // change, so a write there is no system change (the manager reads
+        // the system's preference from the portal itself; `native_adw_env`
+        // checks that its preference stands).
         assert_eq!(
             dark,
             vec![],

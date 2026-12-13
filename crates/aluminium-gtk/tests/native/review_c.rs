@@ -14,6 +14,10 @@ use std::time::{Duration, Instant};
 
 pub const CASES: &[Case] = &[
     (
+        "a_heading_only_alert_in_a_small_window_is_not_squeezed",
+        a_heading_only_alert_in_a_small_window_is_not_squeezed,
+    ),
+    (
         "a_native_child_owns_its_press_inside_a_pointer_surface",
         a_native_child_owns_its_press_inside_a_pointer_surface,
     ),
@@ -491,8 +495,9 @@ fn a_modal_alert_blocks_a_window_opened_while_it_is_up() {
                     })
                     .into()
             })
-            // Roomy: libadwaita 1.9 allocates a heading-only alert in a
-            // 400 x 260 window 9 px below its own minimum, and warns.
+            // Above libadwaita 1.6+'s compact dialog height, so the alert
+            // is drawn inside (a small window gets it in a window of its
+            // own: a_heading_only_alert_in_a_small_window_is_not_squeezed).
             .size(640.0, 480.0),
         ),
     );
@@ -973,4 +978,34 @@ fn ordinary_updates_do_not_reread_the_palette() {
         before,
         "ten text updates re-read the palette"
     );
+}
+
+/// A heading-only alert in a small window (400 x 260): drawn inside only
+/// if libadwaita can give it its full size there (libadwaita 1.9 would
+/// allocate it 9 px below its minimum, and warn: the harness fails on
+/// that), else in a window of its own (Astra round 2).
+fn a_heading_only_alert_in_a_small_window_is_not_squeezed() {
+    for presentation in [DialogPresentation::Modal, DialogPresentation::Sheet] {
+        let mut driver = boot(
+            App::new().window(
+                Window::new("Small", move || {
+                    Button::new("Ask")
+                        .on_click(move || {
+                            show_alert(
+                                AlertOptions::new("Sure?").presentation(presentation),
+                                |_| {},
+                            );
+                        })
+                        .into()
+                })
+                .size(400.0, 260.0),
+            ),
+        );
+        driver.perform(find_text(&driver, "Ask"), NativeAction::Click);
+        driver.pump(SETTLE);
+        let alerts = driver.alerts();
+        assert_eq!(alerts.len(), 1, "{presentation:?}");
+        driver.respond_to_alert(alerts[0].0, Some(0)).unwrap();
+        driver.pump(SETTLE);
+    }
 }
