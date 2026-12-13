@@ -183,6 +183,12 @@ pub(super) fn create_widget(
             (WC_STATIC, WS_CHILD | WS_VISIBLE)
         }
     };
+    // An editor in a text field's themed chrome draws no frame of its own.
+    let style = if is_editor(kind) && in_field_chrome(&shared.state.borrow(), parent) {
+        style & !WS_BORDER
+    } else {
+        style
+    };
 
     // Scroll and radio-group containers use our own classes and need the
     // shared state pointer (same WM_NCCREATE/WM_NCDESTROY protocol as
@@ -283,6 +289,7 @@ pub(super) fn create_widget(
                 tooltip: String::new(),
                 button_role: ButtonRole::Normal,
                 modal: false,
+                field_chrome: false,
                 key_equivalent: None,
                 truncation: Truncation::None,
                 line_limit: 0,
@@ -470,6 +477,102 @@ pub(super) fn create_widget(
 }
 
 pub(super) fn apply_prop(shared: &Rc<Shared>, id: WidgetId, prop: Prop) {
+    let chrome_prop = matches!(
+        prop,
+        Prop::Background(_)
+            | Prop::BorderColor(_)
+            | Prop::BorderWidth(_)
+            | Prop::AccessibilityRole(_)
+    );
+    apply_one_prop(shared, id, prop);
+    if chrome_prop {
+        sync_field_chrome(shared, id);
+    }
+}
+
+/// Whether the widgets in `parent` sit in a text field's themed chrome:
+/// a group surface that paints a fill or a border around them (the core's
+/// field chrome, `controls::field`). An editor there draws no frame of its
+/// own; inside any other surface (a dialog panel, a card) it keeps it.
+fn in_field_chrome(st: &State, parent: NativeParent) -> bool {
+    let NativeParent::SurfaceContent(s) = parent else {
+        return false;
+    };
+    st.widgets.get(&s.0).is_some_and(is_field_chrome)
+}
+
+fn is_field_chrome(w: &WidgetData) -> bool {
+    w.kind == WidgetKind::Surface
+        && w.a11y.role == Some(aluminium_core::protocol::AccessibilityRole::Group)
+        && (w.background.is_some_and(|c| c.a > 0)
+            || (w.border_width > 0.0 && w.border_color.is_some_and(|c| c.a > 0)))
+}
+
+/// The text editors (inputs, text areas) among widget kinds.
+fn is_editor(kind: WidgetKind) -> bool {
+    matches!(
+        kind,
+        WidgetKind::TextInput
+            | WidgetKind::SecureInput
+            | WidgetKind::TextArea
+            | WidgetKind::NumberInput
+    )
+}
+
+/// Surface `id`'s paint or role changed: if that made it field chrome or
+/// stopped it being so, its editors drop or regain their frame.
+fn sync_field_chrome(shared: &Rc<Shared>, id: WidgetId) {
+    let editors: Vec<(HWND, bool)> = {
+        let mut st = shared.state.borrow_mut();
+        let Some(w) = st.widgets.get_mut(&id.0) else {
+            return;
+        };
+        let chrome = is_field_chrome(w);
+        if std::mem::replace(&mut w.field_chrome, chrome) == chrome {
+            return;
+        }
+        let parent = NativeParent::SurfaceContent(id);
+        st.widgets
+            .values()
+            .filter(|e| e.parent == parent && is_editor(e.kind))
+            .map(|e| (e.hwnd, chrome))
+            .collect()
+    };
+    for (hwnd, chrome) in editors {
+        set_editor_frame(hwnd, !chrome);
+    }
+}
+
+/// Give an editor its `WS_BORDER` frame, or take it away.
+fn set_editor_frame(hwnd: HWND, framed: bool) {
+    // SAFETY: plain style changes on a live child window; SWP_FRAMECHANGED
+    // recomputes its non-client area.
+    unsafe {
+        use windows::Win32::UI::WindowsAndMessaging::{
+            GetWindowLongW, SetWindowLongW, SWP_FRAMECHANGED, SWP_NOMOVE, SWP_NOSIZE,
+        };
+        let style = GetWindowLongW(hwnd, GWL_STYLE) as u32;
+        let wanted = if framed {
+            style | WS_BORDER.0
+        } else {
+            style & !WS_BORDER.0
+        };
+        if wanted != style {
+            SetWindowLongW(hwnd, GWL_STYLE, wanted as i32);
+            let _ = SetWindowPos(
+                hwnd,
+                None,
+                0,
+                0,
+                0,
+                0,
+                SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED,
+            );
+        }
+    }
+}
+
+fn apply_one_prop(shared: &Rc<Shared>, id: WidgetId, prop: Prop) {
     let (hwnd, kind) = {
         let st = shared.state.borrow();
         match st.widgets.get(&id.0) {
@@ -996,8 +1099,10 @@ pub(super) fn apply_prop(shared: &Rc<Shared>, id: WidgetId, prop: Prop) {
                 super::keyboard::sync_default_emphasis(shared);
             }
         }
+        // A clickable surface (a themed button) takes one too
+        // (`surface_key_equivalents`).
         Prop::KeyEquivalent(shortcut) => {
-            if kind == K::Button {
+            if matches!(kind, K::Button | K::Surface) {
                 if let Some(w) = shared.state.borrow_mut().widgets.get_mut(&id.0) {
                     w.key_equivalent = Some(shortcut);
                 }

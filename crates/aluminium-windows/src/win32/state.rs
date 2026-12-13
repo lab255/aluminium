@@ -164,6 +164,9 @@ pub(super) struct WidgetData {
     /// A surface's `Prop::Modal`: while it is shown, keyboard dispatch
     /// considers only its subtree (`keyboard.rs`).
     pub(super) modal: bool,
+    /// A surface that is a text field's themed chrome
+    /// (`widgets::in_field_chrome`): its editors draw no frame.
+    pub(super) field_chrome: bool,
     pub(super) key_equivalent: Option<Shortcut>,
     /// A Label's text policy.
     pub(super) truncation: Truncation,

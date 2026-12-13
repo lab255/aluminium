@@ -771,6 +771,12 @@ fn a_clickable_surface_reports_clicks_hover_and_space() {
         .take_events()
         .contains(&Event::Clicked { id: surface }));
 
+    // Start from outside: the real cursor may rest where the surface
+    // appeared, and Windows then reports a real move over it during the
+    // click, so the surface could already be hovered.
+    driver.perform(surface, NativeAction::Hover(false));
+    driver.pump(SETTLE);
+    driver.take_events();
     driver.perform(surface, NativeAction::Hover(true));
     driver.pump(SETTLE);
     assert!(driver.take_events().contains(&Event::HoverChanged {
@@ -2263,4 +2269,112 @@ fn overlaps_are_restacked_only_when_the_top_level_changes() {
     )
     .expect("apply");
     assert_eq!(passes(), before + 1, "a moved top-level widget");
+}
+
+/// WS-2C item 1: a clickable surface (a themed button) takes a key
+/// equivalent (step 3, `surface_key_equivalents`) and a button role (step
+/// 4) while focus is in a text field; a disabled one takes neither.
+#[test]
+fn a_themed_button_surface_takes_its_shortcut_and_role_from_a_text_field() {
+    use aluminium_core::protocol::{Key, Mutation, Prop, Shortcut};
+    let _serial = serial();
+    let hits: Hits = Default::default();
+    let h = hits.clone();
+    let mut driver = start(window(move || {
+        let (h1, h2) = (h.clone(), h.clone());
+        Column::new()
+            .child(TextInput::new().a11y_label("Field"))
+            .child(
+                Surface::new()
+                    .width(80.0)
+                    .height(30.0)
+                    .a11y_role(AccessibilityRole::Button)
+                    .a11y_label("Save")
+                    .on_click(move || h1.borrow_mut().push("save")),
+            )
+            .child(
+                Surface::new()
+                    .width(80.0)
+                    .height(30.0)
+                    .a11y_role(AccessibilityRole::Button)
+                    .a11y_label("OK")
+                    .on_click(move || h2.borrow_mut().push("ok")),
+            )
+            .into()
+    }));
+    let save = nth(&driver, WidgetKind::Surface, 0);
+    let ok = nth(&driver, WidgetKind::Surface, 1);
+    let shared = driver.session().shared.clone();
+    let apply = |mutations| super::dispatch::apply_batch(&shared, mutations).expect("apply");
+    // The core sends a themed button's shortcut and role so.
+    apply(vec![
+        Mutation::SetProp {
+            id: save,
+            prop: Prop::KeyEquivalent(Shortcut::primary('s')),
+        },
+        Mutation::SetProp {
+            id: ok,
+            prop: Prop::ButtonRole(ButtonRole::Default),
+        },
+    ]);
+    let field = nth(&driver, WidgetKind::TextInput, 0);
+    driver.perform(field, NativeAction::Focus);
+    driver.pump(SETTLE);
+    driver
+        .key_press(WindowId(1), Key::Character('s'), Modifiers::CONTROL)
+        .unwrap();
+    driver
+        .key_press(WindowId(1), Key::Enter, Modifiers::NONE)
+        .unwrap();
+    driver.pump(SETTLE);
+    assert_eq!(*hits.borrow(), vec!["save", "ok"]);
+    // Disabled, the shortcut does nothing.
+    apply(vec![Mutation::SetProp {
+        id: save,
+        prop: Prop::Enabled(false),
+    }]);
+    hits.borrow_mut().clear();
+    driver
+        .key_press(WindowId(1), Key::Character('s'), Modifiers::CONTROL)
+        .unwrap();
+    driver.pump(SETTLE);
+    assert!(hits.borrow().is_empty(), "{:?}", hits.borrow());
+    assert_eq!(
+        window_text(&driver, field),
+        "",
+        "the shortcut typed into the field"
+    );
+}
+
+/// WS-2C item 3: an editor in a text field's themed chrome draws no frame
+/// (no `WS_BORDER`); a native one keeps it, at the top level and inside a
+/// plain surface (a dialog panel).
+#[test]
+fn an_editor_in_themed_field_chrome_has_no_frame() {
+    use windows::Win32::UI::WindowsAndMessaging::WS_BORDER;
+    let _serial = serial();
+    let driver = start(window(|| {
+        Column::new()
+            .gap(8.0)
+            .child(TextInput::new().a11y_label("Native"))
+            .child(
+                Surface::new()
+                    .background(Rgba::rgb(255, 255, 255))
+                    .padding(8.0)
+                    .child(TextInput::new().a11y_label("Panel")),
+            )
+            .child(ThemeScope::control_style(
+                ControlStyle::Themed,
+                TextInput::new().a11y_label("Themed"),
+            ))
+            .into()
+    }));
+    let framed = |n: usize| {
+        let hwnd = driver.hwnd(nth(&driver, WidgetKind::TextInput, n)).unwrap();
+        // SAFETY: plain query.
+        (unsafe { GetWindowLongW(hwnd, GWL_STYLE) } as u32) & WS_BORDER.0 != 0
+    };
+    assert!(framed(0), "a native field keeps its frame");
+    assert!(framed(1), "a field in a plain surface keeps its frame");
+    assert!(!framed(2), "a field in themed chrome draws none");
 }
