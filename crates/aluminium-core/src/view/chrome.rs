@@ -52,7 +52,7 @@ pub(crate) enum ToolbarItemKind {
         placeholder: String,
         on_change: Option<Rc<dyn Fn(String)>>,
         /// The text the app writes into the field, when it does.
-        text: Option<Rc<dyn Fn() -> String>>,
+        text: Option<SearchText>,
         /// Focuses the field when the app asks.
         focus: Option<crate::runtime::FocusHandle>,
     },
@@ -494,6 +494,12 @@ pub(crate) fn install_toolbar(
     });
 }
 
+/// The text the app writes into a search field.
+type SearchText = Rc<dyn Fn() -> String>;
+
+/// Search fields that start with text, sent after their toolbar.
+type SearchTexts = Vec<(ToolbarItemId, String)>;
+
 /// A search field's app-written text: sent now and whenever it changes
 /// (unless the backend already shows it), and focus requests through its
 /// handle, where the backend declares `toolbar_search_control`; a warning
@@ -502,11 +508,8 @@ fn control_search_field(
     (window, id): (WindowId, ToolbarItemId),
     control: bool,
     handle: &HostHandle,
-    (text, focus): (
-        Option<Rc<dyn Fn() -> String>>,
-        Option<crate::runtime::FocusHandle>,
-    ),
-    initial: &mut Vec<(ToolbarItemId, String)>,
+    (text, focus): (Option<SearchText>, Option<crate::runtime::FocusHandle>),
+    initial: &mut SearchTexts,
 ) -> Option<Rc<RefCell<String>>> {
     if text.is_none() && focus.is_none() {
         return None;
@@ -574,10 +577,7 @@ fn lower_toolbar(
     (window, control): (WindowId, bool),
     ids: &Rc<Cell<u64>>,
     handle: &HostHandle,
-    (entries, texts): (
-        &mut Vec<(ToolbarItemId, ToolbarEntry)>,
-        &mut Vec<(ToolbarItemId, String)>,
-    ),
+    (entries, texts): (&mut Vec<(ToolbarItemId, ToolbarEntry)>, &mut SearchTexts),
 ) -> NativeToolbar {
     let mut native = NativeToolbar::new(Vec::new());
     for item in toolbar.items {
