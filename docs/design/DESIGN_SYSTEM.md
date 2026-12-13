@@ -602,6 +602,8 @@ App({ theme: designKit({ name: 'Tangerine', accent: '#E8590C', radius: 10, densi
 
 ## 8. Examples and test windows
 
+**Moved forward on 2026-12-13.** At the owner's request the gallery, the showcases and the kit playground (step C below) are built in wave 4b, not wave 5, together with a new phase for platform defaults (WS-9 Phase D). A fifth sample, a windowless menu-bar companion, is added. The audit behind this, the per-app wireframes, components, capture scenes and acceptance are in [`WAVE4B.md`](WAVE4B.md) §1 and §3. Gating goldens, contact sheets and the scored review stay in wave 5.
+
 ### 8.1 Rebuild plan
 
 Every example is rebuilt in three steps so that improvement is visible after each wave.
@@ -610,7 +612,7 @@ Every example is rebuilt in three steps so that improvement is visible after eac
 |---|---|---|
 | A. Triage | 3 | With today's API only: text roles and colour tokens replace literals, roots fill the window, the swatch becomes a `Surface`, duplicate headings go. No new components. |
 | B. Content | 4 | The seven small examples move to `Page`, `VStack`, `Form`, `List` and `EmptyState`. A source lint forbids literal spacing, sizes and colours in them. |
-| C. Shell and showcases | 5 | The gallery is rebuilt and two showcase apps are added. Goldens on three platforms become gating. |
+| C. Shell and showcases | 4b (was 5) | The gallery is rebuilt, and two showcase apps and a companion sample are added. Goldens on three platforms become gating in wave 5. |
 
 | Example | Becomes | Exercises |
 |---|---|---|
@@ -716,6 +718,8 @@ Real hardware matters for the wave-gate review. CI runners have no real GPU comp
 ## 10. Workstreams and waves
 
 The full phase specifications (goal, owned files, tasks, acceptance, dependencies) are in `DESIGN_REVIEW.md` §4, amended in the same commit as this document, because that is the section agents are handed. This section summarises and explains the re-plan.
+
+**Amended 2026-12-13.** Wave 4 is split. Wave 4a is the wave 4 row below plus WS-1 D2, WS-2 C and WS-4 E. Wave 4b is new: WS-9 Phase D (platform defaults), WS-11 Phase C moved forward from wave 5 with four agents, and WS-5 E and WS-6 E. Wave 5 keeps WS-7 E and WS-8 D. The table in §10.2 is the plan as it stood on 2026-12-12; `DESIGN_REVIEW.md` §5 is the plan of record.
 
 ### 10.1 What changed and why
 
