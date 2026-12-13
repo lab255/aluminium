@@ -308,9 +308,11 @@ pub fn free_driver(driver: u32) -> Result<()> {
     })
 }
 
-/// Test hook (not part of the API): after `delay_ms`, resize the window
-/// titled `title` to a content size of `width` × `height` on the UI
-/// thread, from a thread of its own, recording when the resize was queued,
+/// Test hook (not part of the API): queue, from the calling thread, a
+/// closure that grows the content of
+/// the window titled `title` by `width` × `height` points on the UI
+/// thread (relative, so a frame the backend restored does not matter;
+/// negative sizes shrink it), recording when the resize was queued,
 /// when it started and when it finished. Read the record with
 /// [`resize_probe_result`]. macOS only.
 #[napi(js_name = "__resizeProbe")]
@@ -319,7 +321,6 @@ pub fn resize_probe(
     title: String,
     width: f64,
     height: f64,
-    delay_ms: u32,
     marker: String,
 ) -> Result<()> {
     guard(|| {
@@ -327,7 +328,7 @@ pub fn resize_probe(
             .get(&handle)
             .map(|e| e.handle.clone())
             .ok_or_else(|| failure(format!("aluminium: no app handle {handle}")))?;
-        probe::start(handle, ui, title, width, height, delay_ms, marker).map_err(failure)
+        probe::start(handle, ui, title, width, height, marker).map_err(failure)
     })
 }
 
